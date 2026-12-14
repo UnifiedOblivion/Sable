@@ -1,0 +1,2542 @@
+use render::avatar::Mood;
+use render::{Path::*, *};
+use std::f32::consts::TAU;
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum State {
+    #[default]
+    Rest,
+    Glance,
+    Active,
+    Expanded,
+}
+pub const STATES: [State; 4] = [State::Rest, State::Glance, State::Active, State::Expanded];
+impl State {
+    pub fn size(self) -> (f32, f32) {
+        match self {
+            Self::Rest => (112., 24.),
+            Self::Glance => (244., 36.),
+            Self::Active => (372., 64.),
+            Self::Expanded => (452., 244.),
+        }
+    }
+}
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Control {
+    Expand,
+    Tab(usize),
+    Close,
+    Accept,
+    Media(usize),
+    Scrub,
+    Quick(usize),
+    /// The slider inside a volume or brightness quick control.
+    Level(usize),
+    Command(usize),
+    Shelf,
+    /// A cell of the Shelf grid.
+    Item(usize),
+}
+/// Cells the Shelf grid has room for: four across, two down.
+pub const SHELF: usize = 8;
+/// One thing on the Shelf, as the notch shows it.
+#[derive(Clone)]
+pub struct ShelfItem {
+    pub id: u64,
+    /// What it is, in a word: `Shot`, `OCR`, `File`.
+    pub tag: &'static str,
+    pub title: String,
+    /// Its picture, already cut to the cell's shape. Loaded only while the
+    /// Shelf is open; without one the cell shows the glyph and the title.
+    pub thumb: Option<std::sync::Arc<Image>>,
+    pub glyph: Glyph,
+    /// A short reading set on the cell beside its tag, such as a clip's
+    /// length. Empty when there is nothing to say.
+    pub detail: String,
+}
+/// What a notice reports, which decides the glyph beside it and its tint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// It was done as asked.
+    Done,
+    /// It was done another, safer way: copied where it could not be pasted.
+    Fallback,
+    /// It could not be done.
+    Trouble,
+}
+/// The warm amber of a safe fallback.
+pub const AMBER: u32 = 0xf2b25c;
+/// The rose of something that could not be done.
+const ROSE: u32 = 0xe87c86;
+/// The crimson of a recording in progress.
+const CRIMSON: u32 = 0xf04858;
+impl Tone {
+    /// Read the tone from the words of a notice. The shell's own notices
+    /// are fixed phrases, so the phrase says which it is.
+    pub fn of(text: &str) -> Self {
+        // `Copied · elevated app`, and its kin: the text was kept, not pasted.
+        if text.starts_with("Copied · ") {
+            return Self::Fallback;
+        }
+        const TROUBLE: [&str; 8] = [
+            "unavailable",
+            "could not",
+            "Unable",
+            "busy",
+            "Nothing to",
+            "No text",
+            "No display",
+            "Add OpenRouter",
+        ];
+        if TROUBLE.iter().any(|t| text.contains(t)) {
+            Self::Trouble
+        } else {
+            Self::Done
+        }
+    }
+    /// The glyph's colour. The accent already suits the sheet it is on;
+    /// amber and rose deepen on a pale one so they still read there.
+    fn tint(self, accent: u32, pale: bool) -> u32 {
+        let own = match self {
+            Self::Done => return accent,
+            Self::Fallback => AMBER,
+            Self::Trouble => ROSE,
+        };
+        if pale {
+            mix(own, 0x3a1200, 0.4)
+        } else {
+            own
+        }
+    }
+}
+const TRACKS: [(&str, &str); 3] = [
+    ("Afterglow", "Mira Vale"),
+    ("Slow Light", "Orion Fields"),
+    ("Vesper", "Mira Vale"),
+];
+/// Length of every preview track, in seconds.
+const LENGTH: f32 = 224.;
+const TABS: [(&str, Glyph, f32, f32); 3] = [
+    ("Hub", Glyph::Hub, 43., 68.),
+    ("Shelf", Glyph::Folder, 117., 74.),
+    ("Controls", Glyph::Sliders, 197., 93.),
+];
+/// Live dictation / assistant preview strip tucked directly beneath the Active Notch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LivePreview {
+    /// Header prefix, e.g. `"Live dictation"` or `"Assistant"`.
+    pub label: String,
+    /// Confirmed transcript or answer text.
+    pub text: String,
+    /// Optional streaming interim words appended after `text`.
+    pub interim: String,
+    /// Active cleanup style chip label (`Clean`, `Raw`, `Concise`, `Email`, `Code`).
+    pub style: String,
+    /// Show the blinking accent caret while dictation/streaming is live.
+    pub streaming: bool,
+}
+impl LivePreview {
+    pub fn combined(&self) -> String {
+        let a = self.text.trim();
+        let b = self.interim.trim();
+        match (a.is_empty(), b.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => a.to_owned(),
+            (true, false) => b.to_owned(),
+            (false, false) => format!("{a} {b}"),
+        }
+    }
+    pub fn word_count(&self) -> usize {
+        self.text.split_whitespace().count() + self.interim.split_whitespace().count()
+    }
+    pub fn header(&self) -> String {
+        let label = if self.label.is_empty() {
+            "Live dictation"
+        } else {
+            self.label.as_str()
+        };
+        match self.word_count() {
+            0 => format!("{label} · listening…"),
+            1 => format!("{label} · 1 word"),
+            n => format!("{label} · {n} words"),
+        }
+    }
+}
+/// Break preview text into wrapped lines (keeping the newest `max_lines` so the live caret stays in view).
+pub fn wrap_preview(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for para in text.split('\n') {
+        let mut line = String::new();
+        for word in para.split_whitespace() {
+            if line.is_empty() {
+                line.push_str(word);
+            } else if line.chars().count() + 1 + word.chars().count() <= max_chars {
+                line.push(' ');
+                line.push_str(word);
+            } else {
+                all.push(std::mem::take(&mut line));
+                line.push_str(word);
+            }
+        }
+        if !line.is_empty() {
+            all.push(line);
+        }
+    }
+    if all.len() > max_lines {
+        let start = all.len() - max_lines;
+        let mut tail = all.split_off(start);
+        if let Some(first) = tail.first_mut() {
+            *first = format!("… {first}");
+        }
+        tail
+    } else {
+        all
+    }
+}
+/// Characters a line of the live strip holds, and the lines it shows.
+const STRIP_WRAP: (usize, usize) = (46, 4);
+/// Line pitch of the live strip's text.
+const STRIP_LEAD: f32 = 19.;
+/// Height of the live strip with `lines` lines of text under its header.
+fn strip_height(lines: usize) -> f32 {
+    (35. + lines.max(1) as f32 * STRIP_LEAD + 13.).min(136.)
+}
+/// Space between the screen edge and a floating notch.
+const GAP: f32 = 6.;
+/// Tiles the Controls drawer has room for.
+pub const DRAWER: usize = 6;
+pub struct Island {
+    pub hover: Hover<Control>,
+    pub pressed: Option<Control>,
+    pub track: usize,
+    pub state: State,
+    pub size: Spring2D,
+    pub phase: f32,
+    pub tab: usize,
+    pub playing: bool,
+    /// The quick strip: slot, name and value of up to three controls.
+    pub controls: Vec<(usize, String, String)>,
+    /// The Controls drawer, in the same form.
+    pub drawer: Vec<(usize, String, String)>,
+    pub mood: Mood,
+    pub voice: VoiceVisual,
+    pub animate: bool,
+    pub hue: u32,
+    /// The unmodified live accent. Text and controls use a darker step on pale glass.
+    pub avatar_hue: Option<u32>,
+    pub elapsed: f32,
+    pub morph: Spring,
+    pub hub_frame: std::cell::RefCell<Option<Image>>,
+    pub bands: [f32; 28],
+    pub peaks: [f32; 28],
+    /// Live 28-band FFT input from the real audio engine. When `Some`, Aurora
+    /// Silk, Halftone Matrix, and Studio Bars track these bands instead of
+    /// synthetic formant synthesis.
+    pub spectrum: Option<[f32; 28]>,
+    pub peek: bool,
+    pub fades: bool,
+    pub peek_alpha: Spring,
+    pub indicator: Spring,
+    pub content_alpha: f32,
+    pub layers: Vec<(State, Mood, usize, f32)>,
+    pub energy: Option<f32>,
+    pub style: NotchStyle,
+    /// 0 while the notch hangs from the screen edge, 1 once it floats.
+    pub float: Spring,
+    /// Strength of hover light, from the Hover tint setting.
+    pub tint: f32,
+    /// Position in the current track, from 0 to 1.
+    pub progress: f32,
+    /// A level set by dragging, kept until the system reports a new value.
+    /// Holds the quick control slot, the level and the text it replaced.
+    pub level: Option<(usize, f32, String)>,
+    // Public so a caller can build an island with struct update syntax.
+    pub press: Hover<Control>,
+    pub breath: f32,
+    pub march: f32,
+    pub switches: [Spring; 3],
+    pub levels: [Spring; 3],
+    /// The Shelf grid, newest first. Only the first `SHELF` have a cell.
+    pub shelf: Vec<ShelfItem>,
+    /// A short confirmation, such as `Saved to Shelf`, shown in the glance
+    /// pill in place of the track. It does not animate: once the pill has
+    /// opened the notch is still until the caller clears it.
+    pub notice: Option<String>,
+    /// A file is being dragged over the notch.
+    pub dropping: bool,
+    /// True while out-of-process screen recording (`--record-host`) is active.
+    pub recording: bool,
+    /// True briefly while `--record-host` is finalizing the MP4 after Stop.
+    pub recording_saving: bool,
+    /// Pure-Direct2D live dictation preview card tucked below the Active Notch.
+    pub live_preview: Option<LivePreview>,
+    /// Smooth fade/slide reveal for `live_preview`.
+    pub preview_reveal: Spring,
+    /// The strip seating itself under the notch: 0 away, 1 in place, with
+    /// a small overshoot on the way in.
+    pub preview_seat: Spring,
+    /// Height the strip is drawn at. It eases to the height of its text,
+    /// so a line that wraps grows the card instead of jumping it.
+    pub preview_height: Spring,
+    /// The strip as last given, kept so it can fade out once the caller
+    /// has cleared it, with the lines its text wraps to.
+    pub preview_last: Option<LivePreview>,
+    pub preview_lines: Vec<String>,
+    /// A notice seating itself in the glance pill: 0 away, 1 in place.
+    pub notice_pop: Spring,
+    /// Reduced motion, as the last update was given it. What pulses on
+    /// its own holds still at full strength.
+    pub reduced: bool,
+}
+impl Default for Island {
+    fn default() -> Self {
+        Self {
+            hover: Hover::default(),
+            pressed: None,
+            track: 0,
+            state: State::Rest,
+            size: Spring2D(Spring::new(112.), Spring::new(24.)),
+            phase: 0.,
+            tab: 0,
+            playing: true,
+            controls: vec![],
+            drawer: vec![],
+            mood: Mood::Listening,
+            voice: VoiceVisual::Aurora,
+            animate: true,
+            hue: VIOLET,
+            avatar_hue: None,
+            elapsed: 0.,
+            morph: Spring::default(),
+            hub_frame: Default::default(),
+            bands: [0.; 28],
+            peaks: [0.; 28],
+            spectrum: None,
+            peek: true,
+            fades: true,
+            peek_alpha: Spring::default(),
+            indicator: Spring::default(),
+            content_alpha: 1.,
+            layers: vec![(State::Rest, Mood::Listening, 0, 1.)],
+            energy: None,
+            style: NotchStyle::HardwareNotch,
+            float: Spring::default(),
+            tint: 1.,
+            progress: 0.375,
+            level: None,
+            press: Hover::default(),
+            breath: 0.,
+            march: 0.,
+            switches: [Spring::default(); 3],
+            levels: [Spring::default(); 3],
+            shelf: vec![],
+            notice: None,
+            dropping: false,
+            recording: false,
+            recording_saving: false,
+            live_preview: None,
+            preview_reveal: Spring::default(),
+            preview_seat: Spring::default(),
+            preview_height: Spring::new(strip_height(1)),
+            preview_last: None,
+            preview_lines: vec![],
+            notice_pop: Spring::default(),
+            reduced: false,
+        }
+    }
+}
+impl Island {
+    pub fn prepare_art() {
+        std::sync::LazyLock::force(&ART_ACCENT);
+    }
+    pub fn control(&self, x: f32, y: f32) -> Option<Control> {
+        if !self.hit(x, y) {
+            return None;
+        }
+        use Control::*;
+        let y = y - GAP * self.float.x;
+        let inside =
+            |l: f32, t: f32, w: f32, h: f32| (l..l + w).contains(&x) && (t..t + h).contains(&y);
+        match self.state {
+            State::Rest | State::Glance => Some(Expand),
+            State::Active if inside(331., 11., 42., 42.) => Some(Close),
+            State::Active if inside(382., 11., 42., 42.) => Some(Accept),
+            State::Active => None,
+            State::Expanded => {
+                if self.tab == 0 && inside(161., 96., 292., 18.) {
+                    return Some(Scrub);
+                }
+                if inside(425., 10., 32., 32.) {
+                    return Some(Close);
+                }
+                if inside(44., 199., 412., 30.) {
+                    return Some(Shelf);
+                }
+                if self.tab == 1 {
+                    for i in 0..self.shelf.len().min(SHELF) {
+                        let (x, y, w, h) = Self::cell(i);
+                        if inside(x, y, w, h) {
+                            return Some(Item(i));
+                        }
+                    }
+                }
+                for (i, (_, _, l, w)) in TABS.into_iter().enumerate() {
+                    if inside(l, 13., w, 27.) {
+                        return Some(Tab(i));
+                    }
+                    let cell = 44. + i as f32 * 140.;
+                    if let Some((id, _, _)) = self.controls.get(i) {
+                        if matches!(id, 9 | 3) && inside(cell + 22., 158., 70., 35.) {
+                            return Some(Level(i));
+                        }
+                        if inside(cell, 158., 132., 35.) {
+                            return Some(Quick(i));
+                        }
+                    }
+                    if self.tab == 0 && inside(249. + i as f32 * 41., 115., 34., 34.) {
+                        return Some(Media(i));
+                    }
+                    if self.tab == 2
+                        && inside(
+                            44.,
+                            51. + i as f32 * 34.,
+                            if self.drawer.is_empty() { 412. } else { 132. },
+                            32.,
+                        )
+                    {
+                        return Some(Command(i));
+                    }
+                }
+                if self.tab == 2 {
+                    for j in 0..self.drawer.len().min(DRAWER) {
+                        let (x, y) = Self::tile(j);
+                        if inside(x, y, 132., 32.) {
+                            return Some(Quick(3 + j));
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+    /// A Shelf cell: left, top, width and height. Four across and two down
+    /// fill the body between the tab bar and the quick controls.
+    pub fn cell(i: usize) -> (f32, f32, f32, f32) {
+        (
+            44. + 104.5 * (i % 4) as f32,
+            51. + 54. * (i / 4) as f32,
+            98.5,
+            48.,
+        )
+    }
+    /// Corner of a Controls drawer tile: two columns beside the commands.
+    fn tile(j: usize) -> (f32, f32) {
+        (184. + 140. * (j % 2) as f32, 51. + 34. * (j / 2) as f32)
+    }
+    /// The control behind a quick cell or a drawer tile: slot, name, value.
+    pub fn quick(&self, i: usize) -> Option<&(usize, String, String)> {
+        if i < 3 {
+            self.controls.get(i)
+        } else {
+            self.drawer.get(i - 3).filter(|_| i - 3 < DRAWER)
+        }
+    }
+    /// The notch outline in its window, for the glass behind it.
+    pub fn outline(&self) -> Outline {
+        let (_, start, path) = self.figure(self.size.0.x, self.size.1.x, 0.);
+        Outline::Path {
+            x: start.0,
+            y: start.1,
+            path: path.to_vec(),
+        }
+    }
+    pub fn playback(&mut self, i: usize) {
+        if i == 1 {
+            self.playing = !self.playing
+        } else {
+            self.track = (self.track + if i == 0 { TRACKS.len() - 1 } else { 1 }) % TRACKS.len();
+            self.playing = true;
+            self.phase = 0.;
+            self.progress = 0.
+        }
+    }
+    /// Follow the pointer while the scrub bar or a level slider is held.
+    /// Returns whether a held control took the movement.
+    pub fn drag(&mut self, x: f32) -> bool {
+        match self.pressed {
+            Some(Control::Scrub) => self.progress = ((x - 161.) / 292.).clamp(0., 1.),
+            Some(Control::Level(i)) => {
+                let Some((_, _, value)) = self.controls.get(i) else {
+                    return false;
+                };
+                let v = ((x - 73. - 140. * i as f32) / 55.).clamp(0., 1.);
+                self.level = Some((i, v, value.clone()))
+            }
+            _ => return false,
+        }
+        true
+    }
+    /// The control id and value to apply when a level slider is let go.
+    pub fn release(&self) -> Option<(usize, String)> {
+        let (i, v, _) = self.level.as_ref()?;
+        Some((self.controls.get(*i)?.0, format!("{}%", (v * 100.).round())))
+    }
+    /// A quick control's level from 0 to 1, if its value is a percentage.
+    fn shown(&self, i: usize) -> Option<f32> {
+        if let Some((slot, v, _)) = &self.level {
+            if *slot == i {
+                return Some(*v);
+            }
+        }
+        let value = &self.controls.get(i)?.2;
+        Some(value.trim_end_matches('%').parse::<f32>().ok()? / 100.)
+    }
+    /// Size the notch is heading for.
+    fn target(&self) -> (f32, f32) {
+        let (w, h) = self.state.size();
+        if self.state != State::Rest {
+            return (w, h);
+        }
+        let k = self.peek_alpha.x;
+        if self.style == NotchStyle::MinimalHairline {
+            // The hairline opens into the full resting pill under the pointer.
+            (64. + 60. * k, 5. + 19. * k)
+        } else {
+            (w + 12. * k, h)
+        }
+    }
+    /// Each tab body on screen with its share of the Expanded layer. The
+    /// tab bar and the strips under it are drawn once for all of them.
+    fn bodies(&self) -> Vec<(usize, f32)> {
+        let group = self.layers.iter().filter(|l| l.0 == State::Expanded);
+        let total: f32 = group.clone().map(|l| l.3).sum();
+        let mut out: Vec<(usize, f32)> = vec![];
+        for &(_, _, tab, a) in group {
+            let share = a / total.max(f32::EPSILON);
+            match out.iter_mut().find(|b| b.0 == tab) {
+                Some(b) => b.1 += share,
+                None => out.push((tab, share)),
+            }
+        }
+        out
+    }
+    pub fn update(&mut self, dt: f32, reduce: bool) -> bool {
+        let instant = reduce || !self.fades;
+        let mut moving = self.hover.update(dt, instant);
+        self.press.target = self.pressed;
+        moving |= self.press.update(dt, instant);
+        moving |= self.float.step(
+            if self.style == NotchStyle::HardwareNotch {
+                0.
+            } else {
+                1.
+            },
+            15.,
+            dt,
+            reduce,
+        );
+        moving |= self.peek_alpha.fade(
+            self.peek && self.state == State::Rest && self.hover.target == Some(Control::Expand),
+            0.24,
+            0.35,
+            dt,
+            instant,
+        );
+        if self.peek_alpha.x > 0. && !reduce {
+            // A peeked notch breathes for as long as the pointer rests on it.
+            self.breath = (self.breath + dt * 2.6) % TAU;
+            moving = true
+        } else {
+            self.breath = 0.
+        }
+        if (self.hover.target == Some(Control::Shelf) || self.dropping) && !reduce {
+            self.march = (self.march + dt * 10.) % 6.8;
+            moving = true
+        }
+        // Width leads and height follows, each with a little overshoot,
+        // so the shape settles like a drop instead of a resized box.
+        let (width, height) = self.target();
+        let grow = self.size.0.x < width;
+        moving |= self
+            .size
+            .0
+            .sway(width, if grow { 19. } else { 15. }, 0.8, dt, reduce)
+            | self
+                .size
+                .1
+                .sway(height, if grow { 16.5 } else { 14. }, 0.88, dt, reduce);
+        moving |= self.indicator.sway(self.tab as f32, 26., 0.82, dt, instant);
+
+        // Keep every partially visible layer on reversal. Their combined weight
+        // stays one even when a second state change interrupts the first.
+        let current = (self.state, self.mood, self.tab);
+        if self
+            .layers
+            .last()
+            .is_none_or(|&(s, m, t, _)| (s, m, t) != current)
+        {
+            let mut alpha = 0.;
+            self.layers.retain(|&(s, m, t, a)| {
+                if (s, m, t) == current {
+                    alpha = a;
+                    false
+                } else {
+                    true
+                }
+            });
+            self.layers.push((self.state, self.mood, self.tab, alpha));
+        }
+        let (incoming, old) = self.layers.split_last_mut().unwrap();
+        let prev = incoming.3;
+        incoming.3 = if instant {
+            1.
+        } else {
+            (prev + dt / 0.235).min(1.)
+        };
+        self.content_alpha = incoming.3;
+        for (_, _, _, a) in old {
+            *a *= (1. - incoming.3) / (1. - prev).max(f32::EPSILON);
+        }
+        if self.content_alpha == 1. {
+            self.layers.drain(..self.layers.len() - 1);
+        } else {
+            moving = true;
+        }
+        // Quick control values ease to what the system reports. Follow a
+        // held slider directly, and skip the work while the strip is hidden.
+        let open = self.layers.iter().any(|l| l.0 == State::Expanded);
+        if let Some((i, _, old)) = &self.level {
+            let held = self.pressed == Some(Control::Level(*i));
+            if !held && self.controls.get(*i).is_none_or(|c| c.2 != *old) {
+                self.level = None
+            }
+        }
+        for i in 0..3 {
+            let Some((_, _, value)) = self.controls.get(i) else {
+                continue;
+            };
+            let on = if value == "On" { 1. } else { 0. };
+            let held = self.pressed == Some(Control::Level(i));
+            let level = self.shown(i).unwrap_or(0.);
+            moving |= self.switches[i].step(on, 30., dt, instant || !open);
+            moving |= self.levels[i].step(level, 30., dt, instant || !open || held);
+        }
+        if !moving || self.hover.target.is_some() || self.tab != 0 {
+            *self.hub_frame.get_mut() = None;
+        }
+        self.reduced = reduce;
+        let active = self.state == State::Active;
+        let show_preview = active && !self.recording && self.live_preview.is_some();
+        // The strip's text is wrapped once when it changes, not per frame.
+        if let Some(lp) = &self.live_preview {
+            if self.preview_last.as_ref() != Some(lp) {
+                self.preview_lines = wrap_preview(&lp.combined(), STRIP_WRAP.0, STRIP_WRAP.1);
+                self.preview_last = Some(lp.clone())
+            }
+        }
+        if self.preview_last.is_some() {
+            let tall = strip_height(self.preview_lines.len());
+            if show_preview && self.preview_reveal.x == 0. {
+                // It arrives at its own height. Only later changes ease.
+                self.preview_height = Spring::new(tall)
+            }
+            moving |= self
+                .preview_reveal
+                .fade(show_preview, 0.2, 0.15, dt, instant)
+                | self.preview_height.sway(tall, 24., 0.86, dt, instant)
+                | self.preview_seat.sway(
+                    if show_preview { 1. } else { 0. },
+                    21.,
+                    0.74,
+                    dt,
+                    instant,
+                );
+            if !show_preview && self.preview_reveal.x == 0. && self.live_preview.is_none() {
+                // Faded out: nothing of it is kept.
+                self.preview_last = None;
+                self.preview_lines = Vec::new();
+                self.preview_seat = Spring::default()
+            }
+        }
+        // A notice seats itself once, then is read, not watched: the pill
+        // holds still under it.
+        let noticed = self.state == State::Glance && self.notice.is_some();
+        moving |= self
+            .notice_pop
+            .sway(if noticed { 1. } else { 0. }, 19., 0.62, dt, instant);
+        let glance = self.state == State::Glance && self.playing && self.notice.is_none();
+        let pulse = !reduce && (active || glance);
+        if pulse {
+            self.phase = (self.phase + dt * 6.) % 628.3185;
+            if !active && self.pressed != Some(Control::Scrub) {
+                self.progress += dt / LENGTH;
+                if self.progress >= 1. {
+                    self.playback(2)
+                }
+            }
+        }
+        moving |= self.morph.fade(
+            active && self.mood == Mood::Searching,
+            0.52,
+            0.52,
+            dt,
+            reduce || !self.animate,
+        );
+        let energy = self.level();
+        let t = self.phase;
+        for (i, band) in self.bands.iter_mut().enumerate() {
+            let target = match (self.mood, self.spectrum) {
+                (Mood::Listening | Mood::Speaking, Some(spec)) => spec[i].clamp(0., 1.),
+                _ => {
+                    let x = (i as f32 + 0.5) / 28.;
+                    let taper = (x * std::f32::consts::PI).sin().max(0.).sqrt();
+                    let formant = |c: f32, r: f32| (-((x - c) / r).powi(2)).exp();
+                    let voice = 0.23
+                        + 0.73 * formant(0.26 + 0.09 * t.sin(), 0.12)
+                        + 0.65 * formant(0.52 + 0.08 * (1.4 * t).cos(), 0.135)
+                        + 0.61 * formant(0.76 + 0.04 * (0.81 * t).sin(), 0.09);
+                    let ripple =
+                        0.77 + 0.16 * (37. * x - 2.3 * t).cos() + 0.07 * (81. * x + t).sin();
+                    taper
+                        * match self.mood {
+                            Mood::Listening | Mood::Speaking => {
+                                0.034 + 0.018 * (t * 0.42 + 5. * x).sin() + energy * voice * ripple
+                            }
+                            Mood::Thinking => 0.14 + 0.18 * (t * 0.7 - x * 9.).sin().powi(2),
+                            Mood::Searching => {
+                                0.035 + 0.64 * formant(0.5 - 0.47 * (t * 0.61).cos(), 0.07)
+                            }
+                            Mood::Idle => 0.05 + 0.02 * (t * 0.35 + x * 4.).cos(),
+                        }
+                }
+            };
+            let rate = if target > *band { 22. } else { 5. };
+            *band +=
+                (target.clamp(0., 1.) - *band) * if reduce { 1. } else { 1. - (-dt * rate).exp() };
+            self.peaks[i] = if reduce {
+                *band
+            } else {
+                band.max(self.peaks[i] - dt * 0.58)
+            };
+        }
+        moving | pulse
+    }
+    fn level(&self) -> f32 {
+        let t = self.phase;
+        match self.mood {
+            Mood::Speaking => self.energy.map(|e| e.clamp(0., 1.)).unwrap_or_else(|| {
+                (0.32 + 0.68 * (t * 0.57).sin().abs())
+                    * (0.32 + 0.68 * (t * 1.91 + 0.46 * (t * 1.2).sin()).sin().abs())
+            }),
+            Mood::Listening => self.energy.unwrap_or(0.).clamp(0., 1.),
+            _ => 0.18,
+        }
+    }
+    pub fn hit(&self, x: f32, y: f32) -> bool {
+        let dx = (x - 250.).abs();
+        let w = self.size.0.x / 2.;
+        let h = self.size.1.x;
+        let f = self.float.x;
+        if f > 0.5 {
+            // The gap above a floating notch belongs to it, so the pointer
+            // can be thrown at the screen edge. A hairline keeps a target
+            // a hand can find.
+            let (w, bottom) = (w.max(36.), (GAP * f + h).max(16.));
+            let r = (h * 0.5).min(26.);
+            return (0. ..bottom).contains(&y)
+                && dx <= w
+                && (y < bottom - r || dx < w - r || (dx - w + r).hypot(y - bottom + r) <= r);
+        }
+        let r = (h * 0.54).min(26.);
+        y >= 0.
+            && y < h
+            && dx
+                <= w + if y < 10. {
+                    10. - (100. - (y - 10.).powi(2)).sqrt()
+                } else {
+                    0.
+                }
+            && (y < h - r || dx < w - r || (dx - w + r).powi(2) + (y - h + r).powi(2) <= r * r)
+    }
+    /// The notch outline, grown by `d` on every free side. Returns the
+    /// lower corner radius, the start point and the closed path.
+    fn figure(&self, w: f32, h: f32, d: f32) -> (f32, (f32, f32), [Path; 8]) {
+        let f = self.float.x.clamp(0., 1.);
+        let (l, r) = (250. - w / 2. - d, 250. + w / 2. + d);
+        let (top, bottom) = (f * (GAP - d), GAP * f + h + d);
+        let height = bottom - top;
+        let b = ((h * (0.54 - 0.04 * f)).min(26.) + d * 0.5)
+            .min(height / 2.)
+            .min((r - l) / 2.);
+        // Above zero the top corners are concave shoulders that meet the
+        // screen edge. Below zero they are the round corners of a pill.
+        let e =
+            (11. * (1. - 2. * f).max(0.) - b * (2. * f - 1.).max(0.)).clamp(b - height, height - b);
+        let (k, j) = if e >= 0. { (0.36, 0.27) } else { (0.4, 0.4) };
+        let rise = e.abs();
+        (
+            b,
+            (l - e, top),
+            [
+                Line(r + e, top),
+                Curve(r + e * k, top, r, top + rise * j, r, top + rise),
+                Line(r, bottom - b),
+                Curve(r, bottom - b * 0.4, r - b * 0.4, bottom, r - b, bottom),
+                Line(l + b, bottom),
+                Curve(l + b * 0.4, bottom, l, bottom - b * 0.4, l, bottom - b),
+                Line(l, top + rise),
+                Curve(l, top + rise * j, l - e * k, top, l - e, top),
+            ],
+        )
+    }
+    pub fn draw(&self, c: &Canvas, p: Palette) {
+        c.clip(0., 0., 500., 266., || self.contents(c, p));
+    }
+    fn contents(&self, c: &Canvas, p: Palette) {
+        let f = self.float.x.clamp(0., 1.);
+        let peek = self.peek_alpha.x;
+        let w = self.size.0.x + 1.6 * peek * self.breath.sin();
+        let h = self.size.1.x;
+        let l = 250. - w / 2.;
+        let top = GAP * f;
+        for (d, a) in [
+            (1., 0.11),
+            (3., 0.09),
+            (6., 0.07),
+            (10., 0.045),
+            (13., 0.025),
+        ] {
+            // A floating notch throws its shadow down.
+            let (_, start, path) = self.figure(w, h, d);
+            c.shape(
+                start.0,
+                start.1 + f * d * 0.3,
+                &path,
+                0,
+                a * (1. + 0.35 * f),
+                0.,
+            )
+        }
+        let (b, start, path) = self.figure(w, h, 0.);
+        let Some(body) = c.outline(start.0, start.1, &path, true) else {
+            return;
+        };
+        let span = ((0., top), (0., top + h));
+        if p.glass {
+            // The sheet is see-through, so its shadow stays outside it.
+            c.punch(&body);
+            let b = (l, top, w, h);
+            c.material(&body, b, p);
+            c.material_edge(&body, b, p)
+        } else {
+            c.solid(&body, p.base, 1., 0.);
+            c.lit(
+                &body,
+                (0., top - b),
+                span.1,
+                &[(0., p.raised, 1.), (1., p.base, 1.)],
+                1.,
+                0.,
+            );
+            c.grain(l, top, w, h, b);
+            c.lit_radial(
+                &body,
+                (250., top),
+                (w * 0.62, (h * 0.9).max(30.)),
+                &[(0., WHITE, 0.055), (1., WHITE, 0.)],
+                1.,
+            );
+            // The edge light of Pure Obsidian at the default sheen is the
+            // measure. A darker material and a lower sheen catch less.
+            let edge = (p.rim.0 / 0.24).clamp(0.2, 2.2);
+            // Hanging from the edge, the lower lip catches the light.
+            // Floating, the top edge does.
+            c.lit(
+                &body,
+                span.0,
+                span.1,
+                &[(0., WHITE, 0.09), (0.6, WHITE, 0.17), (1., WHITE, 0.27)],
+                (1. - f) * edge,
+                c.px,
+            );
+            c.lit(
+                &body,
+                span.0,
+                span.1,
+                &[(0., WHITE, 0.3), (0.5, WHITE, 0.16), (1., WHITE, 0.1)],
+                f * edge,
+                c.px,
+            );
+            c.fade(0.5 * (1. - f) * edge.min(1.), || {
+                c.rim(l + b, top + h - c.px, w - 2. * b)
+            });
+            c.fade(f * edge.min(1.), || c.rim(l + b, top, w - 2. * b))
+        }
+        c.inked(p.light, || self.inside(c, &body, w, h, top));
+        if self.preview_reveal.x > 0.005 {
+            self.draw_live_preview(c, p, top + h);
+        }
+    }
+    /// Pure-Direct2D live dictation preview card tucked cleanly beneath the Active Notch.
+    fn draw_live_preview(&self, c: &Canvas, p: Palette, notch_bottom: f32) {
+        // What is showing, or what is fading out after the caller cleared
+        // it. A strip drawn before any update wraps its text here.
+        use std::borrow::Cow;
+        let (lp, lines): (&LivePreview, Cow<[String]>) =
+            match (&self.live_preview, &self.preview_last) {
+                (Some(lp), Some(last)) if lp == last => (lp, Cow::Borrowed(&self.preview_lines)),
+                (Some(lp), _) => (
+                    lp,
+                    Cow::Owned(wrap_preview(&lp.combined(), STRIP_WRAP.0, STRIP_WRAP.1)),
+                ),
+                (None, Some(last)) => (last, Cow::Borrowed(&self.preview_lines)),
+                (None, None) => return,
+            };
+        let a = self.preview_reveal.x.clamp(0., 1.);
+        // A strip that was never updated stands settled at its own height.
+        let settled = self.preview_last.is_none();
+        let seat = if settled { 1. } else { self.preview_seat.x };
+        let card_w = 372.;
+        let card_x = 250. - card_w / 2.;
+        let card_h = if settled {
+            strip_height(lines.len())
+        } else {
+            self.preview_height.x
+        }
+        .clamp(44., 140.);
+        // It drops out from under the notch and seats itself a gap below.
+        let card_y = notch_bottom + 7. - 9. * (1. - seat);
+        let r = 14.;
+        // No compositor blur reaches under the strip, so on glass it
+        // thickens until its ink reads over whatever shows through.
+        let skin = if p.glass {
+            Palette {
+                alpha: p.alpha.max(0.92),
+                ..p
+            }
+        } else {
+            p
+        };
+        let live = lp.streaming && self.animate && !self.reduced;
+        c.fade(a, || {
+            c.panel(card_x, card_y, card_w, card_h, r, skin);
+            c.inked(p.light, || {
+                // Light falls on it from the notch above, and its top edge
+                // catches a short specular lip under the waveform.
+                c.radial(
+                    card_x,
+                    card_y,
+                    card_w,
+                    card_h,
+                    r,
+                    (250., card_y),
+                    (card_w * 0.62, 58.),
+                    &[(0., WHITE, 0.06), (1., WHITE, 0.)],
+                    1.,
+                );
+                c.clip(card_x + r, card_y - 1., card_w - 2. * r, 14., || {
+                    c.glow(
+                        250.,
+                        card_y,
+                        card_w * 0.3,
+                        7.,
+                        self.hue,
+                        (0.16 * self.tint).min(0.4),
+                    )
+                });
+                c.bars(
+                    &[(card_x + r + 8., card_y, card_w - 2. * r - 16., c.px)],
+                    0.,
+                    (card_x + r + 8., card_y),
+                    (card_x + card_w - r - 8., card_y),
+                    &[(0., WHITE, 0.), (0.5, 0xffffff, 0.5), (1., WHITE, 0.)],
+                    1.,
+                );
+                // Header: the live jewel, what is being written and how
+                // much of it, and the cleanup style it will be given.
+                let beat = if live {
+                    0.5 + 0.5 * (self.phase * 0.7).sin()
+                } else {
+                    1.
+                };
+                let (jx, jy) = (card_x + 18., card_y + 17.);
+                c.glow(jx, jy, 9., 9., self.hue, 0.2 + 0.2 * beat);
+                c.dot(jx, jy, 3.2, self.hue, 0.72 + 0.28 * beat);
+                c.dot(jx - 0.9, jy - 1., 1., 0xffffff, 0.55);
+                let chip_w = if lp.style.is_empty() {
+                    0.
+                } else {
+                    (c.measure(&lp.style, 10.5, 1) + 18.).clamp(44., 88.)
+                };
+                let label = if lp.label.is_empty() {
+                    "Live dictation"
+                } else {
+                    lp.label.as_str()
+                };
+                let room = card_w - 52. - chip_w;
+                let wide = c.measure(label, 11.5, 1).min(room);
+                c.text(label, card_x + 30., jy, wide + 2., 11.5, 1, WHITE);
+                let count = match lp.word_count() {
+                    0 => "·  listening…".to_owned(),
+                    1 => "·  1 word".to_owned(),
+                    n => format!("·  {n} words"),
+                };
+                c.text(
+                    &count,
+                    card_x + 30. + wide + 6.,
+                    jy,
+                    (room - wide - 6.).max(0.),
+                    11.5,
+                    0,
+                    DIM,
+                );
+                if chip_w > 0. {
+                    let (cx, cy) = (card_x + card_w - 12. - chip_w, card_y + 8.);
+                    c.fill(cx, cy, chip_w, 18., 9., self.hue, 0.16);
+                    c.ring(cx, cy, chip_w, 18., 9., self.hue, 0.46, c.px);
+                    c.text_center(&lp.style, cx, cy + 9., chip_w, 10.5, 1, WHITE)
+                }
+                c.linear(
+                    card_x + 12.,
+                    c.snap(card_y + 33.),
+                    card_w - 24.,
+                    c.px,
+                    0.,
+                    true,
+                    &[(0., WHITE, 0.03), (0.5, WHITE, 0.15), (1., WHITE, 0.03)],
+                );
+                // The text, cut to the card while its height eases, and
+                // the caret after the last word.
+                let (body_x, body_w) = (card_x + 16., card_w - 32.);
+                let base_y = card_y + 35. + 6. + STRIP_LEAD / 2.;
+                c.clip(
+                    card_x,
+                    card_y + 34.,
+                    card_w,
+                    (card_h - 34. - 5.).max(0.),
+                    || {
+                        if lines.is_empty() {
+                            return c.text(
+                                "Words appear here as you speak",
+                                body_x,
+                                base_y,
+                                body_w,
+                                12.5,
+                                0,
+                                DIM,
+                            );
+                        }
+                        for (i, line) in lines.iter().enumerate() {
+                            let y = base_y + i as f32 * STRIP_LEAD;
+                            c.text(line, body_x, y, body_w, 13., 0, WHITE);
+                            if i + 1 == lines.len() && lp.streaming {
+                                let x = body_x + c.measure(line, 13., 0).min(body_w - 8.) + 3.;
+                                // Lit for half its beat, then a soft dip.
+                                let blink = if live {
+                                    let wave = 0.5 + 0.5 * (self.phase * 1.15).cos();
+                                    0.22 + 0.78 * (wave * 2.).min(1.)
+                                } else {
+                                    1.
+                                };
+                                c.glow(x + 1., y, 7., 12., self.hue, 0.28 * blink);
+                                c.fill(x, y - 7.5, 2., 15., 1., self.hue, blink)
+                            }
+                        }
+                    },
+                )
+            })
+        })
+    }
+    /// Everything drawn on the notch's surface.
+    fn inside(&self, c: &Canvas, body: &Shape, w: f32, h: f32, top: f32) {
+        let peek = self.peek_alpha.x;
+        if peek > 0. {
+            let swell = 0.82 + 0.18 * self.breath.sin();
+            c.solid(body, WHITE, 0.29 * peek, c.px);
+            c.glow(
+                250.,
+                top + 8.,
+                w * 0.54,
+                21.,
+                self.hue,
+                (0.18 * peek * swell * self.tint).min(0.6),
+            );
+        }
+        let mut drawn = [false; 4];
+        for &(state, ..) in &self.layers {
+            // One pass per state. Moods and tabs blend inside it, which keeps
+            // shared buttons, the waveform and the tab bar at full contrast.
+            if std::mem::replace(&mut drawn[state as usize], true) {
+                continue;
+            }
+            let weight: f32 = self
+                .layers
+                .iter()
+                .filter(|l| l.0 == state)
+                .map(|l| l.3)
+                .sum();
+            let (sw, sh) = state.size();
+            let a = weight * weight * (3. - 2. * weight);
+            // Content arrives a touch small and low, then seats itself.
+            let scale = (w / sw).min(h / sh).min(1.) * (0.955 + 0.045 * a);
+            let y = top + (h - sh * scale) * 0.5 + 3. * (1. - a);
+            c.fade(a, || {
+                c.local(250. * (1. - scale), y, scale, || {
+                    // Resample the stationary hub as one layer during the size
+                    // morph. Switch back to live controls as soon as it settles.
+                    if state == State::Expanded
+                        && self.tab == 0
+                        && self.hover.target.is_none()
+                        && self.layers.iter().all(|l| l.2 == 0)
+                        && (scale < 0.999 || self.content_alpha < 1.)
+                    {
+                        let mut frame = self.hub_frame.borrow_mut();
+                        if frame.is_none() {
+                            *frame = c
+                                .renderer()
+                                .snapshot(500., 266., 1. / c.px, |canvas| self.layer(canvas, state))
+                                .ok();
+                        }
+                        if let Some(img) = frame.as_ref() {
+                            c.image(img, 0., 0., 500., 266.);
+                            return;
+                        }
+                    }
+                    self.layer(c, state)
+                })
+            });
+        }
+    }
+    fn heat(&self, k: Control) -> f32 {
+        self.hover.amount(k) + 0.9 * self.press.amount(k)
+    }
+    /// A control's hover wash, with a small dip about its center while held.
+    fn button(
+        &self,
+        c: &Canvas,
+        k: Control,
+        (x, y, w, h): (f32, f32, f32, f32),
+        r: f32,
+        draw: impl FnOnce(),
+    ) {
+        let s = 1. - 0.06 * self.press.amount(k);
+        c.stretch(x + w / 2., y + h / 2., s, s, || {
+            c.wash(x, y, w, h, r, self.heat(k));
+            draw()
+        })
+    }
+    fn layer(&self, c: &Canvas, state: State) {
+        match state {
+            State::Rest => {
+                // A small grip that brightens and widens under the pointer.
+                let k = self.peek_alpha.x;
+                let half = 7. + 4. * k;
+                c.glow(250., 7., 48., 13., LIGHT, 0.055 + 0.05 * k);
+                c.fill(
+                    250. - half,
+                    14.5,
+                    half * 2.,
+                    2.5,
+                    1.25,
+                    WHITE,
+                    0.14 + 0.5 * k,
+                )
+            }
+            State::Glance if self.notice.is_some() => {
+                let text = self.notice.as_deref().unwrap_or_default();
+                // Glyph and text together, centred in the pill. The glyph
+                // says how it went: a tick in the accent for done, in amber
+                // for a safe fallback, and a rose cross for what failed.
+                let tone = Tone::of(text);
+                let tint = tone.tint(self.hue, c.is_pale());
+                let wide = c.measure(text, 13., 1).min(190.);
+                let left = 250. - (wide + 24.) / 2.;
+                // It lands with a little spring, and its light settles.
+                let pop = self.notice_pop.x;
+                let s = 0.72 + 0.28 * pop;
+                c.glow(
+                    left + 9.,
+                    18.,
+                    13.,
+                    11.,
+                    tint,
+                    (0.2 * pop.clamp(0., 1.) * self.tint).min(0.5),
+                );
+                c.stretch(left + 9., 18., s, s, || {
+                    c.glyph(
+                        if tone == Tone::Trouble {
+                            Glyph::Close
+                        } else {
+                            Glyph::Check
+                        },
+                        left,
+                        9.,
+                        18.,
+                        tint,
+                    )
+                });
+                c.text(
+                    text,
+                    left + 24. + 3. * (1. - pop.min(1.)),
+                    17.,
+                    wide + 2.,
+                    13.,
+                    1,
+                    WHITE,
+                )
+            }
+            State::Glance => {
+                c.rounded_image(&ART, 139., 6., 24., 24., 6., true);
+                c.text(TRACKS[self.track].0, 173., 17., 122., 13., 1, WHITE);
+                bars(c, 316., 18., 9, 4., 17., self.phase)
+            }
+            State::Active => self.active(c),
+            State::Expanded => {
+                // Bodies first, so the cover's glow sits under the strips.
+                for (tab, share) in self.bodies() {
+                    let slide = (tab as f32 - self.indicator.x) * 16.;
+                    c.fade(share, || c.local(slide, 0., 1., || self.body(c, tab)))
+                }
+                self.chrome(c)
+            }
+        }
+    }
+    fn active(&self, c: &Canvas) {
+        if self.recording {
+            self.active_recording(c);
+            return;
+        }
+        let t = self.phase / 6.;
+        let group = self.layers.iter().filter(|l| l.0 == State::Active);
+        let total: f32 = group.clone().map(|l| l.3).sum();
+        let live = self.animate && !self.reduced;
+        let mut face = avatar::Expression::default();
+        if live {
+            for &(_, mood, _, weight) in group.clone() {
+                face.add(mood, weight / total.max(f32::EPSILON));
+            }
+        } else {
+            face = self.mood.into();
+        }
+        c.avatar(
+            74.,
+            6.,
+            52.,
+            face,
+            if live { t } else { 0.7 },
+            if live { self.level() } else { 0.6 },
+            self.morph.v,
+            self.avatar_hue.unwrap_or(self.hue),
+        );
+        for &(_, m, _, a) in group {
+            let label = match m {
+                Mood::Idle => "Ready",
+                Mood::Listening => "Listening",
+                Mood::Speaking => "Speaking",
+                Mood::Searching => "Searching web",
+                Mood::Thinking => "Thinking",
+            };
+            c.fade(a / total.max(f32::EPSILON), || {
+                c.text(label, 130., 16., 137., 13., 1, WHITE)
+            });
+        }
+        // The timer keeps its right edge. Its digits are all one width, so
+        // none of them moves as it counts.
+        let seconds = self.elapsed as u32;
+        c.text_right(&clock(seconds), 263., 16., 64., 12., 2, LIGHT);
+        c.local(130., 41., 1., || {
+            c.visualizer(
+                self.voice,
+                t,
+                self.level(),
+                self.hue,
+                &self.bands,
+                &self.peaks,
+            );
+            if self.mood == Mood::Searching || self.mood == Mood::Thinking {
+                c.horizon(t, self.mood, self.hue)
+            }
+        });
+        self.dismiss(c);
+        self.primary(c, Glyph::Check, self.hue, INK)
+    }
+    /// The quiet `×` beside the primary: its tile lifts and its rim
+    /// brightens under the pointer, and it dips while held.
+    fn dismiss(&self, c: &Canvas) {
+        let hot = self.hover.amount(Control::Close);
+        self.button(c, Control::Close, (335., 15., 34., 34.), 8., || {
+            c.fill(335., 15., 34., 34., 8., WHITE, 0.08);
+            c.ring(335., 15., 34., 34., 8., WHITE, 0.07 + 0.11 * hot, c.px);
+            c.fill(343., 15., 18., c.px, 0., WHITE, 0.2 * hot);
+            c.glyph(Glyph::Close, 343., 23., 18., mix(LIGHT, WHITE, hot))
+        })
+    }
+    /// The pearl primary of the Active notch: `glyph` in `ink`, which turns
+    /// to `lit` under the pointer, on a tile that glows in `glow` and gives
+    /// a little when it is pressed.
+    fn primary(&self, c: &Canvas, glyph: Glyph, glow: u32, lit: u32) {
+        let hot = self.hover.amount(Control::Accept);
+        let held = self.press.amount(Control::Accept);
+        let s = 1. - 0.06 * held;
+        c.stretch(403., 32., s, s, || {
+            c.glow(
+                403.,
+                34.,
+                27.,
+                24.,
+                glow,
+                (0.32 * hot * self.tint).min(0.75),
+            );
+            // It stands a little proud of the notch until it is pressed in.
+            c.fill(386., 16.5, 34., 34., 8., 0, 0.3 * (1. - held));
+            c.linear(
+                386.,
+                15.,
+                34.,
+                34.,
+                8.,
+                false,
+                &[(0., 0xffffff, 1.), (1., PEARL, 1.)],
+            );
+            c.fill(386., 15., 34., 34., 8., 0xffffff, hot);
+            c.fill(386., 15., 34., 34., 8., 0x8a8a96, 0.22 * held);
+            c.glyph(glyph, 393., 22., 20., mix(INK, lit, hot.max(held)))
+        })
+    }
+    /// Active Notch recording state: a breathing crimson jewel in a recessed
+    /// well, the elapsed clock on its own right edge, what is being written,
+    /// and the Cancel (`×`) and pearl Stop (`■`) keys.
+    fn active_recording(&self, c: &Canvas) {
+        let saving = self.recording_saving;
+        let live = self.animate && !self.reduced && !saving;
+        // One slow breath, and a ring that leaves the jewel on each beat.
+        let (breath, ripple) = if live {
+            let beat = self.phase * 0.75;
+            (0.5 + 0.5 * beat.sin(), (beat / TAU + 0.25).rem_euclid(1.))
+        } else {
+            (0.8, 1.)
+        };
+        let (jx, jy) = (98., 32.);
+        // The well: darker than the notch, shaded under its upper lip and
+        // lit along its lower one.
+        c.disc(jx, jy, 20., 20., 0x050506, 1.);
+        c.disc_radial(
+            jx,
+            jy,
+            20.,
+            20.,
+            (jx, jy - 20.),
+            (26., 22.),
+            &[(0., 0, 0.5), (1., 0, 0.)],
+            // A shadow keeps its black on a pale sheet: there, a breath.
+            if c.is_pale() { 0.22 } else { 1. },
+        );
+        c.circle_linear(
+            jx,
+            jy,
+            19.5,
+            19.5,
+            (jx, jy - 20.),
+            (jx, jy + 20.),
+            &[(0., WHITE, 0.05), (0.6, WHITE, 0.1), (1., WHITE, 0.2)],
+            c.px,
+        );
+        let strength = if saving { 0.45 } else { 1. };
+        c.glow(
+            jx,
+            jy,
+            17. + 3. * breath,
+            17. + 3. * breath,
+            CRIMSON,
+            (0.3 + 0.24 * breath) * strength,
+        );
+        if ripple < 1. {
+            let r = 6.5 + 10. * ripple;
+            c.circle(jx, jy, r, r, CRIMSON, 0.5 * (1. - ripple).powi(2), 1.2)
+        }
+        c.disc(
+            jx,
+            jy,
+            7.6 + 0.9 * breath,
+            7.6 + 0.9 * breath,
+            CRIMSON,
+            0.3 * strength,
+        );
+        // The jewel itself: lit from the upper left, deep at its foot.
+        c.disc_radial(
+            jx,
+            jy,
+            5.4,
+            5.4,
+            (jx - 1.6, jy - 1.9),
+            (7.4, 7.4),
+            &[(0., 0xff97a0, 1.), (0.42, CRIMSON, 1.), (1., 0xb21f35, 1.)],
+            0.55 + 0.45 * strength,
+        );
+        c.dot(jx - 1.7, jy - 2., 1.2, 0xffffff, 0.62 * strength);
+
+        let title = if saving {
+            "Saving clip…"
+        } else {
+            "Recording"
+        };
+        c.text(title, 130., 22., 130., 13.5, 1, WHITE);
+        // The clock keeps its right edge, in digits of one width.
+        let seconds = self.elapsed as u32;
+        c.text_right(&clock(seconds), 263., 22., 64., 13., 2, WHITE);
+        // What it is, and the format it is written in as a tag.
+        let what = if saving {
+            "Finalizing"
+        } else {
+            "Screen capture"
+        };
+        let wide = c.measure(what, 11., 0).min(110.);
+        c.text(what, 130., 43., wide + 2., 11., 0, DIM);
+        let tag = "H.264 MP4";
+        let tw = c.measure(tag, 9., 2) + 11.;
+        let tx = 130. + wide + 8.;
+        c.fill(tx, 35.5, tw, 15., 4.5, WHITE, 0.06);
+        c.ring(tx, 35.5, tw, 15., 4.5, WHITE, 0.14, c.px);
+        c.text_center(tag, tx, 43., tw, 9., 2, LIGHT);
+
+        self.dismiss(c);
+        self.primary(c, Glyph::Stop, CRIMSON, 0xd3283e)
+    }
+    /// Tab bar, quick controls and the shelf strip. Shared by every tab.
+    fn chrome(&self, c: &Canvas) {
+        let at = self.indicator.x;
+        for (i, (title, icon, x, width)) in TABS.into_iter().enumerate() {
+            c.wash(x, 13., width, 27., 6., self.heat(Control::Tab(i)));
+            // The label lights up as the indicator arrives under it.
+            let tint = mix(DIM, WHITE, 1. - (at - i as f32).abs().min(1.));
+            c.glyph(icon, x + 10., 19., 15., tint);
+            c.text(title, x + 31., 26., width - 32., 12., 1, tint)
+        }
+        self.button(c, Control::Close, (425., 10., 32., 32.), 6., || {
+            c.glyph(Glyph::Close, 433., 18., 16., DIM)
+        });
+        c.fill(44., 46., 412., c.px, 0., WHITE, 0.11);
+        // The indicator stretches while it travels and firms up on arrival.
+        let stretch = (self.indicator.v.abs() * 2.4).min(18.);
+        let width = 56. + at.min(1.) * 6. + (at - 1.).max(0.) * 19. + stretch;
+        let left = 49. + at.min(1.) * 74. + (at - 1.).max(0.) * 80. - stretch / 2.;
+        c.glow(
+            left + width / 2.,
+            45.,
+            width * 0.62,
+            6.5,
+            self.hue,
+            (0.5 * self.tint).min(0.8),
+        );
+        c.fill(left, 44., width, 2., 1., PEARL, 0.96);
+
+        c.well(44., 158., 412., 35., 8.);
+        if self.controls.is_empty() {
+            c.text_center(
+                "Choose quick controls in Settings",
+                44.,
+                175.,
+                412.,
+                12.,
+                0,
+                DIM,
+            )
+        }
+        for (i, (id, label, value)) in self.controls.iter().take(3).enumerate() {
+            let x = 44. + 140. * i as f32;
+            let quick = Control::Quick(i);
+            c.wash(x, 158., 132., 35., 8., self.heat(quick));
+            if i > 0 {
+                c.fill(x - 4., 166., c.px, 19., 0., WHITE, 0.15)
+            }
+            match (*id, self.shown(i)) {
+                (0..=2 | 12, _) if value == "On" || value == "Off" => {
+                    c.text(label, x + 11., 175., 81., 12., 1, WHITE);
+                    c.switch(
+                        x + 88.,
+                        166.,
+                        self.switches[i].x,
+                        self.hover.target == Some(quick),
+                        self.pressed == Some(quick),
+                    )
+                }
+                (9 | 3, Some(_)) => {
+                    // The track thickens and grows a knob under the pointer.
+                    let k = Control::Level(i);
+                    let hot = self.hover.amount(k).max(self.press.amount(k));
+                    let v = self.levels[i].x.clamp(0., 1.);
+                    let thick = 3. + 2. * hot;
+                    let (tx, ty) = (x + 29., 175.5 - thick / 2.);
+                    c.glyph(
+                        if *id == 9 { Glyph::Volume } else { Glyph::Sun },
+                        x + 6.,
+                        167.,
+                        16.,
+                        mix(LIGHT, WHITE, hot),
+                    );
+                    c.fill(tx, ty, 55., thick, thick / 2., WHITE, 0.16);
+                    c.fill(tx, ty, (55. * v).max(thick), thick, thick / 2., PEARL, 1.);
+                    c.glow(
+                        tx + 55. * v,
+                        175.5,
+                        11.,
+                        9.,
+                        self.hue,
+                        0.6 * hot * self.tint,
+                    );
+                    c.dot(tx + 55. * v, 175.5, 4.4 * hot, 0xffffff, 1.);
+                    c.text(
+                        &format!("{}%", (v * 100.).round()),
+                        x + 92.,
+                        175.,
+                        40.,
+                        11.,
+                        2,
+                        WHITE,
+                    )
+                }
+                (9 | 3, None) => {
+                    c.glyph(
+                        if *id == 9 { Glyph::Volume } else { Glyph::Sun },
+                        x + 6.,
+                        167.,
+                        16.,
+                        LIGHT,
+                    );
+                    c.text(value, x + 29., 175., 100., 11., 2, WHITE)
+                }
+                // An action has nothing to report: its glyph and name.
+                _ if value.is_empty() => {
+                    let wide = c.measure(label, 11.5, 1).min(92.);
+                    let left = x + (132. - wide - 22.) / 2.;
+                    c.glyph(action_glyph(*id), left, 167., 16., LIGHT);
+                    c.text(label, left + 22., 175., wide + 2., 11.5, 1, WHITE)
+                }
+                // A device name fills the cell on its own.
+                (7 | 8, _) => {
+                    c.glyph(Glyph::Volume, x + 8., 167., 16., LIGHT);
+                    c.text(value, x + 30., 175., 96., 11.5, 1, WHITE)
+                }
+                _ => c.text_center(&format!("{label} · {value}"), x, 175., 132., 11.5, 1, WHITE),
+            }
+        }
+        // A file held over the notch lights the strip as the pointer does.
+        let over = if self.dropping { 1. } else { 0. };
+        let shelf = self.hover.amount(Control::Shelf).max(over);
+        c.fill(44., 199., 412., 30., 8., 0x060607, 1.);
+        c.wash(
+            44.,
+            199.,
+            412.,
+            30.,
+            8.,
+            self.heat(Control::Shelf).max(over),
+        );
+        c.dashed(
+            44.,
+            199.,
+            412.,
+            30.,
+            8.,
+            WHITE,
+            0.24 + 0.22 * shelf,
+            self.march,
+        );
+        c.glyph(Glyph::FolderOpen, 58., 205., 17., mix(LIGHT, WHITE, shelf));
+        c.text("File Shelf", 83., 213.5, 130., 12., 1, WHITE);
+        let hint = if self.dropping {
+            "Drop to add"
+        } else {
+            "Drop files here"
+        };
+        c.text_right(hint, 300., 213.5, 144., 12., 0, mix(DIM, WHITE, over))
+    }
+    /// The Shelf: a grid of what was captured or dropped, or with nothing
+    /// on it the prompt to drop something.
+    fn shelf(&self, c: &Canvas) {
+        if self.shelf.is_empty() {
+            c.lit_well(222., 54., 56., 14., self.hue);
+            c.glyph(Glyph::FolderOpen, 235., 67., 30., WHITE);
+            c.text_center("File Shelf", 44., 125., 412., 15., 1, WHITE);
+            let prompt = if self.dropping {
+                "Drop to add it to the Shelf"
+            } else {
+                "Drop files here, or capture a region"
+            };
+            return c.text_center(prompt, 44., 142., 412., 12., 0, DIM);
+        }
+        for (i, item) in self.shelf.iter().take(SHELF).enumerate() {
+            let (x, cell_y, w, h) = Self::cell(i);
+            let k = Control::Item(i);
+            let hot = self.hover.amount(k);
+            // A cell under the pointer rises a little off the shelf.
+            let y = cell_y - 1.5 * hot;
+            if hot > 0. {
+                c.glow(x + w / 2., cell_y + h - 1., w * 0.44, 6., 0, 0.55 * hot)
+            }
+            self.button(c, k, (x, y, w, h), 7., || {
+                let pictured = item.thumb.is_some();
+                match &item.thumb {
+                    // A picture keeps its own colours on any sheet, and what
+                    // is written over it stays pale.
+                    Some(img) => c.inked(false, || {
+                        c.rounded_image(img, x, y, w, h, 7., false);
+                        // A deep scrim rises from the foot, so the tag has
+                        // dark ground under it even on a white page.
+                        c.linear(
+                            x,
+                            y + h * 0.3,
+                            w,
+                            h * 0.7,
+                            7.,
+                            false,
+                            &[
+                                (0., 0, 0.),
+                                (0.34, 0x040406, 0.34),
+                                (0.68, 0x040406, 0.78),
+                                (1., 0x040406, 0.93),
+                            ],
+                        );
+                        c.text(item.tag, x + 9., y + h - 10., w - 18., 9.5, 1, 0xffffff)
+                    }),
+                    None => {
+                        c.fill(x, y, w, h, 7., WHITE, 0.045 + 0.02 * hot);
+                        c.glyph(item.glyph, x + 8., y + 7., 15., LIGHT);
+                        c.text(&item.title, x + 28., y + 15., w - 34., 11., 0, WHITE);
+                        // The title leads. Its kind is the quieter line.
+                        c.text(
+                            item.tag,
+                            x + 9.,
+                            y + h - 10.,
+                            w - 18.,
+                            9.5,
+                            1,
+                            mix(DIM, LIGHT, 0.35 + 0.65 * hot),
+                        )
+                    }
+                }
+                if !item.detail.is_empty() {
+                    // A clip's length, in a dark badge of its own.
+                    c.inked(false, || {
+                        let bw = c.measure(&item.detail, 9., 2) + 19.;
+                        let (bx, by) = (x + w - bw - 5., y + h - 18.);
+                        c.fill(bx, by, bw, 13., 4., 0x050507, 0.82);
+                        c.ring(bx, by, bw, 13., 4., WHITE, 0.2, c.px);
+                        c.dot(bx + 6.5, by + 6.5, 2., CRIMSON, 1.);
+                        c.text(&item.detail, bx + 12., by + 6.5, bw - 12., 9., 2, 0xffffff)
+                    })
+                }
+                c.ring(
+                    x,
+                    y,
+                    w,
+                    h,
+                    7.,
+                    WHITE,
+                    if pictured { 0.16 } else { 0.1 } + 0.24 * hot,
+                    c.px,
+                );
+                // Its upper edge catches the light as it rises.
+                c.fade(hot, || c.rim(x + 7., y, w - 14.))
+            })
+        }
+    }
+    fn body(&self, c: &Canvas, tab: usize) {
+        let (title, artist) = TRACKS[self.track];
+        if tab == 0 {
+            c.glow(115., 101., 120., 100., *ART_ACCENT, 0.33);
+            c.shadow(46., 53., 96., 96., 15., 8.);
+            c.rounded_image(&ART, 46., 53., 96., 96., 15., true);
+            c.text(title, 161., 65., 220., 19., 1, WHITE);
+            c.text(artist, 161., 85., 210., 13., 0, DIM);
+            bars(c, 425., 72., 7, 4., 20., self.phase);
+            // The scrub bar thickens under the pointer and its knob swells
+            // again while it is held.
+            let held = self.press.amount(Control::Scrub);
+            let hot = self.hover.amount(Control::Scrub).max(held);
+            let thick = 4. + 2. * hot;
+            let (x, y) = (161. + 292. * self.progress.clamp(0., 1.), 106. - thick / 2.);
+            c.fill(161., y, 292., thick, thick / 2., WHITE, 0.15);
+            c.linear(
+                161.,
+                y,
+                (x - 161.).max(thick),
+                thick,
+                thick / 2.,
+                true,
+                &[(0., self.hue, 1.), (1., WHITE, 1.)],
+            );
+            c.glow(x, 106., 14. + 5. * hot, 11. + 4. * hot, LIGHT, 0.73);
+            c.dot(x, 106., 3.4 + 2.6 * hot + 1.3 * held, WHITE, 1.);
+            c.text(
+                &clock((self.progress * LENGTH) as u32),
+                161.,
+                132.,
+                56.,
+                11.,
+                2,
+                mix(DIM, WHITE, held),
+            );
+            c.text_right(&clock(LENGTH as u32), 397., 132., 56., 11., 2, DIM);
+            for (i, (glyph, inset, size)) in [
+                (Glyph::Prev, 7., 20.),
+                (
+                    if self.playing {
+                        Glyph::Pause
+                    } else {
+                        Glyph::Play
+                    },
+                    4.,
+                    26.,
+                ),
+                (Glyph::Next, 7., 20.),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = 249. + i as f32 * 41.;
+                self.button(c, Control::Media(i), (x, 115., 34., 34.), 8., || {
+                    c.glyph(glyph, x + inset, 115. + inset, size, WHITE)
+                })
+            }
+        } else if tab == 1 {
+            self.shelf(c)
+        } else {
+            let wide = self.drawer.is_empty();
+            for (i, (t, short, g)) in [
+                ("Start dictation", "Dictate", Glyph::Mic),
+                ("Open Search", "Search", Glyph::Search),
+                ("Now playing", "Playing", Glyph::Play),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = 67. + 34. * i as f32;
+                let k = Control::Command(i);
+                let width = if wide { 412. } else { 132. };
+                self.button(c, k, (44., y - 16., width, 32.), 8., || {
+                    c.lit_well(50., y - 12., 24., 7., self.hue);
+                    c.glyph(g, 55., y - 7., 14., WHITE);
+                    if !wide {
+                        return c.text(short, 85., y, 86., 13., 1, WHITE);
+                    }
+                    c.text(t, 85., y, width - 70., 14., 1, WHITE);
+                    // The chevron leans toward where the row leads.
+                    c.glyph(
+                        Glyph::Right,
+                        width + 15. + 3. * self.hover.amount(k),
+                        y - 8.,
+                        16.,
+                        DIM,
+                    )
+                })
+            }
+            for (j, (id, name, value)) in self.drawer.iter().take(DRAWER).enumerate() {
+                let (x, y) = Self::tile(j);
+                let k = Control::Quick(3 + j);
+                self.button(c, k, (x, y, 132., 32.), 8., || {
+                    c.fill(x, y, 132., 32., 8., WHITE, 0.045);
+                    c.ring(x, y, 132., 32., 8., WHITE, 0.07, c.px);
+                    if value.is_empty() {
+                        // An action: its glyph and name, nothing to report.
+                        c.glyph(action_glyph(*id), x + 9., y + 8., 16., LIGHT);
+                        return c.text(name, x + 31., y + 16., 96., 12., 1, WHITE);
+                    }
+                    let value = match (*id, value.as_str()) {
+                        (12, "On") => "Muted",
+                        (12, "Off") => "Live",
+                        (_, v) => v,
+                    };
+                    let width = c.measure(value, 11.5, 1).min(70.);
+                    c.text(name, x + 10., y + 16., 116. - width, 12., 1, WHITE);
+                    let lit = matches!(value, "On" | "Muted");
+                    c.text_right(
+                        value,
+                        x + 122. - width - 2.,
+                        y + 16.,
+                        width + 2.,
+                        11.5,
+                        1,
+                        if lit { self.hue } else { LIGHT },
+                    )
+                })
+            }
+        }
+    }
+}
+/// The glyph of a control that acts and reports nothing.
+fn action_glyph(id: usize) -> Glyph {
+    match id {
+        13 => Glyph::Play,
+        14 => Glyph::Shield,
+        15 => Glyph::Display,
+        _ => Glyph::Sliders,
+    }
+}
+fn clock(seconds: u32) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+fn bars(c: &Canvas, x: f32, y: f32, count: usize, step: f32, h: f32, phase: f32) {
+    let rects: Vec<_> = (0..count)
+        .map(|i| {
+            let t = i as f32;
+            let a = (t * 0.22 + phase).sin().abs() * (t * 0.58 - phase).cos().abs();
+            let height = 3. + (h - 3.) * a.sqrt();
+            (x + t * step, y - height / 2., 2.5, height)
+        })
+        .collect();
+    c.bars(
+        &rects,
+        1.25,
+        (x, y - h / 2.),
+        (x, y + h / 2.),
+        &[(0., PEARL, 1.), (0.48, LIGHT, 1.), (1., DIM, 1.)],
+        1.,
+    )
+}
+// Original miniature cover, rendered once in linear bands with ridged silhouettes.
+static ART_ACCENT: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| ART.accent());
+static ART: std::sync::LazyLock<Image> = std::sync::LazyLock::new(|| {
+    let mut pixels = Vec::with_capacity(256 * 256 * 4);
+    for j in 0..256 {
+        for i in 0..256 {
+            let (x, y) = (i as f32 / 256., j as f32 / 256.);
+            let dist = ((x - 0.59).powi(2) + (y - 0.43).powi(2)).sqrt();
+            let a = (-dist * 4.).exp();
+            let mut rgb = [
+                78. + 160. * y + 184. * a,
+                43. + 55. * y + 160. * a,
+                153. + 33. * a - 76. * y,
+            ];
+            if dist < 0.162 {
+                rgb = [255., 240. - 85. * y, 210. - 157. * y]
+            }
+            for k in 0..6 {
+                let f = k as f32;
+                let hill = 0.48
+                    + f * 0.085
+                    + (x * 5. + f * 0.86).sin() * 0.1
+                    + (x * 18. + f * 1.9).sin() * 0.034
+                    + (x * 66. + f).cos() * 0.009
+                    + (x * 194.).sin() * 0.004;
+                if y > hill {
+                    let b = (y - hill) * 98.;
+                    rgb = [
+                        181. - 33. * f - b,
+                        80. - 13. * f - b * 0.5,
+                        135. - 15. * f - b * 0.67,
+                    ]
+                }
+            }
+            let grain = ((i * 97 + j * 37 + i * j * 17) % 13) as f32 - 6.;
+            pixels.extend([
+                (rgb[2] + grain) as u8,
+                (rgb[1] + grain) as u8,
+                (rgb[0] + grain) as u8,
+                255,
+            ])
+        }
+    }
+    Image {
+        pixels,
+        width: 256,
+        height: 256,
+    }
+});
+#[test]
+fn shoulders() {
+    let i = Island::default();
+    assert!(i.hit(309., 1.));
+    assert!(!i.hit(309., 11.));
+    assert!(!i.hit(305., 23.));
+}
+#[test]
+fn controls_follow_state() {
+    use Control::*;
+    let mut island = Island {
+        state: State::Expanded,
+        controls: vec![Default::default(); 3],
+        ..Default::default()
+    };
+    island.update(1., true);
+    for (x, y, k) in [
+        (60., 26., Tab(0)),
+        (215., 26., Tab(2)),
+        (441., 26., Close),
+        (267., 130., Media(0)),
+        (307., 135., Media(1)),
+        (349., 135., Media(2)),
+        (120., 173., Quick(0)),
+        (232., 173., Quick(1)),
+        (360., 173., Quick(2)),
+    ] {
+        assert_eq!(island.control(x, y), Some(k))
+    }
+    island.playback(0);
+    assert_eq!(island.track, 2);
+    island.playback(2);
+    assert_eq!(island.track, 0);
+    island.playback(1);
+    assert!(!island.playing);
+    island.tab = 1;
+    assert_eq!(island.control(307., 135.), None);
+    island.state = State::Active;
+    island.update(1., true);
+    assert_eq!(island.control(351., 32.), Some(Close));
+    assert_eq!(island.control(403., 32.), Some(Accept))
+}
+
+#[test]
+fn uninterrupted_morph_and_peek() {
+    let mut island = Island::default();
+    island.hover.target = Some(Control::Expand);
+    for _ in 0..120 {
+        island.update(0.01, false);
+    }
+    assert!((island.size.0.x - 124.).abs() < 0.01);
+    for state in [State::Expanded, State::Active, State::Rest, State::Glance] {
+        island.state = state;
+        for _ in 0..10 {
+            island.update(0.01, false);
+            assert!((island.layers.iter().map(|l| l.3).sum::<f32>() - 1.).abs() < 0.001);
+            assert!(island.layers.iter().any(|l| l.3 > 0.2));
+        }
+    }
+}
+#[test]
+fn acoustic_envelope() {
+    let mut i = Island {
+        state: State::Active,
+        energy: Some(0.),
+        ..Default::default()
+    };
+    i.update(1., true);
+    assert!(i.bands.iter().all(|b| *b < 0.06));
+    i.energy = Some(1.);
+    i.update(0.01, false);
+    assert!(i.bands.iter().all(|b| *b < 0.25));
+    for _ in 0..25 {
+        i.update(0.01, false);
+    }
+    assert!(i.bands.iter().any(|b| *b > 0.5));
+    i.energy = Some(0.);
+    i.update(0.01, false);
+    assert!(i.bands.iter().any(|b| *b > 0.44));
+    for _ in 0..150 {
+        i.update(0.01, false);
+    }
+    assert!(i.bands.iter().all(|b| *b < 0.06));
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use NotchStyle::*;
+    /// Each resting style has its own shape and target, opens on hover the
+    /// same way and offers the same controls once expanded.
+    #[test]
+    fn resting_styles() {
+        for (style, size, float) in [
+            (HardwareNotch, (112., 24.), 0.),
+            (FloatingPill, (112., 24.), 1.),
+            (MinimalHairline, (64., 5.), 1.),
+        ] {
+            let mut i = Island {
+                style,
+                ..Default::default()
+            };
+            assert!(!i.update(1., true));
+            assert_eq!((i.size.0.x, i.size.1.x, i.float.x), (size.0, size.1, float));
+            assert_eq!(i.control(250., 3.), Some(Control::Expand));
+            assert_eq!(i.control(250., 40.), None);
+            let (b, start, path) = i.figure(size.0, size.1, 0.);
+            // Attached shoulders reach past the body at the screen edge.
+            // A floating notch starts below the edge with round corners.
+            assert_eq!(start.1, 6. * float);
+            assert_eq!(start.0 < 250. - size.0 / 2., float == 0.);
+            assert!(b <= size.1 / 2. + 1. && matches!(path[0], Line(..)));
+
+            i.hover.target = Some(Control::Expand);
+            for _ in 0..150 {
+                assert!(i.update(0.01, false))
+            }
+            assert!((i.size.0.x - 124.).abs() < 0.01 && (i.size.1.x - 24.).abs() < 0.01);
+            i.peek = false;
+            i.update(1., true);
+            assert_eq!((i.size.0.x, i.size.1.x), size);
+
+            i.state = State::Expanded;
+            i.update(1., true);
+            let top = 6. * float;
+            assert_eq!(i.control(60., 26. + top), Some(Control::Tab(0)));
+            assert_eq!(i.control(441., 26. + top), Some(Control::Close));
+            assert!(i.hit(250., 243. + top) && !i.hit(250., 245. + top))
+        }
+        // A hairline keeps a target a hand can find, and no more.
+        let mut i = Island {
+            style: MinimalHairline,
+            ..Default::default()
+        };
+        i.update(1., true);
+        assert!(i.hit(250., 12.) && i.hit(284., 0.));
+        assert!(!i.hit(250., 17.) && !i.hit(290., 8.))
+    }
+    /// Changing the style mid-flight never tears the outline or drops content.
+    #[test]
+    fn style_change_cross_fades() {
+        for state in STATES {
+            for (from, to) in [
+                (HardwareNotch, FloatingPill),
+                (FloatingPill, MinimalHairline),
+                (MinimalHairline, HardwareNotch),
+            ] {
+                let mut i = Island {
+                    style: from,
+                    state,
+                    ..Default::default()
+                };
+                i.update(1., true);
+                i.style = to;
+                // Change state on the way, as a click during the change would.
+                let mut last = i.float.x;
+                let rising = to != HardwareNotch;
+                for frame in 0..600 {
+                    if frame == 6 {
+                        i.state = STATES[(state as usize + 1) % 4]
+                    }
+                    let moving = i.update(1. / 120., false);
+                    assert!((0. ..=1.).contains(&i.float.x));
+                    assert!(if rising {
+                        i.float.x >= last
+                    } else {
+                        i.float.x <= last
+                    });
+                    last = i.float.x;
+                    let (w, h) = (i.size.0.x, i.size.1.x);
+                    assert!(w > 40. && h > 4.);
+                    for d in [0., 13.] {
+                        let (b, start, path) = i.figure(w, h, d);
+                        let (Line(right, _), Curve(.., corner), Line(_, side)) =
+                            (path[0], path[1], path[2])
+                        else {
+                            panic!()
+                        };
+                        assert!(start.0 < right && corner <= side + 0.001 && b > 0.)
+                    }
+                    assert!((i.layers.iter().map(|l| l.3).sum::<f32>() - 1.).abs() < 0.001);
+                    if !moving && i.state != State::Active && i.state != State::Glance {
+                        break;
+                    }
+                    assert!(frame < 599 || matches!(i.state, State::Active | State::Glance))
+                }
+                assert_eq!(i.float.x, if rising { 1. } else { 0. })
+            }
+        }
+    }
+    #[test]
+    fn tab_bodies_share_one_chrome() {
+        let mut i = Island {
+            state: State::Expanded,
+            ..Default::default()
+        };
+        i.update(1., true);
+        assert_eq!(i.bodies(), vec![(0, 1.)]);
+        i.tab = 2;
+        let (mut most, mut frames) = (0, 0);
+        while i.update(1. / 120., false) {
+            let b = i.bodies();
+            assert!((b.iter().map(|b| b.1).sum::<f32>() - 1.).abs() < 0.001);
+            if frames == 10 {
+                // Reverse mid-fade. The first tab picks up where it left off.
+                i.tab = 0
+            }
+            most = most.max(b.len());
+            frames += 1;
+            assert!(frames < 600)
+        }
+        assert_eq!(most, 2);
+        assert_eq!(i.bodies(), vec![(0, 1.)]);
+        assert_eq!(i.indicator.x, 0.)
+    }
+    /// The quick strip takes the first three notch placements and the
+    /// Controls tab lays the drawer out as tiles beside the commands.
+    #[test]
+    fn placements_fill_strip_and_drawer() {
+        use Control::*;
+        let cell = |id: usize, name: &str, value: &str| (id, name.to_string(), value.to_string());
+        let mut i = Island {
+            state: State::Expanded,
+            tab: 2,
+            controls: vec![
+                cell(9, "Volume", "40%"),
+                cell(7, "Output device", "Speakers"),
+                cell(12, "Mic mute", "Off"),
+                // A fourth placement has no cell on the strip.
+                cell(13, "Media", ""),
+            ],
+            ..Default::default()
+        };
+        i.update(1., true);
+        // With no drawer the commands run the full width.
+        assert_eq!(i.control(400., 67.), Some(Command(0)));
+        assert_eq!(i.control(232., 173.), Some(Quick(1)));
+        assert_eq!(i.control(360., 173.), Some(Quick(2)));
+        assert_eq!(i.quick(2).unwrap().0, 12);
+        assert!(i.quick(3).is_none());
+        // The microphone switch follows its state like the other switches.
+        assert_eq!(i.switches[2].x, 0.);
+        i.controls[2].2 = "On".into();
+        i.update(1., true);
+        assert_eq!(i.switches[2].x, 1.);
+
+        i.drawer = (0..8)
+            .map(|n| cell(n, "Control", if n % 2 == 0 { "On" } else { "" }))
+            .collect();
+        assert_eq!(i.control(100., 67.), Some(Command(0)));
+        assert_eq!(i.control(100., 135.), Some(Command(2)));
+        // Six tiles in two columns. The seventh and eighth have no room.
+        for j in 0..DRAWER {
+            let (x, y) = Island::tile(j);
+            assert_eq!(i.control(x + 66., y + 16.), Some(Quick(3 + j)));
+            assert_eq!(i.quick(3 + j).unwrap().0, j);
+            assert!(x >= 184. && x + 132. <= 456. && y + 32. <= 153.)
+        }
+        assert!(i.quick(3 + DRAWER).is_none());
+        assert_eq!(i.control(180., 67.), None);
+        // Tiles belong to the Controls tab only.
+        i.tab = 1;
+        assert_eq!(i.control(250., 67.), None);
+        // Every placement draws on every material without a fault.
+        let (r, bounds) = headless(500, 266).unwrap();
+        i.tab = 2;
+        i.update(1., true);
+        let mut cache = None;
+        for material in Material::ALL {
+            let p = Palette::of(
+                Look {
+                    material: *material,
+                    ..Default::default()
+                },
+                true,
+            );
+            r.frame(&mut cache, bounds, 1., |c| i.draw(c, p)).unwrap();
+            assert!(cache.as_ref().unwrap().has_ink(452., 244.), "{material:?}")
+        }
+        let (x, y, w, h) = i.outline().bounds();
+        assert!((w - 452.).abs() < 24. && (h - 244.).abs() < 1. && x < 30. && y == 0.)
+    }
+    /// The Shelf tab lays its items out four across and two down, each a
+    /// control of its own, and with nothing on it asks for a drop.
+    #[test]
+    fn shelf_grid_and_notice() {
+        use Control::*;
+        let item = |id: u64, tag: &'static str, thumb: bool| ShelfItem {
+            id,
+            tag,
+            title: format!("Item {id}"),
+            thumb: thumb.then(|| {
+                std::sync::Arc::new(Image {
+                    width: 4,
+                    height: 2,
+                    pixels: [40, 120, 200, 255].repeat(8),
+                })
+            }),
+            glyph: Glyph::File,
+            // Every other pictured cell carries a clip's length.
+            detail: if thumb && id.is_multiple_of(4) {
+                "0:14".into()
+            } else {
+                String::new()
+            },
+        };
+        let mut i = Island {
+            state: State::Expanded,
+            tab: 1,
+            ..Default::default()
+        };
+        i.update(1., true);
+        let (r, bounds) = headless(500, 266).unwrap();
+        let p = Palette::of(Look::default(), false);
+        let ink = |i: &Island| {
+            let mut cache = None;
+            r.frame(&mut cache, bounds, 1., |c| i.draw(c, p)).unwrap();
+            cache.unwrap().has_ink(452., 244.)
+        };
+        // Empty: no cell answers, and the prompt still draws.
+        assert_eq!(i.control(90., 75.), None);
+        assert!(ink(&i));
+        // Ten items: eight cells, in reading order, inside the body.
+        i.shelf = (0..10)
+            .map(|n| item(n, ["Shot", "OCR", "File"][n as usize % 3], n % 2 == 0))
+            .collect();
+        for n in 0..SHELF {
+            let (x, y, w, h) = Island::cell(n);
+            assert!(x >= 44. && x + w <= 456.5 && y >= 51. && y + h <= 153.);
+            assert_eq!(i.control(x + w / 2., y + h / 2.), Some(Item(n)));
+            assert_eq!(i.control(x + 1., y + 1.), Some(Item(n)));
+            if n % 4 != 3 {
+                // The gap between two cells belongs to neither.
+                assert_eq!(i.control(x + w + 3., y + h / 2.), None);
+            }
+        }
+        assert_eq!(Island::cell(4).1, Island::cell(0).1 + 54.);
+        assert!(ink(&i));
+        // Three items: the fourth cell is empty space.
+        i.shelf.truncate(3);
+        let (x, y, w, h) = Island::cell(3);
+        assert_eq!(i.control(x + w / 2., y + h / 2.), None);
+        // Cells belong to the Shelf tab; the strip under them to every tab.
+        i.tab = 0;
+        let (x, y, ..) = Island::cell(0);
+        assert_ne!(i.control(x + 20., y + 20.), Some(Item(0)));
+        assert_eq!(i.control(250., 214.), Some(Shelf));
+        // A file held over the notch keeps the strip's dashes moving.
+        i.tab = 1;
+        i.update(1., true);
+        assert!(!i.update(0.01, false));
+        i.dropping = true;
+        assert!(i.update(0.01, false));
+        assert!(ink(&i));
+        i.dropping = false;
+
+        // A notice holds the glance pill still; a track keeps it pulsing.
+        let mut g = Island {
+            state: State::Glance,
+            notice: Some("Copied text · 61 chars".into()),
+            ..Default::default()
+        };
+        g.update(1., true);
+        assert!(!g.update(0.01, false));
+        assert!(ink(&g));
+        g.notice = None;
+        assert!(g.update(0.01, false));
+    }
+    #[test]
+    fn scrub_and_level_follow_the_pointer() {
+        use Control::*;
+        let mut i = Island {
+            state: State::Expanded,
+            controls: vec![
+                (9, "Volume".into(), "40%".into()),
+                (2, "Dark Mode".into(), "On".into()),
+                (3, "Brightness".into(), "70%".into()),
+            ],
+            ..Default::default()
+        };
+        i.update(1., true);
+        assert_eq!(i.control(200., 105.), Some(Scrub));
+        assert_eq!(i.control(94., 175.), Some(Level(0)));
+        assert_eq!(i.control(52., 175.), Some(Quick(0)));
+        assert_eq!(i.control(244., 175.), Some(Quick(1)));
+        assert_eq!(i.control(374., 175.), Some(Level(2)));
+        assert_eq!(
+            (i.levels[0].x, i.levels[2].x, i.switches[1].x),
+            (0.4, 0.7, 1.)
+        );
+
+        i.pressed = Some(Scrub);
+        assert!(i.drag(161. + 146.));
+        assert_eq!(i.progress, 0.5);
+        i.drag(900.);
+        assert_eq!(i.progress, 1.);
+        i.drag(-50.);
+        assert_eq!(i.progress, 0.);
+
+        i.pressed = Some(Level(0));
+        assert!(i.drag(73. + 55. * 0.8));
+        i.update(0.01, false);
+        // A held slider follows the pointer with no lag.
+        assert!((i.levels[0].x - 0.8).abs() < 0.001);
+        assert_eq!(i.release(), Some((9, "80%".into())));
+        i.pressed = None;
+        i.update(0.01, false);
+        assert!(i.level.is_some());
+        // The dragged level stays until the system reports its own.
+        i.controls[0].2 = "80%".into();
+        i.update(0.01, false);
+        assert!(i.level.is_none() && (i.levels[0].x - 0.8).abs() < 0.001);
+        i.pressed = Some(Tab(1));
+        assert!(!i.drag(300.))
+    }
+
+    #[test]
+    fn real_spectrum_drives_bands_directly() {
+        let mut i = Island {
+            state: State::Active,
+            mood: Mood::Listening,
+            spectrum: Some([0.; 28]),
+            energy: Some(0.),
+            ..Default::default()
+        };
+        i.update(0.1, true);
+        assert!(i.bands.iter().all(|&b| b == 0.));
+        assert_eq!(i.level(), 0.);
+
+        let mut spec = [0.; 28];
+        spec[14] = 0.92;
+        i.spectrum = Some(spec);
+        i.energy = Some(0.65);
+        i.update(0.1, true);
+        assert!((i.bands[14] - 0.92).abs() < 0.001);
+        assert!(i.bands[0] == 0. && i.bands[27] == 0.);
+        assert!((i.level() - 0.65).abs() < 0.001);
+
+        i.mood = Mood::Speaking;
+        i.energy = Some(0.42);
+        i.update(0.1, true);
+        assert!((i.level() - 0.42).abs() < 0.001);
+        assert!((i.bands[14] - 0.92).abs() < 0.001);
+    }
+
+    #[test]
+    fn recording_notch_and_live_dictation_strip_render_cleanly() {
+        let (r, bounds) = headless(500, 266).unwrap();
+        let p = Palette::of(
+            Look {
+                material: Material::PitchObsidian,
+                ..Default::default()
+            },
+            false,
+        );
+
+        // Recording Active Notch state
+        let mut rec = Island {
+            state: State::Active,
+            recording: true,
+            elapsed: 14.0,
+            ..Default::default()
+        };
+        rec.update(1., true);
+        assert_eq!(rec.control(351., 32.), Some(Control::Close));
+        assert_eq!(rec.control(403., 32.), Some(Control::Accept));
+        let mut cache = None;
+        r.frame(&mut cache, bounds, 1., |c| rec.draw(c, p)).unwrap();
+        assert!(cache.as_ref().unwrap().has_ink(372., 64.));
+
+        // Live Dictation Preview Strip beneath Active Notch
+        let lp = LivePreview {
+            label: "Live dictation".into(),
+            text: "Ship the Sable desktop Phase 2C recorder".into(),
+            interim: "and annotation editor".into(),
+            style: "Clean".into(),
+            streaming: true,
+        };
+        assert_eq!(lp.word_count(), 10);
+        assert_eq!(lp.header(), "Live dictation · 10 words");
+        assert!(wrap_preview(&lp.combined(), 24, 4).len() >= 2);
+
+        let mut voice = Island {
+            state: State::Active,
+            mood: Mood::Listening,
+            live_preview: Some(lp),
+            elapsed: 4.0,
+            ..Default::default()
+        };
+        voice.update(1., true);
+        assert_eq!(voice.preview_reveal.x, 1.);
+        let mut cache2 = None;
+        r.frame(&mut cache2, bounds, 1., |c| voice.draw(c, p))
+            .unwrap();
+        assert!(cache2.as_ref().unwrap().has_ink(372., 180.));
+
+        // Clearing preview fades cleanly back to 0.
+        voice.live_preview = None;
+        voice.update(1., true);
+        assert_eq!(voice.preview_reveal.x, 0.);
+    }
+}
+/// Stills of the states a craft pass looks at, on a dark and a pale
+/// material. Set `OBSIDIAN_STILLS` to a folder and run
+/// `cargo test -p island --release -- --ignored craft_stills`.
+#[test]
+#[ignore]
+fn craft_stills() {
+    let Some(dir) = std::env::var_os("OBSIDIAN_STILLS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let (r, _) = headless(500, 266).unwrap();
+    let picture = |tone: [u8; 3]| {
+        std::sync::Arc::new(Image {
+            width: 4,
+            height: 2,
+            pixels: [tone[0], tone[1], tone[2], 255].repeat(8),
+        })
+    };
+    let item = |id: u64, tag: &'static str, thumb: Option<[u8; 3]>, detail: &str| ShelfItem {
+        id,
+        tag,
+        title: format!("Sable {id}"),
+        thumb: thumb.map(picture),
+        glyph: Glyph::File,
+        detail: detail.into(),
+    };
+    let strip = |text: &str, style: &str| LivePreview {
+        label: "Live dictation".into(),
+        text: text.into(),
+        interim: String::new(),
+        style: style.into(),
+        streaming: true,
+    };
+    let long = "Ship the out-of-process screen recorder and annotation editor cleanly with \
+                zero idle overhead";
+    let mut growing = Island {
+        state: State::Active,
+        live_preview: Some(strip("Ship the recorder", "Clean")),
+        ..Default::default()
+    };
+    growing.update(1., true);
+    growing.live_preview = Some(strip(long, "Clean"));
+    // Part of the way to its new height: the card grows, it does not jump.
+    for _ in 0..5 {
+        growing.update(1. / 60., false);
+    }
+    let notice = |text: &str| Island {
+        state: State::Glance,
+        notice: Some(text.into()),
+        ..Default::default()
+    };
+    let mut hovered = Island {
+        state: State::Expanded,
+        tab: 1,
+        shelf: vec![
+            item(1, "Shot", Some([255, 255, 255]), ""),
+            item(2, "Note", None, ""),
+            item(3, "Clip", Some([250, 250, 250]), "0:14"),
+            item(4, "Clip", Some([90, 40, 60]), "1:02"),
+            item(5, "OCR", None, ""),
+        ],
+        ..Default::default()
+    };
+    hovered.hover.target = Some(Control::Item(0));
+    let mut cells: Vec<(&str, Island)> = vec![
+        (
+            "Recording",
+            Island {
+                state: State::Active,
+                recording: true,
+                elapsed: 74.,
+                ..Default::default()
+            },
+        ),
+        (
+            "Saving",
+            Island {
+                state: State::Active,
+                recording: true,
+                recording_saving: true,
+                elapsed: 75.,
+                ..Default::default()
+            },
+        ),
+        (
+            "Strip, one line",
+            Island {
+                state: State::Active,
+                live_preview: Some(strip("Deploy release notes", "Concise")),
+                elapsed: 8.,
+                energy: Some(0.6),
+                ..Default::default()
+            },
+        ),
+        (
+            "Strip, three lines",
+            Island {
+                state: State::Active,
+                live_preview: Some(strip(long, "Clean")),
+                elapsed: 8.,
+                energy: Some(0.6),
+                ..Default::default()
+            },
+        ),
+        ("Shelf, first cell hovered", hovered),
+        ("Done", notice("Saved to Shelf")),
+        ("Fallback", notice("Copied · elevated app")),
+        ("Trouble", notice("Recording could not be saved")),
+    ];
+    for (_, island) in &mut cells {
+        island.update(1., true);
+    }
+    cells.insert(4, ("Strip, growing", growing));
+    for (name, material) in [
+        ("pitch", Material::PitchObsidian),
+        ("glass", Material::LiquidGlass),
+        ("light", Material::LightLiquidGlass),
+    ] {
+        let p = Palette::of(
+            Look {
+                material,
+                ..Default::default()
+            },
+            true,
+        );
+        r.png(
+            &dir.join(format!("island_{name}.png")),
+            1540,
+            290 * 3,
+            |c| {
+                // A desktop with something on it, so glass has ground to
+                // show through.
+                c.linear(
+                    0.,
+                    0.,
+                    1540.,
+                    870.,
+                    0.,
+                    true,
+                    &[(0., 0x141a3c, 1.), (0.5, 0x3a2a78, 1.), (1., 0xd8d2ea, 1.)],
+                );
+                for (i, (label, island)) in cells.iter().enumerate() {
+                    let (x, y) = (10. + 510. * (i % 3) as f32, 290. * (i / 3) as f32);
+                    c.text(label, x + 8., y + 280., 300., 11., 1, 0xffffff);
+                    c.local(x, y, 1., || island.draw(c, p))
+                }
+            },
+        )
+        .unwrap()
+    }
+}
+/// Frame cost per state on the CPU surface. Run with
+/// `cargo test -p island --release -- --ignored --nocapture bench`.
+#[test]
+#[ignore]
+fn bench() {
+    let (r, bounds) = headless(500, 266).unwrap();
+    let p = Palette::of(Look::default(), false);
+    for (state, mood, voice) in [
+        (State::Rest, Mood::Idle, VoiceVisual::Aurora),
+        (State::Glance, Mood::Idle, VoiceVisual::Aurora),
+        (State::Active, Mood::Listening, VoiceVisual::Aurora),
+        (State::Active, Mood::Speaking, VoiceVisual::Halftone),
+        (State::Active, Mood::Listening, VoiceVisual::StudioBars),
+        (State::Active, Mood::Thinking, VoiceVisual::Aurora),
+        (State::Active, Mood::Searching, VoiceVisual::Aurora),
+        (State::Expanded, Mood::Idle, VoiceVisual::Aurora),
+    ] {
+        let mut island = Island {
+            state,
+            mood,
+            voice,
+            energy: Some(0.8),
+            controls: vec![
+                (2, "Dark Mode".into(), "On".into()),
+                (9, "Volume".into(), "68%".into()),
+                (11, "Ethernet".into(), "2.5 Gbps".into()),
+            ],
+            ..Default::default()
+        };
+        island.update(1., true);
+        let mut cache = None;
+        let mut times = vec![];
+        for _ in 0..200 {
+            island.update(1. / 165., false);
+            let t = std::time::Instant::now();
+            r.frame(&mut cache, bounds, 1., |c| island.draw(c, p))
+                .unwrap();
+            times.push(t.elapsed().as_secs_f64() * 1000.);
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "{state:?} {mood:?} {voice:?}: p50 {:.3} p95 {:.3} ms",
+            times[100], times[190]
+        );
+    }
+}

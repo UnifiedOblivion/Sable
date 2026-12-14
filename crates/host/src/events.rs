@@ -1,0 +1,1522 @@
+use super::*;
+use island::Control;
+use launcher::Hit;
+use menu::Action;
+use native::*;
+use search::Kind;
+impl App {
+    /// Set the state of the Notch the handlers speak of. One Notch at a
+    /// time listens or stands open: the others go back to rest, and keep a
+    /// glance if that is what they show.
+    pub fn island_state(&mut self, state: State) {
+        let at = self.notch_at;
+        if matches!(state, State::Active | State::Expanded) {
+            for (s, screen) in self.screens.iter_mut().enumerate() {
+                if let Some((surface, island)) = screen.notch.as_mut().filter(|_| s != at) {
+                    if matches!(island.state, State::Active | State::Expanded) {
+                        island.hover.target = None;
+                        island.state = State::Rest;
+                        surface.dirty = true
+                    }
+                }
+            }
+        }
+        let island = self.island_mut();
+        island.hover.target = None;
+        island.state = state;
+        self.screens[at].notch_surface_mut().dirty = true;
+        // Behind a full-screen app the Notch comes out to act, and steps
+        // back when it rests again.
+        for s in self.all_notches() {
+            let _ = self.reveal(s);
+        }
+        if state == State::Expanded {
+            // A Shelf that has just come into view wants its pictures.
+            self.shelf_thumbs()
+        } else if !self.bar.shelf.cells.is_empty() {
+            // And one that has closed gives them up when the shell is idle.
+            self.trim_at = Some(now() + 3.)
+        }
+    }
+    /// Speak of the Notch on the display whose Dock was just used, where
+    /// that display has one.
+    pub fn aim_notch(&mut self) {
+        let s = self.dock_at;
+        if self.screens[s].notch.is_some()
+            && self.screens[s].connected
+            && self.screens[s].notch_wanted
+        {
+            self.notch_at = s
+        }
+    }
+    pub fn open_hub(&mut self) {
+        self.aim_notch();
+        self.island_mut().tab = 0;
+        self.island_state(State::Expanded)
+    }
+    pub fn voice(&mut self, m: avatar::Mood) {
+        self.voice_start = now();
+        self.meter = None;
+        let island = self.island_mut();
+        island.mood = m;
+        island.elapsed = 0.;
+        self.island_state(State::Active)
+    }
+    pub fn pin_changed(&mut self) {
+        self.ui.dirty = true;
+        self.bar.persist();
+        self.bar.queue_icons();
+        self.sync_items();
+        self.sync_icons(false);
+    }
+    /// Put an app or a folder of the catalog on the Dock at `at`.
+    pub fn pin_app(&mut self, id: &str, at: usize) -> bool {
+        let app = self.bar.inventory.apps.iter().find(|a| a.id == id);
+        let folder = app.is_some_and(|a| a.source == "Folder");
+        let path = app
+            .filter(|a| matches!(a.source, "Dock" | "Folder"))
+            .map(|a| std::path::PathBuf::from(&a.icon));
+        let mut item = storage::DockItem::app(id, path);
+        if folder {
+            item.kind = ItemKind::Folder
+        }
+        self.bar.pins.insert(at, item)
+    }
+    fn toggle_pin(&mut self, id: String) {
+        if self.bar.pins.remove(&id) {
+            self.bar.status = "Removed from Dock".into()
+        } else if self.pin_app(&id, usize::MAX) {
+            self.bar.status = "Pinned to Dock".into()
+        } else {
+            self.bar.status = format!("Dock full · {} items", storage::MAX_PINS);
+            return;
+        }
+        self.pin_changed()
+    }
+    /// Add a built-in shortcut or widget at `at`, or take it off the Dock
+    /// if it is already there.
+    pub fn toggle_item(&mut self, id: &str, at: usize) {
+        let changed = self.bar.pins.remove(id)
+            || storage::DockItem::built_in(id).is_some_and(|item| self.bar.pins.insert(at, item));
+        if changed {
+            self.pin_changed()
+        }
+    }
+    pub fn add_spacer(&mut self, style: SpacerStyle, at: usize) {
+        let spacer = self.bar.pins.new_spacer(style);
+        if self.bar.pins.insert(at, spacer) {
+            self.pin_changed()
+        }
+    }
+    /// Open Search to pick an app or a folder for the Dock, on the display
+    /// the request came from. The item goes to slot `at`.
+    pub fn add_app(&mut self, at: usize) -> Result<()> {
+        self.dismiss_popup();
+        self.bar.enter_pin_mode(at);
+        if self.visible {
+            // Already open: the same bar turns to picking, where it is.
+            self.place_search(self.search_home());
+            self.search.dirty = true;
+            return self.rest(SEARCH);
+        }
+        self.rest(SEARCH)?;
+        self.open(false)
+    }
+    fn drop_files(&mut self, (x, files): (i32, Vec<std::path::PathBuf>)) {
+        self.dismiss_popup();
+        let scale = self.scale(DOCK);
+        let dock = self.dock_mut();
+        dock.drop_x = None;
+        dock.drop_on = None;
+        let mut at = dock.insertion(x as f32 / scale);
+        self.mark_docks();
+        let mut changed = false;
+        for path in files {
+            if self.bar.pins.0.len() >= storage::MAX_PINS {
+                break;
+            }
+            let Some(app) = discovery::dropped(&path) else {
+                continue;
+            };
+            let mut item = storage::DockItem::app(app.id.clone(), Some(path));
+            if app.source == "Folder" {
+                item.kind = ItemKind::Folder
+            }
+            if !self.bar.pins.insert(at, item) {
+                continue;
+            }
+            if !self.bar.inventory.apps.iter().any(|a| a.id == app.id) {
+                self.bar.inventory.apps.push(app);
+            }
+            at += 1;
+            changed = true;
+        }
+        if changed {
+            self.pin_changed();
+            self.refresh_windows();
+            self.scan()
+        }
+    }
+    fn app_action(&mut self, a: &discovery::Application, action: Action, args: &str) -> bool {
+        let ok = match action {
+            Action::New => a.invoke(true, args),
+            Action::Admin => a.elevate(args),
+            Action::Quit => a.close_windows() > 0,
+            Action::Location => a.reveal(),
+            Action::Primary => a.invoke(false, args),
+            _ => false,
+        };
+        if !ok {
+            self.bar.status = if action == Action::Location {
+                "No file location available"
+            } else {
+                "Unable to complete this action"
+            }
+            .into();
+        }
+        ok
+    }
+    pub fn dock_app(&mut self, i: usize, action: Action) -> Result<()> {
+        let Some(tile) = self.dock().apps.get(i.wrapping_sub(dock::SUITE)) else {
+            return Ok(());
+        };
+        let (id, kind) = (tile.id.clone(), tile.kind);
+        match kind {
+            ItemKind::Spacer => return Ok(()),
+            ItemKind::Shortcut | ItemKind::Widget => return self.item_click(&id),
+            ItemKind::App | ItemKind::Folder => {}
+        }
+        if action == Action::Pin {
+            self.toggle_pin(id);
+            return Ok(());
+        }
+        let app = self.bar.inventory.apps.iter().find(|a| a.id == id).cloned();
+        if let Some(a) = app {
+            if self.app_action(&a, action, "") {
+                if matches!(action, Action::Primary | Action::New | Action::Admin) {
+                    if let Some(i) = self.bar.inventory.apps.iter().position(|v| v.id == a.id) {
+                        self.bar
+                            .search
+                            .record(i as u32, "", (search::timestamp() / 86400) as u32);
+                        self.bar.persist();
+                        self.bar.home();
+                        self.search.dirty = true
+                    }
+                }
+                return Ok(());
+            }
+        } else {
+            self.bar.status = "Pinned item unavailable".into()
+        }
+        self.search_on = Some(self.dock_at);
+        self.rest(SEARCH)?;
+        self.open(false)
+    }
+    pub fn suite(&mut self, i: usize) -> Result<()> {
+        // What a Dock opens, opens on that Dock's display.
+        self.search_on = Some(self.dock_at);
+        match i {
+            0 => {
+                self.aim_notch();
+                self.toggle_voice_click(voice::pipeline::Mode::Dictate)
+            }
+            1 => self.capture(0)?,
+            2 => self.open(false)?,
+            3 => return self.show_settings(),
+            _ => self.open_hub(),
+        }
+        Ok(())
+    }
+    fn copy_result(&mut self, text: &str, paste: bool, stay: bool) -> Result<()> {
+        if copy(self.search.hwnd(), text).is_err() {
+            self.bar.status = "Clipboard busy. Try again.".into();
+            return Ok(());
+        }
+        if stay {
+            self.bar.status = "Copied".into();
+            return Ok(());
+        }
+        self.close(true, paste)
+    }
+    /// Enter while picking for the Dock: add the selected app or folder at
+    /// the slot asked for, and stay open for the next one.
+    fn pin_selected(&mut self, at: usize) {
+        let Some(app) = self.bar.selected().and_then(|e| self.bar.app(e)) else {
+            return;
+        };
+        let id = app.id.clone();
+        if self.bar.pins.position(&id).is_some() {
+            self.bar.status = "Already on the Dock".into()
+        } else if self.pin_app(&id, at) {
+            // The next one goes in after it.
+            self.bar.pinning = Some(at.saturating_add(1));
+            self.pin_changed();
+            self.bar.status = "Added to Dock".into()
+        } else {
+            self.bar.status = format!("Dock full · {} items", storage::MAX_PINS)
+        }
+    }
+    fn invoke(&mut self, action: Action) -> Result<()> {
+        use Action::*;
+        self.search.dirty = true;
+        self.bar.dismiss_menu();
+        self.bar.status.clear();
+        if action == Preferences {
+            return self.show_settings();
+        }
+        if let Some(at) = self.bar.pinning {
+            if action == Primary {
+                self.pin_selected(at)
+            }
+            return Ok(());
+        }
+        if action == Alias {
+            if self.bar.selected().is_some() && self.bar.answer.is_none() {
+                self.bar.aliasing = true;
+                self.bar.argument = Some(String::new())
+            }
+            return Ok(());
+        }
+        if self.bar.aliasing {
+            if let (Some(id), Some(text)) = (self.bar.search.enter(), self.bar.argument.as_deref())
+            {
+                self.bar.search.alias(id, text);
+                self.bar.persist()
+            }
+            self.bar.set("");
+            return Ok(());
+        }
+        if let Some(a) = &self.bar.answer {
+            let text = if let Some(n) = a.rgb {
+                launcher::colors(n)[match action {
+                    Hex => 0,
+                    Hsl => 2,
+                    _ => 1,
+                }]
+                .clone()
+            } else {
+                match action {
+                    Expression => self.bar.query.clone(),
+                    Equation => format!("{} = {}", self.bar.query, a.text),
+                    _ => a.text.to_string(),
+                }
+            };
+            return self.copy_result(&text, action == Paste, !matches!(action, Primary | Paste));
+        }
+        let Some(e) = self.bar.selected() else {
+            return Ok(());
+        };
+        if let Some(id) = self.bar.artifact(e).map(|a| a.id) {
+            return self.invoke_artifact(id, action);
+        }
+        let app = self.bar.app(e).cloned();
+        if matches!(action, Name | Path) {
+            let text = if action == Name {
+                e.title.to_string()
+            } else {
+                app.map_or_else(|| e.target.to_string(), |a| a.target)
+            };
+            return self.copy_result(&text, false, true);
+        }
+        if let Some(a) = app {
+            if action == Pin {
+                self.toggle_pin(a.id);
+                return Ok(());
+            }
+            let args = self.bar.argument.clone().unwrap_or_default();
+            if !self.app_action(&a, action, &args) {
+                return Ok(());
+            }
+            if matches!(action, New | Primary | Admin) {
+                self.bar.remember()
+            }
+            return self.close(false, false);
+        }
+        if e.kind == Kind::Command {
+            match e.target.as_ref() {
+                "uuid" => return self.copy_result(&search::invoke_uuid(), false, false),
+                "dictate" => {
+                    self.bar.remember();
+                    self.close(true, false)?;
+                    self.toggle_voice_click(voice::pipeline::Mode::Dictate);
+                    return Ok(());
+                }
+                "ask" => {
+                    self.bar.remember();
+                    self.close(true, false)?;
+                    self.toggle_voice_click(voice::pipeline::Mode::Ask {
+                        web_search: self.bar.prefs.voice_web_search,
+                    });
+                    return Ok(());
+                }
+                "voiceweb" => {
+                    self.bar.remember();
+                    self.close(true, false)?;
+                    self.toggle_voice_click(voice::pipeline::Mode::Ask { web_search: true });
+                    return Ok(());
+                }
+                "web" => {
+                    // The row under the results searches for what was typed.
+                    // The command found by name asks for a term first.
+                    if self.bar.argument.is_none() && !self.bar.web_row {
+                        self.bar.argument = Some(String::new());
+                        return Ok(());
+                    }
+                    let term = self
+                        .bar
+                        .argument
+                        .as_deref()
+                        .unwrap_or(&self.bar.query)
+                        .trim();
+                    if term.is_empty() {
+                        self.bar.status = "Enter a search term".into();
+                        return Ok(());
+                    }
+                    let encoded = term
+                        .bytes()
+                        .map(|b| format!("%{b:02X}"))
+                        .collect::<String>();
+                    if !launch(&format!("https://www.bing.com/search?q={encoded}"), "") {
+                        self.bar.status = "Browser unavailable".into();
+                        return Ok(());
+                    }
+                    self.voice(avatar::Mood::Searching);
+                    self.bar.remember();
+                    return self.close(false, false);
+                }
+                "hub" => self.island_state(State::Expanded),
+                target @ ("capture" | "screen" | "ocr") => {
+                    let mode = match target {
+                        "capture" => 0,
+                        "screen" => 1,
+                        _ => 2,
+                    };
+                    // The app that was in front is in front again before
+                    // the screen is frozen.
+                    self.bar.remember();
+                    self.close(true, false)?;
+                    return self.capture(mode);
+                }
+                "record" => {
+                    self.bar.remember();
+                    self.close(true, false)?;
+                    return self.record_screen();
+                }
+                "recordregion" => {
+                    self.bar.remember();
+                    self.close(true, false)?;
+                    return self.capture(3);
+                }
+                _ => {
+                    return Ok(());
+                }
+            }
+            self.bar.remember();
+            return self.close(true, false);
+        }
+        if let Some(i) =
+            launcher::control(e).filter(|_| action == Primary && self.bar.primary() != "Open")
+        {
+            let level = matches!(i, 3 | 9);
+            if level && self.bar.argument.is_none() {
+                self.bar.argument = Some(String::new());
+                return Ok(());
+            }
+            let value = self.bar.argument.clone().unwrap_or_default();
+            if level
+                && !value
+                    .trim()
+                    .trim_end_matches('%')
+                    .parse::<u32>()
+                    .is_ok_and(|v| v <= 100)
+            {
+                self.bar.status = "Enter a level from 0 to 100".into();
+                return Ok(());
+            }
+            if !self.bar.writable {
+                return Ok(());
+            }
+            self.change_control(i, value);
+            return Ok(());
+        }
+        if !launch(&e.target, "") {
+            self.bar.status = "Unable to open on this PC".into();
+            return Ok(());
+        }
+        self.bar.remember();
+        self.close(false, false)
+    }
+    /// Carry out an action on the capture selected in Search.
+    fn invoke_artifact(&mut self, id: u64, action: Action) -> Result<()> {
+        use Action::*;
+        match action {
+            Name | Path => {
+                let text = self.bar.shelf.get(id).map(|a| match (action, &a.file) {
+                    (Path, Some(file)) => file.display().to_string(),
+                    _ => a.title.to_string(),
+                });
+                return self.copy_result(&text.unwrap_or_default(), false, true);
+            }
+            Alias | Paste | New | Admin | Pin | Settings => return Ok(()),
+            // Deleting leaves Search open, on what is left.
+            Delete => return self.shelf_action(id, action),
+            _ => {}
+        }
+        self.shelf_action(id, action)?;
+        // Opened, copied, pinned or shown: the app that was in front gets
+        // the focus back, ready for a paste. Opening Editor/Explorer keeps focus.
+        self.close(!matches!(action, Primary | Location | Annotate), false)
+    }
+    fn preview(&mut self) -> Result<()> {
+        self.bar.dismiss_menu();
+        self.bar.preview = !self.bar.preview;
+        self.place_search(self.search_home());
+        self.rest(SEARCH)?;
+
+        Ok(())
+    }
+    fn tab(&mut self) -> Result<()> {
+        if self.bar.aliasing {
+            self.bar.aliasing = false;
+            self.bar.argument = None
+        } else if self
+            .bar
+            .selected()
+            .is_some_and(|e| matches!(e.kind, Kind::Settings | Kind::Toggle))
+            && self.bar.answer.is_none()
+        {
+            return self.invoke(Action::Settings);
+        } else if self.bar.argument.take().is_none() {
+            self.bar.argument = Some(String::new())
+        }
+        Ok(())
+    }
+    pub(crate) fn key(&mut self, v: u16) -> Result<()> {
+        self.search.dirty = true;
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        let key = VIRTUAL_KEY(v);
+        // Picking for the Dock: type, move, Enter to add, Esc to close.
+        // Nothing opens, copies or takes an argument.
+        if self.bar.pinning.is_some()
+            && !(matches!(
+                key,
+                VK_ESCAPE
+                    | VK_UP
+                    | VK_DOWN
+                    | VK_BACK
+                    | VK_LEFT
+                    | VK_RIGHT
+                    | VK_HOME
+                    | VK_END
+                    | VK_DELETE
+            ) || (key == VK_RETURN && !ctrl)
+                || (key == VK_A && ctrl && !shift))
+        {
+            return Ok(());
+        }
+        match key {
+            VK_OEM_COMMA if ctrl => return self.show_settings(),
+            VK_A if ctrl && !shift && self.bar.argument.is_none() => {
+                self.bar.select_all = true;
+                self.bar.reset_blink()
+            }
+            VK_LEFT | VK_RIGHT | VK_HOME | VK_END if self.bar.argument.is_none() => {
+                let b = &mut self.bar;
+                let to = match key {
+                    VK_HOME => 0,
+                    VK_END => usize::MAX,
+                    VK_LEFT if b.select_all => 0,
+                    VK_RIGHT if b.select_all => usize::MAX,
+                    VK_LEFT => b.cursor.saturating_sub(1),
+                    _ => b.cursor + 1,
+                };
+                b.move_cursor(to)
+            }
+            VK_DELETE if self.bar.argument.is_none() => self.bar.edit(None, false),
+            VK_P if ctrl => self.preview()?,
+            VK_C if ctrl => {
+                let action = match (self.bar.answer.as_ref().map(|a| a.rgb.is_some()), shift) {
+                    (Some(true), true) => Action::Hsl,
+                    (Some(true), false) => Action::Hex,
+                    (Some(false), true) => Action::Equation,
+                    (Some(false), false) => Action::Expression,
+                    (None, true) => Action::Path,
+                    (None, false) => Action::Name,
+                };
+                return self.invoke(action);
+            }
+            VK_A if ctrl && shift => return self.invoke(Action::Alias),
+            VK_ESCAPE => {
+                if self.bar.menu.is_some() {
+                    self.bar.dismiss_menu();
+                    return Ok(());
+                }
+                self.bar.aliasing = false;
+                if self.bar.argument.take().is_none() {
+                    return self.close(true, false);
+                }
+            }
+            VK_UP | VK_DOWN => {
+                let dir = if key == VK_UP { -1 } else { 1 };
+                if let Some(m) = &mut self.bar.menu {
+                    m.navigate(dir)
+                } else if self.bar.argument.is_none()
+                    && self.bar.answer.is_none()
+                    && !self.bar.search.hits.is_empty()
+                {
+                    let i = (self.bar.search.index() as isize + dir)
+                        .rem_euclid(self.bar.search.hits.len() as isize);
+                    self.bar.select(i as usize);
+                }
+            }
+            VK_RETURN => {
+                let a = if ctrl {
+                    if self.bar.answer.is_some() {
+                        Action::Paste
+                    } else if self.bar.selected().and_then(|e| self.bar.app(e)).is_some() {
+                        Action::New
+                    } else {
+                        Action::Settings
+                    }
+                } else {
+                    self.bar.action()
+                };
+                return self.invoke(a);
+            }
+            VK_TAB => {
+                self.bar.dismiss_menu();
+                return self.tab();
+            }
+            VK_K if ctrl => {
+                if self.bar.menu.is_none() {
+                    self.bar.show_menu(None)
+                } else {
+                    self.bar.dismiss_menu()
+                }
+            }
+            VK_BACK => {
+                if let Some(a) = &mut self.bar.argument {
+                    a.pop();
+                } else {
+                    self.bar.edit(None, true)
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn bar_click(&mut self, hit: Hit) -> Result<()> {
+        match hit {
+            Hit::Input => {
+                self.bar.argument = None;
+                self.bar.aliasing = false;
+            }
+            Hit::Esc => return self.key(VK_ESCAPE.0),
+            Hit::Row(i) | Hit::Toggle(i) => {
+                let old = self.bar.search.index();
+                if old != i || matches!(hit, Hit::Toggle(_)) {
+                    self.bar.aliasing = false;
+                    self.bar.argument = None;
+                    self.bar.select(i);
+                }
+                if old == i || matches!(hit, Hit::Toggle(_)) {
+                    return self.invoke(Action::Primary);
+                }
+            }
+            Hit::Button(a) => return self.invoke(a),
+            Hit::Tab => return self.tab(),
+            Hit::Actions => self.bar.show_menu(None),
+            Hit::Preview => return self.preview(),
+            Hit::Enter | Hit::Answer | Hit::PreviewToggle => return self.invoke(self.bar.action()),
+            Hit::Menu(i) => {
+                if let Some(m) = &self.bar.menu {
+                    return self.invoke(m.rows[i].action);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn island_click(&mut self, k: Control) -> Result<()> {
+        match k {
+            // Held controls. `mouse` follows the pointer and applies on release.
+            Control::Scrub | Control::Level(_) => {}
+            Control::Expand => self.island_state(State::Expanded),
+            Control::Tab(i) => self.island_mut().tab = i,
+            Control::Shelf => self.island_mut().tab = 1,
+            Control::Item(i) => return self.shelf_menu(self.notch_at, i),
+            Control::Close => {
+                if self.recorder.is_active() {
+                    self.stop_recording(false);
+                } else if self.voice_engine.is_active() {
+                    self.cancel_voice();
+                } else {
+                    self.island_state(State::Rest);
+                }
+            }
+            Control::Accept => {
+                if self.recorder.is_active() {
+                    self.stop_recording(true);
+                } else if self.voice_engine.is_recording() {
+                    self.finish_voice();
+                } else if self.voice_engine.is_active() {
+                    self.cancel_voice();
+                } else {
+                    self.island_state(State::Glance);
+                }
+            }
+            Control::Command(2) => self.island_state(State::Glance),
+            Control::Media(i) => self.media(i),
+            Control::Command(i) => {
+                // The Notch opens Search on its own display.
+                self.search_on = Some(self.notch_at);
+                if i == 0 {
+                    self.toggle_voice_click(voice::pipeline::Mode::Dictate)
+                } else {
+                    self.open(false)?
+                }
+            }
+            Control::Quick(i) => {
+                let Some((id, _, _)) = self.island().quick(i) else {
+                    return Ok(());
+                };
+                let id = *id;
+                if matches!(id, 0..=2 | 12) && self.bar.states[id] != "Settings" {
+                    self.change_control(id, String::new());
+                    return Ok(());
+                }
+                use hardware::{Action as Change, MediaKey, Power};
+                match id {
+                    11 => {
+                        launch("ms-settings:network-ethernet", "");
+                        return Ok(());
+                    }
+                    // The device list lives on the Hardware page.
+                    7 => return self.show_settings(),
+                    13 => {
+                        self.quick_action(Change::Media {
+                            key: MediaKey::PlayPause,
+                        });
+                        return Ok(());
+                    }
+                    14 | 15 => {
+                        self.quick_action(Change::Power {
+                            kind: if id == 14 {
+                                Power::Lock
+                            } else {
+                                Power::DisplayOff
+                            },
+                            confirmed: false,
+                        });
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+                self.bar.set(match id {
+                    0 => "wifi",
+                    1 => "bluetooth",
+                    2 => "dark",
+                    3 => "bright",
+                    _ => "volume",
+                });
+                self.search_on = Some(self.notch_at);
+                self.rest(SEARCH)?;
+                self.open(false)?
+            }
+        }
+        // The Shelf may have just come into view.
+        self.shelf_thumbs();
+        Ok(())
+    }
+    fn mouse(&mut self, role: Role, msg: &MSG) -> Result<()> {
+        let id = msg.message;
+        if role != Role::Menu && matches!(id, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
+            self.dismiss_popup()
+        }
+        if role == Role::Search && !self.visible {
+            return Ok(());
+        }
+        if id == WM_MOUSEWHEEL {
+            let notches = (msg.wParam.0 >> 16) as i16 as f32 / 120.;
+            match role {
+                Role::Search => {
+                    self.bar.wheel(notches);
+                    self.bar.hover.target = None;
+                    self.search.dirty = true;
+                }
+                Role::Dock(s) => {
+                    // The wheel over the volume widget turns the volume.
+                    let dock = self.screens[s].dock();
+                    let over = dock
+                        .index()
+                        .and_then(|i| dock.apps.get(i.wrapping_sub(dock::SUITE)));
+                    if over.is_some_and(|t| t.id == dock::VOLUME) {
+                        self.nudge_volume(notches)
+                    }
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        let scale = match role {
+            Role::Notch(s) => self.screens[s].notch_surface().scale,
+            Role::Dock(s) => self.screens[s].dock_surface().scale,
+            Role::Search => self.search.scale,
+            Role::Menu => self.menu.scale,
+        };
+        let x = msg.lParam.0 as i16 as f32 / scale;
+        let y = (msg.lParam.0 >> 16) as i16 as f32 / scale;
+        let leave = id == LEAVE;
+        let down = id == WM_LBUTTONDOWN;
+        let up = id == WM_LBUTTONUP;
+        let right = id == WM_RBUTTONUP;
+        if id == WM_MOUSEMOVE {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: msg.hwnd,
+                ..Default::default()
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut track);
+            }
+        }
+        if down {
+            unsafe {
+                let _ = SetCapture(msg.hwnd);
+            }
+        }
+        if up && unsafe { GetCapture() } == msg.hwnd {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        let mut cursor = IDC_ARROW;
+        let mut dirty = id != WM_MOUSEMOVE;
+        match role {
+            Role::Notch(s) => {
+                let island = self.screens[s].island_mut();
+                let hit = if leave { None } else { island.control(x, y) };
+                dirty |= island.hover.target != hit;
+                island.hover.target = hit;
+                if hit.is_some() {
+                    cursor = IDC_HAND
+                }
+                if down {
+                    island.pressed = hit;
+                    // A Shelf cell held down may be dragged out.
+                    self.bar.shelf.held = match hit {
+                        Some(Control::Item(i)) => Some((s, i, x, y)),
+                        _ => None,
+                    }
+                }
+                // The window has the pointer while the button is down, so
+                // the hold lasts until the button comes up.
+                let held_cell = self.bar.shelf.held.filter(|h| h.0 == s);
+                if up {
+                    self.bar.shelf.held = None
+                }
+                // The scrub bar and level sliders follow the pointer from the
+                // press on, also once it has left the control.
+                dirty |= island.drag(x);
+                let held = if up { island.pressed.take() } else { None };
+                let change = match held {
+                    Some(Control::Level(_)) => island.release(),
+                    _ => None,
+                };
+                self.screens[s].notch_surface_mut().dirty |= dirty;
+                if let Some(Control::Level(_)) = held {
+                    if self.control.is_none() && self.bar.writable {
+                        if let Some((id, value)) = change {
+                            self.change_control(id, value)
+                        }
+                    } else {
+                        // Nothing was applied, so show the real level again.
+                        self.screens[s].island_mut().level = None
+                    }
+                } else if let Some(k) = held.filter(|k| Some(*k) == hit) {
+                    self.island_click(k)?
+                }
+                if let Some(Control::Item(i)) = hit.filter(|_| right) {
+                    self.shelf_menu(s, i)?
+                }
+                if let Some((_, i, px, py)) = held_cell.filter(|_| id == WM_MOUSEMOVE) {
+                    // Past a few pixels it is a drag, and the click is off.
+                    if (x - px).hypot(y - py) > 6. {
+                        self.bar.shelf.held = None;
+                        return self.drag_out(s, i);
+                    }
+                }
+            }
+            Role::Dock(s) => {
+                // This display's Dock alone follows the pointer.
+                let previewing = self
+                    .previews
+                    .tile()
+                    .is_some_and(|key| cockpit::tile_of(key).0 == s);
+                let menu = self.popup.is_some();
+                let dock = self.screens[s].dock_mut();
+                dirty |= dock.hover != Some(x) || dock.down.is_some();
+                if leave && previewing && !menu {
+                    // The pointer went up to the preview. The wave stays
+                    // under the icon until the preview closes.
+                } else if leave || menu {
+                    dock.hover = None
+                } else if down {
+                    dock.start(x, y)
+                } else {
+                    dock.pointer(x, y)
+                }
+                let over = dock.index();
+                let drag = dock.drag;
+                let click = if up { dock.finish(x, y) } else { None };
+                let tile = |n: usize| {
+                    dock.apps
+                        .get(n.wrapping_sub(dock::SUITE))
+                        .map(|t| (t.id.clone(), t.kind))
+                };
+                let under = over.and_then(tile);
+                let clicked = click.and_then(tile);
+                self.screens[s].dock_surface_mut().dirty |= dirty;
+                if over.is_some() && !under.as_ref().is_some_and(|t| t.1 == ItemKind::Spacer) {
+                    cursor = IDC_HAND
+                }
+                self.hover_item(s, under.map(|t| t.0).filter(|_| !leave && !menu))?;
+                if right {
+                    match over {
+                        Some(n) => self.show_popup(n)?,
+                        // The Dock itself: its margins and its clock.
+                        None => self.show_surface_popup(x)?,
+                    }
+                }
+                if up {
+                    if let Some(d) = drag {
+                        if self.bar.pins.reorder(d.from, d.to) {
+                            self.pin_changed()
+                        }
+                    } else if let Some(n) = click {
+                        match clicked {
+                            _ if n < dock::SUITE => self.suite(n)?,
+                            Some((id, ItemKind::Shortcut | ItemKind::Widget)) => {
+                                self.item_click(&id)?
+                            }
+                            Some((_, ItemKind::Spacer)) | None => {}
+                            Some(_) => self.dock_app(
+                                n,
+                                if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+                                    Action::New
+                                } else {
+                                    Action::Primary
+                                },
+                            )?,
+                        }
+                    }
+                }
+            }
+            Role::Search => {
+                let t = self.bar.reveal.x;
+                let s = 0.98 + 0.02 * t;
+                let x = (x - 20. - self.bar.width() / 2. * (1. - s)) / s;
+                let y = (y - 20. + 8. * (1. - t)) / s;
+                if right {
+                    self.bar.dismiss_menu()
+                }
+                let hit = if leave { None } else { self.bar.hit(x, y) };
+                cursor = match hit {
+                    Some(Hit::Input) => IDC_IBEAM,
+                    Some(_) => IDC_HAND,
+                    None => IDC_ARROW,
+                };
+                dirty |= self.bar.hover.target != hit;
+                self.search.dirty |= dirty;
+                self.bar.hover.target = hit;
+                if let Some(m) = &mut self.bar.menu {
+                    m.hover = if let Some(Hit::Menu(k)) = hit {
+                        m.selected = k;
+                        Some(k)
+                    } else {
+                        None
+                    };
+                    if down && hit.is_none() {
+                        self.bar.dismiss_menu()
+                    }
+                }
+                if down {
+                    self.bar.pressed = hit
+                }
+                if right
+                    && self.bar.pinning.is_none()
+                    && matches!(hit, Some(Hit::Row(_) | Hit::Toggle(_) | Hit::Answer))
+                {
+                    self.bar.aliasing = false;
+                    self.bar.argument = None;
+                    if let Some(Hit::Row(k) | Hit::Toggle(k)) = hit {
+                        self.bar.select(k)
+                    }
+                    self.bar.show_menu(Some((x, y)));
+                }
+                if up {
+                    if let Some(k) = self.bar.pressed.take().filter(|k| Some(*k) == hit) {
+                        if k == Hit::Input {
+                            self.bar.click_input(&self.renderer, x)
+                        }
+                        self.bar_click(k)?
+                    }
+                }
+            }
+            Role::Menu => {
+                let Some(m) = &mut self.popup else {
+                    return Ok(());
+                };
+                let previous = m.hover;
+                m.hover = if leave { None } else { m.hit(x, y) };
+                self.menu.dirty |= dirty || m.hover != previous;
+                if let Some(k) = m.hover {
+                    cursor = IDC_HAND;
+                    m.selected = k
+                }
+                if down {
+                    m.pressed = m.hover
+                }
+                if up && m.pressed.take().is_some_and(|k| Some(k) == m.hover) {
+                    self.popup_action()?
+                }
+            }
+        }
+        if !leave {
+            unsafe {
+                let _ = SetCursor(Some(LoadCursorW(None, cursor)?));
+            }
+        }
+        Ok(())
+    }
+    /// A file is being dragged over display `s`'s Dock, or has left it.
+    /// `what` is 0 for gone, 1 for a place among the pins, 2 for the bin.
+    fn drag_over(&mut self, s: usize, what: usize, x: isize) {
+        let bin = self
+            .bar
+            .pins
+            .position(shortcuts::RECYCLE_BIN)
+            .map(|i| dock::SUITE + i);
+        let Some((surface, dock)) = &mut self.screens[s].dock else {
+            return;
+        };
+        dock.drop_x = (what == 1 && dock.apps.len() < storage::MAX_PINS)
+            .then_some((x as i32 - surface.bounds.left) as f32 / surface.scale);
+        dock.drop_on = bin.filter(|_| what == 2);
+        surface.dirty = true
+    }
+    /// Dispatch one of the 9 global shortcut actions (from `WM_HOTKEY` or modifier-only chord).
+    pub fn trigger_hotkey_action(&mut self, action: HotkeyAction) -> Result<()> {
+        self.dismiss_popup();
+        match action {
+            HotkeyAction::CaptureRegion => self.capture(0)?,
+            HotkeyAction::CaptureScreen => self.capture(1)?,
+            HotkeyAction::CaptureOcr => self.capture(2)?,
+            HotkeyAction::RecordRegion => {
+                if self.recorder.is_active() {
+                    self.stop_recording(true);
+                } else {
+                    self.capture(3)?;
+                }
+            }
+            HotkeyAction::RecordScreen => self.record_screen()?,
+            HotkeyAction::Shelf => {
+                capture::overlay::cancel();
+                if self.visible {
+                    self.close(false, false)?;
+                }
+                self.toggle_shelf();
+            }
+            HotkeyAction::Dictate => {
+                let vk = self
+                    .hotkeys
+                    .shortcut(HotkeyAction::Dictate)
+                    .map_or(b'D' as u16, |s| s.vk);
+                self.toggle_voice_hotkey(voice::pipeline::Mode::Dictate, vk);
+            }
+            HotkeyAction::Ask => {
+                let vk = self
+                    .hotkeys
+                    .shortcut(HotkeyAction::Ask)
+                    .map_or(b'A' as u16, |s| s.vk);
+                self.toggle_voice_hotkey(
+                    voice::pipeline::Mode::Ask {
+                        web_search: self.bar.prefs.voice_web_search,
+                    },
+                    vk,
+                );
+            }
+            HotkeyAction::Search => {
+                capture::overlay::cancel();
+                if self.visible {
+                    self.close(true, false)?
+                } else {
+                    self.open(false)?
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_chord_event(&mut self, ev: chord::ChordEvent) -> Result<()> {
+        use chord::ChordEvent::*;
+        match ev {
+            CapturePreview(sc) => {
+                if let Some(action) = self.capturing_hotkey {
+                    self.ui.send(serde_json::json!({
+                        "hotkey_capture": {
+                            "action": action.key_name(),
+                            "keys": sc.format_partial(),
+                            "done": false,
+                            "cancelled": false,
+                            "error": null
+                        }
+                    }));
+                }
+            }
+            CaptureCancelled => {
+                if let Some(action) = self.capturing_hotkey.take() {
+                    self.sync_chord_hook();
+                    self.ui.send(serde_json::json!({
+                        "hotkey_capture": {
+                            "action": action.key_name(),
+                            "keys": "",
+                            "done": false,
+                            "cancelled": true,
+                            "error": null
+                        }
+                    }));
+                }
+            }
+            CaptureDone(sc) => {
+                if let Some(action) = self.capturing_hotkey.take() {
+                    let preview = sc.format_partial();
+                    if !sc.is_valid() {
+                        self.sync_chord_hook();
+                        self.ui.send(serde_json::json!({
+                            "hotkey_capture": {
+                                "action": action.key_name(),
+                                "keys": preview,
+                                "done": true,
+                                "cancelled": false,
+                                "error": "Use a modifier + key, or 2+ modifiers (e.g. Ctrl+Win)"
+                            }
+                        }));
+                    } else if let Some(other) = self.bar.prefs.hotkeys.find_duplicate(action, sc) {
+                        self.sync_chord_hook();
+                        self.ui.send(serde_json::json!({
+                            "hotkey_capture": {
+                                "action": action.key_name(),
+                                "keys": sc.to_string(),
+                                "done": true,
+                                "cancelled": false,
+                                "error": format!("Already used by {}", other.label())
+                            }
+                        }));
+                    } else {
+                        let canonical = sc.to_string();
+                        self.bar.prefs.hotkeys.set(action, canonical.clone());
+                        self.bar.persist();
+                        self.rebind_hotkeys();
+                        self.ui.send(serde_json::json!({
+                            "hotkey_capture": {
+                                "action": action.key_name(),
+                                "keys": canonical,
+                                "done": true,
+                                "cancelled": false,
+                                "error": null
+                            }
+                        }));
+                    }
+                }
+            }
+            Down(action) => match action {
+                HotkeyAction::Dictate => {
+                    self.voice_chord_down(HotkeyAction::Dictate, voice::pipeline::Mode::Dictate);
+                }
+                HotkeyAction::Ask => {
+                    self.voice_chord_down(
+                        HotkeyAction::Ask,
+                        voice::pipeline::Mode::Ask {
+                            web_search: self.bar.prefs.voice_web_search,
+                        },
+                    );
+                }
+                other => {
+                    self.pending_action_chord = Some(other);
+                }
+            },
+            Up(action) => match action {
+                HotkeyAction::Dictate | HotkeyAction::Ask => self.voice_chord_up(action),
+                other if self.pending_action_chord == Some(other) => {
+                    self.pending_action_chord = None;
+                    self.trigger_hotkey_action(other)?;
+                }
+                _ => {}
+            },
+            Abort(action) => {
+                if self.pending_action_chord == Some(action) {
+                    self.pending_action_chord = None;
+                }
+                if matches!(action, HotkeyAction::Dictate | HotkeyAction::Ask) {
+                    self.voice_chord_abort(action);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn events(&mut self) -> AnyResult<()> {
+        unsafe {
+            // Search is never unplugged: it carries what must outlive any
+            // one display's windows.
+            let anchor = self.search.hwnd();
+            let shell = RegisterWindowMessageW(windows::core::w!("SHELLHOOK"));
+            let _ = RegisterShellHookWindow(anchor);
+            let mut tray = Tray::new(anchor, &self.hotkey)?;
+            self.tray_dirty = false;
+            let timer = Process(CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )?);
+            self.cover = fullscreen::Watch::new();
+            self.cover_soon();
+
+            let mut last = now();
+            let mut high = None;
+            loop {
+                let mut windows_changed = false;
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let role = self.role(msg.hwnd);
+                    // The handlers speak of the display the message is for.
+                    match role {
+                        Some(Role::Dock(s)) => self.dock_at = s,
+                        Some(Role::Notch(s)) => self.notch_at = s,
+                        _ => {}
+                    }
+                    match msg.message {
+                        m if m == shell && shell != 0 => {
+                            let code = msg.wParam.0 as u32 & 0x7fff;
+                            let window = matches!(
+                                code,
+                                HSHELL_WINDOWCREATED
+                                    | HSHELL_WINDOWDESTROYED
+                                    | HSHELL_WINDOWACTIVATED
+                            );
+                            if window && !self.owns(msg.lParam.0) {
+                                windows_changed = true
+                            }
+                            // A window arriving, leaving, coming forward or
+                            // changing display can change what covers one.
+                            if window || code == HSHELL_MONITORCHANGED {
+                                self.cover_soon()
+                            }
+                            if code == HSHELL_WINDOWACTIVATED {
+                                self.focus_moved()?
+                            }
+                        }
+                        WM_QUIT => return Ok(()),
+                        WEB_MESSAGE => self.settings_messages()?,
+                        EDITOR_EVENT => self.editor_messages()?,
+                        RECORD_EVENT => self.record_messages(),
+                        SETTINGS_READY => self.finish_settings(),
+                        CONTROL_READY => self.finish_control(),
+                        CATALOG_READY => self.finish_scan(),
+                        RESCAN => self.scan(),
+                        ICON_READY => self.sync_icons(false),
+                        FILES_READY => self.receive_files(),
+                        HARDWARE_READY => self.finish_hardware(),
+                        HARDWARE_DONE => self.finish_hardware_action(),
+                        BIN_CHANGED => self.bin_changed(),
+                        BIN_READY => self.finish_bin(),
+                        SYSTEM_READY => self.finish_system(),
+                        VOLUME_CHANGED => self.volume_changed(),
+                        COVER_CHANGED => {
+                            if msg.wParam.0 == fullscreen::FRONT {
+                                if let Some(cover) = &mut self.cover {
+                                    cover.follow(GetForegroundWindow())
+                                }
+                                self.focus_moved()?
+                            }
+                            self.cover_soon()
+                        }
+                        WM_MOUSEMOVE | LEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL
+                            if self.previews.owns(msg.hwnd) =>
+                        {
+                            self.preview_mouse(&msg)?
+                        }
+                        WM_HOTKEY => {
+                            let action =
+                                HotkeyAction::from_id(msg.wParam.0).unwrap_or(HotkeyAction::Search);
+                            self.trigger_hotkey_action(action)?;
+                        }
+                        CHORD_EVENT => {
+                            if let Some(ev) =
+                                chord::ChordEvent::decode(msg.wParam.0, msg.lParam.0 as usize)
+                            {
+                                self.handle_chord_event(ev)?;
+                            }
+                        }
+                        // These wake the loop. What they announce is taken
+                        // below, once a pass, so none is lost to a drag.
+                        ARTIFACT_READY | CAPTURE_EVENT | VOICE_EVENT => {}
+                        SHELF_OVER => {
+                            if let Some(Role::Notch(s)) = role {
+                                self.shelf_over(s, msg.wParam.0 == 1)
+                            }
+                        }
+                        SHELF_DROP => {
+                            if let (Some(Role::Notch(s)), Some(files)) =
+                                (role, drop_target::take_shelf())
+                            {
+                                self.shelf_drop(s, files)
+                            }
+                        }
+                        TRAY if msg.lParam.0 as u32 == WM_RBUTTONUP
+                            || msg.lParam.0 as u32 == WM_LBUTTONUP =>
+                        {
+                            match tray.menu()? {
+                                1 => self.open(false)?,
+                                n @ (2..=4 | 9) => {
+                                    // The shared look. A surface with its
+                                    // own override keeps it.
+                                    self.bar.prefs.material = match n {
+                                        2 => Material::PureObsidian,
+                                        3 => Material::Graphite,
+                                        4 => Material::LiquidGlass,
+                                        _ => Material::PitchObsidian,
+                                    };
+                                    self.bar.persist();
+                                    self.ui.dirty = true;
+                                    self.layout()?
+                                }
+                                7 => self.voice(avatar::Mood::Listening),
+                                n @ 5..=8 => self.island_state(island::STATES[n as usize - 5]),
+                                10 => return Ok(()),
+                                11 => self.show_settings()?,
+                                12 => self.voice(avatar::Mood::Idle),
+                                13 => self.voice(avatar::Mood::Thinking),
+                                _ => {}
+                            }
+                        }
+                        LOST if role == Some(Role::Search)
+                            && self.visible
+                            && GetForegroundWindow() != self.search.hwnd() =>
+                        {
+                            self.close(false, false)?
+                        }
+                        LOST if role == Some(Role::Menu)
+                            && GetForegroundWindow() != self.menu.hwnd() =>
+                        {
+                            self.dismiss_popup()
+                        }
+                        CANCEL_CAPTURE if GetCapture() != msg.hwnd => match role {
+                            Some(Role::Notch(s)) => {
+                                let (surface, island) = self.screens[s].notch.as_mut().unwrap();
+                                island.level = None;
+                                surface.dirty |= island.pressed.take().is_some();
+                                self.bar.shelf.held = None
+                            }
+                            Some(Role::Dock(s)) => {
+                                let (surface, dock) = self.screens[s].dock.as_mut().unwrap();
+                                if dock.down.is_some() {
+                                    dock.cancel();
+                                    surface.dirty = true
+                                }
+                            }
+                            Some(Role::Search) => {
+                                self.search.dirty |= self.bar.pressed.take().is_some()
+                            }
+                            Some(Role::Menu) => {
+                                if let Some(m) = &mut self.popup {
+                                    m.pressed = None
+                                }
+                            }
+                            None => {}
+                        },
+                        WM_DROPFILES if matches!(role, Some(Role::Dock(_))) => {
+                            self.drop_files(drop_target::legacy(msg.wParam))
+                        }
+                        PIN_DROP if matches!(role, Some(Role::Dock(_))) => {
+                            if msg.wParam.0 == drop_target::BIN {
+                                if let Some(paths) = drop_target::take_bin() {
+                                    self.recycle(paths)
+                                }
+                            } else if let Some(files) = drop_target::take() {
+                                self.drop_files(files)
+                            }
+                        }
+                        PIN_OVER => {
+                            if let Some(Role::Dock(s)) = role {
+                                self.drag_over(s, msg.wParam.0, msg.lParam.0)
+                            }
+                        }
+                        // One change of the displays reports many times. It
+                        // is laid out once, when the reports have stopped.
+                        REFLOW => self.reflow_at = Some(now() + REFLOW_WAIT),
+                        WM_MOUSEMOVE | LEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN
+                        | WM_RBUTTONUP | WM_MOUSEWHEEL
+                            if role.is_some() =>
+                        {
+                            self.mouse(role.unwrap(), &msg)?
+                        }
+                        WM_KEYDOWN if role == Some(Role::Menu) => {
+                            self.popup_key(VIRTUAL_KEY(msg.wParam.0 as u16))?
+                        }
+                        // A key for a window that is not the shell's own,
+                        // the capture overlay or a pinned capture, goes to
+                        // that window below.
+                        WM_KEYDOWN if self.visible && (role.is_some() || msg.hwnd.is_invalid()) => {
+                            self.key(msg.wParam.0 as u16)?;
+                            let _ = TranslateMessage(&msg);
+                        }
+                        WM_CHAR if self.visible && (role.is_some() || msg.hwnd.is_invalid()) => {
+                            let u = msg.wParam.0 as u16;
+                            if (0xd800..=0xdbff).contains(&u) {
+                                high = Some(u);
+                                continue;
+                            }
+                            let ch = char::decode_utf16(high.take().into_iter().chain([u]))
+                                .next()
+                                .and_then(|c| c.ok());
+                            if let Some(ch) = ch.filter(|c| !c.is_control()) {
+                                if let Some(a) = &mut self.bar.argument {
+                                    if a.len() < 512 {
+                                        a.push(ch)
+                                    }
+                                } else {
+                                    self.bar.edit(Some(ch), false)
+                                }
+                                self.search.dirty = true;
+                            }
+                        }
+                        _ => {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                }
+                if windows_changed {
+                    self.refresh_windows()
+                }
+                let time = native::time();
+                if time != self.clock {
+                    self.clock = time;
+                    self.refresh_windows();
+                    self.read_settings();
+                    self.mark_docks()
+                }
+                let t = now();
+                // Work that waits for a burst of reports to end. Each of
+                // these is a time to wake at, set by an event and cleared
+                // when it runs: nothing here repeats.
+                if self.reflow_at.is_some_and(|at| at <= t) {
+                    self.reflow_at = None;
+                    native::reflowed();
+                    self.layout()?;
+                    self.ui.dirty = true;
+                    self.cover_soon()
+                }
+                for slot in 0..self.cover_at.len() {
+                    if self.cover_at[slot].is_some_and(|at| at <= t) {
+                        self.cover_at[slot] = None;
+                        self.check_covers()?
+                    }
+                }
+                if self.items.bin_at.is_some_and(|at| at <= t) {
+                    self.count_bin()
+                }
+                self.shelf_tick(t)?;
+                self.voice_tick(t);
+                self.record_messages();
+                self.editor_messages()?;
+                if let Some(s) = self.listener().filter(|_| self.reduce) {
+                    let secs = if self.screens[s].island().recording {
+                        self.recorder.elapsed() as u32
+                    } else {
+                        (t - self.voice_start) as u32
+                    };
+                    if secs != self.screens[s].island().elapsed as u32 {
+                        self.screens[s].notch_surface_mut().dirty = true
+                    }
+                }
+                if self.tray_dirty {
+                    self.tray_dirty = false;
+                    tray.set_tip(&self.hotkey);
+                }
+                if self.ui.visible() && self.ui.ready && self.ui.dirty {
+                    self.paint_settings()?
+                }
+                self.preview_tick(t, ((t - last) as f32).min(0.05))?;
+                let cockpit = self.cockpit_tick(t);
+                if self.visible
+                    && !self.reduce
+                    && self.bar.argument.is_none()
+                    && !self.bar.select_all
+                {
+                    self.bar.blink += (t - last) as f32;
+                    if self.bar.blink > 1.5 {
+                        self.bar.blink = 0.5 + (self.bar.blink - 0.5) % 1.
+                    }
+                    self.search.dirty |= self.bar.blink >= 0.5;
+                }
+                self.tick(((t - last) as f32).min(0.018))?;
+                last = t;
+                let next = now();
+                let frame = self.moving().then_some(1. / 165. - (next - t));
+                if self.trim_at.is_some_and(|t| t <= next) {
+                    self.trim_idle()
+                }
+                let clock_deadline = self.trim_at.map_or(native::next_minute(), |t| {
+                    (t - next).min(native::next_minute())
+                });
+                let timeout = if self.visible
+                    && !self.reduce
+                    && self.bar.argument.is_none()
+                    && !self.bar.select_all
+                {
+                    clock_deadline.min(if self.bar.blink < 0.5 {
+                        0.5 - self.bar.blink as f64
+                    } else {
+                        1. / 24.
+                    })
+                } else {
+                    clock_deadline
+                };
+                let timeout = if self.reduce && self.listener().is_some() {
+                    timeout.min(1.)
+                } else {
+                    timeout
+                };
+                // Watch the pointer only while a preview is armed or up,
+                // and the microphone only while its meter is on screen.
+                let timeout = if self.previews.phase.active() || self.previews.open() {
+                    timeout.min(1. / 60.)
+                } else {
+                    timeout
+                };
+                let timeout = if self.voice_hold.is_some() {
+                    timeout.min(1. / 30.)
+                } else {
+                    timeout
+                };
+                let timeout = cockpit.map_or(timeout, |s| timeout.min(s));
+                // The waits set above, each for as long as it has left.
+                let timeout = [
+                    self.reflow_at,
+                    self.items.bin_at,
+                    self.bar.shelf.notice_until,
+                ]
+                .into_iter()
+                .chain(self.cover_at)
+                .flatten()
+                .fold(timeout, |wait, at| wait.min((at - next).max(0.)));
+                wait(frame, Some(timeout), timer.0)?;
+            }
+        }
+    }
+}

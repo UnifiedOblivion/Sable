@@ -1,0 +1,15 @@
+//! Native Win32 voice engine for Sable:
+//! - Event-driven WASAPI capture (`mic`)
+//! - 1024-point radix-2 FFT 28-band acoustic spectrum (`bands`)
+//! - Direct Win32 Credential Manager secret storage (`secrets`)
+//! - Pure WinHTTP OpenRouter STT + Ask/Web-Search client (`http`)
+//! - Windows SpeechSynthesizer + WASAPI render (`tts`)
+//! - Zero-idle-thread voice pipeline (`pipeline`)
+
+pub mod bands;
+pub mod cleanup;
+pub mod http;
+pub mod mic;
+pub mod pipeline;
+pub mod secrets;
+pub mod tts;

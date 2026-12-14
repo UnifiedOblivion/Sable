@@ -1,0 +1,7 @@
+[package]
+name = "island"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+render = {path="../render"}

@@ -1,0 +1,11 @@
+[package]
+name = "capture"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+windows.workspace = true
+windows-numerics = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+platform-win = {path="../platform-win"}

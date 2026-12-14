@@ -1,0 +1,10 @@
+[package]
+name = "render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+windows.workspace = true
+windows-numerics = "0.3"
+platform-win = {path="../platform-win"}
+png = "0.18"

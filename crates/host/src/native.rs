@@ -1,0 +1,487 @@
+use super::*;
+use std::cell::Cell;
+use windows::{
+    core::{w, HSTRING},
+    Win32::{
+        System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime},
+        UI::Shell::*,
+    },
+};
+pub const FILES_READY: u32 = WM_APP + 13;
+pub const HARDWARE_READY: u32 = WM_APP + 14;
+pub const HARDWARE_DONE: u32 = WM_APP + 15;
+pub const CONTROL_READY: u32 = WM_APP + 12;
+pub const CANCEL_CAPTURE: u32 = WM_APP + 9;
+pub const PIN_DROP: u32 = WM_APP + 10;
+pub const PIN_OVER: u32 = WM_APP + 11;
+pub const ICON_READY: u32 = WM_APP + 6;
+pub const RESCAN: u32 = WM_APP + 7;
+pub const CATALOG_READY: u32 = WM_APP + 8;
+pub const TRAY: u32 = WM_APP + 1;
+pub const WEB_MESSAGE: u32 = WM_APP + 4;
+pub const SETTINGS_READY: u32 = WM_APP + 5;
+pub const REFLOW: u32 = WM_APP + 2;
+pub const LEAVE: u32 = 0x2a3;
+pub const LOST: u32 = WM_APP + 3;
+/// The Recycle Bin changed, as the loop hears of it.
+pub const BIN_CHANGED: u32 = WM_APP + 16;
+/// The shell's own report that the bin changed, sent to a window. Each
+/// one holds memory the shell shared for it, so the window takes it where
+/// it arrives and passes on only the fact.
+pub const BIN_NOTIFY: u32 = WM_APP + 22;
+/// A count of the bin, a read of the drives and network, or a delete is done.
+pub const BIN_READY: u32 = WM_APP + 17;
+pub const SYSTEM_READY: u32 = WM_APP + 18;
+/// The system volume, its mute state or the default output changed.
+pub const VOLUME_CHANGED: u32 = WM_APP + 19;
+/// A window moved to or from full screen without the focus changing.
+pub const COVER_CHANGED: u32 = WM_APP + 21;
+/// Files came over a Notch, or left it: `wparam` is 1 or 0.
+pub const SHELF_OVER: u32 = WM_APP + 23;
+/// Files were let go on a Notch.
+pub const SHELF_DROP: u32 = WM_APP + 24;
+/// A worker has something for the Shelf: a saved capture, a picture, a text.
+pub const ARTIFACT_READY: u32 = WM_APP + 25;
+/// The capture overlay or a pinned capture has something to say.
+pub const CAPTURE_EVENT: u32 = WM_APP + 26;
+/// The voice pipeline has a state transition, transcript, note, or notice.
+pub const VOICE_EVENT: u32 = WM_APP + 27;
+/// The out-of-process screen recorder (`--record-host`) sent an IPC event.
+pub const RECORD_EVENT: u32 = WM_APP + 28;
+/// The on-demand annotation editor (`--editor-host`) sent an IPC event.
+pub const EDITOR_EVENT: u32 = WM_APP + 29;
+/// The lightweight `WH_KEYBOARD_LL` chord engine posted a chord or capture event.
+pub const CHORD_EVENT: u32 = WM_APP + 30;
+const CLASS: windows::core::PCWSTR = w!("Sable.Native");
+thread_local! {pub static STYLE_CHANGES:Cell<u32>=const{Cell::new(0)};}
+/// Where the pointer can land on one of the shell's windows. Everything
+/// outside it is passed to the window underneath.
+pub enum Region {
+    /// The Notch: the outline of its island at this size.
+    Notch {
+        size: (f32, f32),
+        float: f32,
+    },
+    /// The Dock: its panel, up to the top of the tallest icon.
+    Dock {
+        left: f32,
+        right: f32,
+        top: f32,
+    },
+    Search,
+    /// A menu's card. Nothing while the window shows a card to read.
+    Menu {
+        top: f32,
+        height: f32,
+        live: bool,
+    },
+}
+struct Hold {
+    win: HWND,
+    bounds: RECT,
+    scale: f32,
+    region: Region,
+    /// The Notch's shape, kept so a hit test builds nothing.
+    island: Option<Box<Island>>,
+}
+thread_local! {
+    /// One entry for each window of the shell, by window. Each display has
+    /// a Dock and a Notch of its own, so the place in a list says nothing.
+    static HOLDS: std::cell::RefCell<Vec<Hold>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// A display change is waiting to be laid out. Every window hears of
+    /// one change. Only the first asks for the layout.
+    static REFLOWING: Cell<bool> = const { Cell::new(false) };
+}
+pub fn dock_region(d: &Dock) -> Region {
+    let l = d.layout();
+    Region::Dock {
+        left: l.left,
+        right: l.right,
+        top: l.slots.iter().map(|s| s.y).fold(l.top, f32::min),
+    }
+}
+pub fn notch_region(island: &Island) -> Region {
+    Region::Notch {
+        size: (island.size.0.x, island.size.1.x),
+        float: island.float.x,
+    }
+}
+/// Say where a window is and what part of it takes the pointer.
+pub fn update_hit(win: HWND, bounds: RECT, scale: f32, region: Region) {
+    HOLDS.with_borrow_mut(|holds| {
+        let at = holds.iter().position(|h| h.win == win).unwrap_or_else(|| {
+            holds.push(Hold {
+                win,
+                bounds,
+                scale,
+                region: Region::Search,
+                island: None,
+            });
+            holds.len() - 1
+        });
+        let hold = &mut holds[at];
+        hold.bounds = bounds;
+        hold.scale = scale;
+        if let Region::Notch { size, float } = region {
+            let shape = hold.island.get_or_insert_with(Default::default);
+            shape.size.0 = Spring::new(size.0);
+            shape.size.1 = Spring::new(size.1);
+            shape.float = Spring::new(float)
+        }
+        hold.region = region
+    })
+}
+/// The pass has run: the next display change asks for one again.
+pub fn reflowed() {
+    REFLOWING.set(false)
+}
+fn hit(hwnd: HWND, l: LPARAM) -> Option<bool> {
+    HOLDS.with_borrow(|holds| {
+        let hold = holds.iter().find(|h| h.win == hwnd)?;
+        let (b, s) = (hold.bounds, hold.scale);
+        let x = ((l.0 as i16) as i32 - b.left) as f32 / s;
+        let y = ((l.0 >> 16) as i16 as i32 - b.top) as f32 / s;
+        Some(match hold.region {
+            Region::Notch { .. } => hold.island.as_ref().is_some_and(|n| n.hit(x, y)),
+            Region::Dock { left, right, top } => {
+                (left..right).contains(&x) && (top..dock::FLOOR).contains(&y)
+            }
+            Region::Menu { top, height, live } => {
+                live && (menu::PAD..menu::PAD + menu::WIDTH).contains(&x)
+                    && (top..top + height).contains(&y)
+            }
+            Region::Search => {
+                (20.0..((b.right - b.left) as f32 / s - 20.)).contains(&x)
+                    && (20.0..504.).contains(&y)
+            }
+        })
+    })
+}
+fn is_menu(hwnd: HWND) -> bool {
+    HOLDS.with_borrow(|holds| {
+        holds
+            .iter()
+            .any(|h| h.win == hwnd && matches!(h.region, Region::Menu { .. }))
+    })
+}
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_STYLECHANGED if w.0 as i32 == GWL_EXSTYLE.0 => {
+            STYLE_CHANGES.set(STYLE_CHANGES.get() + 1);
+        }
+        WM_NCHITTEST => {
+            if let Some(hit) = hit(hwnd, l) {
+                return LRESULT(if hit {
+                    HTCLIENT as isize
+                } else {
+                    HTTRANSPARENT as isize
+                });
+            }
+        }
+        // Every window of the shell is told of a display change, and one
+        // change comes as several of these. The first asks the loop for a
+        // layout pass, which waits for the rest before it runs once.
+        WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            if !REFLOWING.replace(true) {
+                let _ = PostThreadMessageW(GetCurrentThreadId(), REFLOW, WPARAM(0), LPARAM(0));
+            }
+        }
+        // The clock is read on every pass of the loop, and this message
+        // has just started one. Nothing moves, so nothing is laid out.
+        WM_TIMECHANGE => {}
+        // Taken here, whichever loop is running: the shell's own, a
+        // menu's, or a proof's that reads window messages only.
+        BIN_NOTIFY => {
+            recycle::Watch::take(w, l);
+            let _ = PostThreadMessageW(GetCurrentThreadId(), BIN_CHANGED, WPARAM(0), LPARAM(0));
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED => {
+            let _ = PostMessageW(Some(hwnd), CANCEL_CAPTURE, WPARAM(0), LPARAM(0));
+        }
+        WM_KILLFOCUS => {
+            let _ = PostMessageW(Some(hwnd), LOST, WPARAM(0), LPARAM(0));
+        }
+        WM_CLOSE if is_menu(hwnd) => {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_KEYDOWN,
+                WPARAM(VK_ESCAPE.0 as usize),
+                LPARAM(0),
+            );
+            return LRESULT(0);
+        }
+        WM_CLOSE => {
+            PostQuitMessage(0);
+            return LRESULT(0);
+        }
+        WM_ERASEBKGND => return LRESULT(1),
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, w, l)
+}
+fn class() -> Result<HINSTANCE> {
+    thread_local! { static REGISTERED: Cell<bool> = const { Cell::new(false) }; }
+    unsafe {
+        let h = HINSTANCE(GetModuleHandleW(None)?.0);
+        if !REGISTERED.get() {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(proc),
+                hInstance: h,
+                lpszClassName: CLASS,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                return Err(windows::core::Error::from_thread());
+            }
+            REGISTERED.set(true)
+        }
+        Ok(h)
+    }
+}
+/// One window for a surface. A Dock or a Notch never takes the focus.
+/// Search and the menu do. Made when a display first needs it and kept
+/// until the shell exits.
+pub fn window(focusable: bool) -> Result<Window> {
+    let h = class()?;
+    let flags = if focusable {
+        WINDOW_EX_STYLE(0)
+    } else {
+        WS_EX_NOACTIVATE
+    };
+    unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST | flags,
+            CLASS,
+            w!("Sable"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(h),
+            None,
+        )
+        .map(Window)
+    }
+}
+// Separate fixed-style target for the Phase 0 DirectComposition probe.
+pub fn gpu_probe() -> Result<Window> {
+    unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE,
+            CLASS,
+            w!("Sable GPU probe"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(HINSTANCE(GetModuleHandleW(None)?.0)),
+            None,
+        )
+        .map(Window)
+    }
+}
+pub fn launch(path: &str, args: &str) -> bool {
+    unsafe {
+        let result = ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(path),
+            &HSTRING::from(args),
+            None,
+            SW_SHOWNORMAL,
+        );
+        result.0 as isize > 32
+    }
+}
+pub fn next_minute() -> f64 {
+    let t = unsafe { GetLocalTime() };
+    60. - t.wSecond as f64 - t.wMilliseconds as f64 / 1000.
+}
+pub fn time() -> String {
+    let t = unsafe { GetLocalTime() };
+    format!("{:02}:{:02}", t.wHour, t.wMinute)
+}
+// LoadImage without LR_SHARED gives us a private HICON at the requested
+// resolution. The existing Icon owner calls DestroyIcon after its last user.
+fn app_icon(size: i32) -> Result<Icon> {
+    unsafe {
+        #[cfg(sable_rc)]
+        let handle = HICON(
+            LoadImageW(
+                Some(HINSTANCE(GetModuleHandleW(None)?.0)),
+                // MAKEINTRESOURCEW(1) names the ICON group in sable.rc.
+                windows::core::PCWSTR(std::ptr::without_provenance(1)),
+                IMAGE_ICON,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
+            )?
+            .0,
+        );
+        #[cfg(not(sable_rc))]
+        let handle = CreateIconFromResourceEx(
+            include_bytes!("../../../docs/media/sable-icon-256.png"),
+            true,
+            0x00030000,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        )?;
+        Ok(Icon(handle))
+    }
+}
+
+pub struct WindowIcons {
+    small: Icon,
+    large: Icon,
+}
+
+impl WindowIcons {
+    pub fn new() -> Result<Self> {
+        unsafe {
+            Ok(Self {
+                small: app_icon(GetSystemMetrics(SM_CXSMICON))?,
+                large: app_icon(GetSystemMetrics(SM_CXICON))?,
+            })
+        }
+    }
+
+    pub fn install(&self, hwnd: HWND) {
+        for (kind, icon) in [(ICON_SMALL, &self.small), (ICON_BIG, &self.large)] {
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(kind as usize)),
+                    Some(LPARAM(icon.0 .0 as isize)),
+                );
+            }
+        }
+    }
+}
+
+pub struct Tray {
+    data: NOTIFYICONDATAW,
+    _icon: Icon,
+}
+impl Tray {
+    pub fn new(hwnd: HWND, name: &str) -> Result<Self> {
+        unsafe {
+            let icon = app_icon(GetSystemMetrics(SM_CXSMICON))?;
+            let mut data = NOTIFYICONDATAW {
+                cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: 1,
+                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+                uCallbackMessage: TRAY,
+                hIcon: icon.0,
+                ..Default::default()
+            };
+            for (d, s) in data
+                .szTip
+                .iter_mut()
+                .zip(format!("Sable  ·  {name}").encode_utf16())
+            {
+                *d = s
+            }
+            Shell_NotifyIconW(NIM_ADD, &data).ok()?;
+            Ok(Self { data, _icon: icon })
+        }
+    }
+    pub fn set_tip(&mut self, name: &str) {
+        self.data.szTip.fill(0);
+        for (d, s) in self
+            .data
+            .szTip
+            .iter_mut()
+            .zip(format!("Sable  ·  {name}").encode_utf16())
+        {
+            *d = s;
+        }
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &self.data);
+        }
+    }
+    pub fn menu(&self) -> Result<i32> {
+        unsafe {
+            struct Menu(HMENU);
+            impl Drop for Menu {
+                fn drop(&mut self) {
+                    unsafe {
+                        let _ = DestroyMenu(self.0);
+                    }
+                }
+            }
+            let m = Menu(CreatePopupMenu()?);
+            for (i, s) in [
+                "Open Search",
+                "Pure Obsidian",
+                "Graphite",
+                "Liquid Glass",
+                "Island · Rest",
+                "Island · Glance",
+                "Island · Active",
+                "Island · Expanded",
+                "Pitch Obsidian",
+                "Exit",
+                "Settings",
+                "Companion · Ready",
+                "Companion · Thinking",
+            ]
+            .iter()
+            .enumerate()
+            {
+                if [1, 4, 8, 9].contains(&i) {
+                    AppendMenuW(m.0, MF_SEPARATOR, 0, None)?
+                }
+                AppendMenuW(m.0, MF_STRING, i + 1, &HSTRING::from(*s))?;
+            }
+            let mut pt = POINT::default();
+            GetCursorPos(&mut pt)?;
+            let _ = SetForegroundWindow(self.data.hWnd);
+            Ok(TrackPopupMenu(
+                m.0,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                pt.x,
+                pt.y,
+                None,
+                self.data.hWnd,
+                None,
+            )
+            .0)
+        }
+    }
+}
+impl Drop for Tray {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
+        }
+    }
+}
+pub fn wait(frame: Option<f64>, release: Option<f64>, timer: HANDLE) -> Result<()> {
+    unsafe {
+        let mut handles = None;
+        let timers = [timer];
+        if let Some(delay) = frame {
+            let due = -(delay * 1e7).max(1.) as i64;
+            SetWaitableTimer(timer, &due, 0, None, None, false)?;
+            handles = Some(timers.as_slice())
+        }
+        let timeout = release.map_or(INFINITE, |s| (s * 1000.).ceil() as u32);
+        if MsgWaitForMultipleObjectsEx(handles, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+            == WAIT_FAILED
+        {
+            return Err(windows::core::Error::from_thread());
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,220 @@
+Microphone access	ms-settings:privacy-microphone
+Camera access	ms-settings:privacy-webcam
+Work or school account	ms-settings:workplace
+Email accounts	ms-settings:emailandaccounts
+Other users	ms-settings:otherusers
+Provisioning packages	ms-settings:provisioning
+Work provisioning	ms-settings:workplace-provisioning
+Repair work token	ms-settings:workplace-repairtoken
+Kiosk mode	ms-settings:assignedaccess
+Sign-in options	ms-settings:signinoptions
+Dynamic lock	ms-settings:signinoptions-dynamiclock
+Sync preferences	ms-settings:sync
+Windows backup	ms-settings:backup
+Set up face recognition	ms-settings:signinoptions-launchfaceenrollment
+Enroll fingerprint	ms-settings:signinoptions-launchfingerprintenrollment
+Create PIN	ms-settings:signinoptions-launchpinenrollment
+Your account	ms-settings:yourinfo
+Installed apps	ms-settings:appsfeatures
+Website handlers	ms-settings:appsforwebsites
+Default apps	ms-settings:defaultapps
+Default browser	ms-settings:defaultbrowsersettings
+Optional features	ms-settings:optionalfeatures
+Startup apps	ms-settings:startupapps
+Video playback	ms-settings:videoplayback
+Quick settings	ms-settings:controlcenter
+AutoPlay	ms-settings:autoplay
+Bluetooth devices	ms-settings:bluetooth
+Connected devices	ms-settings:connecteddevices
+Cameras	ms-settings:camera
+Mouse	ms-settings:mousetouchpad
+Pen and Windows Ink	ms-settings:pen
+Pen button	ms-settings:pen-button
+Printers and scanners	ms-settings:printers
+Touch gestures	ms-settings:devices-touch
+Touchpad	ms-settings:devices-touchpad
+Hardware keyboard suggestions	ms-settings:devicestyping-hwkbtextsuggestions
+Typing	ms-settings:typing
+USB devices	ms-settings:usb
+Surface Dial	ms-settings:wheel
+Mobile devices	ms-settings:mobile-devices
+Accessible audio	ms-settings:easeofaccess-audio
+Captions	ms-settings:easeofaccess-closedcaptioning
+Color filters	ms-settings:easeofaccess-colorfilter
+Adaptive color	ms-settings:easeofaccess-colorfilter-adaptivecolorlink
+Blue light filter	ms-settings:easeofaccess-colorfilter-bluelightlink
+Text size	ms-settings:easeofaccess-display
+Eye control	ms-settings:easeofaccess-eyecontrol
+Hearing aids	ms-settings:easeofaccess-hearingaids
+Contrast themes	ms-settings:easeofaccess-highcontrast
+Accessibility keyboard	ms-settings:easeofaccess-keyboard
+Magnifier	ms-settings:easeofaccess-magnifier
+Mouse keys	ms-settings:easeofaccess-mouse
+Mouse pointer	ms-settings:easeofaccess-mousepointer
+Narrator	ms-settings:easeofaccess-narrator
+Start Narrator automatically	ms-settings:easeofaccess-narrator-isautostartenabled
+Voice access	ms-settings:easeofaccess-speechrecognition
+Text cursor	ms-settings:easeofaccess-cursor
+Visual effects	ms-settings:easeofaccess-visualeffects
+Family	ms-settings:family-group
+Game Bar	ms-settings:gaming-gamebar
+Game captures	ms-settings:gaming-gamedvr
+Game Mode	ms-settings:gaming-gamemode
+Full screen gaming	ms-settings:gaming-fullscreen
+Silence alerts during games	ms-settings:quietmomentsgame
+Network status	ms-settings:network-status
+Advanced network options	ms-settings:network-advancedsettings
+Airplane settings	ms-settings:network-airplanemode
+Nearby connection	ms-settings:proximity
+Cellular	ms-settings:network-cellular
+Dial-up	ms-settings:network-dialup
+DirectAccess	ms-settings:network-directaccess
+Ethernet	ms-settings:network-ethernet
+Known Wi-Fi networks	ms-settings:network-wifisettings
+Mobile hotspot	ms-settings:network-mobilehotspot
+Proxy	ms-settings:network-proxy
+VPN	ms-settings:network-vpn
+Wi-Fi networks	ms-settings:network-wifi
+Provision Wi-Fi	ms-settings:wifi-provisioning
+Desktop background	ms-settings:personalization-background
+Start folders	ms-settings:personalization-start-places
+Accent colors	ms-settings:personalization-colors
+Colors	ms-settings:colors
+Copilot key	ms-settings:personalization-textinput-copilot-hardwarekey
+Dynamic lighting	ms-settings:personalization-lighting
+Fonts	ms-settings:fonts
+Lock screen	ms-settings:lockscreen
+Personalization	ms-settings:personalization
+Start menu	ms-settings:personalization-start
+Taskbar	ms-settings:taskbar
+Text input	ms-settings:personalization-textinput
+Touch keyboard	ms-settings:personalization-touchkeyboard
+Themes	ms-settings:themes
+Link a phone	ms-settings:mobile-devices-addphone
+Pair phone directly	ms-settings:mobile-devices-addphone-direct
+Device usage	ms-settings:deviceusage
+Accessory permissions	ms-settings:privacy-accessoryapps
+Account info access	ms-settings:privacy-accountinfo
+Activity history	ms-settings:privacy-activityhistory
+Advertising ID	ms-settings:privacy-advertisingid
+App diagnostics	ms-settings:privacy-appdiagnostics
+Automatic downloads	ms-settings:privacy-automaticfiledownloads
+Background apps	ms-settings:privacy-backgroundapps
+Spatial perception	ms-settings:privacy-backgroundspatialperception
+Calendar access	ms-settings:privacy-calendar
+Call history	ms-settings:privacy-callhistory
+Contact access	ms-settings:privacy-contacts
+Documents access	ms-settings:privacy-documents
+Downloads access	ms-settings:privacy-downloadsfolder
+Email access	ms-settings:privacy-email
+Eye tracking privacy	ms-settings:privacy-eyetracker
+Diagnostics and feedback	ms-settings:privacy-feedback
+File system access	ms-settings:privacy-broadfilesystemaccess
+Privacy and security	ms-settings:privacy
+General privacy	ms-settings:privacy-general
+Screen capture access	ms-settings:privacy-graphicscaptureprogrammatic
+Screenshot borders	ms-settings:privacy-graphicscapturewithoutborder
+Typing personalization	ms-settings:privacy-speechtyping
+Location services	ms-settings:privacy-location
+Messaging access	ms-settings:privacy-messaging
+Motion detection	ms-settings:privacy-motion
+Music access	ms-settings:privacy-musiclibrary
+Notification access	ms-settings:privacy-notifications
+Custom devices	ms-settings:privacy-customdevices
+Phone call access	ms-settings:privacy-phonecalls
+Picture access	ms-settings:privacy-pictures
+Radio permissions	ms-settings:privacy-radios
+Online speech	ms-settings:privacy-speech
+Task permissions	ms-settings:privacy-tasks
+Video access	ms-settings:privacy-videos
+Voice activation	ms-settings:privacy-voiceactivation
+Windows Search	ms-settings:search
+Indexing options	ms-settings:search-moredetails
+Search permissions	ms-settings:search-permissions
+Volume mixer	ms-settings:apps-volume
+Sound	ms-settings:sound
+Audio devices	ms-settings:sound-devices
+Default microphone	ms-settings:sound-defaultinputproperties
+Default speakers	ms-settings:sound-defaultoutputproperties
+About this PC	ms-settings:about
+Advanced display	ms-settings:display-advanced
+Battery saver	ms-settings:batterysaver
+Battery saver options	ms-settings:batterysaver-settings
+Battery usage	ms-settings:batterysaver-usagedetails
+Clipboard history	ms-settings:clipboard
+Default save locations	ms-settings:savelocations
+Display	ms-settings:display
+Screen rotation	ms-settings:screenrotation
+Presentation notifications	ms-settings:quietmomentspresentation
+Quiet hours schedule	ms-settings:quietmomentsscheduled
+Device encryption	ms-settings:deviceencryption
+Energy recommendations	ms-settings:energyrecommendations
+Focus assist	ms-settings:quiethours
+Graphics preferences	ms-settings:display-advancedgraphics
+Default graphics settings	ms-settings:display-advancedgraphics-default
+Multitasking	ms-settings:multitasking
+Snap suggestions	ms-settings:multitasking-sgupdate
+Night light schedule	ms-settings:nightlight
+Project to this PC	ms-settings:project
+Shared experiences	ms-settings:crossdevice
+Notifications	ms-settings:notifications
+Remote Desktop	ms-settings:remotedesktop
+Phone Link	ms-settings:phone
+Power and sleep	ms-settings:powersleep
+Presence sensing	ms-settings:presence
+Storage	ms-settings:storagesense
+Storage Sense	ms-settings:storagepolicies
+Cleanup recommendations	ms-settings:storagerecommendations
+Disks and volumes	ms-settings:disksandvolumes
+Date and time	ms-settings:dateandtime
+Japanese IME	ms-settings:regionlanguage-jpnime
+Regional format	ms-settings:regionformatting
+Keyboard layout	ms-settings:keyboard
+Advanced keyboard	ms-settings:keyboard-advanced
+Language and region	ms-settings:regionlanguage
+Bopomofo input	ms-settings:regionlanguage-bpmfime
+Cangjie input	ms-settings:regionlanguage-cangjieime
+Wubi custom phrases	ms-settings:regionlanguage-chsime-wubi-udp
+Quick input	ms-settings:regionlanguage-quickime
+Korean IME	ms-settings:regionlanguage-korime
+Pinyin input	ms-settings:regionlanguage-chsime-pinyin
+Pinyin dictionary	ms-settings:regionlanguage-chsime-pinyin-domainlexicon
+Pinyin shortcuts	ms-settings:regionlanguage-chsime-pinyin-keyconfig
+Pinyin custom phrases	ms-settings:regionlanguage-chsime-pinyin-udp
+Speech	ms-settings:speech
+Wubi input	ms-settings:regionlanguage-chsime-wubi
+Activation	ms-settings:activation
+Delivery Optimization	ms-settings:delivery-optimization
+Delivery activity	ms-settings:delivery-optimization-activity
+Delivery bandwidth	ms-settings:delivery-optimization-advanced
+Find my device	ms-settings:findmydevice
+Developer settings	ms-settings:developers
+Recovery	ms-settings:recovery
+Enroll security key	ms-settings:signinoptions-launchsecuritykeyenrollment
+Troubleshoot	ms-settings:troubleshoot
+Windows Security	ms-settings:windowsdefender
+Windows Insider	ms-settings:windowsinsider
+Join Insider	ms-settings:windowsinsider-optin
+Windows Update	ms-settings:windowsupdate
+Active hours	ms-settings:windowsupdate-activehours
+Advanced update options	ms-settings:windowsupdate-options
+Optional updates	ms-settings:windowsupdate-optionalupdates
+Restart schedule	ms-settings:windowsupdate-restartoptions
+Check for updates	ms-settings:windowsupdate-seekerondemand
+Update history	ms-settings:windowsupdate-history
+Settings home	ms-settings:home
+Accounts	ms-settings:accounts
+System	ms-settings:system
+Bluetooth and devices	ms-settings:devices
+Network and internet	ms-settings:network
+Apps	ms-settings:apps
+Time and language	ms-settings:timeandlanguage
+Gaming	ms-settings:gaming
+Accessibility	ms-settings:easeofaccess
+Passkeys	ms-settings:privacy-passkey
+Presence permissions	ms-settings:privacy-presencesensing
+HDR display	ms-settings:display-advancedcolor
+Focus sessions	ms-settings:focus
+Nearby sharing	ms-settings:nearbysharing
+USB4 hubs	ms-settings:usb4
+Storage Spaces	ms-settings:storagespaces

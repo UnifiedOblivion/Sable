@@ -1,0 +1,452 @@
+use super::*;
+use menu::{Action, Item, Menu, Page, CHROME, PAD, WIDTH};
+/// What the open menu is for. Its rows are carried out on that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Owner {
+    /// A Dock tile, or the Dock itself.
+    #[default]
+    Dock,
+    /// A Shelf item, by its id.
+    Shelf(u64),
+    /// A pinned capture, by its window.
+    Pin(isize),
+}
+impl App {
+    pub fn dismiss_popup(&mut self) {
+        if let Some(m) = self.popup.take() {
+            self.exiting_popup = Some(m);
+            self.menu.dirty = true;
+        }
+    }
+    /// Place the menu's window above display `s`'s Dock, centred on `x` in
+    /// the Dock's own coordinates, with room for a card `height` tall.
+    pub fn place_popup_at(&mut self, s: usize, x: f32, height: f32) {
+        let work = self.screens[s].work;
+        let Some((surface, dock)) = &self.screens[s].dock else {
+            return;
+        };
+        let (b, from) = (surface.bounds, surface.scale);
+        let scale = from
+            .min((work.right - work.left) as f32 / (WIDTH + 2. * PAD))
+            .min((work.bottom - work.top) as f32 / (height + 2. * PAD));
+        let w = ((WIDTH + 2. * PAD) * scale).round() as i32;
+        let h = ((height + 2. * PAD) * scale).round() as i32;
+        let mid = b.left + (x * from).round() as i32;
+        let left = (mid - w / 2).clamp(work.left, (work.right - w).max(work.left));
+        // Sit just above the panel, whatever the icon size makes its height.
+        let gap = dock.layout().top - 14.;
+        let top = (b.top + (gap * from + PAD * scale) as i32 - h)
+            .clamp(work.top, (work.bottom - h).max(work.top));
+        self.menu.scale = scale;
+        self.menu.bounds = RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        }
+    }
+    /// Place the menu's window above tile `i` of display `s`'s Dock.
+    pub fn place_popup(&mut self, s: usize, i: usize, height: f32) {
+        let x = self.screens[s].dock.as_ref().map_or(0., |d| d.1.center(i));
+        self.place_popup_at(s, x, height)
+    }
+    /// The rows of the menu for tile `i`, and the count its first row shows.
+    fn tile_rows(&self, i: usize) -> Option<(Vec<Item>, usize)> {
+        if i == 0 {
+            let keys = &self.voice_keys;
+            return Some((menu::voice_items([&keys[0], &keys[1]]), 0));
+        }
+        if i == 1 {
+            let keys = &self.capture_keys;
+            return Some((
+                menu::capture_items([&keys[0], &keys[1], &keys[2], &keys[3], &keys[4]]),
+                0,
+            ));
+        }
+        if i < dock::SUITE {
+            return Some((menu::suite_items(i), 0));
+        }
+        let tile = self.dock().apps.get(i - dock::SUITE)?;
+        Some(match tile.kind {
+            ItemKind::App | ItemKind::Folder => {
+                let a = self.bar.inventory.apps.iter().find(|a| a.id == tile.id);
+                let mut rows =
+                    menu::app_items(a.unwrap_or(&discovery::Application::default()), true, true);
+                rows.push(menu::add_app());
+                (rows, tile.windows)
+            }
+            ItemKind::Shortcut => {
+                let shortcut = shortcuts::find(&tile.id);
+                let bin = (tile.id == shortcuts::RECYCLE_BIN).then(|| self.items.bin.full());
+                let opens = tile.id == shortcuts::SHOW_DESKTOP
+                    || shortcut.is_some_and(|s| s.target().is_some());
+                (
+                    menu::shortcut_menu(shortcut.map_or("Shortcut", |s| s.name), bin, opens),
+                    0,
+                )
+            }
+            ItemKind::Spacer => (menu::spacer_menu(tile.style == SpacerStyle::Divider), 0),
+            ItemKind::Widget => (
+                match tile.id.as_str() {
+                    dock::VOLUME => menu::volume_menu(self.items.level.muted),
+                    dock::MEDIA => menu::media_menu(self.playing()),
+                    _ => menu::system_menu(),
+                },
+                0,
+            ),
+        })
+    }
+    /// The rows of another page of the open menu.
+    fn page_rows(&self, page: Page) -> Vec<Item> {
+        let pinned = |id: &str| self.bar.pins.position(id).is_some();
+        match page {
+            Page::Shortcuts => menu::shortcut_items(pinned),
+            Page::Widgets => menu::widget_items(pinned),
+            Page::ConfirmEmpty => menu::confirm_empty_items(&self.items.bin.count()),
+        }
+    }
+    /// Build the menu and draw its first frame, without showing the window.
+    /// `x` is where on the Dock it hangs, and `slot` where a new item goes.
+    fn open_menu(&mut self, rows: Vec<Item>, tile: usize, count: usize, x: f32, slot: usize) {
+        let mut m = Menu::new(rows, Some(tile), count);
+        m.slot = slot;
+        // The window is made for the tallest page once. A shorter page
+        // sits on the same lower edge.
+        m.room = m
+            .rows
+            .iter()
+            .filter_map(|r| match r.action {
+                Action::Sub(page) => Some(m.height_of(&self.page_rows(page))),
+                _ => None,
+            })
+            .fold(m.height(), f32::max);
+        m.x = PAD;
+        m.y = PAD + m.room - m.height();
+        let s = self.dock_at;
+        self.place_popup_at(s, x, m.room);
+        self.popup_on = s;
+        self.popup_owner = Owner::Dock;
+        self.exiting_popup = None;
+        self.card = None;
+        self.exiting_card = None;
+        self.items.over = None;
+        self.popup = Some(m);
+        let dock = self.screens[s].dock_mut();
+        dock.hover = None;
+        self.screens[s].dock_surface_mut().dirty = true
+    }
+    pub fn prepare_popup(&mut self, i: usize) -> Result<()> {
+        self.dismiss_popup();
+        let Some((rows, count)) = self.tile_rows(i) else {
+            return Ok(());
+        };
+        let x = self.dock().center(i);
+        let slot = i.saturating_sub(dock::SUITE) + usize::from(i >= dock::SUITE);
+        self.open_menu(rows, i, count, x, slot);
+        self.paint_popup(1. / 165.)
+    }
+    /// The menu of the Dock itself, opened at `x` on it: its margins, its
+    /// clock, the space around its tiles.
+    pub fn prepare_surface_popup(&mut self, x: f32) -> Result<()> {
+        self.dismiss_popup();
+        let rows = menu::surface_items(self.bar.prefs.show_clock);
+        let slot = self.dock().insertion(x);
+        self.open_menu(rows, CHROME, 0, x, slot);
+        self.paint_popup(1. / 165.)
+    }
+    /// Build a menu that hangs from a point of the screen, and draw its
+    /// first frame without showing the window: a Shelf item's menu, or a
+    /// pinned capture's.
+    pub fn prepare_menu_at(&mut self, rows: Vec<Item>, owner: Owner, x: i32, y: i32) -> Result<()> {
+        self.dismiss_popup();
+        let mut m = Menu::new(rows, Some(CHROME), 0);
+        m.x = PAD;
+        m.y = PAD;
+        // The display the point is on, else the one in use.
+        let s = self
+            .screens
+            .iter()
+            .position(|s| {
+                s.connected
+                    && (s.rect.left..s.rect.right).contains(&x)
+                    && (s.rect.top..s.rect.bottom).contains(&y)
+            })
+            .unwrap_or(self.active);
+        let (work, from) = (self.screens[s].work, self.screens[s].scale);
+        let scale = from
+            .min((work.right - work.left) as f32 / (WIDTH + 2. * PAD))
+            .min((work.bottom - work.top) as f32 / (m.room + 2. * PAD));
+        let w = ((WIDTH + 2. * PAD) * scale).round() as i32;
+        let h = ((m.room + 2. * PAD) * scale).round() as i32;
+        // The card's corner sits at the point, moved in where the display ends.
+        let pad = (PAD * scale).round() as i32;
+        let left = (x - pad).clamp(work.left, (work.right - w).max(work.left));
+        let top = (y - pad).clamp(work.top, (work.bottom - h).max(work.top));
+        self.menu.scale = scale;
+        self.menu.bounds = RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        };
+        self.popup_owner = owner;
+        self.exiting_popup = None;
+        self.card = None;
+        self.exiting_card = None;
+        self.items.over = None;
+        self.popup = Some(m);
+        self.paint_popup(1. / 165.)
+    }
+    pub fn show_menu_at(&mut self, rows: Vec<Item>, owner: Owner, x: i32, y: i32) -> Result<()> {
+        self.prepare_menu_at(rows, owner, x, y)?;
+        self.focus_popup();
+        Ok(())
+    }
+    fn focus_popup(&mut self) {
+        if self.popup.is_none() {
+            return;
+        }
+        let hwnd = self.menu.hwnd();
+        self.menu.shown = true;
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetFocus(Some(hwnd));
+        }
+    }
+    pub fn show_popup(&mut self, i: usize) -> Result<()> {
+        self.prepare_popup(i)?;
+        self.focus_popup();
+        Ok(())
+    }
+    pub fn show_surface_popup(&mut self, x: f32) -> Result<()> {
+        self.prepare_surface_popup(x)?;
+        self.focus_popup();
+        Ok(())
+    }
+    /// The outline of what the menu's window shows this frame, and how far
+    /// it has faded in.
+    pub fn popup_outline(&self) -> Option<(Outline, f32)> {
+        if let Some(m) = self.popup.as_ref().or(self.exiting_popup.as_ref()) {
+            Some((m.outline(), m.reveal.x))
+        } else {
+            self.card
+                .as_ref()
+                .or(self.exiting_card.as_ref())
+                .map(|c| (c.outline(), c.reveal.x))
+        }
+    }
+    pub fn paint_popup(&mut self, dt: f32) -> Result<()> {
+        self.menu.dirty = false;
+        let instant = self.reduce || !self.bar.prefs.fades;
+        // A menu comes before a card, and what is arriving before what is
+        // leaving. One window shows one of them.
+        let moving = if let Some(m) = &mut self.popup {
+            m.update(dt, instant)
+        } else if let Some(m) = &mut self.exiting_popup {
+            let moving = m.reveal.fade(false, 0.13, 0.10, dt, instant);
+            if !moving {
+                self.exiting_popup = None
+            }
+            moving
+        } else if let Some(c) = &mut self.card {
+            c.reveal.fade(true, 0.13, 0.10, dt, instant)
+        } else if let Some(c) = &mut self.exiting_card {
+            let moving = c.reveal.fade(false, 0.13, 0.10, dt, instant);
+            if !moving {
+                self.exiting_card = None
+            }
+            moving
+        } else {
+            self.menu.motion = false;
+            return Ok(());
+        };
+        self.menu.motion = moving;
+        let (b, scale, hwnd) = (self.menu.bounds, self.menu.scale, self.menu.hwnd());
+        let hue = self.bar.hue;
+        let region = if let Some(m) = self.popup.as_ref().or(self.exiting_popup.as_ref()) {
+            self.renderer
+                .frame(&mut self.menu.cache, b, scale, |c| m.draw(c))?;
+            native::Region::Menu {
+                top: m.y,
+                height: m.height(),
+                live: self.popup.is_some(),
+            }
+        } else if let Some(card) = self.card.as_ref().or(self.exiting_card.as_ref()) {
+            self.renderer
+                .frame(&mut self.menu.cache, b, scale, |c| card.draw(c, hue))?;
+            native::Region::Menu {
+                top: card.y,
+                height: card.height(),
+                live: false,
+            }
+        } else {
+            // The last of them has faded out.
+            self.menu.hide();
+            self.sync_glass(MENU);
+            return Ok(());
+        };
+        native::update_hit(hwnd, b, scale, region);
+        self.menu.cache.as_ref().unwrap().submit(hwnd, b, 255)?;
+        self.sync_glass(MENU);
+        Ok(())
+    }
+    pub fn popup_key(&mut self, key: VIRTUAL_KEY) -> Result<()> {
+        self.menu.dirty = true;
+        let Some(m) = &mut self.popup else {
+            return Ok(());
+        };
+        match key {
+            VK_ESCAPE => self.dismiss_popup(),
+            VK_UP => m.navigate(-1),
+            VK_DOWN => m.navigate(1),
+            VK_LEFT | VK_BACK => {
+                m.back();
+            }
+            VK_RIGHT if matches!(m.rows[m.selected].action, Action::Sub(_)) => {
+                return self.popup_action()
+            }
+            VK_RETURN => return self.popup_action(),
+            _ => {}
+        }
+        Ok(())
+    }
+    pub fn popup_action(&mut self) -> Result<()> {
+        let Some(m) = self.popup.as_mut() else {
+            return Ok(());
+        };
+        let Some(i) = m.dock else { return Ok(()) };
+        let (action, slot) = (m.rows[m.selected].action, m.slot);
+        // A page takes the place of the one showing. The menu stays open.
+        match action {
+            Action::Sub(page) => {
+                let rows = self.page_rows(page);
+                if let Some(m) = self.popup.as_mut() {
+                    m.page(rows)
+                }
+                self.menu.dirty = true;
+                return Ok(());
+            }
+            Action::Back => {
+                m.back();
+                self.menu.dirty = true;
+                return Ok(());
+            }
+            _ => {}
+        }
+        // A Shelf item's menu, or a pin's, is carried out on that.
+        let owner = self.popup_owner;
+        if owner != Owner::Dock {
+            self.dismiss_popup();
+            return match owner {
+                Owner::Shelf(id) => self.shelf_action(id, action),
+                Owner::Pin(pin) => self.pin_action(pin, action),
+                Owner::Dock => Ok(()),
+            };
+        }
+        // What follows speaks of the Dock the menu was opened from.
+        if self
+            .screens
+            .get(self.popup_on)
+            .is_some_and(|s| s.dock.is_some())
+        {
+            self.dock_at = self.popup_on
+        }
+        let tile = self
+            .dock()
+            .apps
+            .get(i.wrapping_sub(dock::SUITE))
+            .map(|t| (t.id.clone(), t.kind));
+        self.dismiss_popup();
+        match action {
+            Action::Suite(n) => self.suite(n),
+            Action::Preferences => self.show_settings(),
+            Action::AddApp => self.add_app(slot),
+            Action::AddItem(id) => {
+                self.toggle_item(id, slot);
+                Ok(())
+            }
+            Action::AddSpacer | Action::AddDivider => {
+                let style = if action == Action::AddDivider {
+                    SpacerStyle::Divider
+                } else {
+                    SpacerStyle::Gap
+                };
+                self.add_spacer(style, slot);
+                Ok(())
+            }
+            Action::ToggleClock => {
+                self.bar.prefs.show_clock = !self.bar.prefs.show_clock;
+                self.bar.persist();
+                self.apply_preferences();
+                self.mark_docks();
+                self.ui.dirty = true;
+                Ok(())
+            }
+            Action::DockSettings => self.show_settings_tab(Some(webview_settings::DOCK_PAGE)),
+            Action::ConfirmEmpty => {
+                self.empty_bin();
+                Ok(())
+            }
+            Action::Remove => {
+                if let Some((id, _)) = tile {
+                    if self.bar.pins.remove(&id) {
+                        self.pin_changed()
+                    }
+                }
+                Ok(())
+            }
+            Action::Mute => {
+                self.toggle_mute();
+                Ok(())
+            }
+            Action::AudioSettings => {
+                if self.bar.writable {
+                    native::launch("ms-settings:sound", "");
+                }
+                Ok(())
+            }
+            Action::Media(n) => {
+                self.media(n);
+                Ok(())
+            }
+            Action::OpenHub => {
+                self.open_hub();
+                Ok(())
+            }
+            Action::Capture(mode) => self.capture(mode),
+            Action::Record(mode) => {
+                if mode == 0 {
+                    self.capture(3)
+                } else {
+                    self.record_screen()
+                }
+            }
+            Action::VoiceAsk => {
+                self.aim_notch();
+                self.toggle_voice_click(voice::pipeline::Mode::Ask {
+                    web_search: self.bar.prefs.voice_web_search,
+                });
+                Ok(())
+            }
+            Action::VoiceWebSearch => {
+                self.aim_notch();
+                self.toggle_voice_click(voice::pipeline::Mode::Ask { web_search: true });
+                Ok(())
+            }
+            Action::VoiceSettings => self.show_settings_tab(Some(webview_settings::VOICE_PAGE)),
+            Action::OpenShelf => {
+                self.open_shelf();
+                Ok(())
+            }
+            Action::Primary
+                if tile
+                    .as_ref()
+                    .is_some_and(|t| matches!(t.1, ItemKind::Shortcut | ItemKind::Widget)) =>
+            {
+                self.item_click(&tile.unwrap().0)
+            }
+            _ => self.dock_app(i, action),
+        }
+    }
+}

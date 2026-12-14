@@ -1,0 +1,622 @@
+//! Gated text insertion into the previously focused non-elevated window.
+//!
+//! Captures the foreground window's identity (HWND, PID, process creation time,
+//! image name, and elevation) at voice key-down. Before pasting, re-verifies the
+//! target is still focused, has the same identity, and is non-elevated. If any
+//! check fails — or if `InsertMode::CopyOnly` is selected — places the text on
+//! the clipboard with an explicit reason for the Notch Glance pill.
+//!
+//! Never executes `SendInput` or touches the real clipboard when unarmed.
+
+use crate::clipboard::{self, ClipboardSnapshot};
+use crate::preferences::InsertBehavior;
+use crate::{hardware, times, Process, Target};
+use std::time::{Duration, Instant};
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, HWND};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
+    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertMode {
+    Paste,
+    CopyOnly,
+}
+
+impl From<InsertBehavior> for InsertMode {
+    fn from(b: InsertBehavior) -> Self {
+        match b {
+            InsertBehavior::Paste => Self::Paste,
+            InsertBehavior::CopyOnly => Self::CopyOnly,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyReason {
+    CopyOnly,
+    ElevatedApp,
+    FocusChanged,
+    NoTarget,
+    ModifiersHeld,
+    ClipboardBusy,
+}
+
+impl CopyReason {
+    pub fn notice(self) -> &'static str {
+        match self {
+            Self::CopyOnly => "Copied",
+            Self::ElevatedApp => "Copied · elevated app",
+            Self::FocusChanged => "Copied · focus changed",
+            Self::NoTarget => "Copied · no target",
+            Self::ModifiersHeld => "Copied · keys held",
+            Self::ClipboardBusy => "Clipboard busy",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertOutcome {
+    Inserted,
+    Copied(CopyReason),
+}
+
+impl InsertOutcome {
+    pub fn notice(self) -> &'static str {
+        match self {
+            Self::Inserted => "Inserted",
+            Self::Copied(r) => r.notice(),
+        }
+    }
+}
+
+/// Snapshot of the focused window's identity at voice key-down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowIdentity {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub birth: u64,
+    pub process: String,
+    pub elevated: bool,
+    pub focus_target: Option<Target>,
+}
+
+impl WindowIdentity {
+    /// Capture the current foreground window's identity, process creation time,
+    /// executable path, and elevation state.
+    pub fn capture() -> Option<Self> {
+        let hwnd = unsafe { GetForegroundWindow() };
+        inspect_window(hwnd)
+    }
+
+    /// True if `other` names the exact same live window instance and process.
+    pub fn matches(&self, other: &Self) -> bool {
+        self.hwnd == other.hwnd
+            && self.pid == other.pid
+            && self.birth == other.birth
+            && self.process == other.process
+            && self.elevated == other.elevated
+    }
+}
+
+fn self_elevated() -> bool {
+    static SELF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SELF.get_or_init(|| unsafe { token_elevated(GetCurrentProcess()).unwrap_or(false) })
+}
+
+unsafe fn token_elevated(process: HANDLE) -> Option<bool> {
+    let mut token = HANDLE::default();
+    OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+    let mut e = TOKEN_ELEVATION::default();
+    let mut len = 0u32;
+    let ok = GetTokenInformation(
+        token,
+        TokenElevation,
+        Some((&raw mut e).cast()),
+        size_of::<TOKEN_ELEVATION>() as u32,
+        &mut len,
+    )
+    .is_ok();
+    let _ = CloseHandle(token);
+    ok.then_some(e.TokenIsElevated != 0)
+}
+
+fn process_image(process: HANDLE) -> String {
+    unsafe {
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        if QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok()
+        {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            String::new()
+        }
+    }
+}
+
+fn inspect_window(hwnd: HWND) -> Option<WindowIdentity> {
+    unsafe {
+        if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() {
+            return None;
+        }
+        let mut cloak = 0i32;
+        if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloak).cast(), 4).is_ok()
+            && cloak != 0
+        {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return None;
+        }
+        let focus_target = Target::capture();
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(h) => {
+                let proc_handle = Process(h);
+                let birth = times(proc_handle.0).map(|t| t.0).unwrap_or(0);
+                let process = process_image(proc_handle.0);
+                let mut token = HANDLE::default();
+                let elevated = match OpenProcessToken(proc_handle.0, TOKEN_QUERY, &mut token) {
+                    Ok(()) => {
+                        let _ = CloseHandle(token);
+                        token_elevated(proc_handle.0).unwrap_or(false)
+                    }
+                    Err(e) if e.code() == E_ACCESSDENIED => true,
+                    Err(_) => false,
+                };
+                Some(WindowIdentity {
+                    hwnd: hwnd.0 as isize,
+                    pid,
+                    birth,
+                    process,
+                    elevated,
+                    focus_target,
+                })
+            }
+            // Unelevated process cannot open an elevated/protected process handle.
+            Err(e) if e.code() == E_ACCESSDENIED => Some(WindowIdentity {
+                hwnd: hwnd.0 as isize,
+                pid,
+                birth: 0,
+                process: String::new(),
+                elevated: true,
+                focus_target: None,
+            }),
+            Err(_) => None,
+        }
+    }
+}
+
+/// Injectable OS boundary so gated insertion is unit-tested and proven without
+/// ever touching the real desktop clipboard or sending real keystrokes.
+pub trait InsertBackend {
+    fn self_is_elevated(&self) -> bool;
+    fn current_window(&self) -> Option<WindowIdentity>;
+    fn wait_modifiers_released(&mut self) -> bool;
+    fn snapshot_clipboard(&mut self) -> Option<ClipboardSnapshot>;
+    fn write_clipboard(&mut self, text: &str, private: bool) -> bool;
+    fn restore_clipboard(&mut self, snap: &ClipboardSnapshot) -> bool;
+    fn clipboard_sequence(&self) -> u32;
+    fn send_ctrl_v(&mut self) -> bool;
+    fn wait_after_paste(&mut self, ms: u64);
+}
+
+/// Core gated insertion algorithm shared between production and tests/proofs.
+pub fn insert_with_backend(
+    captured: Option<&WindowIdentity>,
+    text: &str,
+    mode: InsertMode,
+    backend: &mut impl InsertBackend,
+) -> InsertOutcome {
+    if mode == InsertMode::CopyOnly {
+        let ok = backend.write_clipboard(text, false);
+        return InsertOutcome::Copied(if ok {
+            CopyReason::CopyOnly
+        } else {
+            CopyReason::ClipboardBusy
+        });
+    }
+
+    let Some(target) = captured else {
+        let ok = backend.write_clipboard(text, false);
+        return InsertOutcome::Copied(if ok {
+            CopyReason::NoTarget
+        } else {
+            CopyReason::ClipboardBusy
+        });
+    };
+
+    let self_elevated = backend.self_is_elevated();
+    let uipi_blocked = |w: &WindowIdentity| w.elevated && !self_elevated;
+
+    if uipi_blocked(target) {
+        let ok = backend.write_clipboard(text, false);
+        return InsertOutcome::Copied(if ok {
+            CopyReason::ElevatedApp
+        } else {
+            CopyReason::ClipboardBusy
+        });
+    }
+
+    let Some(current) = backend.current_window() else {
+        let ok = backend.write_clipboard(text, false);
+        return InsertOutcome::Copied(if ok {
+            CopyReason::FocusChanged
+        } else {
+            CopyReason::ClipboardBusy
+        });
+    };
+
+    if uipi_blocked(&current) {
+        let ok = backend.write_clipboard(text, false);
+        return InsertOutcome::Copied(if ok {
+            CopyReason::ElevatedApp
+        } else {
+            CopyReason::ClipboardBusy
+        });
+    }
+
+    if !target.matches(&current) {
+        let ok = backend.write_clipboard(text, false);
+        return InsertOutcome::Copied(if ok {
+            CopyReason::FocusChanged
+        } else {
+            CopyReason::ClipboardBusy
+        });
+    }
+
+    if !backend.wait_modifiers_released() {
+        let ok = backend.write_clipboard(text, false);
+        return InsertOutcome::Copied(if ok {
+            CopyReason::ModifiersHeld
+        } else {
+            CopyReason::ClipboardBusy
+        });
+    }
+
+    let snap = backend.snapshot_clipboard();
+    if !backend.write_clipboard(text, true) {
+        return InsertOutcome::Copied(CopyReason::ClipboardBusy);
+    }
+    let seq = backend.clipboard_sequence();
+
+    // Final identity re-verification immediately before emitting synthetic Ctrl+V.
+    let still_same = backend
+        .current_window()
+        .is_some_and(|now_win| target.matches(&now_win) && !uipi_blocked(&now_win));
+    if !still_same {
+        // Leave text on clipboard visibly for user paste instead of injecting into wrong window.
+        let _ = backend.write_clipboard(text, false);
+        return InsertOutcome::Copied(CopyReason::FocusChanged);
+    }
+
+    if !backend.send_ctrl_v() {
+        let _ = backend.write_clipboard(text, false);
+        return InsertOutcome::Copied(CopyReason::CopyOnly);
+    }
+
+    backend.wait_after_paste(60);
+
+    // Restore the user's prior clipboard only if nothing else modified it in the meantime.
+    if let Some(snap) = snap {
+        if backend.clipboard_sequence() == seq {
+            backend.restore_clipboard(&snap);
+        }
+    }
+
+    InsertOutcome::Inserted
+}
+
+fn key_held(vk: VIRTUAL_KEY) -> bool {
+    unsafe { (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0 }
+}
+
+fn key_input(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+struct WinInsertBackend {
+    owner: HWND,
+}
+
+impl InsertBackend for WinInsertBackend {
+    fn self_is_elevated(&self) -> bool {
+        self_elevated()
+    }
+
+    fn current_window(&self) -> Option<WindowIdentity> {
+        WindowIdentity::capture()
+    }
+
+    fn wait_modifiers_released(&mut self) -> bool {
+        if !hardware::armed() {
+            return true;
+        }
+        let t0 = Instant::now();
+        let mods = [
+            VK_LWIN,
+            VK_RWIN,
+            VK_LMENU,
+            VK_RMENU,
+            VK_LSHIFT,
+            VK_RSHIFT,
+            VK_LCONTROL,
+            VK_RCONTROL,
+        ];
+        while mods.iter().any(|&k| key_held(k)) {
+            if t0.elapsed() >= Duration::from_millis(650) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        true
+    }
+
+    fn snapshot_clipboard(&mut self) -> Option<ClipboardSnapshot> {
+        if !hardware::armed() {
+            return None;
+        }
+        clipboard::snapshot(self.owner)
+    }
+
+    fn write_clipboard(&mut self, text: &str, private: bool) -> bool {
+        if !hardware::armed() {
+            // Unarmed proofs/tests never modify the real user clipboard.
+            return true;
+        }
+        clipboard::text_with_flags(self.owner, text, private).is_ok()
+    }
+
+    fn restore_clipboard(&mut self, snap: &ClipboardSnapshot) -> bool {
+        if !hardware::armed() {
+            return true;
+        }
+        clipboard::restore(self.owner, snap)
+    }
+
+    fn clipboard_sequence(&self) -> u32 {
+        if !hardware::armed() {
+            return 0;
+        }
+        clipboard::sequence()
+    }
+
+    fn send_ctrl_v(&mut self) -> bool {
+        if !hardware::armed() {
+            // Hard safety gate: never emit SendInput in proofs or tests.
+            return false;
+        }
+        let inputs = [
+            key_input(VK_CONTROL, false),
+            key_input(VK_V, false),
+            key_input(VK_V, true),
+            key_input(VK_CONTROL, true),
+        ];
+        let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+        sent as usize == inputs.len()
+    }
+
+    fn wait_after_paste(&mut self, ms: u64) {
+        if hardware::armed() {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+    }
+}
+
+/// Insert dictated text using gated window identity verification and safe
+/// clipboard snapshot/restore. When unarmed (proofs/tests), never emits
+/// `SendInput` or writes to the real system clipboard.
+pub fn insert_text(
+    owner: HWND,
+    captured: Option<&WindowIdentity>,
+    text: &str,
+    mode: InsertMode,
+) -> InsertOutcome {
+    let mut backend = WinInsertBackend { owner };
+    insert_with_backend(captured, text, mode, &mut backend)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockBackend {
+        self_elevated: bool,
+        current: Option<WindowIdentity>,
+        mods_ok: bool,
+        clipboard_text: String,
+        clipboard_private: bool,
+        seq: u32,
+        ctrl_v_calls: u32,
+        restored: bool,
+        bump_seq_on_paste: bool,
+    }
+
+    impl MockBackend {
+        fn new(win: Option<WindowIdentity>, prior_clip: &str) -> Self {
+            Self {
+                self_elevated: false,
+                current: win,
+                mods_ok: true,
+                clipboard_text: prior_clip.into(),
+                clipboard_private: false,
+                seq: 10,
+                ctrl_v_calls: 0,
+                restored: false,
+                bump_seq_on_paste: false,
+            }
+        }
+    }
+
+    impl InsertBackend for MockBackend {
+        fn self_is_elevated(&self) -> bool {
+            self.self_elevated
+        }
+        fn current_window(&self) -> Option<WindowIdentity> {
+            self.current.clone()
+        }
+        fn wait_modifiers_released(&mut self) -> bool {
+            self.mods_ok
+        }
+        fn snapshot_clipboard(&mut self) -> Option<ClipboardSnapshot> {
+            Some(ClipboardSnapshot {
+                items: vec![(13, self.clipboard_text.as_bytes().to_vec())],
+            })
+        }
+        fn write_clipboard(&mut self, text: &str, private: bool) -> bool {
+            self.clipboard_text = text.to_owned();
+            self.clipboard_private = private;
+            self.seq += 1;
+            true
+        }
+        fn restore_clipboard(&mut self, snap: &ClipboardSnapshot) -> bool {
+            if let Some((_, bytes)) = snap.items.first() {
+                self.clipboard_text = String::from_utf8_lossy(bytes).into_owned();
+            }
+            self.restored = true;
+            self.seq += 1;
+            true
+        }
+        fn clipboard_sequence(&self) -> u32 {
+            self.seq
+        }
+        fn send_ctrl_v(&mut self) -> bool {
+            self.ctrl_v_calls += 1;
+            if self.bump_seq_on_paste {
+                self.seq += 1;
+                self.clipboard_text = "user copied something else".into();
+            }
+            true
+        }
+        fn wait_after_paste(&mut self, _ms: u64) {}
+    }
+
+    fn sample_window(hwnd: isize, pid: u32, elevated: bool) -> WindowIdentity {
+        WindowIdentity {
+            hwnd,
+            pid,
+            birth: 123456789,
+            process: r"C:\Windows\System32\notepad.exe".into(),
+            elevated,
+            focus_target: None,
+        }
+    }
+
+    #[test]
+    fn safe_target_inserts_and_restores_clipboard() {
+        let target = sample_window(0x1001, 4242, false);
+        let mut backend = MockBackend::new(Some(target.clone()), "prior clipboard text");
+        let outcome = insert_with_backend(
+            Some(&target),
+            "Hello Sable",
+            InsertMode::Paste,
+            &mut backend,
+        );
+        assert_eq!(outcome, InsertOutcome::Inserted);
+        assert_eq!(backend.ctrl_v_calls, 1);
+        assert!(backend.restored);
+        assert_eq!(backend.clipboard_text, "prior clipboard text");
+    }
+
+    #[test]
+    fn elevated_target_falls_back_to_copy_with_reason() {
+        let target = sample_window(0x1002, 5000, true);
+        let mut backend = MockBackend::new(Some(target.clone()), "prior");
+        let outcome =
+            insert_with_backend(Some(&target), "Admin text", InsertMode::Paste, &mut backend);
+        assert_eq!(outcome, InsertOutcome::Copied(CopyReason::ElevatedApp));
+        assert_eq!(outcome.notice(), "Copied · elevated app");
+        assert_eq!(backend.ctrl_v_calls, 0);
+        assert_eq!(backend.clipboard_text, "Admin text");
+        assert!(!backend.clipboard_private);
+    }
+
+    #[test]
+    fn focus_change_falls_back_to_copy_with_reason() {
+        let captured = sample_window(0x1001, 4242, false);
+        let different = sample_window(0x2002, 9999, false);
+        let mut backend = MockBackend::new(Some(different), "prior");
+        let outcome = insert_with_backend(
+            Some(&captured),
+            "Draft note",
+            InsertMode::Paste,
+            &mut backend,
+        );
+        assert_eq!(outcome, InsertOutcome::Copied(CopyReason::FocusChanged));
+        assert_eq!(outcome.notice(), "Copied · focus changed");
+        assert_eq!(backend.ctrl_v_calls, 0);
+        assert_eq!(backend.clipboard_text, "Draft note");
+    }
+
+    #[test]
+    fn copy_only_mode_never_sends_paste() {
+        let target = sample_window(0x1001, 4242, false);
+        let mut backend = MockBackend::new(Some(target.clone()), "prior");
+        let outcome = insert_with_backend(
+            Some(&target),
+            "Just copy",
+            InsertMode::CopyOnly,
+            &mut backend,
+        );
+        assert_eq!(outcome, InsertOutcome::Copied(CopyReason::CopyOnly));
+        assert_eq!(outcome.notice(), "Copied");
+        assert_eq!(backend.ctrl_v_calls, 0);
+        assert_eq!(backend.clipboard_text, "Just copy");
+    }
+
+    #[test]
+    fn clipboard_not_clobbered_if_user_copies_during_paste_wait() {
+        let target = sample_window(0x1001, 4242, false);
+        let mut backend = MockBackend::new(Some(target.clone()), "prior");
+        backend.bump_seq_on_paste = true;
+        let outcome =
+            insert_with_backend(Some(&target), "Dictated", InsertMode::Paste, &mut backend);
+        assert_eq!(outcome, InsertOutcome::Inserted);
+        assert!(!backend.restored);
+        assert_eq!(backend.clipboard_text, "user copied something else");
+    }
+
+    #[test]
+    fn unarmed_win_backend_never_sends_input() {
+        assert!(!hardware::armed());
+        let mut backend = WinInsertBackend {
+            owner: HWND::default(),
+        };
+        assert!(!backend.send_ctrl_v());
+        assert!(backend.snapshot_clipboard().is_none());
+    }
+}

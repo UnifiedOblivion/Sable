@@ -1,0 +1,714 @@
+//! On-demand WebView2 Screenshot Annotation Editor (`sable.exe --editor-host`).
+//!
+//! Reuses the proven `--settings-host` STA child-process lifecycle,
+//! `COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW`, and complete `N -> 0` WebView2
+//! teardown on close so Sable carries zero browser processes at rest.
+
+use super::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, Write},
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+};
+use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
+use windows::{
+    core::{w, Interface, HSTRING, PCWSTR, PWSTR},
+    Win32::{
+        Graphics::Gdi::CreateSolidBrush, System::LibraryLoader::GetModuleHandleW, UI::Shell::*,
+    },
+};
+
+const HOST_WAKE: u32 = WM_APP + 21;
+const TO_EDITOR: [&str; 4] = ["init", "saved", "exercise", "capture"];
+
+static READER_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of editor IPC reader threads alive now (strictly 0 at rest).
+pub fn active_readers() -> usize {
+    READER_THREADS.load(Ordering::SeqCst)
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
+enum EditorMessage {
+    Hydrate,
+    Ready,
+    SavePng { data: String },
+    CopyPng { data: String },
+    WindowClose,
+    WindowDrag,
+    WindowMinimize,
+    Rendered,
+    Browser { pid: u32 },
+    Captured,
+    Closed,
+}
+
+struct EditorSession {
+    child: Child,
+    inbox: mpsc::Receiver<EditorMessage>,
+    parent_id: Option<u64>,
+    title: String,
+    init_payload: Option<Value>,
+}
+
+#[derive(Default)]
+pub struct Editor {
+    session: Option<EditorSession>,
+    pub ready: bool,
+    pub browser: u32,
+    pub captured: bool,
+    pub closed: bool,
+    pub last_saved_id: Option<u64>,
+    pub last_copied: Option<(u32, u32)>,
+}
+
+impl Editor {
+    pub fn visible(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn send(&mut self, msg: Value) {
+        if let Some(stdin) = self.session.as_mut().and_then(|s| s.child.stdin.as_mut()) {
+            if let Err(e) = writeln!(stdin, "{msg}") {
+                eprintln!("Editor pipe: {e}");
+            }
+            let _ = stdin.flush();
+        }
+    }
+
+    fn start(
+        &mut self,
+        parent_id: Option<u64>,
+        title: String,
+        init_payload: Value,
+        proof: Option<&Path>,
+    ) -> AnyResult<()> {
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .arg("--editor-host")
+            .env("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF060607")
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if let Some(out) = proof {
+            command.arg(out);
+        }
+        let mut child = command.spawn()?;
+        let id = unsafe { GetCurrentThreadId() };
+        let stream = child.stdout.take().ok_or("Missing editor stdout")?;
+        let (tx, inbox) = mpsc::channel();
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                READER_THREADS.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        READER_THREADS.fetch_add(1, Ordering::SeqCst);
+        let spawned = std::thread::Builder::new()
+            .name("sable-editor-ipc".into())
+            .spawn(move || {
+                let _guard = Guard;
+                let notify = || unsafe {
+                    let _ = PostThreadMessageW(id, native::EDITOR_EVENT, WPARAM(0), LPARAM(0));
+                };
+                for line in std::io::BufReader::new(stream)
+                    .lines()
+                    .map_while(std::result::Result::ok)
+                {
+                    if let Ok(msg) = serde_json::from_str::<EditorMessage>(&line) {
+                        if tx.send(msg).is_err() {
+                            return;
+                        }
+                        notify();
+                    }
+                }
+                drop(tx);
+                notify();
+            });
+        if spawned.is_err() {
+            READER_THREADS.fetch_sub(1, Ordering::SeqCst);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Could not spawn editor IPC thread".into());
+        }
+        *self = Self {
+            session: Some(EditorSession {
+                child,
+                inbox,
+                parent_id,
+                title,
+                init_payload: Some(init_payload),
+            }),
+            ..Default::default()
+        };
+        Ok(())
+    }
+}
+
+/// Pure-Rust standard Base64 encoder (zero extra crates).
+pub(crate) fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Pure-Rust standard Base64 decoder accepting optional `data:image/png;base64,` prefix.
+pub(crate) fn base64_decode(raw: &str) -> Option<Vec<u8>> {
+    let s = raw
+        .trim()
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or(raw.trim());
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in s.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            break;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32;
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+impl App {
+    /// Open the on-demand WebView2 Annotation Editor for a PNG buffer.
+    pub fn open_editor_png(
+        &mut self,
+        png: &[u8],
+        w: u32,
+        h: u32,
+        parent_id: Option<u64>,
+        title: impl Into<String>,
+        proof: Option<&Path>,
+    ) -> AnyResult<()> {
+        if self.visible {
+            self.close(false, false)?;
+        }
+        self.dismiss_popup();
+        let title = title.into();
+        let data_url = format!("data:image/png;base64,{}", base64_encode(png));
+        let payload = json!({
+            "init": {
+                "dataUrl": data_url,
+                "width": w,
+                "height": h,
+                "title": title,
+                "accent": self.bar.prefs.accent,
+                // The editor's own eases follow the same two switches the
+                // settings window does.
+                "calm": self.reduce || !self.bar.prefs.fades,
+            }
+        });
+        if self.editor.visible() {
+            if let Some(sess) = self.editor.session.as_mut() {
+                sess.parent_id = parent_id;
+                sess.title = title;
+                sess.init_payload = Some(payload.clone());
+            }
+            self.editor.send(json!({ "focus": true }));
+            self.editor.send(payload);
+        } else {
+            self.editor.start(parent_id, title, payload, proof)?;
+        }
+        Ok(())
+    }
+
+    /// Open the on-demand WebView2 Annotation Editor for an in-memory `Image`.
+    pub fn open_editor_image(
+        &mut self,
+        image: &Image,
+        parent_id: Option<u64>,
+        title: impl Into<String>,
+        proof: Option<&Path>,
+    ) -> AnyResult<()> {
+        let Some(png) = render::encode_png(image) else {
+            self.notice("Unable to open editor");
+            return Ok(());
+        };
+        self.open_editor_png(&png, image.width, image.height, parent_id, title, proof)
+    }
+
+    /// Drain IPC messages from `--editor-host` (hydrate, copy, save, teardown).
+    pub fn editor_messages(&mut self) -> Result<()> {
+        use EditorMessage::*;
+        while let Some(session) = self.editor.session.as_mut() {
+            let msg = match session.inbox.try_recv() {
+                Ok(msg) => msg,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let mut s = self.editor.session.take().unwrap();
+                    if let Ok(status) = s.child.wait() {
+                        if !status.success() {
+                            eprintln!("Editor WebView2 host exited with {status}");
+                        }
+                    }
+                    self.trim_at = Some(now() + 0.8);
+                    break;
+                }
+            };
+            match msg {
+                Browser { pid } => self.editor.browser = pid,
+                Hydrate => {
+                    let init = self
+                        .editor
+                        .session
+                        .as_ref()
+                        .and_then(|s| s.init_payload.clone());
+                    if let Some(payload) = init {
+                        self.editor.send(payload);
+                    }
+                }
+                Ready => self.editor.ready = true,
+                Captured => self.editor.captured = true,
+                Closed => self.editor.closed = true,
+                CopyPng { data } => {
+                    let ok = base64_decode(&data)
+                        .and_then(|png| render::decode_png(&png).map(|img| (img, png)))
+                        .is_some_and(|(img, png)| {
+                            let ok = self.clip_image(&img, Some(&png));
+                            if ok {
+                                self.editor.last_copied = Some((img.width, img.height));
+                                self.notice("Copied annotated");
+                            }
+                            ok
+                        });
+                    self.editor
+                        .send(json!({ "saved": { "action": "copy", "ok": ok } }));
+                }
+                SavePng { data } => {
+                    let (parent_id, base_title) = self
+                        .editor
+                        .session
+                        .as_ref()
+                        .map(|s| (s.parent_id, s.title.clone()))
+                        .unwrap_or((None, "Screenshot".into()));
+                    let title = if base_title.starts_with("Annotated ") {
+                        base_title
+                    } else if base_title.is_empty() {
+                        "Annotated Screenshot".into()
+                    } else {
+                        format!("Annotated {base_title}")
+                    };
+                    let saved = base64_decode(&data)
+                        .and_then(|png| render::decode_png(&png))
+                        .and_then(|img| {
+                            let writer = self.bar.shelf.writer()?;
+                            shelf::save_shot_with_meta(&writer, &img, parent_id, Some(&title))
+                        });
+                    if let Some((artifact, _)) = saved {
+                        let id = artifact.id;
+                        if let Some(store) = &mut self.bar.shelf.store {
+                            store.insert(artifact);
+                        }
+                        self.editor.last_saved_id = Some(id);
+                        self.shelf_changed();
+                        self.notice("Saved annotated to Shelf");
+                        self.editor
+                            .send(json!({ "saved": { "action": "save", "ok": true, "id": id } }));
+                        self.editor.send(json!({ "close": true }));
+                    } else {
+                        self.editor
+                            .send(json!({ "saved": { "action": "save", "ok": false } }));
+                        self.notice("Unable to save annotation");
+                    }
+                }
+                WindowClose | WindowDrag | WindowMinimize | Rendered => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_CLOSE {
+        PostQuitMessage(0);
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, w, l)
+}
+
+fn emit(msg: EditorMessage) {
+    let _ = writeln!(
+        std::io::stdout(),
+        "{}",
+        serde_json::to_string(&msg).unwrap()
+    );
+    let _ = std::io::stdout().flush();
+}
+
+fn capture_preview(core: &ICoreWebView2, path: &Path) -> AnyResult<()> {
+    let stream = unsafe {
+        SHCreateStreamOnFileEx(
+            &HSTRING::from(path.as_os_str()),
+            (STGM_CREATE | STGM_WRITE | STGM_SHARE_EXCLUSIVE).0,
+            0,
+            true,
+            None,
+        )?
+    };
+    let view = core.clone();
+    wv::CapturePreviewCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| unsafe {
+            view.CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                &stream,
+                &handler,
+            )
+            .map_err(Into::into)
+        }),
+        Box::new(|hr| hr),
+    )?;
+    Ok(())
+}
+
+struct Controller(ICoreWebView2Controller);
+impl Drop for Controller {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.0.Close();
+        }
+    }
+}
+
+/// Build the embedded single-file HTML booted directly into Sable Editor mode.
+fn editor_html() -> String {
+    const BASE: &str = include_str!("../../../ui/dist/index.html");
+    const BOOT: &str =
+        r#"<title>Sable Editor</title><script>window.__SABLE_MODE__="editor";</script>"#;
+    if BASE.contains("<title>Sable Settings</title>") {
+        BASE.replacen("<title>Sable Settings</title>", BOOT, 1)
+    } else if BASE.contains("<title>Obsidian Settings</title>") {
+        BASE.replacen("<title>Obsidian Settings</title>", BOOT, 1)
+    } else {
+        format!(r#"<script>window.__SABLE_MODE__="editor";</script>{BASE}"#)
+    }
+}
+
+pub fn host() -> AnyResult<()> {
+    let proof: Option<PathBuf> = std::env::args_os()
+        .nth(2)
+        .map(|p| std::env::current_dir().map(|dir| dir.join(p)))
+        .transpose()?;
+    let profile = proof
+        .clone()
+        .or_else(storage::data_dir)
+        .ok_or("Missing profile directory")?
+        .join("EditorWebView");
+    if !files::allowed(&profile) {
+        return Err("Invalid Editor WebView profile path".into());
+    }
+    let profile_h = HSTRING::from(profile.as_os_str());
+    unsafe {
+        let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+        let background = Brush(CreateSolidBrush(COLORREF(0x070606)));
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: instance,
+            hbrBackground: background.0,
+            lpszClassName: w!("Sable.Editor"),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            return Err(windows::core::Error::from_thread().into());
+        }
+        let mut monitor = Monitor::current(false)?;
+        let (logical_w, logical_h) = (1120.0f32, 780.0f32);
+        let fit = ((monitor.work.right - monitor.work.left) as f32 / logical_w)
+            .min((monitor.work.bottom - monitor.work.top) as f32 / logical_h);
+        monitor.scale = if proof.is_some() {
+            1.5f32.min(fit).max(1.0)
+        } else {
+            monitor.scale.min(fit)
+        };
+        let rect = monitor.rect(logical_w, logical_h, 0.5);
+        // Declare first so the window is destroyed before both HICONs.
+        let icons = native::WindowIcons::new()?;
+        let window = Window(CreateWindowExW(
+            WS_EX_APPWINDOW,
+            class.lpszClassName,
+            w!("Sable Editor"),
+            WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?);
+        let hwnd = window.0;
+        icons.install(hwnd);
+
+        let options: ICoreWebView2EnvironmentOptions =
+            wv::CoreWebView2EnvironmentOptions::default().into();
+        options.SetAdditionalBrowserArguments(w!("--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,HardwareMediaKeyHandling,GlobalMediaControls,AutofillServerCommunication,msEdgeCollections,msEdgeSidebarV2 --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-gpu --disable-software-rasterizer --in-process-gpu --num-raster-threads=1 --renderer-process-limit=1 --disk-cache-size=1 --media-cache-size=1 --js-flags=--optimize-for-size"))?;
+        let (tx, rx) = mpsc::channel();
+        wv::CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
+            Box::new(move |cb| {
+                CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &profile_h, &options, &cb)
+                    .map_err(Into::into)
+            }),
+            Box::new(move |hr, env| {
+                hr?;
+                let _ = tx.send(env);
+                Ok(())
+            }),
+        )?;
+        let env = rx.recv()?.ok_or("Editor WebView2 environment missing")?;
+        let create = env.clone();
+        let (tx, rx) = mpsc::channel();
+        wv::CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
+            Box::new(move |cb| {
+                create
+                    .CreateCoreWebView2Controller(hwnd, &cb)
+                    .map_err(Into::into)
+            }),
+            Box::new(move |hr, ctl| {
+                hr?;
+                let _ = tx.send(ctl);
+                Ok(())
+            }),
+        )?;
+        let ctl = Controller(rx.recv()?.ok_or("Editor WebView2 controller missing")?);
+        let core = ctl.0.CoreWebView2()?;
+        ctl.0
+            .cast::<ICoreWebView2Controller2>()?
+            .SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                A: 255,
+                R: 6,
+                G: 6,
+                B: 7,
+            })?;
+        let dpi = ctl.0.cast::<ICoreWebView2Controller3>()?;
+        dpi.SetShouldDetectMonitorScaleChanges(false)?;
+        dpi.SetRasterizationScale(monitor.scale as f64)?;
+        drop(dpi);
+        let mut client = RECT::default();
+        GetClientRect(hwnd, &mut client)?;
+        ctl.0.SetBounds(client)?;
+        ctl.0.SetIsVisible(true)?;
+        core.cast::<ICoreWebView2_19>()?
+            .SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)?;
+        let settings = core.Settings()?;
+        settings.SetIsStatusBarEnabled(false)?;
+        settings.SetIsZoomControlEnabled(false)?;
+        settings.SetAreDefaultContextMenusEnabled(false)?;
+        settings.SetAreDevToolsEnabled(false)?;
+        settings.SetIsBuiltInErrorPageEnabled(false)?;
+        settings
+            .cast::<ICoreWebView2Settings3>()?
+            .SetAreBrowserAcceleratorKeysEnabled(false)?;
+        let s4 = settings.cast::<ICoreWebView2Settings4>()?;
+        s4.SetIsGeneralAutofillEnabled(false)?;
+        s4.SetIsPasswordAutosaveEnabled(false)?;
+        drop(s4);
+        settings
+            .cast::<ICoreWebView2Settings5>()?
+            .SetIsPinchZoomEnabled(false)?;
+        settings
+            .cast::<ICoreWebView2Settings6>()?
+            .SetIsSwipeNavigationEnabled(false)?;
+        drop(settings);
+
+        let mut pid = 0;
+        core.BrowserProcessId(&mut pid)?;
+        emit(EditorMessage::Browser { pid });
+
+        let tid = GetCurrentThreadId();
+        let (tx, events) = mpsc::channel();
+        let mut token = 0;
+        let mut nav_token = 0;
+        let first = std::cell::Cell::new(true);
+        core.add_NavigationStarting(
+            &wv::NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    if !first.replace(false) {
+                        args.SetCancel(true)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut nav_token,
+        )?;
+        core.add_WebMessageReceived(
+            &wv::WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut data = PWSTR::null();
+                    args.WebMessageAsJson(&mut data)?;
+                    let raw = wv::take_pwstr(data);
+                    if raw.contains("startup_error") {
+                        eprintln!("Editor startup: {raw}");
+                    }
+                    if let Ok(msg) = serde_json::from_str::<EditorMessage>(&raw) {
+                        let _ = tx.send(msg);
+                        PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0))?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let (commands, incoming) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin()
+                .lock()
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                if let Ok(data) = serde_json::from_str::<Value>(&line) {
+                    if commands.send(data).is_err() {
+                        break;
+                    }
+                    let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
+                }
+            }
+            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        });
+
+        core.NavigateToString(&HSTRING::from(editor_html()))?;
+        let mut msg = MSG::default();
+        'host: while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            if msg.message == WM_KEYDOWN && msg.wParam.0 == VK_ESCAPE.0 as usize {
+                break;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            for data in incoming.try_iter() {
+                if data["close"] == true {
+                    PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+                } else if data["focus"] == true {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                } else if proof.is_some() || TO_EDITOR.iter().any(|k| data.get(k).is_some()) {
+                    core.PostWebMessageAsJson(&HSTRING::from(data.to_string()))?;
+                }
+            }
+            for event in events.try_iter() {
+                use EditorMessage::*;
+                match event {
+                    WindowClose => break 'host,
+                    WindowDrag => {
+                        let _ = ReleaseCapture();
+                        PostMessageW(
+                            Some(hwnd),
+                            WM_NCLBUTTONDOWN,
+                            WPARAM(HTCAPTION as usize),
+                            LPARAM(GetMessagePos() as isize),
+                        )?;
+                    }
+                    WindowMinimize => {
+                        let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                    }
+                    Ready => {
+                        let _ = ShowWindow(
+                            hwnd,
+                            if proof.is_some() {
+                                SW_SHOWNOACTIVATE
+                            } else {
+                                SW_SHOW
+                            },
+                        );
+                        if proof.is_none() {
+                            let _ = SetForegroundWindow(hwnd);
+                            ctl.0
+                                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+                        }
+                        emit(Ready);
+                    }
+                    Rendered => {
+                        if let Some(out) = proof.as_ref() {
+                            capture_preview(&core, &out.join("phase2c_annotation_editor.png"))?;
+                            emit(Captured);
+                        }
+                    }
+                    Hydrate | SavePng { .. } | CopyPng { .. } => emit(event),
+                    _ => {}
+                }
+            }
+        }
+        core.remove_WebMessageReceived(token)?;
+        core.remove_NavigationStarting(nav_token)?;
+        drop(core);
+        drop(ctl);
+        drop(env);
+        drop(window);
+        let _ = UnregisterClassW(class.lpszClassName, Some(instance));
+        emit(EditorMessage::Closed);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_and_editor_ipc_roundtrip() {
+        for bytes in [
+            b"".as_slice(),
+            b"f",
+            b"fo",
+            b"foo",
+            b"Sable Editor PNG\x00\x01\xff\x89",
+        ] {
+            let enc = base64_encode(bytes);
+            assert_eq!(base64_decode(&enc).as_deref(), Some(bytes));
+            let with_prefix = format!("data:image/png;base64,{enc}");
+            assert_eq!(base64_decode(&with_prefix).as_deref(), Some(bytes));
+        }
+        assert!(base64_decode("not valid @@@").is_none());
+
+        let m = EditorMessage::SavePng {
+            data: "iVBORw0KGgo=".into(),
+        };
+        let wire = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<EditorMessage>(&wire).unwrap(), m);
+        assert!(serde_json::from_str::<EditorMessage>(r#"{"cmd":"save_png","extra":1}"#).is_err());
+        assert!(editor_html().contains("__SABLE_MODE__"));
+    }
+}

@@ -1,0 +1,900 @@
+use super::*;
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+};
+use windows::{
+    core::{w, Interface, BOOL, GUID, HSTRING, PCWSTR, PWSTR},
+    Win32::{
+        Storage::{
+            EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_DateModified},
+            FileSystem::*,
+            Packaging::Appx::GetApplicationUserModelId,
+        },
+        System::{
+            Com::{StructuredStorage::*, *},
+            Registry::*,
+        },
+        UI::Shell::{PropertiesSystem::*, *},
+    },
+};
+
+#[derive(Default, Clone, Debug)]
+pub struct Application {
+    pub id: String,
+    pub name: String,
+    pub target: String,
+    pub args: String,
+    pub cwd: String,
+    pub icon: String,
+    pub package_modified: u64,
+    pub icon_location: Option<(String, i32)>,
+    pub source: &'static str,
+    pub executable: String,
+    pub aumid: String,
+    pub windows: Vec<(usize, u32)>,
+}
+fn norm(path: &str) -> String {
+    path.trim()
+        .trim_matches('"')
+        .trim_start_matches(r"\\?\")
+        .replace('/', r"\")
+        .to_lowercase()
+}
+impl Application {
+    fn desktop(name: String, target: String, args: String, source: &'static str) -> Self {
+        Self {
+            id: format!("exe:{}\0{}", norm(&target), args.trim()),
+            name,
+            executable: norm(&target),
+            icon: target.clone(),
+            target,
+            args,
+            source,
+            ..Default::default()
+        }
+    }
+    pub fn kind(&self) -> &'static str {
+        match self.source {
+            "MSIX" => "MSIX",
+            "Steam" | "Epic" => "Game",
+            "Control Panel" => "System",
+            "Folder" => "Folder",
+            _ => "Win32",
+        }
+    }
+    pub fn invoke(&self, new: bool, extra: &str) -> bool {
+        self.execute(new, extra, false)
+    }
+    pub fn can_elevate(&self) -> bool {
+        self.source != "MSIX" && ext(Path::new(&self.target), "exe")
+    }
+    pub fn elevate(&self, extra: &str) -> bool {
+        self.can_elevate() && self.execute(true, extra, true)
+    }
+    pub fn reveal(&self) -> bool {
+        let path = Path::new(&self.target);
+        if self.source == "MSIX" || !path.is_absolute() || !path.exists() {
+            return false;
+        }
+        unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                w!("explorer.exe"),
+                &HSTRING::from(format!(r#"/select,"{}""#, self.target)),
+                None,
+                SW_SHOWNORMAL,
+            )
+            .0 as isize
+                > 32
+        }
+    }
+    pub fn close_windows(&self) -> usize {
+        self.windows
+            .iter()
+            .filter(|&&(raw, pid)| {
+                let h = HWND(raw as _);
+                valid_window(h, pid)
+                    && unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() }
+            })
+            .count()
+    }
+    fn execute(&self, new: bool, extra: &str, elevate: bool) -> bool {
+        unsafe {
+            if !new && extra.is_empty() {
+                for &(value, pid) in &self.windows {
+                    let h = HWND(value as _);
+                    if valid_window(h, pid) {
+                        if IsIconic(h).as_bool() {
+                            let _ = ShowWindowAsync(h, SW_RESTORE);
+                        }
+                        return SetForegroundWindow(h).as_bool();
+                    }
+                }
+            }
+            let args = format!("{} {}", self.args, extra);
+            if self.source == "MSIX" {
+                return CoCreateInstance::<_, IApplicationActivationManager>(
+                    &ApplicationActivationManager,
+                    None,
+                    CLSCTX_LOCAL_SERVER,
+                )
+                .and_then(|m| {
+                    m.ActivateApplication(
+                        &HSTRING::from(&self.target),
+                        &HSTRING::from(args.trim()),
+                        AO_NONE,
+                    )
+                })
+                .is_ok();
+            }
+            let cwd = HSTRING::from(&self.cwd);
+            let dir = if self.cwd.is_empty() {
+                PCWSTR::null()
+            } else {
+                PCWSTR(cwd.as_ptr())
+            };
+            ShellExecuteW(
+                None,
+                if elevate { w!("runas") } else { w!("open") },
+                &HSTRING::from(&self.target),
+                &HSTRING::from(args.trim()),
+                dir,
+                SW_SHOWNORMAL,
+            )
+            .0 as isize
+                > 32
+        }
+    }
+}
+/// What a window preview shows of one window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WindowFacts {
+    pub title: String,
+    pub minimized: bool,
+    /// Hidden by the system: on another virtual desktop, or suspended.
+    pub cloaked: bool,
+}
+/// A window the shell found for an app, checked again at the moment of
+/// use. A handle that is stale, was reused by another process, is hidden,
+/// is a child, or belongs to the shell itself is refused.
+pub fn window_ok(raw: usize, pid: u32) -> bool {
+    valid_window(HWND(raw as _), pid)
+}
+pub fn window_facts(raw: usize, pid: u32) -> Option<WindowFacts> {
+    if !window_ok(raw, pid) {
+        return None;
+    }
+    let h = HWND(raw as _);
+    unsafe {
+        let mut text = [0u16; 256];
+        let n = GetWindowTextW(h, &mut text).max(0) as usize;
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+        Some(WindowFacts {
+            title: String::from_utf16_lossy(&text[..n]),
+            minimized: IsIconic(h).as_bool(),
+            cloaked: cloaked != 0,
+        })
+    }
+}
+/// Bring one window forward, restoring it first if it is minimized.
+pub fn focus_window(raw: usize, pid: u32) -> bool {
+    if !window_ok(raw, pid) {
+        return false;
+    }
+    let h = HWND(raw as _);
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        }
+        SetForegroundWindow(h).as_bool()
+    }
+}
+/// Ask one window to close, as its own close button would. The app may
+/// still prompt to save.
+pub fn close_window(raw: usize, pid: u32) -> bool {
+    window_ok(raw, pid)
+        && unsafe { PostMessageW(Some(HWND(raw as _)), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() }
+}
+fn valid_window(h: HWND, expected: u32) -> bool {
+    unsafe {
+        let mut pid = 0;
+        expected != 0
+            && expected != GetCurrentProcessId()
+            && !h.is_invalid()
+            && IsWindow(Some(h)).as_bool()
+            && IsWindowVisible(h).as_bool()
+            && GetAncestor(h, GA_ROOT) == h
+            && GetWindowThreadProcessId(h, Some(&mut pid)) != 0
+            && pid == expected
+    }
+}
+#[derive(Default, serde::Serialize, Debug)]
+pub struct Inventory {
+    pub sources: std::collections::BTreeMap<&'static str, usize>,
+    #[serde(skip)]
+    pub apps: Vec<Application>,
+    pub unique_apps: usize,
+    pub correlated_windows: usize,
+}
+pub(crate) fn take(s: PWSTR) -> String {
+    unsafe {
+        let text = s.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(s.0.cast()));
+        text
+    }
+}
+fn folder(id: &GUID) -> Option<PathBuf> {
+    unsafe {
+        SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)
+            .ok()
+            .map(take)
+            .map(PathBuf::from)
+            .filter(|p| crate::files::allowed(p))
+    }
+}
+fn wide(s: &[u16]) -> String {
+    String::from_utf16_lossy(s.split(|v| *v == 0).next().unwrap_or_default())
+}
+fn stem(p: &Path) -> String {
+    p.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+fn display(p: &Path) -> String {
+    unsafe {
+        SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(p.as_os_str()), None)
+            .and_then(|i| i.GetDisplayName(SIGDN_NORMALDISPLAY))
+            .map(take)
+            .unwrap_or_else(|_| stem(p))
+    }
+}
+fn wanted(s: &str) -> bool {
+    let name = s.to_lowercase();
+    !name.is_empty()
+        && ![
+            "uninstall",
+            "unins0",
+            "readme",
+            "read me",
+            "documentation",
+            " help",
+            "remove ",
+            "user manual",
+            "website",
+        ]
+        .iter()
+        .any(|k| name.contains(k))
+        && !name.starts_with("help")
+}
+fn entries(root: &Path) -> impl Iterator<Item = PathBuf> {
+    Some(root)
+        .filter(|r| crate::files::local(r))
+        .and_then(|r| fs::read_dir(r).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+}
+fn ext(p: &Path, e: &str) -> bool {
+    p.extension().is_some_and(|v| v.eq_ignore_ascii_case(e))
+}
+fn shortcut(path: &Path, dropped: bool) -> Option<Application> {
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>()
+            .ok()?
+            .Load(&HSTRING::from(path.as_os_str()), STGM_READ)
+            .ok()?;
+        parse_link(&link, path, dropped)
+    }
+}
+fn parse_link(link: &IShellLinkW, path: &Path, dropped: bool) -> Option<Application> {
+    unsafe {
+        let mut buf = vec![0; 32768];
+        link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+        let target = wide(&buf);
+        let file = Path::new(&target);
+        if !crate::files::allowed(file) {
+            return None;
+        }
+        if !(dropped && file.is_absolute() && file.exists()
+            || !dropped && ext(file, "exe") && file.is_file() && wanted(&stem(file)))
+        {
+            return None;
+        }
+        let name = display(path);
+        if !dropped && !wanted(&name) {
+            return None;
+        }
+        let args = link
+            .GetArguments(&mut buf)
+            .map(|_| wide(&buf))
+            .unwrap_or_default();
+        let source = if file.is_dir() {
+            "Folder"
+        } else if dropped {
+            "Dock"
+        } else {
+            "Start Menu"
+        };
+        let mut app = Application::desktop(name, target, args, source);
+        app.cwd = link
+            .GetWorkingDirectory(&mut buf)
+            .map(|_| wide(&buf))
+            .unwrap_or_default();
+        let mut idx = 0;
+        if link.GetIconLocation(&mut buf, &mut idx).is_ok() && buf[0] != 0 {
+            app.icon_location = Some((wide(&buf), idx))
+        }
+        app.icon = path.to_string_lossy().into_owned();
+        Some(app)
+    }
+}
+pub fn dropped(path: &Path) -> Option<Application> {
+    if !crate::files::allowed(path) {
+        return None;
+    }
+    if path.is_dir() || (ext(path, "exe") && path.is_file()) {
+        return Some(Application::desktop(
+            display(path),
+            path.to_str()?.into(),
+            String::new(),
+            if path.is_dir() { "Folder" } else { "Dock" },
+        ));
+    }
+    if !ext(path, "lnk") || !path.is_file() {
+        return None;
+    }
+    shortcut(path, true)
+}
+fn start(root: &Path, out: &mut Vec<Application>) {
+    for p in entries(root) {
+        if p.is_symlink() {
+            continue;
+        }
+        if p.is_dir() {
+            start(&p, out)
+        } else if ext(&p, "lnk") {
+            out.extend(shortcut(&p, false))
+        }
+    }
+}
+fn packages(out: &mut Vec<Application>) -> Result<()> {
+    unsafe {
+        let root: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
+        let iter: IEnumShellItems = root.BindToHandler(None, &BHID_EnumItems)?;
+        loop {
+            let mut item = [None];
+            iter.Next(&mut item, None)?;
+            let Some(shell) = item[0].take() else { break };
+            let Ok(info) = shell.cast::<IShellItem2>() else {
+                continue;
+            };
+            let Ok(id) = info.GetString(&PKEY_AppUserModel_ID).map(take) else {
+                continue;
+            };
+            if !id.contains('!') {
+                continue;
+            }
+            let Ok(name) = info.GetDisplayName(SIGDN_NORMALDISPLAY).map(take) else {
+                continue;
+            };
+            if !wanted(&name) {
+                continue;
+            }
+            out.push(Application {
+                name,
+                id: format!("msix:{}", id.to_lowercase()),
+                icon: format!(r"shell:AppsFolder\{id}"),
+                aumid: id.to_lowercase(),
+                target: id,
+                package_modified: info
+                    .GetFileTime(&PKEY_DateModified)
+                    .map(ticks)
+                    .unwrap_or_default(),
+                source: "MSIX",
+                ..Default::default()
+            })
+        }
+    }
+    Ok(())
+}
+fn reg(root: HKEY, key: &str, value: &str) -> Option<String> {
+    let mut b = [0u16; 2048];
+    unsafe {
+        RegGetValueW(
+            root,
+            &HSTRING::from(key),
+            &HSTRING::from(value),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            None,
+            Some(b.as_mut_ptr().cast()),
+            Some(&mut 4096),
+        )
+        .ok()
+        .ok()?;
+    }
+    Some(wide(&b).trim_matches('"').to_owned())
+}
+fn registry(out: &mut Vec<Application>) {
+    let path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+            unsafe {
+                let mut key = HKEY::default();
+                if RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_READ | view, &mut key)
+                    .is_err()
+                {
+                    continue;
+                }
+                let mut names = HashSet::new();
+                for i in 0.. {
+                    let mut b = [0u16; 256];
+                    if RegEnumKeyExW(
+                        key,
+                        i,
+                        Some(PWSTR(b.as_mut_ptr())),
+                        &mut 256,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .is_err()
+                    {
+                        break;
+                    }
+                    names.insert(wide(&b));
+                }
+                for name in names {
+                    if let Some(target) = reg(key, &name, "") {
+                        let p = Path::new(&target);
+                        if crate::files::allowed(p)
+                            && ext(p, "exe")
+                            && p.is_file()
+                            && wanted(&stem(p))
+                        {
+                            out.push(Application::desktop(
+                                stem(p),
+                                target,
+                                String::new(),
+                                "App Paths",
+                            ));
+                        }
+                    }
+                }
+                let _ = RegCloseKey(key);
+            }
+        }
+    }
+}
+fn vdf(text: &str, key: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let mut tokens = line.split('"');
+            if tokens.nth(1)?.eq_ignore_ascii_case(key) {
+                Some(tokens.nth(1)?.replace(r"\\", r"\"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+fn steam(text: &str) -> Option<Application> {
+    let field = |s| vdf(text, s).into_iter().next();
+    let id = field("appid")?.parse::<u32>().ok()?;
+    if field("StateFlags")?.parse::<u32>().ok()? & 4 == 0 {
+        return None;
+    }
+    Some(Application {
+        id: format!("steam:{id}"),
+        name: field("name")?,
+        target: format!("steam://rungameid/{id}"),
+        source: "Steam",
+        ..Default::default()
+    })
+}
+fn epic(text: &str) -> Option<Application> {
+    let item: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let id = item["AppName"].as_str()?;
+    if item["bIsIncompleteInstall"] == true
+        || id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return None;
+    }
+    let exe = Path::new(item["InstallLocation"].as_str()?).join(item["LaunchExecutable"].as_str()?);
+    Some(Application {
+        id: format!("epic:{id}"),
+        name: item["DisplayName"].as_str()?.into(),
+        target: format!("com.epicgames.launcher://apps/{id}?action=launch&silent=true"),
+        source: "Epic",
+        icon: exe.to_string_lossy().into_owned(),
+        executable: norm(&exe.to_string_lossy()),
+        ..Default::default()
+    })
+}
+fn games(out: &mut Vec<Application>) {
+    if let Some(root) = reg(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")
+        .map(PathBuf::from)
+        .filter(|p| crate::files::local(p))
+    {
+        let libs =
+            fs::read_to_string(root.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
+        for lib in vdf(&libs, "path")
+            .into_iter()
+            .map(PathBuf::from)
+            .chain([root.clone()])
+        {
+            for p in entries(&lib.join("steamapps"))
+                .filter(|p| ext(p, "acf") && stem(p).starts_with("appmanifest_"))
+            {
+                let Ok(text) = fs::read_to_string(p) else {
+                    continue;
+                };
+                if let Some(mut a) = steam(&text) {
+                    let Some(dir) = vdf(&text, "installdir").pop() else {
+                        continue;
+                    };
+                    let dir = lib.join("steamapps/common").join(dir);
+                    if !crate::files::allowed(&dir) || !dir.is_dir() {
+                        continue;
+                    }
+                    let id = a.id.trim_start_matches("steam:");
+                    let icon = root.join(format!("appcache/librarycache/{id}_icon.jpg"));
+                    let exe = entries(&dir).find(|p| ext(p, "exe") && wanted(&stem(p)));
+                    if let Some(path) = exe {
+                        a.executable = norm(&path.to_string_lossy());
+                        a.icon = path.to_string_lossy().into_owned()
+                    } else if icon.exists() {
+                        a.icon = icon.to_string_lossy().into_owned()
+                    }
+                    out.push(a)
+                }
+            }
+        }
+    }
+    if let Some(root) = folder(&FOLDERID_ProgramData) {
+        for file in
+            entries(&root.join(r"Epic\EpicGamesLauncher\Data\Manifests")).filter(|p| ext(p, "item"))
+        {
+            if let Ok(text) = fs::read_to_string(file) {
+                out.extend(epic(&text).filter(|a| {
+                    crate::files::allowed(Path::new(&a.icon)) && Path::new(&a.icon).exists()
+                }))
+            }
+        }
+    }
+}
+fn dedup(mut apps: Vec<Application>) -> Inventory {
+    let mut sources = std::collections::BTreeMap::new();
+    let mut seen = HashSet::new();
+    for source in [
+        "Start Menu",
+        "MSIX",
+        "App Paths",
+        "Alias",
+        "Control Panel",
+        "Steam",
+        "Epic",
+        "Folder",
+    ] {
+        sources.insert(source, 0);
+    }
+    for a in &apps {
+        if seen.insert((a.source, &a.id)) {
+            *sources.entry(a.source).or_default() += 1;
+        }
+    }
+    drop(seen);
+    let mut ids = HashSet::new();
+    apps.retain(|a| ids.insert(a.id.clone()));
+    apps.sort_by_cached_key(|a| a.name.to_lowercase());
+    Inventory {
+        sources,
+        unique_apps: apps.iter().filter(|a| a.source != "Folder").count(),
+        apps,
+        correlated_windows: 0,
+    }
+}
+pub fn discover() -> Inventory {
+    let mut apps = vec![];
+    for id in [FOLDERID_Programs, FOLDERID_CommonPrograms] {
+        if let Some(dir) = folder(&id) {
+            start(&dir, &mut apps)
+        }
+    }
+    if let Err(e) = packages(&mut apps) {
+        eprintln!("AppsFolder: {e}")
+    }
+    registry(&mut apps);
+    games(&mut apps);
+    if let Some(root) = folder(&FOLDERID_LocalAppData) {
+        for p in entries(&root.join(r"Microsoft\WindowsApps")).filter(|p| ext(p, "exe")) {
+            apps.push(Application::desktop(
+                stem(&p),
+                p.to_string_lossy().into_owned(),
+                String::new(),
+                "Alias",
+            ))
+        }
+    }
+    if let Some(root) = folder(&FOLDERID_System) {
+        let exe = root.join("control.exe").to_string_lossy().into_owned();
+        for (title, key) in [
+            ("Control Panel", ""),
+            ("Programs and Features", "ProgramsAndFeatures"),
+            ("Devices and Printers", "DevicesAndPrinters"),
+            ("Network and Sharing Center", "NetworkAndSharingCenter"),
+            ("Power Options", "PowerOptions"),
+            ("Credential Manager", "CredentialManager"),
+            ("Windows Defender Firewall", "WindowsFirewall"),
+            ("File History", "FileHistory"),
+            ("Internet Options", "InternetOptions"),
+            ("Mouse Properties", "Mouse"),
+            ("Sound Control Panel", "Sound"),
+        ] {
+            let args = if key.is_empty() {
+                String::new()
+            } else {
+                format!("/name Microsoft.{key}")
+            };
+            apps.push(Application::desktop(
+                title.into(),
+                exe.clone(),
+                args,
+                "Control Panel",
+            ))
+        }
+    }
+    if let Some(dir) = folder(&FOLDERID_Windows) {
+        apps.push(Application::desktop(
+            "File Explorer".into(),
+            dir.join("explorer.exe").to_string_lossy().into_owned(),
+            String::new(),
+            "Windows",
+        ))
+    }
+    for id in [
+        FOLDERID_Documents,
+        FOLDERID_Downloads,
+        FOLDERID_Pictures,
+        FOLDERID_Desktop,
+        FOLDERID_Music,
+        FOLDERID_Videos,
+    ] {
+        if let Some(dir) = folder(&id).filter(|p| p.is_dir()) {
+            apps.push(Application::desktop(
+                display(&dir),
+                dir.to_string_lossy().into_owned(),
+                String::new(),
+                "Folder",
+            ))
+        }
+    }
+    let mut data = dedup(apps);
+    data.correlated_windows = running(&mut data.apps);
+    data
+}
+pub fn running(apps: &mut [Application]) -> usize {
+    unsafe extern "system" fn enumerate(h: HWND, l: LPARAM) -> BOOL {
+        let mut cloaked = 0u32;
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid != GetCurrentProcessId()
+            && IsWindowVisible(h).as_bool()
+            && GetWindowTextLengthW(h) > 0
+            && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
+            && DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4).is_ok()
+            && cloaked == 0
+        {
+            (*(l.0 as *mut Vec<(HWND, u32)>)).push((h, pid))
+        }
+        BOOL(1)
+    }
+    let mut windows: Vec<(HWND, u32)> = vec![];
+    let mut by_exe = HashMap::new();
+    let mut by_id = HashMap::new();
+    for (i, a) in apps.iter_mut().enumerate() {
+        a.windows.clear();
+        if !a.aumid.is_empty() {
+            by_id.insert(a.aumid.clone(), i);
+        }
+        if !a.executable.is_empty() && a.args.is_empty() {
+            by_exe.insert(a.executable.clone(), i);
+        }
+    }
+    let mut count = 0;
+    unsafe {
+        let _ = EnumWindows(Some(enumerate), LPARAM((&raw mut windows) as isize));
+        for (h, pid) in windows {
+            let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(Process)
+            else {
+                continue;
+            };
+            let mut buf = [0u16; 2048];
+            let mut n = buf.len() as u32;
+            let mut index = None;
+            if GetApplicationUserModelId(p.0, &mut n, Some(PWSTR(buf.as_mut_ptr()))).is_ok() {
+                index = by_id.get(&wide(&buf).to_lowercase());
+            }
+            n = buf.len() as u32;
+            if index.is_none()
+                && QueryFullProcessImageNameW(
+                    p.0,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(buf.as_mut_ptr()),
+                    &mut n,
+                )
+                .is_ok()
+            {
+                index = by_exe.get(&norm(&wide(&buf[..n as usize])));
+            }
+            if index.is_none() {
+                if let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(h) {
+                    if let Ok(mut v) = store.GetValue(&PKEY_AppUserModel_ID) {
+                        if let Ok(s) = PropVariantToStringAlloc(&v) {
+                            index = by_id.get(&take(s).to_lowercase())
+                        }
+                        let _ = PropVariantClear(&mut v);
+                    }
+                }
+            }
+            if let Some(&i) = index {
+                apps[i].windows.push((h.0 as usize, pid));
+                count += 1
+            }
+        }
+    }
+    count
+}
+pub fn watch(thread: u32, msg: u32) {
+    for id in [FOLDERID_Programs, FOLDERID_CommonPrograms] {
+        let Some(dir) = folder(&id) else { continue };
+        std::thread::spawn(move || unsafe {
+            let Ok(h) = CreateFileW(
+                &HSTRING::from(dir.as_os_str()),
+                FILE_LIST_DIRECTORY.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                None,
+            )
+            .map(Process) else {
+                return;
+            };
+            let mut buf = [0u32; 4096];
+            loop {
+                let r = ReadDirectoryChangesW(
+                    h.0,
+                    buf.as_mut_ptr().cast(),
+                    size_of_val(&buf) as u32,
+                    true,
+                    FILE_NOTIFY_CHANGE_FILE_NAME
+                        | FILE_NOTIFY_CHANGE_DIR_NAME
+                        | FILE_NOTIFY_CHANGE_LAST_WRITE,
+                    Some(&mut 0),
+                    None,
+                    None,
+                );
+                // A zero-length notification or ERROR_NOTIFY_ENUM_DIR means rescan everything.
+                if r.is_err_and(|e| e.code() != ERROR_NOTIFY_ENUM_DIR.to_hresult()) {
+                    break;
+                }
+                if PostThreadMessageW(thread, msg, WPARAM(0), LPARAM(0)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn start_menu_link() {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            let path = std::env::current_exe().unwrap();
+            let target = HSTRING::from(path.as_os_str());
+            let direct = dropped(&path).unwrap();
+            assert!(direct.can_elevate());
+            assert_eq!(dropped(path.parent().unwrap()).unwrap().source, "Folder");
+            assert!(dropped(Path::new("Cargo.toml")).is_none());
+            link.SetPath(&target).unwrap();
+            assert_eq!(
+                parse_link(&link, Path::new("Test.lnk"), true).unwrap().id,
+                direct.id
+            );
+            link.SetArguments(w!("--profile Work")).unwrap();
+            link.SetIconLocation(&target, 7).unwrap();
+            let app = parse_link(&link, Path::new("Demo.lnk"), false).unwrap();
+            assert_eq!(app.args, "--profile Work");
+            assert_eq!(app.icon_location.unwrap().1, 7);
+            link.SetPath(w!("C:\\Missing\\Unavailable.exe")).unwrap();
+            assert!(parse_link(&link, Path::new("Broken.lnk"), false).is_none());
+            drop(link);
+            CoUninitialize()
+        }
+    }
+    #[test]
+    fn close_rejects_untrusted_handles() {
+        let pid = unsafe { GetCurrentProcessId() };
+        let self_window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("test"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .map(Window)
+        .unwrap();
+        let a = Application {
+            windows: vec![
+                (0, 0),
+                (1, pid.wrapping_add(1)),
+                (self_window.0 .0 as usize, pid),
+                (self_window.0 .0 as usize, pid.wrapping_add(1)),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(a.close_windows(), 0);
+        assert!(!valid_window(self_window.0, pid));
+        // A window preview gets the same answer for every one of them: no
+        // title to show, nothing focused and nothing closed.
+        for &(raw, owner) in &a.windows {
+            assert!(!window_ok(raw, owner));
+            assert!(window_facts(raw, owner).is_none());
+            assert!(!focus_window(raw, owner) && !close_window(raw, owner))
+        }
+        // The shell's own window is still there afterwards.
+        assert!(unsafe { IsWindow(Some(self_window.0)) }.as_bool());
+    }
+    #[test]
+    fn identities() {
+        let app = |p: &str, args: &str| {
+            Application::desktop("Same".into(), p.into(), args.into(), "Start Menu")
+        };
+        assert_eq!(
+            dedup(vec![
+                app("C:/A.exe", ""),
+                app(r"c:\a.exe", " "),
+                app("C:/A.exe", "--profile B"),
+                app("C:/b.exe", "")
+            ])
+            .apps
+            .len(),
+            3
+        );
+        assert!(!wanted("Uninstall Tool"));
+        assert!(!wanted("Product Help"));
+        assert!(wanted("Terminal"));
+    }
+    #[test]
+    fn manifests() {
+        let s = "\"appid\" \"123\"\n\"name\" \"Moon\"\n\"StateFlags\" \"4\"";
+        assert_eq!(steam(s).unwrap().id, "steam:123");
+        assert!(steam("").is_none());
+        assert_eq!(epic(r#"{"AppName":"game","DisplayName":"Moon","InstallLocation":"C:/Game","LaunchExecutable":"app.exe"}"#).unwrap().id,"epic:game");
+        assert!(epic("{}").is_none())
+    }
+}

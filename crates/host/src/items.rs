@@ -1,0 +1,539 @@
+//! What the Dock's shortcuts and widgets show, and the work behind them.
+//!
+//! Nothing here runs on a timer. The Recycle Bin is counted when the shell
+//! says it changed and when the pointer arrives on it. The volume is told
+//! by Windows. The drives and the network are read once when the pointer
+//! arrives on the Storage widget or on This PC. Every read of a disk is of
+//! an allowed drive: the failing `D:` is never named.
+use super::*;
+use menu::{Card, Line};
+use native::*;
+use std::{path::PathBuf, thread::JoinHandle};
+
+/// Seconds a reported change of the bin waits for the ones that follow it.
+/// Deleting a folder is reported once for each file in it.
+const BIN_WAIT: f64 = 0.4;
+/// The share of the range one notch of the wheel moves the volume.
+const WHEEL_STEP: f32 = 0.02;
+
+/// One read of the allowed drives and the network.
+#[derive(Clone, Default)]
+pub struct System {
+    pub drives: Vec<files::Space>,
+    pub network: settings::Network,
+}
+impl System {
+    pub fn read() -> Self {
+        Self {
+            drives: files::space(),
+            network: settings::network(),
+        }
+    }
+    /// The network as one line: `Ethernet 2 · 2.5 Gbps`, or what there is.
+    pub fn link(&self) -> (String, String) {
+        match &self.network.ethernet {
+            Some(e) => (e.name.clone(), e.speed.clone()),
+            None if self.network.has_wifi => ("Wi-Fi".into(), "Wireless".into()),
+            None => ("Network".into(), "Not connected".into()),
+        }
+    }
+    /// The card's lines: the network where asked for, then each drive.
+    pub fn lines(&self, network: bool) -> Vec<Line> {
+        let mut lines = vec![];
+        if network {
+            let (label, value) = self.link();
+            lines.push(Line {
+                label,
+                value,
+                bar: None,
+            })
+        }
+        lines.extend(self.drives.iter().map(|d| Line {
+            label: d.label(),
+            value: format!("{} free of {}", files::size(d.free), files::size(d.total)),
+            bar: Some(d.used()),
+        }));
+        lines
+    }
+}
+
+#[derive(Default)]
+pub struct Items {
+    /// The interactive shell listens and reads. A proof shows what it is
+    /// given, unless it turns this on to measure the listeners at rest.
+    pub live: bool,
+    /// What the bin held when last counted.
+    pub bin: recycle::Bin,
+    watch: Option<recycle::Watch>,
+    bin_read: Option<JoinHandle<recycle::Bin>>,
+    /// The bin changed again while it was being counted.
+    bin_again: bool,
+    /// When a reported change is counted.
+    pub bin_at: Option<f64>,
+    /// Moves to the bin, and emptying it, still running.
+    work: Vec<JoinHandle<bool>>,
+    volume: Option<volume::Volume>,
+    pub level: volume::Level,
+    pub system: Option<System>,
+    system_read: Option<JoinHandle<System>>,
+    /// The item the pointer is on: its display and its id.
+    pub over: Option<(usize, String)>,
+}
+impl Items {
+    /// Whether the shell's listeners are in place, for the proofs.
+    pub fn listening(&self) -> (bool, bool) {
+        (self.watch.is_some(), self.volume.is_some())
+    }
+}
+fn spawn<T: Send + 'static>(msg: u32, f: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
+    let id = unsafe { GetCurrentThreadId() };
+    std::thread::spawn(move || {
+        let result = f();
+        unsafe {
+            let _ = PostThreadMessageW(id, msg, WPARAM(0), LPARAM(0));
+        }
+        result
+    })
+}
+/// The name the Dock shows under the pointer for the bin.
+pub fn bin_name(bin: recycle::Bin) -> String {
+    if bin.full() {
+        format!("Recycle Bin ({})", bin.items)
+    } else {
+        "Recycle Bin · Empty".into()
+    }
+}
+pub fn volume_name(level: volume::Level) -> String {
+    if !level.present {
+        "No output".into()
+    } else if level.muted {
+        "Muted".into()
+    } else {
+        format!("Volume {}%", (level.level * 100.).round() as u32)
+    }
+}
+impl App {
+    fn pinned(&self, id: &str) -> bool {
+        self.bar.pins.position(id).is_some()
+    }
+    /// Start and stop the listeners to match what the Dock holds. A widget
+    /// that is not on the Dock costs nothing.
+    pub fn sync_items(&mut self) {
+        let live = self.items.live;
+        let bin = live && self.pinned(shortcuts::RECYCLE_BIN);
+        if bin && self.items.watch.is_none() {
+            self.items.watch = recycle::Watch::new(self.search.hwnd(), BIN_NOTIFY);
+            self.count_bin()
+        } else if !bin {
+            self.items.watch = None;
+            self.items.bin_at = None
+        }
+        let volume = live && self.pinned(dock::VOLUME);
+        if volume && self.items.volume.is_none() {
+            self.items.volume =
+                volume::Volume::new(unsafe { GetCurrentThreadId() }, VOLUME_CHANGED);
+            self.volume_changed()
+        } else if !volume {
+            self.items.volume = None
+        }
+    }
+    /// The Dock's tiles, in order, from the pins and what each one shows.
+    /// Every display's Dock is handed the same list.
+    pub fn tiles(&self) -> Vec<dock::Tile> {
+        let cache = self.bar.icons.as_ref();
+        let image = |id: &str| cache.and_then(|c| c.images.get(id).cloned());
+        let playing = self.playing();
+        self.bar
+            .pins
+            .0
+            .iter()
+            .map(|pin| {
+                let mut tile = dock::Tile {
+                    id: pin.id.clone(),
+                    kind: pin.kind,
+                    ..Default::default()
+                };
+                match pin.kind {
+                    ItemKind::App | ItemKind::Folder => {
+                        let app = self.bar.inventory.apps.iter().find(|a| a.id == pin.id);
+                        tile.name = app.map_or_else(|| "Unavailable".into(), |a| a.name.clone());
+                        tile.icon = image(&pin.id);
+                        tile.windows = app.map_or(0, |a| a.windows.len())
+                    }
+                    ItemKind::Shortcut => {
+                        let full = pin.id == shortcuts::RECYCLE_BIN && self.items.bin.full();
+                        tile.name = match pin.id.as_str() {
+                            shortcuts::RECYCLE_BIN => bin_name(self.items.bin),
+                            // The card names it, with the drives under it.
+                            shortcuts::THIS_PC => String::new(),
+                            id => shortcuts::find(id).map_or("Unavailable", |s| s.name).into(),
+                        };
+                        tile.icon = full
+                            .then(|| image(shortcuts::BIN_FULL))
+                            .flatten()
+                            .or_else(|| image(&pin.id))
+                    }
+                    ItemKind::Spacer => tile.style = pin.spacer_style(),
+                    ItemKind::Widget => match pin.id.as_str() {
+                        dock::VOLUME => {
+                            let level = self.items.level;
+                            tile.name = volume_name(level);
+                            tile.level = level.level;
+                            tile.on = level.present && !level.muted
+                        }
+                        dock::MEDIA => {
+                            tile.name = if playing { "Playing" } else { "Paused" }.into();
+                            tile.on = playing
+                        }
+                        _ => {}
+                    },
+                }
+                tile
+            })
+            .collect()
+    }
+    /// Whether the media the Notch plays is running.
+    pub fn playing(&self) -> bool {
+        self.screens
+            .iter()
+            .filter_map(|s| s.notch.as_ref())
+            .any(|n| n.1.playing)
+    }
+    /// Previous, play or pause, next. Every display's Notch and the Dock's
+    /// media widget show the one state.
+    pub fn media(&mut self, i: usize) {
+        for screen in &mut self.screens {
+            if let Some((surface, island)) = &mut screen.notch {
+                island.playback(i);
+                surface.dirty = true
+            }
+        }
+        if self.pinned(dock::MEDIA) {
+            self.sync_icons(false)
+        }
+    }
+
+    // ---- The Recycle Bin ----
+
+    /// Count the bin on a worker. One count at a time.
+    pub fn count_bin(&mut self) {
+        self.items.bin_at = None;
+        if self.items.bin_read.is_some() {
+            self.items.bin_again = true;
+            return;
+        }
+        self.items.bin_read = Some(spawn(BIN_READY, recycle::query))
+    }
+    /// The shell says something about the bin changed.
+    pub fn bin_changed(&mut self) {
+        if self.items.watch.is_some() {
+            self.items.bin_at = Some(now() + BIN_WAIT)
+        }
+    }
+    /// A count, a move to the bin or an emptying is done.
+    pub fn finish_bin(&mut self) {
+        let before = self.items.work.len();
+        let mut i = 0;
+        while i < self.items.work.len() {
+            if self.items.work[i].is_finished() {
+                let _ = self.items.work.swap_remove(i).join();
+            } else {
+                i += 1
+            }
+        }
+        if self.items.work.len() != before {
+            // What was moved or emptied shows in the next count.
+            self.count_bin()
+        }
+        if self
+            .items
+            .bin_read
+            .as_ref()
+            .is_some_and(|t| t.is_finished())
+        {
+            if let Some(Ok(bin)) = self.items.bin_read.take().map(JoinHandle::join) {
+                self.set_bin(bin)
+            }
+            if std::mem::take(&mut self.items.bin_again) {
+                self.count_bin()
+            }
+        }
+    }
+    /// Show a count of the bin: its picture, its name and its menu.
+    pub fn set_bin(&mut self, bin: recycle::Bin) {
+        if bin != self.items.bin {
+            self.items.bin = bin;
+            self.bar.queue_icons();
+            self.sync_icons(false);
+            self.ui.dirty = true
+        }
+    }
+    /// Empty the bin of every allowed drive, off the render thread.
+    pub fn empty_bin(&mut self) {
+        if !self.bar.writable {
+            return;
+        }
+        self.items.work.push(spawn(BIN_READY, recycle::empty))
+    }
+    /// Move files dropped on the bin's tile into it. Each path is checked
+    /// again on the worker before anything moves.
+    pub fn recycle(&mut self, paths: Vec<PathBuf>) {
+        if !self.bar.writable || !recycle::offered(&paths) {
+            return;
+        }
+        self.items.work.push(spawn(BIN_READY, move || {
+            recycle::recycle(&paths, HWND::default())
+        }))
+    }
+
+    // ---- The volume ----
+
+    pub fn volume_changed(&mut self) {
+        let Some(volume) = &mut self.items.volume else {
+            return;
+        };
+        let level = volume.level();
+        if level != self.items.level {
+            self.items.level = level;
+            self.sync_icons(false)
+        }
+    }
+    pub fn toggle_mute(&mut self) {
+        if let Some(volume) = &mut self.items.volume {
+            volume.toggle_mute();
+        }
+    }
+    /// The wheel over the volume widget.
+    pub fn nudge_volume(&mut self, notches: f32) {
+        if let Some(volume) = &mut self.items.volume {
+            volume.nudge(notches * WHEEL_STEP);
+        }
+    }
+
+    // ---- Storage and the network ----
+
+    /// Read the allowed drives and the network once, on a worker.
+    pub fn read_system(&mut self) {
+        if self.items.system_read.is_none() && self.items.live {
+            self.items.system_read = Some(spawn(SYSTEM_READY, System::read))
+        }
+    }
+    pub fn finish_system(&mut self) {
+        if !self
+            .items
+            .system_read
+            .as_ref()
+            .is_some_and(|t| t.is_finished())
+        {
+            return;
+        }
+        if let Some(Ok(system)) = self.items.system_read.take().map(JoinHandle::join) {
+            self.items.system = Some(system);
+            // Show it if the pointer is still where it was asked from.
+            if let Some((s, id)) = self.items.over.clone() {
+                let _ = self.show_card(s, &id);
+            }
+        }
+    }
+    /// Collect finished work without waiting for its message, as the
+    /// proofs do: they read window messages only.
+    pub fn poll_items(&mut self) {
+        self.finish_bin();
+        self.finish_system();
+        self.volume_changed()
+    }
+
+    // ---- The pointer ----
+
+    /// The pointer came onto an item, or left the one it was on.
+    pub fn hover_item(&mut self, s: usize, id: Option<String>) -> Result<()> {
+        let over = id.map(|id| (s, id));
+        if self.items.over == over {
+            return Ok(());
+        }
+        self.items.over = over;
+        self.hide_card();
+        let Some((s, id)) = self.items.over.clone() else {
+            return Ok(());
+        };
+        match id.as_str() {
+            shortcuts::RECYCLE_BIN if self.items.live => self.count_bin(),
+            shortcuts::THIS_PC | dock::SYSTEM => {
+                // What was read last shows at once, and is read again.
+                self.show_card(s, &id)?;
+                self.read_system()
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    /// A click on a shortcut or a widget.
+    pub fn item_click(&mut self, id: &str) -> Result<()> {
+        match id {
+            dock::VOLUME => self.toggle_mute(),
+            dock::MEDIA => self.media(1),
+            dock::SYSTEM => {
+                self.read_system();
+                self.show_card(self.dock_at, id)?
+            }
+            shortcuts::SHOW_DESKTOP => {
+                shortcuts::toggle_desktop();
+            }
+            id => {
+                let target = shortcuts::find(id).and_then(|s| s.target());
+                // A proof opens nothing.
+                if self.bar.writable && !target.is_some_and(|t| launch(&t, "")) {
+                    self.bar.status = "Unable to open on this PC".into()
+                }
+            }
+        }
+        Ok(())
+    }
+    /// The card for an item on display `s`, from what was last read.
+    fn card(&self, s: usize, id: &str) -> Option<Card> {
+        let system = self.items.system.as_ref()?;
+        let index = dock::SUITE + self.bar.pins.position(id)?;
+        let (title, lines) = match id {
+            shortcuts::THIS_PC => ("This PC", system.lines(false)),
+            dock::SYSTEM => ("Storage & Network", system.lines(true)),
+            _ => return None,
+        };
+        (!lines.is_empty()).then(|| Card::new(title, lines, (s, index)))
+    }
+    /// Hang the card above its tile. It takes no pointer and no focus.
+    pub fn show_card(&mut self, s: usize, id: &str) -> Result<()> {
+        if self.popup.is_some() || self.screens[s].dock.is_none() {
+            return Ok(());
+        }
+        let Some(mut card) = self.card(s, id) else {
+            return Ok(());
+        };
+        if let Some(old) = &self.card {
+            // The same card with fresh numbers: no second entrance.
+            if old.at == card.at {
+                card.reveal = old.reveal
+            }
+        }
+        let h = card.height();
+        self.place_popup(s, card.at.1, h);
+        card.x = menu::PAD;
+        card.y = menu::PAD;
+        self.exiting_popup = None;
+        self.exiting_card = None;
+        self.card = Some(card);
+        self.paint_popup(1. / 165.)?;
+        self.menu.show_quiet();
+        Ok(())
+    }
+    pub fn hide_card(&mut self) {
+        if let Some(card) = self.card.take() {
+            self.exiting_card = Some(card);
+            self.menu.dirty = true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// The card and the bin never name the excluded drive, and what the
+    /// Dock says of each is what was read.
+    #[test]
+    fn items_never_show_the_excluded_drive() {
+        let read = System::read();
+        assert!(!read.drives.is_empty());
+        for d in &read.drives {
+            assert!(files::drive_root(&d.root));
+            assert!(!d.label().eq_ignore_ascii_case("D:"), "{}", d.label());
+            assert!(d.total >= d.free)
+        }
+        // A read that somehow held D: could still only come from `space`,
+        // which asks about nothing `drive_root` refuses.
+        assert!(files::space_of(std::path::Path::new(r"D:\")).is_none());
+        assert!(files::space_of(std::path::Path::new(r"d:\")).is_none());
+        let system = System {
+            drives: vec![
+                files::Space {
+                    root: r"C:\".into(),
+                    free: 120 << 30,
+                    total: 480 << 30,
+                },
+                files::Space {
+                    root: r"E:\".into(),
+                    free: 1 << 40,
+                    total: 2 << 40,
+                },
+            ],
+            network: settings::Network {
+                has_wifi: false,
+                ethernet: Some(settings::EthernetInfo {
+                    name: "Ethernet 2".into(),
+                    connected: true,
+                    speed: "2.5 Gbps".into(),
+                }),
+            },
+        };
+        let lines = system.lines(true);
+        assert_eq!(
+            (lines[0].label.as_str(), lines[0].value.as_str()),
+            ("Ethernet 2", "2.5 Gbps")
+        );
+        assert_eq!(lines[0].bar, None);
+        assert_eq!(lines[1].label, "C:");
+        assert_eq!(lines[1].bar, Some(0.75));
+        assert_eq!(lines.len(), 3);
+        // This PC lists the drives alone.
+        assert_eq!(system.lines(false).len(), 2);
+        assert!(system.lines(false).iter().all(|l| l.bar.is_some()));
+        assert_eq!(
+            System::default().link(),
+            ("Network".into(), "Not connected".into())
+        );
+        // The bin is counted on the allowed drives only.
+        assert!(recycle::roots()
+            .iter()
+            .all(|r| files::drive_root(r) && !r.to_string_lossy().starts_with('D')));
+        assert_eq!(bin_name(recycle::Bin::default()), "Recycle Bin · Empty");
+        assert_eq!(
+            bin_name(recycle::Bin {
+                items: 24,
+                bytes: 9
+            }),
+            "Recycle Bin (24)"
+        );
+        // The Dock's name chip holds 21 characters.
+        assert!(
+            bin_name(recycle::Bin {
+                items: 123456,
+                bytes: 0
+            })
+            .chars()
+            .count()
+                <= 21
+        );
+        assert_eq!(
+            volume_name(volume::Level {
+                level: 0.42,
+                muted: false,
+                present: true
+            }),
+            "Volume 42%"
+        );
+        assert_eq!(
+            volume_name(volume::Level {
+                level: 0.42,
+                muted: true,
+                present: true
+            }),
+            "Muted"
+        );
+        // Dropped paths on the excluded drive are refused before any I/O.
+        assert!(!recycle::offered(&[PathBuf::from(r"D:\Old\file.txt")]));
+        assert!(!recycle::offered(&[
+            PathBuf::from(r"C:\Temp\a.txt"),
+            PathBuf::from(r"d:\b.txt")
+        ]));
+        assert!(!recycle::offered(&[PathBuf::from(r"C:\")]));
+        assert!(recycle::offered(&[PathBuf::from(r"C:\Temp\a.txt")]))
+    }
+}

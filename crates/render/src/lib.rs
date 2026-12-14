@@ -1,0 +1,1034 @@
+#![allow(clippy::too_many_arguments)]
+mod bitmap;
+mod effects;
+pub mod icons;
+pub use icons::Glyph;
+pub use platform_win::icons::Image;
+pub use platform_win::storage::{ItemKind, SpacerStyle, MAX_PINS};
+mod gpu;
+pub use bitmap::*;
+pub use effects::{mix, ClipScope};
+pub use gpu::*;
+use std::{cell::RefCell, collections::HashMap, time::Duration};
+use windows::{
+    core::{w, Interface, Result, BOOL, PCWSTR},
+    Win32::Graphics::{
+        Direct2D::{Common::*, *},
+        DirectWrite::*,
+        Dxgi::Common::*,
+        Imaging::*,
+    },
+};
+use windows_numerics::{Matrix3x2, Vector2};
+
+pub mod avatar;
+pub use platform_win::preferences::*;
+pub const PEARL: u32 = 0xf0f0f3;
+pub const INK: u32 = 0x09090b;
+pub const POPUP: Palette = Palette::solid(0x1d1d22, 0x141417);
+/// What one surface is drawn with: its fill, and how its edge is lit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    /// Lower fill of a solid. A glass repeats its tint here.
+    pub base: u32,
+    /// Upper fill.
+    pub raised: u32,
+    /// Opacity of the fill. Under one only on glass.
+    pub alpha: f32,
+    pub glass: bool,
+    /// A pale sheet. Content on it is drawn in dark ink.
+    pub light: bool,
+    /// Rim light at the top and foot of the outline, sheen included.
+    pub rim: (f32, f32),
+    pub specular: f32,
+    pub frost: f32,
+}
+impl Palette {
+    pub const fn solid(raised: u32, base: u32) -> Self {
+        Self {
+            base,
+            raised,
+            alpha: 1.,
+            glass: false,
+            light: false,
+            rim: (0.3, 0.1),
+            specular: 0.,
+            frost: 0.,
+        }
+    }
+    /// The palette of a surface's look. `backed` says the compositor is
+    /// blurring the desktop behind the window. Without it a glass thickens,
+    /// so its ink still reads over whatever shows through.
+    pub fn of(look: Look, backed: bool) -> Self {
+        let spec = look.material.spec();
+        let sheen = look.sheen();
+        let alpha = look.tint_alpha();
+        Self {
+            base: spec.bottom,
+            raised: spec.top,
+            alpha: if spec.glass && !backed {
+                alpha.max(0.9)
+            } else {
+                alpha
+            },
+            glass: spec.glass,
+            light: spec.light,
+            rim: ((spec.rim.0 * sheen).min(1.), (spec.rim.1 * sheen).min(1.)),
+            specular: spec.specular * sheen.min(1.5),
+            frost: look.frost,
+        }
+    }
+    /// A menu or card floats above the surface it came from. A solid one is
+    /// a shade lighter, so it reads as nearer. Glass is already distinct.
+    pub fn lifted(mut self) -> Self {
+        if !self.glass {
+            self.base = mix(self.base, WHITE, 0.045);
+            self.raised = mix(self.raised, WHITE, 0.03)
+        }
+        self
+    }
+    /// Text colour on this surface.
+    pub fn ink(self) -> u32 {
+        if self.light {
+            0x0a0a0d
+        } else {
+            WHITE
+        }
+    }
+}
+/// The outline of a surface in its window, for the glass behind it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outline {
+    Round {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+    },
+    Path {
+        x: f32,
+        y: f32,
+        path: Vec<Path>,
+    },
+}
+impl Outline {
+    /// Left, top, width and height of the box the outline fills.
+    pub fn bounds(&self) -> (f32, f32, f32, f32) {
+        match self {
+            Self::Round { x, y, w, h, .. } => (*x, *y, *w, *h),
+            Self::Path { x, y, path } => {
+                let (mut l, mut t, mut r, mut b) = (*x, *y, *x, *y);
+                let mut add = |x: f32, y: f32| {
+                    l = l.min(x);
+                    r = r.max(x);
+                    t = t.min(y);
+                    b = b.max(y)
+                };
+                for p in path {
+                    match *p {
+                        Path::Line(x, y) => add(x, y),
+                        // The end point. A control point may lie outside.
+                        Path::Curve(_, _, _, _, x, y) => add(x, y),
+                    }
+                }
+                (l, t, r - l, b - t)
+            }
+        }
+    }
+}
+pub const VIOLET: u32 = 0x8b7af0;
+pub const LIGHT: u32 = 0xd5d5dc;
+pub const WHITE: u32 = 0xf4f4f6;
+pub const DIM: u32 = 0xa6a6ae;
+#[derive(Clone, Copy, Debug)]
+pub enum GpuPolicy {
+    ImmediateRelease,
+    Keepalive(Duration),
+}
+#[derive(Clone, Copy, Default)]
+pub struct Spring {
+    pub x: f32,
+    pub v: f32,
+}
+impl Spring {
+    pub fn new(x: f32) -> Self {
+        Self { x, v: 0. }
+    }
+    // Store normalized time in v so reversing a fade preserves its exact position.
+    pub fn fade(&mut self, on: bool, enter: f32, exit: f32, dt: f32, reduce: bool) -> bool {
+        let end = if on { 1. } else { 0. };
+        if self.x == 1. {
+            self.v = 1.;
+        }
+        self.v = if reduce {
+            end
+        } else {
+            (self.v + if on { dt / enter } else { -dt / exit }).clamp(0., 1.)
+        };
+        self.x = self.v * self.v * (3. - 2. * self.v);
+        self.v != end
+    }
+    /// Underdamped follow with the exact solution, stable at any `dt`.
+    /// `zeta` below one gives a small liquid overshoot before settling.
+    pub fn sway(&mut self, target: f32, w: f32, zeta: f32, dt: f32, reduced: bool) -> bool {
+        let zeta = zeta.clamp(0.05, 0.999);
+        let d = self.x - target;
+        let wd = w * (1. - zeta * zeta).sqrt();
+        let b = (self.v + zeta * w * d) / wd;
+        let e = (-zeta * w * dt).exp();
+        let (s, c) = (wd * dt).sin_cos();
+        self.x = target + e * (d * c + b * s);
+        self.v = e * ((b * wd - zeta * w * d) * c - (d * wd + zeta * w * b) * s);
+        if reduced || ((self.x - target).abs() < 0.002 && self.v.abs() < 0.1) {
+            *self = Self::new(target);
+            false
+        } else {
+            true
+        }
+    }
+    pub fn step(&mut self, target: f32, w: f32, dt: f32, reduced: bool) -> bool {
+        let d = self.x - target;
+        let b = self.v + w * d;
+        let e = (-w * dt).exp();
+        self.x = target + (d + b * dt) * e;
+        self.v = (self.v - w * b * dt) * e;
+        if reduced || ((self.x - target).abs() < 0.002 && self.v.abs() < 0.1) {
+            *self = Self::new(target);
+            false
+        } else {
+            true
+        }
+    }
+}
+pub struct Spring2D(pub Spring, pub Spring);
+#[test]
+fn settle() {
+    for hz in [120, 240] {
+        let mut s = Spring::default();
+        let mut n = 0;
+        while s.step(1., 65., 1. / hz as f32, false) {
+            assert!(s.x <= 1.);
+            n += 1;
+            assert!(n < 100)
+        }
+        assert!((0.12..=0.15).contains(&(n as f32 / hz as f32)));
+        assert!(!s.step(0., 10., 0., true));
+        assert_eq!(s.x, 0.);
+    }
+}
+
+/// Cost of each drawing primitive on the CPU surface. Run with
+/// `cargo test -p render --release -- --ignored --nocapture primitives`.
+#[test]
+#[ignore]
+fn primitives() {
+    let (r, bounds) = headless(500, 266).unwrap();
+    let mut cache = None;
+    let p = Palette::solid(0x17171b, 0x0f0f12);
+    let curve: Vec<Path> = (0..28)
+        .map(|i| {
+            let x = i as f32 * 7.;
+            Path::Curve(x + 2., 10., x + 5., -10., x + 7., 0.)
+        })
+        .collect();
+    type Case<'a> = (&'a str, &'a dyn Fn(&Canvas));
+    let cases: [Case; 12] = [
+        ("empty", &|_| {}),
+        ("fill", &|c| c.fill(40., 40., 120., 30., 8., WHITE, 0.5)),
+        ("ring", &|c| c.ring(40., 40., 120., 30., 8., WHITE, 0.5, 1.)),
+        ("glow small", &|c| c.glow(100., 100., 16., 16., VIOLET, 0.5)),
+        ("glow large", &|c| {
+            c.glow(250., 100., 120., 100., VIOLET, 0.5)
+        }),
+        ("linear", &|c| {
+            c.linear(
+                40.,
+                40.,
+                120.,
+                30.,
+                8.,
+                false,
+                &[(0., WHITE, 0.5), (1., WHITE, 0.)],
+            )
+        }),
+        ("shadow", &|c| c.shadow(40., 40., 120., 60., 8., 12.)),
+        ("surface", &|c| c.surface(40., 40., 400., 200., 12., p)),
+        ("text", &|c| {
+            c.text("Listening", 40., 40., 137., 13., 1, WHITE)
+        }),
+        ("stroke path", &|c| {
+            c.stroke(0., 60., &curve, WHITE, 1., 1.2)
+        }),
+        ("fill path", &|c| c.shape(0., 60., &curve, WHITE, 0.5, 0.)),
+        ("glyph", &|c| c.glyph(Glyph::Gear, 40., 40., 18., WHITE)),
+    ];
+    for (name, draw) in cases {
+        let mut best = f64::MAX;
+        for _ in 0..40 {
+            let t = std::time::Instant::now();
+            r.frame(&mut cache, bounds, 1., |c| {
+                for _ in 0..50 {
+                    draw(c)
+                }
+            })
+            .unwrap();
+            best = best.min(t.elapsed().as_secs_f64() * 1e6);
+        }
+        println!("{name}: {:.1} us per 50", best);
+    }
+}
+
+/// Swap the ends of a near-grey colour: pale ink becomes dark ink and a dark
+/// well becomes a pale one, each keeping its slight tint. Colours with a hue
+/// and the inks shadows are cast in pass through.
+pub fn flip(n: u32) -> u32 {
+    let ch = [n >> 16 & 255, n >> 8 & 255, n & 255];
+    let (hi, lo) = (ch[0].max(ch[1]).max(ch[2]), ch[0].min(ch[1]).min(ch[2]));
+    if hi - lo > 26 || matches!(n, 0 | 0x010106 | 0x010107) {
+        return n;
+    }
+    let shift = 255 - (hi + lo) as i32;
+    let v = |c: u32| (c as i32 + shift).clamp(0, 255) as u32;
+    v(ch[0]) << 16 | v(ch[1]) << 8 | v(ch[2])
+}
+#[test]
+fn pale_sheets_swap_ink() {
+    assert_eq!(flip(WHITE), 0x090909 + 0x02);
+    assert_eq!(flip(0x09090b), WHITE);
+    assert_eq!(flip(flip(DIM)), DIM);
+    assert_eq!(flip(0x19191d), 0xe2e2e6);
+    // A hue, and the inks shadows are cast in, stay put.
+    for keep in [VIOLET, 0xa8b2ff, 0x34c759, 0, 0x010107, 0x010106] {
+        assert_eq!(flip(keep), keep)
+    }
+    let p = Palette::of(
+        Look {
+            material: Material::LightLiquidGlass,
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(p.glass && p.light && (p.alpha - 0.6).abs() < 0.01);
+    assert_eq!(p.ink(), 0x0a0a0d);
+    let pitch = Palette::of(
+        Look {
+            material: Material::PitchObsidian,
+            border_sheen: 1.,
+            ..Default::default()
+        },
+        false,
+    );
+    assert_eq!(
+        (pitch.raised, pitch.base, pitch.alpha),
+        (0x0a0a0c, 0x050506, 1.)
+    );
+    assert!(pitch.rim.0 > 0.16 && !pitch.glass && pitch.ink() == WHITE);
+    // Glass with no compositor behind it thickens instead of going clear.
+    let bare = Palette::of(
+        Look {
+            material: Material::LiquidGlass,
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(bare.alpha >= 0.9);
+    let o = Outline::Path {
+        x: 10.,
+        y: 40.,
+        path: vec![
+            Path::Line(10., 4.),
+            Path::Curve(0., 0., 90., 0., 80., 4.),
+            Path::Line(80., 40.),
+        ],
+    };
+    assert_eq!(o.bounds(), (10., 4., 70., 36.));
+}
+fn color(n: u32, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: (n >> 16 & 255) as f32 / 255.,
+        g: (n >> 8 & 255) as f32 / 255.,
+        b: (n & 255) as f32 / 255.,
+        a,
+    }
+}
+fn pt(x: f32, y: f32) -> Vector2 {
+    Vector2 { X: x, Y: y }
+}
+fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+fn props(scale: f32) -> D2D1_RENDER_TARGET_PROPERTIES {
+    D2D1_RENDER_TARGET_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96. * scale,
+        dpiY: 96. * scale,
+        ..Default::default()
+    }
+}
+pub struct Renderer {
+    factory: ID2D1Factory,
+    write: IDWriteFactory,
+    wic: IWICImagingFactory,
+    geist: bool,
+    pen: ID2D1StrokeStyle,
+    suite: [std::cell::OnceCell<Image>; 5],
+    formats: RefCell<HashMap<(u32, u8), IDWriteTextFormat>>,
+    layouts: RefCell<HashMap<u64, IDWriteTextLayout>>,
+    shapes: RefCell<HashMap<u32, ID2D1Geometry>>,
+}
+impl Renderer {
+    pub fn new() -> Result<Self> {
+        unsafe {
+            use windows::Win32::System::Com::*;
+            let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let mut fonts = None;
+            write.GetSystemFontCollection(&mut fonts, false)?;
+            let mut found = BOOL(0);
+            fonts
+                .unwrap()
+                .FindFamilyName(w!("Geist"), &mut 0, &mut found)?;
+            let factory: ID2D1Factory1 =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let factory: ID2D1Factory = factory.into();
+            let pen = factory.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    miterLimit: 1.,
+                    ..Default::default()
+                },
+                None,
+            )?;
+            Ok(Self {
+                factory,
+                pen,
+                write,
+                wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
+                geist: found.as_bool(),
+                suite: Default::default(),
+                formats: Default::default(),
+                layouts: Default::default(),
+                shapes: Default::default(),
+            })
+        }
+    }
+    fn figure(&self, x: f32, y: f32, path: &[Path], closed: bool) -> Option<ID2D1Geometry> {
+        unsafe {
+            let g = self.factory.CreatePathGeometry().ok()?;
+            let s = g.Open().ok()?;
+            s.BeginFigure(pt(x, y), D2D1_FIGURE_BEGIN_FILLED);
+            for p in path {
+                match *p {
+                    Path::Line(x, y) => s.AddLine(pt(x, y)),
+                    Path::Curve(x, y, u, v, m, k) => s.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pt(x, y),
+                        point2: pt(u, v),
+                        point3: pt(m, k),
+                    }),
+                }
+            }
+            s.EndFigure(if closed {
+                D2D1_FIGURE_END_CLOSED
+            } else {
+                D2D1_FIGURE_END_OPEN
+            });
+            s.Close().ok()?;
+            g.cast().ok()
+        }
+    }
+    /// Direct2D geometry of an outline, in the outline's own units.
+    pub fn geometry(&self, o: &Outline, closed: bool) -> Option<ID2D1Geometry> {
+        match o {
+            Outline::Round { x, y, w, h, r } => unsafe {
+                self.factory
+                    .CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
+                        rect: rect(*x, *y, *w, *h),
+                        radiusX: *r,
+                        radiusY: *r,
+                    })
+                    .ok()?
+                    .cast()
+                    .ok()
+            },
+            Outline::Path { x, y, path } => self.figure(*x, *y, path, closed),
+        }
+    }
+    fn input_layout(&self, text: &str) -> Result<IDWriteTextLayout> {
+        unsafe {
+            self.write.CreateTextLayout(
+                &text.encode_utf16().collect::<Vec<_>>(),
+                &self.format(21., 0)?,
+                8192.,
+                40.,
+            )
+        }
+    }
+    pub fn caret_x(&self, text: &str, index: usize) -> f32 {
+        let Ok(layout) = self.input_layout(text) else {
+            return 0.;
+        };
+        let mut x = 0.;
+        let pos = text.chars().take(index).map(char::len_utf16).sum::<usize>();
+        unsafe {
+            let _ = layout.HitTestTextPosition(
+                pos as u32,
+                false,
+                &mut x,
+                &mut 0.,
+                &mut Default::default(),
+            );
+        }
+        x
+    }
+    pub fn caret_hit(&self, text: &str, x: f32) -> usize {
+        let Ok(layout) = self.input_layout(text) else {
+            return 0;
+        };
+        let mut hit = DWRITE_HIT_TEST_METRICS::default();
+        let mut trailing = BOOL(0);
+        unsafe {
+            let _ = layout.HitTestPoint(x, 20., &mut trailing, &mut BOOL(0), &mut hit);
+        }
+        let pos = hit.textPosition + if trailing.as_bool() { hit.length } else { 0 };
+        char::decode_utf16(text.encode_utf16().take(pos as usize)).count()
+    }
+    /// Shaped lines are reused across frames. A label that changes every
+    /// second adds one entry each time, so the table restarts at a fixed size.
+    fn layout(
+        &self,
+        t: &str,
+        w: f32,
+        size: f32,
+        weight: u8,
+        align: u8,
+    ) -> Option<IDWriteTextLayout> {
+        let key = t.bytes().fold(
+            [w.to_bits(), size.to_bits(), weight as u32, align as u32]
+                .into_iter()
+                .fold(0xcbf29ce484222325u64, |h, v| {
+                    (h ^ v as u64).wrapping_mul(0x100000001b3)
+                }),
+            |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3),
+        );
+        if let Some(l) = self.layouts.borrow().get(&key) {
+            return Some(l.clone());
+        }
+        let f = self.format(size, weight).ok()?;
+        let wide: Vec<_> = t.encode_utf16().collect();
+        let layout = unsafe {
+            let l = self.write.CreateTextLayout(&wide, &f, w, size * 1.8).ok()?;
+            let _ = l.SetTextAlignment(match align {
+                1 => DWRITE_TEXT_ALIGNMENT_CENTER,
+                2 => DWRITE_TEXT_ALIGNMENT_TRAILING,
+                _ => DWRITE_TEXT_ALIGNMENT_LEADING,
+            });
+            l
+        };
+        let mut cache = self.layouts.borrow_mut();
+        if cache.len() >= 384 {
+            cache.clear()
+        }
+        cache.insert(key, layout.clone());
+        Some(layout)
+    }
+    fn format(&self, size: f32, weight: u8) -> Result<IDWriteTextFormat> {
+        unsafe {
+            let key = (size.to_bits(), weight);
+            if let Some(f) = self.formats.borrow().get(&key) {
+                return Ok(f.clone());
+            }
+            let family: PCWSTR = if weight == 2 {
+                w!("Cascadia Mono")
+            } else if self.geist {
+                w!("Geist")
+            } else if size >= 18. {
+                w!("Segoe UI Variable Display")
+            } else {
+                w!("Segoe UI Variable Text")
+            };
+            let f = self.write.CreateTextFormat(
+                family,
+                None,
+                if weight == 1 {
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD
+                } else {
+                    DWRITE_FONT_WEIGHT_NORMAL
+                },
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("en-us"),
+            )?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            let ellipsis = self.write.CreateEllipsisTrimmingSign(&f)?;
+            f.SetTrimming(
+                &DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                },
+                &ellipsis,
+            )?;
+            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            self.formats.borrow_mut().insert(key, f.clone());
+            Ok(f)
+        }
+    }
+    fn paint(
+        &self,
+        rt: &ID2D1RenderTarget,
+        scale: f32,
+        res: &RefCell<Resources>,
+        cubic: bool,
+        draw: impl FnOnce(&Canvas),
+    ) -> Result<()> {
+        unsafe {
+            let c = Canvas {
+                rt,
+                context: if cubic { rt.cast().ok() } else { None },
+                r: self,
+                brush: rt.CreateSolidColorBrush(&color(0, 1.), None)?,
+                px: 1. / scale,
+                res,
+                pale: Default::default(),
+            };
+            rt.BeginDraw();
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            rt.Clear(Some(&color(0, 0.)));
+            c.transform(0., 0., 1.);
+            draw(&c);
+            rt.EndDraw(None, None)
+        }
+    }
+}
+pub struct Canvas<'a> {
+    r: &'a Renderer,
+    rt: &'a ID2D1RenderTarget,
+    context: Option<ID2D1DeviceContext>,
+    brush: ID2D1SolidColorBrush,
+    pub px: f32,
+    res: &'a RefCell<Resources>,
+    /// Set while drawing content on a pale sheet. See `tone`.
+    pale: std::cell::Cell<bool>,
+}
+/// Device resources that outlive one frame on a render target. Creating a
+/// gradient costs about fifteen solid fills on the CPU surface, so each
+/// distinct stop list is built once and its brush is repositioned per draw.
+#[derive(Default)]
+pub struct Resources {
+    gradients: HashMap<u64, Gradient>,
+    grain: Option<ID2D1BitmapBrush>,
+}
+struct Gradient {
+    stops: ID2D1GradientStopCollection,
+    linear: Option<ID2D1LinearGradientBrush>,
+    radial: Option<ID2D1RadialGradientBrush>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Path {
+    Line(f32, f32),
+    Curve(f32, f32, f32, f32, f32, f32),
+}
+pub struct Shape(ID2D1Geometry);
+pub struct PaleScope<'a>(&'a std::cell::Cell<bool>, bool);
+impl Drop for PaleScope<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.1)
+    }
+}
+impl Canvas<'_> {
+    pub fn renderer(&self) -> &Renderer {
+        self.r
+    }
+    pub fn switch(&self, x: f32, y: f32, t: f32, hot: bool, pressed: bool) {
+        let t = t.clamp(0., 1.);
+        self.fill(x, y, 34., 19., 5., WHITE, if hot { 0.16 } else { 0.12 });
+        self.ring(x, y, 34., 19., 5., WHITE, 0.1, self.px);
+        self.fill(x, y, 34., 19., 5., if hot { 0xffffff } else { PEARL }, t);
+        let extra = if pressed { 2. } else { 0. };
+        self.fill(
+            x + 3. + (15. - extra) * t,
+            y + 3.,
+            13. + extra,
+            13.,
+            3.,
+            if t > 0.5 {
+                INK
+            } else if hot {
+                LIGHT
+            } else {
+                DIM
+            },
+            1.,
+        );
+    }
+    pub fn transform(&self, x: f32, y: f32, s: f32) {
+        unsafe {
+            self.rt.SetTransform(&Matrix3x2 {
+                M11: s,
+                M22: s,
+                M31: x,
+                M32: y,
+                ..Default::default()
+            })
+        }
+    }
+    pub fn opacity(&self, alpha: f32) {
+        unsafe { self.brush.SetOpacity(alpha) }
+    }
+    fn ink(&self, n: u32, a: f32) -> &ID2D1SolidColorBrush {
+        unsafe { self.brush.SetColor(&color(self.tone(n), a)) };
+        &self.brush
+    }
+    /// Draw content for a pale sheet. The surfaces are written for obsidian:
+    /// pale ink, dark wells. On Light Liquid Glass every near-grey colour
+    /// swaps ends, so ink turns dark and wells turn pale. Colours with a hue
+    /// of their own, pictures and shadows are left as they are.
+    pub fn inked(&self, pale: bool, draw: impl FnOnce()) {
+        let old = self.pale.replace(pale);
+        draw();
+        self.pale.set(old)
+    }
+    pub fn is_pale(&self) -> bool {
+        self.pale.get()
+    }
+    /// The same as `inked`, for a long body: holds until the guard drops.
+    pub fn pale_scope(&self, pale: bool) -> PaleScope<'_> {
+        PaleScope(&self.pale, self.pale.replace(pale))
+    }
+    pub(crate) fn tone(&self, n: u32) -> u32 {
+        if self.pale.get() {
+            flip(n)
+        } else {
+            n
+        }
+    }
+    pub fn fill(&self, x: f32, y: f32, w: f32, h: f32, r: f32, n: u32, a: f32) {
+        unsafe {
+            self.rt.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: rect(x, y, w, h),
+                    radiusX: r,
+                    radiusY: r,
+                },
+                self.ink(n, a),
+            )
+        }
+    }
+    pub fn ring(&self, x: f32, y: f32, w: f32, h: f32, r: f32, n: u32, a: f32, width: f32) {
+        unsafe {
+            self.rt.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: rect(x, y, w, h),
+                    radiusX: r,
+                    radiusY: r,
+                },
+                self.ink(n, a),
+                width,
+                None,
+            )
+        }
+    }
+    pub fn line(&self, x: f32, y: f32, u: f32, v: f32, width: f32, n: u32, a: f32) {
+        unsafe {
+            self.rt
+                .DrawLine(pt(x, y), pt(u, v), self.ink(n, a), width, None)
+        }
+    }
+    pub fn dot(&self, x: f32, y: f32, r: f32, n: u32, a: f32) {
+        self.fill(x - r, y - r, r * 2., r * 2., r, n, a)
+    }
+    pub fn shape(&self, x: f32, y: f32, path: &[Path], n: u32, a: f32, stroke: f32) {
+        self.paint_path(x, y, path, n, a, stroke, true, None)
+    }
+    pub fn path_gradient(
+        &self,
+        x: f32,
+        y: f32,
+        path: &[Path],
+        from: (f32, f32),
+        to: (f32, f32),
+        stops: &[(f32, u32, f32)],
+        stroke: f32,
+    ) {
+        if let Some(brush) = self.linear_brush(from, to, stops, 1.) {
+            self.paint_path(x, y, path, 0, 1., stroke, stroke == 0., Some(&brush))
+        }
+    }
+    /// Fill a closed path with a radial gradient centered on `center`.
+    pub fn path_radial(
+        &self,
+        x: f32,
+        y: f32,
+        path: &[Path],
+        center: (f32, f32),
+        radius: (f32, f32),
+        stops: &[(f32, u32, f32)],
+        alpha: f32,
+    ) {
+        if let Some(brush) = self.radial_brush(center, radius, stops, alpha) {
+            self.paint_path(x, y, path, 0, 1., 0., true, Some(&brush))
+        }
+    }
+    pub fn stroke(&self, x: f32, y: f32, path: &[Path], n: u32, a: f32, width: f32) {
+        self.paint_path(x, y, path, n, a, width, false, None)
+    }
+    /// Build a figure once. Geometry belongs to the factory, so a fixed
+    /// outline can be kept with `cached` and painted in several passes.
+    pub fn outline(&self, x: f32, y: f32, path: &[Path], closed: bool) -> Option<Shape> {
+        self.r.figure(x, y, path, closed).map(Shape)
+    }
+    /// A rounded rectangle as a shape, so one painter serves both.
+    pub fn round(&self, x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Shape> {
+        self.r
+            .geometry(&Outline::Round { x, y, w, h, r }, true)
+            .map(Shape)
+    }
+    pub fn shape_of(&self, o: &Outline, closed: bool) -> Option<Shape> {
+        self.r.geometry(o, closed).map(Shape)
+    }
+    pub fn cached(&self, id: u32, build: impl FnOnce() -> Option<Shape>) -> Option<Shape> {
+        if let Some(g) = self.r.shapes.borrow().get(&id) {
+            return Some(Shape(g.clone()));
+        }
+        let shape = build()?;
+        self.r.shapes.borrow_mut().insert(id, shape.0.clone());
+        Some(shape)
+    }
+    fn paint_shape(&self, s: &Shape, ink: &ID2D1Brush, stroke: f32) {
+        unsafe {
+            if stroke == 0. {
+                self.rt.FillGeometry(&s.0, ink, None)
+            } else {
+                self.rt.DrawGeometry(&s.0, ink, stroke, &self.r.pen)
+            }
+        }
+    }
+    pub fn solid(&self, s: &Shape, n: u32, a: f32, stroke: f32) {
+        self.paint_shape(s, self.ink(n, a), stroke)
+    }
+    pub fn lit(
+        &self,
+        s: &Shape,
+        from: (f32, f32),
+        to: (f32, f32),
+        stops: &[(f32, u32, f32)],
+        alpha: f32,
+        stroke: f32,
+    ) {
+        if let Some(b) = self.linear_brush(from, to, stops, alpha) {
+            self.paint_shape(s, &b, stroke)
+        }
+    }
+    pub fn lit_radial(
+        &self,
+        s: &Shape,
+        center: (f32, f32),
+        radius: (f32, f32),
+        stops: &[(f32, u32, f32)],
+        alpha: f32,
+    ) {
+        if let Some(b) = self.radial_brush(center, radius, stops, alpha) {
+            self.paint_shape(s, &b, 0.)
+        }
+    }
+    /// Many round dots in one fill, for the halftone grid.
+    pub fn dots(&self, points: &[(f32, f32)], r: f32, n: u32, a: f32) {
+        if points.is_empty() || a <= 0. {
+            return;
+        }
+        unsafe {
+            let Ok(g) = self.r.factory.CreatePathGeometry() else {
+                return;
+            };
+            let Ok(s) = g.Open() else { return };
+            s.SetFillMode(D2D1_FILL_MODE_WINDING);
+            for &(x, y) in points {
+                s.BeginFigure(pt(x - r, y), D2D1_FIGURE_BEGIN_FILLED);
+                for end in [x + r, x - r] {
+                    s.AddArc(&D2D1_ARC_SEGMENT {
+                        point: pt(end, y),
+                        size: D2D_SIZE_F {
+                            width: r,
+                            height: r,
+                        },
+                        rotationAngle: 0.,
+                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                        arcSize: D2D1_ARC_SIZE_SMALL,
+                    })
+                }
+                s.EndFigure(D2D1_FIGURE_END_CLOSED)
+            }
+            if s.Close().is_ok() {
+                self.rt.FillGeometry(&g, self.ink(n, a), None)
+            }
+        }
+    }
+    fn paint_path(
+        &self,
+        x: f32,
+        y: f32,
+        path: &[Path],
+        n: u32,
+        a: f32,
+        stroke: f32,
+        closed: bool,
+        gradient: Option<&ID2D1Brush>,
+    ) {
+        if let Some(s) = self.outline(x, y, path, closed) {
+            match gradient {
+                Some(b) => self.paint_shape(&s, b, stroke),
+                None => self.solid(&s, n, a, stroke),
+            }
+        }
+    }
+    pub fn text(&self, t: &str, x: f32, y: f32, w: f32, size: f32, weight: u8, n: u32) {
+        self.aligned(t, x, y, w, size, weight, n, 0)
+    }
+    pub fn text_center(&self, t: &str, x: f32, y: f32, w: f32, size: f32, weight: u8, n: u32) {
+        self.aligned(t, x, y, w, size, weight, n, 1)
+    }
+    pub fn text_right(&self, t: &str, x: f32, y: f32, w: f32, size: f32, weight: u8, n: u32) {
+        self.aligned(t, x, y, w, size, weight, n, 2)
+    }
+    /// Rendered width of a single line, for chips and tooltips sized to their label.
+    pub fn measure(&self, t: &str, size: f32, weight: u8) -> f32 {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        if let Some(layout) = self.r.layout(t, 4096., size, weight, 0) {
+            unsafe {
+                let _ = layout.GetMetrics(&mut m);
+            }
+        }
+        m.widthIncludingTrailingWhitespace
+    }
+    fn aligned(&self, t: &str, x: f32, y: f32, w: f32, size: f32, weight: u8, n: u32, align: u8) {
+        if let Some(layout) = self.r.layout(t, w, size, weight, align) {
+            unsafe {
+                self.rt.DrawTextLayout(
+                    pt(x, y - size * 0.9),
+                    &layout,
+                    self.ink(n, 1.),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                )
+            }
+        }
+    }
+    pub fn label(
+        &self,
+        t: &str,
+        x: f32,
+        y: f32,
+        w: f32,
+        size: f32,
+        weight: u8,
+        n: u32,
+        query: &str,
+    ) {
+        if query.is_empty() {
+            return self.aligned(t, x, y, w, size, weight, n, 0);
+        }
+        unsafe {
+            let Ok(f) = self.r.format(size, weight) else {
+                return;
+            };
+            let wide: Vec<_> = t.encode_utf16().collect();
+            let h = size * 1.8;
+            let Ok(layout) = self.r.write.CreateTextLayout(&wide, &f, w, h) else {
+                return;
+            };
+            if !query.is_empty() {
+                if let Ok(highlight) = self.rt.CreateSolidColorBrush(&color(LIGHT, 1.), None) {
+                    let mut q = query
+                        .chars()
+                        .filter(|c| c.is_alphanumeric())
+                        .flat_map(char::to_lowercase)
+                        .peekable();
+                    // Prefer an actual substring over an earlier scattered subsequence.
+                    let exact = if t.is_ascii() && query.is_ascii() {
+                        t.to_ascii_lowercase().find(&query.to_ascii_lowercase())
+                    } else {
+                        None
+                    };
+                    let mut pos = 0;
+                    for ch in t.chars() {
+                        let len = ch.len_utf16() as u32;
+                        if exact.is_none_or(|i| pos as usize >= i)
+                            && q.peek().copied() == ch.to_lowercase().next()
+                        {
+                            let _ = layout.SetDrawingEffect(
+                                &highlight,
+                                DWRITE_TEXT_RANGE {
+                                    startPosition: pos,
+                                    length: len,
+                                },
+                            );
+                            q.next();
+                        }
+                        pos += len;
+                    }
+                }
+            }
+            self.rt.DrawTextLayout(
+                pt(x, y - h / 2.),
+                &layout,
+                self.ink(n, 1.),
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            )
+        }
+    }
+    pub fn panel(&self, x: f32, y: f32, w: f32, h: f32, r: f32, p: Palette) {
+        if p.glass {
+            return self.sheet(x, y, w, h, r, p, 18.);
+        }
+        // The panel is its own surface, whatever it is drawn on top of.
+        self.inked(false, || {
+            self.shadow(x, y, w, h, r, 18.);
+            self.surface(x, y, w, h, r, p);
+            self.lip(x, y, w, h, r)
+        })
+    }
+}
+pub struct Hover<T> {
+    pub target: Option<T>,
+    levels: Vec<(T, Spring)>,
+}
+impl<T> Default for Hover<T> {
+    fn default() -> Self {
+        Self {
+            target: None,
+            levels: vec![],
+        }
+    }
+}
+impl<T: Copy + Eq> Hover<T> {
+    pub fn amount(&self, k: T) -> f32 {
+        self.levels
+            .iter()
+            .find(|(v, _)| *v == k)
+            .map_or(0., |(_, s)| s.x)
+    }
+    pub fn update(&mut self, dt: f32, reduced: bool) -> bool {
+        if let Some(k) = self.target {
+            if !self.levels.iter().any(|(v, _)| *v == k) {
+                self.levels.push((k, Spring::default()))
+            }
+        }
+        let mut moving = false;
+        self.levels.retain_mut(|(k, s)| {
+            let on = Some(*k) == self.target;
+            let active = s.fade(on, 0.125, 0.195, dt, reduced);
+            moving |= active;
+            on || active
+        });
+        moving
+    }
+}

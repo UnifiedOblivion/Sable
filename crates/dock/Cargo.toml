@@ -1,0 +1,7 @@
+[package]
+name = "dock"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+render = {path="../render"}

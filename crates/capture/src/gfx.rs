@@ -1,0 +1,206 @@
+//! Direct2D and DirectWrite for the capture overlay: two factories, a few
+//! text formats and the shell's colours. One `Gfx` lives exactly as long as
+//! the overlay that made it, so nothing of it is resident between captures.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use windows::core::{w, Result, BOOL};
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows_numerics::{Matrix3x2, Vector2};
+
+/// Obsidian Press: the neutral ladder, pearl for controls, and violet only
+/// for what is live (the window being targeted, the region being drawn).
+pub const INK: u32 = 0x09090b;
+pub const MENU: u32 = 0x17171b;
+pub const RAISED: u32 = 0x25252a;
+pub const TEXT: u32 = 0xf4f4f6;
+pub const DIM: u32 = 0xa6a6ae;
+pub const PEARL: u32 = 0xf0f0f3;
+pub const VIOLET: u32 = 0x8b7af0;
+pub const VIOLET_2: u32 = 0xb4a7ff;
+pub const VIOLET_PALE: u32 = 0xddd6ff;
+
+pub struct Gfx {
+    pub d2d: ID2D1Factory1,
+    dw: IDWriteFactory,
+    geist: bool,
+    formats: RefCell<HashMap<(u32, i32, bool), IDWriteTextFormat>>,
+}
+impl Gfx {
+    pub fn new() -> Result<Gfx> {
+        unsafe {
+            let d2d: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            // Geist when the machine has it, as the rest of the shell does.
+            let mut fonts = None;
+            let mut found = BOOL(0);
+            if dw.GetSystemFontCollection(&mut fonts, false).is_ok() {
+                if let Some(f) = fonts {
+                    let _ = f.FindFamilyName(w!("Geist"), &mut 0, &mut found);
+                }
+            }
+            Ok(Gfx {
+                d2d,
+                dw,
+                geist: found.as_bool(),
+                formats: Default::default(),
+            })
+        }
+    }
+
+    /// A one-line text format; `size` is in pixels.
+    pub fn text(&self, size: f32, weight: i32) -> Option<IDWriteTextFormat> {
+        self.format(size, weight, false)
+    }
+    /// `mono` is the shell's figure face, for sizes and other numbers that
+    /// should not shift as they change.
+    fn format(&self, size: f32, weight: i32, mono: bool) -> Option<IDWriteTextFormat> {
+        let key = (size.to_bits(), weight, mono);
+        if let Some(f) = self.formats.borrow().get(&key) {
+            return Some(f.clone());
+        }
+        unsafe {
+            let family = if mono {
+                w!("Cascadia Mono")
+            } else if self.geist {
+                w!("Geist")
+            } else {
+                w!("Segoe UI Variable Text")
+            };
+            let f = self
+                .dw
+                .CreateTextFormat(
+                    family,
+                    None,
+                    DWRITE_FONT_WEIGHT(weight),
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    w!("en-us"),
+                )
+                .ok()?;
+            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            self.formats.borrow_mut().insert(key, f.clone());
+            Some(f)
+        }
+    }
+
+    /// Lays out one line; the layout with its width and height in pixels.
+    pub fn layout(&self, s: &str, size: f32, weight: i32) -> Option<(IDWriteTextLayout, f32, f32)> {
+        self.laid(s, size, weight, false)
+    }
+    /// The same in the figure face.
+    pub fn layout_mono(
+        &self,
+        s: &str,
+        size: f32,
+        weight: i32,
+    ) -> Option<(IDWriteTextLayout, f32, f32)> {
+        self.laid(s, size, weight, true)
+    }
+    fn laid(
+        &self,
+        s: &str,
+        size: f32,
+        weight: i32,
+        mono: bool,
+    ) -> Option<(IDWriteTextLayout, f32, f32)> {
+        let fmt = self.format(size, weight, mono)?;
+        unsafe {
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            let l = self.dw.CreateTextLayout(&wide, &fmt, 4096.0, 512.0).ok()?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            l.GetMetrics(&mut m).ok()?;
+            Some((l, m.width, m.height))
+        }
+    }
+
+    /// A CPU render target for a memory DC: what draws a still.
+    pub fn software(&self) -> Result<ID2D1DCRenderTarget> {
+        unsafe {
+            self.d2d
+                .CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+                    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    ..Default::default()
+                })
+        }
+    }
+}
+
+pub fn hex(rgb: u32, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: ((rgb >> 16) & 0xff) as f32 / 255.0,
+        g: ((rgb >> 8) & 0xff) as f32 / 255.0,
+        b: (rgb & 0xff) as f32 / 255.0,
+        a,
+    }
+}
+pub fn rectf(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    }
+}
+pub fn rrect(l: f32, t: f32, r: f32, b: f32, rad: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT {
+        rect: rectf(l, t, r, b),
+        radiusX: rad,
+        radiusY: rad,
+    }
+}
+pub fn pt(x: f32, y: f32) -> Vector2 {
+    Vector2 { X: x, Y: y }
+}
+pub fn identity() -> Matrix3x2 {
+    Matrix3x2 {
+        M11: 1.0,
+        M12: 0.0,
+        M21: 0.0,
+        M22: 1.0,
+        M31: 0.0,
+        M32: 0.0,
+    }
+}
+
+/// A soft drop shadow under a rounded rectangle, as stacked translucent
+/// rounded rectangles: cheaper than a blur effect and close at these sizes.
+pub fn soft_shadow(
+    rt: &ID2D1RenderTarget,
+    b: &ID2D1SolidColorBrush,
+    r: D2D_RECT_F,
+    radius: f32,
+    spread: f32,
+    dy: f32,
+    alpha: f32,
+) {
+    let steps = 10;
+    for i in 0..steps {
+        let t = i as f32 / steps as f32;
+        let grow = spread * (1.0 - t);
+        let a = alpha * (t * t) / steps as f32 * 2.2;
+        unsafe {
+            b.SetColor(&hex(0, a));
+            rt.FillRoundedRectangle(
+                &rrect(
+                    r.left - grow,
+                    r.top - grow + dy,
+                    r.right + grow,
+                    r.bottom + grow + dy,
+                    radius + grow,
+                ),
+                b,
+            );
+        }
+    }
+}

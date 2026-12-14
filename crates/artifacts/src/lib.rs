@@ -1,0 +1,719 @@
+//! What the shell keeps: screenshots, recognised text, clips, transcripts,
+//! notes and files put on the Shelf. One store, one index.
+//!
+//! The store is a folder. `index.jsonl` gains one line for each record
+//! added, changed or deleted, and is rewritten without its dead lines when
+//! the store is opened. Each record owns `<id>\`, where its payload lives:
+//! `shot.png`, `thumb.png`, `text.txt`.
+//!
+//! Nothing here watches the folder, waits on a timer or starts a thread. A
+//! worker that makes a record writes it through a `Writer` and tells the
+//! thread that holds the `Store`, which then remembers it.
+//!
+//! The failing drive `D:` is never named: a store rooted there does not
+//! open, and a file kept there is not taken.
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashSet, VecDeque},
+    fs,
+    io::{self, Write},
+    path::{Component, Path, PathBuf, Prefix},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+pub mod import;
+
+/// Records held in memory: the newest ones.
+pub const KEEP: usize = 256;
+/// Bytes of a record's text kept in the index. The whole text is in
+/// `text.txt`.
+pub const SNIPPET: usize = 280;
+/// Characters of a title.
+pub const TITLE: usize = 96;
+const INDEX: &str = "index.jsonl";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Kind {
+    Shot,
+    Text,
+    Clip,
+    Transcript,
+    Note,
+    File,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Artifact {
+    pub id: u64,
+    pub kind: Kind,
+    /// When it was made, in milliseconds since 1970.
+    pub at: u64,
+    pub title: Box<str>,
+    /// The start of its text. Empty for a picture nothing was read from.
+    #[serde(default)]
+    pub text: Box<str>,
+    /// Its payload, or the file it stands for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
+    #[serde(default)]
+    pub w: u32,
+    #[serde(default)]
+    pub h: u32,
+    #[serde(default)]
+    pub dur_ms: u32,
+    /// The record this one was made from: the shot a text was read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    #[serde(default)]
+    pub pinned: bool,
+    /// Stable external origin key for idempotent read-only imports (e.g.
+    /// `screencut:<id>` or `vellum:<id>`). Omitted for native records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_key: Option<Box<str>>,
+}
+/// A record before it has an id.
+#[derive(Clone, Debug, Default)]
+pub struct Draft {
+    pub kind: Option<Kind>,
+    pub at: Option<u64>,
+    pub title: String,
+    pub text: String,
+    pub file: Option<PathBuf>,
+    pub w: u32,
+    pub h: u32,
+    pub dur_ms: u32,
+    pub parent: Option<u64>,
+    pub source_key: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum Line {
+    Add { a: Artifact },
+    Edit { a: Artifact },
+    Del { id: u64 },
+}
+/// How a file is replaced whole: written beside itself, then renamed.
+pub type Save = fn(&Path, &[u8]) -> io::Result<()>;
+
+/// Whether a path may be read or written: on a lettered drive that is not
+/// `D:`, absolute, with no step back up.
+pub fn allowed(path: &Path) -> bool {
+    matches!(path.components().next(), Some(Component::Prefix(p))
+        if matches!(p.kind(), Prefix::Disk(b) if !b.eq_ignore_ascii_case(&b'D')))
+        && path.is_absolute()
+        && !path.components().any(|p| p == Component::ParentDir)
+}
+fn refused(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, format!("{what} is refused"))
+}
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+/// The start of a text, cut at a character and never longer than `bytes`.
+pub fn snippet(text: &str, bytes: usize) -> &str {
+    let text = text.trim();
+    &text[..text.floor_char_boundary(bytes.min(text.len()))]
+}
+/// A title from a text: its first line with anything in it.
+pub fn title_of(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+    line.unwrap_or("").chars().take(TITLE).collect()
+}
+/// The last id given out by this process. Two records made in the same
+/// millisecond, on any threads, still get two ids.
+static LAST: AtomicU64 = AtomicU64::new(0);
+fn next_id() -> u64 {
+    let now = now_ms();
+    let mut last = LAST.load(Ordering::SeqCst);
+    loop {
+        let id = now.max(last + 1);
+        match LAST.compare_exchange(last, id, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return id,
+            Err(seen) => last = seen,
+        }
+    }
+}
+
+/// The part of a store a worker thread uses: it makes a record's folder and
+/// adds its line to the index. It remembers nothing.
+#[derive(Clone, Debug)]
+pub struct Writer {
+    root: PathBuf,
+}
+impl Writer {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    pub fn dir(&self, id: u64) -> PathBuf {
+        self.root.join(id.to_string())
+    }
+    /// An id no record has, and its empty folder. The folder is the claim:
+    /// it is made with a call that fails if it exists, so two processes
+    /// that pick the same millisecond do not share one.
+    pub fn reserve(&self) -> io::Result<(u64, PathBuf)> {
+        fs::create_dir_all(&self.root)?;
+        loop {
+            let id = next_id();
+            let dir = self.dir(id);
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok((id, dir)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    fn append(&self, line: &Line) -> io::Result<()> {
+        let mut text = serde_json::to_string(line)?;
+        text.push('\n');
+        // One write of one whole line, at the end of the file.
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.root.join(INDEX))?
+            .write_all(text.as_bytes())
+    }
+    /// Add a finished record's line to the index.
+    pub fn commit(&self, a: &Artifact) -> io::Result<()> {
+        if a.file.as_deref().is_some_and(|f| !allowed(f)) {
+            return Err(refused("A file on this drive"));
+        }
+        self.append(&Line::Add { a: a.clone() })
+    }
+    /// Make a record from a draft: its folder, then its line.
+    pub fn add(&self, draft: Draft) -> io::Result<Artifact> {
+        if draft.file.as_deref().is_some_and(|f| !allowed(f)) {
+            return Err(refused("A file on this drive"));
+        }
+        let (id, _) = self.reserve()?;
+        let a = Artifact {
+            id,
+            kind: draft.kind.unwrap_or(Kind::Note),
+            at: draft.at.unwrap_or_else(now_ms),
+            title: draft.title.chars().take(TITLE).collect::<String>().into(),
+            text: snippet(&draft.text, SNIPPET).into(),
+            file: draft.file,
+            w: draft.w,
+            h: draft.h,
+            dur_ms: draft.dur_ms,
+            parent: draft.parent,
+            pinned: false,
+            source_key: draft.source_key.map(Into::into),
+        };
+        self.commit(&a)?;
+        Ok(a)
+    }
+    /// Keep a text: the whole of it in `text.txt`, its start in the index.
+    pub fn text(&self, text: &str, parent: Option<u64>) -> io::Result<Artifact> {
+        let (id, dir) = self.reserve()?;
+        let file = dir.join("text.txt");
+        fs::write(&file, text)?;
+        let a = Artifact {
+            id,
+            kind: Kind::Text,
+            at: now_ms(),
+            title: title_of(text).into(),
+            text: snippet(text, SNIPPET).into(),
+            file: Some(file),
+            w: 0,
+            h: 0,
+            dur_ms: 0,
+            parent,
+            pinned: false,
+            source_key: None,
+        };
+        self.commit(&a)?;
+        Ok(a)
+    }
+    /// Keep a voice transcript: full text in `text.txt`, snippet in the index.
+    pub fn transcript(&self, text: &str, dur_ms: u32) -> io::Result<Artifact> {
+        let (id, dir) = self.reserve()?;
+        let file = dir.join("text.txt");
+        fs::write(&file, text)?;
+        let a = Artifact {
+            id,
+            kind: Kind::Transcript,
+            at: now_ms(),
+            title: title_of(text).into(),
+            text: snippet(text, SNIPPET).into(),
+            file: Some(file),
+            w: 0,
+            h: 0,
+            dur_ms,
+            parent: None,
+            pinned: false,
+            source_key: None,
+        };
+        self.commit(&a)?;
+        Ok(a)
+    }
+    /// Keep an assistant note: full text in `text.txt`, snippet in the index.
+    pub fn note(&self, title: &str, body: &str) -> io::Result<Artifact> {
+        let (id, dir) = self.reserve()?;
+        let file = dir.join("text.txt");
+        fs::write(&file, body)?;
+        let clean = title.trim();
+        let heading = if clean.is_empty() {
+            title_of(body)
+        } else {
+            clean.chars().take(TITLE).collect()
+        };
+        let a = Artifact {
+            id,
+            kind: Kind::Note,
+            at: now_ms(),
+            title: heading.into(),
+            text: snippet(body, SNIPPET).into(),
+            file: Some(file),
+            w: 0,
+            h: 0,
+            dur_ms: 0,
+            parent: None,
+            pinned: false,
+            source_key: None,
+        };
+        self.commit(&a)?;
+        Ok(a)
+    }
+}
+
+/// The records, as the thread that owns them sees them.
+pub struct Store {
+    writer: Writer,
+    /// The newest records, oldest first.
+    rows: VecDeque<Artifact>,
+    /// Records in the index, in memory or not.
+    total: usize,
+    /// Stable external origin keys across the whole index, for idempotent import.
+    source_keys: HashSet<Box<str>>,
+}
+impl Store {
+    /// Open the store in `root`, reading its index and rewriting it without
+    /// the lines that no longer count. A root that may not be used is
+    /// refused before the disk is touched.
+    pub fn open(root: &Path, save: Save) -> io::Result<Self> {
+        if !allowed(root) {
+            return Err(refused("A store on this drive"));
+        }
+        fs::create_dir_all(root)?;
+        let index = root.join(INDEX);
+        let text = match fs::read_to_string(&index) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        let mut live: Vec<Artifact> = vec![];
+        let mut lines = 0;
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            lines += 1;
+            // A line cut short by a crash is skipped, and gone after this.
+            match serde_json::from_str::<Line>(line) {
+                Ok(Line::Add { a }) => {
+                    live.retain(|x| x.id != a.id);
+                    live.push(a)
+                }
+                Ok(Line::Edit { a }) => {
+                    if let Some(old) = live.iter_mut().find(|x| x.id == a.id) {
+                        *old = a
+                    }
+                }
+                Ok(Line::Del { id }) => live.retain(|x| x.id != id),
+                Err(_) => {}
+            }
+        }
+        // A record whose file is somewhere it may not be is not kept.
+        live.retain(|a| a.file.as_deref().is_none_or(allowed));
+        live.sort_by_key(|a| a.id);
+        if lines != live.len() {
+            let mut out = Vec::with_capacity(text.len());
+            for a in &live {
+                serde_json::to_writer(&mut out, &Line::Add { a: a.clone() })?;
+                out.push(b'\n')
+            }
+            save(&index, &out)?
+        }
+        if let Some(last) = live.last() {
+            LAST.fetch_max(last.id, Ordering::SeqCst);
+        }
+        let source_keys: HashSet<Box<str>> =
+            live.iter().filter_map(|a| a.source_key.clone()).collect();
+        let total = live.len();
+        let rows = live.split_off(total.saturating_sub(KEEP)).into();
+        Ok(Self {
+            writer: Writer { root: root.into() },
+            rows,
+            total,
+            source_keys,
+        })
+    }
+    /// Whether an external import key is already recorded in this store.
+    pub fn has_source_key(&self, key: &str) -> bool {
+        self.source_keys.contains(key)
+    }
+    pub fn root(&self) -> &Path {
+        &self.writer.root
+    }
+    /// A handle a worker thread can add records with.
+    pub fn writer(&self) -> Writer {
+        self.writer.clone()
+    }
+    /// Records in memory.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+    /// Records in the index.
+    pub fn total(&self) -> usize {
+        self.total
+    }
+    /// The records in memory, newest first.
+    pub fn rows(&self) -> impl DoubleEndedIterator<Item = &Artifact> + ExactSizeIterator {
+        self.rows.iter().rev()
+    }
+    pub fn get(&self, id: u64) -> Option<&Artifact> {
+        self.rows.iter().find(|a| a.id == id)
+    }
+    /// The newest record made from `id`, of one kind.
+    pub fn child(&self, id: u64, kind: Kind) -> Option<&Artifact> {
+        self.rows().find(|a| a.parent == Some(id) && a.kind == kind)
+    }
+    /// Remember a record a `Writer` has already put in the index.
+    pub fn insert(&mut self, a: Artifact) {
+        if self.rows.iter().any(|x| x.id == a.id) {
+            return;
+        }
+        if let Some(key) = &a.source_key {
+            self.source_keys.insert(key.clone());
+        }
+        let at = self.rows.partition_point(|x| x.id < a.id);
+        self.rows.insert(at, a);
+        self.total += 1;
+        while self.rows.len() > KEEP {
+            self.rows.pop_front();
+        }
+    }
+    /// Make a record and remember it.
+    pub fn add(&mut self, draft: Draft) -> io::Result<Artifact> {
+        let a = self.writer.add(draft)?;
+        self.insert(a.clone());
+        Ok(a)
+    }
+    /// Put a file on the Shelf. The file stays where it is: the record
+    /// points at it. A file on a drive that may not be read is refused.
+    pub fn add_file(&mut self, path: &Path) -> io::Result<Artifact> {
+        if !allowed(path) {
+            return Err(refused("A file on this drive"));
+        }
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        self.add(Draft {
+            kind: Some(Kind::File),
+            title: name.to_string_lossy().into_owned(),
+            file: Some(path.into()),
+            ..Default::default()
+        })
+    }
+    /// Change a record. False if it is not in memory.
+    pub fn edit(&mut self, id: u64, change: impl FnOnce(&mut Artifact)) -> io::Result<bool> {
+        let Some(at) = self.rows.iter().position(|a| a.id == id) else {
+            return Ok(false);
+        };
+        let mut a = self.rows[at].clone();
+        change(&mut a);
+        a.id = id;
+        if a.file.as_deref().is_some_and(|f| !allowed(f)) {
+            return Err(refused("A file on this drive"));
+        }
+        self.writer.append(&Line::Edit { a: a.clone() })?;
+        self.rows[at] = a;
+        Ok(true)
+    }
+    /// Delete a record and the folder it owns. A file it only points at is
+    /// left alone. False if it is not in memory.
+    pub fn delete(&mut self, id: u64) -> io::Result<bool> {
+        let Some(at) = self.rows.iter().position(|a| a.id == id) else {
+            return Ok(false);
+        };
+        self.writer.append(&Line::Del { id })?;
+        if let Some(removed) = self.rows.remove(at) {
+            if let Some(key) = removed.source_key {
+                self.source_keys.remove(&key);
+            }
+        }
+        self.total -= 1;
+        // The folder is named by the id alone, inside the store.
+        let _ = fs::remove_dir_all(self.writer.dir(id));
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn save(path: &Path, data: &[u8]) -> io::Result<()> {
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, data)?;
+        fs::rename(tmp, path)
+    }
+    /// A fresh folder under the workspace's `target`, on the system drive.
+    fn root(name: &str) -> PathBuf {
+        // Built without `..`, which `allowed` does not take.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .join("target")
+            .join("artifacts-tests")
+            .join(format!("{name}-{}", std::process::id()));
+        assert!(allowed(&dir));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+    fn lines(root: &Path) -> Vec<String> {
+        fs::read_to_string(root.join(INDEX))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+    fn note(title: &str) -> Draft {
+        Draft {
+            kind: Some(Kind::Note),
+            title: title.into(),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn records_survive_a_reload() {
+        let root = root("reload");
+        let mut store = Store::open(&root, save).unwrap();
+        assert!(store.is_empty());
+        let shot = store
+            .add(Draft {
+                kind: Some(Kind::Shot),
+                title: "Screenshot".into(),
+                w: 5120,
+                h: 1440,
+                ..Default::default()
+            })
+            .unwrap();
+        let text = store
+            .writer()
+            .text("Été à Zürich\nsecond line", Some(shot.id))
+            .unwrap();
+        store.insert(text.clone());
+        let file = store
+            .add_file(Path::new(r"C:\Windows\explorer.exe"))
+            .unwrap();
+        assert_eq!((file.kind, &*file.title), (Kind::File, "explorer.exe"));
+        assert!(text.id > shot.id && file.id > text.id);
+        assert_eq!(&*text.title, "Été à Zürich");
+        assert_eq!(
+            fs::read_to_string(text.file.as_ref().unwrap()).unwrap(),
+            "Été à Zürich\nsecond line"
+        );
+        assert_eq!(store.child(shot.id, Kind::Text).unwrap().id, text.id);
+        let before: Vec<Artifact> = store.rows().cloned().collect();
+        assert_eq!(before[0].id, file.id);
+        drop(store);
+        let again = Store::open(&root, save).unwrap();
+        assert_eq!(again.rows().cloned().collect::<Vec<_>>(), before);
+        assert_eq!((again.len(), again.total()), (3, 3));
+        assert_eq!(again.get(text.id).unwrap().parent, Some(shot.id));
+        // Every line is one record: nothing was rewritten.
+        assert_eq!(lines(&root).len(), 3);
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn opening_drops_dead_lines() {
+        let root = root("compact");
+        let mut store = Store::open(&root, save).unwrap();
+        let ids: Vec<u64> = (0..5)
+            .map(|i| store.add(note(&format!("Note {i}"))).unwrap().id)
+            .collect();
+        assert!(store.edit(ids[1], |a| a.pinned = true).unwrap());
+        assert!(store.edit(ids[1], |a| a.title = "Renamed".into()).unwrap());
+        assert!(store.delete(ids[3]).unwrap());
+        assert!(!store.delete(ids[3]).unwrap());
+        assert!(!store.edit(99, |_| {}).unwrap());
+        assert!(!root.join(ids[3].to_string()).exists());
+        assert!(root.join(ids[2].to_string()).is_dir());
+        // Five adds, two edits, one delete.
+        assert_eq!(lines(&root).len(), 8);
+        // A line a crash cut short.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(root.join(INDEX))
+            .unwrap()
+            .write_all(b"{\"op\":\"add\",\"a\":{\"id\":7,\"ki")
+            .unwrap();
+        let kept: Vec<Artifact> = store.rows().cloned().collect();
+        drop(store);
+        let again = Store::open(&root, save).unwrap();
+        assert_eq!(again.rows().cloned().collect::<Vec<_>>(), kept);
+        assert_eq!(again.len(), 4);
+        let a = again.get(ids[1]).unwrap();
+        assert!(a.pinned && &*a.title == "Renamed");
+        let written = lines(&root);
+        assert_eq!(written.len(), 4);
+        assert!(written.iter().all(|l| l.starts_with(r#"{"op":"add""#)));
+        // Nothing is left of the rewrite but the index.
+        assert!(!root.join("index.tmp").exists());
+        // A second opening finds nothing to rewrite.
+        let stamp = fs::metadata(root.join(INDEX)).unwrap().modified().unwrap();
+        drop(again);
+        Store::open(&root, save).unwrap();
+        assert_eq!(
+            fs::metadata(root.join(INDEX)).unwrap().modified().unwrap(),
+            stamp
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+    /// The failing drive is refused by name, before anything is read: these
+    /// calls never reach the disk.
+    #[test]
+    fn the_excluded_drive_is_refused() {
+        for path in [
+            r"D:\",
+            r"d:\Sable\artifacts",
+            r"\\?\D:\store",
+            r"C:\Users\..\D",
+            r"\\server\share\store",
+            "relative",
+            "",
+        ] {
+            assert!(!allowed(Path::new(path)), "{path}");
+            let e = Store::open(Path::new(path), save).err().unwrap();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{path}")
+        }
+        assert!(allowed(Path::new(
+            r"C:\Users\me\AppData\Local\Sable\artifacts"
+        )));
+        let root = root("refuse");
+        let mut store = Store::open(&root, save).unwrap();
+        for path in [r"D:\Photos\cat.png", r"d:\x", r"\\?\D:\y.txt", r"C:\a\..\b"] {
+            let e = store.add_file(Path::new(path)).err().unwrap();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{path}");
+            let draft = Draft {
+                kind: Some(Kind::File),
+                file: Some(path.into()),
+                ..Default::default()
+            };
+            assert!(store.writer().add(draft).is_err(), "{path}")
+        }
+        let id = store.add(note("Kept")).unwrap().id;
+        assert!(store
+            .edit(id, |a| a.file = Some(r"D:\moved.txt".into()))
+            .is_err());
+        assert!(store.get(id).unwrap().file.is_none());
+        assert_eq!((store.len(), lines(&root).len()), (1, 1));
+        // A line someone wrote by hand that points there is not loaded.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(root.join(INDEX))
+            .unwrap()
+            .write_all(
+                br#"{"op":"add","a":{"id":5,"kind":"File","at":5,"title":"x","file":"D:\\x.png"}}
+"#,
+            )
+            .unwrap();
+        drop(store);
+        let again = Store::open(&root, save).unwrap();
+        assert_eq!(again.len(), 1);
+        assert!(lines(&root).iter().all(|l| !l.contains("D:")));
+        let _ = fs::remove_dir_all(&root);
+    }
+    /// Ids are the time in milliseconds, and never repeat: not within one
+    /// millisecond, not across threads, and not where a folder of that name
+    /// is already there.
+    #[test]
+    fn ids_do_not_collide() {
+        let root = root("ids");
+        let store = Store::open(&root, save).unwrap();
+        let start = now_ms();
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let w = store.writer();
+                std::thread::spawn(move || {
+                    (0..40)
+                        .map(|_| w.reserve().unwrap().0)
+                        .collect::<Vec<u64>>()
+                })
+            })
+            .collect();
+        let mut ids: Vec<u64> = threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect();
+        ids.sort_unstable();
+        let count = ids.len();
+        ids.dedup();
+        assert_eq!((count, ids.len()), (160, 160));
+        assert!(ids[0] >= start && ids.iter().all(|id| root.join(id.to_string()).is_dir()));
+        // Another process has taken the next ids: the claim moves past them.
+        let w = store.writer();
+        let taken = LAST.load(Ordering::SeqCst).max(now_ms()) + 1;
+        for id in taken..taken + 3 {
+            fs::create_dir(root.join(id.to_string())).unwrap()
+        }
+        LAST.fetch_max(taken - 1, Ordering::SeqCst);
+        let (id, dir) = w.reserve().unwrap();
+        assert!(id >= taken + 3 && dir.is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn memory_holds_the_newest() {
+        let root = root("cap");
+        let mut store = Store::open(&root, save).unwrap();
+        let long = "word ".repeat(400);
+        let mut ids = vec![];
+        for i in 0..KEEP + 44 {
+            let mut d = note(&format!("Note {i}"));
+            d.text = long.clone();
+            ids.push(store.add(d).unwrap().id)
+        }
+        assert_eq!((store.len(), store.total()), (KEEP, KEEP + 44));
+        assert_eq!(store.rows().next().unwrap().id, *ids.last().unwrap());
+        assert!(store.get(ids[43]).is_none() && store.get(ids[44]).is_some());
+        assert!(store.rows().all(|a| a.text.len() <= SNIPPET));
+        // What 256 records hold, strings included.
+        let bytes: usize = store
+            .rows()
+            .map(|a| size_of::<Artifact>() + a.title.len() + a.text.len())
+            .sum();
+        assert!(bytes < 160 * 1024, "{bytes}");
+        drop(store);
+        let again = Store::open(&root, save).unwrap();
+        assert_eq!((again.len(), again.total()), (KEEP, KEEP + 44));
+        // The older records are still in the index.
+        assert_eq!(lines(&root).len(), KEEP + 44);
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn titles_and_snippets() {
+        assert_eq!(title_of("\n  \n  First line  \nsecond"), "First line");
+        assert_eq!(title_of(""), "");
+        assert_eq!(title_of(&"é".repeat(300)).chars().count(), TITLE);
+        assert_eq!(snippet("  héllo  ", 3), "hé");
+        assert_eq!(snippet("abc", 99), "abc");
+        let a = Artifact {
+            id: 1,
+            kind: Kind::Shot,
+            at: 2,
+            title: "t".into(),
+            text: "".into(),
+            file: None,
+            w: 3,
+            h: 4,
+            dur_ms: 0,
+            parent: None,
+            pinned: false,
+            source_key: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&Line::Add { a }).unwrap(),
+            r#"{"op":"add","a":{"id":1,"kind":"Shot","at":2,"title":"t","text":"","w":3,"h":4,"dur_ms":0,"pinned":false}}"#
+        );
+    }
+}

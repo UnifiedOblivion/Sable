@@ -1,0 +1,16 @@
+# Build & proof outputs
+/target/
+/proof/
+/proof-phase1/
+/proof-phase2/
+
+# UI build dependencies & embedded output
+/ui/node_modules/
+/ui/dist/
+
+# Secrets, logs, and OS metadata
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db

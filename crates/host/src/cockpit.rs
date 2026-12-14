@@ -1,0 +1,515 @@
+//! What the shell does for the Hardware page and for window previews:
+//! reading this PC's devices off the render thread, carrying out the
+//! changes Settings asks for, and opening a preview above a dock icon.
+use super::*;
+use hardware::Action;
+use native::*;
+use serde_json::{json, Value};
+use window_preview::{Change, Spot};
+use windows::Win32::{
+    System::Diagnostics::ToolHelp::*,
+    UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETDESKWALLPAPER},
+};
+
+/// Pages of Settings, as the page reports them.
+pub const HARDWARE_PAGE: usize = 5;
+/// Seconds between readings while the Hardware page is open.
+const POLL: f64 = 2.;
+/// Seconds between microphone level readings.
+const METER: f64 = 1. / 12.;
+/// Windows settings pages Settings may ask the shell to open.
+const PAGES: [&str; 5] = [
+    "ms-settings:network-ethernet",
+    "ms-settings:sound",
+    "ms-settings:display",
+    "ms-settings:colors",
+    "ms-settings:powersleep",
+];
+
+fn worker<T: Send + 'static>(
+    msg: u32,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> std::thread::JoinHandle<T> {
+    let id = unsafe { GetCurrentThreadId() };
+    std::thread::spawn(move || unsafe {
+        // Device and display calls block. Keep them off the render thread.
+        let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let result = f();
+        if initialized {
+            CoUninitialize()
+        }
+        let _ = PostThreadMessageW(id, msg, WPARAM(0), LPARAM(0));
+        result
+    })
+}
+/// A Dock tile on one display as a single number, for the preview's own
+/// record of which tile it hangs above. Each display has its own Dock.
+pub fn tile_key(screen: usize, tile: usize) -> usize {
+    screen << 16 | tile
+}
+pub fn tile_of(key: usize) -> (usize, usize) {
+    (key >> 16, key & 0xffff)
+}
+/// A program that replaces the wallpaper with its own window. The picture
+/// Windows has on file is then not what is on the desktop.
+fn live_wallpaper() -> bool {
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map(Process) else {
+            return false;
+        };
+        let mut p = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap.0, &mut p).is_err() {
+            return false;
+        }
+        loop {
+            let end = p.szExeFile.iter().position(|v| *v == 0).unwrap_or(260);
+            let name = String::from_utf16_lossy(&p.szExeFile[..end]).to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "wallpaper32.exe" | "wallpaper64.exe" | "lively.exe" | "livelywpf.exe"
+            ) {
+                return true;
+            }
+            if Process32NextW(snap.0, &mut p).is_err() {
+                return false;
+            }
+        }
+    }
+}
+/// The desktop picture's file, when it is one the shell may read: a still
+/// image on a safe local drive.
+pub fn wallpaper_path() -> Option<std::path::PathBuf> {
+    let mut buf = [0u16; 520];
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buf.len() as u32,
+            Some(buf.as_mut_ptr().cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()?;
+    }
+    let end = buf.iter().position(|v| *v == 0)?;
+    let path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..end]));
+    (end > 0 && files::allowed(&path) && path.is_file() && !live_wallpaper()).then_some(path)
+}
+
+impl App {
+    // ---- Window previews ----
+
+    /// Look at the pointer and open, switch or close the preview. Runs each
+    /// pass of the loop, which only spins while a preview is armed or up.
+    pub fn preview_tick(&mut self, t: f64, dt: f32) -> Result<()> {
+        let prefs = &self.bar.prefs;
+        if !prefs.window_previews {
+            if self.previews.phase.active() || self.previews.open() {
+                self.close_preview(true)
+            }
+            return Ok(());
+        }
+        let delay = prefs.preview_delay_ms as f64 / 1000.;
+        let mut pt = POINT::default();
+        // The Dock under the pointer, on whichever display that is.
+        let on_dock = unsafe { GetCursorPos(&mut pt).is_ok().then(|| WindowFromPoint(pt)) }
+            .and_then(|h| match self.role(h) {
+                Some(Role::Dock(s)) => Some(s),
+                _ => None,
+            });
+        let quiet = self.popup.is_none()
+            && self
+                .screens
+                .iter()
+                .filter_map(|s| s.dock.as_ref())
+                .all(|d| d.1.drag.is_none() && d.1.down.is_none());
+        let over = on_dock.filter(|_| quiet).and_then(|s| {
+            let dock = self.screens[s].dock();
+            dock.index()
+                .filter(|&i| {
+                    dock.apps
+                        .get(i.wrapping_sub(dock::SUITE))
+                        .is_some_and(|a| a.windows > 0)
+                })
+                .map(|i| tile_key(s, i))
+        });
+        let inside = quiet && self.previews.inside(pt.x, pt.y);
+        match self.previews.phase.step(t, over, inside, delay) {
+            Some(Change::Open(tile)) => self.open_preview(tile)?,
+            Some(Change::Close) => self.close_preview(false),
+            None => {}
+        }
+        if !quiet && self.previews.open() {
+            // A menu or a drag takes over from the preview at once.
+            self.close_preview(true)
+        }
+        if self.previews.open() {
+            let instant = self.reduce || !self.bar.prefs.fades;
+            self.previews
+                .paint(&self.renderer, self.palettes[MENU], dt, instant)?;
+        }
+        Ok(())
+    }
+    /// Open the preview above a tile. `key` names the display and the tile.
+    fn open_preview(&mut self, key: usize) -> Result<()> {
+        let (at, tile) = tile_of(key);
+        let Some((surface, dock)) = self.screens.get(at).and_then(|s| s.dock.as_ref()) else {
+            return Ok(());
+        };
+        let Some(t) = dock.apps.get(tile.wrapping_sub(dock::SUITE)) else {
+            return Ok(());
+        };
+        let windows = self
+            .bar
+            .inventory
+            .apps
+            .iter()
+            .find(|a| a.id == t.id)
+            .map(|a| a.windows.clone())
+            .unwrap_or_default();
+        let Some((x, y)) = dock.anchor(tile) else {
+            return Ok(());
+        };
+        let (b, s) = (surface.bounds, surface.scale);
+        let opened = self.previews.show(
+            key,
+            t.name.clone(),
+            t.icon.clone(),
+            &windows,
+            (b.left as f32 + x * s, b.top as f32 + y * s),
+            // The card stays on the display its Dock is on.
+            self.screens[at].work,
+            s,
+            self.bar.prefs.preview_size.edges(),
+            false,
+        )?;
+        let (surface, dock) = self.screens[at].dock.as_mut().unwrap();
+        dock.previewing = opened;
+        surface.dirty = true;
+        Ok(())
+    }
+    pub fn close_preview(&mut self, now: bool) {
+        self.previews.hide(now);
+        if now {
+            self.previews.phase = window_preview::Phase::Idle
+        }
+        // The wave was held under the icon while the pointer was on the
+        // card. Let it go unless the pointer is back on that dock.
+        let mut pt = POINT::default();
+        let under = unsafe { GetCursorPos(&mut pt).is_ok().then(|| WindowFromPoint(pt)) };
+        for screen in &mut self.screens {
+            if let Some((surface, dock)) = &mut screen.dock {
+                if dock.previewing || now {
+                    dock.previewing = false;
+                    if under != Some(surface.hwnd()) {
+                        dock.hover = None
+                    }
+                    surface.dirty = true
+                }
+            }
+        }
+    }
+    /// The app's windows changed while its preview was up: show the new set.
+    pub fn refresh_preview(&mut self) -> Result<()> {
+        if let Some(tile) = self.previews.tile() {
+            self.open_preview(tile)?;
+            if !self.previews.open() {
+                self.close_preview(true)
+            }
+        }
+        Ok(())
+    }
+    pub fn preview_mouse(&mut self, msg: &MSG) -> Result<()> {
+        let mut pt = POINT::default();
+        unsafe { GetCursorPos(&mut pt)? };
+        match msg.message {
+            LEAVE => {
+                self.previews.hover(None);
+            }
+            WM_MOUSEWHEEL => self
+                .previews
+                .scroll((msg.wParam.0 >> 16) as i16 as f32 / 120.),
+            WM_MOUSEMOVE | WM_LBUTTONDOWN => {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: msg.hwnd,
+                    ..Default::default()
+                };
+                unsafe {
+                    let _ = TrackMouseEvent(&mut track);
+                    let spot = self.previews.hover(Some((pt.x, pt.y)));
+                    let cursor = if spot.is_some() { IDC_HAND } else { IDC_ARROW };
+                    let _ = SetCursor(Some(LoadCursorW(None, cursor)?));
+                }
+            }
+            WM_LBUTTONUP => {
+                let Some(spot) = self.previews.hover(Some((pt.x, pt.y))) else {
+                    return Ok(());
+                };
+                let Some((raw, pid)) = self.previews.target(spot) else {
+                    return Ok(());
+                };
+                // A proof never brings a window forward and never closes one.
+                if !self.bar.writable {
+                    return Ok(());
+                }
+                match spot {
+                    Spot::Tile(_) => {
+                        discovery::focus_window(raw, pid);
+                        self.close_preview(true)
+                    }
+                    Spot::Close(_) => {
+                        // The shell hook reports the window going, and the
+                        // card is rebuilt from what is left.
+                        discovery::close_window(raw, pid);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    // ---- Hardware ----
+
+    /// Read this PC's devices on a worker. One reading at a time.
+    pub fn read_hardware(&mut self) {
+        if self.hw_read.is_some() {
+            return;
+        }
+        let ethernet = self.bar.network.ethernet.as_ref().map(|e| e.name.clone());
+        self.hw_read = Some(worker(HARDWARE_READY, move || {
+            hardware::read(ethernet.as_deref())
+        }));
+        self.hw_at = now() + POLL
+    }
+    pub fn finish_hardware(&mut self) {
+        if let Some(task) = self.hw_read.take() {
+            if let Ok(hw) = task.join() {
+                if hw != self.hw {
+                    self.hw = hw;
+                    self.ui.dirty = true
+                }
+                self.queue_session_icons()
+            }
+        }
+    }
+    /// Collect finished work without waiting for its message. The proofs
+    /// pump window messages only, so they ask here.
+    pub fn poll_hardware(&mut self) {
+        if self.hw_read.as_ref().is_some_and(|t| t.is_finished()) {
+            self.finish_hardware()
+        }
+        if self.hw_act.as_ref().is_some_and(|t| t.is_finished()) {
+            self.finish_hardware_action()
+        }
+    }
+    /// Carry out a change the Hardware page asked for. Changes run one at a
+    /// time. While one is running, the newest request waits and older ones
+    /// are dropped, so a dragged slider ends on the value it was let go at.
+    pub fn hardware_action(&mut self, action: Action) {
+        if self.hw_act.is_some() {
+            self.hw_next = Some(action);
+            return;
+        }
+        let known = self.hw.clone();
+        self.hw_act = Some(worker(HARDWARE_DONE, move || {
+            hardware::apply(&action, &known)
+        }))
+    }
+    pub fn finish_hardware_action(&mut self) {
+        let Some(task) = self.hw_act.take() else {
+            return;
+        };
+        let ok = task.join().unwrap_or(false);
+        if let Some(next) = self.hw_next.take() {
+            return self.hardware_action(next);
+        }
+        self.ui.send(json!({"hardware_result":{"ok":ok}}));
+        // The devices, the notch and Search all show the new value.
+        self.read_hardware();
+        self.read_settings()
+    }
+    /// A plain action from the Notch: media keys, lock, display off.
+    pub fn quick_action(&mut self, action: Action) {
+        if !hardware::apply(&action, &self.hw) && self.bar.writable {
+            self.bar.status = "Unavailable on this PC".into()
+        }
+    }
+    pub fn open_windows_page(&mut self, page: &str) {
+        if self.bar.writable && PAGES.contains(&page) {
+            launch(page, "");
+        }
+    }
+    fn queue_session_icons(&mut self) {
+        let Some(cache) = self.bar.icons.as_mut() else {
+            return;
+        };
+        for s in &self.hw.sessions {
+            if let Some(app) = self
+                .bar
+                .inventory
+                .apps
+                .iter()
+                .find(|a| !a.executable.is_empty() && a.executable == s.exe)
+            {
+                if !cache.images.contains_key(&app.id) {
+                    cache.request(app, false)
+                }
+            }
+        }
+    }
+    /// The app a sound session belongs to, when the shell knows it.
+    fn session_app(&self, exe: &str) -> Option<&discovery::Application> {
+        self.bar
+            .inventory
+            .apps
+            .iter()
+            .find(|a| !a.executable.is_empty() && a.executable == exe)
+    }
+    pub fn hardware_json(&self) -> Value {
+        let mut v = serde_json::to_value(&self.hw).unwrap_or_default();
+        if let Some(sessions) = v.get_mut("sessions").and_then(Value::as_array_mut) {
+            for (row, s) in sessions.iter_mut().zip(&self.hw.sessions) {
+                if let Some(app) = self.session_app(&s.exe) {
+                    row["icon"] = json!(app.id);
+                    row["name"] = json!(app.name)
+                }
+            }
+        }
+        v["has_wifi"] = json!(self.bar.network.has_wifi);
+        v["has_bluetooth"] = json!(self.bar.states[1] != "Settings");
+        v["ethernet"] = json!(self.bar.network.ethernet);
+        v["armed"] = json!(hardware::armed());
+        v
+    }
+    /// Poll the devices and the microphone while the Hardware page is open.
+    /// Returns the seconds until it next needs the loop.
+    pub fn cockpit_tick(&mut self, t: f64) -> Option<f64> {
+        if !self.ui.visible() || !self.ui.ready || self.ui.tab != HARDWARE_PAGE {
+            self.mic = None;
+            return None;
+        }
+        if t >= self.hw_at {
+            self.read_hardware()
+        }
+        if t >= self.mic_at {
+            self.mic_at = t + METER;
+            if self.mic.is_none() {
+                self.mic = settings::VoiceMeter::input()
+            }
+            let level = self.mic.as_ref().and_then(settings::VoiceMeter::level);
+            // Only send a level that changed: a silent room costs nothing.
+            let level = (level.unwrap_or(0.) * 100.).round() / 100.;
+            if level != self.mic_level {
+                self.mic_level = level;
+                self.ui.send(json!({"meter":level}))
+            }
+        }
+        Some((self.mic_at - t).clamp(0.01, METER))
+    }
+
+    // ---- Pictures for the page ----
+
+    fn icon_url(&mut self, key: &str, img: &Arc<Image>) -> Option<String> {
+        let at = Arc::as_ptr(img) as usize;
+        if let Some((seen, url)) = self.icon_urls.get(key) {
+            if *seen == at {
+                return Some(url.clone());
+            }
+        }
+        // The page shows icons at up to 64 px on a 2x screen.
+        let small = self
+            .renderer
+            .snapshot(128., 128., 1., |c| c.image(img, 0., 0., 128., 128.))
+            .ok()?;
+        let url = data_url(&small)?;
+        self.icon_urls.insert(key.into(), (at, url.clone()));
+        Some(url)
+    }
+    /// Send the pictures the page shows: the four suite icons, every pinned
+    /// app, apps with sound open, and the desktop picture for the stage.
+    pub fn send_assets(&mut self) {
+        let mut icons = serde_json::Map::new();
+        for i in 0..dock::SUITE {
+            let key = format!("suite:{i}");
+            if !self.suite_urls.contains_key(&key) {
+                let drawn = self
+                    .renderer
+                    .snapshot(128., 128., 1., |c| c.suite(i, 14., 12., 100.));
+                if let Some(url) = drawn.ok().and_then(|img| data_url(&img)) {
+                    self.suite_urls.insert(key.clone(), url);
+                }
+            }
+            if let Some(url) = self.suite_urls.get(&key) {
+                icons.insert(key, json!(url));
+            }
+        }
+        let mut wanted: Vec<(String, Arc<Image>)> = self
+            .dock()
+            .apps
+            .iter()
+            .filter_map(|a| Some((a.id.clone(), a.icon.clone()?)))
+            .collect();
+        if let Some(cache) = &self.bar.icons {
+            for s in &self.hw.sessions {
+                if let Some(app) = self.session_app(&s.exe) {
+                    if let Some(img) = cache.images.get(&app.id) {
+                        wanted.push((app.id.clone(), img.clone()))
+                    }
+                }
+            }
+        }
+        for (id, img) in wanted {
+            if let Some(url) = self.icon_url(&id, &img) {
+                icons.insert(id, json!(url));
+            }
+        }
+        // The desktop picture is read once per Settings session, and never
+        // in a proof: a proof shows the same stage on every PC.
+        if self.wallpaper.is_none() {
+            let picture = self
+                .bar
+                .writable
+                .then(wallpaper_path)
+                .flatten()
+                .and_then(|p| self.renderer.picture(&p, 640))
+                .and_then(|img| data_url(&img));
+            self.wallpaper = Some(picture.unwrap_or_default())
+        }
+        let sent = (icons.len(), self.wallpaper.as_ref().map_or(0, String::len));
+        if sent == self.assets_sent && !self.ui.assets {
+            return;
+        }
+        self.assets_sent = sent;
+        self.ui.assets = false;
+        self.ui
+            .send(json!({"assets":{"icons":icons,"wallpaper":self.wallpaper}}))
+    }
+}
+use std::sync::Arc;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// The wallpaper is read only from a safe local drive. A picture on D:
+    /// is never opened, whatever Windows reports.
+    #[test]
+    fn wallpaper_never_reads_the_failing_drive() {
+        for path in [r"D:\Pictures\wall.jpg", r"d:\wall.png", r"\\?\D:\wall.jpg"] {
+            assert!(!files::allowed(std::path::Path::new(path)))
+        }
+        if let Some(path) = wallpaper_path() {
+            assert!(files::allowed(&path));
+            assert!(!path
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("D:"))
+        }
+        // Only these Windows pages can be opened from Settings.
+        assert!(PAGES.iter().all(|p| p.starts_with("ms-settings:")));
+        assert!(!PAGES.contains(&"ms-settings:recovery"))
+    }
+}

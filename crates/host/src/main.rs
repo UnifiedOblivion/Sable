@@ -1,0 +1,1458 @@
+mod cockpit;
+mod drop_target;
+mod editor_host;
+mod events;
+mod export_avatar;
+mod export_dock;
+mod fullscreen;
+mod glass;
+mod items;
+mod launcher;
+mod live;
+mod menu;
+mod native;
+mod popup;
+mod proof;
+mod record_host;
+mod shelf;
+mod voice_host;
+mod webview_settings;
+mod window_preview;
+use dock::Dock;
+use island::{Island, State};
+use launcher::Launcher;
+use platform_win::*;
+use render::*;
+use std::time::Duration;
+use windows::{
+    core::Result,
+    Win32::{
+        Foundation::*,
+        System::{Com::*, Threading::*},
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
+type AnyResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+/// The surface each kind of window shows: Notch, Dock, Search, Popups.
+/// The numbers are also how the proofs name a surface.
+const SURFACES: [SurfaceId; 4] = [
+    SurfaceId::Notch,
+    SurfaceId::Dock,
+    SurfaceId::Search,
+    SurfaceId::Popups,
+];
+const NOTCH: usize = 0;
+const DOCK: usize = 1;
+const SEARCH: usize = 2;
+const MENU: usize = 3;
+/// Seconds a display change waits for the ones that follow it. Windows
+/// reports one change of arrangement as a burst of messages.
+const REFLOW_WAIT: f64 = 0.3;
+
+/// One window the shell draws on, and what it last drew there.
+pub struct Surface {
+    pub win: Window,
+    pub cache: Option<Cache>,
+    pub bounds: RECT,
+    pub scale: f32,
+    pub motion: bool,
+    pub dirty: bool,
+    /// The window is on screen.
+    pub shown: bool,
+}
+impl Surface {
+    fn new(focusable: bool) -> Result<Self> {
+        Ok(Self {
+            win: native::window(focusable)?,
+            cache: None,
+            bounds: RECT::default(),
+            scale: 1.,
+            motion: false,
+            dirty: false,
+            shown: false,
+        })
+    }
+    pub fn hwnd(&self) -> HWND {
+        self.win.0
+    }
+    fn show(&mut self, on: bool) {
+        if self.shown != on {
+            self.shown = on;
+            unsafe {
+                let _ = ShowWindow(self.win.0, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            }
+        }
+    }
+    /// Put the window on screen without giving it the focus.
+    pub fn show_quiet(&mut self) {
+        self.show(true)
+    }
+    pub fn hide(&mut self) {
+        self.show(false)
+    }
+}
+/// One display and what the shell shows on it. A display seen once keeps
+/// its entry and its windows for as long as the shell runs: unplugged, its
+/// windows are hidden and their pictures dropped, and plugged back in it
+/// takes them up again. A monitor handle is never kept: every layout pass
+/// asks Windows for the displays afresh and finds each one by its key.
+pub struct Screen {
+    pub key: MonitorKey,
+    pub name: String,
+    pub rect: RECT,
+    pub work: RECT,
+    pub scale: f32,
+    pub primary: bool,
+    pub connected: bool,
+    /// A full-screen app covers this display.
+    pub fullscreen: bool,
+    /// The settings put a Dock, a Notch, on this display.
+    pub dock_wanted: bool,
+    pub notch_wanted: bool,
+    /// This display's Dock: its window, and its own view of the shared
+    /// pins. The pointer on one display's Dock moves nothing on another's.
+    pub dock: Option<(Surface, Dock)>,
+    pub notch: Option<(Surface, Island)>,
+    /// Takes files dragged onto this display's Dock.
+    drop: Option<drop_target::Registration>,
+    /// Takes files dragged onto this display's Notch, for the Shelf.
+    shelf_drop: Option<drop_target::Registration>,
+}
+impl Screen {
+    fn new() -> Self {
+        Self {
+            key: MonitorKey::default(),
+            name: String::new(),
+            rect: RECT::default(),
+            work: RECT::default(),
+            scale: 1.,
+            primary: false,
+            connected: false,
+            fullscreen: false,
+            dock_wanted: false,
+            notch_wanted: false,
+            dock: None,
+            notch: None,
+            drop: None,
+            shelf_drop: None,
+        }
+    }
+    pub fn monitor(&self) -> Monitor {
+        Monitor {
+            work: self.work,
+            screen: self.rect,
+            scale: self.scale,
+        }
+    }
+    pub fn dock(&self) -> &Dock {
+        &self.dock.as_ref().expect("this display has a Dock").1
+    }
+    pub fn dock_mut(&mut self) -> &mut Dock {
+        &mut self.dock.as_mut().expect("this display has a Dock").1
+    }
+    pub fn dock_surface(&self) -> &Surface {
+        &self.dock.as_ref().expect("this display has a Dock").0
+    }
+    pub fn dock_surface_mut(&mut self) -> &mut Surface {
+        &mut self.dock.as_mut().expect("this display has a Dock").0
+    }
+    pub fn island(&self) -> &Island {
+        &self.notch.as_ref().expect("this display has a Notch").1
+    }
+    pub fn island_mut(&mut self) -> &mut Island {
+        &mut self.notch.as_mut().expect("this display has a Notch").1
+    }
+    pub fn notch_surface(&self) -> &Surface {
+        &self.notch.as_ref().expect("this display has a Notch").0
+    }
+    pub fn notch_surface_mut(&mut self) -> &mut Surface {
+        &mut self.notch.as_mut().expect("this display has a Notch").0
+    }
+    /// Whether this display's Dock is on screen now.
+    pub fn dock_visible(&self) -> bool {
+        self.connected && self.dock_wanted && !self.fullscreen
+    }
+    /// The Notch stays through a full-screen app while it is doing
+    /// something: listening, or open. At rest it steps aside.
+    pub fn notch_visible(&self) -> bool {
+        self.connected
+            && self.notch_wanted
+            && !(self.fullscreen && self.notch.as_ref().is_none_or(|n| n.1.state == State::Rest))
+    }
+}
+/// Which of the shell's windows a message is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Notch(usize),
+    Dock(usize),
+    Search,
+    Menu,
+}
+
+struct App {
+    meter: Option<settings::VoiceMeter>,
+    voice_start: f64,
+
+    settings: Option<std::thread::JoinHandle<(settings::States, settings::Network)>>,
+    control: Option<std::thread::JoinHandle<bool>>,
+    scan: Option<std::thread::JoinHandle<discovery::Inventory>>,
+    rescan: bool,
+    trim_at: Option<f64>,
+
+    /// Every display the shell has seen, connected or not.
+    screens: Vec<Screen>,
+    /// The display whose Dock, and whose Notch, the handlers speak of: the
+    /// one the pointer is on. Always a display that has one.
+    dock_at: usize,
+    notch_at: usize,
+    /// Search and the menu are one window each, placed on the display
+    /// they are opened from. Search also carries the tray icon and the
+    /// shell hook: it is never unplugged.
+    search: Surface,
+    menu: Surface,
+    /// Displays to lay out in place of the ones Windows reports. A proof
+    /// sets this to unplug and replug a display that stays connected.
+    displays: Option<Vec<screens::Display>>,
+    /// What covers each display, in place of looking. Set by a proof.
+    covers: Option<Vec<bool>>,
+    /// When a waiting display change is laid out.
+    reflow_at: Option<f64>,
+    /// When to look again at what covers each display. A window takes a
+    /// moment to reach full screen, so one event asks for two looks.
+    cover_at: [Option<f64>; 2],
+    cover: Option<fullscreen::Watch>,
+    /// The display the user was last seen working on.
+    active: usize,
+    /// The display the next opening of Search goes to, whatever the
+    /// setting: the one a Dock asked from.
+    search_on: Option<usize>,
+    /// Layout passes run, for the proofs.
+    layouts: u32,
+    /// Docks take dropped files. Only the interactive shell and the proof
+    /// of drops register for them.
+    drops: bool,
+
+    ui: webview_settings::Settings,
+    hotkeys: Hotkey,
+    chord_hook: Option<chord::ChordHook>,
+    capturing_hotkey: Option<HotkeyAction>,
+    pending_action_chord: Option<HotkeyAction>,
+    tray_dirty: bool,
+    hotkey: String,
+    closing: bool,
+    exiting_popup: Option<menu::Menu>,
+    popup: Option<menu::Menu>,
+    /// The display whose Dock the menu was opened from.
+    popup_on: usize,
+    /// What the menu is for: a Dock, a Shelf item or a pinned capture.
+    popup_owner: popup::Owner,
+    /// The shortcuts bound for region, screen, OCR, record region, and record screen.
+    /// Any shortcut held by another app is empty.
+    capture_keys: [String; 5],
+    /// Out-of-process screen recorder (`--record-host`).
+    recorder: record_host::Recorder,
+    /// On-demand WebView2 annotation editor (`--editor-host`).
+    editor: editor_host::Editor,
+    /// The shortcuts bound for Dictate and Ask.
+    voice_keys: [String; 2],
+    /// Native WASAPI + WinHTTP + SpeechSynthesizer voice pipeline.
+    voice_engine: voice::pipeline::Engine,
+    /// Foreground window captured at voice key-down for gated text insertion.
+    voice_target: Option<insert::WindowIdentity>,
+    /// Active standard-hotkey hold-to-talk `(vk, down_at_sec)` polled ONLY while recording.
+    voice_hold: Option<(u16, f64)>,
+    /// Active modifier-only chord gesture (`Ctrl+Win` / `Ctrl+Win+Shift`).
+    voice_chord: voice_host::VoiceChord,
+    /// Most recent gated insertion outcome (for diagnostics and proofs).
+    voice_last_insert: Option<insert::InsertOutcome>,
+    /// A card to read, in the menu's window: the drives and the network.
+    card: Option<menu::Card>,
+    exiting_card: Option<menu::Card>,
+    /// What each kind of window is drawn with: Notch, Dock, Search, Popups.
+    palettes: [Palette; 4],
+    /// The compositor blur behind glass surfaces. Absent while every
+    /// surface is solid, so an opaque shell pays nothing for it.
+    glass: Option<glass::Glass>,
+    /// The compositor refused. Glass falls back to a thicker tint.
+    glass_failed: bool,
+    renderer: Renderer,
+    bar: Launcher,
+    previews: window_preview::Previews,
+    /// What the Dock's shortcuts and widgets show, and the work behind it.
+    items: items::Items,
+
+    /// What the Hardware page last read from this PC, and the work in hand.
+    hw: hardware::Hardware,
+    hw_read: Option<std::thread::JoinHandle<hardware::Hardware>>,
+    hw_act: Option<std::thread::JoinHandle<bool>>,
+    hw_next: Option<hardware::Action>,
+    hw_at: f64,
+    mic: Option<settings::VoiceMeter>,
+    mic_at: f64,
+    mic_level: f32,
+    /// Pictures already encoded for the Settings page, by app.
+    icon_urls: std::collections::HashMap<String, (usize, String)>,
+    suite_urls: std::collections::HashMap<String, String>,
+    wallpaper: Option<String>,
+    assets_sent: (usize, usize),
+
+    target: Option<Target>,
+    visible: bool,
+    reduce: bool,
+    clock: String,
+}
+impl App {
+    fn new(live: bool) -> Result<Self> {
+        Island::prepare_art();
+        let mut app = Self {
+            meter: None,
+            voice_start: 0.,
+
+            settings: None,
+            control: None,
+            scan: None,
+            rescan: false,
+            trim_at: None,
+
+            screens: vec![],
+            dock_at: 0,
+            notch_at: 0,
+            search: Surface::new(true)?,
+            menu: Surface::new(true)?,
+            displays: None,
+            covers: None,
+            reflow_at: None,
+            cover_at: [None; 2],
+            cover: None,
+            active: 0,
+            search_on: None,
+            layouts: 0,
+            drops: false,
+
+            ui: Default::default(),
+            hotkeys: Hotkey::default(),
+            chord_hook: None,
+            capturing_hotkey: None,
+            pending_action_chord: None,
+            tray_dirty: false,
+            hotkey: String::new(),
+            closing: false,
+            exiting_popup: None,
+            popup: None,
+            popup_on: 0,
+            popup_owner: Default::default(),
+            capture_keys: Default::default(),
+            recorder: Default::default(),
+            editor: Default::default(),
+            voice_keys: Default::default(),
+            voice_engine: voice_host::new_engine(),
+            voice_target: None,
+            voice_hold: None,
+            voice_chord: voice_host::VoiceChord::None,
+            voice_last_insert: None,
+            card: None,
+            exiting_card: None,
+            palettes: [POPUP; 4],
+            glass: None,
+            glass_failed: false,
+            renderer: Renderer::new()?,
+            bar: Launcher::new(live),
+            previews: Default::default(),
+            items: Default::default(),
+
+            hw: Default::default(),
+            hw_read: None,
+            hw_act: None,
+            hw_next: None,
+            hw_at: 0.,
+            mic: None,
+            mic_at: 0.,
+            mic_level: -1.,
+            icon_urls: Default::default(),
+            suite_urls: Default::default(),
+            wallpaper: None,
+            assets_sent: (0, 0),
+
+            target: None,
+            visible: false,
+            reduce: false,
+            clock: native::time(),
+        };
+        app.layout()?;
+        Ok(app)
+    }
+
+    // ---- The surfaces, by display ----
+
+    pub fn dock(&self) -> &Dock {
+        self.screens[self.dock_at].dock()
+    }
+    pub fn dock_mut(&mut self) -> &mut Dock {
+        self.screens[self.dock_at].dock_mut()
+    }
+    pub fn island(&self) -> &Island {
+        self.screens[self.notch_at].island()
+    }
+    pub fn island_mut(&mut self) -> &mut Island {
+        self.screens[self.notch_at].island_mut()
+    }
+    /// The window, place and scale of a surface by its number. For a Dock
+    /// or a Notch, the one the handlers speak of.
+    pub fn surface(&self, i: usize) -> &Surface {
+        match i {
+            NOTCH => self.screens[self.notch_at].notch_surface(),
+            DOCK => self.screens[self.dock_at].dock_surface(),
+            SEARCH => &self.search,
+            _ => &self.menu,
+        }
+    }
+    pub fn win(&self, i: usize) -> HWND {
+        self.surface(i).hwnd()
+    }
+    pub fn bounds(&self, i: usize) -> RECT {
+        self.surface(i).bounds
+    }
+    pub fn scale(&self, i: usize) -> f32 {
+        self.surface(i).scale
+    }
+    /// Which window a message is for.
+    pub fn role(&self, hwnd: HWND) -> Option<Role> {
+        if hwnd.is_invalid() {
+            return None;
+        }
+        if hwnd == self.search.hwnd() {
+            return Some(Role::Search);
+        }
+        if hwnd == self.menu.hwnd() {
+            return Some(Role::Menu);
+        }
+        self.screens.iter().enumerate().find_map(|(s, screen)| {
+            if screen.dock.as_ref().is_some_and(|d| d.0.hwnd() == hwnd) {
+                Some(Role::Dock(s))
+            } else if screen.notch.as_ref().is_some_and(|n| n.0.hwnd() == hwnd) {
+                Some(Role::Notch(s))
+            } else {
+                None
+            }
+        })
+    }
+    /// Whether a window is one of the shell's own surfaces.
+    pub fn owns(&self, raw: isize) -> bool {
+        self.role(HWND(raw as _)).is_some()
+    }
+    /// The connected displays, by their place in the pool.
+    pub fn connected(&self) -> Vec<usize> {
+        (0..self.screens.len())
+            .filter(|s| self.screens[*s].connected)
+            .collect()
+    }
+    /// The displays that show a Dock now.
+    pub fn docks(&self) -> Vec<usize> {
+        (0..self.screens.len())
+            .filter(|s| self.screens[*s].dock.is_some() && self.screens[*s].dock_visible())
+            .collect()
+    }
+    /// Every display with a Dock made for it, shown or not.
+    fn all_docks(&self) -> Vec<usize> {
+        (0..self.screens.len())
+            .filter(|s| self.screens[*s].dock.is_some())
+            .collect()
+    }
+    fn all_notches(&self) -> Vec<usize> {
+        (0..self.screens.len())
+            .filter(|s| self.screens[*s].notch.is_some())
+            .collect()
+    }
+    /// Draw every Dock again: the pins, the clock or the look changed.
+    pub fn mark_docks(&mut self) {
+        for s in &mut self.screens {
+            if let Some(d) = &mut s.dock {
+                d.0.dirty = true
+            }
+        }
+    }
+    pub fn mark_notches(&mut self) {
+        for s in &mut self.screens {
+            if let Some(n) = &mut s.notch {
+                n.0.dirty = true
+            }
+        }
+    }
+    /// Whether anything is in motion and wants another frame.
+    pub fn moving(&self) -> bool {
+        self.search.motion
+            || self.menu.motion
+            || self.screens.iter().any(|s| {
+                s.dock.as_ref().is_some_and(|d| d.0.motion)
+                    || s.notch.as_ref().is_some_and(|n| n.0.motion)
+            })
+    }
+
+    fn apply_preferences(&mut self) {
+        // Sable's own Reduced Motion setting controls the shell, even when
+        // Windows client-area animation is disabled. Never change the OS flag.
+        self.reduce = self.bar.prefs.reduced_motion;
+        capture::set_reduced(self.reduce);
+        let prefs = &self.bar.prefs;
+        let live = prefs.accent.ramp().live;
+        let backed = !self.glass_failed;
+        // Light cast on a dark surface is the accent itself. On a pale one
+        // it is the darker step that still reads there.
+        let mut hues = [live; 4];
+        for (i, surface) in SURFACES.into_iter().enumerate() {
+            let look = prefs.look(surface);
+            self.palettes[i] = Palette::of(look, backed);
+            if self.palettes[i].light {
+                hues[i] = prefs.accent_on(surface)
+            }
+        }
+        self.palettes[MENU] = self.palettes[MENU].lifted();
+        menu::SKIN.set(self.palettes[MENU]);
+        self.bar.hue = hues[SEARCH];
+        let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
+        for screen in &mut self.screens {
+            if let Some((_, dock)) = &mut screen.dock {
+                dock.restyle(prefs);
+                dock.accent = hues[DOCK]
+            }
+            if let Some((_, island)) = &mut screen.notch {
+                Self::style_island(island, prefs, hues[NOTCH]);
+                island.controls = controls.clone();
+                island.drawer = drawer.clone()
+            }
+        }
+    }
+    fn style_island(island: &mut Island, prefs: &Preferences, hue: u32) {
+        island.style = prefs.notch_style;
+        island.tint = prefs.hover_tint.strength();
+        island.peek = prefs.notch_peek;
+        island.fades = prefs.fades;
+        island.voice = prefs.voice_visual;
+        island.animate = prefs.animate_avatar;
+        island.avatar_hue = Some(prefs.accent.ramp().live);
+        island.hue = hue
+    }
+    /// Give one window its glass, or take it away. The compositor is
+    /// started for the first glass surface and released with the last.
+    fn set_glass(
+        &mut self,
+        kind: usize,
+        chrome: (HWND, RECT, f32),
+        outline: Option<Outline>,
+        opacity: f32,
+    ) {
+        let wanted = self.palettes[kind].glass && !self.glass_failed && outline.is_some();
+        if !wanted && self.glass.is_none() {
+            return;
+        }
+        if self.glass.is_none() {
+            match glass::Glass::new() {
+                Ok(g) => self.glass = Some(g),
+                Err(_) => return self.glass_lost(),
+            }
+        }
+        let glass = self.glass.as_mut().unwrap();
+        let set = glass.set(
+            &self.renderer,
+            chrome,
+            outline.as_ref().filter(|_| wanted),
+            opacity,
+        );
+        if set.is_err() {
+            return self.glass_lost();
+        }
+        if glass.count() == 0 {
+            // Back to solid everywhere: give the compositor back, and the
+            // memory it brought in with it.
+            self.glass = None;
+            self.trim_at = Some(now() + 1.)
+        }
+    }
+    /// Give surface `i` its glass, or take it away. A Dock or a Notch is
+    /// the one the handlers speak of.
+    fn sync_glass(&mut self, i: usize) {
+        match i {
+            NOTCH => self.glass_notch(self.notch_at),
+            DOCK => self.glass_dock(self.dock_at),
+            SEARCH => {
+                let chrome = (self.search.hwnd(), self.search.bounds, self.search.scale);
+                self.set_glass(SEARCH, chrome, Some(self.bar.outline()), self.bar.reveal.x)
+            }
+            _ => {
+                let chrome = (self.menu.hwnd(), self.menu.bounds, self.menu.scale);
+                // With nothing to show the plate stays, empty and clear, so
+                // the next menu does not wait for the compositor.
+                let (outline, opacity) = self.popup_outline().unwrap_or((
+                    Outline::Round {
+                        x: 0.,
+                        y: 0.,
+                        w: 0.,
+                        h: 0.,
+                        r: 0.,
+                    },
+                    0.,
+                ));
+                self.set_glass(MENU, chrome, Some(outline), opacity)
+            }
+        }
+    }
+    fn glass_dock(&mut self, s: usize) {
+        let Some((surface, dock)) = &self.screens[s].dock else {
+            return;
+        };
+        let chrome = (surface.hwnd(), surface.bounds, surface.scale);
+        let outline = self.screens[s].dock_visible().then(|| dock.outline());
+        self.set_glass(DOCK, chrome, outline, 1.)
+    }
+    fn glass_notch(&mut self, s: usize) {
+        let Some((surface, island)) = &self.screens[s].notch else {
+            return;
+        };
+        let chrome = (surface.hwnd(), surface.bounds, surface.scale);
+        let outline = self.screens[s].notch_visible().then(|| island.outline());
+        self.set_glass(NOTCH, chrome, outline, 1.)
+    }
+    /// The compositor is not available. Draw glass as a thick tint instead.
+    fn glass_lost(&mut self) {
+        self.glass = None;
+        self.glass_failed = true;
+        self.apply_preferences();
+        self.mark_docks();
+        self.mark_notches();
+        self.search.dirty = true;
+        self.menu.dirty = true
+    }
+
+    // ---- Layout ----
+
+    /// Lay the shell out on the displays connected now. Each surface stays
+    /// on its own display: nothing follows the pointer.
+    fn layout(&mut self) -> Result<()> {
+        self.dismiss_popup();
+        self.apply_preferences();
+        self.clock = native::time();
+        self.sync_screens()?;
+        self.layouts += 1;
+        for s in 0..self.screens.len() {
+            if self.screens[s].dock.is_some() && self.screens[s].dock_visible() {
+                backdrop(self.screens[s].dock_surface().hwnd(), false, false);
+                self.rest_dock(s)?
+            }
+            if self.screens[s].notch.is_some() && self.screens[s].notch_visible() {
+                backdrop(self.screens[s].notch_surface().hwnd(), false, false);
+                self.rest_notch(s)?
+            }
+            self.publish_bin(s)
+        }
+        backdrop(self.search.hwnd(), false, false);
+        self.place_search(self.search_monitor());
+        if !self.visible && !self.closing {
+            self.bar.reveal = Spring::new(if self.reduce { 1. } else { 0. });
+        }
+        self.rest(SEARCH)
+    }
+    /// Match the displays Windows reports to the ones seen before, make
+    /// the windows a new display needs, and hide what an unplugged one had.
+    fn sync_screens(&mut self) -> Result<()> {
+        let mut found = self.displays.clone().unwrap_or_else(screens::displays);
+        if found.is_empty() {
+            // No display configuration to read. Lay out on whatever
+            // Windows calls the display in use.
+            let m = Monitor::current(false)?;
+            found.push(screens::Display {
+                key: MonitorKey::default(),
+                name: "Main monitor".into(),
+                screen: m.screen,
+                work: m.work,
+                scale: m.scale,
+                primary: true,
+            })
+        }
+        for s in &mut self.screens {
+            s.connected = false
+        }
+        for d in found {
+            // A display already matched in this pass is not matched again.
+            let pool: Vec<MonitorKey> = self
+                .screens
+                .iter()
+                .map(|s| {
+                    if s.connected {
+                        MonitorKey::default()
+                    } else {
+                        s.key.clone()
+                    }
+                })
+                .collect();
+            let at = d
+                .key
+                .resolve(&pool)
+                .or_else(|| {
+                    self.screens
+                        .iter()
+                        .position(|s| !s.connected && s.key == d.key)
+                })
+                .unwrap_or_else(|| {
+                    self.screens.push(Screen::new());
+                    self.screens.len() - 1
+                });
+            let s = &mut self.screens[at];
+            s.key = d.key;
+            s.name = d.name;
+            s.rect = d.screen;
+            s.work = d.work;
+            s.scale = d.scale;
+            s.primary = d.primary;
+            s.connected = true
+        }
+        let order = self.connected();
+        let keys: Vec<MonitorKey> = order.iter().map(|s| self.screens[*s].key.clone()).collect();
+        let rects: Vec<RECT> = order.iter().map(|s| self.screens[*s].rect).collect();
+        let primary = order
+            .iter()
+            .position(|s| self.screens[*s].primary)
+            .unwrap_or(0);
+        let active = screens::active(&rects).min(order.len().saturating_sub(1));
+        self.active = order[active];
+        let prefs = &self.bar.prefs;
+        let docks = prefs.dock_screens.shows(&keys, primary, active);
+        let notches = prefs.notch_screens.shows(&keys, primary, active);
+        for s in &mut self.screens {
+            s.dock_wanted = false;
+            s.notch_wanted = false;
+            if !s.connected {
+                s.fullscreen = false
+            }
+        }
+        for (n, s) in order.iter().enumerate() {
+            self.screens[*s].dock_wanted = docks[n];
+            self.screens[*s].notch_wanted = notches[n]
+        }
+        for s in 0..self.screens.len() {
+            self.arrange(s)?
+        }
+        // The handlers speak of a display that has the surface: the one
+        // they spoke of before while it still shows one, else the main one.
+        let lead = |wanted: &dyn Fn(&Screen) -> bool, now: usize| {
+            if self.screens.get(now).is_some_and(wanted) {
+                return now;
+            }
+            let first = |main: bool| {
+                self.screens
+                    .iter()
+                    .position(|s| wanted(s) && (s.primary || !main))
+            };
+            first(true).or_else(|| first(false)).unwrap_or(now)
+        };
+        self.dock_at = lead(&|s| s.dock.is_some() && s.dock_wanted, self.dock_at);
+        self.notch_at = lead(&|s| s.notch.is_some() && s.notch_wanted, self.notch_at);
+        Ok(())
+    }
+    /// Make, place, show or hide what one display carries.
+    fn arrange(&mut self, s: usize) -> Result<()> {
+        let prefs = self.bar.prefs.clone();
+        let hue = self
+            .screens
+            .iter()
+            .find_map(|x| x.notch.as_ref().map(|n| n.1.hue));
+        if self.screens[s].dock_wanted && self.screens[s].dock.is_none() {
+            // A display's first Dock starts in the saved style, settled,
+            // with the pins every other Dock shows.
+            let mut dock = Dock::default();
+            dock.prefs = prefs.clone();
+            if let Some(other) = self.screens.iter().find_map(|x| x.dock.as_ref()) {
+                dock.accent = other.1.accent;
+                dock.set_apps(other.1.apps.clone())
+            }
+            dock.update(1., true);
+            let surface = Surface::new(false)?;
+            if self.drops {
+                self.screens[s].drop = Some(drop_target::register(surface.hwnd()))
+            }
+            self.screens[s].dock = Some((surface, dock))
+        }
+        if self.screens[s].notch_wanted && self.screens[s].notch.is_none() {
+            let mut island = Island::default();
+            let hue = hue.unwrap_or(island.hue);
+            Self::style_island(&mut island, &prefs, hue);
+            island.controls = self.bar.controls();
+            island.drawer = self.bar.placed(|c| c.drawer);
+            island.shelf = self.bar.shelf.items();
+            island.update(1., true);
+            let surface = Surface::new(false)?;
+            if self.drops {
+                self.screens[s].shelf_drop = Some(drop_target::register_shelf(surface.hwnd()))
+            }
+            self.screens[s].notch = Some((surface, island))
+        }
+        if self.screens[s].connected {
+            self.place_dock(s);
+            self.place_notch(s)
+        }
+        self.show_screen(s);
+        Ok(())
+    }
+    /// Show or hide one display's Dock and Notch to match what is wanted
+    /// there and what covers it. A window that leaves the screen gives up
+    /// its glass, and one whose display is gone gives up its picture too.
+    fn show_screen(&mut self, s: usize) {
+        let screen = &mut self.screens[s];
+        let (dock_on, notch_on) = (screen.dock_visible(), screen.notch_visible());
+        let keep = screen.connected;
+        let mut hidden = vec![];
+        if let Some((surface, dock)) = &mut screen.dock {
+            if !dock_on && surface.shown {
+                dock.cancel();
+                hidden.push(surface.hwnd())
+            }
+            surface.show(dock_on);
+            if !dock_on {
+                surface.motion = false;
+                if !keep || !screen.dock_wanted {
+                    surface.cache = None
+                }
+            }
+        }
+        if let Some((surface, island)) = &mut screen.notch {
+            if !notch_on && surface.shown {
+                island.hover.target = None;
+                island.pressed = None;
+                hidden.push(surface.hwnd())
+            }
+            surface.show(notch_on);
+            if !notch_on {
+                surface.motion = false;
+                if !keep || !screen.notch_wanted {
+                    surface.cache = None
+                }
+            }
+        }
+        if let Some(glass) = &mut self.glass {
+            for win in hidden {
+                glass.remove(win)
+            }
+            if glass.count() == 0 {
+                self.glass = None;
+                self.trim_at = Some(now() + 1.)
+            }
+        }
+    }
+    fn fitted(mut m: Monitor, w: f32, h: f32) -> Monitor {
+        m.scale = m
+            .scale
+            .min((m.work.right - m.work.left) as f32 / w)
+            .min((m.work.bottom - m.work.top) as f32 / h);
+        m
+    }
+    fn place_dock(&mut self, s: usize) {
+        let mut m = self.screens[s].monitor();
+        if self.bar.prefs.screen_edge {
+            m.work = m.screen
+        }
+        let m = Self::fitted(m, dock::WIDTH, dock::HEIGHT);
+        let Some((surface, dock)) = &mut self.screens[s].dock else {
+            return;
+        };
+        surface.scale = m.scale;
+        surface.bounds = m.rect(dock::WIDTH, dock::HEIGHT, 1.);
+        let dy = ((dock::HEIGHT - dock::FLOOR - dock.bottom_offset()) * m.scale).round() as i32;
+        surface.bounds.top += dy;
+        surface.bounds.bottom += dy
+    }
+    fn place_notch(&mut self, s: usize) {
+        let m = Self::fitted(self.screens[s].monitor(), 500., 266.);
+        if let Some((surface, _)) = &mut self.screens[s].notch {
+            surface.scale = m.scale;
+            surface.bounds = m.rect(500., 266., 0.)
+        }
+    }
+    fn place_search(&mut self, m: Monitor) {
+        let (w, h) = (self.bar.width() + 40., 524.);
+        let m = Self::fitted(m, w, h);
+        self.search.scale = m.scale;
+        self.search.bounds = m.rect(w, h, 0.34)
+    }
+    /// The display Search opens on: the one asked for by a Dock, else the
+    /// one the setting names. "Focused" is the display of the window in
+    /// front, read at this moment.
+    fn search_screen(&self) -> usize {
+        let order = self.connected();
+        if let Some(s) = self.search_on.filter(|s| order.contains(s)) {
+            return s;
+        }
+        let keys: Vec<MonitorKey> = order.iter().map(|s| self.screens[*s].key.clone()).collect();
+        let rects: Vec<RECT> = order.iter().map(|s| self.screens[*s].rect).collect();
+        let primary = order
+            .iter()
+            .position(|s| self.screens[*s].primary)
+            .unwrap_or(0);
+        let active = screens::active(&rects);
+        order
+            .get(self.bar.prefs.search_screen.pick(&keys, primary, active))
+            .copied()
+            .unwrap_or(0)
+    }
+    fn search_monitor(&self) -> Monitor {
+        self.screens[self.search_screen()].monitor()
+    }
+    /// Place one display's Dock again after its offset or shape changed.
+    fn replace_docks(&mut self) {
+        for s in self.all_docks() {
+            if self.screens[s].connected {
+                self.place_dock(s)
+            }
+        }
+    }
+
+    // ---- What covers a display ----
+
+    /// Look at what covers each display, and step the Dock and the resting
+    /// Notch out of the way of a full-screen app, display by display.
+    fn check_covers(&mut self) -> Result<()> {
+        let order = self.connected();
+        let rects: Vec<RECT> = order.iter().map(|s| self.screens[*s].rect).collect();
+        let covered = if !self.bar.prefs.hide_on_fullscreen {
+            vec![false; order.len()]
+        } else if let Some(given) = &self.covers {
+            given.clone()
+        } else {
+            screens::fullscreen(&rects)
+        };
+        for (n, s) in order.into_iter().enumerate() {
+            let now = covered.get(n).copied().unwrap_or(false);
+            if self.screens[s].fullscreen != now {
+                self.screens[s].fullscreen = now;
+                self.reveal(s)?
+            }
+        }
+        Ok(())
+    }
+    /// Bring one display's surfaces in line with what should show there,
+    /// drawing the ones that come back.
+    fn reveal(&mut self, s: usize) -> Result<()> {
+        let was = (
+            self.screens[s].dock.as_ref().is_some_and(|d| d.0.shown),
+            self.screens[s].notch.as_ref().is_some_and(|n| n.0.shown),
+        );
+        self.show_screen(s);
+        if !was.0 && self.screens[s].dock.as_ref().is_some_and(|d| d.0.shown) {
+            self.rest_dock(s)?
+        }
+        if !was.1 && self.screens[s].notch.as_ref().is_some_and(|n| n.0.shown) {
+            self.rest_notch(s)?
+        }
+        Ok(())
+    }
+    /// Something may have changed what covers a display. Look shortly, and
+    /// once more when a window has had time to finish changing size.
+    fn cover_soon(&mut self) {
+        let t = now();
+        self.cover_at = [Some(t + 0.12), Some(t + 0.7)]
+    }
+    /// The window in front changed. A surface set to follow the focused
+    /// display moves with it.
+    fn focus_moved(&mut self) -> Result<()> {
+        let prefs = &self.bar.prefs;
+        if prefs.dock_screens != Screens::Active && prefs.notch_screens != Screens::Active {
+            return Ok(());
+        }
+        let order = self.connected();
+        let rects: Vec<RECT> = order.iter().map(|s| self.screens[*s].rect).collect();
+        let active = order.get(screens::active(&rects)).copied();
+        if active.is_some_and(|a| a != self.active) {
+            self.layout()?
+        }
+        Ok(())
+    }
+
+    // ---- Drawing ----
+
+    /// Synchronize display shortcut labels and the interactive `WH_KEYBOARD_LL` chord hook.
+    pub fn sync_hotkeys(&mut self) {
+        self.hotkey = self.hotkeys.name.clone();
+        self.capture_keys = [
+            HotkeyAction::CaptureRegion,
+            HotkeyAction::CaptureScreen,
+            HotkeyAction::CaptureOcr,
+            HotkeyAction::RecordRegion,
+            HotkeyAction::RecordScreen,
+        ]
+        .map(|action| self.hotkeys.key(action).unwrap_or_default().to_owned());
+        self.voice_keys = [HotkeyAction::Dictate, HotkeyAction::Ask]
+            .map(|action| self.hotkeys.key(action).unwrap_or_default().to_owned());
+        self.tray_dirty = true;
+        self.sync_chord_hook();
+    }
+
+    /// Install the lightweight `WH_KEYBOARD_LL` chord hook ONLY when running interactively
+    /// and at least one modifier-only chord is bound (or Settings is recording a shortcut).
+    pub fn sync_chord_hook(&mut self) {
+        if !hardware::armed() {
+            self.chord_hook = None;
+            return;
+        }
+        chord::set_bindings(&self.hotkeys.chords);
+        let needed = self.hotkeys.has_chords() || self.capturing_hotkey.is_some();
+        if needed && self.chord_hook.is_none() {
+            let tid = unsafe { GetCurrentThreadId() };
+            match chord::ChordHook::start(tid, native::CHORD_EVENT) {
+                Ok(hook) => self.chord_hook = Some(hook),
+                Err(e) => eprintln!("Chord hook: {e}"),
+            }
+        } else if !needed {
+            self.chord_hook = None;
+        }
+    }
+
+    /// Live-rebind all global shortcuts from `self.bar.prefs.hotkeys` without restarting.
+    pub fn rebind_hotkeys(&mut self) {
+        // Release previous RegisterHotKey ids first so swapped shortcuts register cleanly.
+        self.hotkeys = Hotkey::default();
+        match Hotkey::register_prefs(&self.bar.prefs.hotkeys, false) {
+            Ok(keys) => self.hotkeys = keys,
+            Err(e) => eprintln!("Hotkeys: {e}"),
+        }
+        self.sync_hotkeys();
+        self.ui.dirty = true;
+    }
+
+    pub fn cancel_hotkey_capture(&mut self) {
+        if self.capturing_hotkey.take().is_some() {
+            chord::cancel_capture();
+            self.sync_chord_hook();
+        }
+    }
+
+    fn draw(&self, i: usize, c: &Canvas) {
+        let p = self.palettes[i];
+        match i {
+            NOTCH => self.island().draw(c, p),
+            DOCK => self.dock().draw(c, p, &self.clock),
+            _ => self.bar.draw(c, p),
+        }
+    }
+    fn rest_dock(&mut self, s: usize) -> Result<()> {
+        let palette = self.palettes[DOCK];
+        let Some((surface, dock)) = &mut self.screens[s].dock else {
+            return Ok(());
+        };
+        let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
+        self.renderer.frame(&mut surface.cache, b, scale, |c| {
+            dock.draw(c, palette, &self.clock)
+        })?;
+        native::update_hit(h, b, scale, native::dock_region(dock));
+        surface.cache.as_ref().unwrap().submit(h, b, 255)?;
+        self.glass_dock(s);
+        Ok(())
+    }
+    fn rest_notch(&mut self, s: usize) -> Result<()> {
+        let palette = self.palettes[NOTCH];
+        let Some((surface, island)) = &mut self.screens[s].notch else {
+            return Ok(());
+        };
+        let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
+        self.renderer
+            .frame(&mut surface.cache, b, scale, |c| island.draw(c, palette))?;
+        native::update_hit(h, b, scale, native::notch_region(island));
+        surface.cache.as_ref().unwrap().submit(h, b, 255)?;
+        self.glass_notch(s);
+        Ok(())
+    }
+    /// Draw a surface as it stands and put it on screen. A Dock or a Notch
+    /// is the one the handlers speak of.
+    fn rest(&mut self, i: usize) -> Result<()> {
+        match i {
+            NOTCH => self.rest_notch(self.notch_at),
+            DOCK => self.rest_dock(self.dock_at),
+            _ => {
+                let (b, scale, h) = (self.search.bounds, self.search.scale, self.search.hwnd());
+                let palette = self.palettes[SEARCH];
+                self.renderer.frame(&mut self.search.cache, b, scale, |c| {
+                    self.bar.draw(c, palette)
+                })?;
+                native::update_hit(h, b, scale, native::Region::Search);
+                let alpha = (255. * self.bar.reveal.x).round() as u8;
+                self.search.cache.as_ref().unwrap().submit(h, b, alpha)?;
+                self.sync_glass(SEARCH);
+                Ok(())
+            }
+        }
+    }
+    fn open(&mut self, proof: bool) -> Result<()> {
+        if self.visible {
+            return Ok(());
+        }
+        self.bar.reset_blink();
+        self.bar.apply_preview();
+        self.target = Target::capture();
+        self.bar
+            .search
+            .set_context(self.target.map_or(0, Target::context));
+        let previous = (self.search.scale, self.search.bounds);
+        self.place_search(self.search_monitor());
+        self.search_on = None;
+        let h = self.search.hwnd();
+        let animate = !self.reduce && self.bar.prefs.fades;
+        if !self.closing || !animate {
+            self.bar.reveal = Spring::new(if animate { 0. } else { 1. });
+        }
+        self.closing = false;
+        // The first fully transparent frame can reuse the last submitted DIB.
+        // Never show stale content when reopening partway through a fade.
+        if let Some(cache) = self.search.cache.as_ref().filter(|_| {
+            self.bar.reveal.x == 0.
+                && self.search.scale == previous.0
+                && self.search.bounds.right - self.search.bounds.left
+                    == previous.1.right - previous.1.left
+        }) {
+            native::update_hit(
+                h,
+                self.search.bounds,
+                self.search.scale,
+                native::Region::Search,
+            );
+            cache.submit(h, self.search.bounds, 0)?;
+        } else {
+            self.rest(SEARCH)?;
+        }
+        unsafe {
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            if !proof {
+                let _ = SetForegroundWindow(h);
+                let _ = SetFocus(Some(h));
+                self.read_settings();
+                self.refresh_windows();
+            }
+        }
+        self.trim_at = None;
+        self.visible = true;
+        self.search.shown = true;
+        self.search.motion = animate;
+        self.search.dirty = true;
+        Ok(())
+    }
+    fn close(&mut self, restore: bool, paste: bool) -> Result<()> {
+        let h = self.search.hwnd();
+        if let Some(t) = self.target.take().filter(|_| restore) {
+            let _ = t.restore(h, paste);
+        }
+        self.visible = false;
+        self.closing = !self.reduce && self.bar.prefs.fades && self.bar.reveal.x > 0.;
+        self.search.motion = self.closing;
+        if !self.closing {
+            self.finish_close();
+        }
+        Ok(())
+    }
+    fn finish_close(&mut self) {
+        unsafe {
+            let _ = ShowWindow(self.search.hwnd(), SW_HIDE);
+        }
+        self.search.shown = false;
+        self.sync_glass(SEARCH);
+        self.trim_at = Some(now() + 3.);
+        self.closing = false;
+        self.search.dirty = false;
+        self.search.motion = false;
+        let pinning = self.bar.pinning.is_some();
+        if pinning {
+            self.bar.leave_pin_mode()
+        }
+        if pinning
+            || !self.bar.query.is_empty()
+            || self.bar.menu.is_some()
+            || self.bar.select_all
+            || self.bar.scroll_to > 0.
+            || self.bar.hover.target.is_some()
+            || self.bar.argument.is_some()
+            || self.bar.search.index() != 0
+            || !self.bar.status.is_empty()
+            || self.bar.aliasing
+        {
+            self.bar.set("");
+        }
+        self.bar.hover = Hover::default();
+        self.bar.pressed = None;
+        self.bar.exiting = None;
+        self.bar.reveal = Spring::default();
+    }
+    /// Put every Notch back as it starts. The next layout styles it again.
+    fn reset_islands(&mut self) {
+        let shelf = self.bar.shelf.items();
+        for screen in &mut self.screens {
+            if let Some((_, island)) = &mut screen.notch {
+                *island = Island::default();
+                // What is on the Shelf is not a setting.
+                island.shelf = shelf.clone()
+            }
+        }
+    }
+    /// The display whose Notch is listening. There is at most one.
+    fn listener(&self) -> Option<usize> {
+        self.screens
+            .iter()
+            .position(|s| s.notch.as_ref().is_some_and(|n| n.1.state == State::Active))
+    }
+    /// The display Search is on now, for a change made while it is open.
+    fn search_home(&self) -> Monitor {
+        let order = self.connected();
+        let rects: Vec<RECT> = order.iter().map(|s| self.screens[*s].rect).collect();
+        screens::display_of(self.search.bounds, &rects).map_or_else(
+            || self.search_monitor(),
+            |n| self.screens[order[n]].monitor(),
+        )
+    }
+    /// Take files dragged onto a Dock or a Notch: every one there is, and
+    /// each one made from here on. A Dock pins what it is given, and a
+    /// Notch puts it on the Shelf.
+    fn take_drops(&mut self) {
+        self.drops = true;
+        for screen in &mut self.screens {
+            if let (Some((surface, _)), None) = (&screen.dock, &screen.drop) {
+                screen.drop = Some(drop_target::register(surface.hwnd()))
+            }
+            if let (Some((surface, _)), None) = (&screen.notch, &screen.shelf_drop) {
+                screen.shelf_drop = Some(drop_target::register_shelf(surface.hwnd()))
+            }
+        }
+    }
+    /// Whether every Notch takes dropped files for the Shelf.
+    fn shelf_drops(&self) -> bool {
+        let mut notches = self.screens.iter().filter(|s| s.notch.is_some());
+        notches.clone().count() > 0
+            && notches.all(|s| {
+                s.shelf_drop
+                    .as_ref()
+                    .is_some_and(drop_target::Registration::preview_enabled)
+            })
+    }
+    /// Whether every Dock shows where a dragged file would land.
+    fn drop_preview(&self) -> bool {
+        let mut docks = self.screens.iter().filter_map(|s| s.drop.as_ref());
+        docks.clone().count() > 0 && docks.all(drop_target::Registration::preview_enabled)
+    }
+    /// Tell the drop target where display `s`'s Dock shows the Recycle
+    /// Bin, so a file dragged there is offered to the bin. Said once when
+    /// the Dock settles, never per frame.
+    fn publish_bin(&self, s: usize) {
+        let Some((surface, dock)) = &self.screens[s].dock else {
+            return;
+        };
+        let rect = self
+            .bar
+            .pins
+            .position(shortcuts::RECYCLE_BIN)
+            .filter(|_| self.screens[s].dock_visible())
+            .and_then(|i| dock.tile_rect(dock::SUITE + i))
+            .map(|(x, y, w, h)| {
+                let (b, k) = (surface.bounds, surface.scale);
+                RECT {
+                    left: b.left + (x * k) as i32,
+                    top: b.top + (y * k) as i32,
+                    right: b.left + ((x + w) * k) as i32,
+                    bottom: b.top + ((y + h) * k) as i32,
+                }
+            });
+        drop_target::set_bin(surface.hwnd(), rect)
+    }
+    fn tick(&mut self, dt: f32) -> Result<()> {
+        // One Notch at a time listens. The meter is its alone.
+        let listener = self.listener();
+        if listener.is_none() {
+            self.meter = None
+        }
+        for s in 0..self.screens.len() {
+            if let Some((surface, island)) = &mut self.screens[s].notch {
+                if surface.shown && (surface.motion || surface.dirty) {
+                    surface.dirty = false;
+                    if listener == Some(s) {
+                        if island.recording {
+                            island.elapsed = self.recorder.elapsed();
+                            island.energy = None;
+                            island.spectrum = None;
+                        } else {
+                            island.elapsed = (now() - self.voice_start) as f32;
+                            if self.voice_engine.is_active() {
+                                if matches!(
+                                    island.mood,
+                                    avatar::Mood::Listening | avatar::Mood::Speaking
+                                ) {
+                                    if let Some((bands, rms)) =
+                                        self.voice_engine.spectrum.snapshot()
+                                    {
+                                        island.spectrum = Some(bands);
+                                        island.energy = Some(rms);
+                                    }
+                                } else {
+                                    island.spectrum = None;
+                                    island.energy = None;
+                                }
+                            } else if self.meter.is_some() {
+                                island.energy =
+                                    self.meter.as_ref().and_then(settings::VoiceMeter::level);
+                            }
+                        }
+                    } else {
+                        island.energy = None;
+                        island.spectrum = None;
+                    }
+                    let moving = island.update(dt, self.reduce);
+                    self.rest_notch(s)?;
+                    self.screens[s].notch_surface_mut().motion = moving
+                }
+            }
+            if let Some((surface, dock)) = &mut self.screens[s].dock {
+                if surface.shown && (surface.motion || surface.dirty) {
+                    surface.dirty = false;
+                    let moving = dock.update(dt, self.reduce);
+                    self.rest_dock(s)?;
+                    self.screens[s].dock_surface_mut().motion = moving;
+                    if !moving {
+                        self.publish_bin(s)
+                    }
+                }
+            }
+        }
+        if self.search.motion || self.search.dirty {
+            self.search.dirty = false;
+            if self.closing {
+                if !self.bar.reveal.fade(
+                    false,
+                    0.18,
+                    0.14,
+                    dt,
+                    self.reduce || !self.bar.prefs.fades,
+                ) {
+                    self.finish_close()
+                } else {
+                    self.rest(SEARCH)?;
+                    self.search.motion = true
+                }
+            } else if self.visible {
+                // A capture selected with the preview pane open wants its
+                // picture. It is asked for once.
+                self.shelf_preview();
+                let moving = self.bar.update(dt, self.reduce);
+                self.rest(SEARCH)?;
+                self.search.motion = moving
+            }
+        }
+        if self.menu.motion || self.menu.dirty {
+            self.paint_popup(dt)?
+        }
+        Ok(())
+    }
+}
+fn main() -> AnyResult<()> {
+    dpi_aware()?;
+    unsafe { windows::Win32::System::Ole::OleInitialize(None)? }
+    let result = run();
+    unsafe { windows::Win32::System::Ole::OleUninitialize() }
+    result
+}
+fn run() -> AnyResult<()> {
+    match std::env::args_os()
+        .nth(1)
+        .and_then(|s| s.into_string().ok())
+        .as_deref()
+    {
+        Some("--export-avatar-frames") => {
+            let dir = std::env::args_os()
+                .nth(2)
+                .ok_or("Missing output directory")?;
+            return export_avatar::run(&std::env::current_dir()?.join(dir));
+        }
+        Some("--export-dock-frames") => {
+            let dir = std::env::args_os()
+                .nth(2)
+                .ok_or("Missing output directory")?;
+            return export_dock::run(&std::env::current_dir()?.join(dir));
+        }
+        Some("--settings-host") => return webview_settings::host(),
+        Some("--editor-host") => return editor_host::host(),
+        Some("--record-host") => return capture::record::run_host(),
+        _ => {}
+    }
+    let keys = Hotkey::register()?;
+    println!(
+        "Search shortcut {}. Conflicts {:?}",
+        keys.name, keys.conflicts
+    );
+    let mut args = std::env::args_os().skip(1).peekable();
+    let flag = args.next();
+    if matches!(
+        flag.as_ref().and_then(|x| x.to_str()),
+        Some("--phase0-proof" | "--phase1-proof" | "--phase2-proof")
+    ) {
+        if let Some(out) = args.peek() {
+            if !files::allowed(&std::env::current_dir()?.join(out)) {
+                return Err("Proof directory must be on a safe local drive".into());
+            }
+        }
+    }
+    let mut app = App::new(flag.as_deref() != Some(std::ffi::OsStr::new("--phase0-proof")))?;
+    app.hotkeys = keys;
+    app.sync_hotkeys();
+    match flag {
+        Some(flag) if flag == "--phase2-proof" => {
+            let dir = args.next().ok_or("Missing output directory")?;
+            proof::phase2(&mut app, std::path::Path::new(&dir))
+        }
+        Some(flag) if flag == "--phase1-proof" => {
+            let dir = args.next().ok_or("Missing output directory")?;
+            proof::phase1(&mut app, std::path::Path::new(&dir))
+        }
+        Some(flag) if flag == "--phase0-proof" => {
+            let dir = args.next().ok_or("Missing output directory")?;
+            proof::run(&mut app, std::path::Path::new(&dir))
+        }
+        None => {
+            app.bar.writable = true;
+            // Only the interactive shell may change a Windows setting. A
+            // proof never reaches this line.
+            hardware::arm();
+            if let Some(bytes) = storage::read_state() {
+                let saved_prefs = Preferences::restore(&bytes);
+                let custom_hotkeys = saved_prefs.hotkeys != app.bar.prefs.hotkeys;
+                app.bar.prefs = saved_prefs;
+                // Start in the saved style. Easing into it is for changes
+                // the user makes while watching.
+                for screen in &mut app.screens {
+                    if let Some((_, dock)) = &mut screen.dock {
+                        dock.prefs = app.bar.prefs.clone()
+                    }
+                }
+                app.apply_preferences();
+                for screen in &mut app.screens {
+                    if let Some((_, island)) = &mut screen.notch {
+                        island.update(1., true);
+                    }
+                    if let Some((_, dock)) = &mut screen.dock {
+                        dock.update(1., true);
+                    }
+                }
+                app.layout()?;
+                if custom_hotkeys {
+                    app.rebind_hotkeys();
+                } else {
+                    app.sync_chord_hook();
+                }
+            } else {
+                app.sync_chord_hook();
+            }
+            app.bar.files = Some(live::FileWorker::new(app.bar.prefs.clone()));
+            // The Shelf's store lives beside the settings, never elsewhere.
+            if let Some(dir) = storage::data_dir() {
+                app.shelf_open(&dir.join("artifacts"))
+            }
+            app.take_drops();
+            app.watch(None);
+            app.scan();
+            app.read_settings();
+            app.events()
+        }
+        _ => {
+            Err("Usage: sable.exe [--phase0-proof|--phase1-proof|--phase2-proof|--export-avatar-frames <out_dir>|--export-dock-frames <out_dir>]".into())
+        }
+    }
+}

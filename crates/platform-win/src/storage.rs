@@ -1,0 +1,420 @@
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+pub fn data_dir_in(local_app_data: &Path) -> Option<PathBuf> {
+    Some(local_app_data.join("Sable")).filter(|p| crate::files::allowed(p))
+}
+pub fn legacy_data_dir_in(local_app_data: &Path) -> Option<PathBuf> {
+    Some(local_app_data.join("ObsidianShell")).filter(|p| crate::files::allowed(p))
+}
+pub fn data_dir() -> Option<PathBuf> {
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    data_dir_in(&base)
+}
+/// Read `state.json` from `%LOCALAPPDATA%\Sable`, falling back once to
+/// `%LOCALAPPDATA%\ObsidianShell\state.json` (and copying it into `Sable`)
+/// if the legacy file exists and `Sable\state.json` does not yet exist.
+/// Strictly refuses `D:`.
+pub fn read_state_in(local_app_data: &Path) -> Option<Vec<u8>> {
+    let primary = data_dir_in(local_app_data)?.join("state.json");
+    if let Ok(bytes) = fs::read(&primary) {
+        return Some(bytes);
+    }
+    let legacy = legacy_data_dir_in(local_app_data)?.join("state.json");
+    let bytes = fs::read(&legacy).ok()?;
+    let _ = save(&primary, &bytes);
+    Some(bytes)
+}
+pub fn read_state() -> Option<Vec<u8>> {
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    read_state_in(&base)
+}
+pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?
+    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(tmp, path)
+}
+use crate::discovery::{self, Application};
+/// The most items one Dock holds: apps, folders, shortcuts, spacers and
+/// widgets together. The Dock sizes its spring arrays from this.
+pub const MAX_PINS: usize = 24;
+/// The built-in shortcuts a Dock can hold, by id.
+pub const SHORTCUTS: [&str; 8] = [
+    "shortcut:recycle-bin",
+    "shortcut:this-pc",
+    "shortcut:downloads",
+    "shortcut:documents",
+    "shortcut:desktop",
+    "shortcut:control-panel",
+    "shortcut:settings",
+    "shortcut:show-desktop",
+];
+/// The widgets a Dock can hold, by id. The clock is a preference, not an
+/// item: it keeps its own place at the Dock's trailing end.
+pub const WIDGETS: [&str; 3] = ["widget:volume", "widget:media", "widget:system"];
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ItemKind {
+    #[default]
+    App,
+    Folder,
+    Shortcut,
+    Spacer,
+    Widget,
+}
+impl ItemKind {
+    fn is_app(&self) -> bool {
+        *self == Self::App
+    }
+    /// An item that stands for an application or a folder on disk.
+    pub fn launches(self) -> bool {
+        matches!(self, Self::App | Self::Folder)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SpacerStyle {
+    #[default]
+    Gap,
+    Divider,
+}
+/// One item of the Dock, in order. An app written by an older build has
+/// only `id` and `path`, and is still written back as exactly that.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct DockItem {
+    #[serde(default, skip_serializing_if = "ItemKind::is_app")]
+    pub kind: ItemKind,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<SpacerStyle>,
+}
+impl DockItem {
+    pub fn app(id: impl Into<String>, path: Option<PathBuf>) -> Self {
+        Self {
+            id: id.into(),
+            path,
+            ..Default::default()
+        }
+    }
+    pub fn spacer(n: usize, style: SpacerStyle) -> Self {
+        Self {
+            kind: ItemKind::Spacer,
+            id: format!("spacer:{n}"),
+            path: None,
+            style: Some(style),
+        }
+    }
+    /// A built-in shortcut or widget, by its id.
+    pub fn built_in(id: &str) -> Option<Self> {
+        let kind = if SHORTCUTS.contains(&id) {
+            ItemKind::Shortcut
+        } else if WIDGETS.contains(&id) {
+            ItemKind::Widget
+        } else {
+            return None;
+        };
+        Some(Self {
+            kind,
+            id: id.into(),
+            ..Default::default()
+        })
+    }
+    pub fn spacer_style(&self) -> SpacerStyle {
+        self.style.unwrap_or_default()
+    }
+    /// Whether the id fits the kind. An app may not borrow a built-in's
+    /// name, and a built-in must be one this build knows.
+    fn valid(&self) -> bool {
+        let reserved = ["shortcut:", "widget:", "spacer:"]
+            .iter()
+            .any(|p| self.id.starts_with(p));
+        match self.kind {
+            ItemKind::App | ItemKind::Folder => !self.id.is_empty() && !reserved,
+            ItemKind::Shortcut => SHORTCUTS.contains(&self.id.as_str()),
+            ItemKind::Widget => WIDGETS.contains(&self.id.as_str()),
+            ItemKind::Spacer => self.id.strip_prefix("spacer:").is_some_and(|n| {
+                !n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit())
+            }),
+        }
+    }
+}
+#[derive(Default, Debug, PartialEq)]
+pub struct Pins(pub Vec<DockItem>);
+impl Pins {
+    pub fn restore(bytes: &[u8], apps: &mut Vec<Application>) -> Self {
+        #[derive(serde::Deserialize)]
+        struct State {
+            dock_pins: Vec<serde_json::Value>,
+        }
+        let mut pins = Self::default();
+        if let Ok(state) = serde_json::from_slice::<State>(bytes) {
+            // Each item is read on its own: one a newer build wrote, of a
+            // kind this build does not know, is skipped and the rest stay.
+            for mut pin in state
+                .dock_pins
+                .into_iter()
+                .filter_map(|v| serde_json::from_value::<DockItem>(v).ok())
+            {
+                if pins.0.len() == MAX_PINS {
+                    break;
+                }
+                if !pin.kind.launches() {
+                    pin.path = None
+                } else if let Some(path) = &pin.path {
+                    if let Some(app) = discovery::dropped(path) {
+                        pin.id = app.id.clone();
+                        if !apps.iter().any(|a| a.id == pin.id) {
+                            apps.push(app)
+                        }
+                    }
+                }
+                if pin.kind != ItemKind::Spacer {
+                    pin.style = None
+                }
+                pins.insert(pins.0.len(), pin);
+            }
+        } else {
+            for a in apps.iter().filter(|a| a.source != "Folder").take(5) {
+                pins.insert(pins.0.len(), DockItem::app(a.id.clone(), None));
+            }
+        }
+        pins
+    }
+    pub fn position(&self, id: &str) -> Option<usize> {
+        self.0.iter().position(|p| p.id == id)
+    }
+    pub fn insert(&mut self, at: usize, pin: DockItem) -> bool {
+        if !pin.valid() || self.0.len() >= MAX_PINS || self.position(&pin.id).is_some() {
+            return false;
+        }
+        self.0.insert(at.min(self.0.len()), pin);
+        true
+    }
+    /// A spacer no other spacer of this Dock is named as.
+    pub fn new_spacer(&self, style: SpacerStyle) -> DockItem {
+        let n = (1..)
+            .find(|n| self.position(&format!("spacer:{n}")).is_none())
+            .unwrap_or(1);
+        DockItem::spacer(n, style)
+    }
+    pub fn remove(&mut self, id: &str) -> bool {
+        let Some(i) = self.position(id) else {
+            return false;
+        };
+        self.0.remove(i);
+        true
+    }
+    pub fn reorder(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from >= self.0.len() || to >= self.0.len() {
+            return false;
+        }
+        let item = self.0.remove(from);
+        self.0.insert(to, item);
+        true
+    }
+    pub fn write(&self, path: &Path, search: &[u8]) -> io::Result<()> {
+        let mut state: serde_json::Value = serde_json::from_slice(search)?;
+        state["dock_pins"] = serde_json::to_value(&self.0)?;
+        save(path, &serde_json::to_vec_pretty(&state)?)
+    }
+}
+#[test]
+fn ordered_pin_roundtrip() {
+    let mut apps: Vec<_> = (0..15)
+        .map(|i| Application {
+            id: i.to_string(),
+            ..Default::default()
+        })
+        .collect();
+    let mut pins = Pins::restore(b"{}", &mut apps);
+    assert_eq!(pins.0.len(), 5);
+    assert!(!pins.insert(0, pins.0[2].clone()));
+    assert!(pins.reorder(2, 0));
+    assert_eq!(pins.position("2"), Some(0));
+    assert!(pins.remove("1"));
+    assert!(!pins.remove("1"));
+    let custom = DockItem::app("shared", Some(PathBuf::from("missing.lnk")));
+    assert!(pins.insert(1, custom));
+    for i in 5..15 {
+        assert!(pins.insert(i, DockItem::app(i.to_string(), None)))
+    }
+    // The rest of the room goes to built-ins and spacers.
+    for id in SHORTCUTS.iter().take(6) {
+        assert!(pins.insert(usize::MAX, DockItem::built_in(id).unwrap()))
+    }
+    assert!(pins.insert(3, pins.new_spacer(SpacerStyle::Gap)));
+    assert!(pins.insert(9, pins.new_spacer(SpacerStyle::Divider)));
+    assert!(pins.insert(0, DockItem::built_in("widget:volume").unwrap()));
+    assert_eq!(pins.0.len(), MAX_PINS);
+    assert!(!pins.insert(MAX_PINS, DockItem::app("limit", None)));
+    assert!(!pins.reorder(MAX_PINS, 0));
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("pins-{}.json", std::process::id()));
+    pins.write(&path, br#"{"aliases":{"x":"y"}}"#).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(Pins::restore(&bytes, &mut apps), pins);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["aliases"]["x"],
+        "y"
+    );
+    assert!(Pins::restore(br#"{"dock_pins":[]}"#, &mut apps)
+        .0
+        .is_empty());
+}
+/// A file an apps-only build wrote loads whole, and is written back byte
+/// for byte: an app item carries no `kind` and no `style`.
+#[test]
+fn legacy_pins_are_byte_compatible() {
+    let legacy = br#"{
+  "aliases": {
+    "x": "y"
+  },
+  "dock_pins": [
+    {
+      "id": "Vivaldi"
+    },
+    {
+      "id": "shared",
+      "path": "missing.lnk"
+    },
+    {
+      "id": "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"
+    }
+  ]
+}"#;
+    let mut apps = vec![];
+    let pins = Pins::restore(legacy, &mut apps);
+    assert_eq!(
+        pins.0,
+        [
+            DockItem::app("Vivaldi", None),
+            DockItem::app("shared", Some(PathBuf::from("missing.lnk"))),
+            DockItem::app("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", None),
+        ]
+    );
+    assert!(pins.0.iter().all(|p| p.kind == ItemKind::App));
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("legacy-pins-{}.json", std::process::id()));
+    pins.write(&path, br#"{"aliases":{"x":"y"}}"#).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), legacy);
+    let _ = fs::remove_file(&path);
+    // The old struct, as an older build declares it, still reads a file
+    // this build wrote with every new kind in it.
+    #[derive(serde::Deserialize)]
+    struct OldPin {
+        id: String,
+    }
+    let mut mixed = Pins::restore(legacy, &mut apps);
+    assert!(mixed.insert(1, DockItem::built_in("shortcut:recycle-bin").unwrap()));
+    assert!(mixed.insert(2, mixed.new_spacer(SpacerStyle::Divider)));
+    assert!(mixed.insert(9, DockItem::built_in("widget:system").unwrap()));
+    let text = serde_json::to_string(&mixed.0).unwrap();
+    assert_eq!(
+        text,
+        concat!(
+            r#"[{"id":"Vivaldi"},{"kind":"Shortcut","id":"shortcut:recycle-bin"},"#,
+            r#"{"kind":"Spacer","id":"spacer:1","style":"Divider"},"#,
+            r#"{"id":"shared","path":"missing.lnk"},"#,
+            r#"{"id":"Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"},"#,
+            r#"{"kind":"Widget","id":"widget:system"}]"#
+        )
+    );
+    let old: Vec<OldPin> = serde_json::from_str(&text).unwrap();
+    assert_eq!(old.len(), 6);
+    assert_eq!(old[0].id, "Vivaldi");
+    let state = format!(r#"{{"dock_pins":{text}}}"#);
+    assert_eq!(Pins::restore(state.as_bytes(), &mut apps), mixed);
+}
+/// What does not belong is dropped on load, one item at a time.
+#[test]
+fn dock_items_are_validated() {
+    let mut apps = vec![];
+    let state = br#"{"dock_pins":[
+        {"id":"A"},
+        {"kind":"Shortcut","id":"shortcut:format-disk"},
+        {"kind":"Hologram","id":"future"},
+        {"kind":"Widget","id":"widget:volume","path":"C:\\x","style":"Divider"},
+        {"id":"widget:volume"},
+        {"kind":"Spacer","id":"spacer:2"},
+        {"kind":"Spacer","id":"spacer:2","style":"Divider"},
+        {"kind":"Spacer","id":"gap"},
+        {"kind":"Folder","id":"shortcut:this-pc"},
+        {"id":""},
+        {"kind":"Shortcut","id":"shortcut:this-pc","style":"Gap"},
+        7
+    ]}"#;
+    let pins = Pins::restore(state, &mut apps);
+    assert_eq!(
+        pins.0,
+        [
+            DockItem::app("A", None),
+            DockItem::built_in("widget:volume").unwrap(),
+            DockItem {
+                kind: ItemKind::Spacer,
+                id: "spacer:2".into(),
+                path: None,
+                style: None,
+            },
+            DockItem::built_in("shortcut:this-pc").unwrap(),
+        ]
+    );
+    assert_eq!(pins.0[2].spacer_style(), SpacerStyle::Gap);
+    assert_eq!(pins.new_spacer(SpacerStyle::Gap).id, "spacer:1");
+    assert!(DockItem::built_in("shortcut:recycle-bin").is_some());
+    assert!(DockItem::built_in("widget:clock").is_none());
+    assert!(DockItem::built_in("Vivaldi").is_none());
+    // A file with more than the limit keeps the first items.
+    let many: Vec<_> = (0..40)
+        .map(|i| DockItem::app(i.to_string(), None))
+        .collect();
+    let state = format!(
+        r#"{{"dock_pins":{}}}"#,
+        serde_json::to_string(&many).unwrap()
+    );
+    let pins = Pins::restore(state.as_bytes(), &mut apps);
+    assert_eq!(pins.0.len(), MAX_PINS);
+    assert_eq!(pins.0[MAX_PINS - 1].id, (MAX_PINS - 1).to_string());
+}
+#[test]
+fn sable_data_dir_and_legacy_fallback() {
+    assert!(data_dir_in(Path::new(r"D:\Users\me\AppData\Local")).is_none());
+    assert!(data_dir_in(Path::new(r"d:\Local")).is_none());
+    assert!(read_state_in(Path::new(r"D:\Local")).is_none());
+    assert_eq!(
+        data_dir_in(Path::new(r"C:\Users\me\AppData\Local")),
+        Some(PathBuf::from(r"C:\Users\me\AppData\Local\Sable"))
+    );
+
+    let root = std::env::temp_dir().join(format!("sable-storage-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    // Neither directory exists yet.
+    assert!(read_state_in(&root).is_none());
+
+    // Legacy ObsidianShell state exists, Sable does not: reads legacy & copies once into Sable.
+    let legacy_path = root.join("ObsidianShell").join("state.json");
+    let sable_path = root.join("Sable").join("state.json");
+    save(&legacy_path, br#"{"fades":false}"#).unwrap();
+    assert!(!sable_path.exists());
+
+    let migrated = read_state_in(&root).expect("should read legacy state");
+    assert_eq!(migrated, br#"{"fades":false}"#);
+    assert_eq!(fs::read(&sable_path).unwrap(), br#"{"fades":false}"#);
+
+    // Once Sable\state.json exists, it always takes precedence over legacy.
+    save(&sable_path, br#"{"fades":true}"#).unwrap();
+    assert_eq!(read_state_in(&root).unwrap(), br#"{"fades":true}"#);
+
+    let _ = fs::remove_dir_all(&root);
+}

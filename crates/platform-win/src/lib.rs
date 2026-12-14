@@ -1,0 +1,240 @@
+pub mod accent;
+pub mod chord;
+pub mod clipboard;
+pub mod discovery;
+pub mod dragout;
+pub mod files;
+mod focus;
+pub mod hardware;
+pub mod hotkeys;
+pub mod icons;
+pub mod insert;
+pub mod preferences;
+pub mod recycle;
+pub mod screens;
+pub mod settings;
+pub mod shortcuts;
+pub mod storage;
+pub mod volume;
+pub use focus::*;
+pub use hotkeys::*;
+use windows::{
+    core::Result,
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::{Diagnostics::ToolHelp::*, Performance::*, ProcessStatus::*, Threading::*},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
+
+macro_rules! owner {
+    ($name:ident,$ty:ty,$release:expr) => {
+        pub struct $name(pub $ty);
+        impl Drop for $name {
+            fn drop(&mut self) {
+                if !self.0.is_invalid() {
+                    unsafe {
+                        let _ = ($release)(self.0);
+                    }
+                }
+            }
+        }
+    };
+}
+owner!(Window, HWND, DestroyWindow);
+owner!(MemoryDc, HDC, DeleteDC);
+owner!(Bitmap, HBITMAP, |v: HBITMAP| DeleteObject(v.into()));
+owner!(Brush, HBRUSH, |v: HBRUSH| DeleteObject(v.into()));
+owner!(Region, HRGN, |v: HRGN| DeleteObject(v.into()));
+owner!(Icon, HICON, DestroyIcon);
+owner!(Process, HANDLE, CloseHandle);
+pub fn dpi_aware() -> Result<()> {
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
+}
+#[derive(Clone, Copy)]
+pub struct Monitor {
+    pub work: RECT,
+    pub screen: RECT,
+    pub scale: f32,
+}
+impl Monitor {
+    pub fn current(cursor: bool) -> Result<Self> {
+        unsafe {
+            let m = if cursor {
+                let mut pt = POINT::default();
+                GetCursorPos(&mut pt)?;
+                MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+            } else {
+                MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY)
+            };
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(m, &mut info).ok()?;
+            let (mut x, mut y) = (96, 96);
+            GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y)?;
+            Ok(Self {
+                work: info.rcWork,
+                screen: info.rcMonitor,
+                scale: x as f32 / 96.,
+            })
+        }
+    }
+    pub fn rect(self, width: f32, height: f32, anchor: f32) -> RECT {
+        let w = (width * self.scale).round() as i32;
+        let h = (height * self.scale).round() as i32;
+        let left = (self.work.left + self.work.right - w) / 2;
+        let top = self.work.top + ((self.work.bottom - self.work.top - h) as f32 * anchor) as i32;
+        RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        }
+    }
+}
+#[test]
+fn dpi_placement() {
+    let monitor = Monitor {
+        screen: RECT::default(),
+        work: RECT {
+            left: -2560,
+            top: -200,
+            right: 0,
+            bottom: 1200,
+        },
+        scale: 1.5,
+    };
+    let b = monitor.rect(680., 484., 1.);
+    assert_eq!((b.left, b.right, b.bottom), (-1790, -770, 1200));
+    assert_eq!(monitor.rect(112., 24., 0.).top, -200)
+}
+pub fn reduced_motion() -> bool {
+    unsafe {
+        let mut on = 1i32;
+        let _ = SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut on).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+        on == 0
+    }
+}
+pub fn backdrop(hwnd: HWND, acrylic: bool, mica: bool) -> bool {
+    unsafe {
+        let set =
+            |attr, n: i32| DwmSetWindowAttribute(hwnd, attr, (&raw const n).cast(), 4).is_ok();
+        let dark = set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+        let corners = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+        let mode = if !acrylic {
+            DWMSBT_NONE
+        } else if mica {
+            DWMSBT_MAINWINDOW
+        } else {
+            DWMSBT_TRANSIENTWINDOW
+        };
+        set(DWMWA_SYSTEMBACKDROP_TYPE, mode.0) && dark && corners && acrylic
+    }
+}
+fn frequency() -> i64 {
+    unsafe {
+        static FREQ: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+        *FREQ.get_or_init(|| {
+            let mut f = 0;
+            QueryPerformanceFrequency(&mut f).unwrap();
+            f
+        })
+    }
+}
+pub fn counter() -> i64 {
+    let mut n = 0;
+    unsafe {
+        QueryPerformanceCounter(&mut n).unwrap();
+    }
+    n
+}
+pub fn elapsed_ms(start: i64) -> f64 {
+    (counter() - start) as f64 * 1000. / frequency() as f64
+}
+pub fn now() -> f64 {
+    counter() as f64 / frequency() as f64
+}
+fn ticks(t: FILETIME) -> u64 {
+    (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
+}
+fn times(p: HANDLE) -> Result<(u64, u64)> {
+    unsafe {
+        let mut t = [FILETIME::default(); 4];
+        GetProcessTimes(p, &mut t[0], &mut t[1], &mut t[2], &mut t[3])?;
+        Ok((ticks(t[0]), ticks(t[2]) + ticks(t[3])))
+    }
+}
+pub fn cpu_time() -> Result<u64> {
+    unsafe { Ok(times(GetCurrentProcess())?.1) }
+}
+pub fn process_age_ms() -> Result<f64> {
+    unsafe {
+        Ok(
+            ticks(windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime())
+                .saturating_sub(times(GetCurrentProcess())?.0) as f64
+                / 10000.,
+        )
+    }
+}
+pub fn process_count() -> Result<u32> {
+    unsafe {
+        let snap = Process(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
+        let mut p = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut count = 0;
+        Process32FirstW(snap.0, &mut p)?;
+        loop {
+            let end = p.szExeFile.iter().position(|v| *v == 0).unwrap_or(260);
+            if String::from_utf16_lossy(&p.szExeFile[..end]).eq_ignore_ascii_case("sable.exe") {
+                count += 1
+            }
+            if Process32NextW(snap.0, &mut p).is_err() {
+                break;
+            }
+        }
+        Ok(count)
+    }
+}
+#[derive(serde::Serialize, Debug)]
+pub struct Stats {
+    pub ws_mib: f64,
+    pub private_mib: f64,
+    pub gdi: u32,
+    pub user: u32,
+    pub handles: u32,
+    pub processes: u32,
+}
+impl Stats {
+    pub fn read() -> Result<Self> {
+        unsafe {
+            let processes = process_count()?;
+            let p = GetCurrentProcess();
+            let mut mem = PROCESS_MEMORY_COUNTERS_EX::default();
+            GetProcessMemoryInfo(
+                p,
+                (&raw mut mem).cast(),
+                size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            )?;
+            let mut handles = 0;
+            GetProcessHandleCount(p, &mut handles)?;
+            Ok(Self {
+                ws_mib: mem.WorkingSetSize as f64 / 1048576.,
+                private_mib: mem.PrivateUsage as f64 / 1048576.,
+                gdi: GetGuiResources(p, GR_GDIOBJECTS),
+                user: GetGuiResources(p, GR_USEROBJECTS),
+                handles,
+                processes,
+            })
+        }
+    }
+}

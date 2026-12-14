@@ -1,0 +1,128 @@
+
+
+@import "@fontsource-variable/geist/wght.css";
+@import "@fontsource-variable/geist-mono/wght.css";
+
+:root {
+  color-scheme: dark;
+
+  --bg-well: #060607;
+  --bg-rail: #050506;
+  --bg-canvas: #060607;
+  --bg-folio: #111114;
+
+  --pane: linear-gradient(180deg, #17171b, #0f0f12 200px);
+
+  --ground-light: radial-gradient(120% 70% at 62% -10%, rgb(255 255 255 / 0.035), transparent 60%);
+  --bg-surface: #131316;
+  --bg-raised: #19191d;
+  --bg-pressed: #222227;
+  --bg-overlay: #0c0c0e;
+  --bg-menu: #16161a;
+  --bg-dialog: #121215;
+
+  --rail-row-hover: rgb(244 244 246 / 0.055);
+  --rail-row-selected: rgb(244 244 246 / 0.09);
+  --rail-row-active: rgb(244 244 246 / 0.12);
+
+  --border-subtle: rgb(255 255 255 / 0.055);
+  --border: rgb(255 255 255 / 0.08);
+  --border-control: rgb(255 255 255 / 0.115);
+  --border-strong: rgb(255 255 255 / 0.19);
+
+  --bevel-top: inset 0 1px 0 rgb(255 255 255 / 0.06);
+  --bevel-strong: inset 0 1px 0 rgb(255 255 255 / 0.1);
+
+  --border-lit: rgb(255 255 255 / 0.115);
+  --sheen: linear-gradient(180deg, rgb(255 255 255 / 0.04), rgb(255 255 255 / 0));
+  --sheen-pearl: linear-gradient(180deg, #ffffff, rgb(255 255 255 / 0) 64%);
+  --lip-pearl: inset 0 1px 0 #ffffff, inset 0 -1px 0 rgb(0 0 0 / 0.16);
+  --recess: inset 0 1px 2px rgb(0 0 0 / 0.34), 0 1px 0 rgb(255 255 255 / 0.028);
+
+  --text: #f4f4f6;
+  --text-2: #a6a6ae;
+  --text-3: #888891;
+  --text-4: #5a5a63;
+  --text-inv: #09090b;
+  --text-rgb: 244 244 246;
+
+  --primary-bg: #f0f0f3;
+  --primary-bg-hover: #ffffff;
+  --primary-bg-active: #dcdce2;
+  --accent: #ffffff;
+  --accent-rgb: 255 255 255;
+  --accent-wash: rgb(255 255 255 / 0.1);
+  --focus-ring: #f0f0f3;
+
+  --live-deep: #5e4cc7;
+  --live-deep-rgb: 94 76 199;
+  --live: #8b7af0;
+  --live-2: #b4a7ff;
+  --live-pale: #ddd6ff;
+  --live-rgb: 139 122 240;
+  --live-2-rgb: 180 167 255;
+  --live-wash: rgb(var(--live-rgb) / 0.11);
+  --live-border: rgb(var(--live-rgb) / 0.34);
+
+  --ok: #f0f0f2;
+  --ok-rgb: 240 240 242;
+  --ok-wash: rgb(var(--ok-rgb) / 0.1);
+  --danger: #f0717c;
+  --danger-rgb: 240 113 124;
+  --danger-wash: rgb(var(--danger-rgb) / 0.12);
+  --danger-solid: #dc4c58;
+  --warn: #f0b44c;
+  --warn-rgb: 240 180 76;
+  --warn-wash: rgb(var(--warn-rgb) / 0.12);
+
+  --shadow-control: 0 1px 2px rgb(0 0 0 / 0.35);
+  --shadow-menu: 0 16px 40px -14px rgb(0 0 0 / 0.84), 0 4px 12px rgb(0 0 0 / 0.45);
+  --shadow-dialog: 0 28px 72px -18px rgb(0 0 0 / 0.9), 0 8px 24px rgb(0 0 0 / 0.5);
+
+  --face-ui: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --face-book: "Literata Variable", "Literata", Georgia, serif;
+  --face-mono: "Geist Mono Variable", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+
+  --t-2xs: 11px;
+  --t-xs: 12px;
+  --t-sm: 13px;
+  --t-md: 14px;
+  --t-book: 15.5px;
+  --t-lg: 17px;
+  --t-xl: 19px;
+  --t-page: 22px;
+  --t-fig: 26px;
+  --t-greet: 28px;
+  --t-hero: 38px;
+
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-10: 40px;
+  --s-12: 48px;
+  --s-16: 64px;
+
+  --r-soft: 5px;
+  --r-soft-md: calc(var(--r-soft) * 0.6);
+  --r-soft-sm: calc(var(--r-soft) * 0.4);
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-pill: 9999px;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-std: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-snap: cubic-bezier(0.22, 1.18, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-in: cubic-bezier(0.55, 0, 1, 0.45);
+  --ease-tactile: cubic-bezier(0.3, 1.32, 0.55, 1);
+  --dur-fast: 120ms;
+  --dur-std: 160ms;
+  --dur-panel: 220ms;
+}

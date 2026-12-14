@@ -1,0 +1,12 @@
+[package]
+name = "voice"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+windows.workspace = true
+windows-core = "0.62"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+artifacts = { path = "../artifacts" }
+platform-win = { path = "../platform-win" }

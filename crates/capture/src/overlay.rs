@@ -1,0 +1,2036 @@
+//! The capture overlay: the frozen desktop under a veil, a highlight that
+//! glides to the window under the pointer, and a precise region drawn by
+//! dragging. One topmost window covers every monitor in physical pixels;
+//! Direct2D draws it on the GPU and presents on vsync, and nothing redraws
+//! unless the pointer moves, the highlight is gliding or the action bar is
+//! rising into place. It has no timer.
+//!
+//! Click a window to take it, or drag to draw a region; edges snap to window
+//! and monitor edges (Alt draws freely, Shift makes a square). A selection
+//! then offers Copy, Shelf, OCR, Pin and Cancel, by click or by key. Opened
+//! for text, a selection is read at once. Esc or a right click cancels.
+//!
+//! `Scene` is the whole behaviour with no window in it, so it is tested
+//! without one and drawn onto a CPU target for a still.
+
+use super::frame::{bounds, monitor_at, short_title, Frame, Monitor, Rect, Win};
+use super::gfx::{self, hex, pt, rectf, rrect, Gfx};
+use super::wgc::{Gpu, Grab};
+use super::{emit, Event, Image, Via};
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+use windows::core::{w, Interface, BOOL};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::IDXGISwapChain1;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub const CLASS: windows::core::PCWSTR = w!("Sable.Capture.Overlay");
+const DRAG_PX: i32 = 6;
+const GLIDE: Duration = Duration::from_millis(90);
+/// How long the action bar takes to rise and clear once a region is chosen.
+const RISE: Duration = Duration::from_millis(190);
+
+/// What a selection is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Intent {
+    /// The selection offers the action bar.
+    Capture,
+    /// The text in the selection goes to the clipboard, at once.
+    Text,
+    /// Selecting a region immediately starts recording it.
+    Record,
+}
+
+/// What the action bar does with a selection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Act {
+    Copy,
+    Shelf,
+    Annotate,
+    Record,
+    Ocr,
+    Pin,
+    Cancel,
+}
+impl Act {
+    pub const ALL: [Act; 7] = [
+        Act::Copy,
+        Act::Shelf,
+        Act::Annotate,
+        Act::Record,
+        Act::Ocr,
+        Act::Pin,
+        Act::Cancel,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Act::Copy => "Copy",
+            Act::Shelf => "Shelf",
+            Act::Annotate => "Annotate",
+            Act::Record => "Record",
+            Act::Ocr => "OCR",
+            Act::Pin => "Pin",
+            Act::Cancel => "Cancel",
+        }
+    }
+    /// The key that does the same.
+    pub fn key(self) -> &'static str {
+        match self {
+            Act::Copy => "C",
+            Act::Shelf => "S",
+            Act::Annotate => "A",
+            Act::Record => "R",
+            Act::Ocr => "T",
+            Act::Pin => "P",
+            Act::Cancel => "Esc",
+        }
+    }
+    /// Button width at 100% scaling: the label, then its key in a cap.
+    /// Fixed, so a hit never depends on text measurement.
+    fn width(self) -> f32 {
+        match self {
+            Act::Copy => 76.0,
+            Act::Shelf => 76.0,
+            Act::Annotate => 100.0,
+            Act::Record => 88.0,
+            Act::Ocr => 72.0,
+            Act::Pin => 64.0,
+            Act::Cancel => 96.0,
+        }
+    }
+    /// The bar reads as three groups: Copy, what keeps or works on the
+    /// capture, and Cancel. These two open a group.
+    fn opens_group(self) -> bool {
+        matches!(self, Act::Shelf | Act::Cancel)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Mods {
+    pub shift: bool,
+    pub alt: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Hover,
+    /// The button is down but has not moved past the drag threshold.
+    Pressed {
+        x: i32,
+        y: i32,
+    },
+    Drag {
+        ax: i32,
+        ay: i32,
+    },
+    /// A selection is made and the action bar is up.
+    Chosen(Rect),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Target {
+    Window(usize),
+    Monitor(usize),
+}
+
+/// What an input asks of the window that holds the scene.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Step {
+    Nothing,
+    Redraw,
+    Done(Rect, Act),
+    Cancel,
+}
+
+/// The action bar: where it is and where each button is, in screen pixels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Bar {
+    pub rect: Rect,
+    pub buttons: [(Act, Rect); 7],
+}
+
+pub struct Scene {
+    /// The frozen frame's place on the desktop.
+    pub area: Rect,
+    pub mons: Vec<Monitor>,
+    pub wins: Vec<Win>,
+    pub intent: Intent,
+    /// Reduced motion: the highlight and the bar take their places at once.
+    pub reduce: bool,
+    /// When the action bar began to rise.
+    bar_t0: Option<Instant>,
+    mode: Mode,
+    cx: i32,
+    cy: i32,
+    target: Option<Target>,
+    hl_from: Rect,
+    hl_to: Rect,
+    hl_t0: Option<Instant>,
+    snapped: (bool, bool),
+    hot: Option<Act>,
+    armed: Option<Act>,
+    dragged: bool,
+    square: bool,
+}
+impl Scene {
+    pub fn new(mons: Vec<Monitor>, wins: Vec<Win>, intent: Intent, x: i32, y: i32) -> Scene {
+        let mut s = Scene {
+            area: bounds(&mons),
+            mons,
+            wins,
+            intent,
+            reduce: false,
+            bar_t0: None,
+            mode: Mode::Hover,
+            cx: x,
+            cy: y,
+            target: None,
+            hl_from: Rect::default(),
+            hl_to: Rect::default(),
+            hl_t0: None,
+            snapped: (false, false),
+            hot: None,
+            armed: None,
+            dragged: false,
+            square: false,
+        };
+        s.retarget(true);
+        s
+    }
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+    pub fn pointer(&self) -> (i32, i32) {
+        (self.cx, self.cy)
+    }
+    pub fn hot(&self) -> Option<Act> {
+        self.hot
+    }
+    fn mon(&self) -> Option<&Monitor> {
+        monitor_at(&self.mons, self.cx, self.cy)
+    }
+    fn mon_of(&self, r: &Rect) -> Option<&Monitor> {
+        let (x, y) = r.center();
+        monitor_at(&self.mons, x, y)
+    }
+    fn target_rect(&self, t: Target) -> Rect {
+        let r = match t {
+            Target::Window(i) => self.wins[i].rect,
+            Target::Monitor(i) => self.mons[i].rect,
+        };
+        r.intersect(&self.area).unwrap_or(r)
+    }
+    /// Picks the window under the pointer, front-most first, or over the
+    /// desktop the monitor.
+    fn retarget(&mut self, instant: bool) {
+        let t = self
+            .wins
+            .iter()
+            .position(|w| w.rect.contains(self.cx, self.cy))
+            .map(Target::Window)
+            .or_else(|| {
+                self.mons
+                    .iter()
+                    .position(|m| m.rect.contains(self.cx, self.cy))
+                    .map(Target::Monitor)
+            });
+        if t == self.target {
+            return;
+        }
+        let new = t.map(|t| self.target_rect(t)).unwrap_or_default();
+        let cur = self.highlight(Some(Instant::now()));
+        // Glide between targets on one monitor; jump across a bezel so the
+        // frame never streaks.
+        let same = self.mon_of(&cur).map(|m| m.rect) == self.mon_of(&new).map(|m| m.rect);
+        let glide = !instant && !self.reduce && self.target.is_some() && same;
+        self.hl_from = if glide { cur } else { new };
+        self.hl_to = new;
+        self.hl_t0 = glide.then(Instant::now);
+        self.target = t;
+    }
+    /// The highlight now. `None` is the settled place.
+    pub fn highlight(&self, now: Option<Instant>) -> Rect {
+        let t = match (now, self.hl_t0) {
+            (Some(now), Some(t0)) => {
+                (now.saturating_duration_since(t0).as_secs_f64() / GLIDE.as_secs_f64()).min(1.0)
+            }
+            _ => 1.0,
+        };
+        let e = 1.0 - (1.0 - t).powi(3);
+        let lerp = |a: i32, b: i32| (a as f64 + (b - a) as f64 * e).round() as i32;
+        Rect {
+            l: lerp(self.hl_from.l, self.hl_to.l),
+            t: lerp(self.hl_from.t, self.hl_to.t),
+            r: lerp(self.hl_from.r, self.hl_to.r),
+            b: lerp(self.hl_from.b, self.hl_to.b),
+        }
+    }
+    pub fn gliding(&self, now: Instant) -> bool {
+        matches!(self.mode, Mode::Hover | Mode::Pressed { .. })
+            && self
+                .hl_t0
+                .is_some_and(|t| now.saturating_duration_since(t) < GLIDE)
+    }
+    /// How far the action bar has come in: 0 as the region is chosen, 1 in
+    /// place. `None` is the settled bar. Only its drawing eases; where a
+    /// click lands is settled from the first frame.
+    pub fn bar_in(&self, now: Option<Instant>) -> f32 {
+        match (now, self.bar_t0, self.mode) {
+            (Some(now), Some(t0), Mode::Chosen(_)) => {
+                let t = now.saturating_duration_since(t0).as_secs_f32() / RISE.as_secs_f32();
+                1.0 - (1.0 - t.min(1.0)).powi(3)
+            }
+            _ => 1.0,
+        }
+    }
+    pub fn rising(&self, now: Instant) -> bool {
+        matches!(self.mode, Mode::Chosen(_))
+            && self
+                .bar_t0
+                .is_some_and(|t| now.saturating_duration_since(t) < RISE)
+    }
+    /// The region being drawn or already chosen.
+    pub fn selection(&self) -> Option<Rect> {
+        match self.mode {
+            Mode::Drag { ax, ay } => {
+                let (mut x, mut y) = (self.cx, self.cy);
+                if self.square {
+                    let side = (x - ax).abs().max((y - ay).abs());
+                    x = ax + side * (x - ax).signum();
+                    y = ay + side * (y - ay).signum();
+                }
+                Rect::from_points(ax, ay, x, y).intersect(&self.area)
+            }
+            Mode::Chosen(r) => Some(r),
+            _ => None,
+        }
+    }
+    /// Edges near the pointer that a dragged corner sticks to: window edges
+    /// whose span covers the pointer, and monitor edges.
+    fn snap(&mut self, x: i32, y: i32, free: bool) -> (i32, i32) {
+        self.snapped = (false, false);
+        if free {
+            return (x, y);
+        }
+        let scale = monitor_at(&self.mons, x, y).map_or(1.0, |m| m.scale);
+        let reach = (6.0 * scale).round() as i32;
+        let (mut bx, mut by) = ((reach + 1, x), (reach + 1, y));
+        let mut consider = |r: &Rect| {
+            if y >= r.t - reach && y <= r.b + reach {
+                for e in [r.l, r.r] {
+                    if (e - x).abs() < bx.0 {
+                        bx = ((e - x).abs(), e)
+                    }
+                }
+            }
+            if x >= r.l - reach && x <= r.r + reach {
+                for e in [r.t, r.b] {
+                    if (e - y).abs() < by.0 {
+                        by = ((e - y).abs(), e)
+                    }
+                }
+            }
+        };
+        self.wins.iter().for_each(|w| consider(&w.rect));
+        self.mons.iter().for_each(|m| consider(&m.rect));
+        self.snapped = (bx.0 <= reach, by.0 <= reach);
+        (
+            if bx.0 <= reach { bx.1 } else { x },
+            if by.0 <= reach { by.1 } else { y },
+        )
+    }
+
+    pub fn moved(&mut self, x: i32, y: i32, mods: Mods) -> Step {
+        let before = (self.cx, self.cy, self.hot, self.mode, self.square);
+        self.square = mods.shift;
+        match self.mode {
+            Mode::Hover => {
+                (self.cx, self.cy) = (x, y);
+                self.retarget(false)
+            }
+            Mode::Pressed { x: px, y: py } => {
+                (self.cx, self.cy) = (x, y);
+                if (x - px).abs() > DRAG_PX || (y - py).abs() > DRAG_PX {
+                    self.mode = Mode::Drag { ax: px, ay: py };
+                    self.dragged = true;
+                    (self.cx, self.cy) = self.snap(x, y, mods.alt);
+                }
+            }
+            Mode::Drag { .. } => (self.cx, self.cy) = self.snap(x, y, mods.alt),
+            Mode::Chosen(_) => {
+                (self.cx, self.cy) = (x, y);
+                self.hot = self.act_at(x, y);
+                // Nothing follows the pointer once a region is chosen.
+                return if self.hot == before.2 {
+                    Step::Nothing
+                } else {
+                    Step::Redraw
+                };
+            }
+        }
+        if before == (self.cx, self.cy, self.hot, self.mode, self.square) {
+            Step::Nothing
+        } else {
+            Step::Redraw
+        }
+    }
+    pub fn down(&mut self, x: i32, y: i32) -> Step {
+        (self.cx, self.cy) = (x, y);
+        if let Mode::Chosen(_) = self.mode {
+            if let Some(a) = self.act_at(x, y) {
+                self.armed = Some(a);
+                return Step::Redraw;
+            }
+            // A press off the bar starts over.
+            self.hot = None;
+            self.retarget(true);
+        }
+        self.mode = Mode::Pressed { x, y };
+        Step::Redraw
+    }
+    pub fn up(&mut self, x: i32, y: i32) -> Step {
+        if let Some(a) = self.armed.take() {
+            return if self.act_at(x, y) == Some(a) {
+                self.act(a)
+            } else {
+                Step::Redraw
+            };
+        }
+        match self.mode {
+            Mode::Pressed { .. } => match self.target {
+                Some(t) => self.choose(self.target_rect(t)),
+                None => {
+                    self.mode = Mode::Hover;
+                    Step::Redraw
+                }
+            },
+            Mode::Drag { .. } => match self.selection() {
+                Some(r) if r.w() >= 2 && r.h() >= 2 => self.choose(r),
+                _ => {
+                    self.mode = Mode::Hover;
+                    self.retarget(true);
+                    Step::Redraw
+                }
+            },
+            _ => Step::Nothing,
+        }
+    }
+    /// A right click drops a selection, and with none cancels the capture.
+    pub fn right(&mut self) -> Step {
+        if self.mode == Mode::Hover {
+            return Step::Cancel;
+        }
+        self.mode = Mode::Hover;
+        (self.armed, self.hot) = (None, None);
+        self.retarget(true);
+        Step::Redraw
+    }
+    pub fn key(&mut self, vk: u16, mods: Mods) -> Step {
+        if vk == VK_ESCAPE.0 {
+            return Step::Cancel;
+        }
+        let letter = |c: char| vk == c as u16;
+        match self.mode {
+            Mode::Chosen(_) if vk == VK_RETURN.0 || letter('C') => self.act(Act::Copy),
+            Mode::Chosen(_) if letter('S') => self.act(Act::Shelf),
+            Mode::Chosen(_) if letter('A') => self.act(Act::Annotate),
+            Mode::Chosen(_) if letter('R') => self.act(Act::Record),
+            Mode::Chosen(_) if letter('T') || letter('O') => self.act(Act::Ocr),
+            Mode::Chosen(_) if letter('P') => self.act(Act::Pin),
+            Mode::Hover if vk == VK_RETURN.0 || vk == VK_SPACE.0 => match self.target {
+                Some(t) => self.choose(self.target_rect(t)),
+                None => Step::Nothing,
+            },
+            Mode::Drag { .. } if self.square != mods.shift => {
+                self.square = mods.shift;
+                Step::Redraw
+            }
+            _ => Step::Nothing,
+        }
+    }
+    fn choose(&mut self, r: Rect) -> Step {
+        if r.w() < 1 || r.h() < 1 {
+            self.mode = Mode::Hover;
+            return Step::Redraw;
+        }
+        if self.intent == Intent::Text {
+            return Step::Done(r, Act::Ocr);
+        }
+        if self.intent == Intent::Record {
+            return Step::Done(r, Act::Record);
+        }
+        self.mode = Mode::Chosen(r);
+        self.bar_t0 = (!self.reduce).then(Instant::now);
+        self.snapped = (false, false);
+        self.hot = self.act_at(self.cx, self.cy);
+        Step::Redraw
+    }
+    fn act(&self, a: Act) -> Step {
+        match (a, self.mode) {
+            (Act::Cancel, _) => Step::Cancel,
+            (a, Mode::Chosen(r)) => Step::Done(r, a),
+            _ => Step::Nothing,
+        }
+    }
+
+    /// The action bar under a chosen region: right-aligned below it, above
+    /// when there is no room below, inside when there is none above either,
+    /// and always whole on the region's monitor.
+    pub fn bar(&self) -> Option<Bar> {
+        let Mode::Chosen(sel) = self.mode else {
+            return None;
+        };
+        let mon = self.mon_of(&sel)?;
+        let s = mon.scale;
+        let px = |v: f32| (v * s).round() as i32;
+        let (pad, gap, h, edge, off) = (px(5.0), px(2.0), px(40.0), px(8.0), px(10.0));
+        let widths = Act::ALL.map(|a| px(a.width()));
+        // Room for the hairline that parts one group from the next.
+        let part = |a: Act| if a.opens_group() { px(8.0) } else { 0 };
+        let w = pad * 2
+            + widths.iter().sum::<i32>()
+            + gap * (Act::ALL.len() as i32 - 1)
+            + Act::ALL.iter().map(|a| part(*a)).sum::<i32>();
+        let m = mon.rect;
+        let mut y = sel.b + off;
+        if y + h > m.b - edge {
+            y = sel.t - off - h;
+            if y < m.t + edge {
+                y = sel.b - off - h
+            }
+        }
+        let y = y.clamp(m.t + edge, (m.b - edge - h).max(m.t + edge));
+        let x = (sel.r - w).clamp(m.l + edge, (m.r - edge - w).max(m.l + edge));
+        let mut at = x + pad;
+        let buttons = std::array::from_fn(|i| {
+            at += part(Act::ALL[i]);
+            let r = Rect {
+                l: at,
+                t: y + pad,
+                r: at + widths[i],
+                b: y + h - pad,
+            };
+            at += widths[i] + gap;
+            (Act::ALL[i], r)
+        });
+        Some(Bar {
+            rect: Rect {
+                l: x,
+                t: y,
+                r: x + w,
+                b: y + h,
+            },
+            buttons,
+        })
+    }
+    pub fn act_at(&self, x: i32, y: i32) -> Option<Act> {
+        self.bar()?
+            .buttons
+            .iter()
+            .find(|(_, r)| r.contains(x, y))
+            .map(|(a, _)| *a)
+    }
+    /// Where the size pill of `w` by `h` pixels goes: above the region's
+    /// top-left corner, else inside it, else clear of the action bar. The
+    /// first place that is whole on the monitor and off the bar is taken.
+    pub fn pill(&self, w: i32, h: i32) -> Option<(i32, i32)> {
+        let sel = self.selection()?;
+        let mon = self.mon_of(&sel)?;
+        let (s, m) = (mon.scale, mon.rect);
+        let off = (8.0 * s).round() as i32;
+        let bar = self.bar().map(|b| b.rect);
+        let x = |x: i32| x.clamp(m.l + 4, (m.r - 4 - w).max(m.l + 4));
+        let inside = (x(sel.l + off), (sel.t + off).min(m.b - 4 - h));
+        let mut places = vec![(x(sel.l), sel.t - off - h), inside];
+        if let Some(b) = bar {
+            places.extend([(x(b.l), b.b + off), (x(b.l), b.t - off - h)])
+        }
+        let fits = |p: &(i32, i32)| {
+            let r = Rect {
+                l: p.0,
+                t: p.1,
+                r: p.0 + w,
+                b: p.1 + h,
+            };
+            p.1 >= m.t + 4 && r.b <= m.b - 4 && bar.is_none_or(|b| r.intersect(&b).is_none())
+        };
+        Some(places.iter().copied().find(fits).unwrap_or(inside))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+
+struct Painter<'a> {
+    g: &'a Gfx,
+    rt: &'a ID2D1RenderTarget,
+    b: &'a ID2D1SolidColorBrush,
+    ox: f32,
+    oy: f32,
+}
+impl Painter<'_> {
+    unsafe fn text(&self, t: &str, x: f32, y: f32, size: f32, weight: i32, rgb: u32) {
+        if let Some((l, _, _)) = self.g.layout(t, size, weight) {
+            self.b.SetColor(&hex(rgb, 1.0));
+            self.rt
+                .DrawTextLayout(pt(x, y), &l, self.b, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        }
+    }
+    fn measure(&self, t: &str, size: f32, weight: i32) -> (f32, f32) {
+        self.g
+            .layout(t, size, weight)
+            .map_or((0.0, 0.0), |(_, w, h)| (w, h))
+    }
+    /// Figures: every digit as wide as the next, so a size does not shift
+    /// as it is dragged.
+    unsafe fn mono(&self, t: &str, x: f32, y: f32, size: f32, weight: i32, rgb: u32) {
+        if let Some((l, _, _)) = self.g.layout_mono(t, size, weight) {
+            self.b.SetColor(&hex(rgb, 1.0));
+            self.rt
+                .DrawTextLayout(pt(x, y), &l, self.b, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        }
+    }
+    fn measure_mono(&self, t: &str, size: f32, weight: i32) -> (f32, f32) {
+        self.g
+            .layout_mono(t, size, weight)
+            .map_or((0.0, 0.0), |(_, w, h)| (w, h))
+    }
+    /// A width by a height in figures with a quiet cross between. Answers
+    /// how wide and tall the run is, and draws it when `at` is given.
+    unsafe fn dims(&self, w: i32, h: i32, at: Option<(f32, f32)>, size: f32, s: f32) -> (f32, f32) {
+        let (ws, hs) = (w.to_string(), h.to_string());
+        let (ww, th) = self.measure_mono(&ws, size, 600);
+        let (cw, _) = self.measure_mono("×", size, 400);
+        let (hw, _) = self.measure_mono(&hs, size, 600);
+        let gap = 4.0 * s;
+        if let Some((x, y)) = at {
+            self.mono(&ws, x, y, size, 600, gfx::TEXT);
+            self.mono("×", x + ww + gap, y, size, 400, gfx::DIM);
+            self.mono(&hs, x + ww + cw + gap * 2.0, y, size, 600, gfx::TEXT);
+        }
+        (ww + cw + hw + gap * 2.0, th)
+    }
+    /// A floating panel: shadow, opaque body and a light rim, so it reads on
+    /// dark title bars and white pages alike.
+    unsafe fn panel(&self, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32) {
+        gfx::soft_shadow(
+            self.rt,
+            self.b,
+            rectf(x, y, x + w, y + h),
+            r,
+            10.0 * s,
+            4.0 * s,
+            0.7,
+        );
+        self.b.SetColor(&hex(gfx::MENU, 1.0));
+        self.rt
+            .FillRoundedRectangle(&rrect(x, y, x + w, y + h, r), self.b);
+        self.b.SetColor(&hex(0xffffff, 0.16));
+        self.rt.DrawRoundedRectangle(
+            &rrect(x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5, r),
+            self.b,
+            1.0,
+            None,
+        );
+        // The lip: light caught along the top edge, between the corners.
+        self.b.SetColor(&hex(0xffffff, 0.13));
+        self.rt
+            .FillRectangle(&rectf(x + r, y + 1.0, x + w - r, y + 2.0), self.b);
+    }
+    /// A chip of text runs at (x, y), left out when it would not fit in
+    /// `fit`. A run marked so is set in figures.
+    unsafe fn badge(
+        &self,
+        runs: &[(&str, u32, i32, bool)],
+        x: f32,
+        y: f32,
+        fit: (f32, f32),
+        s: f32,
+    ) {
+        let (size, pad, gap) = (12.5 * s, 12.0 * s, 8.0 * s);
+        // Figures run a touch large for their size beside the text face.
+        let of = |mono: bool| if mono { size - 0.5 * s } else { size };
+        let sizes: Vec<_> = runs
+            .iter()
+            .map(|(t, _, wt, mono)| match mono {
+                true => self.measure_mono(t, of(true), *wt),
+                false => self.measure(t, size, *wt),
+            })
+            .collect();
+        let tw: f32 =
+            sizes.iter().map(|m| m.0).sum::<f32>() + gap * (runs.len() as f32 - 1.0).max(0.0);
+        let th = sizes.iter().map(|m| m.1).fold(0.0, f32::max);
+        let (bw, bh) = (tw + pad * 2.0, th + 9.0 * s);
+        if bw > fit.0 || bh > fit.1 {
+            return;
+        }
+        self.panel(x, y, bw, bh, 7.0 * s, s);
+        let mut at = x + pad;
+        for ((t, rgb, wt, mono), m) in runs.iter().zip(&sizes) {
+            // Each run is centred on the chip, so two faces share a line.
+            let ty = y + (bh - m.1) / 2.0;
+            match mono {
+                true => self.mono(t, at, ty, of(true), *wt, *rgb),
+                false => self.text(t, at, ty, size, *wt, *rgb),
+            }
+            at += m.0 + gap;
+        }
+    }
+    unsafe fn highlight(&self, scene: &Scene, r: Rect, settled: bool, s: f32) {
+        if r.w() <= 0 || r.h() <= 0 {
+            return;
+        }
+        let (l, t) = (r.l as f32 - self.ox, r.t as f32 - self.oy);
+        let (rr, b) = (r.r as f32 - self.ox, r.b as f32 - self.oy);
+        // Targeting is live, so it takes violet: a faint wash, a rim inside
+        // the edge and a ring outside it.
+        self.b.SetColor(&hex(gfx::VIOLET, 0.07));
+        self.rt.FillRectangle(&rectf(l, t, rr, b), self.b);
+        self.b.SetColor(&hex(gfx::VIOLET, 0.28));
+        self.rt.DrawRectangle(
+            &rectf(l - 2.0, t - 2.0, rr + 2.0, b + 2.0),
+            self.b,
+            2.0,
+            None,
+        );
+        self.b.SetColor(&hex(gfx::VIOLET_2, 1.0));
+        self.rt.DrawRectangle(
+            &rectf(l + 1.0, t + 1.0, rr - 1.0, b - 1.0),
+            self.b,
+            2.0,
+            None,
+        );
+        if !settled {
+            return;
+        }
+        let name = match scene.target {
+            Some(Target::Window(i)) => short_title(&scene.wins[i].title),
+            Some(Target::Monitor(i)) => format!("Display {}", i + 1),
+            None => return,
+        };
+        let size = format!("{} × {}", r.w(), r.h());
+        self.badge(
+            &[(&name, gfx::TEXT, 600, false), (&size, gfx::DIM, 500, true)],
+            l + 12.0 * s,
+            t + 12.0 * s,
+            (rr - l - 24.0 * s, b - t - 24.0 * s),
+            s,
+        );
+    }
+    unsafe fn selection(&self, scene: &Scene, r: Rect, s: f32) {
+        let (l, t) = (r.l as f32 - self.ox, r.t as f32 - self.oy);
+        let (rr, b) = (r.r as f32 - self.ox, r.b as f32 - self.oy);
+        // A violet bloom falls away from the frame, over the veil only.
+        for (from, to, a) in [(1.0, 3.0, 0.24), (3.0, 6.0, 0.12), (6.0, 10.0, 0.05)] {
+            let (mid, wide) = ((from + to) / 2.0 * s, (to - from) * s);
+            self.b.SetColor(&hex(gfx::VIOLET, a));
+            self.rt.DrawRectangle(
+                &rectf(l - mid, t - mid, rr + mid, b + mid),
+                self.b,
+                wide,
+                None,
+            );
+        }
+        // The frame sits just outside the region so it never covers a pixel
+        // that will be taken.
+        self.b.SetColor(&hex(gfx::VIOLET_PALE, 0.9));
+        self.rt.DrawRectangle(
+            &rectf(l - 0.5, t - 0.5, rr + 0.5, b + 0.5),
+            self.b,
+            1.0,
+            None,
+        );
+        // Snapped edges light up for as long as they hold.
+        if let Mode::Drag { .. } = scene.mode {
+            self.b.SetColor(&hex(gfx::VIOLET_2, 1.0));
+            let (sx, sy) = (scene.cx as f32 - self.ox, scene.cy as f32 - self.oy);
+            if scene.snapped.0 {
+                self.rt.DrawLine(
+                    pt(sx - 0.5, t - 0.5),
+                    pt(sx - 0.5, b + 0.5),
+                    self.b,
+                    2.0,
+                    None,
+                );
+            }
+            if scene.snapped.1 {
+                self.rt.DrawLine(
+                    pt(l - 0.5, sy - 0.5),
+                    pt(rr + 0.5, sy - 0.5),
+                    self.b,
+                    2.0,
+                    None,
+                );
+            }
+        }
+        // Corner reticles, outside the frame: a white L over a dark one a
+        // pixel larger on its outer sides, so each holds on a white page.
+        let k = (14.0 * s).min((rr - l) / 2.0).min((b - t) / 2.0).max(3.0);
+        let th = (2.0 * s).round().max(2.0);
+        for (grow, rgb, a) in [(1.0, gfx::INK, 0.6), (0.0, 0xffffff, 0.97)] {
+            self.b.SetColor(&hex(rgb, a));
+            for (cx, cy, dx, dy) in [
+                (l, t, 1.0, 1.0),
+                (rr, t, -1.0, 1.0),
+                (l, b, 1.0, -1.0),
+                (rr, b, -1.0, -1.0),
+            ] {
+                let (x0, y0) = (cx - dx * (th + grow), cy - dy * (th + grow));
+                self.rt
+                    .FillRectangle(&norm(x0, y0, cx + dx * (k + grow), cy), self.b);
+                self.rt
+                    .FillRectangle(&norm(x0, y0, cx, cy + dy * (k + grow)), self.b);
+            }
+        }
+        // The size, live while it is drawn, in figures that hold still.
+        let size = 12.0 * s;
+        let (lw, lh) = self.dims(r.w(), r.h(), None, size, s);
+        let (bw, bh) = ((lw + 20.0 * s).ceil(), (lh + 9.0 * s).ceil());
+        if let Some((x, y)) = scene.pill(bw as i32, bh as i32) {
+            let (x, y) = (x as f32 - self.ox, y as f32 - self.oy);
+            self.panel(x, y, bw, bh, 7.0 * s, s);
+            self.dims(
+                r.w(),
+                r.h(),
+                Some((x + 10.0 * s, y + (bh - lh) / 2.0)),
+                size,
+                s,
+            );
+        }
+    }
+    unsafe fn bar(&self, scene: &Scene, bar: &Bar, s: f32) {
+        let f = |r: &Rect| {
+            (
+                r.l as f32 - self.ox,
+                r.t as f32 - self.oy,
+                r.r as f32 - self.ox,
+                r.b as f32 - self.oy,
+            )
+        };
+        let (l, t, r, b) = f(&bar.rect);
+        self.panel(l, t, r - l, b - t, 11.0 * s, s);
+        // A hairline between one group and the next.
+        for pair in bar.buttons.windows(2) {
+            if pair[1].0.opens_group() {
+                let x = ((pair[0].1.r + pair[1].1.l) as f32 / 2.0 - self.ox).floor() + 0.5;
+                self.b.SetColor(&hex(0xffffff, 0.12));
+                self.rt
+                    .DrawLine(pt(x, t + 11.0 * s), pt(x, b - 11.0 * s), self.b, 1.0, None);
+            }
+        }
+        let (size, small, round) = (12.5 * s, 10.5 * s, 7.0 * s);
+        for (act, rect) in &bar.buttons {
+            let (l, t, r, b) = f(rect);
+            let (hot, armed) = (scene.hot == Some(*act), scene.armed == Some(*act));
+            let primary = *act == Act::Copy;
+            // Copy is the pearl primary; the rest are quiet until pointed at.
+            let (fill, a) = match (primary, armed, hot) {
+                (true, true, _) => (0xd9d9de, 1.0),
+                (true, _, true) => (0xffffff, 1.0),
+                (true, ..) => (gfx::PEARL, 1.0),
+                (false, true, _) => (0xffffff, 0.17),
+                (false, _, true) => (0xffffff, 0.09),
+                (false, ..) => (0xffffff, 0.0),
+            };
+            if primary && !armed {
+                // The pearl key stands a pixel off the bar until it is held.
+                self.b.SetColor(&hex(0x000000, 0.5));
+                self.rt
+                    .FillRoundedRectangle(&rrect(l, t + s, r, b + s, round), self.b);
+            }
+            if a > 0.0 {
+                self.b.SetColor(&hex(fill, a));
+                self.rt
+                    .FillRoundedRectangle(&rrect(l, t, r, b, round), self.b);
+            }
+            if !primary && (hot || armed) {
+                self.b
+                    .SetColor(&hex(0xffffff, if armed { 0.16 } else { 0.11 }));
+                self.rt.DrawRoundedRectangle(
+                    &rrect(l + 0.5, t + 0.5, r - 0.5, b - 0.5, round),
+                    self.b,
+                    1.0,
+                    None,
+                );
+            }
+            let lit = hot || armed;
+            let (ink, key, cap, rim) = match (primary, *act) {
+                (true, _) => (gfx::INK, 0x45454d, (gfx::INK, 0.07), (gfx::INK, 0.17)),
+                (_, Act::Cancel) => (
+                    if lit { gfx::TEXT } else { gfx::DIM },
+                    if lit { 0xc9c9d0 } else { 0x92929b },
+                    (0xffffff, 0.05),
+                    (0xffffff, 0.12),
+                ),
+                _ => (
+                    gfx::TEXT,
+                    if lit { gfx::TEXT } else { 0xb7b7c0 },
+                    (0xffffff, if lit { 0.10 } else { 0.07 }),
+                    (0xffffff, if lit { 0.22 } else { 0.15 }),
+                ),
+            };
+            let (_, lh) = self.measure(act.label(), size, 600);
+            let y = t + (b - t - lh) / 2.0;
+            self.text(act.label(), l + 10.0 * s, y, size, 600, ink);
+            // Its key, in a cap: the same on every button, so the row of
+            // them reads as one line of shortcuts.
+            let (kw, kh) = self.measure(act.key(), small, 600);
+            let (cw, ch) = ((kw + 9.0 * s).max(18.0 * s).round(), (16.0 * s).round());
+            let cx = (r - 7.0 * s - cw).round();
+            let cy = (t + (b - t - ch) / 2.0).round();
+            self.b.SetColor(&hex(cap.0, cap.1));
+            self.rt
+                .FillRoundedRectangle(&rrect(cx, cy, cx + cw, cy + ch, 4.5 * s), self.b);
+            self.b.SetColor(&hex(rim.0, rim.1));
+            self.rt.DrawRoundedRectangle(
+                &rrect(cx + 0.5, cy + 0.5, cx + cw - 0.5, cy + ch - 0.5, 4.5 * s),
+                self.b,
+                1.0,
+                None,
+            );
+            self.text(
+                act.key(),
+                cx + (cw - kw) / 2.0,
+                cy + (ch - kh) / 2.0,
+                small,
+                600,
+                key,
+            );
+        }
+    }
+    /// What the keys and the mouse do, bottom-centre of the pointer's
+    /// monitor until the first drag.
+    unsafe fn hint(&self, scene: &Scene, m: &Monitor) {
+        let s = m.scale;
+        let items: &[(&str, &str)] = match scene.intent {
+            Intent::Capture => &[
+                ("Drag", "to select"),
+                ("Click", "a window"),
+                ("Esc", "to cancel"),
+            ],
+            Intent::Text => &[
+                ("Drag", "over text"),
+                ("Click", "a window"),
+                ("Esc", "to cancel"),
+            ],
+            Intent::Record => &[
+                ("Drag", "to record"),
+                ("Click", "a window"),
+                ("Esc", "to cancel"),
+            ],
+        };
+        let (size, pad, gap, keyp, kh) = (12.5 * s, 14.0 * s, 18.0 * s, 7.0 * s, 22.0 * s);
+        let parts: Vec<_> = items
+            .iter()
+            .map(|(k, t)| (self.measure(k, size, 600), self.measure(t, size, 500)))
+            .collect();
+        let total: f32 = parts
+            .iter()
+            .map(|(k, t)| k.0 + keyp * 2.0 + 6.0 * s + t.0)
+            .sum::<f32>()
+            + gap * (parts.len() as f32 - 1.0)
+            + pad * 2.0;
+        let h = 40.0 * s;
+        let x = (m.rect.l + m.rect.r) as f32 / 2.0 - self.ox - total / 2.0;
+        let y = m.rect.b as f32 - self.oy - 64.0 * s - h;
+        self.panel(x, y, total, h, 12.0 * s, s);
+        let mut at = x + pad;
+        let top = y + (h - kh) / 2.0;
+        for ((k, t), (km, tm)) in items.iter().zip(&parts) {
+            let kw = km.0 + keyp * 2.0;
+            self.b.SetColor(&hex(gfx::RAISED, 1.0));
+            self.rt
+                .FillRoundedRectangle(&rrect(at, top, at + kw, top + kh, 6.0 * s), self.b);
+            self.b.SetColor(&hex(0xffffff, 0.13));
+            self.rt.DrawRoundedRectangle(
+                &rrect(at + 0.5, top + 0.5, at + kw - 0.5, top + kh - 0.5, 6.0 * s),
+                self.b,
+                1.0,
+                None,
+            );
+            let ky = top + (kh - km.1) / 2.0;
+            self.text(k, at + keyp, ky, size, 600, gfx::TEXT);
+            let ty = y + (h - tm.1) / 2.0;
+            self.text(t, at + kw + 6.0 * s, ty, size, 500, gfx::DIM);
+            at += kw + 6.0 * s + tm.0 + gap;
+        }
+    }
+}
+
+fn norm(x0: f32, y0: f32, x1: f32, y1: f32) -> D2D_RECT_F {
+    rectf(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
+}
+
+/// Draws the scene over the frozen desktop. The caller begins and ends the
+/// draw. `now` of `None` draws everything settled.
+unsafe fn paint(
+    scene: &Scene,
+    g: &Gfx,
+    rt: &ID2D1RenderTarget,
+    b: &ID2D1SolidColorBrush,
+    bmp: &ID2D1Bitmap,
+    now: Option<Instant>,
+) {
+    let a = scene.area;
+    let p = Painter {
+        g,
+        rt,
+        b,
+        ox: a.l as f32,
+        oy: a.t as f32,
+    };
+    let (w, h) = (a.w() as f32, a.h() as f32);
+    rt.SetTransform(&gfx::identity());
+    rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    rt.DrawBitmap(
+        bmp,
+        Some(&rectf(0.0, 0.0, w, h)),
+        1.0,
+        D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+        None,
+    );
+    let sel = scene.selection();
+    let dragging = matches!(scene.mode, Mode::Drag { .. });
+    let focus = match sel {
+        Some(r) => r,
+        None if dragging => Rect {
+            l: scene.cx,
+            t: scene.cy,
+            r: scene.cx,
+            b: scene.cy,
+        },
+        None => scene.highlight(now),
+    };
+    let (fl, ft) = (focus.l as f32 - p.ox, focus.t as f32 - p.oy);
+    let (fr, fb) = (focus.r as f32 - p.ox, focus.b as f32 - p.oy);
+    // The veil: four bands around what is in focus, no geometry work.
+    b.SetColor(&hex(gfx::INK, 0.5));
+    rt.FillRectangle(&rectf(0.0, 0.0, w, ft.max(0.0)), b);
+    rt.FillRectangle(&rectf(0.0, fb.min(h), w, h), b);
+    rt.FillRectangle(&rectf(0.0, ft, fl.max(0.0), fb), b);
+    rt.FillRectangle(&rectf(fr.min(w), ft, w, fb), b);
+
+    let scale = |r: &Rect| scene.mon_of(r).map_or(1.0, |m| m.scale);
+    match sel {
+        Some(r) => p.selection(scene, r, scale(&r)),
+        None if dragging => {}
+        None => p.highlight(
+            scene,
+            focus,
+            now.is_none_or(|n| !scene.gliding(n)),
+            scale(&focus),
+        ),
+    }
+    let chosen = matches!(scene.mode, Mode::Chosen(_));
+    if let (Some(m), false) = (scene.mon(), chosen) {
+        // The crosshair: a hairline pair, light over dark, across the
+        // pointer's monitor, so it reads on white pages and black terminals.
+        let (px, py) = (scene.cx as f32 - p.ox, scene.cy as f32 - p.oy);
+        let (ml, mt) = (m.rect.l as f32 - p.ox, m.rect.t as f32 - p.oy);
+        let (mr, mb) = (m.rect.r as f32 - p.ox, m.rect.b as f32 - p.oy);
+        let alpha = if sel.is_some() { 0.16 } else { 0.30 };
+        let (gx, gy) = (px.floor() + 0.5, py.floor() + 0.5);
+        b.SetColor(&hex(0xffffff, alpha));
+        rt.DrawLine(pt(gx, mt), pt(gx, mb), b, 1.0, None);
+        rt.DrawLine(pt(ml, gy), pt(mr, gy), b, 1.0, None);
+        b.SetColor(&hex(0x000000, alpha * 0.7));
+        rt.DrawLine(pt(gx + 1.0, mt), pt(gx + 1.0, mb), b, 1.0, None);
+        rt.DrawLine(pt(ml, gy + 1.0), pt(mr, gy + 1.0), b, 1.0, None);
+        if !scene.dragged && !dragging {
+            p.hint(scene, m)
+        }
+        if scene.intent == Intent::Text {
+            let s = m.scale;
+            let runs = [
+                ("Capture text", gfx::TEXT, 600, false),
+                ("select the text to copy", gfx::DIM, 500, false),
+            ];
+            let wide: f32 = runs
+                .iter()
+                .map(|(t, _, wt, _)| p.measure(t, 12.5 * s, *wt).0)
+                .sum::<f32>()
+                + 32.0 * s;
+            p.badge(
+                &runs,
+                (ml + mr - wide) / 2.0,
+                mt + 24.0 * s,
+                (mr - ml, mb - mt),
+                s,
+            );
+        }
+    }
+    if let Some(bar) = scene.bar() {
+        let s = scale(&bar.rect);
+        let seated = scene.bar_in(now);
+        if seated >= 1.0 {
+            return p.bar(scene, &bar, s);
+        }
+        // Rising into place: the whole bar clears as one sheet, a few
+        // pixels under where it comes to rest.
+        let room = 32.0 * s;
+        let layer = D2D1_LAYER_PARAMETERS {
+            contentBounds: rectf(
+                bar.rect.l as f32 - p.ox - room,
+                bar.rect.t as f32 - p.oy - room,
+                bar.rect.r as f32 - p.ox + room,
+                bar.rect.b as f32 - p.oy + room,
+            ),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: gfx::identity(),
+            opacity: seated,
+            ..Default::default()
+        };
+        let mut lifted = gfx::identity();
+        lifted.M32 = (1.0 - seated) * 8.0 * s;
+        rt.PushLayer(&layer, None);
+        rt.SetTransform(&lifted);
+        p.bar(scene, &bar, s);
+        rt.SetTransform(&gfx::identity());
+        rt.PopLayer();
+    }
+}
+
+/// The scene drawn on the CPU over `frame`, which must be the scene's area:
+/// what the overlay shows, as a picture.
+pub fn still(scene: &Scene, frame: &Frame) -> Option<Image> {
+    still_at(scene, frame, None)
+}
+
+/// The same at a moment: `None` is everything settled.
+fn still_at(scene: &Scene, frame: &Frame, now: Option<Instant>) -> Option<Image> {
+    if frame.rect != scene.area {
+        return None;
+    }
+    let (w, h) = (frame.rect.w(), frame.rect.h());
+    let g = Gfx::new().ok()?;
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let mut out = None;
+        if let Ok(dib) = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(dc, dib.into());
+            let drawn = (|| -> windows::core::Result<()> {
+                let target = g.software()?;
+                target.BindDC(
+                    dc,
+                    &RECT {
+                        left: 0,
+                        top: 0,
+                        right: w,
+                        bottom: h,
+                    },
+                )?;
+                let rt: ID2D1RenderTarget = target.cast()?;
+                let bmp = rt.CreateBitmap(
+                    D2D_SIZE_U {
+                        width: w as u32,
+                        height: h as u32,
+                    },
+                    Some(frame.pixels.as_ptr() as _),
+                    w as u32 * 4,
+                    &D2D1_BITMAP_PROPERTIES {
+                        pixelFormat: D2D1_PIXEL_FORMAT {
+                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                        },
+                        dpiX: 96.0,
+                        dpiY: 96.0,
+                    },
+                )?;
+                let brush = rt.CreateSolidColorBrush(&hex(0, 1.0), None)?;
+                rt.BeginDraw();
+                paint(scene, &g, &rt, &brush, &bmp, now);
+                rt.EndDraw(None, None)
+            })();
+            if drawn.is_ok() && !bits.is_null() {
+                let mut pixels =
+                    std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize).to_vec();
+                super::frame::opaque(&mut pixels);
+                out = Some(Image {
+                    width: w as u32,
+                    height: h as u32,
+                    pixels,
+                });
+            }
+            SelectObject(dc, old);
+            let _ = DeleteObject(dib.into());
+        }
+        let _ = DeleteDC(dc);
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The window
+
+enum Source {
+    Gpu(Grab),
+    Cpu(Frame),
+}
+
+struct Overlay {
+    hwnd: HWND,
+    scene: Scene,
+    gfx: Gfx,
+    gpu: Gpu,
+    swap: IDXGISwapChain1,
+    bmp: ID2D1Bitmap,
+    brush: ID2D1SolidColorBrush,
+    source: Source,
+    prev_fg: HWND,
+    /// It took the keyboard, so losing it ends the capture.
+    active: bool,
+}
+impl Overlay {
+    /// Draws the scene as it is now, and answers the moment it drew: what
+    /// is still easing at that moment needs another frame.
+    fn paint(&self) -> Instant {
+        let now = Instant::now();
+        let Some(dc) = self.gpu.dc() else { return now };
+        let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else {
+            return now;
+        };
+        unsafe {
+            rt.BeginDraw();
+            paint(
+                &self.scene,
+                &self.gfx,
+                &rt,
+                &self.brush,
+                &self.bmp,
+                Some(now),
+            );
+            let _ = rt.EndDraw(None, None);
+        }
+        self.gpu.present(&self.swap);
+        now
+    }
+    fn invalidate(&self) {
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+}
+
+thread_local! {
+    static OV: RefCell<Option<Overlay>> = const { RefCell::new(None) };
+}
+
+pub fn is_open() -> bool {
+    OV.with(|o| o.try_borrow().map_or(true, |o| o.is_some()))
+}
+/// The overlay's window while it is open.
+pub fn hwnd() -> Option<HWND> {
+    OV.with(|o| o.try_borrow().ok()?.as_ref().map(|o| o.hwnd))
+}
+/// The scene's mode while the overlay is open.
+pub fn mode() -> Option<Mode> {
+    OV.with(|o| o.try_borrow().ok()?.as_ref().map(|o| o.scene.mode))
+}
+/// Where the action bar's buttons are, while a region is chosen.
+pub fn bar() -> Option<Bar> {
+    OV.with(|o| o.try_borrow().ok()?.as_ref().and_then(|o| o.scene.bar()))
+}
+
+pub struct Opts {
+    pub intent: Intent,
+    /// Take the keyboard. Off, the overlay shows without activating and
+    /// answers only what is sent to its window.
+    pub activate: bool,
+}
+
+/// How an overlay came up: what took the frame, and how long each part was.
+#[derive(Clone, Copy, Debug)]
+pub struct Opened {
+    pub via: Via,
+    pub warp: bool,
+    pub area: Rect,
+    pub device_ms: f64,
+    pub grab_ms: f64,
+    pub shown_ms: f64,
+}
+
+/// Freezes every monitor and opens the overlay over them. How it ends
+/// arrives as an `Event`.
+pub fn open(o: Opts) -> Result<Opened, String> {
+    if is_open() {
+        return Err("A capture is already open.".into());
+    }
+    let t0 = Instant::now();
+    let mons = super::frame::monitors();
+    if mons.is_empty() {
+        return Err("No display to capture.".into());
+    }
+    let text = |e: windows::core::Error| format!("The capture could not start ({})", e.message());
+    let gfx = Gfx::new().map_err(text)?;
+    let gpu = Gpu::new(Some(&gfx.d2d)).map_err(text)?;
+    let device_ms = ms(t0);
+    let built = unsafe { build(&o, mons, &gpu, t0) };
+    let (mut ov, mut opened) = match built {
+        Ok((parts, opened)) => (
+            Overlay {
+                hwnd: parts.hwnd,
+                scene: parts.scene,
+                gfx,
+                gpu,
+                swap: parts.swap,
+                bmp: parts.bmp,
+                brush: parts.brush,
+                source: parts.source,
+                prev_fg: parts.prev_fg,
+                active: false,
+            },
+            opened,
+        ),
+        Err(e) => {
+            gpu.release();
+            return Err(e);
+        }
+    };
+    opened.device_ms = device_ms;
+    unsafe {
+        // Shown while still cloaked, drawn, then uncloaked: the first frame
+        // anyone sees is the finished one.
+        let hwnd = ov.hwnd;
+        let _ = ShowWindow(
+            hwnd,
+            if o.activate {
+                SW_SHOW
+            } else {
+                SW_SHOWNOACTIVATE
+            },
+        );
+        ov.paint();
+        let off: BOOL = false.into();
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &off as *const _ as _, 4);
+        opened.shown_ms = ms(t0);
+        ov.active = o.activate;
+        OV.with(|slot| *slot.borrow_mut() = Some(ov));
+        if o.activate {
+            force_foreground(hwnd)
+        }
+    }
+    Ok(opened)
+}
+
+fn ms(t0: Instant) -> f64 {
+    t0.elapsed().as_secs_f64() * 1000.0
+}
+
+struct Parts {
+    hwnd: HWND,
+    scene: Scene,
+    swap: IDXGISwapChain1,
+    bmp: ID2D1Bitmap,
+    brush: ID2D1SolidColorBrush,
+    source: Source,
+    prev_fg: HWND,
+}
+
+unsafe fn build(
+    o: &Opts,
+    mons: Vec<Monitor>,
+    gpu: &Gpu,
+    t0: Instant,
+) -> Result<(Parts, Opened), String> {
+    let area = bounds(&mons);
+    let before = Instant::now();
+    // The captured texture stays on the GPU and is drawn as it is; only the
+    // region that is chosen is ever read back.
+    let (source, via) = match gpu.grab(&mons) {
+        Ok(g) => (Source::Gpu(g), Via::Capture),
+        Err(_) => match super::frame::bitblt(area) {
+            Some(f) => (Source::Cpu(f), Via::BitBlt),
+            None => return Err("The screen could not be read.".into()),
+        },
+    };
+    let grab_ms = ms(before);
+    let wins = super::frame::windows();
+    let prev_fg = GetForegroundWindow();
+    let hinst = GetModuleHandleW(None).map_err(|e| e.message())?;
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(wndproc),
+        hInstance: hinst.into(),
+        hCursor: LoadCursorW(None, IDC_CROSS).unwrap_or_default(),
+        lpszClassName: CLASS,
+        ..Default::default()
+    };
+    // Registering twice fails harmlessly: the class is already there.
+    RegisterClassExW(&wc);
+    let hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        CLASS,
+        w!("Sable capture"),
+        WS_POPUP,
+        area.l,
+        area.t,
+        area.w(),
+        area.h(),
+        None,
+        None,
+        Some(hinst.into()),
+        None,
+    )
+    .map_err(|e| e.message())?;
+    // Cloaked until the first frame is drawn, so it never flashes empty, and
+    // no opening animation: the frozen desktop must appear in place.
+    let on: BOOL = true.into();
+    let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &on as *const _ as _, 4);
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_TRANSITIONS_FORCEDISABLED,
+        &on as *const _ as _,
+        4,
+    );
+    let surface = (|| -> windows::core::Result<_> {
+        let swap = gpu.surface(hwnd, area.w() as u32, area.h() as u32)?;
+        let bmp = match &source {
+            Source::Gpu(g) => gpu.bitmap(g)?,
+            Source::Cpu(f) => gpu.upload(area.w() as u32, area.h() as u32, &f.pixels)?,
+        };
+        let dc = gpu.dc().ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        let brush = dc.CreateSolidColorBrush(&hex(0, 1.0), None)?;
+        Ok((swap, bmp, brush))
+    })();
+    let (swap, bmp, brush) = match surface {
+        Ok(v) => v,
+        Err(e) => {
+            if let Some(dc) = gpu.dc() {
+                dc.SetTarget(None)
+            }
+            let _ = DestroyWindow(hwnd);
+            return Err(e.message());
+        }
+    };
+    let mut p = POINT::default();
+    let _ = GetCursorPos(&mut p);
+    let warp = gpu.warp;
+    let mut scene = Scene::new(mons, wins, o.intent, p.x, p.y);
+    scene.reduce = crate::reduced();
+    Ok((
+        Parts {
+            hwnd,
+            scene,
+            swap,
+            bmp,
+            brush,
+            source,
+            prev_fg,
+        },
+        Opened {
+            via,
+            warp,
+            area,
+            device_ms: 0.0,
+            grab_ms,
+            shown_ms: ms(t0),
+        },
+    ))
+}
+
+/// SetForegroundWindow can be refused when the request does not come
+/// straight from input; the shortcut gives this process the right, and a
+/// no-op Alt tap covers a click on the Dock.
+unsafe fn force_foreground(hwnd: HWND) {
+    if !SetForegroundWindow(hwnd).as_bool() {
+        let key = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_MENU,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        SendInput(
+            &[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)],
+            size_of::<INPUT>() as i32,
+        );
+        let _ = SetForegroundWindow(hwnd);
+    }
+    let _ = SetFocus(Some(hwnd));
+}
+
+/// Closes the overlay with nothing taken.
+pub fn cancel() {
+    finish(None)
+}
+
+fn finish(result: Option<(Rect, Act)>) {
+    let Some(ov) = OV.with(|o| o.try_borrow_mut().ok().and_then(|mut o| o.take())) else {
+        return;
+    };
+    let Overlay {
+        hwnd,
+        scene,
+        gfx,
+        gpu,
+        swap,
+        bmp,
+        brush,
+        source,
+        prev_fg,
+        active,
+    } = ov;
+    let shot = result.and_then(|(rect, act)| {
+        let image = match &source {
+            Source::Gpu(g) => gpu.read(g, rect).ok(),
+            Source::Cpu(f) => f.crop(rect),
+        }?;
+        Some(Event::Shot { image, rect, act })
+    });
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        let _ = DestroyWindow(hwnd);
+        // Hand the keyboard back to whatever was being worked in.
+        if active && !prev_fg.is_invalid() {
+            let _ = SetForegroundWindow(prev_fg);
+        }
+    }
+    // Everything made from the device goes first; then the device itself,
+    // now, with nothing keeping it warm.
+    drop((brush, bmp, swap, source, scene));
+    gpu.release();
+    drop(gfx);
+    emit(shot.unwrap_or(Event::Cancelled));
+}
+
+fn point(l: LPARAM) -> (i32, i32) {
+    (
+        (l.0 & 0xffff) as i16 as i32,
+        ((l.0 >> 16) & 0xffff) as i16 as i32,
+    )
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let step = OV.with(|o| {
+        // A call made while handling a message (ReleaseCapture, ShowWindow)
+        // can send another straight back; that one takes the default.
+        let Ok(mut slot) = o.try_borrow_mut() else {
+            return None;
+        };
+        let ov = slot.as_mut().filter(|ov| ov.hwnd == hwnd)?;
+        let (ox, oy) = (ov.scene.area.l, ov.scene.area.t);
+        let mods = Mods {
+            shift: GetKeyState(VK_SHIFT.0 as i32) < 0,
+            alt: GetKeyState(VK_MENU.0 as i32) < 0,
+        };
+        let step = match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                BeginPaint(hwnd, &mut ps);
+                let drawn = ov.paint();
+                let _ = EndPaint(hwnd, &ps);
+                // Judged at the moment it drew, so the last frame of an
+                // ease is always the settled one.
+                if ov.scene.gliding(drawn) || ov.scene.rising(drawn) {
+                    ov.invalidate()
+                }
+                Step::Nothing
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = point(lp);
+                ov.scene.moved(x + ox, y + oy, mods)
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = point(lp);
+                SetCapture(hwnd);
+                ov.scene.down(x + ox, y + oy)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = point(lp);
+                let _ = ReleaseCapture();
+                ov.scene.up(x + ox, y + oy)
+            }
+            WM_RBUTTONDOWN => {
+                let _ = ReleaseCapture();
+                ov.scene.right()
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
+                let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+                let vk = wp.0 as u16;
+                if down || vk == VK_SHIFT.0 {
+                    ov.scene.key(vk, mods)
+                } else {
+                    Step::Nothing
+                }
+            }
+            // Alt+Tab or a click elsewhere ends the capture.
+            WM_ACTIVATE if ov.active && (wp.0 & 0xffff) as u32 == WA_INACTIVE => Step::Cancel,
+            WM_SETCURSOR => {
+                let over_bar = ov.scene.hot.is_some();
+                SetCursor(LoadCursorW(None, if over_bar { IDC_ARROW } else { IDC_CROSS }).ok());
+                return Some((Step::Nothing, 1));
+            }
+            WM_ERASEBKGND => return Some((Step::Nothing, 1)),
+            _ => return None,
+        };
+        if step == Step::Redraw {
+            ov.invalidate()
+        }
+        Some((step, 0))
+    });
+    match step {
+        Some((Step::Done(r, act), _)) => {
+            finish(Some((r, act)));
+            LRESULT(0)
+        }
+        Some((Step::Cancel, _)) => {
+            finish(None);
+            LRESULT(0)
+        }
+        Some((_, code)) => LRESULT(code),
+        None => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mon(l: i32, r: i32, scale: f32) -> Monitor {
+        Monitor {
+            rect: Rect {
+                l,
+                t: 0,
+                r,
+                b: 1440,
+            },
+            work: Rect {
+                l,
+                t: 0,
+                r,
+                b: 1392,
+            },
+            scale,
+            hmon: 0,
+        }
+    }
+    fn win(l: i32, t: i32, r: i32, b: i32, title: &str) -> Win {
+        Win {
+            rect: Rect { l, t, r, b },
+            title: title.into(),
+        }
+    }
+    fn scene(intent: Intent) -> Scene {
+        Scene::new(
+            vec![mon(0, 2560, 1.0), mon(2560, 5120, 1.0)],
+            vec![
+                win(300, 200, 1100, 800, "Front"),
+                win(200, 100, 1500, 900, "Behind"),
+            ],
+            intent,
+            50,
+            50,
+        )
+    }
+    const NONE: Mods = Mods {
+        shift: false,
+        alt: false,
+    };
+
+    /// The overlay covers both displays, and what is under the pointer is
+    /// what a click takes: the front window, then the one behind, then the
+    /// display.
+    #[test]
+    fn targets_follow_the_pointer_across_displays() {
+        let mut s = scene(Intent::Capture);
+        assert_eq!(
+            s.area,
+            Rect {
+                l: 0,
+                t: 0,
+                r: 5120,
+                b: 1440
+            }
+        );
+        assert_eq!(s.highlight(None), s.mons[0].rect);
+        assert_eq!(s.moved(400, 300, NONE), Step::Redraw);
+        assert_eq!(s.highlight(None), s.wins[0].rect);
+        assert!(s.gliding(Instant::now()));
+        s.moved(250, 150, NONE);
+        assert_eq!(s.highlight(None), s.wins[1].rect);
+        s.moved(4000, 700, NONE);
+        assert_eq!(s.highlight(None), s.mons[1].rect);
+        // Across the bezel the highlight jumps: nothing streaks.
+        assert!(!s.gliding(Instant::now()));
+        assert_eq!(s.moved(4000, 700, NONE), Step::Nothing);
+        // A click takes the target and offers the bar.
+        s.moved(400, 300, NONE);
+        s.down(400, 300);
+        assert_eq!(s.up(400, 300), Step::Redraw);
+        assert_eq!(s.mode(), Mode::Chosen(s.wins[0].rect));
+    }
+
+    /// A drag draws a region across the seam between displays, the bar
+    /// offers every action, and each is reached by click and by key.
+    #[test]
+    fn a_region_across_the_seam_offers_the_bar() {
+        let mut s = scene(Intent::Capture);
+        s.down(2400, 400);
+        // Under the threshold nothing is drawn yet.
+        assert_eq!(s.moved(2403, 402, NONE), Step::Redraw);
+        assert_eq!(s.selection(), None);
+        let free = Mods {
+            shift: false,
+            alt: true,
+        };
+        s.moved(2700, 620, free);
+        let want = Rect {
+            l: 2400,
+            t: 400,
+            r: 2700,
+            b: 620,
+        };
+        assert_eq!(s.selection(), Some(want));
+        assert_eq!(s.up(2700, 620), Step::Redraw);
+        assert_eq!(s.mode(), Mode::Chosen(want));
+        let bar = s.bar().unwrap();
+        assert_eq!(bar.buttons.map(|b| b.0), Act::ALL);
+        // Whole on one display, below the region, buttons in order and
+        // apart from each other.
+        let m = s.mon_of(&want).unwrap().rect;
+        assert_eq!(bar.rect.intersect(&m), Some(bar.rect));
+        assert!(bar.rect.t >= want.b);
+        for pair in bar.buttons.windows(2) {
+            assert!(pair[0].1.r <= pair[1].1.l)
+        }
+        for (act, r) in bar.buttons {
+            assert_eq!(bar.rect.intersect(&r), Some(r));
+            let (x, y) = r.center();
+            assert_eq!(s.act_at(x, y), Some(act));
+            // Pointing lights the button; pressing and releasing on it acts.
+            s.moved(x, y, NONE);
+            assert_eq!(s.hot(), Some(act));
+            assert_eq!(s.down(x, y), Step::Redraw);
+            let step = s.up(x, y);
+            match act {
+                Act::Cancel => assert_eq!(step, Step::Cancel),
+                a => assert_eq!(step, Step::Done(want, a)),
+            }
+        }
+        // Released off the button, nothing happens.
+        let (x, y) = bar.buttons[0].1.center();
+        s.down(x, y);
+        assert_eq!(s.up(x, y - 200), Step::Redraw);
+        assert_eq!(s.mode(), Mode::Chosen(want));
+        for (vk, act) in [
+            ('C', Act::Copy),
+            ('S', Act::Shelf),
+            ('A', Act::Annotate),
+            ('R', Act::Record),
+            ('T', Act::Ocr),
+            ('O', Act::Ocr),
+            ('P', Act::Pin),
+        ] {
+            assert_eq!(s.key(vk as u16, NONE), Step::Done(want, act))
+        }
+        assert_eq!(s.key(VK_RETURN.0, NONE), Step::Done(want, Act::Copy));
+        assert_eq!(s.key('X' as u16, NONE), Step::Nothing);
+        assert_eq!(s.key(VK_ESCAPE.0, NONE), Step::Cancel);
+        // A press off the bar starts a new region; a right click drops it.
+        s.down(100, 1000);
+        assert_eq!(s.mode(), Mode::Pressed { x: 100, y: 1000 });
+        assert_eq!(s.right(), Step::Redraw);
+        assert_eq!(s.mode(), Mode::Hover);
+        assert_eq!(s.right(), Step::Cancel);
+    }
+
+    /// The bar and the size pill stay whole on the display wherever the
+    /// region is, and never sit on each other.
+    #[test]
+    fn bar_and_pill_stay_on_the_display() {
+        for scale in [1.0, 1.5] {
+            for sel in [
+                Rect {
+                    l: 0,
+                    t: 0,
+                    r: 5,
+                    b: 5,
+                },
+                Rect {
+                    l: 2400,
+                    t: 1300,
+                    r: 2560,
+                    b: 1440,
+                },
+                Rect {
+                    l: 0,
+                    t: 0,
+                    r: 2560,
+                    b: 1440,
+                },
+                Rect {
+                    l: 900,
+                    t: 20,
+                    r: 1300,
+                    b: 1430,
+                },
+                Rect {
+                    l: 2500,
+                    t: 600,
+                    r: 2560,
+                    b: 640,
+                },
+            ] {
+                let mut s = Scene::new(vec![mon(0, 2560, scale)], vec![], Intent::Capture, 10, 10);
+                s.mode = Mode::Chosen(sel);
+                let m = s.mons[0].rect;
+                let bar = s.bar().unwrap();
+                assert_eq!(bar.rect.intersect(&m), Some(bar.rect), "{sel:?}");
+                assert_eq!(bar.rect.h(), (40.0 * scale) as i32);
+                let (w, h) = ((90.0 * scale) as i32, (26.0 * scale) as i32);
+                let (x, y) = s.pill(w, h).unwrap();
+                let pill = Rect {
+                    l: x,
+                    t: y,
+                    r: x + w,
+                    b: y + h,
+                };
+                assert_eq!(pill.intersect(&m), Some(pill), "{sel:?}");
+                assert_eq!(pill.intersect(&bar.rect), None, "{sel:?} at {scale}");
+            }
+        }
+        // Nothing chosen, no bar.
+        assert!(scene(Intent::Capture).bar().is_none());
+    }
+
+    /// Edges stick to windows and displays, Alt lets go, Shift squares.
+    #[test]
+    fn snapping_and_squares() {
+        let mut s = scene(Intent::Capture);
+        s.down(600, 400);
+        s.moved(1097, 796, NONE);
+        assert_eq!(
+            s.selection(),
+            Some(Rect {
+                l: 600,
+                t: 400,
+                r: 1100,
+                b: 800
+            })
+        );
+        assert_eq!(s.snapped, (true, true));
+        s.moved(
+            1097,
+            796,
+            Mods {
+                shift: false,
+                alt: true,
+            },
+        );
+        assert_eq!(
+            s.selection(),
+            Some(Rect {
+                l: 600,
+                t: 400,
+                r: 1097,
+                b: 796
+            })
+        );
+        let shift = Mods {
+            shift: true,
+            alt: true,
+        };
+        s.moved(900, 500, shift);
+        assert_eq!(
+            s.selection(),
+            Some(Rect {
+                l: 600,
+                t: 400,
+                r: 900,
+                b: 700
+            })
+        );
+        // Letting Shift go while still dragging redraws the free shape.
+        assert_eq!(
+            s.key(
+                VK_SHIFT.0,
+                Mods {
+                    shift: false,
+                    alt: true
+                }
+            ),
+            Step::Redraw
+        );
+        // A sliver is not a region.
+        s.moved(
+            601,
+            420,
+            Mods {
+                shift: false,
+                alt: true,
+            },
+        );
+        assert_eq!(s.up(601, 420), Step::Redraw);
+        assert_eq!(s.mode(), Mode::Hover);
+    }
+
+    /// Opened for text, a selection is read at once: no bar, one step.
+    #[test]
+    fn text_capture_is_instant() {
+        let mut s = scene(Intent::Text);
+        s.down(2400, 400);
+        s.moved(
+            2700,
+            620,
+            Mods {
+                shift: false,
+                alt: true,
+            },
+        );
+        let want = Rect {
+            l: 2400,
+            t: 400,
+            r: 2700,
+            b: 620,
+        };
+        assert_eq!(s.up(2700, 620), Step::Done(want, Act::Ocr));
+        let mut s = scene(Intent::Text);
+        s.moved(400, 300, NONE);
+        assert_eq!(
+            s.key(VK_RETURN.0, NONE),
+            Step::Done(s.wins[0].rect, Act::Ocr)
+        );
+    }
+
+    /// The still shows the veil, the untouched region and the bar.
+    #[test]
+    fn still_draws_veil_selection_and_bar() {
+        let _gui = crate::GUI.lock().unwrap_or_else(|e| e.into_inner());
+        let m = Monitor {
+            rect: Rect {
+                l: 0,
+                t: 0,
+                r: 640,
+                b: 400,
+            },
+            work: Rect {
+                l: 0,
+                t: 0,
+                r: 640,
+                b: 400,
+            },
+            scale: 1.0,
+            hmon: 0,
+        };
+        let frame = Frame::new(m.rect, vec![200; 640 * 400 * 4]).unwrap();
+        let mut s = Scene::new(vec![m], vec![], Intent::Capture, 10, 10);
+        let sel = Rect {
+            l: 100,
+            t: 60,
+            r: 400,
+            b: 220,
+        };
+        s.mode = Mode::Chosen(sel);
+        let img = still(&s, &frame).expect("Direct2D draws on the CPU");
+        assert_eq!((img.width, img.height), (640, 400));
+        let at = |x: usize, y: usize| img.pixels[(y * 640 + x) * 4];
+        // Inside the region the desktop is untouched; outside it is veiled.
+        assert_eq!(at(250, 140), 200);
+        assert!(at(600, 380) < 120, "{}", at(600, 380));
+        // The bar's Copy button is pearl.
+        let (x, y) = s.bar().unwrap().buttons[0].1.center();
+        assert!(at(x as usize + 20, y as usize + 8) > 225);
+        // A frame that is not the scene's area is refused.
+        let other = Frame::new(
+            Rect {
+                l: 0,
+                t: 0,
+                r: 2,
+                b: 2,
+            },
+            vec![0; 16],
+        )
+        .unwrap();
+        assert!(still(&s, &other).is_none());
+    }
+
+    /// The bar rises as one clearing sheet: part-way it is see-through,
+    /// hits land where it comes to rest from the first frame, the ease ends,
+    /// and Reduced motion seats the bar and the highlight at once.
+    #[test]
+    fn the_bar_rises_then_rests() {
+        let _gui = crate::GUI.lock().unwrap_or_else(|e| e.into_inner());
+        let area = Rect {
+            l: 0,
+            t: 0,
+            r: 640,
+            b: 400,
+        };
+        let m = Monitor {
+            rect: area,
+            work: area,
+            scale: 1.0,
+            hmon: 0,
+        };
+        let free = Mods {
+            shift: false,
+            alt: true,
+        };
+        let frame = Frame::new(area, vec![200; 640 * 400 * 4]).unwrap();
+        let mut s = Scene::new(vec![m.clone()], vec![], Intent::Capture, 10, 10);
+        assert_eq!(s.bar_in(Some(Instant::now())), 1.0);
+        s.down(100, 60);
+        s.moved(400, 220, free);
+        assert_eq!(s.up(400, 220), Step::Redraw);
+        let t0 = s.bar_t0.expect("a chosen region starts the bar rising");
+        assert!(s.rising(t0) && !s.rising(t0 + RISE));
+        assert_eq!(s.bar_in(Some(t0)), 0.0);
+        assert_eq!(s.bar_in(Some(t0 + RISE)), 1.0);
+        assert_eq!(s.bar_in(None), 1.0);
+        // Clicks land on the settled bar while it is still rising.
+        let copy = s.bar().unwrap().buttons[0].1;
+        let (x, y) = (copy.l as usize + 4, copy.center().1 as usize);
+        assert_eq!(s.act_at(copy.l + 4, copy.center().1), Some(Act::Copy));
+        let at = |img: &Image| img.pixels[(y * 640 + x) * 4];
+        let rest = still(&s, &frame).unwrap();
+        let part = still_at(&s, &frame, Some(t0 + RISE / 4)).expect("a layer draws on the CPU");
+        let done = still_at(&s, &frame, Some(t0 + RISE)).unwrap();
+        // Pearl at rest; between the veil and pearl on the way.
+        assert!(at(&rest) > 225, "{}", at(&rest));
+        assert!(at(&part) > 130 && at(&part) < 220, "{}", at(&part));
+        assert_eq!(done.pixels, rest.pixels);
+        // Leaving the selection drops the ease with it.
+        assert_eq!(s.right(), Step::Redraw);
+        assert!(!s.rising(t0));
+
+        let mut calm = Scene::new(
+            vec![m],
+            vec![win(50, 50, 300, 300, "Front")],
+            Intent::Capture,
+            10,
+            10,
+        );
+        calm.reduce = true;
+        calm.moved(100, 100, NONE);
+        assert!(!calm.gliding(Instant::now()));
+        calm.down(100, 60);
+        calm.moved(400, 220, free);
+        assert_eq!(calm.up(400, 220), Step::Redraw);
+        let now = Instant::now();
+        assert!(calm.bar_t0.is_none() && !calm.rising(now));
+        assert_eq!(calm.bar_in(Some(now)), 1.0);
+    }
+}
