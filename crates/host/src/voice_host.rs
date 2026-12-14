@@ -221,6 +221,7 @@ impl App {
     }
 
     fn clear_active_voice_notch(&mut self) {
+        self.reply_until = None;
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
                 island.spectrum = None;
@@ -241,6 +242,20 @@ impl App {
     /// Poll hold-to-talk key release (ONLY while recording with `voice_hold` set)
     /// and drain pipeline events into Notch state, Shelf store, and gated insert.
     pub fn voice_tick(&mut self, t: f64) {
+        if self.reply_until.is_some_and(|until| t >= until) {
+            self.reply_until = None;
+            if self.listener().is_some_and(|s| {
+                self.screens[s]
+                    .island()
+                    .live_preview
+                    .as_ref()
+                    .is_some_and(|lp| lp.label == "Assistant reply")
+                    && !self.screens[s].island().recording
+            }) {
+                self.clear_active_voice_notch();
+                self.notice("Saved answer to Shelf");
+            }
+        }
         if let Some((vk, down_at)) = self.voice_hold {
             if !self.voice_engine.is_recording() {
                 self.voice_hold = None;
@@ -261,6 +276,7 @@ impl App {
             match ev {
                 VoiceEvent::Phase(phase) => match phase {
                     Phase::Listening => {
+                        self.reply_until = None;
                         self.aim_notch();
                         self.voice_start = now();
                         let island = self.island_mut();
@@ -292,7 +308,9 @@ impl App {
                         self.island_state(State::Active);
                     }
                     Phase::Idle => {
-                        self.clear_active_voice_notch();
+                        if self.reply_until.is_none() {
+                            self.clear_active_voice_notch();
+                        }
                     }
                 },
                 VoiceEvent::LivePreview {
@@ -341,8 +359,21 @@ impl App {
                     }
                     self.bar.shelf.copied = Some(shelf::Copied::Text(answer));
                     if !self.bar.prefs.voice_speak_replies {
-                        self.clear_active_voice_notch();
-                        self.notice("Saved answer to Shelf");
+                        // The pipeline can emit the reply and Idle in the same drain.
+                        // Keep the final strip through its single caustic sweep.
+                        if self.bar.prefs.voice_live_preview
+                            && self
+                                .island()
+                                .live_preview
+                                .as_ref()
+                                .is_some_and(|lp| lp.label == "Assistant reply")
+                        {
+                            self.island_mut().mood = avatar::Mood::Idle;
+                            self.reply_until = Some(t + 1.55);
+                        } else {
+                            self.clear_active_voice_notch();
+                            self.notice("Saved answer to Shelf");
+                        }
                     }
                 }
                 VoiceEvent::Notice(msg) | VoiceEvent::Error(msg) => {

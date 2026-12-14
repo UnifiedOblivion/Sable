@@ -62,6 +62,87 @@ impl Screens {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum NotchTrigger {
+    #[default]
+    HoverAndClick,
+    ClickOnly,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum HoverOpenDelay {
+    #[default]
+    Natural,
+    Instant,
+    Deliberate,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum NotchScale {
+    #[default]
+    Balanced,
+    Compact,
+    Expansive,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DefaultNotchTab {
+    #[default]
+    Controls,
+    Shelf,
+    RememberLast,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum AnimationSpeed {
+    #[default]
+    Balanced,
+    Snappy,
+    Fluid,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum LauncherDensity {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+fn enabled() -> bool {
+    true
+}
+impl NotchTrigger {
+    pub fn hover_delay(self, delay: HoverOpenDelay) -> Option<f64> {
+        (self == Self::HoverAndClick).then_some(match delay {
+            HoverOpenDelay::Instant => 0.06,
+            HoverOpenDelay::Natural => 0.22,
+            HoverOpenDelay::Deliberate => 0.42,
+        })
+    }
+}
+impl NotchScale {
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::Compact => 0.9,
+            Self::Balanced => 1.,
+            Self::Expansive => 1.12,
+        }
+    }
+}
+impl DefaultNotchTab {
+    pub fn resolve(self, last: usize) -> usize {
+        match self {
+            Self::Controls => 2,
+            Self::Shelf => 1,
+            Self::RememberLast => last,
+        }
+    }
+}
+impl AnimationSpeed {
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::Snappy => 1.4,
+            Self::Balanced => 1.,
+            Self::Fluid => 0.72,
+        }
+    }
+}
+
 /// The six materials. Three are opaque and three are liquid glass, drawn
 /// as a tinted, lit sheet over the compositor's live blur.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -362,6 +443,22 @@ pub struct Preferences {
     pub accent: Accent,
     pub fades: bool,
     pub notch_peek: bool,
+    #[serde(default = "enabled")]
+    pub now_playing_side_ears: bool,
+    #[serde(default)]
+    pub notch_trigger: NotchTrigger,
+    #[serde(default)]
+    pub hover_open_delay: HoverOpenDelay,
+    #[serde(default)]
+    pub notch_scale: NotchScale,
+    #[serde(default)]
+    pub default_expanded_tab: DefaultNotchTab,
+    #[serde(default = "enabled")]
+    pub icon_micro_animations: bool,
+    #[serde(default)]
+    pub animation_speed: AnimationSpeed,
+    #[serde(default)]
+    pub launcher_density: LauncherDensity,
     pub reduced_motion: bool,
     pub dock_shape: DockShape,
     pub bottom_offset: f32,
@@ -432,6 +529,14 @@ impl Default for Preferences {
             accent: Accent::default(),
             fades: true,
             notch_peek: true,
+            now_playing_side_ears: true,
+            notch_trigger: NotchTrigger::default(),
+            hover_open_delay: HoverOpenDelay::default(),
+            notch_scale: NotchScale::default(),
+            default_expanded_tab: DefaultNotchTab::default(),
+            icon_micro_animations: true,
+            animation_speed: AnimationSpeed::default(),
+            launcher_density: LauncherDensity::default(),
             reduced_motion: false,
             dock_shape: DockShape::default(),
             bottom_offset: 4.,
@@ -711,6 +816,14 @@ mod tests {
             .normalized(),
             fades: false,
             notch_peek: false,
+            now_playing_side_ears: false,
+            notch_trigger: NotchTrigger::ClickOnly,
+            hover_open_delay: HoverOpenDelay::Deliberate,
+            notch_scale: NotchScale::Expansive,
+            default_expanded_tab: DefaultNotchTab::RememberLast,
+            icon_micro_animations: false,
+            animation_speed: AnimationSpeed::Fluid,
+            launcher_density: LauncherDensity::Compact,
             reduced_motion: true,
             dock_shape: DockShape::Pill,
             bottom_offset: 0.,
@@ -877,6 +990,22 @@ mod tests {
     /// A state file from before this build keeps every value it holds and
     /// takes the defaults for the rest.
     #[test]
+    fn notch_open_choices() {
+        use HoverOpenDelay::*;
+        for (delay, seconds) in [(Instant, 0.06), (Natural, 0.22), (Deliberate, 0.42)] {
+            assert_eq!(
+                NotchTrigger::HoverAndClick.hover_delay(delay),
+                Some(seconds)
+            );
+            assert_eq!(NotchTrigger::ClickOnly.hover_delay(delay), None);
+        }
+        for last in 0..3 {
+            assert_eq!(DefaultNotchTab::Controls.resolve(last), 2);
+            assert_eq!(DefaultNotchTab::Shelf.resolve(last), 1);
+            assert_eq!(DefaultNotchTab::RememberLast.resolve(last), last);
+        }
+    }
+    #[test]
     fn earlier_state_files_load() {
         let old = Preferences::restore(
             br#"{"material":"Win11Acrylic","hue":"Amber","fades":false,"dock_shape":"Pill",
@@ -890,6 +1019,14 @@ mod tests {
         assert_eq!(old.launch_bounce, LaunchBounce::Off);
         assert_eq!(old.dock_icon_size, DockIconSize::Large);
         assert_eq!(old.notch_style, NotchStyle::FloatingPill);
+        assert!(old.now_playing_side_ears);
+        assert_eq!(old.notch_trigger, NotchTrigger::default());
+        assert_eq!(old.hover_open_delay, HoverOpenDelay::default());
+        assert_eq!(old.notch_scale, NotchScale::default());
+        assert_eq!(old.default_expanded_tab, DefaultNotchTab::default());
+        assert!(old.icon_micro_animations);
+        assert_eq!(old.animation_speed, AnimationSpeed::default());
+        assert_eq!(old.launcher_density, LauncherDensity::default());
         assert!(!old.fades && old.magnification == 0.3);
         // Amber stays amber, now as a tone inside the pad's window.
         assert!((60. ..100.).contains(&old.accent.hue), "{}", old.accent.hue);

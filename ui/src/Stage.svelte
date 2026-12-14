@@ -8,7 +8,7 @@
   import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
-  import { brief, lookOf, sheet, tiles, type Snapshot } from './shell'
+  import { brief, lookOf, sheet, tiles, notchScale, type Snapshot } from './shell'
 
   let { snapshot, icons, wallpaper, time, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, calm = false, onscene }: {
     snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string
@@ -21,6 +21,7 @@
   const FLOOR = 172
   const prefs = $derived(snapshot.preferences)
   const pins = $derived(tiles(snapshot.dock_pins))
+  const dockPins = $derived(snapshot.dock_pins.filter(p => p.kind !== 'Spacer'))
   let ground = $state('')
   let closed = $state(false)
   let width = $state(800)
@@ -32,7 +33,7 @@
     search: sheet(snapshot.materials, lookOf(prefs, 'search'), prefs.accent),
     popups: sheet(snapshot.materials, lookOf(prefs, 'popups'), prefs.accent),
   })
-  const mood = $derived(({ Rest: 'Rest', Hover: 'Rest', Launch: 'Rest', Searching: 'Searching Web' } as Record<string, string>)[scene] ?? scene)
+  const mood = $derived(({ Actions: 'Rest', Rest: 'Rest', Hover: 'Rest', Launch: 'Rest', Searching: 'Searching Web' } as Record<string, string>)[scene] ?? scene)
   const placed = (where: 'notch' | 'search') => prefs.controls.filter(c => c[where])
     .map(c => snapshot.controls.find(x => x.id === c.id)).filter(c => c?.status != null)
     .map(c => [c!.label, brief(c!.status!)] as [string, string])
@@ -41,9 +42,9 @@
   const scale = $derived.by(() => {
     const fit = (k: number, w: number) => Math.min(k, (width - 24) / w)
     if (surface === 'dock') return { dock: fit(small ? .72 : 1, DW), notch: 0, search: 0 }
-    if (surface === 'notch') return { dock: 0, notch: fit(small ? .5 : .88, NW), search: 0 }
+    if (surface === 'notch') return { dock: 0, notch: fit((small ? .45 : .84) * notchScale[prefs.notch_scale], NW), search: 0 }
     if (surface === 'search') return { dock: 0, notch: 0, search: fit(small ? .52 : .9, SW) }
-    return { dock: fit(small ? .5 : .64, DW), notch: fit(small ? .46 : .62, NW), search: !small && scene === 'Searching' ? fit(.5, SW) : 0 }
+    return { dock: fit(small ? .5 : .64, DW), notch: fit((small ? .42 : .59) * notchScale[prefs.notch_scale], NW), search: !small && scene === 'Searching' ? fit(.5, SW) : 0 }
   })
   function play(next: string) {
     scene = next
@@ -58,14 +59,14 @@
       <div class="clutter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     {/if}
     <div class="slot top" class:away={!scale.notch} style:--k={scale.notch || .62} style:--w="{NW}px">
-      <NotchPreview {mood} style={prefs.notch_style} visual={prefs.voice_visual} animate={prefs.animate_avatar && !calm && !closed && scale.notch > 0} peek={prefs.notch_peek}
+      <NotchPreview {mood} {prefs} visible={!closed && scale.notch > 0} style={prefs.notch_style} visual={prefs.voice_visual} animate={prefs.animate_avatar && !calm && !closed && scale.notch > 0} peek={prefs.notch_peek}
         look={skin.notch} hover={scene === 'Hover'} {calm} quick={placed('notch')}/>
     </div>
     <div class="slot mid" class:away={!scale.search} style:--k={scale.search || .5} style:--w="{SW}px" style:--h="{SH}px">
-      <SearchPreview look={skin.search} {pins} {icons} {scene} quick={placed('search')} pane={prefs.preview_pane && surface === 'search' && !small}/>
+      <SearchPreview {prefs} look={skin.search} {pins} {icons} {scene} quick={placed('search')} pane={prefs.preview_pane && surface === 'search' && !small}/>
     </div>
     <div class="slot foot" class:away={!scale.dock} style:--k={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">
-      <DockPreview {prefs} {pins} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm}/>
+      <DockPreview {prefs} pins={dockPins} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm}/>
     </div>
   </div>
   <div class="tools">
@@ -73,7 +74,7 @@
       options={[{ value: 'all', label: 'All surfaces' }, { value: 'dock', label: 'Dock' }, { value: 'notch', label: 'Top Notch' }, { value: 'search', label: 'Search' }]}/>
     <span data-moods>
       <Segmented label="State on stage" value={scene} onchange={play}
-        options={['Rest', 'Hover', 'Launch', 'Listening', 'Searching'].map(value => ({ value, label: value }))}/>
+        options={(surface === 'search' ? ['Rest', 'Hover', 'Searching', 'Actions'] : surface === 'notch' ? ['Rest', 'Hover', 'Expanded', 'Listening', 'Searching', 'Recording'] : ['Rest', 'Hover', 'Launch', 'Listening', 'Searching']).map(value => ({ value, label: value }))}/>
     </span>
     <div class="grounds" role="radiogroup" aria-label="Desktop behind the surfaces">
       {#each grounds as [id, name]}
@@ -110,8 +111,8 @@
   /* Each surface keeps its place on the screen and its own scale. A surface the switch has put
      away slides off its edge, so a glass never fades over nothing. */
   .slot {position:absolute;left:50%;width:var(--w);margin-left:calc(var(--w) / -2);display:grid;justify-items:center;
-    transition:transform 340ms var(--ease-out),visibility 0s}
-  .slot.away {visibility:hidden;transition:transform 340ms var(--ease-out),visibility 0s 340ms}
+    transition:transform var(--tempo) var(--ease-out),visibility 0s}
+  .slot.away {visibility:hidden;transition:transform var(--tempo) var(--ease-out),visibility 0s var(--tempo)}
   .top {top:0;transform-origin:50% 0;transform:scale(var(--k))}
   .top.away {transform:translateY(-110%) scale(var(--k))}
   .foot {bottom:calc(var(--sink) * var(--k) * -1);transform-origin:50% 100%;transform:scale(var(--k))}
@@ -126,5 +127,15 @@
   .grounds button:hover:not(:disabled) {background-color:transparent;transform:scale(1.08)}
   .grounds [aria-checked=true] {box-shadow:inset 0 0 0 1px rgb(0 0 0 / .3),0 0 0 2px var(--bg-canvas),0 0 0 3.5px var(--primary-bg)}
   .fold {width:28px;height:28px;color:var(--text-2);border:1px solid var(--border)}
-  @media(max-width:1010px){ .tools {flex-wrap:wrap} }
+  @media(max-width:1180px){
+    .tools {gap:8px;flex-wrap:wrap}
+    .tools :global(.seg button[role=radio]) {padding-inline:5px}
+    .grounds button {width:21px;height:21px}
+  }
+  @media(max-width:1024px){
+    .stage {height:346px}
+    .stage.compact {height:242px}
+    .stage.closed {height:98px}
+    .tools [data-moods] {order:1;width:100%}
+  }
 </style>

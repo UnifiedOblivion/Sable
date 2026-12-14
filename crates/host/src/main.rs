@@ -217,6 +217,9 @@ struct App {
     covers: Option<Vec<bool>>,
     /// When a waiting display change is laid out.
     reflow_at: Option<f64>,
+    hover_open: Option<(usize, f64)>,
+    last_skip: f64,
+    reply_until: Option<f64>,
     /// When to look again at what covers each display. A window takes a
     /// moment to reach full screen, so one event asks for two looks.
     cover_at: [Option<f64>; 2],
@@ -322,6 +325,9 @@ impl App {
             displays: None,
             covers: None,
             reflow_at: None,
+            hover_open: None,
+            last_skip: -1.,
+            reply_until: None,
             cover_at: [None; 2],
             cover: None,
             active: 0,
@@ -494,6 +500,7 @@ impl App {
         self.reduce = self.bar.prefs.reduced_motion;
         capture::set_reduced(self.reduce);
         let prefs = &self.bar.prefs;
+        self.renderer.set_icon_accent(prefs.accent);
         let live = prefs.accent.ramp().live;
         let backed = !self.glass_failed;
         // Light cast on a dark surface is the accent itself. On a pale one
@@ -526,6 +533,9 @@ impl App {
         island.style = prefs.notch_style;
         island.tint = prefs.hover_tint.strength();
         island.peek = prefs.notch_peek;
+        island.side_ears = prefs.now_playing_side_ears;
+        island.micro = prefs.icon_micro_animations;
+        island.speed = prefs.animation_speed.factor();
         island.fades = prefs.fades;
         island.voice = prefs.voice_visual;
         island.animate = prefs.animate_avatar;
@@ -601,7 +611,8 @@ impl App {
             return;
         };
         let chrome = (surface.hwnd(), surface.bounds, surface.scale);
-        let outline = self.screens[s].dock_visible().then(|| dock.outline());
+        let outline =
+            (self.palettes[DOCK].glass && self.screens[s].dock_visible()).then(|| dock.outline());
         self.set_glass(DOCK, chrome, outline, 1.)
     }
     fn glass_notch(&mut self, s: usize) {
@@ -609,7 +620,8 @@ impl App {
             return;
         };
         let chrome = (surface.hwnd(), surface.bounds, surface.scale);
-        let outline = self.screens[s].notch_visible().then(|| island.outline());
+        let outline = (self.palettes[NOTCH].glass && self.screens[s].notch_visible())
+            .then(|| island.outline());
         self.set_glass(NOTCH, chrome, outline, 1.)
     }
     /// The compositor is not available. Draw glass as a thick tint instead.
@@ -860,7 +872,11 @@ impl App {
         surface.bounds.bottom += dy
     }
     fn place_notch(&mut self, s: usize) {
-        let m = Self::fitted(self.screens[s].monitor(), 500., 266.);
+        // The HWND, D2D target, glass, pointer conversion and OLE coordinates
+        // all share this DPI scale. Keep the entire 500 × 266 hit map logical.
+        let mut m = self.screens[s].monitor();
+        m.scale *= self.bar.prefs.notch_scale.factor();
+        let m = Self::fitted(m, 500., 266.);
         if let Some((surface, _)) = &mut self.screens[s].notch {
             surface.scale = m.scale;
             surface.bounds = m.rect(500., 266., 0.)
@@ -1320,7 +1336,7 @@ impl App {
                     false,
                     0.18,
                     0.14,
-                    dt,
+                    dt * self.bar.prefs.animation_speed.factor(),
                     self.reduce || !self.bar.prefs.fades,
                 ) {
                     self.finish_close()
@@ -1378,8 +1394,20 @@ fn run() -> AnyResult<()> {
         "Search shortcut {}. Conflicts {:?}",
         keys.name, keys.conflicts
     );
-    let mut args = std::env::args_os().skip(1).peekable();
+    let mut args = std::env::args_os().skip(1);
     let flag = args.next();
+    // Use native separators for shell data objects and keep the scoped
+    // search fixture outside the excluded build tree.
+    let alias = match flag.as_deref().and_then(|a| a.to_str()) {
+        Some("--proof") => Some(("--phase0-proof", r"proof\stage2")),
+        Some("--proof-phase1") => Some(("--phase1-proof", r"proof-phase1\stage2")),
+        Some("--proof-phase2") => Some(("--phase2-proof", r"proof-phase2\stage2")),
+        _ => None,
+    };
+    let flag = alias.map(|(name, _)| name.into()).or(flag);
+    let mut args = args
+        .chain(alias.map(|(_, dir)| std::ffi::OsString::from(dir)))
+        .peekable();
     if matches!(
         flag.as_ref().and_then(|x| x.to_str()),
         Some("--phase0-proof" | "--phase1-proof" | "--phase2-proof")
@@ -1452,7 +1480,7 @@ fn run() -> AnyResult<()> {
             app.events()
         }
         _ => {
-            Err("Usage: sable.exe [--phase0-proof|--phase1-proof|--phase2-proof|--export-avatar-frames <out_dir>|--export-dock-frames <out_dir>]".into())
+            Err("Usage: sable.exe [--proof|--proof-phase1|--proof-phase2|--phase0-proof|--phase1-proof|--phase2-proof|--export-avatar-frames <out_dir>|--export-dock-frames <out_dir>]".into())
         }
     }
 }

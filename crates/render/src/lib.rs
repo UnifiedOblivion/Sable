@@ -2,7 +2,7 @@
 mod bitmap;
 mod effects;
 pub mod icons;
-pub use icons::Glyph;
+pub use icons::{clip_width, Glyph, Mark, REST_BANDS};
 pub use platform_win::icons::Image;
 pub use platform_win::storage::{ItemKind, SpacerStyle, MAX_PINS};
 mod gpu;
@@ -23,6 +23,32 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 pub mod avatar;
 pub use platform_win::preferences::*;
+/// Short, tabular minutes and seconds without allocating a String while drawing.
+pub struct Timecode([u8; 12], usize);
+impl Timecode {
+    pub fn new(seconds: u32) -> Self {
+        let mut buf = *b"000000000:00";
+        buf[11] += (seconds % 10) as u8;
+        buf[10] += (seconds % 60 / 10) as u8;
+        let mut m = seconds / 60;
+        let mut start = 9;
+        loop {
+            start -= 1;
+            buf[start] += (m % 10) as u8;
+            m /= 10;
+            if m == 0 {
+                break;
+            }
+        }
+        Self(buf, start)
+    }
+}
+impl std::ops::Deref for Timecode {
+    type Target = str;
+    fn deref(&self) -> &str {
+        std::str::from_utf8(&self.0[self.1..]).unwrap()
+    }
+}
 pub const PEARL: u32 = 0xf0f0f3;
 pub const INK: u32 = 0x09090b;
 pub const POPUP: Palette = Palette::solid(0x1d1d22, 0x141417);
@@ -380,7 +406,8 @@ pub struct Renderer {
     wic: IWICImagingFactory,
     geist: bool,
     pen: ID2D1StrokeStyle,
-    suite: [std::cell::OnceCell<Image>; 5],
+    optics: Vec<icons::Cut>,
+    finish: std::cell::Cell<[u32; 5]>,
     formats: RefCell<HashMap<(u32, u8), IDWriteTextFormat>>,
     layouts: RefCell<HashMap<u64, IDWriteTextLayout>>,
     shapes: RefCell<HashMap<u32, ID2D1Geometry>>,
@@ -409,17 +436,20 @@ impl Renderer {
                 },
                 None,
             )?;
-            Ok(Self {
+            let mut renderer = Self {
                 factory,
                 pen,
                 write,
                 wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
                 geist: found.as_bool(),
-                suite: Default::default(),
+                optics: Vec::new(),
+                finish: std::cell::Cell::new(icons::VIOLET_FINISH),
                 formats: Default::default(),
                 layouts: Default::default(),
                 shapes: Default::default(),
-            })
+            };
+            renderer.optics = icons::prewarm(&renderer)?;
+            Ok(renderer)
         }
     }
     fn figure(&self, x: f32, y: f32, path: &[Path], closed: bool) -> Option<ID2D1Geometry> {
@@ -626,6 +656,7 @@ pub struct Canvas<'a> {
 #[derive(Default)]
 pub struct Resources {
     gradients: HashMap<u64, Gradient>,
+    optics_ready: Option<[u32; 5]>,
     grain: Option<ID2D1BitmapBrush>,
 }
 struct Gradient {

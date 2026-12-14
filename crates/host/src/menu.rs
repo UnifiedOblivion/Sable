@@ -704,7 +704,7 @@ impl Menu {
                     1.,
                 );
                 if self.dock.is_none() {
-                    c.text("ACTIONS", 19., 18., 120., 10.5, 1, DIM)
+                    c.text("Actions", 19., 18., 120., 11.5, 1, DIM)
                 }
                 let (x, y) = (7., self.highlight.x + 1.);
                 // While the card's edge is still on its way, nothing is
@@ -787,8 +787,13 @@ impl Menu {
                                     )
                                 }
                             } else if !item.key.is_empty() {
-                                let w = item.key.len() as f32 * 6. + 14.;
-                                super::launcher::key(c, WIDTH - w - 16., top + 6., w, item.key)
+                                let mut right = WIDTH - 14.;
+                                for label in item.key.split_ascii_whitespace().rev() {
+                                    let w = (c.measure(label, 10.5, 2) + 10.).max(18.);
+                                    right -= w;
+                                    super::launcher::key(c, right, top + 6., w, label);
+                                    right -= 3.;
+                                }
                             }
                         })
                     })

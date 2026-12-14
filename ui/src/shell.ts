@@ -47,6 +47,14 @@ export type HotkeyCapture = {
   action: string; keys: string; done: boolean; cancelled: boolean; error: string | null
 }
 export type Prefs = {
+  now_playing_side_ears: boolean
+  notch_trigger: 'HoverAndClick' | 'ClickOnly'
+  hover_open_delay: 'Natural' | 'Instant' | 'Deliberate'
+  notch_scale: 'Balanced' | 'Compact' | 'Expansive'
+  default_expanded_tab: 'Controls' | 'Shelf' | 'RememberLast'
+  icon_micro_animations: boolean
+  animation_speed: 'Balanced' | 'Snappy' | 'Fluid'
+  launcher_density: 'Comfortable' | 'Compact'
   dock_screens: Screens; notch_screens: Screens; search_screen: Screens; hide_on_fullscreen: boolean
   material: string; glass_intensity: number; border_sheen: number; frost: number
   surface_overrides: boolean; looks: Record<SurfaceKey, Look>; accent: Accent
@@ -64,6 +72,10 @@ export type Prefs = {
   voice_live_preview: boolean
   hotkeys: HotkeyPrefs
 }
+export const motionRate = { Snappy: 1.4, Balanced: 1, Fluid: .72 }
+export const notchScale = { Compact: .9, Balanced: 1, Expansive: 1.12 }
+export const hoverDelay = { Instant: 60, Natural: 220, Deliberate: 420 }
+
 export type VoiceStatus = {
   has_key: boolean; vellum_key_available: boolean
   has_deepgram_key: boolean; vellum_deepgram_key_available: boolean
@@ -109,7 +121,7 @@ export type Snapshot = {
 export type Assets = { icons: Record<string, string>; wallpaper?: string | null }
 export type Incoming = {
   state?: Snapshot; assets?: Assets; meter?: number; hardware_result?: { ok: boolean }
-  tab?: number; capture?: boolean; exercise?: boolean; hotkey_capture?: HotkeyCapture
+  tab?: number; capture?: boolean; section?: string; exercise?: boolean; hotkey_capture?: HotkeyCapture
 }
 type Bridge = {
   postMessage: (m: object) => void

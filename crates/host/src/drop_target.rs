@@ -260,10 +260,11 @@ impl IDropTarget_Impl for ShelfTarget_Impl {
             && data
                 .as_ref()
                 .is_some_and(|d| !shelf_paths(Target_Impl::files(d)).is_empty());
-        self.valid.set(valid);
         unsafe {
             *effect = shelf_effect(valid, (*effect).0);
-            if valid {
+            let accepted = *effect != DROPEFFECT_NONE;
+            self.valid.set(accepted);
+            if accepted {
                 PostMessageW(Some(self.win), native::SHELF_OVER, WPARAM(1), LPARAM(0))?
             }
         }

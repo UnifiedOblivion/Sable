@@ -13,12 +13,28 @@
   import Visibility from './Visibility.svelte'
   import DisplayRow from './DisplayRow.svelte'
   import ShortcutsCard from './ShortcutsCard.svelte'
-  import { apply, type Accent } from './accent'
+  import OpticalPaint from './OpticalPaint.svelte'
+  import { apply, fromRgb, ramp, type Accent } from './accent'
   import { DEFAULT_HOTKEYS, SURFACE_NAMES, clockText, everyMinute, lookOf, send, sheet, tiles, web, type HotkeyCapture, type HotkeyKey, type Look, type Pin, type Prefs, type Snapshot, type SurfaceKey } from './shell'
 
   type Choice = 'material' | 'dock_shape' | 'notch_style' | 'voice_visual' | 'search_scope'
   type Patch = Partial<Prefs> & { search_roots?: string[] }
   type Find = [page: number, id: string, label: string, words: string]
+  const themes = [
+    { name: 'Obsidian Violet', material: 'PitchObsidian', violet: '#997bff', light: '#d7cdff', cold: '#aaeeff', deep: '#5334b8', hot: '#ffc8db' },
+    { name: 'Midnight Frost', material: 'DarkLiquidGlass', violet: '#649ee8', light: '#caf2ff', cold: '#e4ffff', deep: '#254992', hot: '#a2b1ff' },
+    { name: 'Graphite Amber', material: 'PitchObsidian', violet: '#e19a51', light: '#ffe5b2', cold: '#fffded', deep: '#964521', hot: '#ec8870' },
+    { name: 'Daylight Glass', material: 'LightLiquidGlass', violet: '#7862e3', light: '#ded8ff', cold: '#b8faff', deep: '#373286', hot: '#fdb2cf' },
+    { name: 'Aurora Rose', material: 'DarkLiquidGlass', violet: '#ed85b5', light: '#ffd6e6', cold: '#adf3ff', deep: '#903773', hot: '#d099ff' },
+  ].map(t => ({ ...t, accent: fromRgb(parseInt(t.violet.slice(1), 16)) }))
+  const tempo = { Snappy: 215, Balanced: 340, Fluid: 505 }
+  function useTheme(theme: typeof themes[number]) {
+    if (!prefs) return
+    const { material, accent } = theme
+    const looks = { ...prefs.looks }
+    for (const [key] of SURFACE_NAMES) looks[key] = { ...looks[key], material, inherit: true }
+    change({ material, accent, looks })
+  }
   const groups = [
     { name: 'Look', pages: [0, 1, 2] },
     { name: 'Find', pages: [3, 4] },
@@ -35,6 +51,15 @@
   ]
   // Every control the filter can find. The id is the id of its row or section.
   const index: Find[] = [
+    [0, 'presets', 'Theme Presets', themes.map(t => t.name.toLowerCase()).join(' ')],
+    [0, 'icon_micro_animations', 'Icon Micro-Animations', 'motion interface dock hover focus spring'],
+    [0, 'animation_speed', 'Animation Speed', 'motion interface snappy balanced fluid'],
+    [0, 'launcher_density', 'Launcher Density', 'motion interface comfortable compact search rows'],
+    [2, 'now_playing_side_ears', 'Now-Playing Side Ears', 'media music playback album equalizer swipe'],
+    [2, 'notch_trigger', 'Notch Trigger', 'hover click only'],
+    [2, 'hover_open_delay', 'Hover Open Delay', 'instant natural deliberate'],
+    [2, 'notch_scale', 'Notch Scale', 'size compact balanced expansive'],
+    [2, 'default_expanded_tab', 'Default Expanded Tab', 'controls shelf remember last'],
     [0, 'material', 'Material', 'pitch pure obsidian graphite liquid glass light dark surface theme'],
     [0, 'glass', 'Glass intensity, border sheen and frost', 'blur transparency rim sliders'],
     [0, 'overrides', 'Per-surface looks', 'override dock notch search popups own material'],
@@ -131,13 +156,14 @@
   const touched = new Map<string, number>()
   const prefs = $derived(snapshot?.preferences)
   const calm = $derived(!!prefs?.reduced_motion)
+  const theme = $derived(prefs && themes.find(t => t.material === prefs?.material && ramp(t.accent).live === ramp(prefs.accent).live))
   // The Dock items a small picture can draw, and whether there is a choice of display to make.
   const apps = $derived(tiles(snapshot?.dock_pins ?? []))
   const many = $derived((snapshot?.displays.length ?? 0) > 1)
   const full = $derived(!!snapshot && snapshot.dock_pins.length >= snapshot.max_pins)
   /** What an item without an icon of its own is drawn as, and what it is called under its name. */
   const glyphOf = (pin: Pin) => pin.kind === 'Spacer' ? (pin.style === 'Divider' ? 'divider' : 'spacer')
-    : ({ 'widget:volume': 'sound', 'widget:media': 'play', 'widget:system': 'drive', 'shortcut:recycle-bin': 'bin' } as Record<string, string>)[pin.id]
+    : ({ 'widget:volume': 'suite5', 'widget:media': 'suite6', 'widget:system': 'suite4', 'shortcut:recycle-bin': 'bin' } as Record<string, string>)[pin.id]
       ?? (pin.kind === 'Shortcut' || pin.kind === 'Folder' ? 'folder' : 'app')
   const kindOf = (pin: Pin) => pin.kind === 'Shortcut' || pin.kind === 'Widget' || pin.kind === 'Folder' ? pin.kind : ''
   const finds = $derived.by(() => {
@@ -188,6 +214,9 @@
   }
   function change(patch: Patch) {
     if (!snapshot) return
+    if (patch.launcher_density) { surface = 'search'; scene = 'Rest' }
+    if (patch.default_expanded_tab) { surface = 'notch'; scene = 'Expanded' }
+    if (patch.now_playing_side_ears !== undefined || patch.notch_trigger || patch.hover_open_delay) { surface = 'notch'; scene = 'Rest' }
     Object.assign(snapshot.preferences, patch)
     for (const key of Object.keys(patch)) touched.set(key, Date.now())
     send('patch', { patch })
@@ -203,7 +232,7 @@
   /** Play a state on the stage and on the desktop Notch. */
   function play(state: string) {
     scene = state
-    send('preview_notch_state', { state: ({ Hover: 'Rest', Launch: 'Rest', Searching: 'Searching Web' } as Record<string, string>)[state] ?? state })
+    send('preview_notch_state', { state: ({ Hover: 'Rest', Launch: 'Rest', Searching: 'Searching Web', Actions: 'Rest', Recording: 'Rest' } as Record<string, string>)[state] ?? state })
   }
   /** Open the page a setting lives on, bring its row into view and ring it. */
   async function jump([to, id]: Find) {
@@ -303,9 +332,10 @@
         await tick()
         // With more than one display, the picture is of where each surface is placed: its
         // Display row, under the heading of the section it is the first row of.
-        const row = document.getElementById('s-' + ['', 'dock_screens', 'notch_screens', 'search_screen'][data.tab])
+        const row = document.getElementById('s-' + (data.section ?? ['', 'dock_screens', 'notch_screens', 'search_screen'][data.tab]))
         const head = row?.parentElement?.previousElementSibling
-        ;(row?.previousElementSibling || head?.tagName !== 'H2' ? row : head)?.scrollIntoView({ block: 'start' })
+        if (data.section) row?.scrollIntoView({block:'center'})
+        else (row?.previousElementSibling || head?.tagName !== 'H2' ? row : head)?.scrollIntoView({ block: 'start' })
         await document.fonts.ready
         setTimeout(() => send('rendered', { tab: data.tab }), 900)
       }
@@ -387,7 +417,11 @@
 {/snippet}
 
 {#if snapshot && prefs}
-<div class="window" class:still={calm || !prefs.fades} style:--tint={tints[prefs.hover_tint] ?? 1}>
+<div class="window" style:--tempo="{tempo[prefs.animation_speed]}ms"
+  style:--cut-violet={theme?.violet ?? 'var(--live)'} style:--cut-deep={theme?.deep ?? 'var(--live-deep)'}
+  style:--cut-light={theme?.light ?? 'var(--live-pale)'} style:--cut-cold={theme?.cold ?? '#aaeeff'} style:--cut-hot={theme?.hot ?? '#ffc8db'}
+  class:still={calm || !prefs.fades} style:--tint={tints[prefs.hover_tint] ?? 1}>
+  <OpticalPaint/>
   <header>
     <div class="brand"><span class="well"><Icon name="brand" size={24}/></span>Sable <span>Settings</span></div>
     <div class="drag" role="presentation" onmousedown={e => { if (e.button === 0) send('window_drag') }}></div>
@@ -431,6 +465,16 @@
     <article style:--dir={page >= from ? 1 : -1}>
       <h1>{pages[page].title}</h1>
       {#if page === 0}
+        <h2>Theme Presets</h2>
+        <div class="themes" id="s-presets" class:found={found === 'presets'}>
+          {#each themes as preset}
+            {@const edge = preset.material === 'LightLiquidGlass' ? '#f8f9ff' : '#161420'}
+            <button aria-pressed={theme === preset && SURFACE_NAMES.every(([k]) => prefs.looks[k].inherit)} onclick={() => useTheme(preset)}>
+              <span style:background="linear-gradient(145deg,{edge} 10%,{preset.deep} 46%,{preset.violet} 65%,{preset.light} 68%,{edge} 95%)"><Icon name="check" size={15}/></span>
+              {preset.name}
+            </button>
+          {/each}
+        </div>
         <h2>Material<span>The shared look. Each surface can leave it below.</span></h2>
         {@render choices('material', snapshot.materials.map(m => [m.id, m.label, blurbs[m.id] ?? '']))}
         <section id="s-glass" class:found={found === 'glass'}>
@@ -479,8 +523,11 @@
         <section id="s-accent" class:found={found === 'accent'}>
           <AccentPicker value={prefs.accent} onchange={(accent: Accent) => change({ accent })}/>
         </section>
-        <h2>Motion</h2>
+        <h2>Motion &amp; Interface</h2>
         <section>
+          {@render toggle('Icon Micro-Animations', 'icon_micro_animations', 'Animate icons on hover, during playback and while listening.')}
+          {@render segmented('animation_speed', 'Animation Speed', [['Snappy', 'Snappy'], ['Balanced', 'Balanced'], ['Fluid', 'Fluid']])}
+          {@render segmented('launcher_density', 'Launcher Density', [['Comfortable', 'Comfortable'], ['Compact', 'Compact']])}
           {@render toggle('Subtle hover and fade animations', 'fades')}
           {@render toggle('Reduced motion', 'reduced_motion', snapshot.system_reduced ? 'Windows animations are off. This switch controls Sable separately.' : 'Show each state immediately.')}
         </section>
@@ -558,6 +605,15 @@
           {:else}<div class="row">Add an app here, or drag one onto the Dock.</div>{/each}
         </section>
       {:else if page === 2}
+        <section>
+          {@render toggle('Now-Playing Side Ears', 'now_playing_side_ears', 'Show cover art and levels while playing. Swipe sideways to skip tracks.')}
+          {@render segmented('notch_trigger', 'Notch Trigger', [['HoverAndClick', 'Hover & Click'], ['ClickOnly', 'Click only']])}
+          <div class:off={prefs.notch_trigger === 'ClickOnly'} inert={prefs.notch_trigger === 'ClickOnly'}>
+            {@render segmented('hover_open_delay', 'Hover Open Delay', [['Instant', 'Instant'], ['Natural', 'Natural'], ['Deliberate', 'Deliberate']])}
+          </div>
+          {@render segmented('notch_scale', 'Notch Scale', [['Compact', 'Compact'], ['Balanced', 'Balanced'], ['Expansive', 'Expansive']])}
+          {@render segmented('default_expanded_tab', 'Default Expanded Tab', [['Controls', 'Controls'], ['Shelf', 'Shelf'], ['RememberLast', 'Remember last']])}
+        </section>
         <h2>Notch resting style</h2>
         {@render choices('notch_style', [['HardwareNotch', 'Hardware notch', 'Hangs from the screen edge.'], ['FloatingPill', 'Floating pill', 'Sits just below the edge.'], ['MinimalHairline', 'Minimal hairline', 'A thin line until you reach for it.']])}
         <section>

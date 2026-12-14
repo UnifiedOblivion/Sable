@@ -64,10 +64,13 @@
 </script>
 <script lang="ts">
   import VoiceOrb from './VoiceOrb.svelte'
+  import Optic from './Optic.svelte'
   let {name, size=17}:{name:string;size?:number}=$props()
 </script>
 {#if name === 'brand'}
   <VoiceOrb {size}/>
+{:else if name.startsWith('suite') || ['film','waveMark','ask','jewel','record','web','badge'].includes(name)}
+  <Optic name={name === 'waveMark' ? 'wave' : name} {size}/>
 {:else}
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={paths[name]}/></svg>
 {/if}

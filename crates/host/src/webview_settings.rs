@@ -459,6 +459,7 @@ impl App {
         // windows stay where they are, so dragging a slider is smooth.
         // Which display carries what is a new layout.
         let layout = old.screen_edge != p.screen_edge
+            || old.notch_scale != p.notch_scale
             || old.reduced_motion != p.reduced_motion
             || old.dock_screens != p.dock_screens
             || old.notch_screens != p.notch_screens
@@ -466,7 +467,11 @@ impl App {
         let cover = old.hide_on_fullscreen != p.hide_on_fullscreen;
         // The Nook sits on the screen edge whatever the offset says.
         let offset = old.bottom_offset != p.bottom_offset || old.dock_shape != p.dock_shape;
-        let refresh = old.show_recent != p.show_recent
+        if old.notch_trigger != p.notch_trigger || old.hover_open_delay != p.hover_open_delay {
+            self.hover_open = None;
+        }
+        let refresh = old.launcher_density != p.launcher_density
+            || old.show_recent != p.show_recent
             || old.show_suggested != p.show_suggested
             || old.controls != p.controls
             || old.search_scope != p.search_scope
@@ -662,12 +667,11 @@ impl App {
                 PreviewNotchState { state } => {
                     self.ui.preview = true;
                     let island = self.island_mut();
-                    island.tab = 0;
                     island.hover.target = None;
                     match state.as_str() {
                         "Rest" => self.island_state(State::Rest),
                         "Glance" => self.island_state(State::Glance),
-                        "Expanded" => self.island_state(State::Expanded),
+                        "Expanded" => self.open_default_tab(),
                         "Listening" => self.voice(avatar::Mood::Listening),
                         "Thinking" => self.voice(avatar::Mood::Thinking),
                         "Speaking" => self.voice(avatar::Mood::Speaking),
@@ -1189,6 +1193,19 @@ mod tests {
     }
     /// Every option added to Settings crosses the bridge by name, survives
     /// a round trip through state.json and refuses values it does not know.
+    #[test]
+    fn bridge_motion_and_notch() {
+        let p = Preferences::default();
+        let next=patched(&p,json!({"now_playing_side_ears":false,"notch_trigger":"ClickOnly","hover_open_delay":"Deliberate","default_expanded_tab":"RememberLast","notch_scale":"Expansive","icon_micro_animations":false,"animation_speed":"Fluid","launcher_density":"Compact"})).unwrap();
+        assert!(!next.now_playing_side_ears && !next.icon_micro_animations);
+        assert_eq!(next.notch_scale.factor(), 1.12);
+        assert!(patched(
+            &p,
+            json!({"notch_trigger":"DoubleClick","notch_scale":"Compact"})
+        )
+        .is_none());
+        assert!(patched(&p, json!({"animation_speed":3})).is_none());
+    }
     #[test]
     fn bridge_new_options() {
         let d = Preferences::default();

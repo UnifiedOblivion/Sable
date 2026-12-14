@@ -153,7 +153,7 @@ pub fn tag(kind: Made) -> &'static str {
 pub fn glyph(kind: Made) -> Glyph {
     match kind {
         Made::Shot => Glyph::Image,
-        Made::Clip => Glyph::Video,
+        Made::Clip => Glyph::Film,
         Made::Transcript => Glyph::Wave,
         Made::Text | Made::Note | Made::File => Glyph::File,
     }
@@ -1048,6 +1048,7 @@ impl App {
             return;
         };
         surface.dirty = true;
+        self.hover_open = None;
         island.dropping = on;
         self.notch_at = s;
         if on {

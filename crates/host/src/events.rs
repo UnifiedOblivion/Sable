@@ -9,6 +9,7 @@ impl App {
     /// time listens or stands open: the others go back to rest, and keep a
     /// glance if that is what they show.
     pub fn island_state(&mut self, state: State) {
+        self.hover_open = None;
         let at = self.notch_at;
         if matches!(state, State::Active | State::Expanded) {
             for (s, screen) in self.screens.iter_mut().enumerate() {
@@ -51,8 +52,46 @@ impl App {
     }
     pub fn open_hub(&mut self) {
         self.aim_notch();
-        self.island_mut().tab = 0;
+        self.open_default_tab()
+    }
+    pub fn open_default_tab(&mut self) {
+        let tab = self
+            .bar
+            .prefs
+            .default_expanded_tab
+            .resolve(self.island().tab);
+        self.island_mut().tab = tab;
         self.island_state(State::Expanded)
+    }
+    fn hover_tick(&mut self, t: f64) {
+        let Some((s, deadline)) = self.hover_open else {
+            return;
+        };
+        if t < deadline {
+            return;
+        }
+        self.hover_open = None;
+        if self.listener().is_some()
+            || self.visible
+            || self.bar.prefs.notch_trigger == NotchTrigger::ClickOnly
+        {
+            return;
+        }
+        if self
+            .screens
+            .get(s)
+            .and_then(|screen| screen.notch.as_ref())
+            .is_some_and(|(surface, n)| {
+                surface.shown
+                    && n.state == State::Rest
+                    && !n.dropping
+                    && n.pressed.is_none()
+                    && n.hover.target == Some(Control::Expand)
+            })
+        {
+            self.notch_at = s;
+            self.open_default_tab()
+        }
     }
     pub fn voice(&mut self, m: avatar::Mood) {
         self.voice_start = now();
@@ -384,7 +423,7 @@ impl App {
                     self.bar.remember();
                     return self.close(false, false);
                 }
-                "hub" => self.island_state(State::Expanded),
+                "hub" => self.open_default_tab(),
                 target @ ("capture" | "screen" | "ocr") => {
                     let mode = match target {
                         "capture" => 0,
@@ -550,6 +589,15 @@ impl App {
             VK_ESCAPE => {
                 if self.bar.menu.is_some() {
                     self.bar.dismiss_menu();
+                    self.bar.hover.target = None;
+                    self.bar.pressed = None;
+                    self.bar.blink = 0.;
+                    // The panel is a layer inside Search, so focus stays on its HWND.
+                    if self.visible {
+                        unsafe {
+                            let _ = SetFocus(Some(self.search.hwnd()));
+                        }
+                    }
                     return Ok(());
                 }
                 self.bar.aliasing = false;
@@ -641,7 +689,7 @@ impl App {
         match k {
             // Held controls. `mouse` follows the pointer and applies on release.
             Control::Scrub | Control::Level(_) => {}
-            Control::Expand => self.island_state(State::Expanded),
+            Control::Expand => self.open_default_tab(),
             Control::Tab(i) => self.island_mut().tab = i,
             Control::Shelf => self.island_mut().tab = 1,
             Control::Item(i) => return self.shelf_menu(self.notch_at, i),
@@ -736,6 +784,21 @@ impl App {
         if role == Role::Search && !self.visible {
             return Ok(());
         }
+        if id == WM_MOUSEHWHEEL {
+            if let Role::Notch(s) = role {
+                self.hover_open = None;
+                let delta = (msg.wParam.0 >> 16) as i16;
+                let t = now();
+                if delta != 0
+                    && t - self.last_skip >= 0.30
+                    && self.screens[s].island().state != State::Active
+                {
+                    self.last_skip = t;
+                    self.media(if delta > 0 { 2 } else { 0 });
+                }
+            }
+            return Ok(());
+        }
         if id == WM_MOUSEWHEEL {
             let notches = (msg.wParam.0 >> 16) as i16 as f32 / 120.;
             match role {
@@ -797,6 +860,23 @@ impl App {
             Role::Notch(s) => {
                 let island = self.screens[s].island_mut();
                 let hit = if leave { None } else { island.control(x, y) };
+                if id == WM_MOUSEMOVE
+                    && hit == Some(Control::Expand)
+                    && island.state == State::Rest
+                    && island.pressed.is_none()
+                    && !island.dropping
+                {
+                    if island.hover.target != hit {
+                        self.hover_open = self
+                            .bar
+                            .prefs
+                            .notch_trigger
+                            .hover_delay(self.bar.prefs.hover_open_delay)
+                            .map(|delay| (s, now() + delay));
+                    }
+                } else if self.hover_open.is_some_and(|(at, _)| at == s) {
+                    self.hover_open = None;
+                }
                 dirty |= island.hover.target != hit;
                 island.hover.target = hit;
                 if hit.is_some() {
@@ -835,6 +915,12 @@ impl App {
                         self.screens[s].island_mut().level = None
                     }
                 } else if let Some(k) = held.filter(|k| Some(*k) == hit) {
+                    if let Control::Item(i) = k {
+                        if let Some(id) = self.screens[s].island().clip_at(i, x, y) {
+                            self.screens[s].island_mut().clip_started = Some((id, 0.));
+                            return self.shelf_action(id, Action::Primary);
+                        }
+                    }
                     self.island_click(k)?
                 }
                 if let Some(Control::Item(i)) = hit.filter(|_| right) {
@@ -1359,7 +1445,7 @@ impl App {
                         // is laid out once, when the reports have stopped.
                         REFLOW => self.reflow_at = Some(now() + REFLOW_WAIT),
                         WM_MOUSEMOVE | LEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN
-                        | WM_RBUTTONUP | WM_MOUSEWHEEL
+                        | WM_RBUTTONUP | WM_MOUSEWHEEL | WM_MOUSEHWHEEL
                             if role.is_some() =>
                         {
                             self.mouse(role.unwrap(), &msg)?
@@ -1430,6 +1516,7 @@ impl App {
                 if self.items.bin_at.is_some_and(|at| at <= t) {
                     self.count_bin()
                 }
+                self.hover_tick(t);
                 self.shelf_tick(t)?;
                 self.voice_tick(t);
                 self.record_messages();
@@ -1507,6 +1594,8 @@ impl App {
                 let timeout = cockpit.map_or(timeout, |s| timeout.min(s));
                 // The waits set above, each for as long as it has left.
                 let timeout = [
+                    self.hover_open.map(|(_, deadline)| deadline),
+                    self.reply_until,
                     self.reflow_at,
                     self.items.bin_at,
                     self.bar.shelf.notice_until,

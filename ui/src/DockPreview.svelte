@@ -9,6 +9,8 @@
    *  chip is playing, or a setting is easing to a new value. */
   import Sheet from './Sheet.svelte'
   import { paths } from './Icon.svelte'
+  import Optic from './Optic.svelte'
+  import { motionRate } from './shell'
   import type { Pin, Prefs } from './shell'
   type Skin = { style: string; light: boolean; glass: boolean }
   let { prefs, pins, icons, look, tip, time, scene = 'Rest', calm = false }: {
@@ -25,9 +27,10 @@
   const EDGE: Record<string, number> = { Compact: 100, Standard: 120, Large: 144 }
   const HOP = [.34, .56, .31], HOP_TIME = HOP[0] * (1 + HOP[1] + HOP[1] * HOP[1])
   const suite = ['Voice', 'Capture', 'Search', 'Settings']
+  const widgets: Record<string,number> = { 'widget:system':4, 'widget:volume':5, 'widget:media':6 }
   const tiles = $derived([
     ...suite.map((name, i) => ({ key: 'suite:' + i, name, windows: 0, app: false })),
-    ...pins.slice(0, 6).map(p => ({ key: p.id, name: p.name, windows: p.windows ?? 0, app: true })),
+    ...pins.slice(0, 6).map(p => ({ key: p.id, name: p.name, windows: p.windows ?? 0, app: !(p.id in widgets) })),
   ])
   const span = $derived(Math.min(3, Math.max(1, prefs.hover_reach)) + 1)
   const bounce = $derived(calm ? 0 : HOPS[prefs.launch_bounce] ?? 1)
@@ -55,7 +58,7 @@
   const pointer = $derived(real ?? (virtual ? rest.center(actor) : null))
 
   function frame(now: number) {
-    const dt = Math.min((now - last) / 1000, .05); last = now
+    const dt = Math.min((now - last) / 1000, .05) * motionRate[prefs.animation_speed]; last = now
     let moving = false
     const ease = (v: number, to: number, rate: number, eps = .02) => {
       const next = to + (v - to) * Math.exp(-rate * dt)
@@ -186,8 +189,9 @@
           <ellipse cx={slot.x} cy={BASE - 2} rx={slot.w * .58} ry={slot.w * .17} fill="url(#dp-shade)" opacity={(look.light ? .42 : 1) / (1 + Math.max(0, BASE - slot.y - slot.w) * .05)}/>
         {/if}
         {#if !tile.app}
-          {#if url}<image href={url} x={x - slot.w * .14} y={slot.y - slot.w * .12} width={slot.w * 1.28} height={slot.w * 1.28}/>
-          {:else}<rect {x} y={slot.y} width={slot.w} height={slot.w} rx={slot.w * .27} fill="url(#dp-suite)"/>{/if}
+          <g transform="translate({x} {slot.y})">
+            <Optic name={'suite' + (widgets[tile.key] ?? i)} size={slot.w} active={prefs.icon_micro_animations && !calm && i === hot}/>
+          </g>
         {:else if !url}
           <rect {x} y={slot.y} width={slot.w} height={slot.w} rx={slot.w * .25} fill="url(#dp-well)" stroke="#fff" stroke-opacity=".16"/>
           <path d={paths.app} transform="translate({slot.x - slot.w * .26} {slot.y + slot.w * .24}) scale({slot.w * .52 / 24})" fill="none" stroke="#dcdce2" stroke-width="1.7" stroke-linejoin="round"/>

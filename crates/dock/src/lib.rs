@@ -122,6 +122,8 @@ pub struct Dock {
     pub drop_x: Option<f32>,
     pub apps: Vec<Tile>,
     pub amounts: [Spring; TILES],
+    optics: [Spring; TILES],
+    icon_time: f32,
     pub press: [Spring; TILES],
     pub gaps: [Spring; MAX_PINS + 1],
     pub appear: [Spring; MAX_PINS],
@@ -542,6 +544,28 @@ impl Dock {
         }
         let index = self.index();
         self.highlight.target = index;
+        let animate = self.prefs.icon_micro_animations && !reduce;
+        let mut pulse = false;
+        let speed = self.prefs.animation_speed.factor();
+        for i in 0..SUITE + self.apps.len() {
+            let tile = self.apps.get(i.wrapping_sub(SUITE));
+            let playing = tile.is_some_and(|a| a.id == MEDIA && a.on);
+            let active = animate && (index == Some(i) || playing || self.hops[i].0 > 0.);
+            moving |= self.optics[i].sway(
+                if active { 1. } else { 0. },
+                20. * speed,
+                0.66,
+                dt,
+                !animate,
+            );
+            pulse |= active
+                && (i == 0
+                    || tile.is_some_and(|a| matches!(a.id.as_str(), VOLUME | MEDIA | SYSTEM)));
+        }
+        if pulse {
+            self.icon_time = (self.icon_time + dt * speed) % 628.3185;
+            moving = true
+        }
         moving |= self.highlight.update(dt, instant);
         let m = self.metrics();
         let tip = if let Some(x) = self.drag.map(|d| d.x).or(self.drop_x) {
@@ -867,119 +891,42 @@ impl Dock {
     ) {
         let r = w * 0.27;
         let shown = self.shown[j].x.clamp(0., 1.);
-        c.inked(false, || {
-            c.shadow(x + 1., y + 1., w - 2., w - 2., r, w * 0.1);
-            c.linear(
-                x,
-                y,
-                w,
-                w,
-                r,
-                false,
-                &[
-                    (0., 0xe9e9ee, 0.9),
-                    (0.3, 0x4b4d57, 1.),
-                    (0.7, 0x23232a, 1.),
-                    (1., 0x55555e, 1.),
-                ],
-            );
-            let e = (w * 0.028).max(1.);
-            c.linear(
-                x + e,
-                y + e,
-                w - 2. * e,
-                w - 2. * e,
-                r - e,
-                false,
-                &[(0., 0x23232b, 1.), (1., 0x0c0c10, 1.)],
-            );
-            // The same sheen an app's glass well carries across its top.
-            c.linear(
-                x + e,
-                y + e,
-                w - 2. * e,
-                (w - 2. * e) * 0.5,
-                r - e,
-                false,
-                &[(0., 0xffffff, 0.09), (1., 0xffffff, 0.)],
-            );
-            if hot > 0. {
-                // Lit in the accent, as the suite tiles beside it are, so
-                // the ring reads on a dark sheet and a pale one alike.
-                c.ring(
-                    x - 0.5,
-                    y - 0.5,
-                    w + 1.,
-                    w + 1.,
-                    r + 0.5,
-                    mix(hue, WHITE, 0.45),
-                    (0.46 * hot * tint).min(0.85),
-                    1.,
-                )
-            }
-            let ink = 0xf6f6ff;
-            // The glyph sits above a short meter along the well's foot.
-            let g = w * 0.46;
-            let (gx, gy) = (x + (w - g) / 2., y + w * 0.17);
-            let (bx, by, bw, bh) = (x + w * 0.2, y + w * 0.74, w * 0.6, (w * 0.065).max(2.));
-            match tile.id.as_str() {
-                VOLUME => {
-                    let glyph = if !tile.on {
-                        Glyph::Mute
-                    } else if tile.level < 0.5 {
-                        Glyph::VolumeLow
-                    } else {
-                        Glyph::Volume
-                    };
-                    c.glyph(glyph, gx, gy, g, if tile.on { ink } else { DIM });
-                    c.fill(bx, by, bw, bh, bh / 2., WHITE, 0.14);
-                    if shown > 0.01 {
-                        c.fill(bx, by, (bw * shown).max(bh), bh, bh / 2., ink, 0.92)
-                    }
+        let icon = match tile.id.as_str() {
+            VOLUME => 5,
+            MEDIA => 6,
+            _ => 4,
+        };
+        c.shadow(x + 1., y + 1., w - 2., w - 2., r, w * 0.1);
+        c.suite_pose(
+            icon,
+            x,
+            y,
+            w,
+            self.optics[SUITE + j].x,
+            self.icon_time,
+            shown,
+        );
+        if icon == 5 {
+            c.inked(false, || {
+                let (bx, by, bw, bh) = (x + w * 0.25, y + w * 0.85, w * 0.5, w * 0.046);
+                c.fill(bx, by, bw, bh, bh / 2., WHITE, 0.16);
+                if shown > 0.01 {
+                    c.fill(bx, by, (bw * shown).max(bh), bh, bh / 2., WHITE, 0.88)
                 }
-                MEDIA => {
-                    let glyph = if tile.on { Glyph::Pause } else { Glyph::Play };
-                    c.glyph(glyph, gx + g * 0.06, gy, g * 0.88, ink);
-                    // Five bars: level while paused, a held chord while playing.
-                    let heights = [0.45, 0.9, 0.6, 1., 0.5];
-                    let step = bw / heights.len() as f32;
-                    let tall = w * 0.2;
-                    for (k, part) in heights.iter().enumerate() {
-                        let bar = bh + (tall * part - bh).max(0.) * shown;
-                        c.fill(
-                            bx + step * k as f32 + step * 0.2,
-                            by + bh - bar,
-                            step * 0.6,
-                            bar,
-                            step * 0.3,
-                            ink,
-                            0.5 + 0.42 * shown,
-                        )
-                    }
-                }
-                _ => {
-                    c.glyph(Glyph::Drive, gx, gy, g, ink);
-                    // Three stepped link lights cut into the drive's lower rail.
-                    let pitch = c.snap(w * 0.078).max(2. * c.px);
-                    let bar = c.snap(pitch * 0.62).clamp(c.px, pitch - c.px);
-                    let foot = c.snap(by + bh * 1.3);
-                    for (i, height) in [0.07, 0.11, 0.15].into_iter().enumerate() {
-                        let h = c.snap(w * height).max(bar);
-                        c.linear(
-                            c.snap(bx) + pitch * i as f32,
-                            foot - h,
-                            bar,
-                            h,
-                            bar * 0.35,
-                            false,
-                            &[(0., 0xc0ffdc, 1.), (0.35, 0x7de3a1, 1.), (1., 0x38ba82, 1.)],
-                        )
-                    }
-                    let rail = 3.6 * pitch;
-                    c.fill(bx + rail, by, bw - rail, bh, bh / 2., WHITE, 0.22)
-                }
-            }
-        })
+            })
+        }
+        if hot > 0. {
+            c.ring(
+                x - 0.5,
+                y - 0.5,
+                w + 1.,
+                w + 1.,
+                r + 0.5,
+                mix(hue, WHITE, 0.45),
+                (0.46 * hot * tint).min(0.85),
+                1.,
+            )
+        }
     }
     #[allow(clippy::type_complexity)]
     fn contents(
@@ -1088,7 +1035,7 @@ impl Dock {
                 )
             }
             if i < SUITE {
-                c.suite(i, x, y, w);
+                c.suite_pose(i, x, y, w, self.optics[i].x, self.icon_time, 1.);
                 if hot > 0. {
                     c.ring(
                         x - 0.5,
@@ -1859,6 +1806,12 @@ mod tests {
         media.on = true;
         d.set_apps(vec![media]);
         assert_eq!(d.shown[0].x, 1.);
+        d.update(1., true);
+        assert!(d.update(1. / 60., false));
+        d.prefs.icon_micro_animations = false;
+        assert!(!d.update(1. / 60., false));
+        d.prefs.icon_micro_animations = true;
+        d.apps[0].on = false;
         d.update(1., true);
         assert!(!d.update(1. / 60., false));
         // A drop target lights and fades.

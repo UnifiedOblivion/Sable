@@ -55,41 +55,15 @@ pub enum Glyph {
     Stop,
     Pencil,
     Video,
+    Film,
 }
 impl Canvas<'_> {
-    /// A cut ruby play mark, shared by the Shelf and Search duration badges.
-    pub fn clip_mark(&self, x: f32, y: f32, height: f32) {
-        use Path::*;
-        self.local(x, y, height / 8., || {
-            self.path_gradient(
-                -2.25,
-                -3.7,
-                &[
-                    Line(3.4, -0.55),
-                    Curve(3.9, -0.28, 3.9, 0.28, 3.4, 0.55),
-                    Line(-2.25, 3.7),
-                    Curve(-2.85, 4.04, -3.25, 3.75, -3.25, 3.1),
-                    Line(-3.25, -3.1),
-                    Curve(-3.25, -3.75, -2.85, -4.04, -2.25, -3.7),
-                ],
-                (-2., -4.),
-                (0., 4.),
-                &[(0., 0xffadb0, 1.), (0.45, 0xff5064, 1.), (1., 0xe51d40, 1.)],
-                0.,
-            );
-            self.shape(
-                -3.,
-                -3.3,
-                &[Line(-1.5, 0.), Line(-3., 3.3)],
-                0xffd3cc,
-                0.55,
-                0.,
-            )
-        })
-    }
-
     pub fn glyph(&self, g: Glyph, x: f32, y: f32, size: f32, n: u32) {
         use Glyph::*;
+        if matches!(g, Film) {
+            self.mark(crate::Mark::Clip(0.), x, y, size);
+            return;
+        }
         self.local(x, y, size / 24., || {
             let stroke = 1.85;
             let line = |points: &[(f32, f32)]| unsafe {
@@ -124,6 +98,7 @@ impl Canvas<'_> {
             let dot = |a, b| self.dot(a, b, 1.45, n, 1.);
             let bar = |a, b, w, h| self.fill(a, b, w, h, 0.95, n, 1.);
             match g {
+                Film => unreachable!(),
                 Gear => {
                     ring(5., 5., 14., 14., 7.);
                     ring(9., 9., 6., 6., 3.);
@@ -458,78 +433,408 @@ impl Canvas<'_> {
             }
         })
     }
-    pub fn suite(&self, i: usize, x: f32, y: f32, w: f32) {
-        // These four vector emblems have no animated internal details. Raster
-        // once at 2x maximum lift with a margin for the soft shadow.
-        if let Some(cell) = self.r.suite.get(i) {
-            let img = cell.get_or_init(|| {
-                let mut pixels = vec![0; 192 * 192 * 4];
-                let ok = self
-                    .r
-                    .raster(
-                        192,
-                        192,
-                        2.,
-                        |c| c.suite_vector(i, 10., 10., 76.),
-                        &mut pixels,
-                    )
-                    .is_ok();
-                Image {
-                    pixels,
-                    width: if ok { 192 } else { 0 },
-                    height: 192,
+}
+
+mod plates;
+use plates::*;
+use std::ops::Range;
+
+type Stops = &'static [(f32, u32, f32)];
+#[derive(Clone, Copy)]
+enum Paint {
+    Clear,
+    Solid(u32),
+    FacetEdge,
+    Linear(f32, f32, Stops),
+    Radial(f32, f32, f32, Stops),
+}
+enum Geometry {
+    Figure(f32, f32, &'static [Path], bool),
+    Rect(f32, f32, f32, f32, f32),
+    Ellipse(f32, f32, f32, f32),
+}
+struct Plate(Geometry, Paint, Paint, f32, f32);
+pub(super) const VIOLET_FINISH: [u32; 5] = [0x997bff, 0xd7cdff, 0xaaeeff, 0x5334b8, 0xffc8db];
+impl Renderer {
+    pub fn set_icon_accent(&self, accent: Accent) {
+        let ramp = accent.ramp();
+        let finish = match ramp.live {
+            0x649ee8 => [0x649ee8, 0xcaf2ff, 0xe4ffff, 0x254992, 0xa2b1ff],
+            0xe19a51 => [0xe19a51, 0xffe5b2, 0xfffded, 0x964521, 0xec8870],
+            0x7862e3 => [0x7862e3, 0xded8ff, 0xb8faff, 0x373286, 0xfdb2cf],
+            0xed85b5 => [0xed85b5, 0xffd6e6, 0xadf3ff, 0x903773, 0xd099ff],
+            _ if accent == Accent::default() || ramp.live == 0x997bff => VIOLET_FINISH,
+            _ => [ramp.live, ramp.pale, 0xaaeeff, ramp.deep, 0xffc8db],
+        };
+        self.finish.set(finish)
+    }
+}
+
+pub(super) struct Cut(Shape, D2D_RECT_F);
+
+pub(super) fn prewarm(renderer: &Renderer) -> Result<Vec<Cut>> {
+    PLATES
+        .iter()
+        .map(|p| {
+            let geometry = match p.0 {
+                Geometry::Figure(x, y, path, closed) => renderer.figure(x, y, path, closed),
+                Geometry::Rect(x, y, w, h, r) => {
+                    renderer.geometry(&Outline::Round { x, y, w, h, r }, true)
                 }
-            });
-            if img.width != 0 {
-                let pad = w * 10. / 76.;
-                self.image(img, x - pad, y - pad, w + 2. * pad, w + 2. * pad);
-                return;
+                Geometry::Ellipse(x, y, rx, ry) => unsafe {
+                    Some(
+                        renderer
+                            .factory
+                            .CreateEllipseGeometry(&D2D1_ELLIPSE {
+                                point: pt(x, y),
+                                radiusX: rx,
+                                radiusY: ry,
+                            })?
+                            .cast()?,
+                    )
+                },
+            }
+            .ok_or_else(windows::core::Error::from_thread)?;
+            let bounds = unsafe { geometry.GetBounds(None)? };
+            Ok(Cut(Shape(geometry), bounds))
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+pub enum Mark {
+    Dictation([f32; 5]),
+    Ask(f32),
+    Web(f32),
+    Reply(f32),
+    Recording { elapsed: f32, live: bool },
+    Clip(f32),
+    Ears(Option<f32>),
+}
+pub const REST_BANDS: [f32; 5] = [0.37, 0.76, 1.12, 0.64, 0.41];
+
+/// The play target and its drawing share the same 9 px mono character advance.
+pub fn clip_width(time: &str) -> f32 {
+    (time.len() as f32 * 5.4 + 20.).max(44.)
+}
+
+impl Canvas<'_> {
+    // Target-bound brushes are shared across all poses. Positions and opacity
+    // move, while gradient stops and geometry stay fixed.
+    fn optic_color(&self, n: u32) -> u32 {
+        let palette = self.r.finish.get();
+        match n {
+            0x997bff => palette[0],
+            0xd7cdff => palette[1],
+            0xaaeeff => palette[2],
+            0x5334b8 => palette[3],
+            0xffc8db => palette[4],
+            _ => n,
+        }
+    }
+    fn optic_stops<'a>(
+        &self,
+        stops: Stops,
+        mapped: &'a mut [(f32, u32, f32); 7],
+    ) -> &'a [(f32, u32, f32)] {
+        if self.r.finish.get() == VIOLET_FINISH {
+            return stops;
+        }
+        for (s, &(t, n, a)) in mapped.iter_mut().zip(stops) {
+            *s = (t, self.optic_color(n), a)
+        }
+        &mapped[..stops.len()]
+    }
+    fn prepare_optics(&self) {
+        let finish = Some(self.r.finish.get());
+        if self.res.borrow().optics_ready == finish {
+            return;
+        }
+        let mut mapped = [(0., 0, 0.); 7];
+        for p in PLATES {
+            for paint in [p.1, p.2] {
+                match paint {
+                    Paint::Linear(_, _, stops) => {
+                        self.linear_brush(
+                            (0., 0.),
+                            (1., 1.),
+                            self.optic_stops(stops, &mut mapped),
+                            1.,
+                        );
+                    }
+                    Paint::Radial(_, _, _, stops) => {
+                        self.radial_brush(
+                            (0., 0.),
+                            (1., 1.),
+                            self.optic_stops(stops, &mut mapped),
+                            1.,
+                        );
+                    }
+                    _ => {}
+                }
             }
         }
-        self.suite_vector(i, x, y, w);
+        self.res.borrow_mut().optics_ready = finish;
     }
-    fn suite_vector(&self, i: usize, x: f32, y: f32, w: f32) {
-        let (tint, edge, g) = (
-            0x62626b,
-            PEARL,
-            [
-                Glyph::Wave,
-                Glyph::Camera,
-                Glyph::Search,
-                Glyph::Gear,
-                Glyph::Hub,
-            ][i],
-        );
-        let r = w * 0.27;
-        self.shadow(x + 1., y + 1., w - 2., w - 2., r, w * 0.13);
-        self.linear(
-            x,
-            y,
-            w,
-            w,
-            r,
-            false,
-            &[
-                (0., edge, 0.84),
-                (0.38, 0x4b4d57, 1.),
-                (0.72, 0x23232a, 1.),
-                (1., tint, 0.64),
-            ],
-        );
-        let d = w * 0.024;
-        self.linear(
-            x + d,
-            y + d,
-            w - 2. * d,
-            w - 2. * d,
-            r - d,
-            false,
-            &[(0., 0x292a36, 1.), (0.4, 0x101017, 1.), (1., 0x09090e, 1.)],
-        );
-        self.glow(x + w * 0.51, y + w * 0.64, w * 0.5, w * 0.39, tint, 0.78);
-        self.glow(x + w * 0.39, y + w * 0.26, w * 0.36, w * 0.24, edge, 0.16);
-        self.rim(x + r, y + d, w - 2. * r);
-        self.glyph(g, x + w * 0.16, y + w * 0.19, w * 0.68, 0x0c0d18);
-        self.glyph(g, x + w * 0.16, y + w * 0.16, w * 0.68, 0xf6f6ff);
+    fn cut(&self, range: Range<usize>) {
+        let mut mapped = [(0., 0, 0.); 7];
+        for i in range {
+            let Cut(shape, b) = &self.r.optics[i];
+            let Plate(_, fill, edge, width, a) = PLATES[i];
+            let (w, h) = ((b.right - b.left).max(0.01), (b.bottom - b.top).max(0.01));
+            for (paint, stroke) in [(fill, 0.), (edge, width)] {
+                match paint {
+                    Paint::Clear => (),
+                    Paint::FacetEdge => self.solid(shape, 0xfcf8ff, 0.4, stroke),
+                    Paint::Solid(n) => self.solid(shape, self.optic_color(n), a, stroke),
+                    Paint::Linear(x, y, s) => self.lit(
+                        shape,
+                        (b.left, b.top),
+                        (b.left + x * w, b.top + y * h),
+                        self.optic_stops(s, &mut mapped),
+                        a,
+                        stroke,
+                    ),
+                    Paint::Radial(x, y, r, s) => self.lit_radial(
+                        shape,
+                        (b.left + x * w, b.top + y * h),
+                        (r * w, r * h),
+                        self.optic_stops(s, &mut mapped),
+                        a,
+                    ),
+                }
+            }
+        }
+    }
+    fn filament(&self, x: f32, y: f32, sy: f32, range: Range<usize>) {
+        self.local(x, y, 1., || {
+            self.stretch(0., 0., 1., sy.max(0.12), || self.cut(range))
+        })
+    }
+    pub fn mark(&self, mark: Mark, x: f32, y: f32, size: f32) {
+        let light = self.is_pale();
+        let _scope = self.pale_scope(false);
+        self.prepare_optics();
+        self.local(x, y, size / 100., || match mark {
+            Mark::Dictation(bands) => {
+                self.cut(CAPSULE_PLATE);
+                for (i, h) in bands.into_iter().enumerate() {
+                    self.filament(22. + 14. * i as f32, 50., h, FILAMENT_PLATE)
+                }
+                self.cut(CAPSULE_LIP_PLATE)
+            }
+            Mark::Ask(q) => {
+                self.cut(PRISM_GLOW_PLATE);
+                for sign in [1., -1.] {
+                    self.stretch(50., 50., sign, 1., || {
+                        self.local(5. - 8. * q, 0., 1., || {
+                            if light {
+                                for i in PETALS_PLATE {
+                                    self.solid(&self.r.optics[i].0, 0x5334b8, 1., 4.);
+                                }
+                            }
+                            self.fade(0.65 + 0.33 * q, || self.cut(PETALS_PLATE))
+                        })
+                    })
+                }
+                self.cut(PRISM_PLATE);
+                self.fade(0.44 + 0.5 * q, || {
+                    self.local(0., 6. * q, 1., || self.cut(GLEAM_PLATE))
+                })
+            }
+            Mark::Web(angle) => {
+                self.cut(ORBIT_PLATE);
+                self.rotated(-26., 50., 50., || self.cut(ORBIT_BACK_PLATE));
+                self.cut(SPHERE_PLATE);
+                self.rotated(19., 50., 50., || self.cut(MERIDIANS_PLATE));
+                self.rotated(angle, 50., 50., || self.cut(RADAR_PLATE));
+                self.rotated(-26., 50., 50., || self.cut(ORBIT_FRONT_PLATE));
+                self.cut(POLAR_GLINT_PLATE)
+            }
+            Mark::Reply(q) => {
+                let pulse = (q * std::f32::consts::PI).sin();
+                self.fade(0.41 + 0.54 * pulse, || self.cut(HALO_PLATE));
+                self.cut(JEWEL_PLATE);
+                self.fade(0.12 + 0.6 * pulse, || {
+                    self.local(-14. + 23. * q, 0., 1., || self.cut(CAUSTIC_PLATE))
+                });
+                self.cut(CROWN_PLATE)
+            }
+            Mark::Recording { elapsed, live } => {
+                let lock = if live {
+                    (1. - elapsed * 2.8).max(0.)
+                } else {
+                    0.
+                };
+                let breath = if live {
+                    (elapsed * std::f32::consts::PI).sin()
+                } else {
+                    0.
+                };
+                self.cut(BARREL_PLATE);
+                for i in 0..60 {
+                    self.rotated(i as f32 * 6., 50., 50., || {
+                        self.cut(if i % 5 == 0 {
+                            MINUTE_PLATE
+                        } else {
+                            SECOND_PLATE
+                        })
+                    })
+                }
+                self.cut(SHUTTER_PLATE);
+                for i in 0..6 {
+                    self.rotated(i as f32 * 60., 50., 50., || {
+                        self.rotated(-5. * lock + 1.55 * breath, 50., 13.6, || {
+                            self.cut(BLADE_PLATE)
+                        })
+                    })
+                }
+                self.cut(BEVEL_PLATE);
+                self.fade(0.89 + 0.1 * breath, || self.cut(TALLY_PLATE));
+                self.rotated(
+                    if live { (elapsed % 60.) * 6. } else { 84. },
+                    50.,
+                    50.,
+                    || self.cut(SWEEP_PLATE),
+                );
+                self.cut(ARC_PLATE)
+            }
+            Mark::Clip(amp) => {
+                self.cut(FRAME_PLATE);
+                self.cut(BRACKET_PLATE);
+                self.rotated(180., 50., 50., || self.cut(BRACKET_PLATE));
+                self.fade(0.42 + 0.56 * amp, || self.cut(BLOOM_PLATE));
+                self.local(25., 23., 0.54, || self.cut(PLAY_PLATE));
+                self.cut(FILM_LIP_PLATE)
+            }
+            Mark::Ears(time) => {
+                for (i, rest) in REST_BANDS.into_iter().enumerate() {
+                    let m = i as f32;
+                    let h = time.map_or(rest, |t| {
+                        0.78 + 0.36 * (m * 1.4 + t * 6.4).sin() + 0.28 * (t * 8. + m * 0.8).sin()
+                    });
+                    if light {
+                        self.fill(
+                            9. + m * 17.,
+                            50. - 27. * h - 1.,
+                            12.,
+                            54. * h + 2.,
+                            6.,
+                            0x5334b8,
+                            1.,
+                        )
+                    }
+                    self.filament(15. + 17. * m, 50., h, BAND_PLATE)
+                }
+            }
+        })
+    }
+    /// Right-aligned, variable-width tabular timecode, with one glint per hover.
+    pub fn clip_mark(&self, right: f32, y: f32, time: &str, scale: f32, sheen: f32) {
+        let _scope = self.pale_scope(false);
+        self.prepare_optics();
+        let width = clip_width(time);
+        self.local(right - width * scale, y, scale, || {
+            self.stretch(0., 0., width / 44., 1., || self.cut(BADGE_PLATE));
+            self.local(3.3, 2.5, 0.09, || {
+                self.cut(RUBY_PLATE);
+                self.cut(PLAY_PLATE.end - 1..PLAY_PLATE.end)
+            });
+            self.text(time, 15., 7., width - 16., 9., 2, 0xfff8ff);
+            if sheen > 0. && sheen < 1. {
+                self.fade((sheen * std::f32::consts::PI).sin(), || {
+                    self.local((width - 20.) * sheen, 0., 1., || self.cut(SHEEN_PLATE))
+                })
+            }
+        })
+    }
+    pub fn suite(&self, i: usize, x: f32, y: f32, w: f32) {
+        self.suite_pose(i, x, y, w, 0., 0., 1.)
+    }
+    pub fn suite_pose(&self, i: usize, x: f32, y: f32, w: f32, amp: f32, t: f32, level: f32) {
+        let _scope = self.pale_scope(false);
+        self.prepare_optics();
+        self.local(x, y, w / 100., || {
+            self.cut(HOUSING_PLATE);
+            self.local(8., 8., 0.84, || match i {
+                0 => {
+                    for m in 0..7 {
+                        let m = m as f32;
+                        let h = 0.38
+                            + (0.97 - 0.31 * (m - 3.).abs()) * (0.82 + 0.18 * amp)
+                            + amp * 0.36 * (t * 8.1 - m * 1.2).sin();
+                        self.filament(11. + m * 13., 50., h, RIBBON_PLATE)
+                    }
+                }
+                1 => {
+                    for j in 0..4 {
+                        self.rotated(90. * j as f32, 50., 50., || {
+                            self.local(amp * 5.7, amp * 5.7, 1., || self.cut(ARM_PLATE))
+                        })
+                    }
+                    self.cut(FOCUS_PLATE);
+                    self.fade(0.3 + amp * 0.72, || {
+                        self.local(9. * amp, -1.3 * amp, 1., || self.cut(GLINT_PLATE))
+                    })
+                }
+                2 => self.rotated(-12. * amp, 47., 47., || {
+                    self.cut(LENS_PLATE);
+                    self.local(12. * amp, -10. * amp, 1., || self.cut(REFLECTION_PLATE))
+                }),
+                3 => self.rotated(45. * amp, 50., 50., || {
+                    for j in 0..8 {
+                        self.rotated(45. * j as f32, 50., 50., || self.cut(TOOTH_PLATE))
+                    }
+                    self.cut(GEAR_PLATE)
+                }),
+                4 => {
+                    self.cut(DRIVE_PLATE);
+                    self.fade(0.6 + amp * (0.1 + 0.32 * (t * 7.).sin()), || {
+                        self.cut(LED_PLATE)
+                    });
+                    for (m, n) in SIGNAL_PLATE.enumerate() {
+                        self.fade(0.83 + amp * 0.17 * (t * 9. - m as f32 * 1.4).sin(), || {
+                            self.cut(n..n + 1)
+                        })
+                    }
+                    self.cut(SLOT_PLATE)
+                }
+                5 => {
+                    self.cut(SPEAKER_PLATE);
+                    if level <= 0. {
+                        self.line(65., 38., 86., 62., 6., 0xff9eac, 1.);
+                        self.line(86., 38., 65., 62., 6., 0xff9eac, 1.);
+                    } else {
+                        for (m, n) in SOUND_PLATE.enumerate() {
+                            let m = m as f32;
+                            let shift =
+                                (m + 1.) * (amp * (1.5 + 1.5 * (t * 5.).sin()) - 3. * (1. - level));
+                            self.fade(
+                                if m == 1. && level < 0.4 {
+                                    0.24
+                                } else {
+                                    0.9 + amp * 0.1 * (t * 5. - m).sin()
+                                },
+                                || self.local(shift, 0., 1., || self.cut(n..n + 1)),
+                            )
+                        }
+                    }
+                }
+                6 => {
+                    self.cut(ALBUM_PLATE);
+                    for j in 0..5 {
+                        let m = j as f32;
+                        let n = EQUALIZER_PLATE.start + j % 2;
+                        self.filament(
+                            27. + m * 11.5,
+                            53.,
+                            0.7 + 0.27 * (m * 2.1).sin() + amp * 0.24 * (9. * t - m * 1.7).sin(),
+                            n..n + 1,
+                        )
+                    }
+                }
+                _ => self.mark(Mark::Clip(amp), 7., 7., 86.),
+            })
+        })
     }
 }

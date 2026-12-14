@@ -59,6 +59,9 @@ pub struct Launcher {
     pub writable: bool,
     pub argument: Option<String>,
     pub reveal: Spring,
+    lens: Spring,
+    icon_elapsed: f32,
+    icon_focus: Option<usize>,
     pub status: String,
     pub states: settings::States,
     pub inventory: Inventory,
@@ -177,6 +180,9 @@ impl Launcher {
             writable: false,
             argument: None,
             reveal: Spring::new(1.),
+            lens: Spring::default(),
+            icon_elapsed: 1.,
+            icon_focus: None,
             status: String::new(),
             states: settings::unknown(),
             inventory: Inventory::default(),
@@ -656,7 +662,12 @@ impl Launcher {
             return;
         };
         let mut menu = Menu::new(items, None, 0);
-        let (x, y) = position.unwrap_or((self.left() - menu::WIDTH - 14., 426. - menu.height()));
+        let mid = if self.answer.is_some() {
+            144.
+        } else {
+            self.selected_top() - self.scroll_to + self.row_height() / 2.
+        };
+        let (x, y) = position.unwrap_or((self.left() - menu::WIDTH - 14., mid - 35.));
         menu.x = x.clamp(10., self.width() - menu::WIDTH - 10.);
         menu.y = y.clamp(9., 430. - menu.height());
         self.exiting = None;
@@ -696,12 +707,9 @@ impl Launcher {
         "Open"
     }
     fn row_height(&self) -> f32 {
-        if !self.sections.is_empty() {
-            34.
-        } else if self.live {
-            58.
-        } else {
-            54.
+        match self.prefs.launcher_density {
+            LauncherDensity::Comfortable => 46.,
+            LauncherDensity::Compact => 34.,
         }
     }
     fn positions(&self) -> impl Iterator<Item = (usize, f32, bool)> + '_ {
@@ -724,11 +732,13 @@ impl Launcher {
         })
     }
     pub fn rows(&self) -> Vec<(usize, f32, bool)> {
+        self.visible_rows().collect()
+    }
+    fn visible_rows(&self) -> impl Iterator<Item = (usize, f32, bool)> + '_ {
         self.positions()
             .map(|(i, y, h)| (i, y - self.scroll.x, h))
             .take_while(|r| r.1 < 463.)
             .filter(|r| r.1 + self.row_height() > 65.)
-            .collect()
     }
     fn selected_top(&self) -> f32 {
         self.positions()
@@ -782,10 +792,41 @@ impl Launcher {
             (self.scrollbar - dt * 1.5).max(0.)
         };
         let instant = reduce || !self.prefs.fades;
-        let mut moving = self.reveal.fade(true, 0.18, 0.14, dt, instant)
-            | self.scroll.step(self.scroll_to, 43., dt, reduce)
+        let speed = self.prefs.animation_speed.factor();
+        let focus = match self.hover.target {
+            Some(Hit::Row(i) | Hit::Toggle(i)) => Some(i),
+            _ => Some(self.search.index()),
+        }
+        .filter(|&i| {
+            self.search
+                .hits
+                .get(i)
+                .and_then(|h| self.search.entry(h.id))
+                .is_some_and(|e| {
+                    (e.kind == Kind::Command && !matches!(e.target.as_ref(), "uuid" | "record"))
+                        || self
+                            .artifact(e)
+                            .is_some_and(|a| a.kind == artifacts::Kind::Clip)
+                })
+        });
+        if self.icon_focus != focus {
+            self.icon_focus = focus;
+            self.icon_elapsed = 0.
+        }
+        self.icon_elapsed = if reduce || !self.prefs.icon_micro_animations || focus.is_none() {
+            1.
+        } else {
+            (self.icon_elapsed + dt * speed).min(1.)
+        };
+        let lens = self.hover.target == Some(Hit::Input)
+            && self.menu.is_none()
+            && !reduce
+            && self.prefs.icon_micro_animations;
+        let mut moving = self.lens.sway(if lens {1.}else{0.},20.*speed,0.66,dt,reduce || !self.prefs.icon_micro_animations)
+            | (self.icon_elapsed<1.) | self.reveal.fade(true, 0.18, 0.14, dt*speed, instant)
+            | self.scroll.step(self.scroll_to, 43.*speed, dt, reduce)
             // The plate slides to the chosen row and settles with a slight give.
-            | self.selected_y.sway(target, 50., 0.84, dt, reduce)
+            | self.selected_y.sway(target, 32.*speed, 0.83, dt, reduce)
             | self.hover.update(dt, instant);
         // A newly chosen row's details seat themselves in the pane once.
         let shown = self
@@ -803,10 +844,10 @@ impl Launcher {
             moving |= s.step(if v == "On" { 1. } else { 0. }, 44., dt, reduce)
         }
         if let Some(m) = &mut self.menu {
-            moving |= m.update(dt, instant)
+            moving |= m.update(dt * speed, instant)
         }
         if let Some(m) = &mut self.exiting {
-            if m.reveal.fade(false, 0.13, 0.10, dt, instant) {
+            if m.reveal.fade(false, 0.13, 0.10, dt * speed, instant) {
                 moving = true
             } else {
                 self.exiting = None
@@ -860,7 +901,7 @@ impl Launcher {
             return None;
         }
         if inside(12., 65., left - 24., 374.) {
-            for (i, top, _) in self.rows() {
+            for (i, top, _) in self.visible_rows() {
                 if (top..top + self.row_height()).contains(&y) {
                     let e = self.search.entry(self.search.hits[i].id)?;
                     return Some(
@@ -931,7 +972,21 @@ impl Launcher {
         }
         control(e).map_or_else(String::new, |i| self.states[i].clone())
     }
-    fn icon(&self, c: &Canvas, e: &Entry, x: f32, y: f32, w: f32) {
+    fn sheen(&self, i: usize) -> f32 {
+        if self.icon_focus == Some(i) {
+            self.icon_elapsed
+        } else {
+            1.
+        }
+    }
+    fn icon(&self, c: &Canvas, e: &Entry, x: f32, y: f32, w: f32, sheen: f32) {
+        let amp = (std::f32::consts::PI * sheen).sin().max(0.);
+        if self
+            .artifact(e)
+            .is_some_and(|a| a.kind == artifacts::Kind::Clip)
+        {
+            return c.mark(Mark::Clip(amp), x, y, w);
+        }
         if let Some(img) = self
             .app(e)
             .and_then(|a| self.icons.as_ref()?.images.get(&a.id))
@@ -951,16 +1006,35 @@ impl Launcher {
             return;
         }
         if e.kind == Kind::Command && e.target.as_ref() != "uuid" {
-            c.suite(
+            match e.target.as_ref() {
+                "ask" => return c.mark(Mark::Ask(0.42 + amp * 0.52), x, y, w),
+                "voiceweb" => return c.mark(Mark::Web(12. + amp * 78.), x, y, w),
+                "record" => {
+                    return c.mark(
+                        Mark::Recording {
+                            elapsed: 0.,
+                            live: false,
+                        },
+                        x,
+                        y,
+                        w,
+                    )
+                }
+                _ => (),
+            }
+            c.suite_pose(
                 match e.target.as_ref() {
-                    "dictate" | "ask" | "voiceweb" => 0,
-                    "hub" => 4,
+                    "dictate" => 0,
+                    "hub" | "shelf" => 7,
                     "web" => 2,
                     _ => 1,
                 },
                 x,
                 y,
                 w,
+                amp,
+                sheen,
+                1.,
             );
             return;
         }
@@ -1018,14 +1092,14 @@ impl Launcher {
                 c.rounded_image(img, px, py, pw, ph, 5., false);
                 c.ring(px, py, pw, ph, 5., WHITE, 0.2, c.px);
                 if a.kind == Made::Clip {
-                    let dur = crate::record_host::format_duration(a.dur_ms);
-                    let bw = c.measure(&dur, 10.5, 2) + 25.;
-                    let bx = px + pw - bw - 6.;
-                    let by = py + ph - 24.;
-                    c.fill(bx, by, bw, 18., 5., 0x050507, 0.86);
-                    c.ring(bx, by, bw, 18., 5., WHITE, 0.18, c.px);
-                    c.clip_mark(bx + 10., by + 9., 10.);
-                    c.text(&dur, bx + 19., by + 9., bw - 20., 10.5, 2, WHITE);
+                    let dur = Timecode::new(a.dur_ms.div_ceil(1000).max(1));
+                    c.clip_mark(
+                        px + pw - 6.,
+                        py + ph - 23.,
+                        &dur,
+                        1.2,
+                        self.sheen(self.search.index()),
+                    );
                 }
             });
         } else if matches!(a.kind, Made::Text | Made::Transcript | Made::Note) {
@@ -1037,7 +1111,24 @@ impl Launcher {
         } else {
             c.glow(mid, 150., 150., 62., WHITE, 0.035);
             c.glow(mid, 168., 44., 6., 0, 0.6);
-            tile(c, crate::shelf::glyph(a.kind), LIGHT, mid - 36., 91., 72.)
+            if a.kind == Made::Clip {
+                let t = self.sheen(self.search.index());
+                c.mark(
+                    Mark::Clip((t * std::f32::consts::PI).sin()),
+                    mid - 36.,
+                    91.,
+                    72.,
+                );
+                c.clip_mark(
+                    mid + 27.,
+                    173.,
+                    &Timecode::new(a.dur_ms.div_ceil(1000).max(1)),
+                    1.2,
+                    t,
+                );
+            } else {
+                tile(c, crate::shelf::glyph(a.kind), LIGHT, mid - 36., 91., 72.)
+            }
         }
         c.text_center(&short(&a.title, 38), x + 12., 226., w - 24., 15., 1, WHITE);
         let store = self.shelf.store.as_ref();
@@ -1125,7 +1216,7 @@ impl Launcher {
                 1.,
             );
             c.well(9., 8., width - 18., 48., 8.);
-            c.glyph(Glyph::Search, 22., 20., 24., LIGHT);
+            c.suite_pose(2, 20., 17., 30., self.lens.x, 0., 1.);
             let focused = self.argument.is_none();
             let offset = if focused {
                 self.input_shift(c.renderer())
@@ -1289,7 +1380,7 @@ impl Launcher {
                         self.row_height() - 2. + reach.abs(),
                         8.,
                     );
-                    for (i, y, header) in self.rows() {
+                    for (i, y, header) in self.visible_rows() {
                         let e = self.search.entry(self.search.hits[i].id).unwrap();
                         let app = self.app(e);
                         let selected = self.search.index() == i;
@@ -1308,8 +1399,8 @@ impl Launcher {
                             });
                             // A micro-header and a hairline that runs out to
                             // the edge of the list.
-                            let rule = 36. + c.measure(label, 10.5, 1);
-                            c.text(label, 26., y - 12., 260., 10.5, 1, DIM);
+                            let rule = 36. + c.measure(label, 11.5, 1);
+                            c.text(label, 26., y - 12., 260., 11.5, 1, DIM);
                             c.linear(
                                 rule,
                                 c.snap(y - 12.),
@@ -1335,24 +1426,25 @@ impl Launcher {
                         if selected {
                             c.glyph(Glyph::Return, left - 49., mid - 9., 18., LIGHT)
                         }
-                        let size = if self.sections.is_empty() { 32. } else { 24. };
+                        let compact = self.prefs.launcher_density == LauncherDensity::Compact;
+                        let size = if compact { 22. } else { 28. };
                         let web = self.web_row && e.target.as_ref() == "web";
                         if web {
                             // The same globe the notch turns into while it searches.
                             c.meridian_globe(26., mid - size / 2., size, 0.6, hue)
                         } else {
-                            self.icon(c, e, 26., mid - size / 2., size)
+                            self.icon(c, e, 26., mid - size / 2., size, self.sheen(i))
                         }
                         if app.is_some_and(|a| !a.windows.is_empty()) {
                             c.running(18., mid, 16., true, if selected { 1. } else { 0. })
                         }
-                        let compact = !self.sections.is_empty();
+                        let compact = compact || !self.sections.is_empty();
                         c.label(
                             &self.title(e),
                             if compact { 62. } else { 72. },
-                            if compact { mid } else { mid - 10. },
+                            if compact { mid } else { mid - 9. },
                             left - 230.,
-                            14.5,
+                            if compact { 13. } else { 13.5 },
                             1,
                             WHITE,
                             &self.query,
@@ -1376,7 +1468,17 @@ impl Launcher {
                             };
                             c.text(&subtitle, 72., mid + 9., left - 205., 12., 0, DIM);
                         }
-                        if let Some(k) = self.switch(e) {
+                        if let Some(a) =
+                            self.artifact(e).filter(|a| a.kind == artifacts::Kind::Clip)
+                        {
+                            c.clip_mark(
+                                left - 61.,
+                                mid - 7.,
+                                &Timecode::new(a.dur_ms.div_ceil(1000).max(1)),
+                                1.,
+                                self.sheen(i),
+                            );
+                        } else if let Some(k) = self.switch(e) {
                             self.switch_view(c, k, left - 139., mid, Hit::Toggle(i))
                         } else {
                             let mut hint = self.state(e);
@@ -1557,7 +1659,7 @@ impl Launcher {
         if web {
             c.meridian_globe(mid - 36., 91., 72., 0.6, self.hue)
         } else {
-            self.icon(c, e, mid - 36., 91., 72.)
+            self.icon(c, e, mid - 36., 91., 72., self.sheen(self.search.index()))
         }
         c.text_center(
             &short(&self.title(e), 27),
@@ -2323,6 +2425,31 @@ mod interactions {
         let mut proof = Launcher::new(false);
         proof.apply_preview();
         assert!(!proof.preview)
+    }
+    #[test]
+    fn density_keeps_hits_scroll_and_actions_in_sync() {
+        for (density, h) in [
+            (LauncherDensity::Compact, 34.),
+            (LauncherDensity::Comfortable, 46.),
+        ] {
+            let mut b = populated();
+            b.prefs.launcher_density = density;
+            assert_eq!(b.row_height(), h);
+            for delta in [0., -1., -100., 100.] {
+                b.wheel(delta);
+                b.update(1., true);
+                for (i, y, _) in b.rows() {
+                    if (65. ..439.).contains(&(y + h / 2.)) {
+                        assert_eq!(b.hit(100., y + h / 2.), Some(Hit::Row(i)))
+                    }
+                }
+                let mid = b.selected_top() - b.scroll.x + h / 2.;
+                b.show_menu(None);
+                let m = b.menu.as_ref().unwrap();
+                assert!(m.y <= mid && mid < m.y + m.height() + 10.);
+                b.dismiss_menu();
+            }
+        }
     }
     #[test]
     fn scroll_and_slide() {

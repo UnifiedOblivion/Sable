@@ -7,47 +7,63 @@
    *  line of sight, then the quick controls placed in Search. */
   import Sheet from './Sheet.svelte'
   import Icon, { glyphFor } from './Icon.svelte'
-  import type { Pin } from './shell'
-  let { look, pins, icons, scene = 'Rest', quick = [], pane = false }: {
+  import type { Pin, Prefs } from './shell'
+  import Optic from './Optic.svelte'
+  let { look, prefs, pins, icons, scene = 'Rest', quick = [], pane = false }: {
+    prefs: Prefs
     look: { style: string; light: boolean; glass: boolean }
     pins: Pin[]; icons: Record<string, string>; scene?: string; quick?: [string, string][]; pane?: boolean
   } = $props()
   const searching = $derived(scene === 'Searching')
-  const rows = $derived(pins.slice(0, 3))
-  const hot = $derived(scene === 'Hover' ? 1 : 0)
+  const compact = $derived(prefs.launcher_density === 'Compact')
+  const rows = $derived<Pin[]>([...pins.slice(0, 1), { id: 'clip', name: 'Clip' }, ...(compact ? [{ id:'voiceweb', name:'Voice Ask · Web' }] : [])])
+  const live = $derived(!prefs.reduced_motion && prefs.icon_micro_animations)
+  const hot = $derived(scene === 'Hover' && rows.length > 1 ? 1 : 0)
   const outline = `M16 0h${W - 32}a16 16 0 0 1 16 16v${H - 32}a16 16 0 0 1-16 16h${-(W - 32)}a16 16 0 0 1-16-16v${-(H - 32)}a16 16 0 0 1 16-16Z`
 </script>
 
-<div class="search" class:light={look.light} style="{look.style};width:{W}px;height:{H}px" role="img" aria-label="Search preview">
+<div class="search" class:compact class:light={look.light} style="{look.style};width:{W}px;height:{H}px" role="img" aria-label="Search preview">
   <Sheet d={outline} w={W} h={H} {look}/>
   <div class="bar">
-    <Icon name="search" size={19}/>
+    <Optic name="suite2" size={27} active={live && (searching || scene === 'Hover')}/>
     {#if searching}<b>{(rows[0]?.name ?? 'Notes').slice(0, 3).toLowerCase()}<i class="caret"></i></b>{:else}<span>Search apps, files and settings</span>{/if}
     <kbd>Enter</kbd><em>Open</em>
   </div>
   <div class="list" class:pane>
     <div class="results">
       <span class="kind">{searching ? 'Best match' : 'Suggested'}</span>
+      <i class="rail" style:transform="translateY({hot * (compact ? 34 : 46)}px)"></i>
       {#each rows as row, i (row.id)}
         <div class="hit" class:on={i === hot}>
-          {#if icons[row.id]}<img src={icons[row.id]} alt=""/>{:else}<span class="blank"><Icon name="app" size={13}/></span>{/if}
-          <b>{row.name}</b><span>{row.windows ? 'Running' : 'App'}</span>
+          {#if row.id === 'clip'}<Optic name="film" size={compact ? 22 : 27} active={live && hot === i}/>
+          {:else if row.id === 'voiceweb'}<Optic name="web" size={22}/>
+          {:else if icons[row.id]}<img src={icons[row.id]} alt=""/>{:else}<span class="blank"><Icon name="app" size={13}/></span>{/if}
+          <b>{row.name}</b>{#if row.id === 'clip'}<Optic name="badge" size={44} active={live && hot === i}/>{/if}
+          <span>{row.id === 'clip' ? 'File Shelf' : row.id === 'voiceweb' ? 'Assistant' : row.windows ? 'Running' : 'App'}</span>
         </div>
       {:else}<div class="hit"><span class="blank"><Icon name="app" size={13}/></span><b>Pin an app to the Dock to see it here</b></div>{/each}
     </div>
     {#if pane && rows[hot]}
       <div class="detail">
-        {#if icons[rows[hot].id]}<img src={icons[rows[hot].id]} alt=""/>{/if}
-        <b>{rows[hot].name}</b><span>{rows[hot].windows ? 'Running now' : 'Application'}</span>
+        {#if rows[hot].id === 'clip'}<Optic name="film" size={42}/>{:else if icons[rows[hot].id]}<img src={icons[rows[hot].id]} alt=""/>{/if}
+        <b>{rows[hot].name}</b><span>{rows[hot].id === 'clip' ? 'File Shelf' : rows[hot].windows ? 'Running now' : 'Application'}</span>
       </div>
     {/if}
   </div>
   <div class="foot">
-    {#each quick.slice(0, 4) as [name, status]}
+    <span>Actions <kbd>Ctrl</kbd><kbd>K</kbd></span>
+    {#each quick.slice(0, 2) as [name, status]}
       <span><Icon name={glyphFor(name)} size={13}/>{name}{#if status}<em>{status}</em>{/if}</span>
     {:else}<span class="none">No quick controls placed in Search</span>{/each}
-    {#if quick.length > 4}<span class="none">+{quick.length - 4} more</span>{/if}
+    {#if quick.length > 2}<span class="none">+{quick.length - 2} more</span>{/if}
   </div>
+  {#if scene === 'Actions'}
+    <div class="panel"><b>Actions</b>
+      <div>Open <kbd>Enter</kbd></div>
+      <div>Copy name <kbd>Ctrl</kbd><kbd>C</kbd></div>
+      <div>Copy path <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd></div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -62,10 +78,19 @@
   .bar em {font-style:normal;font-size:12.5px;color:var(--ink)}
   .list {display:grid;grid-template-columns:1fr;min-height:0}
   .list.pane {grid-template-columns:1fr 176px}
-  .results {padding:7px 8px 0;min-width:0}
+  .panel {position:absolute;right:16px;top:64px;width:236px;border-radius:12px;padding:9px;background:#191820;color:#f7f6ff;box-shadow:0 14px 28px -8px #0009,inset 0 0 0 1px #ffffff35}
+  .light .panel {background:#f9f8ff;color:#171421}
+  .panel b {display:block;margin:0 7px 5px;font-size:11.5px}
+  .panel div {display:flex;align-items:center;gap:3px;height:30px;padding:0 7px;border-radius:6px}
+  .panel div:first-of-type {background:rgb(var(--live-rgb) / .18)}
+  .panel kbd,.foot kbd {min-width:17px;font:500 10.5px var(--face-mono);padding:2px 4px;color:inherit;background:rgb(var(--ink-rgb) / .08);border:1px solid rgb(var(--ink-rgb) / .16);border-radius:4px;box-shadow:none}
+  .panel kbd:first-of-type {margin-left:auto}
+  .results {position:relative;padding:7px 8px 0;min-width:0}
   .kind {display:block;margin:0 0 3px 10px;font-size:11px;line-height:17px;font-weight:600;color:var(--ink-2)}
-  .hit {display:flex;align-items:center;gap:11px;height:31px;padding:0 10px;border-radius:8px}
-  .hit.on {background:rgb(var(--ink-rgb) / .09);box-shadow:inset 0 0 0 1px rgb(var(--ink-rgb) / .09)}
+  .hit {display:flex;align-items:center;gap:11px;height:46px;padding:0 10px;border-radius:8px}
+  .rail {position:absolute;left:8px;right:8px;height:46px;border-radius:9px;background:linear-gradient(115deg,rgb(var(--live-rgb) / .18),rgb(var(--ink-rgb) / .055));box-shadow:inset 0 0 0 1px rgb(var(--live-rgb) / .22);transition:transform var(--tempo) cubic-bezier(.21,.94,.25,1.12)}
+  .compact .rail,.compact .hit {height:34px}
+  .hit {position:relative}
   .hit img,.blank {flex:none;width:21px;height:21px}
   .blank {display:grid;place-items:center;border-radius:6px;background:rgb(var(--ink-rgb) / .1)}
   .hit b {font-weight:560;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

@@ -7,21 +7,42 @@
    *  as a pill, or resting as a hairline. Width leads and height follows on each change of
    *  state, and the content of two states cross-fades while the shape travels. */
   import VoiceOrb from './VoiceOrb.svelte'
+  import Optic from './Optic.svelte'
+  import { hoverDelay, motionRate, type Prefs } from './shell'
   import Preview from './Preview.svelte'
   import Sheet from './Sheet.svelte'
   import Icon, { glyphFor } from './Icon.svelte'
-  let { mood, style, visual, animate, peek, look, hover = false, calm = false, quick = [] }: {
-    mood: string; style: string; visual: string; animate: boolean; peek: boolean
+  let { mood, prefs, visible, style, visual, animate, peek, look, hover = false, calm = false, quick = [] }: {
+    mood: string; prefs: Prefs; visible: boolean; style: string; visual: string; animate: boolean; peek: boolean
     look: { style: string; light: boolean; glass: boolean }
     hover?: boolean; calm?: boolean; quick?: [string, string][]
   } = $props()
 
   const GAP = 6
-  const phase = $derived(mood === 'Rest' || mood === 'Glance' || mood === 'Expanded' ? mood : 'Active')
+  let opened = $state(false)
+  let remembered = $state('Controls')
+  let tab = $state('Controls')
+  let hoverTimer: ReturnType<typeof setTimeout>
+  const live = $derived(visible && prefs.icon_micro_animations && !calm)
+  const phase = $derived(opened && mood === 'Rest' ? 'Expanded' : mood === 'Rest' || mood === 'Glance' || mood === 'Expanded' ? mood : 'Active')
   const label = $derived(({ Listening: 'Listening', Thinking: 'Thinking', Speaking: 'Speaking', 'Searching Web': 'Searching web' } as Record<string, string>)[mood] ?? '')
   let over = $state(false)
+  const ears = $derived(prefs.now_playing_side_ears && phase === 'Rest')
+  $effect(() => {
+    if (phase === 'Expanded') tab = prefs.default_expanded_tab === 'RememberLast' ? remembered : prefs.default_expanded_tab
+  })
+  function enter() {
+    over = true
+    if (prefs.notch_trigger === 'HoverAndClick') hoverTimer = setTimeout(() => opened = true, hoverDelay[prefs.hover_open_delay])
+  }
+  function leave() { clearTimeout(hoverTimer); over = false; opened = false }
+  $effect(() => {
+    void [prefs.notch_trigger, prefs.hover_open_delay, mood, visible]
+    return () => leave()
+  })
   const peeking = $derived((over || hover) && peek && phase === 'Rest')
   const goal = $derived.by(() => {
+    if (ears) return [peeking ? 198 : 186, 36]
     if (phase === 'Glance') return [244, 36]
     if (phase === 'Active') return [372, 64]
     if (phase === 'Expanded') return [452, 244]
@@ -37,7 +58,7 @@
     return [to + e * (d * c + b * s), e * ((b * wd - zeta * rate * d) * c - (d * wd + zeta * rate * b) * s)]
   }
   function frame(now: number) {
-    const dt = Math.min((now - last) / 1000, .05); last = now
+    const dt = Math.min((now - last) / 1000, .05) * motionRate[prefs.animation_speed]; last = now
     const [tw, th] = goal, grow = w < tw, to = style === 'HardwareNotch' ? 0 : 1
     ;[w, vw] = sway(w, vw, tw, grow ? 19 : 15, .8, dt)
     ;[h, vh] = sway(h, vh, th, grow ? 16.5 : 14, .88, dt)
@@ -47,7 +68,7 @@
   }
   $effect(() => {
     const [tw, th] = goal, to = style === 'HardwareNotch' ? 0 : 1
-    if (calm) { w = tw; h = th; float = to; vw = vh = 0 }
+    if (calm || !visible) { cancelAnimationFrame(raf); raf = 0; w = tw; h = th; float = to; vw = vh = 0 }
     else if (!raf) { last = performance.now(); raf = requestAnimationFrame(frame) }
   })
   $effect(() => () => cancelAnimationFrame(raf))
@@ -64,26 +85,60 @@
   const orb = $derived(mood === 'Searching Web' ? 'searching' : mood === 'Thinking' ? 'thinking' : mood === 'Speaking' ? 'speaking' : 'listening')
 </script>
 
-<div class="native" class:calm class:light={look.light} style="{look.style};width:{W}px;height:{H}px" role="img" aria-label="Notch preview, {mood}" onpointerenter={() => over = true} onpointerleave={() => over = false}>
+<div class="native" class:calm class:light={look.light} style="{look.style};width:{W}px;height:{H}px" role="group" aria-label="Notch preview, {mood}" onpointerleave={leave}>
   <Sheet d={outline} w={W} h={H} {look}/>
   <svg viewBox="0 0 {W} {H}" aria-hidden="true"><path class="peek" class:on={peeking} d={outline}/></svg>
   <div class="layer" class:on={phase === 'Rest'} style:transform="translateY({GAP * float + (h - 24 * fit(112, 24)) / 2}px) scale({fit(112, 24)})" style:height="24px">
-    <i class="grip" class:wide={peeking}></i>
+    <button class="rest" aria-label="Open Notch preview" style:width="{w}px" style:height="{h}px" onpointerenter={enter} onpointerleave={() => { clearTimeout(hoverTimer); over = false }} onclick={() => opened = true}>
+      {#if ears}<i class="art"></i><i class="camera"></i><Optic name="ears" size={22} active={live && (over || hover)}/>{:else}<i class="grip" class:wide={peeking}></i>{/if}
+    </button>
   </div>
   <div class="layer glance" class:on={phase === 'Glance'} style:transform="translateY({GAP * float + (h - 36 * fit(244, 36)) / 2}px) scale({fit(244, 36)})" style:height="36px">
     <i class="art"></i><b>Afterglow</b>
     <span class="bars" class:live={phase === 'Glance' && !calm}>{#each Array(9) as _, i}<i style:--i={i} style:height="{4 + 12 * Math.abs(Math.sin(i * .9 + .6))}px"></i>{/each}</span>
   </div>
   <div class="layer active" class:on={phase === 'Active'} style:transform="translateY({GAP * float + (h - 64 * fit(372, 64)) / 2}px) scale({fit(372, 64)})" style:height="64px">
+    {#if mood === 'Recording'}
+      <span class="orb"><Optic name="record" size={44} active={live}/></span>
+      <div class="voice"><b>Recording</b><time>0:14</time><span>Screen capture <kbd>H.264 MP4</kbd></span></div>
+    {:else}
     <span class="orb"><VoiceOrb size={52} state={phase === 'Active' ? orb : 'idle'} level={.78} light={look.light} animate={phase === 'Active' && animate}/></span>
     <div class="voice"><b>{label}</b><time>0:18</time>
       <Preview kind={visual} live={phase === 'Active' && animate} {calm} box="0 11 192 30"/>
     </div>
+    {/if}
     <span class="ghost"><Icon name="close" size={16}/></span>
-    <span class="accept"><Icon name="check" size={18}/></span>
+    <span class="accept">{#if mood === 'Recording'}<i class="stop"></i>{:else}<Icon name="check" size={18}/>{/if}</span>
+    {#if phase === 'Active' && mood !== 'Recording'}
+      {@const index = ['Listening','Thinking','Searching Web','Speaking'].indexOf(mood)}
+      <div class="transcript"><Optic name={['wave','ask','web','jewel'][index]} active={live}/>
+        <b>{['Live dictation','Voice Ask','Voice Ask · Web','Assistant reply'][index]}</b>
+        <span>· 3 words</span><small>{prefs.voice_cleanup_style}</small>
+      </div>
+    {/if}
   </div>
   <div class="layer hub" class:on={phase === 'Expanded'} style:transform="translateY({GAP * float + (h - 244 * fit(452, 244)) / 2}px) scale({fit(452, 244)})" style:height="244px">
-    <div class="tabs"><b><Icon name="dock" size={14}/>Hub</b><span><Icon name="folder" size={14}/>Shelf</span><span><Icon name="control" size={14}/>Controls</span><Icon name="close" size={15}/></div>
+    <div class="tabs">
+      {#each ['Hub','Shelf','Controls'] as title, i}
+        <button aria-pressed={tab === title} onclick={() => {tab = title; remembered = title}}><Icon name={['dock','suite7','control'][i]} size={16}/>{title}</button>
+      {/each}
+      <Icon name="close" size={15}/>
+    </div>
+    {#if tab === 'Shelf'}
+      <div class="grid">
+        {#each ['Clip','Marten','Notes','Launch','Palette','Take 01','Outline','Mix'] as title,i}
+          <div><Icon name={i % 5 ? 'folder' : 'film'} size={16}/>{title}
+            {#if i % 5 === 0}<Optic name="badge" size={44}/>{/if}
+          </div>
+        {/each}
+      </div>
+    {:else if tab === 'Controls'}
+      <div class="commands">
+        {#each ['Start dictation','Open Search','Now playing'] as name,i}
+          <div><Optic name={'suite' + [0,2,6][i]} size={24}/>{name}<Icon name="right" size={16}/></div>
+        {/each}
+      </div>
+    {:else}
     <div class="now">
       <i class="art big"></i>
       <div><b>Afterglow</b><span>Mira Vale</span>
@@ -91,13 +146,14 @@
         <p><time>1:24</time><Icon name="prev" size={18}/><Icon name="pause" size={22}/><Icon name="next" size={18}/><time>3:44</time></p>
       </div>
     </div>
+    {/if}
     <div class="strip">
       {#each quick.slice(0, 3) as [name, status]}
         <!-- The device cell names the device, as the Notch does. -->
         <span><Icon name={glyphFor(name)} size={14}/>{#if name === 'Output device'}<b>{status}</b>{:else}{name}<em>{status}</em>{/if}</span>
       {:else}<span class="none">Choose quick controls in Control Visibility</span>{/each}
     </div>
-    <div class="shelf"><Icon name="folder" size={15}/><b>File Shelf</b><span>Drop files here</span></div>
+    <div class="shelf"><Icon name="suite7" size={20}/><b>File Shelf</b><span>Drop files here</span></div>
   </div>
 </div>
 
@@ -129,10 +185,23 @@
   .accept {background:var(--ink);color:var(--paper);margin-left:17px}
   .hub {flex-direction:column;align-items:stretch;padding:13px 44px 0;font-size:12px}
   .tabs {display:flex;align-items:center;gap:6px;height:33px;color:var(--ink-2);border-bottom:1px solid rgb(var(--ink-rgb) / .11)}
-  .tabs b,.tabs span {display:flex;align-items:center;gap:7px;padding:0 12px;height:27px;font-weight:600}
-  .tabs b {color:var(--ink);box-shadow:0 5px 0 -3px var(--ink)}
+  .tabs button {display:flex;align-items:center;gap:7px;padding:0 12px;height:27px;font-weight:600}
+  .tabs [aria-pressed=true] {color:var(--ink);box-shadow:0 5px 0 -3px var(--ink)}
   .tabs > :global(svg) {margin-left:auto}
   .now {display:flex;gap:19px;padding:7px 2px 9px;align-items:center}
+  .rest {display:flex;align-items:center;justify-content:space-between;padding-inline:12px;margin:auto;color:var(--ink)}
+  .rest:hover:not(:disabled) {background:transparent}
+  .camera {width:9px;height:9px;border-radius:50%;background:radial-gradient(circle at 38% 32%,#53516d,#221f35 21%,#06060b 50%);box-shadow:0 0 0 1px #8888ac27}
+  .stop {width:12px;height:12px;border-radius:2px;background:var(--paper)}
+  .voice span {grid-column:1/-1;font-size:11px;color:var(--ink-2)}
+  .transcript {position:absolute;top:71px;left:64px;width:372px;display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:12px;background:var(--paper);box-shadow:inset 0 0 0 1px rgb(var(--ink-rgb) / .2);font-size:12px}
+  .transcript small {margin-left:auto;background:rgb(var(--live-rgb) / .16);padding:2px 9px;border-radius:10px}
+  .commands,.grid {display:grid;gap:6px;height:112px;padding:5px 0 6px}
+  .grid {grid-template-columns:repeat(4,1fr)}
+  .commands div,.grid div {background:rgb(var(--ink-rgb) / .07);border-radius:7px;display:flex;gap:6px;align-items:center;padding:0 8px}
+  .grid div {position:relative;height:48px;align-items:start;padding-top:7px;font-size:11px}
+  .grid div :global(.badge) {position:absolute;right:6px;bottom:5px}
+  .commands div :global(svg:last-child) {margin-left:auto}
   .art.big {width:96px;height:96px;border-radius:15px;box-shadow:inset 0 1px 0 #ffffff55,0 8px 22px -6px #b8508f99}
   .now div {flex:1;display:grid;gap:1px}
   .now b {font-size:19px;letter-spacing:-.02em;line-height:24px}
