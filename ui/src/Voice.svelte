@@ -107,9 +107,7 @@
       Credential Manager status
       <small>Stored locally under Windows Credential Manager. Never logged or written to disk JSON.</small>
     </div>
-    <span class="pill" class:saved={voice.has_key}>
-      <i></i>{voice.has_key ? 'Saved in Credential Manager' : 'Not configured'}
-    </span>
+    {@render credential(voice.has_key, 'Not configured')}
   </div>
   <div class="row key-row">
     <input
@@ -250,9 +248,7 @@
       Deepgram status
       <small>Enables optional streaming interim preview words during dictation (deepgram.Sable).</small>
     </div>
-    <span class="pill" class:saved={voice.has_deepgram_key}>
-      <i></i>{voice.has_deepgram_key ? 'Saved in Credential Manager' : 'Optional · not configured'}
-    </span>
+    {@render credential(voice.has_deepgram_key, 'Optional · not configured')}
   </div>
   <div class="row key-row">
     <input
@@ -332,6 +328,13 @@
   {/if}
 </section>
 
+{#snippet credential(saved: boolean, empty: string)}
+  <span class="pill" class:saved>
+    <Icon name={saved ? 'secured' : 'key'} size={13}/>
+    {saved ? 'Saved in Credential Manager' : empty}
+  </span>
+{/snippet}
+
 <style>
   .stack {flex-direction:column;align-items:stretch;gap:9px;padding-block:12px}
   .shead {display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -339,9 +342,9 @@
   .pill {display:inline-flex;align-items:center;gap:8px;padding:5px 11px;border-radius:99px;font-size:12px;font-weight:520;
     color:var(--text-2);background:var(--bg-raised);border:1px solid var(--border-control);white-space:nowrap;
     transition:color 200ms,background-color 200ms,border-color 200ms}
-  .pill i {width:7px;height:7px;border-radius:50%;background:var(--text-4);transition:background-color 200ms,box-shadow 200ms}
+  .pill :global(svg) {flex:none;stroke-width:2}
   .pill.saved {color:var(--text);border-color:var(--live-border);background:var(--live-wash)}
-  .pill.saved i {background:var(--live-2);box-shadow:0 0 8px var(--live)}
+  .pill.saved :global(svg) {color:var(--live-2)}
 
   .key-row {gap:8px}
   .key-row input {flex:1;min-width:0;height:34px;padding:0 12px;font-size:13px;font-family:var(--face-mono);

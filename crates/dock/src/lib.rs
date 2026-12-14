@@ -959,9 +959,24 @@ impl Dock {
                 }
                 _ => {
                     c.glyph(Glyph::Drive, gx, gy, g, ink);
-                    // A link light and a level, as on the front of a drive.
-                    c.dot(bx + bh / 2., by + bh / 2., bh * 0.8, 0x7de3a1, 0.95);
-                    c.fill(bx + bh * 2.4, by, bw - bh * 2.4, bh, bh / 2., WHITE, 0.22)
+                    // Three stepped link lights cut into the drive's lower rail.
+                    let pitch = c.snap(w * 0.078).max(2. * c.px);
+                    let bar = c.snap(pitch * 0.62).clamp(c.px, pitch - c.px);
+                    let foot = c.snap(by + bh * 1.3);
+                    for (i, height) in [0.07, 0.11, 0.15].into_iter().enumerate() {
+                        let h = c.snap(w * height).max(bar);
+                        c.linear(
+                            c.snap(bx) + pitch * i as f32,
+                            foot - h,
+                            bar,
+                            h,
+                            bar * 0.35,
+                            false,
+                            &[(0., 0xc0ffdc, 1.), (0.35, 0x7de3a1, 1.), (1., 0x38ba82, 1.)],
+                        )
+                    }
+                    let rail = 3.6 * pitch;
+                    c.fill(bx + rail, by, bw - rail, bh, bh / 2., WHITE, 0.22)
                 }
             }
         })

@@ -1019,13 +1019,13 @@ impl Launcher {
                 c.ring(px, py, pw, ph, 5., WHITE, 0.2, c.px);
                 if a.kind == Made::Clip {
                     let dur = crate::record_host::format_duration(a.dur_ms);
-                    let bw = c.measure(&dur, 10.5, 2) + 23.;
+                    let bw = c.measure(&dur, 10.5, 2) + 25.;
                     let bx = px + pw - bw - 6.;
                     let by = py + ph - 24.;
                     c.fill(bx, by, bw, 18., 5., 0x050507, 0.86);
                     c.ring(bx, by, bw, 18., 5., WHITE, 0.18, c.px);
-                    c.fill(bx + 7., by + 6., 6., 6., 3., 0xff455a, 1.);
-                    c.text(&dur, bx + 17., by + 9., bw - 18., 10.5, 2, WHITE);
+                    c.clip_mark(bx + 10., by + 9., 10.);
+                    c.text(&dur, bx + 19., by + 9., bw - 20., 10.5, 2, WHITE);
                 }
             });
         } else if matches!(a.kind, Made::Text | Made::Transcript | Made::Note) {

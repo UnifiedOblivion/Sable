@@ -148,12 +148,15 @@ impl LivePreview {
     pub fn word_count(&self) -> usize {
         self.text.split_whitespace().count() + self.interim.split_whitespace().count()
     }
-    pub fn header(&self) -> String {
-        let label = if self.label.is_empty() {
+    fn label(&self) -> &str {
+        if self.label.is_empty() {
             "Live dictation"
         } else {
             self.label.as_str()
-        };
+        }
+    }
+    pub fn header(&self) -> String {
+        let label = self.label();
         match self.word_count() {
             0 => format!("{label} · listening…"),
             1 => format!("{label} · 1 word"),
@@ -876,6 +879,115 @@ impl Island {
             self.draw_live_preview(c, p, top + h);
         }
     }
+    /// The mark follows the words on the strip, including during a mood change
+    /// or a fade after the voice engine has already stopped.
+    fn preview_mark(&self, c: &Canvas, x: f32, y: f32, label: &str, live: bool) {
+        let hue = self.hue;
+        let pale = c.is_pale();
+        let edge = if pale {
+            mix(hue, INK, 0.32)
+        } else {
+            mix(hue, WHITE, 0.66)
+        };
+        let phase = if live { self.phase } else { 0. };
+        let glow = if pale { 0.1 } else { 0.24 };
+        c.glow(
+            x,
+            y,
+            11.,
+            10.,
+            hue,
+            glow * (1. + 0.18 * (phase * 0.7).sin()),
+        );
+        match label {
+            "Live dictation" => {
+                // Sample the smoothed spectrum at five points. At rest the
+                // silhouette stays legible even in silence or Reduced Motion.
+                let level = self.level();
+                let mut bars = [(0., 0., 0., 0.); 5];
+                for (i, height) in [4., 9., 13., 7., 4.].into_iter().enumerate() {
+                    let gain = if live {
+                        let band = self.bands[3 + i * 5];
+                        let pulse = (phase * 1.65 - i as f32 * 1.8).sin();
+                        0.65 + 0.28 * level + 0.35 * band + (0.06 + 0.16 * level) * pulse
+                    } else {
+                        1.
+                    };
+                    let h = (height * gain).clamp(3., 14.);
+                    bars[i] = (c.snap(x - 7. + 3. * i as f32), y - h / 2., 2., h);
+                }
+                c.bars(
+                    &bars,
+                    1.,
+                    (x, y - 6.),
+                    (x, y + 6.),
+                    &[
+                        (0., edge, 1.),
+                        (0.54, mix(hue, edge, 0.32), 1.),
+                        (1., hue, 1.),
+                    ],
+                    1.,
+                )
+            }
+            "Voice Ask" | "Voice Ask · Web" | "Web" => c.local(x, y, 1., || {
+                // The four concave points meet at a bright, cut meridian.
+                c.path_gradient(
+                    0.,
+                    -7.5,
+                    &[
+                        Curve(1.7, -2.1, 2.1, -1.7, 7.5, 0.),
+                        Curve(2.1, 1.7, 1.7, 2.1, 0., 7.5),
+                        Curve(-1.7, 2.1, -2.1, 1.7, -7.5, 0.),
+                        Curve(-2.1, -1.7, -1.7, -2.1, 0., -7.5),
+                    ],
+                    (-2., -4.),
+                    (2., 4.),
+                    &[
+                        (0., edge, 1.),
+                        (0.5, hue, 1.),
+                        (1., mix(hue, edge, 0.5), 1.),
+                    ],
+                    0.,
+                );
+                c.shape(
+                    0.,
+                    -6.,
+                    &[Line(1.5, 0.), Line(0., 5.), Line(-1.5, 0.)],
+                    edge,
+                    1.,
+                    0.,
+                );
+                c.shape(
+                    -5.,
+                    0.,
+                    &[Line(0., -1.), Line(5., 0.), Line(0., 1.)],
+                    WHITE,
+                    0.88,
+                    0.,
+                )
+            }),
+            _ => c.local(x, y, 1., || {
+                c.shape(
+                    0.,
+                    -7.,
+                    &[Line(6., 0.), Line(0., 7.), Line(-6., 0.)],
+                    hue,
+                    1.,
+                    0.,
+                );
+                c.shape(0., -7., &[Line(0., -1.), Line(-6., 0.)], edge, 1., 0.);
+                c.shape(6., 0., &[Line(0., 7.), Line(0., -1.)], edge, 0.48, 0.);
+                c.shape(
+                    0.,
+                    -4.,
+                    &[Line(2., 0.), Line(0., 4.), Line(-2., 0.)],
+                    WHITE,
+                    0.8,
+                    0.,
+                )
+            }),
+        }
+    }
     /// Pure-Direct2D live dictation preview card tucked cleanly beneath the Active Notch.
     fn draw_live_preview(&self, c: &Canvas, p: Palette, notch_bottom: f32) {
         // What is showing, or what is fading out after the caller cleared
@@ -951,30 +1063,17 @@ impl Island {
                     &[(0., WHITE, 0.), (0.5, 0xffffff, 0.5), (1., WHITE, 0.)],
                     1.,
                 );
-                // Header: the live jewel, what is being written and how
-                // much of it, and the cleanup style it will be given.
-                let beat = if live {
-                    0.5 + 0.5 * (self.phase * 0.7).sin()
-                } else {
-                    1.
-                };
-                let (jx, jy) = (card_x + 18., card_y + 17.);
-                c.glow(jx, jy, 9., 9., self.hue, 0.2 + 0.2 * beat);
-                c.dot(jx, jy, 3.2, self.hue, 0.72 + 0.28 * beat);
-                c.dot(jx - 0.9, jy - 1., 1., 0xffffff, 0.55);
+                let (label_x, jy) = (card_x + 34., card_y + 17.);
+                let label = lp.label();
+                self.preview_mark(c, card_x + 20., jy, label, live);
                 let chip_w = if lp.style.is_empty() {
                     0.
                 } else {
                     (c.measure(&lp.style, 10.5, 1) + 18.).clamp(44., 88.)
                 };
-                let label = if lp.label.is_empty() {
-                    "Live dictation"
-                } else {
-                    lp.label.as_str()
-                };
-                let room = card_w - 52. - chip_w;
+                let room = card_x + card_w - 22. - chip_w - label_x;
                 let wide = c.measure(label, 11.5, 1).min(room);
-                c.text(label, card_x + 30., jy, wide + 2., 11.5, 1, WHITE);
+                c.text(label, label_x, jy, wide + 2., 11.5, 1, WHITE);
                 let count = match lp.word_count() {
                     0 => "·  listening…".to_owned(),
                     1 => "·  1 word".to_owned(),
@@ -982,7 +1081,7 @@ impl Island {
                 };
                 c.text(
                     &count,
-                    card_x + 30. + wide + 6.,
+                    label_x + wide + 6.,
                     jy,
                     (room - wide - 6.).max(0.),
                     11.5,
@@ -1302,77 +1401,163 @@ impl Island {
             c.glyph(glyph, 393., 22., 20., mix(INK, lit, hot.max(held)))
         })
     }
-    /// Active Notch recording state: a breathing crimson jewel in a recessed
-    /// well, the elapsed clock on its own right edge, what is being written,
-    /// and the Cancel (`×`) and pearl Stop (`■`) keys.
-    fn active_recording(&self, c: &Canvas) {
-        let saving = self.recording_saving;
-        let live = self.animate && !self.reduced && !saving;
-        // One slow breath, and a ring that leaves the jewel on each beat.
-        let (breath, ripple) = if live {
-            let beat = self.phase * 0.75;
-            (0.5 + 0.5 * beat.sin(), (beat / TAU + 0.25).rem_euclid(1.))
+    /// The lens keeps its own black glass and metal even on a pale Notch.
+    fn recording_lens(&self, c: &Canvas) {
+        let breath = if self.animate && !self.reduced && !self.recording_saving {
+            0.5 + 0.5 * (self.phase * 0.55).sin()
         } else {
-            (0.8, 1.)
+            0.65
         };
-        let (jx, jy) = (98., 32.);
-        // The well: darker than the notch, shaded under its upper lip and
-        // lit along its lower one.
-        c.disc(jx, jy, 20., 20., 0x050506, 1.);
+        let lit = if self.recording_saving { 0.48 } else { 1. };
         c.disc_radial(
-            jx,
-            jy,
-            20.,
-            20.,
-            (jx, jy - 20.),
-            (26., 22.),
-            &[(0., 0, 0.5), (1., 0, 0.)],
-            // A shadow keeps its black on a pale sheet: there, a breath.
-            if c.is_pale() { 0.22 } else { 1. },
+            0.,
+            0.,
+            22.,
+            22.,
+            (-7., -21.),
+            (28., 32.),
+            &[(0., 0x454550, 1.), (0.45, 0x18181f, 1.), (1., 0x0a0a0e, 1.)],
+            1.,
         );
         c.circle_linear(
-            jx,
-            jy,
-            19.5,
-            19.5,
-            (jx, jy - 20.),
-            (jx, jy + 20.),
-            &[(0., WHITE, 0.05), (0.6, WHITE, 0.1), (1., WHITE, 0.2)],
-            c.px,
+            0.,
+            0.,
+            21.5,
+            21.5,
+            (-6., -21.),
+            (6., 21.),
+            &[
+                (0., 0xc0bfca, 0.88),
+                (0.38, 0x50505b, 0.6),
+                (0.7, 0x26262e, 1.),
+                (1., 0x757580, 0.85),
+            ],
+            1.,
         );
-        let strength = if saving { 0.45 } else { 1. };
-        c.glow(
-            jx,
-            jy,
-            17. + 3. * breath,
-            17. + 3. * breath,
-            CRIMSON,
-            (0.3 + 0.24 * breath) * strength,
+        c.disc(0., 0., 18.5, 18.5, 0x060609, 1.);
+        c.circle_linear(
+            0.,
+            0.,
+            18.5,
+            18.5,
+            (0., -19.),
+            (0., 19.),
+            &[(0., 0, 1.), (0.6, 0x25252e, 1.), (1., 0x55555f, 1.)],
+            1.,
         );
-        if ripple < 1. {
-            let r = 6.5 + 10. * ripple;
-            c.circle(jx, jy, r, r, CRIMSON, 0.5 * (1. - ripple).powi(2), 1.2)
+        // The focus corners stay fixed while the light spreads under them.
+        let reach = 18. + 4. * breath;
+        c.glow(0., 0., reach, reach, 0xff1438, (0.48 + 0.44 * breath) * lit);
+        for angle in [0., 90., 180., 270.] {
+            c.rotated(angle, 0., 0., || {
+                c.stroke(
+                    -6.,
+                    -13.,
+                    &[
+                        Line(-9.5, -13.),
+                        Curve(-11.7, -13., -13., -11.7, -13., -9.5),
+                        Line(-13., -6.),
+                    ],
+                    0xffb4bb,
+                    0.68 * lit,
+                    1.25,
+                )
+            })
         }
-        c.disc(
-            jx,
-            jy,
-            7.6 + 0.9 * breath,
-            7.6 + 0.9 * breath,
-            CRIMSON,
-            0.3 * strength,
-        );
-        // The jewel itself: lit from the upper left, deep at its foot.
-        c.disc_radial(
-            jx,
-            jy,
-            5.4,
-            5.4,
-            (jx - 1.6, jy - 1.9),
-            (7.4, 7.4),
-            &[(0., 0xff97a0, 1.), (0.42, CRIMSON, 1.), (1., 0xb21f35, 1.)],
-            0.55 + 0.45 * strength,
-        );
-        c.dot(jx - 1.7, jy - 2., 1.2, 0xffffff, 0.62 * strength);
+        // Eight faces around the dark perimeter, with a curved reflection
+        // across the crown and a sliver of transmitted light at the foot.
+        c.fade(lit, || {
+            c.disc(0., 0., 10.5, 10.5, 0x470916, 1.);
+            c.circle_linear(
+                0.,
+                0.,
+                10.,
+                10.,
+                (-3., -10.),
+                (3., 10.),
+                &[
+                    (0., 0xff9da9, 1.),
+                    (0.46, 0xc41c39, 0.7),
+                    (1., 0xff5065, 1.),
+                ],
+                0.9,
+            );
+            c.path_radial(
+                -3.6,
+                -8.8,
+                &[
+                    Line(3.6, -8.8),
+                    Line(8.8, -3.6),
+                    Line(8.8, 3.6),
+                    Line(3.6, 8.8),
+                    Line(-3.6, 8.8),
+                    Line(-8.8, 3.6),
+                    Line(-8.8, -3.6),
+                ],
+                (-2.5, -4.),
+                (12., 13.),
+                &[
+                    (0., 0xff9b9d, 1.),
+                    (0.42, 0xff334e, 1.),
+                    (0.8, 0xd3042e, 1.),
+                    (1., 0x85021f, 1.),
+                ],
+                1.,
+            );
+            c.shape(
+                -8.8,
+                -3.6,
+                &[Line(-5.4, 1.), Line(-8.8, 3.6)],
+                0xffbdba,
+                0.48,
+                0.,
+            );
+            c.shape(
+                3.6,
+                -8.8,
+                &[Line(5., -2.), Line(8.8, 3.6), Line(8.8, -3.6)],
+                0x72011d,
+                0.42,
+                0.,
+            );
+            c.shape(
+                -8.8,
+                3.6,
+                &[
+                    Line(-3.6, 8.8),
+                    Line(3.6, 8.8),
+                    Line(8.8, 3.6),
+                    Line(0., 6.6),
+                ],
+                0xff5365,
+                0.68,
+                0.,
+            );
+            c.stroke(
+                -3.2,
+                7.9,
+                &[Curve(0., 8.8, 3., 8., 5.6, 5.8)],
+                0xffb2a9,
+                0.8,
+                0.8,
+            );
+            c.path_gradient(
+                -7.,
+                -2.6,
+                &[
+                    Curve(-5.4, -8., 1., -9.3, 4.6, -5.6),
+                    Curve(0., -6.6, -2.6, -3.2, -7., -2.6),
+                ],
+                (-4., -7.),
+                (-3., -3.),
+                &[(0., 0xffffff, 0.98), (1., 0xffdfdb, 0.25)],
+                0.,
+            )
+        })
+    }
+    fn active_recording(&self, c: &Canvas) {
+        let saving = self.recording_saving;
+        c.inked(false, || c.local(98., 32., 1., || self.recording_lens(c)));
 
         let title = if saving {
             "Saving clip…"
@@ -1617,12 +1802,12 @@ impl Island {
                 if !item.detail.is_empty() {
                     // A clip's length, in a dark badge of its own.
                     c.inked(false, || {
-                        let bw = c.measure(&item.detail, 9., 2) + 19.;
+                        let bw = c.measure(&item.detail, 9., 2) + 21.;
                         let (bx, by) = (x + w - bw - 5., y + h - 18.);
                         c.fill(bx, by, bw, 13., 4., 0x050507, 0.82);
                         c.ring(bx, by, bw, 13., 4., WHITE, 0.2, c.px);
-                        c.dot(bx + 6.5, by + 6.5, 2., CRIMSON, 1.);
-                        c.text(&item.detail, bx + 12., by + 6.5, bw - 12., 9., 2, 0xffffff)
+                        c.clip_mark(bx + 7.5, by + 6.5, 7.5);
+                        c.text(&item.detail, bx + 14., by + 6.5, bw - 14., 9., 2, 0xffffff)
                     })
                 }
                 c.ring(
@@ -2284,6 +2469,57 @@ mod tests {
         i.update(0.1, true);
         assert!((i.level() - 0.42).abs() < 0.001);
         assert!((i.bands[14] - 0.92).abs() < 0.001);
+    }
+
+    #[test]
+    fn preview_marks_and_lens_respect_motion() {
+        let (r, _) = headless(48, 48).unwrap();
+        for scale in [1., 2.] {
+            let mark = |label: &str, energy: f32, reduced: bool| {
+                let mut island = Island {
+                    state: State::Active,
+                    energy: Some(energy),
+                    live_preview: Some(LivePreview {
+                        label: label.into(),
+                        streaming: true,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                island.update(1., true);
+                island.update(0., reduced);
+                // Isolate the mark, excluding the changing label and caret.
+                r.snapshot(20., 20., scale, |c| {
+                    c.local(-74., -14., 1., || island.draw_live_preview(c, POPUP, 0.))
+                })
+                .unwrap()
+                .pixels
+            };
+            let wave = mark("Live dictation", 0., true);
+            let ask = mark("Voice Ask", 0., true);
+            let reply = mark("Assistant reply", 0., true);
+            assert!(wave != ask && ask != reply && reply != wave);
+            assert_eq!(wave, mark("", 1., true));
+            assert_eq!(ask, mark("Voice Ask · Web", 1., true));
+            assert_ne!(mark("", 0., false), mark("", 1., false));
+
+            let lens = |phase, reduced, recording_saving| {
+                let island = Island {
+                    phase,
+                    reduced,
+                    recording_saving,
+                    ..Default::default()
+                };
+                r.snapshot(48., 48., scale, |c| {
+                    c.local(24., 24., 1., || island.recording_lens(c))
+                })
+                .unwrap()
+                .pixels
+            };
+            assert_ne!(lens(0., false, false), lens(3., false, false));
+            assert_eq!(lens(0., true, false), lens(3., true, false));
+            assert_eq!(lens(0., false, true), lens(3., false, true));
+        }
     }
 
     #[test]

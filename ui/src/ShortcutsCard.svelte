@@ -109,7 +109,7 @@
               ? `Another app currently holds ${st.configured}. Sable fell back to ${st.active}.`
               : `Another app currently holds ${st.configured}.`}
           >
-            <i aria-hidden="true"></i>
+            <Icon name="reroute" size={12}/>
             <span class="hk-fallback-label">{st.active ? 'Fallback' : 'In use'}</span>
             {#if st.active}<span class="hk-fallback-key">{st.active}</span>{/if}
           </span>
@@ -123,7 +123,7 @@
           disabled={!writable}
           onclick={() => toggleRecord(row.key)}
         >
-          {#if rec}<i class="rec-dot" aria-hidden="true"></i>{/if}
+          {#if rec}<Icon name="capture" size={12}/>{/if}
           <span>{pillText(row.key)}</span>
         </button>
       </div>
@@ -175,10 +175,12 @@
     background:linear-gradient(var(--live-wash),transparent),var(--bg-well);
     box-shadow:var(--recess),0 0 0 3px color-mix(in srgb,var(--live) 16%,transparent);
   }
-  .rec-dot {
-    width:6px;height:6px;border-radius:50%;flex:none;
-    background:var(--live-2);box-shadow:0 0 8px var(--live);
+  .hk-controls :global(svg) {flex:none;stroke-width:2.4}
+  .hk-pill.recording :global(svg) {
+    color:var(--live-2);
+    animation:capture-pulse 1.4s ease-in-out infinite;
   }
+  @keyframes capture-pulse {50% {opacity:.65}}
 
   .hk-fallback {
     display:inline-flex;align-items:center;gap:6px;
@@ -188,10 +190,7 @@
     border:1px solid var(--border);
     box-shadow:var(--recess);
   }
-  .hk-fallback i {
-    width:5px;height:5px;border-radius:50%;flex:none;
-    background:#dfb064;box-shadow:0 0 6px rgb(223 176 100 / .45);
-  }
+  .hk-fallback :global(svg) {color:var(--warn)}
   .hk-fallback-label {
     font:500 11px/1 var(--face-sans);color:var(--text-3);
   }

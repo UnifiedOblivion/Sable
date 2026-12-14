@@ -57,6 +57,37 @@ pub enum Glyph {
     Video,
 }
 impl Canvas<'_> {
+    /// A cut ruby play mark, shared by the Shelf and Search duration badges.
+    pub fn clip_mark(&self, x: f32, y: f32, height: f32) {
+        use Path::*;
+        self.local(x, y, height / 8., || {
+            self.path_gradient(
+                -2.25,
+                -3.7,
+                &[
+                    Line(3.4, -0.55),
+                    Curve(3.9, -0.28, 3.9, 0.28, 3.4, 0.55),
+                    Line(-2.25, 3.7),
+                    Curve(-2.85, 4.04, -3.25, 3.75, -3.25, 3.1),
+                    Line(-3.25, -3.1),
+                    Curve(-3.25, -3.75, -2.85, -4.04, -2.25, -3.7),
+                ],
+                (-2., -4.),
+                (0., 4.),
+                &[(0., 0xffadb0, 1.), (0.45, 0xff5064, 1.), (1., 0xe51d40, 1.)],
+                0.,
+            );
+            self.shape(
+                -3.,
+                -3.3,
+                &[Line(-1.5, 0.), Line(-3., 3.3)],
+                0xffd3cc,
+                0.55,
+                0.,
+            )
+        })
+    }
+
     pub fn glyph(&self, g: Glyph, x: f32, y: f32, size: f32, n: u32) {
         use Glyph::*;
         self.local(x, y, size / 24., || {
