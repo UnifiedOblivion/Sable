@@ -8,7 +8,7 @@
   import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
-  import { brief, lookOf, sheet, tiles, notchScale, type Snapshot } from './shell'
+  import { brief, lookOf, sheet, tiles, notchScale, whisperAvailable, type Snapshot } from './shell'
 
   let { snapshot, icons, wallpaper, time, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, calm = false, onscene }: {
     snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string
@@ -60,6 +60,7 @@
     {/if}
     <div class="slot top" class:away={!scale.notch} style:--k={scale.notch || .62} style:--w="{NW}px">
       <NotchPreview {mood} {prefs} visible={!closed && scale.notch > 0} style={prefs.notch_style} visual={prefs.voice_visual} animate={prefs.animate_avatar && !calm && !closed && scale.notch > 0} peek={prefs.notch_peek}
+        fallback={prefs.local_stt_engine === 'Whisper' && !whisperAvailable(snapshot.voice, prefs.local_whisper_model)}
         look={skin.notch} hover={scene === 'Hover'} {calm} quick={placed('notch')}/>
     </div>
     <div class="slot mid" class:away={!scale.search} style:--k={scale.search || .5} style:--w="{SW}px" style:--h="{SH}px">

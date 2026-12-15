@@ -8,6 +8,17 @@
 
 pub mod bands;
 pub mod cleanup;
+pub mod context;
+pub mod live_stream;
+pub mod local;
+mod sapi;
+
+pub(crate) fn simulated() -> bool {
+    cfg!(test)
+        || std::env::args_os()
+            .skip(1)
+            .any(|a| a.to_string_lossy().contains("proof"))
+}
 pub mod http;
 pub mod mic;
 pub mod pipeline;

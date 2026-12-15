@@ -462,9 +462,19 @@ impl Canvas<'_> {
                             * (k * carrier.max(0.4) * 15.5 * amp
                                 + 3. * (a * 0.85 + t * 2. + phase).sin())
                     };
-                    let mut path = silk(|u| edge(u, -1.), false);
-                    path.extend(silk(|u| edge(u, under), true));
-                    self.path_gradient(0., 0., &path, (0., -15.), (0., 15.), &stops, 0.);
+                    let path = [
+                        silk(|u| edge(u, -1.), false),
+                        silk(|u| edge(u, under), true),
+                    ];
+                    self.path_gradient(
+                        0.,
+                        0.,
+                        path.as_flattened(),
+                        (0., -15.),
+                        (0., 15.),
+                        &stops,
+                        0.,
+                    );
                 }
                 let crest = |phase: f32, freq: f32, offset: f32| {
                     silk(
@@ -524,13 +534,16 @@ impl Canvas<'_> {
             VoiceVisual::Halftone => {
                 // A three unit matrix on whole coordinates. Each column steps
                 // in whole rows, so no dot is ever cut.
-                let mut tiers: [Vec<(f32, f32)>; 5] = Default::default();
+                // At most five interior dots per column can share one tier.
+                let mut tiers = [[(0., 0.); 65 * 5]; 5];
+                let mut counts = [0; 5];
                 for i in 0..65 {
                     let x = 1. + 3. * i as f32;
                     let v = sample(bands, i as f32 / 64.) * 4.4;
                     let rows = (v.round() as i32).clamp(0, 4);
                     if rows == 0 {
-                        tiers[0].push((x, 0.));
+                        tiers[0][counts[0]] = (x, 0.);
+                        counts[0] += 1;
                         continue;
                     }
                     let bright = v - (rows as f32 - 0.5) >= 0.5;
@@ -541,33 +554,37 @@ impl Canvas<'_> {
                             1 => 2,
                             _ => 1,
                         };
-                        tiers[tier].push((x, 3. * row as f32))
+                        tiers[tier][counts[tier]] = (x, 3. * row as f32);
+                        counts[tier] += 1;
                     }
                 }
-                for (points, (r, n, a)) in tiers.iter().zip([
+                for ((points, count), (r, n, a)) in tiers.iter().zip(counts).zip([
                     (0.8, 0x6c6c76, 0.6),
                     (0.9, 0x8d8d98, 0.62),
                     (1., LIGHT, 0.9),
                     (1.1, PEARL, 0.82),
                     (1.15, 0xffffff, 1.),
                 ]) {
-                    self.dots(points, r, n, a)
+                    self.dots(&points[..count], r, n, a)
                 }
             }
             VoiceVisual::StudioBars => {
                 // Hairline bars on whole device pixels, with one shared gradient.
                 let w = ((1.5 / self.px).floor().max(1.)) * self.px;
-                let mut bars = Vec::with_capacity(65);
-                let mut tips = Vec::with_capacity(130);
-                for i in 0..65 {
+                let mut bars = [(0., 0., 0., 0.); 65];
+                let mut tips = [(0., 0., 0., 0.); 130];
+                let mut count = 0;
+                for (i, bar) in bars.iter_mut().enumerate() {
                     let u = i as f32 / 64.;
                     let x = self.snap(1. + 3. * i as f32 - w * 0.5);
                     let h = 1. + sample(bands, u) * 14.;
-                    bars.push((x, -h, w, 2. * h));
+                    *bar = (x, -h, w, 2. * h);
                     let hold = 2.5 + sample(peaks, u) * 14.5;
                     if hold > h + 1.6 {
-                        tips.push((x, self.snap(-hold), w, self.px.max(1.)));
-                        tips.push((x, self.snap(hold) - self.px.max(1.), w, self.px.max(1.)))
+                        tips[count] = (x, self.snap(-hold), w, self.px.max(1.));
+                        tips[count + 1] =
+                            (x, self.snap(hold) - self.px.max(1.), w, self.px.max(1.));
+                        count += 2;
                     }
                 }
                 self.bars(
@@ -585,7 +602,7 @@ impl Canvas<'_> {
                     1.,
                 );
                 self.bars(
-                    &tips,
+                    &tips[..count],
                     0.,
                     (0., 0.),
                     (194., 0.),
@@ -604,25 +621,23 @@ impl Canvas<'_> {
         })
     }
 }
-fn silk(f: impl Fn(f32) -> f32, reverse: bool) -> Vec<Path> {
-    const N: usize = 28;
+const N: usize = 28;
+fn silk(f: impl Fn(f32) -> f32, reverse: bool) -> [Path; N] {
     let samples: [f32; N + 1] =
         std::array::from_fn(|i| f((if reverse { N - i } else { i }) as f32 / N as f32));
     let step = if reverse { -194. } else { 194. } / N as f32;
     let slope = |i: usize| (samples[(i + 1).min(N)] - samples[i.saturating_sub(1)]) / 6.;
-    (0..N)
-        .map(|i| {
-            let x = if reverse { 194. } else { 0. } + step * i as f32;
-            Curve(
-                x + step / 3.,
-                samples[i] + slope(i),
-                x + step * 2. / 3.,
-                samples[i + 1] - slope(i + 1),
-                x + step,
-                samples[i + 1],
-            )
-        })
-        .collect()
+    std::array::from_fn(|i| {
+        let x = if reverse { 194. } else { 0. } + step * i as f32;
+        Curve(
+            x + step / 3.,
+            samples[i] + slope(i),
+            x + step * 2. / 3.,
+            samples[i + 1] - slope(i + 1),
+            x + step,
+            samples[i + 1],
+        )
+    })
 }
 #[test]
 fn bounds() {

@@ -26,6 +26,8 @@ pub enum Control {
     Tab(usize),
     Close,
     Accept,
+    VoiceEngine,
+    VoiceStyle,
     Media(usize),
     Scrub,
     Quick(usize),
@@ -195,6 +197,45 @@ pub fn wrap_preview(text: &str, max_chars: usize, max_lines: usize) -> Vec<Strin
         all
     }
 }
+/// Shared by native WM_NCHITTEST and the island. Keep the text click-through.
+#[derive(Clone, Copy)]
+pub struct VoiceTargets {
+    top: f32,
+    left: f32,
+    split: f32,
+    right: f32,
+}
+impl VoiceTargets {
+    fn strip(engine: &str, y: f32) -> Self {
+        Self {
+            top: y - 12.,
+            left: match engine {
+                "" => 360., // Style-only preview without an active voice engine.
+                "Cloud" => 350.,
+                _ => 306.,
+            },
+            split: if engine.is_empty() { 360. } else { 410. },
+            right: if engine.is_empty() { 424. } else { 475. },
+        }
+    }
+    const HUB: Self = Self {
+        top: 14.,
+        left: 292.,
+        split: 363.,
+        right: 424.,
+    };
+
+    pub fn control(self, x: f32, y: f32) -> Option<Control> {
+        if !(self.top..self.top + 24.).contains(&y) || !(self.left..self.right).contains(&x) {
+            return None;
+        }
+        Some(if x < self.split {
+            Control::VoiceEngine
+        } else {
+            Control::VoiceStyle
+        })
+    }
+}
 /// Characters a line of the live strip holds, and the lines it shows.
 const STRIP_WRAP: (usize, usize) = (46, 4);
 /// Line pitch of the live strip's text.
@@ -296,6 +337,13 @@ pub struct Island {
     /// has cleared it, with the lines its text wraps to.
     pub preview_last: Option<LivePreview>,
     pub preview_lines: Vec<String>,
+    pub engine_label: &'static str,
+    pub style_label: &'static str,
+    pub context_badge: String,
+    pub fallback_hint: bool,
+    pub preview_edits: Vec<(usize, usize)>,
+    pub preview_fresh: usize,
+    pub edit_age: f32,
     /// A notice seating itself in the glance pill: 0 away, 1 in place.
     pub notice_pop: Spring,
     /// Reduced motion, as the last update was given it. What pulses on
@@ -366,6 +414,13 @@ impl Default for Island {
             preview_height: Spring::new(strip_height(1)),
             preview_last: None,
             preview_lines: vec![],
+            engine_label: "",
+            style_label: "Clean",
+            context_badge: String::new(),
+            fallback_hint: false,
+            preview_edits: Vec::new(),
+            preview_fresh: usize::MAX,
+            edit_age: 1.,
             notice_pop: Spring::default(),
             reduced: false,
         }
@@ -387,8 +442,15 @@ impl Island {
             State::Rest | State::Glance => Some(Expand),
             State::Active if inside(331., 11., 42., 42.) => Some(Close),
             State::Active if inside(382., 11., 42., 42.) => Some(Accept),
-            State::Active => None,
+            State::Active => self
+                .voice_targets()
+                .and_then(|targets| targets.control(x, y + GAP * self.float.x)),
             State::Expanded => {
+                if self.tab == 0 && !self.engine_label.is_empty() {
+                    if let Some(k) = VoiceTargets::HUB.control(x, y) {
+                        return Some(k);
+                    }
+                }
                 if self.tab == 0 && inside(161., 96., 292., 18.) {
                     return Some(Scrub);
                 }
@@ -731,12 +793,27 @@ impl Island {
                     1 => "·  1 word".into(),
                     n => format!("·  {n} words"),
                 };
-                self.preview_lines = wrap_preview(&lp.combined(), STRIP_WRAP.0, STRIP_WRAP.1);
+                self.preview_lines = wrap_preview(
+                    &lp.combined(),
+                    if self.engine_label.is_empty() {
+                        STRIP_WRAP.0
+                    } else {
+                        56
+                    },
+                    STRIP_WRAP.1,
+                );
                 self.preview_last = Some(lp.clone())
             }
         }
         if self.preview_last.is_some() {
-            let tall = strip_height(self.preview_lines.len());
+            let tall =
+                strip_height(self.preview_lines.len()) + if self.fallback_hint { 18. } else { 0. };
+            self.edit_age = if reduce {
+                1.
+            } else {
+                (self.edit_age + dt).min(1.)
+            };
+            moving |= show_preview && self.edit_age < 0.28;
             if show_preview && self.preview_reveal.x == 0. {
                 // It arrives at its own height. Only later changes ease.
                 self.preview_height = Spring::new(tall)
@@ -779,12 +856,8 @@ impl Island {
             };
             moving |= self.reply_age < 1.27;
         }
-        let dictating = show_preview
-            && animated
-            && self
-                .live_preview
-                .as_ref()
-                .is_some_and(|lp| lp.streaming && lp.label() == "Live dictation");
+        let dictating =
+            show_preview && animated && self.live_preview.as_ref().is_some_and(|lp| lp.streaming);
         if dictating {
             for (i, band) in self.filaments.iter_mut().enumerate() {
                 let sample = self.spectrum.map_or(self.energy.unwrap_or(0.), |spec| {
@@ -863,7 +936,20 @@ impl Island {
             _ => 0.18,
         }
     }
+    pub fn voice_targets(&self) -> Option<VoiceTargets> {
+        (self.state == State::Active
+            && !self.recording
+            && self.live_preview.is_some()
+            && !self.engine_label.is_empty())
+        .then_some(VoiceTargets::strip(
+            self.engine_label,
+            GAP * self.float.x + self.size.1.x + 24. - 9. * (1. - self.preview_seat.x),
+        ))
+    }
     pub fn hit(&self, x: f32, y: f32) -> bool {
+        if self.voice_targets().and_then(|t| t.control(x, y)).is_some() {
+            return true;
+        }
         let dx = (x - 250.).abs();
         let w = self.size.0.x / 2.;
         let h = self.size.1.x;
@@ -1048,6 +1134,181 @@ impl Island {
         };
         c.mark(mark, x - 12., y - 12., 24.)
     }
+    /// A single bevel joins the two buttons. Only the pressed half moves.
+    fn voice_controls(&self, c: &Canvas, rect: VoiceTargets, style: &str, compact: bool) {
+        let VoiceTargets {
+            left,
+            top,
+            split,
+            right,
+        } = rect;
+        let (y, w) = (top + 12., right - left);
+        let light = c.is_pale();
+        let local = self.engine_label != "Cloud";
+        let engine = if compact {
+            self.engine_label
+                .strip_prefix("Local · ")
+                .unwrap_or(self.engine_label)
+        } else {
+            self.engine_label
+        };
+        c.inked(false, || {
+            // The rim catches cool light above and a violet reflection below.
+            c.fill(
+                left,
+                y - 10.,
+                w,
+                22.,
+                11.,
+                0x0b071c,
+                if light { 0.09 } else { 0.45 },
+            );
+            c.linear(
+                left,
+                y - 11.,
+                w,
+                22.,
+                11.,
+                false,
+                if light {
+                    &[(0., 0xffffff, 1.), (0.6, 0xb9b7d1, 1.), (1., 0x9c99b7, 1.)]
+                } else {
+                    &[
+                        (0., 0x8a879e, 1.),
+                        (0.4, 0x454257, 1.),
+                        (0.76, 0x232030, 1.),
+                        (1., 0x5a516e, 1.),
+                    ]
+                },
+            );
+            c.linear(
+                left + c.px,
+                y - 11. + c.px,
+                w - 2. * c.px,
+                22. - 2. * c.px,
+                11. - c.px,
+                false,
+                if light {
+                    &[(0., 0xffffff, 1.), (0.54, 0xf1f0fa, 1.), (1., 0xe0dfef, 1.)]
+                } else {
+                    &[(0., 0x393746, 1.), (0.46, 0x24232e, 1.), (1., 0x181720, 1.)]
+                },
+            );
+            c.radial(
+                left + 1.,
+                y - 10.,
+                w - 2.,
+                20.,
+                10.,
+                (right - 34., y + 11.),
+                (65., 21.),
+                &[(0., self.hue, 0.25), (1., self.hue, 0.)],
+                1.,
+            );
+            c.linear(
+                left + 10.,
+                y - 11.,
+                w - 20.,
+                c.px,
+                0.,
+                true,
+                &[
+                    (0., 0xd7cdff, 0.),
+                    (0.21, 0xf9fcff, 0.74),
+                    (0.65, 0xd7cdff, 0.),
+                    (1., 0xd7cdff, 0.35),
+                ],
+            );
+        });
+        if left < split {
+            c.linear(
+                c.snap(split),
+                y - 8.,
+                c.px,
+                16.,
+                0.,
+                false,
+                &[(0., WHITE, 0.), (0.5, WHITE, 0.37), (1., WHITE, 0.)],
+            );
+        }
+        for (key, x, w, mark, text) in [
+            (
+                Control::VoiceEngine,
+                left,
+                split - left,
+                if local { Mark::OnDevice } else { Mark::Cloud },
+                engine,
+            ),
+            (
+                Control::VoiceStyle,
+                split,
+                right - split,
+                Mark::Quill,
+                style,
+            ),
+        ] {
+            if w <= 0. {
+                continue;
+            }
+            let font = if compact { 9.8 } else { 10.5 };
+            let size = if compact { 15. } else { 17. };
+            let hot = self.heat(key).min(1.);
+            let s = 1. - 0.045 * self.press.amount(key);
+            c.stretch(x + w * 0.5, y, s, s, || {
+                c.fill(x + 1.5, y - 9.5, w - 3., 19., 9.5, self.hue, hot * 0.21);
+                let span = c.measure(text, font, 1);
+                let start = x + (w - span - size - 3.) * 0.5;
+                c.glow(
+                    start + size * 0.5,
+                    y,
+                    size * 0.9,
+                    10.,
+                    self.hue,
+                    0.17 + hot * 0.3,
+                );
+                c.mark(mark, start, y - size * 0.5, size);
+                c.text(text, start + size + 3., y, span + 2., font, 1, WHITE);
+            });
+        }
+    }
+
+    /// Passive context sits outside the clickable bezel. Long app names have
+    /// priority over the redundant prefix and never push the controls around.
+    fn context_chip(&self, c: &Canvas, right: f32, y: f32) -> f32 {
+        if self.context_badge.is_empty() {
+            return right;
+        }
+        let protected = self.context_badge == "Protected";
+        let app = self
+            .context_badge
+            .strip_prefix("Context · ")
+            .unwrap_or(&self.context_badge);
+        let app_w = c.measure(app, 10.5, 1).min(90.);
+        let prefix = "Context · ";
+        let hint = c.measure(prefix, 10., 0);
+        let prefix_w = if !protected && app_w + hint <= 91. {
+            hint
+        } else {
+            0.
+        };
+        let x = right - app_w - prefix_w - 23.;
+        c.glow(x + 10., y, 16., 10., self.hue, 0.17);
+        c.mark(
+            if protected {
+                Mark::Guard
+            } else {
+                Mark::FocusEye
+            },
+            x,
+            y - 10.,
+            20.,
+        );
+        if prefix_w > 0. {
+            c.text(prefix, x + 23., y, prefix_w + 1., 10., 0, LIGHT);
+        }
+        c.text(app, right - app_w, y, app_w + 1., 10.5, 1, WHITE);
+        x - 8.
+    }
     /// Pure-Direct2D live dictation preview card tucked cleanly beneath the Active Notch.
     fn draw_live_preview(&self, c: &Canvas, p: Palette, notch_bottom: f32) {
         // What is showing, or what is fading out after the caller cleared
@@ -1067,14 +1328,15 @@ impl Island {
         // A strip that was never updated stands settled at its own height.
         let settled = self.preview_last.is_none();
         let seat = if settled { 1. } else { self.preview_seat.x };
-        let card_w = 372.;
+        let wide_strip = !self.engine_label.is_empty();
+        let card_w = if wide_strip { 472. } else { 372. };
         let card_x = 250. - card_w / 2.;
         let card_h = if settled {
             strip_height(lines.len())
         } else {
             self.preview_height.x
         }
-        .clamp(44., 140.);
+        .clamp(44., 152.);
         // It drops out from under the notch and seats itself a gap below.
         let card_y = notch_bottom + 7. - 9. * (1. - seat);
         let r = 14.;
@@ -1126,28 +1388,22 @@ impl Island {
                 let (label_x, jy) = (card_x + 38., card_y + 17.);
                 let label = lp.label();
                 self.preview_mark(c, card_x + 20., jy, label, live);
-                let chip_w = if lp.style.is_empty() {
-                    0.
-                } else {
-                    (c.measure(&lp.style, 10.5, 1) + 18.).clamp(44., 88.)
-                };
-                let room = card_x + card_w - 22. - chip_w - label_x;
+                let targets = VoiceTargets::strip(self.engine_label, jy);
+                self.voice_controls(c, targets, &lp.style, false);
+                let right = self.context_chip(c, targets.left - 9., jy);
+                let room = right - label_x - 3.;
                 let wide = c.measure(label, 11.5, 1).min(room);
                 c.text(label, label_x, jy, wide + 2., 11.5, 1, WHITE);
-                c.text(
-                    &self.preview_count,
-                    label_x + wide + 6.,
-                    jy,
-                    (room - wide - 6.).max(0.),
-                    11.5,
-                    0,
-                    DIM,
-                );
-                if chip_w > 0. {
-                    let (cx, cy) = (card_x + card_w - 12. - chip_w, card_y + 8.);
-                    c.fill(cx, cy, chip_w, 18., 9., self.hue, 0.16);
-                    c.ring(cx, cy, chip_w, 18., 9., self.hue, 0.46, c.px);
-                    c.text_center(&lp.style, cx, cy + 9., chip_w, 10.5, 1, WHITE)
+                if room >= wide + c.measure(&self.preview_count, 11., 0) + 5. {
+                    c.text(
+                        &self.preview_count,
+                        label_x + wide + 5.,
+                        jy,
+                        room - wide - 5.,
+                        11.,
+                        0,
+                        DIM,
+                    )
                 }
                 c.linear(
                     card_x + 12.,
@@ -1158,15 +1414,53 @@ impl Island {
                     true,
                     &[(0., WHITE, 0.03), (0.5, WHITE, 0.15), (1., WHITE, 0.03)],
                 );
-                // The text, cut to the card while its height eases, and
-                // the caret after the last word.
+                let rms = if live {
+                    (self.energy.unwrap_or(0.) * 5.).clamp(0., 1.)
+                } else {
+                    0.
+                };
+                if rms > 0.001 {
+                    for (i, band) in self.filaments.iter().enumerate() {
+                        let strength = (band.x - 0.16).clamp(0., 1.) * rms;
+                        let x = card_x
+                            + 25.
+                            + (card_w - 50.) * (i as f32 + 0.15 * (self.phase + i as f32).sin())
+                                / 4.;
+                        let y = c.snap(card_y + 33.);
+                        c.glow(x, y, 43., 4., self.hue, 0.39 * strength);
+                        c.glow(x, y, 32., 1.2, WHITE, 0.74 * strength);
+                    }
+                }
                 let (body_x, body_w) = (card_x + 16., card_w - 32.);
-                let base_y = card_y + 35. + 6. + STRIP_LEAD / 2.;
+                let base_y = card_y + 41. + STRIP_LEAD / 2.;
+                let hint = if self.fallback_hint { 18. } else { 0. };
+                if self.fallback_hint {
+                    c.text(
+                        "Using Windows Offline · Download Whisper in Settings > Voice",
+                        body_x,
+                        card_y + card_h - 12.,
+                        body_w,
+                        10.5,
+                        0,
+                        DIM,
+                    );
+                }
+                let committed = lp.text.split_whitespace().count();
+                let words = lines
+                    .iter()
+                    .map(|l| l.split_whitespace().count())
+                    .sum::<usize>();
+                let mut index = lp.word_count().saturating_sub(words);
+                if lines.first().is_some_and(|line| line.starts_with("… ")) {
+                    index = lp.word_count().saturating_sub(words - 1)
+                }
+                let remaining = (1. - self.edit_age / 0.14).clamp(0., 1.).powi(3);
+                let sweep = (self.edit_age / 0.28).clamp(0., 1.);
                 c.clip(
-                    card_x,
+                    body_x - 4.,
                     card_y + 34.,
-                    card_w,
-                    (card_h - 34. - 5.).max(0.),
+                    body_w + 8.,
+                    (card_h - 39. - hint).max(0.),
                     || {
                         if lines.is_empty() {
                             return c.text(
@@ -1180,19 +1474,71 @@ impl Island {
                             );
                         }
                         for (i, line) in lines.iter().enumerate() {
+                            let mut x = body_x;
                             let y = base_y + i as f32 * STRIP_LEAD;
-                            c.text(line, body_x, y, body_w, 13., 0, WHITE);
+                            for word in line.split_whitespace() {
+                                let w = c.measure(word, 13., 0);
+                                let tentative = index >= committed;
+                                let fresh =
+                                    !self.reduced && index >= self.preview_fresh && !tentative;
+                                let rise = if fresh { remaining } else { 0. };
+                                let edited = !tentative
+                                    && !self.reduced
+                                    && sweep < 1.
+                                    && self
+                                        .preview_edits
+                                        .iter()
+                                        .any(|&(a, b)| a <= index && index < b);
+                                if edited {
+                                    let opacity = (1. - sweep).sqrt();
+                                    c.clip(x - 2., y - 9., w + 4., 18., || {
+                                        c.fill(
+                                            x - 2.,
+                                            y - 8.,
+                                            w + 4.,
+                                            16.,
+                                            4.,
+                                            self.hue,
+                                            0.065 * opacity,
+                                        );
+                                        c.glow(
+                                            x + w * sweep,
+                                            y,
+                                            w * 0.59,
+                                            11.,
+                                            self.hue,
+                                            0.55 * opacity,
+                                        );
+                                        c.glow(x + w * sweep, y, 10., 12., WHITE, 0.27 * opacity);
+                                    })
+                                }
+                                let ink = if tentative {
+                                    if p.light {
+                                        0x25194d
+                                    } else {
+                                        mix(WHITE, self.hue, 0.34)
+                                    }
+                                } else {
+                                    WHITE
+                                };
+                                c.fade(if tentative { 0.64 } else { 1. - 0.36 * rise }, || {
+                                    c.text(word, x, y + 1.5 * rise, w + 2., 13., 0, ink)
+                                });
+                                x += w + c.measure(" ", 13., 0);
+                                if word != "…" {
+                                    index += 1
+                                }
+                            }
                             if i + 1 == lines.len() && lp.streaming {
-                                let x = body_x + c.measure(line, 13., 0).min(body_w - 8.) + 3.;
-                                // Lit for half its beat, then a soft dip.
-                                let blink = if live {
-                                    let wave = 0.5 + 0.5 * (self.phase * 1.15).cos();
-                                    0.22 + 0.78 * (wave * 2.).min(1.)
+                                let x = x.min(body_x + body_w - 3.);
+                                let pulse = if live {
+                                    0.62 + 0.16 * (self.phase * 0.6).cos() + 0.22 * rms
                                 } else {
                                     1.
                                 };
-                                c.glow(x + 1., y, 7., 12., self.hue, 0.28 * blink);
-                                c.fill(x, y - 7.5, 2., 15., 1., self.hue, blink)
+                                c.glow(x + 1., y, 6. + rms * 3., 11., self.hue, 0.5 * pulse);
+                                c.fill(x, y - 7.5, 2., 15., 1., self.hue, pulse);
+                                c.fill(x + 0.5, y - 6., 1., 10., 0.5, WHITE, 0.65 * pulse);
                             }
                         }
                     },
@@ -1541,6 +1887,9 @@ impl Island {
         self.button(c, Control::Close, (425., 10., 32., 32.), 6., || {
             c.glyph(Glyph::Close, 433., 18., 16., DIM)
         });
+        if self.tab == 0 && !self.engine_label.is_empty() {
+            self.voice_controls(c, VoiceTargets::HUB, self.style_label, true)
+        }
         c.fill(44., 46., 412., c.px, 0., WHITE, 0.11);
         // The indicator stretches while it travels and firms up on arrival.
         let stretch = (self.indicator.v.abs() * 2.4).min(18.);
@@ -2081,6 +2430,36 @@ fn acoustic_envelope() {
 mod tests {
     use super::*;
     use NotchStyle::*;
+    #[test]
+    fn voice_controls_share_the_bezel_and_leave_context_click_through() {
+        for style in [HardwareNotch, FloatingPill] {
+            let mut island = Island {
+                style,
+                state: State::Active,
+                live_preview: Some(LivePreview::default()),
+                context_badge: "Context · VS Code".into(),
+                engine_label: "Local · Whisper",
+                ..Default::default()
+            };
+            island.update(1., true);
+            let y = 88. + GAP * island.float.x;
+            assert_eq!(island.control(278., y), None);
+            assert_eq!(island.control(310., y), Some(Control::VoiceEngine));
+            island.engine_label = "Cloud";
+            assert_eq!(island.control(310., y), None);
+            assert_eq!(island.control(409., y), Some(Control::VoiceEngine));
+            assert_eq!(island.control(410., y), Some(Control::VoiceStyle));
+            assert_eq!(island.control(430., y + 13.), None);
+            island.state = State::Expanded;
+            island.tab = 0;
+            island.update(1., true);
+            let y = 26. + GAP * island.float.x;
+            assert_eq!(island.control(330., y), Some(Control::VoiceEngine));
+            assert_eq!(island.control(398., y), Some(Control::VoiceStyle));
+            assert_eq!(island.control(442., y), Some(Control::Close));
+        }
+    }
+
     /// Each resting style has its own shape and target, opens on hover the
     /// same way and offers the same controls once expanded.
     #[test]

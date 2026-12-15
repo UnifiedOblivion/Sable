@@ -83,18 +83,27 @@ impl SignalHandle {
 
 /// Active on-demand WASAPI microphone session.
 pub struct MicSession {
+    pub(crate) feed: Arc<Feed>,
     stop_flag: Arc<AtomicBool>,
     stop_event: SignalHandle,
     open_ms: f64,
     thread: Option<JoinHandle<CaptureResult>>,
 }
 
+#[derive(Default)]
+pub(crate) struct Feed {
+    pub pcm: std::sync::Mutex<Vec<i16>>,
+    pub ready: std::sync::Condvar,
+    pub closed: AtomicBool,
+}
 impl MicSession {
     /// Open the default capture endpoint on a dedicated thread and start
     /// event-driven recording. Blocks briefly until the stream starts (or fails)
     /// so cold mic open latency is measured accurately.
     pub fn start(spectrum: Arc<LiveSpectrum>) -> Result<Self, String> {
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let feed = Arc::new(Feed::default());
+        let stream = feed.clone();
         let stop_flag_t = stop_flag.clone();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(f64, SignalHandle), String>>();
 
@@ -109,7 +118,10 @@ impl MicSession {
                     }
                 }
                 let _guard = Guard;
-                capture_thread(spectrum, stop_flag_t, ready_tx)
+                let capture = capture_thread(spectrum, stop_flag_t, ready_tx, &stream);
+                stream.closed.store(true, Ordering::Release);
+                stream.ready.notify_all();
+                capture
             })
             .map_err(|e| {
                 ACTIVE_THREADS.fetch_sub(1, Ordering::SeqCst);
@@ -118,6 +130,7 @@ impl MicSession {
 
         match ready_rx.recv() {
             Ok(Ok((open_ms, stop_event))) => Ok(Self {
+                feed,
                 stop_flag,
                 stop_event,
                 open_ms,
@@ -275,11 +288,12 @@ fn capture_thread(
     spectrum: Arc<LiveSpectrum>,
     stop_flag: Arc<AtomicBool>,
     ready_tx: mpsc::Sender<Result<(f64, SignalHandle), String>>,
+    stream: &Feed,
 ) -> CaptureResult {
     let t0 = Instant::now();
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
 
-    let result = capture_inner(&spectrum, &stop_flag, ready_tx, t0);
+    let result = capture_inner(&spectrum, &stop_flag, ready_tx, t0, stream);
 
     spectrum.clear();
     if com_ok {
@@ -293,6 +307,7 @@ fn capture_inner(
     stop_flag: &Arc<AtomicBool>,
     ready_tx: mpsc::Sender<Result<(f64, SignalHandle), String>>,
     t0: Instant,
+    stream: &Feed,
 ) -> CaptureResult {
     let empty = |open_ms| CaptureResult {
         samples: vec![],
@@ -431,7 +446,14 @@ fn capture_inner(
             analyzer.push(&mono, spectrum);
             if pcm_16k.len() < MAX_SAMPLES {
                 let room = MAX_SAMPLES - pcm_16k.len();
+                let start = pcm_16k.len();
                 resampler.push_i16(&mono, &mut pcm_16k, room);
+                stream
+                    .pcm
+                    .lock()
+                    .unwrap()
+                    .extend_from_slice(&pcm_16k[start..]);
+                stream.ready.notify_all();
             }
             if stop_flag.load(Ordering::Acquire) {
                 break;

@@ -13,6 +13,19 @@ pub fn data_dir() -> Option<PathBuf> {
     let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
     data_dir_in(&base)
 }
+
+/// Decompress one bounded raw DEFLATE entry from a verified ZIP archive.
+pub fn inflate_entry(bytes: &[u8], expected: usize) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut result = Vec::new();
+    flate2::read::DeflateDecoder::new(bytes)
+        .take(expected as u64 + 1)
+        .read_to_end(&mut result)?;
+    if result.len() != expected {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(result)
+}
 /// Read `state.json` from `%LOCALAPPDATA%\Sable`, falling back once to
 /// `%LOCALAPPDATA%\ObsidianShell\state.json` (and copying it into `Sable`)
 /// if the legacy file exists and `Sable\state.json` does not yet exist.

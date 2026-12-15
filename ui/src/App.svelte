@@ -112,6 +112,10 @@
     [3, 'roots', 'Indexed folders and drives', 'add folder index paths'],
     [3, 'everything', 'Everything integration', 'voidtools index'],
     [3, 'hotkey', 'Keyboard shortcuts', 'global shortcut hotkey rebind alt space grave shelf capture record ctrl shift win'],
+    [4, 'voice_mode', 'Voice engine', 'cloud local on-device openrouter windows offline sapi dictation stt'],
+    [4, 'whisper', 'Whisper model library', 'local runtime install download ggml tiny base small turbo'],
+    [4, 'local_llm', 'Local AI cleanup and Ask', 'server localhost ollama lm studio models detect url'],
+    [4, 'screen_context', 'Screen context and privacy', 'app terms full snippet password ocr style excluded apps'],
     [4, 'voice_key', 'OpenRouter API key', 'credential manager vellum import key secret voice'],
     [4, 'voice_models', 'Speech-to-text and assistant models', 'stt transcribe cohere whisper deepseek gemini claude voice'],
     [4, 'voice_live_preview', 'Live dictation preview strip', 'notch card streaming interim caret preview'],
@@ -158,6 +162,7 @@
   let from = $state(0)
   let pick = $state(0)
   let found = $state('')
+  let voiceJob = $state<import('./shell').VoiceJob>()
   let scene = $state('Rest')
   let surface = $state('all')
   let scrolled = $state(false)
@@ -270,6 +275,7 @@
     field?.blur()
     navigate(to)
     await tick()
+    if (to === 4 && !document.getElementById('s-' + id)) id = 'voice_mode'
     document.getElementById('s-' + id)?.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' })
     found = id
     clearTimeout(flash)
@@ -314,6 +320,7 @@
         if (data.assets.wallpaper !== undefined) wallpaper = data.assets.wallpaper
       }
       if (data.meter !== undefined) meter = data.meter
+      if (data.voice_job) voiceJob = data.voice_job
       if (data.hardware_result && !data.hardware_result.ok) {
         refused = true
         clearTimeout(toast)
@@ -737,6 +744,8 @@
       {:else if page === 4}
         <Voice
           {prefs}
+          job={voiceJob}
+          startJob={(cmd, data) => { voiceJob = { ...data, done:false }; send(cmd, data) }}
           voice={snapshot.voice}
           hotkeyStatus={snapshot.hotkey_status ?? {}}
           {capture}

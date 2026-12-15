@@ -62,6 +62,7 @@ pub enum Region {
     Notch {
         size: (f32, f32),
         float: f32,
+        chips: Option<island::VoiceTargets>,
     },
     /// The Dock: its panel, up to the top of the tallest icon.
     Dock {
@@ -105,6 +106,7 @@ pub fn notch_region(island: &Island) -> Region {
     Region::Notch {
         size: (island.size.0.x, island.size.1.x),
         float: island.float.x,
+        chips: island.voice_targets(),
     }
 }
 /// Say where a window is and what part of it takes the pointer.
@@ -123,7 +125,7 @@ pub fn update_hit(win: HWND, bounds: RECT, scale: f32, region: Region) {
         let hold = &mut holds[at];
         hold.bounds = bounds;
         hold.scale = scale;
-        if let Region::Notch { size, float } = region {
+        if let Region::Notch { size, float, .. } = region {
             let shape = hold.island.get_or_insert_with(Default::default);
             shape.size.0 = Spring::new(size.0);
             shape.size.1 = Spring::new(size.1);
@@ -143,7 +145,10 @@ fn hit(hwnd: HWND, l: LPARAM) -> Option<bool> {
         let x = ((l.0 as i16) as i32 - b.left) as f32 / s;
         let y = ((l.0 >> 16) as i16 as i32 - b.top) as f32 / s;
         Some(match hold.region {
-            Region::Notch { .. } => hold.island.as_ref().is_some_and(|n| n.hit(x, y)),
+            Region::Notch { chips, .. } => {
+                chips.and_then(|t| t.control(x, y)).is_some()
+                    || hold.island.as_ref().is_some_and(|n| n.hit(x, y))
+            }
             Region::Dock { left, right, top } => {
                 (left..right).contains(&x) && (top..dock::FLOOR).contains(&y)
             }

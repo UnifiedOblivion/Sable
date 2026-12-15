@@ -35,6 +35,10 @@ pub fn new_engine() -> Engine {
 impl App {
     pub fn voice_config(&self) -> PipelineConfig {
         PipelineConfig {
+            screen: Default::default(),
+            local_ai: self.bar.prefs.voice_mode == VoiceMode::Local
+                && self.bar.prefs.local_llm_mode == LocalLlmMode::LocalServer,
+            animate_final: self.bar.writable && !self.reduce,
             stt_model: self.bar.prefs.voice_stt_model.clone(),
             ask_model: self.bar.prefs.voice_ask_model.clone(),
             speak_replies: self.bar.prefs.voice_speak_replies,
@@ -44,13 +48,55 @@ impl App {
         }
     }
 
+    pub fn refresh_voice(&mut self, capture: bool) {
+        if !self.voice_engine.is_recording() {
+            return;
+        }
+        let p = &self.bar.prefs;
+        self.voice_engine
+            .preview(p, self.voice_target.clone(), capture);
+        let label = match self.voice_engine.mode() {
+            Some(Mode::Ask { web_search: true }) if p.voice_mode == VoiceMode::Cloud => {
+                "Voice Ask · Web"
+            }
+            Some(Mode::Ask { .. }) => "Voice Ask",
+            _ => "Live dictation",
+        };
+        let badge = self.voice_engine.screen().badge();
+        let engine = voice::local::label(p);
+        let hint = engine == "Local · SAPI" && p.local_stt_engine == LocalSttEngine::Whisper;
+        let lp = p.voice_live_preview.then(|| island::LivePreview {
+            label: label.into(),
+            style: voice::cleanup::style_label(p.voice_cleanup_style).into(),
+            streaming: true,
+            ..Default::default()
+        });
+        let island = self.island_mut();
+        island.context_badge = badge;
+        island.engine_label = engine;
+        island.preview_edits.clear();
+        island.fallback_hint = hint;
+        island.live_preview = lp;
+        self.mark_notches();
+    }
+
     /// Start live WASAPI voice capture in `mode`. When `hold_vk` is `Some(vk)`,
     /// releasing `vk` after >= 280 ms submits immediately (hold-to-talk), while
     /// a short tap (< 280 ms) switches into hands-free mode until pressed again
     /// or the Notch check button is clicked.
     pub fn start_voice(&mut self, mode: Mode, hold_vk: Option<u16>) {
-        if self.bar.writable && !voice::secrets::has_key() {
+        if self.bar.writable
+            && self.bar.prefs.voice_mode == VoiceMode::Cloud
+            && !voice::secrets::has_key()
+        {
             self.notice("Add OpenRouter key in Voice Settings");
+            return;
+        }
+        if self.bar.prefs.voice_mode == VoiceMode::Local
+            && matches!(mode, Mode::Ask { .. })
+            && self.bar.prefs.local_llm_mode == LocalLlmMode::Off
+        {
+            self.notice("Enable Local Server in Voice Settings for Ask");
             return;
         }
         self.voice_target = insert::WindowIdentity::capture();
@@ -60,8 +106,6 @@ impl App {
                 self.voice_start = now();
                 self.voice_hold = hold_vk.map(|vk| (vk, self.voice_start));
                 self.meter = None;
-                let live_preview = self.bar.prefs.voice_live_preview;
-                let style = voice::cleanup::style_label(self.bar.prefs.voice_cleanup_style);
                 let island = self.island_mut();
                 island.recording = false;
                 island.recording_saving = false;
@@ -69,17 +113,7 @@ impl App {
                 island.elapsed = 0.;
                 island.spectrum = Some([0.; 28]);
                 island.energy = Some(0.);
-                island.live_preview = live_preview.then(|| island::LivePreview {
-                    label: match mode {
-                        Mode::Dictate => "Live dictation".into(),
-                        Mode::Ask { web_search: true } => "Voice Ask · Web".into(),
-                        Mode::Ask { web_search: false } => "Voice Ask".into(),
-                    },
-                    style: style.into(),
-                    text: String::new(),
-                    interim: String::new(),
-                    streaming: true,
-                });
+                self.refresh_voice(true);
                 self.island_state(State::Active);
             }
             Err(e) => {
@@ -187,7 +221,8 @@ impl App {
         island.spectrum = None;
         island.energy = None;
         self.screens[self.notch_at].notch_surface_mut().dirty = true;
-        self.voice_engine.finish_recording(cfg, writer);
+        self.voice_engine
+            .finish_recording(cfg, writer, &self.bar.prefs);
     }
 
     /// Cancel active voice capture, request, or TTS playback and return Notch to Rest.
@@ -313,6 +348,30 @@ impl App {
                         }
                     }
                 },
+                VoiceEvent::Context(badge) => {
+                    self.island_mut().context_badge = badge;
+                    self.mark_notches();
+                }
+                VoiceEvent::Hypothesis(raw) => {
+                    let sc = self.voice_engine.screen();
+                    let frame = self.voice_engine.stabilizer.update(
+                        &raw,
+                        self.bar.prefs.voice_cleanup_style,
+                        &sc,
+                    );
+                    let island = self.island_mut();
+                    island.context_badge = sc.badge();
+                    if let Some(lp) = &mut island.live_preview {
+                        if lp.text != frame.committed || lp.interim != frame.tentative {
+                            lp.text = frame.committed;
+                            lp.interim = frame.tentative;
+                            island.preview_edits = frame.edits;
+                            island.preview_fresh = frame.fresh;
+                            island.edit_age = 0.;
+                            self.mark_notches();
+                        }
+                    }
+                }
                 VoiceEvent::LivePreview {
                     label,
                     text,
@@ -321,7 +380,11 @@ impl App {
                     streaming,
                 } => {
                     if self.bar.prefs.voice_live_preview {
+                        let frame = self.voice_engine.stabilizer.finish(&text);
                         let island = self.island_mut();
+                        island.preview_edits = frame.edits;
+                        island.preview_fresh = frame.fresh;
+                        island.edit_age = 0.;
                         island.live_preview = Some(island::LivePreview {
                             label,
                             text,

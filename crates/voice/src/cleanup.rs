@@ -1,6 +1,7 @@
 //! Deterministic local transcript cleanup and OpenRouter style prompts
 //! matching Vellum's dictation styles (`Raw`, `Clean`, `Concise`, `Email`, `Code`).
 
+use crate::context::{AppStyle, ScreenContext};
 use platform_win::preferences::CleanupStyle;
 
 /// Human-readable label shown in the Active Notch live dictation chip and Settings.
@@ -253,7 +254,7 @@ fn format_email_layout(s: &str) -> String {
 }
 
 /// Apply deterministic local cleanup for `style`.
-/// Runs zero allocations/network calls when offline and preserves clean input.
+/// Runs without network access and preserves clean input.
 pub fn apply_local(raw: &str, style: CleanupStyle) -> String {
     match style {
         CleanupStyle::Raw => raw.trim().to_owned(),
@@ -264,9 +265,218 @@ pub fn apply_local(raw: &str, style: CleanupStyle) -> String {
     }
 }
 
+fn normalized(word: &str) -> String {
+    word.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+// A single substitution or adjacent transposition in a long identifier is safe
+// enough to consider. Never approximate short common words or numbers.
+fn close(a: &str, b: &str) -> bool {
+    if a.len() < 8
+        || !a.is_ascii()
+        || !b.is_ascii()
+        || a.len() != b.len()
+        || a.as_bytes()[..3] != b.as_bytes()[..3]
+    {
+        return false;
+    }
+    let mut diffs = a
+        .bytes()
+        .zip(b.bytes())
+        .enumerate()
+        .filter(|(_, (x, y))| x != y);
+    let Some((i, (x, y))) = diffs.next() else {
+        return true;
+    };
+    x.is_ascii_alphabetic()
+        && y.is_ascii_alphabetic()
+        && diffs
+            .next()
+            .is_none_or(|(j, pair)| j == i + 1 && pair == (y, x) && diffs.next().is_none())
+}
+
+pub fn correct_terms(raw: &str, terms: &[String]) -> String {
+    if terms.is_empty() {
+        return raw.into();
+    }
+    let keys: Vec<_> = terms.iter().map(|t| normalized(t)).collect();
+    let mut result = String::new();
+    for line in raw.split('\n') {
+        let words: Vec<_> = line.split_whitespace().collect();
+        let mut i = 0;
+        while i < words.len() {
+            let mut key = String::new();
+            let mut found = None;
+            for (j, &word) in words.iter().enumerate().skip(i).take(4) {
+                key.push_str(&normalized(word));
+                if let Some(idx) = keys
+                    .iter()
+                    .position(|k| *k == key)
+                    .or_else(|| keys.iter().position(|k| close(k, &key)))
+                {
+                    let last = word.trim_end_matches([',', '.', '?', '!', ':', ';']);
+                    found = Some((idx, j, &word[last.len()..]));
+                }
+                if word.ends_with([',', '.', '?', '!', ':', ';']) {
+                    break;
+                }
+            }
+            if i > 0 {
+                result.push(' ')
+            }
+            if let Some((idx, j, suffix)) = found {
+                result.push_str(&terms[idx]);
+                result.push_str(suffix);
+                i = j + 1;
+            } else {
+                result.push_str(words[i]);
+                i += 1
+            }
+        }
+        result.push('\n');
+    }
+    result.pop();
+    result
+}
+
+fn punctuation(raw: &str) -> String {
+    let mut out = String::new();
+    let mut words = raw.split_whitespace().peekable();
+    while let Some(w) = words.next() {
+        let next = words
+            .peek()
+            .copied()
+            .map(strip_edge_punct)
+            .unwrap_or_default();
+        let symbol = match strip_edge_punct(w).to_ascii_lowercase().as_str() {
+            "comma" => ",",
+            "period" => ".",
+            "question" if next.eq_ignore_ascii_case("mark") => {
+                words.next();
+                "?"
+            }
+            "new" if next.eq_ignore_ascii_case("line") => {
+                words.next();
+                "\n"
+            }
+            "like"
+                if w.ends_with(',')
+                    || out.is_empty()
+                    || out.ends_with(',')
+                    || out.ends_with(" um")
+                    || out.ends_with(" uh") =>
+            {
+                continue
+            }
+            _ => "",
+        };
+        if symbol.is_empty() {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push(' ')
+            }
+            out.push_str(w)
+        } else {
+            out.push_str(symbol)
+        }
+    }
+    out
+}
+
+/// One local pass for partial hypotheses, offline finals and AI fallback.
+pub fn format(raw: &str, style: CleanupStyle, screen: &ScreenContext) -> String {
+    if style == CleanupStyle::Raw {
+        return apply_local(raw, style);
+    }
+    let continued = !screen.before_caret.trim().is_empty()
+        && !screen.before_caret.ends_with('\n')
+        && !screen.before_caret.trim_end().ends_with(['.', '?', '!']);
+    let style = if style == CleanupStyle::Clean && screen.style == AppStyle::Email {
+        CleanupStyle::Email
+    } else {
+        style
+    };
+    let spoken = punctuation(&raw.replace('\n', " new line "));
+    let mut lines = Vec::new();
+    for (i, line) in spoken.lines().enumerate() {
+        let line = if style == CleanupStyle::Clean
+            && (screen.style == AppStyle::Technical || i == 0 && continued)
+        {
+            let raw = tidy_words(line, false, true);
+            raw.split_inclusive(' ')
+                .scan(i != 0 || !continued, |cap, tok| {
+                    let technical = tok.contains(['_', '/', '\\', ':'])
+                        || tok.trim_end().trim_end_matches('.').contains('.')
+                        || tok.chars().skip(1).any(char::is_uppercase);
+                    let word = if *cap && !technical {
+                        capitalize_sentences(tok)
+                    } else {
+                        tok.into()
+                    };
+                    *cap = tok.trim_end().ends_with(['.', '?', '!']);
+                    Some(word)
+                })
+                .collect()
+        } else if style == CleanupStyle::Clean && screen.style == AppStyle::Chat {
+            let chat = tidy_words(line, false, false);
+            capitalize_sentences(chat.trim_start_matches("You know, "))
+        } else {
+            apply_local(line, style)
+        };
+        lines.push(line);
+    }
+    correct_terms(&lines.join("\n"), &screen.terms)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn context_preserves_spelling_and_sentence_boundaries() {
+        let screen = ScreenContext {
+            terms: vec!["OpenRouter".into(), "useEffect".into(), "sable.exe".into()],
+            ..Default::default()
+        };
+        assert_eq!(format("um open router comma the the use effect period new line start sable exe question mark",CleanupStyle::Clean,&screen),"OpenRouter, the useEffect.\nStart sable.exe?");
+        assert_eq!(correct_terms("open ruoter", &screen.terms), "OpenRouter");
+        assert_eq!(
+            format("I like coffee", CleanupStyle::Clean, &screen),
+            "I like coffee"
+        );
+    }
     use super::*;
+
+    #[test]
+    fn app_adaptation_and_raw_bypass() {
+        let mut screen = ScreenContext {
+            style: AppStyle::Technical,
+            ..Default::default()
+        };
+        assert_eq!(
+            format("useEffect opens src/lib.rs", CleanupStyle::Clean, &screen),
+            "useEffect opens src/lib.rs"
+        );
+        screen.style = AppStyle::Email;
+        assert_eq!(
+            format("hi Pat comma please check", CleanupStyle::Clean, &screen),
+            "Hi Pat,\n\nPlease check."
+        );
+        screen.style = AppStyle::Chat;
+        assert_eq!(
+            format("you know, please check", CleanupStyle::Clean, &screen),
+            "Please check"
+        );
+        screen.before_caret = "Please ".into();
+        assert_eq!(
+            format("check period then call", CleanupStyle::Clean, &screen),
+            "check. Then call"
+        );
+        assert_eq!(
+            format("um check period", CleanupStyle::Raw, &screen),
+            "um check period"
+        );
+    }
 
     #[test]
     fn raw_preserves_verbatim_trimmed_text() {

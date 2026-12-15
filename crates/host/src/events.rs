@@ -719,6 +719,24 @@ impl App {
     }
     fn island_click(&mut self, k: Control) -> Result<()> {
         match k {
+            Control::VoiceEngine => {
+                let mode = if self.bar.prefs.voice_mode == VoiceMode::Cloud {
+                    VoiceMode::Local
+                } else {
+                    VoiceMode::Cloud
+                };
+                self.patch_settings(serde_json::json!({"voice_mode":mode}))?;
+            }
+            Control::VoiceStyle => {
+                let style = match self.bar.prefs.voice_cleanup_style {
+                    CleanupStyle::Clean => CleanupStyle::Concise,
+                    CleanupStyle::Concise => CleanupStyle::Email,
+                    CleanupStyle::Email => CleanupStyle::Code,
+                    CleanupStyle::Code => CleanupStyle::Raw,
+                    CleanupStyle::Raw => CleanupStyle::Clean,
+                };
+                self.patch_settings(serde_json::json!({"voice_cleanup_style":style}))?;
+            }
             // Held controls. `mouse` follows the pointer and applies on release.
             Control::Scrub | Control::Level(_) => {}
             Control::Expand => self.open_default_tab(),

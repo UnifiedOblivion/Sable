@@ -13,6 +13,47 @@
   const low = `<g transform="translate(3 -1) scale(.94)">${cloud}</g>`
   const star = '<path d="M0 -14L4 -4 12 0 4 4 0 14 -4 4 -12 0 -4 -4Z" fill="url(#cut-pearl)" stroke="#c2ecff" stroke-width="1.6"/>'
   const artwork: Record<string, string> = {
+  // Shared with the prebuilt Direct2D cuts in render/src/icons/plates.rs.
+  focusEye: `
+    <path d="M2 50C24 8 75 8 98 50C75 92 24 92 2 50Z" fill="url(#cut-graphite)" stroke="url(#cut-rim)" stroke-width="5"/>
+    <path d="M9 50C30 20 69 20 91 50C70 80 30 80 9 50Z" fill="url(#cut-ice)" stroke="#090815" stroke-width="3"/>
+    <ellipse cx="50" cy="50" rx="26" ry="26" fill="url(#cut-wing)" stroke="#17132b" stroke-width="4"/>
+    <ellipse cx="50" cy="50" rx="19" ry="19" fill="url(#cut-lens)" stroke="url(#cut-silk)" stroke-width="3"/>
+    <ellipse cx="50" cy="50" rx="12" ry="12" fill="#090817"/>
+    <ellipse cx="43" cy="42" rx="7" ry="7" fill="#ffffff"/>
+    <ellipse cx="58" cy="57" rx="3.4" ry="3.4" fill="#aaeeff"/>
+    <path d="M14 37C30 13 65 12 81 31" fill="none" stroke="url(#cut-pearl)" stroke-width="4" opacity="0.92"/>`,
+  guard: `
+    <path d="M50 3L90 17L89 49C87 72 69 88 50 97C29 88 12 71 11 49L10 17Z" fill="url(#cut-graphite)" stroke="url(#cut-rim)" stroke-width="5"/>
+    <path d="M50 12L81 23L80 48C78 66 66 78 50 87C34 78 22 66 20 48L19 23Z" fill="url(#cut-lens)" stroke="url(#cut-silk)" stroke-width="3"/>
+    <path d="M50 14L79 24L78 48C76 66 65 76 50 85Z" fill="url(#cut-wing)" opacity="0.72"/>
+    <path d="M39 46L39 38C39 22 61 22 61 38L61 46" fill="none" stroke="url(#cut-pearl)" stroke-width="7"/>
+    <rect x="32" y="43" width="36" height="25" rx="5" fill="url(#cut-ice)"/>
+    <ellipse cx="50" cy="54" rx="4" ry="6" fill="#211640"/>`,
+  onDevice: `
+    <rect x="2" y="25" width="96" height="8" rx="3" fill="url(#cut-metal)" stroke="#312852" stroke-width="2"/>
+    <rect x="25" y="2" width="8" height="96" rx="3" fill="url(#cut-metal)" stroke="#312852" stroke-width="2"/>
+    <rect x="2" y="46" width="96" height="8" rx="3" fill="url(#cut-metal)" stroke="#312852" stroke-width="2"/>
+    <rect x="46" y="2" width="8" height="96" rx="3" fill="url(#cut-metal)" stroke="#312852" stroke-width="2"/>
+    <rect x="2" y="67" width="96" height="8" rx="3" fill="url(#cut-metal)" stroke="#312852" stroke-width="2"/>
+    <rect x="67" y="2" width="8" height="96" rx="3" fill="url(#cut-metal)" stroke="#312852" stroke-width="2"/>
+    <rect x="12" y="12" width="76" height="76" rx="18" fill="url(#cut-graphite)" stroke="url(#cut-rim)" stroke-width="4"/>
+    <rect x="19" y="19" width="62" height="62" rx="13" fill="url(#cut-lens)" stroke="url(#cut-silk)" stroke-width="2.8"/>
+    <path d="M27 50L50 26L73 50L50 74Z" fill="url(#cut-silk)" stroke="url(#cut-pearl)" stroke-width="3.5"/>
+    <path d="M27 50L50 26L50 51Z" fill="url(#cut-ice)"/>
+    <path d="M73 50L50 74L50 51Z" fill="url(#cut-wing)"/>
+    <path d="M20 44C21 21 28 20 54 20L73 21C47 24 43 37 20 44Z" fill="url(#cut-shade)"/>
+    <ellipse cx="48" cy="47" rx="10" ry="10" fill="url(#cut-spot)"/>`,
+  quill: `
+    <path d="M13 86C18 69 11 49 36 26C52 12 79 7 94 7C93 21 90 38 82 48L63 53L77 55C65 74 43 76 25 78Z" fill="url(#cut-graphite)" stroke="url(#cut-rim)" stroke-width="5"/>
+    <path d="M23 70C18 46 46 15 88 13C67 25 42 43 23 70Z" fill="url(#cut-ice)"/>
+    <path d="M31 70C48 48 69 31 87 19L78 43L50 56L66 58C56 67 43 68 31 70Z" fill="url(#cut-silk)"/>
+    <path d="M7 94C26 69 48 41 84 17" fill="none" stroke="#211539" stroke-width="9"/>
+    <path d="M7 94C26 69 48 41 84 17" fill="none" stroke="url(#cut-pearl)" stroke-width="4.5"/>
+    <path d="M16 9L20 21L33 25L20 29L16 41L12 29L0 25L12 21Z" fill="url(#cut-ice)" stroke="url(#cut-wing)" stroke-width="1.8"/>`,
+  cloudEngine: `<g transform="translate(0 15)">
+    <path d="M24 64C0 64 -1 32 22 29C28 -1 68 -1 76 28C102 29 103 63 78 64Z" stroke="#252040" stroke-width="9"/>
+    ${cloud}</g>`,
   ClearDay: sun,
   ClearNight: `<g data-part="moon"><path d="M52 8C16 10 0 51 25 78C45 99 82 92 93 58C53 75 31 35 52 8Z" fill="url(#cut-ice)" stroke="url(#cut-rim)" stroke-width="3"/>
     <path d="M40 16C22 23 13 47 25 65C21 42 35 42 40 16Z" fill="url(#cut-shade)"/></g>

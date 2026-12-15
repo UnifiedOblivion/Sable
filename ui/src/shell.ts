@@ -78,13 +78,36 @@ export type Prefs = {
   voice_speak_replies: boolean; voice_insert_mode: 'Paste' | 'CopyOnly'
   voice_cleanup_style: 'Raw' | 'Clean' | 'Concise' | 'Email' | 'Code'
   voice_live_preview: boolean
+  voice_mode: 'Cloud' | 'Local'
+  local_stt_engine: 'Whisper' | 'WindowsOffline' | 'LocalServer'
+  local_whisper_model: WhisperModel
+  local_stt_url: string
+  local_stt_model: string
+  local_llm_mode: 'Off' | 'LocalServer'
+  local_llm_url: string
+  local_llm_model: string
+  screen_context_mode: 'Off' | 'AppAndTerms' | 'FullSnippet'
+  screen_context_ocr_fallback: boolean
+  screen_context_auto_style: boolean
+  screen_context_excluded_apps: string[]
   hotkeys: HotkeyPrefs
 }
 export const motionRate = { Snappy: 1.4, Balanced: 1, Fluid: .72 }
 export const notchScale = { Compact: .9, Balanced: 1, Expansive: 1.12 }
 export const hoverDelay = { Instant: 60, Natural: 220, Deliberate: 420 }
 
+export type WhisperModel = 'TinyEn' | 'BaseEn' | 'SmallEn' | 'LargeV3Turbo'
+export function whisperAvailable(voice: VoiceStatus, model: WhisperModel) {
+  return voice.library.some(e => e.asset === 'Runtime' && e.installed) &&
+    voice.library.some(e => e.asset !== 'Runtime' && e.asset.Model === model && e.installed)
+}
+export type Asset = 'Runtime' | { Model: WhisperModel }
+export type VoiceJob = {
+  asset?: Asset; received?: number; total?: number; done?: boolean; error?: boolean
+  stt?: boolean; url?: string; models?: string[]; message?: string
+}
 export type VoiceStatus = {
+  library: {asset: Asset; name: string; bytes: number; installed: boolean}[]
   has_key: boolean; vellum_key_available: boolean
   has_deepgram_key: boolean; vellum_deepgram_key_available: boolean
   dictate_hotkey: string; ask_hotkey: string; writable: boolean
@@ -128,6 +151,7 @@ export type Snapshot = {
 }
 export type Assets = { icons: Record<string, string>; wallpaper?: string | null }
 export type Incoming = {
+  voice_job?: VoiceJob
   state?: Snapshot; assets?: Assets; meter?: number; hardware_result?: { ok: boolean }
   tab?: number; capture?: boolean; section?: string; exercise?: boolean; hotkey_capture?: HotkeyCapture
 }

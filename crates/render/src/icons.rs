@@ -503,6 +503,11 @@ pub(super) fn prewarm(renderer: &Renderer) -> Result<Vec<Cut>> {
 
 #[derive(Clone, Copy)]
 pub enum Mark {
+    FocusEye,
+    Guard,
+    OnDevice,
+    Cloud,
+    Quill,
     Dictation([f32; 5]),
     Ask(f32),
     Web(f32),
@@ -616,6 +621,14 @@ impl Canvas<'_> {
         let _scope = self.pale_scope(false);
         self.prepare_optics();
         self.local(x, y, size / 100., || match mark {
+            Mark::FocusEye => self.cut(FOCUS_EYE),
+            Mark::Guard => self.cut(GUARD),
+            Mark::OnDevice => self.cut(ON_DEVICE),
+            Mark::Quill => self.cut(QUILL),
+            Mark::Cloud => self.local(0., 15., 1., || {
+                self.solid(&self.r.optics[CLOUD.start].0, 0x252040, 1., 9.);
+                self.cut(CLOUD)
+            }),
             Mark::Dictation(bands) => {
                 self.cut(CAPSULE_PLATE);
                 for (i, h) in bands.into_iter().enumerate() {

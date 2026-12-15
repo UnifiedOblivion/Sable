@@ -12,8 +12,14 @@ use crate::http::{
 };
 use crate::mic::{self, CaptureResult, MicSession};
 use crate::tts;
+use crate::{context::ScreenContext, live_stream::Stabilizer, local::Local, sapi};
 use artifacts::{Artifact, Writer};
 use platform_win::preferences::CleanupStyle;
+use platform_win::{
+    insert::WindowIdentity,
+    preferences::{LocalSttEngine, Preferences, ScreenContextMode, VoiceMode},
+};
+use std::sync::Mutex;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc, Arc,
@@ -43,6 +49,9 @@ pub enum Phase {
 
 #[derive(Clone, Debug)]
 pub struct PipelineConfig {
+    pub screen: ScreenContext,
+    pub local_ai: bool,
+    pub animate_final: bool,
     pub stt_model: String,
     pub ask_model: String,
     pub speak_replies: bool,
@@ -57,6 +66,9 @@ pub struct PipelineConfig {
 impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
+            screen: ScreenContext::default(),
+            local_ai: false,
+            animate_final: false,
             stt_model: DEFAULT_STT_MODEL.into(),
             ask_model: DEFAULT_ASK_MODEL.into(),
             speak_replies: true,
@@ -69,6 +81,8 @@ impl Default for PipelineConfig {
 
 #[derive(Debug, Clone)]
 pub enum VoiceEvent {
+    Context(String),
+    Hypothesis(String),
     Phase(Phase),
     LivePreview {
         label: String,
@@ -99,6 +113,9 @@ pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
 
 /// Owns the active voice session (if any) on the UI thread.
 pub struct Engine {
+    pub stabilizer: Stabilizer,
+    screen: Arc<Mutex<ScreenContext>>,
+    preview_stop: Arc<AtomicBool>,
     pub spectrum: Arc<LiveSpectrum>,
     tx: mpsc::Sender<VoiceEvent>,
     rx: mpsc::Receiver<VoiceEvent>,
@@ -114,6 +131,9 @@ impl Engine {
     pub fn new(wake: WakeFn) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
+            stabilizer: Stabilizer::default(),
+            screen: Default::default(),
+            preview_stop: Arc::new(AtomicBool::new(false)),
             spectrum: Arc::new(LiveSpectrum::new()),
             tx,
             rx,
@@ -155,6 +175,8 @@ impl Engine {
                 VoiceEvent::Done => {
                     self.phase = Phase::Idle;
                     self.mode = None;
+                    self.screen = Default::default();
+                    self.stabilizer = Stabilizer::default();
                 }
                 _ => {}
             }
@@ -177,10 +199,164 @@ impl Engine {
         Ok(open_ms)
     }
 
-    /// Stop recording and run the production OpenRouter WinHTTP pipeline on a
-    /// short-lived worker thread.
-    pub fn finish_recording(&mut self, config: PipelineConfig, writer: Option<Writer>) {
-        self.finish_recording_with(config, writer, Arc::new(WinHttpTransport));
+    pub fn screen(&self) -> ScreenContext {
+        self.screen.lock().unwrap().clone()
+    }
+
+    /// Replacing the receiver drops late results from a cancelled turn, even
+    /// when a WinHTTP read was already in progress when the user switched.
+    fn reset_events(&mut self) {
+        (self.tx, self.rx) = mpsc::channel();
+    }
+
+    pub fn preview(&mut self, p: &Preferences, target: Option<WindowIdentity>, capture: bool) {
+        let Some(session) = &self.mic else { return };
+        let stream = session.feed.clone();
+        self.preview_stop.store(true, Ordering::Release);
+        self.reset_events();
+        self.preview_stop = Arc::new(AtomicBool::new(false));
+        self.stabilizer = Stabilizer::default();
+        if crate::simulated() {
+            return;
+        }
+        if capture {
+            self.screen = Default::default();
+            if p.screen_context_mode != ScreenContextMode::Off {
+                let (screen, p, tx, wake) = (
+                    self.screen.clone(),
+                    p.clone(),
+                    self.tx.clone(),
+                    self.wake.clone(),
+                );
+                let target = target.map(|t| (t.hwnd, t.pid, t.process));
+                spawn_worker("sable-voice-context", move || {
+                    let sc = crate::context::capture(&p, target.as_ref());
+                    let badge = sc.badge();
+                    *screen.lock().unwrap() = sc;
+                    emit(&tx, &wake, VoiceEvent::Context(badge));
+                });
+            }
+        }
+        if !p.voice_live_preview {
+            return;
+        }
+        let (p, screen, stop, tx, wake) = (
+            p.clone(),
+            self.screen.clone(),
+            self.preview_stop.clone(),
+            self.tx.clone(),
+            self.wake.clone(),
+        );
+        spawn_worker("sable-live-text", move || {
+            let publish = |text: String| {
+                if !stop.load(Ordering::Acquire) && !text.is_empty() {
+                    emit(&tx, &wake, VoiceEvent::Hypothesis(text))
+                }
+            };
+            if p.voice_mode == VoiceMode::Local
+                && crate::local::effective(&p) == LocalSttEngine::WindowsOffline
+            {
+                let _ = sapi::recognize(stream, stop.clone(), publish);
+                return;
+            }
+            let deepgram = p.voice_mode == VoiceMode::Cloud && crate::secrets::has_deepgram_key();
+            if deepgram && crate::http::deepgram_stream(&stream, &stop, publish).is_ok() {
+                return;
+            }
+            let stride = if deepgram { 12800 } else { 24000 };
+            let mut next = stride;
+            let mut offset = 0;
+            let mut prefix = String::new();
+            loop {
+                let mut pcm = stream.pcm.lock().unwrap();
+                while pcm.len() < next
+                    && !stop.load(Ordering::Acquire)
+                    && !stream.closed.load(Ordering::Acquire)
+                {
+                    pcm = stream
+                        .ready
+                        .wait_timeout(pcm, std::time::Duration::from_millis(100))
+                        .unwrap()
+                        .0;
+                }
+                if stop.load(Ordering::Acquire) || stream.closed.load(Ordering::Acquire) {
+                    break;
+                }
+                let end = pcm.len().min(offset + 16 * 16000);
+                let samples = pcm[offset..end].to_vec();
+                drop(pcm);
+                next = end + stride;
+                if !samples.iter().any(|s| s.unsigned_abs() > 150) {
+                    offset = end;
+                    continue;
+                }
+                let wav = mic::encode_wav(&mic::normalize_i16(&samples), mic::TARGET_RATE);
+                let req = SttRequest {
+                    model: &p.voice_stt_model,
+                    wav: &wav,
+                };
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let result = if p.voice_mode == VoiceMode::Local {
+                    let context = screen.lock().unwrap().clone();
+                    Local {
+                        prefs: p.clone(),
+                        screen: context,
+                        stop: stop.clone(),
+                    }
+                    .transcribe(&req)
+                } else if deepgram {
+                    crate::http::deepgram_transcribe_wav(&wav)
+                } else {
+                    WinHttpTransport.transcribe(&req)
+                };
+                if let Ok(text) = result {
+                    let full = format!("{prefix}{text}");
+                    publish(full.clone());
+                    if end - offset >= 16 * 16000 {
+                        prefix = format!("{full} ");
+                        offset = end
+                    }
+                } else if end - offset >= 16 * 16000 {
+                    offset = end
+                }
+            }
+        });
+    }
+
+    pub fn finish_recording(
+        &mut self,
+        mut config: PipelineConfig,
+        writer: Option<Writer>,
+        p: &Preferences,
+    ) {
+        self.preview_stop.store(true, Ordering::Release);
+        self.reset_events();
+        config.screen = self.screen();
+        let mode = self.mode.unwrap_or(Mode::Dictate);
+        let Some(session) = self.mic.take() else {
+            return;
+        };
+        let capture = session.stop();
+        let (mode, transport): (Mode, Arc<dyn Transport>) = if p.voice_mode == VoiceMode::Local {
+            let mode = if matches!(mode, Mode::Ask { .. }) {
+                Mode::Ask { web_search: false }
+            } else {
+                mode
+            };
+            (
+                mode,
+                Arc::new(Local {
+                    prefs: p.clone(),
+                    screen: config.screen.clone(),
+                    stop: self.cancel.clone(),
+                }),
+            )
+        } else {
+            (mode, Arc::new(WinHttpTransport))
+        };
+        self.launch(capture, mode, config, writer, transport);
     }
 
     /// Stop recording and process it with an injected `Transport`.
@@ -209,9 +385,19 @@ impl Engine {
         writer: Option<Writer>,
         transport: Arc<dyn Transport>,
     ) {
-        self.cancel.store(true, Ordering::Release);
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel = cancel.clone();
+        self.cancel();
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.launch(capture, mode, config, writer, transport);
+    }
+    fn launch(
+        &mut self,
+        capture: CaptureResult,
+        mode: Mode,
+        config: PipelineConfig,
+        writer: Option<Writer>,
+        transport: Arc<dyn Transport>,
+    ) {
+        let cancel = self.cancel.clone();
         self.mode = Some(mode);
         self.phase = Phase::Thinking;
 
@@ -253,6 +439,10 @@ impl Engine {
 
     /// Cancel any active recording, network request, or speech playback.
     pub fn cancel(&mut self) {
+        self.preview_stop.store(true, Ordering::Release);
+        self.reset_events();
+        self.screen = Default::default();
+        self.stabilizer = Stabilizer::default();
         self.cancel.store(true, Ordering::Release);
         if let Some(mic) = self.mic.take() {
             mic.cancel();
@@ -349,7 +539,9 @@ fn run_pipeline(
     let style_chip = cleanup::style_label(config.cleanup_style).to_owned();
     match mode {
         Mode::Dictate => {
-            if config.live_preview {
+            let ai = cleanup::needs_llm_cleanup(config.cleanup_style)
+                || (config.local_ai && config.cleanup_style == CleanupStyle::Clean);
+            if config.live_preview && ai {
                 emit(
                     tx,
                     wake,
@@ -358,24 +550,26 @@ fn run_pipeline(
                         text: text.clone(),
                         interim: String::new(),
                         style: style_chip.clone(),
-                        streaming: cleanup::needs_llm_cleanup(config.cleanup_style),
+                        streaming: true,
                     },
                 );
             }
             let cleaned = if config.cleanup_style == CleanupStyle::Raw {
                 cleanup::apply_local(&text, CleanupStyle::Raw)
-            } else if cleanup::needs_llm_cleanup(config.cleanup_style) {
+            } else if ai {
                 transport
                     .cleanup(&CleanupRequest {
+                        screen: &config.screen,
                         model: &config.ask_model,
                         raw: &text,
                         style: config.cleanup_style,
                     })
                     .ok()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| cleanup::apply_local(&text, config.cleanup_style))
+                    .map(|t| cleanup::correct_terms(&t, &config.screen.terms))
+                    .unwrap_or_else(|| cleanup::format(&text, config.cleanup_style, &config.screen))
             } else {
-                cleanup::apply_local(&text, config.cleanup_style)
+                cleanup::format(&text, config.cleanup_style, &config.screen)
             };
             if cancel.load(Ordering::Acquire) {
                 emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
@@ -395,6 +589,20 @@ fn run_pipeline(
                     },
                 );
             }
+            if config.live_preview && config.animate_final {
+                std::thread::sleep(std::time::Duration::from_millis(280));
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
+            }
+            let cleaned = if config.cleanup_style != CleanupStyle::Raw
+                && config.screen.before_caret.ends_with(char::is_alphanumeric)
+                && cleaned.starts_with(char::is_alphanumeric)
+            {
+                format!(" {cleaned}")
+            } else {
+                cleaned
+            };
             let artifact = writer
                 .as_ref()
                 .and_then(|w| w.transcript(&cleaned, capture.duration_ms).ok());
@@ -411,7 +619,7 @@ fn run_pipeline(
             emit(tx, wake, VoiceEvent::Done);
         }
         Mode::Ask { web_search } => {
-            let prompt = cleanup::apply_local(&text, CleanupStyle::Clean);
+            let prompt = cleanup::format(&text, CleanupStyle::Clean, &config.screen);
             if config.live_preview {
                 emit(
                     tx,
@@ -435,6 +643,7 @@ fn run_pipeline(
                 emit(tx, wake, VoiceEvent::Phase(Phase::Searching));
             }
             let reply_res = transport.ask(&AskRequest {
+                screen: &config.screen,
                 model: &config.ask_model,
                 prompt: &prompt,
                 web_search,

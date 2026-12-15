@@ -278,8 +278,49 @@ pub(super) const PLATES: &[Plate] = &[
     Plate(Rect(29.,46.,42.,8.,4.), GRAPHITE, PEARL, 2., 1.),
     Plate(Rect(33.,46.,10.,8.,3.), SOLAR, Clear, 1., 1.),
     Plate(Figure(38.,50.,&[Line(62.,25.),Line(62.,75.)],true), ICE, RIM, 2., 1.),
+    // focus eye
+    Plate(Figure(2., 50., &[Curve(24., 8., 75., 8., 98., 50.), Curve(75., 92., 24., 92., 2., 50.)], true), GRAPHITE, RIM, 5., 1.),
+    Plate(Figure(9., 50., &[Curve(30., 20., 69., 20., 91., 50.), Curve(70., 80., 30., 80., 9., 50.)], true), ICE, Solid(0x090815), 3., 1.),
+    Plate(Ellipse(50., 50., 26., 26.), WING, Solid(0x17132b), 4., 1.),
+    Plate(Ellipse(50., 50., 19., 19.), LENS, SILK, 3., 1.),
+    Plate(Ellipse(50., 50., 12., 12.), Solid(0x090817), Clear, 0., 1.),
+    Plate(Ellipse(43., 42., 7., 7.), Solid(0xffffff), Clear, 0., 1.),
+    Plate(Ellipse(58., 57., 3.4, 3.4), Solid(0xaaeeff), Clear, 0., 1.),
+    Plate(Figure(14., 37., &[Curve(30., 13., 65., 12., 81., 31.)], false), Clear, PEARL, 4., 0.92),
+    // guard
+    Plate(Figure(50., 3., &[Line(90., 17.), Line(89., 49.), Curve(87., 72., 69., 88., 50., 97.), Curve(29., 88., 12., 71., 11., 49.), Line(10., 17.)], true), GRAPHITE, RIM, 5., 1.),
+    Plate(Figure(50., 12., &[Line(81., 23.), Line(80., 48.), Curve(78., 66., 66., 78., 50., 87.), Curve(34., 78., 22., 66., 20., 48.), Line(19., 23.)], true), LENS, SILK, 3., 1.),
+    Plate(Figure(50., 14., &[Line(79., 24.), Line(78., 48.), Curve(76., 66., 65., 76., 50., 85.)], true), WING, Clear, 0., 0.72),
+    Plate(Figure(39., 46., &[Line(39., 38.), Curve(39., 22., 61., 22., 61., 38.), Line(61., 46.)], false), Clear, PEARL, 7., 1.),
+    Plate(Rect(32., 43., 36., 25., 5.), ICE, Clear, 0., 1.),
+    Plate(Ellipse(50., 54., 4., 6.), Solid(0x211640), Clear, 0., 1.),
+    // on device
+    Plate(Rect(2., 25., 96., 8., 3.), METAL, Solid(0x312852), 2., 1.),
+    Plate(Rect(25., 2., 8., 96., 3.), METAL, Solid(0x312852), 2., 1.),
+    Plate(Rect(2., 46., 96., 8., 3.), METAL, Solid(0x312852), 2., 1.),
+    Plate(Rect(46., 2., 8., 96., 3.), METAL, Solid(0x312852), 2., 1.),
+    Plate(Rect(2., 67., 96., 8., 3.), METAL, Solid(0x312852), 2., 1.),
+    Plate(Rect(67., 2., 8., 96., 3.), METAL, Solid(0x312852), 2., 1.),
+    Plate(Rect(12., 12., 76., 76., 18.), GRAPHITE, RIM, 4., 1.),
+    Plate(Rect(19., 19., 62., 62., 13.), LENS, SILK, 2.8, 1.),
+    Plate(Figure(27., 50., &[Line(50., 26.), Line(73., 50.), Line(50., 74.)], true), SILK, PEARL, 3.5, 1.),
+    Plate(Figure(27., 50., &[Line(50., 26.), Line(50., 51.)], true), ICE, Clear, 0., 1.),
+    Plate(Figure(73., 50., &[Line(50., 74.), Line(50., 51.)], true), WING, Clear, 0., 1.),
+    Plate(Figure(20., 44., &[Curve(21., 21., 28., 20., 54., 20.), Line(73., 21.), Curve(47., 24., 43., 37., 20., 44.)], true), SHADE, Clear, 0., 1.),
+    Plate(Ellipse(48., 47., 10., 10.), SPOT, Clear, 0., 1.),
+    // quill
+    Plate(Figure(13., 86., &[Curve(18., 69., 11., 49., 36., 26.), Curve(52., 12., 79., 7., 94., 7.), Curve(93., 21., 90., 38., 82., 48.), Line(63., 53.), Line(77., 55.), Curve(65., 74., 43., 76., 25., 78.)], true), GRAPHITE, RIM, 5., 1.),
+    Plate(Figure(23., 70., &[Curve(18., 46., 46., 15., 88., 13.), Curve(67., 25., 42., 43., 23., 70.)], true), ICE, Clear, 0., 1.),
+    Plate(Figure(31., 70., &[Curve(48., 48., 69., 31., 87., 19.), Line(78., 43.), Line(50., 56.), Line(66., 58.), Curve(56., 67., 43., 68., 31., 70.)], true), SILK, Clear, 0., 1.),
+    Plate(Figure(7., 94., &[Curve(26., 69., 48., 41., 84., 17.)], false), Clear, Solid(0x211539), 9., 1.),
+    Plate(Figure(7., 94., &[Curve(26., 69., 48., 41., 84., 17.)], false), Clear, PEARL, 4.5, 1.),
+    Plate(Figure(16., 9., &[Line(20., 21.), Line(33., 25.), Line(20., 29.), Line(16., 41.), Line(12., 29.), Line(0., 25.), Line(12., 21.)], true), ICE, WING, 1.8, 1.),
 ];
 
+pub(super) const FOCUS_EYE: std::ops::Range<usize> = 207..215;
+pub(super) const GUARD: std::ops::Range<usize> = 215..221;
+pub(super) const ON_DEVICE: std::ops::Range<usize> = 221..234;
+pub(super) const QUILL: std::ops::Range<usize> = 234..240;
 pub(super) const DIAL: std::ops::Range<usize> = 198..203;
 pub(super) const SYNC_ARC: std::ops::Range<usize> = 203..204;
 pub(super) const SYNC_ROW: std::ops::Range<usize> = 204..206;

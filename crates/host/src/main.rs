@@ -5,6 +5,7 @@ mod events;
 mod export_avatar;
 mod export_dock;
 mod export_taskbar;
+mod export_voice;
 mod fullscreen;
 mod glass;
 mod items;
@@ -548,6 +549,8 @@ impl App {
         island.speed = prefs.animation_speed.factor();
         island.fades = prefs.fades;
         island.voice = prefs.voice_visual;
+        island.engine_label = voice::local::label(prefs);
+        island.style_label = voice::cleanup::style_label(prefs.voice_cleanup_style);
         island.animate = prefs.animate_avatar;
         island.avatar_hue = Some(prefs.accent.ramp().live);
         island.hue = hue
@@ -1404,6 +1407,12 @@ fn run() -> AnyResult<()> {
                 .nth(2)
                 .ok_or("Missing output directory")?;
             return export_taskbar::run(&std::env::current_dir()?.join(dir));
+        }
+        Some("--export-voice-review") => {
+            let dir = std::env::args_os()
+                .nth(2)
+                .ok_or("Missing output directory")?;
+            return export_voice::run(&std::env::current_dir()?.join(dir));
         }
         Some("--settings-host") => return webview_settings::host(),
         Some("--editor-host") => return editor_host::host(),

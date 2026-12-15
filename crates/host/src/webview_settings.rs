@@ -80,6 +80,17 @@ enum Message {
     },
     /// Remove Sable's stored OpenRouter key from Credential Manager.
     VoiceClearKey,
+    VoiceInstall {
+        asset: voice::local::Asset,
+    },
+    VoiceCancel,
+    VoiceDelete {
+        model: LocalWhisperModel,
+    },
+    VoiceProbe {
+        url: String,
+        stt: bool,
+    },
     /// Explicitly copy Vellum's stored OpenRouter key into Sable's target.
     VoiceImportVellumKey,
     /// Write-only Deepgram live-preview key submission handled directly in `--settings-host`.
@@ -146,6 +157,14 @@ fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
         p.hotkeys = p.hotkeys.validate().ok()?;
     }
     if p.search_roots.iter().any(|path| !files::allowed(path)) {
+        return None;
+    }
+    if loopback(&p.local_stt_url).is_none()
+        || loopback(&p.local_llm_url).is_none()
+        || [&p.local_llm_model, &p.local_stt_model]
+            .iter()
+            .any(|m| m.is_empty() || m.len() > 96 || !m.bytes().all(|b| b.is_ascii_graphic()))
+    {
         return None;
     }
     Some(Preferences::restore(&serde_json::to_vec(&p).ok()?))
@@ -393,6 +412,7 @@ impl App {
             "materials":materials,"ramp":b.prefs.accent.ramp(),
             "hardware":self.hardware_json(),
             "voice":{
+                "library": if b.writable {voice::local::library()} else {Vec::new()},
                 "has_key":voice_status.has_key,
                 "vellum_key_available":voice_status.vellum_key_available,
                 "has_deepgram_key":voice_status.has_deepgram_key,
@@ -420,7 +440,7 @@ impl App {
             "system_reduced":reduced_motion(),"clock":self.clock
         }})
     }
-    fn patch_settings(&mut self, patch: Value) -> Result<()> {
+    pub(crate) fn patch_settings(&mut self, patch: Value) -> Result<()> {
         self.ui.dirty = true;
         let old = &self.bar.prefs;
         let patch = if let Some(path) = patch.get("add_folder").and_then(Value::as_str) {
@@ -483,7 +503,39 @@ impl App {
         let suite_changed = old.dock_suite != p.dock_suite;
         let open_changed = old.show_open_apps != p.show_open_apps;
         let hotkeys_changed = old.hotkeys != p.hotkeys;
+        let privacy = old.screen_context_mode != p.screen_context_mode
+            || old.screen_context_excluded_apps != p.screen_context_excluded_apps
+            || old.screen_context_ocr_fallback != p.screen_context_ocr_fallback
+            || old.screen_context_auto_style != p.screen_context_auto_style;
+        let restart = privacy
+            || old.voice_mode != p.voice_mode
+            || old.local_stt_engine != p.local_stt_engine
+            || old.local_whisper_model != p.local_whisper_model
+            || old.local_stt_url != p.local_stt_url
+            || old.local_stt_model != p.local_stt_model
+            || old.voice_live_preview != p.voice_live_preview
+            || old.voice_stt_model != p.voice_stt_model;
+        let style_changed = old.voice_cleanup_style != p.voice_cleanup_style;
         self.bar.prefs = p;
+        if restart {
+            self.refresh_voice(privacy)
+        } else if style_changed && self.voice_engine.is_recording() {
+            let sc = self.voice_engine.screen();
+            let frame = self
+                .voice_engine
+                .stabilizer
+                .restyle(self.bar.prefs.voice_cleanup_style, &sc);
+            let style = voice::cleanup::style_label(self.bar.prefs.voice_cleanup_style);
+            let island = self.island_mut();
+            if let Some(lp) = &mut island.live_preview {
+                lp.style = style.into();
+                lp.text = frame.committed;
+                lp.interim = frame.tentative;
+                island.preview_edits = frame.edits;
+                island.preview_fresh = frame.fresh;
+                island.edit_age = 0.;
+            }
+        }
         if suite_changed {
             self.dismiss_popup();
             self.close_preview(true);
@@ -572,6 +624,14 @@ impl App {
                 VoiceKeyChanged { ok, message } => {
                     self.ui.voice_notice = Some((ok, message));
                     self.ui.dirty = true;
+                    let label = voice::local::label(&self.bar.prefs);
+                    for screen in &mut self.screens {
+                        if let Some((surface, island)) = &mut screen.notch {
+                            island.engine_label = label;
+                            surface.dirty = true;
+                        }
+                    }
+                    self.refresh_voice(false);
                 }
                 ImportScreenCut => {
                     if self.bar.writable {
@@ -725,7 +785,8 @@ pub const DOCK_PAGE: usize = 1;
 pub const VOICE_PAGE: usize = 4;
 /// What the shell may send the page once it is on screen. Anything else
 /// from the shell is dropped here, outside a proof.
-const TO_PAGE: [&str; 6] = [
+const TO_PAGE: [&str; 7] = [
+    "voice_job",
     "state",
     "assets",
     "meter",
@@ -826,10 +887,13 @@ pub fn host() -> AnyResult<()> {
             .min((monitor.work.bottom - monitor.work.top) as f32 / 820.);
         let rect = if proof.is_some() {
             monitor.scale = 2.;
-            let full_dock = std::env::args_os()
-                .nth(3)
-                .is_some_and(|s| s == "--dock-review");
-            monitor.rect(1040., if full_dock { 1628. } else { 920. }, 0.5)
+            let height = match std::env::args().nth(3).as_deref() {
+                Some("--voice-local-review") => 1762.,
+                Some("--voice-cloud-review") => 1928.,
+                Some("--dock-review") => 1628.,
+                _ => 920.,
+            };
+            monitor.rect(1040., height, 0.5)
         } else {
             monitor.rect(1040., 820., 0.5)
         };
@@ -962,6 +1026,11 @@ pub fn host() -> AnyResult<()> {
             &mut token,
         )?;
         let (commands, incoming) = mpsc::channel();
+        let jobs = commands.clone();
+        let mut job: Option<(
+            std::sync::Arc<std::sync::atomic::AtomicBool>,
+            std::thread::JoinHandle<()>,
+        )> = None;
         std::thread::spawn(move || {
             for line in std::io::stdin()
                 .lock()
@@ -992,6 +1061,11 @@ pub fn host() -> AnyResult<()> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
             for data in incoming.try_iter() {
+                if data.get("voice_job").is_some_and(|j| j["done"] == true) {
+                    if let Some((_, worker)) = job.take() {
+                        let _ = worker.join();
+                    }
+                }
                 if data["close"] == true {
                     PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))?;
                 } else if data["focus"] == true {
@@ -1059,6 +1133,51 @@ pub fn host() -> AnyResult<()> {
                         // hand it over.
                         let _ = AllowSetForegroundWindow(ASFW_ANY);
                         emit(event)
+                    }
+                    VoiceCancel => {
+                        if let Some((cancel, _)) = &job {
+                            cancel.store(true, std::sync::atomic::Ordering::Release)
+                        }
+                    }
+                    VoiceInstall { .. } | VoiceDelete { .. } | VoiceProbe { .. }
+                        if proof.is_none() && job.is_none() =>
+                    {
+                        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let stop = cancel.clone();
+                        let queue = jobs.clone();
+                        let worker = std::thread::spawn(move || {
+                            let report = |payload: Value| {
+                                let _ = queue.send(json!({"voice_job":payload}));
+                                let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
+                            };
+                            let result = match event {
+                                VoiceInstall { asset } => voice::local::install(asset, &stop, |received, total| {
+                                    report(json!({"asset":asset,"received":received,"total":total}));
+                                }).map(|_| "Whisper download verified".to_owned()),
+                                VoiceDelete { model } => voice::local::delete_model(model)
+                                    .map(|_| "Model removed".to_owned()),
+                                VoiceProbe { url, stt } => {
+                                    let payload = match voice::http::discover(&url) {
+                                        Ok(models) => json!({
+                                            "done":true, "url":url, "stt":stt, "models":models,
+                                            "message":format!("{} models found", models.len())
+                                        }),
+                                        Err(e) => json!({
+                                            "done":true, "url":url, "stt":stt, "error":true,
+                                            "message":e.to_string()
+                                        })
+                                    };
+                                    report(payload);
+                                    return;
+                                }
+                                _ => return,
+                            };
+                            let ok = result.is_ok();
+                            let message = result.unwrap_or_else(|s| s);
+                            report(json!({"done":true,"error":!ok,"message":message}));
+                            emit(VoiceKeyChanged { ok, message });
+                        });
+                        job = Some((cancel, worker));
                     }
                     VoiceSaveKey { key } => {
                         if proof.is_none() {
@@ -1177,6 +1296,10 @@ pub fn host() -> AnyResult<()> {
                     _ => {}
                 }
             }
+        }
+        if let Some((cancel, worker)) = job {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            let _ = worker.join();
         }
         core.remove_WebMessageReceived(token)?;
         core.remove_NavigationStarting(nav_token)?;
@@ -1458,6 +1581,31 @@ mod tests {
         assert_eq!(vp.voice_insert_mode, InsertBehavior::CopyOnly);
         assert_eq!(vp.voice_cleanup_style, CleanupStyle::Code);
         assert!(!vp.voice_live_preview);
+        let local = patched(
+            &vp,
+            json!({
+                "voice_mode":"Local","local_stt_engine":"LocalServer",
+                "local_whisper_model":"SmallEn","local_llm_mode":"LocalServer",
+                "screen_context_mode":"FullSnippet","screen_context_excluded_apps":["Code.EXE"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(local.voice_mode, VoiceMode::Local);
+        assert_eq!(local.local_stt_engine, LocalSttEngine::LocalServer);
+        assert_eq!(local.local_whisper_model, LocalWhisperModel::SmallEn);
+        assert_eq!(local.local_llm_mode, LocalLlmMode::LocalServer);
+        assert_eq!(local.screen_context_mode, ScreenContextMode::FullSnippet);
+        assert_eq!(local.screen_context_excluded_apps, ["code"]);
+        assert!(patched(&local, json!({"local_stt_url":"http://localhost.evil/v1"})).is_none());
+        assert!(patched(&local, json!({"local_llm_model":"a".repeat(97)})).is_none());
+        assert!(serde_json::from_value::<Message>(
+            json!({"cmd":"voice_install","asset":{"Model":"TinyEn"}})
+        )
+        .is_ok());
+        assert!(serde_json::from_value::<Message>(
+            json!({"cmd":"voice_install","asset":{"Model":"../bad"}})
+        )
+        .is_err());
 
         let save_msg = serde_json::from_str::<Message>(
             r#"{"cmd":"voice_save_key","key":"sk-or-redacted-test"}"#,

@@ -30,6 +30,54 @@ choices!(LaunchBounce: Lively,Subtle,Off);
 choices!(PreviewSize: Standard,Compact,Large);
 choices!(InsertBehavior: Paste,CopyOnly);
 choices!(CleanupStyle: Clean,Raw,Concise,Email,Code);
+choices!(VoiceMode: Cloud, Local);
+choices!(LocalSttEngine: Whisper, WindowsOffline, LocalServer);
+choices!(LocalWhisperModel: BaseEn, TinyEn, SmallEn, LargeV3Turbo);
+choices!(LocalLlmMode: Off, LocalServer);
+choices!(ScreenContextMode: AppAndTerms, FullSnippet, Off);
+
+fn stt_url() -> String {
+    "http://127.0.0.1:8080/v1".into()
+}
+fn llm_url() -> String {
+    "http://127.0.0.1:11434/v1".into()
+}
+fn stt_model() -> String {
+    "whisper-1".into()
+}
+fn llm_model() -> String {
+    "llama3.2".into()
+}
+
+/// Strict authority and path grammar shared by the settings bridge and WinHTTP.
+pub fn loopback(url: &str) -> Option<(bool, &str, u16, &str)> {
+    if url.len() > 160 {
+        return None;
+    }
+    loopback_request(url)
+}
+/// The validated base URL plus a fixed OpenAI endpoint suffix.
+pub fn loopback_request(url: &str) -> Option<(bool, &str, u16, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let tls = match scheme {
+        "https" => true,
+        "http" => false,
+        _ => return None,
+    };
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let (host, port) = match authority.split_once(':') {
+        Some((host, p)) if p.bytes().all(|b| b.is_ascii_digit()) => (host, p.parse::<u16>().ok()?),
+        Some(_) => return None,
+        None => (authority, if tls { 443 } else { 80 }),
+    };
+    (matches!(host, "127.0.0.1" | "localhost")
+        && port != 0
+        && !path.contains("..")
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b)))
+    .then_some((tls, host, port, path.trim_end_matches('/')))
+}
 choices!(ControlId: Volume,OutputDevice,MicMute,Brightness,DarkMode,Ethernet,Media,WiFi,Bluetooth,Lock,DisplayOff);
 
 pub use crate::screens::MonitorKey;
@@ -630,6 +678,30 @@ pub struct Preferences {
     pub voice_cleanup_style: CleanupStyle,
     /// Show the native live dictation preview card directly beneath the Active Notch.
     pub voice_live_preview: bool,
+    #[serde(default)]
+    pub voice_mode: VoiceMode,
+    #[serde(default)]
+    pub local_stt_engine: LocalSttEngine,
+    #[serde(default)]
+    pub local_whisper_model: LocalWhisperModel,
+    #[serde(default = "stt_url")]
+    pub local_stt_url: String,
+    #[serde(default = "stt_model")]
+    pub local_stt_model: String,
+    #[serde(default)]
+    pub local_llm_mode: LocalLlmMode,
+    #[serde(default = "llm_url")]
+    pub local_llm_url: String,
+    #[serde(default = "llm_model")]
+    pub local_llm_model: String,
+    #[serde(default)]
+    pub screen_context_mode: ScreenContextMode,
+    #[serde(default = "enabled")]
+    pub screen_context_ocr_fallback: bool,
+    #[serde(default = "enabled")]
+    pub screen_context_auto_style: bool,
+    #[serde(default)]
+    pub screen_context_excluded_apps: Vec<String>,
     /// Global keyboard shortcuts (9 actions, canonical strings).
     pub hotkeys: HotkeyPrefs,
 }
@@ -713,6 +785,18 @@ impl Default for Preferences {
             voice_insert_mode: InsertBehavior::Paste,
             voice_cleanup_style: CleanupStyle::Clean,
             voice_live_preview: true,
+            voice_mode: VoiceMode::Cloud,
+            local_stt_engine: LocalSttEngine::Whisper,
+            local_whisper_model: LocalWhisperModel::BaseEn,
+            local_stt_url: stt_url(),
+            local_stt_model: stt_model(),
+            local_llm_mode: LocalLlmMode::Off,
+            local_llm_url: llm_url(),
+            local_llm_model: llm_model(),
+            screen_context_mode: ScreenContextMode::AppAndTerms,
+            screen_context_ocr_fallback: true,
+            screen_context_auto_style: true,
+            screen_context_excluded_apps: Vec::new(),
             hotkeys: HotkeyPrefs::default(),
         }
     }
@@ -836,6 +920,42 @@ impl Preferences {
             p.voice_ask_model = "deepseek/deepseek-v4.1-flash".into()
         } else {
             p.voice_ask_model = p.voice_ask_model.trim().into()
+        }
+        for (url, fallback) in [
+            (&mut p.local_stt_url, stt_url as fn() -> String),
+            (&mut p.local_llm_url, llm_url),
+        ] {
+            *url = if loopback(url.trim()).is_some() {
+                url.trim().trim_end_matches('/').into()
+            } else {
+                fallback()
+            };
+        }
+        for (model, fallback) in [
+            (&mut p.local_stt_model, stt_model as fn() -> String),
+            (&mut p.local_llm_model, llm_model),
+        ] {
+            *model = if valid_model(model) && model.trim().len() <= 96 {
+                model.trim().into()
+            } else {
+                fallback()
+            };
+        }
+        for name in std::mem::take(&mut p.screen_context_excluded_apps) {
+            let name = name.trim().to_lowercase();
+            let stem = name.strip_suffix(".exe").unwrap_or(&name).trim();
+            if !stem.is_empty()
+                && stem.len() <= 96
+                && !stem.contains("..")
+                && !stem.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+                && !stem.contains(char::is_control)
+                && !p.screen_context_excluded_apps.iter().any(|n| n == stem)
+            {
+                p.screen_context_excluded_apps.push(stem.into());
+                if p.screen_context_excluded_apps.len() == 32 {
+                    break;
+                }
+            }
         }
         p.hotkeys = p.hotkeys.sanitized();
         p
@@ -1011,6 +1131,18 @@ mod tests {
             voice_insert_mode: InsertBehavior::CopyOnly,
             voice_cleanup_style: CleanupStyle::Concise,
             voice_live_preview: false,
+            voice_mode: VoiceMode::Local,
+            local_stt_engine: LocalSttEngine::LocalServer,
+            local_whisper_model: LocalWhisperModel::LargeV3Turbo,
+            local_stt_url: "https://localhost:8123/v1".into(),
+            local_stt_model: "tiny".into(),
+            local_llm_mode: LocalLlmMode::LocalServer,
+            local_llm_url: "http://127.0.0.1:1234/v1".into(),
+            local_llm_model: "llama:latest".into(),
+            screen_context_mode: ScreenContextMode::FullSnippet,
+            screen_context_ocr_fallback: false,
+            screen_context_auto_style: false,
+            screen_context_excluded_apps: vec!["notes".into()],
             hotkeys: HotkeyPrefs {
                 dictate: "Alt+D".into(),
                 ask: "RightCtrl".into(),
@@ -1141,6 +1273,22 @@ mod tests {
         }
     }
     #[test]
+    fn local_voice_validation() {
+        for url in [
+            "http://localhost@remote",
+            "http://127.0.0.1:0",
+            "http://localhost.other",
+            "file:///tmp",
+            "https://localhost/../",
+            "http://localhost:9\\x",
+        ] {
+            assert!(loopback(url).is_none());
+        }
+        let p=Preferences::restore(br#"{"local_stt_url":"http://remote","screen_context_excluded_apps":[" Notes.EXE ","notes","../bad"]}"#);
+        assert_eq!(p.local_stt_url, stt_url());
+        assert_eq!(p.screen_context_excluded_apps, ["notes"]);
+    }
+    #[test]
     fn earlier_state_files_load() {
         let old = Preferences::restore(
             br#"{"material":"Win11Acrylic","hue":"Amber","fades":false,"dock_shape":"Pill",
@@ -1149,6 +1297,12 @@ mod tests {
             "dock_icon_size":"Large","usage":{"x":1},"dock_pins":[]}"#,
         );
         assert_eq!(old.material, Material::LiquidGlass);
+        assert_eq!(old.voice_mode, VoiceMode::Cloud);
+        assert_eq!(old.local_stt_engine, LocalSttEngine::Whisper);
+        assert_eq!(old.local_whisper_model, LocalWhisperModel::BaseEn);
+        assert_eq!(old.local_llm_mode, LocalLlmMode::Off);
+        assert_eq!(old.screen_context_mode, ScreenContextMode::AppAndTerms);
+        assert!(old.screen_context_ocr_fallback && old.screen_context_auto_style);
         assert_eq!(old.dock_shape, DockShape::Pill);
         assert_eq!(old.exit_smoothness, ExitSmoothness::Crisp);
         assert_eq!(old.launch_bounce, LaunchBounce::Off);

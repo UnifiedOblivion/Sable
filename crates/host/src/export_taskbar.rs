@@ -306,10 +306,31 @@ pub fn run(dir: &Path) -> AnyResult<()> {
 }
 
 fn settings(dir: &Path, state: serde_json::Value, assets: serde_json::Value) -> AnyResult<()> {
+    capture_settings(
+        dir,
+        state,
+        assets,
+        "--dock-review",
+        json!({"tab":1,"section":"dock_suite","capture":true}),
+    )?;
+    fs::copy(
+        dir.join("phase15_settings_dock.png"),
+        dir.join("settings-dock-2x.png"),
+    )?;
+    Ok(())
+}
+
+pub(super) fn capture_settings(
+    dir: &Path,
+    state: serde_json::Value,
+    assets: serde_json::Value,
+    review: &str,
+    request: serde_json::Value,
+) -> AnyResult<()> {
     let mut child = Command::new(std::env::current_exe()?)
         .arg("--settings-host")
         .arg(dir)
-        .arg("--dock-review")
+        .arg(review)
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -334,11 +355,7 @@ fn settings(dir: &Path, state: serde_json::Value, assets: serde_json::Value) -> 
         };
         match msg["cmd"].as_str() {
             Some("hydrate") => writeln!(input, "{assets}\n{state}")?,
-            Some("ready") => writeln!(
-                input,
-                "{}",
-                json!({"tab":1,"section":"dock_suite","capture":true})
-            )?,
+            Some("ready") => writeln!(input, "{request}")?,
             Some("captured") => {
                 captured = true;
                 break;
@@ -351,9 +368,5 @@ fn settings(dir: &Path, state: serde_json::Value, assets: serde_json::Value) -> 
     if !child.wait()?.success() || !captured {
         return Err("Settings capture failed".into());
     }
-    fs::copy(
-        dir.join("phase15_settings_dock.png"),
-        dir.join("settings-dock-2x.png"),
-    )?;
     Ok(())
 }
