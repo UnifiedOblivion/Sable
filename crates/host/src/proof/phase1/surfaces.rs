@@ -467,7 +467,7 @@ pub(super) fn showcase(app: &mut App, out: &Path, bg: &Image, index: usize) -> A
                 c.text(m.label(), cx + 36., cy + 26., 300., 15., 1, WHITE);
                 c.text(
                     if m.is_glass() {
-                        "Liquid glass  ·  blur shown by a stand-in"
+                        "Liquid Glass (simulated blur)"
                     } else {
                         "Opaque"
                     },
@@ -565,7 +565,7 @@ pub(super) fn showcase(app: &mut App, out: &Path, bg: &Image, index: usize) -> A
             c.image(bg, 0., 0., w, h * 1.3);
             c.fill(0., 0., w, h, 0., 0x050506, 0.46);
             c.text(
-                "Window previews  ·  one window at 240, several at 184, minimized fallback",
+                "Window previews at 240 and 184 px with a minimized window",
                 36.,
                 34.,
                 900.,
@@ -584,12 +584,8 @@ pub(super) fn showcase(app: &mut App, out: &Path, bg: &Image, index: usize) -> A
             );
             c.local(dx, dy, 1., || shown.draw(c, app.palettes[DOCK], &app.clock));
             for (label, x, y) in [
-                ("One window  ·  240 on its long edge", sx + 4., sy - 14.),
-                (
-                    "Three windows  ·  184 each, one minimized",
-                    mx + 4.,
-                    my - 14.,
-                ),
+                ("One window at 240 px", sx + 4., sy - 14.),
+                ("Three 184 px previews, one minimized", mx + 4., my - 14.),
             ] {
                 c.text(label, x, y, 420., 12., 0, LIGHT)
             }

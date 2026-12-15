@@ -35,8 +35,8 @@ fn warm_live_voice_frames_do_not_allocate() {
         let mut strip = Island {
             state: State::Active,
             mood: avatar::Mood::Listening,
-            engine_label: "Local · Whisper",
-            context_badge: "Context · VS Code".into(),
+            engine_label: "Whisper",
+            context_badge: "VS Code".into(),
             energy: Some(0.14),
             spectrum: Some([0.6; 28]),
             preview_edits: vec![(1, 2), (3, 4)],

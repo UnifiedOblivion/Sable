@@ -8,15 +8,17 @@
    *  state, and the content of two states cross-fades while the shape travels. */
   import VoiceOrb from './VoiceOrb.svelte'
   import VoiceControls from './VoiceControls.svelte'
+  import VoiceStrip from './VoiceStrip.svelte'
   import Optic from './Optic.svelte'
   import { hoverDelay, motionRate, type Prefs } from './shell'
   import Preview from './Preview.svelte'
   import Sheet from './Sheet.svelte'
   import Icon, { glyphFor } from './Icon.svelte'
-  let { mood, prefs, visible, style, visual, animate, peek, look, hover = false, calm = false, quick = [], fallback = false }: {
+  let { mood, prefs, visible, style, visual, animate, peek, look, hover = false, calm = false, quick = [], fallback = false, onchange }: {
     mood: string; prefs: Prefs; visible: boolean; style: string; visual: string; animate: boolean; peek: boolean
     look: { style: string; light: boolean; glass: boolean }
     hover?: boolean; calm?: boolean; quick?: [string, string][]; fallback?: boolean
+    onchange?: (patch: Partial<Prefs>) => void
   } = $props()
 
   const GAP = 6
@@ -111,15 +113,10 @@
     <span class="ghost"><Icon name="close" size={16}/></span>
     <span class="accept">{#if mood === 'Recording'}<i class="stop"></i>{:else}<Icon name="check" size={18}/>{/if}</span>
     {#if phase === 'Active' && mood !== 'Recording' && prefs.voice_live_preview}
-      {@const index = ['Listening','Thinking','Searching Web','Speaking'].indexOf(mood)}
       <div class="transcript">
-        <div class="headline">
-          <Optic name={['wave','ask','web','jewel'][index]} active={live}/>
-          <b>{['Live dictation','Voice Ask','Voice Ask · Web','Assistant reply'][index]}</b>
-          <span class="word-count"><span>· 6 words</span></span>
-          <VoiceControls {prefs} {fallback}/>
-        </div>
-        <div>Review the OpenRouter changes <em>before Friday</em><i></i></div>
+        <VoiceStrip {prefs} {fallback} {onchange} active={live}
+          mode={mood === 'Searching Web' ? 'Web Ask' : mood === 'Thinking' ? 'Voice Ask' : mood === 'Speaking' ? 'Assistant reply' : 'Live dictation'}
+          text="Review the OpenRouter changes" interim="before Friday"/>
       </div>
     {/if}
   </div>
@@ -128,7 +125,7 @@
       {#each ['Hub','Shelf','Controls'] as title, i}
         <button aria-pressed={tab === title} onclick={() => {tab = title; remembered = title}}><Icon name={['dock','suite7','control'][i]} size={16}/>{title}</button>
       {/each}
-      {#if tab === 'Hub'}<VoiceControls {prefs} {fallback} compact/>{/if}
+      {#if tab === 'Hub'}<VoiceControls {prefs} {fallback} {onchange} compact/>{/if}
       <Icon name="close" size={15}/>
     </div>
     {#if tab === 'Shelf'}
@@ -201,14 +198,7 @@
   .camera {width:9px;height:9px;border-radius:50%;background:radial-gradient(circle at 38% 32%,#53516d,#221f35 21%,#06060b 50%);box-shadow:0 0 0 1px #8888ac27}
   .stop {width:12px;height:12px;border-radius:2px;background:var(--paper)}
   .voice span {grid-column:1/-1;font-size:11px;color:var(--ink-2)}
-  .transcript {position:absolute;top:71px;left:14px;width:472px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 12px 10px;border-radius:12px;background:var(--paper);box-shadow:inset 0 0 0 1px rgb(var(--ink-rgb) / .2);font-size:12px}
-  .transcript b {white-space:nowrap;font-size:11.5px}
-  .headline {display:flex;width:100%;align-items:center;gap:4px;white-space:nowrap}
-  .word-count {flex:1;container-type:inline-size;text-align:left;color:var(--ink-2);font-size:10px}
-  @container (width < 47px) { .word-count span {display:none} }
-  .transcript div + div {flex-basis:100%;border-top:1px solid rgb(var(--ink-rgb) / .14);padding:8px 4px 0;text-align:left;font-size:13px}
-  .transcript em {color:color-mix(in srgb,var(--live),var(--ink) 65%);opacity:.72;font-style:normal}
-  .transcript i {display:inline-block;background:var(--live);height:15px;width:2px;margin-left:3px;vertical-align:middle;border-radius:2px}
+  .transcript {position:absolute;top:71px;left:14px;width:472px;border-radius:14px;background:radial-gradient(290px 58px at 50% 0,rgb(var(--ink-rgb) / .06),transparent),var(--paper);box-shadow:inset 0 0 0 1px rgb(var(--ink-rgb) / .2)}
   .commands,.grid {display:grid;gap:6px;height:112px;padding:5px 0 6px}
   .grid {grid-template-columns:repeat(4,1fr)}
   .commands div,.grid div {background:rgb(var(--ink-rgb) / .07);border-radius:7px;display:flex;gap:6px;align-items:center;padding:0 8px}

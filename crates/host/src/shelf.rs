@@ -177,22 +177,22 @@ pub fn age(at: u64) -> String {
         s => format!("{} d ago", s / 86400),
     }
 }
-/// One line about an artifact, for its row in Search.
-pub fn caption(a: &Artifact) -> String {
+/// Search lays these out separately. Clips already have a duration badge.
+pub fn caption(a: &Artifact) -> (&'static str, String, String) {
     let what = match a.kind {
-        Made::Shot => format!("Screenshot  ·  {} × {}", a.w, a.h),
-        Made::Text => "Text read from the screen".into(),
-        Made::Clip => format!(
-            "Recording  ·  {}  ·  {} × {}",
-            crate::record_host::format_duration(a.dur_ms),
-            a.w,
-            a.h
-        ),
-        Made::Transcript => "Transcript".into(),
-        Made::Note => "Note".into(),
-        Made::File => "File".into(),
+        Made::Shot => "Screenshot",
+        Made::Text => "Text read from the screen",
+        Made::Clip => "Recording",
+        Made::Transcript => "Transcript",
+        Made::Note => "Note",
+        Made::File => "File",
     };
-    format!("{what}  ·  {}", age(a.at))
+    let size = if matches!(a.kind, Made::Shot | Made::Clip) {
+        format!("{} × {}", a.w, a.h)
+    } else {
+        String::new()
+    };
+    (what, size, age(a.at))
 }
 /// The date and time now, as a capture's title carries it.
 fn stamp() -> String {
@@ -657,7 +657,11 @@ impl App {
         if self.bar.writable && clipboard::text(self.search.hwnd(), text).is_err() {
             return self.notice("Clipboard busy. Try again.");
         }
-        self.notice(format!("Copied text · {} chars", text.chars().count()))
+        let n = text.chars().count();
+        self.notice(format!(
+            "Copied {n} character{}",
+            if n == 1 { "" } else { "s" }
+        ))
     }
     /// Put a picture on the clipboard now, and its PNG when that is made.
     fn copy_image(&mut self, image: Image) {
@@ -1253,7 +1257,10 @@ mod tests {
                 Some(search::Kind::Capture)
             ]
         );
-        assert!(caption(&shot).starts_with("Screenshot  ·  640 × 400  ·  "));
+        assert_eq!(
+            caption(&shot),
+            ("Screenshot", "640 × 400".into(), age(shot.at))
+        );
         assert_eq!(age(artifacts::now_ms()), "Just now");
         assert_eq!(age(artifacts::now_ms() - 125_000), "2 min ago");
         assert_eq!(age(artifacts::now_ms() - 3 * 3_600_000), "3 h ago");

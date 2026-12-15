@@ -349,9 +349,9 @@ fn images(app: &mut App, out: &Path) -> AnyResult<()> {
             app.screens[k].dock_mut().update(0.065, false);
             c.text(
                 [
-                    "Nook  ·  Standard  ·  Luminous bar",
-                    "Rectangular  ·  Compact, tight  ·  Subtle dot  ·  No clock",
-                    "Pill  ·  Large, airy  ·  Minimal line",
+                    "Standard Nook with luminous bar",
+                    "Compact rectangle with tight spacing, subtle dot and no clock",
+                    "Large pill with airy spacing and minimal line",
                 ][i],
                 64.,
                 y + 24.,
@@ -379,7 +379,7 @@ fn images(app: &mut App, out: &Path) -> AnyResult<()> {
             backdrop(c, 940., 1210.);
             // The three resting styles, then one with the pointer on it.
             c.text(
-                "Resting styles  ·  Hardware notch, Floating pill, Minimal hairline, Hover peek",
+                "Hardware notch, floating pill, minimal hairline and hover peek at rest",
                 65.,
                 53.,
                 820.,

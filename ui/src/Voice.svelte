@@ -4,7 +4,7 @@
    *  and non-conflicting voice shortcuts. */
   import Switch from './Switch.svelte'
   import Optic from './Optic.svelte'
-  import VoiceControls from './VoiceControls.svelte'
+  import VoiceStrip from './VoiceStrip.svelte'
   import {send, whisperAvailable, type VoiceJob, type WhisperModel} from './shell'
   import Segmented from './Segmented.svelte'
   import Icon from './Icon.svelte'
@@ -62,12 +62,12 @@
   ]
 
   const sttModels: [id: string, name: string, note: string][] = [
-    ['cohere/transcribe-2', 'Cohere Transcribe 2', 'Default · fast & accurate'],
+    ['cohere/transcribe-2', 'Cohere Transcribe 2', 'Fast, accurate transcription'],
     ['mistralai/voxtral-mini-transcribe-3-0', 'Voxtral Mini 3.0', 'Compact multilingual STT'],
     ['openai/whisper-large-v3', 'Whisper Large v3', 'Broad domain vocabulary'],
   ]
   const askModels: [id: string, name: string, note: string][] = [
-    ['deepseek/deepseek-v4.1-flash', 'DeepSeek v4.1 Flash', 'Default · low-latency answers'],
+    ['deepseek/deepseek-v4.1-flash', 'DeepSeek v4.1 Flash', 'Low-latency answers'],
     ['google/gemini-2.5-flash', 'Gemini 2.5 Flash', 'Crisp synthesis & web grounding'],
     ['anthropic/claude-sonnet-4', 'Claude Sonnet 4', 'Deep reasoning & editing'],
   ]
@@ -116,7 +116,6 @@
   const context = $derived(prefs.screen_context_mode !== 'Off')
   let app = $state('')
   let error = $state('')
-  let replay = $state(0)
   const sample = $derived(({Clean:'OpenRouter, check the', Raw:'um open router check the',
     Email:'Hi Sam, please check the', Concise:'Review the', Code:'OpenRouter calls useEffect in the'})[prefs.voice_cleanup_style])
   function addApp(){
@@ -142,7 +141,7 @@
   {@const model = stt ? prefs.local_stt_model : prefs.local_llm_model}
   {@const title = stt ? 'Speech' : 'Assistant'}
   <div class="row stack">
-    <div class="shead"><span>{title} server</span><small>{stt ? 'OpenAI-compatible transcription' : 'Ollama · LM Studio · llama.cpp · vLLM'}</small></div>
+    <div class="shead"><span>{title} server</span><small>{stt ? 'OpenAI-compatible transcription' : 'Ollama, LM Studio, llama.cpp or vLLM'}</small></div>
     <div class="key-row fields">
       <input aria-label={title + ' base URL'} value={url} maxlength="160" spellcheck="false" onchange={e=>serverChange(stt,'url',e.currentTarget)}/>
       <input aria-label={title + ' model'} value={model} maxlength="96" spellcheck="false" onchange={e=>serverChange(stt,'model',e.currentTarget)}/>
@@ -168,13 +167,22 @@
       </div>
     </div>
     <Segmented label="Voice engine" value={prefs.voice_mode}
-      options={[{value:'Cloud',label:'Cloud · OpenRouter'},{value:'Local',label:'Local · On-Device'}]}
+      options={[{value:'Cloud',label:'Cloud'},{value:'Local',label:'Local'}]}
       onchange={v=>onchange({voice_mode:v as Prefs['voice_mode']})}/>
   </div>
   <div class="row">
     <span class="engine-name"><Optic name="wave" size={23}/>{local ? engine : sttModels.find(m=>m[0]===prefs.voice_stt_model)?.[1] ?? prefs.voice_stt_model}</span>
-    <small>{local ? (prefs.local_llm_mode==='Off' ? 'Local rules · Ask off' : 'Cleanup & Ask · '+prefs.local_llm_model) :
-      (voice.has_key ? 'Ask · '+(askModels.find(m=>m[0]===prefs.voice_ask_model)?.[1] ?? prefs.voice_ask_model) : 'OpenRouter key required')}</small>
+    <small class="assistant">
+      {#if local && prefs.local_llm_mode === 'Off'}
+        Local rules only <b>Ask off</b>
+      {:else if local}
+        Cleanup &amp; Ask <b>{prefs.local_llm_model}</b>
+      {:else if voice.has_key}
+        Ask <b>{askModels.find(m => m[0] === prefs.voice_ask_model)?.[1] ?? prefs.voice_ask_model}</b>
+      {:else}
+        OpenRouter key required
+      {/if}
+    </small>
   </div>
   {#if local}
     <div class="row"><div>Local speech engine<small>Uses Sable’s microphone input.</small></div>
@@ -188,7 +196,7 @@
 
 {#if local}
   {#if whisper}
-    <h2>Whisper model library<span>Managed downloads · 16 kHz mono</span></h2>
+    <h2>Whisper model library<span>Downloads for 16 kHz mono audio</span></h2>
     <section id="s-whisper" class:found={found==='whisper'}>
       {#each voice.library as entry (entry.name)}
         {@const asset = entry.asset}
@@ -198,7 +206,7 @@
         <div class="row model-row">
           <div>
             <strong>{model ? models[model] : 'Whisper runtime'}</strong>
-            <small>{entry.name} · {Math.ceil(entry.bytes/1048576)} MiB</small>
+            <small>{entry.name}<span>{Math.ceil(entry.bytes/1048576)} MiB</span></small>
           </div>
           <div class="fields">
             {#if downloading}
@@ -228,7 +236,7 @@
   <section id="s-local_llm" class:found={found==='local_llm'}>
     <div class="row"><div>Assistant<small>Connect a local model to ask questions and refine dictation.</small></div>
       <Segmented label="Local AI cleanup and Ask" value={prefs.local_llm_mode}
-        options={[{value:'Off',label:'Off · Local Rules'},{value:'LocalServer',label:'Local Server'}]}
+        options={[{value:'Off',label:'Off',hint:'Use local cleanup rules only'},{value:'LocalServer',label:'Local Server'}]}
         onchange={v=>onchange({local_llm_mode:v as Prefs['local_llm_mode']})}/>
     </div>
     {#if prefs.local_llm_mode==='LocalServer'}{@render server(false)}{/if}
@@ -287,12 +295,12 @@
       <small>Used for Dictate and voice Ask transcription.</small>
     </div>
     <div class="models" role="radiogroup" aria-label="Speech-to-text model">
-      {#each sttModels as [id, name, note]}
+      {#each sttModels as [id, name, note], i}
         {@const on = prefs.voice_stt_model === id}
         <button role="radio" aria-checked={on} onclick={() => onchange({ voice_stt_model: id })}>
           <span class="mhead"><strong>{name}</strong>{#if on}<Icon name="check" size={14}/>{/if}</span>
           <code>{id}</code>
-          <small>{note}</small>
+          <small>{#if i === 0}<b>Default</b>{/if}{note}</small>
         </button>
       {/each}
     </div>
@@ -303,25 +311,25 @@
       <small>Answers spoken questions and saves each reply as a searchable Note.</small>
     </div>
     <div class="models" role="radiogroup" aria-label="Ask assistant model">
-      {#each askModels as [id, name, note]}
+      {#each askModels as [id, name, note], i}
         {@const on = prefs.voice_ask_model === id}
         <button role="radio" aria-checked={on} onclick={() => onchange({ voice_ask_model: id })}>
           <span class="mhead"><strong>{name}</strong>{#if on}<Icon name="check" size={14}/>{/if}</span>
           <code>{id}</code>
-          <small>{note}</small>
+          <small>{#if i === 0}<b>Default</b>{/if}{note}</small>
         </button>
       {/each}
     </div>
   </div>
 </section>
-<h2>Deepgram live preview key<span>Optional · stored write-only under Windows Credential Manager.</span></h2>
+<h2>Deepgram live preview key<span>Optional key stored in Windows Credential Manager.</span></h2>
 <section id="s-voice_deepgram" class:found={found === 'voice_deepgram'}>
   <div class="row">
     <div>
       Deepgram status
       <small>Stream audio to Deepgram for live words. Without a key, previews use OpenRouter audio chunks.</small>
     </div>
-    {@render credential(voice.has_deepgram_key, 'Optional · not configured')}
+    {@render credential(voice.has_deepgram_key, 'Not configured')}
   </div>
   <div class="row key-row">
     <input
@@ -386,17 +394,8 @@
     />
   </div>
   {#if prefs.voice_live_preview}
-    <div class="row sample stack">
-      <div class="fields wrap">
-        <Optic name="wave" size={24}/><strong>Live dictation</strong>
-        <VoiceControls {prefs} {onchange} fallback={whisper && !available}/>
-      </div>
-      <div class="fields">
-        {#key replay + prefs.voice_cleanup_style}
-          <div class="sentence" class:calm={prefs.reduced_motion}><span>{sample}</span> <em>latest changes</em><i></i></div>
-        {/key}
-        <button class="add" onclick={()=>replay++}>Replay</button>
-      </div>
+    <div class="row sample">
+      <VoiceStrip {prefs} {onchange} fallback={whisper && !available} text={sample} interim="latest changes" replayable/>
     </div>
   {/if}
 </section>
@@ -471,14 +470,14 @@
   onstart={onStartCapture}
   oncancel={onCancelCapture}
 />
-<h2>Import standalone history<span>Opt-in &amp; strictly read-only · never modifies standalone folders or reads D:.</span></h2>
+<h2>Import standalone history<span>Optional read-only import. Sable leaves source folders unchanged and skips drive D.</span></h2>
 <section id="s-standalone_import" class:found={found === 'standalone_import'}>
   <div class="row">
     <div>
       ScreenCut captures
       <small>
         {#if historyImport?.screencut.available}
-          {historyImport.screencut.total_entries} captures found · {historyImport.screencut.importable_entries} new to import.
+          {historyImport.screencut.importable_entries} new out of {historyImport.screencut.total_entries} captures.
         {:else}
           Reads %LOCALAPPDATA%\ScreenCut\captures on demand without altering source files.
         {/if}
@@ -497,7 +496,7 @@
       Vellum dictation history
       <small>
         {#if historyImport?.vellum.available}
-          {historyImport.vellum.total_entries} entries found · {historyImport.vellum.importable_entries} new to import.
+          {historyImport.vellum.importable_entries} new out of {historyImport.vellum.total_entries} entries.
         {:else}
           Opens %APPDATA%\Vellum\history.db strictly read-only via Windows native winsqlite3.dll.
         {/if}
@@ -527,7 +526,7 @@
 
 <style>
   .stack {flex-direction:column;align-items:stretch;gap:9px;padding-block:12px}
-  .fields, .sample, .privacy {display:flex;align-items:center;gap:10px}
+  .fields, .privacy {display:flex;align-items:center;gap:10px}
   .wrap {flex-wrap:wrap}
   .fields :global(svg),.privacy :global(svg) {flex:none}
   .fields .add {overflow-wrap:anywhere}
@@ -535,20 +534,14 @@
   .engine {background:linear-gradient(110deg,var(--live-wash),transparent 70%)}
   .engine strong, .model-row strong {font-weight:560}
   .engine-name,.installed {display:inline-flex;align-items:center;gap:8px;font-weight:560;font-size:13px}
+  .engine-name,.assistant {min-width:0;overflow-wrap:anywhere}
+  .assistant {margin:0;text-align:right}
+  .assistant b {margin-left:8px;color:var(--text);font-weight:540}
   .installed {font-size:12px;color:var(--text-2);margin-right:5px}
   .installed.current {color:var(--live-pale)}
   .model-row small {font:11px/16px var(--face-mono);margin-top:3px}
-  .sample.stack {background:linear-gradient(rgb(var(--live-rgb) / .05),transparent),var(--bg-well);gap:10px;align-items:stretch}
-  .sample strong {font-size:12px;font-weight:570;margin-right:auto}
-  .sample .fields:first-child {padding-bottom:10px;border-bottom:1px solid var(--border-control);gap:6px}
-  .sentence {flex:1;line-height:22px}
-  .sentence em {font-style:normal;color:color-mix(in srgb,var(--live-2),var(--text) 40%);opacity:.72}
-  .sentence i {display:inline-block;width:2px;height:15px;vertical-align:middle;margin-left:3px;background:var(--live-2);border-radius:2px;box-shadow:0 0 7px var(--live)}
-  .sentence span {position:relative;display:inline-block}
-  .sentence:not(.calm) span::after {content:'';position:absolute;inset:0 -2px;border-radius:5px;
-    background:linear-gradient(108deg,transparent 30%,var(--live-wash) 46%,rgb(var(--live-2-rgb) / .42),transparent 70%) 160% 50% / 250% 100% no-repeat;
-    animation:sweep 760ms var(--ease-out) both}
-  @keyframes sweep {from{background-position:140% 50%}to{background-position:-40% 50%}}
+  .model-row small span {margin-left:10px;padding-left:10px;border-left:1px solid var(--border-control);white-space:nowrap}
+  .sample {padding:5px 2px 1px;background:linear-gradient(rgb(var(--live-rgb) / .05),transparent),var(--bg-well)}
   .privacy {justify-content:flex-start;font-size:12.5px}
   .err {color:var(--danger)}
   progress {accent-color:var(--live);height:6px;width:100px}
@@ -596,4 +589,5 @@
   .mhead :global(svg) {color:var(--live-2);flex:none;animation:tick 260ms var(--ease-tactile)}
   .models code {font:450 10.5px/14px var(--face-mono);color:var(--text-3);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .models small {margin:2px 0 0;font-size:11.5px;line-height:15px;color:var(--text-3)}
+  .models small b {font-weight:560;font-size:10.5px;color:var(--text-2);margin-right:8px}
 </style>

@@ -63,7 +63,7 @@ impl ScreenContext {
         match self.state {
             ScreenContextState::Off => String::new(),
             ScreenContextState::Protected => "Protected".into(),
-            ScreenContextState::Active => format!("Context · {}", self.app),
+            ScreenContextState::Active => self.app.clone(),
         }
     }
     pub fn prompt(&self) -> String {
@@ -548,6 +548,12 @@ mod tests {
             ["Last", "OpenRouter", "useEffect", "foo_bar", "sable.exe"]
         );
         assert_eq!(s.app, "VS Code");
+        assert_eq!(s.badge(), "VS Code");
+        let mut guarded = s.clone();
+        guarded.state = ScreenContextState::Protected;
+        assert_eq!(guarded.badge(), "Protected");
+        guarded.state = ScreenContextState::Off;
+        assert!(guarded.badge().is_empty());
         assert!(!s.prompt().contains("Visible snippet"));
         p.screen_context_mode = ScreenContextMode::FullSnippet;
         let s = snapshot(

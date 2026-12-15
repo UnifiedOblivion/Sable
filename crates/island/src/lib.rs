@@ -75,8 +75,8 @@ impl Tone {
     /// Read the tone from the words of a notice. The shell's own notices
     /// are fixed phrases, so the phrase says which it is.
     pub fn of(text: &str) -> Self {
-        // `Copied · elevated app`, and its kin: the text was kept, not pasted.
-        if text.starts_with("Copied · ") {
+        // A parenthesized reason means the text was kept, not pasted.
+        if text.starts_with("Copied (") {
             return Self::Fallback;
         }
         const TROUBLE: [&str; 8] = [
@@ -125,7 +125,7 @@ const TABS: [(&str, Glyph, f32, f32); 3] = [
 /// Live dictation / assistant preview strip tucked directly beneath the Active Notch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LivePreview {
-    /// Header prefix, e.g. `"Live dictation"` or `"Assistant"`.
+    /// Mode title, e.g. `"Live dictation"` or `"Assistant reply"`.
     pub label: String,
     /// Confirmed transcript or answer text.
     pub text: String,
@@ -150,19 +150,18 @@ impl LivePreview {
     pub fn word_count(&self) -> usize {
         self.text.split_whitespace().count() + self.interim.split_whitespace().count()
     }
-    fn label(&self) -> &str {
+    pub fn header(&self) -> &str {
         if self.label.is_empty() {
             "Live dictation"
         } else {
             self.label.as_str()
         }
     }
-    pub fn header(&self) -> String {
-        let label = self.label();
+    fn count_label(&self) -> String {
         match self.word_count() {
-            0 => format!("{label} · listening…"),
-            1 => format!("{label} · 1 word"),
-            n => format!("{label} · {n} words"),
+            0 => "Listening…".into(),
+            1 => "1 word".into(),
+            n => format!("{n} words"),
         }
     }
 }
@@ -207,15 +206,17 @@ pub struct VoiceTargets {
 }
 impl VoiceTargets {
     fn strip(engine: &str, y: f32) -> Self {
+        let (left, split, right) = match engine {
+            "" => (360., 360., 424.), // Style-only preview.
+            "Cloud" | "SAPI" => (350., 410., 475.),
+            "Local Server" => (310., 410., 475.),
+            _ => (310., 400., 475.), // Whisper and the quill share the extra room.
+        };
         Self {
             top: y - 12.,
-            left: match engine {
-                "" => 360., // Style-only preview without an active voice engine.
-                "Cloud" => 350.,
-                _ => 306.,
-            },
-            split: if engine.is_empty() { 360. } else { 410. },
-            right: if engine.is_empty() { 424. } else { 475. },
+            left,
+            split,
+            right,
         }
     }
     const HUB: Self = Self {
@@ -240,9 +241,10 @@ impl VoiceTargets {
 const STRIP_WRAP: (usize, usize) = (46, 4);
 /// Line pitch of the live strip's text.
 const STRIP_LEAD: f32 = 19.;
-/// Height of the live strip with `lines` lines of text under its header.
+const STRIP_FOOTER: f32 = 30.;
+/// 34 px header, 7 px above and below the text, then the passive status line.
 fn strip_height(lines: usize) -> f32 {
-    (35. + lines.max(1) as f32 * STRIP_LEAD + 13.).min(136.)
+    48. + lines.clamp(1, STRIP_WRAP.1) as f32 * STRIP_LEAD + STRIP_FOOTER
 }
 /// Space between the screen edge and a floating notch.
 const GAP: f32 = 6.;
@@ -780,19 +782,15 @@ impl Island {
         // The strip's text is wrapped once when it changes, not per frame.
         if let Some(lp) = &self.live_preview {
             if self.preview_last.as_ref() != Some(lp) {
-                if lp.label() == "Assistant reply"
+                if lp.header() == "Assistant reply"
                     && self
                         .preview_last
                         .as_ref()
-                        .is_none_or(|last| last.label() != "Assistant reply")
+                        .is_none_or(|last| last.header() != "Assistant reply")
                 {
                     self.reply_age = 0.;
                 }
-                self.preview_count = match lp.word_count() {
-                    0 => "·  listening…".into(),
-                    1 => "·  1 word".into(),
-                    n => format!("·  {n} words"),
-                };
+                self.preview_count = lp.count_label();
                 self.preview_lines = wrap_preview(
                     &lp.combined(),
                     if self.engine_label.is_empty() {
@@ -847,7 +845,7 @@ impl Island {
             && self
                 .live_preview
                 .as_ref()
-                .is_some_and(|lp| lp.label() == "Assistant reply");
+                .is_some_and(|lp| lp.header() == "Assistant reply");
         if reply {
             self.reply_age = if animated {
                 (self.reply_age + dt).min(1.27)
@@ -1120,7 +1118,7 @@ impl Island {
             } else {
                 0.42
             }),
-            "Voice Ask · Web" => Mark::Web(if live { t * 78. + 9. } else { 12. }),
+            "Web Ask" => Mark::Web(if live { t * 78. + 9. } else { 12. }),
             "Assistant reply" => Mark::Reply(if self.reduced || !self.micro {
                 0.47
             } else {
@@ -1145,10 +1143,8 @@ impl Island {
         let (y, w) = (top + 12., right - left);
         let light = c.is_pale();
         let local = self.engine_label != "Cloud";
-        let engine = if compact {
-            self.engine_label
-                .strip_prefix("Local · ")
-                .unwrap_or(self.engine_label)
+        let engine = if compact && self.engine_label == "Local Server" {
+            "Server"
         } else {
             self.engine_label
         };
@@ -1272,27 +1268,15 @@ impl Island {
         }
     }
 
-    /// Passive context sits outside the clickable bezel. Long app names have
-    /// priority over the redundant prefix and never push the controls around.
-    fn context_chip(&self, c: &Canvas, right: f32, y: f32) -> f32 {
+    /// Count stays anchored even when context is off or the app name is long.
+    fn preview_footer(&self, c: &Canvas, x: f32, top: f32, w: f32) {
+        let y = top + STRIP_FOOTER / 2.;
+        c.fill(x, c.snap(top), w, c.px, 0., WHITE, 0.075);
+        c.text_right(&self.preview_count, x + w - 112., y, 112., 10.5, 2, DIM);
         if self.context_badge.is_empty() {
-            return right;
+            return;
         }
         let protected = self.context_badge == "Protected";
-        let app = self
-            .context_badge
-            .strip_prefix("Context · ")
-            .unwrap_or(&self.context_badge);
-        let app_w = c.measure(app, 10.5, 1).min(90.);
-        let prefix = "Context · ";
-        let hint = c.measure(prefix, 10., 0);
-        let prefix_w = if !protected && app_w + hint <= 91. {
-            hint
-        } else {
-            0.
-        };
-        let x = right - app_w - prefix_w - 23.;
-        c.glow(x + 10., y, 16., 10., self.hue, 0.17);
         c.mark(
             if protected {
                 Mark::Guard
@@ -1300,14 +1284,18 @@ impl Island {
                 Mark::FocusEye
             },
             x,
-            y - 10.,
-            20.,
+            y - 9.,
+            18.,
         );
-        if prefix_w > 0. {
-            c.text(prefix, x + 23., y, prefix_w + 1., 10., 0, LIGHT);
-        }
-        c.text(app, right - app_w, y, app_w + 1., 10.5, 1, WHITE);
-        x - 8.
+        c.text(
+            &self.context_badge,
+            x + 23.,
+            y,
+            w - 143.,
+            10.5,
+            1,
+            if protected { LIGHT } else { DIM },
+        );
     }
     /// Pure-Direct2D live dictation preview card tucked cleanly beneath the Active Notch.
     fn draw_live_preview(&self, c: &Canvas, p: Palette, notch_bottom: f32) {
@@ -1331,12 +1319,13 @@ impl Island {
         let wide_strip = !self.engine_label.is_empty();
         let card_w = if wide_strip { 472. } else { 372. };
         let card_x = 250. - card_w / 2.;
+        let hint = if self.fallback_hint { 18. } else { 0. };
         let card_h = if settled {
-            strip_height(lines.len())
+            strip_height(lines.len()) + hint
         } else {
             self.preview_height.x
         }
-        .clamp(44., 152.);
+        .clamp(strip_height(1) + hint, strip_height(STRIP_WRAP.1) + 18.);
         // It drops out from under the notch and seats itself a gap below.
         let card_y = notch_bottom + 7. - 9. * (1. - seat);
         let r = 14.;
@@ -1385,26 +1374,20 @@ impl Island {
                     &[(0., WHITE, 0.), (0.5, 0xffffff, 0.5), (1., WHITE, 0.)],
                     1.,
                 );
-                let (label_x, jy) = (card_x + 38., card_y + 17.);
-                let label = lp.label();
-                self.preview_mark(c, card_x + 20., jy, label, live);
+                let (label_x, jy) = (card_x + 40., card_y + 17.);
+                let label = lp.header();
+                self.preview_mark(c, card_x + 22., jy, label, live);
                 let targets = VoiceTargets::strip(self.engine_label, jy);
                 self.voice_controls(c, targets, &lp.style, false);
-                let right = self.context_chip(c, targets.left - 9., jy);
-                let room = right - label_x - 3.;
-                let wide = c.measure(label, 11.5, 1).min(room);
-                c.text(label, label_x, jy, wide + 2., 11.5, 1, WHITE);
-                if room >= wide + c.measure(&self.preview_count, 11., 0) + 5. {
-                    c.text(
-                        &self.preview_count,
-                        label_x + wide + 5.,
-                        jy,
-                        room - wide - 5.,
-                        11.,
-                        0,
-                        DIM,
-                    )
-                }
+                c.text(
+                    label,
+                    label_x,
+                    jy,
+                    targets.left - label_x - 8.,
+                    11.5,
+                    1,
+                    WHITE,
+                );
                 c.linear(
                     card_x + 12.,
                     c.snap(card_y + 33.),
@@ -1433,10 +1416,11 @@ impl Island {
                 }
                 let (body_x, body_w) = (card_x + 16., card_w - 32.);
                 let base_y = card_y + 41. + STRIP_LEAD / 2.;
-                let hint = if self.fallback_hint { 18. } else { 0. };
+                let footer = card_y + card_h - STRIP_FOOTER - hint;
+                self.preview_footer(c, body_x, footer, body_w);
                 if self.fallback_hint {
                     c.text(
-                        "Using Windows Offline · Download Whisper in Settings > Voice",
+                        "Using Windows Offline. Download Whisper in Settings > Voice.",
                         body_x,
                         card_y + card_h - 12.,
                         body_w,
@@ -1460,7 +1444,7 @@ impl Island {
                     body_x - 4.,
                     card_y + 34.,
                     body_w + 8.,
-                    (card_h - 39. - hint).max(0.),
+                    (footer - card_y - 34.).max(0.),
                     || {
                         if lines.is_empty() {
                             return c.text(
@@ -1668,8 +1652,17 @@ impl Island {
                 // for a safe fallback, and a rose cross for what failed.
                 let tone = Tone::of(text);
                 let tint = tone.tint(self.hue, c.is_pale());
-                let wide = c.measure(text, 13., 1).min(190.);
-                let left = 250. - (wide + 24.) / 2.;
+                let (title, duration) = match text.strip_prefix("Saved recording ") {
+                    Some(time) => ("Saved recording", time),
+                    None => (text, ""),
+                };
+                let badge = if duration.is_empty() {
+                    0.
+                } else {
+                    c.measure(duration, 11., 2) + 20.
+                };
+                let wide = c.measure(title, 13., 1).min(190. - badge);
+                let left = 250. - (wide + badge + 24.) / 2.;
                 // It lands with a little spring, and its light settles.
                 let pop = self.notice_pop.x;
                 let s = 0.72 + 0.28 * pop;
@@ -1695,14 +1688,19 @@ impl Island {
                     )
                 });
                 c.text(
-                    text,
+                    title,
                     left + 24. + 3. * (1. - pop.min(1.)),
                     17.,
                     wide + 2.,
                     13.,
                     1,
                     WHITE,
-                )
+                );
+                if !duration.is_empty() {
+                    let x = left + 32. + wide;
+                    c.fill(x, 8., badge - 8., 20., 6., WHITE, 0.08);
+                    c.text_center(duration, x, 17., badge - 8., 11., 2, LIGHT);
+                }
             }
             State::Glance => {
                 c.rounded_image(&ART, 139., 6., 24., 24., 6., true);
@@ -1992,7 +1990,11 @@ impl Island {
                     c.glyph(Glyph::Volume, x + 8., 167., 16., LIGHT);
                     c.text(value, x + 30., 175., 96., 11.5, 1, WHITE)
                 }
-                _ => c.text_center(&format!("{label} · {value}"), x, 175., 132., 11.5, 1, WHITE),
+                _ => {
+                    let w = c.measure(value, 11., 2).min(66.);
+                    c.text(label, x + 6., 175., 112. - w, 11.5, 1, WHITE);
+                    c.text_right(value, x + 126. - w, 175., w, 11., 2, LIGHT);
+                }
             }
         }
         // A file held over the notch lights the strip as the pointer does.
@@ -2437,14 +2439,27 @@ mod tests {
                 style,
                 state: State::Active,
                 live_preview: Some(LivePreview::default()),
-                context_badge: "Context · VS Code".into(),
-                engine_label: "Local · Whisper",
+                context_badge: "VS Code".into(),
+                engine_label: "Whisper",
                 ..Default::default()
             };
             island.update(1., true);
             let y = 88. + GAP * island.float.x;
+            assert_eq!(island.preview_count, "Listening…");
+            let footer = y - 17. + strip_height(1) - STRIP_FOOTER / 2.;
+            assert!(!island.hit(41., footer));
+            assert!(!island.hit(428., footer));
+            island.live_preview.as_mut().unwrap().interim = "Hello".into();
+            island.update(1., true);
+            assert_eq!(island.preview_count, "1 word");
             assert_eq!(island.control(278., y), None);
             assert_eq!(island.control(310., y), Some(Control::VoiceEngine));
+            assert_eq!(island.control(399., y), Some(Control::VoiceEngine));
+            assert_eq!(island.control(400., y), Some(Control::VoiceStyle));
+            island.engine_label = "Local Server";
+            assert_eq!(island.control(409., y), Some(Control::VoiceEngine));
+            island.engine_label = "SAPI";
+            assert_eq!(island.control(350., y), Some(Control::VoiceEngine));
             island.engine_label = "Cloud";
             assert_eq!(island.control(310., y), None);
             assert_eq!(island.control(409., y), Some(Control::VoiceEngine));
@@ -2730,7 +2745,7 @@ mod tests {
         // A notice holds the glance pill still; a track keeps it pulsing.
         let mut g = Island {
             state: State::Glance,
-            notice: Some("Copied text · 61 chars".into()),
+            notice: Some("Copied 61 characters".into()),
             ..Default::default()
         };
         g.update(1., true);
@@ -2938,9 +2953,9 @@ mod tests {
             let reply = mark("Assistant reply", 0., true);
             assert!(wave != ask && ask != reply && reply != wave);
             assert_eq!(wave, mark("", 1., true));
-            let web = mark("Voice Ask · Web", 1., true);
+            let web = mark("Web Ask", 1., true);
             assert!(web != ask && web != wave && web != reply);
-            assert_eq!(web, mark("Voice Ask · Web", 0., true));
+            assert_eq!(web, mark("Web Ask", 0., true));
             assert_eq!(ask, mark("Voice Ask", 1., true));
             assert_eq!(reply, mark("Assistant reply", 1., true));
             assert_ne!(mark("", 0., false), mark("", 1., false));
@@ -2998,7 +3013,8 @@ mod tests {
             streaming: true,
         };
         assert_eq!(lp.word_count(), 10);
-        assert_eq!(lp.header(), "Live dictation · 10 words");
+        assert_eq!(lp.header(), "Live dictation");
+        assert_eq!(lp.count_label(), "10 words");
         assert!(wrap_preview(&lp.combined(), 24, 4).len() >= 2);
 
         let mut voice = Island {
@@ -3127,7 +3143,7 @@ fn craft_stills() {
         ),
         ("Shelf, first cell hovered", hovered),
         ("Done", notice("Saved to Shelf")),
-        ("Fallback", notice("Copied · elevated app")),
+        ("Fallback", notice("Copied (elevated app)")),
         ("Trouble", notice("Recording could not be saved")),
     ];
     for (_, island) in &mut cells {

@@ -279,5 +279,5 @@ pub fn recognize(
             })
         }
     };
-    run().map_err(|e| format!("Windows Offline speech recognition unavailable · {e}"))
+    run().map_err(|e| format!("Windows Offline speech recognition unavailable ({e})"))
 }

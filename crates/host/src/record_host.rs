@@ -337,7 +337,7 @@ impl App {
                     }
                     self.recorder.last_saved_id = Some(id);
                     self.shelf_changed();
-                    self.notice(format!("Saved recording · {}", format_duration(dur_ms)));
+                    self.notice(format!("Saved recording {}", format_duration(dur_ms)));
                 } else {
                     let _ = std::fs::remove_dir_all(&sess.dir);
                     self.recorder.last_error = Some("Could not index recording".into());

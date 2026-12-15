@@ -29,7 +29,7 @@ impl System {
             network: settings::network(),
         }
     }
-    /// The network as one line: `Ethernet 2 · 2.5 Gbps`, or what there is.
+    /// The network as one line: `Ethernet 2 at 2.5 Gbps`, or what there is.
     pub fn link(&self) -> (String, String) {
         match &self.network.ethernet {
             Some(e) => (e.name.clone(), e.speed.clone()),
@@ -195,7 +195,7 @@ pub fn bin_name(bin: recycle::Bin) -> String {
     if bin.full() {
         format!("Recycle Bin ({})", bin.items)
     } else {
-        "Recycle Bin · Empty".into()
+        "Recycle Bin (Empty)".into()
     }
 }
 pub fn volume_name(level: volume::Level) -> String {
@@ -611,7 +611,7 @@ mod tests {
         assert!(recycle::roots()
             .iter()
             .all(|r| files::drive_root(r) && !r.to_string_lossy().starts_with('D')));
-        assert_eq!(bin_name(recycle::Bin::default()), "Recycle Bin · Empty");
+        assert_eq!(bin_name(recycle::Bin::default()), "Recycle Bin (Empty)");
         assert_eq!(
             bin_name(recycle::Bin {
                 items: 24,

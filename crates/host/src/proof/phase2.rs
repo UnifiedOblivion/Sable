@@ -1069,7 +1069,7 @@ fn captures(app: &mut App, stage: &Stage) -> AnyResult<Captures> {
             "device_released": status(released),
             "capture_handles": status(held(&before, &after)),
             "notices": status(["Saved to Shelf", "Copied", "Pinned"].iter().all(|n| notices.iter().any(|m| m == n))
-                && notices.iter().any(|m| m.starts_with("Copied text · "))),
+                && notices.iter().any(|m| m == &format!("Copied {} characters", text.chars().count()))),
         }
     });
     Ok(Captures {
@@ -1449,7 +1449,7 @@ fn stills(app: &mut App, out: &Path, read_shot: u64) -> AnyResult<()> {
             backdrop(c, 1240., 860.);
             heading(
                 c,
-                "File Shelf  ·  captures, read text and dropped files, with an item's menu",
+                "File Shelf with captures, extracted text, dropped files and an open menu",
                 60.,
                 40.,
                 1120.,
@@ -1467,7 +1467,7 @@ fn stills(app: &mut App, out: &Path, read_shot: u64) -> AnyResult<()> {
                 notch(State::Expanded, items.clone(), true, None).draw(c, pitch)
             });
             heading(c, "Confirmations on the resting Notch", 60., 752., 1120.);
-            for (i, text) in ["Saved to Shelf", "Copied text · 61 chars", "Pinned"]
+            for (i, text) in ["Saved to Shelf", "Copied 61 characters", "Pinned"]
                 .into_iter()
                 .enumerate()
             {
@@ -1565,7 +1565,7 @@ fn stills(app: &mut App, out: &Path, read_shot: u64) -> AnyResult<()> {
             backdrop(c, 1280., 1040.);
             heading(
                 c,
-                "Capture overlay  ·  frozen frame, chosen region, size and action bar",
+                "Capture overlay with selected region, size and action bar",
                 40.,
                 36.,
                 1200.,
@@ -1574,7 +1574,7 @@ fn stills(app: &mut App, out: &Path, read_shot: u64) -> AnyResult<()> {
             c.rounded_image(&over, 40., 68., 1200., 675., 8., false);
             heading(
                 c,
-                "Pinned capture  ·  at rest, under the pointer, and its menu",
+                "Pinned capture at rest, under the pointer and with its menu open",
                 40.,
                 780.,
                 1200.,
@@ -1634,13 +1634,13 @@ fn stills(app: &mut App, out: &Path, read_shot: u64) -> AnyResult<()> {
             backdrop(c, 1080., 1150.);
             heading(
                 c,
-                "Search  ·  a capture with its picture, size, time and the text read from it",
+                "Capture preview in Search with size, time and extracted text",
                 60.,
                 30.,
                 960.,
             );
             c.image(&bars[0], 40., 44., 1000., 524.);
-            heading(c, "Search  ·  text read from the screen", 60., 592., 960.);
+            heading(c, "Screen text in Search", 60., 592., 960.);
             c.image(&bars[1], 40., 606., 1000., 524.)
         })?;
     app.bar.set("");

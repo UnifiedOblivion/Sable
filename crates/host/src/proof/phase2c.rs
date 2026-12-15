@@ -663,7 +663,7 @@ pub(super) fn stills_2c(app: &mut App, out: &Path, clip_id: u64) -> AnyResult<()
 
     let mut saved_glance = Island {
         state: State::Glance,
-        notice: Some("Saved recording · 0:14".into()),
+        notice: Some("Saved recording 0:14".into()),
         ..Default::default()
     };
     saved_glance.update(1.0, true);
@@ -706,27 +706,29 @@ pub(super) fn stills_2c(app: &mut App, out: &Path, clip_id: u64) -> AnyResult<()
             backdrop(c, 1280., 1090.);
             heading(
                 c,
-                "Active Notch Recording State  ·  pulsing crimson indicator, elapsed clock, Cancel & Stop",
+                "Recording in the Notch with elapsed time, Cancel and Stop",
                 48.,
                 34.,
                 1184.,
             );
             c.local(70., 66., 1.15, || rec_notch.draw(c, pitch));
-            c.text("Glance confirmation on stop", 805., 76., 400., 12.5, 0, LIGHT);
+            c.text(
+                "Glance confirmation on stop",
+                805.,
+                76.,
+                400.,
+                12.5,
+                0,
+                LIGHT,
+            );
             c.local(670., 96., 1.05, || saved_glance.draw(c, pitch));
 
-            heading(
-                c,
-                "Notch File Shelf  ·  saved MP4 clip tile with video thumbnail",
-                48.,
-                186.,
-                1184.,
-            );
+            heading(c, "Saved MP4 thumbnail on the File Shelf", 48., 186., 1184.);
             c.local(380., 216., 1.04, || shelf_notch.draw(c, pitch));
 
             heading(
                 c,
-                "Tier 0 Search  ·  saved Clip with duration, resolution, Open / Copy / Reveal",
+                "Clip in Search with duration, resolution, Open, Copy and Reveal",
                 48.,
                 512.,
                 1184.,
@@ -802,7 +804,7 @@ pub(super) fn stills_2c(app: &mut App, out: &Path, clip_id: u64) -> AnyResult<()
     );
     let ask_web = make_preview(
         avatar::Mood::Searching,
-        "Voice Ask · Web",
+        "Web Ask",
         "Clean",
         "What Windows 11 APIs encode H.264 MP4 without FFmpeg?",
         "",
@@ -817,7 +819,7 @@ pub(super) fn stills_2c(app: &mut App, out: &Path, clip_id: u64) -> AnyResult<()
             backdrop(c, 1240., 820.);
             heading(
                 c,
-                "Active Notch  ·  Pure-Direct2D Live Dictation Preview Strip (word count, cleanup chip & caret)",
+                "Live dictation with cleanup style, caret and word count",
                 52.,
                 34.,
                 1136.,

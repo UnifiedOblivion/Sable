@@ -97,7 +97,6 @@ impl WeatherReading {
 
 pub fn card(reading: Option<&WeatherReading>, p: &Preferences, date: String, at: usize) -> Card {
     let mut lines = Vec::new();
-    let mut title = date;
     if let Some(r) = reading.filter(|_| p.show_weather) {
         let temp = |v| format_temp(v, p.temperature_unit);
         let sys = p.measurement_system;
@@ -120,7 +119,7 @@ pub fn card(reading: Option<&WeatherReading>, p: &Preferences, date: String, at:
         })
         .collect();
         let mut card = Card::new(&r.city, lines, (at, menu::CHROME));
-        card.weather = Some((r.sky, format!("{}  ·  {title}", condition(r.sky))));
+        card.weather = Some((r.sky, condition(r.sky), date));
         return card;
     } else if p.show_weather {
         lines.push(Line {
@@ -128,10 +127,8 @@ pub fn card(reading: Option<&WeatherReading>, p: &Preferences, date: String, at:
             value: "Unavailable".into(),
             bar: None,
         });
-    } else {
-        title.push_str("  ·  Local time");
     }
-    Card::new(&title, lines, (at, menu::CHROME))
+    Card::new(&date, lines, (at, menu::CHROME))
 }
 
 struct Handle(*mut std::ffi::c_void);
@@ -401,6 +398,10 @@ mod tests {
         let mut p = Preferences::default();
         let us = card(Some(&r), &p, "Mon, Dec 14".into(), 0);
         assert_eq!(
+            us.weather,
+            Some((PartlyCloudy, "Partly cloudy", "Mon, Dec 14".into()))
+        );
+        assert_eq!(
             us.lines
                 .iter()
                 .map(|l| l.value.as_str())
@@ -410,6 +411,10 @@ mod tests {
         p.measurement_system = MeasurementSystem::Metric;
         p.temperature_unit = TemperatureUnit::Celsius;
         let metric = card(Some(&r), &p, "Mon, 14 Dec".into(), 0);
+        assert_eq!(
+            metric.weather,
+            Some((PartlyCloudy, "Partly cloudy", "Mon, 14 Dec".into()))
+        );
         assert_eq!(metric.lines[0].value, "22°C");
         assert_eq!(metric.lines[4].value, "16 km");
     }

@@ -97,7 +97,7 @@
       {@const quiet = seen('appmute' + s.pid, s.muted)}
       <div class="row lead">
         {#if s.icon && icons[s.icon]}<img class="app" src={icons[s.icon]} alt=""/>{:else}<span class="well"><Icon name="app" size={14}/></span>{/if}
-        <div class="name">{s.name}<small>{s.active ? 'Playing' : 'Open'}{s.device ? ' · ' + brief(s.device) : ''}</small></div>
+        <div class="name">{s.name}<small>{s.active ? 'Playing' : 'Open'}{s.device ? ' on ' + brief(s.device) : ''}</small></div>
         <div class="range">
           <button class="icon" class:lit={quiet} aria-pressed={quiet} aria-label="{quiet ? 'Unmute' : 'Mute'} {s.name}" disabled={off}
             onclick={() => hold('appmute' + s.pid, !quiet, { action: 'app_mute', pid: s.pid, on: !quiet })}><Icon name={quiet ? 'mute' : 'sound'}/></button>
@@ -168,7 +168,10 @@
 <section id="s-network" class:found={found === 'network'}>
   {#if hw.ethernet}
     <div class="row lead"><span class="well"><Icon name="ethernet" size={15}/></span>
-      <div class="name">{hw.ethernet.name} · {hw.ethernet.speed}<small>{hw.ethernet.connected ? 'Connected' : 'Cable unplugged'}{hw.ipv4 ? ' · IPv4 ' + hw.ipv4 : ''}</small></div>
+      <div class="name">{hw.ethernet.name}
+        <small>{hw.ethernet.connected ? 'Connected' : 'Cable unplugged'}{#if hw.ipv4}<span>IPv4 {hw.ipv4}</span>{/if}</small>
+      </div>
+      <span class="speed">{hw.ethernet.speed}</span>
       <button class="link" onclick={() => open('ms-settings:network-ethernet')}>Ethernet settings<Icon name="external" size={14}/></button>
     </div>
   {/if}
@@ -209,6 +212,8 @@
   .devices span {flex:1;min-width:0;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .devices i {margin-left:8px;font-style:normal;font-size:12px;color:var(--text-3)}
   .name small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .name small span,.speed {font:500 11.5px var(--face-mono);color:var(--text-2)}
+  .name small span {margin-left:10px;padding-left:10px;border-left:1px solid var(--border-control)}
   .devices [aria-checked=true] {color:var(--text);background:var(--bg-raised);border-color:var(--border-control);box-shadow:var(--bevel-top)}
   .devices [aria-checked=true] :global(svg:last-child) {color:var(--live-2)}
   .icon {width:30px;height:30px;color:var(--text-2);border:1px solid var(--border)}

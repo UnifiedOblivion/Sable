@@ -497,7 +497,7 @@
   </nav>
   <main bind:this={main} onscroll={() => scrolled = (main?.scrollTop ?? 0) > 40}>
     <div class="column">
-    <Stage {snapshot} {icons} {wallpaper} {time} bind:scene bind:surface {scrolled} compact={page === 4 || page === 5} {calm} onscene={play}/>
+    <Stage {snapshot} {icons} {wallpaper} {time} bind:scene bind:surface {scrolled} compact={page === 4 || page === 5} {calm} onscene={play} onvoice={page === 4 ? change : undefined}/>
     {#key page}
     <article style:--dir={page >= from ? 1 : -1}>
       <h1>{pages[page].title}</h1>
@@ -535,7 +535,7 @@
               {@const shown = lookOf(prefs, key)}
               <div class="row lead">
                 <span class="well"><Icon name={({ dock: 'dock', notch: 'notch', search: 'search', popups: 'layers' })[key]} size={15}/></span>
-                <div class="grow">{name}<small>{snapshot.materials.find(m => m.id === shown.material)?.label}{mine.inherit ? ' · shared' : ''}</small></div>
+                <div class="grow">{name}<small>{snapshot.materials.find(m => m.id === shown.material)?.label}</small></div>
                 <Segmented label="{name} look" value={mine.inherit ? 'shared' : 'own'} options={[{ value: 'shared', label: 'Shared' }, { value: 'own', label: 'Own look' }]}
                   onchange={v => own(key, v === 'shared' ? { inherit: true } : { inherit: false })}/>
               </div>
@@ -602,7 +602,8 @@
               <button class="add" type="button" onclick={() => setCity('')}>Auto</button>
             </form>
           </div>
-          {@render segmented('measurement_system', 'Regional units', [['Us', 'US'], ['Metric', 'Metric']], 'US: °F, mph, mi, 12h · Metric: °C, km/h, km, 24h')}
+          {@render segmented('measurement_system', 'Regional units', [['Us', 'US'], ['Metric', 'Metric']],
+            prefs.measurement_system === 'Us' ? 'US defaults to °F, mph, miles and a 12-hour clock.' : 'Metric defaults to °C, km/h, kilometres and a 24-hour clock.')}
           {@render segmented('temperature_unit', 'Temperature unit', [['Fahrenheit', '°F'], ['Celsius', '°C']])}
         </section>
         <h2 class="dock-items">Dock items<span class="count">{pinned.length} of {snapshot.max_pins}</span><button class="add" onclick={() => send('sync_taskbar')}>Sync Windows Taskbar</button><button class="add" disabled={full} onclick={() => send('add_app')}><Icon name="plus" size={15}/>Add App…</button></h2>
@@ -640,7 +641,7 @@
         <h2>Icons</h2>
         <section>
           {@render segmented('icon_style', 'Icon style', [['Native', 'Native'], ['SquircleGlass', 'Squircle glass'], ['Monochrome', 'Monochrome']], 'Each app as it ships, set into a machined well, or in greys.')}
-          {@render segmented('dock_icon_size', 'Icon size', [['Compact', 'Compact · 40'], ['Standard', 'Standard · 46'], ['Large', 'Large · 54']])}
+          {@render segmented('dock_icon_size', 'Icon size', [['Compact', 'Compact 40 px'], ['Standard', 'Standard 46 px'], ['Large', 'Large 54 px']])}
           {@render segmented('dock_spacing', 'Icon spacing', [['Tight', 'Tight'], ['Balanced', 'Balanced'], ['Airy', 'Airy']])}
           {@render segmented('running_indicator', 'Running indicator', [['LuminousBar', 'Luminous bar'], ['SubtleDot', 'Subtle dot'], ['MinimalLine', 'Minimal line']], 'Marks apps with open windows.')}
         </section>
@@ -664,7 +665,7 @@
           {@render toggle('Window hover previews', 'window_previews', 'Rest on a running app to see its windows. Move across to another app without waiting again.')}
           {@render slider('preview_delay_ms', 'Delay before a preview opens', prefs.preview_delay_ms, 150, 900, v => v + ' ms', v => change({ preview_delay_ms: v }), '', !prefs.window_previews, 10)}
           <div class="row" id="s-preview_size" class:off={!prefs.window_previews} inert={!prefs.window_previews}><div>Preview size<small>Several windows share the row and shrink before they scroll.</small></div>
-            <Segmented label="Preview size" value={prefs.preview_size} options={options([['Compact', 'Compact · 200'], ['Standard', 'Standard · 240'], ['Large', 'Large · 288']])} onchange={v => change({ preview_size: v })}/>
+            <Segmented label="Preview size" value={prefs.preview_size} options={options([['Compact', 'Compact 200 px'], ['Standard', 'Standard 240 px'], ['Large', 'Large 288 px']])} onchange={v => change({ preview_size: v })}/>
           </div>
         </section>
         <h2>Position</h2>

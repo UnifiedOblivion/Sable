@@ -189,7 +189,7 @@
               <g transform="translate({layout.start + 11} {mid - 12})"><Optic name={weather.sky} size={25} active={activeSky}/></g>
               <text class="clock" x={layout.start + 59} y={mid + 5}>{temperature(weather.c, prefs.temperature_unit)}</text>
             {:else}<text class="clock" x={layout.start + WEATHER / 2} y={mid + 5}>—°</text>{/if}
-            {#if prefs.show_clock}<circle cx={layout.start + WEATHER + 2} cy={mid + 1} r="1.25" fill="var(--ink)" opacity=".55"/>{/if}
+            {#if prefs.show_clock}<path d="M{layout.start + WEATHER + 2} {mid - 6}v14" stroke="var(--ink)" stroke-opacity=".18" vector-effect="non-scaling-stroke" shape-rendering="crispEdges"/>{/if}
           {/if}
           {#if prefs.show_clock}<text class="clock" x={layout.start + wing - clockWidth / 2} y={mid + 5}>{time}</text>{/if}
         </g>

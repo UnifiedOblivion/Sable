@@ -123,7 +123,7 @@ pub fn run(dir: &Path) -> AnyResult<()> {
                     ink,
                 );
                 c.text_right(
-                    "Windows Taskbar  ·  Sable tools hidden",
+                    "Windows taskbar with Sable tools hidden",
                     w - 400.,
                     30.,
                     368.,
@@ -132,9 +132,9 @@ pub fn run(dir: &Path) -> AnyResult<()> {
                     ink,
                 );
                 for (i, label) in [
-                    "Right  ·  12-hour  ·  US",
-                    "Left  ·  12-hour  ·  US",
-                    "Right  ·  24-hour  ·  Metric",
+                    "12-hour clock on the right (US)",
+                    "12-hour clock on the left (US)",
+                    "24-hour clock on the right (Metric)",
                 ]
                 .iter()
                 .enumerate()

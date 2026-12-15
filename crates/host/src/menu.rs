@@ -880,7 +880,7 @@ pub struct Line {
 /// A card to read, hung above a Dock tile: the drives and the network for
 /// the Storage widget and This PC. It takes no pointer and no focus.
 pub struct Card {
-    pub weather: Option<(WeatherSky, String)>,
+    pub weather: Option<(WeatherSky, &'static str, String)>,
     pub title: String,
     pub lines: Vec<Line>,
     pub x: f32,
@@ -953,10 +953,11 @@ impl Card {
                     &[(0., WHITE, 0.05), (1., WHITE, 0.)],
                     1.,
                 );
-                if let Some((sky, detail)) = &self.weather {
+                if let Some((sky, condition, date)) = &self.weather {
                     c.weather(*sky, 15., 11., 38., 0., 0.);
                     c.text(&self.title, 64., 21., WIDTH - 78., 14., 2, WHITE);
-                    c.text(detail, 64., 41., WIDTH - 78., 11.5, 1, LIGHT);
+                    c.text(condition, 64., 41., 102., 11.5, 1, LIGHT);
+                    c.text_right(date, 170., 41., WIDTH - 189., 11., 0, DIM);
                 } else {
                     c.text(&self.title, 19., 19., 260., 10.5, 1, DIM);
                 }

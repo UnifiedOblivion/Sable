@@ -401,13 +401,17 @@ pub fn effective(p: &Preferences) -> Engine {
     }
 }
 pub fn label(p: &Preferences) -> &'static str {
+    label_and_fallback(p).0
+}
+/// The fallback hint follows the resolved engine, independent of its display name.
+pub fn label_and_fallback(p: &Preferences) -> (&'static str, bool) {
     if p.voice_mode == VoiceMode::Cloud {
-        return "Cloud";
+        return ("Cloud", false);
     }
     match effective(p) {
-        Engine::Whisper => "Local · Whisper",
-        Engine::WindowsOffline => "Local · SAPI",
-        Engine::LocalServer => "Local · Server",
+        Engine::Whisper => ("Whisper", false),
+        Engine::WindowsOffline => ("SAPI", p.local_stt_engine == Engine::Whisper),
+        Engine::LocalServer => ("Local Server", false),
     }
 }
 pub struct Local {

@@ -58,10 +58,10 @@ impl CopyReason {
     pub fn notice(self) -> &'static str {
         match self {
             Self::CopyOnly => "Copied",
-            Self::ElevatedApp => "Copied · elevated app",
-            Self::FocusChanged => "Copied · focus changed",
-            Self::NoTarget => "Copied · no target",
-            Self::ModifiersHeld => "Copied · keys held",
+            Self::ElevatedApp => "Copied (elevated app)",
+            Self::FocusChanged => "Copied (focus changed)",
+            Self::NoTarget => "Copied (no target)",
+            Self::ModifiersHeld => "Copied (keys held)",
             Self::ClipboardBusy => "Clipboard busy",
         }
     }
@@ -559,7 +559,7 @@ mod tests {
         let outcome =
             insert_with_backend(Some(&target), "Admin text", InsertMode::Paste, &mut backend);
         assert_eq!(outcome, InsertOutcome::Copied(CopyReason::ElevatedApp));
-        assert_eq!(outcome.notice(), "Copied · elevated app");
+        assert_eq!(outcome.notice(), "Copied (elevated app)");
         assert_eq!(backend.ctrl_v_calls, 0);
         assert_eq!(backend.clipboard_text, "Admin text");
         assert!(!backend.clipboard_private);
@@ -577,7 +577,7 @@ mod tests {
             &mut backend,
         );
         assert_eq!(outcome, InsertOutcome::Copied(CopyReason::FocusChanged));
-        assert_eq!(outcome.notice(), "Copied · focus changed");
+        assert_eq!(outcome.notice(), "Copied (focus changed)");
         assert_eq!(backend.ctrl_v_calls, 0);
         assert_eq!(backend.clipboard_text, "Draft note");
     }

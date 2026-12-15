@@ -132,8 +132,8 @@ fn wrap(text: &str, width: usize, lines: usize) -> Vec<String> {
     }
     out
 }
-/// What the bar says while it is picking for the Dock.
-pub const PIN_CHIP: &str = "Pin to Dock · Enter to add · Esc to close";
+/// Reserve the same space for the mode chip when scrolling and painting the query.
+const PIN_CHIP_WIDTH: f32 = 90.;
 fn day() -> u32 {
     (std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -384,7 +384,12 @@ impl Launcher {
         self.refresh()
     }
     fn input_shift(&self, r: &Renderer) -> f32 {
-        (r.caret_x(&self.query, self.cursor) - (self.width() - 161.)).max(0.)
+        let chip = if self.pinning.is_some() {
+            PIN_CHIP_WIDTH
+        } else {
+            0.
+        };
+        (r.caret_x(&self.query, self.cursor) - (self.width() - 161. - chip)).max(0.)
     }
     pub fn click_input(&mut self, r: &Renderer, x: f32) {
         self.move_cursor(r.caret_hit(&self.query, x - 60. + self.input_shift(r)))
@@ -1251,9 +1256,9 @@ impl Launcher {
                     1.,
                 )
             }
-            // While picking for the Dock a chip says so, and what the keys do.
+            // Esc stays beside the mode. Enter and its action live in the footer.
             let chip = if self.pinning.is_some() {
-                c.measure(PIN_CHIP, 11.5, 1) + 22.
+                PIN_CHIP_WIDTH
             } else {
                 0.
             };
@@ -1261,7 +1266,7 @@ impl Launcher {
                 let x = width - 83. - chip;
                 c.fill(x, 19., chip, 26., 13., hue, 0.16);
                 c.ring(x, 19., chip, 26., 13., hue, 0.5, c.px);
-                c.text(PIN_CHIP, x + 11., 32., chip, 11.5, 1, WHITE)
+                c.text_center("Pin to Dock", x, 32., chip, 11.5, 1, WHITE)
             }
             c.clip(
                 57.,
@@ -1456,7 +1461,15 @@ impl Launcher {
                             WHITE,
                             &self.query,
                         );
-                        if !compact {
+                        if let Some(a) = self.artifact(e).filter(|_| !compact) {
+                            let (kind, size, age) = crate::shelf::caption(a);
+                            let y = mid + 9.;
+                            c.text(kind, 72., y, 164., 12., 0, DIM);
+                            if !size.is_empty() {
+                                c.text(&size, 154., y, 110., 11.5, 2, LIGHT);
+                            }
+                            c.text_right(&age, left - 234., y, 80., 11.5, 0, DIM);
+                        } else if !compact {
                             let subtitle = if let Some(a) = app {
                                 if a.source == "MSIX" {
                                     "Windows  ›  Packaged app".into()
@@ -1468,8 +1481,6 @@ impl Launcher {
                                 }
                             } else if web {
                                 "Opens in your default browser".into()
-                            } else if let Some(a) = self.artifact(e) {
-                                crate::shelf::caption(a)
                             } else {
                                 description(e)
                             };
@@ -1681,8 +1692,8 @@ impl Launcher {
             let open = !a.windows.is_empty();
             let caption = match a.windows.len() {
                 0 => "Application".to_owned(),
-                1 => "Running  ·  1 window".to_owned(),
-                n => format!("Running  ·  {n} windows"),
+                1 => "1 window open".to_owned(),
+                n => format!("{n} windows open"),
             };
             c.text_center(
                 &caption,
@@ -1965,15 +1976,11 @@ impl Launcher {
                 1,
                 WHITE,
             );
-            c.text_center(
-                "Enter to copy  ·  Ctrl Enter to paste",
-                left,
-                393.,
-                390.,
-                13.,
-                1,
-                LIGHT,
-            )
+            key(c, left + 76., 383., 44., "Enter");
+            c.text("Copy", left + 127., 393., 40., 12., 1, LIGHT);
+            key(c, left + 184., 383., 34., "Ctrl");
+            key(c, left + 222., 383., 44., "Enter");
+            c.text("Paste", left + 273., 393., 44., 12., 1, LIGHT);
         }
     }
 }

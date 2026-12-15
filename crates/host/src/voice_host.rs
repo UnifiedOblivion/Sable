@@ -56,15 +56,12 @@ impl App {
         self.voice_engine
             .preview(p, self.voice_target.clone(), capture);
         let label = match self.voice_engine.mode() {
-            Some(Mode::Ask { web_search: true }) if p.voice_mode == VoiceMode::Cloud => {
-                "Voice Ask · Web"
-            }
+            Some(Mode::Ask { web_search: true }) if p.voice_mode == VoiceMode::Cloud => "Web Ask",
             Some(Mode::Ask { .. }) => "Voice Ask",
             _ => "Live dictation",
         };
         let badge = self.voice_engine.screen().badge();
-        let engine = voice::local::label(p);
-        let hint = engine == "Local · SAPI" && p.local_stt_engine == LocalSttEngine::Whisper;
+        let (engine, hint) = voice::local::label_and_fallback(p);
         let lp = p.voice_live_preview.then(|| island::LivePreview {
             label: label.into(),
             style: voice::cleanup::style_label(p.voice_cleanup_style).into(),

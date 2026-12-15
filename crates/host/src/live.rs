@@ -133,7 +133,7 @@ impl App {
             return;
         };
         if !task.join().unwrap_or(false) {
-            self.bar.status = "Unavailable · Open Settings".into();
+            self.bar.status = "Unavailable. Open Settings.".into();
             self.search.dirty = true;
         }
         self.finish_settings();

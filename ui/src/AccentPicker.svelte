@@ -100,7 +100,7 @@
     {#each checks as c}
       <li style:background={hex(c.surface)} style:color={hex(c.colour)} class:pale={c.step === 'Deep'}>
         <b>{c.name}</b>
-        <span>{c.step} · {c.ratio.toFixed(1)}:1</span>
+        <span>{c.step} <strong>{c.ratio.toFixed(1)}:1</strong></span>
         <em>AA</em>
       </li>
     {/each}
@@ -141,7 +141,8 @@
   .checks li {display:grid;grid-template-columns:1fr auto;gap:1px 8px;align-items:center;padding:10px 12px;border-radius:9px;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .1);font-size:12.5px}
   .checks .pale {box-shadow:inset 0 0 0 1px rgb(0 0 0 / .14)}
   .checks b {font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .checks span {grid-column:1;font:500 11px var(--face-mono)}
+  .checks span {grid-column:1;display:flex;flex-wrap:wrap;gap:2px 9px;font-size:11px}
+  .checks strong {font:500 11px var(--face-mono)}
   .checks em {grid-area:1/2/3/3;font:600 10.5px var(--face-mono);font-style:normal;padding:2px 6px;border-radius:5px;border:1px solid currentColor}
   p {grid-column:1/-1;margin:0;font-size:12.5px;line-height:18px;color:var(--text-2);max-width:72ch}
 </style>

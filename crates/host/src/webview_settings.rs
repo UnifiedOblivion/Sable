@@ -888,8 +888,8 @@ pub fn host() -> AnyResult<()> {
         let rect = if proof.is_some() {
             monitor.scale = 2.;
             let height = match std::env::args().nth(3).as_deref() {
-                Some("--voice-local-review") => 1762.,
-                Some("--voice-cloud-review") => 1928.,
+                Some("--voice-local-review") => 1776.,
+                Some("--voice-cloud-review") => 1946.,
                 Some("--dock-review") => 1628.,
                 _ => 920.,
             };

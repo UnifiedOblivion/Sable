@@ -140,7 +140,7 @@ impl App {
         } else if self.pin_app(&id, usize::MAX) {
             self.bar.status = "Pinned to Dock".into()
         } else {
-            self.bar.status = format!("Dock full · {} items", storage::MAX_PINS);
+            self.bar.status = format!("Dock full ({} items)", storage::MAX_PINS);
             return;
         }
         self.pin_changed()
@@ -324,7 +324,7 @@ impl App {
             self.pin_changed();
             self.bar.status = "Added to Dock".into()
         } else {
-            self.bar.status = format!("Dock full · {} items", storage::MAX_PINS)
+            self.bar.status = format!("Dock full ({} items)", storage::MAX_PINS)
         }
     }
     fn invoke(&mut self, action: Action) -> Result<()> {

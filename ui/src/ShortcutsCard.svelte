@@ -81,7 +81,7 @@
 {#if mode === 'all'}
   <h2>
     Keyboard Shortcuts
-    <span class="sub">Click any shortcut to rebind · modifier chords supported.</span>
+    <span class="sub">Click to rebind a shortcut. You can combine modifier keys.</span>
     {#if onreset}
       <button class="add" disabled={!writable || !!activeRecording || !isCustom} onclick={onreset}>
         Reset defaults
@@ -89,7 +89,7 @@
     {/if}
   </h2>
 {:else}
-  <h2>Shortcuts<span>Hold ≥ 280 ms for push-to-talk, or tap for hands-free · click to rebind.</span></h2>
+  <h2>Shortcuts<span>Hold for at least 280 ms to talk or tap for hands-free. Click to rebind.</span></h2>
 {/if}
 
 <section id={sectionId} class:found={isFound}>

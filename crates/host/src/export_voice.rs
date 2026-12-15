@@ -43,18 +43,9 @@ fn demo(c: &render::Canvas, p: Palette, light: bool, col: usize) {
     let mut island = Island {
         state: State::Active,
         mood: avatar::Mood::Listening,
-        engine_label: if col == 0 {
-            "Local · Whisper"
-        } else {
-            "Cloud"
-        },
+        engine_label: if col == 0 { "Whisper" } else { "Cloud" },
         live_preview: Some(island::LivePreview {
-            label: if ask {
-                "Voice Ask · Web"
-            } else {
-                "Live dictation"
-            }
-            .into(),
+            label: if ask { "Web Ask" } else { "Live dictation" }.into(),
             style: "Clean".into(),
             text: frame.committed,
             interim: frame.tentative,
@@ -78,6 +69,8 @@ fn demo(c: &render::Canvas, p: Palette, light: bool, col: usize) {
     c.local(20. + 540. * col as f32, 57., 1., || island.draw(c, p));
 }
 
+const ROW_HEIGHT: f32 = 283.;
+
 fn row(c: &render::Canvas, light: bool) {
     let material = if light {
         Material::LightLiquidGlass
@@ -96,15 +89,23 @@ fn row(c: &render::Canvas, light: bool) {
     } else {
         (0x191d32, 0x0d0b17)
     };
-    c.linear(0., 0., 1080., 253., 0., false, &[(0., a, 1.), (1., b, 1.)]);
+    c.linear(
+        0.,
+        0.,
+        1080.,
+        ROW_HEIGHT,
+        0.,
+        false,
+        &[(0., a, 1.), (1., b, 1.)],
+    );
     c.glow(890., 138., 430., 210., 0x8969f5, 0.13);
     let (title, caption) = if light {
         (
             "Light Liquid Glass",
-            "Local dictation   /   Voice Ask · Full Snippet",
+            "Local dictation and Web Ask with full context",
         )
     } else {
-        ("Pitch Obsidian", "Local dictation   /   Cloud · Protected")
+        ("Pitch Obsidian", "Local and protected cloud dictation")
     };
     c.text(title, 34., 26., 310., 15., 1, p.ink());
     c.text_right(caption, 535., 26., 510., 12., 1, p.ink());
@@ -119,9 +120,9 @@ pub fn run(dir: &Path) -> AnyResult<()> {
     }
     fs::create_dir_all(dir)?;
     let mut app = App::new(false)?;
-    let image = app.renderer.snapshot(1080., 506., 2., |c| {
+    let image = app.renderer.snapshot(1080., ROW_HEIGHT * 2., 2., |c| {
         row(c, false);
-        c.local(0., 253., 1., || row(c, true));
+        c.local(0., ROW_HEIGHT, 1., || row(c, true));
     })?;
     fs::write(
         dir.join("live-dictation-choreography-2x.png"),

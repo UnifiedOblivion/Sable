@@ -419,7 +419,7 @@ impl Tray {
             for (d, s) in data
                 .szTip
                 .iter_mut()
-                .zip(format!("Sable  ·  {name}").encode_utf16())
+                .zip(format!("Sable\n{name}").encode_utf16())
             {
                 *d = s
             }
@@ -433,7 +433,7 @@ impl Tray {
             .data
             .szTip
             .iter_mut()
-            .zip(format!("Sable  ·  {name}").encode_utf16())
+            .zip(format!("Sable\n{name}").encode_utf16())
         {
             *d = s;
         }
@@ -457,15 +457,15 @@ impl Tray {
                 "Pure Obsidian",
                 "Graphite",
                 "Liquid Glass",
-                "Island · Rest",
-                "Island · Glance",
-                "Island · Active",
-                "Island · Expanded",
+                "Resting Notch",
+                "Notch glance",
+                "Active Notch",
+                "Expanded Notch",
                 "Pitch Obsidian",
                 "Exit",
                 "Settings",
-                "Companion · Ready",
-                "Companion · Thinking",
+                "Ready companion",
+                "Thinking companion",
             ]
             .iter()
             .enumerate()

@@ -472,7 +472,7 @@ pub fn monitors() -> Vec<MonitorInfo> {
         }
         let mut detail = format!("{} × {}", r.right - r.left, r.bottom - r.top);
         if hz > 1. {
-            detail.push_str(&format!(" · {:.0} Hz", hz))
+            detail.push_str(&format!(" at {:.0} Hz", hz))
         }
         out.push(MonitorInfo {
             name: monitor_name(&friendly, &description, index, primary),

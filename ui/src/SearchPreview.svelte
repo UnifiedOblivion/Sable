@@ -16,9 +16,10 @@
   } = $props()
   const searching = $derived(scene === 'Searching')
   const compact = $derived(prefs.launcher_density === 'Compact')
-  const rows = $derived<Pin[]>([...pins.slice(0, 1), { id: 'clip', name: 'Clip' }, ...(compact ? [{ id:'voiceweb', name:'Voice Ask · Web' }] : [])])
+  const rows = $derived<Pin[]>([...pins.slice(0, 1), { id: 'clip', name: 'Clip' }, ...(compact ? [{ id:'voiceweb', name:'Web Ask' }] : [])])
   const live = $derived(!prefs.reduced_motion && prefs.icon_micro_animations)
   const hot = $derived(scene === 'Hover' && rows.length > 1 ? 1 : 0)
+  const detail = $derived(rows[hot])
   const outline = `M16 0h${W - 32}a16 16 0 0 1 16 16v${H - 32}a16 16 0 0 1-16 16h${-(W - 32)}a16 16 0 0 1-16-16v${-(H - 32)}a16 16 0 0 1 16-16Z`
 </script>
 
@@ -43,10 +44,11 @@
         </div>
       {:else}<div class="hit"><span class="blank"><Icon name="app" size={13}/></span><b>Pin an app to the Dock to see it here</b></div>{/each}
     </div>
-    {#if pane && rows[hot]}
+    {#if pane && detail}
       <div class="detail">
-        {#if rows[hot].id === 'clip'}<Optic name="film" size={42}/>{:else if icons[rows[hot].id]}<img src={icons[rows[hot].id]} alt=""/>{/if}
-        <b>{rows[hot].name}</b><span>{rows[hot].id === 'clip' ? 'File Shelf' : rows[hot].windows ? 'Running now' : 'Application'}</span>
+        {#if detail.id === 'clip'}<Optic name="film" size={42}/>{:else if detail.id === 'voiceweb'}<Optic name="web" size={42}/>{:else if icons[detail.id]}<img src={icons[detail.id]} alt=""/>{/if}
+        <b>{detail.name}</b>
+        <span>{detail.id === 'clip' ? 'File Shelf' : detail.id === 'voiceweb' ? 'Assistant' : detail.windows ? detail.windows + (detail.windows === 1 ? ' window open' : ' windows open') : 'Application'}</span>
       </div>
     {/if}
   </div>

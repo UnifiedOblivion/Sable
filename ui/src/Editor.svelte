@@ -272,7 +272,7 @@
     if (tool === 'crop') {
       if (cropDraft && cropDraft.w >= 16 && cropDraft.h >= 16) {
         crop = cropDraft
-        status = `Crop set · ${Math.round(crop.w)} × ${Math.round(crop.h)}`
+        status = `Crop set to ${Math.round(crop.w)} × ${Math.round(crop.h)} px`
       }
       cropDraft = null
       return

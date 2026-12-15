@@ -47,7 +47,11 @@
       <button type="button" aria-pressed={lit[i]} disabled={mode !== 'Pick'} title={d.name}
         style:left="{d.x * 100}%" style:top="{d.y * 100}%" style:width="{d.w * 100}%" style:height="{d.h * 100}%"
         onclick={() => onchange({ Monitor: { key: d.key } })}>
-        <span><b>{d.name}</b>{#if d.primary || d.active}<small>{[d.primary && 'Main', d.active && 'Focused'].filter(Boolean).join(' · ')}</small>{/if}</span>
+        <span><b>{d.name}</b>
+          {#if d.primary || d.active}
+            <small>{#if d.primary}<em>Main</em>{/if}{#if d.active}<em>Focused</em>{/if}</small>
+          {/if}
+        </span>
       </button>
     {/each}
   </div>
@@ -64,7 +68,8 @@
     color:var(--text-3);background:linear-gradient(#17171b,#101013);border:1px solid var(--border-control);border-top-color:var(--border-strong);
     transition:border-color 180ms,background-color 180ms,color 180ms,transform 220ms var(--ease-out)}
   b {max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:560 11px/13px var(--face-ui);letter-spacing:.01em}
-  .map small {margin:0;font-size:10px;line-height:12px;color:var(--text-3);white-space:nowrap}
+  .map small {display:flex;flex-wrap:wrap;justify-content:center;gap:2px 4px;margin:0;font-size:10px;line-height:12px;color:var(--text-3)}
+  .map em {font-style:normal;padding:0 3px;background:color-mix(in srgb,currentColor 8%,transparent);border-radius:3px}
   [aria-pressed=true] span {color:var(--text);border-color:color-mix(in srgb,var(--live) 72%,transparent);
     background:linear-gradient(var(--wash),transparent),linear-gradient(#1b1b21,#121216)}
   [aria-pressed=true] small {color:var(--live-2)}

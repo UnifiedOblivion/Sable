@@ -517,7 +517,7 @@ pub(super) fn items_showcase(app: &mut App, out: &Path, bg: &Image) -> AnyResult
             (60., 96.),
         ),
         (
-            "Add Shortcut  ·  ticked when on the Dock",
+            "Add Shortcut shows a check for Dock items",
             menu::shortcut_items(pinned),
             Some(8),
             (384., 96.),
@@ -529,13 +529,13 @@ pub(super) fn items_showcase(app: &mut App, out: &Path, bg: &Image) -> AnyResult
             (708., 96.),
         ),
         (
-            "Recycle Bin  ·  24 items",
+            "Recycle Bin (24 items)",
             menu::shortcut_menu("Recycle Bin", Some(true), true),
             Some(1),
             (60., 500.),
         ),
         (
-            "Empty  ·  asks first, allowed drives only",
+            "Confirm before emptying allowed drives",
             menu::confirm_empty_items(&app.items.bin.count()),
             Some(1),
             (384., 500.),
@@ -582,7 +582,7 @@ pub(super) fn items_showcase(app: &mut App, out: &Path, bg: &Image) -> AnyResult
             c.image(bg, 0., 0., w, h * 1.05);
             c.fill(0., 0., w, h, 0., 0x050506, 0.5);
             c.text(
-                "Dock items  ·  apps, divider, Windows shortcuts, spacer, Volume, Mini Media, Storage & Network, clock",
+                "Dock with apps, divider, Windows shortcuts, spacer, Volume, Mini Media, Storage & Network and clock",
                 60.,
                 40.,
                 1400.,
@@ -595,8 +595,8 @@ pub(super) fn items_showcase(app: &mut App, out: &Path, bg: &Image) -> AnyResult
                 m.draw(c)
             }
             for (label, card) in [
-                ("Storage & Network  ·  read once on hover", &card),
-                ("This PC  ·  allowed drives on hover", &this_pc),
+                ("Storage & Network on hover", &card),
+                ("Allowed drives under This PC", &this_pc),
             ] {
                 c.text(label, card.x + 4., card.y - 16., 320., 12., 0, LIGHT);
                 card.draw(c, hue)
@@ -614,7 +614,7 @@ pub(super) fn items_showcase(app: &mut App, out: &Path, bg: &Image) -> AnyResult
                 shown.draw(c, app.palettes[DOCK], &app.clock)
             });
             c.text(
-                "Light Liquid Glass  ·  the same items in dark ink, the Volume widget under the pointer",
+                "Volume under the pointer in Light Liquid Glass",
                 dx + 300.,
                 pale_y + 44.,
                 700.,

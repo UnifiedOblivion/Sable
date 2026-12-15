@@ -368,7 +368,7 @@ pub(super) fn dictate_and_insert(app: &mut App) -> AnyResult<(Value, u64)> {
         &mut b_elev,
     );
     let elev_ok = out_elev == InsertOutcome::Copied(CopyReason::ElevatedApp)
-        && out_elev.notice() == "Copied · elevated app"
+        && out_elev.notice() == "Copied (elevated app)"
         && b_elev.ctrl_v_sent == 0
         && b_elev.clipboard == transcript_text;
 
@@ -381,7 +381,7 @@ pub(super) fn dictate_and_insert(app: &mut App) -> AnyResult<(Value, u64)> {
         &mut b_focus,
     );
     let focus_ok = out_focus == InsertOutcome::Copied(CopyReason::FocusChanged)
-        && out_focus.notice() == "Copied · focus changed"
+        && out_focus.notice() == "Copied (focus changed)"
         && b_focus.ctrl_v_sent == 0
         && b_focus.clipboard == transcript_text;
 
@@ -918,13 +918,13 @@ pub(super) fn stills_2b(
             backdrop(c, 1280., 940.);
             heading(
                 c,
-                "Real 28-Band FFT Visualizers  ·  Aurora, Halftone & Studio Bars",
+                "Aurora, Halftone and Studio Bars with 28-band FFT",
                 56.,
                 36.,
                 560.,
             );
             c.text(
-                "Aurora Silk  ·  harmonic voice FFT",
+                "Aurora Silk with voice harmonics",
                 56.,
                 78.,
                 500.,
@@ -935,7 +935,7 @@ pub(super) fn stills_2b(
             c.local(56., 96., 1.12, || aurora.draw(c, pitch));
 
             c.text(
-                "Halftone Matrix  ·  harmonic voice FFT",
+                "Halftone Matrix with voice harmonics",
                 56.,
                 214.,
                 500.,
@@ -946,7 +946,7 @@ pub(super) fn stills_2b(
             c.local(56., 232., 1.12, || halftone.draw(c, pitch));
 
             c.text(
-                "Studio Bars  ·  1 kHz pure tone (band 15 peak)",
+                "Studio Bars with a 1 kHz tone (band 15 peak)",
                 56.,
                 350.,
                 500.,
@@ -964,7 +964,7 @@ pub(super) fn stills_2b(
                 564.,
             );
             c.text(
-                "Searching web  ·  Globe active strictly during OpenRouter web call",
+                "Globe active during the OpenRouter web request",
                 660.,
                 78.,
                 560.,
@@ -975,7 +975,7 @@ pub(super) fn stills_2b(
             c.local(660., 96., 1.12, || globe.draw(c, pitch));
 
             c.text(
-                "Speaking  ·  Windows SpeechSynthesizer PCM FFT bands",
+                "Speech bands from Windows SpeechSynthesizer",
                 660.,
                 214.,
                 560.,
@@ -988,17 +988,11 @@ pub(super) fn stills_2b(
             heading(c, "Dock Voice Right-Click Menu", 660., 466., 564.);
             voice_menu.draw(c);
 
-            heading(
-                c,
-                "Gated Text Insertion  ·  Notch Glance Outcomes",
-                56.,
-                754.,
-                1168.,
-            );
+            heading(c, "Text insertion notices in the Notch", 56., 754., 1168.);
             for (i, text) in [
                 "Inserted",
-                "Copied · elevated app",
-                "Copied · focus changed",
+                "Copied (elevated app)",
+                "Copied (focus changed)",
             ]
             .into_iter()
             .enumerate()
@@ -1056,19 +1050,13 @@ pub(super) fn stills_2b(
             backdrop(c, 1080., 1150.);
             heading(
                 c,
-                "Search  ·  Voice Transcript artifact with Preview Pane (Open · Copy · Speak)",
+                "Voice transcript in Search with Open, Copy and Speak actions",
                 60.,
                 30.,
                 960.,
             );
             c.image(&bars[0], 40., 44., 1000., 524.);
-            heading(
-                c,
-                "Search  ·  Voice Ask + Web Search Note artifact with Preview Pane",
-                60.,
-                592.,
-                960.,
-            );
+            heading(c, "Web Ask note preview in Search", 60., 592., 960.);
             c.image(&bars[1], 40., 606., 1000., 524.);
         },
     )?;

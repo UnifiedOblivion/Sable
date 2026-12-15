@@ -626,7 +626,7 @@ fn run_pipeline(
                     wake,
                     VoiceEvent::LivePreview {
                         label: if web_search {
-                            "Voice Ask · Web".into()
+                            "Web Ask".into()
                         } else {
                             "Voice Ask".into()
                         },

@@ -1221,7 +1221,7 @@ impl Dock {
                     }
                     x += WEATHER_WIDTH;
                     if self.prefs.show_clock {
-                        c.dot(x + 2., y + 1., 1.25, DIM, 0.78)
+                        c.fill(c.snap(x + 2.), c.snap(y - 6.), c.px, 14., 0., WHITE, 0.18)
                     }
                 }
                 if self.prefs.show_clock {
