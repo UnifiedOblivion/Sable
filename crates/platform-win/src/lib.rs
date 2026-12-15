@@ -125,12 +125,36 @@ pub fn reduced_motion() -> bool {
         on == 0
     }
 }
+/// Remove every Windows 11 DWM frame, rounded-corner shell, outer border
+/// outline, shadow, and transition box from a custom-shaped floating surface
+/// so DWM never draws a visible rectangle around transparent HWND bounds.
+pub fn frameless(hwnd: HWND) {
+    unsafe {
+        let no_round = DWMWCP_DONOTROUND.0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const no_round).cast(),
+            4,
+        );
+        let no_border = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&raw const no_border).cast(), 4);
+        let no_nc = DWMNCRP_DISABLED.0;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, (&raw const no_nc).cast(), 4);
+        let no_anim = 1i32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&raw const no_anim).cast(),
+            4,
+        );
+    }
+}
 pub fn backdrop(hwnd: HWND, acrylic: bool, mica: bool) -> bool {
     unsafe {
         let set =
             |attr, n: i32| DwmSetWindowAttribute(hwnd, attr, (&raw const n).cast(), 4).is_ok();
         let dark = set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
-        let corners = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
         let mode = if !acrylic {
             DWMSBT_NONE
         } else if mica {
@@ -138,7 +162,16 @@ pub fn backdrop(hwnd: HWND, acrylic: bool, mica: bool) -> bool {
         } else {
             DWMSBT_TRANSIENTWINDOW
         };
-        set(DWMWA_SYSTEMBACKDROP_TYPE, mode.0) && dark && corners && acrylic
+        if !acrylic {
+            frameless(hwnd);
+            let _ = set(DWMWA_SYSTEMBACKDROP_TYPE, mode.0);
+            return false;
+        }
+        let nc = set(DWMWA_NCRENDERING_POLICY, DWMNCRP_USEWINDOWSTYLE.0);
+        let border = DWMWA_COLOR_DEFAULT;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&raw const border).cast(), 4);
+        let corners = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+        set(DWMWA_SYSTEMBACKDROP_TYPE, mode.0) && dark && nc && corners
     }
 }
 fn frequency() -> i64 {

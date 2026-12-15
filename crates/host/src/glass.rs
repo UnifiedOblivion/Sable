@@ -139,14 +139,8 @@ impl Glass {
             SetLayeredWindowAttributes(win.0, COLORREF(0), 255, LWA_ALPHA)?;
             let on = 1i32;
             DwmSetWindowAttribute(win.0, USE_HOST_BACKDROP, (&raw const on).cast(), 4)?;
-            // No system frame, shadow or rounded corner of its own.
-            let none = DWMWCP_DONOTROUND.0;
-            let _ = DwmSetWindowAttribute(
-                win.0,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&raw const none).cast(),
-                4,
-            );
+            // No system frame, border outline, shadow, or rounded corner of its own.
+            frameless(win.0);
             let target = self
                 .compositor
                 .cast::<ICompositorDesktopInterop>()?

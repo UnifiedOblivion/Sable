@@ -124,3 +124,23 @@ fn hook_cli_is_local_and_atomic() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn executable_uses_windows_gui_subsystem() {
+    let bytes = fs::read(env!("CARGO_BIN_EXE_sable")).unwrap();
+    assert_eq!(&bytes[0..2], b"MZ");
+    let pe_offset = u32::from_le_bytes(bytes[0x3C..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[pe_offset..pe_offset + 4], b"PE\0\0");
+    // Optional Header starts 24 bytes after PE signature; Subsystem is at +68.
+    let subsystem_offset = pe_offset + 24 + 68;
+    let subsystem = u16::from_le_bytes(
+        bytes[subsystem_offset..subsystem_offset + 2]
+            .try_into()
+            .unwrap(),
+    );
+    const IMAGE_SUBSYSTEM_WINDOWS_GUI: u16 = 2;
+    assert_eq!(
+        subsystem, IMAGE_SUBSYSTEM_WINDOWS_GUI,
+        "sable.exe must use the Windows GUI subsystem so launching it never opens a command prompt"
+    );
+}

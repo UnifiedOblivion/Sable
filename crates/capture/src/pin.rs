@@ -174,6 +174,7 @@ pub fn open(img: Image, at: Option<Rect>, source: Option<u64>, visible: bool) ->
             None,
         )
         .ok()?;
+        platform_win::frameless(hwnd);
         let mut pin = Pin {
             hwnd,
             source,

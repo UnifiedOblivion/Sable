@@ -47,6 +47,7 @@ fn panel(app: &App, bounds: RECT, draw: impl FnOnce(&Canvas)) -> AnyResult<(Wind
             Some(HINSTANCE(GetModuleHandleW(None)?.0)),
             None,
         )?);
+        frameless(win.0);
         let mut cache = None;
         app.renderer.frame(&mut cache, bounds, 1., draw)?;
         let cache = cache.unwrap();
@@ -122,6 +123,62 @@ fn sharpness(img: &Image, y: i32, x0: i32, x1: i32) -> f64 {
     }
     (x0..x1).map(|x| (luma(x + 1) - luma(x)).abs()).sum::<f64>() / (x1 - x0) as f64
 }
+/// Maximum RGB channel difference between two pixels in a BGRA image.
+fn px_diff(a: &[u8], b: &[u8]) -> u8 {
+    a[0].abs_diff(b[0])
+        .max(a[1].abs_diff(b[1]))
+        .max(a[2].abs_diff(b[2]))
+}
+/// Check that row `y` (the top edge of the Dock HWND) matches clean stripe row
+/// `ref_y` across the whole width — catching any Windows 11 DWM rounded corner
+/// clip or outer border outline drawn around the transparent Dock bounds.
+fn dock_top_edge_clean(img: &Image, ref_y: i32) -> (bool, u8) {
+    let w = img.width as usize;
+    let h = img.height as i32;
+    if w == 0 || ref_y < 0 || ref_y >= h {
+        return (false, 255);
+    }
+    let mut worst = 0u8;
+    for x in 0..w {
+        let top = x * 4;
+        let clean = (ref_y as usize * w + x) * 4;
+        worst = worst.max(px_diff(
+            &img.pixels[top..top + 4],
+            &img.pixels[clean..clean + 4],
+        ));
+    }
+    (worst <= 2, worst)
+}
+/// Check that the outer bottom, left, right, and top-corner edges of the resting
+/// Notch HWND match an interior backdrop pixel from the same capture — proving
+/// no Windows 11 DWM outline box, rounded corner clip, or shadow extends beyond
+/// the Notch silhouette (while remaining immune to Night Light / ICC profiles).
+fn notch_outer_edges_clean(img: &Image) -> (bool, u8) {
+    let w = img.width as usize;
+    let h = img.height as usize;
+    if w < 100 || h < 48 {
+        return (false, 255);
+    }
+    let ref_idx = ((h - 24) * w + w / 2) * 4;
+    let want = &img.pixels[ref_idx..ref_idx + 4];
+    let mut worst = 0u8;
+    for x in 0..w {
+        let bottom = ((h - 1) * w + x) * 4;
+        worst = worst.max(px_diff(&img.pixels[bottom..bottom + 4], want));
+    }
+    for x in (0..40).chain(w - 40..w) {
+        let top = x * 4;
+        worst = worst.max(px_diff(&img.pixels[top..top + 4], want));
+    }
+    for y in 0..h {
+        let left = (y * w) * 4;
+        let right = (y * w + (w - 1)) * 4;
+        worst = worst
+            .max(px_diff(&img.pixels[left..left + 4], want))
+            .max(px_diff(&img.pixels[right..right + 4], want));
+    }
+    (worst <= 2, worst)
+}
 /// Turn glass on for every surface, measure what it costs and what the
 /// compositor puts behind the Dock, then turn it off and measure again.
 pub(super) fn glass(app: &mut App, out: &Path) -> AnyResult<Value> {
@@ -140,8 +197,14 @@ pub(super) fn glass(app: &mut App, out: &Path) -> AnyResult<Value> {
             x += 8.
         }
     })?;
+    let nb = app.bounds(NOTCH);
+    let (nw, nh) = ((nb.right - nb.left) as f32, (nb.bottom - nb.top) as f32);
+    const NOTCH_BG: u32 = 0x18344c;
+    let (notch_bg, notch_pixels) = panel(app, nb, |c| {
+        c.fill(0., 0., nw, nh, 0., NOTCH_BG, 1.);
+    })?;
     unsafe {
-        // Under the Dock, so the glass plate lands between the two.
+        // Under the Dock and Notch, so each glass plate lands between the two.
         let _ = SetWindowPos(
             stripes.0,
             Some(app.win(DOCK)),
@@ -151,7 +214,20 @@ pub(super) fn glass(app: &mut App, out: &Path) -> AnyResult<Value> {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
+        let _ = SetWindowPos(
+            notch_bg.0,
+            Some(app.win(NOTCH)),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
     }
+    settle(0.1)?;
+    let (notch_solid_clean, notch_solid_diff) = grab(nb)
+        .as_ref()
+        .map_or((false, 255), notch_outer_edges_clean);
     app.bar.prefs.material = Material::LiquidGlass;
     app.bar.prefs.surface_overrides = false;
     app.layout()?;
@@ -162,6 +238,12 @@ pub(super) fn glass(app: &mut App, out: &Path) -> AnyResult<Value> {
     let s = app.scale(DOCK);
     let px = |v: f32| (v * s).round() as i32;
     let shot = grab(b);
+    let (dock_edge_clean, dock_edge_diff) = shot.as_ref().map_or((false, 255), |img| {
+        dock_top_edge_clean(img, px(l.top - 16.))
+    });
+    let (notch_glass_clean, notch_glass_diff) = grab(nb)
+        .as_ref()
+        .map_or((false, 255), notch_outer_edges_clean);
     let (inside, outside) = shot.as_ref().map_or((0., 0.), |img| {
         (
             // A band of the panel above the icons, and a band above the panel.
@@ -176,7 +258,7 @@ pub(super) fn glass(app: &mut App, out: &Path) -> AnyResult<Value> {
                 c.image(img, 0., 0., img.width as f32 / 2., img.height as f32 / 2.)
             })?
     }
-    drop((stripes, pixels));
+    drop((stripes, pixels, notch_bg, notch_pixels));
     app.bar.prefs = saved.clone();
     app.layout()?;
     let torn_down = app.glass.is_none();
@@ -203,6 +285,7 @@ pub(super) fn glass(app: &mut App, out: &Path) -> AnyResult<Value> {
         && off_again.user <= off.user
         && off_again.handles <= off.handles
         && plates_again == plates;
+    let frameless_clean = dock_edge_clean && notch_solid_clean && notch_glass_clean;
     Ok(json!({
         "strategy":"Windows.UI.Composition host backdrop, one click-through plate per glass surface",
         "available":available,"plates_while_on":plates,
@@ -217,8 +300,11 @@ pub(super) fn glass(app: &mut App, out: &Path) -> AnyResult<Value> {
         "torn_down":torn_down,
         "live_readback":{"captured":shot.is_some(),"edge_step_through_glass":inside,
             "edge_step_beside_glass":outside,"blurred":blurred,
+            "dock_top_edge_clean":dock_edge_clean,"dock_top_edge_max_diff":dock_edge_diff,
+            "notch_solid_edge_clean":notch_solid_clean,"notch_solid_edge_max_diff":notch_solid_diff,
+            "notch_glass_edge_clean":notch_glass_clean,"notch_glass_edge_max_diff":notch_glass_diff,
             "image":"phase1_liquid_glass_live.png"},
-        "capture_loops":0,"gate":status(available && plates>=2 && torn_down && leak_free && off.ws_mib<=45.),
+        "capture_loops":0,"gate":status(available && plates>=2 && torn_down && leak_free && frameless_clean && off.ws_mib<=45.),
         "blur_gate":status(blurred)
     }))
 }

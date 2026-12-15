@@ -256,7 +256,7 @@ pub fn window(focusable: bool) -> Result<Window> {
     } else {
         WS_EX_NOACTIVATE
     };
-    unsafe {
+    let win = unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST | flags,
             CLASS,
@@ -271,12 +271,14 @@ pub fn window(focusable: bool) -> Result<Window> {
             Some(h),
             None,
         )
-        .map(Window)
-    }
+        .map(Window)?
+    };
+    frameless(win.0);
+    Ok(win)
 }
 // Separate fixed-style target for the Phase 0 DirectComposition probe.
 pub fn gpu_probe() -> Result<Window> {
-    unsafe {
+    let win = unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE,
             CLASS,
@@ -291,8 +293,10 @@ pub fn gpu_probe() -> Result<Window> {
             Some(HINSTANCE(GetModuleHandleW(None)?.0)),
             None,
         )
-        .map(Window)
-    }
+        .map(Window)?
+    };
+    frameless(win.0);
+    Ok(win)
 }
 pub fn launch(path: &str, args: &str) -> bool {
     unsafe {

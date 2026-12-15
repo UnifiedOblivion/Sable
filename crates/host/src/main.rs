@@ -1,3 +1,5 @@
+#![windows_subsystem = "windows"]
+
 mod agents;
 mod cockpit;
 mod drop_target;
@@ -33,7 +35,7 @@ use windows::{
     core::Result,
     Win32::{
         Foundation::*,
-        System::{Com::*, Threading::*},
+        System::{Com::*, Console::*, Threading::*},
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
@@ -1386,6 +1388,28 @@ impl App {
         Ok(())
     }
 }
+/// Re-attach to an existing parent terminal only for interactive CLI flags
+/// (proofs, exports, usage) when stdout is not already redirected. Never
+/// allocates a console window and never runs for normal GUI startup or
+/// pipe-driven internal subcommands.
+fn attach_parent_console_if_cli() {
+    let Some(arg) = std::env::args_os().nth(1) else {
+        return;
+    };
+    if matches!(
+        arg.to_str(),
+        Some("--agent-hook" | "--settings-host" | "--editor-host" | "--record-host")
+    ) {
+        return;
+    }
+    unsafe {
+        let has_stdout = GetStdHandle(STD_OUTPUT_HANDLE)
+            .is_ok_and(|handle| !handle.is_invalid() && !handle.0.is_null());
+        if !has_stdout {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
 fn main() -> AnyResult<()> {
     if std::env::args_os()
         .nth(1)
@@ -1394,6 +1418,7 @@ fn main() -> AnyResult<()> {
         platform_win::agents::hooks::run(&std::env::args().nth(2).ok_or("Missing harness")?)?;
         return Ok(());
     }
+    attach_parent_console_if_cli();
     dpi_aware()?;
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? }
     let result = run();

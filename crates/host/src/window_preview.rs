@@ -584,7 +584,7 @@ fn window() -> Result<Window> {
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             ..Default::default()
         });
-        CreateWindowExW(
+        let win = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             w!("Sable.Preview"),
             w!("Sable Preview"),
@@ -598,7 +598,9 @@ fn window() -> Result<Window> {
             Some(instance),
             None,
         )
-        .map(Window)
+        .map(Window)?;
+        frameless(win.0);
+        Ok(win)
     }
 }
 fn thumbnail(dest: HWND, raw: usize) -> Option<(isize, (i32, i32))> {

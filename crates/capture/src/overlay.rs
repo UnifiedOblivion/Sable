@@ -1393,15 +1393,10 @@ unsafe fn build(
     )
     .map_err(|e| e.message())?;
     // Cloaked until the first frame is drawn, so it never flashes empty, and
-    // no opening animation: the frozen desktop must appear in place.
+    // no system border/frame or opening animation: the frozen desktop must appear in place.
+    platform_win::frameless(hwnd);
     let on: BOOL = true.into();
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &on as *const _ as _, 4);
-    let _ = DwmSetWindowAttribute(
-        hwnd,
-        DWMWA_TRANSITIONS_FORCEDISABLED,
-        &on as *const _ as _,
-        4,
-    );
     let surface = (|| -> windows::core::Result<_> {
         let swap = gpu.surface(hwnd, area.w() as u32, area.h() as u32)?;
         let bmp = match &source {
