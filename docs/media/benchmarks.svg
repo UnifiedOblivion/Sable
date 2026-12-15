@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 472" width="960" height="472" role="img" aria-labelledby="title desc">
   <title id="title">Sable Idle Memory and Process Footprint Comparison on Windows 11</title>
-  <desc id="desc">Horizontal bar chart comparing settled idle working set memory and background process counts on Windows 11 build 26300: Sable all-in-one shell uses 23 MiB across 1 process, MyDockFinder uses 196 MiB across 4 processes, Raycast for Windows 2.16 uses 963 MiB across 10 processes, and a typical 4-app stack uses over 1,300 MiB across 20 or more processes.</desc>
+  <desc id="desc">Horizontal bar chart comparing settled idle working set memory and background process counts on Windows 11 build 26300: Sable all-in-one shell uses 24 MiB across 1 process, MyDockFinder uses 196 MiB across 4 processes, Raycast for Windows 2.16 uses 963 MiB across 10 processes, and a typical 4-app stack uses over 1,300 MiB across 20 or more processes.</desc>
 
   <defs>
     <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
@@ -44,26 +44,26 @@
   <line x1="20" y1="1" x2="940" y2="1" stroke="url(#top-rim)" stroke-width="1"/>
 
   <!-- Header -->
-  <text x="32" y="34" class="sans" font-size="11" font-weight="600" letter-spacing="1.4" fill="#9482f2">IDLE FOOTPRINT BENCHMARK &#183; WINDOWS 11</text>
-  <text x="32" y="59" class="sans" font-size="19" font-weight="600" fill="#f4f4f6">One 3.4 MiB native shell vs. a multi-app desktop stack</text>
+  <text x="32" y="34" class="sans" font-size="11" font-weight="600" letter-spacing="1.4" fill="#9482f2">IDLE FOOTPRINT BENCHMARK  WINDOWS 11</text>
+  <text x="32" y="59" class="sans" font-size="19" font-weight="600" fill="#f4f4f6">One 4.25 MiB native shell vs. a multi-app desktop stack</text>
 
   <!-- Scale Pill -->
   <rect x="708" y="28" width="220" height="28" rx="14" fill="#14141b" stroke="#24242f" stroke-width="1"/>
-  <circle cx="724" cy="42" r="3.5" fill="#9482f2"/>
-  <text x="735" y="46" class="sans" font-size="11" fill="#a8a8ba">Lower is better &#183; Idle Working Set</text>
+  <rect x="721" y="39" width="6" height="6" rx="1.5" fill="#9482f2"/>
+  <text x="735" y="46" class="sans" font-size="11" fill="#a8a8ba">Lower is better (Idle Working Set)</text>
 
   <!-- KPI Stat Cards -->
   <!-- Card 1 -->
   <rect x="32" y="78" width="212" height="72" rx="10" fill="#141220" stroke="#312b52" stroke-width="1"/>
-  <text x="48" y="106" class="mono" font-size="22" font-weight="700" fill="#c3b9ff">23 MiB</text>
+  <text x="48" y="106" class="mono" font-size="22" font-weight="700" fill="#c3b9ff">24 MiB</text>
   <text x="48" y="124" class="sans" font-size="11.5" font-weight="600" fill="#e6e6ee">Settled Idle RAM</text>
-  <text x="48" y="139" class="sans" font-size="10.5" fill="#8d8ba6">1 process &#183; 0.0% idle CPU</text>
+  <text x="48" y="139" class="sans" font-size="10.5" fill="#8d8ba6">1 process, 0.0% idle CPU</text>
 
   <!-- Card 2 -->
   <rect x="260" y="78" width="212" height="72" rx="10" fill="#121218" stroke="#22222c" stroke-width="1"/>
-  <text x="276" y="106" class="mono" font-size="22" font-weight="700" fill="#f4f4f6">3.4 MiB</text>
+  <text x="276" y="106" class="mono" font-size="22" font-weight="700" fill="#f4f4f6">4.25 MiB</text>
   <text x="276" y="124" class="sans" font-size="11.5" font-weight="600" fill="#e6e6ee">Single Native Exe</text>
-  <text x="276" y="139" class="sans" font-size="10.5" fill="#868699">Rust &#183; Win32 &#183; Direct2D</text>
+  <text x="276" y="139" class="sans" font-size="10.5" fill="#868699">Rust, Win32, Direct2D (70 crates)</text>
 
   <!-- Card 3 -->
   <rect x="488" y="78" width="212" height="72" rx="10" fill="#121218" stroke="#22222c" stroke-width="1"/>
@@ -73,9 +73,9 @@
 
   <!-- Card 4 -->
   <rect x="716" y="78" width="212" height="72" rx="10" fill="#121218" stroke="#22222c" stroke-width="1"/>
-  <text x="732" y="106" class="mono" font-size="22" font-weight="700" fill="#c3b9ff">41&#215;</text>
+  <text x="732" y="106" class="mono" font-size="22" font-weight="700" fill="#c3b9ff">40&#215;</text>
   <text x="732" y="124" class="sans" font-size="11.5" font-weight="600" fill="#e6e6ee">Less RAM vs. Raycast</text>
-  <text x="732" y="139" class="sans" font-size="10.5" fill="#868699">&gt;55&#215; vs. typical 4-app stack</text>
+  <text x="732" y="139" class="sans" font-size="10.5" fill="#868699">&gt;50&#215; vs. typical 4-app stack</text>
 
   <!-- Section Divider -->
   <line x1="32" y1="168" x2="928" y2="168" stroke="#1e1e27" stroke-width="1"/>
@@ -91,12 +91,12 @@
   <line x1="505" y1="202" x2="505" y2="399" stroke="#1a1a23" stroke-width="1" stroke-dasharray="3 4"/>
   <line x1="620" y1="202" x2="620" y2="399" stroke="#1a1a23" stroke-width="1" stroke-dasharray="3 4"/>
 
-  <!-- Row 1: Sable (23 MiB -> 5.3 px, shown as 10 px crisp bar) -->
+  <!-- Row 1: Sable (24 MiB -> 5.5 px, shown as 10 px crisp bar) -->
   <rect x="24" y="204" width="912" height="46" rx="9" fill="url(#sable-row-bg)" stroke="#332c57" stroke-width="1"/>
   <text x="38" y="224" class="sans" font-size="13.5" font-weight="700" fill="#ffffff">Sable</text>
   <text x="38" y="240" class="sans" font-size="11" fill="#a69ec9">All-in-One Desktop Shell</text>
   <rect x="275" y="218" width="10" height="18" rx="4" fill="url(#sable-bar)"/>
-  <text x="295" y="232" class="mono" font-size="13" font-weight="700" fill="#c3b9ff">23 MiB</text>
+  <text x="295" y="232" class="mono" font-size="13" font-weight="700" fill="#c3b9ff">24 MiB</text>
   <rect x="356" y="217" width="84" height="20" rx="10" fill="#221d3b" stroke="#473b80" stroke-width="1"/>
   <text x="398" y="231" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#cfc7ff">1&#215; baseline</text>
   <text x="920" y="232" text-anchor="end" class="mono" font-size="12.5" font-weight="700" fill="#c3b9ff">1 process</text>
@@ -106,7 +106,7 @@
   <text x="38" y="290" class="sans" font-size="11" fill="#7c7c90">Dock only</text>
   <rect x="275" y="268" width="45" height="18" rx="4" fill="#3a3a46"/>
   <text x="330" y="282" class="mono" font-size="12.5" font-weight="600" fill="#d4d4df">196 MiB</text>
-  <text x="394" y="282" class="sans" font-size="11.5" fill="#8c8ca0">&#183;  8.5&#215; RAM</text>
+  <text x="398" y="282" class="sans" font-size="11.5" fill="#8c8ca0">8&#215; RAM</text>
   <text x="920" y="282" text-anchor="end" class="mono" font-size="12" fill="#9a9aad">4 processes</text>
 
   <!-- Row 3: Raycast for Windows 2.16 (963 MiB * 0.23 = 221 px) -->
@@ -114,7 +114,7 @@
   <text x="38" y="340" class="sans" font-size="11" fill="#7c7c90">Launcher only</text>
   <rect x="275" y="318" width="221" height="18" rx="4" fill="#3a3a46"/>
   <text x="506" y="332" class="mono" font-size="12.5" font-weight="600" fill="#d4d4df">963 MiB</text>
-  <text x="570" y="332" class="sans" font-size="11.5" fill="#8c8ca0">&#183;  41&#215; RAM</text>
+  <text x="574" y="332" class="sans" font-size="11.5" fill="#8c8ca0">40&#215; RAM</text>
   <text x="920" y="332" text-anchor="end" class="mono" font-size="12" fill="#9a9aad">10 processes</text>
 
   <!-- Row 4: Typical 4-App Stack (1300+ MiB * 0.23 = 299 px + 14 px fade = 313 px -> ends 588) -->
@@ -122,7 +122,7 @@
   <text x="38" y="390" class="sans" font-size="11" fill="#7c7c90">Raycast + MyDockFinder + voice + capture</text>
   <rect x="275" y="368" width="313" height="18" rx="4" fill="url(#stack-bar)"/>
   <text x="598" y="382" class="mono" font-size="12.5" font-weight="600" fill="#d4d4df">1,300+ MiB</text>
-  <text x="686" y="382" class="sans" font-size="11.5" fill="#8c8ca0">&#183;  &gt;55&#215; RAM</text>
+  <text x="690" y="382" class="sans" font-size="11.5" fill="#8c8ca0">&gt;50&#215; RAM</text>
   <text x="920" y="382" text-anchor="end" class="mono" font-size="12" fill="#9a9aad">20+ processes</text>
 
   <!-- X-axis Scale Labels -->
