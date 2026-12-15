@@ -76,6 +76,11 @@ pub struct AskReply {
 pub trait Transport: Send + Sync {
     fn transcribe(&self, req: &SttRequest<'_>) -> Result<String, VoiceError>;
     fn ask(&self, req: &AskRequest<'_>) -> Result<AskReply, VoiceError>;
+    fn complete(&self, _body: Value, _delta: &mut dyn FnMut(&str)) -> Result<Value, VoiceError> {
+        Err(VoiceError::Local(
+            "This voice server does not support tools".into(),
+        ))
+    }
     fn cleanup(&self, req: &CleanupRequest<'_>) -> Result<String, VoiceError> {
         Ok(cleanup::apply_local(req.raw, req.style))
     }
@@ -86,7 +91,7 @@ pub trait Transport: Send + Sync {
 pub struct WinHttpTransport;
 
 /// RAII wrapper for WinHTTP `HINTERNET` handles so every socket/session closes on drop.
-struct HInternet(*mut c_void);
+pub(crate) struct HInternet(pub(crate) *mut c_void);
 
 impl Drop for HInternet {
     fn drop(&mut self) {
@@ -330,6 +335,15 @@ fn post_json(path: &str, api_key: &str, body: &Value) -> Result<Value, VoiceErro
 }
 
 impl Transport for WinHttpTransport {
+    fn complete(&self, body: Value, delta: &mut dyn FnMut(&str)) -> Result<Value, VoiceError> {
+        let key = secrets::read_key().ok_or(VoiceError::NoKey)?;
+        stream_chat(
+            "https://openrouter.ai/api/v1/chat/completions",
+            Some(key.as_str()),
+            body,
+            delta,
+        )
+    }
     fn transcribe(&self, req: &SttRequest<'_>) -> Result<String, VoiceError> {
         let key = secrets::read_key().ok_or(VoiceError::NoKey)?;
         let body = build_stt_payload(req.model, req.wav);
@@ -690,7 +704,11 @@ pub fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-fn contextual(mut body: Value, screen: &crate::context::ScreenContext, style: bool) -> Value {
+pub(crate) fn contextual(
+    mut body: Value,
+    screen: &crate::context::ScreenContext,
+    style: bool,
+) -> Value {
     let context = screen.prompt();
     if !context.is_empty() {
         let system = body["messages"][0]["content"].as_str().unwrap_or_default();
@@ -823,6 +841,246 @@ pub(crate) fn transfer(
         }
     }
     Ok(())
+}
+
+/// Short-lived JSON/SSE request. No redirects, ambient proxy credentials,
+/// error bodies or header contents escape this boundary.
+pub(crate) fn stream_post(
+    url: &str,
+    headers: &str,
+    body: &Value,
+    mut consume: impl FnMut(&[u8]) -> Result<bool, String>,
+) -> Result<Option<String>, String> {
+    use windows::Win32::Networking::WinHttp::*;
+    let (tls, host, port, path) =
+        platform_win::preferences::connector_url(url).ok_or("Invalid endpoint")?;
+    if crate::simulated() && !(cfg!(test) && host == "127.0.0.1") {
+        return Err("Network disabled in fixtures".into());
+    }
+    let fail = |_: windows::core::Error| "Server connection failed".to_owned();
+    let bytes = serde_json::to_vec(body).map_err(|_| "Invalid request")?;
+    let n = u32::try_from(bytes.len()).map_err(|_| "Request too large")?;
+    unsafe {
+        let session = HInternet(WinHttpOpen(
+            w!("Sable/1"),
+            WINHTTP_ACCESS_TYPE_NO_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        ));
+        if session.0.is_null() {
+            return Err("Cannot open WinHTTP".into());
+        }
+        WinHttpSetTimeouts(session.0, 5000, 5000, 10000, 30000).map_err(fail)?;
+        let conn = HInternet(WinHttpConnect(session.0, &HSTRING::from(host), port, 0));
+        if conn.0.is_null() {
+            return Err("Cannot connect".into());
+        }
+        let req = HInternet(WinHttpOpenRequest(
+            conn.0,
+            w!("POST"),
+            &HSTRING::from(path),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            if tls {
+                WINHTTP_FLAG_SECURE
+            } else {
+                Default::default()
+            },
+        ));
+        if req.0.is_null() {
+            return Err("Cannot create request".into());
+        }
+        WinHttpSetOption(
+            Some(req.0),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
+        )
+        .map_err(fail)?;
+        let mut wide: Vec<u16> = headers.encode_utf16().collect();
+        let sent = WinHttpSendRequest(req.0, Some(&wide), Some(bytes.as_ptr().cast()), n, n, 0);
+        wide.fill(0);
+        sent.map_err(fail)?;
+        WinHttpReceiveResponse(req.0, std::ptr::null_mut()).map_err(fail)?;
+        let mut status = 0u32;
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&raw mut status).cast()),
+            &mut 4,
+            std::ptr::null_mut(),
+        )
+        .map_err(fail)?;
+        if !(200..300).contains(&status) {
+            return Err(format!("Server returned HTTP {status}"));
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = std::mem::size_of_val(&buf) as u32;
+        let session_id = if WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_CUSTOM,
+            w!("Mcp-Session-Id"),
+            Some(buf.as_mut_ptr().cast()),
+            &mut len,
+            std::ptr::null_mut(),
+        )
+        .is_ok()
+        {
+            let id = String::from_utf16_lossy(&buf[..len as usize / 2]);
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err("Invalid session ID".into());
+            }
+            Some(id)
+        } else {
+            None
+        };
+        if status != 202 && status != 204 {
+            let mut chunk = [0u8; 8192];
+            let mut total = 0;
+            let start = std::time::Instant::now();
+            loop {
+                let mut read = 0;
+                WinHttpReadData(
+                    req.0,
+                    chunk.as_mut_ptr().cast(),
+                    chunk.len() as u32,
+                    &mut read,
+                )
+                .map_err(fail)?;
+                if read == 0 {
+                    break;
+                }
+                total += read as usize;
+                if total > MAX_RESPONSE_BYTES || start.elapsed().as_secs() > 90 {
+                    return Err("Server response exceeded its limit".into());
+                }
+                if consume(&chunk[..read as usize])? {
+                    break;
+                }
+            }
+        }
+        Ok(session_id)
+    }
+}
+
+/// Keep incomplete UTF-8 and SSE lines between WinHTTP reads. An event ends
+/// on a blank line, even if the server keeps the connection open.
+#[derive(Default)]
+pub(crate) struct Events {
+    pending: Vec<u8>,
+    data: Vec<u8>,
+}
+impl Events {
+    pub(crate) fn feed(
+        &mut self,
+        chunk: &[u8],
+        mut on_data: impl FnMut(&[u8]) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        self.pending.extend_from_slice(chunk);
+        let mut consumed = 0;
+        for line in self.pending.split_inclusive(|b| *b == b'\n') {
+            let Some(content) = line.strip_suffix(b"\n") else {
+                break;
+            };
+            consumed += line.len();
+            let content = content.strip_suffix(b"\r").unwrap_or(content);
+            if content.is_empty() && !self.data.is_empty() {
+                if on_data(&self.data)? {
+                    return Ok(true);
+                }
+                self.data.clear();
+            } else if let Some(value) = content.strip_prefix(b"data:") {
+                if !self.data.is_empty() {
+                    self.data.push(b'\n')
+                }
+                self.data
+                    .extend_from_slice(value.strip_prefix(b" ").unwrap_or(value));
+            }
+        }
+        self.pending.drain(..consumed);
+        Ok(false)
+    }
+}
+
+pub(crate) fn stream_chat(
+    url: &str,
+    key: Option<&str>,
+    mut body: Value,
+    delta: &mut dyn FnMut(&str),
+) -> Result<Value, VoiceError> {
+    let mut headers =
+        "Content-Type: application/json\r\nAccept: text/event-stream, application/json\r\n"
+            .to_owned();
+    if let Some(key) = key {
+        if !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(VoiceError::Unauthorized);
+        }
+        headers.push_str(&format!(
+            "Authorization: Bearer {key}\r\nHTTP-Referer: {REFERER}\r\nX-Title: {TITLE}\r\n"
+        ))
+    }
+    body["stream"] = true.into();
+    let mut events = Events::default();
+    let mut plain = Vec::new();
+    let mut text = String::new();
+    let mut calls: Vec<Value> = Vec::new();
+    let mut annotations = Vec::new();
+    let mut finished = false;
+    stream_post(url, &headers, &body, |bytes| {
+        plain.extend_from_slice(bytes);
+        events.feed(bytes, |data| {
+            if data == b"[DONE]" {
+                return Ok(true);
+            }
+            let msg: Value = serde_json::from_slice(data).map_err(|_| "Invalid chat stream")?;
+            if msg.get("error").is_some() {
+                return Err("Voice server rejected the request".into());
+            }
+            let choice = &msg["choices"][0];
+            finished |= matches!(
+                choice["finish_reason"].as_str(),
+                Some("stop" | "tool_calls")
+            );
+            let d = &choice["delta"];
+            if let Some(part) = d["content"].as_str().filter(|s| !s.is_empty()) {
+                text.push_str(part);
+                delta(&text)
+            }
+            if let Some(a) = d["annotations"].as_array() {
+                annotations.extend(a.iter().cloned())
+            }
+            for piece in d["tool_calls"].as_array().into_iter().flatten() {
+                let index = piece["index"].as_u64().unwrap_or(0) as usize;
+                if index >= 8 || index > calls.len() {
+                    return Err("Too many tool calls".into());
+                }
+                if index == calls.len() {
+                    calls.push(
+                        json!({"id":"","type":"function","function":{"name":"","arguments":""}}),
+                    )
+                }
+                for path in ["/id", "/function/name", "/function/arguments"] {
+                    if let Some(s) = piece.pointer(path).and_then(Value::as_str) {
+                        let dest = calls[index].pointer_mut(path).unwrap();
+                        *dest = format!("{}{s}", dest.as_str().unwrap_or_default()).into();
+                    }
+                }
+            }
+            Ok(false)
+        })
+    })
+    .map_err(VoiceError::Local)?;
+    if let Ok(json) = serde_json::from_slice::<Value>(&plain) {
+        return Ok(json);
+    }
+    if !finished {
+        return Err(VoiceError::Local("Incomplete chat stream".into()));
+    }
+    Ok(
+        json!({"choices":[{"message":{"role":"assistant","content":text,"annotations":annotations,"tool_calls":calls}}]}),
+    )
 }
 
 fn local_request(

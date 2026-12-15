@@ -2,6 +2,7 @@
   /** One stroke weight and one 24 unit box for every glyph in Settings. */
   export const paths:Record<string,string> = {
     agents:'M5 4h14q3 0 3 3v10q0 3-3 3H5q-3 0-3-3V7q0-3 3-3ZM6 9l3 3-3 3m6 0h5',
+    connectors:'M14 6l4-4m0 8 4-4M11 5l8 8m-1-1-5 5a5 5 0 0 1-7-7l5-5M6 17l-4 4',
     search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
     appearance:'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Zm0 0v18m3-15v12m3-10v8',
     dock:'M3 5h18v14H3zM7 15h2m2 0h2m2 0h2',

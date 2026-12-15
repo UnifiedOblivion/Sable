@@ -111,6 +111,10 @@ fn decode_blob(blob: &[u8]) -> Option<String> {
 }
 
 fn read_target(target: &str) -> Option<SecretKey> {
+    read_bound(target, None)
+}
+
+fn read_bound(target: &str, endpoint: Option<&str>) -> Option<SecretKey> {
     let target_w = to_wide_null(target);
     let mut ptr: *mut CREDENTIALW = std::ptr::null_mut();
     unsafe {
@@ -129,7 +133,20 @@ fn read_target(target: &str) -> Option<SecretKey> {
         let extracted = if !cred.CredentialBlob.is_null() && cred.CredentialBlobSize > 0 {
             let slice =
                 std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize);
-            let out = decode_blob(slice).map(SecretKey);
+            let matches = endpoint.is_none_or(|url| {
+                !cred.UserName.is_null()
+                    && cred
+                        .UserName
+                        .as_wide()
+                        .iter()
+                        .copied()
+                        .eq(url.encode_utf16())
+            });
+            let out = if matches {
+                decode_blob(slice).map(SecretKey)
+            } else {
+                None
+            };
             // Scrub the system-allocated copy before freeing.
             let mut_slice = std::slice::from_raw_parts_mut(
                 cred.CredentialBlob,
@@ -239,6 +256,31 @@ pub fn has_key() -> bool {
     target_exists(SABLE_TARGET)
 }
 
+fn connector_target(id: &str) -> Result<String, String> {
+    if !platform_win::preferences::connector_id(id) {
+        return Err("Invalid connector ID".into());
+    }
+    Ok(format!("connector.{id}.Sable"))
+}
+
+// Bind the credential to the complete endpoint. An edited URL must never
+// receive another server's bearer token, even if it keeps the same ID.
+pub(crate) fn connector_token(id: &str, url: &str) -> Option<SecretKey> {
+    read_bound(&connector_target(id).ok()?, Some(url))
+}
+
+pub fn has_connector_token(id: &str, url: &str) -> bool {
+    connector_token(id, url).is_some()
+}
+
+pub(crate) fn save_connector_token(id: &str, url: &str, token: &str) -> Result<(), String> {
+    write_target_with_meta(&connector_target(id)?, url, "Sable MCP bearer token", token)
+}
+
+pub fn clear_connector_token(id: &str) -> Result<(), String> {
+    delete_target(&connector_target(id)?)
+}
+
 /// Store an OpenRouter key in Sable's Credential Manager entry.
 pub fn save_key(key: &str) -> Result<(), String> {
     write_target(SABLE_TARGET, key)
@@ -345,6 +387,26 @@ pub(crate) fn read_deepgram_key() -> Option<SecretKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_connector_token_is_bound_to_endpoint() {
+        let id = format!("test-{}", std::process::id());
+        let url = "https://example.invalid/mcp";
+        assert!(connector_target("../bad").is_err());
+        assert_eq!(
+            connector_target(&id).unwrap(),
+            format!("connector.{id}.Sable")
+        );
+        save_connector_token(&id, url, "ephemeral-fixture").unwrap();
+        assert!(has_connector_token(&id, url));
+        assert!(!has_connector_token(&id, "https://elsewhere.invalid"));
+        assert_eq!(
+            connector_token(&id, url).unwrap().as_str(),
+            "ephemeral-fixture"
+        );
+        clear_connector_token(&id).unwrap();
+        assert!(!has_connector_token(&id, url));
+    }
 
     #[test]
     fn target_names_and_safe_ipc_status() {

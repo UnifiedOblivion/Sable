@@ -21,6 +21,77 @@ unsafe impl GlobalAlloc for Counter {
 static ALLOCATOR: Counter = Counter;
 
 #[test]
+fn warmed_connector_frames_and_write_targets() {
+    let (r, bounds) = headless(1000, 532).unwrap();
+    let mut cache = None;
+    for material in [Material::PitchObsidian, Material::LightLiquidGlass] {
+        let p = Palette::of(
+            Look {
+                material,
+                ..Default::default()
+            },
+            false,
+        );
+        for write in [true, false] {
+            let mut island = Island {
+                state: State::Active,
+                connector: Some(if write {
+                    island::ConnectorCard::Write {
+                        brand: Brand::Slack,
+                        name: "Slack".into(),
+                        summary: "Send message to #sable-releases".into(),
+                    }
+                } else {
+                    island::ConnectorCard::Read(vec![
+                        (Brand::GitHub, "Reading GitHub".into()),
+                        (Brand::Context7, "Reading Context7".into()),
+                    ])
+                }),
+                live_preview: Some(LivePreview {
+                    text: "Sable release summary".into(),
+                    streaming: !write,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            island.update(1., true);
+            assert_eq!(
+                island.control(318., 224.),
+                write.then_some(Control::WriteDecision(false))
+            );
+            assert_eq!(
+                island.control(406., 224.),
+                write.then_some(Control::WriteDecision(true))
+            );
+            assert_eq!(island.control(363., 224.), None);
+            let mut draw = || {
+                island.update(1. / 60., false);
+                r.frame(&mut cache, bounds, 2., |c| {
+                    island.draw(c, p);
+                    for (i, preset) in ConnectorPreset::ALL
+                        .iter()
+                        .copied()
+                        .map(Some)
+                        .chain([None])
+                        .enumerate()
+                    {
+                        c.brand(preset.into(), i as f32 * 40., 0., 32.);
+                    }
+                })
+                .unwrap();
+            };
+            draw();
+            draw();
+            COUNT.set(0);
+            for _ in 0..60 {
+                draw()
+            }
+            assert_eq!(COUNT.get(), 0);
+        }
+    }
+}
+
+#[test]
 fn waiting_emphasis_stays_on_the_leading_edge() {
     let (renderer, _) = headless(1000, 512).unwrap();
     let mut notch = Island {

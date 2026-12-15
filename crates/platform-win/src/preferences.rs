@@ -12,6 +12,232 @@ macro_rules! choices {
 }
 choices!(AgentEarPriority: AttentionFirst, AlwaysShow, Off);
 choices!(AgentAttentionStyle: AccentRail, SoftTint, Quiet);
+choices!(ConnectorWriteSafety: ConfirmInNotch, ReadOnlyOnly);
+choices!(ConnectorAccess: DefaultPolicy, ReadOnly, ConfirmWrites, Disabled);
+choices!(ConnectorTransport: StreamableHttp, LocalStdio);
+choices!(ConnectorPreset: GitHub, Gmail, Context7, Slack, Discord, Linear, Notion, Calendar);
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectorToolSummary {
+    pub name: String,
+    pub description: String,
+    pub read_only: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectorConfig {
+    pub id: String,
+    pub name: String,
+    pub preset: Option<ConnectorPreset>,
+    pub enabled: bool,
+    pub transport: ConnectorTransport,
+    pub url: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub access: ConnectorAccess,
+    pub cached_tools: Vec<ConnectorToolSummary>,
+}
+
+#[derive(Serialize)]
+pub struct ConnectorInfo {
+    pub config: ConnectorConfig,
+    pub description: &'static str,
+    pub auth: &'static str,
+}
+
+impl ConnectorPreset {
+    pub fn info(self) -> ConnectorInfo {
+        use ConnectorPreset::*;
+        let google = "Google Workspace OAuth access token with the required scopes.";
+        let (name, url, description, auth) = match self {
+            GitHub => (
+                "GitHub",
+                "https://api.githubcopilot.com/mcp/",
+                "Check open pull requests and review comments.",
+                "GitHub personal access token with scoped repository access.",
+            ),
+            Gmail => (
+                "Gmail",
+                "https://gmailmcp.googleapis.com/mcp/v1",
+                "Find a message or prepare a reply.",
+                google,
+            ),
+            Context7 => (
+                "Context7",
+                "https://mcp.context7.com/mcp",
+                "Look up the current documentation for a library.",
+                "Use a Context7 API key for authenticated requests.",
+            ),
+            Slack => (
+                "Slack",
+                "https://mcp.slack.com/mcp",
+                "Read a channel or confirm a post.",
+                "OAuth access token from an approved Slack MCP client.",
+            ),
+            Discord => (
+                "Discord",
+                "",
+                "Read messages and confirm channel replies.",
+                "Supply your trusted Discord MCP bridge and its bearer token.",
+            ),
+            Linear => (
+                "Linear",
+                "https://mcp.linear.app/mcp",
+                "Find engineering issues or file a ticket.",
+                "Linear OAuth access token or personal API key.",
+            ),
+            Notion => (
+                "Notion",
+                "https://mcp.notion.com/mcp",
+                "Look up a decision in project docs or meeting notes.",
+                "Notion MCP OAuth access token, not an integration secret.",
+            ),
+            Calendar => (
+                "Google Calendar",
+                "https://calendarmcp.googleapis.com/mcp/v1",
+                "Check upcoming events and meeting times.",
+                google,
+            ),
+        };
+        ConnectorInfo {
+            config: ConnectorConfig {
+                id: format!("{self:?}").to_ascii_lowercase(),
+                name: name.into(),
+                url: url.into(),
+                preset: Some(self),
+                ..Default::default()
+            },
+            description,
+            auth,
+        }
+    }
+}
+
+pub fn connector_id(id: &str) -> bool {
+    (1..=48).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+/// No userinfo, query credentials, fragments, escapes or relative paths.
+pub fn connector_url(url: &str) -> Option<(bool, &str, u16, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let tls = match scheme {
+        "https" => true,
+        "http" => false,
+        _ => return None,
+    };
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) => (h, p.parse().ok()?),
+        Some(_) => return None,
+        None => (authority, if tls { 443 } else { 80 }),
+    };
+    (url.len() <= 512
+        && port != 0
+        && host.len() <= 253
+        && host.split('.').all(|s| {
+            (1..=63).contains(&s.len())
+                && !s.starts_with('-')
+                && !s.ends_with('-')
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && !path.contains("..")
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b)))
+    .then_some((tls, host, port, if path.is_empty() { "/" } else { path }))
+}
+
+/// Public connector metadata is serialized into settings and WebView snapshots.
+/// Refuse common credential encodings even outside the dedicated token field.
+fn public_metadata(value: &str) -> bool {
+    let s = value.to_ascii_lowercase();
+    ![
+        "github_pat_",
+        "ghp_",
+        "gho_",
+        "xoxb-",
+        "xoxp-",
+        "sk-or-",
+        "sk-proj-",
+        "bearer ",
+        "password=",
+        "secret=",
+        "token=",
+        "api_key=",
+        "api-key=",
+    ]
+    .iter()
+    .any(|pattern| s.contains(pattern))
+}
+
+impl ConnectorConfig {
+    pub fn valid(&self) -> bool {
+        let clean = |s: &str| {
+            public_metadata(s)
+                && !s.chars().any(char::is_control)
+                && !s.contains("..")
+                && !s.to_ascii_lowercase().contains("d:")
+        };
+        connector_id(&self.id)
+            && public_metadata(&self.id)
+            && self
+                .cached_tools
+                .iter()
+                .all(|tool| public_metadata(&tool.name) && public_metadata(&tool.description))
+            && !self.name.trim().is_empty()
+            && self.name.len() <= 64
+            && clean(&self.name)
+            && match self.preset {
+                Some(p) => {
+                    let base = p.info().config;
+                    self.id == base.id && self.name == base.name
+                }
+                None => !ConnectorPreset::ALL
+                    .iter()
+                    .any(|p| p.info().config.id == self.id),
+            }
+            && match self.transport {
+                ConnectorTransport::StreamableHttp => {
+                    connector_url(&self.url).is_some()
+                        && public_metadata(&self.url)
+                        && self.command.is_empty()
+                        && self.args.is_empty()
+                }
+                ConnectorTransport::LocalStdio => {
+                    self.url.is_empty()
+                        && clean(&self.command)
+                        && crate::files::allowed(std::path::Path::new(&self.command))
+                        && self.command.to_ascii_lowercase().ends_with(".exe")
+                        && self.args.len() <= 32
+                        && self.args.iter().all(|arg| {
+                            let lower = arg.to_ascii_lowercase();
+                            clean(arg)
+                                && arg.len() <= 512
+                                && !arg.contains(['@', '?'])
+                                && ![
+                                    "token",
+                                    "password",
+                                    "secret",
+                                    "bearer",
+                                    "api-key",
+                                    "api_key",
+                                    "apikey",
+                                    "authorization",
+                                    "--auth",
+                                    "--key",
+                                ]
+                                .iter()
+                                .any(|s| lower.contains(s))
+                        })
+                }
+            }
+    }
+}
 choices!(AgentHarness: Claude, Codex, OpenCode, Kiro, Cursor);
 choices!(AgentHost: T3Code, WindowsTerminal, Orca, DesktopApp);
 choices!(ClockFormat: Hour12, Hour24);
@@ -606,6 +832,10 @@ pub struct Preferences {
     pub agent_ear_priority: AgentEarPriority,
     #[serde(default)]
     pub agent_attention_style: AgentAttentionStyle,
+    #[serde(default)]
+    pub connector_write_safety: ConnectorWriteSafety,
+    #[serde(default)]
+    pub connectors: Vec<ConnectorConfig>,
     #[serde(default = "enabled")]
     pub dock_agent_badges: bool,
     #[serde(default)]
@@ -742,6 +972,8 @@ impl Default for Preferences {
             monitor_agents: true,
             agent_ear_priority: AgentEarPriority::AttentionFirst,
             agent_attention_style: AgentAttentionStyle::AccentRail,
+            connector_write_safety: ConnectorWriteSafety::default(),
+            connectors: Vec::new(),
             dock_agent_badges: true,
             agent_attention_chime: false,
             default_agent_harness: AgentHarness::Claude,
@@ -889,6 +1121,9 @@ impl Preferences {
         let mut state: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
         migrate(&mut state);
         let mut p: Self = serde_json::from_value(state).unwrap_or_default();
+        let mut ids = std::collections::HashSet::new();
+        p.connectors
+            .retain(|c| c.valid() && ids.insert(c.id.clone()));
         let unit = |v: f32, or: f32| if v.is_finite() { v.clamp(0., 1.) } else { or };
         let d = Look::default();
         p.glass_intensity = unit(p.glass_intensity, d.glass_intensity);
@@ -1094,6 +1329,17 @@ mod tests {
             monitor_agents: false,
             agent_ear_priority: AgentEarPriority::AlwaysShow,
             agent_attention_style: AgentAttentionStyle::Quiet,
+            connector_write_safety: ConnectorWriteSafety::ReadOnlyOnly,
+            connectors: vec![ConnectorConfig {
+                enabled: true,
+                access: ConnectorAccess::ConfirmWrites,
+                cached_tools: vec![ConnectorToolSummary {
+                    name: "get_issue".into(),
+                    description: "Find an issue".into(),
+                    read_only: true,
+                }],
+                ..ConnectorPreset::GitHub.info().config
+            }],
             dock_agent_badges: false,
             agent_attention_chime: true,
             default_agent_harness: AgentHarness::Codex,
@@ -1346,6 +1592,11 @@ mod tests {
         assert!(old.monitor_agents && old.dock_agent_badges && !old.agent_attention_chime);
         assert_eq!(old.agent_ear_priority, AgentEarPriority::AttentionFirst);
         assert_eq!(old.agent_attention_style, AgentAttentionStyle::AccentRail);
+        assert_eq!(
+            old.connector_write_safety,
+            ConnectorWriteSafety::ConfirmInNotch
+        );
+        assert!(old.connectors.is_empty());
         assert_eq!(old.default_agent_host, AgentHost::T3Code);
         assert_eq!(old.default_agent_harness, AgentHarness::Claude);
         assert_eq!(old.notch_trigger, NotchTrigger::default());

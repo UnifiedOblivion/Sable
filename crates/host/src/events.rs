@@ -579,6 +579,10 @@ impl App {
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         let key = VIRTUAL_KEY(v);
+        if key == VK_ESCAPE && self.write_reply.is_some() {
+            self.decide_write(false);
+            return Ok(());
+        }
         // Picking for the Dock: type, move, Enter to add, Esc to close.
         // Nothing opens, copies or takes an argument.
         if self.bar.pinning.is_some()
@@ -759,6 +763,7 @@ impl App {
                 a.page = (a.page + 1) % a.rows.len().div_ceil(3).max(1)
             }
             Control::Decision(at, yes) => self.agent_action(at, Some(yes)),
+            Control::WriteDecision(approve) => self.decide_write(approve),
             Control::FocusAgent(at) => self.agent_action(at, None),
             Control::Shelf => self.island_mut().tab = 1,
             Control::Item(i) => return self.shelf_menu(self.notch_at, i),
@@ -1421,6 +1426,9 @@ impl App {
                             if self.previews.owns(msg.hwnd) =>
                         {
                             self.preview_mouse(&msg)?
+                        }
+                        WM_HOTKEY if msg.wParam.0 == voice_host::WRITE_ESCAPE as usize => {
+                            self.decide_write(false)
                         }
                         WM_HOTKEY => {
                             let action =

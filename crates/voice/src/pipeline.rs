@@ -49,6 +49,8 @@ pub enum Phase {
 
 #[derive(Clone, Debug)]
 pub struct PipelineConfig {
+    pub connectors: Vec<platform_win::preferences::ConnectorConfig>,
+    pub write_safety: platform_win::preferences::ConnectorWriteSafety,
     pub screen: ScreenContext,
     pub local_ai: bool,
     pub animate_final: bool,
@@ -66,6 +68,8 @@ pub struct PipelineConfig {
 impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
+            connectors: Vec::new(),
+            write_safety: Default::default(),
             screen: ScreenContext::default(),
             local_ai: false,
             animate_final: false,
@@ -81,6 +85,18 @@ impl Default for PipelineConfig {
 
 #[derive(Debug, Clone)]
 pub enum VoiceEvent {
+    Lookup {
+        preset: Option<platform_win::preferences::ConnectorPreset>,
+        name: String,
+    },
+    ConfirmWrite {
+        preset: Option<platform_win::preferences::ConnectorPreset>,
+        name: String,
+        summary: String,
+        preview: String,
+        reply: mpsc::Sender<bool>,
+    },
+    ConnectorDone,
     Context(String),
     Hypothesis(String),
     Phase(Phase),
@@ -642,12 +658,21 @@ fn run_pipeline(
             if web_search {
                 emit(tx, wake, VoiceEvent::Phase(Phase::Searching));
             }
-            let reply_res = transport.ask(&AskRequest {
+            let request = AskRequest {
                 screen: &config.screen,
                 model: &config.ask_model,
                 prompt: &prompt,
                 web_search,
-            });
+            };
+            let reply_res = if config.connectors.iter().any(|c| {
+                c.enabled && c.access != platform_win::preferences::ConnectorAccess::Disabled
+            }) {
+                crate::connectors::ask(&config, &request, transport.as_ref(), &cancel, |ev| {
+                    emit(tx, wake, ev)
+                })
+            } else {
+                transport.ask(&request)
+            };
             // Immediately exit Searching as soon as the web call completes.
             if web_search && !cancel.load(Ordering::Acquire) {
                 emit(tx, wake, VoiceEvent::Phase(Phase::Thinking));

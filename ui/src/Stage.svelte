@@ -10,7 +10,8 @@
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
   import { brief, lookOf, sheet, tiles, notchScale, whisperAvailable, type Snapshot } from './shell'
 
-  let { agentPage = false, snapshot, icons, wallpaper, time, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, calm = false, onscene, onvoice }: {
+  let { connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, calm = false, onscene, onvoice }: {
+    connectorPage?: boolean
     agentPage?: boolean; snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string
     scene?: string; surface?: string; scrolled?: boolean; compact?: boolean; calm?: boolean; onscene?: (scene: string) => void
     onvoice?: (patch: Partial<Snapshot['preferences']>) => void
@@ -42,6 +43,7 @@
   // How large each surface is drawn, by what the switch has brought forward.
   const scale = $derived.by(() => {
     const fit = (k: number, w: number) => Math.min(k, (width - 24) / w)
+    if (connectorPage) return { dock: 0, notch: fit(small ? .48 : .89, NW), search: 0 }
     if (agentPage) return { dock: fit(small ? .42 : .68, DW), notch: fit(small ? .34 : .68, NW), search: 0 }
     if (surface === 'dock') return { dock: fit(small ? .72 : 1, DW), notch: 0, search: 0 }
     if (surface === 'notch') return { dock: 0, notch: fit((small ? .45 : .84) * notchScale[prefs.notch_scale], NW), search: 0 }
@@ -73,7 +75,9 @@
     </div>
   </div>
   <div class="tools">
-    {#if agentPage}
+    {#if connectorPage}
+      <Segmented label="Connector preview" value={scene} onchange={play} options={[{value:'Lookup',label:'Read lookup'},{value:'Write',label:'Confirm write'}]}/>
+    {:else if agentPage}
       <Segmented label="Agent preview" value={scene} onchange={play} options={[{value:'Agents',label:'Sessions'},{value:'Ears',label:'Side ears'}]}/>
     {:else}
     <Segmented label="Surface on stage" value={surface} onchange={v => surface = v}

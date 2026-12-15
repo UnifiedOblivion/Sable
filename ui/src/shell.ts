@@ -61,7 +61,17 @@ export type AgentTools = {
   draft: Harness | null
   watching: boolean
 }
+export type ConnectorConfig = {
+  id: string; name: string; preset: string | null; enabled: boolean
+  transport: 'StreamableHttp' | 'LocalStdio'
+  url: string; command: string; args: string[]
+  access: 'DefaultPolicy' | 'ReadOnly' | 'ConfirmWrites' | 'Disabled'
+  cached_tools: {name: string; description: string; read_only: boolean}[]
+}
+export type ConnectorJob = {id: string; message: string; error?: boolean; busy?: boolean}
 export type Prefs = {
+  connector_write_safety: 'ConfirmInNotch' | 'ReadOnlyOnly'
+  connectors: ConnectorConfig[]
   monitor_agents: boolean
   agent_ear_priority: 'AttentionFirst' | 'AlwaysShow' | 'Off'
   agent_attention_style: 'AccentRail' | 'SoftTint' | 'Quiet'
@@ -160,6 +170,8 @@ export type BuiltIn = { id: string; name: string; present: boolean }
 /** The items a small picture of the Dock draws: those with an icon of their own. */
 export const tiles = (pins: Pin[]) => pins.filter(p => p.kind !== 'Spacer' && p.kind !== 'Widget')
 export type Snapshot = {
+  catalog: {config: ConnectorConfig; description: string; auth: string}[]
+  has_token: Record<string, boolean>
   agents: AgentTools
   dock_shortcuts: BuiltIn[]; dock_widgets: BuiltIn[]; max_pins: number; displays: Display[]
   preferences: Prefs; folders: string[]; fixed_drives: string[]; roots: string[]; custom: string[]
@@ -170,6 +182,7 @@ export type Snapshot = {
 }
 export type Assets = { icons: Record<string, string>; wallpaper?: string | null }
 export type Incoming = {
+  connector_job?: ConnectorJob
   voice_job?: VoiceJob
   state?: Snapshot; assets?: Assets; meter?: number; hardware_result?: { ok: boolean }
   tab?: number; capture?: boolean; section?: string; exercise?: boolean; hotkey_capture?: HotkeyCapture

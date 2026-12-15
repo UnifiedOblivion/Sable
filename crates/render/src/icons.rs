@@ -501,8 +501,17 @@ pub(super) fn prewarm(renderer: &Renderer) -> Result<Vec<Cut>> {
         .collect()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Brand {
+    GitHub,
+    Gmail,
+    Context7,
+    Slack,
+    Discord,
+    Linear,
+    Notion,
+    Calendar,
+    CustomMcp,
     Claude,
     Codex,
     OpenCode,
@@ -519,6 +528,22 @@ impl From<AgentHarness> for Brand {
             AgentHarness::OpenCode => Self::OpenCode,
             AgentHarness::Kiro => Self::Kiro,
             AgentHarness::Cursor => Self::Cursor,
+        }
+    }
+}
+impl From<Option<platform_win::preferences::ConnectorPreset>> for Brand {
+    fn from(p: Option<platform_win::preferences::ConnectorPreset>) -> Self {
+        use platform_win::preferences::ConnectorPreset::*;
+        match p {
+            Some(GitHub) => Self::GitHub,
+            Some(Gmail) => Self::Gmail,
+            Some(Context7) => Self::Context7,
+            Some(Slack) => Self::Slack,
+            Some(Discord) => Self::Discord,
+            Some(Linear) => Self::Linear,
+            Some(Notion) => Self::Notion,
+            Some(Calendar) => Self::Calendar,
+            None => Self::CustomMcp,
         }
     }
 }
@@ -650,6 +675,15 @@ impl Canvas<'_> {
                 Brand::Cursor => LOGO_CURSOR,
                 Brand::T3Code => LOGO_T3CODE,
                 Brand::Orca => LOGO_ORCA,
+                Brand::GitHub => LOGO_GITHUB,
+                Brand::Gmail => LOGO_GMAIL,
+                Brand::Context7 => LOGO_CONTEXT7,
+                Brand::Slack => LOGO_SLACK,
+                Brand::Discord => LOGO_DISCORD,
+                Brand::Linear => LOGO_LINEAR,
+                Brand::Notion => LOGO_NOTION,
+                Brand::Calendar => LOGO_CALENDAR,
+                Brand::CustomMcp => LOGO_CUSTOMMCP,
             })
         })
     }

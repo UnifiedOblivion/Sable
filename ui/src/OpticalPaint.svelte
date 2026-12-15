@@ -2,6 +2,12 @@
 <!-- One gradient library for every Stage and Settings instance. -->
 <svg aria-hidden="true" width="0" height="0" style="position:absolute;overflow:hidden">
   <defs>
+    <linearGradient id="connector-face" x2=".22" y2="1">
+      <stop stop-color="#e7feff"/><stop offset=".3333" stop-color="white"/><stop offset=".6667" stop-color="#d6ceff"/><stop offset="1" stop-color="#9c86fc"/>
+    </linearGradient>
+    <linearGradient id="connector-plume" x2=".26" y2="1">
+      <stop stop-color="#fffdf7"/><stop offset=".25" stop-color="#e0d0ff"/><stop offset=".5" stop-color="#a38aff"/><stop offset=".75" stop-color="#5640b8"/><stop offset="1" stop-color="#191832"/>
+    </linearGradient>
     <linearGradient id="cut-gold_cut" x2=".4" y2="1"><stop offset="0" stop-color="#fffce2" stop-opacity="1"/><stop offset="0.25" stop-color="#ffdb88" stop-opacity="1"/><stop offset="0.5" stop-color="#ffad34" stop-opacity="1"/><stop offset="0.75" stop-color="#be5711" stop-opacity="1"/><stop offset="1" stop-color="#ffbb4a" stop-opacity="1"/></linearGradient>
     <radialGradient id="cut-amber_cut" cx="0.33" cy="0.05" r="1"><stop offset="0" stop-color="#cd7213" stop-opacity="1"/><stop offset="0.3333333333333333" stop-color="#763600" stop-opacity="1"/><stop offset="0.6666666666666666" stop-color="#3f1b06" stop-opacity="1"/><stop offset="1" stop-color="#1b0d03" stop-opacity="1"/></radialGradient>
     <linearGradient id="cut-jade_cut" x2=".4" y2="1"><stop offset="0" stop-color="#e0fff7" stop-opacity="1"/><stop offset="0.25" stop-color="#69fbcc" stop-opacity="1"/><stop offset="0.5" stop-color="#16c491" stop-opacity="1"/><stop offset="0.75" stop-color="#076551" stop-opacity="1"/><stop offset="1" stop-color="#5bf1bb" stop-opacity="1"/></linearGradient>

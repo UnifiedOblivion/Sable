@@ -28,7 +28,7 @@
   let hoverTimer: ReturnType<typeof setTimeout>
   const live = $derived(visible && prefs.icon_micro_animations && !calm)
   const phase = $derived(mood === 'Agents' ? 'Expanded' : mood === 'Ears' ? 'Rest' : opened && mood === 'Rest' ? 'Expanded' : mood === 'Rest' || mood === 'Glance' || mood === 'Expanded' ? mood : 'Active')
-  const label = $derived(({ Listening: 'Listening', Thinking: 'Thinking', Speaking: 'Speaking', 'Searching Web': 'Searching web' } as Record<string, string>)[mood] ?? '')
+  const label = $derived(({ Lookup: 'Thinking', Write: 'Voice Ask', Listening: 'Listening', Thinking: 'Thinking', Speaking: 'Speaking', 'Searching Web': 'Searching web' } as Record<string, string>)[mood] ?? '')
   let over = $state(false)
   const agentEars = $derived(mood === 'Ears' && prefs.monitor_agents && prefs.agent_ear_priority !== 'Off')
   const ears = $derived(agentEars || (mood !== 'Ears' && prefs.now_playing_side_ears && phase === 'Rest'))
@@ -114,7 +114,27 @@
     {/if}
     <span class="ghost"><Icon name="close" size={16}/></span>
     <span class="accept">{#if mood === 'Recording'}<i class="stop"></i>{:else}<Icon name="check" size={18}/>{/if}</span>
-    {#if phase === 'Active' && mood !== 'Recording' && prefs.voice_live_preview}
+    {#if mood === 'Lookup'}
+      <div class="transcript connector">
+        <div class="headline"><Optic name="ask" size={24} active={live}/>Voice Ask</div>
+        <div class="sources" class:pulse={live}>
+          {#each ['GitHub','Context7'] as name}
+            <span><Optic {name} size={25}/>Reading {name}<Optic name="AgentWorking" size={17} active={live}/></span>
+          {/each}
+        </div>
+        <div class="excerpt">Sable has two open PRs, one for the Notch rim and one for Dock spacing. For rounded Direct2D strokes, set both end caps to round in the stroke style.</div>
+        <div class="meta"><Optic name="guard" size={18}/>Automatic read<time>Reading…</time></div>
+      </div>
+    {:else if mood === 'Write'}
+      <div class="transcript connector" data-attention={prefs.agent_attention_style}>
+        <div class="headline waiting"><Optic name="Slack" size={39}/>
+          <div>Confirm Write<small>Slack</small></div>
+          <strong><Optic name="AgentWaiting" size={23} active={live && prefs.agent_attention_style !== 'Quiet'}/>Awaiting approval</strong>
+        </div>
+        <div class="excerpt"><b>Send message to #sable-releases</b>Sable release summary<br/>The dictation strip now separates live text from the final transcript. Screen Context stays off until you enable it.</div>
+        <div class="meta">Only this message<span>Cancel</span><span class="approve"><Icon name="check" size={15}/>Approve</span></div>
+      </div>
+    {:else if phase === 'Active' && mood !== 'Recording' && prefs.voice_live_preview}
       <div class="transcript">
         <VoiceStrip {prefs} {fallback} {onchange} active={live}
           mode={mood === 'Searching Web' ? 'Web Ask' : mood === 'Thinking' ? 'Voice Ask' : mood === 'Speaking' ? 'Assistant reply' : 'Live dictation'}
@@ -247,6 +267,19 @@
   .stop {width:12px;height:12px;border-radius:2px;background:var(--paper)}
   .voice span {grid-column:1/-1;font-size:11px;color:var(--ink-2)}
   .transcript {position:absolute;top:71px;left:14px;width:472px;border-radius:14px;background:radial-gradient(290px 58px at 50% 0,rgb(var(--ink-rgb) / .06),transparent),var(--paper);box-shadow:inset 0 0 0 1px rgb(var(--ink-rgb) / .2)}
+  .connector {padding:12px 19px;display:grid;gap:8px;font-size:12.5px;line-height:16px}
+  .connector small {margin:1px 0 0;color:var(--ink-2)}
+  .headline,.headline strong,.sources,.sources span,.meta,.meta span {display:flex;align-items:center;gap:8px}
+  .headline {font-weight:600;font-size:15px;position:relative}
+  .headline strong {margin-left:auto;font-size:12px}
+  .sources span {border-radius:9px;padding:4px 7px 4px 4px;background:rgb(var(--ink-rgb)/.055);box-shadow:inset 0 0 0 1px rgb(var(--ink-rgb)/.13);font-weight:550}
+  .pulse {animation:lookup 1.6s ease-in-out infinite alternate}
+  @keyframes lookup {to {opacity:.76}}
+  .excerpt b {display:block;margin-bottom:5px;font-size:13px}
+  .meta {border-top:1px solid rgb(var(--ink-rgb)/.12);padding-top:7px;color:var(--ink-2);font-size:11.5px}
+  .meta time,.meta span:first-of-type {margin-left:auto}
+  .meta span {font-weight:550;background:rgb(var(--ink-rgb)/.08);border-radius:7px;padding:7px 16px;color:var(--ink)}
+  .meta .approve {background:color-mix(in srgb,var(--live) 28%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--live) 70%,transparent)}
   .commands,.grid {display:grid;gap:6px;height:112px;padding:5px 0 6px}
   .grid {grid-template-columns:repeat(4,1fr)}
   .commands div,.grid div {background:rgb(var(--ink-rgb) / .07);border-radius:7px;display:flex;gap:6px;align-items:center;padding:0 8px}

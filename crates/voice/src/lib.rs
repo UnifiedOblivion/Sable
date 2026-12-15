@@ -8,6 +8,7 @@
 
 pub mod bands;
 pub mod cleanup;
+pub mod connectors;
 pub mod context;
 pub mod live_stream;
 pub mod local;

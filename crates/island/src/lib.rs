@@ -1,5 +1,7 @@
 mod agents;
+mod connectors;
 pub use agents::Agents;
+pub use connectors::ConnectorCard;
 use render::avatar::Mood;
 use render::{Path::*, *};
 use std::f32::consts::TAU;
@@ -34,6 +36,7 @@ pub enum Control {
     Accept,
     VoiceEngine,
     VoiceStyle,
+    WriteDecision(bool),
     Media(usize),
     Scrub,
     Quick(usize),
@@ -206,6 +209,7 @@ pub fn wrap_preview(text: &str, max_chars: usize, max_lines: usize) -> Vec<Strin
 /// Shared by native WM_NCHITTEST and the island. Keep the text click-through.
 #[derive(Clone, Copy)]
 pub struct VoiceTargets {
+    write: bool,
     top: f32,
     left: f32,
     split: f32,
@@ -221,12 +225,14 @@ impl VoiceTargets {
         };
         Self {
             top: y - 12.,
+            write: false,
             left,
             split,
             right,
         }
     }
     const HUB: Self = Self {
+        write: false,
         top: 14.,
         left: 292.,
         split: 363.,
@@ -234,6 +240,16 @@ impl VoiceTargets {
     };
 
     pub fn control(self, x: f32, y: f32) -> Option<Control> {
+        if self.write {
+            if !(self.top..self.top + 30.).contains(&y) {
+                return None;
+            }
+            return match x {
+                284.0..358.0 => Some(Control::WriteDecision(false)),
+                368.0..467.0 => Some(Control::WriteDecision(true)),
+                _ => None,
+            };
+        }
         if !(self.top..self.top + 24.).contains(&y) || !(self.left..self.right).contains(&x) {
             return None;
         }
@@ -335,6 +351,7 @@ pub struct Island {
     pub recording_saving: bool,
     /// Pure-Direct2D live dictation preview card tucked below the Active Notch.
     pub live_preview: Option<LivePreview>,
+    pub connector: Option<ConnectorCard>,
     /// Smooth fade/slide reveal for `live_preview`.
     pub preview_reveal: Spring,
     /// The strip seating itself under the notch: 0 away, 1 in place, with
@@ -421,6 +438,7 @@ impl Default for Island {
             recording_saving: false,
             live_preview: None,
             preview_reveal: Spring::default(),
+            connector: None,
             preview_seat: Spring::default(),
             preview_height: Spring::new(strip_height(1)),
             preview_last: None,
@@ -815,19 +833,28 @@ impl Island {
                 self.preview_count = lp.count_label();
                 self.preview_lines = wrap_preview(
                     &lp.combined(),
-                    if self.engine_label.is_empty() {
+                    if self.connector.is_some() {
+                        62
+                    } else if self.engine_label.is_empty() {
                         STRIP_WRAP.0
                     } else {
                         56
                     },
-                    STRIP_WRAP.1,
+                    if self.connector.is_some() {
+                        3
+                    } else {
+                        STRIP_WRAP.1
+                    },
                 );
                 self.preview_last = Some(lp.clone())
             }
         }
         if self.preview_last.is_some() {
-            let tall =
-                strip_height(self.preview_lines.len()) + if self.fallback_hint { 18. } else { 0. };
+            let tall = if self.connector.is_some() {
+                180.
+            } else {
+                strip_height(self.preview_lines.len()) + if self.fallback_hint { 18. } else { 0. }
+            };
             self.edit_age = if reduce {
                 1.
             } else {
@@ -957,6 +984,18 @@ impl Island {
         }
     }
     pub fn voice_targets(&self) -> Option<VoiceTargets> {
+        if let Some(card) = &self.connector {
+            return (self.state == State::Active
+                && !self.recording
+                && self.preview_reveal.x > 0.95
+                && self.preview_height.x >= 168.
+                && matches!(card, ConnectorCard::Write { .. }))
+            .then_some(VoiceTargets {
+                write: true,
+                top: self.connector_top() + 138.,
+                ..VoiceTargets::HUB
+            });
+        }
         (self.state == State::Active
             && !self.recording
             && self.live_preview.is_some()
@@ -1126,7 +1165,11 @@ impl Island {
         }
         c.inked(p.light, || self.inside(c, &body, w, h, top));
         if self.preview_reveal.x > 0.005 {
-            self.draw_live_preview(c, p, top + h);
+            if let Some(card) = &self.connector {
+                self.draw_connector(c, p, card)
+            } else {
+                self.draw_live_preview(c, p, top + h);
+            }
         }
     }
     /// The mark follows the words on the strip, including during a mood change
@@ -1161,6 +1204,7 @@ impl Island {
             top,
             split,
             right,
+            ..
         } = rect;
         let (y, w) = (top + 12., right - left);
         let light = c.is_pale();

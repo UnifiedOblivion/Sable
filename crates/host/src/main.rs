@@ -266,6 +266,7 @@ struct App {
     voice_keys: [String; 2],
     /// Native WASAPI + WinHTTP + SpeechSynthesizer voice pipeline.
     voice_engine: voice::pipeline::Engine,
+    write_reply: Option<std::sync::mpsc::Sender<bool>>,
     /// Foreground window captured at voice key-down for gated text insertion.
     voice_target: Option<insert::WindowIdentity>,
     /// Active standard-hotkey hold-to-talk `(vk, down_at_sec)` polled ONLY while recording.
@@ -360,6 +361,7 @@ impl App {
             editor: Default::default(),
             voice_keys: Default::default(),
             voice_engine: voice_host::new_engine(),
+            write_reply: None,
             voice_target: None,
             voice_hold: None,
             voice_chord: voice_host::VoiceChord::None,
@@ -1404,6 +1406,12 @@ fn run() -> AnyResult<()> {
         .and_then(|s| s.into_string().ok())
         .as_deref()
     {
+        Some("--export-connectors-review") => {
+            let dir = std::env::args_os()
+                .nth(2)
+                .ok_or("Missing output directory")?;
+            return export_agents::connectors(&std::env::current_dir()?.join(dir));
+        }
         Some("--export-agents-review") => {
             let dir = std::env::args_os()
                 .nth(2)

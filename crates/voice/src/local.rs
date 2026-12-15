@@ -420,6 +420,31 @@ pub struct Local {
     pub stop: Arc<AtomicBool>,
 }
 impl Transport for Local {
+    fn complete(
+        &self,
+        mut body: serde_json::Value,
+        delta: &mut dyn FnMut(&str),
+    ) -> Result<serde_json::Value, VoiceError> {
+        let p = &self.prefs;
+        if p.local_llm_mode != LocalLlmMode::LocalServer
+            || platform_win::preferences::loopback(&p.local_llm_url).is_none()
+        {
+            return Err(VoiceError::Local(
+                "Enable a loopback Local Server for Ask".into(),
+            ));
+        }
+        body["model"] = p.local_llm_model.clone().into();
+        if let Some(map) = body.as_object_mut() {
+            map.remove("plugins");
+            map.remove("provider");
+        }
+        http::stream_chat(
+            &format!("{}/chat/completions", p.local_llm_url.trim_end_matches('/')),
+            None,
+            body,
+            delta,
+        )
+    }
     fn transcribe(&self, r: &SttRequest<'_>) -> Result<String, VoiceError> {
         let p = &self.prefs;
         let prompt = self.screen.vocabulary();

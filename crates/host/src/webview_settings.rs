@@ -48,6 +48,21 @@ enum Message {
     Hydrate,
     Ready,
     AgentRefresh,
+    ConnectorTest {
+        config: ConnectorConfig,
+        #[serde(skip_serializing)]
+        token: WriteOnlySecret,
+    },
+    ConnectorChanged {
+        config: ConnectorConfig,
+    },
+    ConnectorRemove {
+        id: String,
+    },
+    ConnectorPolicy {
+        id: String,
+        access: ConnectorAccess,
+    },
     AgentHooksEnable {
         harness: AgentHarness,
     },
@@ -154,7 +169,7 @@ fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     let mut v = serde_json::to_value(old).ok()?;
     let mut check_hotkeys = false;
     for (key, value) in patch.as_object()? {
-        if key == "excluded_dirs" || v.get(key).is_none() {
+        if matches!(key.as_str(), "excluded_dirs" | "connectors") || v.get(key).is_none() {
             return None;
         }
         if key == "hotkeys" {
@@ -452,6 +467,8 @@ impl App {
             "dock_shortcuts":shortcuts,"dock_widgets":widgets,"max_pins":storage::MAX_PINS,
             "displays":self.displays_json(),
             "weather":self.weather.reading.as_ref().map(|r|json!({"sky":r.sky,"c":r.c,"city":r.city})),
+            "catalog":ConnectorPreset::ALL.iter().map(|p|p.info()).collect::<Vec<_>>(),
+            "has_token":b.prefs.connectors.iter().map(|c|(&c.id,b.writable && voice::secrets::has_connector_token(&c.id,&c.url))).collect::<std::collections::BTreeMap<_,_>>(),
             "agents":{"tools":self.agents.inventory.tools,"notice":self.agents.notice,"draft":self.agents.draft,
                 "installed":self.agents.enabled,"watching":self.agents.watch.is_some()},
             "system_reduced":reduced_motion(),"clock":self.clock
@@ -534,7 +551,16 @@ impl App {
             || old.voice_live_preview != p.voice_live_preview
             || old.voice_stt_model != p.voice_stt_model;
         let style_changed = old.voice_cleanup_style != p.voice_cleanup_style;
+        let safety_changed = old.connector_write_safety != p.connector_write_safety;
         self.bar.prefs = p;
+        if safety_changed
+            && matches!(
+                self.voice_engine.mode(),
+                Some(voice::pipeline::Mode::Ask { .. })
+            )
+        {
+            self.cancel_voice()
+        }
         if restart {
             self.refresh_voice(privacy)
         } else if style_changed && self.voice_engine.is_recording() {
@@ -604,7 +630,7 @@ impl App {
                             eprintln!("WebView2 host exited with {status}")
                         }
                     }
-                    if self.ui.preview {
+                    if self.ui.preview && !self.voice_engine.is_active() {
                         // The page was previewing a state on the Notch.
                         for screen in &mut self.screens {
                             if let Some((surface, island)) = &mut screen.notch {
@@ -634,6 +660,48 @@ impl App {
                 }
                 AgentRefresh => {
                     self.agents.inventory = platform_win::agents::launch::Inventory::detect();
+                    self.ui.dirty = true;
+                }
+                ConnectorChanged { .. } | ConnectorRemove { .. } | ConnectorPolicy { .. }
+                    if self.bar.writable =>
+                {
+                    let items = &mut self.bar.prefs.connectors;
+                    match msg {
+                        ConnectorChanged { config }
+                            if config.valid() && !config.cached_tools.is_empty() =>
+                        {
+                            if let Some(old) = items.iter_mut().find(|c| c.id == config.id) {
+                                *old = config
+                            } else {
+                                items.push(config)
+                            }
+                        }
+                        ConnectorRemove { id } => {
+                            if !items.iter().any(|c| c.id == id) {
+                                continue;
+                            }
+                            if let Err(message) = voice::secrets::clear_connector_token(&id) {
+                                self.ui.send(json!({"connector_job":{"id":id,"error":true,"message":message}}));
+                                continue;
+                            }
+                            items.retain(|c| c.id != id)
+                        }
+                        ConnectorPolicy { id, access } => {
+                            let Some(c) = items.iter_mut().find(|c| c.id == id) else {
+                                continue;
+                            };
+                            c.access = access;
+                            c.enabled = access != ConnectorAccess::Disabled;
+                        }
+                        _ => continue,
+                    }
+                    if matches!(
+                        self.voice_engine.mode(),
+                        Some(voice::pipeline::Mode::Ask { .. })
+                    ) {
+                        self.cancel_voice()
+                    }
+                    self.bar.persist();
                     self.ui.dirty = true;
                 }
                 AgentHooksEnable { harness } => self.configure_hooks(harness, true),
@@ -773,6 +841,9 @@ impl App {
                     }
                 }
                 PreviewNotchState { state } => {
+                    if self.voice_engine.is_active() {
+                        continue;
+                    }
                     self.ui.preview = true;
                     let island = self.island_mut();
                     island.hover.target = None;
@@ -819,7 +890,8 @@ pub const DOCK_PAGE: usize = 1;
 pub const VOICE_PAGE: usize = 4;
 /// What the shell may send the page once it is on screen. Anything else
 /// from the shell is dropped here, outside a proof.
-const TO_PAGE: [&str; 7] = [
+const TO_PAGE: [&str; 8] = [
+    "connector_job",
     "voice_job",
     "state",
     "assets",
@@ -830,7 +902,7 @@ const TO_PAGE: [&str; 7] = [
 ];
 pub const AGENTS_PAGE: usize = 7;
 /// Settings pages in stable capture order.
-pub const PAGES: [&str; 8] = [
+pub const PAGES: [&str; 9] = [
     "appearance",
     "dock",
     "notch",
@@ -839,6 +911,7 @@ pub const PAGES: [&str; 8] = [
     "hardware",
     "visibility",
     "agents",
+    "connectors",
 ];
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if msg == WM_CLOSE {
@@ -928,6 +1001,7 @@ pub fn host() -> AnyResult<()> {
                 Some("--voice-cloud-review") => 1946.,
                 Some("--dock-review") => 1628.,
                 Some("--agents-review") => 1610.,
+                Some("--connectors-review") => 1490.,
                 _ => 920.,
             };
             monitor.rect(1040., height, 0.5)
@@ -1049,11 +1123,11 @@ pub fn host() -> AnyResult<()> {
                 if let Some(args) = args {
                     let mut data = PWSTR::null();
                     args.WebMessageAsJson(&mut data)?;
-                    let raw = wv::take_pwstr(data);
-                    if raw.contains("startup_error") {
-                        eprintln!("Settings startup: {raw}");
+                    let raw = WriteOnlySecret(wv::take_pwstr(data));
+                    if raw.0.contains("\"cmd\":\"startup_error\"") {
+                        eprintln!("Settings startup failed");
                     }
-                    if let Ok(msg) = serde_json::from_str::<Message>(&raw) {
+                    if let Ok(msg) = serde_json::from_str::<Message>(&raw.0) {
                         let _ = tx.send(msg);
                         PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0))?;
                     }
@@ -1064,6 +1138,7 @@ pub fn host() -> AnyResult<()> {
         )?;
         let (commands, incoming) = mpsc::channel();
         let jobs = commands.clone();
+        let mut discovery: Option<std::thread::JoinHandle<()>> = None;
         let mut job: Option<(
             std::sync::Arc<std::sync::atomic::AtomicBool>,
             std::thread::JoinHandle<()>,
@@ -1098,6 +1173,11 @@ pub fn host() -> AnyResult<()> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
             for data in incoming.try_iter() {
+                if data.get("connector_job").is_some() {
+                    if let Some(worker) = discovery.take() {
+                        let _ = worker.join();
+                    }
+                }
                 if data.get("voice_job").is_some_and(|j| j["done"] == true) {
                     if let Some((_, worker)) = job.take() {
                         let _ = worker.join();
@@ -1215,6 +1295,35 @@ pub fn host() -> AnyResult<()> {
                             emit(VoiceKeyChanged { ok, message });
                         });
                         job = Some((cancel, worker));
+                    }
+                    ConnectorTest { config, token } if proof.is_none() => {
+                        if discovery.is_some() {
+                            core.PostWebMessageAsJson(&HSTRING::from(json!({"connector_job":{"id":config.id,"error":true,"message":"Discovery already in progress"}}).to_string()))?;
+                            continue;
+                        }
+                        let queue = jobs.clone();
+                        discovery = Some(std::thread::spawn(move || {
+                            let id = config.id.clone();
+                            let payload = match voice::connectors::discover(config, token.0.trim())
+                            {
+                                Ok(config) => {
+                                    let reads =
+                                        config.cached_tools.iter().filter(|t| t.read_only).count();
+                                    let writes = config.cached_tools.len() - reads;
+                                    emit(ConnectorChanged { config });
+                                    let plural = |n| if n == 1 { "" } else { "s" };
+                                    json!({"id":id,"message":format!("{reads} read tool{}, {writes} write tool{}",plural(reads),plural(writes))})
+                                }
+                                Err(message) => json!({"id":id,"error":true,"message":message}),
+                            };
+                            let _ = queue.send(json!({"connector_job":payload}));
+                            let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
+                        }));
+                    }
+                    ConnectorRemove { .. } | ConnectorPolicy { .. }
+                        if proof.is_none() && discovery.is_none() =>
+                    {
+                        emit(event)
                     }
                     VoiceSaveKey { key } => {
                         if proof.is_none() {
@@ -1341,6 +1450,9 @@ pub fn host() -> AnyResult<()> {
                     _ => {}
                 }
             }
+        }
+        if let Some(worker) = discovery {
+            let _ = worker.join();
         }
         if let Some((cancel, worker)) = job {
             cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -1601,7 +1713,15 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Message>(bad).is_err(), "{bad}")
         }
-        assert_eq!(PAGES.len(), 8);
+        assert_eq!(PAGES.len(), 9);
+        assert_eq!(PAGES[8], "connectors");
+        assert!(patched(&d, json!({"connectors":[]})).is_none());
+        let test = Message::ConnectorTest {
+            config: ConnectorPreset::GitHub.info().config,
+            token: WriteOnlySecret("never-echo".into()),
+        };
+        assert!(!serde_json::to_string(&test).unwrap().contains("never-echo"));
+        assert!(!format!("{test:?}").contains("never-echo"));
         assert_eq!(PAGES[AGENTS_PAGE], "agents");
         assert_eq!(PAGES[VOICE_PAGE], "voice");
         assert_eq!(PAGES[cockpit::HARDWARE_PAGE], "hardware");

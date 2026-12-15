@@ -6,6 +6,7 @@ use super::*;
 use native::VOICE_EVENT;
 use std::sync::Arc;
 use voice::pipeline::{Engine, Mode, Phase, PipelineConfig, VoiceEvent};
+pub const WRITE_ESCAPE: i32 = 0x51b;
 
 /// Tracks an active modifier-only chord gesture (`Ctrl+Win`, `Ctrl+Win+Shift`, `RightCtrl`, ...)
 /// delivered by `WH_KEYBOARD_LL` so hold >= 280 ms finishes on release, tap < 280 ms stays
@@ -35,6 +36,8 @@ pub fn new_engine() -> Engine {
 impl App {
     pub fn voice_config(&self) -> PipelineConfig {
         PipelineConfig {
+            connectors: self.bar.prefs.connectors.clone(),
+            write_safety: self.bar.prefs.connector_write_safety,
             screen: Default::default(),
             local_ai: self.bar.prefs.voice_mode == VoiceMode::Local
                 && self.bar.prefs.local_llm_mode == LocalLlmMode::LocalServer,
@@ -95,6 +98,9 @@ impl App {
         {
             self.notice("Enable Local Server in Voice Settings for Ask");
             return;
+        }
+        if self.write_reply.is_some() {
+            self.cancel_voice();
         }
         self.voice_target = insert::WindowIdentity::capture();
         self.aim_notch();
@@ -224,11 +230,15 @@ impl App {
 
     /// Cancel active voice capture, request, or TTS playback and return Notch to Rest.
     pub fn cancel_voice(&mut self) {
+        let pending = self.write_reply.is_some();
         self.voice_hold = None;
         self.voice_chord = VoiceChord::None;
         self.voice_target = None;
         self.voice_engine.cancel();
         self.clear_active_voice_notch();
+        if pending {
+            self.notice("Write cancelled. Nothing was sent.")
+        }
         self.trim_at = Some(now() + 2.);
     }
 
@@ -239,6 +249,9 @@ impl App {
         if trimmed.is_empty() {
             self.notice("Nothing to speak");
             return;
+        }
+        if self.write_reply.is_some() {
+            self.cancel_voice();
         }
         self.aim_notch();
         self.voice_start = now();
@@ -252,13 +265,39 @@ impl App {
             .speak_text(trimmed.to_owned(), self.bar.writable);
     }
 
+    pub(crate) fn decide_write(&mut self, approve: bool) {
+        if let Some(reply) = self.write_reply.take() {
+            unsafe {
+                let _ = UnregisterHotKey(None, WRITE_ESCAPE);
+            }
+            let island = self.island_mut();
+            island.connector = None;
+            island.pressed = None;
+            island.live_preview = Some(island::LivePreview {
+                label: "Voice Ask".into(),
+                text: if approve {
+                    "Sending approved action…"
+                } else {
+                    "Write cancelled"
+                }
+                .into(),
+                streaming: approve,
+                ..Default::default()
+            });
+            self.mark_notches();
+            let _ = reply.send(approve);
+        }
+    }
+
     fn clear_active_voice_notch(&mut self) {
+        self.decide_write(false);
         self.reply_until = None;
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
                 island.spectrum = None;
                 island.energy = None;
                 island.live_preview = None;
+                island.connector = None;
                 if island.state == State::Active && !island.recording {
                     island.hover.target = None;
                     island.state = State::Rest;
@@ -274,6 +313,10 @@ impl App {
     /// Poll hold-to-talk key release (ONLY while recording with `voice_hold` set)
     /// and drain pipeline events into Notch state, Shelf store, and gated insert.
     pub fn voice_tick(&mut self, t: f64) {
+        // Another app can already own Escape. Poll only while approval is pending.
+        if self.write_reply.is_some() && unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0 {
+            self.decide_write(false);
+        }
         if self.reply_until.is_some_and(|until| t >= until) {
             self.reply_until = None;
             if self.listener().is_some_and(|s| {
@@ -306,6 +349,61 @@ impl App {
         let events = self.voice_engine.drain();
         for ev in events {
             match ev {
+                VoiceEvent::Lookup { preset, name } => {
+                    let island = self.island_mut();
+                    let mut sources = match island.connector.take() {
+                        Some(island::ConnectorCard::Read(s)) => s,
+                        _ => vec![],
+                    };
+                    let label = format!("Reading {name}");
+                    sources.retain(|(_, s)| s != &label);
+                    if sources.len() == 2 {
+                        sources.remove(0);
+                    }
+                    sources.push((preset.into(), label));
+                    island.connector = Some(island::ConnectorCard::Read(sources));
+                    island.live_preview = Some(island::LivePreview {
+                        label: "Voice Ask".into(),
+                        streaming: true,
+                        ..Default::default()
+                    });
+                    self.island_state(State::Active);
+                    self.mark_notches();
+                }
+                VoiceEvent::ConfirmWrite {
+                    preset,
+                    name,
+                    summary,
+                    preview,
+                    reply,
+                } => {
+                    self.decide_write(false);
+                    self.write_reply = Some(reply);
+                    unsafe {
+                        let _ =
+                            RegisterHotKey(None, WRITE_ESCAPE, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
+                    }
+                    let style = self.bar.prefs.agent_attention_style;
+                    let island = self.island_mut();
+                    island.agents.style = style;
+                    island.pressed = None;
+                    island.connector = Some(island::ConnectorCard::Write {
+                        brand: preset.into(),
+                        name,
+                        summary,
+                    });
+                    island.live_preview = Some(island::LivePreview {
+                        label: "Confirm Write".into(),
+                        text: preview,
+                        ..Default::default()
+                    });
+                    self.island_state(State::Active);
+                    self.mark_notches();
+                }
+                VoiceEvent::ConnectorDone => {
+                    self.island_mut().connector = None;
+                    self.mark_notches();
+                }
                 VoiceEvent::Phase(phase) => match phase {
                     Phase::Listening => {
                         self.reply_until = None;

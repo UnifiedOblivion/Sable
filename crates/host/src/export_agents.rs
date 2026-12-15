@@ -217,3 +217,108 @@ pub fn run(dir: &Path) -> AnyResult<()> {
     )?;
     Ok(())
 }
+
+/// Render the same cached plates and live Voice Ask cards the host uses.
+/// This scene has no credentials and never starts a connector.
+pub fn connectors(dir: &Path) -> AnyResult<()> {
+    if !files::allowed(dir) {
+        return Err("Unsafe review path".into());
+    }
+    fs::create_dir_all(dir)?;
+    let mut app = App::new(false)?;
+    let r = &app.renderer;
+    let plates = r.snapshot(1100., 456., 2., |c| {
+        for (row, light) in [false, true].into_iter().enumerate() {
+            c.local(0., 228. * row as f32, 1., || {
+                let p = sheet(light);
+                backdrop(c, 1100., 228., light);
+                c.surface(12., 12., 1076., 204., 16., p);
+                c.text(title(light), 34., 36., 300., 15., 1, p.ink());
+                for (i, preset) in ConnectorPreset::ALL
+                    .iter()
+                    .copied()
+                    .map(Some)
+                    .chain([None])
+                    .enumerate()
+                {
+                    let name = preset
+                        .map(|p| p.info().config.name)
+                        .unwrap_or_else(|| "Custom MCP".into());
+                    let x = 82. + i as f32 * 117.;
+                    for (size, y) in [(64., 57.), (32., 134.)] {
+                        c.brand(preset.into(), x - size / 2., y, size);
+                    }
+                    c.text_center(&name, x - 58., 190., 116., 12., 1, p.ink());
+                }
+            });
+        }
+    })?;
+    fs::write(
+        dir.join("connectors-plates-2x.png"),
+        encode_png(&plates).ok_or("PNG encoding failed")?,
+    )?;
+    let notch=r.snapshot(1080.,608.,2.,|c|{
+        for (col,light) in [false,true].into_iter().enumerate(){
+            c.local(540.*col as f32,0.,1.,||{
+                let p=sheet(light);
+                backdrop(c,540.,608.,light);
+                c.text(title(light),34.,26.,300.,15.,1,p.ink());
+                for write in [false,true]{
+                    let mut island=Island{
+                        state:State::Active,mood:avatar::Mood::Thinking,engine_label:"Cloud",
+                        hue:if light{0x5533ab}else{0xb59bff},avatar_hue:Some(VIOLET),
+                        connector:Some(if write{
+                            island::ConnectorCard::Write{brand:Brand::Slack,name:"Slack".into(),summary:"Send message to #sable-releases".into()}
+                        }else{
+                            island::ConnectorCard::Read(vec![(Brand::GitHub,"Reading GitHub".into()),(Brand::Context7,"Reading Context7".into())])
+                        }),
+                        live_preview:Some(island::LivePreview{label:"Voice Ask".into(),streaming:!write,text:if write{
+                            "Sable release summary\nThe dictation strip now separates live text from the final transcript. Screen Context stays off until you enable it."
+                        }else{"Sable has two open PRs, one for the Notch rim and one for Dock spacing. For rounded Direct2D strokes, set both end caps to round in the stroke style."}.into(),..Default::default()}),
+                        ..Default::default()
+                    };
+                    island.update(1.,true);
+                    c.local(20.,if write{330.}else{51.},1.,||island.draw(c,p));
+                }
+            });
+        }
+    })?;
+    fs::write(
+        dir.join("connectors-notch-2x.png"),
+        encode_png(&notch).ok_or("PNG encoding failed")?,
+    )?;
+    for preset in [
+        ConnectorPreset::GitHub,
+        ConnectorPreset::Context7,
+        ConnectorPreset::Slack,
+    ] {
+        app.bar.prefs.connectors.push(ConnectorConfig {
+            enabled: true,
+            access: if preset == ConnectorPreset::Context7 {
+                ConnectorAccess::ReadOnly
+            } else {
+                ConnectorAccess::DefaultPolicy
+            },
+            cached_tools: vec![
+                ConnectorToolSummary {
+                    read_only: true,
+                    ..Default::default()
+                },
+                ConnectorToolSummary::default(),
+            ],
+            ..preset.info().config
+        });
+    }
+    export_taskbar::capture_settings(
+        dir,
+        app.settings_state(),
+        json!({"assets":{"icons":{}}}),
+        "--connectors-review",
+        json!({"tab":8,"capture":true}),
+    )?;
+    fs::copy(
+        dir.join("phase15_settings_connectors.png"),
+        dir.join("settings-connectors-2x.png"),
+    )?;
+    Ok(())
+}
