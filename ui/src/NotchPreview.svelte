@@ -27,12 +27,13 @@
   let tab = $state('Controls')
   let hoverTimer: ReturnType<typeof setTimeout>
   const live = $derived(visible && prefs.icon_micro_animations && !calm)
-  const phase = $derived(opened && mood === 'Rest' ? 'Expanded' : mood === 'Rest' || mood === 'Glance' || mood === 'Expanded' ? mood : 'Active')
+  const phase = $derived(mood === 'Agents' ? 'Expanded' : mood === 'Ears' ? 'Rest' : opened && mood === 'Rest' ? 'Expanded' : mood === 'Rest' || mood === 'Glance' || mood === 'Expanded' ? mood : 'Active')
   const label = $derived(({ Listening: 'Listening', Thinking: 'Thinking', Speaking: 'Speaking', 'Searching Web': 'Searching web' } as Record<string, string>)[mood] ?? '')
   let over = $state(false)
-  const ears = $derived(prefs.now_playing_side_ears && phase === 'Rest')
+  const agentEars = $derived(mood === 'Ears' && prefs.monitor_agents && prefs.agent_ear_priority !== 'Off')
+  const ears = $derived(agentEars || (mood !== 'Ears' && prefs.now_playing_side_ears && phase === 'Rest'))
   $effect(() => {
-    if (phase === 'Expanded') tab = prefs.default_expanded_tab === 'RememberLast' ? remembered : prefs.default_expanded_tab
+    if (phase === 'Expanded') tab = mood === 'Agents' ? 'Agents' : prefs.default_expanded_tab === 'RememberLast' ? remembered : prefs.default_expanded_tab
   })
   function enter() {
     over = true
@@ -88,12 +89,13 @@
   const orb = $derived(mood === 'Searching Web' ? 'searching' : mood === 'Thinking' ? 'thinking' : mood === 'Speaking' ? 'speaking' : 'listening')
 </script>
 
-<div class="native" class:calm class:light={look.light} style="{look.style};width:{W}px;height:{H}px" role="group" aria-label="Notch preview, {mood}" onpointerleave={leave}>
+<div class="native" data-attention={prefs.agent_attention_style} class:calm class:light={look.light} style="{look.style};width:{W}px;height:{H}px" role="group" aria-label="Notch preview, {mood}" onpointerleave={leave}>
   <Sheet d={outline} w={W} h={H} {look}/>
   <svg viewBox="0 0 {W} {H}" aria-hidden="true"><path class="peek" class:on={peeking} d={outline}/></svg>
   <div class="layer" class:on={phase === 'Rest'} style:transform="translateY({GAP * float + (h - 24 * fit(112, 24)) / 2}px) scale({fit(112, 24)})" style:height="24px">
     <button class="rest" aria-label="Open Notch preview" style:width="{w}px" style:height="{h}px" onpointerenter={enter} onpointerleave={() => { clearTimeout(hoverTimer); over = false }} onclick={() => opened = true}>
-      {#if ears}<i class="art"></i><i class="camera"></i><Optic name="ears" size={22} active={live && (over || hover)}/>{:else}<i class="grip" class:wide={peeking}></i>{/if}
+      {#if agentEars}<Optic name="Claude" size={24}/><i class="camera"></i><Optic name="AgentWaiting" active={live} size={22}/>
+      {:else if ears}<i class="art"></i><i class="camera"></i><Optic name="ears" size={22} active={live && (over || hover)}/>{:else}<i class="grip" class:wide={peeking}></i>{/if}
     </button>
   </div>
   <div class="layer glance" class:on={phase === 'Glance'} style:transform="translateY({GAP * float + (h - 36 * fit(244, 36)) / 2}px) scale({fit(244, 36)})" style:height="36px">
@@ -121,13 +123,34 @@
     {/if}
   </div>
   <div class="layer hub" class:on={phase === 'Expanded'} style:transform="translateY({GAP * float + (h - 244 * fit(452, 244)) / 2}px) scale({fit(452, 244)})" style:height="244px">
-    <div class="tabs">
-      {#each ['Hub','Shelf','Controls'] as title, i}
-        <button aria-pressed={tab === title} onclick={() => {tab = title; remembered = title}}><Icon name={['dock','suite7','control'][i]} size={16}/>{title}</button>
+    <div class="tabs" class:compact={tab === 'Hub'}>
+      {#each ['Hub','Shelf','Controls','Agents'] as title, i}
+        <button aria-pressed={tab === title} onclick={() => {tab = title; remembered = title}}>{#if tab !== 'Hub'}<Icon name={['dock','suite7','control','agents'][i]} size={16}/>{/if}{title}</button>
       {/each}
       {#if tab === 'Hub'}<VoiceControls {prefs} {fallback} {onchange} compact/>{/if}
       <Icon name="close" size={15}/>
     </div>
+    {#if tab === 'Agents'}
+      {#if prefs.monitor_agents}
+        {#each [['Claude','Claude Code','Sable','Waiting'],['Codex','Codex','Vellum','Working'],['OpenCode','OpenCode','ScreenCut','Completed']] as [logo,name,project,state]}
+          <div class="session" class:waiting={state === 'Waiting'}>
+            <Optic name={logo} size={34}/>
+            <div class="info">
+              <div><b>{name}</b><span><Icon name="folder" size={12}/>{project}</span></div>
+              {#if state === 'Working'}Editing live_stt.rs<i></i>
+              {:else}<div><Optic name={'Agent'+state} size={16} active={live}/><strong>{state}</strong>{state === 'Waiting' ? 'Run cargo test?' : 'in 1m 18s'}</div>{/if}
+            </div>
+            {#if state === 'Waiting'}<em>Deny</em><em class="yes">Approve</em>
+            {:else if state === 'Working'}<div class="timer"><b><Optic name="AgentWorking" active={live} size={16}/>Working</b>1m 22s</div>
+            {:else}<em><Optic name="T3Code" size={18}/>Focus T3 Code</em>{/if}
+          </div>
+        {/each}
+      {:else}<div class="paused">Monitoring is paused</div>{/if}
+      <div class="summary">
+        {#if prefs.monitor_agents}<Optic name="AgentWaiting" size={16}/>1 waiting <Optic name="AgentWorking" active={live} size={16}/>1 working{/if}
+        <em><Icon name="plus" size={14}/>Dispatch</em>
+      </div>
+    {:else}
     {#if tab === 'Shelf'}
       <div class="grid">
         {#each ['Clip','Marten','Notes','Launch','Palette','Take 01','Outline','Mix'] as title,i}
@@ -158,6 +181,7 @@
       {:else}<span class="none">Choose quick controls in Control Visibility</span>{/each}
     </div>
     <div class="shelf"><Icon name="suite7" size={20}/><b>File Shelf</b><span>Drop files here</span></div>
+    {/if}
   </div>
 </div>
 
@@ -191,6 +215,30 @@
   .tabs {display:flex;align-items:center;gap:6px;height:33px;color:var(--ink-2);border-bottom:1px solid rgb(var(--ink-rgb) / .11)}
   .tabs button {display:flex;align-items:center;gap:7px;padding:0 9px;height:27px;font-weight:600}
   .tabs [aria-pressed=true] {color:var(--ink);box-shadow:0 5px 0 -3px var(--ink)}
+  .tabs.compact button {padding:0 6px}
+  .tabs [aria-pressed=true] {box-shadow:0 5px 0 -3px var(--live)}
+  .session,.summary,.session em,.summary em,.info div,.info span,.timer b {display:flex;align-items:center;gap:7px}
+  .session,.summary {height:50px;border-bottom:1px solid rgb(var(--ink-rgb)/.1);position:relative}
+  .summary {height:43px;border:none;color:var(--ink-2)}
+  .info {flex:1;display:grid;gap:2px;color:var(--ink-2);margin-left:4px;position:relative}
+  .info b {font-size:13px;color:var(--ink);margin-right:5px}
+  .info span {font-size:11.5px;gap:4px}
+  .info i {width:90%;height:1.5px;position:absolute;bottom:-4px;background:linear-gradient(to right,var(--live) 40%,rgb(var(--ink-rgb)/.12) 40%)}
+  .info strong {color:#64e2bb}
+  .waiting strong {color:#ffc56b}
+  .light .info strong {color:#076449}
+  .light .waiting strong {color:#87500b}
+  [data-attention=AccentRail] .waiting::before {content:'';position:absolute;left:-14px;top:7px;height:36px;width:2px;background:#ffb443}
+  .waiting::after {content:'';position:absolute;left:-20px;width:56px;height:50px;background:radial-gradient(ellipse at left,#ffb4430a,transparent);pointer-events:none}
+  [data-attention=SoftTint] .waiting::after {background:radial-gradient(ellipse,#ffb44308,transparent)}
+  [data-attention=Quiet] .waiting::after {display:none}
+  .session em,.summary em {font-style:normal;padding:6px 12px;border-radius:6px;background:rgb(var(--ink-rgb)/.07);color:var(--ink);font-weight:550}
+  .session .yes {color:var(--live);background:color-mix(in srgb,var(--live) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--live) 45%,transparent)}
+  .summary em {margin-left:auto}
+  .summary :global(.AgentWorking) {margin-left:20px}
+  .timer {display:grid;gap:3px;justify-items:end;font:11px var(--face-mono)}
+  .timer b {color:var(--live);font:600 12px var(--face-ui)}
+  .paused {height:150px;display:grid;place-items:center}
   .tabs > :global(svg) {margin-left:auto}
   .now {display:flex;gap:19px;padding:7px 2px 9px;align-items:center}
   .rest {display:flex;align-items:center;justify-content:space-between;padding-inline:12px;margin:auto;color:var(--ink)}

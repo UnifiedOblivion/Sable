@@ -404,7 +404,7 @@ fn packages(out: &mut Vec<Application>) -> Result<()> {
     }
     Ok(())
 }
-fn reg(root: HKEY, key: &str, value: &str) -> Option<String> {
+pub(crate) fn reg(root: HKEY, key: &str, value: &str) -> Option<String> {
     let mut b = [0u16; 2048];
     unsafe {
         RegGetValueW(

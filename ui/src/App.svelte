@@ -9,6 +9,7 @@
   import Stage from './Stage.svelte'
   import AccentPicker from './AccentPicker.svelte'
   import Voice from './Voice.svelte'
+  import Agents from './Agents.svelte'
   import Hardware from './Hardware.svelte'
   import Visibility from './Visibility.svelte'
   import DisplayRow from './DisplayRow.svelte'
@@ -39,7 +40,7 @@
   const groups = [
     { name: 'Look', pages: [0, 1, 2] },
     { name: 'Find', pages: [3, 4] },
-    { name: 'System', pages: [5, 6] },
+    { name: 'System', pages: [5, 6, 7] },
   ]
   const pages = [
     { title: 'Appearance', icon: 'appearance', surface: 'all' },
@@ -49,9 +50,18 @@
     { title: 'Voice & Assistant', icon: 'wave', surface: 'notch' },
     { title: 'Hardware & Controls', icon: 'control', surface: 'all' },
     { title: 'Control Visibility', icon: 'eye', surface: 'notch' },
+    { title: 'Agents', icon: 'agents', surface: 'all' },
   ]
   // Every control the filter can find. The id is the id of its row or section.
   const index: Find[] = [
+    [7, 'monitor_agents', 'Monitor agents in Notch', 'sessions live'],
+    [7, 'agent_ear_priority', 'Agent Side Ears', 'attention first always show off media'],
+    [7, 'agent_attention_style', 'Attention style', 'agents rail tint quiet approvals'],
+    [7, 'dock_agent_badges', 'Dock agent badges', 'corner status'],
+    [7, 'agent_attention_chime', 'Attention chime', 'agent sound'],
+    [7, 'default_agent_harness', 'Default harness', 'agents dispatch Claude Codex OpenCode Kiro Cursor'],
+    [7, 'default_agent_host', 'Default launch host', 'agents dispatch T3 Code Orca Windows Terminal desktop'],
+    [7, 'agent_tools', 'Harnesses & Hosts', 'agents enable live hooks remove Claude Codex OpenCode Kiro Cursor T3 Code Orca'],
     [0, 'presets', 'Theme Presets', themes.map(t => t.name.toLowerCase()).join(' ')],
     [0, 'icon_micro_animations', 'Icon Micro-Animations', 'motion interface dock hover focus spring'],
     [0, 'animation_speed', 'Animation Speed', 'motion interface snappy balanced fluid'],
@@ -233,10 +243,12 @@
     if (i === page) return
     cancelHotkeyCapture()
     // Control Visibility opens the Notch on the stage; Voice previews Listening.
-    if (i === 6) scene = 'Expanded'
+    if (i === 7) scene = 'Agents'
+    else if (i === 6) scene = 'Expanded'
     else if (page === 6 && scene === 'Expanded') scene = 'Rest'
     else if (i === 4) scene = 'Listening'
     else if (page === 4 && scene === 'Listening') scene = 'Rest'
+    else if (page === 7) scene = 'Rest'
     from = page; page = i; surface = pages[i].surface
     scrolled = false
     if (main) main.scrollTop = 0
@@ -267,6 +279,7 @@
   /** Play a state on the stage and on the desktop Notch. */
   function play(state: string) {
     scene = state
+    if (page === 7) return
     send('preview_notch_state', { state: ({ Hover: 'Rest', Launch: 'Rest', Searching: 'Searching Web', Actions: 'Rest', Recording: 'Rest' } as Record<string, string>)[state] ?? state })
   }
   /** Open the page a setting lives on, bring its row into view and ring it. */
@@ -365,7 +378,7 @@
         // pointer resting there would paint a hover into the picture.
         document.documentElement.style.pointerEvents = 'none'
         // A capture shows each page with its surface doing something.
-        scene = ['Rest', 'Hover', 'Listening', 'Searching', 'Listening', 'Rest', 'Expanded'][data.tab] ?? 'Rest'
+        scene = ['Rest', 'Hover', 'Listening', 'Searching', 'Listening', 'Rest', 'Expanded', 'Agents'][data.tab] ?? 'Rest'
         await tick()
         // With more than one display, the picture is of where each surface is placed: its
         // Display row, under the heading of the section it is the first row of.
@@ -493,11 +506,11 @@
         </button>
       {/each}
     {/each}
-    <p><span><kbd>Ctrl</kbd><kbd>1</kbd>–<kbd>7</kbd> pages</span><span><kbd>/</kbd> search</span></p>
+    <p><span><kbd>Ctrl</kbd><kbd>1</kbd>–<kbd>8</kbd> pages</span><span><kbd>/</kbd> search</span></p>
   </nav>
   <main bind:this={main} onscroll={() => scrolled = (main?.scrollTop ?? 0) > 40}>
     <div class="column">
-    <Stage {snapshot} {icons} {wallpaper} {time} bind:scene bind:surface {scrolled} compact={page === 4 || page === 5} {calm} onscene={play} onvoice={page === 4 ? change : undefined}/>
+    <Stage agentPage={page === 7} {snapshot} {icons} {wallpaper} {time} bind:scene bind:surface {scrolled} compact={page === 4 || page === 5} {calm} onscene={play} onvoice={page === 4 ? change : undefined}/>
     {#key page}
     <article style:--dir={page >= from ? 1 : -1}>
       <h1>{pages[page].title}</h1>
@@ -685,7 +698,7 @@
             {@render segmented('hover_open_delay', 'Hover Open Delay', [['Instant', 'Instant'], ['Natural', 'Natural'], ['Deliberate', 'Deliberate']])}
           </div>
           {@render segmented('notch_scale', 'Notch Scale', [['Compact', 'Compact'], ['Balanced', 'Balanced'], ['Expansive', 'Expansive']])}
-          {@render segmented('default_expanded_tab', 'Default Expanded Tab', [['Controls', 'Controls'], ['Shelf', 'Shelf'], ['RememberLast', 'Remember last']])}
+          {@render segmented('default_expanded_tab', 'Default Expanded Tab', [['Controls', 'Controls'], ['Shelf', 'Shelf'], ['Agents', 'Agents'], ['RememberLast', 'Remember last']])}
         </section>
         <h2>Notch resting style</h2>
         {@render choices('notch_style', [['HardwareNotch', 'Hardware notch', 'Hangs from the screen edge.'], ['FloatingPill', 'Floating pill', 'Sits just below the edge.'], ['MinimalHairline', 'Minimal hairline', 'A thin line until you reach for it.']])}
@@ -764,6 +777,8 @@
           importScreenCutHistory={() => send('import_screen_cut')}
           importVellumHistory={() => send('import_vellum')}
         />
+      {:else if page === 7}
+        <Agents {prefs} tools={snapshot.agents} writable={!!snapshot.writable} {found} onchange={change}/>
       {:else if page === 5}
         <Hardware hw={snapshot.hardware} {meter} {icons} {found} act={action => send('hardware', { action })} open={p => send('open_page', { page: p })}/>
       {:else}

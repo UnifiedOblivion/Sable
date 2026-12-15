@@ -149,7 +149,7 @@ kbd,.add {background:var(--sheen) var(--bg-raised);border:1px solid var(--border
 .pin small.kind {color:var(--text-3)}
 /* What the Dock can hold besides apps: one line of chips a kind, each on or off the Dock. */
 .tool-name,.location {display:flex;align-items:center;gap:12px}
-.tool-count {padding:3px 8px;font:500 11.5px var(--face-ui);background:var(--bg-raised);border:1px solid var(--border-control);border-radius:var(--r-soft);color:var(--text-2)}
+.tool-count {margin-left:4px;font:500 11.5px var(--face-ui);font-variant-numeric:tabular-nums;color:var(--text-2)}
 .tool-row kbd {margin-left:auto;min-width:0;padding:3px 7px;font-size:11.5px;color:var(--text-2)}
 .dock-items {flex-wrap:wrap;gap:8px}
 .location {gap:6px;min-width:0}

@@ -197,6 +197,13 @@ impl CatalogSnapshot {
             )
         }
         if live {
+            for (title, target) in [
+                ("Dispatch to Agent", "dispatch"),
+                ("Dispatch to Claude Code", "dispatch-claude"),
+                ("Dispatch to Codex", "dispatch-codex"),
+            ] {
+                add(title, Kind::Command, target, target, "agent coding task")
+            }
             add(
                 "Search Web / Research…",
                 Kind::Command,

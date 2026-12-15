@@ -47,6 +47,16 @@ impl Drop for WriteOnlySecret {
 enum Message {
     Hydrate,
     Ready,
+    AgentRefresh,
+    AgentHooksEnable {
+        harness: AgentHarness,
+    },
+    AgentHooksRemove {
+        harness: AgentHarness,
+    },
+    DispatchAgentTask {
+        task: platform_win::agents::launch::Task,
+    },
     Patch {
         patch: Value,
     },
@@ -267,6 +277,11 @@ impl App {
     }
     /// Open Settings, on one of its pages where one is asked for.
     pub fn show_settings_tab(&mut self, tab: Option<usize>) -> Result<()> {
+        self.agents.inventory = platform_win::agents::launch::Inventory::detect();
+        if self.bar.writable {
+            self.agents.enabled = platform_win::agents::hooks::installed();
+        }
+        self.ui.dirty = true;
         if self.visible {
             self.close(false, false)?;
         }
@@ -437,6 +452,8 @@ impl App {
             "dock_shortcuts":shortcuts,"dock_widgets":widgets,"max_pins":storage::MAX_PINS,
             "displays":self.displays_json(),
             "weather":self.weather.reading.as_ref().map(|r|json!({"sky":r.sky,"c":r.c,"city":r.city})),
+            "agents":{"tools":self.agents.inventory.tools,"notice":self.agents.notice,"draft":self.agents.draft,
+                "installed":self.agents.enabled,"watching":self.agents.watch.is_some()},
             "system_reduced":reduced_motion(),"clock":self.clock
         }})
     }
@@ -501,6 +518,7 @@ impl App {
             || old.max_depth != p.max_depth
             || old.everything != p.everything;
         let suite_changed = old.dock_suite != p.dock_suite;
+        let monitor_changed = old.monitor_agents != p.monitor_agents;
         let open_changed = old.show_open_apps != p.show_open_apps;
         let hotkeys_changed = old.hotkeys != p.hotkeys;
         let privacy = old.screen_context_mode != p.screen_context_mode
@@ -556,6 +574,11 @@ impl App {
                 self.replace_docks()
             }
         }
+        if monitor_changed && self.bar.writable {
+            self.monitor_agents()
+        } else if layout {
+            self.sync_agents()
+        }
         if open_changed {
             self.bar.queue_icons();
             self.sync_icons(false);
@@ -593,6 +616,7 @@ impl App {
                             self.reveal(s)?
                         }
                     }
+                    self.agents.draft = None;
                     self.cancel_hotkey_capture();
                     self.trim_at = Some(now() + 0.8);
                     break;
@@ -608,6 +632,13 @@ impl App {
                         self.ui.send(json!({"tab":tab}))
                     }
                 }
+                AgentRefresh => {
+                    self.agents.inventory = platform_win::agents::launch::Inventory::detect();
+                    self.ui.dirty = true;
+                }
+                AgentHooksEnable { harness } => self.configure_hooks(harness, true),
+                AgentHooksRemove { harness } => self.configure_hooks(harness, false),
+                DispatchAgentTask { task } => self.dispatch_agent_task(task),
                 SyncTaskbar => self.sync_taskbar(),
                 AddApp => {
                     // The page has no place on the Dock in mind: the new
@@ -715,6 +746,9 @@ impl App {
                 }
                 Page { tab } => {
                     self.ui.tab = tab;
+                    if tab != AGENTS_PAGE {
+                        self.agents.draft = None
+                    }
                     if tab == cockpit::HARDWARE_PAGE {
                         self.read_hardware()
                     } else if tab == VOICE_PAGE {
@@ -794,8 +828,9 @@ const TO_PAGE: [&str; 7] = [
     "tab",
     "hotkey_capture",
 ];
-/// The seven pages of Settings, in rail order.
-pub const PAGES: [&str; 7] = [
+pub const AGENTS_PAGE: usize = 7;
+/// Settings pages in stable capture order.
+pub const PAGES: [&str; 8] = [
     "appearance",
     "dock",
     "notch",
@@ -803,6 +838,7 @@ pub const PAGES: [&str; 7] = [
     "voice",
     "hardware",
     "visibility",
+    "agents",
 ];
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if msg == WM_CLOSE {
@@ -891,6 +927,7 @@ pub fn host() -> AnyResult<()> {
                 Some("--voice-local-review") => 1776.,
                 Some("--voice-cloud-review") => 1946.,
                 Some("--dock-review") => 1628.,
+                Some("--agents-review") => 1610.,
                 _ => 920.,
             };
             monitor.rect(1040., height, 0.5)
@@ -1281,6 +1318,14 @@ pub fn host() -> AnyResult<()> {
                         capturing = false;
                         emit(HotkeyCaptureCancel);
                     }
+                    AgentHooksEnable { .. }
+                    | AgentHooksRemove { .. }
+                    | DispatchAgentTask { .. }
+                    | AgentRefresh
+                        if proof.is_none() =>
+                    {
+                        emit(event)
+                    }
                     Hydrate
                     | Patch { .. }
                     | PreviewNotchState { .. }
@@ -1556,7 +1601,8 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Message>(bad).is_err(), "{bad}")
         }
-        assert_eq!(PAGES.len(), 7);
+        assert_eq!(PAGES.len(), 8);
+        assert_eq!(PAGES[AGENTS_PAGE], "agents");
         assert_eq!(PAGES[VOICE_PAGE], "voice");
         assert_eq!(PAGES[cockpit::HARDWARE_PAGE], "hardware");
 

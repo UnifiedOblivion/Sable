@@ -1019,6 +1019,9 @@ impl Launcher {
         }
         if e.kind == Kind::Command && e.target.as_ref() != "uuid" {
             match e.target.as_ref() {
+                "dispatch-claude" => return c.brand(Brand::Claude, x, y, w),
+                "dispatch-codex" => return c.brand(Brand::Codex, x, y, w),
+                "dispatch" => return c.brand(self.prefs.default_agent_harness.into(), x, y, w),
                 "ask" => return c.mark(Mark::Ask(0.42 + amp * 0.52), x, y, w),
                 "voiceweb" => return c.mark(Mark::Web(12. + amp * 78.), x, y, w),
                 "record" => {
@@ -2052,7 +2055,12 @@ fn description(e: &Entry) -> String {
         return e.synonym.to_string();
     }
     if e.kind == Kind::Command {
-        return "Sable  ›  Suite".into();
+        return if e.target.starts_with("dispatch") {
+            "Sable  ›  Agents"
+        } else {
+            "Sable  ›  Suite"
+        }
+        .into();
     }
     let category = match control(e) {
         Some(0 | 6) => "Network & internet",

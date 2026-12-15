@@ -10,6 +10,10 @@ macro_rules! choices {
         impl $name { pub const ALL: &'static [Self] = &[Self::$first, $(Self::$other),*]; }
     }
 }
+choices!(AgentEarPriority: AttentionFirst, AlwaysShow, Off);
+choices!(AgentAttentionStyle: AccentRail, SoftTint, Quiet);
+choices!(AgentHarness: Claude, Codex, OpenCode, Kiro, Cursor);
+choices!(AgentHost: T3Code, WindowsTerminal, Orca, DesktopApp);
 choices!(ClockFormat: Hour12, Hour24);
 choices!(ClockPosition: Right, Left);
 choices!(MeasurementSystem: Us, Metric);
@@ -140,6 +144,7 @@ pub enum DefaultNotchTab {
     #[default]
     Controls,
     Shelf,
+    Agents,
     RememberLast,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -278,6 +283,7 @@ impl DefaultNotchTab {
         match self {
             Self::Controls => 2,
             Self::Shelf => 1,
+            Self::Agents => 3,
             Self::RememberLast => last,
         }
     }
@@ -594,6 +600,20 @@ pub struct Preferences {
     pub notch_peek: bool,
     #[serde(default = "enabled")]
     pub now_playing_side_ears: bool,
+    #[serde(default = "enabled")]
+    pub monitor_agents: bool,
+    #[serde(default)]
+    pub agent_ear_priority: AgentEarPriority,
+    #[serde(default)]
+    pub agent_attention_style: AgentAttentionStyle,
+    #[serde(default = "enabled")]
+    pub dock_agent_badges: bool,
+    #[serde(default)]
+    pub agent_attention_chime: bool,
+    #[serde(default)]
+    pub default_agent_harness: AgentHarness,
+    #[serde(default)]
+    pub default_agent_host: AgentHost,
     #[serde(default)]
     pub notch_trigger: NotchTrigger,
     #[serde(default)]
@@ -719,6 +739,13 @@ impl Default for Preferences {
             fades: true,
             notch_peek: true,
             now_playing_side_ears: true,
+            monitor_agents: true,
+            agent_ear_priority: AgentEarPriority::AttentionFirst,
+            agent_attention_style: AgentAttentionStyle::AccentRail,
+            dock_agent_badges: true,
+            agent_attention_chime: false,
+            default_agent_harness: AgentHarness::Claude,
+            default_agent_host: AgentHost::T3Code,
             notch_trigger: NotchTrigger::default(),
             hover_open_delay: HoverOpenDelay::default(),
             notch_scale: NotchScale::default(),
@@ -1064,6 +1091,13 @@ mod tests {
             fades: false,
             notch_peek: false,
             now_playing_side_ears: false,
+            monitor_agents: false,
+            agent_ear_priority: AgentEarPriority::AlwaysShow,
+            agent_attention_style: AgentAttentionStyle::Quiet,
+            dock_agent_badges: false,
+            agent_attention_chime: true,
+            default_agent_harness: AgentHarness::Codex,
+            default_agent_host: AgentHost::WindowsTerminal,
             notch_trigger: NotchTrigger::ClickOnly,
             hover_open_delay: HoverOpenDelay::Deliberate,
             notch_scale: NotchScale::Expansive,
@@ -1309,6 +1343,11 @@ mod tests {
         assert_eq!(old.dock_icon_size, DockIconSize::Large);
         assert_eq!(old.notch_style, NotchStyle::FloatingPill);
         assert!(old.now_playing_side_ears);
+        assert!(old.monitor_agents && old.dock_agent_badges && !old.agent_attention_chime);
+        assert_eq!(old.agent_ear_priority, AgentEarPriority::AttentionFirst);
+        assert_eq!(old.agent_attention_style, AgentAttentionStyle::AccentRail);
+        assert_eq!(old.default_agent_host, AgentHost::T3Code);
+        assert_eq!(old.default_agent_harness, AgentHarness::Claude);
         assert_eq!(old.notch_trigger, NotchTrigger::default());
         assert_eq!(old.hover_open_delay, HoverOpenDelay::default());
         assert_eq!(old.notch_scale, NotchScale::default());

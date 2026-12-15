@@ -21,6 +21,141 @@ unsafe impl GlobalAlloc for Counter {
 static ALLOCATOR: Counter = Counter;
 
 #[test]
+fn waiting_emphasis_stays_on_the_leading_edge() {
+    let (renderer, _) = headless(1000, 512).unwrap();
+    let mut notch = Island {
+        state: State::Expanded,
+        tab: 3,
+        ..Default::default()
+    };
+    notch.agents.rows = std::sync::Arc::from([AgentSession {
+        state: AgentStatus::Waiting,
+        approval_id: Some("check".into()),
+        ..Default::default()
+    }]);
+    notch.update(1., true);
+    for scale in [1_usize, 2] {
+        let mut render = |style| {
+            notch.agents.style = style;
+            renderer
+                .snapshot(500., 244., scale as f32, |c| {
+                    notch.draw(
+                        c,
+                        Palette::of(
+                            Look {
+                                material: Material::PitchObsidian,
+                                ..Default::default()
+                            },
+                            false,
+                        ),
+                    )
+                })
+                .unwrap()
+                .pixels
+        };
+        let quiet = render(AgentAttentionStyle::Quiet);
+        let soft = render(AgentAttentionStyle::SoftTint);
+        let rail = render(AgentAttentionStyle::AccentRail);
+        let pixel = |x: usize| (74 * scale * 500 * scale + x) * 4;
+        let leading = pixel(26 * scale)..pixel(42 * scale);
+        let body = pixel(200 * scale)..pixel(455 * scale);
+        assert_ne!(soft[leading.clone()], quiet[leading.clone()]);
+        assert_eq!(rail[body.clone()], quiet[body.clone()]);
+        assert_eq!(soft[body.clone()], quiet[body]);
+        let bright = |pixels: &[u8]| {
+            pixels[leading.clone()]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[2] > 200 && p[1] > 100 && p[0] < 125)
+                .count()
+        };
+        assert_eq!(bright(&rail), 2 * scale);
+        assert_eq!((bright(&quiet), bright(&soft)), (0, 0));
+    }
+}
+
+#[test]
+fn agent_frames_and_all_cuts_are_allocation_free() {
+    let (renderer, bounds) = headless(1000, 532).unwrap();
+    let mut cache = None;
+    let mut notch = Island {
+        state: State::Expanded,
+        tab: 3,
+        ..Default::default()
+    };
+    notch.agents.now = 82;
+    notch.agents.rows = [
+        AgentStatus::Waiting,
+        AgentStatus::Working,
+        AgentStatus::Completed,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(j, state)| AgentSession {
+        harness: AgentHarness::ALL[j],
+        state,
+        project: "Sable".into(),
+        detail: "Editing live_stt.rs".into(),
+        approval_id: Some("a".into()),
+        ..Default::default()
+    })
+    .collect();
+    notch.update(1., true);
+    for style in AgentAttentionStyle::ALL {
+        notch.agents.style = *style;
+        let mut draw = || {
+            notch.agents.now += 1;
+            notch.update(1. / 60., false);
+            renderer
+                .frame(&mut cache, bounds, 2., |c| {
+                    notch.draw(c, Palette::of(Default::default(), false));
+                    for (j, brand) in [
+                        Brand::Claude,
+                        Brand::Codex,
+                        Brand::OpenCode,
+                        Brand::Kiro,
+                        Brand::Cursor,
+                        Brand::T3Code,
+                        Brand::Orca,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        c.brand(brand, 32. * j as f32, 200., 32.)
+                    }
+                    for (j, status) in [
+                        AgentStatus::Working,
+                        AgentStatus::Waiting,
+                        AgentStatus::Error,
+                        AgentStatus::Completed,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        c.emblem(
+                            status,
+                            40. * j as f32,
+                            140.,
+                            38.,
+                            Some(notch.agents.time),
+                            false,
+                        )
+                    }
+                })
+                .unwrap();
+        };
+        draw();
+        draw();
+        COUNT.set(0);
+        for _ in 0..30 {
+            draw()
+        }
+        assert_eq!(COUNT.get(), 0, "{style:?}");
+    }
+}
+
+#[test]
 fn warm_live_voice_frames_do_not_allocate() {
     let (renderer, bounds) = headless(1000, 460).unwrap();
     let mut cache = None;

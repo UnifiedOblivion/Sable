@@ -1,0 +1,126 @@
+//! Run the real early-exit subcommand, isolated from the owner's data and configs.
+use platform_win::agents::{seconds, unique, Status, Store};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+#[test]
+fn hook_cli_is_local_and_atomic() {
+    let target = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("target");
+    let root = target.join(unique().unwrap());
+    fs::create_dir(&root).unwrap();
+    let launch = |input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sable"))
+            .args(["--agent-hook", "codex"])
+            .env("LOCALAPPDATA", &root)
+            .env("USERPROFILE", &root)
+            .env("CODEX_HOME", root.join("test-codex"))
+            .env_remove("SABLE_DISPATCH_ID")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child
+    };
+    let run = |input: &str| launch(input).wait_with_output().unwrap().status.success();
+    let store = Store::at(root.join("Sable/agents")).unwrap();
+    assert!(run(
+        r#"{"session_id":"42","hook_event_name":"UserPromptSubmit","cwd":"C:/Project","prompt":"Fix tests"}"#
+    ));
+    assert_eq!(store.get("codex-42").unwrap().state, Status::Working);
+    assert!(!run(r#"{"session_id":"../escape"}"#));
+    assert!(run(r#"{"session_id":"42","hook_event_name":"Stop"}"#));
+    assert_eq!(store.get("codex-42").unwrap().state, Status::Completed);
+    assert_eq!(store.snapshot(seconds()).unwrap().len(), 1);
+    assert!(store.snapshot(seconds() + 301).unwrap().is_empty());
+
+    // This test has its own process, instruction queue and private monitor name.
+    use windows::Win32::{System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::*};
+    let thread = unsafe { GetCurrentThreadId() };
+    let msg = WM_APP + 92;
+    let take = || unsafe { PeekMessageW(&mut MSG::default(), None, msg, msg, PM_REMOVE).as_bool() };
+    let _ = take();
+    drop(store.watch(thread, msg).unwrap());
+    let before = platform_win::Stats::read().unwrap();
+    for approve in [true, false] {
+        let monitor = store.watch(thread, msg).unwrap();
+        let mut hook = launch(
+            r#"{"session_id":"42","hook_event_name":"PermissionRequest","tool_input":{"command":"cargo test"}}"#,
+        );
+        let start = std::time::Instant::now();
+        let row = loop {
+            if take() {
+                let s = store.get("codex-42").unwrap();
+                if s.request().is_some() {
+                    break s;
+                }
+            }
+            if start.elapsed().as_secs() > 4 {
+                let _ = hook.kill();
+                panic!("The CLI posted no permission request")
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        store.decide(&row, approve).unwrap();
+        let start = std::time::Instant::now();
+        while hook.try_wait().unwrap().is_none() {
+            if start.elapsed().as_secs() > 4 {
+                let _ = hook.kill();
+                panic!("A decision did not wake the hook")
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let result = hook.wait_with_output().unwrap();
+        assert!(result.status.success());
+        let reply: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["decision"]["behavior"],
+            if approve { "allow" } else { "deny" }
+        );
+        assert_eq!(
+            store.get("codex-42").unwrap().state,
+            if approve {
+                Status::Working
+            } else {
+                Status::Error
+            }
+        );
+        drop(monitor);
+        while take() {}
+    }
+    for _ in 0..32 {
+        drop(store.watch(thread, msg).unwrap())
+    }
+    let after = platform_win::Stats::read().unwrap();
+    assert!(
+        after.gdi <= before.gdi && after.user <= before.user && after.handles <= before.handles,
+        "{before:?} -> {after:?}"
+    );
+    assert!(!root.join("test-codex").exists());
+    assert_eq!(
+        fs::read_dir(root.join("Sable/agents/sessions"))
+            .unwrap()
+            .count(),
+        1
+    );
+    assert_eq!(
+        root.canonicalize().unwrap().parent(),
+        Some(target.canonicalize().unwrap().as_path())
+    );
+    fs::remove_dir_all(root).unwrap();
+}

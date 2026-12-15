@@ -132,6 +132,8 @@ pub struct Drag {
 }
 #[derive(Default)]
 pub struct Dock {
+    pub agents: Arc<[AgentSession]>,
+    pub agent_now: u64,
     pub prefs: Preferences,
     pub grace: f32,
     pub tooltip: String,
@@ -736,6 +738,15 @@ impl Dock {
                 && (self.suite_slot_at(i) == Some(0)
                     || tile.is_some_and(|a| matches!(a.id.as_str(), VOLUME | MEDIA | SYSTEM)));
         }
+        pulse |= animate
+            && self.prefs.monitor_agents
+            && self.prefs.dock_agent_badges
+            && self.agents.iter().any(|s| {
+                (s.state == AgentStatus::Working
+                    || (s.state == AgentStatus::Waiting
+                        && self.prefs.agent_attention_style != AgentAttentionStyle::Quiet))
+                    && self.apps.iter().any(|tile| s.matches(&tile.name))
+            });
         if pulse {
             self.icon_time = (self.icon_time + dt * speed) % 628.3185;
             moving = true
@@ -1220,9 +1231,6 @@ impl Dock {
                         label("—°", x, WEATHER_WIDTH);
                     }
                     x += WEATHER_WIDTH;
-                    if self.prefs.show_clock {
-                        c.fill(c.snap(x + 2.), c.snap(y - 6.), c.px, 14., 0., WHITE, 0.18)
-                    }
                 }
                 if self.prefs.show_clock {
                     label(time, x, Self::wing(&self.prefs) - (x - start))
@@ -1332,6 +1340,28 @@ impl Dock {
             } else {
                 c.fill(x, y, w, w, w * 0.25, WHITE, 0.08);
                 c.glyph(Glyph::Grid, x + w * 0.18, y + w * 0.18, w * 0.64, LIGHT)
+            }
+            if self.prefs.monitor_agents
+                && self.prefs.dock_agent_badges
+                && tile.kind == ItemKind::App
+            {
+                if let Some(s) = self
+                    .agents
+                    .iter()
+                    .find(|s| s.badge(self.agent_now) && s.matches(&tile.name))
+                {
+                    let badge = (w * 0.42).clamp(14., 22.);
+                    let motion = (self.prefs.icon_micro_animations && !self.prefs.reduced_motion)
+                        .then_some(self.icon_time);
+                    c.emblem(
+                        s.state,
+                        x + w - badge * 0.76,
+                        y - badge * 0.2,
+                        badge,
+                        motion,
+                        self.prefs.agent_attention_style == AgentAttentionStyle::Quiet,
+                    );
+                }
             }
             let on = self.run[i - self.suite_count()].x;
             if on > 0. && !lifted {

@@ -1,7 +1,9 @@
+mod agents;
 mod cockpit;
 mod drop_target;
 mod editor_host;
 mod events;
+mod export_agents;
 mod export_avatar;
 mod export_dock;
 mod export_taskbar;
@@ -193,6 +195,7 @@ pub enum Role {
 }
 
 struct App {
+    agents: agents::Monitor,
     meter: Option<settings::VoiceMeter>,
     voice_start: f64,
 
@@ -312,6 +315,7 @@ impl App {
     fn new(live: bool) -> Result<Self> {
         Island::prepare_art();
         let mut app = Self {
+            agents: Default::default(),
             meter: None,
             voice_start: 0.,
 
@@ -545,6 +549,9 @@ impl App {
         island.tint = prefs.hover_tint.strength();
         island.peek = prefs.notch_peek;
         island.side_ears = prefs.now_playing_side_ears;
+        island.agents.priority = prefs.agent_ear_priority;
+        island.agents.style = prefs.agent_attention_style;
+        island.agents.paused = !prefs.monitor_agents;
         island.micro = prefs.icon_micro_animations;
         island.speed = prefs.animation_speed.factor();
         island.fades = prefs.fades;
@@ -1378,6 +1385,13 @@ impl App {
     }
 }
 fn main() -> AnyResult<()> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--agent-hook")
+    {
+        platform_win::agents::hooks::run(&std::env::args().nth(2).ok_or("Missing harness")?)?;
+        return Ok(());
+    }
     dpi_aware()?;
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? }
     let result = run();
@@ -1390,6 +1404,12 @@ fn run() -> AnyResult<()> {
         .and_then(|s| s.into_string().ok())
         .as_deref()
     {
+        Some("--export-agents-review") => {
+            let dir = std::env::args_os()
+                .nth(2)
+                .ok_or("Missing output directory")?;
+            return export_agents::run(&std::env::current_dir()?.join(dir));
+        }
         Some("--export-avatar-frames") => {
             let dir = std::env::args_os()
                 .nth(2)
@@ -1509,6 +1529,7 @@ fn run() -> AnyResult<()> {
             app.watch(None);
             app.scan();
             app.read_settings();
+            app.monitor_agents();
             app.events()
         }
         _ => {

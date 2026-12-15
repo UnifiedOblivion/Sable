@@ -22,6 +22,84 @@ unsafe impl GlobalAlloc for Counter {
 static HEAP: Counter = Counter;
 
 #[test]
+fn warmed_badges_allocate_nothing() {
+    let (renderer, bounds) = headless(2360, 404).unwrap();
+    let mut cache = None;
+    let mut d = Dock::default();
+    let icon = Arc::new(
+        renderer
+            .snapshot(48., 48., 2., |c| c.brand(Brand::T3Code, 0., 0., 48.))
+            .unwrap(),
+    );
+    let names = [
+        "T3 Code with a very long application name",
+        "Terminal",
+        "Orca",
+        "Cursor",
+    ];
+    let states = [
+        AgentStatus::Working,
+        AgentStatus::Waiting,
+        AgentStatus::Completed,
+        AgentStatus::Error,
+    ];
+    let hosts = [
+        AgentHost::T3Code,
+        AgentHost::WindowsTerminal,
+        AgentHost::Orca,
+        AgentHost::DesktopApp,
+    ];
+    d.agents = states
+        .iter()
+        .enumerate()
+        .map(|(i, state)| AgentSession {
+            state: *state,
+            host: hosts[i],
+            harness: AgentHarness::Cursor,
+            ..Default::default()
+        })
+        .collect();
+    d.set_apps(
+        names
+            .iter()
+            .map(|name| Tile {
+                id: (*name).into(),
+                name: (*name).into(),
+                icon: Some(icon.clone()),
+                windows: 2,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    for (i, tile) in d.apps.iter().enumerate() {
+        assert!(d.agents[i].matches(&tile.name));
+    }
+    for material in [Material::PitchObsidian, Material::LightLiquidGlass] {
+        let palette = Palette::of(
+            Look {
+                material,
+                ..Default::default()
+            },
+            false,
+        );
+        d.update(1., true);
+        let mut frame = || {
+            d.update(1. / 60., false);
+            renderer
+                .frame(&mut cache, bounds, 2., |c| d.draw(c, palette, "12:45 PM"))
+                .unwrap()
+        };
+        frame();
+        frame();
+        CALLS.set(0);
+        for _ in 0..30 {
+            frame()
+        }
+        assert_eq!(CALLS.get(), 0)
+    }
+}
+
+#[test]
 fn warmed_dock_and_weather_allocate_nothing() {
     let (renderer, bounds) = headless(1180, 202).unwrap();
     let mut cache = None;

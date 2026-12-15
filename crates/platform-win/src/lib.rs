@@ -1,4 +1,5 @@
 pub mod accent;
+pub mod agents;
 pub mod chord;
 pub mod clipboard;
 pub mod discovery;

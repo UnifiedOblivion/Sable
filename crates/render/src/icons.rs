@@ -502,6 +502,27 @@ pub(super) fn prewarm(renderer: &Renderer) -> Result<Vec<Cut>> {
 }
 
 #[derive(Clone, Copy)]
+pub enum Brand {
+    Claude,
+    Codex,
+    OpenCode,
+    Kiro,
+    Cursor,
+    T3Code,
+    Orca,
+}
+impl From<AgentHarness> for Brand {
+    fn from(h: AgentHarness) -> Self {
+        match h {
+            AgentHarness::Claude => Self::Claude,
+            AgentHarness::Codex => Self::Codex,
+            AgentHarness::OpenCode => Self::OpenCode,
+            AgentHarness::Kiro => Self::Kiro,
+            AgentHarness::Cursor => Self::Cursor,
+        }
+    }
+}
+#[derive(Clone, Copy)]
 pub enum Mark {
     FocusEye,
     Guard,
@@ -614,6 +635,71 @@ impl Canvas<'_> {
     fn filament(&self, x: f32, y: f32, sy: f32, range: Range<usize>) {
         self.local(x, y, 1., || {
             self.stretch(0., 0., 1., sy.max(0.12), || self.cut(range))
+        })
+    }
+    pub fn brand(&self, brand: Brand, x: f32, y: f32, size: f32) {
+        let _scope = self.pale_scope(false);
+        self.prepare_optics();
+        self.local(x, y, size / 100., || {
+            self.cut(BRAND_FRAME);
+            self.cut(match brand {
+                Brand::Claude => LOGO_CLAUDE,
+                Brand::Codex => LOGO_CODEX,
+                Brand::OpenCode => LOGO_OPENCODE,
+                Brand::Kiro => LOGO_KIRO,
+                Brand::Cursor => LOGO_CURSOR,
+                Brand::T3Code => LOGO_T3CODE,
+                Brand::Orca => LOGO_ORCA,
+            })
+        })
+    }
+    /// Time is absent at rest or with reduced motion. Quiet suppresses the beacon aura.
+    pub fn emblem(
+        &self,
+        state: AgentStatus,
+        x: f32,
+        y: f32,
+        size: f32,
+        time: Option<f32>,
+        quiet: bool,
+    ) {
+        let _scope = self.pale_scope(false);
+        self.prepare_optics();
+        let micro = size <= 20.;
+        self.local(x, y, size / 100., || match state {
+            AgentStatus::Working => {
+                self.cut(ORBIT_SOCKET);
+                self.rotated(time.unwrap_or_default() * 360. / 2.9, 50., 50., || {
+                    self.cut(ORBIT_VANE);
+                    self.rotated(180., 50., 50., || self.cut(ORBIT_VANE));
+                    self.cut(ORBIT_SPARK)
+                });
+            }
+            AgentStatus::Waiting => {
+                if !quiet {
+                    self.fade(
+                        0.22 + time.map_or(0., |t| 0.11 * (t * std::f32::consts::TAU / 3.6).sin()),
+                        || self.cut(WAIT_HEAT),
+                    )
+                }
+                self.cut(WAITING_RIM);
+                self.cut(if micro { WAITING_MICRO } else { WAITING_SIGN })
+            }
+            AgentStatus::Completed => {
+                if let Some(t) = time.filter(|t| *t < 0.78) {
+                    self.fade(0.5 * (1. - t / 0.78), || self.cut(DONE_FLASH))
+                }
+                self.cut(COMPLETED_RIM);
+                self.cut(if micro {
+                    COMPLETED_MICRO
+                } else {
+                    COMPLETED_SIGN
+                })
+            }
+            AgentStatus::Error => {
+                self.cut(ERROR_RIM);
+                self.cut(if micro { ERROR_MICRO } else { ERROR_SIGN })
+            }
         })
     }
     pub fn mark(&self, mark: Mark, x: f32, y: f32, size: f32) {

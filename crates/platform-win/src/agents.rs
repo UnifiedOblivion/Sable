@@ -1,0 +1,447 @@
+//! Local, event-driven agent transport. Reading a snapshot never installs integrations.
+use crate::{files, preferences::*, storage, Process};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::io::Write;
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use windows::{
+    core::HSTRING,
+    Win32::{
+        Foundation::*,
+        Storage::FileSystem::*,
+        System::{Threading::*, IO::*},
+        UI::WindowsAndMessaging::*,
+    },
+};
+pub mod hooks;
+pub mod launch;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Status {
+    Waiting,
+    #[default]
+    Working,
+    Error,
+    Completed,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Session {
+    pub id: String,
+    pub harness: AgentHarness,
+    pub host: AgentHost,
+    // Integrated terminals report the editor as their owning window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_app: Option<String>,
+    pub project: String,
+    pub state: Status,
+    pub detail: String,
+    pub started_at: u64,
+    pub updated_at: u64,
+    pub pending_prompt: Option<String>,
+    pub approval_id: Option<String>,
+    pub pid: Option<u32>,
+    pub hwnd: Option<isize>,
+}
+impl AgentHarness {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+            Self::OpenCode => "OpenCode",
+            Self::Kiro => "Kiro",
+            Self::Cursor => "Cursor",
+        }
+    }
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::OpenCode => "opencode",
+            Self::Kiro => "kiro",
+            Self::Cursor => "cursor",
+        }
+    }
+}
+impl Session {
+    pub fn host_name(&self) -> &'static str {
+        match self.host {
+            AgentHost::T3Code => "T3 Code",
+            AgentHost::WindowsTerminal => "Terminal",
+            AgentHost::Orca => "Orca",
+            AgentHost::DesktopApp if self.window_app.as_deref() == Some("VSCode") => "VS Code",
+            AgentHost::DesktopApp => self.harness.label(),
+        }
+    }
+    pub fn project_name(&self) -> &str {
+        Path::new(&self.project)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&self.project)
+    }
+    pub fn expires(&self) -> u64 {
+        self.updated_at.saturating_add(match self.state {
+            Status::Completed => 300,
+            Status::Error => 900,
+            Status::Waiting => 600,
+            Status::Working => 86400,
+        })
+    }
+    pub fn badge(&self, now: u64) -> bool {
+        self.state != Status::Completed || now.saturating_sub(self.updated_at) < 6
+    }
+    pub fn request(&self) -> Option<&str> {
+        self.approval_id
+            .as_deref()
+            .filter(|id| self.state == Status::Waiting && valid_id(id))
+    }
+}
+pub fn seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+pub fn unique() -> io::Result<String> {
+    let id = unsafe { windows::Win32::System::Com::CoCreateGuid() }?;
+    Ok(format!("{id:?}"))
+}
+fn valid_id(s: &str) -> bool {
+    let reserved = ["CON", "AUX", "NUL", "PRN"];
+    !s.is_empty()
+        && s.len() <= 120
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && !reserved.iter().any(|name| s.eq_ignore_ascii_case(name))
+        && !(s.len() == 4
+            && (s[..3].eq_ignore_ascii_case("COM") || s[..3].eq_ignore_ascii_case("LPT"))
+            && s.as_bytes()[3].is_ascii_digit())
+}
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "Invalid agent path or record")
+}
+/// Check every existing ancestor *before* entering it, including on writes to new folders.
+fn safe(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    if !files::allowed(path) {
+        return Err(invalid());
+    }
+    for p in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        match fs::symlink_metadata(p) {
+            Ok(m) if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 => {
+                return Err(invalid())
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => (),
+        }
+    }
+    Ok(())
+}
+fn bounded(path: &Path) -> io::Result<Vec<u8>> {
+    safe(path)?;
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+// A different file per writer, never follow a pre-existing temporary link.
+fn write_atomic(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+    safe(path)?;
+    let parent = path.parent().ok_or_else(invalid)?;
+    fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!("{}.tmp", unique()?));
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        if replace {
+            fs::rename(&tmp, path)
+        } else {
+            unsafe {
+                MoveFileW(
+                    &HSTRING::from(tmp.as_os_str()),
+                    &HSTRING::from(path.as_os_str()),
+                )
+            }
+            .map_err(io::Error::from)
+        }
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+#[derive(Clone)]
+pub struct Store(PathBuf);
+impl Store {
+    pub fn local() -> io::Result<Self> {
+        Self::at(storage::data_dir().ok_or_else(invalid)?.join("agents"))
+    }
+    pub fn at(root: PathBuf) -> io::Result<Self> {
+        safe(&root)?;
+        Ok(Self(root))
+    }
+    fn folder(&self, name: &str) -> io::Result<PathBuf> {
+        let p = self.0.join(name);
+        safe(&p)?;
+        fs::create_dir_all(&p)?;
+        Ok(p)
+    }
+    fn record(&self, dir: &str, id: &str) -> io::Result<PathBuf> {
+        if !valid_id(id) {
+            return Err(invalid());
+        }
+        let p = self.folder(dir)?.join(format!("{id}.json"));
+        safe(&p)?;
+        Ok(p)
+    }
+    pub fn save(&self, s: &Session) -> io::Result<()> {
+        write_atomic(
+            &self.record("sessions", &s.id)?,
+            &serde_json::to_vec(s)?,
+            true,
+        )
+    }
+    pub fn get(&self, id: &str) -> io::Result<Session> {
+        let s: Session = serde_json::from_slice(&bounded(&self.record("sessions", id)?)?)?;
+        if s.id != id {
+            return Err(invalid());
+        }
+        Ok(s)
+    }
+    pub fn snapshot(&self, now: u64) -> io::Result<Vec<Session>> {
+        let mut rows = Vec::new();
+        for file in fs::read_dir(self.folder("sessions")?)?.flatten() {
+            let path = file.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Some(id) = path
+                .file_stem()
+                .and_then(|v| v.to_str())
+                .filter(|s| valid_id(s))
+            else {
+                continue;
+            };
+            let Ok(bytes) = bounded(&path) else { continue };
+            let Ok(mut s) = serde_json::from_slice::<Session>(&bytes) else {
+                continue;
+            };
+            if s.id != id || s.updated_at > now + 60 || s.expires() <= now {
+                continue;
+            }
+            if let Some(key) = s.request() {
+                if let Ok(bytes) = bounded(&self.record("decisions", key)?) {
+                    if let Some(yes) = decision(&bytes) {
+                        s.resolved(yes)
+                    }
+                }
+            }
+            rows.push(s);
+        }
+        rows.sort_by_key(|s| (s.state, std::cmp::Reverse(s.updated_at)));
+        Ok(rows)
+    }
+    pub fn decide(&self, s: &Session, yes: bool) -> io::Result<()> {
+        let key = s.request().ok_or_else(invalid)?;
+        let current = self.get(&s.id)?;
+        if current != *s || current.expires() <= seconds() {
+            return Err(invalid());
+        }
+        let dest = self.record("decisions", key)?;
+        // A second click must never replace the first decision.
+        write_atomic(
+            &dest,
+            if yes {
+                br#"{"decision":"approve"}"#
+            } else {
+                br#"{"decision":"deny"}"#
+            },
+            false,
+        )
+    }
+    // Scope cancellation to the local store. Independent profiles and test
+    // fixtures must never signal a live monitor in another profile.
+    fn event_name(&self) -> HSTRING {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        self.0.hash(&mut hash);
+        HSTRING::from(format!(r"Local\Sable.Agents.{:016x}", hash.finish()))
+    }
+    pub fn watch(&self, thread: u32, message: u32) -> io::Result<Watch> {
+        let dir = directory(&self.folder("sessions")?)?;
+        let cancel = unsafe { CreateEventW(None, true, false, &self.event_name()) }?;
+        let event = Process(cancel);
+        let raw = cancel.0 as usize;
+        let handle = dir;
+        let join = std::thread::Builder::new()
+            .name("agent changes".into())
+            .spawn(move || {
+                use std::os::windows::io::AsRawHandle;
+                let _ = changes(
+                    HANDLE(handle.as_raw_handle()),
+                    Some(HANDLE(raw as _)),
+                    INFINITE,
+                    || unsafe {
+                        PostThreadMessageW(thread, message, WPARAM(0), LPARAM(0)).is_err()
+                    },
+                );
+            })?;
+        Ok(Watch(event, Some(join)))
+    }
+}
+impl Session {
+    pub fn resolved(&mut self, yes: bool) {
+        self.state = if yes { Status::Working } else { Status::Error };
+        self.detail = if yes { "Approved" } else { "Denied" }.into();
+        self.pending_prompt = None;
+        self.approval_id = None;
+    }
+}
+fn decision(bytes: &[u8]) -> Option<bool> {
+    match serde_json::from_slice::<Value>(bytes).ok()?["decision"].as_str()? {
+        "approve" => Some(true),
+        "deny" => Some(false),
+        _ => None,
+    }
+}
+pub struct Watch(Process, Option<std::thread::JoinHandle<()>>);
+impl Drop for Watch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SetEvent(self.0 .0);
+        }
+        if let Some(j) = self.1.take() {
+            let _ = j.join();
+        }
+    }
+}
+fn directory(path: &Path) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::FromRawHandle;
+    unsafe {
+        let h = CreateFileW(
+            &HSTRING::from(path.as_os_str()),
+            FILE_LIST_DIRECTORY.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+            None,
+        )?;
+        Ok(std::os::windows::io::OwnedHandle::from_raw_handle(h.0))
+    }
+}
+// Arm before checking the snapshot to cover both initial races and bursts of renames.
+// Drain cancelled IO before releasing the stack-resident buffer or OVERLAPPED.
+fn changes(
+    dir: HANDLE,
+    stop: Option<HANDLE>,
+    timeout: u32,
+    mut check: impl FnMut() -> bool,
+) -> io::Result<()> {
+    let start = std::time::Instant::now();
+    unsafe {
+        let ready = Process(CreateEventW(None, true, false, None)?);
+        let mut buffer = [0u32; 4096];
+        loop {
+            let mut op = OVERLAPPED {
+                hEvent: ready.0,
+                ..Default::default()
+            };
+            ResetEvent(ready.0)?;
+            ReadDirectoryChangesW(
+                dir,
+                buffer.as_mut_ptr().cast(),
+                size_of_val(&buffer) as u32,
+                false,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE,
+                None,
+                Some(&mut op),
+                None,
+            )?;
+            let handles = [stop.unwrap_or_default(), ready.0];
+            let wait = if timeout == INFINITE {
+                INFINITE
+            } else {
+                timeout.saturating_sub(start.elapsed().as_millis() as u32)
+            };
+            let done = check()
+                || if stop.is_some() {
+                    WaitForMultipleObjects(&handles, false, wait) != WAIT_EVENT(1)
+                } else {
+                    WaitForSingleObject(ready.0, wait) != WAIT_OBJECT_0
+                };
+            if done {
+                let _ = CancelIoEx(dir, Some(&op));
+            }
+            let r = GetOverlappedResult(dir, &op, &mut 0, true);
+            if done {
+                return Ok(());
+            }
+            if let Err(e) = r {
+                if e.code() != ERROR_NOTIFY_ENUM_DIR.to_hresult() {
+                    return Err(e.into());
+                }
+            }
+        }
+    }
+}
+
+pub fn focus(s: &Session, apps: &[crate::discovery::Application]) -> bool {
+    if let Some(h) = s.hwnd {
+        let mut pid = 0;
+        unsafe {
+            GetWindowThreadProcessId(HWND(h as _), Some(&mut pid));
+        }
+        if pid != 0
+            && s.pid.is_none_or(|p| p == pid)
+            && crate::discovery::focus_window(h as usize, pid)
+        {
+            return true;
+        }
+    }
+    apps.iter()
+        .filter(|app| s.matches(&app.name))
+        .flat_map(|a| &a.windows)
+        .filter(|(h, pid)| crate::discovery::window_ok(*h, *pid))
+        .max_by_key(|(_, pid)| Some(*pid) == s.pid)
+        .is_some_and(|(h, pid)| crate::discovery::focus_window(*h, *pid))
+}
+impl Session {
+    pub fn matches(&self, name: &str) -> bool {
+        let any = |names: &[&str]| names.iter().any(|n| name.eq_ignore_ascii_case(n));
+        let starts = |s: &str| {
+            name.get(..s.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(s))
+        };
+        match self.host {
+            AgentHost::T3Code => starts("t3 code") || starts("t3code"),
+            AgentHost::WindowsTerminal => any(&[
+                "terminal",
+                "windows terminal",
+                "windows terminal preview",
+                "windowsterminal",
+            ]),
+            AgentHost::Orca => any(&["orca"]),
+            AgentHost::DesktopApp if self.window_app.as_deref() == Some("VSCode") => any(&[
+                "visual studio code",
+                "vs code",
+                "code",
+                "visual studio code insiders",
+            ]),
+            AgentHost::DesktopApp => starts(self.harness.slug()),
+        }
+    }
+}

@@ -50,12 +50,30 @@ export const dockTools = ['dictate', 'capture', 'search', 'settings'] as const
 export type DockSuite = Record<typeof dockTools[number], boolean>
 export type WeatherSky = 'ClearDay' | 'ClearNight' | 'PartlyCloudy' | 'Cloudy' | 'Rain' | 'Storm' | 'Snow' | 'Fog'
 export type Weather = { sky: WeatherSky; c: number; city: string }
+export const harnesses = ['Claude', 'Codex', 'OpenCode', 'Kiro', 'Cursor'] as const
+export const agentHosts = ['T3Code', 'WindowsTerminal', 'Orca', 'DesktopApp'] as const
+export type Harness = typeof harnesses[number]
+export type Host = typeof agentHosts[number]
+export type AgentTools = {
+  tools: { name: Harness | Host; cli: string | null; desktop: string | null; config: string | null }[]
+  installed: Harness[]
+  notice: [boolean, string] | null
+  draft: Harness | null
+  watching: boolean
+}
 export type Prefs = {
+  monitor_agents: boolean
+  agent_ear_priority: 'AttentionFirst' | 'AlwaysShow' | 'Off'
+  agent_attention_style: 'AccentRail' | 'SoftTint' | 'Quiet'
+  dock_agent_badges: boolean
+  agent_attention_chime: boolean
+  default_agent_harness: Harness
+  default_agent_host: Host
   now_playing_side_ears: boolean
   notch_trigger: 'HoverAndClick' | 'ClickOnly'
   hover_open_delay: 'Natural' | 'Instant' | 'Deliberate'
   notch_scale: 'Balanced' | 'Compact' | 'Expansive'
-  default_expanded_tab: 'Controls' | 'Shelf' | 'RememberLast'
+  default_expanded_tab: 'Controls' | 'Shelf' | 'Agents' | 'RememberLast'
   icon_micro_animations: boolean
   animation_speed: 'Balanced' | 'Snappy' | 'Fluid'
   launcher_density: 'Comfortable' | 'Compact'
@@ -142,6 +160,7 @@ export type BuiltIn = { id: string; name: string; present: boolean }
 /** The items a small picture of the Dock draws: those with an icon of their own. */
 export const tiles = (pins: Pin[]) => pins.filter(p => p.kind !== 'Spacer' && p.kind !== 'Widget')
 export type Snapshot = {
+  agents: AgentTools
   dock_shortcuts: BuiltIn[]; dock_widgets: BuiltIn[]; max_pins: number; displays: Display[]
   preferences: Prefs; folders: string[]; fixed_drives: string[]; roots: string[]; custom: string[]
   controls: Control[]; materials: Material[]; hardware: Hardware; voice: VoiceStatus; import?: ImportStatus

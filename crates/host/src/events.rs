@@ -60,7 +60,11 @@ impl App {
             .prefs
             .default_expanded_tab
             .resolve(self.island().tab);
-        self.island_mut().tab = tab;
+        self.island_mut().tab = if self.island().agent_ear().is_some() {
+            3
+        } else {
+            tab
+        };
         self.island_state(State::Expanded)
     }
     fn hover_tick(&mut self, t: f64) {
@@ -405,6 +409,14 @@ impl App {
         }
         if e.kind == Kind::Command {
             match e.target.as_ref() {
+                "dispatch" | "dispatch-claude" | "dispatch-codex" => {
+                    let harness = match e.target.as_ref() {
+                        "dispatch-claude" => AgentHarness::Claude,
+                        "dispatch-codex" => AgentHarness::Codex,
+                        _ => self.bar.prefs.default_agent_harness,
+                    };
+                    return self.open_dispatch(harness);
+                }
                 "uuid" => return self.copy_result(&search::invoke_uuid(), false, false),
                 "dictate" => {
                     self.bar.remember();
@@ -741,6 +753,13 @@ impl App {
             Control::Scrub | Control::Level(_) => {}
             Control::Expand => self.open_default_tab(),
             Control::Tab(i) => self.island_mut().tab = i,
+            Control::Dispatch => return self.open_dispatch(self.bar.prefs.default_agent_harness),
+            Control::AgentPage => {
+                let a = &mut self.island_mut().agents;
+                a.page = (a.page + 1) % a.rows.len().div_ceil(3).max(1)
+            }
+            Control::Decision(at, yes) => self.agent_action(at, Some(yes)),
+            Control::FocusAgent(at) => self.agent_action(at, None),
             Control::Shelf => self.island_mut().tab = 1,
             Control::Item(i) => return self.shelf_menu(self.notch_at, i),
             Control::Close => {
@@ -1373,6 +1392,7 @@ impl App {
                         }
                         WM_QUIT => return Ok(()),
                         WEB_MESSAGE => self.settings_messages()?,
+                        agents::CHANGED => self.refresh_agents(),
                         EDITOR_EVENT => self.editor_messages()?,
                         RECORD_EVENT => self.record_messages(),
                         SETTINGS_READY => self.finish_settings(),
@@ -1573,6 +1593,7 @@ impl App {
                     self.reflow_at = None;
                     native::reflowed();
                     self.layout()?;
+                    self.sync_agents();
                     self.ui.dirty = true;
                     self.cover_soon()
                 }
@@ -1585,6 +1606,7 @@ impl App {
                 if self.items.bin_at.is_some_and(|at| at <= t) {
                     self.count_bin()
                 }
+                self.agent_clock();
                 self.hover_tick(t);
                 self.shelf_tick(t)?;
                 self.voice_tick(t);
@@ -1641,6 +1663,7 @@ impl App {
                 } else {
                     clock_deadline
                 };
+                let timeout = self.agent_timeout(timeout);
                 let timeout = if self.reduce && self.listener().is_some() {
                     timeout.min(1.)
                 } else {

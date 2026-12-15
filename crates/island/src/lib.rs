@@ -1,3 +1,5 @@
+mod agents;
+pub use agents::Agents;
 use render::avatar::Mood;
 use render::{Path::*, *};
 use std::f32::consts::TAU;
@@ -24,6 +26,10 @@ impl State {
 pub enum Control {
     Expand,
     Tab(usize),
+    Dispatch,
+    AgentPage,
+    FocusAgent(usize),
+    Decision(usize, bool),
     Close,
     Accept,
     VoiceEngine,
@@ -117,10 +123,11 @@ const TRACKS: [(&str, &str); 3] = [
 ];
 /// Length of every preview track, in seconds.
 const LENGTH: f32 = 224.;
-const TABS: [(&str, Glyph, f32, f32); 3] = [
+const TABS: [(&str, Glyph, f32, f32); 4] = [
     ("Hub", Glyph::Hub, 43., 68.),
     ("Shelf", Glyph::Folder, 117., 74.),
     ("Controls", Glyph::Sliders, 197., 93.),
+    ("Agents", Glyph::Terminal, 296., 86.),
 ];
 /// Live dictation / assistant preview strip tucked directly beneath the Active Notch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -251,6 +258,7 @@ const GAP: f32 = 6.;
 /// Tiles the Controls drawer has room for.
 pub const DRAWER: usize = 6;
 pub struct Island {
+    pub agents: Agents,
     pub hover: Hover<Control>,
     pub pressed: Option<Control>,
     pub track: usize,
@@ -364,6 +372,7 @@ impl Default for Island {
             tab: 0,
             playing: false,
             side_ears: true,
+            agents: Default::default(),
             micro: true,
             speed: 1.,
             ear_reveal: Spring::default(),
@@ -459,6 +468,14 @@ impl Island {
                 if inside(425., 10., 32., 32.) {
                     return Some(Close);
                 }
+                for (i, (_, _, l, w)) in self.tabs().into_iter().enumerate() {
+                    if inside(l, 13., w, 27.) {
+                        return Some(Tab(i));
+                    }
+                }
+                if self.tab == 3 {
+                    return self.agents.control(x, y);
+                }
                 if inside(44., 199., 412., 30.) {
                     return Some(Shelf);
                 }
@@ -470,10 +487,7 @@ impl Island {
                         }
                     }
                 }
-                for (i, (_, _, l, w)) in TABS.into_iter().enumerate() {
-                    if inside(l, 13., w, 27.) {
-                        return Some(Tab(i));
-                    }
+                for i in 0..3 {
                     let cell = 44. + i as f32 * 140.;
                     if let Some((id, _, _)) = self.controls.get(i) {
                         if matches!(id, 9 | 3) && inside(cell + 22., 158., 70., 35.) {
@@ -599,7 +613,7 @@ impl Island {
             return (w, h);
         }
         let k = self.peek_alpha.x;
-        if self.side_ears && self.playing {
+        if self.agent_ear().is_some() || (self.side_ears && self.playing) {
             return (186. + 12. * k, 36.);
         }
         if self.style == NotchStyle::MinimalHairline {
@@ -612,7 +626,7 @@ impl Island {
     /// Each tab body on screen with its share of the Expanded layer. The
     /// tab bar and the strips under it are drawn once for all of them.
     fn bodies(&self) -> impl Iterator<Item = (usize, f32)> {
-        let mut weights = [0.; 3];
+        let mut weights = [0.; 4];
         for &(_, _, tab, a) in self.layers.iter().filter(|l| l.0 == State::Expanded) {
             weights[tab] += a;
         }
@@ -627,8 +641,16 @@ impl Island {
         let instant = reduce || !self.fades;
         let mut moving = self.hover.update(dt, instant);
         let motion = dt * self.speed;
-        let ears = self.side_ears && self.playing && self.state == State::Rest;
-        moving |= self.ear_reveal.fade(ears, 0.23, 0.14, motion, instant);
+        let agent_ear = self.agent_ear().is_some() && self.state == State::Rest;
+        let ears = self.side_ears && self.playing && self.state == State::Rest && !agent_ear;
+        let agent_tab = self.state == State::Expanded && self.tab == 3;
+        if self.micro && !reduce && (agent_ear || agent_tab) && self.agents.moving(agent_ear) {
+            self.agents.time = (self.agents.time + dt) % 1044.;
+            moving = true
+        }
+        moving |= self
+            .ear_reveal
+            .fade(ears || agent_ear, 0.23, 0.14, motion, instant);
         moving |= self.drop_bloom.sway(
             if self.dropping { 1. } else { 0. },
             21.,
@@ -1614,15 +1636,20 @@ impl Island {
                 let a = self.ear_reveal.x;
                 let point = 250. - 40. - 29. * a;
                 c.fade(a, || {
-                    c.inked(false, || {
-                        c.rounded_image(&ART, point - 11., 1., 22., 22., 5., true)
-                    });
-                    c.mark(
-                        Mark::Ears((self.micro && !self.reduced).then_some(self.icon_time)),
-                        500. - point - 11.,
-                        1.,
-                        22.,
-                    );
+                    if let Some(s) = self.agent_ear() {
+                        c.brand(s.harness.into(), point - 12., 0., 24.);
+                        self.agent_emblem(c, s.state, 500. - point - 11., 1., 22.);
+                    } else {
+                        c.inked(false, || {
+                            c.rounded_image(&ART, point - 11., 1., 22., 22., 5., true)
+                        });
+                        c.mark(
+                            Mark::Ears((self.micro && !self.reduced).then_some(self.icon_time)),
+                            500. - point - 11.,
+                            1.,
+                            22.,
+                        );
+                    }
                     c.inked(false, || {
                         c.dot(250., 12., 4.8, 0x666281, 0.52);
                         c.dot(250., 12., 4., 0x06060b, 1.);
@@ -1866,10 +1893,15 @@ impl Island {
     /// Tab bar, quick controls and the shelf strip. Shared by every tab.
     fn chrome(&self, c: &Canvas) {
         let at = self.indicator.x;
-        for (i, (title, icon, x, width)) in TABS.into_iter().enumerate() {
+        let tabs = self.tabs();
+        for (i, (title, icon, x, width)) in tabs.into_iter().enumerate() {
             c.wash(x, 13., width, 27., 6., self.heat(Control::Tab(i)));
             // The label lights up as the indicator arrives under it.
             let tint = mix(DIM, WHITE, 1. - (at - i as f32).abs().min(1.));
+            if self.compact_tabs() {
+                c.text_center(title, x, 26., width, 12., 1, tint);
+                continue;
+            }
             if i == 1 {
                 let heat = if self.micro && !self.reduced {
                     self.heat(Control::Tab(i))
@@ -1891,8 +1923,12 @@ impl Island {
         c.fill(44., 46., 412., c.px, 0., WHITE, 0.11);
         // The indicator stretches while it travels and firms up on arrival.
         let stretch = (self.indicator.v.abs() * 2.4).min(18.);
-        let width = 56. + at.min(1.) * 6. + (at - 1.).max(0.) * 19. + stretch;
-        let left = 49. + at.min(1.) * 74. + (at - 1.).max(0.) * 80. - stretch / 2.;
+        let start = (at as usize).min(2);
+        let t = (at - start as f32).clamp(0., 1.);
+        let from = tabs[start];
+        let to = tabs[start + 1];
+        let left = from.2 + 6. + (to.2 - from.2) * t - stretch / 2.;
+        let width = from.3 - 12. + (to.3 - from.3) * t + stretch;
         c.glow(
             left + width / 2.,
             45.,
@@ -1901,7 +1937,10 @@ impl Island {
             self.hue,
             (0.5 * self.tint).min(0.8),
         );
-        c.fill(left, 44., width, 2., 1., PEARL, 0.96);
+        c.fill(left, 44., width, 2., 1., self.hue, 0.96);
+        if self.tab == 3 {
+            return;
+        }
 
         c.well(44., 158., 412., 35., 8.);
         if self.controls.is_empty() {
@@ -2141,6 +2180,9 @@ impl Island {
         }
     }
     fn body(&self, c: &Canvas, tab: usize) {
+        if tab == 3 {
+            return self.agent_rows(c);
+        }
         let (title, artist) = TRACKS[self.track];
         if tab == 0 {
             c.glow(115., 101., 120., 100., *ART_ACCENT, 0.33);

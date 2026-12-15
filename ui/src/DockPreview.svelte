@@ -28,7 +28,9 @@
   const HOP = [.34, .56, .31], HOP_TIME = HOP[0] * (1 + HOP[1] + HOP[1] * HOP[1])
   const suite = ['Dictate', 'Capture', 'Search', 'Settings']
   const widgets: Record<string,number> = { 'widget:system':4, 'widget:volume':5, 'widget:media':6 }
-  const tiles = $derived([
+  const previewAgents = $derived(scene === 'Agents' || scene === 'Ears')
+  const tiles = $derived(previewAgents ? ['T3 Code', 'Cursor', 'Orca'].map(name =>
+    ({key:name, name, windows:1, app:true, optic:0, weight:1, rule:false})) : [
     ...suite.flatMap((name, i) => prefs.dock_suite[dockTools[i]]
       ? [{ key: 'suite:' + i, name, windows: 0, app: false, optic: i, weight: 1, rule: false }] : []),
     ...pins.map(p => ({ key: p.id, name: p.name, windows: p.windows ?? 0, app: p.kind !== 'Spacer' && !(p.id in widgets),
@@ -189,7 +191,6 @@
               <g transform="translate({layout.start + 11} {mid - 12})"><Optic name={weather.sky} size={25} active={activeSky}/></g>
               <text class="clock" x={layout.start + 59} y={mid + 5}>{temperature(weather.c, prefs.temperature_unit)}</text>
             {:else}<text class="clock" x={layout.start + WEATHER / 2} y={mid + 5}>—°</text>{/if}
-            {#if prefs.show_clock}<path d="M{layout.start + WEATHER + 2} {mid - 6}v14" stroke="var(--ink)" stroke-opacity=".18" vector-effect="non-scaling-stroke" shape-rendering="crispEdges"/>{/if}
           {/if}
           {#if prefs.show_clock}<text class="clock" x={layout.start + wing - clockWidth / 2} y={mid + 5}>{time}</text>{/if}
         </g>
@@ -209,6 +210,15 @@
         {:else if !tile.app}
           <g transform="translate({x} {slot.y})">
             <Optic name={'suite' + tile.optic} size={slot.w} active={prefs.icon_micro_animations && !calm && i === hot}/>
+          </g>
+        {:else if previewAgents}
+          <g transform="translate({x} {slot.y})" data-attention={prefs.agent_attention_style}>
+            <Optic name={['T3Code','Cursor','Orca'][i]} size={slot.w}/>
+            {#if prefs.monitor_agents && prefs.dock_agent_badges}
+              <g transform="translate({slot.w * .68} {-slot.w * .08})">
+                <Optic name={['AgentCompleted','AgentWorking','AgentWaiting'][i]} size={slot.w * .42} active={prefs.icon_micro_animations && !calm}/>
+              </g>
+            {/if}
           </g>
         {:else if !url}
           <rect {x} y={slot.y} width={slot.w} height={slot.w} rx={slot.w * .25} fill="url(#dp-well)" stroke="#fff" stroke-opacity=".16"/>

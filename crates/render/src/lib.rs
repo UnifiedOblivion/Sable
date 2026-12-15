@@ -2,7 +2,8 @@
 mod bitmap;
 mod effects;
 pub mod icons;
-pub use icons::{clip_width, Glyph, Mark, REST_BANDS};
+pub use icons::{clip_width, Brand, Glyph, Mark, REST_BANDS};
+pub use platform_win::agents::{Session as AgentSession, Status as AgentStatus};
 pub use platform_win::icons::Image;
 pub use platform_win::storage::{ItemKind, SpacerStyle, MAX_PINS};
 mod gpu;
@@ -153,7 +154,7 @@ impl Outline {
                 };
                 for p in path {
                     match *p {
-                        Path::Line(x, y) => add(x, y),
+                        Path::Move(x, y) | Path::Line(x, y) => add(x, y),
                         // The end point. A control point may lie outside.
                         Path::Curve(_, _, _, _, x, y) => add(x, y),
                     }
@@ -459,6 +460,10 @@ impl Renderer {
             s.BeginFigure(pt(x, y), D2D1_FIGURE_BEGIN_FILLED);
             for p in path {
                 match *p {
+                    Path::Move(x, y) => {
+                        s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        s.BeginFigure(pt(x, y), D2D1_FIGURE_BEGIN_FILLED);
+                    }
                     Path::Line(x, y) => s.AddLine(pt(x, y)),
                     Path::Curve(x, y, u, v, m, k) => s.AddBezier(&D2D1_BEZIER_SEGMENT {
                         point1: pt(x, y),
@@ -666,6 +671,7 @@ struct Gradient {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Path {
+    Move(f32, f32),
     Line(f32, f32),
     Curve(f32, f32, f32, f32, f32, f32),
 }

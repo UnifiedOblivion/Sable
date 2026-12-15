@@ -10,8 +10,8 @@
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
   import { brief, lookOf, sheet, tiles, notchScale, whisperAvailable, type Snapshot } from './shell'
 
-  let { snapshot, icons, wallpaper, time, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, calm = false, onscene, onvoice }: {
-    snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string
+  let { agentPage = false, snapshot, icons, wallpaper, time, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, calm = false, onscene, onvoice }: {
+    agentPage?: boolean; snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string
     scene?: string; surface?: string; scrolled?: boolean; compact?: boolean; calm?: boolean; onscene?: (scene: string) => void
     onvoice?: (patch: Partial<Snapshot['preferences']>) => void
   } = $props()
@@ -42,6 +42,7 @@
   // How large each surface is drawn, by what the switch has brought forward.
   const scale = $derived.by(() => {
     const fit = (k: number, w: number) => Math.min(k, (width - 24) / w)
+    if (agentPage) return { dock: fit(small ? .42 : .68, DW), notch: fit(small ? .34 : .68, NW), search: 0 }
     if (surface === 'dock') return { dock: fit(small ? .72 : 1, DW), notch: 0, search: 0 }
     if (surface === 'notch') return { dock: 0, notch: fit((small ? .45 : .84) * notchScale[prefs.notch_scale], NW), search: 0 }
     if (surface === 'search') return { dock: 0, notch: 0, search: fit(small ? .52 : .9, SW) }
@@ -72,12 +73,16 @@
     </div>
   </div>
   <div class="tools">
+    {#if agentPage}
+      <Segmented label="Agent preview" value={scene} onchange={play} options={[{value:'Agents',label:'Sessions'},{value:'Ears',label:'Side ears'}]}/>
+    {:else}
     <Segmented label="Surface on stage" value={surface} onchange={v => surface = v}
       options={[{ value: 'all', label: 'All surfaces' }, { value: 'dock', label: 'Dock' }, { value: 'notch', label: 'Top Notch' }, { value: 'search', label: 'Search' }]}/>
     <span data-moods>
       <Segmented label="State on stage" value={scene} onchange={play}
         options={(surface === 'search' ? ['Rest', 'Hover', 'Searching', 'Actions'] : surface === 'notch' ? ['Rest', 'Hover', 'Expanded', 'Listening', 'Searching', 'Recording'] : ['Rest', 'Hover', 'Launch', 'Listening', 'Searching']).map(value => ({ value, label: value }))}/>
     </span>
+    {/if}
     <div class="grounds" role="radiogroup" aria-label="Desktop behind the surfaces">
       {#each grounds as [id, name]}
         <button role="radio" aria-checked={back === id} title="{name} desktop" aria-label="{name} desktop" class={id}
