@@ -62,7 +62,7 @@
     [8, 'custom_mcp', 'Custom MCP servers', 'connectors add server Streamable HTTP local stdio command token'],
     [7, 'monitor_agents', 'Monitor agents in Notch', 'sessions live'],
     [7, 'agent_ear_priority', 'Agent Side Ears', 'attention first always show off media'],
-    [7, 'agent_attention_style', 'Attention style', 'agents rail tint quiet approvals'],
+    [7, 'agent_attention_style', 'Attention style', 'agents tint quiet approvals'],
     [7, 'dock_agent_badges', 'Dock agent badges', 'corner status'],
     [7, 'agent_attention_chime', 'Attention chime', 'agent sound'],
     [7, 'default_agent_harness', 'Default harness', 'agents dispatch Claude Codex OpenCode Kiro Cursor'],

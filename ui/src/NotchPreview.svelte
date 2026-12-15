@@ -248,9 +248,7 @@
   .waiting strong {color:#ffc56b}
   .light .info strong {color:#076449}
   .light .waiting strong {color:#87500b}
-  [data-attention=AccentRail] .waiting::before {content:'';position:absolute;left:-14px;top:7px;height:36px;width:2px;background:#ffb443}
-  .waiting::after {content:'';position:absolute;left:-20px;width:56px;height:50px;background:radial-gradient(ellipse at left,#ffb4430a,transparent);pointer-events:none}
-  [data-attention=SoftTint] .waiting::after {background:radial-gradient(ellipse,#ffb44308,transparent)}
+  .waiting::after {content:'';position:absolute;left:-20px;width:56px;height:50px;background:radial-gradient(ellipse,#ffb44308,transparent);pointer-events:none}
   [data-attention=Quiet] .waiting::after {display:none}
   .session em,.summary em {font-style:normal;padding:6px 12px;border-radius:6px;background:rgb(var(--ink-rgb)/.07);color:var(--ink);font-weight:550}
   .session .yes {color:var(--live);background:color-mix(in srgb,var(--live) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--live) 45%,transparent)}

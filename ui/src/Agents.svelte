@@ -101,7 +101,7 @@
     </div>
     <div class="row" class:found={found === 'agent_attention_style'} id="s-agent_attention_style">
       Attention style
-      <Segmented label="Attention style" value={prefs.agent_attention_style} options={[{value:'AccentRail',label:'Accent Rail'}, {value:'SoftTint',label:'Soft Tint'}, {value:'Quiet',label:'Quiet'}]} onchange={v => onchange({agent_attention_style:v})}/>
+      <Segmented label="Attention style" value={prefs.agent_attention_style} options={[{value:'SoftTint',label:'Soft Tint'}, {value:'Quiet',label:'Quiet'}]} onchange={v => onchange({agent_attention_style:v})}/>
     </div>
     {@render toggle('dock_agent_badges','Dock agent badges')}
     {@render toggle('agent_attention_chime','Attention chime')}

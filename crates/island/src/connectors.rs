@@ -86,19 +86,7 @@ impl Island {
                             } => {
                                 let quiet = self.agents.style == AgentAttentionStyle::Quiet;
                                 if !quiet {
-                                    let rail = self.agents.style == AgentAttentionStyle::AccentRail;
-                                    c.glow(
-                                        30.,
-                                        33.,
-                                        28.,
-                                        25.,
-                                        0xffb647,
-                                        if rail { 0.05 } else { 0.03 },
-                                    );
-                                    if rail {
-                                        c.glow(21., 33., 6., 20., 0xffad34, 0.23);
-                                        c.fill(20., 13., 2., 40., 1., 0xffb443, 1.);
-                                    }
+                                    c.glow(30., 33., 28., 25., 0xffb647, 0.03);
                                 }
                                 c.brand(*brand, 33., 12., 39.);
                                 c.text("Confirm Write", 83., 22., 205., 15., 1, WHITE);

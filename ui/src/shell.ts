@@ -74,7 +74,7 @@ export type Prefs = {
   connectors: ConnectorConfig[]
   monitor_agents: boolean
   agent_ear_priority: 'AttentionFirst' | 'AlwaysShow' | 'Off'
-  agent_attention_style: 'AccentRail' | 'SoftTint' | 'Quiet'
+  agent_attention_style: 'SoftTint' | 'Quiet'
   dock_agent_badges: boolean
   agent_attention_chime: boolean
   default_agent_harness: Harness

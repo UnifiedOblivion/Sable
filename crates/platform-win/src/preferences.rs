@@ -11,7 +11,16 @@ macro_rules! choices {
     }
 }
 choices!(AgentEarPriority: AttentionFirst, AlwaysShow, Off);
-choices!(AgentAttentionStyle: AccentRail, SoftTint, Quiet);
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum AgentAttentionStyle {
+    #[default]
+    #[serde(alias = "AccentRail")]
+    SoftTint,
+    Quiet,
+}
+impl AgentAttentionStyle {
+    pub const ALL: &'static [Self] = &[Self::SoftTint, Self::Quiet];
+}
 choices!(ConnectorWriteSafety: ConfirmInNotch, ReadOnlyOnly);
 choices!(ConnectorAccess: DefaultPolicy, ReadOnly, ConfirmWrites, Disabled);
 choices!(ConnectorTransport: StreamableHttp, LocalStdio);
@@ -971,7 +980,7 @@ impl Default for Preferences {
             now_playing_side_ears: true,
             monitor_agents: true,
             agent_ear_priority: AgentEarPriority::AttentionFirst,
-            agent_attention_style: AgentAttentionStyle::AccentRail,
+            agent_attention_style: AgentAttentionStyle::SoftTint,
             connector_write_safety: ConnectorWriteSafety::default(),
             connectors: Vec::new(),
             dock_agent_badges: true,
@@ -1591,7 +1600,12 @@ mod tests {
         assert!(old.now_playing_side_ears);
         assert!(old.monitor_agents && old.dock_agent_badges && !old.agent_attention_chime);
         assert_eq!(old.agent_ear_priority, AgentEarPriority::AttentionFirst);
-        assert_eq!(old.agent_attention_style, AgentAttentionStyle::AccentRail);
+        assert_eq!(old.agent_attention_style, AgentAttentionStyle::SoftTint);
+        let legacy_rail = Preferences::restore(br#"{"agent_attention_style":"AccentRail"}"#);
+        assert_eq!(
+            legacy_rail.agent_attention_style,
+            AgentAttentionStyle::SoftTint
+        );
         assert_eq!(
             old.connector_write_safety,
             ConnectorWriteSafety::ConfirmInNotch

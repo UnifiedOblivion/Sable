@@ -157,20 +157,8 @@ impl Island {
             }
             let state = s.state;
             if state == AgentStatus::Waiting && a.style != AgentAttentionStyle::Quiet {
-                let rail = a.style == AgentAttentionStyle::AccentRail;
                 c.clip(24., y, 56., ROW, || {
-                    c.glow(
-                        48.,
-                        y + 25.,
-                        32.,
-                        25.,
-                        0xffb647,
-                        if rail { 0.04 } else { 0.03 },
-                    );
-                    if rail {
-                        c.glow(31., y + 25., 5., 19., 0xffad34, 0.22);
-                        c.fill(30., y + 7., 2., 36., 1., 0xffb443, 1.);
-                    }
+                    c.glow(48., y + 25., 32., 25., 0xffb647, 0.03);
                 });
             }
             c.brand(s.harness.into(), 44., y + 8., 34.);

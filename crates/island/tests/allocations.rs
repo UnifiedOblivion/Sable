@@ -126,12 +126,10 @@ fn waiting_emphasis_stays_on_the_leading_edge() {
         };
         let quiet = render(AgentAttentionStyle::Quiet);
         let soft = render(AgentAttentionStyle::SoftTint);
-        let rail = render(AgentAttentionStyle::AccentRail);
         let pixel = |x: usize| (74 * scale * 500 * scale + x) * 4;
         let leading = pixel(26 * scale)..pixel(42 * scale);
         let body = pixel(200 * scale)..pixel(455 * scale);
         assert_ne!(soft[leading.clone()], quiet[leading.clone()]);
-        assert_eq!(rail[body.clone()], quiet[body.clone()]);
         assert_eq!(soft[body.clone()], quiet[body]);
         let bright = |pixels: &[u8]| {
             pixels[leading.clone()]
@@ -141,7 +139,6 @@ fn waiting_emphasis_stays_on_the_leading_edge() {
                 .filter(|p| p[2] > 200 && p[1] > 100 && p[0] < 125)
                 .count()
         };
-        assert_eq!(bright(&rail), 2 * scale);
         assert_eq!((bright(&quiet), bright(&soft)), (0, 0));
     }
 }
