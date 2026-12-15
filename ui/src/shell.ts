@@ -46,6 +46,10 @@ export type HotkeyStatus = {
 export type HotkeyCapture = {
   action: string; keys: string; done: boolean; cancelled: boolean; error: string | null
 }
+export const dockTools = ['dictate', 'capture', 'search', 'settings'] as const
+export type DockSuite = Record<typeof dockTools[number], boolean>
+export type WeatherSky = 'ClearDay' | 'ClearNight' | 'PartlyCloudy' | 'Cloudy' | 'Rain' | 'Storm' | 'Snow' | 'Fog'
+export type Weather = { sky: WeatherSky; c: number; city: string }
 export type Prefs = {
   now_playing_side_ears: boolean
   notch_trigger: 'HoverAndClick' | 'ClickOnly'
@@ -60,6 +64,10 @@ export type Prefs = {
   surface_overrides: boolean; looks: Record<SurfaceKey, Look>; accent: Accent
   hover_tint: string; reduced_motion: boolean; fades: boolean
   dock_shape: string; dock_icon_size: string; dock_spacing: string; icon_style: string; running_indicator: string
+  dock_suite: DockSuite; show_open_apps: boolean
+  clock_format: 'Hour12' | 'Hour24'; clock_position: 'Right' | 'Left'
+  measurement_system: 'Us' | 'Metric'; temperature_unit: 'Fahrenheit' | 'Celsius'
+  show_weather: boolean; weather_location: string
   show_clock: boolean; launch_bounce: string; bottom_offset: number; magnification: number
   hover_reach: number; screen_edge: boolean; exit_smoothness: string; return_ms: number
   window_previews: boolean; preview_delay_ms: number; preview_size: string
@@ -105,7 +113,7 @@ export type Hardware = {
 export type Control = { id: string; label: string; searchable: boolean; status: string | null }
 export type ItemKind = 'App' | 'Folder' | 'Shortcut' | 'Spacer' | 'Widget'
 /** One item of the Dock, in order. `style` is a spacer's: an empty gap or a drawn divider. */
-export type Pin = { name: string; id: string; windows?: number; kind?: ItemKind; style?: 'Gap' | 'Divider' | null }
+export type Pin = { open_only?: boolean; name: string; id: string; windows?: number; kind?: ItemKind; style?: 'Gap' | 'Divider' | null }
 /** A built-in the Dock can hold once, and whether it holds it now. */
 export type BuiltIn = { id: string; name: string; present: boolean }
 /** The items a small picture of the Dock draws: those with an icon of their own. */
@@ -116,7 +124,7 @@ export type Snapshot = {
   controls: Control[]; materials: Material[]; hardware: Hardware; voice: VoiceStatus; import?: ImportStatus
   glass: { active: number; available: boolean }
   everything_running: boolean; hotkey: string; hotkey_status?: Record<string, HotkeyStatus>; writable?: boolean
-  dock_pins: Pin[]; system_reduced: boolean; clock: string
+  weather: Weather | null; dock_pins: Pin[]; system_reduced: boolean; clock: string
 }
 export type Assets = { icons: Record<string, string>; wallpaper?: string | null }
 export type Incoming = {
@@ -174,9 +182,15 @@ export const brief = (name: string) => name.replace(/\s*\([^)]*\)\s*$/, '') || n
 /** The adapter a device belongs to: the part `brief` leaves out. */
 export const adapter = (name: string) => /\(([^)]*)\)\s*$/.exec(name)?.[1] ?? ''
 
-/** Time as the Dock shows it: 24-hour HH:MM. */
-export function clockText(d = new Date()) {
-  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
+export function clockText(d = new Date(), format: Prefs['clock_format'] = 'Hour12') {
+  const h = d.getHours(), mins = String(d.getMinutes()).padStart(2, '0')
+  return format === 'Hour24' ? String(h).padStart(2, '0') + ':' + mins
+    : (h % 12 || 12) + ':' + mins + (h < 12 ? ' AM' : ' PM')
+}
+export function temperature(c: number, unit: Prefs['temperature_unit']) {
+  const us = unit === 'Fahrenheit'
+  const value = us ? c * 1.8 + 32 : c
+  return Math.sign(value) * Math.round(Math.abs(value)) + (us ? '°F' : '°C')
 }
 /** Call `tick` now and again at the top of every minute. Returns the stop function. */
 export function everyMinute(tick: () => void) {

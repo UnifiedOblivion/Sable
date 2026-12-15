@@ -4,6 +4,7 @@ mod editor_host;
 mod events;
 mod export_avatar;
 mod export_dock;
+mod export_taskbar;
 mod fullscreen;
 mod glass;
 mod items;
@@ -16,6 +17,7 @@ mod proof;
 mod record_host;
 mod shelf;
 mod voice_host;
+mod weather;
 mod webview_settings;
 mod window_preview;
 use dock::Dock;
@@ -303,6 +305,7 @@ struct App {
     visible: bool,
     reduce: bool,
     clock: String,
+    weather: weather::Weather,
 }
 impl App {
     fn new(live: bool) -> Result<Self> {
@@ -382,7 +385,8 @@ impl App {
             target: None,
             visible: false,
             reduce: false,
-            clock: native::time(),
+            clock: native::clock_text(20, 39, ClockFormat::Hour12),
+            weather: Default::default(),
         };
         app.layout()?;
         Ok(app)
@@ -497,6 +501,12 @@ impl App {
     fn apply_preferences(&mut self) {
         // Sable's own Reduced Motion setting controls the shell, even when
         // Windows client-area animation is disabled. Never change the OS flag.
+        self.clock = if self.bar.writable {
+            native::time_formatted(self.bar.prefs.clock_format)
+        } else {
+            native::clock_text(20, 39, self.bar.prefs.clock_format)
+        };
+        self.configure_weather();
         self.reduce = self.bar.prefs.reduced_motion;
         capture::set_reduced(self.reduce);
         let prefs = &self.bar.prefs;
@@ -642,7 +652,7 @@ impl App {
     fn layout(&mut self) -> Result<()> {
         self.dismiss_popup();
         self.apply_preferences();
-        self.clock = native::time();
+
         self.sync_screens()?;
         self.layouts += 1;
         for s in 0..self.screens.len() {
@@ -772,6 +782,11 @@ impl App {
             // with the pins every other Dock shows.
             let mut dock = Dock::default();
             dock.prefs = prefs.clone();
+            dock.weather = self
+                .weather
+                .reading
+                .as_ref()
+                .map(|r| (r.sky, format_temp(r.c, prefs.temperature_unit)));
             if let Some(other) = self.screens.iter().find_map(|x| x.dock.as_ref()) {
                 dock.accent = other.1.accent;
                 dock.set_apps(other.1.apps.clone())
@@ -1259,7 +1274,7 @@ impl App {
             .pins
             .position(shortcuts::RECYCLE_BIN)
             .filter(|_| self.screens[s].dock_visible())
-            .and_then(|i| dock.tile_rect(dock::SUITE + i))
+            .and_then(|i| dock.tile_rect(dock.suite_count() + i))
             .map(|(x, y, w, h)| {
                 let (b, k) = (surface.bounds, surface.scale);
                 RECT {
@@ -1384,6 +1399,12 @@ fn run() -> AnyResult<()> {
                 .ok_or("Missing output directory")?;
             return export_dock::run(&std::env::current_dir()?.join(dir));
         }
+        Some("--export-taskbar-review") => {
+            let dir = std::env::args_os()
+                .nth(2)
+                .ok_or("Missing output directory")?;
+            return export_taskbar::run(&std::env::current_dir()?.join(dir));
+        }
         Some("--settings-host") => return webview_settings::host(),
         Some("--editor-host") => return editor_host::host(),
         Some("--record-host") => return capture::record::run_host(),
@@ -1436,6 +1457,7 @@ fn run() -> AnyResult<()> {
         }
         None => {
             app.bar.writable = true;
+            app.items.live = true;
             // Only the interactive shell may change a Windows setting. A
             // proof never reaches this line.
             hardware::arm();
@@ -1468,6 +1490,7 @@ fn run() -> AnyResult<()> {
             } else {
                 app.sync_chord_hook();
             }
+            app.apply_preferences();
             app.bar.files = Some(live::FileWorker::new(app.bar.prefs.clone()));
             // The Shelf's store lives beside the settings, never elsewhere.
             if let Some(dir) = storage::data_dir() {
@@ -1480,7 +1503,7 @@ fn run() -> AnyResult<()> {
             app.events()
         }
         _ => {
-            Err("Usage: sable.exe [--proof|--proof-phase1|--proof-phase2|--phase0-proof|--phase1-proof|--phase2-proof|--export-avatar-frames <out_dir>|--export-dock-frames <out_dir>]".into())
+            Err("Usage: sable.exe [--proof|--proof-phase1|--proof-phase2|--phase0-proof|--phase1-proof|--phase2-proof|--export-avatar-frames <out_dir>|--export-dock-frames <out_dir>|--export-taskbar-review <out_dir>]".into())
         }
     }
 }

@@ -58,6 +58,13 @@ const TILE: Paint = Radial(0.35, 0.04, 0.94, &[(0., 0x343441, 1.), (0.5, 0x1a192
 const JADE: Paint = Linear(0., 1., &[(0., 0xe0fff7, 1.), (0.5, 0x69fbcc, 1.), (1., 0x159675, 1.)]);
 
 #[rustfmt::skip]
+const SOLAR: Paint = Radial(0.32,0.19,0.87,&[(0.,0xfffee4,1.),(0.29,0xffe390,1.),(0.65,0xffae3e,1.),(1.,0xc65722,1.)]);
+#[rustfmt::skip]
+const VAPOR: Paint = Linear(0.12,1.,&[(0.,0xfbfdff,1.),(0.31,0xcde9ff,1.),(0.62,0x8c9dcc,1.),(0.89,0x535584,1.),(1.,0x978ad2,1.)]);
+#[rustfmt::skip]
+const WATER: Paint = Linear(0.42,1.,&[(0.,0xe4fbff,1.),(0.43,0x82e0ff,1.),(1.,0x4877df,1.)]);
+
+#[rustfmt::skip]
 pub(super) const PLATES: &[Plate] = &[
     Plate(Ellipse(50., 51., 61., 49.), AURA, Clear, 0., 0.5), // 0
     Plate(Rect(1., 15., 98., 71., 35.5), GRAPHITE, RIM, 2., 1.), // 1
@@ -242,7 +249,50 @@ pub(super) const PLATES: &[Plate] = &[
     Plate(Figure(14., 62., &[Curve(40., 46.6667, 64., 45., 86., 57.), Line(86., 70.), Curve(86., 80.6667, 80.6667, 86., 70., 86.), Line(28., 86.), Curve(18.6667, 86., 14., 81., 14., 71.)], true), GRAPHITE, Clear, 1., 1.), // 180
     Plate(Rect(-3.5, -19., 7., 38., 3.5), ICE, Clear, 1., 1.), // 181
     Plate(Rect(-3.5, -19., 7., 38., 3.5), PEARL, Clear, 1., 1.), // 182
+    // Cut amber sun and eight individual rays.
+    Plate(Figure(50.,2.,&[Line(55.,13.),Line(50.,20.),Line(45.,13.)],true), SOLAR, Solid(0xffe8ad), 1.2, 1.),
+    Plate(Ellipse(50.,50.,24.,24.), SOLAR, Solid(0xffefbe), 3., 1.),
+    Plate(Figure(30.,46.,&[Curve(33.,30.,51.,24.,64.,36.),Curve(47.,33.,44.,47.,30.,46.)],true), SHADE, Clear, 0., 1.),
+    Plate(Ellipse(42.,36.,8.,4.), SPOT, Clear, 0., 0.82),
+    // A silver crescent, its reflected edge and a cut star.
+    Plate(Figure(52.,8.,&[Curve(16.,10.,0.,51.,25.,78.),Curve(45.,99.,82.,92.,93.,58.),Curve(53.,75.,31.,35.,52.,8.)],true), ICE, RIM, 3., 1.),
+    Plate(Figure(40.,16.,&[Curve(22.,23.,13.,47.,25.,65.),Curve(21.,42.,35.,42.,40.,16.)],true), SHADE, Clear, 0., 0.95),
+    Plate(Figure(0.,-14.,&[Line(4.,-4.),Line(12.,0.),Line(4.,4.),Line(0.,14.),Line(-4.,4.),Line(-12.,0.),Line(-4.,-4.)],true), PEARL, Solid(0xc2ecff), 1.6, 1.),
+    // Cloud bevel, blue core, reflected light and the upper lip.
+    Plate(Figure(24.,64.,&[Curve(0.,64.,-1.,32.,22.,29.),Curve(28.,-1.,68.,-1.,76.,28.),Curve(102.,29.,103.,63.,78.,64.)],true), VAPOR, RIM, 3.5, 1.),
+    Plate(Figure(10.,48.,&[Curve(8.,39.,17.,32.,26.,33.),Curve(31.,7.,58.,5.,70.,26.),Curve(45.,15.,44.,46.,10.,48.)],true), SHADE, Clear, 0., 1.),
+    Plate(Figure(27.,29.,&[Curve(32.,8.,55.,7.,65.,18.)],false), Clear, Solid(0xffffff), 3., 0.88),
+    Plate(Figure(16.,57.,&[Curve(31.,65.,71.,63.,85.,57.)],false), Clear, PEARL, 2., 0.84),
+    Plate(Figure(4.,-10.,&[Curve(6.,1.,6.,10.,-1.,10.),Curve(-12.,9.,-3.,-2.,4.,-10.)],true), WATER, Solid(0xb7eaff), 1.6, 1.),
+    Plate(Figure(51.,43.,&[Line(70.,43.),Line(54.,64.),Line(68.,64.),Line(35.,96.),Line(45.,71.),Line(32.,71.)],true), SOLAR, Solid(0xffefc5), 2., 1.),
+    Plate(Rect(-3.,-13.,6.,26.,3.), ICE, Solid(0xcfeeff), 1., 1.),
+    Plate(Rect(0.,0.,72.,6.,3.), PEARL, RIM, 1.3, 1.),
+    // A polished steel case with a recessed dial, blued hands and a gold pivot.
+    Plate(Ellipse(50.,50.,45.,45.), ICE, RIM, 2., 1.),
+    Plate(Ellipse(50.,50.,37.,37.), GRAPHITE, PEARL, 2., 1.),
+    Plate(Figure(17.,45.,&[Curve(21.,18.,56.,6.,76.,30.),Curve(54.,24.,52.,47.,17.,45.)],true), SHADE, Clear, 0., 0.7),
+    Plate(Figure(50.,24.,&[Line(50.,50.),Line(68.,61.)],false), Clear, PEARL, 8., 1.),
+    Plate(Ellipse(50.,50.,5.5,5.5), SOLAR, Solid(0xffefbe), 1.5, 1.),
+    // One half turn of the taskbar sync emblem, repeated around its axis.
+    Plate(Figure(9.,45.,&[Curve(10.,12.,49.,-5.,76.,19.),Line(85.,10.),Line(87.,39.),Line(57.,40.),Line(67.,29.),Curve(50.,13.,26.,23.,21.,45.)],true), ICE, RIM, 2., 1.),
+    Plate(Rect(29.,46.,42.,8.,4.), GRAPHITE, PEARL, 2., 1.),
+    Plate(Rect(33.,46.,10.,8.,3.), SOLAR, Clear, 1., 1.),
+    Plate(Figure(38.,50.,&[Line(62.,25.),Line(62.,75.)],true), ICE, RIM, 2., 1.),
 ];
+
+pub(super) const DIAL: std::ops::Range<usize> = 198..203;
+pub(super) const SYNC_ARC: std::ops::Range<usize> = 203..204;
+pub(super) const SYNC_ROW: std::ops::Range<usize> = 204..206;
+pub(super) const SIDE: std::ops::Range<usize> = 206..207;
+pub(super) const RAY: std::ops::Range<usize> = 183..184;
+pub(super) const SUN: std::ops::Range<usize> = 184..187;
+pub(super) const CRESCENT: std::ops::Range<usize> = 187..189;
+pub(super) const STAR: std::ops::Range<usize> = 189..190;
+pub(super) const CLOUD: std::ops::Range<usize> = 190..194;
+pub(super) const DROP: std::ops::Range<usize> = 194..195;
+pub(super) const BOLT: std::ops::Range<usize> = 195..196;
+pub(super) const CRYSTAL: std::ops::Range<usize> = 196..197;
+pub(super) const MIST: std::ops::Range<usize> = 197..198;
 
 pub(super) const CAPSULE_PLATE: std::ops::Range<usize> = 0..7;
 pub(super) const FILAMENT_PLATE: std::ops::Range<usize> = 7..12;

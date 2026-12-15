@@ -101,6 +101,19 @@ impl App {
         island.elapsed = 0.;
         self.island_state(State::Active)
     }
+    pub fn sync_taskbar(&mut self) {
+        if !self.bar.writable {
+            return;
+        }
+        let prior_count = self.bar.inventory.apps.len();
+        self.bar.pins.sync_taskbar(&mut self.bar.inventory.apps);
+        self.bar.inventory.correlated_windows = discovery::running(&mut self.bar.inventory.apps);
+        self.pin_changed();
+        // A shortcut found only in TaskBar also needs a live Search row.
+        if prior_count != self.bar.inventory.apps.len() {
+            self.scan()
+        }
+    }
     pub fn pin_changed(&mut self) {
         self.ui.dirty = true;
         self.bar.persist();
@@ -216,7 +229,11 @@ impl App {
         ok
     }
     pub fn dock_app(&mut self, i: usize, action: Action) -> Result<()> {
-        let Some(tile) = self.dock().apps.get(i.wrapping_sub(dock::SUITE)) else {
+        let Some(tile) = self
+            .dock()
+            .apps
+            .get(i.wrapping_sub(self.dock().suite_count()))
+        else {
             return Ok(());
         };
         let (id, kind) = (tile.id.clone(), tile.kind);
@@ -231,6 +248,21 @@ impl App {
         }
         let app = self.bar.inventory.apps.iter().find(|a| a.id == id).cloned();
         if let Some(a) = app {
+            // Dock windows never take activation. A second click on the
+            // foreground app should minimize that window, leaving Search
+            // and explicit New Window commands alone.
+            if self.bar.writable && action == Action::Primary {
+                let foreground = unsafe { GetForegroundWindow() };
+                if a.windows.iter().any(|&(raw, pid)| {
+                    raw == foreground.0 as usize && discovery::window_ok(raw, pid)
+                }) && unsafe { !IsIconic(foreground).as_bool() }
+                {
+                    unsafe {
+                        let _ = ShowWindowAsync(foreground, SW_MINIMIZE);
+                    }
+                    return Ok(());
+                }
+            }
             if self.app_action(&a, action, "") {
                 if matches!(action, Action::Primary | Action::New | Action::Admin) {
                     if let Some(i) = self.bar.inventory.apps.iter().position(|v| v.id == a.id) {
@@ -812,7 +844,7 @@ impl App {
                     let dock = self.screens[s].dock();
                     let over = dock
                         .index()
-                        .and_then(|i| dock.apps.get(i.wrapping_sub(dock::SUITE)));
+                        .and_then(|i| dock.apps.get(i.wrapping_sub(dock.suite_count())));
                     if over.is_some_and(|t| t.id == dock::VOLUME) {
                         self.nudge_volume(notches)
                     }
@@ -953,21 +985,35 @@ impl App {
                 } else {
                     dock.pointer(x, y)
                 }
+                let utility = (!leave && !menu).then(|| dock.utility_at(x)).flatten();
+                let utility_click = up && dock.finish_utility(x) == Some(dock::Utility::Weather);
                 let over = dock.index();
                 let drag = dock.drag;
                 let click = if up { dock.finish(x, y) } else { None };
                 let tile = |n: usize| {
                     dock.apps
-                        .get(n.wrapping_sub(dock::SUITE))
+                        .get(n.wrapping_sub(dock.suite_count()))
                         .map(|t| (t.id.clone(), t.kind))
                 };
                 let under = over.and_then(tile);
                 let clicked = click.and_then(tile);
+                let tool = click.and_then(|n| dock.suite_slot_at(n));
                 self.screens[s].dock_surface_mut().dirty |= dirty;
-                if over.is_some() && !under.as_ref().is_some_and(|t| t.1 == ItemKind::Spacer) {
+                if utility == Some(dock::Utility::Weather)
+                    || over.is_some() && !under.as_ref().is_some_and(|t| t.1 == ItemKind::Spacer)
+                {
                     cursor = IDC_HAND
                 }
-                self.hover_item(s, under.map(|t| t.0).filter(|_| !leave && !menu))?;
+                self.hover_item(
+                    s,
+                    under
+                        .map(|t| t.0)
+                        .filter(|_| !leave && !menu)
+                        .or_else(|| utility.map(|_| dock::UTILITY.to_owned())),
+                )?;
+                if utility_click {
+                    self.refresh_weather(true);
+                }
                 if right {
                     match over {
                         Some(n) => self.show_popup(n)?,
@@ -980,9 +1026,10 @@ impl App {
                         if self.bar.pins.reorder(d.from, d.to) {
                             self.pin_changed()
                         }
+                    } else if let Some(slot) = tool {
+                        self.suite(slot)?
                     } else if let Some(n) = click {
                         match clicked {
-                            _ if n < dock::SUITE => self.suite(n)?,
                             Some((id, ItemKind::Shortcut | ItemKind::Widget)) => {
                                 self.item_click(&id)?
                             }
@@ -1083,11 +1130,11 @@ impl App {
             .bar
             .pins
             .position(shortcuts::RECYCLE_BIN)
-            .map(|i| dock::SUITE + i);
+            .map(|i| self.screens[s].dock().suite_count() + i);
         let Some((surface, dock)) = &mut self.screens[s].dock else {
             return;
         };
-        dock.drop_x = (what == 1 && dock.apps.len() < storage::MAX_PINS)
+        dock.drop_x = (what == 1 && dock.pinned_count() < storage::MAX_PINS)
             .then_some((x as i32 - surface.bounds.left) as f32 / surface.scale);
         dock.drop_on = bin.filter(|_| what == 2);
         surface.dirty = true
@@ -1273,6 +1320,7 @@ impl App {
 
             let mut last = now();
             let mut high = None;
+            let mut next_clock = now() + native::next_minute();
             loop {
                 let mut windows_changed = false;
                 let mut msg = MSG::default();
@@ -1319,6 +1367,7 @@ impl App {
                         HARDWARE_DONE => self.finish_hardware_action(),
                         BIN_CHANGED => self.bin_changed(),
                         BIN_READY => self.finish_bin(),
+                        WEATHER_READY => self.weather_ready(),
                         SYSTEM_READY => self.finish_system(),
                         VOLUME_CHANGED => self.volume_changed(),
                         COVER_CHANGED => {
@@ -1489,9 +1538,11 @@ impl App {
                 if windows_changed {
                     self.refresh_windows()
                 }
-                let time = native::time();
-                if time != self.clock {
-                    self.clock = time;
+                if now() >= next_clock {
+                    next_clock = now() + native::next_minute();
+                    self.clock = native::time_formatted(self.bar.prefs.clock_format);
+                    self.refresh_weather(false);
+                    self.ui.dirty = true;
                     self.refresh_windows();
                     self.read_settings();
                     self.mark_docks()
@@ -1558,9 +1609,7 @@ impl App {
                 if self.trim_at.is_some_and(|t| t <= next) {
                     self.trim_idle()
                 }
-                let clock_deadline = self.trim_at.map_or(native::next_minute(), |t| {
-                    (t - next).min(native::next_minute())
-                });
+                let clock_deadline = self.trim_at.map_or(next_clock, |t| t.min(next_clock)) - next;
                 let timeout = if self.visible
                     && !self.reduce
                     && self.bar.argument.is_none()

@@ -10,6 +10,11 @@ macro_rules! choices {
         impl $name { pub const ALL: &'static [Self] = &[Self::$first, $(Self::$other),*]; }
     }
 }
+choices!(ClockFormat: Hour12, Hour24);
+choices!(ClockPosition: Right, Left);
+choices!(MeasurementSystem: Us, Metric);
+choices!(TemperatureUnit: Fahrenheit, Celsius);
+choices!(WeatherSky: ClearDay, ClearNight, PartlyCloudy, Cloudy, Rain, Storm, Snow, Fog);
 choices!(DockShape: Nook,Rectangular,Pill);
 choices!(ExitSmoothness: Gentle,Balanced,Crisp,UltraGentle,Custom);
 choices!(VoiceVisual: Aurora,Halftone,StudioBars);
@@ -101,6 +106,102 @@ pub enum LauncherDensity {
     #[default]
     Comfortable,
     Compact,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DockSuiteIcons {
+    pub dictate: bool,
+    pub capture: bool,
+    pub search: bool,
+    pub settings: bool,
+}
+impl DockSuiteIcons {
+    pub fn all(on: bool) -> Self {
+        Self {
+            dictate: on,
+            capture: on,
+            search: on,
+            settings: on,
+        }
+    }
+    pub fn slots(self) -> impl Iterator<Item = usize> {
+        [self.dictate, self.capture, self.search, self.settings]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, on)| on.then_some(slot))
+    }
+    pub fn enabled_slots(self) -> Vec<usize> {
+        self.slots().collect()
+    }
+    pub fn count(self) -> usize {
+        self.slots().count()
+    }
+    pub fn all_on(self) -> bool {
+        self.count() == 4
+    }
+    pub fn any_on(self) -> bool {
+        self.count() != 0
+    }
+}
+
+pub fn format_temp(c: f32, unit: TemperatureUnit) -> String {
+    let (value, suffix) = match unit {
+        TemperatureUnit::Fahrenheit => (c * 1.8 + 32., "°F"),
+        TemperatureUnit::Celsius => (c, "°C"),
+    };
+    format!("{}{suffix}", value.round() as i32)
+}
+pub fn format_wind(kmh: f32, sys: MeasurementSystem) -> String {
+    match sys {
+        MeasurementSystem::Us => format!("{:.0} mph", kmh / 1.609344),
+        MeasurementSystem::Metric => format!("{kmh:.0} km/h"),
+    }
+}
+pub fn format_distance(km: f32, sys: MeasurementSystem) -> String {
+    match sys {
+        MeasurementSystem::Us => format!("{:.0} mi", km / 1.609344),
+        MeasurementSystem::Metric => format!("{km:.0} km"),
+    }
+}
+pub fn format_date(
+    _year: u16,
+    month: u16,
+    day: u16,
+    weekday: u16,
+    sys: MeasurementSystem,
+) -> String {
+    let name = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][weekday as usize % 7];
+    let month = [
+        "", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .get(month as usize)
+    .unwrap_or(&"");
+    match sys {
+        MeasurementSystem::Us => format!("{name}, {month} {day}"),
+        MeasurementSystem::Metric => format!("{name}, {day} {month}"),
+    }
+}
+
+#[test]
+fn regional_display_and_location() {
+    use MeasurementSystem::*;
+    assert_eq!(format_temp(22., TemperatureUnit::Fahrenheit), "72°F");
+    assert_eq!(format_temp(22., TemperatureUnit::Celsius), "22°C");
+    assert_eq!(format_wind(10., Us), "6 mph");
+    assert_eq!(format_wind(10., Metric), "10 km/h");
+    assert_eq!(format_distance(16., Us), "10 mi");
+    assert_eq!(format_distance(16., Metric), "16 km");
+    assert_eq!(format_date(2026, 12, 14, 1, Us), "Mon, Dec 14");
+    assert_eq!(format_date(2026, 12, 14, 1, Metric), "Mon, 14 Dec");
+    let bytes = serde_json::to_vec(
+        &serde_json::json!({"weather_location":format!("  \n{}\t","市".repeat(100))}),
+    )
+    .unwrap();
+    assert_eq!(
+        Preferences::restore(&bytes).weather_location,
+        "市".repeat(80)
+    );
 }
 
 fn enabled() -> bool {
@@ -484,6 +585,22 @@ pub struct Preferences {
     pub icon_style: IconStyle,
     pub running_indicator: RunningIndicator,
     pub show_clock: bool,
+    #[serde(default)]
+    pub dock_suite: DockSuiteIcons,
+    #[serde(default = "enabled")]
+    pub show_open_apps: bool,
+    #[serde(default)]
+    pub clock_format: ClockFormat,
+    #[serde(default)]
+    pub clock_position: ClockPosition,
+    #[serde(default)]
+    pub measurement_system: MeasurementSystem,
+    #[serde(default)]
+    pub temperature_unit: TemperatureUnit,
+    #[serde(default = "enabled")]
+    pub show_weather: bool,
+    #[serde(default)]
+    pub weather_location: String,
     pub launch_bounce: LaunchBounce,
     pub window_previews: bool,
     pub preview_delay_ms: u16,
@@ -570,6 +687,14 @@ impl Default for Preferences {
             icon_style: IconStyle::default(),
             running_indicator: RunningIndicator::default(),
             show_clock: true,
+            dock_suite: DockSuiteIcons::default(),
+            show_open_apps: true,
+            clock_format: ClockFormat::Hour12,
+            clock_position: ClockPosition::Right,
+            measurement_system: MeasurementSystem::Us,
+            temperature_unit: TemperatureUnit::Fahrenheit,
+            show_weather: true,
+            weather_location: String::new(),
             launch_bounce: LaunchBounce::default(),
             window_previews: true,
             preview_delay_ms: 320,
@@ -666,6 +791,8 @@ impl Preferences {
         ] {
             *look = look.clamped()
         }
+        p.weather_location.retain(|c| !c.is_control());
+        p.weather_location = p.weather_location.trim().chars().take(80).collect();
         p.accent = p.accent.normalized();
         p.bottom_offset = p.bottom_offset.clamp(0., 24.);
         p.magnification = p.magnification.clamp(0., 0.65);
@@ -852,6 +979,14 @@ mod tests {
             icon_style: IconStyle::Monochrome,
             running_indicator: RunningIndicator::SubtleDot,
             show_clock: false,
+            dock_suite: DockSuiteIcons::all(true),
+            show_open_apps: false,
+            clock_format: ClockFormat::Hour24,
+            clock_position: ClockPosition::Left,
+            measurement_system: MeasurementSystem::Metric,
+            temperature_unit: TemperatureUnit::Celsius,
+            show_weather: false,
+            weather_location: "Tokyo".into(),
             launch_bounce: LaunchBounce::Subtle,
             window_previews: false,
             preview_delay_ms: 500,
@@ -1048,6 +1183,12 @@ mod tests {
             (2, 300, IconStyle::Native)
         );
         assert!(old.window_previews && old.show_clock && old.preview_pane);
+        assert!(old.show_open_apps && old.show_weather && old.weather_location.is_empty());
+        assert!(!old.dock_suite.any_on());
+        assert_eq!(old.clock_format, ClockFormat::Hour12);
+        assert_eq!(old.clock_position, ClockPosition::Right);
+        assert_eq!(old.measurement_system, MeasurementSystem::Us);
+        assert_eq!(old.temperature_unit, TemperatureUnit::Fahrenheit);
         assert_eq!(
             (old.preview_delay_ms, old.preview_size),
             (320, PreviewSize::Standard)

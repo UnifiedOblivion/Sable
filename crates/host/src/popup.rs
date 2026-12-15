@@ -52,26 +52,33 @@ impl App {
     }
     /// The rows of the menu for tile `i`, and the count its first row shows.
     fn tile_rows(&self, i: usize) -> Option<(Vec<Item>, usize)> {
-        if i == 0 {
+        let slot = self.dock().suite_slot_at(i);
+        if slot == Some(0) {
             let keys = &self.voice_keys;
             return Some((menu::voice_items([&keys[0], &keys[1]]), 0));
         }
-        if i == 1 {
+        if slot == Some(1) {
             let keys = &self.capture_keys;
             return Some((
                 menu::capture_items([&keys[0], &keys[1], &keys[2], &keys[3], &keys[4]]),
                 0,
             ));
         }
-        if i < dock::SUITE {
-            return Some((menu::suite_items(i), 0));
+        if let Some(tool) = slot {
+            return Some((menu::suite_items(tool), 0));
         }
-        let tile = self.dock().apps.get(i - dock::SUITE)?;
+        let tile = self.dock().apps.get(i - self.dock().suite_count())?;
+        if tile.open_only && tile.spacer() {
+            return None;
+        }
         Some(match tile.kind {
             ItemKind::App | ItemKind::Folder => {
                 let a = self.bar.inventory.apps.iter().find(|a| a.id == tile.id);
-                let mut rows =
-                    menu::app_items(a.unwrap_or(&discovery::Application::default()), true, true);
+                let mut rows = menu::app_items(
+                    a.unwrap_or(&discovery::Application::default()),
+                    true,
+                    !tile.open_only,
+                );
                 rows.push(menu::add_app());
                 (rows, tile.windows)
             }
@@ -141,7 +148,8 @@ impl App {
             return Ok(());
         };
         let x = self.dock().center(i);
-        let slot = i.saturating_sub(dock::SUITE) + usize::from(i >= dock::SUITE);
+        let slot = i.saturating_sub(self.dock().suite_count())
+            + usize::from(i >= self.dock().suite_count());
         self.open_menu(rows, i, count, x, slot);
         self.paint_popup(1. / 165.)
     }
@@ -149,7 +157,11 @@ impl App {
     /// clock, the space around its tiles.
     pub fn prepare_surface_popup(&mut self, x: f32) -> Result<()> {
         self.dismiss_popup();
-        let rows = menu::surface_items(self.bar.prefs.show_clock);
+        let rows = if self.dock().utility_at(x).is_some() {
+            menu::utility_items(&self.bar.prefs)
+        } else {
+            menu::surface_items(self.bar.prefs.show_clock)
+        };
         let slot = self.dock().insertion(x);
         self.open_menu(rows, CHROME, 0, x, slot);
         self.paint_popup(1. / 165.)
@@ -355,7 +367,7 @@ impl App {
         let tile = self
             .dock()
             .apps
-            .get(i.wrapping_sub(dock::SUITE))
+            .get(i.wrapping_sub(self.dock().suite_count()))
             .map(|t| (t.id.clone(), t.kind));
         self.dismiss_popup();
         match action {
@@ -375,8 +387,40 @@ impl App {
                 self.add_spacer(style, slot);
                 Ok(())
             }
-            Action::ToggleClock => {
-                self.bar.prefs.show_clock = !self.bar.prefs.show_clock;
+            Action::SyncTaskbar => {
+                self.sync_taskbar();
+                Ok(())
+            }
+            Action::RefreshWeather => {
+                self.refresh_weather(true);
+                Ok(())
+            }
+            Action::ToggleClock | Action::ToggleTemp | Action::ToggleFormat | Action::MoveClock => {
+                let p = &mut self.bar.prefs;
+                match action {
+                    Action::ToggleTemp => {
+                        p.temperature_unit = if p.temperature_unit == TemperatureUnit::Fahrenheit {
+                            TemperatureUnit::Celsius
+                        } else {
+                            TemperatureUnit::Fahrenheit
+                        }
+                    }
+                    Action::ToggleFormat => {
+                        p.clock_format = if p.clock_format == ClockFormat::Hour12 {
+                            ClockFormat::Hour24
+                        } else {
+                            ClockFormat::Hour12
+                        }
+                    }
+                    Action::MoveClock => {
+                        p.clock_position = if p.clock_position == ClockPosition::Right {
+                            ClockPosition::Left
+                        } else {
+                            ClockPosition::Right
+                        }
+                    }
+                    _ => p.show_clock = !p.show_clock,
+                }
                 self.bar.persist();
                 self.apply_preferences();
                 self.mark_docks();

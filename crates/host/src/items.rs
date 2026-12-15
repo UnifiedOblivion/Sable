@@ -62,6 +62,7 @@ pub struct Items {
     /// The interactive shell listens and reads. A proof shows what it is
     /// given, unless it turns this on to measure the listeners at rest.
     pub live: bool,
+    open_order: Vec<String>,
     /// What the bin held when last counted.
     pub bin: recycle::Bin,
     watch: Option<recycle::Watch>,
@@ -80,11 +81,105 @@ pub struct Items {
     pub over: Option<(usize, String)>,
 }
 impl Items {
+    pub fn append_open(
+        &mut self,
+        tiles: &mut Vec<dock::Tile>,
+        apps: &[discovery::Application],
+        image: impl Fn(&str) -> Option<std::sync::Arc<Image>>,
+    ) {
+        let candidates: Vec<_> = apps
+            .iter()
+            .filter(|a| !a.windows.is_empty() && taskbar::eligible(a))
+            .collect();
+        self.open_order
+            .retain(|id| candidates.iter().any(|a| a.id == *id));
+        for a in &candidates {
+            if !self.open_order.contains(&a.id) {
+                self.open_order.push(a.id.clone())
+            }
+        }
+        let mut divider = !tiles.is_empty()
+            && !tiles
+                .last()
+                .is_some_and(|t| t.spacer() && t.style == SpacerStyle::Divider);
+        for id in &self.open_order {
+            if tiles.iter().any(|t| t.id == *id) {
+                continue;
+            }
+            let Some(app) = candidates.iter().find(|a| a.id == *id) else {
+                continue;
+            };
+            if divider {
+                tiles.push(dock::Tile {
+                    id: "open:divider".into(),
+                    open_only: true,
+                    kind: ItemKind::Spacer,
+                    style: SpacerStyle::Divider,
+                    ..Default::default()
+                });
+                divider = false;
+            }
+            tiles.push(dock::Tile {
+                id: id.clone(),
+                name: app.name.clone(),
+                icon: image(id),
+                open_only: true,
+                windows: app.windows.len(),
+                ..Default::default()
+            });
+        }
+    }
     /// Whether the shell's listeners are in place, for the proofs.
     pub fn listening(&self) -> (bool, bool) {
         (self.watch.is_some(), self.volume.is_some())
     }
 }
+#[test]
+fn open_apps_stay_ordered_and_leave_the_live_section_when_pinned() {
+    let mut items = Items::default();
+    let mut apps: Vec<_> = ["A", "B", "C", "Sable", "Bad"]
+        .into_iter()
+        .map(|name| discovery::Application {
+            id: name.into(),
+            name: name.into(),
+            windows: vec![(1, 1)],
+            ..Default::default()
+        })
+        .collect();
+    apps[4].target = r"d:\unsafe.exe".into();
+    let mut pins = storage::Pins::default();
+    let build = |items: &mut Items, pins: &storage::Pins, apps: &[discovery::Application]| {
+        let mut tiles = pins
+            .0
+            .iter()
+            .map(|p| dock::Tile {
+                id: p.id.clone(),
+                ..Default::default()
+            })
+            .collect();
+        items.append_open(&mut tiles, apps, |_| None);
+        tiles
+    };
+    let first = build(&mut items, &pins, &apps);
+    assert!(first.len() == 3 && first.iter().all(|t| t.open_only && !t.spacer()));
+    apps.reverse();
+    assert!(pins.insert(0, storage::DockItem::app("C", None)));
+    let list = build(&mut items, &pins, &apps);
+    assert_eq!(
+        list.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        ["C", "open:divider", "A", "B"]
+    );
+    assert!(!list[0].open_only && list[1].spacer());
+    let menu = menu::app_items(&apps[3], true, !list[2].open_only);
+    assert!(menu.iter().any(|i| i.label() == "Pin to Dock"));
+    assert!(menu.iter().any(|i| i.label() == "New Window"));
+    assert!(menu.iter().any(|i| i.label() == "Close Window"));
+    for app in &mut apps {
+        app.windows.clear()
+    }
+    assert_eq!(build(&mut items, &pins, &apps).len(), 1);
+}
+
 fn spawn<T: Send + 'static>(msg: u32, f: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
     let id = unsafe { GetCurrentThreadId() };
     std::thread::spawn(move || {
@@ -139,11 +234,12 @@ impl App {
     }
     /// The Dock's tiles, in order, from the pins and what each one shows.
     /// Every display's Dock is handed the same list.
-    pub fn tiles(&self) -> Vec<dock::Tile> {
+    pub fn tiles(&mut self) -> Vec<dock::Tile> {
         let cache = self.bar.icons.as_ref();
         let image = |id: &str| cache.and_then(|c| c.images.get(id).cloned());
         let playing = self.playing();
-        self.bar
+        let mut tiles = self
+            .bar
             .pins
             .0
             .iter()
@@ -190,7 +286,12 @@ impl App {
                 }
                 tile
             })
-            .collect()
+            .collect();
+        if self.items.live && self.bar.writable && self.bar.prefs.show_open_apps {
+            self.items
+                .append_open(&mut tiles, &self.bar.inventory.apps, image);
+        }
+        tiles
     }
     /// Whether the media the Notch plays is running.
     pub fn playing(&self) -> bool {
@@ -357,6 +458,7 @@ impl App {
             return Ok(());
         };
         match id.as_str() {
+            dock::UTILITY => self.show_card(s, &id)?,
             shortcuts::RECYCLE_BIN if self.items.live => self.count_bin(),
             shortcuts::THIS_PC | dock::SYSTEM => {
                 // What was read last shows at once, and is read again.
@@ -391,8 +493,20 @@ impl App {
     }
     /// The card for an item on display `s`, from what was last read.
     fn card(&self, s: usize, id: &str) -> Option<Card> {
+        if id == dock::UTILITY {
+            let p = &self.bar.prefs;
+            if !p.show_weather && !p.show_clock {
+                return None;
+            }
+            return Some(weather::card(
+                self.weather.reading.as_ref(),
+                p,
+                native::date(p.measurement_system),
+                s,
+            ));
+        }
         let system = self.items.system.as_ref()?;
-        let index = dock::SUITE + self.bar.pins.position(id)?;
+        let index = self.screens[s].dock().suite_count() + self.bar.pins.position(id)?;
         let (title, lines) = match id {
             shortcuts::THIS_PC => ("This PC", system.lines(false)),
             dock::SYSTEM => ("Storage & Network", system.lines(true)),
@@ -415,7 +529,11 @@ impl App {
             }
         }
         let h = card.height();
-        self.place_popup(s, card.at.1, h);
+        if id == dock::UTILITY {
+            self.place_popup_at(s, self.screens[s].dock().utility_center(), h)
+        } else {
+            self.place_popup(s, card.at.1, h);
+        }
         card.x = menu::PAD;
         card.y = menu::PAD;
         self.exiting_popup = None;

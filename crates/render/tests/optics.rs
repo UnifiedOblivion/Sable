@@ -43,6 +43,19 @@ fn warmed_plates_allocate_nothing_per_frame() {
                 {
                     c.mark(mark, i as f32 * 55., 0., 48.);
                 }
+                for (i, sky) in WeatherSky::ALL.iter().enumerate() {
+                    c.weather(
+                        *sky,
+                        450. + (i % 4) as f32 * 32.,
+                        48. + (i / 4) as f32 * 24.,
+                        24.,
+                        t,
+                        t,
+                    );
+                }
+                c.taskbar_sync(600., 4., 20.);
+                c.timepiece(600., 30., 20., None);
+                c.timepiece(600., 55., 20., Some(t < 0.5));
                 c.clip_mark(480., 20., "0:02", 1., t);
                 for i in 0..8 {
                     c.suite_pose(i, i as f32 * 55., 50., 46., t, t, t)

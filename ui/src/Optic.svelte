@@ -1,6 +1,28 @@
 <script lang="ts" module>
   // Static artwork only. No settings, file names or bridge values enter the markup.
+  const sun = `<g data-part="sun">${Array.from({length:8}, (_, i) =>
+    `<path d="M50 2L55 13 50 20 45 13Z" transform="rotate(${45*i} 50 50)" fill="url(#cut-solar)" stroke="#ffe8ad" stroke-width="1.2"/>`).join('')}</g>
+    <circle cx="50" cy="50" r="24" fill="url(#cut-solar)" stroke="#ffefbe" stroke-width="3"/>
+    <path d="M30 46C33 30 51 24 64 36C47 33 44 47 30 46Z" fill="url(#cut-shade)"/>
+    <ellipse cx="42" cy="36" rx="8" ry="4" fill="url(#cut-spot)" opacity=".82"/>`
+  const cloud = `<g data-part="vapor">
+    <path d="M24 64C0 64 -1 32 22 29C28 -1 68 -1 76 28C102 29 103 63 78 64Z" fill="url(#cut-vapor)" stroke="url(#cut-rim)" stroke-width="3.5"/>
+    <path d="M10 48C8 39 17 32 26 33C31 7 58 5 70 26C45 15 44 46 10 48Z" fill="url(#cut-shade)"/>
+    <path d="M27 29C32 8 55 7 65 18" fill="none" stroke="white" stroke-width="3" opacity=".88"/>
+    <path d="M16 57C31 65 71 63 85 57" fill="none" stroke="url(#cut-pearl)" stroke-width="2" opacity=".84"/></g>`
+  const low = `<g transform="translate(3 -1) scale(.94)">${cloud}</g>`
+  const star = '<path d="M0 -14L4 -4 12 0 4 4 0 14 -4 4 -12 0 -4 -4Z" fill="url(#cut-pearl)" stroke="#c2ecff" stroke-width="1.6"/>'
   const artwork: Record<string, string> = {
+  ClearDay: sun,
+  ClearNight: `<g data-part="moon"><path d="M52 8C16 10 0 51 25 78C45 99 82 92 93 58C53 75 31 35 52 8Z" fill="url(#cut-ice)" stroke="url(#cut-rim)" stroke-width="3"/>
+    <path d="M40 16C22 23 13 47 25 65C21 42 35 42 40 16Z" fill="url(#cut-shade)"/></g>
+    <g transform="translate(70 26)">${star}</g><g transform="translate(84 41) scale(.48)">${star}</g>`,
+  PartlyCloudy: `<g transform="translate(34 0) scale(.66)">${sun}</g><g transform="translate(1 31) scale(.89)">${cloud}</g>`,
+  Cloudy: `<g transform="translate(0 15)">${cloud}</g>`,
+  Rain: low + [27,50,73].map((x,i) => `<g transform="translate(${x} ${79+i%2*6})"><path d="M4 -10C6 1 6 10 -1 10C-12 9 -3 -2 4 -10Z" fill="url(#cut-water)" stroke="#b7eaff" stroke-width="1.6"/></g>`).join(''),
+  Storm: low + '<path d="M51 43H70L54 64H68L35 96 45 71H32Z" fill="url(#cut-solar)" stroke="#ffefc5" stroke-width="2"/>',
+  Snow: low + [32,68].map(x => `<g transform="translate(${x} 79)">${[0,60,120].map(angle => `<rect x="-3" y="-13" width="6" height="26" rx="3" fill="url(#cut-ice)" stroke="#cfeeff" transform="rotate(${angle})"/>`).join('')}</g>`).join(''),
+  Fog: low + '<g fill="url(#cut-pearl)" stroke="url(#cut-rim)" stroke-width="1.3"><rect x="9" y="68" width="72" height="6" rx="3"/><rect x="26" y="82" width="62" height="5" rx="2.5"/></g>',
   wave: `
     <ellipse cx="50" cy="51" rx="61" ry="49" fill="url(#cut-aura)" opacity=".5"/>
     <rect x="1" y="15" width="98" height="71" rx="35.5" fill="url(#cut-graphite)" stroke="url(#cut-rim)" stroke-width="2"/>
@@ -597,6 +619,10 @@
     </g>
     </g>`,
   }
+  artwork.dictate = artwork.suite0
+  artwork.capture = artwork.suite1
+  artwork.search = artwork.suite2
+  artwork.settings = artwork.suite3
 </script>
 <script lang="ts">
   let { name, size = 24, active = false }: { name: string; size?: number; active?: boolean } = $props()
@@ -608,6 +634,10 @@
 </svg>
 
 <style>
+  .active :global([data-part=sun]) {transform-origin:50px 50px;transform:rotate(18deg)}
+  .active :global([data-part=moon]) {transform-origin:50px 50px;transform:rotate(-7deg)}
+  .active :global([data-part=vapor]) {animation:vapor 2.1s ease-in-out infinite alternate}
+  @keyframes vapor {from {transform:translateX(-3px)} to {transform:translateX(3px)}}
   .cut { display:block; flex:none; overflow:visible }
   .cut :global([data-part]) {transition:transform var(--tempo) cubic-bezier(.21,.94,.25,1.12), opacity var(--tempo)}
   .cut :global(:is([data-part=gear],[data-part=radar])) { transform-origin:50px 50px }

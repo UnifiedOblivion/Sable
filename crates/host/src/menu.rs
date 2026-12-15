@@ -30,6 +30,11 @@ pub enum Action {
     AddSpacer,
     AddDivider,
     ToggleClock,
+    SyncTaskbar,
+    ToggleTemp,
+    ToggleFormat,
+    MoveClock,
+    RefreshWeather,
     DockSettings,
     /// Empty the Recycle Bin. Only the page that asks first offers it.
     ConfirmEmpty,
@@ -165,6 +170,53 @@ fn remove(label: &'static str) -> Item {
 }
 /// The menu of the Dock itself: its margins, its clock, the space between
 /// its tiles.
+pub fn utility_items(p: &render::Preferences) -> Vec<Item> {
+    let mut rows = Vec::new();
+    if p.show_weather {
+        rows.push(Item::new(
+            ToggleTemp,
+            if p.temperature_unit == TemperatureUnit::Fahrenheit {
+                "Switch to °C"
+            } else {
+                "Switch to °F"
+            },
+            Glyph::Sun,
+            "",
+        ));
+        rows.push(Item::new(
+            RefreshWeather,
+            "Refresh Weather",
+            Glyph::External,
+            "",
+        ));
+    }
+    rows.push(
+        Item::new(
+            ToggleFormat,
+            if p.clock_format == ClockFormat::Hour12 {
+                "Switch to 24-hour"
+            } else {
+                "Switch to 12-hour"
+            },
+            Glyph::Clock,
+            "",
+        )
+        .group(),
+    );
+    let left = p.clock_position == ClockPosition::Right;
+    rows.push(Item::new(
+        MoveClock,
+        if left {
+            "Move Clock Left"
+        } else {
+            "Move Clock Right"
+        },
+        if left { Glyph::Left } else { Glyph::Right },
+        "",
+    ));
+    rows.push(Item::new(DockSettings, "Dock Settings…", Glyph::Gear, "").group());
+    rows
+}
 pub fn surface_items(clock: bool) -> Vec<Item> {
     vec![
         Item::new(AddApp, "Add App…", Glyph::Plus, ""),
@@ -175,7 +227,8 @@ pub fn surface_items(clock: bool) -> Vec<Item> {
         Item::new(ToggleClock, "Show Clock", Glyph::Clock, "")
             .on(clock)
             .group(),
-        Item::new(DockSettings, "Dock Settings…", Glyph::Gear, "").group(),
+        Item::new(SyncTaskbar, "Sync Windows Taskbar", Glyph::Display, "").group(),
+        Item::new(DockSettings, "Dock Settings…", Glyph::Gear, ""),
     ]
 }
 /// Every built-in shortcut, ticked where the Dock already holds it.
@@ -742,13 +795,26 @@ impl Menu {
                     let color = if danger { ROSE } else { WHITE };
                     c.fade(a * across, || {
                         c.local(self.way * 12. * (1. - across), 5. * (1. - a), 1., || {
-                            c.glyph(
-                                item.icon,
-                                19.,
-                                top + 8.,
-                                18.,
-                                if danger { color } else { LIGHT },
-                            );
+                            let y = top + 7.;
+                            match item.action {
+                                SyncTaskbar => c.taskbar_sync(18., y, 20.),
+                                ToggleTemp => c.weather(WeatherSky::ClearDay, 18., y, 20., 0., 0.),
+                                RefreshWeather => {
+                                    c.weather(WeatherSky::PartlyCloudy, 18., y, 20., 0., 0.)
+                                }
+                                ToggleFormat | ToggleClock => c.timepiece(18., y, 20., None),
+                                MoveClock => {
+                                    c.timepiece(18., y, 20., Some(matches!(item.icon, Glyph::Left)))
+                                }
+                                DockSettings => c.suite(3, 18., y, 20.),
+                                _ => c.glyph(
+                                    item.icon,
+                                    19.,
+                                    top + 8.,
+                                    18.,
+                                    if danger { color } else { LIGHT },
+                                ),
+                            }
                             // A row with nothing at its end has the
                             // whole width for its name.
                             let counted = i == 0 && self.count > 0;
@@ -814,6 +880,7 @@ pub struct Line {
 /// A card to read, hung above a Dock tile: the drives and the network for
 /// the Storage widget and This PC. It takes no pointer and no focus.
 pub struct Card {
+    pub weather: Option<(WeatherSky, String)>,
     pub title: String,
     pub lines: Vec<Line>,
     pub x: f32,
@@ -826,6 +893,7 @@ impl Card {
     pub fn new(title: &str, lines: Vec<Line>, at: (usize, usize)) -> Self {
         Self {
             title: title.into(),
+            weather: None,
             lines,
             x: 0.,
             y: 0.,
@@ -841,7 +909,14 @@ impl Card {
         }
     }
     pub fn height(&self) -> f32 {
-        38. + self.lines.iter().map(Self::row).sum::<f32>() + 10.
+        self.header() + self.lines.iter().map(Self::row).sum::<f32>() + 10.
+    }
+    fn header(&self) -> f32 {
+        if self.weather.is_some() {
+            64.
+        } else {
+            38.
+        }
     }
     pub fn outline(&self) -> Outline {
         let t = self.reveal.x;
@@ -878,17 +953,23 @@ impl Card {
                     &[(0., WHITE, 0.05), (1., WHITE, 0.)],
                     1.,
                 );
-                c.text(&self.title.to_uppercase(), 19., 19., 220., 10.5, 1, DIM);
+                if let Some((sky, detail)) = &self.weather {
+                    c.weather(*sky, 15., 11., 38., 0., 0.);
+                    c.text(&self.title, 64., 21., WIDTH - 78., 14., 2, WHITE);
+                    c.text(detail, 64., 41., WIDTH - 78., 11.5, 1, LIGHT);
+                } else {
+                    c.text(&self.title, 19., 19., 260., 10.5, 1, DIM);
+                }
                 c.linear(
                     16.,
-                    c.snap(33.),
+                    c.snap(self.header() - 5.),
                     WIDTH - 32.,
                     c.px,
                     0.,
                     true,
                     &[(0., WHITE, 0.03), (0.5, WHITE, 0.17), (1., WHITE, 0.03)],
                 );
-                let mut y = 38.;
+                let mut y = self.header();
                 for line in &self.lines {
                     c.text(&line.label, 19., y + 11., 120., 12.5, 1, WHITE);
                     c.text_right(&line.value, WIDTH - 189., y + 11., 170., 12., 0, LIGHT);
@@ -928,6 +1009,7 @@ mod tests {
                 AddSpacer,
                 AddDivider,
                 ToggleClock,
+                SyncTaskbar,
                 DockSettings
             ]
         );
@@ -944,6 +1026,7 @@ mod tests {
                 "Add Spacer",
                 "Add Divider",
                 "Show Clock",
+                "Sync Windows Taskbar",
                 "Dock Settings…"
             ]
         );

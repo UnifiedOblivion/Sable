@@ -13,9 +13,10 @@
   import Visibility from './Visibility.svelte'
   import DisplayRow from './DisplayRow.svelte'
   import ShortcutsCard from './ShortcutsCard.svelte'
+  import Optic from './Optic.svelte'
   import OpticalPaint from './OpticalPaint.svelte'
   import { apply, fromRgb, ramp, type Accent } from './accent'
-  import { DEFAULT_HOTKEYS, SURFACE_NAMES, clockText, everyMinute, lookOf, send, sheet, tiles, web, type HotkeyCapture, type HotkeyKey, type Look, type Pin, type Prefs, type Snapshot, type SurfaceKey } from './shell'
+  import { DEFAULT_HOTKEYS, SURFACE_NAMES, dockTools, clockText, everyMinute, lookOf, send, sheet, tiles, web, type HotkeyCapture, type HotkeyKey, type Look, type Pin, type Prefs, type Snapshot, type SurfaceKey } from './shell'
 
   type Choice = 'material' | 'dock_shape' | 'notch_style' | 'voice_visual' | 'search_scope'
   type Patch = Partial<Prefs> & { search_roots?: string[] }
@@ -71,7 +72,20 @@
     [1, 'dock_icon_size', 'Icon size', 'compact standard large 40 46 54'],
     [1, 'dock_spacing', 'Icon spacing', 'tight balanced airy gap'],
     [1, 'running_indicator', 'Running indicator', 'luminous bar subtle dot minimal line open windows'],
+    [1, 'show_open_apps', 'Show open unpinned apps', 'open apps windows taskbar running'],
+    [1, 'dock_suite', 'Sable Dock tools', 'sable tools show all shortcuts'],
+    [1, 'tool-dictate', 'Show Dictate on Dock', 'sable tools shortcut'],
+    [1, 'tool-capture', 'Show Capture on Dock', 'sable tools shortcut'],
+    [1, 'tool-search', 'Show Search on Dock', 'sable tools shortcut'],
+    [1, 'tool-settings', 'Show Settings on Dock', 'sable tools shortcut'],
     [1, 'show_clock', 'Show clock', 'time'],
+    [1, 'clock_format', 'Time format', 'clock 12-hour 24-hour 12h 24h am pm'],
+    [1, 'clock_position', 'Clock & weather position', 'side left right'],
+    [1, 'show_weather', 'Show weather & temperature', 'forecast local'],
+    [1, 'weather_location', 'Weather location', 'city local auto by ip'],
+    [1, 'measurement_system', 'Regional units', 'units & metrics us metric miles km'],
+    [1, 'temperature_unit', 'Temperature unit', 'fahrenheit celsius °f °c'],
+    [1, 'pins', 'Sync Windows Taskbar', 'windows taskbar sync pinned apps'],
     [1, 'magnification', 'Hover magnification', 'zoom wave size'],
     [1, 'hover_reach', 'Hover reach', 'neighbours wave width'],
     [1, 'hover_tint', 'Hover glow', 'whisper balanced defined tint highlight'],
@@ -137,7 +151,8 @@
   let wallpaper = $state<string | null>(null)
   let meter = $state(0)
   let refused = $state(false)
-  let time = $state(clockText())
+  let minute = $state(new Date())
+  let city = $state<string | null>(null)
   let query = $state('')
   let page = $state(0)
   let from = $state(0)
@@ -155,12 +170,22 @@
   // Settings the user has just moved. The shell's echo of an older value never overrides them.
   const touched = new Map<string, number>()
   const prefs = $derived(snapshot?.preferences)
+  const time = $derived(snapshot?.writable === false ? snapshot.clock : clockText(minute, prefs?.clock_format))
+  const enabled = $derived(dockTools.filter(key => prefs?.dock_suite[key]))
+  const toolNames = ['Dictate', 'Capture', 'Search', 'Settings']
+  const shortcuts = $derived([prefs?.hotkeys.dictate, prefs?.hotkeys.capture_region, prefs?.hotkeys.search, 'Ctrl+,'])
+  const pinned = $derived(snapshot?.dock_pins.filter(p => !p.open_only) ?? [])
+  function setCity(value: string) {
+    change({ weather_location: [...value.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim()].slice(0, 80).join('') })
+    city = null
+  }
   const calm = $derived(!!prefs?.reduced_motion)
   const theme = $derived(prefs && themes.find(t => t.material === prefs?.material && ramp(t.accent).live === ramp(prefs.accent).live))
   // The Dock items a small picture can draw, and whether there is a choice of display to make.
   const apps = $derived(tiles(snapshot?.dock_pins ?? []))
+  const mini = $derived([...enabled.map(key => 'suite:' + dockTools.indexOf(key)), ...apps.map(a => a.id)].slice(0, 5))
   const many = $derived((snapshot?.displays.length ?? 0) > 1)
-  const full = $derived(!!snapshot && snapshot.dock_pins.length >= snapshot.max_pins)
+  const full = $derived(!!snapshot && pinned.length >= snapshot.max_pins)
   /** What an item without an icon of its own is drawn as, and what it is called under its name. */
   const glyphOf = (pin: Pin) => pin.kind === 'Spacer' ? (pin.style === 'Divider' ? 'divider' : 'spacer')
     : ({ 'widget:volume': 'suite5', 'widget:media': 'suite6', 'widget:system': 'suite4', 'shortcut:recycle-bin': 'bin' } as Record<string, string>)[pin.id]
@@ -169,7 +194,7 @@
   const finds = $derived.by(() => {
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
     if (!words.length || !snapshot) return []
-    const apps: Find[] = snapshot.dock_pins.map(p => [1, 'pins', p.name, 'pinned app'])
+    const apps: Find[] = pinned.map(p => [1, 'pins', p.name, 'pinned app'])
     return [...index, ...apps].filter(([, , label, more]) => words.every(w => (label + ' ' + more).toLowerCase().includes(w))).slice(0, 8)
   })
   const counts = $derived(pages.map((_, i) => finds.filter(f => f[0] === i).length))
@@ -217,6 +242,11 @@
     if (patch.launcher_density) { surface = 'search'; scene = 'Rest' }
     if (patch.default_expanded_tab) { surface = 'notch'; scene = 'Expanded' }
     if (patch.now_playing_side_ears !== undefined || patch.notch_trigger || patch.hover_open_delay) { surface = 'notch'; scene = 'Rest' }
+    if (patch.measurement_system) {
+      const us = patch.measurement_system === 'Us'
+      patch.temperature_unit = us ? 'Fahrenheit' : 'Celsius'
+      patch.clock_format = us ? 'Hour12' : 'Hour24'
+    }
     Object.assign(snapshot.preferences, patch)
     for (const key of Object.keys(patch)) touched.set(key, Date.now())
     send('patch', { patch })
@@ -341,7 +371,7 @@
       }
     })
     send('hydrate')
-    return everyMinute(() => time = clockText())
+    return everyMinute(() => minute = new Date())
   })
 </script>
 
@@ -383,11 +413,11 @@
                 <path d={key === 'Nook' ? 'M8 66C20 66 26 60 26 48V31Q26 19 38 19H162Q174 19 174 31V48C174 60 180 66 192 66Z' : key === 'Pill' ? 'M46 19H154A20 20 0 0 1 154 59H46A20 20 0 0 1 46 19Z' : 'M33 19H167Q173 19 173 25V53Q173 59 167 59H33Q27 59 27 53V25Q27 19 33 19Z'} fill={'url(#' + field + i + ')'} stroke="#ffffff4a"/>
                 {#if key === 'Nook'}<path d="M0 66.5H200" stroke="#ffffff38" stroke-dasharray="1 5"/>{/if}
                 <circle cx="100" cy="37" r="19" fill="var(--live)" opacity={.16 * (tints[prefs?.hover_tint ?? 'Balanced'] ?? 1)}/>
-                {#each ['suite:0', 'suite:1', apps[0]?.id, apps[1]?.id, apps[2]?.id] as id, n}
+                {#each mini as id, n}
                   {@const w = n === 2 ? 23 : 19}
                   {#if id && icons[id]}
                     {@const k = id.startsWith('suite:') ? 1.28 : 1}
-                    <image href={icons[id]} x={51.5 + n * 24 - w * k / 2} y={(n === 2 ? 23 : 28) - (k > 1 ? w * .12 : 0)} width={w * k} height={w * k}/>
+                    <image href={icons[id]} x={100 + (n - (mini.length - 1) / 2) * 24 - w * k / 2} y={(n === 2 ? 23 : 28) - (k > 1 ? w * .12 : 0)} width={w * k} height={w * k}/>
                   {/if}
                 {/each}
                 <rect x="95.5" y={key === 'Nook' ? 56 : 51} width="10" height="1.6" fill="white" rx=".8"/>
@@ -401,7 +431,7 @@
           <div class="model swatch" class:bright={skin.light}>
             <div class="slab" style={skin.style}>
               <Sheet d="M14 0h156a14 14 0 0 1 14 14v18a14 14 0 0 1-14 14H14A14 14 0 0 1 0 32V14A14 14 0 0 1 14 0Z" w={184} h={46} look={skin}/>
-              <span>{@render picture('suite:0', 24)}{@render picture('suite:2', 24)}{#each apps.slice(0, 2) as pin}{@render picture(pin.id, 24)}{/each}<b>{time}</b></span>
+              <span>{#each mini.slice(0, 3) as id}{@render picture(id, 24)}{/each}{#if prefs.show_clock}<b>{time}</b>{/if}</span>
             </div>
           </div>
         {:else}
@@ -532,6 +562,72 @@
           {@render toggle('Reduced motion', 'reduced_motion', snapshot.system_reduced ? 'Windows animations are off. This switch controls Sable separately.' : 'Show each state immediately.')}
         </section>
       {:else if page === 1}
+        <h2>Sable Dock tools</h2>
+        <section id="s-dock_suite" class:found={found === 'dock_suite'}>
+          <div class="row">
+            <div class="tool-name">Show all Sable tools<span class="tool-count">{enabled.length === 4 ? 'All 4' : enabled.length ? enabled.length + ' of 4' : 'Hidden'}</span></div>
+            <Switch label="Show all Sable tools" checked={enabled.length === 4}
+              onchange={v => change({ dock_suite: { dictate: v, capture: v, search: v, settings: v } })}/>
+          </div>
+          {#each dockTools as tool, i}
+            <div class="row tool-row" id={'s-tool-' + tool} class:found={found === 'tool-' + tool}>
+              <div class="tool-name"><Optic name={tool} size={30}/>{toolNames[i]}</div>
+              <kbd>{shortcuts[i]}</kbd>
+              <Switch label={'Show ' + toolNames[i] + ' on Dock'} checked={prefs.dock_suite[tool]}
+                onchange={v => prefs && change({ dock_suite: { ...prefs.dock_suite, [tool]: v } })}/>
+            </div>
+          {/each}
+        </section>
+        <h2>Clock, Weather &amp; Units</h2>
+        <section>
+          {@render toggle('Show clock', 'show_clock')}
+          {@render segmented('clock_format', 'Time format', [['Hour12', '12-hour'], ['Hour24', '24-hour']])}
+          {@render segmented('clock_position', 'Clock & weather position', [['Left', 'Left'], ['Right', 'Right']])}
+          {@render toggle('Show weather & temperature', 'show_weather', 'Forecast by Open-Meteo. Auto uses your IP address for an approximate location.')}
+          <div class="row" id="s-weather_location" class:found={found === 'weather_location'}>
+            <div><label for="city">Weather location</label>
+              {#if prefs.show_weather && snapshot.weather}<small>{snapshot.weather.city}</small>{/if}
+            </div>
+            <form class="location" onsubmit={event => { event.preventDefault(); setCity(city ?? prefs?.weather_location ?? '') }}>
+              <input id="city" placeholder="Auto (by IP)" autocomplete="off" value={city ?? prefs.weather_location}
+                oninput={e => city = [...e.currentTarget.value].slice(0,80).join('')}/>
+              <button class="add" disabled={!(city ?? prefs.weather_location).trim()}>Set</button>
+              <button class="add" type="button" onclick={() => setCity('')}>Auto</button>
+            </form>
+          </div>
+          {@render segmented('measurement_system', 'Regional units', [['Us', 'US'], ['Metric', 'Metric']], 'US: °F, mph, mi, 12h · Metric: °C, km/h, km, 24h')}
+          {@render segmented('temperature_unit', 'Temperature unit', [['Fahrenheit', '°F'], ['Celsius', '°C']])}
+        </section>
+        <h2 class="dock-items">Dock items<span class="count">{pinned.length} of {snapshot.max_pins}</span><button class="add" onclick={() => send('sync_taskbar')}>Sync Windows Taskbar</button><button class="add" disabled={full} onclick={() => send('add_app')}><Icon name="plus" size={15}/>Add App…</button></h2>
+        <section id="s-pins" class:found={found === 'pins'}>
+          {@render toggle('Show open unpinned apps', 'show_open_apps', 'Keep running apps after the last pinned item until they close.')}
+          <div class="row adds"><div>Shortcuts</div>
+            <div class="chips">
+              {#each snapshot.dock_shortcuts as item (item.id)}
+                <button aria-pressed={item.present} disabled={full && !item.present} onclick={() => send('add_item', { id: item.id })}><Icon name={item.present ? 'check' : 'plus'} size={13}/>{item.name}</button>
+              {/each}
+            </div>
+          </div>
+          <div class="row adds"><div>Widgets</div>
+            <div class="chips">
+              {#each snapshot.dock_widgets as item (item.id)}
+                <button aria-pressed={item.present} disabled={full && !item.present} onclick={() => send('add_item', { id: item.id })}><Icon name={item.present ? 'check' : 'plus'} size={13}/>{item.name}</button>
+              {/each}
+              <span class="rule" aria-hidden="true"></span>
+              <button disabled={full} onclick={() => send('add_item', { id: 'spacer:gap' })}><Icon name="plus" size={13}/>Spacer</button>
+              <button disabled={full} onclick={() => send('add_item', { id: 'spacer:divider' })}><Icon name="plus" size={13}/>Divider</button>
+            </div>
+          </div>
+          {#each pinned as pin, i (pin.id)}
+            {@const tag = kindOf(pin)}
+            <div class="row pin">{@render picture(pin.id, 28, glyphOf(pin))}<span>{pin.name}{#if pin.windows}<small>Running</small>{:else if tag}<small class="kind">{tag}</small>{/if}</span>
+              {#each [-1, 1] as d}
+                <button aria-label={'Move ' + pin.name + (d < 0 ? ' up' : ' down')} disabled={i + d < 0 || i + d >= pinned.length} onclick={() => send('reorder_pin', { id: pin.id, to: i + d })}><Icon name={d < 0 ? 'up' : 'down'}/></button>
+              {/each}
+              <button aria-label={'Remove ' + pin.name + ' from the Dock'} title="Remove" onclick={() => send('unpin_app', { id: pin.id })}><Icon name="close" size={15}/></button>
+            </div>
+          {:else}<div class="row">Add an app here, or drag one onto the Dock.</div>{/each}
+        </section>
         <h2>Dock shape</h2>
         {@render choices('dock_shape', [['Nook', 'Nook', 'Sits on the screen edge.'], ['Rectangular', 'Rectangular', 'Floats with crisp corners.'], ['Pill', 'Pill', 'Floats, fully rounded.']])}
         <h2>Icons</h2>
@@ -540,7 +636,6 @@
           {@render segmented('dock_icon_size', 'Icon size', [['Compact', 'Compact · 40'], ['Standard', 'Standard · 46'], ['Large', 'Large · 54']])}
           {@render segmented('dock_spacing', 'Icon spacing', [['Tight', 'Tight'], ['Balanced', 'Balanced'], ['Airy', 'Airy']])}
           {@render segmented('running_indicator', 'Running indicator', [['LuminousBar', 'Luminous bar'], ['SubtleDot', 'Subtle dot'], ['MinimalLine', 'Minimal line']], 'Marks apps with open windows.')}
-          {@render toggle('Show clock', 'show_clock')}
         </section>
         <h2>Hover and motion</h2>
         <section>
@@ -573,36 +668,6 @@
           {@render slider('bottom_offset', 'Bottom offset', prefs.dock_shape === 'Nook' ? 0 : prefs.bottom_offset, 0, 24, v => v + ' px', v => change({ bottom_offset: v }), prefs.dock_shape === 'Nook' ? 'The Nook always sits on the screen edge.' : '', prefs.dock_shape === 'Nook')}
           {@render toggle('Align to full screen edge', 'screen_edge')}
           {@render toggle('Hide behind full-screen apps', 'hide_on_fullscreen', 'The Dock steps aside on a display while a full-screen app or game covers it.')}
-        </section>
-        <h2>Dock items<span class="count">{snapshot.dock_pins.length} of {snapshot.max_pins}</span><button class="add" disabled={full} onclick={() => send('add_app')}><Icon name="plus" size={15}/>Add App…</button></h2>
-        <section id="s-pins" class:found={found === 'pins'}>
-          <div class="row adds"><div>Shortcuts</div>
-            <div class="chips">
-              {#each snapshot.dock_shortcuts as item (item.id)}
-                <button aria-pressed={item.present} disabled={full && !item.present} onclick={() => send('add_item', { id: item.id })}><Icon name={item.present ? 'check' : 'plus'} size={13}/>{item.name}</button>
-              {/each}
-            </div>
-          </div>
-          <div class="row adds"><div>Widgets</div>
-            <div class="chips">
-              {#each snapshot.dock_widgets as item (item.id)}
-                <button aria-pressed={item.present} disabled={full && !item.present} onclick={() => send('add_item', { id: item.id })}><Icon name={item.present ? 'check' : 'plus'} size={13}/>{item.name}</button>
-              {/each}
-              <button aria-pressed={prefs.show_clock} onclick={() => change({ show_clock: !prefs.show_clock })}><Icon name={prefs.show_clock ? 'check' : 'plus'} size={13}/>Clock</button>
-              <span class="rule" aria-hidden="true"></span>
-              <button disabled={full} onclick={() => send('add_item', { id: 'spacer:gap' })}><Icon name="plus" size={13}/>Spacer</button>
-              <button disabled={full} onclick={() => send('add_item', { id: 'spacer:divider' })}><Icon name="plus" size={13}/>Divider</button>
-            </div>
-          </div>
-          {#each snapshot.dock_pins as pin, i (pin.id)}
-            {@const tag = kindOf(pin)}
-            <div class="row pin">{@render picture(pin.id, 28, glyphOf(pin))}<span>{pin.name}{#if pin.windows}<small>Running</small>{:else if tag}<small class="kind">{tag}</small>{/if}</span>
-              {#each [-1, 1] as d}
-                <button aria-label={'Move ' + pin.name + (d < 0 ? ' up' : ' down')} disabled={i + d < 0 || i + d >= snapshot.dock_pins.length} onclick={() => send('reorder_pin', { id: pin.id, to: i + d })}><Icon name={d < 0 ? 'up' : 'down'}/></button>
-              {/each}
-              <button aria-label={'Remove ' + pin.name + ' from the Dock'} title="Remove" onclick={() => send('unpin_app', { id: pin.id })}><Icon name="close" size={15}/></button>
-            </div>
-          {:else}<div class="row">Add an app here, or drag one onto the Dock.</div>{/each}
         </section>
       {:else if page === 2}
         <section>

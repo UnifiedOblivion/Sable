@@ -7,6 +7,7 @@ use windows::{
         UI::Shell::*,
     },
 };
+pub const WEATHER_READY: u32 = WM_APP + 31;
 pub const FILES_READY: u32 = WM_APP + 13;
 pub const HARDWARE_READY: u32 = WM_APP + 14;
 pub const HARDWARE_DONE: u32 = WM_APP + 15;
@@ -305,9 +306,34 @@ pub fn next_minute() -> f64 {
     let t = unsafe { GetLocalTime() };
     60. - t.wSecond as f64 - t.wMilliseconds as f64 / 1000.
 }
-pub fn time() -> String {
+pub fn time_formatted(format: ClockFormat) -> String {
     let t = unsafe { GetLocalTime() };
-    format!("{:02}:{:02}", t.wHour, t.wMinute)
+    clock_text(t.wHour, t.wMinute, format)
+}
+pub fn clock_text(hour: u16, minute: u16, format: ClockFormat) -> String {
+    match format {
+        ClockFormat::Hour24 => format!("{hour:02}:{minute:02}"),
+        ClockFormat::Hour12 => format!(
+            "{}:{minute:02} {}",
+            (hour + 11) % 12 + 1,
+            if hour < 12 { "AM" } else { "PM" }
+        ),
+    }
+}
+pub fn date(sys: MeasurementSystem) -> String {
+    let t = unsafe { GetLocalTime() };
+    format_date(t.wYear, t.wMonth, t.wDay, t.wDayOfWeek, sys)
+}
+#[test]
+fn clock_at_midnight_noon_and_evening() {
+    for (hour, minute, twelve, military) in [
+        (0, 5, "12:05 AM", "00:05"),
+        (12, 0, "12:00 PM", "12:00"),
+        (20, 39, "8:39 PM", "20:39"),
+    ] {
+        assert_eq!(clock_text(hour, minute, ClockFormat::Hour12), twelve);
+        assert_eq!(clock_text(hour, minute, ClockFormat::Hour24), military);
+    }
 }
 // LoadImage without LR_SHARED gives us a private HICON at the requested
 // resolution. The existing Icon owner calls DestroyIcon after its last user.

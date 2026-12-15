@@ -21,7 +21,7 @@
   const FLOOR = 172
   const prefs = $derived(snapshot.preferences)
   const pins = $derived(tiles(snapshot.dock_pins))
-  const dockPins = $derived(snapshot.dock_pins.filter(p => p.kind !== 'Spacer'))
+  const dockPins = $derived(snapshot.dock_pins.filter(p => !p.open_only || prefs.show_open_apps))
   let ground = $state('')
   let closed = $state(false)
   let width = $state(800)
@@ -66,7 +66,7 @@
       <SearchPreview {prefs} look={skin.search} {pins} {icons} {scene} quick={placed('search')} pane={prefs.preview_pane && surface === 'search' && !small}/>
     </div>
     <div class="slot foot" class:away={!scale.dock} style:--k={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">
-      <DockPreview {prefs} pins={dockPins} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm}/>
+      <DockPreview {prefs} pins={dockPins} weather={snapshot.weather} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm}/>
     </div>
   </div>
   <div class="tools">

@@ -1,24 +1,52 @@
 use render::*;
 use std::{cell::RefCell, f32::consts::PI, sync::Arc};
-pub const SUITE: usize = 4;
+const MAX_TOOLS: usize = 4;
+
+pub const UTILITY: &str = "dock:utility";
+const WEATHER_WIDTH: f32 = 83.;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Utility {
+    Weather,
+    Clock,
+}
 pub const WIDTH: f32 = 1180.;
 pub const HEIGHT: f32 = 202.;
-pub const NAMES: [&str; 4] = ["Voice", "Capture", "Search", "Settings"];
+pub const NAMES: [&str; 4] = ["Dictate", "Capture", "Search", "Settings"];
 /// Line the icons stand on.
 const BASE: f32 = 160.;
 /// Lower edge of the panel. The window is placed from this line.
 pub const FLOOR: f32 = 180.;
 /// Line the running marks sit on, between the icons and the panel edge.
 const MARK: f32 = 170.;
-const CLOCK: f32 = 88.;
+
 /// The colour of a destructive target: the Recycle Bin taking a file.
 const ROSE: u32 = 0xe87c86;
 /// A launch hop is three arcs. Each lasts 56% as long as the one before
 /// and reaches 31% of its height, like a ball with some give.
 const HOP: (f32, f32, f32) = (0.34, 0.56, 0.31);
 const HOP_TIME: f32 = HOP.0 * (1. + HOP.1 + HOP.1 * HOP.1);
-/// Every tile a Dock can hold: the suite, then the most pins.
-pub const TILES: usize = SUITE + MAX_PINS;
+/// Initial space for every persistent tile. Temporary apps grow the rows
+/// only when the window list changes, never inside a frame.
+const TILES: usize = MAX_TOOLS + MAX_PINS;
+
+#[derive(Clone)]
+pub struct Row<T, const N: usize>(Vec<T>);
+impl<T: Default + Copy, const N: usize> Default for Row<T, N> {
+    fn default() -> Self {
+        Self(vec![T::default(); N])
+    }
+}
+impl<T, const N: usize> std::ops::Deref for Row<T, N> {
+    type Target = [T];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl<T, const N: usize> std::ops::DerefMut for Row<T, N> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 /// Width of a gap spacer and of a divider, in shares of an icon's step.
 const GAP_WIDTH: f32 = 0.5;
 const DIVIDER_WIDTH: f32 = 0.36;
@@ -27,6 +55,7 @@ pub const MEDIA: &str = "widget:media";
 pub const SYSTEM: &str = "widget:system";
 #[derive(Default, Clone)]
 pub struct Tile {
+    pub open_only: bool,
     pub id: String,
     pub name: String,
     pub icon: Option<Arc<Image>>,
@@ -72,7 +101,7 @@ impl Slot {
     }
 }
 pub struct Layout {
-    pub slots: Vec<Slot>,
+    pub slots: Arc<Vec<Slot>>,
     pub left: f32,
     pub divider: f32,
     pub right: f32,
@@ -106,6 +135,7 @@ pub struct Dock {
     pub prefs: Preferences,
     pub grace: f32,
     pub tooltip: String,
+    tip_source: String,
     tip_old: String,
     tip_swap: Spring,
     tip_w: Spring,
@@ -121,12 +151,15 @@ pub struct Dock {
     pub drag: Option<Drag>,
     pub drop_x: Option<f32>,
     pub apps: Vec<Tile>,
-    pub amounts: [Spring; TILES],
-    optics: [Spring; TILES],
+    // Hit tests and paint usually borrow this buffer one after another.
+    // A caller holding a snapshot keeps its old coordinates via copy on write.
+    slots: RefCell<Arc<Vec<Slot>>>,
+    pub amounts: Row<Spring, TILES>,
+    optics: Row<Spring, TILES>,
     icon_time: f32,
-    pub press: [Spring; TILES],
+    pub press: Row<Spring, TILES>,
     pub gaps: [Spring; MAX_PINS + 1],
-    pub appear: [Spring; MAX_PINS],
+    pub appear: Row<Spring, MAX_PINS>,
     pub span: Spring,
     pub lift: Spring,
     /// Where the magnification wave sits. It glides after the pointer.
@@ -134,16 +167,19 @@ pub struct Dock {
     /// Share of the chosen magnification in effect, from 0 to 1.
     pub engage: Spring,
     /// Time into a launch hop and its strength, per tile. Zero is idle.
-    hops: [(f32, f32); TILES],
-    run: [Spring; MAX_PINS],
-    multi: [Spring; MAX_PINS],
+    hops: Row<(f32, f32), TILES>,
+    run: Row<Spring, MAX_PINS>,
+    multi: Row<Spring, MAX_PINS>,
     /// How far a widget's own picture has moved toward what it shows now:
     /// the volume bar's length, the media bars' height.
-    shown: [Spring; MAX_PINS],
+    shown: Row<Spring, MAX_PINS>,
     /// Distance still to travel after an icon size or spacing change.
     resize: (Spring, Spring),
-    /// Zero while the clock shows, so a default dock starts settled.
-    clock_off: Spring,
+    wing_delta: Spring,
+    sky_motion: Spring,
+    pub weather: Option<(WeatherSky, String)>,
+    utility_down: Option<Utility>,
+    departures: Vec<(Tile, Slot, Spring)>,
     was: DockShape,
     reshape: Spring,
     /// The accent the hover light is cast in. Zero is the suite's violet.
@@ -217,27 +253,48 @@ impl Dock {
         }
         // The Nook grows out of the screen edge. Concave shoulders meet the
         // edge, so it reads as one piece with the bezel below it.
-        use Path::*;
         let (l, r, t, b) = (left, right, top, FLOOR);
-        let (k, q) = (20., 18.);
+        let (start, path) = Self::shoulders(l, r, t);
         (
             Outline::Path {
-                x: l - k,
+                x: start,
                 y: b,
-                path: vec![
-                    Curve(l - k * 0.38, b, l, b - k * 0.38, l, b - k),
-                    Line(l, t + q),
-                    Curve(l, t + q * 0.38, l + q * 0.38, t, l + q, t),
-                    Line(r - q, t),
-                    Curve(r - q * 0.38, t, r, t + q * 0.38, r, t + q),
-                    Line(r, b - k),
-                    Curve(r, b - k * 0.38, r + k * 0.38, b, r + k, b),
-                ],
+                path: path.to_vec(),
             },
-            q,
+            18.,
         )
     }
-    pub fn set_apps(&mut self, apps: Vec<Tile>) {
+    fn shoulders(l: f32, r: f32, t: f32) -> (f32, [Path; 7]) {
+        use Path::*;
+        let (k, q, b) = (20., 18., FLOOR);
+        (
+            l - k,
+            [
+                Curve(l - k * 0.38, b, l, b - k * 0.38, l, b - k),
+                Line(l, t + q),
+                Curve(l, t + q * 0.38, l + q * 0.38, t, l + q, t),
+                Line(r - q, t),
+                Curve(r - q * 0.38, t, r, t + q * 0.38, r, t + q),
+                Line(r, b - k),
+                Curve(r, b - k * 0.38, r + k * 0.38, b, r + k, b),
+            ],
+        )
+    }
+    pub fn suite_count(&self) -> usize {
+        self.prefs.dock_suite.count()
+    }
+    pub fn suite_slot_at(&self, index: usize) -> Option<usize> {
+        self.prefs.dock_suite.slots().nth(index)
+    }
+    pub fn pinned_count(&self) -> usize {
+        self.apps.iter().take_while(|a| !a.open_only).count()
+    }
+    pub fn set_apps(&mut self, mut apps: Vec<Tile>) {
+        let suite = self.suite_count();
+        let pins = apps.iter().take_while(|t| !t.open_only).count();
+        if pins > MAX_PINS {
+            apps.drain(MAX_PINS..pins);
+        }
         if !self
             .apps
             .iter()
@@ -245,21 +302,64 @@ impl Dock {
             .eq(apps.iter().map(|a| &a.id))
         {
             self.cancel();
-            let (appear, run, multi, hops) = (self.appear, self.run, self.multi, self.hops);
-            let shown = self.shown;
-            for (i, t) in apps.iter().enumerate().take(MAX_PINS) {
-                let from = self.apps.iter().position(|a| a.id == t.id);
-                self.appear[i] = from.map_or(Spring::default(), |j| appear[j]);
-                self.run[i] = from.map_or(Spring::default(), |j| run[j]);
-                self.multi[i] = from.map_or(Spring::default(), |j| multi[j]);
-                // A widget new to the Dock starts at what it shows, not at
-                // nothing: it has no change to play.
-                self.shown[i] = from.map_or(Spring::new(Self::showing(t)), |j| shown[j]);
-                self.hops[SUITE + i] = from.map_or((0., 0.), |j| hops[SUITE + j]);
+            self.departures
+                .retain(|(t, _, _)| !apps.iter().any(|a| a.id == t.id));
+            let layout = self.layout();
+            for (i, t) in self.apps.iter().enumerate() {
+                if t.open_only && !t.spacer() && !apps.iter().any(|a| a.id == t.id) {
+                    self.departures
+                        .push((t.clone(), layout.slots[suite + i], Spring::new(1.)));
+                }
+            }
+            let prev: Vec<_> = (0..self.apps.len())
+                .map(|j| {
+                    (
+                        self.appear[j],
+                        self.run[j],
+                        self.multi[j],
+                        self.shown[j],
+                        self.hops[suite + j],
+                    )
+                })
+                .collect();
+            let count = apps.len().max(MAX_PINS);
+            for row in [
+                &mut self.appear,
+                &mut self.run,
+                &mut self.multi,
+                &mut self.shown,
+            ] {
+                row.0.resize(count, Spring::default());
+            }
+            for row in [&mut self.amounts, &mut self.press, &mut self.optics] {
+                row.0.resize(count + MAX_TOOLS, Spring::default());
+            }
+            self.hops.0.resize(count + MAX_TOOLS, (0., 0.));
+            for (i, t) in apps.iter().enumerate() {
+                let old = self
+                    .apps
+                    .iter()
+                    .position(|a| a.id == t.id)
+                    .map(|j| prev[j])
+                    .unwrap_or_else(|| {
+                        (
+                            Spring::default(),
+                            Spring::default(),
+                            Spring::default(),
+                            Spring::new(Self::showing(t)),
+                            (0., 0.),
+                        )
+                    });
+                (
+                    self.appear[i],
+                    self.run[i],
+                    self.multi[i],
+                    self.shown[i],
+                    self.hops[suite + i],
+                ) = old;
             }
         }
         self.apps = apps;
-        self.apps.truncate(MAX_PINS);
     }
     /// What a widget's picture is heading for, from 0 to 1.
     fn showing(t: &Tile) -> f32 {
@@ -272,7 +372,7 @@ impl Dock {
     /// Width of tile `i` in shares of a step.
     fn weight(&self, i: usize) -> f32 {
         self.apps
-            .get(i.wrapping_sub(SUITE))
+            .get(i.wrapping_sub(self.suite_count()))
             .map_or(1., Tile::weight)
     }
     /// The widths of the pins added up. A row of apps weighs its count.
@@ -298,6 +398,16 @@ impl Dock {
             self.was = old.dock_shape;
             self.reshape = Spring::new(1.);
         }
+        if old.dock_suite != prefs.dock_suite {
+            self.down = None;
+            self.drag = None;
+            self.hops.fill((0., 0.));
+            self.optics.fill(Spring::default());
+            self.press.fill(Spring::default());
+            self.amounts.fill(Spring::default());
+            self.highlight = Hover::default();
+        }
+        self.wing_delta.x += Self::wing(old) - Self::wing(prefs);
         self.prefs = prefs.clone();
     }
     /// Gap below the panel. The Nook always sits on the screen edge.
@@ -316,8 +426,45 @@ impl Dock {
             15.
         }
     }
-    fn clock(&self) -> f32 {
-        CLOCK * (1. - self.clock_off.x)
+    fn wing(p: &Preferences) -> f32 {
+        let clock = match (p.show_clock, p.clock_format) {
+            (false, _) => 0.,
+            (true, ClockFormat::Hour12) => 88.,
+            (true, ClockFormat::Hour24) => 65.,
+        };
+        clock + if p.show_weather { WEATHER_WIDTH } else { 0. }
+    }
+    pub fn utility_width(&self) -> f32 {
+        (Self::wing(&self.prefs) + self.wing_delta.x).max(0.)
+    }
+    fn leading(&self) -> bool {
+        self.prefs.clock_position == ClockPosition::Left
+    }
+    pub fn utility_center(&self) -> f32 {
+        let l = self.layout();
+        let outer = if self.leading() { l.left } else { l.right };
+        (outer + l.divider) * 0.5
+    }
+    pub fn utility_at(&self, x: f32) -> Option<Utility> {
+        let width = self.utility_width();
+        if width < 1. || Self::wing(&self.prefs) == 0. {
+            return None;
+        }
+        let l = self.layout();
+        let start = if self.leading() { l.left } else { l.divider };
+        let offset = x - start;
+        if !(0. ..=width).contains(&offset) {
+            return None;
+        }
+        if self.prefs.show_weather && (offset < WEATHER_WIDTH || !self.prefs.show_clock) {
+            Some(Utility::Weather)
+        } else {
+            Some(Utility::Clock)
+        }
+    }
+    pub fn finish_utility(&mut self, x: f32) -> Option<Utility> {
+        let down = self.utility_down.take()?;
+        (self.utility_at(x) == Some(down)).then_some(down)
     }
     pub fn metrics(&self) -> Metrics {
         let p = &self.prefs;
@@ -325,9 +472,9 @@ impl Dock {
         let gap = p.dock_spacing.gap() + self.resize.1.x;
         // A full row of large icons is wider than the window. Scale the row
         // so it fits with the magnification wave at its widest.
-        let count = SUITE as f32 + self.pins_weight().max(self.span.x);
+        let count = self.suite_count() as f32 + self.pins_weight().max(self.span.x);
         let need = count * (icon + gap) + self.span_steps() * icon * p.magnification;
-        let room = WIDTH - 2. * self.margin() - 21. - self.clock();
+        let room = WIDTH - 2. * self.margin() - 21. - self.utility_width();
         let k = (room / need).min(1.);
         Metrics {
             icon: icon * k,
@@ -338,8 +485,14 @@ impl Dock {
         // Widths before this tile, then half its own, measured from the
         // middle of the row. With no spacer every width is one step.
         let before: f32 = (0..i).map(|k| self.weight(k)).sum();
-        let total = SUITE as f32 + self.pins_weight();
-        (WIDTH - self.clock()) / 2.
+        let total = self.suite_count() as f32 + self.pins_weight();
+        (WIDTH
+            + if self.leading() {
+                self.utility_width()
+            } else {
+                -self.utility_width()
+            })
+            / 2.
             + (before + self.weight(i) / 2. - total / 2.) * self.metrics().step()
     }
     pub fn index(&self) -> Option<usize> {
@@ -351,17 +504,24 @@ impl Dock {
             .slots
             .iter()
             .find(|s| x >= s.left() - reach && x <= s.right() + reach)
+            .filter(|s| {
+                !self
+                    .apps
+                    .get(s.index.wrapping_sub(self.suite_count()))
+                    .is_some_and(|a| a.open_only && a.spacer())
+            })
             .map(|s| s.index)
     }
     pub fn insertion(&self, x: f32) -> usize {
         // Use the resting centers both before and after the preview gap opens.
         // Measuring against shifted neighbors would flip the slot under the cursor.
-        (0..self.apps.len())
-            .take_while(|i| self.center(SUITE + *i) < x)
+        (0..self.pinned_count())
+            .take_while(|i| self.center(self.suite_count() + *i) < x)
             .count()
     }
     pub fn start(&mut self, x: f32, y: f32) {
         self.hover = Some(x);
+        self.utility_down = self.utility_at(x);
         self.down = self.index().map(|i| {
             self.press[i].v = 6.;
             (i, x, y)
@@ -370,20 +530,23 @@ impl Dock {
     pub fn pointer(&mut self, x: f32, y: f32) {
         self.hover = Some(x);
         let Some((i, sx, sy)) = self.down else { return };
-        if i < SUITE || (self.drag.is_none() && (x - sx).hypot(y - sy) <= 6.) {
+        if i < self.suite_count() || (self.drag.is_none() && (x - sx).hypot(y - sy) <= 6.) {
             return;
         }
-        let from = i - SUITE;
+        let from = i - self.suite_count();
+        if from >= self.pinned_count() {
+            return;
+        }
         if self.drag.is_none() {
             self.lift = Spring::default();
             self.gaps = [Spring::default(); MAX_PINS + 1];
             self.gaps[from] = Spring::new(1.)
         }
         // The slot whose resting centre is nearest. Between two, the later.
-        let to = (0..self.apps.len())
+        let to = (0..self.pinned_count())
             .rev()
             .min_by(|a, b| {
-                let d = |i: &usize| (self.center(SUITE + *i) - x).abs();
+                let d = |i: &usize| (self.center(self.suite_count() + *i) - x).abs();
                 d(a).total_cmp(&d(b))
             })
             .unwrap_or(from);
@@ -391,12 +554,13 @@ impl Dock {
             from,
             to,
             x: x.clamp(
-                self.center(SUITE) - 15.,
-                self.center(SUITE + self.apps.len() - 1) + 6.,
+                self.center(self.suite_count()) - 15.,
+                self.center(self.suite_count() + self.pinned_count() - 1) + 6.,
             ),
         })
     }
     pub fn cancel(&mut self) {
+        self.utility_down = None;
         self.down = None;
         self.drag = None;
         self.drop_x = None;
@@ -411,7 +575,7 @@ impl Dock {
         }
         self.press[i].x = 0.115;
         self.press[i].v = -8.;
-        if let Some(tile) = self.apps.get(i.wrapping_sub(SUITE)) {
+        if let Some(tile) = self.apps.get(i.wrapping_sub(self.suite_count())) {
             let strength = self.prefs.launch_bounce.strength();
             if strength > 0. && tile.hops() {
                 // A full hop for a launch, a short one to switch to an open app.
@@ -466,9 +630,12 @@ impl Dock {
         moving |= self.resize.0.step(0., 20., dt, reduce);
         moving |= self.resize.1.step(0., 20., dt, reduce);
         moving |= self.reshape.fade(false, 0.2, 0.24, dt, instant);
-        moving |= self
-            .clock_off
-            .step(if self.prefs.show_clock { 0. } else { 1. }, 22., dt, reduce);
+        moving |= self.wing_delta.step(0., 22., dt, reduce);
+        self.departures.retain_mut(|(_, _, scale)| {
+            let active = scale.step(0., 32., dt, reduce);
+            moving |= active;
+            active
+        });
         // Keep the source slot open until the lifted tile clears its neighbors.
         let target = self
             .drag
@@ -509,9 +676,9 @@ impl Dock {
         }
         let step = self.metrics().step();
         let span = self.span_steps();
-        for i in 0..SUITE + self.apps.len() {
-            if i >= SUITE {
-                let j = i - SUITE;
+        for i in 0..self.suite_count() + self.apps.len() {
+            if i >= self.suite_count() {
+                let j = i - self.suite_count();
                 let windows = self.apps[j].windows;
                 moving |= self.appear[j].step(1., 40., dt, reduce);
                 moving |= self.run[j].fade(windows > 0, 0.22, 0.3, dt, instant);
@@ -545,10 +712,17 @@ impl Dock {
         let index = self.index();
         self.highlight.target = index;
         let animate = self.prefs.icon_micro_animations && !reduce;
-        let mut pulse = false;
+        let mut pulse = animate
+            && self.prefs.show_weather
+            && self
+                .hover
+                .is_some_and(|x| self.utility_at(x) == Some(Utility::Weather));
+        moving |= self
+            .sky_motion
+            .step(if pulse { 1. } else { 0. }, 19., dt, !animate);
         let speed = self.prefs.animation_speed.factor();
-        for i in 0..SUITE + self.apps.len() {
-            let tile = self.apps.get(i.wrapping_sub(SUITE));
+        for i in 0..self.suite_count() + self.apps.len() {
+            let tile = self.apps.get(i.wrapping_sub(self.suite_count()));
             let playing = tile.is_some_and(|a| a.id == MEDIA && a.on);
             let active = animate && (index == Some(i) || playing || self.hops[i].0 > 0.);
             moving |= self.optics[i].sway(
@@ -559,7 +733,7 @@ impl Dock {
                 !animate,
             );
             pulse |= active
-                && (i == 0
+                && (self.suite_slot_at(i) == Some(0)
                     || tile.is_some_and(|a| matches!(a.id.as_str(), VOLUME | MEDIA | SYSTEM)));
         }
         if pulse {
@@ -583,10 +757,10 @@ impl Dock {
                         // Above the icon at full magnification, so the label
                         // does not bob while the icon rises under it.
                         BASE - m.icon * (1. + mag * 1.26) - 36. - self.hop_lift(i, m.icon),
-                        if i < SUITE {
-                            NAMES[i]
+                        if let Some(tool) = self.suite_slot_at(i) {
+                            NAMES[tool]
                         } else {
-                            &self.apps[i - SUITE].name
+                            &self.apps[i - self.suite_count()].name
                         },
                     )
                 })
@@ -598,16 +772,9 @@ impl Dock {
         let has_tip = tip.is_some();
         if let Some((x, y, name)) = tip {
             let fresh = instant || self.tip_alpha.x == 0.;
-            let width = {
-                let fit = self.tip_fit.borrow();
-                if fit.0 == name {
-                    fit.1
-                } else {
-                    tip_width(name)
-                }
-            };
-            if self.tooltip != name {
-                let label = String::from(name);
+            if self.tip_source != name {
+                self.tip_source = name.to_owned();
+                let label = short(&self.tip_source);
                 let old = std::mem::replace(&mut self.tooltip, label);
                 // Gliding to another icon swaps the label with a short cross-fade.
                 if fresh {
@@ -617,6 +784,14 @@ impl Dock {
                     self.tip_swap = Spring::default()
                 }
             }
+            let width = {
+                let fit = self.tip_fit.borrow();
+                if fit.0 == self.tooltip {
+                    fit.1
+                } else {
+                    tip_width(&self.tooltip)
+                }
+            };
             self.tip_y = y;
             moving |= self.tip_x.step(x, 30., dt, fresh);
             moving |= self.tip_w.step(width, 34., dt, fresh);
@@ -625,6 +800,7 @@ impl Dock {
         moving |= self.tip_alpha.fade(has_tip, 0.15, 0.22, dt, instant);
         if self.tip_alpha.x == 0. {
             self.tooltip.clear();
+            self.tip_source.clear();
             self.tip_old.clear()
         }
         moving
@@ -634,23 +810,29 @@ impl Dock {
         // absolute centers. Neighbors keep their clearance on direction changes.
         let m = self.metrics();
         let step = m.step();
-        let count = SUITE + self.apps.len();
+        let count = self.suite_count() + self.apps.len();
         let dragging = self.drag.is_some();
         let previewing = dragging || self.drop_x.is_some();
-        let mut slots = Vec::with_capacity(count + 1);
+        let mut buffer = self.slots.borrow_mut();
+        let slots = Arc::make_mut(&mut *buffer);
+        slots.clear();
+        slots.reserve(count);
         let (mut cursor, mut growth) = (0., 0.);
         let mut marker = None;
         let mut pin = 0;
         // The opening a moved tile leaves and lands in is as wide as it is.
-        let opening = step * self.drag.map_or(1., |d| self.weight(d.from + SUITE));
+        let opening = step
+            * self
+                .drag
+                .map_or(1., |d| self.weight(d.from + self.suite_count()));
         for i in 0..count {
-            if self.drag.is_some_and(|d| d.from + SUITE == i) {
+            if self.drag.is_some_and(|d| d.from + self.suite_count() == i) {
                 continue;
             }
-            let scale = if i < SUITE {
+            let scale = if i < self.suite_count() {
                 1.
             } else {
-                if previewing {
+                if previewing && pin <= MAX_PINS {
                     let gap = opening * self.gaps[pin].x;
                     if gap > opening * 0.5 {
                         marker = Some(cursor + gap / 2.)
@@ -658,7 +840,7 @@ impl Dock {
                     cursor += gap;
                 }
                 pin += 1;
-                self.appear[i - SUITE].x
+                self.appear[i - self.suite_count()].x
             };
             // A spacer is a narrower step of the same row. It widens under
             // the wave with its neighbours, so the row keeps its rhythm.
@@ -676,16 +858,17 @@ impl Dock {
             cursor += advance;
             growth += m.icon * share * zoom * scale
         }
-        if previewing {
+        if previewing && pin <= MAX_PINS {
             let gap = opening * self.gaps[pin].x;
             if gap > opening * 0.5 {
                 marker = Some(cursor + gap / 2.)
             }
             cursor += gap;
         }
-        let rest = (cursor - growth).max((SUITE as f32 + self.span.x) * step);
-        let clock = self.clock();
-        let origin = (WIDTH - rest - 20. - clock) / 2.;
+        let rest = (cursor - growth).max((self.suite_count() as f32 + self.span.x) * step);
+        let clock = self.utility_width();
+        let lead = if self.leading() { clock } else { 0. };
+        let origin = (WIDTH - rest - 20. - clock) / 2. + lead;
         // Treat the row as part of an endless one. The icons that would sit
         // beyond its left end take their share of the wave too, which keeps
         // the point under the pointer still while the wave nears an end.
@@ -702,15 +885,17 @@ impl Dock {
             shift = (reach * (before - span / 2.)).min(0.).max(-growth)
         }
         let start = origin + 10. + (rest - (cursor - growth)) / 2. + shift;
-        for s in &mut slots {
+        for s in slots.iter_mut() {
             s.x += start
         }
         if let Some(d) = self.drag {
-            let size = m.icon * self.weight(d.from + SUITE).max(0.5) * (1. + 0.18 * self.lift.x);
+            let size = m.icon
+                * self.weight(d.from + self.suite_count()).max(0.5)
+                * (1. + 0.18 * self.lift.x);
             slots.push(Slot {
-                index: d.from + SUITE,
+                index: d.from + self.suite_count(),
                 x: if self.lift.x < 0.78 {
-                    self.center(d.from + SUITE)
+                    self.center(d.from + self.suite_count())
                 } else {
                     d.x
                 },
@@ -723,12 +908,18 @@ impl Dock {
                 size,
             });
         }
-        let divider = origin + rest + 20. + shift + growth;
+        let left = origin + shift - lead;
+        let right = origin + rest + 20. + shift + growth + clock - lead;
+        let divider = if self.leading() {
+            left + clock
+        } else {
+            right - clock
+        };
         Layout {
-            slots,
-            left: origin + shift,
+            slots: Arc::clone(&buffer),
+            left,
             divider,
-            right: divider + clock,
+            right,
             top: m.top(),
             marker: marker.map(|x| start + x),
         }
@@ -739,8 +930,20 @@ impl Dock {
         let source = ((left + right) / 2., top);
         let spread = (w * 0.55, h * 1.15);
         let nook = shape == DockShape::Nook;
-        let (outline, corner) = Self::figure(shape, left, right, top);
-        let Some(body) = c.shape_of(&outline, true) else {
+        let corner = match shape {
+            DockShape::Nook => 18.,
+            DockShape::Pill => h / 2.,
+            _ => 10.,
+        };
+        let geometry = |closed| {
+            if nook {
+                let (x, path) = Self::shoulders(left, right, top);
+                c.path_shape(x, FLOOR, &path, closed)
+            } else {
+                c.shape_of(&Self::figure(shape, left, right, top).0, true)
+            }
+        };
+        let Some(body) = geometry(true) else {
             return;
         };
         let b = (left, top, w, h);
@@ -751,7 +954,7 @@ impl Dock {
         }
         // The Nook leaves its foot open. A hairline along the screen edge
         // would read as a seam.
-        if let Some(edge) = c.shape_of(&outline, !nook) {
+        if let Some(edge) = geometry(!nook) {
             c.material_edge(&edge, b, p)
         }
         if !p.glass {
@@ -838,7 +1041,7 @@ impl Dock {
                         let mut all = mono.borrow_mut();
                         // One per pin is the most a Dock can show, and
                         // every Dock shows the same pins.
-                        if all.len() >= MAX_PINS {
+                        if all.len() >= self.apps.len().max(MAX_PINS) {
                             all.clear()
                         }
                         all.push((key, grey.clone()));
@@ -861,10 +1064,14 @@ impl Dock {
                 h - 34.,
                 0.,
                 false,
-                &[(0., WHITE, 0.), (0.5, WHITE, 0.22), (1., WHITE, 0.)],
+                &[
+                    (0., WHITE, 0.),
+                    (0.5, WHITE, if tile.open_only { 0.38 } else { 0.22 }),
+                    (1., WHITE, 0.),
+                ],
             )
         }
-        if hot > 0. {
+        if hot > 0. && !tile.open_only {
             let w = s.size.max(8.);
             c.dashed(
                 s.x - w / 2.,
@@ -902,7 +1109,7 @@ impl Dock {
             x,
             y,
             w,
-            self.optics[SUITE + j].x,
+            self.optics[self.suite_count() + j].x,
             self.icon_time,
             shown,
         );
@@ -964,7 +1171,7 @@ impl Dock {
                 0.1 * hover * tint,
             );
             // The rim catches a light that follows the pointer.
-            let x = self.focus.x.clamp(a, b);
+            let x = self.focus.x.clamp(a.min(b), b.max(a));
             c.clip(a, top - 26., b - a, 52., || {
                 c.glow(x, top + 1., 126., 22., hue, (0.15 * hover * tint).min(0.6));
                 c.bars(
@@ -977,29 +1184,56 @@ impl Dock {
                 )
             })
         }
-        let shown = 1. - self.clock_off.x;
-        if shown > 0.01 {
-            c.fade(shown, || {
-                c.linear(
-                    c.snap(divider),
-                    top + 17.,
-                    c.px,
-                    h - 34.,
-                    0.,
-                    false,
-                    &[(0., WHITE, 0.), (0.5, WHITE, 0.22), (1., WHITE, 0.)],
-                );
-                c.clip(divider, top, right - divider, h, || {
-                    let y = top + h / 2. - 1.;
+        let width = self.utility_width();
+        if width > 1. {
+            let start = if self.leading() { left } else { divider };
+            c.linear(
+                c.snap(divider),
+                top + 14.,
+                c.px,
+                h - 28.,
+                0.,
+                false,
+                &[(0., WHITE, 0.), (0.5, WHITE, 0.3), (1., WHITE, 0.)],
+            );
+            c.clip(start, top, width, h, || {
+                let y = top + h * 0.5 - 1.;
+                let label = |t: &str, x: f32, w: f32| {
                     if p.glass && !p.light {
-                        // Keeps the time readable over a bright desktop.
-                        c.fade(0.55, || {
-                            c.text_center(time, divider + 11., y + 1., 65., 13., 2, 0)
-                        })
+                        c.fade(0.55, || c.text_center(t, x, y + 1., w, 13., 2, 0))
                     }
-                    c.text_center(time, divider + 11., y, 65., 13., 2, WHITE)
-                })
+                    c.text_center(t, x, y, w, 13., 2, WHITE)
+                };
+                let mut x = start;
+                if self.prefs.show_weather {
+                    if let Some((sky, temp)) = &self.weather {
+                        c.weather(
+                            *sky,
+                            x + 11.,
+                            y - 12.,
+                            25.,
+                            self.sky_motion.x,
+                            self.icon_time,
+                        );
+                        label(temp, x + 35., 48.);
+                    } else {
+                        label("—°", x, WEATHER_WIDTH);
+                    }
+                    x += WEATHER_WIDTH;
+                    if self.prefs.show_clock {
+                        c.dot(x + 2., y + 1., 1.25, DIM, 0.78)
+                    }
+                }
+                if self.prefs.show_clock {
+                    label(time, x, Self::wing(&self.prefs) - (x - start))
+                }
             })
+        }
+        for (tile, slot, scale) in &self.departures {
+            if let Some(icon) = &tile.icon {
+                let w = slot.size * scale.x;
+                c.fade(scale.x, || self.icon(c, icon, slot.x - w / 2., BASE - w, w));
+            }
         }
         for s in slots {
             if s.size < 2. {
@@ -1010,8 +1244,12 @@ impl Dock {
             let y = s.y;
             let w = s.size;
             let hot = self.highlight.amount(i);
-            let lifted = self.drag.is_some_and(|d| d.from + SUITE == i);
-            if let Some(tile) = self.apps.get(i.wrapping_sub(SUITE)).filter(|t| t.spacer()) {
+            let lifted = self.drag.is_some_and(|d| d.from + self.suite_count() == i);
+            if let Some(tile) = self
+                .apps
+                .get(i.wrapping_sub(self.suite_count()))
+                .filter(|t| t.spacer())
+            {
                 self.spacer(c, tile, s, (top, h), hot.max(if lifted { 1. } else { 0. }));
                 continue;
             }
@@ -1034,8 +1272,8 @@ impl Dock {
                     (0.4 * hot * tint).min(0.8),
                 )
             }
-            if i < SUITE {
-                c.suite_pose(i, x, y, w, self.optics[i].x, self.icon_time, 1.);
+            if let Some(tool) = self.suite_slot_at(i) {
+                c.suite_pose(tool, x, y, w, self.optics[i].x, self.icon_time, 1.);
                 if hot > 0. {
                     c.ring(
                         x - 0.5,
@@ -1050,7 +1288,7 @@ impl Dock {
                 }
                 continue;
             }
-            let tile = &self.apps[i - SUITE];
+            let tile = &self.apps[i - self.suite_count()];
             if lifted {
                 c.glow(s.x, y + w - 2., w * 0.62, w * 0.19, 0, 0.91 * shade)
             } else {
@@ -1082,7 +1320,7 @@ impl Dock {
                 )
             }
             if tile.kind == ItemKind::Widget {
-                self.widget(c, tile, i - SUITE, (x, y, w), hot, (hue, tint))
+                self.widget(c, tile, i - self.suite_count(), (x, y, w), hot, (hue, tint))
             } else if let Some(icon) = &tile.icon {
                 // A shortcut shows the icon Windows gives it, whatever style
                 // the app icons are drawn in.
@@ -1095,10 +1333,10 @@ impl Dock {
                 c.fill(x, y, w, w, w * 0.25, WHITE, 0.08);
                 c.glyph(Glyph::Grid, x + w * 0.18, y + w * 0.18, w * 0.64, LIGHT)
             }
-            let on = self.run[i - SUITE].x;
+            let on = self.run[i - self.suite_count()].x;
             if on > 0. && !lifted {
                 // A second window widens the bar or splits the mark in two.
-                let twin = self.multi[i - SUITE].x.clamp(0., 1.);
+                let twin = self.multi[i - self.suite_count()].x.clamp(0., 1.);
                 c.fade(on, || match self.prefs.running_indicator {
                     RunningIndicator::LuminousBar => c.running(
                         s.x,
@@ -1129,11 +1367,11 @@ impl Dock {
         }
         let alpha = self.tip_alpha.x;
         if alpha > 0. {
-            let label = short(&self.tooltip);
+            let label = &self.tooltip;
             {
                 let mut fit = self.tip_fit.borrow_mut();
                 if fit.0 != self.tooltip {
-                    *fit = (self.tooltip.clone(), c.measure(&label, 13., 1) + 26.)
+                    *fit = (self.tooltip.clone(), c.measure(label, 13., 1) + 26.)
                 }
             }
             let w = self.tip_w.x.max(44.);
@@ -1157,19 +1395,11 @@ impl Dock {
                 c.clip(x + 5., y, w - 10., 28., || {
                     if swap < 1. {
                         c.fade(1. - swap, || {
-                            c.text_center(
-                                &short(&self.tip_old),
-                                mid - 150.,
-                                y + 13.5,
-                                300.,
-                                13.,
-                                1,
-                                WHITE,
-                            )
+                            c.text_center(&self.tip_old, mid - 150., y + 13.5, 300., 13., 1, WHITE)
                         })
                     }
                     c.fade(swap, || {
-                        c.text_center(&label, mid - 150., y + 13.5, 300., 13., 1, WHITE)
+                        c.text_center(label, mid - 150., y + 13.5, 300., 13., 1, WHITE)
                     })
                 })
             })
@@ -1205,6 +1435,7 @@ pub fn return_ms(preset: ExitSmoothness) -> u32 {
     measured_return(dock)
 }
 fn measured_return(mut dock: Dock) -> u32 {
+    dock.set_apps(vec![Tile::default(); 4]);
     dock.hover = Some(dock.center(1));
     dock.update(1., true);
     dock.hover = None;
@@ -1215,6 +1446,15 @@ fn measured_return(mut dock: Dock) -> u32 {
         })
         .unwrap_or(2001)
 }
+#[cfg(test)]
+fn full_suite() -> Dock {
+    let mut dock = Dock::default();
+    dock.prefs.dock_suite = DockSuiteIcons::all(true);
+    dock.prefs.show_weather = false;
+    dock
+}
+#[cfg(test)]
+const SUITE: usize = MAX_TOOLS;
 #[test]
 fn exit_and_tooltip() {
     // Gentle, Balanced, Crisp, Ultra gentle, then Custom at its default.
@@ -1228,7 +1468,7 @@ fn exit_and_tooltip() {
     }
     // A custom time is honoured across its whole slider.
     for ms in [120u16, 175, 300, 510, 720, 900] {
-        let mut d = Dock::default();
+        let mut d = full_suite();
         d.prefs.exit_smoothness = ExitSmoothness::Custom;
         d.prefs.return_ms = ms;
         let got = measured_return(d) as f32;
@@ -1237,12 +1477,12 @@ fn exit_and_tooltip() {
     // The named presets sit on the same curve as a custom time.
     let ultra = return_ms(ExitSmoothness::UltraGentle);
     assert!(ultra > return_ms(ExitSmoothness::Gentle));
-    let mut d = Dock::default();
+    let mut d = full_suite();
     d.hover = Some(d.center(0));
     d.update(0.16, false);
     d.hover = None;
     d.update(0.11, false);
-    assert_eq!(d.tooltip, "Voice");
+    assert_eq!(d.tooltip, "Dictate");
     assert!((d.tip_alpha.x - 0.5).abs() < 0.001);
     d.update(0.12, false);
     assert!(d.tooltip.is_empty());
@@ -1250,6 +1490,140 @@ fn exit_and_tooltip() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn suite_and_utility_share_geometry_with_clicks() {
+        for mask in 0..16 {
+            let mut d = Dock::default();
+            let suite = DockSuiteIcons {
+                dictate: mask & 1 != 0,
+                capture: mask & 2 != 0,
+                search: mask & 4 != 0,
+                settings: mask & 8 != 0,
+            };
+            d.prefs.dock_suite = suite;
+            let expected: Vec<usize> = (0..4).filter(|n| mask & (1 << n) != 0).collect();
+            assert_eq!(suite.enabled_slots(), expected);
+            assert_eq!(suite.all_on(), mask == 15);
+            assert_eq!(suite.any_on(), mask != 0);
+            assert_eq!(d.suite_count(), expected.len());
+            d.set_apps(vec![Tile {
+                id: "app".into(),
+                name: "First".into(),
+                ..Default::default()
+            }]);
+            for position in ClockPosition::ALL {
+                d.prefs.clock_position = *position;
+                for shape in DockShape::ALL {
+                    d.prefs.dock_shape = *shape;
+                    for format in ClockFormat::ALL {
+                        d.prefs.clock_format = *format;
+                        for flags in 0..4 {
+                            d.prefs.show_weather = flags & 1 != 0;
+                            d.prefs.show_clock = flags & 2 != 0;
+                            d.update(1., true);
+                            let l = d.layout();
+                            assert_eq!(l.slots.len(), expected.len() + 1);
+                            let wing = if d.prefs.show_weather { 83. } else { 0. }
+                                + if !d.prefs.show_clock {
+                                    0.
+                                } else if *format == ClockFormat::Hour12 {
+                                    88.
+                                } else {
+                                    65.
+                                };
+                            let start = if *position == ClockPosition::Left {
+                                l.left
+                            } else {
+                                l.divider
+                            };
+                            let edge = if *position == ClockPosition::Left {
+                                l.divider
+                            } else {
+                                l.right
+                            };
+                            assert!((edge - start - wing).abs() < 0.001);
+                            assert_eq!(d.utility_width(), wing);
+                            assert!((d.utility_center() - (edge + start) * 0.5).abs() < 0.001);
+                            if d.prefs.show_weather {
+                                assert_eq!(d.utility_at(start + 30.), Some(Utility::Weather))
+                            }
+                            if d.prefs.show_clock {
+                                assert_eq!(d.utility_at(edge - 12.), Some(Utility::Clock))
+                            }
+                            if flags == 0 {
+                                assert_eq!(d.utility_at(start), None)
+                            }
+                            for (i, slot) in l.slots.iter().enumerate() {
+                                assert_eq!(d.suite_slot_at(i), expected.get(i).copied());
+                                assert!((slot.x - d.center(i)).abs() < 0.001);
+                                assert!(d.utility_at(slot.x).is_none());
+                                d.start(slot.x, 140.);
+                                assert_eq!(d.finish(slot.x, 140.), Some(i));
+                                d.cancel();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn open_tiles_have_no_persistent_drag_targets_and_exit_at_rest() {
+        let mut d = Dock::default();
+        assert_eq!(d.suite_count(), 0);
+        let mut apps: Vec<_> = (0..MAX_PINS)
+            .map(|i| Tile {
+                id: i.to_string(),
+                ..Default::default()
+            })
+            .collect();
+        apps.push(Tile {
+            id: "separator".into(),
+            kind: ItemKind::Spacer,
+            style: SpacerStyle::Divider,
+            open_only: true,
+            ..Default::default()
+        });
+        apps.push(Tile {
+            id: "live".into(),
+            open_only: true,
+            windows: 1,
+            ..Default::default()
+        });
+        d.set_apps(apps.clone());
+        d.update(1., true);
+        assert_eq!(d.insertion(WIDTH), MAX_PINS);
+        assert_eq!(d.layout().slots.len(), MAX_PINS + 2);
+        let x = d.center(MAX_PINS + 1);
+        d.start(x, 140.);
+        assert_eq!(d.index(), Some(MAX_PINS + 1));
+        d.pointer(d.center(0), 130.);
+        assert!(d.drag.is_none());
+        assert_eq!(d.finish(d.center(0), 130.), None);
+        d.cancel();
+        d.start(d.center(0), 140.);
+        d.pointer(x, 140.);
+        assert_eq!(d.drag.unwrap().to, MAX_PINS - 1);
+        d.cancel();
+        apps.truncate(MAX_PINS);
+        d.set_apps(apps);
+        assert!(d.update(0.02, false) && d.departures.len() == 1);
+        for _ in 0..180 {
+            d.update(1. / 60., false);
+        }
+        assert!(d.departures.is_empty() && !d.update(0.01, false));
+        let mut many = d.apps.clone();
+        many.extend((0..60).map(|i| Tile {
+            id: format!("open{i}"),
+            open_only: true,
+            windows: 1,
+            ..Default::default()
+        }));
+        d.set_apps(many);
+        d.update(1., true);
+        assert_eq!(d.layout().slots.len(), MAX_PINS + 60);
+    }
     fn check(d: &Dock) {
         let l = d.layout();
         assert!(l.left >= 15. && l.divider + 88. <= WIDTH - 15.);
@@ -1268,7 +1642,7 @@ mod tests {
     #[test]
     fn separation() {
         for count in 0..=12 {
-            let mut d = Dock::default();
+            let mut d = full_suite();
             d.set_apps(vec![Tile::default(); count]);
             d.update(1., true);
             for x in 0..WIDTH as usize {
@@ -1302,7 +1676,7 @@ mod tests {
     }
     #[test]
     fn hover_and_threshold() {
-        let mut d = Dock::default();
+        let mut d = full_suite();
         d.set_apps(vec![Tile::default(); 5]);
         d.update(1., true);
         let x = d.center(4);
@@ -1319,7 +1693,7 @@ mod tests {
         assert!(!d.update(1., true))
     }
     fn styled(shape: DockShape, size: DockIconSize, spacing: DockSpacing, apps: usize) -> Dock {
-        let mut d = Dock::default();
+        let mut d = full_suite();
         d.prefs.dock_shape = shape;
         d.prefs.dock_icon_size = size;
         d.prefs.dock_spacing = spacing;
@@ -1553,7 +1927,7 @@ mod tests {
             )
         }
         // Out-of-range values in a hand-edited state file are held in range.
-        let mut d = Dock::default();
+        let mut d = full_suite();
         d.prefs.hover_reach = 0;
         assert_eq!(d.span_steps(), 2.);
         d.prefs.hover_reach = 9;
@@ -1655,7 +2029,7 @@ mod tests {
     /// The spring arrays hold the most a Dock may pin, from one constant.
     #[test]
     fn arrays_follow_the_pin_limit() {
-        let d = Dock::default();
+        let d = full_suite();
         assert_eq!(TILES, SUITE + MAX_PINS);
         assert_eq!(d.amounts.len(), TILES);
         assert_eq!((d.press.len(), d.hops.len()), (TILES, TILES));
@@ -1663,13 +2037,13 @@ mod tests {
         assert_eq!((d.appear.len(), d.run.len()), (MAX_PINS, MAX_PINS));
         assert_eq!((d.multi.len(), d.shown.len()), (MAX_PINS, MAX_PINS));
         // More tiles than the limit are cut to it, and nothing indexes past.
-        let mut d = Dock::default();
+        let mut d = full_suite();
         d.set_apps(vec![Tile::default(); MAX_PINS + 9]);
         assert_eq!(d.apps.len(), MAX_PINS);
-        d.hover = Some(d.center(TILES - 1));
+        d.hover = Some(d.center(SUITE + MAX_PINS - 1));
         d.update(1., true);
-        assert_eq!(d.index(), Some(TILES - 1));
-        assert_eq!(d.layout().slots.len(), TILES);
+        assert_eq!(d.index(), Some(SUITE + MAX_PINS - 1));
+        assert_eq!(d.layout().slots.len(), SUITE + MAX_PINS);
     }
     /// A full Dock of every kind of item keeps its tiles apart, stays in
     /// the window, and can be reordered end to end.
@@ -1678,7 +2052,7 @@ mod tests {
         for shape in DockShape::ALL {
             for size in DockIconSize::ALL {
                 for count in [5, 11, MAX_PINS] {
-                    let mut d = Dock::default();
+                    let mut d = full_suite();
                     d.prefs.dock_shape = *shape;
                     d.prefs.dock_icon_size = *size;
                     d.prefs.magnification = 0.65;
@@ -1726,7 +2100,7 @@ mod tests {
     }
     #[test]
     fn spacers_widgets_and_shortcuts() {
-        let mut d = Dock::default();
+        let mut d = full_suite();
         d.set_apps(vec![
             item("a", ItemKind::App, SpacerStyle::Gap),
             item("spacer:1", ItemKind::Spacer, SpacerStyle::Gap),
@@ -1801,7 +2175,7 @@ mod tests {
         d.set_apps(apps);
         assert!((d.shown[0].x - 0.8).abs() < 1e-3 && d.shown[4].x == 0.);
         // A widget added already on starts settled.
-        let mut d = Dock::default();
+        let mut d = full_suite();
         let mut media = item(MEDIA, ItemKind::Widget, SpacerStyle::Gap);
         media.on = true;
         d.set_apps(vec![media]);
@@ -1859,7 +2233,7 @@ mod tests {
 #[test]
 fn asymmetric_return() {
     for shape in DockShape::ALL {
-        let mut d = Dock::default();
+        let mut d = full_suite();
         d.prefs.dock_shape = *shape;
         d.set_apps(vec![Tile::default(); 12]);
         d.prefs.magnification = 0.65;

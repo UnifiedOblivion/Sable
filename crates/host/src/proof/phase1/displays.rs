@@ -154,7 +154,9 @@ pub(super) fn displays(app: &mut App) -> AnyResult<Value> {
     let mut independent = two;
     if two {
         for (here, there) in [(order[0], order[1]), (order[1], order[0])] {
-            let at = app.screens[here].dock().center(dock::SUITE + 1);
+            let at = app.screens[here]
+                .dock()
+                .center(app.screens[here].dock().suite_count() + 1);
             let dock = app.screens[here].dock_mut();
             dock.hover = Some(at);
             app.screens[here].dock_surface_mut().dirty = true;
@@ -468,7 +470,8 @@ pub(super) fn items_showcase(app: &mut App, out: &Path, bg: &Image) -> AnyResult
     app.screens[n].island_mut().playing = true;
     app.bar.queue_icons();
     app.sync_icons(true);
-    let bin = dock::SUITE + app.bar.pins.position(shortcuts::RECYCLE_BIN).unwrap();
+    let bin = app.screens[k].dock().suite_count()
+        + app.bar.pins.position(shortcuts::RECYCLE_BIN).unwrap();
     let dock = app.screens[k].dock_mut();
     dock.hover = None;
     dock.update(1., true);
@@ -485,7 +488,8 @@ pub(super) fn items_showcase(app: &mut App, out: &Path, bg: &Image) -> AnyResult
         app.bar.prefs.material = Material::LightLiquidGlass;
         app.bar.prefs.surface_overrides = false;
         app.apply_preferences();
-        let widget = dock::SUITE + app.bar.pins.position(dock::VOLUME).unwrap_or(0);
+        let widget =
+            app.screens[k].dock().suite_count() + app.bar.pins.position(dock::VOLUME).unwrap_or(0);
         let dock = app.screens[k].dock_mut();
         // The ring and the lift, without a tip that would cover the label.
         dock.previewing = true;

@@ -129,7 +129,7 @@ impl App {
             dock.index()
                 .filter(|&i| {
                     dock.apps
-                        .get(i.wrapping_sub(dock::SUITE))
+                        .get(i.wrapping_sub(dock.suite_count()))
                         .is_some_and(|a| a.windows > 0)
                 })
                 .map(|i| tile_key(s, i))
@@ -157,7 +157,7 @@ impl App {
         let Some((surface, dock)) = self.screens.get(at).and_then(|s| s.dock.as_ref()) else {
             return Ok(());
         };
-        let Some(t) = dock.apps.get(tile.wrapping_sub(dock::SUITE)) else {
+        let Some(t) = dock.apps.get(tile.wrapping_sub(dock.suite_count())) else {
             return Ok(());
         };
         let windows = self
@@ -433,7 +433,7 @@ impl App {
     /// app, apps with sound open, and the desktop picture for the stage.
     pub fn send_assets(&mut self) {
         let mut icons = serde_json::Map::new();
-        for i in 0..dock::SUITE {
+        for i in self.bar.prefs.dock_suite.slots() {
             let key = format!("suite:{i}");
             if !self.suite_urls.contains_key(&key) {
                 let drawn = self

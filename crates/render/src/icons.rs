@@ -748,6 +748,94 @@ impl Canvas<'_> {
             }
         })
     }
+    pub fn taskbar_sync(&self, x: f32, y: f32, size: f32) {
+        let _scope = self.pale_scope(false);
+        self.prepare_optics();
+        self.local(x, y, size / 100., || {
+            self.cut(SYNC_ARC);
+            self.rotated(180., 50., 50., || self.cut(SYNC_ARC));
+            self.cut(SYNC_ROW)
+        })
+    }
+    pub fn timepiece(&self, x: f32, y: f32, size: f32, move_left: Option<bool>) {
+        let _scope = self.pale_scope(false);
+        self.prepare_optics();
+        self.local(x, y, size / 100., || {
+            if let Some(left) = move_left {
+                self.local(if left { 25. } else { 0. }, 12.5, 0.75, || self.cut(DIAL));
+                self.local(if left { -36. } else { 36. }, 0., 1., || {
+                    self.rotated(if left { 0. } else { 180. }, 50., 50., || self.cut(SIDE))
+                })
+            } else {
+                self.cut(DIAL)
+            }
+        })
+    }
+    pub fn weather(&self, sky: WeatherSky, x: f32, y: f32, size: f32, amp: f32, t: f32) {
+        use WeatherSky::*;
+        let _scope = self.pale_scope(false);
+        self.prepare_optics();
+        self.local(x, y, size / 100., || {
+            let drift = (t * 3.).sin() * amp;
+            let sun = || {
+                for i in 0..8 {
+                    self.rotated(45. * i as f32 + amp * 18. + drift * 5., 50., 50., || {
+                        self.cut(RAY)
+                    });
+                }
+                self.cut(SUN);
+            };
+            match sky {
+                ClearDay => sun(),
+                ClearNight => {
+                    self.rotated(-7. * amp, 50., 50., || self.cut(CRESCENT));
+                    self.local(70., 26., 1. + drift * 0.16, || self.cut(STAR));
+                    self.local(84., 41., 0.48, || self.cut(STAR));
+                }
+                _ => {
+                    if sky == PartlyCloudy {
+                        self.local(34., 0., 0.66, sun)
+                    }
+                    let (a, b, k) = match sky {
+                        PartlyCloudy => (1., 31., 0.89),
+                        Cloudy => (0., 15., 1.),
+                        _ => (3., -1., 0.94),
+                    };
+                    self.local(a + drift * 3., b, k, || self.cut(CLOUD));
+                    match sky {
+                        Rain => {
+                            for (i, x) in [27., 50., 73.].into_iter().enumerate() {
+                                self.local(
+                                    x,
+                                    79. + (i % 2) as f32 * 6.
+                                        + amp * 4. * (5. * t + i as f32).sin(),
+                                    1.,
+                                    || self.cut(DROP),
+                                );
+                            }
+                        }
+                        Storm => self.local(0., drift * 3., 1., || self.cut(BOLT)),
+                        Snow => {
+                            for x in [32., 68.] {
+                                self.local(x, 79. + drift * 3., 1., || {
+                                    for i in 0..3 {
+                                        self.rotated(i as f32 * 60. + amp * 25., 0., 0., || {
+                                            self.cut(CRYSTAL)
+                                        })
+                                    }
+                                })
+                            }
+                        }
+                        Fog => {
+                            self.local(9. + drift * 6., 68., 1., || self.cut(MIST));
+                            self.local(26. - drift * 6., 82., 0.86, || self.cut(MIST));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        })
+    }
     pub fn suite(&self, i: usize, x: f32, y: f32, w: f32) {
         self.suite_pose(i, x, y, w, 0., 0., 1.)
     }

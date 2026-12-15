@@ -15,6 +15,7 @@ pub mod screens;
 pub mod settings;
 pub mod shortcuts;
 pub mod storage;
+pub mod taskbar;
 pub mod volume;
 pub use focus::*;
 pub use hotkeys::*;

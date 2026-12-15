@@ -17,7 +17,7 @@ pub(super) fn animations(app: &mut App) -> AnyResult<Value> {
         for frame in 0..60 {
             let start = now();
             if i == 1 {
-                let at = app.dock().center(dock::SUITE);
+                let at = app.dock().center(app.dock().suite_count());
                 app.dock_mut().hover = (frame < 20).then_some(at);
             } else {
                 let island = app.island_mut();

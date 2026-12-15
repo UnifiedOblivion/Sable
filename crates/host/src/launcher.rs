@@ -499,7 +499,13 @@ impl Launcher {
         } else {
             vec![]
         };
-        self.pins = storage::Pins::restore(&state, &mut data.apps);
+        self.pins = if self.writable {
+            let pins = storage::Pins::restore(&state, &mut data.apps);
+            data.correlated_windows = platform_win::discovery::running(&mut data.apps);
+            pins
+        } else {
+            storage::Pins::sample(&data.apps)
+        };
         let rows = data
             .apps
             .iter()
@@ -589,12 +595,13 @@ impl Launcher {
                     );
                 }
             }
-            for app in self
-                .inventory
-                .apps
-                .iter()
-                .filter(|a| self.pins.position(&a.id).is_some())
-            {
+            for app in self.inventory.apps.iter().filter(|a| {
+                self.pins.position(&a.id).is_some()
+                    || (self.writable
+                        && self.prefs.show_open_apps
+                        && !a.windows.is_empty()
+                        && platform_win::taskbar::eligible(a))
+            }) {
                 cache.request(app, true)
             }
             // The Windows icons of the pinned shortcuts. The Recycle Bin

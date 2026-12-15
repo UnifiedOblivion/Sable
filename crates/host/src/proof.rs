@@ -112,6 +112,8 @@ fn images(app: &mut App, out: &Path) -> AnyResult<()> {
             c.transform((796. - dock::WIDTH) / 2., 12. + i as f32 * 204., 1.);
             c.text(label, 205., 12., 300., 15., 1, WHITE);
             let mut dock = Dock::default();
+            dock.prefs.dock_suite = DockSuiteIcons::all(true);
+            dock.weather = Some((WeatherSky::PartlyCloudy, "72°F".into()));
             dock.set_apps(vec![dock::Tile::default(); 5]);
             dock.hover = (i == 1).then(|| dock.center(3));
             dock.update(1., true);

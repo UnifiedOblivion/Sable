@@ -181,12 +181,34 @@ impl Pins {
                 }
                 pins.insert(pins.0.len(), pin);
             }
+        } else if bytes.is_empty() {
+            pins.sync_taskbar(apps);
         } else {
-            for a in apps.iter().filter(|a| a.source != "Folder").take(5) {
-                pins.insert(pins.0.len(), DockItem::app(a.id.clone(), None));
-            }
+            pins = Self::sample(apps);
         }
         pins
+    }
+    pub fn sample(apps: &[Application]) -> Self {
+        Self(
+            apps.iter()
+                .filter(|a| crate::taskbar::eligible(a))
+                .take(5)
+                .map(|a| DockItem::app(&a.id, None))
+                .collect(),
+        )
+    }
+    pub fn sync_taskbar(&mut self, apps: &mut Vec<Application>) {
+        let mut order = crate::taskbar::pins(apps);
+        if order.is_empty() {
+            order = Self::sample(apps).0
+        }
+        self.replace_apps(order);
+    }
+    pub fn replace_apps(&mut self, mut order: Vec<DockItem>) {
+        self.0.retain(|p| p.kind != ItemKind::App);
+        order.truncate(MAX_PINS - self.0.len());
+        order.append(&mut self.0);
+        self.0 = order;
     }
     pub fn position(&self, id: &str) -> Option<usize> {
         self.0.iter().position(|p| p.id == id)
@@ -226,6 +248,26 @@ impl Pins {
         save(path, &serde_json::to_vec_pretty(&state)?)
     }
 }
+#[test]
+fn taskbar_preserves_non_apps_and_respects_capacity() {
+    let keep = vec![
+        DockItem::spacer(1, SpacerStyle::Gap),
+        DockItem::built_in("widget:volume").unwrap(),
+        DockItem::built_in("shortcut:this-pc").unwrap(),
+    ];
+    let mut pins = Pins(keep.clone());
+    pins.insert(0, DockItem::app("old", None));
+    pins.replace_apps(
+        (0..32)
+            .rev()
+            .map(|n| DockItem::app(n.to_string(), None))
+            .collect(),
+    );
+    assert_eq!(pins.0.len(), MAX_PINS);
+    assert_eq!(pins.position("31"), Some(0));
+    assert_eq!(&pins.0[MAX_PINS - keep.len()..], keep);
+}
+
 #[test]
 fn ordered_pin_roundtrip() {
     let mut apps: Vec<_> = (0..15)

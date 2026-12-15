@@ -110,7 +110,7 @@ pub fn phase1(app: &mut App, out: &Path) -> AnyResult<()> {
     // Submit the same Direct2D popup to the hidden HWND. Do not take focus,
     // launch a process, change a setting or dispatch a destructive action.
     let popup_cycle = |app: &mut App| -> AnyResult<()> {
-        app.prepare_popup(dock::SUITE)?;
+        app.prepare_popup(app.dock().suite_count())?;
         app.popup_key(VK_DOWN)?;
         app.paint_popup(1.)?;
         if app.popup.as_ref().is_none_or(|m| m.selected != 1) {
@@ -276,18 +276,23 @@ pub(crate) fn wallpaper(w: u32, h: u32) -> Image {
 }
 fn images(app: &mut App, out: &Path) -> AnyResult<()> {
     use avatar::Mood;
-    let run = app
-        .bar
-        .inventory
-        .apps
+    // Only the stills use this three-window scene. The report, including the
+    // real DWM thumbnail stress test, has already been written. Match the
+    // three mock windows in showcase without depending on the user's desktop.
+    let apps = &mut app.bar.inventory.apps;
+    let run = apps
         .iter()
-        .position(|a| !a.windows.is_empty() && a.can_elevate())
-        .ok_or("Showcase needs a running desktop app")?;
+        .position(|a| a.can_elevate())
+        .ok_or("Showcase needs a desktop app")?;
+    for app in apps.iter_mut() {
+        app.windows.clear()
+    }
+    apps[run].windows.resize(3, (0, 0));
     let id = app.bar.inventory.apps[run].id.clone();
     if app.bar.pins.position(&id).is_none() {
         app.bar.pins.0[0] = storage::DockItem::app(id.clone(), None)
     }
-    let index = app.bar.pins.position(&id).unwrap() + dock::SUITE;
+    let index = app.bar.pins.position(&id).unwrap() + app.dock().suite_count();
     // The stills are drawn from one display's Dock and Notch.
     let (k, n) = (app.dock_at, app.notch_at);
     // Seed one historical launch in the isolated proof session. Never persist or invoke it.
@@ -535,7 +540,8 @@ fn images(app: &mut App, out: &Path) -> AnyResult<()> {
     app.bar.update(1., true);
     app.screens[k].dock_mut().hover = None;
     app.screens[k].dock_mut().update(1., true);
-    let tile = &app.screens[k].dock_mut().apps[index - dock::SUITE];
+    let shown = app.screens[k].dock();
+    let tile = &shown.apps[index - shown.suite_count()];
     let mut popup = menu::Menu::new(
         menu::app_items(&app.bar.inventory.apps[run], true, true),
         Some(index),

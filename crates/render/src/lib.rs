@@ -824,6 +824,9 @@ impl Canvas<'_> {
             .geometry(&Outline::Round { x, y, w, h, r }, true)
             .map(Shape)
     }
+    pub fn path_shape(&self, x: f32, y: f32, path: &[Path], closed: bool) -> Option<Shape> {
+        self.r.figure(x, y, path, closed).map(Shape)
+    }
     pub fn shape_of(&self, o: &Outline, closed: bool) -> Option<Shape> {
         self.r.geometry(o, closed).map(Shape)
     }

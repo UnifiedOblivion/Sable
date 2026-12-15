@@ -10,15 +10,15 @@
   import Sheet from './Sheet.svelte'
   import { paths } from './Icon.svelte'
   import Optic from './Optic.svelte'
-  import { motionRate } from './shell'
+  import { motionRate, dockTools, temperature, type Weather } from './shell'
   import type { Pin, Prefs } from './shell'
   type Skin = { style: string; light: boolean; glass: boolean }
-  let { prefs, pins, icons, look, tip, time, scene = 'Rest', calm = false }: {
-    prefs: Prefs; pins: Pin[]; icons: Record<string, string>; look: Skin; tip: Skin
+  let { prefs, pins, weather, icons, look, tip, time, scene = 'Rest', calm = false }: {
+    prefs: Prefs; pins: Pin[]; weather: Weather | null; icons: Record<string, string>; look: Skin; tip: Skin
     time: string; scene?: string; calm?: boolean
   } = $props()
 
-  const BASE = 152, FLOOR = 172, CLOCK = 88
+  const BASE = 152, FLOOR = 172, WEATHER = 83
   const SIZE: Record<string, number> = { Compact: 40, Standard: 46, Large: 54 }
   const GAP: Record<string, number> = { Tight: 8, Balanced: 12, Airy: 17 }
   const TINT: Record<string, number> = { Whisper: .5, Balanced: 1, Defined: 1.7 }
@@ -26,17 +26,22 @@
   const RETURN: Record<string, number> = { UltraGentle: 720, Gentle: 510, Balanced: 300, Crisp: 175 }
   const EDGE: Record<string, number> = { Compact: 100, Standard: 120, Large: 144 }
   const HOP = [.34, .56, .31], HOP_TIME = HOP[0] * (1 + HOP[1] + HOP[1] * HOP[1])
-  const suite = ['Voice', 'Capture', 'Search', 'Settings']
+  const suite = ['Dictate', 'Capture', 'Search', 'Settings']
   const widgets: Record<string,number> = { 'widget:system':4, 'widget:volume':5, 'widget:media':6 }
   const tiles = $derived([
-    ...suite.map((name, i) => ({ key: 'suite:' + i, name, windows: 0, app: false })),
-    ...pins.slice(0, 6).map(p => ({ key: p.id, name: p.name, windows: p.windows ?? 0, app: !(p.id in widgets) })),
+    ...suite.flatMap((name, i) => prefs.dock_suite[dockTools[i]]
+      ? [{ key: 'suite:' + i, name, windows: 0, app: false, optic: i, weight: 1, rule: false }] : []),
+    ...pins.map(p => ({ key: p.id, name: p.name, windows: p.windows ?? 0, app: p.kind !== 'Spacer' && !(p.id in widgets),
+      optic: widgets[p.id], weight: p.kind === 'Spacer' ? p.style === 'Divider' ? .36 : .5 : 1, rule: p.style === 'Divider' })),
   ])
   const span = $derived(Math.min(3, Math.max(1, prefs.hover_reach)) + 1)
   const bounce = $derived(calm ? 0 : HOPS[prefs.launch_bounce] ?? 1)
 
+  const clockWidth = $derived(prefs.show_clock ? prefs.clock_format === 'Hour12' ? 88 : 65 : 0)
+  const wing = $derived(clockWidth + (prefs.show_weather ? WEATHER : 0))
+  const leading = $derived(prefs.clock_position === 'Left')
   let box = $state<HTMLDivElement>()
-  let icon = $state(46), gap = $state(12), engage = $state(0), focus = $state(W / 2), clockOff = $state(0)
+  let icon = $state(46), gap = $state(12), engage = $state(0), focus = $state(W / 2), wingWidth = $state(171), lead = $state(0)
   let hopAt = $state(-1), hopT = $state(0)
   let real = $state<number | null>(null)
   let raf = 0, last = 0, left = 0
@@ -49,13 +54,14 @@
   })
   const virtual = $derived(scene === 'Hover' || scene === 'Launch')
   const rest = $derived.by(() => {
-    const n = tiles.length, mag = prefs.magnification, clock = CLOCK * (1 - clockOff)
+    const n = tiles.reduce((sum, t) => sum + t.weight, 0), mag = prefs.magnification, clock = wingWidth
     const margin = prefs.dock_shape === 'Nook' ? 36 : 15
     const k = Math.min(1, (W - 2 * margin - 21 - clock) / (n * (icon + gap) + span * icon * mag))
     const s = icon * k, g = gap * k, step = s + g
-    return { n, mag, clock, s, g, step, center: (i: number) => (W - clock) / 2 + (i - (n - 1) / 2) * step }
+    return { n, mag, clock, s, g, step, center: (i: number) => (W - clock) / 2 + lead +
+      (tiles.slice(0, i).reduce((sum, t) => sum + t.weight, 0) + (tiles[i]?.weight ?? 1) / 2 - n / 2) * step }
   })
-  const pointer = $derived(real ?? (virtual ? rest.center(actor) : null))
+  const pointer = $derived(real ?? (virtual && actor >= 0 ? rest.center(actor) : null))
 
   function frame(now: number) {
     const dt = Math.min((now - last) / 1000, .05) * motionRate[prefs.animation_speed]; last = now
@@ -68,7 +74,8 @@
     }
     icon = ease(icon, SIZE[prefs.dock_icon_size], 14)
     gap = ease(gap, GAP[prefs.dock_spacing], 14)
-    clockOff = ease(clockOff, prefs.show_clock ? 0 : 1, 14, .004)
+    wingWidth = ease(wingWidth, wing, 18)
+    lead = ease(lead, leading ? wing : 0, 18)
     const over = pointer !== null && prefs.magnification > 0
     if (pointer !== null) { focus = engage === 0 ? pointer : ease(focus, pointer, 30, .05); left = 0 }
     if (over) engage = ease(engage, 1, 16, .004)
@@ -85,11 +92,11 @@
   }
   function kick() {
     if (calm) {
-      icon = SIZE[prefs.dock_icon_size]; gap = GAP[prefs.dock_spacing]; clockOff = prefs.show_clock ? 0 : 1
+      icon = SIZE[prefs.dock_icon_size]; gap = GAP[prefs.dock_spacing]; wingWidth = wing; lead = leading ? wing : 0
       engage = pointer !== null && prefs.magnification > 0 ? 1 : 0; if (pointer !== null) focus = pointer; hopAt = -1
     } else if (!raf) { last = performance.now(); raf = requestAnimationFrame(frame) }
   }
-  $effect(() => { void [prefs.dock_icon_size, prefs.dock_spacing, prefs.show_clock, prefs.magnification, prefs.hover_reach, pointer, calm]; kick() })
+  $effect(() => { void [prefs.dock_icon_size, prefs.dock_spacing, wing, leading, prefs.magnification, prefs.hover_reach, pointer, calm]; kick() })
   $effect(() => () => cancelAnimationFrame(raf))
   // Launch plays the hop again every few seconds for as long as its chip is on.
   $effect(() => {
@@ -112,11 +119,11 @@
     const { mag, clock, s, g, step, center } = rest
     const wave = (d: number) => .5 * (1 + Math.cos(Math.min(Math.abs(d) / (span * step), 1) * Math.PI))
     let cursor = 0, growth = 0
-    const slots = tiles.map((_, i) => {
-      const zoom = mag * engage * wave(center(i) - focus), w = s * (1 + zoom)
+    const slots = tiles.map(({ weight }, i) => {
+      const zoom = mag * engage * wave(center(i) - focus), w = s * (1 + zoom) * weight
       const lift = i === hopAt ? hop(hopT) * s * .36 * bounce : 0
-      const slot = { x: cursor + (w + g) / 2, y: BASE - w - zoom * s * .26 - lift, w }
-      cursor += w + g; growth += s * zoom
+      const slot = { x: cursor + (w + g * weight) / 2, y: BASE - w - zoom * s * .26 - lift, w }
+      cursor += w + g * weight; growth += s * zoom * weight
       return slot
     })
     const still = cursor - growth, origin = (W - still - 20 - clock) / 2
@@ -126,12 +133,13 @@
       for (let j = 1; j <= span + 2; j++) before += wave(center(0) - j * step - focus)
       shift = Math.max(-growth, Math.min(0, s * mag * engage * (before - span / 2)))
     }
-    for (const slot of slots) slot.x += origin + 10 + shift
-    const l = origin + shift, divider = origin + still + 20 + shift + growth
-    return { slots, left: l, divider, right: divider + clock, top: BASE - s - 10, s }
+    for (const slot of slots) slot.x += origin + 10 + shift + lead
+    const l = origin + shift, right = l + still + 20 + growth + clock
+    const divider = leading ? l + clock : right - clock
+    return { slots, left: l, divider, right, start: leading ? l : divider, top: BASE - s - 10, s }
   })
-  const hot = $derived(pointer === null ? -1 : layout.slots.reduce((best, s, i) =>
-    Math.abs(s.x - pointer!) < Math.abs(layout.slots[best].x - pointer!) ? i : best, 0))
+  const hot = $derived(pointer === null ? -1 : layout.slots.findIndex((s,i) => tiles[i].weight === 1 && Math.abs(s.x - pointer!) <= (s.w + rest.g) / 2))
+  const activeSky = $derived(prefs.icon_micro_animations && !calm && real !== null && real >= layout.start && real < layout.start + WEATHER)
   const plate = $derived.by(() => {
     const { left: l, right: r, top: t } = layout, b = FLOOR
     if (prefs.dock_shape === 'Nook') {
@@ -172,10 +180,18 @@
         <linearGradient id="dp-rim"><stop stop-color="var(--ink)" stop-opacity="0"/><stop offset=".5" stop-color="var(--ink)" stop-opacity=".7"/><stop offset="1" stop-color="var(--ink)" stop-opacity="0"/></linearGradient>
       </defs>
       <rect x={focus - 110} y={layout.top - .5} width="220" height="1" fill="url(#dp-rim)" opacity={engage * .9}/>
-      {#if clockOff < .98}
-        <g opacity={1 - clockOff}>
-          <line class="rule" x1={layout.divider} x2={layout.divider} y1={layout.top + 17} y2={FLOOR - 17}/>
-          <text class="clock" x={layout.divider + 44} y={(layout.top + FLOOR) / 2 + 4.5}>{time}</text>
+      {#if wing > 0}
+        {@const mid = (layout.top + FLOOR) / 2 - 1}
+        <g opacity={Math.max(0, 1 - (Math.abs(lead - (leading ? wing : 0)) + Math.abs(wingWidth - wing)) / 20)}>
+          <line class="rule" x1={layout.divider} x2={layout.divider} y1={layout.top + 14} y2={FLOOR - 14}/>
+          {#if prefs.show_weather}
+            {#if weather}
+              <g transform="translate({layout.start + 11} {mid - 12})"><Optic name={weather.sky} size={25} active={activeSky}/></g>
+              <text class="clock" x={layout.start + 59} y={mid + 5}>{temperature(weather.c, prefs.temperature_unit)}</text>
+            {:else}<text class="clock" x={layout.start + WEATHER / 2} y={mid + 5}>—°</text>{/if}
+            {#if prefs.show_clock}<circle cx={layout.start + WEATHER + 2} cy={mid + 1} r="1.25" fill="var(--ink)" opacity=".55"/>{/if}
+          {/if}
+          {#if prefs.show_clock}<text class="clock" x={layout.start + wing - clockWidth / 2} y={mid + 5}>{time}</text>{/if}
         </g>
       {/if}
       {#each layout.slots as slot, i}
@@ -188,9 +204,11 @@
         {#if tile.app}
           <ellipse cx={slot.x} cy={BASE - 2} rx={slot.w * .58} ry={slot.w * .17} fill="url(#dp-shade)" opacity={(look.light ? .42 : 1) / (1 + Math.max(0, BASE - slot.y - slot.w) * .05)}/>
         {/if}
-        {#if !tile.app}
+        {#if tile.weight !== 1}
+          {#if tile.rule}<line class="rule" x1={slot.x} x2={slot.x} y1={layout.top + 17} y2={FLOOR - 17}/>{/if}
+        {:else if !tile.app}
           <g transform="translate({x} {slot.y})">
-            <Optic name={'suite' + (widgets[tile.key] ?? i)} size={slot.w} active={prefs.icon_micro_animations && !calm && i === hot}/>
+            <Optic name={'suite' + tile.optic} size={slot.w} active={prefs.icon_micro_animations && !calm && i === hot}/>
           </g>
         {:else if !url}
           <rect {x} y={slot.y} width={slot.w} height={slot.w} rx={slot.w * .25} fill="url(#dp-well)" stroke="#fff" stroke-opacity=".16"/>
@@ -245,7 +263,7 @@
   .floating {position:absolute;inset:0;transform:translateY(var(--lift));transition:transform 240ms var(--ease-out)}
   svg {position:absolute;inset:0;width:100%;height:100%;overflow:visible}
   .rule {stroke:var(--ink);stroke-opacity:.18}
-  .clock {fill:var(--ink);font:500 13px var(--face-mono);text-anchor:middle}
+  .clock {fill:var(--ink);font:500 13px var(--face-mono);font-variant-numeric:tabular-nums;text-anchor:middle}
   .mono {filter:grayscale(1) brightness(1.14) contrast(1.05)}
   .mark {fill:var(--ink)}
   .glow {filter:drop-shadow(0 0 3px rgb(var(--ink-rgb) / .55))}

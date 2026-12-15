@@ -63,6 +63,31 @@ impl App {
         // Every display's Dock shows the same pins. The list is built once
         // and each Dock takes a copy: the pictures in it are shared.
         let tiles = self.tiles();
+        let changed = self
+            .screens
+            .iter()
+            .filter_map(|s| s.dock.as_ref())
+            .any(|(_, dock)| {
+                !dock
+                    .apps
+                    .iter()
+                    .map(|a| &a.id)
+                    .eq(tiles.iter().map(|a| &a.id))
+            });
+        if changed {
+            // Menus and previews use display indices. Retire them before
+            // a closing window can shift another app into that slot.
+            if self.popup_owner == popup::Owner::Dock {
+                self.dismiss_popup()
+            }
+            if self.previews.phase.active() || self.previews.open() {
+                self.close_preview(true)
+            }
+            self.ui.assets = true;
+        }
+        if self.ui.ready {
+            self.ui.dirty = true;
+        }
         for screen in &mut self.screens {
             if let Some((surface, dock)) = &mut screen.dock {
                 dock.set_apps(tiles.clone());
@@ -81,6 +106,9 @@ impl App {
         if self.bar.icons.is_some() {
             self.bar.inventory.correlated_windows =
                 discovery::running(&mut self.bar.inventory.apps);
+            if self.bar.writable && self.bar.prefs.show_open_apps {
+                self.bar.queue_icons()
+            }
             self.sync_icons(false);
             // A window opened or closed under an open preview.
             let _ = self.refresh_preview();

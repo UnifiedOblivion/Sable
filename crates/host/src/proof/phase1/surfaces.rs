@@ -266,13 +266,13 @@ pub(super) fn previews(app: &mut App) -> AnyResult<Value> {
         .any(|&(raw, pid)| discovery::window_ok(raw, pid));
     let (b, s) = (app.bounds(DOCK), app.scale(DOCK));
     let anchor = (
-        b.left as f32 + app.dock().center(dock::SUITE) * s,
+        b.left as f32 + app.dock().center(app.dock().suite_count()) * s,
         b.top as f32 + app.dock().layout().top * s,
     );
     let edges = app.bar.prefs.preview_size.edges();
     let cycle = |app: &mut App| -> AnyResult<(usize, usize)> {
         app.previews.show(
-            dock::SUITE,
+            app.dock().suite_count(),
             "Proof".into(),
             None,
             &list,
@@ -524,7 +524,7 @@ pub(super) fn showcase(app: &mut App, out: &Path, bg: &Image, index: usize) -> A
     let skin = app.palettes[MENU];
     let edges = app.bar.prefs.preview_size.edges();
     let shown = app.screens[k].dock();
-    let tile = &shown.apps[index - dock::SUITE];
+    let tile = &shown.apps[index - shown.suite_count()];
     let (name, icon) = (tile.name.clone(), tile.icon.clone());
     let mut many = Card::new(
         name.clone(),
@@ -538,10 +538,10 @@ pub(super) fn showcase(app: &mut App, out: &Path, bg: &Image, index: usize) -> A
         w - 24.,
     );
     many.hover = Some(Spot::Close(0));
-    let other = (dock::SUITE..dock::SUITE + shown.apps.len())
+    let other = (shown.suite_count()..shown.suite_count() + shown.apps.len())
         .find(|i| *i != index && i.abs_diff(index) >= 4)
-        .unwrap_or(dock::SUITE);
-    let single_tile = &shown.apps[other - dock::SUITE];
+        .unwrap_or(shown.suite_count());
+    let single_tile = &shown.apps[other - shown.suite_count()];
     let single = Card::new(
         single_tile.name.clone(),
         single_tile.icon.clone(),

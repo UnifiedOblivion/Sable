@@ -428,6 +428,12 @@ pub(super) fn dictate_and_insert(app: &mut App) -> AnyResult<(Value, u64)> {
         && flagship_defaults;
 
     // Dock Voice right-click menu & Search commands check.
+    let saved_suite = app.bar.prefs.dock_suite;
+    app.bar.prefs.dock_suite = DockSuiteIcons {
+        dictate: true,
+        ..Default::default()
+    };
+    app.apply_preferences();
     app.prepare_popup(0)?;
     let voice_menu: Vec<String> = app
         .popup
@@ -436,6 +442,8 @@ pub(super) fn dictate_and_insert(app: &mut App) -> AnyResult<(Value, u64)> {
         .unwrap_or_default();
     app.dismiss_popup();
     app.paint_popup(1.)?;
+    app.bar.prefs.dock_suite = saved_suite;
+    app.apply_preferences();
     let expected_menu: Vec<String> = menu::voice_items([&dictate_key, &ask_key])
         .iter()
         .map(|i| i.label().to_owned())

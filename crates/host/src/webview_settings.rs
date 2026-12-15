@@ -59,6 +59,7 @@ enum Message {
     },
     /// Open Search to pick an app or a folder for the Dock.
     AddApp,
+    SyncTaskbar,
     /// Add a built-in shortcut, a widget or a spacer to the Dock by its
     /// id, or take a shortcut or widget off again.
     AddItem {
@@ -321,7 +322,7 @@ impl App {
             .iter()
             .map(|a| {
                 json!({"name":item_name(a),"id":a.id,"windows":a.windows,"kind":a.kind,
-                    "style":a.style})
+                    "style":a.style,"open_only":a.open_only})
             })
             .collect();
         let pinned = |id: &str| b.pins.position(id).is_some();
@@ -415,6 +416,7 @@ impl App {
             "hotkey_status":hotkey_status,"writable":b.writable,"dock_pins":pins,
             "dock_shortcuts":shortcuts,"dock_widgets":widgets,"max_pins":storage::MAX_PINS,
             "displays":self.displays_json(),
+            "weather":self.weather.reading.as_ref().map(|r|json!({"sky":r.sky,"c":r.c,"city":r.city})),
             "system_reduced":reduced_motion(),"clock":self.clock
         }})
     }
@@ -478,8 +480,15 @@ impl App {
             || old.search_roots != p.search_roots
             || old.max_depth != p.max_depth
             || old.everything != p.everything;
+        let suite_changed = old.dock_suite != p.dock_suite;
+        let open_changed = old.show_open_apps != p.show_open_apps;
         let hotkeys_changed = old.hotkeys != p.hotkeys;
         self.bar.prefs = p;
+        if suite_changed {
+            self.dismiss_popup();
+            self.close_preview(true);
+            self.ui.assets = true;
+        }
         if refresh {
             self.bar.refresh()
         }
@@ -494,6 +503,10 @@ impl App {
             if offset {
                 self.replace_docks()
             }
+        }
+        if open_changed {
+            self.bar.queue_icons();
+            self.sync_icons(false);
         }
         if cover {
             self.check_covers()?
@@ -543,6 +556,7 @@ impl App {
                         self.ui.send(json!({"tab":tab}))
                     }
                 }
+                SyncTaskbar => self.sync_taskbar(),
                 AddApp => {
                     // The page has no place on the Dock in mind: the new
                     // item goes to the end.
@@ -812,7 +826,10 @@ pub fn host() -> AnyResult<()> {
             .min((monitor.work.bottom - monitor.work.top) as f32 / 820.);
         let rect = if proof.is_some() {
             monitor.scale = 2.;
-            monitor.rect(1040., 920., 0.5)
+            let full_dock = std::env::args_os()
+                .nth(3)
+                .is_some_and(|s| s == "--dock-review");
+            monitor.rect(1040., if full_dock { 1628. } else { 920. }, 0.5)
         } else {
             monitor.rect(1040., 820., 0.5)
         };
@@ -1153,6 +1170,7 @@ pub fn host() -> AnyResult<()> {
                     | OpenPage { .. }
                     | ReorderPin { .. }
                     | UnpinApp { .. }
+                    | SyncTaskbar
                     | AddItem { .. }
                     | ImportScreenCut
                     | ImportVellum => emit(event),
@@ -1205,6 +1223,35 @@ mod tests {
         )
         .is_none());
         assert!(patched(&p, json!({"animation_speed":3})).is_none());
+    }
+    #[test]
+    fn dock_preferences_and_sync_bridge() {
+        assert!(matches!(
+            serde_json::from_str::<Message>(r#"{"cmd":"sync_taskbar"}"#),
+            Ok(Message::SyncTaskbar)
+        ));
+        let p = patched(
+            &Preferences::default(),
+            json!({
+                "dock_suite":{"search":true,"settings":true},"show_open_apps":false,
+                "clock_position":"Left","clock_format":"Hour24","measurement_system":"Metric",
+                "temperature_unit":"Celsius","weather_location":"  Berlin\n","show_weather":true
+            }),
+        )
+        .unwrap();
+        assert_eq!(p.dock_suite.enabled_slots(), [2, 3]);
+        assert!(!p.show_open_apps && p.show_weather);
+        assert_eq!(p.weather_location, "Berlin");
+        assert_eq!(Preferences::restore(&p.merge(b"{}")), p);
+        let manual = patched(
+            &p,
+            json!({"clock_format":"Hour12","temperature_unit":"Fahrenheit"}),
+        )
+        .unwrap();
+        assert_eq!(manual.measurement_system, MeasurementSystem::Metric);
+        assert_eq!(manual.clock_position, ClockPosition::Left);
+        assert!(patched(&p, json!({"temperature_unit":"Kelvin"})).is_none());
+        assert!(patched(&p, json!({"dock_suite":{"capture":1}})).is_none());
     }
     #[test]
     fn bridge_new_options() {

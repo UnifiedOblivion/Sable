@@ -19,6 +19,8 @@ pub fn run(dir: &Path) -> AnyResult<()> {
     dock.prefs.hover_reach = 2;
     dock.prefs.exit_smoothness = ExitSmoothness::Gentle;
     dock.prefs.show_clock = true;
+    dock.prefs.dock_suite = DockSuiteIcons::all(true);
+    dock.weather = Some((WeatherSky::PartlyCloudy, "72°F".into()));
     dock.accent = dock.prefs.accent.ramp().live;
 
     let inventory = discovery::discover();
@@ -95,12 +97,12 @@ pub fn run(dir: &Path) -> AnyResult<()> {
     });
 
     let app_count = tiles.iter().take_while(|t| t.kind == ItemKind::App).count();
-    let total_tiles = dock::SUITE + tiles.len();
+    let total_tiles = dock.suite_count() + tiles.len();
     dock.set_apps(tiles);
     dock.update(1., true);
 
     let left_x = dock.center(0);
-    let bounce_idx = dock::SUITE + app_count.min(3).saturating_sub(1);
+    let bounce_idx = dock.suite_count() + app_count.min(3).saturating_sub(1);
     let bounce_x = dock.center(bounce_idx);
     let right_x = dock.center(total_tiles.saturating_sub(1));
 
@@ -120,7 +122,7 @@ pub fn run(dir: &Path) -> AnyResult<()> {
         let frame = r.snapshot(WIDTH, HEIGHT, SCALE, |c| {
             c.image(&bg, 0., HEIGHT - 585., WIDTH, 585.);
             c.fill(0., 0., WIDTH, HEIGHT, 0., 0x050506, 0.46);
-            c.local(dx, dy, 1., || dock.draw(c, palette, "11:03"));
+            c.local(dx, dy, 1., || dock.draw(c, palette, "8:39 PM"));
         })?;
         fs::write(
             dir.join(format!("dock_frame_{i:03}.png")),

@@ -1242,8 +1242,15 @@ fn shelf_activity(app: &mut App, out: &Path) -> AnyResult<Value> {
     }))
 }
 fn dock_and_search(app: &mut App, read_shot: u64) -> AnyResult<Value> {
-    // The Capture tile: its menu, and its first row starting a capture.
-    app.prepare_popup(1)?;
+    // This fixture exercises Capture with Dictate hidden.
+    let saved_suite = app.bar.prefs.dock_suite;
+    app.bar.prefs.dock_suite = DockSuiteIcons {
+        capture: true,
+        ..Default::default()
+    };
+    app.apply_preferences();
+    let capture = app.dock().suite_slot_at(0).ok_or("Missing Capture plate")?;
+    app.prepare_popup(0)?;
     let rows: Vec<String> = app
         .popup
         .as_ref()
@@ -1267,18 +1274,20 @@ fn dock_and_search(app: &mut App, read_shot: u64) -> AnyResult<Value> {
     let from_menu = overlay::is_open();
     overlay::cancel();
     // A click on the tile itself.
-    app.suite(1)?;
+    app.suite(capture)?;
     let from_tile = overlay::is_open();
     overlay::cancel();
     quiet(app)?;
     // The menu's last row opens the Notch on its Shelf.
     app.island_state(State::Rest);
-    app.prepare_popup(1)?;
+    app.prepare_popup(0)?;
     if let Some(m) = &mut app.popup {
         m.selected = 5
     }
     app.popup_action()?;
     app.paint_popup(1.)?;
+    app.bar.prefs.dock_suite = saved_suite;
+    app.apply_preferences();
     let opens_shelf = app.island().state == State::Expanded && app.island().tab == 1;
     quiet(app)?;
     app.island_state(State::Rest);

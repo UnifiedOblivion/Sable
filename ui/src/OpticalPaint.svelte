@@ -2,6 +2,15 @@
 <!-- One gradient library for every Stage and Settings instance. -->
 <svg aria-hidden="true" width="0" height="0" style="position:absolute;overflow:hidden">
   <defs>
+    <radialGradient id="cut-solar" cx=".32" cy=".19" r=".87">
+      <stop stop-color="#fffee4"/><stop offset=".29" stop-color="#ffe390"/><stop offset=".65" stop-color="#ffae3e"/><stop offset="1" stop-color="#c65722"/>
+    </radialGradient>
+    <linearGradient id="cut-vapor" x2=".12" y2="1">
+      <stop stop-color="#fbfdff"/><stop offset=".31" stop-color="#cde9ff"/><stop offset=".62" stop-color="#8c9dcc"/><stop offset=".89" stop-color="#535584"/><stop offset="1" stop-color="#978ad2"/>
+    </linearGradient>
+    <linearGradient id="cut-water" x2=".42" y2="1">
+      <stop stop-color="#e4fbff"/><stop offset=".43" stop-color="#82e0ff"/><stop offset="1" stop-color="#4877df"/>
+    </linearGradient>
     <linearGradient id="cut-rim" x2="0.42" y2="1" >
       <stop offset="0" stop-color="#fdfbff" stop-opacity="1"/>
       <stop offset=".14" stop-color="var(--cut-cold)" stop-opacity="1"/>
