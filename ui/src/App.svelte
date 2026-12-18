@@ -153,6 +153,8 @@
     [8, 'connector_write_safety', 'Write safety', 'connectors read-only confirm in notch access policy'],
     [8, 'custom_mcp', 'Custom MCP servers', 'connectors add server Streamable HTTP local stdio command token'],
     [7, 'monitor_agents', 'Monitor agents in Notch', 'sessions live'],
+    [7, 'monitor_t3', 'T3 Code activity', 'agents thread monitor hooks provider model enable'],
+    [7, 'agent_approvals', 'Review requests in the Notch', 'Claude Code Codex approval permissions'],
     [7, 'agent_ear_priority', 'Agent Side Ears', 'attention first always show off media'],
     [7, 'agent_attention_style', 'Attention style', 'agents tint quiet approvals'],
     [7, 'dock_agent_badges', 'Dock agent badges', 'corner status'],

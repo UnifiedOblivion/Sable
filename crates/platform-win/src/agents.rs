@@ -20,6 +20,7 @@ use windows::{
 };
 pub mod hooks;
 pub mod launch;
+pub mod t3;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Status {
@@ -42,6 +43,18 @@ pub struct Session {
     pub project: String,
     pub state: Status,
     pub detail: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dispatch_key: Option<u64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source_thread: String,
+    #[serde(skip)]
+    pub attention_key: String,
     pub started_at: u64,
     pub updated_at: u64,
     pub pending_prompt: Option<String>,
@@ -70,6 +83,27 @@ impl AgentHarness {
     }
 }
 impl Session {
+    // Correlate launch and hook without saving a prompt excerpt. This is
+    // only an identity hint, never authority to approve a request.
+    pub(super) fn prompt_key(&self, prompt: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        self.id.hash(&mut hasher);
+        prompt.trim().hash(&mut hasher);
+        hasher.finish()
+    }
+    pub fn observed(&self) -> bool {
+        self.host == AgentHost::T3Code && self.id.starts_with("t3:")
+    }
+    pub fn heading(&self) -> &str {
+        if !self.title.is_empty() {
+            &self.title
+        } else if !self.provider.is_empty() {
+            &self.provider
+        } else {
+            self.harness.label()
+        }
+    }
     pub fn host_name(&self) -> &'static str {
         match self.host {
             AgentHost::T3Code => "T3 Code",
@@ -86,6 +120,9 @@ impl Session {
             .unwrap_or(&self.project)
     }
     pub fn expires(&self) -> u64 {
+        if self.observed() && matches!(self.state, Status::Working | Status::Waiting) {
+            return u64::MAX;
+        }
         self.updated_at.saturating_add(match self.state {
             Status::Completed => 300,
             Status::Error => 900,
@@ -281,8 +318,22 @@ impl Store {
         HSTRING::from(format!(r"Local\Sable.Agents.{:016x}", hash.finish()))
     }
     pub fn watch(&self, thread: u32, message: u32) -> io::Result<Watch> {
+        self.watch_with_approvals(thread, message, true)
+    }
+    pub fn watch_with_approvals(
+        &self,
+        thread: u32,
+        message: u32,
+        approvals: bool,
+    ) -> io::Result<Watch> {
         let dir = directory(&self.folder("sessions")?)?;
-        let cancel = unsafe { CreateEventW(None, true, false, &self.event_name()) }?;
+        // A named event is also the hook's positive opt-in for waiting on
+        // a decision. Notification-only monitors have a private cancel event.
+        let cancel = if approvals {
+            unsafe { CreateEventW(None, true, false, &self.event_name()) }?
+        } else {
+            unsafe { CreateEventW(None, true, false, None) }?
+        };
         let event = Process(cancel);
         let raw = cancel.0 as usize;
         let handle = dir;

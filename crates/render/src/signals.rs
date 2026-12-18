@@ -15,6 +15,7 @@ pub enum Signal {
     Done,
     Attention,
     Speaking,
+    Error,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -44,7 +45,7 @@ impl SignalStyle {
         }
     }
 }
-const STATES: [(Signal, u32); 10] = [
+const STATES: [(Signal, u32); 11] = [
     (Signal::Listening, 0xff7353),
     (Signal::Searching, 0x439dff),
     (Signal::Thinking, 0xffa024),
@@ -53,8 +54,9 @@ const STATES: [(Signal, u32); 10] = [
     (Signal::Uploading, 0xffaf54),
     (Signal::Syncing, 0x9874ff),
     (Signal::Done, 0x40dc9c),
-    (Signal::Attention, 0xff696b),
+    (Signal::Attention, 0xffbf45),
     (Signal::Speaking, 0x42d6dc),
+    (Signal::Error, 0xff5962),
 ];
 const SIDE: usize = 9;
 const PIXELS: usize = SIDE * SIDE;
@@ -64,7 +66,8 @@ impl Signal {
     pub fn agent(state: AgentStatus) -> Self {
         match state {
             AgentStatus::Working => Self::Coding,
-            AgentStatus::Waiting | AgentStatus::Error => Self::Attention,
+            AgentStatus::Waiting => Self::Attention,
+            AgentStatus::Error => Self::Error,
             AgentStatus::Completed => Self::Done,
         }
     }
@@ -187,6 +190,19 @@ impl Signal {
                         0.
                     }
                 }
+                Self::Error => {
+                    if x.abs() == y.abs() && x.abs() <= 3. {
+                        1.
+                    } else if (r - 4.).abs() < 0.48 {
+                        if still {
+                            0.30
+                        } else {
+                            0.30 + 0.15 * cos
+                        }
+                    } else {
+                        0.
+                    }
+                }
                 Self::Attention => {
                     if (x == 0. && (-3. ..=0.).contains(&y)) || (x == 0. && y == 2.) {
                         1.
@@ -241,7 +257,12 @@ impl Canvas<'_> {
             return;
         }
         let _ink = self.pale_scope(false);
-        let color = style.tint.unwrap_or(STATES[kind as usize].1);
+        let semantic = matches!(kind, Signal::Attention | Signal::Error);
+        let color = if semantic {
+            STATES[kind as usize].1
+        } else {
+            style.tint.unwrap_or(STATES[kind as usize].1)
+        };
         // Callers advance their own animation clocks at the chosen speed.
         let pixels = kind.lights(time.filter(|_| style.animated), level);
         let pitch = size / 11.;
@@ -268,7 +289,7 @@ impl Canvas<'_> {
                 0.25 * style.glow,
             );
         }
-        let hot = mix(color, 0xffffff, 0.84);
+        let hot = mix(color, 0xffffff, if semantic { 0.24 } else { 0.84 });
         for (index, &pixel) in pixels.iter().enumerate() {
             let power = pixel as f32 / 15.;
             let cx = x + (index % SIDE) as f32 * pitch + 1.5 * pitch;
@@ -325,6 +346,14 @@ impl Canvas<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn waiting_and_failure_have_distinct_symbols_and_colors() {
+        let wait = Signal::agent(AgentStatus::Waiting);
+        let error = Signal::agent(AgentStatus::Error);
+        assert_eq!(STATES[wait as usize].1, 0xffbf45);
+        assert_eq!(STATES[error as usize].1, 0xff5962);
+        assert_ne!(wait.lights(None, 0.), error.lights(None, 0.));
+    }
     #[test]
     fn every_state_has_a_readable_still_and_its_own_motion() {
         for (i, (kind, ..)) in STATES.into_iter().enumerate() {

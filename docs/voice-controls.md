@@ -23,7 +23,7 @@ During review, choose **Show original** or **Show revision** to compare versions
 
 Open **Appearance → Status lights**. Choose **Matrix** for motion, **Still** for fixed patterns or **Classic** for the original icons. Open **Customize status lights** to replay the patterns, choose a color scheme or adjust the glow. Reduced motion and turning off icon animations both keep the lights still.
 
-During final transcription, the up arrow indicates a cloud request and the rotating ring indicates local transcription. Writing appears when Sable finishes dictation or revises a selection. Ask shows the search, thinking and speaking states separately. An exclamation mark calls for attention, including edit review and agent approval.
+During final transcription, the up arrow indicates a cloud request and the rotating ring indicates local transcription. Writing appears when Sable finishes dictation or revises a selection. Ask shows the search, thinking and speaking states separately. An amber exclamation mark calls for attention, including edit review and agent approval. A red cross indicates an error. These two colors stay consistent when you switch to Accent or Pearl.
 
 You can also say “Set status indicators to still,” “Set indicator color to pearl” or “Set the interface style to Dither” in Ask.
 

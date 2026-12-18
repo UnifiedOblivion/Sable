@@ -10,6 +10,9 @@ pub const CHANGED: u32 = WM_APP + 32;
 #[derive(Default)]
 pub struct Monitor {
     pub watch: Option<Watch>,
+    approvals: bool,
+    pub t3: Option<transport::t3::Observer>,
+    pub t3_status: &'static str,
     pub inventory: Inventory,
     pub draft: Option<AgentHarness>,
     pub notice: Option<(bool, String)>,
@@ -19,18 +22,40 @@ pub struct Monitor {
 }
 impl App {
     pub fn monitor_agents(&mut self) {
-        self.agents.watch = None;
-        if self.bar.writable && self.bar.prefs.monitor_agents {
-            match Store::local().and_then(|s| s.watch(unsafe { GetCurrentThreadId() }, CHANGED)) {
+        let active = self.bar.writable && self.bar.prefs.monitor_agents;
+        if !active || self.agents.approvals != self.bar.prefs.agent_approvals {
+            self.agents.watch = None;
+        }
+        if active && self.agents.watch.is_none() {
+            self.agents.approvals = self.bar.prefs.agent_approvals;
+            match Store::local().and_then(|s| {
+                s.watch_with_approvals(
+                    unsafe { GetCurrentThreadId() },
+                    CHANGED,
+                    self.agents.approvals,
+                )
+            }) {
                 Ok(w) => self.agents.watch = Some(w),
                 Err(e) => self.agents.notice = Some((false, e.to_string())),
+            }
+        }
+        if !active || !self.bar.prefs.monitor_t3 {
+            self.agents.t3 = None;
+            self.agents.t3_status = "";
+        } else if self.agents.t3.is_none() {
+            match transport::t3::Observer::start(unsafe { GetCurrentThreadId() }, CHANGED) {
+                Ok(w) => self.agents.t3 = Some(w),
+                Err(e) => {
+                    self.agents.t3_status = "Unavailable";
+                    self.agents.notice = Some((false, e.to_string()));
+                }
             }
         }
         self.refresh_agents();
     }
     pub fn refresh_agents(&mut self) {
         let now = transport::seconds();
-        let rows = if self.agents.watch.is_some() {
+        let mut rows = if self.agents.watch.is_some() {
             match Store::local().and_then(|s| s.snapshot(now)) {
                 Ok(rows) => rows,
                 Err(e) => {
@@ -42,11 +67,35 @@ impl App {
         } else {
             vec![]
         };
+        if let Some(observer) = &self.agents.t3 {
+            let snap = observer.snapshot();
+            if self.agents.t3_status != snap.status {
+                self.agents.t3_status = snap.status;
+                if self.ui.tab == webview_settings::AGENTS_PAGE {
+                    self.ui.dirty = true;
+                }
+            }
+            if snap.status.starts_with("Connected") {
+                // T3 may forward a provider's own hooks. Its projection owns
+                // those threads, including when a child finishes or is cancelled.
+                rows.retain(|r| r.source_thread.is_empty());
+            }
+            rows.extend(snap.rows.into_iter().filter(|s| s.expires() > now));
+        }
+        rows.sort_by(|a, b| {
+            a.state
+                .cmp(&b.state)
+                .then(b.updated_at.cmp(&a.updated_at))
+                .then(a.id.cmp(&b.id))
+        });
         if self.bar.prefs.agent_attention_chime
             && rows.iter().any(|s| {
                 s.state == AgentStatus::Waiting
                     && !self.agents.rows.iter().any(|old| {
-                        old.id == s.id && old.state == s.state && old.approval_id == s.approval_id
+                        old.id == s.id
+                            && old.state == s.state
+                            && old.approval_id == s.approval_id
+                            && old.attention_key == s.attention_key
                     })
             })
         {
@@ -81,8 +130,18 @@ impl App {
                     ) {
                         i.pressed = None
                     }
-                    i.agents.time = 0.;
-                    i.agents.page = 0;
+                    if self.agents.rows.iter().any(|r| {
+                        r.state == AgentStatus::Completed
+                            && !i.agents.rows.iter().any(|s| {
+                                s.id == r.id && s.state == r.state && s.updated_at == r.updated_at
+                            })
+                    }) {
+                        i.agents.time = 0.;
+                    }
+                    i.agents.page = i
+                        .agents
+                        .page
+                        .min(self.agents.rows.len().saturating_sub(1) / 3);
                     i.agents.rows = self.agents.rows.clone();
                 }
                 i.agents.now = now;
@@ -138,20 +197,20 @@ impl App {
             return;
         };
         if let Some(yes) = approve {
-            if !self.bar.writable {
+            if !self.bar.writable || !self.bar.prefs.agent_approvals || s.request().is_none() {
                 return;
             }
-            // A truncated or multiline request must be read in full before granting it.
-            if yes
-                && s.pending_prompt
-                    .as_ref()
-                    .is_none_or(|p| p.len() > 19 || p.chars().any(char::is_control))
-            {
+            // Text length does not predict clipping with a proportional font.
+            if yes {
                 let Some(p) = &s.pending_prompt else {
                     self.notice("Review this request in its host");
                     return;
                 };
-                if p.len() > 1000 || p.contains('\0') {
+                if p.len() > 1000
+                    || p.contains('\0')
+                    || s.project.contains('\0')
+                    || p.trim().is_empty()
+                {
                     self.notice("Review this request in its host");
                     return;
                 }
@@ -179,8 +238,17 @@ impl App {
                 self.notice("Request changed or unavailable")
             }
             self.refresh_agents()
-        } else if transport::focus(s, &self.bar.inventory.apps) {
-            self.island_state(State::Rest)
+        } else if (s.observed() && transport::t3::open_thread(s))
+            || transport::focus(s, &self.bar.inventory.apps)
+        {
+            if self
+                .screens
+                .get(self.notch_at)
+                .and_then(|screen| screen.notch.as_ref())
+                .is_some_and(|(_, i)| i.state == State::Expanded && i.tab == 3)
+            {
+                self.island_state(State::Rest)
+            }
         } else {
             self.notice("Host window unavailable")
         }
@@ -196,21 +264,27 @@ impl App {
         }
         self.agents.notice = Some(match transport::hooks::configure(h, enable) {
             Ok(path) => {
-                self.agents.enabled.retain(|v| *v != h);
-                if enable {
-                    self.agents.enabled.push(h)
-                }
+                self.agents.enabled = transport::hooks::installed();
                 (
                     true,
                     format!(
-                        "Hooks {} in {}",
-                        if enable { "enabled" } else { "removed" },
-                        path.display()
+                        "{} hooks {} in {}.{}",
+                        h.label(),
+                        if enable { "verified" } else { "removed" },
+                        path.display(),
+                        if !enable {
+                            ""
+                        } else if h == AgentHarness::Codex {
+                            " Review and trust the new commands in /hooks."
+                        } else {
+                            " Start a new session if your app loads hooks at startup."
+                        }
                     ),
                 )
             }
             Err(e) => (false, e.to_string()),
         });
+        self.monitor_agents();
         self.ui.dirty = true
     }
     pub fn dispatch_agent_task(&mut self, task: Task) {
@@ -218,11 +292,27 @@ impl App {
             return;
         }
         self.agents.notice = Some(
-            match Store::local().and_then(|store| task.dispatch(&self.agents.inventory, store)) {
+            match Store::local().and_then(|store| {
+                task.dispatch(
+                    &self.agents.inventory,
+                    store,
+                    self.agents.t3_status.starts_with("Connected"),
+                )
+            }) {
                 Ok(()) => {
                     self.agents.draft = None;
                     self.refresh_agents();
-                    (true, format!("Dispatched to {}", task.harness.label()))
+                    (
+                        true,
+                        format!(
+                            "Dispatched to {}",
+                            if task.host == AgentHost::T3Code {
+                                "T3 Code"
+                            } else {
+                                task.harness.label()
+                            }
+                        ),
+                    )
                 }
                 Err(e) => (false, e.to_string()),
             },

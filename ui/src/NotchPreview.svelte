@@ -119,7 +119,7 @@
   {#if prefs.signal_mode==='Classic'}
     <Optic name={'Agent'+status} {size} active={live && !quiet}/>
   {:else}
-    <SignalLight state={status==='Working'?'Coding':status==='Completed'?'Done':'Attention'} {size} active={live && !quiet} preview/>
+    <SignalLight state={status==='Working'?'Coding':status==='Completed'?'Done':status==='Error'?'Error':'Attention'} {size} active={live && !quiet} preview/>
   {/if}
 {/snippet}
 <div class="native" data-attention={prefs.agent_attention_style} class:calm class:light={look.light} style="{look.style};width:{W}px;height:{H}px" role="group" aria-label="Notch preview, {mood}" onpointerleave={leave}>
@@ -129,7 +129,7 @@
     <button class="rest" aria-label="Open Notch preview" style:width="{w}px" style:height="{h}px" onpointerenter={enter} onpointerleave={() => { clearTimeout(hoverTimer); over = false }} onclick={() => opened = true}>
       {#if line}
         <span class="readout">
-          {#if agentEars}<Optic name="Claude" size={22}/>{:else if ears}<Icon name="film" size={20}/>{/if}
+          {#if agentEars}<span class="agent-count">2</span>{:else if ears}<Icon name="film" size={20}/>{/if}
           {#if countdown}
             <span class="timer" style:width="{line}px">
               <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
@@ -148,7 +148,7 @@
           {/if}
           {#if agentEars}{@render emblem('Waiting',20)}{:else if ears}<Optic name="ears" size={20} active={live && peeking}/>{/if}
         </span>
-      {:else if agentEars}<Optic name="Claude" size={24}/><i class="camera"></i>{@render emblem('Waiting',22)}
+      {:else if agentEars}<span class="agent-count">2</span><i class="camera"></i>{@render emblem('Waiting',22)}
       {:else if ears}<Icon name="film" size={19}/><i class="camera"></i><Optic name="ears" size={22} active={live && (over || hover)}/>{:else}<i class="grip" class:wide={peeking}></i>{/if}
     </button>
   </div>
@@ -217,22 +217,22 @@
       </div>
     {:else if tab === 'Agents'}
       {#if prefs.monitor_agents}
-        {#each [['Claude','Claude Code','Sable','Waiting'],['Codex','Codex','Vellum','Working'],['OpenCode','OpenCode','ScreenCut','Completed']] as [logo,name,project,state]}
+        {#each [['T3Code','Review the search results','Sable','Waiting'],['Codex','Codex','Vellum','Working'],['OpenCode','OpenCode','ScreenCut','Completed']] as [logo,name,project,state]}
           <div class="session" class:waiting={state === 'Waiting'}>
             <Optic name={logo} size={34}/>
             <div class="info">
-              <div><b>{name}</b><span><Icon name="folder" size={12}/>{project}</span></div>
+              <div><b>{name}</b>{#if logo!=='T3Code'}<span><Icon name="folder" size={12}/>{project}</span>{/if}</div>
               {#if state === 'Working'}Editing live_stt.rs<i></i>
-              {:else}<div>{@render emblem(state)}<strong>{state==='Waiting'?'Needs approval':state}</strong>{state === 'Waiting' ? 'Run cargo test?' : 'in 1m 18s'}</div>{/if}
+              {:else}<div>{@render emblem(state)}<strong>{state}</strong>{state === 'Waiting' ? 'claude-fable-5-2' : 'in 1m 18s'}</div>{/if}
             </div>
-            {#if state === 'Waiting'}<em>Deny</em><em class="yes">Approve</em>
-            {:else if state === 'Working'}<div class="timer"><b>{@render emblem(state)}Working</b>1m 22s</div>
+            {#if state === 'Waiting'}<em>Answer in T3</em>
+            {:else if state === 'Working'}<div class="timer"><b>Working</b>1m 22s</div>
             {:else}<em><Optic name="T3Code" size={18}/>Focus T3 Code</em>{/if}
           </div>
         {/each}
       {:else}<div class="paused">Monitoring is paused</div>{/if}
       <div class="summary">
-        {#if prefs.monitor_agents}{@render emblem('Waiting')}1 waiting {@render emblem('Working')}1 working{/if}
+        {#if prefs.monitor_agents}<span>1 waiting</span>1 working{/if}
         <em><Icon name="plus" size={14}/>Dispatch</em>
       </div>
     {:else}
@@ -326,6 +326,7 @@
   .tabs button {border-radius:var(--p27,8.1px)}
   .session,.summary,.session em,.summary em,.info div,.info span,.timer b {display:flex;align-items:center;gap:7px}
   .session,.summary {height:50px;border-bottom:1px solid rgb(var(--ink-rgb)/.1);position:relative}
+  .agent-count {width:24px;height:19px;display:grid;place-items:center;border-radius:10px;background:color-mix(in srgb,var(--live) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--live) 35%,transparent);font:600 12px var(--face-ui);color:var(--ink)}
   .summary {height:43px;border:none;color:var(--ink-2)}
   .info {flex:1;display:grid;gap:2px;color:var(--ink-2);margin-left:4px;position:relative}
   .info b {font-size:13px;color:var(--ink);margin-right:5px}
@@ -338,9 +339,9 @@
   .waiting::after {content:'';position:absolute;left:-20px;width:56px;height:50px;background:radial-gradient(ellipse,#ffb44308,transparent);pointer-events:none}
   [data-attention=Quiet] .waiting::after {display:none}
   .session em,.summary em {font-style:normal;padding:6px 12px;border-radius:6px;background:rgb(var(--ink-rgb)/.07);color:var(--ink);font-weight:550}
-  .session .yes {color:var(--live);background:color-mix(in srgb,var(--live) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--live) 45%,transparent)}
   .summary em {margin-left:auto}
-  .summary :global(.AgentWorking) {margin-left:20px}
+  .summary span {margin-right:18px;color:#ffc56b}
+  .light .summary span {color:#87500b}
   .session .timer {display:grid;gap:3px;justify-items:end;font:11px var(--face-mono)}
   .timer b {color:var(--live);font:600 12px var(--face-ui)}
   .paused {height:150px;display:grid;place-items:center}

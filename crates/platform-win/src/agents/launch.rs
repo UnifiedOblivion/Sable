@@ -52,7 +52,7 @@ fn handler(h: AgentHarness) -> Option<PathBuf> {
     (path.file_name()?.eq_ignore_ascii_case(&expected) && executable(&path)).then_some(path)
 }
 
-fn query(text: &str) -> String {
+pub(super) fn query(text: &str) -> String {
     let mut encoded = String::new();
     for b in text.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
@@ -344,45 +344,41 @@ impl Task {
         }
         Ok(())
     }
-    fn command(&self, inventory: &Inventory, id: &str) -> io::Result<Command> {
+    fn command(&self, inventory: &Inventory, id: &str, observed: bool) -> io::Result<Command> {
         self.validate()?;
         let h = self.harness;
         let mut cmd = match self.host {
             AgentHost::T3Code => {
-                let provider = if self.provider.is_empty() {
-                    h.slug()
-                } else {
-                    &self.provider
-                };
-                if [provider, &self.model].iter().any(|s| {
-                    s.is_empty()
-                        || s.starts_with('-')
-                        || !s
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
-                }) {
+                let custom = !self.provider.is_empty() || !self.model.is_empty();
+                if custom
+                    && [&self.provider, &self.model].iter().any(|s| {
+                        s.is_empty()
+                            || s.starts_with('-')
+                            || !s
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
+                    })
+                {
                     return Err(io::Error::other(
                         "Enter the configured T3 provider and model IDs.",
                     ));
                 }
                 let mut cmd = Command::new(inventory.cli("T3Code")?);
                 // Only fixed arguments and validated identifiers cross a .cmd shim.
-                cmd.args([
-                    "thread",
-                    "start",
-                    "--provider",
-                    provider,
-                    "--model",
-                    &self.model,
-                    "--wait",
-                    "--json",
-                    ".",
-                    "-",
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW.0);
+                cmd.args(["thread", "start", "--title", "Sable task"]);
+                if custom {
+                    cmd.args(["--provider", &self.provider, "--model", &self.model]);
+                }
+                // With a connected observer T3 owns the row from the start.
+                // Avoid a duplicate placeholder and a CLI waiting for every turn.
+                if !observed {
+                    cmd.arg("--wait");
+                }
+                cmd.args(["--json", ".", "-"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW.0);
                 cmd
             }
             AgentHost::Orca => {
@@ -466,14 +462,20 @@ impl Task {
         cmd.current_dir(&self.project).env("SABLE_DISPATCH_ID", id);
         Ok(cmd)
     }
-    pub fn dispatch(&self, inventory: &Inventory, store: Store) -> io::Result<()> {
+    pub fn dispatch(
+        &self,
+        inventory: &Inventory,
+        store: Store,
+        t3_connected: bool,
+    ) -> io::Result<()> {
         let id = unique()?;
+        let observed = t3_connected && self.host == AgentHost::T3Code;
         self.validate()?;
         let link = self
             .desktop_link()
             .filter(|_| handler(self.harness).is_some());
         let command = if link.is_none() {
-            Some(self.command(inventory, &id)?)
+            Some(self.command(inventory, &id, observed)?)
         } else {
             None
         };
@@ -484,12 +486,31 @@ impl Task {
             host: self.host,
             project: self.project.to_string_lossy().into_owned(),
             state: Status::Working,
-            detail: self.prompt.trim().chars().take(180).collect(),
+            detail: if self.host == AgentHost::T3Code {
+                String::from("Starting in T3 Code")
+            } else {
+                String::from("Starting task")
+            },
+            provider: if self.host == AgentHost::T3Code {
+                self.provider.clone()
+            } else {
+                String::new()
+            },
+            model: if self.host == AgentHost::T3Code {
+                self.model.clone()
+            } else {
+                String::new()
+            },
             started_at: now,
             updated_at: now,
             ..Default::default()
         };
-        store.save(&row)?;
+        if !observed {
+            if self.host != AgentHost::T3Code {
+                row.dispatch_key = Some(row.prompt_key(&self.prompt));
+            }
+            store.save(&row)?;
+        }
         if let Some(url) = link {
             let result = unsafe {
                 windows::Win32::UI::Shell::ShellExecuteW(
@@ -528,6 +549,15 @@ impl Task {
         }
         std::thread::spawn(move || {
             let Ok(status) = child.wait() else { return };
+            if observed {
+                if !status.success() {
+                    row.state = Status::Error;
+                    row.updated_at = seconds();
+                    row.detail = "Check the T3 project and model".into();
+                    let _ = store.save(&row);
+                }
+                return;
+            }
             // Terminal and Orca return when the tab opens. Only the harness can
             // report completion for these hosts.
             if status.success() && matches!(row.host, AgentHost::WindowsTerminal | AgentHost::Orca)
@@ -573,15 +603,31 @@ fn refuses_unsafe_projects_and_keeps_prompts_out_of_cmd() {
             config: None,
         }],
     };
-    assert!(task.command(&inventory, "test").is_err());
+    assert!(task.command(&inventory, "test", false).is_err());
     task.project = env::current_dir().unwrap();
     assert!(task
-        .command(&inventory, "test")
+        .command(&inventory, "test", false)
         .unwrap()
         .get_args()
         .all(|arg| arg != task.prompt.as_str()));
     task.provider = "a&b".into();
-    assert!(task.command(&inventory, "test").is_err());
+    assert!(task.command(&inventory, "test", false).is_err());
+    task.provider.clear();
+    assert!(task.command(&inventory, "test", true).is_err());
+    task.model.clear();
+    let cmd = task.command(&inventory, "test", true).unwrap();
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        [
+            "thread",
+            "start",
+            "--title",
+            "Sable task",
+            "--json",
+            ".",
+            "-"
+        ]
+    );
     task.host = AgentHost::DesktopApp;
     task.harness = AgentHarness::Codex;
     let url = task.desktop_link().unwrap();

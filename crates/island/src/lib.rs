@@ -2407,7 +2407,7 @@ impl Island {
                     let point = 250. - self.readout.width() / 2. - 22. - a * 5.;
                     c.fade(a, || {
                         if let Some(agent) = self.agent_ear() {
-                            c.brand(agent.harness.into(), point - 11., 1., 22.);
+                            self.agent_identity(c, agent, point, 22.);
                             self.agent_emblem(c, agent.state, 500. - point - 10., 2., 20.);
                         } else {
                             c.inked(false, || self.artwork(c, point - 10., 2., 20.));
@@ -2426,7 +2426,7 @@ impl Island {
                 let point = 250. - 40. - 29. * a;
                 c.fade(a, || {
                     if let Some(s) = self.agent_ear() {
-                        c.brand(s.harness.into(), point - 12., 0., 24.);
+                        self.agent_identity(c, s, point, 24.);
                         self.agent_emblem(c, s.state, 500. - point - 11., 1., 22.);
                     } else {
                         c.inked(false, || self.artwork(c, point - 11., 1., 22.));

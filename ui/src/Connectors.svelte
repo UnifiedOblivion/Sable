@@ -86,7 +86,7 @@
         <button type="button" onclick={() => open()}>Cancel</button>
       {/if}
       {#if job?.id === config.id}
-        <span role="status" class:error={job.error}><SignalLight state={job.busy?'Searching':job.error?'Attention':'Done'} active={!!job.busy}/>{job.message}</span>
+        <span role="status" class:error={job.error}><SignalLight state={job.busy?'Searching':job.error?'Error':'Done'} active={!!job.busy}/>{job.message}</span>
       {:else if saved}
         {@const reads = saved.cached_tools.filter(t => t.read_only).length}
         {@const writes = saved.cached_tools.length - reads}

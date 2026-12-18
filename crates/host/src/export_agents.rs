@@ -6,29 +6,41 @@ use std::{fs, path::Path, sync::Arc};
 fn scene() -> Arc<[AgentSession]> {
     [
         AgentSession {
-            id: "approval".into(),
+            id: "t3:review".into(),
             harness: AgentHarness::Claude,
-            host: AgentHost::Orca,
+            host: AgentHost::T3Code,
             project: "Sable".into(),
+            title: "Review the search results".into(),
+            provider: "claudeAgent".into(),
+            model: "claude-fable-5-2".into(),
             state: AgentStatus::Waiting,
-            pending_prompt: Some("Run cargo test?".into()),
-            approval_id: Some("demo".into()),
             ..Default::default()
         },
         AgentSession {
-            id: "work".into(),
+            id: "t3:work".into(),
             harness: AgentHarness::Codex,
-            host: AgentHost::WindowsTerminal,
+            host: AgentHost::T3Code,
             project: "Vellum".into(),
+            title: "Improve voice editing in long documents".into(),
+            model: "gpt-6.3-astra".into(),
+            provider: "codex".into(),
             state: AgentStatus::Working,
-            detail: "Editing live_stt.rs".into(),
             started_at: 18,
+            ..Default::default()
+        },
+        AgentSession {
+            id: "standalone".into(),
+            harness: AgentHarness::OpenCode,
+            host: AgentHost::WindowsTerminal,
+            project: "ScreenCut".into(),
+            detail: "Testing the recorder".into(),
+            started_at: 31,
             ..Default::default()
         },
         AgentSession {
             id: "done".into(),
             harness: AgentHarness::OpenCode,
-            host: AgentHost::T3Code,
+            host: AgentHost::Orca,
             project: "ScreenCut".into(),
             state: AgentStatus::Completed,
             started_at: 21,
@@ -119,6 +131,8 @@ pub fn run(dir: &Path) -> AnyResult<()> {
                     ..Default::default()
                 };
                 i.agents.rows = scene();
+                i.signal = render::SignalStyle::from_prefs(&Preferences::default(), i.hue);
+                i.dither = Preferences::default().dither();
                 i.agents.now = 100;
                 i.agents.time = 1.;
                 i.update(1., true);
@@ -203,6 +217,9 @@ pub fn run(dir: &Path) -> AnyResult<()> {
         encode_png(&review).ok_or("PNG encoding failed")?,
     )?;
     app.dock_mut().set_apps(tiles);
+    app.agents.rows = scene();
+    app.agents.t3_status = "Connected · Read-only";
+    app.bar.prefs.monitor_t3 = true;
     app.agents.inventory = platform_win::agents::launch::Inventory::detect();
     export_taskbar::capture_settings(
         dir,

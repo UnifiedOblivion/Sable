@@ -23,12 +23,17 @@
   let model = $state('')
   let submitted = $state<typeof tools.notice | undefined>(undefined)
   let opened = $state<Harness | null>(null)
-  const ready = $derived(host === 'T3Code' ? !!model.trim() && !!provider.trim() : true)
+  const ready = $derived(host !== 'T3Code' || !!model.trim() === !!provider.trim())
+  const t3 = $derived(tools.tools.find(t => t.name === 'T3Code'))
+  const sessions = $derived(tools.sessions ?? [])
+  let limit = $state(6)
+  let mode = $state<'all'|'attention'|'active'>('all')
+  const filtered = $derived(sessions.filter(s => mode === 'all' || (mode === 'attention' ? s.state === 'Waiting' || s.state === 'Error' : s.state === 'Working')))
   function open(h: Harness, where: Host) {
     harness = h
     host = where
     drawer = true
-    provider = h.toLowerCase()
+    provider = ''
     model = ''
   }
   $effect(() => {
@@ -45,11 +50,11 @@
   function dispatch(e: SubmitEvent) {
     e.preventDefault()
     submitted = tools.notice
-    send('dispatch_agent_task', { task: { project: project.trim(), prompt, harness, host, provider, model } })
+    send('dispatch_agent_task', { task: { project: project.trim(), prompt, harness, host, provider:provider.trim(), model:model.trim() } })
   }
 </script>
 
-{#snippet toggle(key: 'monitor_agents' | 'dock_agent_badges' | 'agent_attention_chime', label: string)}
+{#snippet toggle(key: 'monitor_agents' | 'dock_agent_badges' | 'agent_attention_chime' | 'agent_approvals', label: string)}
   <div class="row" class:found={found === key} id={'s-' + key}>
     {label}<Switch {label} checked={prefs[key]} onchange={v => onchange({[key]: v})}/>
   </div>
@@ -76,14 +81,15 @@
       <label>Project folder<input required placeholder="Local project path" bind:value={project}/></label>
       <label>Task<textarea required maxlength="8192" rows="3" placeholder="Describe what the agent should do" bind:value={prompt}></textarea></label>
       <div class="pair">
-        <label>Harness{@render harnessSelect(harness, h => { harness = h; provider = h.toLowerCase(); model = '' })}</label>
         <label>Launch host{@render hostSelect(host, v => host = v)}</label>
+        {#if host !== 'T3Code'}<label>Harness{@render harnessSelect(harness, h => harness=h)}</label>{/if}
       </div>
       {#if host === 'T3Code'}
         <div class="pair">
-          <label>T3 provider ID<input required bind:value={provider}/></label>
-          <label>Model ID<input required placeholder="Configured model" bind:value={model}/></label>
+          <label>T3 provider ID<input placeholder="Project default" bind:value={provider}/></label>
+          <label>Model ID<input placeholder="Project default" bind:value={model}/></label>
         </div>
+        <small>Use a project already open in T3 Code. Leave both IDs blank for its default or enter both to override it.</small>
       {:else if host === 'DesktopApp'}
         <small>Opens a draft in the registered app where supported. Otherwise starts the CLI in its own window.</small>
       {/if}
@@ -93,21 +99,43 @@
   {#if tools.notice}
     <p role="status" class:error={!tools.notice[0]}>{tools.notice[1]}</p>
   {/if}
-  {#if prefs.monitor_agents && tools.sessions?.length}
-    <h2>Recent activity<span>{tools.sessions.length} sessions</span></h2>
+  <section class="t3" id="s-monitor_t3" class:found={found==='monitor_t3'}>
+    <div class="row tool">
+      <Optic name="T3Code" size={34}/>
+      <div class="name">
+        <b>T3 Code</b>
+        <small>{prefs.monitor_t3 ? prefs.monitor_agents ? tools.t3_status || 'Connecting…' : 'Monitoring paused' : t3?.cli || t3?.desktop ? 'Follow local threads across all providers' : 'Open T3 Code to start a local session'}</small>
+      </div>
+      <button class:connect={!prefs.monitor_t3} aria-pressed={prefs.monitor_t3} disabled={!writable}
+        onclick={() => onchange(prefs.monitor_t3 ? {monitor_t3:false} : {monitor_t3:true,monitor_agents:true})}>{prefs.monitor_t3?'Disconnect':'Enable activity'}</button>
+    </div>
+    <small class="privacy">Read-only access to thread titles, models and status. Answer requests in T3 Code.</small>
+  </section>
+  {#if prefs.monitor_agents && sessions.length}
+    <h2>Recent activity<span>{sessions.length} {sessions.length===1?'session':'sessions'}</span></h2>
+    {#if sessions.length>3 || mode!=='all'}
+      <div class="filters">
+        <Segmented label="Show sessions" value={mode} options={[{value:'all',label:'All'},{value:'attention',label:'Attention'},{value:'active',label:'Working'}]} onchange={v => {mode=v as typeof mode; limit=6}}/>
+      </div>
+    {/if}
     <section aria-label="Recent agent activity">
-      {#each tools.sessions as session}
-        <div class="row tool">
-          <Optic name={session.harness} size={27}/>
-          <div class="name"><b>{session.project || labels[session.harness]}</b><small>{labels[session.harness]}{session.host!==labels[session.harness]?' · '+session.host:''}</small></div>
+      {#each filtered.slice(0,limit) as session (session.id)}
+        {@const heading = session.title || session.project || labels[session.harness]}
+        {@const detail = [session.title && session.project,session.provider || (session.host==='T3 Code'?'':labels[session.harness]),session.model,session.host!==labels[session.harness] && session.host].filter(Boolean).join(' · ')}
+        <button class="row tool session" title={'Open '+heading+' in '+session.host} disabled={!writable} onclick={() => send('agent_focus',{id:session.id})}>
+          <Optic name={session.host==='T3 Code'?'T3Code':session.harness} size={27}/>
+          <span class="name"><b>{heading}</b><small title={detail}>{detail}</small></span>
           <span class="status" data-state={session.state}>
-            {#if prefs.agent_attention_style!=='Quiet'}
-              <SignalLight state={session.state==='Working'?'Coding':session.state==='Completed'?'Done':'Attention'} active={session.state==='Working'}/>
+            {#if prefs.agent_attention_style!=='Quiet' && session.state!=='Working'}
+              <SignalLight state={session.state==='Completed'?'Done':session.state==='Error'?'Error':'Attention'} active={false}/>
             {/if}
-            {session.state==='Waiting'?'Needs attention':session.state}
+            {session.state}
           </span>
-        </div>
+        </button>
+      {:else}
+        <div class="row"><small>No matching sessions</small></div>
       {/each}
+      {#if filtered.length>limit}<button class="more" onclick={() => limit+=6}>Show more · {filtered.length-limit} remaining</button>{/if}
     </section>
   {/if}
   <h2>Monitoring</h2>
@@ -123,7 +151,9 @@
     </div>
     {@render toggle('dock_agent_badges','Dock agent badges')}
     {@render toggle('agent_attention_chime','Attention chime')}
+    {@render toggle('agent_approvals','Review requests in the Notch')}
   </section>
+  <small class="note">{prefs.agent_approvals ? 'Claude Code and Codex can wait up to five minutes for a decision in Sable. Confirm each approval before it runs.' : 'Claude Code and Codex keep approvals in their own windows. Sable can notify you without holding up the request.'}</small>
   <h2>Dispatch</h2>
   <section>
     <div class="row" id="s-default_agent_harness" class:found={found === 'default_agent_harness'}>
@@ -140,7 +170,7 @@
   </section>
   <h2>Apps on this PC<button onclick={() => send('agent_refresh')}>Refresh</button></h2>
   <section id="s-agent_tools" class:found={found === 'agent_tools'}>
-    {#each tools.tools as tool}
+    {#each tools.tools.filter(tool=>tool.name!=='T3Code') as tool}
       {@const installed = tool.cli || tool.desktop}
       {@const enabled = tools.installed.some(name => name === tool.name)}
       <div class="row tool">
@@ -148,11 +178,11 @@
         {:else}<Optic name={tool.name} size={34}/>{/if}
         <div class="name">
           <b title={installed ?? undefined}>{labels[tool.name]}</b>
-          <small title={tool.config ?? undefined}>{enabled ? (installed?'Hooks added · '+(tools.sessions?.some(s=>s.harness===tool.name)?'Activity received':'Awaiting first event'):'App missing · Remove hooks') : !installed ? 'Not detected' : tool.config ? 'Available for activity updates' : tool.name==='Cursor'?'Launch only':'Launch host'}</small>
+          <small title={tool.config ?? undefined}>{enabled ? (installed?'Hooks added · '+(sessions.some(s=>!s.observed && s.harness===tool.name)?'Activity received':!prefs.monitor_agents?'Monitoring paused':tool.name==='Codex'?'Check trust in /hooks':'Awaiting first event'):'App missing · Remove hooks') : !installed ? 'Not detected' : tool.config ? 'Available for activity updates' : tool.name==='Cursor'?'Launch only':'Launch host'}</small>
         </div>
         {#if tool.config}
           <div class="actions">
-            <button class:connect={!enabled && !!installed} title={(enabled?'Remove Sable from ':'Add Sable to ')+tool.config} disabled={!writable || (!installed && !enabled)} onclick={() => send(enabled?'agent_hooks_remove':'agent_hooks_enable',{harness:tool.name})}>{enabled?'Remove hooks':'Enable hooks'}</button>
+            <button class:connect={!enabled && !!installed} title={(enabled?'Remove Sable from ':'Add Sable to ')+tool.config} disabled={!writable || (!installed && !enabled)} onclick={() => {if(!enabled && !prefs.monitor_agents) onchange({monitor_agents:true}); send(enabled?'agent_hooks_remove':'agent_hooks_enable',{harness:tool.name})}}>{enabled?'Remove hooks':'Enable hooks'}</button>
           </div>
         {/if}
       </div>
@@ -169,9 +199,22 @@
   .name,.pair label {flex:1;min-width:0}
   b {font-weight:580}
   small {display:block;font-size:12px}
-  .name b {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .t3 {margin-top:16px}
+  .privacy {margin:0 16px 13px;line-height:1.5}
+  .name b,.name small {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .name small {margin-top:3px}
+  .filters {display:flex;margin:0 0 10px}
+  button.session {width:100%;text-align:left;white-space:normal;background:transparent;border-radius:0;border-width:0 0 1px;font-size:13px}
+  button.session:disabled {opacity:1}
+  button.more {display:block;margin:10px auto}
+  .status {white-space:nowrap}
+  @media(max-width:720px){.pair {flex-wrap:wrap}.pair label {min-width:145px}.tool {gap:7px}.row.tool {flex-wrap:wrap}.status {white-space:normal;max-width:105px}}
   .status {display:flex;gap:7px;align-items:center;font-size:12px;color:var(--text-2)}
-  .status:not(:has(:global(canvas)))::before {content:'';width:6px;height:6px;border-radius:50%;background:var(--live)}
+  .status:not([data-state=Working]):not(:has(:global(canvas)))::before {content:'';width:6px;height:6px;border-radius:50%;background:var(--live)}
+  .status[data-state=Waiting] {color:#ffc56b}
+  .status[data-state=Error] {color:#ff839b}
+  :global(.window.light) .status[data-state=Waiting] {color:#87500b}
+  :global(.window.light) .status[data-state=Error] {color:#9c1b3a}
   .status[data-state=Waiting]::before {background:#ecc176}
   .status[data-state=Error]::before {background:#f18a82}
   .status[data-state=Completed]::before {background:#78d9ae}
@@ -182,7 +225,8 @@
   button,select,input,textarea {font:inherit;color:inherit;background:var(--ground-light);border:1px solid var(--border-control);border-radius:var(--r-soft);padding:7px 10px}
   button {font:550 12px var(--face-ui);white-space:nowrap}
   button:disabled {opacity:.48}
-  select {width:172px;font-size:13px;color-scheme:dark}
+  select {width:172px;max-width:100%;font-size:13px;color-scheme:inherit}
+  input,textarea {min-width:0;width:100%;box-sizing:border-box}
   .primary {justify-self:end;color:var(--live);border-color:var(--live)}
   form,label {display:grid;gap:8px;font-size:13px}
   form {gap:15px;margin-top:20px}

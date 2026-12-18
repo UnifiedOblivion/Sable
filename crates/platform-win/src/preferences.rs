@@ -1252,6 +1252,10 @@ pub struct Preferences {
     #[serde(default = "enabled")]
     pub monitor_agents: bool,
     #[serde(default)]
+    pub monitor_t3: bool,
+    #[serde(default)]
+    pub agent_approvals: bool,
+    #[serde(default)]
     pub agent_ear_priority: AgentEarPriority,
     #[serde(default)]
     pub agent_attention_style: AgentAttentionStyle,
@@ -1420,7 +1424,7 @@ impl Default for Preferences {
             settings_density: SettingsDensity::Regular,
             preview_layout: PreviewLayout::Automatic,
             settings_theme: SettingsTheme::Dark,
-            interface_style: InterfaceStyle::Sable,
+            interface_style: InterfaceStyle::Dither,
             dither_strength: 0.65,
             glass_lens: DEFAULT_GLASS_LENS,
             signal_mode: SignalMode::Matrix,
@@ -1502,6 +1506,8 @@ impl Default for Preferences {
             notch_peek: true,
             now_playing_side_ears: true,
             monitor_agents: true,
+            monitor_t3: false,
+            agent_approvals: false,
             agent_ear_priority: AgentEarPriority::AttentionFirst,
             agent_attention_style: AgentAttentionStyle::SoftTint,
             connector_write_safety: ConnectorWriteSafety::default(),
@@ -1769,6 +1775,13 @@ impl Preferences {
     pub fn restore(bytes: &[u8]) -> Self {
         let mut state: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
         migrate(&mut state);
+        // Pre-style profiles used Sable. Only a genuinely new profile starts in Dither.
+        if state
+            .as_object()
+            .is_some_and(|v| !v.is_empty() && !v.contains_key("interface_style"))
+        {
+            state["interface_style"] = "Sable".into();
+        }
         let has_depth = state.get("max_depth").is_some();
         let mut p: Self = serde_json::from_value(state).unwrap_or_default();
         // Older profiles may only contain the scope. Preserve explicit limits, including zero.

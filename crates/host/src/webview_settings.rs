@@ -75,6 +75,9 @@ enum Message {
         action: String,
     },
     AgentRefresh,
+    AgentFocus {
+        id: String,
+    },
     ConnectorTest {
         config: ConnectorConfig,
         #[serde(skip_serializing)]
@@ -665,6 +668,10 @@ impl App {
                 artifacts::import::SourceProbe::default(),
             )
         };
+        let sessions=self.agents.rows.iter().map(|s|json!({
+            "id":s.id,"harness":s.harness,"state":s.state,"project":s.project_name(),"host":s.host_name(),
+            "title":s.title,"provider":s.provider,"model":s.model,"observed":s.observed()
+        })).collect::<Vec<_>>();
         let mut state = json!({"state":{
             "notebook":self.notebook.entries,
             "preferences":b.prefs,"controls":controls,"network":b.network,
@@ -709,7 +716,8 @@ impl App {
             "has_token":b.prefs.connectors.iter().map(|c|(&c.id,b.writable && voice::secrets::has_connector_token(&c.id,&c.url))).collect::<std::collections::BTreeMap<_,_>>(),
             "agents":{"tools":self.agents.inventory.tools,"notice":self.agents.notice,"draft":self.agents.draft,
                 "installed":self.agents.enabled,"watching":self.agents.watch.is_some(),
-                "sessions": self.agents.rows.iter().take(16).map(|s|json!({"harness":s.harness,"state":s.state,"project":s.project_name(),"host":s.host_name()})).collect::<Vec<_>>()},
+                "t3_status":self.agents.t3_status,
+                "sessions":sessions},
             "player":{"title":self.media.player.title,"artist":self.media.player.artist,"playing":self.playing()},
             "system_reduced":b.writable && reduced_motion(),"system_opaque":b.writable && settings::reduced_transparency(),"clock":self.clock
         }});
@@ -775,7 +783,9 @@ impl App {
             || old.excluded_dirs != p.excluded_dirs
             || old.everything != p.everything;
         let suite_changed = old.dock_suite != p.dock_suite;
-        let monitor_changed = old.monitor_agents != p.monitor_agents;
+        let monitor_changed = old.monitor_agents != p.monitor_agents
+            || old.monitor_t3 != p.monitor_t3
+            || old.agent_approvals != p.agent_approvals;
         let open_changed = old.show_open_apps != p.show_open_apps;
         let hotkeys_changed = old.hotkeys != p.hotkeys;
         let privacy = old.screen_context_mode != p.screen_context_mode
@@ -963,10 +973,24 @@ impl App {
                         self.ui.send(message);
                     }
                 }
+                AgentFocus { id } => {
+                    if self.bar.writable && self.ui.tab == AGENTS_PAGE {
+                        if let Some(index) = self.agents.rows.iter().position(|s| s.id == id) {
+                            self.agent_action(index, None);
+                        }
+                    }
+                }
                 AgentRefresh => {
                     self.agents.inventory = platform_win::agents::launch::Inventory::detect();
-                    self.agents.enabled = platform_win::agents::hooks::installed();
-                    self.refresh_agents();
+                    self.agents.enabled = platform_win::agents::hooks::verified();
+                    self.agents.notice = if self.agents.enabled
+                        != platform_win::agents::hooks::installed()
+                    {
+                        Some((false,"Some hooks changed outside Sable. Enable them again to repair missing entries.".into()))
+                    } else {
+                        None
+                    };
+                    self.monitor_agents();
                     self.ui.dirty = true;
                 }
                 ConnectorChanged { .. } | ConnectorRemove { .. } | ConnectorPolicy { .. }
@@ -1793,6 +1817,7 @@ pub fn host() -> AnyResult<()> {
                         emit(HotkeyCaptureCancel);
                     }
                     AgentHooksEnable { .. }
+                    | AgentFocus { .. }
                     | AgentHooksRemove { .. }
                     | DispatchAgentTask { .. }
                     | AgentRefresh
@@ -1944,7 +1969,14 @@ mod tests {
     #[test]
     fn indicator_and_dither_choices_survive_style_changes() {
         let prefs = Preferences::default();
-        assert_eq!(prefs.dither(), 0.);
+        assert_eq!(prefs.interface_style, InterfaceStyle::Dither);
+        assert_eq!(prefs.dither(), 0.65);
+        assert!(!prefs.monitor_t3);
+        assert!(
+            patched(&prefs, json!({"monitor_t3":true}))
+                .unwrap()
+                .monitor_t3
+        );
         let dither = patched(
             &prefs,
             json!({

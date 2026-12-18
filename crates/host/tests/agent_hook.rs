@@ -24,6 +24,7 @@ fn hook_cli_is_local_and_atomic() {
             .env("USERPROFILE", &root)
             .env("CODEX_HOME", root.join("test-codex"))
             .env_remove("SABLE_DISPATCH_ID")
+            .env_remove("T3CODE_THREAD_ID")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -56,6 +57,26 @@ fn hook_cli_is_local_and_atomic() {
     let take = || unsafe { PeekMessageW(&mut MSG::default(), None, msg, msg, PM_REMOVE).as_bool() };
     let _ = take();
     drop(store.watch(thread, msg).unwrap());
+    // The default monitor reports attention and returns without deciding,
+    // even while Sable is open.
+    let observer = store.watch_with_approvals(thread, msg, false).unwrap();
+    let mut notification = launch(
+        r#"{"session_id":"42","hook_event_name":"PermissionRequest","tool_input":{"command":"cargo test"}}"#,
+    );
+    let start = std::time::Instant::now();
+    while notification.try_wait().unwrap().is_none() {
+        if start.elapsed().as_secs() > 4 {
+            let _ = notification.kill();
+            panic!("An observation blocked the provider");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let result = notification.wait_with_output().unwrap();
+    assert!(result.status.success() && result.stdout.is_empty());
+    let row = store.get("codex-42").unwrap();
+    assert!(row.state == Status::Waiting && row.request().is_none());
+    drop(observer);
+    while take() {}
     let before = platform_win::Stats::read().unwrap();
     for approve in [true, false] {
         let monitor = store.watch(thread, msg).unwrap();
@@ -121,6 +142,61 @@ fn hook_cli_is_local_and_atomic() {
     assert_eq!(
         root.canonicalize().unwrap().parent(),
         Some(target.canonicalize().unwrap().as_path())
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn registration_and_removal_use_only_the_selected_profile() {
+    use platform_win::{agents::hooks, preferences::AgentHarness};
+    // Run configuration with independent process-wide environment variables.
+    let marker = "SABLE_REGISTRATION_TEST";
+    if let Some(dir) = std::env::var_os(marker) {
+        let root = Path::new(&dir);
+        assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
+        for &h in AgentHarness::ALL {
+            let path = hooks::target(h).unwrap();
+            assert!(path.starts_with(root));
+            let path = hooks::configure(h, true).unwrap();
+            let first = fs::read(&path).unwrap();
+            hooks::configure(h, true).unwrap();
+            assert_eq!(first, fs::read(&path).unwrap());
+            assert!(hooks::verified().contains(&h));
+            if h == AgentHarness::Codex {
+                fs::write(&path, b"{}").unwrap();
+                assert!(!hooks::verified().contains(&h));
+                assert_eq!(fs::read(&path).unwrap(), b"{}");
+                hooks::configure(h, true).unwrap();
+                assert!(hooks::verified().contains(&h));
+            }
+            hooks::configure(h, false).unwrap();
+            assert!(!hooks::installed().contains(&h));
+            if path.exists() {
+                assert!(!fs::read_to_string(path).unwrap().contains("--agent-hook"));
+            }
+        }
+        return;
+    }
+    let root = std::env::temp_dir().join(unique().unwrap());
+    assert!(platform_win::files::allowed(&root));
+    fs::create_dir(&root).unwrap();
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "registration_and_removal_use_only_the_selected_profile",
+        ])
+        .env(marker, &root)
+        .env("USERPROFILE", &root)
+        .env("LOCALAPPDATA", &root)
+        .env("CODEX_HOME", root.join("codex"))
+        .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        root.canonicalize().unwrap().parent(),
+        Some(std::env::temp_dir().canonicalize().unwrap().as_path())
     );
     fs::remove_dir_all(root).unwrap();
 }

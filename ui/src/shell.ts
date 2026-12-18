@@ -72,7 +72,8 @@ export type AgentTools = {
   notice: [boolean, string] | null
   draft: Harness | null
   watching: boolean
-  sessions?: {harness:Harness;host:string;project:string;state:"Waiting"|"Working"|"Error"|"Completed"}[]
+  t3_status?: string
+  sessions?: {id:string;harness:Harness;host:string;project:string;state:"Waiting"|"Working"|"Error"|"Completed";title:string;model:string;provider:string;observed:boolean}[]
 }
 export type ConnectorConfig = {
   id: string; name: string; preset: string | null; enabled: boolean
@@ -129,6 +130,8 @@ export type Prefs = {
   connector_write_safety: 'ConfirmInNotch' | 'ReadOnlyOnly'
   connectors: ConnectorConfig[]
   monitor_agents: boolean
+  monitor_t3: boolean
+  agent_approvals: boolean
   agent_ear_priority: 'AttentionFirst' | 'AlwaysShow' | 'Off'
   agent_attention_style: 'SoftTint' | 'Quiet'
   dock_agent_badges: boolean

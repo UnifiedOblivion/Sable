@@ -6,7 +6,10 @@ use std::os::windows::io::AsRawHandle;
 pub fn target(h: AgentHarness) -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
     let path = match h {
-        AgentHarness::Claude => home.join(r".claude\settings.json"),
+        AgentHarness::Claude => std::env::var_os("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".claude"))
+            .join("settings.json"),
         AgentHarness::Codex => std::env::var_os("CODEX_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".codex"))
@@ -18,6 +21,8 @@ pub fn target(h: AgentHarness) -> Option<PathBuf> {
         AgentHarness::Kiro => home.join(r".kiro\hooks\sable.json"),
         AgentHarness::Cursor => home.join(r".cursor\hooks.json"),
     };
+    // The destination often does not exist until the first enable action.
+    // setup() validates all existing ancestors before creating it.
     files::allowed(&path).then_some(path)
 }
 // Never open a harness's config to populate Settings. Remember explicit actions
@@ -45,8 +50,8 @@ pub fn configure(h: AgentHarness, enable: bool) -> io::Result<PathBuf> {
         enabled.push(h)
     }
     let records: Vec<_> = enabled.into_iter().map(|a| (a, target(a))).collect();
-    change(&path, h, &std::env::current_exe()?, enable)?;
     let store = Store::local()?;
+    change(&path, h, &std::env::current_exe()?, enable)?;
     write_atomic(
         &store.0.join("installed.json"),
         &serde_json::to_vec(&records)?,
@@ -55,7 +60,21 @@ pub fn configure(h: AgentHarness, enable: bool) -> io::Result<PathBuf> {
     .map_err(|_| io::Error::other("Hook file changed, but Sable could not save setup status."))?;
     Ok(path)
 }
+/// Explicit Refresh only. Recheck integrations this profile actually set up,
+/// without reading every provider's configuration during discovery.
+pub fn verified() -> Vec<AgentHarness> {
+    let Ok(exe) = std::env::current_exe() else {
+        return vec![];
+    };
+    installed()
+        .into_iter()
+        .filter(|&h| target(h).is_some_and(|p| setup(&p, h, &exe, true, true).is_ok()))
+        .collect()
+}
 fn change(path: &Path, h: AgentHarness, exe: &Path, enable: bool) -> io::Result<()> {
+    setup(path, h, exe, enable, false)
+}
+fn setup(path: &Path, h: AgentHarness, exe: &Path, enable: bool, check: bool) -> io::Result<()> {
     safe(path)?;
     if !files::allowed(exe)
         || !exe
@@ -78,6 +97,15 @@ fn change(path: &Path, h: AgentHarness, exe: &Path, enable: bool) -> io::Result<
         exe.display().to_string().replace('\\', "/"),
         h.slug()
     );
+    let unchanged = || -> io::Result<()> {
+        match bounded(path) {
+            Ok(current) if old.as_deref().map(str::as_bytes) == Some(current.as_slice()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && old.is_none() => Ok(()),
+            _ => Err(io::Error::other(
+                "The hooks changed during setup. Refresh and retry.",
+            )),
+        }
+    };
     let new = match h {
         AgentHarness::Claude | AgentHarness::Codex => {
             merge(old.as_deref().unwrap_or("{}"), &command, enable)?
@@ -111,6 +139,7 @@ export const Sable = async ({ directory }) => ({
                 ));
             }
             if !enable {
+                unchanged()?;
                 return fs::remove_file(path);
             }
             owned
@@ -127,7 +156,16 @@ export const Sable = async ({ directory }) => ({
         }
     };
     if old.as_ref() != Some(&new) {
-        write_atomic(path, new.as_bytes(), true)?
+        if check {
+            return Err(invalid());
+        }
+        unchanged()?;
+        write_atomic(path, new.as_bytes(), old.is_some())?
+    }
+    if bounded(path)? != new.as_bytes() {
+        return Err(io::Error::other(
+            "Could not verify the saved hooks. Refresh and retry.",
+        ));
     }
     Ok(())
 }
@@ -289,6 +327,12 @@ pub fn run(name: &str) -> io::Result<()> {
         .find(|h| h.slug().eq_ignore_ascii_case(name))
         .ok_or_else(invalid)?;
     let v: Value = serde_json::from_reader(io::stdin().lock().take(1024 * 1024))?;
+    let mut v = v;
+    if let Ok(thread) = std::env::var("T3CODE_THREAD_ID") {
+        if v.is_object() && !thread.is_empty() && thread.len() <= 512 {
+            v["t3_thread"] = thread.into();
+        }
+    }
     let store = Store::local()?;
     let live = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &store.event_name()) }
         .ok()
@@ -341,14 +385,13 @@ fn ingest(
         {
             id = saved;
         } else if let (Some(cwd), Some(prompt)) = (v["cwd"].as_str(), v["prompt"].as_str()) {
-            let text: String = prompt.trim().chars().take(180).collect();
             let rows = store.snapshot(now)?;
             let mut candidates = rows.iter().filter(|s| {
                 s.harness == h
                     && s.state == Status::Working
                     && s.id.len() == 36
                     && now.saturating_sub(s.started_at) < 300
-                    && s.detail == text
+                    && s.dispatch_key == Some(s.prompt_key(prompt))
                     && s.project
                         .replace('/', "\\")
                         .eq_ignore_ascii_case(&cwd.replace('/', "\\"))
@@ -374,6 +417,13 @@ fn ingest(
     if s.harness != h {
         return Err(invalid());
     }
+    if let Some(model) = v["model"].as_str().or(v["model_id"].as_str()) {
+        s.model = model
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(100)
+            .collect();
+    }
     if s.started_at == 0 || matches!(event, "UserPromptSubmit" | "beforeSubmitPrompt") {
         s.started_at = now
     }
@@ -387,6 +437,10 @@ fn ingest(
     }
     if let Ok(host) = serde_json::from_value(v["host"].clone()) {
         s.host = host
+    }
+    if let Some(thread) = v["t3_thread"].as_str() {
+        s.host = AgentHost::T3Code;
+        s.source_thread = format!("t3:{thread}");
     }
     if v["host"] == "VSCode"
         || (s.host == AgentHost::DesktopApp
@@ -419,16 +473,23 @@ fn ingest(
                 v["tool_input"]
             )
         });
-    s.detail = v["detail"]
-        .as_str()
-        .or(v["prompt"].as_str())
-        .unwrap_or(event)
-        .chars()
-        .take(180)
-        .collect();
-    s.pending_prompt = (s.state == Status::Waiting).then_some(prompt);
+    s.detail = match s.state {
+        Status::Working if !s.model.is_empty() => s.model.clone(),
+        Status::Working => "In progress".into(),
+        Status::Waiting => "Review in host".into(),
+        Status::Completed => "Completed".into(),
+        Status::Error => "Check the host app".into(),
+    };
     // Never reuse a tool-call id (or a decision from a previous approval).
-    let interactive = event == "PermissionRequest" && live.is_some() && v["interactive"] != false;
+    let interactive = event == "PermissionRequest"
+        && s.host != AgentHost::T3Code
+        && live.is_some()
+        && v["interactive"] != false
+        && matches!(h, AgentHarness::Claude | AgentHarness::Codex)
+        && !prompt.is_empty()
+        && prompt.len() <= 1000
+        && !prompt.contains('\0');
+    s.pending_prompt = interactive.then_some(prompt);
     s.approval_id = if interactive { Some(unique()?) } else { None };
     store.save(&s)?;
     let Some(key) = s.request() else {
@@ -448,6 +509,7 @@ fn ingest(
         s.resolved(yes)
     } else {
         s.approval_id = None;
+        s.pending_prompt = None;
         s.detail = "Review in host".into()
     }
     s.updated_at = seconds();

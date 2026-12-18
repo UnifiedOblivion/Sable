@@ -37,6 +37,9 @@ fn tally<'a>(count: usize, label: &str, buf: &'a mut [u8; 32]) -> &'a str {
     std::str::from_utf8(&buf[..n]).unwrap()
 }
 impl Agents {
+    fn badge_count(&self) -> usize {
+        self.rows.iter().filter(|s| s.badge(self.now)).count()
+    }
     fn visible(&self) -> impl Iterator<Item = (usize, &AgentSession)> {
         self.rows.iter().enumerate().skip(self.page * 3).take(3)
     }
@@ -82,6 +85,56 @@ impl Agents {
     }
 }
 impl Island {
+    pub(super) fn agent_identity(&self, c: &Canvas, s: &AgentSession, point: f32, size: f32) {
+        let n = self.agents.badge_count();
+        if n <= 1 {
+            c.brand(
+                if s.host == AgentHost::T3Code {
+                    Brand::T3Code
+                } else {
+                    s.harness.into()
+                },
+                point - size / 2.,
+                12. - size / 2.,
+                size,
+            );
+            return;
+        }
+        let mut buf = [0u8; 3];
+        let count = if n > 99 {
+            "99+"
+        } else {
+            let mut out = &mut buf[..];
+            let _ = write!(out, "{n}");
+            let len = 3 - out.len();
+            std::str::from_utf8(&buf[..len]).unwrap_or("")
+        };
+        let done = self
+            .agents
+            .rows
+            .iter()
+            .any(|s| s.state == AgentStatus::Completed && s.badge(self.agents.now));
+        let ink = if done && self.agents.style != AgentAttentionStyle::Quiet {
+            if c.is_pale() {
+                0x076449
+            } else {
+                0x64e2bb
+            }
+        } else {
+            self.hue
+        };
+        c.fill(point - 12., 2.5, 24., 19., c.pill(19.), ink, 0.16);
+        c.ring(point - 12., 2.5, 24., 19., c.pill(19.), ink, 0.35, c.px);
+        c.text_center(
+            count,
+            point - 12.,
+            12.,
+            24.,
+            if n > 99 { 9.5 } else { 12. },
+            1,
+            WHITE,
+        );
+    }
     pub fn agent_ear(&self) -> Option<&AgentSession> {
         let a = &self.agents;
         if a.paused || a.priority == AgentEarPriority::Off {
@@ -182,23 +235,45 @@ impl Island {
                     );
                 }
             }
-            c.brand(s.harness.into(), 44., y + 8., 34.);
-            let name = s.harness.label();
-            c.text(name, 89., y + 15., 109., 13., 1, WHITE);
-            let folder = 89. + c.measure(name, 13., 1) + 12.;
-            c.glyph(Glyph::Folder, folder, y + 10., 12., DIM);
-            c.text(
-                s.project_name(),
-                folder + 17.,
-                y + 15.,
-                302. - folder,
-                11.5,
-                0,
-                DIM,
+            let t3 = s.host == AgentHost::T3Code;
+            c.brand(
+                if t3 { Brand::T3Code } else { s.harness.into() },
+                44.,
+                y + 8.,
+                34.,
             );
+            let name = s.heading();
+            let max = if t3 {
+                if state == AgentStatus::Working {
+                    274.
+                } else {
+                    228.
+                }
+            } else {
+                109.
+            };
+            c.text(name, 89., y + 15., max, 13., 1, WHITE);
+            if !t3 {
+                let folder = 89. + c.measure(name, 13., 1).min(max) + 12.;
+                c.glyph(Glyph::Folder, folder, y + 10., 12., DIM);
+                c.text(
+                    s.project_name(),
+                    folder + 17.,
+                    y + 15.,
+                    302. - folder,
+                    11.5,
+                    0,
+                    DIM,
+                );
+            }
             let mid = y + 25.;
             if state == AgentStatus::Working {
-                c.text(&s.detail, 89., y + 32., 237., 11.5, 0, DIM);
+                let subtitle = if t3 && !s.model.is_empty() {
+                    &s.model
+                } else {
+                    &s.detail
+                };
+                c.text(subtitle, 89., y + 32., 237., 11.5, 0, DIM);
                 c.fill(89., y + 43., 226., 1.5, 0.75, WHITE, 0.10);
                 let t = if self.micro
                     && !self.reduced
@@ -217,7 +292,6 @@ impl Island {
                     self.avatar_hue.unwrap_or(self.hue),
                     1.,
                 );
-                self.agent_emblem(c, state, 382., y + 7., 16.);
                 c.text_right("Working", 399., y + 15., 57., 12., 1, self.hue);
                 // Reuse the same DirectWrite layouts even as seconds roll over.
                 let mut buf = [0; 40];
@@ -255,7 +329,9 @@ impl Island {
             c.text(label, 111., y + 34., 100., 11.5, 1, color);
             let x = 119. + c.measure(label, 11.5, 1);
             let mut buf = [0; 40];
-            let detail = if state == AgentStatus::Completed {
+            let detail = if t3 && !s.model.is_empty() && state != AgentStatus::Error {
+                &s.model
+            } else if state == AgentStatus::Completed {
                 elapsed(s.updated_at.saturating_sub(s.started_at), &mut buf)
             } else {
                 s.pending_prompt.as_deref().unwrap_or(&s.detail)
@@ -309,6 +385,22 @@ impl Island {
                     6.,
                     || {
                         c.fill(326., mid - 14., 130., 28., 6., WHITE, 0.055);
+                        if s.observed() {
+                            c.text_center(
+                                if state == AgentStatus::Waiting {
+                                    "Answer in T3"
+                                } else {
+                                    "Open thread"
+                                },
+                                326.,
+                                mid,
+                                130.,
+                                11.5,
+                                1,
+                                WHITE,
+                            );
+                            return;
+                        }
                         if s.host == AgentHost::T3Code || s.host == AgentHost::Orca {
                             c.brand(
                                 if s.host == AgentHost::Orca {
@@ -330,31 +422,41 @@ impl Island {
             }
         }
         c.fill(44., FOOT, 412., c.px, 0., WHITE, 0.12);
-        for (state, label, x) in [
-            (AgentStatus::Waiting, "waiting", 44.),
-            (AgentStatus::Working, "working", 148.),
+        let mut x = 44.;
+        for (state, label) in [
+            (AgentStatus::Waiting, "waiting"),
+            (AgentStatus::Working, "working"),
         ] {
             let count = a.rows.iter().filter(|s| s.state == state).count();
             if count > 0 {
-                self.agent_emblem(c, state, x, 211., 16.);
                 c.text(
                     tally(count, label, &mut [0; 32]),
-                    x + 22.,
+                    x,
                     219.,
                     90.,
                     12.,
                     0,
-                    DIM,
-                )
+                    if state == AgentStatus::Waiting {
+                        if c.is_pale() {
+                            0x87500b
+                        } else {
+                            0xffc56b
+                        }
+                    } else {
+                        DIM
+                    },
+                );
+                x += 88.;
             }
         }
         if a.rows.len() > 3 {
+            let mut bytes = [0u8; 48];
+            let mut out = &mut bytes[..];
+            let _ = write!(out, "{} / {}  ›", a.page + 1, a.rows.len().div_ceil(3));
+            let len = 48 - out.len();
+            c.fill(274., 205., 77., 28., 6., self.hue, 0.085);
             c.text_center(
-                if a.page + 1 == a.rows.len().div_ceil(3) {
-                    "First"
-                } else {
-                    "Next"
-                },
+                std::str::from_utf8(&bytes[..len]).unwrap_or("Next"),
                 274.,
                 219.,
                 77.,
@@ -372,6 +474,30 @@ impl Island {
 }
 #[test]
 fn elapsed_rollovers_and_arbitration() {
+    let mut list = Agents {
+        rows: Arc::from([
+            AgentSession {
+                state: AgentStatus::Waiting,
+                ..Default::default()
+            },
+            AgentSession::default(),
+            AgentSession {
+                state: AgentStatus::Completed,
+                updated_at: 10,
+                ..Default::default()
+            },
+            AgentSession::default(),
+        ]),
+        now: 15,
+        ..Default::default()
+    };
+    assert_eq!(list.badge_count(), 4);
+    list.now = 16;
+    assert_eq!(list.badge_count(), 3);
+    assert_eq!(list.control(300., 216.), Some(Control::AgentPage));
+    list.page = 1;
+    assert_eq!(list.control(130., 60.), Some(Control::FocusAgent(3)));
+    assert_eq!(list.control(130., 110.), None);
     for (sec, label) in [
         (0, "0s"),
         (48, "48s"),

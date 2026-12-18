@@ -3,7 +3,7 @@
   import {motionRate, type Incoming, type Prefs} from './shell'
   import {hex, ramp} from './accent'
 
-  export type State='Listening'|'Searching'|'Thinking'|'Writing'|'Coding'|'Uploading'|'Syncing'|'Done'|'Attention'|'Speaking'
+  export type State='Listening'|'Searching'|'Thinking'|'Writing'|'Coding'|'Uploading'|'Syncing'|'Done'|'Attention'|'Speaking'|'Error'
   type Settings={readonly prefs:Prefs; readonly calm:boolean; readonly frames:Incoming['signal_frames']}
   const channel=Symbol('status lights')
   export function provideSignals(settings:Settings){setContext(channel,settings)}
@@ -14,7 +14,8 @@
   const settings=getContext<Settings>(channel)
   const prefs=$derived(settings.prefs)
   const sheet=$derived(settings.frames?.find(([name])=>name===kind))
-  const color=$derived(prefs.signal_color==='Pearl'?0xdce6f4:prefs.signal_color==='Accent'?ramp(prefs.accent).live:sheet?.[1]??0xffffff)
+  const semantic=$derived(kind==='Attention'||kind==='Error')
+  const color=$derived(semantic && sheet ? sheet[1] : prefs.signal_color==='Pearl'?0xdce6f4:prefs.signal_color==='Accent'?ramp(prefs.accent).live:sheet?.[1]??0xffffff)
   const glow=$derived(prefs.increase_contrast?0:prefs.signal_glow)
   const animate=$derived(active && !settings.calm && prefs.icon_micro_animations && prefs.signal_mode==='Matrix')
   const rate=$derived(motionRate[prefs.animation_speed])
@@ -38,7 +39,7 @@
     const bloom=glow
     const rgb=[color>>16,(color>>8)&255,color&255]
     const palette=Array.from({length:16},(_,i)=>{
-      const mix=Math.max(0,i/15-.68)*2.63
+      const mix=Math.max(0,i/15-.68)*(semantic?.75:2.63)
       return 'rgb('+rgb.map(c=>Math.round(c+(255-c)*mix)).join(' ')+')'
     })
     const dot=(x:number,y:number,r:number,alpha:number,paint:string)=>{
