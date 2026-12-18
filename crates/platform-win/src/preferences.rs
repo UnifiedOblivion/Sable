@@ -329,7 +329,9 @@ choices!(InsertBehavior: Paste,CopyOnly);
 choices!(SettingsDensity: Regular, Compact, Spacious);
 choices!(PreviewLayout: Automatic, Expanded, Hidden);
 choices!(SettingsTheme: Dark, Light, System);
-choices!(InterfaceStyle: Sable, Focus);
+choices!(InterfaceStyle: Sable, Focus, Dither);
+choices!(SignalMode: Matrix, Still, Classic);
+choices!(SignalColor: Spectrum, Accent, Pearl);
 choices!(FocusTone: Neutral, Slate, Sand);
 choices!(FocusEdges: Balanced, Soft, Crisp);
 choices!(FocusIcons: Outline, Accent, Color);
@@ -1158,6 +1160,11 @@ pub struct Preferences {
     pub preview_layout: PreviewLayout,
     pub settings_theme: SettingsTheme,
     pub interface_style: InterfaceStyle,
+    pub dither_strength: f32,
+    pub glass_lens: f32,
+    pub signal_mode: SignalMode,
+    pub signal_color: SignalColor,
+    pub signal_glow: f32,
     pub focus_tone: FocusTone,
     pub focus_edges: FocusEdges,
     pub focus_icons: FocusIcons,
@@ -1400,6 +1407,7 @@ pub struct Preferences {
     /// Global keyboard shortcuts (9 actions, canonical strings).
     pub hotkeys: HotkeyPrefs,
 }
+pub const DEFAULT_GLASS_LENS: f32 = 0.52;
 pub const DEFAULT_STT_MODEL: &str = "microsoft/mai-transcribe-2.5";
 pub const DEFAULT_ASK_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 
@@ -1413,6 +1421,11 @@ impl Default for Preferences {
             preview_layout: PreviewLayout::Automatic,
             settings_theme: SettingsTheme::Dark,
             interface_style: InterfaceStyle::Sable,
+            dither_strength: 0.65,
+            glass_lens: DEFAULT_GLASS_LENS,
+            signal_mode: SignalMode::Matrix,
+            signal_color: SignalColor::Spectrum,
+            signal_glow: 0.65,
             focus_tone: FocusTone::Neutral,
             focus_edges: FocusEdges::Balanced,
             focus_icons: FocusIcons::Outline,
@@ -1778,6 +1791,9 @@ impl Preferences {
         let unit = |v: f32, or: f32| if v.is_finite() { v.clamp(0., 1.) } else { or };
         let d = Look::default();
         p.glass_intensity = unit(p.glass_intensity, d.glass_intensity);
+        p.glass_lens = unit(p.glass_lens, 0.52);
+        p.signal_glow = unit(p.signal_glow, 0.65);
+        p.dither_strength = unit(p.dither_strength, 0.65);
         p.border_sheen = unit(p.border_sheen, d.border_sheen);
         p.frost = unit(p.frost, d.frost);
         p.accent_tint = unit(p.accent_tint, d.accent_tint);
@@ -2017,6 +2033,13 @@ impl Preferences {
     }
     pub fn desktop_focus(&self) -> bool {
         self.interface_style == InterfaceStyle::Focus && self.focus_desktop
+    }
+    pub fn dither(&self) -> f32 {
+        if self.interface_style == InterfaceStyle::Dither && !self.increase_contrast {
+            self.dither_strength
+        } else {
+            0.
+        }
     }
     /// The desktop and the live previews use the same finish. Focus changes
     /// only the paint, so switching back restores even per-surface choices.

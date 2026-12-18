@@ -99,7 +99,9 @@ export const SEARCH_GROUPS = [
 export type Prefs = {
   check_updates:boolean; settings_density:'Compact'|'Regular'|'Spacious'
   preview_layout:'Automatic'|'Expanded'|'Hidden';settings_theme:'System'|'Light'|'Dark'
-  interface_style:'Sable'|'Focus'; focus_tone:'Neutral'|'Slate'|'Sand'
+  interface_style:'Sable'|'Focus'|'Dither'; focus_tone:'Neutral'|'Slate'|'Sand'
+  dither_strength:number; glass_lens:number
+  signal_mode:'Matrix'|'Still'|'Classic'; signal_color:'Spectrum'|'Accent'|'Pearl'; signal_glow:number
   focus_edges:'Soft'|'Balanced'|'Crisp'; focus_icons:'Outline'|'Accent'|'Color'; focus_desktop:boolean
   inset_sidebar:boolean;settings_icons:boolean;tint_settings_icons:boolean;show_shortcut_hints:boolean;reduce_transparency:boolean
   follow_windows_motion:boolean;follow_windows_transparency:boolean
@@ -271,6 +273,7 @@ export type MemoryState = {
   message?:string;error?:string
 }
 export type Incoming = {
+  signal_frames?: [string, number, string][]
   memory?:MemoryState
   notebook_saved?:boolean
   reader?:{rows?:Turn[];message?:string}

@@ -1101,12 +1101,16 @@ impl Launcher {
             }
         }
         if self.searching_files() {
-            self.file_elapsed = if instant {
+            let frozen = instant
+                || self.prefs.signal_mode == SignalMode::Still
+                || (self.prefs.signal_mode == SignalMode::Matrix
+                    && !self.prefs.icon_micro_animations);
+            self.file_elapsed = if frozen {
                 -1.
             } else {
                 self.file_elapsed.max(0.) + dt
             };
-            moving |= !instant;
+            moving |= !frozen;
         } else {
             self.file_elapsed = 0.
         }
@@ -1146,6 +1150,25 @@ impl Launcher {
             "Searching files…"
         };
         let ink = p.secondary_ink();
+        let style = SignalStyle::from_prefs(&self.prefs, self.hue);
+        if style.enabled {
+            if self.search.hits.is_empty() {
+                // The empty result pane already carries the larger scanning light.
+                return true;
+            }
+            c.signal(
+                x,
+                451.,
+                20.,
+                Signal::Searching,
+                (self.file_elapsed >= 0.)
+                    .then_some(self.file_elapsed * self.prefs.animation_speed.factor()),
+                0.,
+                style,
+            );
+            c.text(text, x + 27., 461., w - 27., 12., 1, ink);
+            return true;
+        }
         let phase = if self.file_elapsed < 0. {
             0.
         } else {
@@ -1846,7 +1869,22 @@ impl Launcher {
                         Glyph::Search,
                     ),
                 };
-                c.glyph(glyph, width / 2. - 16., 192., 32., secondary);
+                let style = SignalStyle::from_prefs(&self.prefs, hue);
+                if self.show_activity() && self.searching_files() && style.enabled {
+                    c.signal(
+                        width / 2. - 22.,
+                        184.,
+                        44.,
+                        Signal::Searching,
+                        (self.file_elapsed >= 0.)
+                            .then_some(self.file_elapsed * self.prefs.animation_speed.factor()),
+                        0.,
+                        style,
+                    );
+                } else {
+                    c.glyph(glyph, width / 2. - 16., 192., 32., secondary);
+                }
+                c.halftone(40., 318., width - 80., 88., hue, self.prefs.dither());
                 c.text_center(title, 20., 252., width - 40., 17., 1, WHITE);
                 c.text_center(hint, 20., 278., width - 40., 13., 0, secondary);
             } else {
@@ -1855,6 +1893,14 @@ impl Launcher {
                     // gliding to, and is whole again as it settles there.
                     let reach = (self.selected_y.v * 0.011).clamp(-7., 7.);
                     let radius = if p.focus { c.pill(29.) } else { 13. };
+                    c.halftone(
+                        22.,
+                        self.selected_y.x - self.scroll.x + self.row_height() - 10.,
+                        left - 44.,
+                        8.,
+                        hue,
+                        self.prefs.dither() * 0.52,
+                    );
                     c.selection(
                         12.,
                         self.selected_y.x - self.scroll.x + 1. + reach.min(0.),
@@ -3499,6 +3545,10 @@ fn file_progress_and_actions_follow_the_query_and_divider() {
     assert_eq!(file_type(b.selected().unwrap()), "File");
     assert!(b.update(0.1, false));
     assert!(b.file_elapsed >= 0.08);
+    b.prefs.signal_mode = SignalMode::Still;
+    b.update(0.1, false);
+    assert_eq!(b.file_elapsed, -1.);
+    b.prefs.signal_mode = SignalMode::Matrix;
     b.update(1., true);
     assert_eq!(b.file_elapsed, -1.);
     for width in [360, 390, 490] {

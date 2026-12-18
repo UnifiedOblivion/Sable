@@ -9,12 +9,23 @@ Use **Ask** for commands. **Dictate** writes what you say, even when the words s
 3. For an on-screen reference, click **Circle** on the listening panel and draw a loop. If you started in hold mode, Sable switches to hands-free and you can release the shortcut. You can also start with **Ctrl+Shift+1** before recording. Choose **Dictate** to recognize text locally or **Ask about image** to turn the current take into a question. In cloud mode, the latter sends the selected crop and question to the configured model. You can switch off **Circle during dictation** in **Context**.
 4. Select editable text and press **Ctrl+Alt+E**. Say “Make this more concise and keep every detail.” Review the revision before applying it. If the app doesn’t expose the selection to Windows, copy it and run **Edit clipboard** from Search. That action copies the revision back.
 
+During review, choose **Show original** or **Show revision** to compare versions. Sable underlines changed words and flags changed numbers. Long rewrites or a word that wraps across lines can hide the underlines. You can still compare the full texts. Press **Esc** to cancel.
+
 ## Teach Sable how you write
 
 - In **Voice & Assistant → Dictionary**, search by spelling or spoken form. Choose a category under **Built-in terms** or select **Show all** to browse every group. Select a term to see how Sable hears it. Choose a spoken form to edit it, use its × to remove that form, or choose **Delete term** to remove every form of that spelling.
-- **Undo** reverses the last change. **Restore built-ins** replaces all built-in edits and deletions with the factory list after confirmation. Your personal words and snippets stay in place and take priority when the spoken form matches. Test a rule with **Try a phrase** using “check 11 labs and open router.”
+- **Undo** reverses the last change. **Restore built-ins** replaces all built-in edits and deletions with the factory list after confirmation. Your personal words and snippets stay in place and take priority when the spoken form matches.
+- Test a rule with **Try a phrase** using “check 11 labs and open router.” Choose a writing style under **Preview only** to compare local cleanup without changing the style you dictate with. The preview skips screen context and AI cleanup.
 - **Writing** sets your main style. Open its instructions to add guidance for the selected style. Custom instructions require a local language model or cloud cleanup. In cloud mode, the provider receives the draft and instructions. Raw skips cleanup, the dictionary and snippets.
 - **Styles by app** recognizes familiar editors, terminals, mail apps, messengers and note apps. Search by name, browse for an executable, or paste a path. Drag a row onto a style or use the row’s menu. An assignment applies to every executable with the same filename. Choose **Main style** to follow your default, or reset the assignment to allow automatic matching again. Saying “Set the writing style for Slack to default” makes Slack follow the main style. Say “Set the writing style for Slack to automatic” to return it to automatic matching.
+
+## Read the status lights
+
+Open **Appearance → Status lights**. Choose **Matrix** for motion, **Still** for fixed patterns or **Classic** for the original icons. Open **Customize status lights** to replay the patterns, choose a color scheme or adjust the glow. Reduced motion and turning off icon animations both keep the lights still.
+
+During final transcription, the up arrow indicates a cloud request and the rotating ring indicates local transcription. Writing appears when Sable finishes dictation or revises a selection. Ask shows the search, thinking and speaking states separately. An exclamation mark calls for attention, including edit review and agent approval.
+
+You can also say “Set status indicators to still,” “Set indicator color to pearl” or “Set the interface style to Dither” in Ask.
 
 ## Control Sable and Windows
 

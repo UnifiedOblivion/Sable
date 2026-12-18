@@ -49,18 +49,35 @@ impl Island {
                                     c.ring(x, 41., width, 33., 9., WHITE, 0.13 * pulse, c.px);
                                     c.brand(*brand, x + 4., 45., 25.);
                                     c.text(label, x + 35., 57.5, width - 64., 12., 1, WHITE);
-                                    c.emblem(
-                                        if live {
-                                            AgentStatus::Working
-                                        } else {
-                                            AgentStatus::Completed
-                                        },
-                                        x + width - 24.,
-                                        49.,
-                                        17.,
-                                        time,
-                                        false,
-                                    );
+                                    if self.signal.enabled {
+                                        // A source is read, then it is in.
+                                        c.signal(
+                                            x + width - 24.5,
+                                            48.5,
+                                            18.,
+                                            if live { Signal::Syncing } else { Signal::Done },
+                                            if live {
+                                                self.signal_time(self.icon_time)
+                                            } else {
+                                                None
+                                            },
+                                            0.,
+                                            self.signal,
+                                        );
+                                    } else {
+                                        c.emblem(
+                                            if live {
+                                                AgentStatus::Working
+                                            } else {
+                                                AgentStatus::Completed
+                                            },
+                                            x + width - 24.,
+                                            49.,
+                                            17.,
+                                            time,
+                                            false,
+                                        );
+                                    }
                                     x += width + 9.;
                                 }
                                 c.mark(Mark::Guard, 32., 148., 18.);
@@ -91,7 +108,19 @@ impl Island {
                                 c.brand(*brand, 33., 12., 39.);
                                 c.text("Confirm Write", 83., 22., 205., 15., 1, WHITE);
                                 c.text(name, 83., 41., 205., 12., 0, DIM);
-                                c.emblem(AgentStatus::Waiting, 314., 20., 23., time, quiet);
+                                if self.signal.enabled {
+                                    c.signal(
+                                        313.5,
+                                        19.5,
+                                        24.,
+                                        Signal::Attention,
+                                        self.attention_time(self.icon_time),
+                                        0.,
+                                        self.signal,
+                                    );
+                                } else {
+                                    c.emblem(AgentStatus::Waiting, 314., 20., 23., time, quiet);
+                                }
                                 c.text(
                                     "Awaiting approval",
                                     344.,

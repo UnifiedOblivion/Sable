@@ -996,9 +996,11 @@ impl Dock {
                 && (self.suite_slot_at(i) == Some(0)
                     || tile.is_some_and(|a| matches!(a.id.as_str(), VOLUME | MEDIA | SYSTEM)));
         }
+        // A still LED tile has nothing to play, so it asks for no frames.
         pulse |= animate
             && self.prefs.monitor_agents
             && self.prefs.dock_agent_badges
+            && self.signal().is_none_or(|style| style.animated)
             && self.agents.iter().any(|s| {
                 (s.state == AgentStatus::Working
                     || (s.state == AgentStatus::Waiting
@@ -1273,6 +1275,39 @@ impl Dock {
             self.contents(c, p, time, (&slots, left, divider, right, top, marker))
         })
     }
+    /// The LED tile that stands in for an agent's emblem. Quiet keeps the
+    /// plain emblem, and so does a signal style that is switched off.
+    fn signal(&self) -> Option<SignalStyle> {
+        if self.prefs.agent_attention_style == AgentAttentionStyle::Quiet {
+            return None;
+        }
+        let accent = if self.accent == 0 {
+            VIOLET
+        } else {
+            self.accent
+        };
+        Some(SignalStyle::from_prefs(&self.prefs, accent)).filter(|style| style.enabled)
+    }
+    /// How strong the Dither halftone is on this sheet. Zero leaves it out,
+    /// as increased contrast always does.
+    fn dither(&self, p: Palette) -> f32 {
+        if p.contrast {
+            0.
+        } else {
+            self.prefs.dither().clamp(0., 1.)
+        }
+    }
+    /// How rounded the ground under an instrument is: concentric with the
+    /// panel's own corners.
+    fn ground_corner(&self, inset: f32, w: f32, h: f32) -> f32 {
+        match self.prefs.dock_shape {
+            DockShape::Pill => h / 2.,
+            DockShape::Nook => 18. - inset,
+            DockShape::Rectangular => ((h + 2. * inset) * 0.245).clamp(11., 20.) - inset,
+        }
+        .min(h / 2.)
+        .min(w / 2.)
+    }
     /// An app's picture in the chosen icon style.
     fn icon(&self, c: &Canvas, icon: &Arc<Image>, x: f32, y: f32, w: f32) {
         match self.prefs.icon_style {
@@ -1459,13 +1494,7 @@ impl Dock {
         (hot, press): (f32, f32),
         (hue, tint): (u32, f32),
     ) {
-        let r = match self.prefs.dock_shape {
-            DockShape::Pill => h / 2.,
-            DockShape::Nook => 18. - inset,
-            DockShape::Rectangular => ((h + 2. * inset) * 0.245).clamp(11., 20.) - inset,
-        }
-        .min(h / 2.)
-        .min(w / 2.);
+        let r = self.ground_corner(inset, w, h);
         let rest = if well { 0.05 } else { 0. };
         let wash = rest + (if well { 0.05 } else { 0.07 } + 0.035 * press) * hot;
         if wash > 0. {
@@ -1682,25 +1711,58 @@ impl Dock {
         let hot = [self.utility_hot[0].x, self.utility_hot[1].x];
         // A well is always there. A plate is there only under the pointer.
         let inset = if separate { WELL_INSET } else { PLATE_INSET };
+        // A face never outgrows a panel that a full row has scaled down.
+        let round = Self::dial_size(prefs).min(h - 24.).max(12.);
+        let split = self.detailed(h);
+        let tall = h - 2. * inset;
+        // Dither sets a halftone ridge at the foot of each instrument, in
+        // the room left under its reading: this far below the middle line.
+        let dither = self.dither(p);
+        let reach = if dial {
+            (round * 0.5 + 1.5).max(if split { 16. } else { 8. })
+        } else if split {
+            16.
+        } else if style == DockWidgetStyle::Compact {
+            9.5 * k
+        } else {
+            13.5
+        };
+        let strip = (tall * 0.5 - reach - 2.).min(10.);
         for (i, plate) in Self::plates(prefs).into_iter().enumerate() {
-            if let Some((x, w)) = plate.filter(|_| separate || hot[i] > 0.) {
+            let Some((x, w)) = plate else { continue };
+            if separate || hot[i] > 0. {
                 let press = self.utility_press[i].x.clamp(0., 1.);
                 // Dial carries the accent on its instruments instead.
                 self.ground(
                     c,
                     p,
-                    (start + x, top + inset, w, h - 2. * inset),
+                    (start + x, top + inset, w, tall),
                     (inset, separate, !dial),
                     (hot[i], press),
                     light,
                 )
             }
+            // A row scaled down until the reading fills its cell has no ridge.
+            if dither > 0. && strip >= 5. {
+                // The ridge keeps to the straight run between the corners. It
+                // is ink at rest and takes the accent under the pointer, as
+                // the foot of the ground does. Nothing changes place or size.
+                let r = self.ground_corner(inset, w, tall);
+                let half = (w * 0.5 - r * 0.6).max(8.).min(w * 0.32);
+                let (rx, ry) = (start + x + w * 0.5 - half, top + inset + tall - 2. - strip);
+                let accent = if dial { 0. } else { (hot[i] * light.1).min(1.) };
+                let lit = if p.light {
+                    light.0
+                } else {
+                    mix(light.0, WHITE, 0.35)
+                };
+                let ink = dither * (0.6 + 0.4 * hot[i]) * (1. - accent);
+                c.halftone(rx, ry, 2. * half, strip, WHITE, ink);
+                c.halftone(rx, ry, 2. * half, strip, lit, dither * accent)
+            }
         }
         // The second line of an instrument comes up to full ink with it.
         let lift = hot.map(|hot| 0.81 + 0.19 * hot);
-        // A face never outgrows a panel that a full row has scaled down.
-        let round = Self::dial_size(prefs).min(h - 24.).max(12.);
-        let split = self.detailed(h);
         let y = top + h * 0.5 - 1.;
         // Ink on smoked glass carries a shade, so it reads over any desktop.
         let shaded = p.glass && !p.light;
@@ -1849,12 +1911,20 @@ impl Dock {
         // A shadow on a pale sheet is a soft grey, not a pool of black.
         let shade = if p.light { 0.42 } else { 1. };
         let hover = self.dock_hover_alpha.x;
+        // How far in from each end the panel's corners reach.
+        let inset = match shape {
+            DockShape::Pill => h / 2.,
+            DockShape::Nook => 18.,
+            DockShape::Rectangular => (h * 0.245).clamp(11., 20.),
+        };
+        let dither = self.dither(p);
+        // Where the foot of the panel is clear of its corners, a dot's
+        // height above the edge. A Nook's foot flares outward instead.
+        let clear = match shape {
+            DockShape::Nook => 0.,
+            _ => inset - 2. * (inset - 1.).max(0.).sqrt() + 1.,
+        };
         if hover > 0. {
-            let inset = match shape {
-                DockShape::Pill => h / 2.,
-                DockShape::Nook => 18.,
-                DockShape::Rectangular => (h * 0.245).clamp(11., 20.),
-            };
             let (a, b) = (left + inset, right - inset);
             c.glow(
                 (left + right) * 0.5,
@@ -1957,7 +2027,16 @@ impl Dock {
                     5.5,
                     mix(hue, WHITE, 0.35),
                     (0.4 * hot * tint).min(0.8),
-                )
+                );
+                // Dither sets one row of halftone at the foot of the panel,
+                // under the icon and clear of its running mark. It comes and
+                // goes with the light above it.
+                if dither > 0. {
+                    let lit = if p.light { hue } else { mix(hue, WHITE, 0.35) };
+                    let a = (s.x - w * 0.6).max(left + clear);
+                    let b = (s.x + w * 0.6).min(right - clear);
+                    c.halftone(a, FLOOR - 8., b - a, 7., lit, dither * (hot * tint).min(1.))
+                }
             }
             if let Some(tool) = self.suite_slot_at(i) {
                 c.suite_pose(tool, x, y, w, self.optics[i].x, self.icon_time, 1.);
@@ -2032,14 +2111,26 @@ impl Dock {
                     let badge = (w * 0.42).clamp(14., 22.);
                     let motion = (self.prefs.icon_micro_animations && !self.prefs.reduced_motion)
                         .then_some(self.icon_time);
-                    c.emblem(
-                        s.state,
-                        x + w - badge * 0.76,
-                        y - badge * 0.2,
-                        badge,
-                        motion,
-                        self.prefs.agent_attention_style == AgentAttentionStyle::Quiet,
-                    );
+                    let (bx, by) = (x + w - badge * 0.76, y - badge * 0.2);
+                    // The LED tile takes the emblem's place and its clock. The
+                    // clock runs for an agent at work or waiting, so any
+                    // other state holds its still glyph.
+                    match self.signal() {
+                        Some(style) => {
+                            let live =
+                                matches!(s.state, AgentStatus::Working | AgentStatus::Waiting);
+                            let time = motion.filter(|_| live && style.animated);
+                            c.signal(bx, by, badge, Signal::agent(s.state), time, 0., style)
+                        }
+                        None => c.emblem(
+                            s.state,
+                            bx,
+                            by,
+                            badge,
+                            motion,
+                            self.prefs.agent_attention_style == AgentAttentionStyle::Quiet,
+                        ),
+                    }
                 }
             }
             let on = self.run[i - self.suite_count()].x;

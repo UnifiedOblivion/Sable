@@ -666,6 +666,8 @@ impl App {
         island.agents.style = prefs.agent_attention_style;
         island.agents.paused = !prefs.monitor_agents;
         island.micro = prefs.icon_micro_animations;
+        island.signal = render::SignalStyle::from_prefs(prefs, hue);
+        island.dither = prefs.dither();
         island.speed = prefs.animation_speed.factor();
         island.transition_rate = prefs.notch_response as f32 / 100.;
         island.elasticity = prefs.notch_elasticity as f32 / 100.;

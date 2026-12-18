@@ -37,11 +37,26 @@
       `--glare:${n(bw * .78)}px ${n(tall * 1.25)}px at ${n(bx + bw * .22)}px ${n(top - tall * .35)}px`,
       `--b0:${n(top)}px`, `--b1:${n(top + bevel * .22)}px`, `--b2:${n(top + bevel)}px`,
       `--f0:${n(foot - reach)}px`, `--f1:${n(foot)}px`, `--shade:${look.light ? .04 : .11}`,
+      // The furthest a lens band may reach into the sheet, at the shoulder and at the far corner.
+      `--bt:${n(tall * .22)}px`, `--bf:${n(bh * .22)}px`, `--squeeze:${look.light ? .13 : .2}`,
     ].join(';')
   })
+  // The lens edge, as `Canvas::lens_shoulder` paints it: a band of gathered light that follows the
+  // outline round the upper corners. One slanted ramp spends it a bevel's depth below the top at
+  // the near side, and has it under half by the far end of the top edge. It is measured from the
+  // lifted top, so a docked Notch keeps it off screen with the polished edge.
+  const FAR = .42
+  const ramp = $derived.by(() => {
+    const top = by - lift, depth = Math.max(1, Math.min(18, (bh + lift) * .5)), wide = Math.max(1, bw)
+    const k = 1 / (FAR * FAR / (wide * wide) + 1 / (depth * depth))
+    return { x1: bx, y1: top, x2: bx + FAR * k / wide, y2: top + k / depth }
+  })
+  // A band's fall from the rim inwards: how much of its width each stroke covers, and its share
+  // of the light. `LENS_FALLOFF` in the renderer.
+  const FALL = [[1, .13], [.72, .2], [.46, .29], [.22, .38]]
 </script>
 
-<div class="sheet" class:glass={look.glass} style="{look.style};{lit};width:{w}px;height:{h}px">
+<div class="sheet" class:glass={look.glass} class:lensed={look.glass && !look.contrast} style="{look.style};{lit};width:{w}px;height:{h}px">
   <!-- A pale sheet's keyline lies under the fill, which covers the half inside the outline. -->
   {#if look.light && !look.contrast}<svg viewBox="0 0 {w} {h}" aria-hidden="true"><path {d} class="key"/></svg>{/if}
   <div class="fill" style:mask-image={mask}></div>
@@ -68,13 +83,56 @@
         <stop offset=".45" stop-color="#fff" stop-opacity=".4"/>
         <stop offset="1" stop-color="#fff" stop-opacity="0"/>
       </radialGradient>
+      {#if look.glass && !look.contrast}
+        <!-- Strokes inside this clip show their inner half only, so a band follows the outline
+             round a corner without lighting the desktop beside it. -->
+        <clipPath id="{id}c"><path {d}/></clipPath>
+        <linearGradient id="{id}s" gradientUnits="userSpaceOnUse" {...ramp}>
+          <stop stop-color="#fff"/>
+          <stop offset=".28" stop-color="#fff" stop-opacity=".56"/>
+          <stop offset=".62" stop-color="#fff" stop-opacity=".2"/>
+          <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="{id}q" gradientUnits="userSpaceOnUse" {...ramp}>
+          <stop/>
+          <stop offset=".5" stop-opacity=".45"/>
+          <stop offset="1" stop-opacity="0"/>
+        </linearGradient>
+        <radialGradient id="{id}h" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({bx} {by}) scale({near * .8} {near * .46})">
+          <stop stop-color="#fff" stop-opacity=".9"/>
+          <stop offset=".5" stop-color="#fff" stop-opacity=".3"/>
+          <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="{id}k" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({bx + bw} {by + bh}) scale({near * .62} {near * .36})">
+          <stop stop-color="#fff" stop-opacity=".9"/>
+          <stop offset=".5" stop-color="#fff" stop-opacity=".3"/>
+          <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+        </radialGradient>
+      {/if}
     </defs>
     {#if look.contrast}
       <path {d} class="key firm" class:pale={look.light}/>
     {:else}
       {#if look.glass}
+        <!-- The lens edge. A dark line where the desktop is squeezed against the rim, the band
+             of light at the near shoulder, and its fainter return at the far lower corner. -->
+        <g class="lens" clip-path="url(#{id}c)">
+          <path {d} class="squeeze" stroke="url(#{id}q)"/>
+          {#each FALL as [reach, share]}
+            <path {d} class="shoulder" stroke="url(#{id}s)" style="--reach:{reach};--share:{share}"/>
+          {/each}
+          {#each FALL as [reach, share]}
+            <path {d} class="return" stroke="url(#{id}f)" style="--reach:{reach};--share:{share}"/>
+          {/each}
+        </g>
         <path {d} fill="none" stroke-width="1" stroke="url(#{id}g)" style="opacity:min(1, calc(var(--rim-top) / .75))"/>
         <path {d} fill="none" stroke-width="1" stroke="url(#{id}f)" style="opacity:calc(.58 * min(1, calc(var(--rim-top) / .75)))"/>
+        <!-- A glint on a curved edge swells at its centre. A pale sheet keeps the hairline: a
+             wider white would cross its keyline. -->
+        {#if !look.light}
+          <path {d} class="core" stroke="url(#{id}h)" style="--hot:.6"/>
+          <path {d} class="core" stroke="url(#{id}k)" style="--hot:.34"/>
+        {/if}
       {/if}
       <path {d} class="rim" class:even={look.glass} fill="none" stroke="url(#{id})"/>
     {/if}
@@ -82,7 +140,21 @@
 </div>
 
 <style>
-  .sheet {position:absolute;left:0;top:0;pointer-events:none;--edge:calc(var(--rim-top) * .22 + var(--spec) * .4)}
+  /* `--lens` is the lens depth this sheet is drawn with, nought to one. Only a glass has one.
+     Increased contrast takes it away with the rest of the decorative rim, and Focus on the desktop
+     keeps it quiet beside its single edge. A deeper lens moves some of the flat light of the
+     polished edge into the rolled shoulder, so the top does not burn out. */
+  .sheet {position:absolute;left:0;top:0;pointer-events:none;--edge:calc(var(--rim-top) * .22 + var(--spec) * .4);
+    --lens:0;--near:min(1, calc(var(--rim-top) / .75));--bevel:calc(var(--edge) * (1 - .3 * var(--lens)))}
+  .sheet.lensed {--lens:var(--glass-lens, 0)}
+  :global(.window.desktop-focus) .sheet.lensed {--lens:calc(var(--glass-lens, 0) * .6)}
+  .lens path,.core {fill:none;stroke-linejoin:round;stroke-linecap:round}
+  .squeeze {stroke-width:calc(2px * (1 + .8 * var(--lens)));opacity:calc(var(--lens) * var(--near) * var(--squeeze))}
+  .shoulder {stroke-width:calc(min(3px + 7px * var(--lens), var(--bt)) * 2 * var(--reach));
+    opacity:calc(var(--edge) * 1.3 * var(--lens) * var(--share))}
+  .return {stroke-width:calc(min(3px + 7px * var(--lens), var(--bf)) * 1.6 * var(--reach));
+    opacity:calc(var(--near) * var(--lens) * .2 * var(--share))}
+  .core {stroke-width:calc(1px + 1.2px * var(--lens));opacity:calc(var(--near) * var(--lens) * var(--hot))}
   svg {position:absolute;inset:0;width:100%;height:100%;overflow:visible}
   .cast {--depth:calc(.7 + .3 * var(--cast, 1));--strength:.5;
     filter:blur(calc(8px * var(--depth)));opacity:calc(var(--strength) * min(1, var(--cast, 1)))}
@@ -97,7 +169,7 @@
   .glass .fill {backdrop-filter:blur(var(--blur)) saturate(var(--sat, 1.4));
     background:radial-gradient(var(--glare),rgb(255 255 255 / calc(var(--spec) * .46)),rgb(255 255 255 / calc(var(--spec) * .12)) 55%,transparent),
       linear-gradient(transparent var(--f0),rgb(0 0 0 / var(--shade)) var(--f1)),
-      linear-gradient(rgb(255 255 255 / var(--edge)) var(--b0),rgb(255 255 255 / calc(var(--edge) * .4)) var(--b1),transparent var(--b2)),
+      linear-gradient(rgb(255 255 255 / var(--bevel)) var(--b0),rgb(255 255 255 / calc(var(--bevel) * .4)) var(--b1),transparent var(--b2)),
       linear-gradient(color-mix(in srgb,var(--top) calc(var(--alpha) * 100%),transparent),color-mix(in srgb,var(--bottom) calc(var(--alpha) * 100%),transparent))}
   .rim {stroke-width:1}
   .rim.even {opacity:.62}

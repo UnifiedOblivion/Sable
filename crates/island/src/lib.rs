@@ -1,4 +1,6 @@
+mod review;
 mod status;
+pub use review::ReviewMarks;
 pub use status::{Countdown, Readout};
 mod agents;
 mod tray;
@@ -448,7 +450,9 @@ pub struct Island {
     pub show_word_count: bool,
     pub editing: bool,
     pub reviewing: bool,
+    pub transcribing: Option<VoiceMode>,
     pub numbers_changed: bool,
+    pub review_marks: ReviewMarks,
     pub clipboard_edit: bool,
     pub copy_only: bool,
     pub asking: bool,
@@ -468,6 +472,11 @@ pub struct Island {
     /// Reduced motion, as the last update was given it. What pulses on
     /// its own holds still at full strength.
     pub reduced: bool,
+    /// LED state tiles. Off, every surface keeps its own marks.
+    pub signal: SignalStyle,
+    /// Strength of the Dither style's halftone ridges, from 0 to 1. Zero
+    /// draws none.
+    pub dither: f32,
 }
 impl Default for Island {
     fn default() -> Self {
@@ -557,7 +566,9 @@ impl Default for Island {
             show_word_count: true,
             editing: false,
             reviewing: false,
+            transcribing: None,
             numbers_changed: false,
+            review_marks: ReviewMarks::default(),
             clipboard_edit: false,
             copy_only: false,
             asking: false,
@@ -574,6 +585,8 @@ impl Default for Island {
             edit_age: 1.,
             notice_pop: Spring::default(),
             reduced: false,
+            signal: Default::default(),
+            dither: 0.,
         }
     }
 }
@@ -618,6 +631,53 @@ impl Island {
                 self.hue,
             );
         }
+    }
+    /// A tile's clock, in seconds. Absent, the tile holds one still frame:
+    /// under reduced motion, with small motion off, or when its own
+    /// animation is off.
+    fn signal_time(&self, seconds: f32) -> Option<f32> {
+        (self.signal.animated && self.micro && !self.reduced).then_some(seconds)
+    }
+    /// The clock of a tile that waits on a decision. The quiet attention
+    /// style holds it still, as it holds the beacon.
+    fn attention_time(&self, seconds: f32) -> Option<f32> {
+        if self.agents.style == AgentAttentionStyle::Quiet {
+            None
+        } else {
+            self.signal_time(seconds)
+        }
+    }
+    /// What the Active notch is doing in `mood`, as a tile. Nothing while it
+    /// only stands ready.
+    fn head_signal(&self, mood: Mood) -> Option<Signal> {
+        Some(match mood {
+            Mood::Listening => Signal::Listening,
+            Mood::Speaking => Signal::Speaking,
+            Mood::Searching => Signal::Searching,
+            Mood::Thinking if self.transcribing == Some(VoiceMode::Cloud) => Signal::Uploading,
+            Mood::Thinking if self.transcribing == Some(VoiceMode::Local) => Signal::Syncing,
+            // An edit being made and dictated text being finished are both
+            // text on its way out. Only an answer is thought about.
+            Mood::Thinking if self.editing || !self.asking => Signal::Writing,
+            Mood::Thinking => Signal::Thinking,
+            Mood::Idle if self.is_reply() => Signal::Done,
+            Mood::Idle => return None,
+        })
+    }
+    /// The state tile of the Active head. It runs on the clocks the head
+    /// already keeps, and a voice tile follows the meter the ribbon follows.
+    fn head_tile(&self, c: &Canvas, kind: Signal, x: f32, y: f32) {
+        let time = match kind {
+            // An answer lands once, then is read.
+            Signal::Done => self.signal_time(self.reply_age),
+            _ => self.signal_time(self.icon_time),
+        };
+        let level = match kind {
+            Signal::Listening | Signal::Speaking if time.is_some() => self.level(),
+            Signal::Listening | Signal::Speaking => 0.5,
+            _ => 0.,
+        };
+        c.signal(x, y, 18., kind, time, level, self.signal);
     }
     fn can_circle(&self) -> bool {
         self.circle_enabled
@@ -922,7 +982,12 @@ impl Island {
         let agent_ear = self.agent_ear().is_some() && self.state == State::Rest;
         let ears = self.side_ears && self.playing && self.state == State::Rest && !agent_ear;
         let agent_tab = self.state == State::Expanded && self.tab == 3;
-        if self.micro && !reduce && (agent_ear || agent_tab) && self.agents.moving(agent_ear) {
+        if self.micro
+            && !reduce
+            && (!self.signal.enabled || self.signal.animated)
+            && (agent_ear || agent_tab)
+            && self.agents.moving(agent_ear)
+        {
             self.agents.time = (self.agents.time + dt) % 1044.;
             moving = true
         }
@@ -1397,6 +1462,10 @@ impl Island {
         }
         let Some(lp) = &self.live_preview else { return };
         self.preview_lines = fit_lines(&lp.combined(), 432., |word| c.measure(word, 13., 0));
+        if self.reviewing {
+            self.review_marks
+                .check_wrap(lp.label == "Original", &self.preview_lines);
+        }
         if self
             .scroll
             .is_some_and(|i| i + self.transcript_lines >= self.preview_lines.len())
@@ -2054,6 +2123,20 @@ impl Island {
                 } else {
                     0.
                 };
+                // Dither style: a low halftone ridge rests on the header rule.
+                // It lifts with the voice the caret already follows, holds
+                // still otherwise, and steps back under the style picker.
+                let ridge = self.dither.clamp(0., 1.)
+                    * (0.3 + 0.7 * rms)
+                    * (1. - self.style_reveal.x * 1.6).clamp(0., 1.);
+                if ridge > 0. {
+                    let tint = if caution {
+                        Tone::Fallback.tint(self.hue, c.is_pale())
+                    } else {
+                        self.hue
+                    };
+                    c.halftone(body_x, card_y + 27., body_w, 6., tint, ridge);
+                }
                 if rms > 0.001 {
                     for (i, band) in self.filaments.iter().enumerate() {
                         let strength = (band.x - 0.16).clamp(0., 1.) * rms;
@@ -2102,6 +2185,7 @@ impl Island {
                         },
                     );
                 }
+                let marks = self.review_marks.words(lp.label == "Original");
                 let mut index = lines[..start]
                     .iter()
                     .map(|l| l.split_whitespace().count())
@@ -2142,7 +2226,23 @@ impl Island {
                                         .preview_edits
                                         .iter()
                                         .any(|&(a, b)| a <= index && index < b);
-                                if edited {
+                                if self.reviewing && marks.get(index) == Some(&true) {
+                                    let ink = if lp.label == "Original" {
+                                        Tone::Fallback.tint(self.hue, c.is_pale())
+                                    } else {
+                                        self.hue
+                                    };
+                                    c.fill(x - 1., y - 8., w + 2., 16., 3., ink, 0.13);
+                                    c.fill(
+                                        x,
+                                        y + 7.,
+                                        w,
+                                        1.25,
+                                        0.6,
+                                        if p.contrast { WHITE } else { ink },
+                                        0.9,
+                                    );
+                                } else if edited && !self.reviewing {
                                     let opacity = (1. - sweep).sqrt();
                                     c.clip(x - 2., y - 9., w + 4., 18., || {
                                         c.fill(
@@ -2178,7 +2278,7 @@ impl Island {
                                     c.text(word, x, y + 1.5 * rise, w + 2., 13., 0, ink)
                                 });
                                 x += w + c.measure(" ", 13., 0);
-                                if word != "…" {
+                                if word != "…" || self.reviewing {
                                     index += 1
                                 }
                             }
@@ -2470,7 +2570,31 @@ impl Island {
         );
         if self.reviewing {
             let x = 130. - offset;
-            c.text("Review edit", x, 20., 150., 13., 1, WHITE);
+            // A review waits on a decision, as an agent's request does.
+            let lead = if self.signal.enabled {
+                c.signal(
+                    x,
+                    11.,
+                    18.,
+                    Signal::Attention,
+                    self.attention_time(self.icon_time),
+                    0.,
+                    self.signal,
+                );
+                23.
+            } else {
+                0.
+            };
+            c.text("Review edit", x + lead, 20., 150. - lead, 13., 1, WHITE);
+            if self.copy_only {
+                // Says why Apply is missing: the result can only be copied.
+                let tag = "Copy only";
+                let tw = c.measure(tag, 9.5, 1) + 12.;
+                let tx = x + lead + c.measure("Review edit", 13., 1) + 8.;
+                c.fill(tx, 12.5, tw, 15., 4.5, WHITE, 0.06);
+                c.ring(tx, 12.5, tw, 15., 4.5, WHITE, 0.14, c.px);
+                c.text_center(tag, tx, 20., tw, 9.5, 1, LIGHT);
+            }
             c.text(&self.reply_question, x, 41., 150., 11.5, 0, LIGHT);
             c.fade(self.preview_reveal.x, || {
                 for (key, label, left, w) in self.edit_actions() {
@@ -2516,14 +2640,29 @@ impl Island {
                 Mood::Listening if self.asking => "Ask Sable",
                 Mood::Listening if self.hands_free && self.live_preview.is_none() => "Hands-free",
                 Mood::Listening => "Listening",
-                Mood::Speaking => "Speaking",
+                // Names the speaker, so it is not read as the user's turn.
+                Mood::Speaking => "Sable speaking",
                 Mood::Searching => "Searching web",
+                Mood::Thinking if self.transcribing.is_some() => "Transcribing",
                 Mood::Thinking if self.editing => "Editing",
                 Mood::Thinking if !self.asking => "Finishing text",
                 Mood::Thinking => "Thinking",
             };
+            let tile = if self.signal.enabled {
+                self.head_signal(m)
+            } else {
+                None
+            };
             c.fade(a / total.max(f32::EPSILON), || {
-                c.text(label, 130. - offset, 16., 137., 13., 1, WHITE)
+                // The tile leads its label and fades with it, on the left
+                // edge the ribbon keeps.
+                let lead = if let Some(kind) = tile {
+                    self.head_tile(c, kind, 130. - offset, 7.);
+                    23.
+                } else {
+                    0.
+                };
+                c.text(label, 130. - offset + lead, 16., 137. - lead, 13., 1, WHITE)
             });
         }
         if self.mood == Mood::Idle && self.is_reply() {
@@ -3394,6 +3533,65 @@ fn acoustic_envelope() {
         i.update(0.01, false);
     }
     assert!(i.bands.iter().all(|b| *b < 0.06));
+}
+#[test]
+fn state_tiles_follow_the_real_state_and_hold_still_when_asked() {
+    let mut i = Island::default();
+    assert!(!i.signal.enabled && i.dither == 0.);
+    assert!(matches!(
+        i.head_signal(Mood::Listening),
+        Some(Signal::Listening)
+    ));
+    assert!(matches!(
+        i.head_signal(Mood::Speaking),
+        Some(Signal::Speaking)
+    ));
+    assert!(matches!(
+        i.head_signal(Mood::Searching),
+        Some(Signal::Searching)
+    ));
+    i.transcribing = Some(VoiceMode::Cloud);
+    assert_eq!(i.head_signal(Mood::Thinking), Some(Signal::Uploading));
+    i.transcribing = Some(VoiceMode::Local);
+    assert_eq!(i.head_signal(Mood::Thinking), Some(Signal::Syncing));
+    i.transcribing = None;
+    // Dictated text being finished is written, not thought about.
+    assert!(matches!(
+        i.head_signal(Mood::Thinking),
+        Some(Signal::Writing)
+    ));
+    i.asking = true;
+    assert!(matches!(
+        i.head_signal(Mood::Thinking),
+        Some(Signal::Thinking)
+    ));
+    i.editing = true;
+    assert!(matches!(
+        i.head_signal(Mood::Thinking),
+        Some(Signal::Writing)
+    ));
+    // Standing ready is not a status.
+    assert!(i.head_signal(Mood::Idle).is_none());
+    i.live_preview = Some(LivePreview {
+        label: "Assistant reply".into(),
+        ..Default::default()
+    });
+    assert!(matches!(i.head_signal(Mood::Idle), Some(Signal::Done)));
+
+    i.signal.animated = true;
+    assert_eq!(i.signal_time(2.), Some(2.));
+    assert_eq!(i.attention_time(2.), Some(2.));
+    i.agents.style = AgentAttentionStyle::Quiet;
+    assert_eq!(i.signal_time(2.), Some(2.));
+    assert_eq!(i.attention_time(2.), None);
+    i.reduced = true;
+    assert_eq!(i.signal_time(2.), None);
+    i.reduced = false;
+    i.micro = false;
+    assert_eq!(i.signal_time(2.), None);
+    i.micro = true;
+    i.signal.animated = false;
+    assert_eq!(i.signal_time(2.), None);
 }
 #[cfg(test)]
 mod tests {

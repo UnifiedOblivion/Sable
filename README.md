@@ -51,6 +51,8 @@ Both downloads use the same **5.66 MiB** executable. Rust and Direct2D draw the 
 
 Hold the dictation shortcut while you speak, or double-tap it to go hands-free. Press it again to finish. Scroll up to check earlier words while the microphone stays active. Assign writing styles to apps, add recurring phrases and teach Sable how to spell product names and code identifiers.
 
+Open **Voice & Assistant → Dictionary** to browse 237 built-in terms across seven categories. Search for a spelling or spoken form, remove individual forms or delete a term, then try a phrase with different writing styles. [See the dictionary](docs/media/built-in-dictionary.png).
+
 **Dictation activity** sits directly below the preview in Appearance. Expand the row to see each day's word count, then move between weeks. The numbers update after each completed dictation. The screenshot uses sample data.
 
 <picture>
@@ -58,7 +60,7 @@ Hold the dictation shortcut while you speak, or double-tap it to go hands-free. 
   <img src="docs/media/dictation-activity-dark.png" width="100%" alt="Appearance showing today's word count, weekly and lifetime totals, active days and an expanded seven-day chart." />
 </picture>
 
-- **Edit** works on selected text. Compare the original and revision before you apply it. **Edit clipboard** copies the result back.
+- **Edit** works on selected text. Review underlined changes and compare the original and revision before you apply it. **Edit clipboard** copies the result back.
 - **Circle** lets you draw around an on-screen reference. Dictate reads that region locally. Choose **Ask about image** to include the crop in a question.
 - **Ask** can adjust a setting, create a note, start a timer or answer a question. In [Ask history](docs/media/ask-history.png), search earlier replies, star one, save it as a note or ask a follow-up.
 
@@ -82,7 +84,11 @@ Choose Integrated, Separate, Compact or Dial for time and weather. Choose Detail
 
 ![Calendar and weather details above four Dock layouts and the corresponding Notch clock and timer options](docs/media/dock-instruments.png)
 
-**Focus** gives Settings and desktop surfaces a quieter palette. Tune corner shapes, contrast, glass, accent, animation speed and icon treatments. Motion and transparency can follow Windows. [See the Dock in motion](docs/media/dock-motion.webp).
+**Appearance → Interface style** offers Sable, Focus and Dither. Focus gives Settings and desktop surfaces a quieter palette. Dither adds adjustable halftone textures to navigation, activity charts, Search, the Notch and the Dock. Use **Finish → Lens depth** to tune the reflections at the edges of glass surfaces.
+
+**Status lights** show what voice, file search and agents are doing. Choose animated Matrix lights, still patterns or classic icons. The lights can use distinct colors, your accent or pearl. Motion and transparency can follow Windows. [See the Dock in motion](docs/media/dock-motion.webp).
+
+![The status light controls in Appearance with eight example patterns, color options and a glow slider](docs/media/status-lights.png)
 
 <details>
 <summary><strong>Inside the Notch</strong> · media, tray icons, quick controls and the File Shelf</summary>

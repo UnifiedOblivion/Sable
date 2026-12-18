@@ -695,26 +695,23 @@ impl App {
     }
 
     pub(super) fn compare_edit(&mut self) {
-        let Some((revision, _)) = &self.edit_review else {
+        let Some((alternate, _)) = &mut self.edit_review else {
             return;
         };
-        let original = self
-            .island()
-            .live_preview
-            .as_ref()
-            .is_some_and(|p| p.label == "Original");
-        let (label, text) = if original {
-            ("Revision", revision.clone())
-        } else {
-            ("Original", self.voice_engine.screen().selection)
+        // Compare the exact selection used by the worker. It may have
+        // recovered the selection after the initial context read timed out.
+        let island = self.screens[self.notch_at].island_mut();
+        let Some(preview) = island.live_preview.as_mut() else {
+            return;
         };
-        let island = self.island_mut();
+        std::mem::swap(&mut preview.text, alternate);
+        preview.label = if preview.label == "Original" {
+            "Revision"
+        } else {
+            "Original"
+        }
+        .into();
         island.scroll = Some(0);
-        island.live_preview = Some(island::LivePreview {
-            label: label.into(),
-            text,
-            ..Default::default()
-        });
         self.mark_notches();
     }
 
@@ -725,6 +722,7 @@ impl App {
             }
             let island = self.island_mut();
             island.reviewing = false;
+            island.review_marks = Default::default();
             island.pressed = None;
             island.mood = avatar::Mood::Thinking;
             let _ = reply.send(choice);
@@ -770,6 +768,7 @@ impl App {
                 island.energy = None;
                 island.live_preview = None;
                 island.editing = false;
+                island.transcribing = None;
                 island.numbers_changed = false;
                 island.reviewing = false;
                 island.clipboard_edit = false;
@@ -905,6 +904,10 @@ impl App {
                     self.island_mut().connector = None;
                     self.mark_notches();
                 }
+                VoiceEvent::Transcribing(route) => {
+                    self.island_mut().transcribing = route;
+                    self.mark_notches();
+                }
                 VoiceEvent::Phase(phase) => match phase {
                     Phase::Listening => {
                         self.reply_until = None;
@@ -1005,12 +1008,14 @@ impl App {
                     }
                 }
                 VoiceEvent::ReviewEdit {
+                    original,
                     revision,
                     instruction,
                     numbers_changed,
                     reply,
                 } => {
-                    self.edit_review = Some((revision.clone(), reply));
+                    let marks = island::ReviewMarks::compare(&original, &revision);
+                    self.edit_review = Some((original, reply));
                     unsafe {
                         let _ =
                             RegisterHotKey(None, WRITE_ESCAPE, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
@@ -1018,6 +1023,7 @@ impl App {
                     let copy_only = self.bar.prefs.voice_insert_mode == InsertBehavior::CopyOnly;
                     let island = self.island_mut();
                     island.reviewing = true;
+                    island.review_marks = marks;
                     island.numbers_changed = numbers_changed;
                     island.copy_only = copy_only;
                     island.editing = true;
@@ -1026,7 +1032,7 @@ impl App {
                     island.mood = avatar::Mood::Idle;
                     island.scroll = Some(0);
                     island.preview_edits.clear();
-                    island.preview_fresh = 0;
+                    island.preview_fresh = usize::MAX;
                     island.live_preview = Some(island::LivePreview {
                         label: "Revision".into(),
                         text: revision,

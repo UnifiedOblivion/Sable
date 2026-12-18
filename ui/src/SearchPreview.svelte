@@ -6,6 +6,7 @@
   /** Search in the chosen material: the query, the selected result and its Enter action on one
    *  line of sight, then the quick controls placed in Search. */
   import Sheet from './Sheet.svelte'
+  import SignalLight from './SignalLight.svelte'
   import Icon, { glyphFor } from './Icon.svelte'
   import { SEARCH_GROUPS, type Pin, type Prefs } from './shell'
   import Optic from './Optic.svelte'
@@ -105,11 +106,11 @@
     {#if stream}
       <span><Icon name="gear" size={15}/></span>
       <span><svg width="16" height="14" viewBox="0 0 16 14" fill="none" stroke="currentColor"><rect x="1" y="2" width="14" height="10" rx="2"/><path d="M9 2v10"/></svg></span>
-      {#if searching && (category==='All'||category==='Files')}<small class="busy" class:still={prefs.reduced_motion || !prefs.fades}>Searching files…</small>{/if}
+      {#if searching && (category==='All'||category==='Files')}{@render scanning()}{/if}
       <span class="commands">{category==='Actions'?'Run command':'Open'} <kbd>Enter</kbd><em>Actions</em><kbd>Ctrl K</kbd></span>
     {:else}
     <span>Actions <kbd>Ctrl</kbd><kbd>K</kbd></span>
-    {#if searching && category==='Files'}<small class="busy" class:still={prefs.reduced_motion || !prefs.fades}>Searching files…</small>{:else}
+    {#if searching && category==='Files'}{@render scanning()}{:else}
     {#each quick.slice(0, 2) as [name, status]}
       <span><Icon name={glyphFor(name)} size={13}/>{name}{#if status}<em>{status}</em>{/if}</span>
     {:else}<span class="none"><kbd>Ctrl P</kbd> Preview</span><span class="none"><kbd>Enter</kbd> Open</span>{/each}
@@ -125,6 +126,12 @@
     </div>
   {/if}
 </div>
+
+{#snippet scanning()}
+  <small class="busy" class:classic={prefs.signal_mode==='Classic'} class:still={prefs.reduced_motion || !prefs.fades}>
+    <SignalLight state="Searching" size={20} preview/>Searching files…
+  </small>
+{/snippet}
 
 <style>
   .search {position:relative;flex:none;color:var(--ink);display:grid;grid-template-rows:54px 1fr 38px;font-size:13px}
@@ -156,7 +163,8 @@
   .kind {display:block;margin:0 0 3px 10px;font-size:11px;line-height:17px;font-weight:600;color:var(--ink-2)}
   .hit {display:flex;align-items:center;gap:11px;height:46px;padding:0 10px;border-radius:8px}
   .search:not(.light) .rail,.search:not(.light) .panel div:first-of-type {background:linear-gradient(115deg,#ffffff26,#ffffff19);box-shadow:inset 0 0 0 1px #ffffff1c}
-  .rail {position:absolute;left:8px;right:8px;height:46px;border-radius:13px;background:linear-gradient(115deg,rgb(var(--live-rgb) / .18),rgb(var(--ink-rgb) / .055));box-shadow:inset 0 0 0 1px rgb(var(--live-rgb) / .22);transition:transform var(--tempo) cubic-bezier(.21,.94,.25,1.12)}
+  .rail {position:absolute;left:8px;right:8px;height:46px;border-radius:13px;background:linear-gradient(115deg,rgb(var(--live-rgb) / .18),rgb(var(--ink-rgb) / .055));box-shadow:inset 0 0 0 1px rgb(var(--live-rgb) / .22);transition:transform var(--tempo) var(--ease-out)}
+  :global(.window.dither) .rail::after {content:"";position:absolute;inset:auto 12px 2px;height:4px;background:var(--screen-dots);opacity:calc(var(--dither-strength)*.38);mask:linear-gradient(90deg,transparent,#000 18%,#000 82%,transparent)}
   .compact .rail,.compact .hit {height:34px}
   .hit {position:relative}
   .hit img {flex:none;width:21px;height:21px}
@@ -169,7 +177,7 @@
   .hit.on .metadata:last-child,.hit.on .metadata span:last-child {color:var(--ink-2)}
   .metadata {display:grid;flex:none;grid-template-columns:auto 62px;align-items:center;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
   .busy {display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-2)}
-  .busy::before {content:"";width:10px;height:10px;border-radius:50%;background:conic-gradient(transparent,currentColor);mask:radial-gradient(transparent 44%,#000 48%);animation:scan 850ms linear infinite}
+  .busy.classic::before {content:"";width:10px;height:10px;border-radius:50%;background:conic-gradient(transparent,currentColor);mask:radial-gradient(transparent 44%,#000 48%);animation:scan 850ms linear infinite}
   .busy.still::before {animation:none}
   @keyframes scan {to {transform:rotate(360deg)}}
   .detail {display:grid;justify-items:center;align-content:center;gap:3px;border-left:1px solid rgb(var(--ink-rgb) / .1);font-size:12px}

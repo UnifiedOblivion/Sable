@@ -5,6 +5,7 @@
   import Slider from './Slider.svelte'
   import Switch from './Switch.svelte'
   import Optic from './Optic.svelte'
+  import SignalLight from './SignalLight.svelte'
   import Speech from './Speech.svelte'
   import Phrases from './Phrases.svelte'
   import ModelPicker from './ModelPicker.svelte'
@@ -215,6 +216,7 @@
           </div>
           <div class="fields">
             {#if downloading}
+              <SignalLight state="Syncing"/>
               <progress aria-label="Download progress" max={job?.total ?? 1} value={job?.received ?? 0}></progress>
               <span>{Math.floor((job?.received ?? 0)*100/(job?.total ?? 1))}%</span>
               <button class="add" onclick={()=>send('voice_cancel')}>Cancel</button>
@@ -405,7 +407,7 @@
 <h2>Voice editing</h2>
 <section id="s-review_edits" class:found={found==='review_edits'}>
   <div class="row">
-    <div>Review before replacing<small>{prefs.voice_insert_mode==='CopyOnly'?'Copy only is on. Revisions go to the clipboard.':prefs.review_edits?'Compare with the original, then apply, copy or cancel.':'Replace immediately if the same text is still selected.'}</small></div>
+    <div>Review before replacing<small>{prefs.voice_insert_mode==='CopyOnly'?'Copy only is on. Revisions go to the clipboard.':prefs.review_edits?'Compare underlined changes with the original, then apply, copy or cancel.':'Replace immediately if the same text is still selected.'}</small></div>
     <Switch label="Review before replacing" checked={prefs.review_edits} onchange={v=>onchange({review_edits:v})}/>
   </div>
   <div class="row lead">

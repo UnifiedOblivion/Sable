@@ -11,6 +11,7 @@
   import Sheet from './Sheet.svelte'
   import { paths } from './Icon.svelte'
   import Optic from './Optic.svelte'
+  import SignalLight, { type State } from './SignalLight.svelte'
   import { dockTools, temperature, type Weather } from './shell'
   import type { Pin, Prefs } from './shell'
   type Skin = { style: string; light: boolean; glass: boolean; contrast?: boolean }
@@ -43,6 +44,32 @@
   const suite = ['Dictate', 'Capture', 'Search', 'Settings']
   const widgets: Record<string,number> = { 'widget:system':4, 'widget:volume':5, 'widget:media':6 }
   const previewAgents = $derived(scene === 'Agents' || scene === 'Ears')
+  // The three agents the scene shows: one done, one at work, one waiting. Each has its emblem,
+  // its status light, and whether the Dock's clock runs for it. A finished agent holds its still glyph.
+  const AGENTS: [emblem: string, light: State, live: boolean][] =
+    [['AgentCompleted', 'Done', false], ['AgentWorking', 'Coding', true], ['AgentWaiting', 'Attention', true]]
+  // The LED tile stands in for the emblem, as dock::Dock::signal decides: Quiet and Classic keep the emblem.
+  const lights = $derived(prefs.signal_mode !== 'Classic' && prefs.agent_attention_style !== 'Quiet')
+  // How strong the Dither halftone is. Zero leaves it out, as increased contrast always does.
+  const dither = $derived(prefs.interface_style === 'Dither' && !prefs.increase_contrast && !look.contrast
+    ? Math.min(1, Math.max(0, prefs.dither_strength)) : 0)
+  // render::Canvas::halftone: the same columns, crests and end fades. Each dot is its place in
+  // the box, its radius and its share of the strength.
+  function halftone(w: number, h: number) {
+    const dots: [number, number, number, number][] = []
+    if (w < 3 || h < 3) return dots
+    const pitch = Math.min(Math.max(4.5, w / 86, h / 10), w, h), cols = Math.floor(w / pitch)
+    for (let i = 0; i < cols; i++) {
+      const t = (i + .5) / cols
+      const crest = .49 + .2 * Math.sin(t * 2 * Math.PI - 1) + .18 * Math.cos(t * 4 * Math.PI + 1)
+      const count = Math.max(1, Math.round(h / pitch * crest)), fade = Math.min(1, Math.min(t, 1 - t) * 7)
+      for (let j = 0; j < count; j++) {
+        const a = (j + 1) / count
+        dots.push([pitch * (i + .5), h - pitch * (j + .5), Math.min(.46 + a * .76, pitch * .38), a * a * fade * .53])
+      }
+    }
+    return dots
+  }
   const tiles = $derived(previewAgents ? ['T3 Code', 'Cursor', 'Orca'].map(name =>
     ({key:name, name, windows:1, app:true, optic:0, weight:1, rule:false})) : [
     ...suite.flatMap((name, i) => prefs.dock_suite[dockTools[i]]
@@ -220,6 +247,13 @@
     return { slots, left: l, divider, right, start: leading ? l : divider, top: BASE - s - 10, s }
   })
   const hot = $derived(pointer === null ? -1 : layout.slots.findIndex((s,i) => tiles[i].weight === 1 && Math.abs(s.x - pointer!) <= (s.w + rest.g) / 2))
+  // Where the foot of the panel is clear of its corners, a dot's height above the edge, as
+  // dock::Dock::contents has it. A Nook's foot flares outward instead.
+  const clear = $derived.by(() => {
+    if (prefs.dock_shape === 'Nook') return 0
+    const h = FLOOR - layout.top, q = prefs.dock_shape === 'Pill' ? h / 2 : Math.min(20, Math.max(11, h * .245))
+    return q - 2 * Math.sqrt(Math.max(0, q - 1)) + 1
+  })
   // The instrument under the pointer, as dock::Dock::utility_at finds it: 0 the weather, 1 the
   // clock. Off lights neither, and then the sky keeps still too.
   const instrumentIndex = $derived.by(() => {
@@ -288,7 +322,7 @@
   }
 </script>
 
-<div bind:this={box} class="dock" class:calm={calm || !prefs.fades} style="{look.style};width:{W}px;height:{H}px;--lift:{-floor}px" role="img"
+<div bind:this={box} class="dock" class:calm={calm || !prefs.fades} style="{look.style};width:{W}px;height:{H}px;--lift:{-floor}px;--dither:{dither}" role="img"
   aria-label="Dock preview. Move the pointer over it to try the magnification." onpointermove={move} onpointerleave={() => { real = null; held = -1 }}
   onpointerdown={press} onpointerup={release} onpointercancel={()=>held=-1}>
   <div class="floating">
@@ -312,6 +346,10 @@
         <radialGradient id="dp-face-shade" cx=".5" cy=".05" r=".65"><stop stop-opacity={look.light ? .1 : .44}/><stop offset=".45" stop-opacity={look.light ? .035 : .154}/><stop offset=".8" stop-opacity="0"/></radialGradient>
         <linearGradient id="dp-face-rim" x2="0" y2="1"><stop stop-color="var(--ink)" stop-opacity={look.contrast ? .4 : quiet ? .16 : .1}/><stop offset="1" stop-color="var(--ink)" stop-opacity={look.contrast ? .52 : quiet ? .16 : .26}/></linearGradient>
       </defs>
+      <!-- Dither: one halftone field in a box w by h, dot for dot as the native Dock draws it. -->
+      {#snippet ridge(w: number, h: number)}
+        {#each halftone(w, h) as [cx, cy, r, a]}<circle {cx} {cy} {r} opacity={a}/>{/each}
+      {/snippet}
       <rect x={focus - 110} y={layout.top - .5} width="220" height="1" fill="url(#dp-rim)" opacity={engage * .9}/>
       {#if wing > 0}
         {@const h = FLOOR - layout.top}
@@ -325,6 +363,11 @@
         {@const line = split ? mid - 1 : mid + 5 * k}
         <!-- A face never outgrows a panel that a full row has scaled down. -->
         {@const face = Math.max(12, Math.min(dialSize, h - 24))}
+        <!-- Dither sets a halftone ridge at the foot of each instrument, in the room left under its
+             reading: this far below the middle line. A row scaled down until the reading fills its
+             cell has none. -->
+        {@const reach = dial ? Math.max(face / 2 + 1.5, split ? 16 : 8) : split ? 16 : compact ? 9.5 * k : 13.5}
+        {@const strip = Math.min(10, (h - 2 * (separate ? WELL_INSET : PLATE_INSET)) / 2 - reach - 2)}
         <g opacity={Math.max(0, 1 - (Math.abs(lead - (leading ? wing : 0)) + Math.abs(wingWidth - wing)) / 20)}>
           <!-- The ground under each instrument. A well is always there and rises under the pointer.
                A plate is laid only under the pointer. Nothing changes place or size. -->
@@ -349,6 +392,14 @@
                     <ellipse cx={half} cy={tall} rx={half} ry="9" fill="url(#dp-halo)" opacity={Math.min(.3 * tint, .6)}/>
                     <rect y={tall - 1.5} width={2 * half} height="1.5" rx=".75" fill="url(#dp-foot)" opacity={Math.min(.55 * tint, .9)}/>
                   </svg>
+                {/if}
+                <!-- The ridge keeps to the straight run between the corners. It is ink at rest and
+                     takes the accent under the pointer, as the foot does. Dial stays ink. -->
+                {#if dither > 0 && strip >= 5}
+                  <g class="ridge" transform="translate({plate[1] / 2 - half} {tall - 2 - strip})" style:--take={dial ? 0 : Math.min(tint, 1)}>
+                    <g class="ink">{@render ridge(2 * half, strip)}</g>
+                    {#if !dial}<g class="live" class:paper={look.light}>{@render ridge(2 * half, strip)}</g>{/if}
+                  </g>
                 {/if}
               </g>
             {/if}
@@ -413,6 +464,13 @@
         {@const x = slot.x - slot.w / 2}
         {#if i === hot}
           <ellipse cx={slot.x} cy={slot.y + slot.w * .5} rx={slot.w * .9} ry={slot.w * .9} fill="url(#dp-halo)" opacity={Math.min(.34 * tint * engage, .7)}/>
+          <!-- Dither sets one row of halftone at the foot of the panel, under the icon and clear of
+               its running mark. It comes and goes with the light above it. -->
+          {#if dither > 0}
+            {@const from = Math.max(slot.x - slot.w * .6, layout.left + clear)}
+            {@const to = Math.min(slot.x + slot.w * .6, layout.right - clear)}
+            <g class="spill" class:paper={look.light} transform="translate({from} {FLOOR - 8})" opacity={dither * Math.min(tint * engage, 1)}>{@render ridge(to - from, 7)}</g>
+          {/if}
         {/if}
         {#if tile.app}
           <ellipse cx={slot.x} cy={BASE - 2} rx={slot.w * .58} ry={slot.w * .17} fill="url(#dp-shade)" opacity={(look.light ? .42 : 1) / (1 + Math.max(0, BASE - slot.y - slot.w) * .05)}/>
@@ -426,9 +484,9 @@
         {:else if previewAgents}
           <g transform="translate({x} {slot.y})" data-attention={prefs.agent_attention_style}>
             <Optic name={['T3Code','Cursor','Orca'][i]} size={slot.w}/>
-            {#if prefs.monitor_agents && prefs.dock_agent_badges}
+            {#if prefs.monitor_agents && prefs.dock_agent_badges && !lights}
               <g transform="translate({slot.w * .68} {-slot.w * .08})">
-                <Optic name={['AgentCompleted','AgentWorking','AgentWaiting'][i]} size={slot.w * .42} active={prefs.icon_micro_animations && !calm}/>
+                <Optic name={AGENTS[i][0]} size={slot.w * .42} active={prefs.icon_micro_animations && !calm}/>
               </g>
             {/if}
           </g>
@@ -461,6 +519,16 @@
         {/if}
       {/each}
     </svg>
+    <!-- Status lights: the LED tile the Dock sets in place of an agent's emblem, in the emblem's
+         place and at its size, played from the frames the native renderer sends. -->
+    {#if previewAgents && lights && prefs.monitor_agents && prefs.dock_agent_badges}
+      {#each layout.slots as slot, i}
+        {@const badge = Math.min(22, Math.max(14, slot.w * .42))}
+        <div class="light" style:transform="translate({slot.x + slot.w / 2 - badge * .76}px,{slot.y - badge * .2}px)">
+          <SignalLight state={AGENTS[i][1]} size={badge} active={!calm && AGENTS[i][2]} preview/>
+        </div>
+      {/each}
+    {/if}
     <!-- The short stage fits this week of the calendar. The desktop has the full month. -->
     {#if detail >= 0 && detail===instrumentIndex && plates[detail]}
       {@const [x, span] = plates[detail]!}
@@ -542,6 +610,16 @@
   .face.hot .tick:not(.quarter) {stroke-opacity:.5}
   .face.hot .shade {opacity:.5}
   .face.hot .arc {stroke-dasharray:var(--turn) 360;opacity:var(--arc)}
+  /* Dither. A ridge is ink at rest, at three fifths of its strength. Under the pointer it comes
+     up to full and gives the accent the share its tint asks for. */
+  .ridge :is(.ink,.live) {transition:opacity 195ms ease-in-out}
+  .ridge .ink {fill:var(--ink);opacity:calc(var(--dither) * .6)}
+  .ridge .live, .spill {fill:color-mix(in srgb,var(--live),#f4f4f6 35%)}
+  .ridge .live.paper, .spill.paper {fill:var(--live)}
+  .ridge .live {opacity:0}
+  .ground.hot .ridge .ink {opacity:calc(var(--dither) * (1 - var(--take)))}
+  .ground.hot .ridge .live {opacity:calc(var(--dither) * var(--take))}
+  .light {position:absolute;left:0;top:0;pointer-events:none}
   .ground.hot *, .halo.hot, .face.hot *, .clock.detail.lifted, .half.lifted {transition-duration:125ms}
   .clock {fill:var(--ink);font:600 13px var(--face-ui);font-variant-numeric:tabular-nums;text-anchor:middle}
   .clock.start {text-anchor:start}

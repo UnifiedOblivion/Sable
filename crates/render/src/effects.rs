@@ -20,6 +20,27 @@ fn key(values: &[(f32, u32, f32)]) -> u64 {
             .fold(h, |h, v| (h ^ v as u64).wrapping_mul(0x100000001b3))
     })
 }
+/// How deep a sheet's lens edge is drawn, nought to one. Only a glass has
+/// one. Increased contrast takes it away with the rest of the decorative
+/// rim, and Focus keeps it quiet beside its single edge.
+fn lens_of(p: Palette) -> f32 {
+    let lens = p.glass_lens;
+    // Written so a value that is not a number counts as none.
+    if p.glass && !p.contrast && lens > 0.004 {
+        lens.min(1.) * if p.focus { 0.6 } else { 1. }
+    } else {
+        0.
+    }
+}
+/// How far a lens band reaches into a sheet `h` tall.
+fn lens_band(lens: f32, h: f32) -> f32 {
+    (3. + 7. * lens).min(h * 0.22)
+}
+/// A band's fall from the rim inwards, as strokes of the outline: how much
+/// of the band's width each covers, and its share of the light. Together
+/// they step from all of the light at the rim to an eighth at the inner
+/// edge, each step too small to see as a line.
+const LENS_FALLOFF: [(f32, f32); 4] = [(1., 0.13), (0.72, 0.2), (0.46, 0.29), (0.22, 0.38)];
 /// A clip that lasts until it is dropped. See `Canvas::clip_scope`.
 pub struct ClipScope<'a>(&'a ID2D1RenderTarget);
 impl Drop for ClipScope<'_> {
@@ -415,6 +436,9 @@ impl Canvas<'_> {
             // The stops never change. Only the brush is placed, which keeps
             // a sheet that is changing size from building new gradients.
             let bevel = (h * 0.5).min(18.);
+            // A deeper lens moves some of this flat light into the rolled
+            // shoulder painted below, so the top edge does not burn out.
+            let lens = lens_of(p);
             self.lit(
                 s,
                 (x, y),
@@ -424,7 +448,7 @@ impl Canvas<'_> {
                     (0.22, 0xffffff, 0.4),
                     (1., 0xffffff, 0.),
                 ],
-                p.rim.0 * 0.22 + p.specular * 0.4,
+                (p.rim.0 * 0.22 + p.specular * 0.4) * (1. - 0.3 * lens),
                 0.,
             );
             let reach = (h * 0.6).min(40.);
@@ -436,8 +460,82 @@ impl Canvas<'_> {
                 if p.light { 0.04 } else { 0.11 },
                 0.,
             );
+            self.lens_shoulder(s, b, p, lens);
             if let Some(grain) = self.grain_brush(0.003 + 0.014 * p.frost) {
                 self.paint_shape(s, &grain, 0.)
+            }
+        })
+    }
+    /// Draw inside an outline only, and only within the box `b`. A stroke
+    /// along the outline then shows its inner half, which is how the lens
+    /// bands follow a corner without lighting the desktop beside it. The
+    /// box keeps the layer to the strip that is painted, not the sheet.
+    fn within(&self, s: &Shape, b: (f32, f32, f32, f32), draw: impl FnOnce()) {
+        if b.2 <= 0. || b.3 <= 0. || unsafe { self.brush.GetOpacity() } <= 0. {
+            return;
+        }
+        let mut layer = D2D1_LAYER_PARAMETERS {
+            contentBounds: rect(b.0, b.1, b.2, b.3),
+            geometricMask: std::mem::ManuallyDrop::new(Some(s.0.clone())),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        unsafe {
+            self.rt.PushLayer(&layer, None);
+            draw();
+            self.rt.PopLayer();
+            // The parameters hold the outline without a destructor.
+            std::mem::ManuallyDrop::drop(&mut layer.geometricMask)
+        }
+    }
+    /// The rolled upper edge of a glass sheet. A thick sheet ends in a
+    /// curve, and the curve bends what is behind it: a dark line where the
+    /// desktop is squeezed against the rim, then a band of gathered light
+    /// that follows the outline round its corners and thins into the sheet.
+    /// The light is the same one as the rim's, upper left, so the band is
+    /// full at the near shoulder, falls to under half at the far end of the
+    /// top and is gone a bevel's depth down each side. It is measured from
+    /// the top of the box, like the bevel, so a docked Notch keeps it off
+    /// screen. Painted with the sheet, never on a timer.
+    fn lens_shoulder(&self, s: &Shape, b: (f32, f32, f32, f32), p: Palette, lens: f32) {
+        let (x, y, w, h) = b;
+        if lens <= 0. || w <= 0. || h <= 0. {
+            return;
+        }
+        let depth = (h * 0.5).min(18.);
+        // One slanted ramp: spent `depth` below the top at the near side,
+        // and `FAR` of the way spent at the far end of the top edge.
+        const FAR: f32 = 0.42;
+        let k = 1. / (FAR * FAR / (w * w) + 1. / (depth * depth));
+        let to = (x + FAR * k / w, y + k / depth);
+        let near = (p.rim.0 / 0.75).min(1.);
+        self.within(s, (x, y, w, depth), || {
+            self.lit(
+                s,
+                (x, y),
+                to,
+                &[(0., 0, 1.), (0.5, 0, 0.45), (1., 0, 0.)],
+                lens * near * if p.light { 0.13 } else { 0.2 },
+                2. * (1. + 0.8 * lens),
+            );
+            let light = (p.rim.0 * 0.22 + p.specular * 0.4) * 1.3 * lens;
+            for (reach, share) in LENS_FALLOFF {
+                self.lit(
+                    s,
+                    (x, y),
+                    to,
+                    &[
+                        (0., 0xffffff, 1.),
+                        (0.28, 0xffffff, 0.56),
+                        (0.62, 0xffffff, 0.2),
+                        (1., 0xffffff, 0.),
+                    ],
+                    light * share,
+                    2. * lens_band(lens, h) * reach,
+                )
             }
         })
     }
@@ -478,6 +576,26 @@ impl Canvas<'_> {
                     (1., 0xffffff, 0.),
                 ];
                 let k = (top / 0.75).min(1.);
+                let lens = lens_of(p);
+                if lens > 0. {
+                    // The light that entered at the near shoulder leaves at
+                    // the far lower corner: a soft band inside the outline
+                    // there, under the glint and fainter than the shoulder.
+                    // An open outline keeps it off the side left clear.
+                    let (rx, ry) = (near * 1.36, near * 0.8);
+                    self.within(s, (x + w - rx, y + h - ry, rx, ry), || {
+                        for (reach, share) in LENS_FALLOFF {
+                            self.lit_radial_edge(
+                                s,
+                                (x + w, y + h),
+                                (rx, ry),
+                                &glint,
+                                k * lens * 0.2 * share,
+                                1.6 * lens_band(lens, h) * reach,
+                            )
+                        }
+                    })
+                }
                 self.lit_radial_edge(s, (x, y), (near * 1.7, near), &glint, k, 1.);
                 self.lit_radial_edge(
                     s,
@@ -486,7 +604,36 @@ impl Canvas<'_> {
                     &glint,
                     k * 0.58,
                     1.,
-                )
+                );
+                if lens > 0. && !p.light {
+                    // A glint on a curved edge has a hot centre that swells
+                    // and tapers. The hairline is already near white at its
+                    // corner, so the centre is carried by width. A pale
+                    // sheet keeps the hairline: a wider white would cross
+                    // its keyline.
+                    let core = [
+                        (0., 0xffffff, 0.9),
+                        (0.5, 0xffffff, 0.3),
+                        (1., 0xffffff, 0.),
+                    ];
+                    let width = 1. + 1.2 * lens;
+                    self.lit_radial_edge(
+                        s,
+                        (x, y),
+                        (near * 0.8, near * 0.46),
+                        &core,
+                        k * lens * 0.6,
+                        width,
+                    );
+                    self.lit_radial_edge(
+                        s,
+                        (x + w, y + h),
+                        (near * 0.62, near * 0.36),
+                        &core,
+                        k * lens * 0.34,
+                        width,
+                    )
+                }
             }
             let even = if p.glass { 0.62 } else { 1. };
             self.lit(

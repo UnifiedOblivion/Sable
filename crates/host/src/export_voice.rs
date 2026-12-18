@@ -1060,12 +1060,150 @@ fn writing_review(app: &App, dir: &Path) -> AnyResult<()> {
     }
     Ok(())
 }
+/// Synthetic signal and review fixtures. Exercise the native painter and the
+/// isolated Settings host without recording audio or touching saved rules.
+fn signal_review(app: &App, dir: &Path) -> AnyResult<()> {
+    use avatar::Mood;
+    let prefs = Preferences {
+        interface_style: InterfaceStyle::Dither,
+        material: Material::DarkLiquidGlass,
+        ..Default::default()
+    };
+    let hue = prefs.accent.ramp().live;
+    let sheet = app.renderer.snapshot(1000., 540., 1.25, |c| {
+        c.linear(
+            0.,
+            0.,
+            1000.,
+            540.,
+            0.,
+            false,
+            &[(0., 0x343142, 1.), (1., 0x726e80, 1.)],
+        );
+        for (n, mood) in [Mood::Listening, Mood::Idle, Mood::Searching, Mood::Thinking]
+            .into_iter()
+            .enumerate()
+        {
+            let mut panel = Island {
+                state: State::Active,
+                mood,
+                hands_free: n == 0,
+                asking: n == 2,
+                editing: n == 1 || n == 3,
+                reviewing: n == 1,
+                copy_only: n == 1,
+                numbers_changed: n == 1,
+                energy: Some(0.26),
+                elapsed: 16.,
+                reply_question: "Make it concise".into(),
+                ..Default::default()
+            };
+            App::style_island(&mut panel, &prefs, hue);
+            let (label, text) = match n {
+                0 => (
+                    "Live dictation",
+                    "I added a new spelling for ElevenLabs and another for OpenRouter.",
+                ),
+                1 => ("Revision", "Send the notes by May 17 after the review."),
+                2 => ("Web Ask", "What changed in the latest release?"),
+                _ => (
+                    "Edit instruction",
+                    "Shorten this paragraph and keep the date.",
+                ),
+            };
+            panel.review_marks = island::ReviewMarks::compare(
+                "Please send the notes by May 12 after our review.",
+                text,
+            );
+            panel.live_preview = Some(island::LivePreview {
+                label: label.into(),
+                text: text.into(),
+                streaming: n == 0,
+                ..Default::default()
+            });
+            let p = Palette::for_preferences(
+                Look {
+                    material: if n % 2 == 1 {
+                        Material::LightLiquidGlass
+                    } else {
+                        prefs.material
+                    },
+                    ..Default::default()
+                },
+                true,
+                &prefs,
+                hue,
+            );
+            panel.update(1., true);
+            panel.measure_preview(c);
+            c.local(
+                500. * (n % 2) as f32,
+                12. + 264. * (n / 2) as f32,
+                1.,
+                || panel.draw(c, p),
+            );
+        }
+    })?;
+    fs::write(
+        dir.join("signals-voice.png"),
+        encode_png(&sheet).ok_or("Voice preview failed")?,
+    )?;
+    for (tab, section, style, theme, mode, name) in [
+        (0, "signal_color", "Dither", "Dark", "Matrix", "matrix"),
+        (0, "signal_color", "Focus", "Light", "Still", "still"),
+        (0, "interface_style", "Sable", "Dark", "Classic", "classic"),
+        (0, "glass_lens", "Dither", "Dark", "Matrix", "lens"),
+        (4, "phrases", "Dither", "Dark", "Matrix", "dictionary"),
+        (
+            7,
+            "agent_attention_style",
+            "Dither",
+            "Dark",
+            "Matrix",
+            "agents",
+        ),
+        (
+            3,
+            "search_file_details",
+            "Dither",
+            "Light",
+            "Still",
+            "files",
+        ),
+    ] {
+        let mut state = app.settings_state();
+        let settings = &mut state["state"]["preferences"];
+        settings["interface_style"] = style.into();
+        settings["signal_mode"] = mode.into();
+        settings["settings_theme"] = theme.into();
+        settings["material"] = "DarkLiquidGlass".into();
+        settings["reduced_motion"] = (mode == "Still").into();
+        export_taskbar::capture_settings(
+            dir,
+            state,
+            json!({"assets":{"icons":{}}}),
+            "--studio-review",
+            json!({"tab":tab,"capture":true,"section":section}),
+        )?;
+        fs::copy(
+            dir.join(format!(
+                "phase15_settings_{}.png",
+                webview_settings::PAGES[tab]
+            )),
+            dir.join(format!("signals-{name}.png")),
+        )?;
+    }
+    Ok(())
+}
 pub fn run(dir: &Path) -> AnyResult<()> {
     if !files::allowed(dir) {
         return Err("Unsafe review path".into());
     }
     fs::create_dir_all(dir)?;
     let mut app = App::new(false)?;
+    if std::env::args().nth(3).as_deref() == Some("--signals") {
+        return signal_review(&app, dir);
+    }
     if std::env::args().nth(3).as_deref() == Some("--activity") {
         return activity_review(&app, dir);
     }

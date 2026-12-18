@@ -1,6 +1,8 @@
 #![allow(clippy::too_many_arguments)]
 mod bitmap;
 mod effects;
+mod signals;
+pub use signals::{Signal, SignalStyle};
 pub mod icons;
 pub use icons::{clip_width, Brand, Glyph, Mark, REST_BANDS};
 pub use platform_win::agents::{Session as AgentSession, Status as AgentStatus};
@@ -78,6 +80,7 @@ pub struct Palette {
     pub rim: (f32, f32),
     pub specular: f32,
     pub frost: f32,
+    pub glass_lens: f32,
     /// How much of the accent the sheet takes once `accented` is called.
     pub tint: f32,
     /// Strength of the cast shadow. One is the shadow as designed.
@@ -98,6 +101,7 @@ impl Palette {
             rim: (0.3, 0.1),
             specular: 0.,
             frost: 0.,
+            glass_lens: 0.,
             tint: 0.,
             shadow: 1.,
             contrast: false,
@@ -113,6 +117,11 @@ impl Palette {
     pub fn for_preferences(look: Look, backed: bool, prefs: &Preferences, live: u32) -> Self {
         let mut palette = Self::from_spec(look, backed, prefs.material_spec(look.material));
         palette.focus = prefs.desktop_focus();
+        palette.glass_lens = if prefs.increase_contrast || !palette.glass {
+            0.
+        } else {
+            prefs.glass_lens
+        };
         palette.accented(live).contrasted(prefs.increase_contrast)
     }
     fn from_spec(look: Look, backed: bool, spec: MaterialSpec) -> Self {
@@ -131,6 +140,7 @@ impl Palette {
             rim: ((spec.rim.0 * sheen).min(1.), (spec.rim.1 * sheen).min(1.)),
             specular: spec.specular * sheen.min(1.5),
             frost: look.frost,
+            glass_lens: if spec.glass { DEFAULT_GLASS_LENS } else { 0. },
             tint: look.accent_tint,
             shadow: look.shadow(),
             contrast: false,
@@ -452,6 +462,27 @@ pub fn flip(n: u32) -> u32 {
     let shift = 255 - (hi + lo) as i32;
     let v = |c: u32| (c as i32 + shift).clamp(0, 255) as u32;
     v(ch[0]) << 16 | v(ch[1]) << 8 | v(ch[2])
+}
+#[test]
+fn lens_depth_is_limited_to_glass_without_increased_contrast() {
+    let mut prefs = Preferences {
+        glass_lens: 0.91,
+        ..Default::default()
+    };
+    for &material in Material::ALL {
+        let look = Look {
+            material,
+            ..Default::default()
+        };
+        for contrast in [false, true] {
+            prefs.increase_contrast = contrast;
+            let palette = Palette::for_preferences(look, true, &prefs, VIOLET);
+            assert_eq!(
+                palette.glass_lens,
+                if palette.glass && !contrast { 0.91 } else { 0. }
+            );
+        }
+    }
 }
 #[test]
 fn focus_preserves_original_finishes_and_glass_legibility() {

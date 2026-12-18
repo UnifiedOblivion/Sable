@@ -113,6 +113,8 @@ impl Default for PipelineConfig {
 
 #[derive(Debug, Clone)]
 pub enum VoiceEvent {
+    /// Bounds just the final transcription request, including chunked takes.
+    Transcribing(Option<VoiceMode>),
     MemoryDraft(String),
     Desktop(crate::desktop::Command, mpsc::Sender<String>),
     Lookup {
@@ -139,6 +141,7 @@ pub enum VoiceEvent {
         streaming: bool,
     },
     ReviewEdit {
+        original: String,
         revision: String,
         instruction: String,
         numbers_changed: bool,
@@ -811,7 +814,13 @@ fn run_pipeline(
         return;
     }
     emit(tx, wake, VoiceEvent::Phase(Phase::Thinking));
+    emit(
+        tx,
+        wake,
+        VoiceEvent::Transcribing(Some(config.preferences.voice_mode)),
+    );
     let stt_res = transcribe_take(&capture, transport.as_ref(), &config.stt_model, &cancel);
+    emit(tx, wake, VoiceEvent::Transcribing(None));
     if cancel.load(Ordering::Acquire) {
         emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
         emit(tx, wake, VoiceEvent::Done);
@@ -984,6 +993,7 @@ fn run_pipeline(
                         tx,
                         wake,
                         VoiceEvent::ReviewEdit {
+                            original: config.screen.selection.clone(),
                             revision: cleaned.clone(),
                             instruction: text,
                             numbers_changed: numbers_changed(&config.screen.selection, &cleaned),
@@ -1704,12 +1714,18 @@ mod tests {
                 )
             });
             let (mut reviewed, mut copied, mut stale) = (false, false, false);
+            let mut transcription = Vec::new();
             loop {
                 match rx.recv_timeout(Duration::from_secs(3)).unwrap() {
+                    VoiceEvent::Transcribing(route) => transcription.push(route),
                     VoiceEvent::ReviewEdit {
-                        revision, reply, ..
+                        original,
+                        revision,
+                        reply,
+                        ..
                     } => {
                         assert!(!copied);
+                        assert_eq!(original, saved.selection);
                         assert_eq!(revision, "Revision");
                         reviewed = true;
                         reply.send(decision).unwrap();
@@ -1729,6 +1745,7 @@ mod tests {
             }
             worker.join().unwrap();
             assert_eq!(reviewed, mode == Mode::Edit);
+            assert_eq!(transcription, [Some(VoiceMode::Cloud), None]);
             assert_eq!(copied, decision == EditChoice::Copy);
             assert_eq!(stale, decision == EditChoice::Apply);
         }

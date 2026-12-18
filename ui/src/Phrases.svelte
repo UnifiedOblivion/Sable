@@ -50,6 +50,8 @@
     update(g,next,index<0?'Added':'Saved')
   }
   let sample=$state('')
+  let sampleStyle=$state<Prefs['voice_cleanup_style']|''>('')
+  const previewStyle=$derived(sampleStyle || prefs.voice_cleanup_style)
   let result=$state('')
   let request=0
   onMount(()=>{
@@ -61,7 +63,7 @@
   })
   $effect(()=>{
     const text=sample.trim()
-    const style=prefs.voice_cleanup_style
+    const style=previewStyle
     // The host evaluates the saved rules locally. Refresh the example on any change.
     void prefs.dictionary
     void prefs.snippets
@@ -133,8 +135,18 @@
   {/if}
   <div class="try">
     <label>Try a phrase<input id="try-spelling" maxlength="400" placeholder={snippet?'Type a spoken shortcut':'Type “check 11 labs”'} bind:value={sample}/></label>
-    {#if sample.trim()}<div class="result" aria-live="polite">{result}</div>{/if}
-    <small>{prefs.voice_cleanup_style==='Raw'?'Raw skips all corrections. Choose another style to apply your dictionary.':'Local preview without screen context or AI. Personal entries take priority.'}</small>
+    {#if sample.trim()}
+      <div class="result" aria-live="polite">{result}</div>
+      <label class="preview-style">Preview only
+        <select aria-label="Preview writing style" bind:value={sampleStyle}>
+          <option value="">Current style</option>
+          {#each ['Clean','Code','Email','Casual','Concise','Formal','Notes','Raw'] as value}
+            <option {value}>{value==='Clean'?'Default':value==='Code'?'Coding':value}</option>
+          {/each}
+        </select>
+      </label>
+    {/if}
+    <small>{previewStyle==='Raw'?'Raw skips all corrections. Choose another style to apply your dictionary.':'Local preview without screen context or AI. Personal entries take priority.'}</small>
   </div>
 </section>
 
@@ -176,6 +188,8 @@
   .try{border-top:1px solid var(--border);padding:14px 18px}
   .try label{display:flex;align-items:center;gap:12px;font-size:13px;font-weight:520;color:var(--text)}
   .try input{flex:1}
+  .try .preview-style{font-size:12px;color:var(--text-2);margin-top:10px}
+  .preview-style select{font:inherit;color:var(--text);background:var(--ground-light);border:1px solid var(--border-control);border-radius:var(--c-sm);padding:5px 9px}
   .try small{font-size:12px;margin-top:8px}
   .result{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;color:var(--live-pale);margin-top:10px;max-height:140px;overflow:auto}
   @container(max-width:490px){

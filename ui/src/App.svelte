@@ -4,6 +4,9 @@
   import Coast from './Coast.svelte'
   import './atelier.css'
   import './focus.css'
+  import './dither.css'
+  import SignalLight, {provideSignals} from './SignalLight.svelte'
+  import type {Incoming} from './shell'
   import Switch from './Switch.svelte'
   import Slider from './Slider.svelte'
   import Segmented from './Segmented.svelte'
@@ -90,7 +93,11 @@
     [4,'automatic_styles','Automatic styles','writing per app detect editors mail chat documents coding'],
     [4,'style_instructions','Style instructions','writing custom prompt tone rules per style cleanup'],
     [0,'dictation_activity','Dictation activity','metrics statistics stats days dictated daily weekly words lifetime count history totals'],
-    [0,'interface_style','Focus interface style','sable linear minimal quiet navigation appearance layout'],
+    [0,'interface_style','Interface style','focus sable dither linear minimal quiet navigation appearance layout halftone'],
+    [0,'dither_strength','Dither intensity','halftone strength dot texture'],
+    [0,'signal_mode','Status lights','matrix indicators animated still classic dots voice agents'],
+    [0,'signal_color','Light color','signal spectrum accent pearl status indicator'],
+    [0,'signal_glow','Light glow','signal status brightness bloom'],
     [0,'focus_tone','Focus surface tone','neutral slate sand warm cool'],
     [0,'focus_edges','Focus borders','soft balanced crisp edge definition separators'],
     [0,'focus_icons','Focus icons','settings outline accent color sidebar'],
@@ -108,6 +115,7 @@
     [9,'window_tinting','Tint window with accent','settings color colour neutral black grey wallpaper tinting'],
     [0,'corner_style','Control corners','rounded subtle capsule pill radius toggles buttons tabs chips switches square'],
     [0,'glass_character','Glass character','clear balanced frosted preset liquid'],
+    [0,'glass_lens','Lens depth','liquid edge light reflections'],
     [0,'vibrancy','Vibrancy','saturation colour desktop behind glass vivid muted'],
     [0,'accent_tint','Accent tint','tinted glass colour hue wash material'],
     [0,'shadow_depth','Shadow depth','drop shadow elevation flat'],
@@ -340,6 +348,11 @@
   const prefs = $derived(snapshot?.preferences)
   const scopeDepth = $derived(snapshot?.search_depths[snapshot.preferences.search_scope])
   const focus = $derived(prefs?.interface_style === 'Focus')
+  const dither = $derived(prefs?.interface_style === 'Dither')
+  let frames=$state.raw<Incoming['signal_frames']>()
+  let replay=$state(0)
+  const examples=['Listening','Searching','Thinking','Writing','Coding','Uploading','Syncing','Done'] as const
+  provideSignals({get prefs(){return prefs!},get calm(){return calm},get frames(){return frames}})
   let editingFocus = $state(false)
   // What Focus is set to, in words, while its options are folded away.
   const focusSummary = $derived(prefs ? prefs.focus_tone + ' tone, ' + (prefs.increase_contrast ? 'high-contrast' : prefs.focus_edges.toLowerCase())
@@ -540,6 +553,8 @@
     navigate(to,false,chapterFor(id))
     if (id.startsWith('hub_')) scene='Hub'
     if (to===2 && ['notch_clock','notch_timer','notch_date','notch_weather'].includes(id)) scene='Rest'
+    if (id==='dither_strength' && !dither) id='interface_style'
+    if (id.startsWith('signal_') && prefs?.signal_mode==='Classic') id='signal_mode'
     if (to === 0 && id.startsWith('focus_')) {
       editingFocus = true
       if (!focus) id = 'interface_style'
@@ -616,6 +631,7 @@
     sync()
     system.addEventListener('change',sync)
     web.addEventListener('message', async ({ data }) => {
+      if (data.signal_frames) frames=data.signal_frames
       if (data.assets) {
         icons = { ...icons, ...data.assets.icons }
         if (data.assets.wallpaper !== undefined) wallpaper = data.assets.wallpaper
@@ -824,10 +840,11 @@
         }
         if (data.section === 'interface_style') {
           const style = document.querySelector('#s-interface_style [role=radiogroup]')
-          for (const key of ['Home', 'End']) {
+          for (const key of ['Home', 'ArrowRight', 'End']) {
             style?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
             await tick()
-            if (!!document.querySelector('.window.focus') !== (key === 'End')) throw new Error('Interface style did not switch')
+            if (!!document.querySelector('.window.focus') !== (key === 'End') ||
+              !!document.querySelector('.window.dither') !== (key === 'ArrowRight')) throw new Error('Interface style did not switch')
           }
           main?.querySelector<HTMLButtonElement>('#s-presets button:last-child')?.click()
           await tick()
@@ -894,11 +911,36 @@
           found=''
           if(main) main.scrollTo({top:0,behavior:'instant'})
         }
+        if (data.section==='signal_color') {
+          const menu=main?.querySelector<HTMLDetailsElement>('.signals details')
+          if(!menu)throw new Error('Missing status light controls')
+          menu.open=true
+          await tick()
+          if(menu.querySelectorAll('.samples canvas').length!==examples.length)throw new Error('Missing status light frames')
+          for(const id of ['signal_mode','signal_color']){
+            const radios=main?.querySelectorAll<HTMLButtonElement>('#s-'+id+' [role=radio]')
+            if(!radios || radios.length!==3)throw new Error('Missing choices for '+id)
+            const initial=Array.from(radios).find(button=>button.ariaChecked==='true')
+            radios[1].click()
+            await tick()
+            if(radios[1].ariaChecked!=='true')throw new Error('Cannot change '+id)
+            initial?.click()
+            await tick()
+          }
+        }
         if (data.section==='phrases'){
           const field=document.querySelector<HTMLInputElement>('#try-spelling')
           if(field){
             field.value='check 11 labs and open router'
             field.dispatchEvent(new Event('input',{bubbles:true}))
+            await tick()
+            const selector=main?.querySelector<HTMLSelectElement>('[aria-label="Built-in term category"]')
+            if(selector && selector.options.length>1) {
+              selector.selectedIndex=1
+              selector.dispatchEvent(new Event('change',{bubbles:true}))
+              await tick()
+              if(!main?.querySelector('.builtin .term'))throw new Error('Missing category terms')
+            }
           }
         }
         if (data.tab === 8) document.querySelector<HTMLButtonElement>('#s-connector-github > button')?.click()
@@ -910,7 +952,8 @@
           row.closest('details')!.open=true
           await tick()
         }
-        if (data.section && !data.overview) row?.scrollIntoView({block:['hotkey','app_styles','voice_shortcuts'].includes(data.section)?'start':'center'})
+        if(data.section==='signal_color')row?.closest('.signals')?.scrollIntoView({block:'center'})
+        else if (data.section && !data.overview) row?.scrollIntoView({block:['hotkey','app_styles','voice_shortcuts'].includes(data.section)?'start':'center'})
         else if(!data.overview) (row?.previousElementSibling || head?.tagName !== 'H2' ? row : head)?.scrollIntoView({ block: 'start' })
         // Only the offline review host asks for this. These harmless
         // actions cross the same message bridge as real update requests.
@@ -1008,6 +1051,8 @@
 {#if snapshot && prefs}
 <div class="window" class:focus class:inset={prefs.inset_sidebar} class:light class:mono={iconStyle==='Outline'} class:tint-icons={iconStyle==='Accent'} class:solid={opaque} class:tinted={prefs.window_tinting} class:contrast={prefs.increase_contrast}
   class:desktop-focus={focus && prefs.focus_desktop}
+  class:dither style:--dither-strength={dither && !prefs.increase_contrast ? prefs.dither_strength : 0}
+  style:--glass-lens={prefs.increase_contrast || opaque ? 0 : prefs.glass_lens}
   data-tone={focus ? prefs.focus_tone : undefined} data-edges={focus ? prefs.focus_edges : undefined}
   data-spacing={prefs.settings_density} data-corners={prefs.corner_style} style:--tempo="{tempo[prefs.animation_speed]}ms"
   style:--cut-violet={theme?.violet ?? 'var(--live)'} style:--cut-deep={theme?.deep ?? 'var(--live-deep)'}
@@ -1125,10 +1170,10 @@
           calm={calm || !prefs.fades} found={found==='dictation_activity'}/>
         <section class="style-picker" id="s-interface_style" class:found={found==='interface_style'}>
           <div class="row">
-            <div>Interface style<small>{!focus ? 'Switch to Focus for a quieter interface.' : editingFocus ? 'Quieter navigation and flatter controls.' : focusSummary}</small></div>
+            <div>Interface style<small>{dither ? 'Halftone textures and a dotted activity chart.' : !focus ? 'Original Sable controls and navigation.' : editingFocus ? 'Quieter navigation and flatter controls.' : focusSummary}</small></div>
             <div class="style-actions">
               <Segmented label="Interface style" value={prefs.interface_style}
-                options={options([['Sable','Sable'],['Focus','Focus']])}
+                options={options([['Sable','Sable'],['Dither','Dither'],['Focus','Focus']])}
                 onchange={v=>change({interface_style:v as Prefs['interface_style']})}/>
               {#if focus}
                 <button class="add" aria-expanded={editingFocus} aria-controls="focus-options" onclick={()=>editingFocus=!editingFocus}>
@@ -1137,7 +1182,10 @@
               {/if}
             </div>
           </div>
-          {#if focus}
+          {#if dither}
+            {@render slider('dither_strength','Dither intensity',percent(prefs.dither_strength),0,100,v=>v+'%',v=>change({dither_strength:v/100}),
+              prefs.increase_contrast?'Increased contrast hides background textures.':'Adjust the texture in Settings and on the desktop.',prefs.increase_contrast)}
+          {:else if focus}
             <div id="focus-options" hidden={!editingFocus}>
               <div class="row" id="s-focus_tone" class:found={found==='focus_tone'}>
                 <div>Surface tone<small>Adjust the base color without changing your accent.</small></div>
@@ -1149,6 +1197,28 @@
               {@render segmented('focus_icons','Settings icons',[['Color','Color'],['Accent','Accent'],['Outline','Outline']])}
               {@render toggle('Use Focus on the desktop','focus_desktop','Apply the tone and borders to the Dock, Notch, Search and menus.')}
             </div>
+          {/if}
+        </section>
+        <section class="signals">
+          {@render segmented('signal_mode','Status lights',[['Matrix','Matrix'],['Still','Still'],['Classic','Classic']],
+            prefs.signal_mode==='Classic'?'Original icons for voice, Search and agents.':prefs.signal_mode==='Still' || calm || !prefs.icon_micro_animations?'Static dot patterns for voice, Search and agents.':'Animated dots for voice, Search and agents.')}
+          {#if prefs.signal_mode!=='Classic'}
+            <details class="tuning">
+              <summary><Icon name="down" size={14}/>Customize status lights<span>{prefs.signal_color} · {percent(prefs.signal_glow)}% glow</span></summary>
+              {#key replay}
+                <div class="samples" aria-label="Status light examples" role="group">
+                  {#each examples as state}
+                    <div><SignalLight {state} size={34} preview/>{state}</div>
+                  {/each}
+                </div>
+              {/key}
+              {#if !calm && prefs.icon_micro_animations && prefs.signal_mode==='Matrix'}
+                <div class="replay"><button onclick={()=>replay++}><Icon name="undo" size={13}/>Replay animations</button></div>
+              {/if}
+              {@render segmented('signal_color','Light color',[['Spectrum','Spectrum'],['Accent','Accent'],['Pearl','Pearl']],'Spectrum assigns a color to each activity.')}
+              {@render slider('signal_glow','Light glow',percent(prefs.signal_glow),0,100,v=>v+'%',v=>change({signal_glow:v/100}),
+                prefs.increase_contrast?'Increased contrast turns off the glow.':'Adjust the light around each dot.',prefs.increase_contrast)}
+            </details>
           {/if}
         </section>
         <h2>Themes<span>{previewTheme && showPreview ? 'Previewing '+previewTheme.name+' · Click to apply' : prefs.surface_overrides ? 'Applying a theme pauses custom finishes' : 'Applies the accent and material to every surface'}</span></h2>
@@ -1171,6 +1241,8 @@
               onchange={setCharacter}/>
           </div>
           <div class="finish">
+            {@render slider('glass_lens','Lens depth',percent(prefs.glass_lens),0,100,v=>v+'%',v=>change({glass_lens:v/100}),
+              prefs.increase_contrast?'Increased contrast keeps glass edges plain.':'Shape the inner reflections on all glass surfaces.',opaque||prefs.increase_contrast)}
             {#each parts as [part, label, hint]}
               {@render slider(part, label, percent(prefs[part]), 0, 100, v => v + '%', v => change({ [part]: v / 100 }), hint)}
             {/each}

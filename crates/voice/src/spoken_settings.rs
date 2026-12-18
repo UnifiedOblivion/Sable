@@ -247,7 +247,9 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
     }
     let (key, options) = match name {
         "theme" | "settings theme" | "appearance" => ("settings_theme", "Light|Dark|System"),
-        "interface style" => ("interface_style", "Sable|Focus"),
+        "interface style" => ("interface_style", "Sable|Focus|Dither"),
+        "status indicators" | "status lights" => ("signal_mode", "Matrix|Still|Classic"),
+        "indicator color" | "indicator colour" => ("signal_color", "Spectrum|Accent|Pearl"),
         "animation speed" | "animations" => (
             "animation_speed",
             "Swift|Snappy|Brisk|Balanced|Gentle|Fluid|Relaxed",
@@ -407,6 +409,9 @@ fn only_known_settings_are_writable() {
         "Please change the control corners to subtle",
         "Set hover lift to 80%",
         "set the running indicator to luminous bar",
+        "set the interface style to dither",
+        "set status indicators to still",
+        "set indicator color to pearl",
         "turn the live transcript off",
     ] {
         let Some(Apply(patch, _)) = parse(words, &p) else {

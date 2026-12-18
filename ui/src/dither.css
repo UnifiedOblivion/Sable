@@ -1,0 +1,58 @@
+/* The status examples share the dark face of the desktop lights. */
+.window .signals .samples {
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:9px;
+  padding:10px 16px 14px;max-width:660px;margin:auto
+}
+.signals .samples>div {
+  display:flex;gap:10px;align-items:center;padding:7px 9px;
+  font-size:13px;letter-spacing:-.008em;font-weight:540;color:#f1f2f7;
+  border-radius:var(--c-lg);background:linear-gradient(175deg,#22232a,#101115 85%);
+  box-shadow:inset 0 1px #ffffff1c,inset 0 0 0 1px #ffffff0c,0 1px 2px #0003;
+}
+.focus .signals .samples>div {border:1px solid var(--border);box-shadow:none;background:var(--ground-light);color:var(--text)}
+.signals .replay {display:flex;justify-content:center;padding:0 16px 12px}
+.signals .replay button {display:flex;align-items:center;gap:6px;font-size:12px;padding:5px 8px;color:var(--text-2);border-radius:var(--c-sm)}
+.signals .replay button:hover {color:var(--text);background:var(--rail-row-hover)}
+.window .software h2,.window .actions [role=status] {display:flex;align-items:center;gap:7px}
+
+/* Keep texture outside of the reading path. The same dot pitch carries
+   through the navigation, chart and quiet end of the live preview. */
+.window.dither {
+  --screen-dots:radial-gradient(circle,var(--live) 1.05px,transparent 1.32px) 0 0 / 4px 4px;
+  --dot-ink:rgb(var(--live-rgb) / var(--dither-strength))
+}
+.dither nav .plate::after {
+  content:"";position:absolute;inset:1px;pointer-events:none;border-radius:inherit;
+  background:var(--screen-dots);mask:linear-gradient(100deg,transparent 49%,#000);
+  opacity:calc(.68 * var(--dither-strength))
+}
+.window.dither .activity .overview,.window.dither .empty {position:relative;isolation:isolate}
+.window.dither :is(.activity .overview,.empty)::before {
+  content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;border-radius:inherit;
+  background:var(--screen-dots);
+  mask:radial-gradient(ellipse 65% 25px at 20% calc(100% + 5px),black 23%,transparent 72%),
+       radial-gradient(ellipse 50% 24px at 105% calc(100% + 6px),black 10%,transparent 78%);
+  opacity:calc(.74 * var(--dither-strength))
+}
+.window.dither .activity .plot span {
+  background:linear-gradient(0deg,var(--dot-ink),var(--live-2)),var(--selection);
+  mask:radial-gradient(circle,#000 1.45px,rgba(0,0,0,calc(1 - var(--dither-strength))) 1.8px) bottom / 4px 4px;
+}
+.window.dither .activity .today .plot span {background:var(--live-2)}
+.window.dither:not(.contrast) .style-picker::after {
+  content:"";display:block;height:27px;margin-top:-5px;pointer-events:none;
+  background:linear-gradient(110deg,var(--live-2),var(--live) 66%,var(--live-pale));
+  opacity:var(--dither-strength);
+  mask:radial-gradient(circle,#000 1.22px,transparent 1.46px) bottom / 4px 4px,
+       radial-gradient(ellipse 47% 125% at 11% 118%,#000 20%,transparent 86%),
+       radial-gradient(ellipse 30% 122% at 68% 131%,#000 6%,transparent 76%),
+       radial-gradient(ellipse 35% 166% at 101% 133%,#000 12%,transparent 84%);
+  mask-composite:intersect,add,add;
+}
+.window.dither:not(.still) .style-picker::after {animation:develop calc(2 * var(--tempo)) var(--ease-out)}
+@keyframes develop {from {clip-path:inset(0 100% 0 0)}to {clip-path:inset(0)}}
+.window.dither .stage .sky::after {
+  content:"";position:absolute;inset:0;background:var(--screen-dots);pointer-events:none;
+  mask:linear-gradient(115deg,black,transparent 23%,transparent 84%,black);opacity:calc(.6 * var(--dither-strength))
+}
+.window.dither.contrast .activity .plot span {mask:none;background:var(--selection)}

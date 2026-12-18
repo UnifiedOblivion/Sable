@@ -1800,8 +1800,13 @@ pub fn host() -> AnyResult<()> {
                     {
                         emit(event)
                     }
-                    Hydrate
-                    | Memory { .. }
+                    Hydrate => {
+                        // Computed once per Settings window, never sent with preference updates.
+                        let frames = json!({"signal_frames":render::Signal::previews()});
+                        core.PostWebMessageAsJson(&HSTRING::from(frames.to_string()))?;
+                        emit(event)
+                    }
+                    Memory { .. }
                     | Answer { .. }
                     | Notebook { .. }
                     | Timer { .. }
@@ -1935,6 +1940,43 @@ mod tests {
         ] {
             assert!(patched(&p, bad).is_none())
         }
+    }
+    #[test]
+    fn indicator_and_dither_choices_survive_style_changes() {
+        let prefs = Preferences::default();
+        assert_eq!(prefs.dither(), 0.);
+        let dither = patched(
+            &prefs,
+            json!({
+                "interface_style":"Dither", "signal_color":"Pearl", "signal_mode":"Still",
+                "glass_lens":0.38, "dither_strength":0.72, "signal_glow":0.22
+            }),
+        )
+        .unwrap();
+        assert_eq!(dither.dither(), 0.72);
+        assert_eq!(Preferences::restore(&dither.merge(b"{}")), dither);
+        let high = patched(&dither, json!({"increase_contrast":true})).unwrap();
+        assert_eq!(high.dither(), 0.);
+        let focus = patched(&dither, json!({"interface_style":"Focus"})).unwrap();
+        assert_eq!(focus.dither(), 0.);
+        assert_eq!(
+            patched(&focus, json!({"interface_style":"Dither"})).unwrap(),
+            dither
+        );
+        assert!(patched(&dither, json!({"signal_mode":"unknown"})).is_none());
+        let clamped = patched(
+            &prefs,
+            json!({"signal_glow":5, "glass_lens":-1, "dither_strength":8}),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                clamped.signal_glow,
+                clamped.glass_lens,
+                clamped.dither_strength
+            ),
+            (1., 0., 1.)
+        );
     }
     #[test]
     fn focus_is_reversible_and_previews_match_desktop() {

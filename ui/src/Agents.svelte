@@ -4,6 +4,7 @@
   import Switch from './Switch.svelte'
   import Segmented from './Segmented.svelte'
   import { agentHosts, harnesses, send, type AgentTools, type Harness, type Host, type Prefs } from './shell'
+  import SignalLight from './SignalLight.svelte'
 
   let { prefs, tools, writable, found, onchange }: {
     prefs: Prefs; tools: AgentTools; writable: boolean; found: string
@@ -99,7 +100,12 @@
         <div class="row tool">
           <Optic name={session.harness} size={27}/>
           <div class="name"><b>{session.project || labels[session.harness]}</b><small>{labels[session.harness]}{session.host!==labels[session.harness]?' · '+session.host:''}</small></div>
-          <span class="status" data-state={session.state}>{session.state==='Waiting'?'Needs attention':session.state}</span>
+          <span class="status" data-state={session.state}>
+            {#if prefs.agent_attention_style!=='Quiet'}
+              <SignalLight state={session.state==='Working'?'Coding':session.state==='Completed'?'Done':'Attention'} active={session.state==='Working'}/>
+            {/if}
+            {session.state==='Waiting'?'Needs attention':session.state}
+          </span>
         </div>
       {/each}
     </section>
@@ -165,7 +171,7 @@
   small {display:block;font-size:12px}
   .name b {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .status {display:flex;gap:7px;align-items:center;font-size:12px;color:var(--text-2)}
-  .status::before {content:'';width:6px;height:6px;border-radius:50%;background:var(--live)}
+  .status:not(:has(:global(canvas)))::before {content:'';width:6px;height:6px;border-radius:50%;background:var(--live)}
   .status[data-state=Waiting]::before {background:#ecc176}
   .status[data-state=Error]::before {background:#f18a82}
   .status[data-state=Completed]::before {background:#78d9ae}

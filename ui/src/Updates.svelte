@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte'
+  import SignalLight from './SignalLight.svelte'
   import { send, type UpdateInfo } from './shell'
   let { update:u, writable }:{ update:UpdateInfo;writable:boolean }=$props()
   let confirming=$state(false)
@@ -15,7 +16,7 @@
 </script>
 <div class="software">
   <span class="app-icon"><Icon name="brand" size={50}/></span>
-  <div aria-live="polite"><h2>{status}</h2>
+  <div aria-live="polite"><h2>{#if u.busy || u.ready || u.error}<SignalLight state={u.busy?'Syncing':u.ready?'Done':'Attention'} active={u.busy}/>{/if}{status}</h2>
     <small>Sable {u.current} for Windows{when ? ' · Checked ' + when : ''}</small>
   </div>
   {#if !u.available}<button data-update="check" class="add" disabled={!writable || u.busy} onclick={()=>act('check')}><span class:busy={u.busy&&!u.available}><Icon name="updates" size={16}/></span>Check now</button>{/if}

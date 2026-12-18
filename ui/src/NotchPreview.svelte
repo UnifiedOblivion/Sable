@@ -7,6 +7,7 @@
    *  as a pill, or resting as a hairline. Width leads and height follows on each change of
    *  state, and the content of two states cross-fades while the shape travels. */
   import VoiceOrb from './VoiceOrb.svelte'
+  import SignalLight from './SignalLight.svelte'
   import VoiceControls from './VoiceControls.svelte'
   import VoiceStrip from './VoiceStrip.svelte'
   import Optic from './Optic.svelte'
@@ -113,6 +114,14 @@
   const orb = $derived(mood === 'Searching Web' ? 'searching' : mood === 'Thinking' ? 'thinking' : mood === 'Speaking' ? 'speaking' : 'listening')
 </script>
 
+{#snippet emblem(status:string,size=18)}
+  {@const quiet=status==='Waiting' && prefs.agent_attention_style==='Quiet'}
+  {#if prefs.signal_mode==='Classic'}
+    <Optic name={'Agent'+status} {size} active={live && !quiet}/>
+  {:else}
+    <SignalLight state={status==='Working'?'Coding':status==='Completed'?'Done':'Attention'} {size} active={live && !quiet} preview/>
+  {/if}
+{/snippet}
 <div class="native" data-attention={prefs.agent_attention_style} class:calm class:light={look.light} style="{look.style};width:{W}px;height:{H}px" role="group" aria-label="Notch preview, {mood}" onpointerleave={leave}>
   <Sheet d={outline} w={W} h={H} {look} box={[250 - w / 2, GAP * float, w, h]} lift={18 * (1 - float)}/>
   <svg viewBox="0 0 {W} {H}" aria-hidden="true"><path class="peek" class:on={peeking} d={outline}/></svg>
@@ -137,9 +146,9 @@
               {#if sky}<span class="weather"><Optic name={sky.sky} size={20} active={live && peeking}/>{temp}</span>{/if}
             </span>
           {/if}
-          {#if agentEars}<Optic name="AgentWaiting" active={live} size={20}/>{:else if ears}<Optic name="ears" size={20} active={live && peeking}/>{/if}
+          {#if agentEars}{@render emblem('Waiting',20)}{:else if ears}<Optic name="ears" size={20} active={live && peeking}/>{/if}
         </span>
-      {:else if agentEars}<Optic name="Claude" size={24}/><i class="camera"></i><Optic name="AgentWaiting" active={live} size={22}/>
+      {:else if agentEars}<Optic name="Claude" size={24}/><i class="camera"></i>{@render emblem('Waiting',22)}
       {:else if ears}<Icon name="film" size={19}/><i class="camera"></i><Optic name="ears" size={22} active={live && (over || hover)}/>{:else}<i class="grip" class:wide={peeking}></i>{/if}
     </button>
   </div>
@@ -154,7 +163,9 @@
       <div class="voice"><b>Recording</b><time>0:14</time><span>Screen capture <kbd>H.264 MP4</kbd></span></div>
     {:else}
     <span class="orb"><VoiceOrb tempo={prefs.avatar_tempo/100} size={52} state={phase === 'Active' ? orb : 'idle'} level={.78} light={look.light} animate={phase === 'Active' && animate}/></span>
-    <div class="voice"><b>{label}</b><time>0:18</time>
+    <div class="voice"><b>{#if phase==='Active'}
+      <SignalLight state={mood==='Searching Web'?'Searching':mood==='Speaking'?'Speaking':mood==='Listening'?'Listening':'Thinking'} size={18} active={live} preview/>
+    {/if}{mood==='Speaking'?'Sable speaking':label}</b><time>0:18</time>
       <Preview kind={visual} live={phase === 'Active' && animate} {calm} box="0 11 192 30"/>
     </div>
     {/if}
@@ -167,7 +178,7 @@
         <div class="headline"><Optic name="ask" size={24} active={live}/>Voice Ask</div>
         <div class="sources" class:pulse={live}>
           {#each ['GitHub','Context7'] as name}
-            <span><Optic {name} size={25}/>Reading {name}<Optic name="AgentWorking" size={17} active={live}/></span>
+            <span><Optic {name} size={25}/>Reading {name}{#if prefs.signal_mode==='Classic'}<Optic name="AgentWorking" size={17} active={live}/>{:else}<SignalLight state="Syncing" size={18} active={live} preview/>{/if}</span>
           {/each}
         </div>
         <div class="excerpt">Sable has two open PRs, one for the Notch rim and one for Dock spacing. For rounded Direct2D strokes, set both end caps to round in the stroke style.</div>
@@ -177,7 +188,7 @@
       <div class="transcript connector" data-attention={prefs.agent_attention_style}>
         <div class="headline waiting"><Optic name="Slack" size={39}/>
           <div>Confirm Write<small>Slack</small></div>
-          <strong><Optic name="AgentWaiting" size={23} active={live && prefs.agent_attention_style !== 'Quiet'}/>Awaiting approval</strong>
+          <strong>{@render emblem('Waiting',24)}Awaiting approval</strong>
         </div>
         <div class="excerpt"><b>Send message to #sable-releases</b>Sable release summary<br/>The dictation strip now separates live text from the final transcript. Screen Context stays off until you enable it.</div>
         <div class="meta">Only this message<span>Cancel</span><span class="approve"><Icon name="check" size={15}/>Approve</span></div>
@@ -212,16 +223,16 @@
             <div class="info">
               <div><b>{name}</b><span><Icon name="folder" size={12}/>{project}</span></div>
               {#if state === 'Working'}Editing live_stt.rs<i></i>
-              {:else}<div><Optic name={'Agent'+state} size={16} active={live}/><strong>{state}</strong>{state === 'Waiting' ? 'Run cargo test?' : 'in 1m 18s'}</div>{/if}
+              {:else}<div>{@render emblem(state)}<strong>{state==='Waiting'?'Needs approval':state}</strong>{state === 'Waiting' ? 'Run cargo test?' : 'in 1m 18s'}</div>{/if}
             </div>
             {#if state === 'Waiting'}<em>Deny</em><em class="yes">Approve</em>
-            {:else if state === 'Working'}<div class="timer"><b><Optic name="AgentWorking" active={live} size={16}/>Working</b>1m 22s</div>
+            {:else if state === 'Working'}<div class="timer"><b>{@render emblem(state)}Working</b>1m 22s</div>
             {:else}<em><Optic name="T3Code" size={18}/>Focus T3 Code</em>{/if}
           </div>
         {/each}
       {:else}<div class="paused">Monitoring is paused</div>{/if}
       <div class="summary">
-        {#if prefs.monitor_agents}<Optic name="AgentWaiting" size={16}/>1 waiting <Optic name="AgentWorking" active={live} size={16}/>1 working{/if}
+        {#if prefs.monitor_agents}{@render emblem('Waiting')}1 waiting {@render emblem('Working')}1 working{/if}
         <em><Icon name="plus" size={14}/>Dispatch</em>
       </div>
     {:else}
@@ -301,6 +312,7 @@
   .orb {flex:none;width:52px;height:52px;display:grid;place-items:center}
   .voice {flex:1;min-width:0;display:grid;grid-template-columns:1fr auto;align-items:center;font-size:13px;font-weight:600;line-height:20px;margin-top:-2px}
   .voice time {font:500 11.5px var(--face-mono);color:var(--ink-2)}
+  .voice b {display:flex;gap:5px;align-items:center}
   .voice :global(svg) {grid-column:1/-1;width:194px!important;height:30px!important;margin-top:-2px;overflow:visible}
   .ghost,.accept {flex:none;width:34px;height:34px;border-radius:var(--p34,10.2px);display:grid;place-items:center}
   .ghost {background:rgb(var(--ink-rgb) / .08);box-shadow:inset 0 0 0 1px rgb(var(--ink-rgb) / .07);margin-left:6px}
@@ -329,7 +341,7 @@
   .session .yes {color:var(--live);background:color-mix(in srgb,var(--live) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--live) 45%,transparent)}
   .summary em {margin-left:auto}
   .summary :global(.AgentWorking) {margin-left:20px}
-  .timer {display:grid;gap:3px;justify-items:end;font:11px var(--face-mono)}
+  .session .timer {display:grid;gap:3px;justify-items:end;font:11px var(--face-mono)}
   .timer b {color:var(--live);font:600 12px var(--face-ui)}
   .paused {height:150px;display:grid;place-items:center}
   .tabs > :global(svg) {margin-left:auto}

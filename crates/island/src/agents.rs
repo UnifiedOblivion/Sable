@@ -95,6 +95,31 @@ impl Island {
         })
     }
     pub(super) fn agent_emblem(&self, c: &Canvas, state: AgentStatus, x: f32, y: f32, w: f32) {
+        if self.signal.enabled {
+            // The tile takes the emblem's place about the same centre and
+            // moves only when the emblem would: on the agents' clock, which
+            // stops when no row is active. A quiet wait holds still, a
+            // finished row lands once, and an error does not move.
+            let t = self.agents.time * self.speed;
+            let time = match state {
+                AgentStatus::Waiting => self.attention_time(t),
+                AgentStatus::Working => self.signal_time(t),
+                AgentStatus::Completed => self.signal_time(self.agents.time).filter(|t| *t < 0.78),
+                AgentStatus::Error => None,
+            };
+            let size = w.max(18.);
+            let inset = (size - w) / 2.;
+            c.signal(
+                x - inset,
+                y - inset,
+                size,
+                Signal::agent(state),
+                time,
+                0.,
+                self.signal,
+            );
+            return;
+        }
         c.emblem(
             state,
             x,
@@ -144,6 +169,18 @@ impl Island {
                 c.clip(24., y, 56., ROW, || {
                     c.glow(48., y + 25., 32., 25., 0xffb647, 0.03);
                 });
+                if self.dither > 0. {
+                    // Dither style: a still amber ridge along the base of a
+                    // row that waits, where a working row runs its track.
+                    c.halftone(
+                        89.,
+                        y + 43.,
+                        226.,
+                        5.,
+                        if c.is_pale() { 0x87500b } else { 0xffb647 },
+                        self.dither.min(1.) * 0.55,
+                    );
+                }
             }
             c.brand(s.harness.into(), 44., y + 8., 34.);
             let name = s.harness.label();
@@ -163,7 +200,10 @@ impl Island {
             if state == AgentStatus::Working {
                 c.text(&s.detail, 89., y + 32., 237., 11.5, 0, DIM);
                 c.fill(89., y + 43., 226., 1.5, 0.75, WHITE, 0.10);
-                let t = if self.micro && !self.reduced {
+                let t = if self.micro
+                    && !self.reduced
+                    && (!self.signal.enabled || self.signal.animated)
+                {
                     (a.time * 0.55).fract()
                 } else {
                     0.36
@@ -197,14 +237,22 @@ impl Island {
                 continue;
             }
             let (label, color) = match state {
-                AgentStatus::Waiting => ("Waiting", if c.is_pale() { 0x87500b } else { 0xffc56b }),
+                // A request names what the row's two buttons answer.
+                AgentStatus::Waiting => (
+                    if s.request().is_some() {
+                        "Needs approval"
+                    } else {
+                        "Waiting"
+                    },
+                    if c.is_pale() { 0x87500b } else { 0xffc56b },
+                ),
                 AgentStatus::Completed => {
                     ("Completed", if c.is_pale() { 0x076449 } else { 0x64e2bb })
                 }
                 _ => ("Error", if c.is_pale() { 0x9c1b3a } else { 0xff839b }),
             };
             self.agent_emblem(c, state, 89., y + 26., 16.);
-            c.text(label, 111., y + 34., 78., 11.5, 1, color);
+            c.text(label, 111., y + 34., 100., 11.5, 1, color);
             let x = 119. + c.measure(label, 11.5, 1);
             let mut buf = [0; 40];
             let detail = if state == AgentStatus::Completed {
