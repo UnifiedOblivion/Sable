@@ -6,7 +6,9 @@
 
 **A native Windows 11 Dock, launcher and voice assistant.**
 
-[**Download sable.exe · Windows x64**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [Release notes](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
+[**Download EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
+
+Windows 11 x64 · [Release notes](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
 
 </div>
 
@@ -18,25 +20,32 @@ Press **Alt+Space** to find an app, a document, or even a phrase inside a saved 
 
 ## Small at rest
 
-The download is a single **5.65 MiB** executable. Rust and Direct2D draw the everyday desktop. Settings and the annotation editor start WebView2 when you open them and release it when you close them.
+Both downloads use the same **5.66 MiB** executable. Rust and Direct2D draw the everyday desktop. Settings and the annotation editor start WebView2 when you open them and release it when you close them.
 
-| Measured on one PC | Sable v0.2.0 |
+| Measured on one PC | Sable v0.2.1 |
 | --- | ---: |
-| Idle desktop after Settings closed | **32.0 MiB** working set · 64.3 MiB private commit |
+| Idle desktop after Settings closed | **32.2 MiB** working set · 61.3 MiB private commit |
 | Idle CPU over 20 seconds | No CPU ticks recorded |
 | Settled processes | **1** Sable · **0** WebView2 helpers |
-| Ranking 460 local entries | **0.0089 ms** at the 95th percentile |
-| Native file scan, 32,768 files | **22.6 ms** median · empty Sable index, Windows cache intact |
+| Ranking 460 local entries | **0.0095 ms** at the 95th percentile |
+| Native file scan, 32,768 files | **21.9 ms** median · empty Sable index, Windows cache intact |
 
 [How we measured it](docs/performance.md) · Windows 11 Pro, Ryzen 7 5800X. Results vary with hardware, apps, displays and workload. Capture, local speech models, file searches and Settings use additional resources.
 
-## First launch
+## Choose a download
 
-1. Download [sable.exe](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe), put it in a writable local folder and run it. The Microsoft Edge WebView2 Runtime is required for Settings and the editor.
+| Windows 11 x64 | Where your profile lives |
+| --- | --- |
+| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · 5.66 MiB | Run `sable.exe` directly. Settings, captures and history stay in `%LOCALAPPDATA%\Sable`. |
+| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) · 2.75 MiB | Extract the whole folder. Keep `sable.portable` beside `sable.exe`. The first launch creates a separate `Data` folder there. |
+
+1. Quit any other copy of Sable. Run your chosen EXE in a writable local folder outside drive D. Settings and the editor require Microsoft Edge WebView2.
 2. Press **Alt+Space**, then **Ctrl+,** to open Settings. Choose a display and tune the Dock. **Appearance** previews your changes.
 3. Open **Voice & Assistant** to choose local speech recognition or connect a cloud provider. The Dock, Search and capture tools work without an AI account.
 
-**Upgrading from v0.1.0?** Quit Sable and replace the old executable with this download. Keep your local settings folder. Starting with v0.2.0, go to **General & Updates → Check now** for future versions. You choose when to download and restart.
+**Moving a portable folder?** Quit Sable first. Keep the entire folder together and protect it like your documents. Provider keys stay in Windows Credential Manager. Portable copies on the same Windows account share their own credential entries, separate from the standard version. Encrypted memory is account-bound. Remove enabled agent hooks before moving and check app paths on the other PC.
+
+**Upgrading from v0.1.0?** Quit Sable and replace the old executable with this download. Keep your local settings folder. Starting with v0.2.0, go to **General & Updates → Check now** for future versions. You choose when to download and restart. Portable updates replace the executable and keep the marker and data folder.
 
 ## Speak, edit and follow up
 

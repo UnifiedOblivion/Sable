@@ -126,6 +126,44 @@ fn hook_cli_is_local_and_atomic() {
 }
 
 #[test]
+fn portable_hook_follows_the_binary_instead_of_the_working_directory() {
+    let parent = std::env::temp_dir();
+    let root = parent.join(unique().unwrap());
+    assert!(platform_win::files::allowed(&root));
+    fs::create_dir(&root).unwrap();
+    let folder = root.join("Sable Portable");
+    fs::create_dir(&folder).unwrap();
+    let exe = folder.join("sable.exe");
+    fs::copy(env!("CARGO_BIN_EXE_sable"), &exe).unwrap();
+    fs::write(folder.join("sable.portable"), b"").unwrap();
+    let mut hook = Command::new(exe)
+        .args(["--agent-hook", "codex"])
+        .current_dir(&root)
+        .env("LOCALAPPDATA", root.join("standard"))
+        .env("USERPROFILE", &root)
+        .env("CODEX_HOME", root.join("test-codex"))
+        .env_remove("SABLE_DISPATCH_ID")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    hook.stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"session_id":"88","hook_event_name":"Stop"}"#)
+        .unwrap();
+    assert!(hook.wait().unwrap().success());
+    assert!(!root.join("standard/Sable").exists());
+    assert!(!root.join("Data").exists());
+    let store = Store::at(folder.join("Data/agents")).unwrap();
+    assert_eq!(store.get("codex-88").unwrap().state, Status::Completed);
+    assert_eq!(
+        root.canonicalize().unwrap().parent(),
+        Some(parent.canonicalize().unwrap().as_path())
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn executable_uses_windows_gui_subsystem() {
     let bytes = fs::read(env!("CARGO_BIN_EXE_sable")).unwrap();
     assert_eq!(&bytes[0..2], b"MZ");

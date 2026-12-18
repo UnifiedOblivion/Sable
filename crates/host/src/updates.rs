@@ -638,6 +638,12 @@ mod tests {
         let data = example();
         let read = |v: &Value| parse(v.to_string().as_bytes(), "0.9.10");
         assert!(read(&data).unwrap().is_some());
+        let mut both = data.clone();
+        both["assets"].as_array_mut().unwrap().insert(
+            0,
+            json!({"name":"Sable-portable-x64.zip","state":"uploaded"}),
+        );
+        assert_eq!(read(&both), read(&data));
         assert_eq!(parse(data.to_string().as_bytes(), "0.10.0"), Ok(None));
         assert_eq!(parse(data.to_string().as_bytes(), "1.0.0"), Ok(None));
         for wrong in ["v0.10.1-rc1", "v0.010.1", "v1.0", "1.2.4/file", "1.0.3.5"] {

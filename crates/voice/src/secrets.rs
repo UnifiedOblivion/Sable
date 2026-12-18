@@ -1,6 +1,6 @@
 //! Direct Win32 Credential Manager storage for Sable's OpenRouter key.
 //!
-//! Secrets live strictly under Windows Credential Manager (`openrouter.Sable`).
+//! Secrets live in Windows Credential Manager. Portable installs use separate targets.
 //! No secret bytes are ever logged, Debug-printed, persisted to JSON, or sent to WebView2.
 
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,15 @@ impl Drop for SecretKey {
     }
 }
 
+fn scoped_target(target: &str, portable: bool) -> Vec<u16> {
+    // External targets are only read for explicit imports.
+    if portable && target.ends_with(".Sable") {
+        to_wide_null(&format!("{target}.Portable"))
+    } else {
+        to_wide_null(target)
+    }
+}
+
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -128,7 +137,7 @@ fn read_target(target: &str) -> Option<SecretKey> {
 }
 
 fn read_bound(target: &str, endpoint: Option<&str>) -> Option<SecretKey> {
-    let target_w = to_wide_null(target);
+    let target_w = scoped_target(target, platform_win::storage::portable());
     let mut ptr: *mut CREDENTIALW = std::ptr::null_mut();
     unsafe {
         if CredReadW(
@@ -176,7 +185,7 @@ fn read_bound(target: &str, endpoint: Option<&str>) -> Option<SecretKey> {
 }
 
 fn target_exists(target: &str) -> bool {
-    let target_w = to_wide_null(target);
+    let target_w = scoped_target(target, platform_win::storage::portable());
     let mut ptr: *mut CREDENTIALW = std::ptr::null_mut();
     unsafe {
         if CredReadW(
@@ -227,7 +236,7 @@ fn write_target_with_meta(
         zero_slice(&mut blob);
         return Err("API key exceeds Windows Credential Manager limit".into());
     }
-    let mut target_w = to_wide_null(target);
+    let mut target_w = scoped_target(target, platform_win::storage::portable());
     let mut user_w = to_wide_null(user);
     let mut comment_w = to_wide_null(comment);
     let cred = CREDENTIALW {
@@ -250,7 +259,7 @@ fn write_target_with_meta(
 }
 
 fn delete_target(target: &str) -> Result<(), String> {
-    let target_w = to_wide_null(target);
+    let target_w = scoped_target(target, platform_win::storage::portable());
     match unsafe {
         CredDeleteW(
             windows::core::PCWSTR(target_w.as_ptr()),
@@ -400,6 +409,22 @@ pub(crate) fn read_deepgram_key() -> Option<SecretKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_credentials_do_not_alias_standard_or_redirect_imports() {
+        for name in [
+            SABLE_TARGET,
+            ELEVEN,
+            SABLE_DEEPGRAM_TARGET,
+            "connector.x.Sable",
+        ] {
+            assert_ne!(scoped_target(name, true), scoped_target(name, false));
+            assert_eq!(scoped_target(name, false), to_wide_null(name));
+        }
+        for source in [VELLUM_TARGET, LEGACY_OBSIDIAN_TARGET] {
+            assert_eq!(scoped_target(source, true), to_wide_null(source));
+        }
+    }
 
     #[test]
     fn isolated_connector_token_is_bound_to_endpoint() {

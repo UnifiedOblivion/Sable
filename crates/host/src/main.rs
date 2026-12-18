@@ -1640,6 +1640,20 @@ fn run() -> AnyResult<()> {
         _ => {}
     }
     updates::wait_for_previous();
+    if std::env::args_os().nth(1).is_none() {
+        if let Err(err) = storage::check_profile() {
+            use windows::core::w;
+            unsafe {
+                let _ = MessageBoxW(
+                    None,
+                    w!("Sable couldn’t open its profile. Extract the full download to a writable local folder outside drive D. For portable use, keep sable.portable and Data beside sable.exe."),
+                    w!("Sable"),
+                    MB_ICONERROR | MB_OK,
+                );
+            }
+            return Err(err.into());
+        }
+    }
     let keys = Hotkey::register()?;
     println!(
         "Search shortcut {}. Conflicts {:?}",

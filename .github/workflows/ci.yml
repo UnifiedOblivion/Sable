@@ -85,10 +85,16 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release
 
-      - name: Prepare the verified updater asset for the release owner
+      - name: Package and verify Sable Portable
+        if: github.ref_type == 'tag'
+        run: ./scripts/package-portable.ps1
+
+      - name: Prepare both downloads for the release owner
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@v4
         with:
           name: sable-windows
-          path: C:/sable-build/target/release/sable.exe
+          path: |
+            C:/sable-build/target/release/sable.exe
+            C:/sable-build/target/release/Sable-portable-x64.zip
           if-no-files-found: error

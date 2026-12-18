@@ -53,8 +53,9 @@ Deterministic media frames for the avatar and dock can be regenerated without ho
 
 1. Bump the workspace version in `Cargo.toml` and refresh `Cargo.lock`. Run the checks above and follow the [benchmark procedure](docs/performance.md).
 2. Tag the verified commit with its matching stable version, for example `v0.2.0`. The Windows workflow checks the version and prepares a build artifact.
-3. Attach the tested x64 executable directly to the GitHub release as `sable.exe`. Compare the asset size and GitHub SHA-256 digest with the local file before publishing.
-4. Check the stable release after publication with `cargo test --locked -p sable --bin sable -- --ignored --exact updates::tests::verify_published_release --nocapture`. This downloads and verifies the file without executing it.
+3. In PowerShell 7.2 or newer, run `./scripts/package-portable.ps1` against the clean release build. It creates `target/release/Sable-portable-x64.zip` and verifies all four entries. Use a clean output directory for a new package.
+4. Attach the tested `sable.exe` and `Sable-portable-x64.zip` directly to the release. Compare the sizes and SHA-256 digests on GitHub with the local files before publishing.
+5. Check the stable release after publication with `cargo test --locked -p sable --bin sable -- --ignored --exact updates::tests::verify_published_release --nocapture`. This downloads and verifies the file without executing it.
 
 ## Engineering standards
 

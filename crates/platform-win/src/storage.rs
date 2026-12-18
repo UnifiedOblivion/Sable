@@ -9,9 +9,75 @@ pub fn data_dir_in(local_app_data: &Path) -> Option<PathBuf> {
 pub fn legacy_data_dir_in(local_app_data: &Path) -> Option<PathBuf> {
     Some(local_app_data.join("ObsidianShell")).filter(|p| crate::files::allowed(p))
 }
+// Choose once per process. The updater replaces only sable.exe, so the marker
+// survives a restart. Never redirect LOCALAPPDATA for apps launched by Sable.
+enum Profile {
+    Standard,
+    Portable(PathBuf),
+}
+
+impl Profile {
+    fn detect(exe: &Path) -> io::Result<Self> {
+        let folder = exe.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        if !crate::files::allowed(folder) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let marker = folder.join("sable.portable");
+        match fs::symlink_metadata(&marker) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::Standard),
+            Err(err) => return Err(err),
+            Ok(meta) if meta.is_file() && crate::files::local(&marker) => {}
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+        let data = folder.join("Data");
+        match fs::create_dir(&data) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+        if !crate::files::local(&data) || !data.is_dir() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(Self::Portable(data))
+    }
+
+    fn state(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Portable(dir) => fs::read(dir.join("state.json")).ok(),
+            Self::Standard => read_state_in(Path::new(&std::env::var_os("LOCALAPPDATA")?)),
+        }
+    }
+}
+
+fn profile() -> &'static io::Result<Profile> {
+    static PROFILE: std::sync::OnceLock<io::Result<Profile>> = std::sync::OnceLock::new();
+    PROFILE.get_or_init(|| std::env::current_exe().and_then(|exe| Profile::detect(&exe)))
+}
+
+pub fn portable() -> bool {
+    matches!(profile(), Ok(Profile::Portable(_)))
+}
+
+/// Detect an unwritable extraction before registering shortcuts or starting workers.
+pub fn check_profile() -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+
+    if let Profile::Portable(dir) = profile().as_ref().map_err(|err| err.kind())? {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+            .open(dir.join(format!(".write-check-{}", std::process::id())))?;
+    }
+    Ok(())
+}
+
 pub fn data_dir() -> Option<PathBuf> {
-    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    data_dir_in(&base)
+    match profile().as_ref().ok()? {
+        Profile::Portable(dir) => Some(dir.clone()),
+        Profile::Standard => data_dir_in(Path::new(&std::env::var_os("LOCALAPPDATA")?)),
+    }
 }
 
 /// Decompress one bounded raw DEFLATE entry from a verified ZIP archive.
@@ -41,8 +107,7 @@ pub fn read_state_in(local_app_data: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 pub fn read_state() -> Option<Vec<u8>> {
-    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    read_state_in(&base)
+    profile().as_ref().ok()?.state()
 }
 pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
@@ -440,6 +505,34 @@ fn dock_items_are_validated() {
     assert_eq!(pins.0.len(), MAX_PINS);
     assert_eq!(pins.0[MAX_PINS - 1].id, (MAX_PINS - 1).to_string());
 }
+#[test]
+fn portable_marker_is_exe_relative_and_data_errors_never_select_standard() {
+    let root = std::env::temp_dir().join(crate::agents::unique().unwrap());
+    assert!(crate::files::allowed(&root));
+    fs::create_dir(&root).unwrap();
+    let exe = root.join("sable.exe");
+    assert!(matches!(Profile::detect(&exe), Ok(Profile::Standard)));
+    let marker = root.join("sable.portable");
+    fs::write(&marker, b"").unwrap();
+    let data = root.join("Data");
+    fs::write(&data, b"occupied").unwrap();
+    assert!(Profile::detect(&exe).is_err());
+    fs::remove_file(&data).unwrap();
+    let profile = Profile::detect(&exe).unwrap();
+    assert!(matches!(&profile, Profile::Portable(path) if path == &data));
+    assert!(profile.state().is_none());
+    let state = data.join("state.json");
+    save(&state, b"portable settings").unwrap();
+    assert_eq!(
+        Profile::detect(&exe).unwrap().state().unwrap(),
+        b"portable settings"
+    );
+    fs::remove_file(state).unwrap();
+    fs::remove_file(marker).unwrap();
+    fs::remove_dir(data).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+
 #[test]
 fn sable_data_dir_and_legacy_fallback() {
     assert!(data_dir_in(Path::new(r"D:\Users\me\AppData\Local")).is_none());
