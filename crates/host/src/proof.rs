@@ -27,6 +27,35 @@ fn gpu_frame(app: &App, hwnd: HWND, gpu: &Gpu, i: usize) -> Result<()> {
 }
 fn idle(app: &mut App, probe: Option<HWND>, retained: Option<&Gpu>) -> AnyResult<Value> {
     let untrimmed = Stats::read()?;
+    let live = app.bar.icons.is_some();
+    if live {
+        // Unlike the desktop loop, the proof does not normally advance frames
+        // between actions. Let pending fades finish before the idle policy runs.
+        // Fail an unsettled sample rather than timing a frozen animation.
+        for _ in 0..180 {
+            app.tick(1. / 60.)?;
+            pump();
+            if !app.moving() {
+                break;
+            }
+        }
+        if app.moving() {
+            return Err(format!(
+                "Idle sample still animating: search {}, menu {}, displays {:?}",
+                app.search.motion,
+                app.menu.motion,
+                app.screens
+                    .iter()
+                    .map(|s| (
+                        s.edges.moving,
+                        s.dock.as_ref().is_some_and(|d| d.0.motion),
+                        s.notch.as_ref().is_some_and(|n| n.0.motion)
+                    ))
+                    .collect::<Vec<_>>()
+            )
+            .into());
+        }
+    }
     app.trim_idle();
     if let Some(h) = probe {
         if let Some(device) = retained {
@@ -45,7 +74,6 @@ fn idle(app: &mut App, probe: Option<HWND>, retained: Option<&Gpu>) -> AnyResult
     app.rest(1)?;
     pump();
     // Give shell extension workers time to finish teardown before sampling idle CPU.
-    let live = app.bar.icons.is_some();
     if live {
         let deadline = now() + 3.;
         while now() < deadline {

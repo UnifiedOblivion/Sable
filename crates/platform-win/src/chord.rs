@@ -45,7 +45,7 @@ const PHYS_RALT: u8 = 1 << 5;
 const PHYS_LSHIFT: u8 = 1 << 6;
 const PHYS_RSHIFT: u8 = 1 << 7;
 
-const MAX_BINDINGS: usize = 9;
+const MAX_BINDINGS: usize = HotkeyAction::ALL.len();
 const MAX_SWALLOWED: usize = 8;
 
 #[inline]

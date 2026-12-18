@@ -1,0 +1,747 @@
+//! GitHub stable releases. The settings page can request actions but can
+//! never choose the download URL, hash, local path or executable arguments.
+use super::{native, App};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::mpsc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use windows::{
+    core::{w, HSTRING, PCWSTR},
+    Win32::{
+        Foundation::{CloseHandle, LPARAM, WAIT_OBJECT_0, WPARAM},
+        Networking::WinHttp::*,
+        Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE},
+        Storage::FileSystem::MoveFileW,
+        System::Threading::{
+            GetCurrentThreadId, OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        },
+        UI::WindowsAndMessaging::{PostQuitMessage, PostThreadMessageW},
+    },
+};
+
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const REPO: &str = "UnifiedOblivion/Sable";
+const LIMIT: usize = 64 * 1024 * 1024;
+const PARENT: &str = "SABLE_RESTART_PARENT";
+type Outcome<T> = Result<T, &'static str>;
+const NETWORK: &str = "Can’t reach GitHub. Check your connection and try again.";
+const INVALID: &str = "GitHub didn’t provide a verifiable sable.exe for this release.";
+const MISMATCH: &str = "The download didn’t match the release. Your current version is unchanged.";
+
+#[derive(Clone, Debug, PartialEq)]
+struct Release {
+    tag: String,
+    notes: String,
+    size: usize,
+    digest: String,
+}
+
+fn version(tag: &str) -> Option<[u32; 3]> {
+    let mut parts = tag.strip_prefix('v').unwrap_or(tag).split('.');
+    let mut result = [0; 3];
+    for v in &mut result {
+        let part = parts.next()?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) || part.len() > 1 && part.starts_with('0') {
+            return None;
+        }
+        *v = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(result)
+}
+fn parse(body: &[u8], current: &str) -> Outcome<Option<Release>> {
+    let data: Value = serde_json::from_slice(body).map_err(|_| INVALID)?;
+    if data["draft"] != false || data["prerelease"] != false {
+        return Err(INVALID);
+    }
+    let tag = data["tag_name"].as_str().ok_or(INVALID)?;
+    if version(tag).ok_or(INVALID)? <= version(current).ok_or(INVALID)? {
+        return Ok(None);
+    }
+    let mut files = data["assets"]
+        .as_array()
+        .ok_or(INVALID)?
+        .iter()
+        .filter(|a| a["name"] == "sable.exe");
+    let asset = files.next().ok_or(INVALID)?;
+    if files.next().is_some()
+        || asset["state"] != "uploaded"
+        || asset["browser_download_url"]
+            != format!("https://github.com/{REPO}/releases/download/{tag}/sable.exe")
+    {
+        return Err(INVALID);
+    }
+    let size = asset["size"]
+        .as_u64()
+        .filter(|x| (512..=LIMIT as u64).contains(x))
+        .ok_or(INVALID)? as usize;
+    let digest = asset["digest"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or(INVALID)?;
+    let notes = data["body"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(3200)
+        .collect();
+    Ok(Some(Release {
+        tag: tag.to_owned(),
+        notes,
+        size,
+        digest: digest.to_ascii_lowercase(),
+    }))
+}
+
+fn digest(data: &[u8]) -> Outcome<String> {
+    let mut out = [0u8; 32];
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out) }
+        .ok()
+        .map_err(|_| MISMATCH)?;
+    Ok(out.iter().map(|x| format!("{x:02x}")).collect())
+}
+fn verify(release: &Release, data: &[u8]) -> Outcome<()> {
+    if data.len() != release.size || !data.starts_with(b"MZ") || digest(data)? != release.digest {
+        return Err(MISMATCH);
+    }
+    let pe = u32::from_le_bytes(data.get(60..64).ok_or(MISMATCH)?.try_into().unwrap()) as usize;
+    let header = data.get(pe..).and_then(|s| s.get(..26)).ok_or(MISMATCH)?;
+    let machine = u16::from_le_bytes([header[4], header[5]]);
+    if &header[..4] != b"PE\0\0"
+        || machine
+            != if cfg!(target_arch = "aarch64") {
+                0xaa64
+            } else {
+                0x8664
+            }
+        || header[22] & 2 == 0
+        || header[23] & 0x20 != 0
+        || header[24..26] != [0x0b, 0x02]
+    {
+        return Err("This update doesn’t match your Windows architecture.");
+    }
+    Ok(())
+}
+
+struct Internet(*mut std::ffi::c_void);
+impl Internet {
+    fn new(h: *mut std::ffi::c_void) -> Outcome<Self> {
+        if h.is_null() {
+            Err(NETWORK)
+        } else {
+            Ok(Self(h))
+        }
+    }
+}
+impl Drop for Internet {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = WinHttpCloseHandle(self.0);
+        }
+    }
+}
+fn get(host: &str, path: &str, limit: usize, progress: impl Fn(usize)) -> Outcome<Vec<u8>> {
+    unsafe {
+        let session = Internet::new(WinHttpOpen(
+            w!("Sable-Windows-Updater"),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        ))?;
+        WinHttpSetTimeouts(session.0, 6000, 6000, 10000, 20000).map_err(|_| NETWORK)?;
+        let conn = Internet::new(WinHttpConnect(session.0, &HSTRING::from(host), 443, 0))?;
+        let req = Internet::new(WinHttpOpenRequest(
+            conn.0,
+            w!("GET"),
+            &HSTRING::from(path),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH,
+        ))?;
+        // GitHub redirects assets to its CDN. Never permit an HTTPS downgrade.
+        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        WinHttpSetOption(
+            Some(req.0),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&policy.to_ne_bytes()),
+        )
+        .map_err(|_| NETWORK)?;
+        WinHttpSendRequest(req.0, None, None, 0, 0, 0).map_err(|_| NETWORK)?;
+        WinHttpReceiveResponse(req.0, std::ptr::null_mut()).map_err(|_| NETWORK)?;
+        let mut status = 0u32;
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&raw mut status).cast()),
+            &mut 4,
+            std::ptr::null_mut(),
+        )
+        .map_err(|_| NETWORK)?;
+        match status {
+            200 => {}
+            403 | 429 => return Err("GitHub has paused requests. Try again later."),
+            404 if host == "api.github.com" => {
+                return Err("GitHub has no accessible stable release. Check again later.")
+            }
+            404 => return Err("The release is unavailable. Check for updates again."),
+            _ => return Err(NETWORK),
+        }
+        let mut data = Vec::new();
+        let mut buf = [0u8; 32768];
+        loop {
+            let mut n = 0;
+            WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n)
+                .map_err(|_| NETWORK)?;
+            if n == 0 {
+                return Ok(data);
+            }
+            if data.len() + n as usize > limit {
+                return Err(MISMATCH);
+            }
+            data.extend_from_slice(&buf[..n as usize]);
+            progress(data.len());
+        }
+    }
+}
+fn latest(current: &str) -> Outcome<Option<Release>> {
+    parse(
+        &get(
+            "api.github.com",
+            &format!("/repos/{REPO}/releases/latest"),
+            1024 * 1024,
+            |_| {},
+        )?,
+        current,
+    )
+}
+fn download(release: &Release, progress: impl Fn(usize)) -> Outcome<Vec<u8>> {
+    let data = get(
+        "github.com",
+        &format!("/{REPO}/releases/download/{}/sable.exe", release.tag),
+        release.size,
+        progress,
+    )?;
+    verify(release, &data)?;
+    Ok(data)
+}
+
+fn move_unused(from: &Path, to: &Path) -> io::Result<()> {
+    unsafe {
+        MoveFileW(
+            &HSTRING::from(from.as_os_str()),
+            &HSTRING::from(to.as_os_str()),
+        )
+    }
+    .map_err(io::Error::other)
+}
+fn stage(exe: &Path, release: &Release, data: &[u8]) -> Outcome<PathBuf> {
+    use std::os::windows::fs::OpenOptionsExt;
+    if !platform_win::files::local(exe) {
+        return Err("Move Sable to a writable local folder first.");
+    }
+    verify(release, data)?;
+    let pending = exe.with_extension(format!("{}.pending", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&pending)
+        .map_err(|_| "Can’t write beside Sable. Move it to a writable folder and try again.")?;
+    let result = file.write_all(data).and_then(|_| file.sync_all());
+    drop(file);
+    if result.is_err() {
+        let _ = fs::remove_file(&pending);
+        return Err("Unable to save the update. Check available disk space.");
+    }
+    Ok(pending)
+}
+fn swap(exe: &Path, pending: &Path, launch: impl FnOnce(&Path) -> io::Result<()>) -> Outcome<()> {
+    let backup = exe.with_extension(format!("previous-{CURRENT}-{}.exe", std::process::id()));
+    move_unused(exe, &backup).map_err(|_| {
+        "Windows couldn’t move the running app. Close any other copies and try again."
+    })?;
+    let recovery = "Windows could not restore Sable. Open the previous version beside sable.exe.";
+    if move_unused(pending, exe).is_err() {
+        move_unused(&backup, exe).map_err(|_| recovery)?;
+        return Err("Windows blocked the update. Your version was restored.");
+    }
+    if launch(exe).is_err() {
+        move_unused(exe, pending)
+            .and_then(|_| move_unused(&backup, exe))
+            .map_err(|_| recovery)?;
+        return Err("Couldn’t start the update. Your version was restored.");
+    }
+    Ok(())
+}
+// Check the actual file at the final path, holding it read-only through
+// CreateProcess. Reject reparse points or any writer between staging and launch.
+fn launch_verified(
+    exe: &Path,
+    release: &Release,
+    spawn: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::{io::Read, os::windows::fs::OpenOptionsExt};
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(exe)?;
+    if !platform_win::files::local(exe) || file.metadata()?.len() != release.size as u64 {
+        return Err(io::Error::other(MISMATCH));
+    }
+    let mut bytes = Vec::with_capacity(release.size);
+    (&file)
+        .take(release.size as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    verify(release, &bytes).map_err(io::Error::other)?;
+    spawn(exe)
+}
+fn install(release: &Release, data: &[u8]) -> Outcome<()> {
+    let exe = std::env::current_exe().map_err(|_| "Unable to find Sable.")?;
+    let pending = stage(&exe, release, data)?;
+    let result = swap(&exe, &pending, |path| {
+        launch_verified(path, release, |verified| {
+            Command::new(verified)
+                .env(PARENT, std::process::id().to_string())
+                .spawn()
+                .map(|_| ())
+        })
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(pending);
+    }
+    result
+}
+/// Wait before registering shortcuts, so the old shell can release them.
+pub fn wait_for_previous() {
+    let Some(pid) = std::env::var(PARENT)
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+    else {
+        return;
+    };
+    std::env::remove_var(PARENT);
+    unsafe {
+        if let Ok(parent) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let done = WaitForSingleObject(parent, 15000) == WAIT_OBJECT_0;
+            let _ = CloseHandle(parent);
+            if !done {
+                eprintln!("Previous Sable session is still closing");
+            }
+        }
+    }
+}
+
+enum Event {
+    Latest(Outcome<Option<Release>>),
+    Progress(usize),
+    Downloaded(Outcome<Vec<u8>>),
+}
+#[derive(Default)]
+pub struct Updates {
+    rx: Option<mpsc::Receiver<Event>>,
+    checked: Option<Instant>,
+    attempted: Option<Instant>,
+    announced: Option<String>,
+    manual: bool,
+    at: Option<u64>,
+    release: Option<Release>,
+    bytes: Option<Vec<u8>>,
+    error: Option<&'static str>,
+    progress: usize,
+}
+impl Updates {
+    pub fn state(&self) -> Value {
+        json!({"current":CURRENT,"checked":self.at,"busy":self.rx.is_some(),"error":self.error,
+            "available":self.release.as_ref().map(|r|json!({"tag":r.tag,"size":r.size,"notes":r.notes})),
+            "ready":self.bytes.is_some(),"progress":self.progress})
+    }
+    fn scheduled(&self) -> bool {
+        // A failed background check can retry at the next hourly opportunity.
+        // Opening Settings or pressing Check now can retry sooner.
+        self.attempted
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(3600))
+            && self
+                .checked
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(43200))
+    }
+    fn failed(&mut self, message: &'static str) {
+        // A login-time network failure should not inhibit a retry when the
+        // user opens Settings. Never describe a failed check as current.
+        if self.release.is_none() {
+            self.at = None;
+            self.checked = None;
+        }
+        self.error = self.manual.then_some(message);
+    }
+    fn start(&mut self, fetch: bool, manual: bool) {
+        if self.rx.is_some()
+            || self.bytes.is_some()
+            || !manual
+                && self
+                    .checked
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(43200))
+        {
+            return;
+        }
+        let release = if fetch {
+            let Some(release) = self.release.clone() else {
+                return;
+            };
+            Some(release)
+        } else {
+            self.release = None;
+            None
+        };
+        self.manual = manual;
+        self.attempted = Some(Instant::now());
+        self.error = None;
+        self.progress = 0;
+        let (tx, rx) = mpsc::channel();
+        let id = unsafe { GetCurrentThreadId() };
+        let notify = move |e| {
+            if tx.send(e).is_ok() {
+                unsafe {
+                    let _ = PostThreadMessageW(id, native::UPDATE_READY, WPARAM(0), LPARAM(0));
+                }
+            }
+        };
+        match std::thread::Builder::new()
+            .name("sable-update".into())
+            .spawn(move || {
+                if let Some(r) = release {
+                    let last = std::cell::Cell::new(0);
+                    let payload = download(&r, |n| {
+                        let percent = n * 100 / r.size;
+                        if percent >= last.get() + 2 {
+                            last.set(percent);
+                            notify(Event::Progress(percent));
+                        }
+                    });
+                    notify(Event::Downloaded(payload));
+                } else {
+                    notify(Event::Latest(latest(CURRENT)));
+                }
+            }) {
+            Ok(_) => self.rx = Some(rx),
+            Err(_) => self.failed("Couldn’t start the update check."),
+        }
+    }
+}
+
+impl App {
+    pub fn scheduled_updates(&mut self) {
+        if self.updates.scheduled() && !self.voice_engine.is_active() && !self.recorder.is_active()
+        {
+            self.automatic_updates();
+        }
+    }
+    pub fn automatic_updates(&mut self) {
+        if self.bar.writable && self.bar.prefs.check_updates && !cfg!(test) {
+            self.updates.start(false, false);
+        }
+    }
+    pub fn update_action(&mut self, action: &str) {
+        if !self.bar.writable || self.updates.rx.is_some() {
+            return;
+        }
+        match action {
+            "notes" => {
+                if let Some(r) = &self.updates.release {
+                    let link = format!("https://github.com/{REPO}/releases/tag/{}", r.tag);
+                    if !native::launch(&link, "") {
+                        self.updates.error = Some("Windows couldn’t open the release page.")
+                    }
+                }
+            }
+            "check" => self.updates.start(false, true),
+            "download" => self.updates.start(true, true),
+            "discard" => {
+                self.updates.bytes = None;
+                self.updates.progress = 0;
+                self.updates.error = None;
+            }
+            "install" => {
+                let u = &mut self.updates;
+                let (Some(r), Some(bytes)) = (&u.release, &u.bytes) else {
+                    return;
+                };
+                if self.voice_engine.is_active()
+                    || self.recorder.is_active()
+                    || self.editor.visible()
+                    || capture::overlay::is_open()
+                    || self.edit_review.is_some()
+                    || self.write_reply.is_some()
+                {
+                    u.error = Some(
+                        "Finish recording or editing and close any capture before restarting.",
+                    );
+                } else {
+                    match install(r, bytes) {
+                        Ok(()) => unsafe { PostQuitMessage(0) },
+                        Err(e) => u.error = Some(e),
+                    }
+                }
+            }
+            _ => return,
+        }
+        self.ui.dirty = true;
+    }
+    pub fn update_ready(&mut self) {
+        let u = &mut self.updates;
+        while let Some(rx) = &u.rx {
+            match rx.try_recv() {
+                Ok(Event::Progress(n)) => {
+                    u.progress = n;
+                    self.ui.send(json!({"update":u.state()}));
+                    continue;
+                }
+                Ok(Event::Latest(Ok(release))) => {
+                    u.checked = Some(Instant::now());
+                    u.release = release;
+                    u.at = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_secs());
+                    if let Some(r) = &u.release {
+                        if !self.ui.visible()
+                            && !self.voice_engine.is_active()
+                            && u.announced.as_ref() != Some(&r.tag)
+                        {
+                            u.announced = Some(r.tag.clone());
+                            let message = format!("Sable {} available in Settings", r.tag);
+                            self.notice(message);
+                        }
+                    }
+                }
+                Ok(Event::Downloaded(Ok(bytes))) => {
+                    u.bytes = Some(bytes);
+                    u.progress = 100;
+                }
+                Ok(Event::Latest(Err(e)) | Event::Downloaded(Err(e))) => u.failed(e),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => u.failed(NETWORK),
+            }
+            self.updates.rx = None;
+            self.ui.dirty = true;
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Real Windows process handoff in a disposable folder. Only copies
+    /// of this test program run, never the user's shell or a network asset.
+    #[test]
+    #[ignore = "Windows process restart smoke test"]
+    fn running_binary_can_be_replaced() {
+        const NAME: &str = "updates::tests::running_binary_can_be_replaced";
+        const STEP: &str = "SABLE_TEST_UPDATE_STEP";
+        let exe = std::env::current_exe().unwrap();
+        let child = |path: &Path, next: &str| {
+            let mut cmd = Command::new(path);
+            cmd.args(["--ignored", "--exact", NAME]).env(STEP, next);
+            cmd
+        };
+        if let Ok(step) = std::env::var(STEP) {
+            if step == "new" {
+                wait_for_previous();
+                fs::write(exe.with_extension("ok"), b"started").unwrap();
+                return;
+            }
+            assert_eq!(step, "old");
+            let data = fs::read(&exe).unwrap();
+            let release = Release {
+                tag: "v1.0.0".into(),
+                notes: String::new(),
+                size: data.len(),
+                digest: digest(&data).unwrap(),
+            };
+            let pending = stage(&exe, &release, &data).unwrap();
+            swap(&exe, &pending, |path| {
+                launch_verified(path, &release, |app| {
+                    child(app, "new")
+                        .env(PARENT, std::process::id().to_string())
+                        .spawn()
+                        .map(|_| ())
+                })
+            })
+            .unwrap();
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "sable-handoff-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(platform_win::files::allowed(&dir));
+        fs::create_dir(&dir).unwrap();
+        let tmp = dir.join("sable.exe");
+        fs::copy(&exe, &tmp).unwrap();
+        let mut process = child(&tmp, "old")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let previous = tmp.with_extension(format!("previous-{CURRENT}-{}.exe", process.id()));
+        let stdout = process.stdout.take().unwrap();
+        assert!(process.wait().unwrap().success());
+        std::io::copy(&mut std::io::BufReader::new(stdout), &mut std::io::sink()).unwrap();
+        assert_eq!(fs::read(tmp.with_extension("ok")).unwrap(), b"started");
+        fs::remove_file(tmp.with_extension("ok")).unwrap();
+        fs::remove_file(previous).unwrap();
+        fs::remove_file(tmp).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn automatic_failure_allows_retry_and_manual_failures_are_visible() {
+        let mut updates = Updates {
+            at: Some(1),
+            checked: Some(Instant::now()),
+            ..Updates::default()
+        };
+        assert!(!updates.scheduled());
+        updates.checked = Some(Instant::now() - Duration::from_secs(43_210));
+        assert!(updates.scheduled());
+        updates.failed(NETWORK);
+        assert!(updates.error.is_none() && updates.checked.is_none() && updates.at.is_none());
+        updates.attempted = Some(Instant::now());
+        assert!(!updates.scheduled());
+        updates.attempted = Some(Instant::now() - Duration::from_secs(3610));
+        assert!(updates.scheduled());
+        updates.manual = true;
+        updates.failed(NETWORK);
+        assert_eq!(updates.error, Some(NETWORK));
+    }
+    fn example() -> Value {
+        json!({"tag_name":"v0.10.0","prerelease":false,"draft":false,"assets":[{
+            "state":"uploaded","size":900,"name":"sable.exe","digest":format!("sha256:{}","c".repeat(64)),
+            "browser_download_url":"https://github.com/UnifiedOblivion/Sable/releases/download/v0.10.0/sable.exe"
+        }]})
+    }
+    #[test]
+    fn releases_are_stable_new_and_pinned() {
+        let data = example();
+        let read = |v: &Value| parse(v.to_string().as_bytes(), "0.9.10");
+        assert!(read(&data).unwrap().is_some());
+        assert_eq!(parse(data.to_string().as_bytes(), "0.10.0"), Ok(None));
+        assert_eq!(parse(data.to_string().as_bytes(), "1.0.0"), Ok(None));
+        for wrong in ["v0.10.1-rc1", "v0.010.1", "v1.0", "1.2.4/file", "1.0.3.5"] {
+            assert!(version(wrong).is_none());
+        }
+        for key in ["draft", "prerelease"] {
+            let mut d = data.clone();
+            d[key] = true.into();
+            assert!(read(&d).is_err());
+        }
+        for (key, value) in [
+            (
+                "browser_download_url",
+                json!("https://other.invalid/sable.exe"),
+            ),
+            ("digest", Value::Null),
+            ("size", json!(LIMIT + 1)),
+            ("name", json!("other.exe")),
+        ] {
+            let mut d = data.clone();
+            d["assets"][0][key] = value;
+            assert!(read(&d).is_err());
+        }
+        let mut d = data.clone();
+        d["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(data["assets"][0].clone());
+        assert!(read(&d).is_err());
+    }
+    #[test]
+    fn verifies_bytes_and_reverts_on_launch_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "sable-update-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(platform_win::files::allowed(&dir));
+        fs::create_dir(&dir).unwrap();
+        let exe = dir.join("sable.exe");
+        fs::write(&exe, b"previous").unwrap();
+        let mut bytes = vec![0u8; 900];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[60] = 80;
+        bytes[80..84].copy_from_slice(b"PE\0\0");
+        bytes[84..86].copy_from_slice(if cfg!(target_arch = "aarch64") {
+            &[0x64, 0xaa]
+        } else {
+            &[0x64, 0x86]
+        });
+        bytes[102] = 2;
+        bytes[104] = 11;
+        bytes[105] = 2;
+        let mut r = parse(example().to_string().as_bytes(), "0.1.0")
+            .unwrap()
+            .unwrap();
+        r.digest = digest(&bytes).unwrap();
+        assert_eq!(
+            digest(b"abc").unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        bytes[700] = 1;
+        assert_eq!(stage(&exe, &r, &bytes), Err(MISMATCH));
+        bytes[700] = 0;
+        let pending = stage(&exe, &r, &bytes).unwrap();
+        assert!(stage(&exe, &r, &bytes).is_err());
+        assert!(swap(&exe, &pending, |_| Err(io::Error::other(
+            "simulated failure"
+        )))
+        .is_err());
+        assert_eq!(fs::read(&exe).unwrap(), b"previous");
+        bytes[700] = 1;
+        fs::write(&pending, &bytes).unwrap();
+        assert!(swap(&exe, &pending, |path| launch_verified(
+            path,
+            &r,
+            |_| panic!("modified file launched")
+        ))
+        .is_err());
+        assert_eq!(fs::read(&exe).unwrap(), b"previous");
+        bytes[700] = 0;
+        fs::write(&pending, &bytes).unwrap();
+        swap(&exe, &pending, |path| {
+            launch_verified(path, &r, |installed| {
+                assert_eq!(fs::read(installed).unwrap(), bytes);
+                assert!(fs::OpenOptions::new().write(true).open(installed).is_err());
+                Ok(())
+            })
+        })
+        .unwrap();
+        let previous = exe.with_extension(format!("previous-{CURRENT}-{}.exe", std::process::id()));
+        assert_eq!(fs::read(&previous).unwrap(), b"previous");
+        fs::remove_file(previous).unwrap();
+        fs::remove_file(exe).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    #[ignore = "Read-only check against the public Sable release. Never writes or executes the downloaded file."]
+    fn verify_published_release() {
+        let release = latest("0.0.0").unwrap().expect("published stable release");
+        let bytes = download(&release, |_| {}).unwrap();
+        println!("Verified {} ({} bytes)", release.tag, bytes.len());
+    }
+}

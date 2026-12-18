@@ -94,22 +94,6 @@ impl Island {
                     || !self.playing)
         })
     }
-    pub(super) fn compact_tabs(&self) -> bool {
-        self.tab == 0 && !self.engine_label.is_empty()
-    }
-    pub(super) fn tabs(&self) -> [(&'static str, Glyph, f32, f32); 4] {
-        let mut tabs = TABS;
-        if self.compact_tabs() {
-            for (tab, (x, w)) in
-                tabs.iter_mut()
-                    .zip([(43., 45.), (90., 51.), (143., 80.), (225., 65.)])
-            {
-                tab.2 = x;
-                tab.3 = w;
-            }
-        }
-        tabs
-    }
     pub(super) fn agent_emblem(&self, c: &Canvas, state: AgentStatus, x: f32, y: f32, w: f32) {
         c.emblem(
             state,

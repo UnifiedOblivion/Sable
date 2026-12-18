@@ -45,7 +45,7 @@
           type="button"
           tabindex="-1"
           class:on={Math.abs(value - t.at) < step / 2}
-          style:left="calc(7px + ({(t.at - min) / (max - min)}) * (100% - 14px))"
+          style:left="calc(10px + ({(t.at - min) / (max - min)}) * (100% - 20px))"
           onclick={() => {
             value = t.at;
             onchange?.(value);
@@ -74,18 +74,19 @@
   input::-webkit-slider-runnable-track {
     height: 4px;
     border-radius: var(--r-soft-sm);
-    background: linear-gradient(to right, var(--primary-bg) var(--p), rgb(255 255 255 / 0.1) var(--p));
+    background: linear-gradient(to right, var(--selection,var(--primary-bg)) var(--p), rgb(var(--text-rgb) / 0.15) var(--p));
+    /* A fine channel: the same hairline and shade as the switch's track. */
+    box-shadow: inset 0 0 0 0.5px rgb(var(--text-rgb) / 0.1), inset 0 0.5px 1px rgb(0 0 0 / 0.24);
   }
+  /* The thumb is the switch's thumb: the same corner, the same light. */
   input::-webkit-slider-thumb {
     -webkit-appearance: none;
-    width: 14px;
-    height: 14px;
-    margin-top: -5px;
-    border-radius: var(--r-soft-md);
-    background: var(--text);
-    box-shadow:
-      0 0 0 2px var(--bg-folio),
-      0 1px 3px rgb(0 0 0 / 0.5);
+    width: 20px;
+    height: 16px;
+    margin-top: -6px;
+    border-radius: var(--c-knob, 4.5px);
+    background: linear-gradient(#fff, #ececf0);
+    box-shadow: inset 0 0.5px 0 #fff, inset 0 -0.5px 0 #0000001f, 0 0 0 0.5px #00000052, 0 1px 3px #0005;
     transition: transform var(--dur-std) var(--ease-snap);
   }
   input:hover::-webkit-slider-thumb {

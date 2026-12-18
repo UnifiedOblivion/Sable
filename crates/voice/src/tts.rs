@@ -5,6 +5,7 @@
 //! WinRT, COM, and WASAPI completely as soon as speech ends or is cancelled.
 
 use crate::bands::{Analyzer, LiveSpectrum};
+use platform_win::preferences::{Preferences, SpeechProvider};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use windows::core::{GUID, HSTRING};
@@ -52,21 +53,51 @@ impl Drop for OwnedHandle {
 /// Synthesize `text` to mono `f32` PCM via Windows `SpeechSynthesizer`.
 /// Runs WinRT initialization and tears down `SpeechSynthesizer` & stream cleanly.
 pub fn synthesize_pcm(text: &str) -> Result<SynthesizedPcm, String> {
+    windows_speech(text, &Preferences::default())
+}
+fn windows_speech(text: &str, p: &Preferences) -> Result<SynthesizedPcm, String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err("Nothing to speak".into());
     }
     let ro_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
-    let res = synthesize_inner(trimmed);
+    let res = synthesize_inner(trimmed, p);
     if ro_ok {
         unsafe { RoUninitialize() };
     }
     res
 }
 
-fn synthesize_inner(text: &str) -> Result<SynthesizedPcm, String> {
+pub fn windows_voices() -> Vec<String> {
+    let init = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    let list = SpeechSynthesizer::AllVoices()
+        .map(|v| {
+            v.into_iter()
+                .filter_map(|voice| voice.DisplayName().ok().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if init {
+        unsafe { RoUninitialize() };
+    }
+    list
+}
+fn synthesize_inner(text: &str, p: &Preferences) -> Result<SynthesizedPcm, String> {
     let synth =
         SpeechSynthesizer::new().map_err(|e| format!("SpeechSynthesizer unavailable: {e}"))?;
+    if !p.windows_voice.is_empty() {
+        if let Ok(voices) = SpeechSynthesizer::AllVoices() {
+            if let Some(v) = voices
+                .into_iter()
+                .find(|v| v.DisplayName().is_ok_and(|s| s == p.windows_voice.as_str()))
+            {
+                synth.SetVoice(&v).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    if let Ok(options) = synth.Options() {
+        let _ = options.SetSpeakingRate(p.speech_speed as f64 / 100.);
+    }
     let stream = synth
         .SynthesizeTextToStreamAsync(&HSTRING::from(text))
         .map_err(|e| format!("SynthesizeTextToStreamAsync failed: {e}"))?
@@ -255,6 +286,202 @@ pub fn speak_with_spectrum(
     let _ = play_pcm_wasapi(&pcm, spectrum, cancel, audible);
     spectrum.clear();
     Ok(pcm)
+}
+
+fn decode_speech(mime: &str, data: &[u8]) -> Result<SynthesizedPcm, String> {
+    if data.starts_with(b"RIFF") {
+        let (sample_rate, samples) = parse_wav_mono_f32(data)?;
+        return Ok(SynthesizedPcm {
+            sample_rate,
+            samples,
+            wav_bytes: data.len(),
+        });
+    }
+    let mime = mime.to_ascii_lowercase();
+    if !(mime.starts_with("audio/pcm")
+        || mime.starts_with("audio/l16")
+        || mime.starts_with("application/octet-stream")
+        || mime.starts_with("audio/x-pcm"))
+        || data.len() < 2
+    {
+        return Err("Voice needs 16-bit PCM audio".into());
+    }
+    let field = |name: &str| {
+        mime.split(';')
+            .find_map(|p| p.trim().strip_prefix(name)?.parse::<u32>().ok())
+    };
+    let sample_rate = field("rate=").unwrap_or(24000);
+    let channels = field("channels=").unwrap_or(1) as usize;
+    if !(8000..=96000).contains(&sample_rate)
+        || !(1..=2).contains(&channels)
+        || !data.len().is_multiple_of(2 * channels)
+    {
+        return Err("Unexpected speech format".into());
+    }
+    let samples = data
+        .chunks_exact(2 * channels)
+        .map(|frame| {
+            frame
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|v| i16::from_le_bytes(*v) as f32 / 32768.)
+                .sum::<f32>()
+                / channels as f32
+        })
+        .collect();
+    Ok(SynthesizedPcm {
+        sample_rate,
+        samples,
+        wav_bytes: data.len(),
+    })
+}
+
+/// Synthesize without opening an audio device. Used for the explicit provider check.
+pub fn synthesize_configured(
+    text: &str,
+    p: &Preferences,
+    cancel: &AtomicBool,
+) -> Result<SynthesizedPcm, String> {
+    synthesize_with_key(text, p, cancel, None)
+}
+/// Test credentials against the selected voice before changing the saved secret.
+pub fn verify_eleven(key: &str, prefs: &Preferences) -> Result<SynthesizedPcm, String> {
+    let mut p = prefs.clone();
+    p.speech_provider = SpeechProvider::ElevenLabs;
+    synthesize_with_key("The sky is blue.", &p, &AtomicBool::new(false), Some(key))
+}
+fn synthesize_with_key(
+    text: &str,
+    p: &Preferences,
+    cancel: &AtomicBool,
+    key: Option<&str>,
+) -> Result<SynthesizedPcm, String> {
+    if p.speech_provider == SpeechProvider::Windows {
+        return windows_speech(text, p);
+    }
+    let speed = p.speech_speed as f64 / 100.;
+    let (body, id) = if p.speech_provider == SpeechProvider::ElevenLabs {
+        (
+            serde_json::json!({"text":text,"model_id":p.eleven_model,"voice_settings":{"speed":speed}}),
+            Some(p.eleven_voice.as_str()),
+        )
+    } else {
+        let mut req = serde_json::json!({"model":p.router_speech_model,"input":text,"voice":p.router_voice,"response_format":"pcm"});
+        if p.speech_speed != 100 {
+            req["speed"] = speed.into();
+        }
+        (req, None)
+    };
+    let (mime, data) = crate::http::speech(body, id, key, cancel)?;
+    decode_speech(&mime, &data)
+}
+
+pub fn speak_configured(
+    text: &str,
+    spectrum: &Arc<LiveSpectrum>,
+    cancel: &Arc<AtomicBool>,
+    audible: bool,
+    p: &Preferences,
+) -> Result<(), String> {
+    if cancel.load(Ordering::Acquire) || (audible && p.speech_volume == 0) {
+        return Ok(());
+    }
+    let mut pcm = if audible {
+        synthesize_configured(text, p, cancel)?
+    } else {
+        windows_speech(text, p)?
+    };
+    if cancel.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    for s in &mut pcm.samples {
+        *s *= (p.speech_volume as f32 / 100.).powf(1.45);
+    }
+    let result = play_pcm_wasapi(&pcm, spectrum, cancel, audible);
+    spectrum.clear();
+    result
+}
+
+use platform_win::preferences::CuePalette;
+#[derive(Clone, Copy)]
+pub enum Cue {
+    Locked,
+    Listen,
+    Ask,
+    Edit,
+    Submit,
+    Cancel,
+    Success,
+    Capture,
+    Alert,
+}
+fn tone(cue: Cue, volume: u8, palette: CuePalette) -> SynthesizedPcm {
+    let (a, b) = match cue {
+        Cue::Locked => (622., 932.),
+        Cue::Listen => (554., 831.),
+        Cue::Ask => (659., 988.),
+        Cue::Edit => (494., 740.),
+        Cue::Submit => (831., 622.),
+        Cue::Cancel => (494., 370.),
+        Cue::Success => (740., 988.),
+        Cue::Capture => (1046., 784.),
+        Cue::Alert => (440., 415.),
+    };
+    let (pitch, attack, decay, gap, harm, partial) = match palette {
+        CuePalette::Soft => (1., 145., 32., 0.045, 0.12, 2.01),
+        CuePalette::Glass => (1.32, 230., 21., 0.036, 0.21, 2.68),
+        CuePalette::Wood => (0.74, 400., 46., 0.062, 0.29, 1.51),
+        CuePalette::Pulse => (0.58, 105., 25., 0.025, 0.06, 3.),
+    };
+    let samples: Vec<f32> = (0..4320)
+        .map(|i| {
+            let t = i as f32 / 24000.;
+            let note = |x: f32, f: f32| {
+                let t = x.max(0.);
+                let fade = (t * attack).min(1.) * (-t * decay).exp() * ((0.18 - t) * 90.).min(1.);
+                let phase = std::f32::consts::TAU * t * f * pitch;
+                fade * (phase.sin() + harm * (partial * phase).sin())
+            };
+            (note(t, a) + 0.68 * note(t - gap, b)) * volume as f32 * 0.003
+        })
+        .collect();
+    SynthesizedPcm {
+        sample_rate: 24000,
+        wav_bytes: samples.len() * 2,
+        samples,
+    }
+}
+pub fn cue(cue: Cue, volume: u8, palette: CuePalette) {
+    if volume == 0 || crate::simulated() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("sable-cue".into())
+        .spawn(move || {
+            let _ = play_pcm_wasapi(
+                &tone(cue, volume, palette),
+                &Arc::new(LiveSpectrum::new()),
+                &Arc::new(AtomicBool::new(false)),
+                true,
+            );
+        });
+}
+
+#[test]
+fn speech_format_and_cue_levels() {
+    let pcm = decode_speech("audio/pcm;rate=22050;channels=2", &[0, 32, 0, 0]).unwrap();
+    assert_eq!((pcm.sample_rate, pcm.samples), (22050, vec![0.125]));
+    assert!(decode_speech("application/json", b"{}").is_err());
+    assert!(decode_speech("audio/pcm", &[0, 1, 2]).is_err());
+    assert!(tone(Cue::Listen, 0, CuePalette::Wood)
+        .samples
+        .iter()
+        .all(|s| *s == 0.));
+    assert!(tone(Cue::Ask, 100, CuePalette::Glass)
+        .samples
+        .iter()
+        .all(|s| s.abs() < 0.55));
 }
 
 fn play_pcm_wasapi(

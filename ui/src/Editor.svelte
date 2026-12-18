@@ -1,9 +1,10 @@
 <script lang="ts">
-  /** Sable Annotation Editor: pure dark stage (#0a0a0c), crisp backlit
+  /** Sable Annotation Editor: black stage, crisp backlit
    *  tool wells, pearl primary Save to Shelf action, full HTML5 2D Canvas annotation
    *  tools, real pixelate redaction, crop, undo/redo, and zero-residue IPC. */
   import { onMount, tick } from 'svelte'
   import Icon from './Icon.svelte'
+  import { cornerRadius, type CornerStyle } from './shell'
   import { apply, type Accent } from './accent'
   import {
     SWATCHES,
@@ -25,6 +26,7 @@
     height: number
     title: string
     accent?: Accent
+    cornerStyle?: CornerStyle
     /** Sable's Reduced motion, or fades turned off: every state shows at once. */
     calm?: boolean
   }
@@ -61,6 +63,7 @@
   let busy = $state(false)
   let status = $state('')
   let calm = $state(false)
+  let corners = $state<CornerStyle>('Rounded')
 
   let tool = $state<Tool>('arrow')
   let color = $state(SWATCHES[0].hex)
@@ -358,6 +361,7 @@
   function loadImage(payload: InitPayload) {
     title = payload.title || 'Screenshot'
     calm = !!payload.calm
+    corners = payload.cornerStyle ?? 'Rounded'
     if (payload.accent) apply(payload.accent)
     const img = new Image()
     img.onload = async () => {
@@ -494,7 +498,7 @@
 
 <svelte:window onkeydown={onKeyDown}/>
 
-<div class="editor" class:still={calm}>
+<div class="editor" class:still={calm} style:--button="{cornerRadius(corners,32)}px" style:--tool="{cornerRadius(corners,40)}px" style:--chip="{cornerRadius(corners,28)}px">
   <header>
     <div class="brand">
       <span class="well"><Icon name="brand" size={24}/></span>
@@ -630,7 +634,7 @@
     display: grid;
     grid-template-rows: 52px 54px minmax(0, 1fr) 34px;
     height: 100vh;
-    background: #0a0a0c;
+    background: var(--bg-canvas);
     color: var(--text);
     overflow: hidden;
   }
@@ -639,7 +643,7 @@
     align-items: center;
     position: relative;
     border-bottom: 1px solid var(--border);
-    background: linear-gradient(180deg, #101014, #09090b);
+    background: linear-gradient(180deg, #101010, #090909);
     padding-left: 16px;
   }
   .brand {
@@ -674,7 +678,7 @@
   .dims {
     font: 500 11px var(--face-mono);
     color: var(--text-3);
-    background: #141418;
+    background: var(--bg-surface);
     border: 1px solid var(--border);
     border-radius: 5px;
     padding: 2px 7px;
@@ -702,11 +706,11 @@
     color: var(--text);
     background: var(--sheen) var(--bg-raised);
     border: 1px solid var(--border-control);
-    border-radius: var(--r-soft);
+    border-radius: var(--button);
     box-shadow: var(--bevel-top);
   }
   .ghost:hover:not(:disabled) {
-    background: #232329;
+    background: var(--bg-pressed);
     border-color: var(--border-strong);
   }
   .pearl {
@@ -717,7 +721,7 @@
     color: var(--text-inv);
     background: linear-gradient(180deg, #ffffff, #dcdce2);
     border: 1px solid #ffffff;
-    border-radius: var(--r-soft);
+    border-radius: var(--button);
     box-shadow: var(--lip-pearl);
   }
   .pearl:hover:not(:disabled) {
@@ -745,7 +749,7 @@
     justify-content: center;
     gap: 14px;
     padding: 0 14px;
-    background: #0d0d10;
+    background: var(--bg-rail);
     border-bottom: 1px solid var(--border);
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.025);
   }
@@ -761,7 +765,7 @@
   }
   .tool {
     padding: 4px;
-    border-radius: 10px;
+    border-radius: var(--tool);
     border: 1px solid transparent;
   }
   /* A tool's well is lit from behind when it is the one in hand: the live tint fades up over
@@ -770,7 +774,7 @@
     position: relative;
     width: 30px;
     height: 30px;
-    border-radius: 7px;
+    border-radius: var(--button);
     transition:
       color 200ms,
       box-shadow 240ms var(--ease-out),
@@ -782,8 +786,8 @@
     inset: 0;
     border-radius: inherit;
     background:
-      radial-gradient(62% 58% at 50% 52%, rgb(var(--live-rgb) / 0.36), transparent 74%),
-      linear-gradient(180deg, rgb(var(--live-rgb) / 0.44), rgb(18 18 22 / 0.9)),
+      radial-gradient(62% 58% at 50% 52%, rgb(var(--live-rgb) / 0.17), transparent 74%),
+      linear-gradient(180deg, rgb(var(--live-rgb) / 0.2), rgb(16 16 16 / 0.9)),
       #0c0c0f;
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3), inset 0 0 0 1px rgb(var(--live-rgb) / 0.38);
     opacity: 0;
@@ -808,7 +812,7 @@
       inset 0 0 0 1px rgb(var(--live-rgb) / 0.2),
       inset 0 -1px 0 rgb(0 0 0 / 0.5),
       0 1px 1.5px rgb(0 0 0 / 0.6),
-      0 8px 18px -7px rgb(var(--live-rgb) / 0.78);
+      0 8px 18px -7px rgb(var(--live-rgb) / 0.33);
   }
   .tool.active .well::before {
     opacity: 1;
@@ -853,9 +857,9 @@
     padding: 0 8px;
     font: 560 11.5px var(--face-mono);
     color: var(--text-2);
-    background: #141418;
+    background: var(--bg-surface);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: var(--chip);
     box-shadow: var(--bevel-top);
   }
   .chip[aria-checked=true] {
@@ -874,8 +878,8 @@
     justify-content: center;
     padding: 22px;
     background:
-      radial-gradient(90% 70% at 50% 0%, rgb(var(--live-rgb) / 0.055), transparent 62%),
-      #0a0a0c;
+      radial-gradient(90% 70% at 50% 0%, rgb(255 255 255 / 0.023), transparent 62%),
+      var(--bg-canvas);
     overflow: hidden;
   }
   .stage::before {
@@ -901,7 +905,7 @@
       0 2px 5px rgb(0 0 0 / 0.55),
       0 26px 60px -18px rgb(0 0 0 / 0.9);
     overflow: hidden;
-    background: #060607;
+    background: var(--bg-well);
   }
   /* The picture seats itself once when it arrives. */
   .frame.ready {
@@ -935,9 +939,9 @@
     padding: 0 10px;
     font-size: 13px;
     color: #f4f4f6;
-    background: rgba(10, 10, 14, 0.94);
+    background: rgba(9, 9, 9, 0.94);
     border: 1.5px solid var(--live);
-    border-radius: 7px;
+    border-radius: var(--button);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.7);
     user-select: text;
     outline: none;
@@ -957,7 +961,7 @@
     padding: 0 14px 0 16px;
     font-size: 11.5px;
     color: var(--text-3);
-    background: #08080a;
+    background: var(--bg-overlay);
     border-top: 1px solid var(--border);
   }
   footer strong { color: var(--text); font-weight: 560; }

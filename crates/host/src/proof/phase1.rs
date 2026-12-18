@@ -324,7 +324,7 @@ fn images(app: &mut App, out: &Path) -> AnyResult<()> {
         backdrop(c, 1440., 810.);
         c.local(470., 0., 1., || app.screens[n].island_mut().draw(c, pitch));
         c.local(220., 102., 1., || app.bar.draw(c, app.palettes[2]));
-        c.local((1440. - dock::WIDTH) / 2., 626., 1., || {
+        c.local((1440. - dock::WIDTH) / 2., 806. - dock::FLOOR, 1., || {
             app.screens[k]
                 .dock_mut()
                 .draw(c, app.palettes[1], &app.clock)

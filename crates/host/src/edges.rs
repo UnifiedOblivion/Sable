@@ -1,0 +1,298 @@
+//! Edge reveal uses mouse input to wake the sleeping shell. Only transitions
+//! request frames, including on vertical monitor stacks and negative origins.
+use super::*;
+use windows::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_INPUTSINK};
+
+pub(super) fn watch_pointer(hwnd: HWND) -> Result<()> {
+    let mouse = RAWINPUTDEVICE {
+        usUsagePage: 1,
+        usUsage: 2,
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: hwnd,
+    };
+    unsafe { RegisterRawInputDevices(&[mouse], size_of::<RAWINPUTDEVICE>() as u32) }
+}
+
+/// The no-activate notch may not receive WM_MOUSEWHEEL when inactive-window scrolling is off.
+pub(super) fn raw_wheel(l: LPARAM) -> Option<f32> {
+    use windows::Win32::UI::Input::*;
+    unsafe {
+        let mut packet = RAWINPUT::default();
+        let mut size = size_of::<RAWINPUT>() as u32;
+        let count = GetRawInputData(
+            HRAWINPUT(l.0 as _),
+            RID_INPUT,
+            Some((&raw mut packet).cast()),
+            &mut size,
+            size_of::<RAWINPUTHEADER>() as u32,
+        );
+        if count != size_of::<RAWINPUT>() as u32 || packet.header.dwType != RIM_TYPEMOUSE.0 {
+            return None;
+        }
+        let btn = packet.data.mouse.Anonymous.Anonymous;
+        (btn.usButtonFlags & 0x400 != 0).then_some(btn.usButtonData as i16 as f32 / 120.)
+    }
+}
+
+/// Mouse reports can arrive much faster than the display. Keep only the
+/// latest position for each frame and preserve the cadence after a late wake.
+#[derive(Default)]
+pub(super) struct DockClock {
+    period: f64,
+    last: Option<f64>,
+    next: f64,
+}
+impl DockClock {
+    pub fn set_rate(&mut self, hz: f64) {
+        let hz = if (24.0..=540.).contains(&hz) {
+            hz
+        } else {
+            120.
+        };
+        *self = Self {
+            period: hz.recip(),
+            ..Default::default()
+        };
+    }
+    pub fn wait(&self, now: f64) -> f64 {
+        self.next - now
+    }
+    pub fn frame(&mut self, now: f64, animating: bool) -> Option<f32> {
+        if now + 0.0001 < self.next {
+            return None;
+        }
+        let elapsed = self
+            .last
+            .replace(now)
+            .map_or(self.period, |last| now - last);
+        self.next = if now - self.next > self.period {
+            now + self.period
+        } else {
+            self.next + self.period
+        };
+        // Never play a long idle interval on the first hover frame.
+        Some(if !animating || elapsed > 0.080 {
+            self.period
+        } else {
+            elapsed.min(0.050)
+        } as f32)
+    }
+}
+#[test]
+fn dock_clock_coalesces_mouse_reports_and_recovers_after_idle() {
+    for hz in [60., 119.88, 144., 165., 240.] {
+        let mut c = DockClock::default();
+        c.set_rate(hz);
+        let count = (0..1000)
+            .filter(|n| c.frame(10. + *n as f64 / 1000., true).is_some())
+            .count();
+        assert!((count as f64 - hz).abs() <= 1.);
+        assert!((c.frame(15., true).unwrap() as f64 - hz.recip()).abs() < 1e-6);
+        assert!(c.frame(15.001, true).is_none());
+        assert!(c.wait(15.001) > 0.);
+        assert!((c.frame(15.046, false).unwrap() as f64 - hz.recip()).abs() < 1e-6);
+    }
+}
+
+pub(super) struct Edges {
+    pub bottom: Spring,
+    pub top: Spring,
+    pub maximized: bool,
+    pub exiting: bool,
+    pub moving: bool,
+    at_bottom: bool,
+    pub(super) at_top: bool,
+}
+impl Default for Edges {
+    fn default() -> Self {
+        Self {
+            bottom: Spring::new(1.),
+            top: Spring::new(1.),
+            maximized: false,
+            exiting: false,
+            moving: false,
+            at_bottom: false,
+            at_top: false,
+        }
+    }
+}
+impl Edges {
+    fn pointer(&mut self, pt: POINT, rect: RECT, scale: f32, width: u16, offset: i32, band: u8) {
+        let inside =
+            pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom;
+        let center = (rect.left + rect.right) / 2;
+        let close = (pt.x - center).abs() as f32 <= scale * (width as f32 / 2. + 32.);
+        let bottom = rect.bottom - pt.y;
+        self.at_bottom = inside
+            && (bottom <= (band as f32 * scale).ceil() as i32
+                || (self.at_bottom && bottom <= offset + (143. * scale) as i32));
+        self.at_top = inside
+            && close
+            && pt.y - rect.top
+                <= (if self.at_top { 60. } else { band as f32 } * scale).ceil() as i32;
+    }
+}
+impl App {
+    pub(super) fn edge_tick(&mut self, dt: f32) -> Result<()> {
+        if !self.bar.writable {
+            return Ok(());
+        }
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return Ok(());
+        }
+        for s in 0..self.screens.len() {
+            let screen = &mut self.screens[s];
+            if !screen.connected {
+                continue;
+            }
+            let p = &self.bar.prefs;
+            let offset = if p.screen_edge {
+                0
+            } else {
+                screen.rect.bottom - screen.work.bottom
+            };
+            let active = screen
+                .notch
+                .as_ref()
+                .is_some_and(|n| n.1.state != State::Rest || n.1.dropping);
+            let resting = screen.notch.as_ref().filter(|n| n.1.state == State::Rest);
+            let width = resting
+                .map_or(0., |n| n.1.surface_size().0)
+                .max(p.notch_width as f32);
+            let held = screen
+                .dock
+                .as_ref()
+                .is_some_and(|d| d.1.drag.is_some() || d.1.drop_on.is_some())
+                || (self.dock_at == s && (self.previews.open() || self.menu.shown));
+            let e = &mut screen.edges;
+            let was_top = e.at_top;
+            e.pointer(
+                pt,
+                screen.rect,
+                screen.scale,
+                (width * p.notch_scale.factor()) as u16,
+                offset,
+                p.edge_band,
+            );
+            if !active
+                && p.notch_visibility == NotchVisibility::Edge
+                && screen.notch_wanted
+                && !screen.fullscreen
+                && e.at_top
+                && !was_top
+            {
+                self.hover_open = p
+                    .notch_trigger
+                    .hover_delay(p.hover_open_delay)
+                    .map(|delay| (s, now() + delay));
+            }
+            if let Some((at, due)) = &mut self.hover_panel {
+                if *at == s {
+                    let inside = screen.notch.as_ref().is_some_and(|(surface, n)| {
+                        let r = surface.bounds;
+                        n.dropping
+                            || n.pressed.is_some()
+                            || (pt.x >= r.left
+                                && pt.x < r.right
+                                && pt.y >= r.top
+                                && pt.y < r.bottom)
+                    });
+                    if inside {
+                        *due = None;
+                    } else if due.is_none() {
+                        *due = Some(now() + p.hover_close_ms as f64 / 1000.);
+                    }
+                }
+            }
+            let dock = !screen.fullscreen
+                && (held
+                    || e.at_bottom
+                    || match p.dock_visibility {
+                        DockVisibility::Always => true,
+                        DockVisibility::Smart => !e.maximized,
+                        DockVisibility::Edge => false,
+                    });
+            let notch = active
+                || match p.notch_visibility {
+                    NotchVisibility::Always => true,
+                    NotchVisibility::Edge => e.at_top,
+                    NotchVisibility::Activity => {
+                        resting.is_some_and(|n| n.1.readout.countdown.is_some())
+                    }
+                };
+            let seconds = p.edge_ms as f32 / 1000.;
+            let old = (e.bottom.x, e.top.x);
+            // The Dock has independent, wall-clock durations. A spring
+            // preserves velocity when the pointer reverses at the edge.
+            let ms = if dock {
+                p.dock_reveal_ms
+            } else {
+                p.dock_hide_ms
+            };
+            // An idle wait before the edge was crossed isn't part of the slide.
+            let first = e.bottom.v == 0. && (e.bottom.x == 0. || e.bottom.x == 1.);
+            let slide_dt = if first {
+                dt.min(screen.dock_clock.period as f32)
+            } else {
+                dt
+            };
+            e.moving = e.bottom.step(
+                if dock { 1. } else { 0. },
+                5.83 / (ms as f32 * 0.001),
+                slide_dt,
+                self.reduce || !screen.dock_wanted,
+            );
+            let dt = dt * p.animation_speed.factor();
+            if e.bottom.x == 0. {
+                e.exiting = false;
+            }
+            e.moving |= e.top.fade(
+                notch,
+                seconds,
+                p.edge_hide_ms as f32 / 1000.,
+                dt,
+                self.reduce || active || !screen.notch_wanted,
+            );
+            let changed = (old.0 != e.bottom.x, old.1 != e.top.x);
+            if changed.0 {
+                self.place_dock(s);
+                if let Some((surface, _)) = &mut self.screens[s].dock {
+                    surface.dirty = true;
+                }
+            }
+            if changed.1 {
+                self.place_notch(s);
+                if let Some((surface, _)) = &mut self.screens[s].notch {
+                    surface.dirty = true;
+                }
+            }
+            if changed.0 || changed.1 {
+                self.show_screen(s);
+            }
+        }
+        Ok(())
+    }
+}
+#[test]
+fn edges_latch_across_the_taskbar_and_release_on_the_next_display() {
+    let mut e = Edges::default();
+    let r = RECT {
+        left: -1920,
+        top: -1080,
+        right: 0,
+        bottom: 0,
+    };
+    for (y, b, t) in [
+        (-50, false, false),
+        (-1, true, false),
+        (-124, true, false),
+        (0, false, false),
+        (-1080, false, true),
+        (-1040, false, true),
+        (-900, false, false),
+    ] {
+        e.pointer(POINT { x: -960, y }, r, 1., 164, 48, 4);
+        assert_eq!((e.at_bottom, e.at_top), (b, t));
+    }
+}

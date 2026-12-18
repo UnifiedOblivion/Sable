@@ -267,6 +267,14 @@ pub fn active(screens: &[RECT]) -> usize {
     0
 }
 
+pub fn pointer(screens: &[RECT]) -> Option<usize> {
+    let mut pt = POINT::default();
+    unsafe {
+        GetCursorPos(&mut pt).ok()?;
+    }
+    display_at(pt.x, pt.y, screens)
+}
+
 /// What the full-screen check knows of one top-level window.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
@@ -291,7 +299,10 @@ impl Seen {
             && !self.cloaked
             && !self.own
             && self.ex_style & (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) == 0
-            && !matches!(self.class.as_str(), "Progman" | "WorkerW")
+            && !matches!(
+                self.class.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            )
             && self.rect.right > self.rect.left
             && self.rect.bottom > self.rect.top
     }
@@ -312,7 +323,13 @@ impl Seen {
 /// `windows` runs from the top of the window order down, and is read only
 /// as far as it takes to settle every display.
 pub fn covered(screens: &[RECT], windows: impl IntoIterator<Item = Seen>) -> Vec<bool> {
-    let mut found: Vec<Option<bool>> = vec![None; screens.len()];
+    coverage(screens, windows)
+        .into_iter()
+        .map(|c| c.0)
+        .collect()
+}
+fn coverage(screens: &[RECT], windows: impl IntoIterator<Item = Seen>) -> Vec<(bool, bool)> {
+    let mut found: Vec<Option<(bool, bool)>> = vec![None; screens.len()];
     for w in windows {
         if found.iter().all(Option::is_some) {
             break;
@@ -322,11 +339,11 @@ pub fn covered(screens: &[RECT], windows: impl IntoIterator<Item = Seen>) -> Vec
         }
         for (slot, screen) in found.iter_mut().zip(screens) {
             if slot.is_none() && area(w.rect, *screen) > 0 {
-                *slot = Some(w.fills(*screen))
+                *slot = Some((w.fills(*screen), w.style & WS_MAXIMIZE.0 != 0))
             }
         }
     }
-    found.into_iter().map(|f| f.unwrap_or(false)).collect()
+    found.into_iter().map(|f| f.unwrap_or_default()).collect()
 }
 fn see(h: HWND) -> Seen {
     unsafe {
@@ -381,6 +398,9 @@ pub fn fills_its_display(h: HWND) -> bool {
 /// For each display, whether a full-screen app covers it now. One walk of
 /// the window order, read lazily: it stops once every display is settled.
 pub fn fullscreen(screens: &[RECT]) -> Vec<bool> {
+    window_coverage(screens).into_iter().map(|c| c.0).collect()
+}
+pub fn window_coverage(screens: &[RECT]) -> Vec<(bool, bool)> {
     unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> windows::core::BOOL {
         (*(l.0 as *mut Vec<HWND>)).push(h);
         true.into()
@@ -389,7 +409,7 @@ pub fn fullscreen(screens: &[RECT]) -> Vec<bool> {
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM((&raw mut all) as isize));
     }
-    covered(screens, all.into_iter().map(see))
+    coverage(screens, all.into_iter().map(see))
 }
 
 #[cfg(test)]
@@ -547,6 +567,14 @@ mod tests {
             ..window(left)
         };
         assert!(borderless.fills(left));
+        assert_eq!(
+            coverage(&screens, [maximized.clone(), browser.clone()]),
+            [(false, true), (false, false)]
+        );
+        assert_eq!(
+            coverage(&screens, [window(right), maximized.clone()]),
+            [(false, true), (true, false)]
+        );
         assert_eq!(covered(&screens, [maximized]), [false, false]);
         // A window a pixel short of an edge is not full screen.
         assert!(!window(rect(0, 0, 2560, 1439)).fills(left));

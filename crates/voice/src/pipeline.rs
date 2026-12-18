@@ -35,7 +35,22 @@ pub fn active_workers() -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Dictate,
+    Edit,
+    EditClipboard(u32),
     Ask { web_search: bool },
+}
+
+impl Mode {
+    pub fn editing(self) -> bool {
+        matches!(self, Self::Edit | Self::EditClipboard(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditChoice {
+    Apply,
+    Copy,
+    Cancel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +64,13 @@ pub enum Phase {
 
 #[derive(Clone, Debug)]
 pub struct PipelineConfig {
+    pub memory: crate::memory::Context,
+    /// Local matching only. Never serialized into a provider request.
+    pub known_apps: std::collections::HashSet<String>,
+    pub previous: Option<(String, String)>,
+    pub previous_id: Option<u64>,
+    pub preferences: Preferences,
+    pub edit_target: Option<(isize, u32, String)>,
     pub connectors: Vec<platform_win::preferences::ConnectorConfig>,
     pub write_safety: platform_win::preferences::ConnectorWriteSafety,
     pub screen: ScreenContext,
@@ -68,6 +90,12 @@ pub struct PipelineConfig {
 impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
+            previous: None,
+            previous_id: None,
+            known_apps: Default::default(),
+            memory: Default::default(),
+            preferences: Preferences::default(),
+            edit_target: None,
             connectors: Vec::new(),
             write_safety: Default::default(),
             screen: ScreenContext::default(),
@@ -85,6 +113,8 @@ impl Default for PipelineConfig {
 
 #[derive(Debug, Clone)]
 pub enum VoiceEvent {
+    MemoryDraft(String),
+    Desktop(crate::desktop::Command, mpsc::Sender<String>),
     Lookup {
         preset: Option<platform_win::preferences::ConnectorPreset>,
         name: String,
@@ -98,6 +128,7 @@ pub enum VoiceEvent {
     },
     ConnectorDone,
     Context(String),
+    SpeechStatus(String),
     Hypothesis(String),
     Phase(Phase),
     LivePreview {
@@ -107,12 +138,27 @@ pub enum VoiceEvent {
         style: String,
         streaming: bool,
     },
+    ReviewEdit {
+        revision: String,
+        instruction: String,
+        numbers_changed: bool,
+        reply: mpsc::Sender<EditChoice>,
+    },
+    CopyEdit {
+        text: String,
+        expected: Option<u32>,
+    },
     Dictated {
+        /// Only a completed Dictate take contributes to activity. Edited
+        /// selections use the same delivery event, but contribute zero.
+        words: u64,
         text: String,
         artifact: Option<Artifact>,
         duration_ms: u32,
     },
     Answered {
+        memories: usize,
+        preference: Option<crate::memory::Preference>,
         question: String,
         answer: String,
         sources: Vec<(String, String)>,
@@ -131,6 +177,7 @@ pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
 pub struct Engine {
     pub stabilizer: Stabilizer,
     screen: Arc<Mutex<ScreenContext>>,
+    reference: Option<(VoiceMode, mpsc::Receiver<Result<(), String>>)>,
     preview_stop: Arc<AtomicBool>,
     pub spectrum: Arc<LiveSpectrum>,
     tx: mpsc::Sender<VoiceEvent>,
@@ -149,6 +196,7 @@ impl Engine {
         Self {
             stabilizer: Stabilizer::default(),
             screen: Default::default(),
+            reference: None,
             preview_stop: Arc::new(AtomicBool::new(false)),
             spectrum: Arc::new(LiveSpectrum::new()),
             tx,
@@ -192,6 +240,7 @@ impl Engine {
                     self.phase = Phase::Idle;
                     self.mode = None;
                     self.screen = Default::default();
+                    self.reference = None;
                     self.stabilizer = Stabilizer::default();
                 }
                 _ => {}
@@ -215,6 +264,32 @@ impl Engine {
         Ok(open_ms)
     }
 
+    /// A reference replaces automatic screen context for one recording.
+    /// The callback owns only this session's screen, even after cancellation.
+    pub fn attach_reference(
+        &mut self,
+        mode: VoiceMode,
+    ) -> impl FnOnce(Result<ScreenContext, String>) + Send + 'static + use<> {
+        let (tx, rx) = mpsc::channel();
+        self.reference = Some((mode, rx));
+        let screen = self.screen.clone();
+        move |result| {
+            let _ = tx.send(result.map(|sc| *screen.lock().unwrap() = sc));
+        }
+    }
+    pub fn reference_mode(&mut self, ask: bool) {
+        // Isolate the crop from any late automatic context worker.
+        self.screen = Default::default();
+        self.mode = Some(if ask {
+            Mode::Ask { web_search: false }
+        } else {
+            Mode::Dictate
+        });
+    }
+    pub fn has_reference(&self) -> bool {
+        self.reference.is_some()
+    }
+
     pub fn screen(&self) -> ScreenContext {
         self.screen.lock().unwrap().clone()
     }
@@ -235,18 +310,22 @@ impl Engine {
         if crate::simulated() {
             return;
         }
-        if capture {
+        let reference = self.has_reference();
+        if capture && !reference {
             self.screen = Default::default();
-            if p.screen_context_mode != ScreenContextMode::Off {
+            if p.screen_context_mode != ScreenContextMode::Off
+                && !matches!(self.mode, Some(Mode::EditClipboard(_)))
+            {
                 let (screen, p, tx, wake) = (
                     self.screen.clone(),
                     p.clone(),
                     self.tx.clone(),
                     self.wake.clone(),
                 );
+                let edit = self.mode == Some(Mode::Edit);
                 let target = target.map(|t| (t.hwnd, t.pid, t.process));
                 spawn_worker("sable-voice-context", move || {
-                    let sc = crate::context::capture(&p, target.as_ref());
+                    let sc = crate::context::capture_for(&p, target.as_ref(), edit);
                     let badge = sc.badge();
                     *screen.lock().unwrap() = sc;
                     emit(&tx, &wake, VoiceEvent::Context(badge));
@@ -276,13 +355,51 @@ impl Engine {
                 return;
             }
             let deepgram = p.voice_mode == VoiceMode::Cloud && crate::secrets::has_deepgram_key();
-            if deepgram && crate::http::deepgram_stream(&stream, &stop, publish).is_ok() {
+            let mut terms = Vec::new();
+            if deepgram && p.deepgram_terms {
+                terms.extend(
+                    p.dictionary
+                        .iter()
+                        .take(16)
+                        .map(|entry| entry.written.clone()),
+                );
+                if !reference && p.screen_context_mode != ScreenContextMode::Off {
+                    for _ in 0..12 {
+                        if stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if !screen.lock().unwrap().terms.is_empty() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(12));
+                    }
+                    terms.extend(screen.lock().unwrap().terms.iter().cloned());
+                }
+            }
+            let mut offset = 0;
+            let mut prefix = String::new();
+            if deepgram
+                && crate::http::deepgram_stream(
+                    p.smooth_pauses,
+                    &terms,
+                    &stream,
+                    &stop,
+                    |text, final_position| {
+                        if let Some(pos) = final_position
+                            .filter(|pos| *pos > offset && *pos <= stream.pcm.lock().unwrap().len())
+                        {
+                            offset = pos;
+                            prefix = format!("{text} ");
+                        }
+                        publish(text)
+                    },
+                )
+                .is_ok()
+            {
                 return;
             }
             let stride = if deepgram { 12800 } else { 24000 };
-            let mut next = stride;
-            let mut offset = 0;
-            let mut prefix = String::new();
+            let mut next = offset + stride;
             loop {
                 let mut pcm = stream.pcm.lock().unwrap();
                 while pcm.len() < next
@@ -335,7 +452,10 @@ impl Engine {
                         offset = end
                     }
                 } else if end - offset >= 16 * 16000 {
-                    offset = end
+                    // Keep the recent audio when a preview service is temporarily
+                    // unavailable. Final transcription still gets the full take.
+                    offset = end - 2 * 16000;
+                    prefix.push_str("… ");
                 }
             }
         });
@@ -349,8 +469,10 @@ impl Engine {
     ) {
         self.preview_stop.store(true, Ordering::Release);
         self.reset_events();
-        config.screen = self.screen();
         let mode = self.mode.unwrap_or(Mode::Dictate);
+        if !matches!(mode, Mode::EditClipboard(_)) {
+            config.screen = self.screen();
+        }
         let Some(session) = self.mic.take() else {
             return;
         };
@@ -421,7 +543,62 @@ impl Engine {
         let wake = self.wake.clone();
         let spectrum = self.spectrum.clone();
 
+        let reference = self
+            .reference
+            .take()
+            .map(|(origin, ready)| (origin, ready, self.screen.clone()));
         spawn_worker("sable-voice-pipeline", move || {
+            let mut config = config;
+            // Short commands can finish before UI Automation returns or
+            // while another context read owns the worker.
+            if mode == Mode::Edit
+                && config.screen.selection.is_empty()
+                && config.edit_target.is_some()
+            {
+                for _ in 0..3 {
+                    if cancel.load(Ordering::Acquire) {
+                        return;
+                    }
+                    config.screen = crate::context::capture_for(
+                        &config.preferences,
+                        config.edit_target.as_ref(),
+                        true,
+                    );
+                    if !config.screen.selection.is_empty() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(85));
+                }
+            }
+            if let Some((origin, ready, screen)) = reference {
+                let result = if origin != config.preferences.voice_mode {
+                    Err("Voice mode changed. Select the area again.".to_owned())
+                } else {
+                    ready
+                        .recv_timeout(std::time::Duration::from_secs(8))
+                        .unwrap_or_else(|_| Err("Couldn’t prepare the selected area".into()))
+                };
+                if let Err(message) = result {
+                    emit(&tx, &wake, VoiceEvent::Notice(message));
+                    emit(&tx, &wake, VoiceEvent::Phase(Phase::Idle));
+                    emit(&tx, &wake, VoiceEvent::Done);
+                    return;
+                }
+                config.screen = screen.lock().unwrap().clone();
+                if !matches!(
+                    (mode, config.screen.crop.is_some()),
+                    (Mode::Ask { .. }, true) | (Mode::Dictate, false)
+                ) {
+                    emit(
+                        &tx,
+                        &wake,
+                        VoiceEvent::Notice("Select the area again".into()),
+                    );
+                    emit(&tx, &wake, VoiceEvent::Phase(Phase::Idle));
+                    emit(&tx, &wake, VoiceEvent::Done);
+                    return;
+                }
+            }
             run_pipeline(
                 capture, mode, config, writer, transport, spectrum, cancel, &tx, &wake,
             );
@@ -430,7 +607,7 @@ impl Engine {
 
     /// Speak arbitrary text (e.g., from Search Preview Pane `Speak` button) on a
     /// short-lived TTS worker feeding `self.spectrum`.
-    pub fn speak_text(&mut self, text: String, audible: bool) {
+    pub fn speak_text(&mut self, text: String, audible: bool, prefs: Preferences) {
         self.cancel();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
@@ -442,7 +619,7 @@ impl Engine {
 
         spawn_worker("sable-voice-tts", move || {
             emit(&tx, &wake, VoiceEvent::Phase(Phase::Speaking));
-            if let Err(e) = tts::speak_with_spectrum(&text, &spectrum, &cancel, audible) {
+            if let Err(e) = tts::speak_configured(&text, &spectrum, &cancel, audible, &prefs) {
                 if !cancel.load(Ordering::Acquire) {
                     emit(&tx, &wake, VoiceEvent::Error(e));
                 }
@@ -457,6 +634,7 @@ impl Engine {
     pub fn cancel(&mut self) {
         self.preview_stop.store(true, Ordering::Release);
         self.reset_events();
+        self.reference = None;
         self.screen = Default::default();
         self.stabilizer = Stabilizer::default();
         self.cancel.store(true, Ordering::Release);
@@ -473,6 +651,17 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.cancel();
     }
+}
+
+#[test]
+fn delayed_reference_cannot_leak_into_the_next_turn() {
+    let mut engine = Engine::new(Arc::new(|| {}));
+    let done = engine.attach_reference(VoiceMode::Local);
+    assert!(engine.has_reference());
+    engine.cancel();
+    done(Ok(ScreenContext::from_local_ocr("ElevenLabs OpenRouter")));
+    assert!(!engine.has_reference());
+    assert!(engine.screen().terms.is_empty());
 }
 
 fn spawn_worker(name: &str, f: impl FnOnce() + Send + 'static) {
@@ -497,6 +686,86 @@ fn spawn_worker(name: &str, f: impl FnOnce() + Send + 'static) {
 fn emit(tx: &mpsc::Sender<VoiceEvent>, wake: &WakeFn, ev: VoiceEvent) {
     let _ = tx.send(ev);
     wake();
+}
+
+// This is a review hint, not a decision about whether a requested rewrite is valid.
+fn numbers_changed(original: &str, revision: &str) -> bool {
+    fn digits(s: &str) -> impl Iterator<Item = &str> {
+        s.split(|c: char| !c.is_numeric()).filter(|n| !n.is_empty())
+    }
+    digits(original).ne(digits(revision))
+}
+
+#[test]
+fn review_flags_changed_and_missing_numbers() {
+    assert!(numbers_changed("May 12 and $45", "May 12"));
+    assert!(!numbers_changed("May 12 and $45", "On May 12, spend $45."));
+    assert!(numbers_changed("May 12 and $45", "On May 12, spend $54."));
+    assert!(numbers_changed("45.25", "4525"));
+}
+
+// Prefer a quiet 20 ms interval, with no sample overlap. Never submit
+// a partial transcript when a later request fails.
+fn transcribe_take(
+    capture: &CaptureResult,
+    transport: &dyn Transport,
+    model: &str,
+    cancel: &AtomicBool,
+) -> Result<String, crate::http::VoiceError> {
+    const SEC: usize = mic::TARGET_RATE as usize;
+    if capture.samples.len() <= 120 * SEC {
+        return transport.transcribe(&SttRequest {
+            model,
+            wav: &capture.wav,
+        });
+    }
+    let mut tail = capture.samples.as_slice();
+    let mut parts = vec![];
+    while !tail.is_empty() {
+        if cancel.load(Ordering::Acquire) {
+            return Err(crate::http::VoiceError::Local("Cancelled".into()));
+        }
+        let end = if tail.len() <= 100 * SEC {
+            tail.len()
+        } else {
+            (88 * SEC..92 * SEC)
+                .step_by(320)
+                .min_by_key(|&k| {
+                    tail[k..k + 320]
+                        .iter()
+                        .map(|s| s.unsigned_abs() as u32)
+                        .sum::<u32>()
+                })
+                .unwrap()
+                + 160
+        };
+        let wav = mic::encode_wav(&tail[..end], mic::TARGET_RATE);
+        let text = transport.transcribe(&SttRequest { model, wav: &wav })?;
+        if !text.trim().is_empty() {
+            parts.push(text.trim().to_owned());
+        }
+        tail = &tail[end..];
+    }
+    Ok(parts.join(" "))
+}
+
+fn same_selection(original: &ScreenContext, current: &ScreenContext) -> bool {
+    !original.edit_field.is_empty()
+        && current.edit_field == original.edit_field
+        && current.edit_offset == original.edit_offset
+        && !original.selection.trim().is_empty()
+        && current.selection == original.selection
+}
+
+fn dictated_words(mode: Mode, text: &str) -> u64 {
+    if mode != Mode::Dictate {
+        return 0;
+    }
+    // Keep contractions, numbers and code identifiers intact. A separator
+    // or a stand-alone punctuation mark isn't a word.
+    text.split_whitespace()
+        .filter(|word| word.contains(char::is_alphanumeric))
+        .count() as u64
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -524,11 +793,25 @@ fn run_pipeline(
         return;
     }
 
+    if mode.editing() && config.screen.selection.trim().is_empty() {
+        emit(
+            tx,
+            wake,
+            VoiceEvent::Notice(
+                if mode == Mode::Edit {
+                    "Select editable text first"
+                } else {
+                    "Copy up to 8,000 characters first"
+                }
+                .into(),
+            ),
+        );
+        emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
+        emit(tx, wake, VoiceEvent::Done);
+        return;
+    }
     emit(tx, wake, VoiceEvent::Phase(Phase::Thinking));
-    let stt_res = transport.transcribe(&SttRequest {
-        model: &config.stt_model,
-        wav: &capture.wav,
-    });
+    let stt_res = transcribe_take(&capture, transport.as_ref(), &config.stt_model, &cancel);
     if cancel.load(Ordering::Acquire) {
         emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
         emit(tx, wake, VoiceEvent::Done);
@@ -552,17 +835,37 @@ fn run_pipeline(
         return;
     }
 
+    let text = if mode == Mode::Dictate
+        && config.preferences.smooth_pauses
+        && config.cleanup_style != CleanupStyle::Raw
+    {
+        cleanup::join_pauses(&text)
+    } else {
+        text
+    };
     let style_chip = cleanup::style_label(config.cleanup_style).to_owned();
     match mode {
-        Mode::Dictate => {
-            let ai = cleanup::needs_llm_cleanup(config.cleanup_style)
+        Mode::Dictate | Mode::Edit | Mode::EditClipboard(_) => {
+            let model = if config.preferences.voice_cleanup_model.trim().is_empty() {
+                &config.ask_model
+            } else {
+                &config.preferences.voice_cleanup_model
+            };
+            let instructions = config.preferences.instructions(config.cleanup_style);
+            let ai = (config.preferences.voice_mode == VoiceMode::Cloud || config.local_ai)
+                && (cleanup::needs_llm_cleanup(config.cleanup_style) || !instructions.is_empty())
                 || (config.local_ai && config.cleanup_style == CleanupStyle::Clean);
-            if config.live_preview && ai {
+            if config.live_preview && (ai || mode.editing()) {
                 emit(
                     tx,
                     wake,
                     VoiceEvent::LivePreview {
-                        label: "Live dictation".into(),
+                        label: if mode.editing() {
+                            "Edit selection"
+                        } else {
+                            "Live dictation"
+                        }
+                        .into(),
                         text: text.clone(),
                         interim: String::new(),
                         style: style_chip.clone(),
@@ -570,34 +873,89 @@ fn run_pipeline(
                     },
                 );
             }
-            let cleaned = if config.cleanup_style == CleanupStyle::Raw {
+            let cleaned = if mode.editing() {
+                let body = crate::http::build_edit_payload(model, &text, &config.screen.selection);
+                match transport
+                    .complete(body, &mut |_| {})
+                    .ok()
+                    .and_then(|r| crate::http::edit_response(&r, &config.screen.selection))
+                {
+                    Some(result) => result,
+                    _ => {
+                        emit(
+                            tx,
+                            wake,
+                            VoiceEvent::Error("Edit failed. Original unchanged.".into()),
+                        );
+                        emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
+                        emit(tx, wake, VoiceEvent::Done);
+                        return;
+                    }
+                }
+            } else if config.cleanup_style == CleanupStyle::Raw {
                 cleanup::apply_local(&text, CleanupStyle::Raw)
             } else if ai {
                 transport
                     .cleanup(&CleanupRequest {
+                        instructions,
                         screen: &config.screen,
-                        model: &config.ask_model,
+                        model,
                         raw: &text,
                         style: config.cleanup_style,
                     })
                     .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|t| cleanup::correct_terms(&t, &config.screen.terms))
-                    .unwrap_or_else(|| cleanup::format(&text, config.cleanup_style, &config.screen))
+                    .filter(|s| {
+                        !s.trim().is_empty()
+                            && !numbers_changed(&text, s)
+                            && cleanup::preserves_intent(&text, s)
+                    })
+                    .map(|t| cleanup::rewrite_dictation(&t, &config.screen, &config.preferences))
+                    .unwrap_or_else(|| {
+                        cleanup::dictation(
+                            &text,
+                            config.cleanup_style,
+                            &config.screen,
+                            &config.preferences,
+                        )
+                    })
             } else {
-                cleanup::format(&text, config.cleanup_style, &config.screen)
+                cleanup::dictation(
+                    &text,
+                    config.cleanup_style,
+                    &config.screen,
+                    &config.preferences,
+                )
             };
             if cancel.load(Ordering::Acquire) {
                 emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
                 emit(tx, wake, VoiceEvent::Done);
                 return;
             }
-            if config.live_preview {
+            if let Mode::EditClipboard(seq) = mode {
+                emit(
+                    tx,
+                    wake,
+                    VoiceEvent::CopyEdit {
+                        text: cleaned,
+                        expected: Some(seq),
+                    },
+                );
+                emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
+                emit(tx, wake, VoiceEvent::Done);
+                return;
+            }
+            let review = mode == Mode::Edit && config.preferences.review_edits;
+            if config.live_preview && !review {
                 emit(
                     tx,
                     wake,
                     VoiceEvent::LivePreview {
-                        label: "Live dictation".into(),
+                        label: if mode == Mode::Edit {
+                            "Edited text"
+                        } else {
+                            "Live dictation"
+                        }
+                        .into(),
                         text: cleaned.clone(),
                         interim: String::new(),
                         style: style_chip,
@@ -605,13 +963,74 @@ fn run_pipeline(
                     },
                 );
             }
-            if config.live_preview && config.animate_final {
+            if config.live_preview && config.animate_final && !review {
                 std::thread::sleep(std::time::Duration::from_millis(280));
                 if cancel.load(Ordering::Acquire) {
                     return;
                 }
             }
-            let cleaned = if config.cleanup_style != CleanupStyle::Raw
+            if mode == Mode::Edit {
+                let still_selected = || {
+                    let current = crate::context::capture_for(
+                        &config.preferences,
+                        config.edit_target.as_ref(),
+                        true,
+                    );
+                    same_selection(&config.screen, &current)
+                };
+                let decision = if review {
+                    let (reply, rx) = mpsc::channel();
+                    emit(
+                        tx,
+                        wake,
+                        VoiceEvent::ReviewEdit {
+                            revision: cleaned.clone(),
+                            instruction: text,
+                            numbers_changed: numbers_changed(&config.screen.selection, &cleaned),
+                            reply,
+                        },
+                    );
+                    loop {
+                        match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                            Ok(choice) => break choice,
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                                if !cancel.load(Ordering::Acquire) => {}
+                            Err(_) => break EditChoice::Cancel,
+                        }
+                    }
+                } else {
+                    EditChoice::Apply
+                };
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                match decision {
+                    EditChoice::Apply if still_selected() => {}
+                    choice => {
+                        match choice {
+                            EditChoice::Apply => emit(
+                                tx,
+                                wake,
+                                VoiceEvent::Notice("Selection changed. Edit cancelled.".into()),
+                            ),
+                            EditChoice::Copy => emit(
+                                tx,
+                                wake,
+                                VoiceEvent::CopyEdit {
+                                    text: cleaned,
+                                    expected: None,
+                                },
+                            ),
+                            EditChoice::Cancel => {}
+                        }
+                        emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
+                        emit(tx, wake, VoiceEvent::Done);
+                        return;
+                    }
+                }
+            }
+            let cleaned = if mode != Mode::Edit
+                && config.cleanup_style != CleanupStyle::Raw
                 && config.screen.before_caret.ends_with(char::is_alphanumeric)
                 && cleaned.starts_with(char::is_alphanumeric)
             {
@@ -626,6 +1045,7 @@ fn run_pipeline(
                 tx,
                 wake,
                 VoiceEvent::Dictated {
+                    words: dictated_words(mode, &cleaned),
                     text: cleaned,
                     artifact,
                     duration_ms: capture.duration_ms,
@@ -635,7 +1055,46 @@ fn run_pipeline(
             emit(tx, wake, VoiceEvent::Done);
         }
         Mode::Ask { web_search } => {
-            let prompt = cleanup::format(&text, CleanupStyle::Clean, &config.screen);
+            let image = config.screen.crop.is_some();
+            let fresh = !image && config.previous.is_none() && !web_search;
+            if fresh {
+                if let Some(draft) = crate::memory::draft(&text) {
+                    emit(tx, wake, VoiceEvent::MemoryDraft(draft.to_owned()));
+                    emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
+                    emit(tx, wake, VoiceEvent::Done);
+                    return;
+                }
+            }
+            let memory_question = fresh.then(|| crate::memory::from_memory(&text)).flatten();
+            let desktop =
+                if fresh && memory_question.is_none() && config.preferences.desktop_actions {
+                    crate::spoken_settings::parse(&text, &config.preferences)
+                        .map(crate::desktop::Command::Settings)
+                        .or_else(|| {
+                            crate::desktop::parse(&text)
+                                .filter(|cmd| cmd.targets_installed_app(&config.known_apps))
+                        })
+                } else {
+                    None
+                };
+            let web_search = desktop.is_none()
+                && memory_question.is_none()
+                && !image
+                && (web_search
+                    || (config.preferences.voice_mode == VoiceMode::Cloud
+                        && config.preferences.voice_web_search
+                        && requests_web(&text)));
+            let blank = ScreenContext::default();
+            let screen = if memory_question.is_some() {
+                &blank
+            } else {
+                &config.screen
+            };
+            let prompt = cleanup::format(
+                memory_question.unwrap_or(&text),
+                CleanupStyle::Clean,
+                screen,
+            );
             if config.live_preview {
                 emit(
                     tx,
@@ -658,15 +1117,65 @@ fn run_pipeline(
             if web_search {
                 emit(tx, wake, VoiceEvent::Phase(Phase::Searching));
             }
+            let tools = fresh
+                && memory_question.is_none()
+                && !web_search
+                && config.connectors.iter().any(|c| {
+                    c.enabled && c.access != platform_win::preferences::ConnectorAccess::Disabled
+                });
+            let personal = fresh && !web_search && !tools && desktop.is_none();
             let request = AskRequest {
-                screen: &config.screen,
-                model: &config.ask_model,
+                memory: personal.then_some(&config.memory),
+                previous: config.previous.as_ref(),
+                screen,
+                model: if image {
+                    &config.preferences.voice_vision_model
+                } else {
+                    &config.ask_model
+                },
                 prompt: &prompt,
                 web_search,
             };
-            let reply_res = if config.connectors.iter().any(|c| {
-                c.enabled && c.access != platform_win::preferences::ConnectorAccess::Disabled
-            }) {
+            let reply_res = if let Some(cmd) = desktop {
+                let mut approved = true;
+                if let crate::desktop::Command::Close(ref app) = cmd {
+                    let (reply, rx) = mpsc::channel();
+                    emit(
+                        tx,
+                        wake,
+                        VoiceEvent::ConfirmWrite {
+                            preset: None,
+                            name: "Windows".into(),
+                            summary: "Close one window".into(),
+                            preview: app.clone(),
+                            reply,
+                        },
+                    );
+                    approved = loop {
+                        if cancel.load(Ordering::Acquire) {
+                            return;
+                        }
+                        match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                            Ok(ok) => break ok,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break false,
+                            _ => {}
+                        }
+                    };
+                    emit(tx, wake, VoiceEvent::ConnectorDone);
+                }
+                let result = if approved && !cancel.load(Ordering::Acquire) {
+                    let (reply, rx) = mpsc::channel();
+                    emit(tx, wake, VoiceEvent::Desktop(cmd, reply));
+                    rx.recv_timeout(std::time::Duration::from_secs(20))
+                        .unwrap_or_else(|_| "Windows did not report a result.".into())
+                } else {
+                    "Cancelled.".into()
+                };
+                Ok(crate::http::AskReply {
+                    text: result,
+                    sources: vec![],
+                })
+            } else if tools {
                 crate::connectors::ask(&config, &request, transport.as_ref(), &cancel, |ev| {
                     emit(tx, wake, ev)
                 })
@@ -682,6 +1191,27 @@ fn run_pipeline(
                 emit(tx, wake, VoiceEvent::Done);
                 return;
             }
+            let reply_res = if web_search
+                && match &reply_res {
+                    Ok(r) => r.text.trim().is_empty(),
+                    Err(crate::http::VoiceError::Api(code, _)) => !matches!(code, 401..=403 | 429),
+                    Err(_) => false,
+                } {
+                let qualified = format!("Web search failed. Begin by saying that you could not check the web. Answer only from reliable background knowledge, without guessing current information. Question: {prompt}");
+                let fallback = transport.ask(&AskRequest {
+                    prompt: &qualified,
+                    web_search: false,
+                    ..request
+                });
+                if cancel.load(Ordering::Acquire) {
+                    emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
+                    emit(tx, wake, VoiceEvent::Done);
+                    return;
+                }
+                fallback
+            } else {
+                reply_res
+            };
             let reply = match reply_res {
                 Ok(r) if !r.text.trim().is_empty() => r,
                 Ok(_) => {
@@ -700,9 +1230,16 @@ fn run_pipeline(
 
             let artifact = writer
                 .as_ref()
-                .and_then(|w| w.note(&prompt, &reply.text).ok());
+                .filter(|_| config.preferences.keep_answers)
+                .and_then(|w| w.answer(&prompt, &reply.text, config.previous_id).ok());
+            let preference = personal
+                .then(|| crate::memory::Preference::detect(&text))
+                .flatten();
+            let memories = request
+                .personal(config.preferences.voice_mode == VoiceMode::Cloud)
+                .len();
             let answer_text = reply.text.clone();
-            if config.live_preview {
+            {
                 emit(
                     tx,
                     wake,
@@ -719,6 +1256,8 @@ fn run_pipeline(
                 tx,
                 wake,
                 VoiceEvent::Answered {
+                    memories,
+                    preference,
                     question: prompt,
                     answer: reply.text,
                     sources: reply.sources,
@@ -726,15 +1265,119 @@ fn run_pipeline(
                 },
             );
 
-            if config.speak_replies && !cancel.load(Ordering::Acquire) {
+            if config.speak_replies
+                && config.preferences.speech_volume > 0
+                && !cancel.load(Ordering::Acquire)
+            {
                 emit(tx, wake, VoiceEvent::Phase(Phase::Speaking));
-                let _ =
-                    tts::speak_with_spectrum(&answer_text, &spectrum, &cancel, config.audible_tts);
+                // Keep a personalized reply away from third-party voice services.
+                let mut speech = config.preferences.clone();
+                if memories > 0 {
+                    speech.speech_provider = platform_win::preferences::SpeechProvider::Windows;
+                }
+                if let Err(e) = tts::speak_configured(
+                    &answer_text,
+                    &spectrum,
+                    &cancel,
+                    config.audible_tts,
+                    &speech,
+                ) {
+                    if !cancel.load(Ordering::Acquire) {
+                        let mut fallback = speech;
+                        let cloud = fallback.speech_provider
+                            != platform_win::preferences::SpeechProvider::Windows;
+                        let message = if e.contains("secret key") {
+                            "ElevenLabs needs the secret key, not its ID"
+                        } else if cloud {
+                            "Cloud voice unavailable"
+                        } else {
+                            "Windows voice unavailable"
+                        };
+                        emit(tx, wake, VoiceEvent::SpeechStatus(message.into()));
+                        if cloud {
+                            fallback.speech_provider =
+                                platform_win::preferences::SpeechProvider::Windows;
+                            if tts::speak_configured(
+                                &answer_text,
+                                &spectrum,
+                                &cancel,
+                                config.audible_tts,
+                                &fallback,
+                            )
+                            .is_err()
+                                && !cancel.load(Ordering::Acquire)
+                            {
+                                emit(
+                                    tx,
+                                    wake,
+                                    VoiceEvent::SpeechStatus(
+                                        "Voice unavailable · Read the answer below".into(),
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
                 spectrum.clear();
             }
             emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
             emit(tx, wake, VoiceEvent::Done);
         }
+    }
+}
+
+/// The regular Ask shortcut only searches for an explicit web instruction.
+/// The dedicated Web Ask command always opts in.
+fn requests_web(prompt: &str) -> bool {
+    let text = prompt.to_lowercase();
+    let words = text
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let request = words
+        .trim_start_matches("sable ")
+        .trim_start_matches("hey sable ")
+        .trim_start_matches("please ")
+        .trim_start_matches("can you ")
+        .trim_start_matches("could you ")
+        .trim_start_matches("please ");
+    [
+        "search the web",
+        "search online",
+        "look up",
+        "google",
+        "browse the web",
+        "find online",
+        "search for",
+        "check online",
+        "search the internet",
+        "web search",
+    ]
+    .iter()
+    .any(|s| {
+        request == *s
+            || request
+                .strip_prefix(*s)
+                .is_some_and(|tail| tail.starts_with(' '))
+    })
+}
+#[test]
+fn ordinary_questions_do_not_force_a_search() {
+    for input in [
+        "Explain web search",
+        "Don't search online",
+        "How do I look up my password?",
+        "What is seven plus eight?",
+    ] {
+        assert!(!requests_web(input));
+    }
+    for input in [
+        "Sable, can you search the web for music?",
+        "Please look up the weather.",
+        "Search online for flights",
+    ] {
+        assert!(requests_web(input));
     }
 }
 
@@ -776,6 +1419,19 @@ mod tests {
     }
 
     impl Transport for ScriptedTransport {
+        fn complete(
+            &self,
+            body: serde_json::Value,
+            _: &mut dyn FnMut(&str),
+        ) -> Result<serde_json::Value, VoiceError> {
+            assert!(body.get("tools").is_none() && body.get("plugins").is_none());
+            assert!(body["messages"][1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("selected phrase"));
+            self.log.lock().unwrap().push("edit");
+            Ok(serde_json::json!({"choices":[{"message":{"content":self.answer}}]}))
+        }
         fn transcribe(&self, _req: &SttRequest<'_>) -> Result<String, VoiceError> {
             self.log.lock().unwrap().push("stt_start");
             std::thread::sleep(Duration::from_millis(15));
@@ -784,6 +1440,15 @@ mod tests {
         }
 
         fn ask(&self, req: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+            if self.transcript.starts_with("Using my memories") {
+                assert!(req.screen.selection.is_empty());
+                assert!(!req.prompt.to_lowercase().contains("using my memories"));
+            }
+            if req.screen.crop.is_some() {
+                assert_eq!(req.model, "fixture/vision");
+                assert!(!req.web_search);
+                self.log.lock().unwrap().push("image");
+            }
             self.log.lock().unwrap().push(if req.web_search {
                 "web_start"
             } else {
@@ -794,6 +1459,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(if req.web_search { "web_end" } else { "ask_end" });
+            if req.web_search && self.answer == "Fallback answer" {
+                return Err(VoiceError::Api(
+                    502,
+                    "Search temporarily unavailable".into(),
+                ));
+            }
             Ok(AskReply {
                 text: self.answer.clone(),
                 sources: vec![("https://example.com".into(), "Example".into())],
@@ -801,6 +1472,401 @@ mod tests {
         }
     }
 
+    #[test]
+    fn long_take_reaches_the_last_sample_and_late_failure_never_inserts_a_prefix() {
+        struct Check(std::sync::atomic::AtomicUsize, bool);
+        impl Transport for Check {
+            fn transcribe(&self, req: &SttRequest<'_>) -> Result<String, VoiceError> {
+                let n = (req.wav.len() - 44) / 2;
+                assert!(n <= 100 * 16000);
+                let start = self.0.fetch_add(n, Ordering::SeqCst);
+                assert_eq!(
+                    i16::from_le_bytes(req.wav[44..46].try_into().unwrap()),
+                    start as i16
+                );
+                if self.1 && start > 0 {
+                    return Err(VoiceError::Network("offline".into()));
+                }
+                Ok("segment".into())
+            }
+            fn ask(&self, _: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+                panic!()
+            }
+        }
+        let mut take = synthetic_capture(400., 30);
+        take.samples = (0..(316 * 16000)).map(|i| i as i16).collect();
+        let check = Check(0.into(), false);
+        let output = transcribe_take(&take, &check, "fixture", &AtomicBool::new(false)).unwrap();
+        assert_eq!(check.0.load(Ordering::SeqCst), take.samples.len());
+        assert_eq!(output, "segment segment segment segment");
+        assert!(transcribe_take(
+            &take,
+            &Check(0.into(), true),
+            "fixture",
+            &AtomicBool::new(false)
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn spoken_memory_is_a_draft_and_only_new_voice_questions_can_learn() {
+        for (speech, web, previous) in [
+            ("Remember that I work in Rust.", false, false),
+            ("I prefer metric units.", false, false),
+            ("I prefer metric units.", true, false),
+            ("I prefer metric units.", false, true),
+            (
+                "Using my memories, what is my preferred unit?",
+                false,
+                false,
+            ),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let transport = Arc::new(ScriptedTransport {
+                transcript: speech.into(),
+                answer: "Fixture".into(),
+                log: log.clone(),
+            });
+            let wake: WakeFn = Arc::new(|| {});
+            let mut cfg = PipelineConfig {
+                speak_replies: false,
+                previous: previous.then(|| ("Question".into(), "Answer".into())),
+                ..Default::default()
+            };
+            if speech.starts_with("Using") {
+                cfg.connectors
+                    .push(platform_win::preferences::ConnectorConfig {
+                        enabled: true,
+                        access: platform_win::preferences::ConnectorAccess::ReadOnly,
+                        ..Default::default()
+                    });
+                cfg.screen.selection = "Unrelated text".into();
+            }
+            cfg.memory.0.push(crate::memory::Entry {
+                enabled: true,
+                cloud: true,
+                body: "Example".into(),
+                ..Default::default()
+            });
+            run_pipeline(
+                synthetic_capture(500., 300),
+                Mode::Ask { web_search: web },
+                cfg,
+                None,
+                transport,
+                Arc::new(LiveSpectrum::new()),
+                Arc::new(AtomicBool::new(false)),
+                &tx,
+                &wake,
+            );
+            let mut events = rx.try_iter();
+            if speech.starts_with("Remember") {
+                assert!(events.any(
+                    |ev| matches!(ev,VoiceEvent::MemoryDraft(text) if text=="I work in Rust.")
+                ));
+                assert!(!events.any(|ev| matches!(ev, VoiceEvent::Answered { .. })));
+                assert_eq!(&*log.lock().unwrap(), &["stt_start", "stt_end"]);
+            } else {
+                let eligible = !web && !previous;
+                let learn = eligible && speech.starts_with("I prefer");
+                assert!(events.any(|ev|matches!(ev,VoiceEvent::Answered{preference,memories,..} if preference.is_some()==learn && memories==usize::from(eligible))));
+            }
+        }
+    }
+    #[test]
+    fn direct_settings_requests_bypass_models_and_tools() {
+        let (tx, rx) = mpsc::channel();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let transport = Arc::new(ScriptedTransport {
+            transcript: "Set my animation speed to Fluid".into(),
+            answer: "never".into(),
+            log: log.clone(),
+        });
+        let worker = std::thread::spawn(move || {
+            let wake: WakeFn = Arc::new(|| {});
+            run_pipeline(
+                synthetic_capture(500., 300),
+                Mode::Ask { web_search: false },
+                PipelineConfig {
+                    speak_replies: false,
+                    ..Default::default()
+                },
+                None,
+                transport,
+                Arc::new(LiveSpectrum::new()),
+                Arc::new(AtomicBool::new(false)),
+                &tx,
+                &wake,
+            )
+        });
+        let mut done = false;
+        while let Ok(event) = rx.recv_timeout(Duration::from_secs(3)) {
+            if let VoiceEvent::Desktop(
+                crate::desktop::Command::Settings(crate::spoken_settings::Change::Apply(patch, _)),
+                reply,
+            ) = event
+            {
+                assert_eq!(patch["animation_speed"], "Fluid");
+                done = true;
+                reply.send("Done".to_owned()).unwrap();
+            }
+        }
+        worker.join().unwrap();
+        assert!(done);
+        assert_eq!(*log.lock().unwrap(), ["stt_start", "stt_end"]);
+    }
+
+    #[test]
+    fn image_question_uses_only_vision_even_if_the_question_mentions_the_web() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let transport = Arc::new(ScriptedTransport {
+            transcript: "Search the web for this".into(),
+            answer: "Build B9X-13".into(),
+            log: log.clone(),
+        });
+        let cfg = PipelineConfig {
+            screen: ScreenContext::from_crop(crate::context::Crop::png("cG5n".into())),
+            speak_replies: false,
+            preferences: Preferences {
+                voice_web_search: true,
+                voice_mode: VoiceMode::Cloud,
+                voice_vision_model: "fixture/vision".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        let wake: WakeFn = Arc::new(|| {});
+        run_pipeline(
+            synthetic_capture(1000., 300),
+            Mode::Ask { web_search: true },
+            cfg,
+            None,
+            transport,
+            Arc::new(LiveSpectrum::new()),
+            Arc::new(AtomicBool::new(false)),
+            &tx,
+            &wake,
+        );
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["stt_start", "stt_end", "image", "ask_start", "ask_end"]
+        );
+        assert!(!rx
+            .try_iter()
+            .any(|e| matches!(e, VoiceEvent::Phase(Phase::Searching))));
+    }
+    #[test]
+    fn review_requires_a_choice_and_only_replaces_the_same_field() {
+        let saved = ScreenContext {
+            edit_field: vec![4, 15],
+            selection: "selected phrase".into(),
+            ..Default::default()
+        };
+        assert!(same_selection(&saved, &saved));
+        let mut changed = saved.clone();
+        changed.edit_field[1] += 1;
+        assert!(!same_selection(&saved, &changed));
+        changed = saved.clone();
+        changed.selection.push('x');
+        assert!(!same_selection(&saved, &changed));
+        for (mode, decision) in [
+            (Mode::Edit, EditChoice::Copy),
+            (Mode::Edit, EditChoice::Cancel),
+            (Mode::Edit, EditChoice::Apply),
+            (Mode::EditClipboard(44), EditChoice::Copy),
+        ] {
+            let mut cfg = PipelineConfig {
+                screen: saved.clone(),
+                live_preview: false,
+                ..Default::default()
+            };
+            cfg.preferences.screen_context_mode = ScreenContextMode::Off;
+            let (tx, rx) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let transport = Arc::new(ScriptedTransport {
+                    transcript: "Make this shorter".into(),
+                    answer: "Revision".into(),
+                    log: Default::default(),
+                });
+                let wake: WakeFn = Arc::new(|| {});
+                run_pipeline(
+                    synthetic_capture(1000., 300),
+                    mode,
+                    cfg,
+                    None,
+                    transport,
+                    Arc::new(LiveSpectrum::new()),
+                    Arc::new(AtomicBool::new(false)),
+                    &tx,
+                    &wake,
+                )
+            });
+            let (mut reviewed, mut copied, mut stale) = (false, false, false);
+            loop {
+                match rx.recv_timeout(Duration::from_secs(3)).unwrap() {
+                    VoiceEvent::ReviewEdit {
+                        revision, reply, ..
+                    } => {
+                        assert!(!copied);
+                        assert_eq!(revision, "Revision");
+                        reviewed = true;
+                        reply.send(decision).unwrap();
+                    }
+                    VoiceEvent::CopyEdit { text, expected } => {
+                        copied = true;
+                        assert_eq!(text, "Revision");
+                        assert_eq!(expected, if mode == Mode::Edit { None } else { Some(44) });
+                    }
+                    VoiceEvent::Notice(s) => stale = s.contains("Selection changed"),
+                    VoiceEvent::Dictated { .. } | VoiceEvent::Phase(Phase::Searching) => {
+                        panic!("unexpected write or search")
+                    }
+                    VoiceEvent::Done => break,
+                    _ => {}
+                }
+            }
+            worker.join().unwrap();
+            assert_eq!(reviewed, mode == Mode::Edit);
+            assert_eq!(copied, decision == EditChoice::Copy);
+            assert_eq!(stale, decision == EditChoice::Apply);
+        }
+    }
+    #[test]
+    fn editing_never_searches_and_refuses_missing_or_changed_selections() {
+        for selection in ["", "selected phrase"] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let transport = Arc::new(ScriptedTransport {
+                transcript: "Make this shorter".into(),
+                answer: "Revised".into(),
+                log: log.clone(),
+            });
+            let mut cfg = PipelineConfig::default();
+            cfg.screen.selection = selection.into();
+            cfg.preferences.review_edits = false;
+            cfg.preferences.screen_context_mode = platform_win::preferences::ScreenContextMode::Off;
+            let (tx, rx) = mpsc::channel();
+            let wake: WakeFn = Arc::new(|| {});
+            run_pipeline(
+                synthetic_capture(1000., 300),
+                Mode::Edit,
+                cfg,
+                None,
+                transport,
+                Arc::new(LiveSpectrum::new()),
+                Arc::new(AtomicBool::new(false)),
+                &tx,
+                &wake,
+            );
+            let events = rx.try_iter().collect::<Vec<_>>();
+            assert!(events.iter().all(|e| !matches!(
+                e,
+                VoiceEvent::Phase(Phase::Searching) | VoiceEvent::Dictated { .. }
+            )));
+            assert!(events.iter().any(|e|matches!(e,VoiceEvent::Notice(msg) if msg.contains(if selection.is_empty(){"Select editable"}else{"Selection changed"}))));
+            if selection.is_empty() {
+                assert!(log.lock().unwrap().is_empty());
+            } else {
+                assert_eq!(*log.lock().unwrap(), vec!["stt_start", "stt_end", "edit"]);
+            }
+        }
+    }
+
+    #[test]
+    fn ask_with_preview_off_keeps_the_answer_and_search_failure_retries_once() {
+        for web in [false, true] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let transport = Arc::new(ScriptedTransport {
+                transcript: if web {
+                    "Look up the weather"
+                } else {
+                    "How do tides work?"
+                }
+                .into(),
+                answer: "Fallback answer".into(),
+                log: log.clone(),
+            });
+            let cfg = PipelineConfig {
+                live_preview: false,
+                speak_replies: false,
+                preferences: Preferences {
+                    voice_web_search: true,
+                    voice_mode: VoiceMode::Cloud,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let (tx, rx) = mpsc::channel();
+            let wake: WakeFn = Arc::new(|| {});
+            run_pipeline(
+                synthetic_capture(1000., 300),
+                Mode::Ask { web_search: false },
+                cfg,
+                None,
+                transport,
+                Arc::new(LiveSpectrum::new()),
+                Arc::new(AtomicBool::new(false)),
+                &tx,
+                &wake,
+            );
+            let events = rx.try_iter().collect::<Vec<_>>();
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|v| matches!(v, VoiceEvent::Phase(Phase::Searching))),
+                web
+            );
+            assert!(events.iter().any(|v|matches!(v,VoiceEvent::LivePreview{label,text,..} if label=="Assistant reply" && text=="Fallback answer")));
+            let requests = log.lock().unwrap();
+            assert_eq!(requests.iter().filter(|s| **s == "ask_start").count(), 1);
+            assert_eq!(
+                requests.iter().filter(|s| **s == "web_start").count(),
+                usize::from(web)
+            );
+        }
+    }
+    #[test]
+    fn pausing_history_keeps_the_live_reply_without_creating_a_note() {
+        let root = std::env::temp_dir().join(format!(
+            "sable-paused-{}-{}",
+            std::process::id(),
+            artifacts::now_ms()
+        ));
+        let store = artifacts::Store::open(&root, |p, d| std::fs::write(p, d)).unwrap();
+        let transport = Arc::new(ScriptedTransport {
+            transcript: "Explain tides".into(),
+            answer: "Lunar gravity".into(),
+            log: Arc::new(Mutex::new(vec![])),
+        });
+        let cfg = PipelineConfig {
+            speak_replies: false,
+            preferences: Preferences {
+                keep_answers: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        let wake: WakeFn = Arc::new(|| {});
+        run_pipeline(
+            synthetic_capture(1000., 300),
+            Mode::Ask { web_search: false },
+            cfg,
+            Some(store.writer()),
+            transport,
+            Arc::new(LiveSpectrum::new()),
+            Arc::new(AtomicBool::new(false)),
+            &tx,
+            &wake,
+        );
+        assert!(rx.try_iter().any(|e|matches!(e,VoiceEvent::Answered{artifact:None,ref answer,..} if answer=="Lunar gravity")));
+        assert!(artifacts::Store::open(&root, |p, d| std::fs::write(p, d))
+            .unwrap()
+            .is_empty());
+        assert!(root.starts_with(std::env::temp_dir()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn searching_phase_is_strictly_bounded_to_web_request() {
         let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
@@ -870,6 +1936,20 @@ mod tests {
     }
 
     #[test]
+    fn activity_only_counts_final_dictation_words() {
+        let text = "  Sable’s  OpenAI-compatible  API  —  v1.2,\nuser_id  grüße  …  ";
+        assert_eq!(dictated_words(Mode::Dictate, text), 6);
+        assert_eq!(dictated_words(Mode::Dictate, "  … —  "), 0);
+        for mode in [
+            Mode::Edit,
+            Mode::EditClipboard(1),
+            Mode::Ask { web_search: false },
+        ] {
+            assert_eq!(dictated_words(mode, text), 0);
+        }
+    }
+
+    #[test]
     fn dictate_saves_transcript_and_never_enters_searching() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let transport = Arc::new(ScriptedTransport {
@@ -898,7 +1978,14 @@ mod tests {
             for ev in engine.drain() {
                 match ev {
                     VoiceEvent::Phase(p) => phases.push(p),
-                    VoiceEvent::Dictated { text, artifact, .. } => {
+                    VoiceEvent::Dictated {
+                        text,
+                        artifact,
+                        words,
+                        ..
+                    } => {
+                        assert_eq!(words, 4);
+                        assert!(dictated.is_none());
                         dictated = Some((text, artifact))
                     }
                     VoiceEvent::Done => break,

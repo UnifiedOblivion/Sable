@@ -163,52 +163,83 @@ impl Renderer {
     /// Read a picture file, scaled to fit `edge` on its longer side. Used
     /// for the desktop wallpaper behind the Settings stage.
     pub fn picture(&self, path: &std::path::Path, edge: u32) -> Option<Image> {
-        unsafe {
-            let decoder = self
-                .wic
-                .CreateDecoderFromFilename(
-                    &windows::core::HSTRING::from(path.as_os_str()),
-                    None,
-                    GENERIC_READ,
-                    WICDecodeMetadataCacheOnDemand,
-                )
-                .ok()?;
-            let frame = decoder.GetFrame(0).ok()?;
-            let (mut w, mut h) = (0, 0);
-            frame.GetSize(&mut w, &mut h).ok()?;
-            if w == 0 || h == 0 || w > 32768 || h > 32768 {
-                return None;
-            }
-            let k = (edge as f32 / w.max(h) as f32).min(1.);
-            let (width, height) = (
-                ((w as f32 * k).round() as u32).max(1),
-                ((h as f32 * k).round() as u32).max(1),
-            );
-            let scaler = self.wic.CreateBitmapScaler().ok()?;
-            scaler
-                .Initialize(&frame, width, height, WICBitmapInterpolationModeFant)
-                .ok()?;
-            let converter = self.wic.CreateFormatConverter().ok()?;
-            converter
-                .Initialize(
-                    &scaler,
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.,
-                    WICBitmapPaletteTypeCustom,
-                )
-                .ok()?;
-            let mut pixels = vec![0; (width * height * 4) as usize];
-            converter
-                .CopyPixels(std::ptr::null(), width * 4, &mut pixels)
-                .ok()?;
-            Some(Image {
+        scaled_picture(&self.wic, path, edge).map(|p| p.image)
+    }
+}
+pub struct Thumbnail {
+    pub image: Image,
+    pub original: (u32, u32),
+}
+/// A worker owns a short-lived decoder. Never share a renderer or
+/// its Direct2D resources between the UI and thumbnail threads.
+pub fn file_thumbnail(path: &std::path::Path) -> Option<Thumbnail> {
+    use windows::Win32::System::Com::*;
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+        let _apt = Apartment;
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        scaled_picture(&wic, path, 768)
+    }
+}
+fn scaled_picture(
+    wic: &IWICImagingFactory,
+    path: &std::path::Path,
+    edge: u32,
+) -> Option<Thumbnail> {
+    unsafe {
+        let decoder = wic
+            .CreateDecoderFromFilename(
+                &windows::core::HSTRING::from(path.as_os_str()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 || w > 32768 || h > 32768 || u64::from(w) * u64::from(h) > 100_000_000 {
+            return None;
+        }
+        let k = (edge as f32 / w.max(h) as f32).min(1.);
+        let (width, height) = (
+            ((w as f32 * k).round() as u32).max(1),
+            ((h as f32 * k).round() as u32).max(1),
+        );
+        let scaler = wic.CreateBitmapScaler().ok()?;
+        scaler
+            .Initialize(&frame, width, height, WICBitmapInterpolationModeFant)
+            .ok()?;
+        let converter = wic.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &scaler,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+        let mut pixels = vec![0; (width * height * 4) as usize];
+        converter
+            .CopyPixels(std::ptr::null(), width * 4, &mut pixels)
+            .ok()?;
+        Some(Thumbnail {
+            original: (w, h),
+            image: Image {
                 width,
                 height,
                 pixels,
-            })
-        }
+            },
+        })
     }
 }
 /// Premultiplied BGRA to the straight RGBA a PNG holds.

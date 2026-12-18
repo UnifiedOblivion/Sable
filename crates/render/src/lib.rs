@@ -50,9 +50,18 @@ impl std::ops::Deref for Timecode {
         std::str::from_utf8(&self.0[self.1..]).unwrap()
     }
 }
+static CORNERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Choose how round controls are drawn from here on, on every surface.
+pub fn set_corners(style: CornerStyle) {
+    CORNERS.store(style as u8, std::sync::atomic::Ordering::Relaxed)
+}
+/// The corner style controls are drawn in.
+pub fn corners() -> CornerStyle {
+    CornerStyle::ALL[CORNERS.load(std::sync::atomic::Ordering::Relaxed) as usize % 3]
+}
 pub const PEARL: u32 = 0xf0f0f3;
 pub const INK: u32 = 0x09090b;
-pub const POPUP: Palette = Palette::solid(0x1d1d22, 0x141417);
+pub const POPUP: Palette = Palette::solid(0x151515, 0x090909);
 /// What one surface is drawn with: its fill, and how its edge is lit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -69,6 +78,14 @@ pub struct Palette {
     pub rim: (f32, f32),
     pub specular: f32,
     pub frost: f32,
+    /// How much of the accent the sheet takes once `accented` is called.
+    pub tint: f32,
+    /// Strength of the cast shadow. One is the shadow as designed.
+    pub shadow: f32,
+    /// Increased contrast: a firm keyline around the sheet.
+    pub contrast: bool,
+    /// Focus uses quieter controls and the material's own edge on solids.
+    pub focus: bool,
 }
 impl Palette {
     pub const fn solid(raised: u32, base: u32) -> Self {
@@ -81,13 +98,24 @@ impl Palette {
             rim: (0.3, 0.1),
             specular: 0.,
             frost: 0.,
+            tint: 0.,
+            shadow: 1.,
+            contrast: false,
+            focus: false,
         }
     }
     /// The palette of a surface's look. `backed` says the compositor is
     /// blurring the desktop behind the window. Without it a glass thickens,
     /// so its ink still reads over whatever shows through.
     pub fn of(look: Look, backed: bool) -> Self {
-        let spec = look.material.spec();
+        Self::from_spec(look, backed, look.material.spec())
+    }
+    pub fn for_preferences(look: Look, backed: bool, prefs: &Preferences, live: u32) -> Self {
+        let mut palette = Self::from_spec(look, backed, prefs.material_spec(look.material));
+        palette.focus = prefs.desktop_focus();
+        palette.accented(live).contrasted(prefs.increase_contrast)
+    }
+    fn from_spec(look: Look, backed: bool, spec: MaterialSpec) -> Self {
         let sheen = look.sheen();
         let alpha = look.tint_alpha();
         Self {
@@ -103,6 +131,69 @@ impl Palette {
             rim: ((spec.rim.0 * sheen).min(1.), (spec.rim.1 * sheen).min(1.)),
             specular: spec.specular * sheen.min(1.5),
             frost: look.frost,
+            tint: look.accent_tint,
+            shadow: look.shadow(),
+            contrast: false,
+            focus: false,
+        }
+    }
+    /// Carry the accent in the sheet, by the look's accent tint. A solid
+    /// takes a little in its fill. A glass takes more, and thickens just
+    /// enough that its ink still clears 4.5:1 over any desktop.
+    pub fn accented(mut self, accent: u32) -> Self {
+        let t = self.tint.clamp(0., 1.);
+        // Give subtle tints more travel without limiting the strongest tint.
+        let t = if self.light { t } else { t * t };
+        if t <= 0. {
+            return self;
+        }
+        if !self.glass {
+            self.raised = mix(self.raised, accent, t * 0.16);
+            self.base = mix(self.base, accent, t * 0.1);
+            return self;
+        }
+        let colour = mix(self.raised, accent, t * if self.light { 0.2 } else { 0.34 });
+        // The promise is kept by the glasses that make it: those whose own
+        // tint already carries their ink over the worst backdrop.
+        let (ink, worst) = (self.ink(), if self.light { 0x000000 } else { 0xffffff });
+        let reads = |colour: u32, alpha: f32| {
+            use platform_win::accent::{contrast, over};
+            contrast(ink, over(colour, worst, alpha as f64)) >= 4.5
+        };
+        if reads(self.raised, self.alpha) {
+            while !reads(colour, self.alpha) && self.alpha < 0.94 {
+                self.alpha += 0.01
+            }
+        }
+        self.raised = colour;
+        self.base = colour;
+        self
+    }
+    /// Increased contrast: a glass shows less of the desktop and every
+    /// sheet gains a keyline.
+    pub fn contrasted(mut self, on: bool) -> Self {
+        if on {
+            self.contrast = true;
+            if self.glass {
+                self.alpha = self.alpha.max(0.84)
+            }
+        }
+        self
+    }
+    /// Small secondary labels sit over the selection in Search and menus.
+    /// Add a local reading tint to smoked glass without dimming the Dock.
+    pub fn reading_surface(mut self) -> Self {
+        if self.glass && !self.light {
+            self.alpha += (1. - self.alpha) * 0.54;
+        }
+        self
+    }
+    /// Neutral reference ink. The canvas flips it on light sheets.
+    pub fn secondary_ink(self) -> u32 {
+        if self.glass || self.contrast {
+            0xdcdce4
+        } else {
+            DIM
         }
     }
     /// A menu or card floats above the surface it came from. A solid one is
@@ -245,6 +336,49 @@ fn settle() {
     }
 }
 
+#[test]
+fn matched_text_stays_legible_on_light_and_dark_sheets() {
+    let (renderer, _) = headless(240, 72).unwrap();
+    for light in [true, false] {
+        let image = renderer
+            .snapshot(120., 36., 2., |c| {
+                c.fill(
+                    0.,
+                    0.,
+                    120.,
+                    36.,
+                    0.,
+                    if light { 0xf5f5fc } else { 0x111118 },
+                    1.,
+                );
+                c.inked(light, || {
+                    c.label("Display", 8., 18., 102., 17., 1, WHITE, "display", VIOLET)
+                });
+            })
+            .unwrap();
+        let count = image
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| {
+                let luma =
+                    (u32::from(pixel[2]) * 21 + u32::from(pixel[1]) * 72 + u32::from(pixel[0]) * 7)
+                        / 100;
+                if light {
+                    luma < 99
+                } else {
+                    luma > 166
+                }
+            })
+            .count();
+        assert!(
+            count > 130,
+            "only {count} contrasting match pixels on light={light}"
+        );
+    }
+}
+
 /// Cost of each drawing primitive on the CPU surface. Run with
 /// `cargo test -p render --release -- --ignored --nocapture primitives`.
 #[test]
@@ -320,6 +454,56 @@ pub fn flip(n: u32) -> u32 {
     v(ch[0]) << 16 | v(ch[1]) << 8 | v(ch[2])
 }
 #[test]
+fn focus_preserves_original_finishes_and_glass_legibility() {
+    use platform_win::accent::{contrast, over};
+    for &material in Material::ALL {
+        let look = Look {
+            material,
+            glass_intensity: 1.,
+            frost: 0.,
+            ..Default::default()
+        };
+        for &focus_tone in FocusTone::ALL {
+            for &focus_edges in FocusEdges::ALL {
+                let mut prefs = Preferences {
+                    focus_tone,
+                    focus_edges,
+                    ..Default::default()
+                };
+                let palette =
+                    |prefs: &Preferences| Palette::for_preferences(look, true, prefs, VIOLET);
+                assert_eq!(palette(&prefs), Palette::of(look, true));
+                prefs.interface_style = InterfaceStyle::Focus;
+                let p = palette(&prefs);
+                if matches!(
+                    material,
+                    Material::LightLiquidGlass | Material::DarkLiquidGlass
+                ) {
+                    let backdrop = if p.light { 0 } else { 0xffffff };
+                    for tint in [0, VIOLET, 0xffffff] {
+                        let tinted = Palette::for_preferences(
+                            Look {
+                                accent_tint: 1.,
+                                ..look
+                            },
+                            true,
+                            &prefs,
+                            tint,
+                        );
+                        let paint = over(tinted.raised, backdrop, tinted.alpha as f64);
+                        assert!(
+                            contrast(tinted.ink(), paint) >= 4.5,
+                            "{focus_tone:?} {material:?} {tint:x}"
+                        );
+                    }
+                }
+                prefs.focus_desktop = false;
+                assert_eq!(palette(&prefs), Palette::of(look, true));
+            }
+        }
+    }
+}
+#[test]
 fn pale_sheets_swap_ink() {
     assert_eq!(flip(WHITE), 0x090909 + 0x02);
     assert_eq!(flip(0x09090b), WHITE);
@@ -348,7 +532,7 @@ fn pale_sheets_swap_ink() {
     );
     assert_eq!(
         (pitch.raised, pitch.base, pitch.alpha),
-        (0x0a0a0c, 0x050506, 1.)
+        (0x030303, 0x000000, 1.)
     );
     assert!(pitch.rim.0 > 0.16 && !pitch.glass && pitch.ink() == WHITE);
     // Glass with no compositor behind it thickens instead of going clear.
@@ -686,27 +870,29 @@ impl Canvas<'_> {
     pub fn renderer(&self) -> &Renderer {
         self.r
     }
-    pub fn switch(&self, x: f32, y: f32, t: f32, hot: bool, pressed: bool) {
+    pub fn switch(&self, x: f32, y: f32, t: f32, hot: bool, pressed: bool, hue: u32) {
         let t = t.clamp(0., 1.);
-        self.fill(x, y, 34., 19., 5., WHITE, if hot { 0.16 } else { 0.12 });
-        self.ring(x, y, 34., 19., 5., WHITE, 0.1, self.px);
-        self.fill(x, y, 34., 19., 5., if hot { 0xffffff } else { PEARL }, t);
-        let extra = if pressed { 2. } else { 0. };
-        self.fill(
-            x + 3. + (15. - extra) * t,
-            y + 3.,
-            13. + extra,
-            13.,
-            3.,
-            if t > 0.5 {
-                INK
-            } else if hot {
-                LIGHT
-            } else {
-                DIM
-            },
-            1.,
-        );
+        // The track and its thumb share one corner style, the thumb's
+        // radius inset by the 2 px between them so the two stay concentric.
+        let r = self.pill(19.);
+        let knob = (r - 2.).max(1.5);
+        self.fill(x, y, 34., 19., r, WHITE, if hot { 0.32 } else { 0.21 });
+        self.ring(x, y, 34., 19., r, WHITE, 0.11, self.px);
+        self.inked(false, || {
+            self.fill(
+                x,
+                y,
+                34.,
+                19.,
+                r,
+                mix(hue, if hot { WHITE } else { INK }, 0.14),
+                t,
+            );
+            let extra = if pressed { 3. } else { 0. };
+            let start = x + 2. + (15. - extra) * t;
+            self.fill(start, y + 3., 15. + extra, 15., knob, 0, 0.21);
+            self.fill(start, y + 2., 15. + extra, 15., knob, WHITE, 1.);
+        });
     }
     pub fn transform(&self, x: f32, y: f32, s: f32) {
         unsafe {
@@ -881,6 +1067,20 @@ impl Canvas<'_> {
             self.paint_shape(s, &b, 0.)
         }
     }
+    /// The same light along an outline: a glint that stays at one corner.
+    pub fn lit_radial_edge(
+        &self,
+        s: &Shape,
+        center: (f32, f32),
+        radius: (f32, f32),
+        stops: &[(f32, u32, f32)],
+        alpha: f32,
+        stroke: f32,
+    ) {
+        if let Some(b) = self.radial_brush(center, radius, stops, alpha) {
+            self.paint_shape(s, &b, stroke)
+        }
+    }
     /// Many round dots in one fill, for the halftone grid.
     pub fn dots(&self, points: &[(f32, f32)], r: f32, n: u32, a: f32) {
         if points.is_empty() || a <= 0. {
@@ -972,6 +1172,7 @@ impl Canvas<'_> {
         weight: u8,
         n: u32,
         query: &str,
+        hue: u32,
     ) {
         if query.is_empty() {
             return self.aligned(t, x, y, w, size, weight, n, 0);
@@ -986,7 +1187,13 @@ impl Canvas<'_> {
                 return;
             };
             if !query.is_empty() {
-                if let Ok(highlight) = self.rt.CreateSolidColorBrush(&color(LIGHT, 1.), None) {
+                // Drawing effects bypass the normal ink brush. Resolve the
+                // surface and fade first, then introduce a little accent.
+                let colour = mix(self.tone(n), hue, 0.39);
+                if let Ok(highlight) = self
+                    .rt
+                    .CreateSolidColorBrush(&color(colour, self.brush.GetOpacity()), None)
+                {
                     let mut q = query
                         .chars()
                         .filter(|c| c.is_alphanumeric())
@@ -1026,15 +1233,24 @@ impl Canvas<'_> {
         }
     }
     pub fn panel(&self, x: f32, y: f32, w: f32, h: f32, r: f32, p: Palette) {
-        if p.glass {
+        if p.glass || p.focus {
             return self.sheet(x, y, w, h, r, p, 18.);
         }
         // The panel is its own surface, whatever it is drawn on top of.
         self.inked(false, || {
-            self.shadow(x, y, w, h, r, 18.);
+            self.shade((x, y, w, h), r, 18., p);
             self.surface(x, y, w, h, r, p);
-            self.lip(x, y, w, h, r)
+            self.lip(x, y, w, h, r);
+            if p.contrast {
+                self.ring(x, y, w, h, r, 0xffffff, 0.4, 1.)
+            }
         })
+    }
+    /// Corner radius of a control `h` tall, in the corner style the user
+    /// chose. Tabs, buttons, chips, key hints and switches all ask here, so
+    /// one choice rounds every surface the same way.
+    pub fn pill(&self, h: f32) -> f32 {
+        corners().radius(h)
     }
 }
 pub struct Hover<T> {

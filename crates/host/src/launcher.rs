@@ -6,13 +6,18 @@ use render::*;
 use std::sync::Arc;
 pub const HEIGHT: f32 = 484.;
 use crate::menu::{self, Action, Menu};
+mod streamlined;
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum Hit {
     Input,
+    ClearQuery,
+    Filter(SearchCategory),
+    Categories,
     Esc,
     Row(usize),
     Toggle(usize),
     PreviewToggle,
+    Divider,
     Button(Action),
     Tab,
     Actions,
@@ -34,19 +39,43 @@ const BUTTONS: [(Action, f32, f32); 3] = [
 ];
 
 use search::{Answer, CatalogSnapshot, Entry, Kind, Search};
+/// Stable order across the native buttons, Ctrl+number keys and Settings.
+const FILTERS: [(SearchCategory, Glyph, &str); 5] = [
+    (SearchCategory::Apps, Glyph::Grid, "Apps  Ctrl 1"),
+    (SearchCategory::Files, Glyph::Folder, "Files  Ctrl 2"),
+    (SearchCategory::Actions, Glyph::Command, "Actions  Ctrl 3"),
+    (SearchCategory::Settings, Glyph::Sliders, "Settings  Ctrl 4"),
+    (SearchCategory::Shelf, Glyph::Copy, "Shelf  Ctrl 5"),
+];
+const FILTER_STEP: f32 = 35.;
+fn category_kinds(category: SearchCategory) -> Option<&'static [Kind]> {
+    use SearchCategory::*;
+    match category {
+        All => None,
+        Apps => Some(&[Kind::App]),
+        Files => Some(&[Kind::File]),
+        Actions => Some(&[Kind::Command, Kind::Toggle]),
+        Settings => Some(&[Kind::Settings]),
+        Shelf => Some(&[Kind::Capture, Kind::Transcript, Kind::Note]),
+    }
+}
 pub struct Launcher {
     pub prefs: Preferences,
+    pub category: SearchCategory,
     pub network: settings::Network,
     pub sections: Vec<&'static str>,
     pub cursor: usize,
     pub select_all: bool,
+    anchor: Option<usize>,
     pub blink: f32,
     pub scrollbar: f32,
     pub files: Option<crate::live::FileWorker>,
+    pub(super) file_elapsed: f32,
     live: bool,
     pub search: Search,
     pub query: String,
     pub answer: Option<Answer>,
+    time: Option<crate::time_query::Conversion>,
     pub menu: Option<Menu>,
     pub exiting: Option<Menu>,
     pub hover: Hover<Hit>,
@@ -66,6 +95,7 @@ pub struct Launcher {
     pub states: settings::States,
     pub inventory: Inventory,
     pub preview: bool,
+    pub resizing: Option<u16>,
     pub aliasing: bool,
     pub icons: Option<icons::Cache>,
     /// The web search row was added under the results for this query,
@@ -82,6 +112,7 @@ pub struct Launcher {
     /// The preview pane seating what it shows: 0 as a new row is chosen,
     /// 1 once its details stand in place.
     detail_in: Spring,
+    result_in: Spring,
     /// The row the pane last showed, so a change of row is seen once.
     detail_of: Option<u32>,
 }
@@ -157,17 +188,21 @@ impl Launcher {
         search.query("");
         Self {
             prefs: Preferences::default(),
+            category: SearchCategory::All,
             network: Default::default(),
             sections: vec![],
             cursor: 0,
             select_all: false,
+            anchor: None,
             blink: 0.,
             scrollbar: 0.,
             files: None,
+            file_elapsed: 0.,
             live,
             search,
             query: String::with_capacity(192),
             answer: None,
+            time: None,
             menu: None,
             exiting: None,
             hover: Hover::default(),
@@ -187,6 +222,7 @@ impl Launcher {
             states: settings::unknown(),
             inventory: Inventory::default(),
             preview: live,
+            resizing: None,
             aliasing: false,
             icons: None,
             web_row: false,
@@ -194,6 +230,7 @@ impl Launcher {
             pinning: None,
             shelf: Default::default(),
             detail_in: Spring::new(1.),
+            result_in: Spring::new(1.),
             detail_of: None,
         }
     }
@@ -210,15 +247,37 @@ impl Launcher {
         let Some(store) = &self.shelf.store else {
             return;
         };
-        self.search.set_artifacts(
-            store
-                .rows()
-                .filter_map(|a| Some((crate::shelf::row_kind(a.kind)?, &*a.title, a.id))),
-        )
+        use artifacts::Kind as Made;
+        use search::ShelfType;
+        self.search.index_shelf(store.rows().filter_map(|a| {
+            let media = match a.kind {
+                Made::Shot => ShelfType::Image,
+                Made::Clip => ShelfType::Recording,
+                Made::Text => ShelfType::Text,
+                Made::Transcript => ShelfType::Transcript,
+                Made::Note => ShelfType::Note,
+                Made::File => return None,
+            };
+            let text = if a.kind == Made::Shot {
+                store
+                    .child(a.id, Made::Text)
+                    .map_or(&*a.text, |ocr| &*ocr.text)
+            } else {
+                &a.text
+            };
+            Some((
+                crate::shelf::row_kind(a.kind)?,
+                &*a.title,
+                a.id,
+                Some(media),
+                text,
+            ))
+        }))
     }
     /// Open with the preview pane the way Settings asks. The proof catalog
     /// has no details to show, so it keeps its own narrow layout.
     pub fn apply_preview(&mut self) {
+        self.resizing = None;
         if self.live && self.pinning.is_none() {
             self.preview = self.prefs.preview_pane
         }
@@ -227,6 +286,8 @@ impl Launcher {
     /// already in the catalog and nothing else: no window is made, no file
     /// is searched for and nothing new is loaded.
     pub fn enter_pin_mode(&mut self, slot: usize) {
+        self.search.shelf_type = None;
+        self.category = SearchCategory::All;
         self.pinning = Some(slot);
         self.search.scope = Some(search::PINNABLE);
         self.preview = false;
@@ -241,6 +302,7 @@ impl Launcher {
     /// added here, after ranking, and moved back to the end when files arrive.
     pub fn place_web_row(&mut self) {
         let wanted = self.live
+            && self.category == SearchCategory::All
             && self.pinning.is_none()
             && self.answer.is_none()
             && self.query.trim().chars().count() >= 2;
@@ -301,11 +363,11 @@ impl Launcher {
             y: 20. - 8. * (1. - t),
             w: width * s,
             h: HEIGHT * s,
-            r: 12. * s,
+            r: 24. * s,
         }
     }
     pub fn home(&mut self) {
-        if !self.live || !self.query.is_empty() {
+        if !self.live || !self.query.is_empty() || self.category != SearchCategory::All {
             return;
         }
         let old = self.search.index();
@@ -352,16 +414,80 @@ impl Launcher {
             .nth(self.cursor)
             .map_or(self.query.len(), |v| v.0)
     }
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        if self.select_all && !self.query.is_empty() {
+            return Some((0, self.query.chars().count()));
+        }
+        self.anchor
+            .filter(|&at| at != self.cursor)
+            .map(|at| (at.min(self.cursor), at.max(self.cursor)))
+    }
+    fn range(&self) -> std::ops::Range<usize> {
+        let (a, b) = self.selection().unwrap_or((self.cursor, self.cursor));
+        let byte = |n| {
+            self.query
+                .char_indices()
+                .nth(n)
+                .map_or(self.query.len(), |p| p.0)
+        };
+        byte(a)..byte(b)
+    }
+    pub fn selected_text(&self) -> &str {
+        &self.query[self.range()]
+    }
+    pub fn extend(&mut self, to: usize) {
+        let from = if self.select_all {
+            0
+        } else {
+            self.anchor.unwrap_or(self.cursor)
+        };
+        self.move_cursor(to);
+        self.anchor = Some(from);
+    }
+    pub fn paste(&mut self, text: &str) {
+        let range = self.range();
+        let capacity = if let Some(arg) = &self.argument {
+            512usize.saturating_sub(arg.len())
+        } else {
+            192usize.saturating_sub(self.query.len() - range.len())
+        };
+        let mut chunk = String::new();
+        for ch in text.chars() {
+            let c = match ch {
+                '\r' | '\n' | '\t' if chunk.ends_with(' ') => continue,
+                '\r' | '\n' | '\t' => ' ',
+                c if c.is_control() => continue,
+                c => c,
+            };
+            if chunk.len() + c.len_utf8() > capacity {
+                break;
+            }
+            chunk.push(c)
+        }
+        if chunk.is_empty() {
+            return;
+        }
+        if let Some(arg) = &mut self.argument {
+            arg.push_str(&chunk);
+            return;
+        }
+        let to = self.query[..range.start].chars().count() + chunk.chars().count();
+        self.query.replace_range(range, &chunk);
+        self.move_cursor(to);
+        self.refresh()
+    }
     pub fn move_cursor(&mut self, to: usize) {
+        self.anchor = None;
         self.select_all = false;
         self.cursor = to.min(self.query.chars().count());
         self.reset_blink()
     }
     pub fn edit(&mut self, ch: Option<char>, back: bool) {
-        if self.select_all {
-            self.query.clear();
-            self.move_cursor(0)
+        if let Some((at, _)) = self.selection() {
+            self.query.replace_range(self.range(), "");
+            self.move_cursor(at)
         } else if ch.is_none() {
+            self.anchor = None;
             if back && self.cursor == 0 {
                 return;
             }
@@ -374,6 +500,8 @@ impl Launcher {
             }
         }
         if let Some(ch) = ch {
+            self.select_all = false;
+            self.anchor = None;
             if self.query.len() + ch.len_utf8() > 192 {
                 return;
             }
@@ -383,16 +511,85 @@ impl Launcher {
         self.reset_blink();
         self.refresh()
     }
-    fn input_shift(&self, r: &Renderer) -> f32 {
-        let chip = if self.pinning.is_some() {
-            PIN_CHIP_WIDTH
-        } else {
-            0.
-        };
-        (r.caret_x(&self.query, self.cursor) - (self.width() - 161. - chip)).max(0.)
+    pub fn choose_category(&mut self, category: SearchCategory) {
+        self.choose_filter(category, None);
     }
-    pub fn click_input(&mut self, r: &Renderer, x: f32) {
-        self.move_cursor(r.caret_hit(&self.query, x - 60. + self.input_shift(r)))
+    pub fn choose_filter(&mut self, category: SearchCategory, filter: Option<search::ShelfType>) {
+        let filter = if category == SearchCategory::Shelf {
+            filter
+        } else {
+            None
+        };
+        if self.pinning.is_some()
+            || self.argument.is_some()
+            || (self.category == category && self.search.shelf_type == filter)
+        {
+            return;
+        }
+        self.search.shelf_type = filter;
+        self.category = category;
+        self.search.scope = category_kinds(category);
+        self.refresh();
+        self.reset_blink();
+    }
+    pub fn filter_key(&mut self, digit: usize) {
+        if digit == 0 {
+            self.choose_category(SearchCategory::All)
+        } else if let Some(&(group, ..)) = FILTERS.get(digit - 1) {
+            self.toggle_category(group)
+        }
+    }
+    pub fn toggle_category(&mut self, group: SearchCategory) {
+        self.choose_category(if group == self.category {
+            SearchCategory::All
+        } else {
+            group
+        });
+    }
+    fn has_filters(&self) -> bool {
+        self.pinning.is_none()
+            && self.argument.is_none()
+            && (self.prefs.search_filters || self.category != SearchCategory::All)
+    }
+    fn filters_left(&self) -> f32 {
+        if self.streamlined() && self.has_filters() {
+            return self.width()
+                - if self.category == SearchCategory::Shelf {
+                    190.
+                } else {
+                    138.
+                };
+        }
+        self.width()
+            - 82.
+            - if self.has_filters() {
+                FILTER_STEP * FILTERS.len() as f32
+            } else {
+                0.
+            }
+    }
+    fn clear_visible(&self) -> bool {
+        self.argument.is_none() && self.pinning.is_none() && !self.query.is_empty()
+    }
+    fn input_right(&self) -> f32 {
+        if self.pinning.is_some() {
+            self.width() - 90. - PIN_CHIP_WIDTH
+        } else if self.argument.is_some() {
+            329.
+        } else {
+            self.filters_left() - if self.clear_visible() { 40. } else { 10. }
+        }
+    }
+    fn input_shift(&self, r: &Renderer) -> f32 {
+        (r.caret_x(&self.query, self.cursor) - (self.input_right() - 69.)).max(0.)
+    }
+    pub fn click_input(&mut self, r: &Renderer, x: f32, extend: bool) {
+        let to = r.caret_hit(&self.query, x - 60. + self.input_shift(r));
+        if extend {
+            self.extend(to)
+        } else {
+            self.move_cursor(to)
+        }
     }
     pub fn refresh(&mut self) {
         self.status.clear();
@@ -402,29 +599,54 @@ impl Launcher {
         self.scroll = Spring::default();
         self.scroll_to = 0.;
         self.selected_y = Spring::new(92.);
+        let had_result = self.answer.as_ref().is_some_and(|a| a.rgb.is_none());
         self.answer = search::evaluate(&self.query);
+        self.time = None;
+        if self.answer.is_none() && self.pinning.is_none() && self.category == SearchCategory::All {
+            self.time = crate::time_query::convert(
+                &self.query,
+                self.prefs.clock_format == ClockFormat::Hour12,
+            );
+            if let Some(t) = &self.time {
+                self.answer = Some(Answer {
+                    text: t.1.clock.as_str().try_into().expect("short clock"),
+                    rgb: None,
+                });
+            }
+        }
         if self.query.trim().eq_ignore_ascii_case("uuid") {
             self.answer = search::uuid_answer()
         }
-        if self.pinning.is_some() {
-            // A sum is not something to pin.
+        if self.pinning.is_some() || self.category != SearchCategory::All {
             self.answer = None
         }
-        self.search.personalized(&self.query, day());
+        if !had_result && self.answer.as_ref().is_some_and(|a| a.rgb.is_none()) {
+            self.result_in = Spring::default();
+        }
+        if let Some(kinds) = category_kinds(self.category).filter(|_| self.query.trim().is_empty())
+        {
+            self.search.browse(kinds);
+        } else {
+            self.search.personalized(&self.query, day());
+        }
         self.sections.clear();
         self.scrollbar = 0.;
         if self.live && self.query.is_empty() {
             self.home()
-        } else {
+        } else if !self.query.trim().is_empty() || self.category == SearchCategory::All {
             self.group()
         }
         self.web_row = false;
         self.place_web_row();
-        if let Some(worker) = &self.files {
+        self.file_elapsed = 0.;
+        if let Some(worker) = &mut self.files {
             worker.request(
                 self.search.generation,
                 // No file search for a sum, nor while picking for the Dock.
-                if self.answer.is_some() || self.pinning.is_some() {
+                if self.answer.is_some()
+                    || self.pinning.is_some()
+                    || !matches!(self.category, SearchCategory::All | SearchCategory::Files)
+                {
                     ""
                 } else {
                     self.query.trim()
@@ -443,6 +665,12 @@ impl Launcher {
         self.aliasing = false;
         self.argument = None;
         self.refresh()
+    }
+    pub fn clear_session(&mut self) {
+        self.search.shelf_type = None;
+        self.category = SearchCategory::All;
+        self.search.scope = None;
+        self.set("");
     }
     pub fn selected(&self) -> Option<&Entry> {
         self.search.entry(self.search.enter()?)
@@ -644,10 +872,14 @@ impl Launcher {
     }
     pub fn left(&self) -> f32 {
         if self.preview {
-            570.
+            self.width() - self.resizing.unwrap_or(self.prefs.preview_width) as f32
         } else {
             700.
         }
+    }
+    // Keep fixed-size actions grouped around the centre at every divider position.
+    fn control_origin(&self) -> f32 {
+        (self.width() + self.left() - 390.) / 2.
     }
     pub fn dismiss_menu(&mut self) {
         if let Some(menu) = self.menu.take() {
@@ -852,6 +1084,9 @@ impl Launcher {
             self.detail_in = Spring::default()
         }
         moving |= self.detail_in.fade(true, 0.2, 0.2, dt, instant);
+        if self.answer.is_some() {
+            moving |= self.result_in.fade(true, 0.15, 0.1, dt * speed, instant);
+        }
         for (s, v) in self.knobs.iter_mut().zip(&self.states) {
             moving |= s.step(if v == "On" { 1. } else { 0. }, 44., dt, reduce)
         }
@@ -865,7 +1100,75 @@ impl Launcher {
                 self.exiting = None
             }
         }
+        if self.searching_files() {
+            self.file_elapsed = if instant {
+                -1.
+            } else {
+                self.file_elapsed.max(0.) + dt
+            };
+            moving |= !instant;
+        } else {
+            self.file_elapsed = 0.
+        }
         moving || self.scrollbar > 0.
+    }
+    /// Run only during the current request. A short grace period keeps
+    /// cached lookups from flashing a spinner for a single frame.
+    fn searching_files(&self) -> bool {
+        self.files
+            .as_ref()
+            .is_some_and(|w| w.searching(self.search.generation))
+    }
+    fn show_activity(&self) -> bool {
+        !(0.0..0.08).contains(&self.file_elapsed)
+    }
+    fn has_file(&self) -> bool {
+        self.selected().is_some_and(|e| e.file_info.is_some()) && self.answer.is_none()
+    }
+    fn search_progress(&self, c: &Canvas, p: Palette, x: f32, w: f32) -> bool {
+        if !self.show_activity() {
+            if self.search.file_count() == platform_win::files::HIT_LIMIT && !self.searching_files()
+            {
+                let count = platform_win::files::HIT_LIMIT;
+                let limit = if w < 205. {
+                    format!("{count} files")
+                } else {
+                    format!("First {count} files  ·  Type more to narrow")
+                };
+                c.text(&limit, x, 461., w, 12., 0, p.secondary_ink());
+                return true;
+            }
+            return false;
+        }
+        let text = if w < 130. {
+            "Searching…"
+        } else {
+            "Searching files…"
+        };
+        let ink = p.secondary_ink();
+        let phase = if self.file_elapsed < 0. {
+            0.
+        } else {
+            self.file_elapsed * 1.18
+        };
+        for i in 0..10 {
+            let t = i as f32 / 10.;
+            let angle = std::f32::consts::TAU * t;
+            let alpha = if self.file_elapsed < 0. {
+                0.8
+            } else {
+                0.19 + 0.81 * (t - phase).rem_euclid(1.)
+            };
+            c.dot(
+                x + 7. + angle.cos() * 5.5,
+                461. + angle.sin() * 5.5,
+                1.22,
+                WHITE,
+                alpha,
+            );
+        }
+        c.text(text, x + 21., 461., w - 21., 12., 1, ink);
+        true
     }
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let width = self.width();
@@ -875,28 +1178,78 @@ impl Launcher {
         if let Some(m) = &self.menu {
             return m.hit(x, y).map(Hit::Menu);
         }
-        if inside(width - 73., 15., 57., 34.) {
+        let stream = self.streamlined();
+        if self.preview
+            && inside(left - 5., 65., 10., 374.)
+            && self.pinning.is_none()
+            && self.answer.as_ref().map_or_else(
+                || self.selected().is_some(),
+                |a| a.rgb.is_some() || (!stream && self.time.is_none()),
+            )
+        {
+            return Some(Hit::Divider);
+        }
+        if stream && self.has_filters() {
+            if inside(
+                self.filters_left(),
+                15.,
+                width - self.filters_left() - 16.,
+                34.,
+            ) {
+                return Some(Hit::Categories);
+            }
+        } else if inside(width - 73., 15., 57., 34.) {
             return Some(Hit::Esc);
         }
-        if inside(14., 8., width - 96., 48.) {
+        if self.has_filters() && !stream {
+            for (i, &(group, ..)) in FILTERS.iter().enumerate() {
+                if inside(
+                    self.filters_left() + i as f32 * FILTER_STEP,
+                    14.,
+                    FILTER_STEP,
+                    36.,
+                ) {
+                    return Some(Hit::Filter(group));
+                }
+            }
+        }
+        if self.clear_visible() && inside(self.filters_left() - 36., 14., 34., 36.) {
+            return Some(Hit::ClearQuery);
+        }
+        if inside(14., 8., self.input_right() - 14., 48.) {
             return Some(Hit::Input);
         }
-        if inside(12., 446., 130., 31.) {
+        if stream && y >= 439. {
+            return if (445. ..478.).contains(&y) {
+                self.foot_hit(x)
+            } else {
+                None
+            };
+        }
+        if !stream && inside(12., 446., 130., 31.) {
             return Some(Hit::Button(Action::Preferences));
         }
         for (hit, dx, w) in FOOT {
+            if hit == Hit::Tab && self.has_file() {
+                continue;
+            }
             // Picking for the Dock offers Enter alone.
-            if (self.pinning.is_none() || hit == Hit::Enter)
+            if (self.answer.is_some() || self.selected().is_some() || hit == Hit::Preview)
+                && (self.pinning.is_none() || hit == Hit::Enter)
                 && inside(width - 457. + dx, 445., w, 33.)
             {
                 return Some(hit);
             }
         }
         if let Some(a) = &self.answer {
+            if a.rgb.is_none() && (stream || self.time.is_some()) {
+                return self.result_hit(x, y);
+            }
             if inside(14., 106., left - 28., 77.) {
                 return Some(Hit::Answer);
             }
             if self.preview {
+                let left = self.control_origin();
                 if a.rgb.is_some() {
                     for (i, act) in [Action::Hex, Action::Rgb, Action::Hsl]
                         .into_iter()
@@ -930,11 +1283,24 @@ impl Launcher {
         }
         if self.preview {
             let e = self.selected()?;
+            let left = self.control_origin();
             if let Some(a) = self.artifact(e) {
                 for (act, _, dx, w) in artifact_buttons(a.kind) {
                     if inside(left + dx, 366., *w, 38.) {
                         return Some(Hit::Button(*act));
                     }
+                }
+            } else if e.file_info.is_some() {
+                if self.prefs.preview_paths
+                    && inside(self.left() + 17., 242.5, width - self.left() - 34., 35.)
+                {
+                    return Some(Hit::Button(Action::Path));
+                }
+                if inside(left + 60., 366., 112., 38.) {
+                    return Some(Hit::Button(Action::Primary));
+                }
+                if inside(left + 180., 366., 150., 38.) {
+                    return Some(Hit::Button(Action::Location));
                 }
             } else if self.app(e).is_some() {
                 for (a, dx, w) in BUTTONS {
@@ -942,7 +1308,9 @@ impl Launcher {
                         return Some(Hit::Button(a));
                     }
                 }
-                if inside(left + 17., 241., 356., 36.) {
+                if self.prefs.preview_paths
+                    && inside(self.left() + 17., 242., width - self.left() - 34., 35.)
+                {
                     return Some(Hit::Button(Action::Path));
                 }
             } else {
@@ -971,7 +1339,14 @@ impl Launcher {
         let hot = self.hover.amount(hit);
         c.wash(x - 7., y - 17., 90., 34., 8., hot);
         c.text(&self.states[i], x + 2., y - 0.5, 28., 12., 1, LIGHT);
-        c.switch(x + 38., y - 9.5, t, hot > 0.5, self.pressed == Some(hit))
+        c.switch(
+            x + 38.,
+            y - 9.5,
+            t,
+            hot > 0.5,
+            self.pressed == Some(hit),
+            self.hue,
+        )
     }
     pub fn state(&self, e: &Entry) -> String {
         if e.target.as_ref() == "ms-settings:network-ethernet" {
@@ -1004,16 +1379,6 @@ impl Launcher {
             .and_then(|a| self.icons.as_ref()?.images.get(&a.id))
             .or_else(|| self.icons.as_ref()?.images.get(e.target.as_ref()))
         {
-            if w > 40. {
-                c.glow(
-                    x + w * 0.5,
-                    y + w * 0.52,
-                    w * 1.45,
-                    w * 0.94,
-                    img.accent(),
-                    0.38,
-                )
-            }
             c.image(img, x, y, w, w);
             return;
         }
@@ -1022,7 +1387,10 @@ impl Launcher {
                 "dispatch-claude" => return c.brand(Brand::Claude, x, y, w),
                 "dispatch-codex" => return c.brand(Brand::Codex, x, y, w),
                 "dispatch" => return c.brand(self.prefs.default_agent_harness.into(), x, y, w),
+                "answers" => return c.glyph(Glyph::Clock, x, y, w, LIGHT),
+                "memories" => return c.glyph(Glyph::Pin, x, y, w, LIGHT),
                 "ask" => return c.mark(Mark::Ask(0.42 + amp * 0.52), x, y, w),
+                "editclip" => return c.glyph(Glyph::Pencil, x, y, w, LIGHT),
                 "voiceweb" => return c.mark(Mark::Web(12. + amp * 78.), x, y, w),
                 "record" => {
                     return c.mark(
@@ -1057,7 +1425,13 @@ impl Launcher {
             Some(a) => (crate::shelf::glyph(a.kind), LIGHT),
             None => symbol(e),
         };
-        tile(c, g, tint, x, y, w)
+        if w <= 40. && self.prefs.desktop_focus() {
+            // Keep original app artwork, but let common file and system
+            // glyphs share one baseline without a box around every row.
+            c.glyph(g, x + w * 0.14, y + w * 0.14, w * 0.72, tint)
+        } else {
+            tile(c, g, tint, x, y, w)
+        }
     }
     /// The preview pane for something on the Shelf: its picture or the
     /// start of its text, what it is and when it was made, and what can be
@@ -1124,8 +1498,7 @@ impl Launcher {
                 c.text(line, x + 36., 97. + i as f32 * 18., w - 72., 12., 0, LIGHT)
             }
         } else {
-            c.glow(mid, 150., 150., 62., WHITE, 0.035);
-            c.glow(mid, 168., 44., 6., 0, 0.6);
+            self.preview_light(c, mid, 127., 72., self.hue);
             if a.kind == Made::Clip {
                 let t = self.sheen(self.search.index());
                 c.mark(
@@ -1201,22 +1574,22 @@ impl Launcher {
             }
         }
         for (i, (label, value)) in rows.iter().enumerate() {
-            let y = 260. + i as f32 * 35.;
-            c.text(label, x + 27., y, 87., 12.5, 0, DIM);
-            c.text(value, x + 108., y, w - 136., 12.5, 1, WHITE);
-            c.fill(x + 26., y + 17., w - 52., c.px, 0., WHITE, 0.09)
+            self.preview_row(c, i, label, value, false);
         }
         for (act, label, dx, bw) in artifact_buttons(a.kind) {
-            self.button(c, x + dx, *bw, *act, label)
+            self.button(c, self.control_origin() + dx, *bw, *act, label)
         }
     }
     pub fn draw(&self, c: &Canvas, p: Palette) {
+        let p = p.reading_surface();
+        let stream = self.streamlined();
+        let secondary = p.secondary_ink();
         let t = self.reveal.x;
         let s = 0.98 + 0.02 * t;
         let width = self.width();
         c.local(20. + width / 2. * (1. - s), 20. - 8. * (1. - t), s, || {
             let hue = self.hue;
-            c.panel(0., 0., width, HEIGHT, 12., p);
+            c.panel(0., 0., width, HEIGHT, 24., p);
             let _ink = c.pale_scope(p.light);
             // Light falls on the surface from above the search field.
             c.radial(
@@ -1224,13 +1597,16 @@ impl Launcher {
                 0.,
                 width,
                 HEIGHT,
-                12.,
+                24.,
                 (width / 2., 0.),
                 (width * 0.62, 190.),
                 &[(0., WHITE, 0.055), (1., WHITE, 0.)],
-                1.,
+                if p.focus { 0.25 } else { 1. },
             );
-            c.well(9., 8., width - 18., 48., 8.);
+            if (!stream && !p.focus) || p.contrast {
+                c.fill(9., 8., width - 18., 48., 16., WHITE, 0.052);
+                c.ring(9., 8., width - 18., 48., 16., WHITE, 0.08, c.px);
+            }
             c.suite_pose(2, 20., 17., 30., self.lens.x, 0., 1.);
             let focused = self.argument.is_none();
             let offset = if focused {
@@ -1238,7 +1614,7 @@ impl Launcher {
             } else {
                 0.
             };
-            if focused {
+            if focused && !p.focus && !stream {
                 // The focus line is brightest at its center and gives the
                 // lower edge of the field a faint bloom.
                 c.clip(9., 30., width - 18., 26., || {
@@ -1260,75 +1636,115 @@ impl Launcher {
                 )
             }
             // Esc stays beside the mode. Enter and its action live in the footer.
-            let chip = if self.pinning.is_some() {
-                PIN_CHIP_WIDTH
-            } else {
-                0.
-            };
-            if chip > 0. {
+            if self.pinning.is_some() {
+                let chip = PIN_CHIP_WIDTH;
                 let x = width - 83. - chip;
-                c.fill(x, 19., chip, 26., 13., hue, 0.16);
-                c.ring(x, 19., chip, 26., 13., hue, 0.5, c.px);
+                c.fill(x, 19., chip, 26., c.pill(26.), hue, 0.16);
+                c.ring(x, 19., chip, 26., c.pill(26.), hue, 0.5, c.px);
                 c.text_center("Pin to Dock", x, 32., chip, 11.5, 1, WHITE)
             }
-            c.clip(
-                57.,
-                10.,
-                if chip > 0. {
-                    width - 155. - chip
-                } else if focused {
-                    width - 145.
-                } else {
-                    272.
-                },
-                44.,
-                || {
-                    let x = 60. - offset;
-                    if self.select_all && !self.query.is_empty() {
-                        // One box around the whole query, with a hairline edge.
-                        let w = c.renderer().caret_x(&self.query, usize::MAX);
-                        c.fill(x - 3., 17., w + 6., 30., 5., hue, 0.34);
+            if self.has_filters() && stream {
+                self.picker(c, p)
+            } else if self.has_filters() {
+                let start = self.filters_left();
+                c.fill(start - 2., 20., c.px, 24., 0., WHITE, 0.12);
+                for (i, &(category, glyph, ..)) in FILTERS.iter().enumerate() {
+                    let x = start + i as f32 * FILTER_STEP + 2.;
+                    let on = category == self.category;
+                    let r = c.pill(31.);
+                    if on {
+                        c.fill(x, 16., 31., 32., r, WHITE, 0.13);
                         c.ring(
-                            x - 3.,
-                            17.,
-                            w + 6.,
-                            30.,
-                            5.,
-                            mix(hue, WHITE, 0.4),
-                            0.7,
-                            c.px,
-                        )
-                    }
-                    if self.query.is_empty() {
-                        c.text(
-                            if self.pinning.is_some() {
-                                "Find an app or folder"
-                            } else {
-                                "Search apps, files, settings and commands"
-                            },
-                            66.,
+                            x,
+                            16.,
                             31.,
-                            width - 160.,
-                            21.,
-                            0,
-                            DIM,
-                        )
-                    } else {
-                        c.text(&self.query, x, 31., 8192., 21., 0, WHITE)
+                            32.,
+                            r,
+                            WHITE,
+                            if p.contrast { 0.55 } else { 0.16 },
+                            c.px,
+                        );
                     }
-                    if focused && !self.select_all {
-                        let alpha = if self.blink < 0.5 {
-                            1.
+                    let hit = Hit::Filter(category);
+                    c.wash(
+                        x,
+                        16.,
+                        31.,
+                        32.,
+                        r,
+                        self.hover.amount(hit) + f32::from(self.pressed == Some(hit)),
+                    );
+                    c.glyph(glyph, x + 6.5, 23., 18., if on { WHITE } else { secondary });
+                    if on {
+                        c.fill(x + 11., 43., 9., 2., 1., hue, 1.)
+                    }
+                }
+            }
+            if self.clear_visible() {
+                let x = self.filters_left() - 20.;
+                c.dot(
+                    x,
+                    32.,
+                    9.,
+                    WHITE,
+                    0.10 + 0.10 * self.hover.amount(Hit::ClearQuery),
+                );
+                c.glyph(Glyph::Close, x - 6., 26., 12., secondary);
+            }
+            c.clip(57., 10., self.input_right() - 57., 44., || {
+                let x = 60. - offset;
+                if let Some((a, b)) = self.selection() {
+                    let start = c.renderer().caret_x(&self.query, a);
+                    let w = c.renderer().caret_x(&self.query, b) - start;
+                    let x = x + start;
+                    c.fill(x - 3., 17., w + 6., 30., 5., hue, 0.34);
+                    c.ring(
+                        x - 3.,
+                        17.,
+                        w + 6.,
+                        30.,
+                        5.,
+                        mix(hue, WHITE, 0.4),
+                        0.7,
+                        c.px,
+                    )
+                }
+                if self.query.is_empty() {
+                    c.text(
+                        if self.pinning.is_some() {
+                            "Find an app or folder"
                         } else {
-                            (0.5 + 0.73 * ((self.blink - 0.5) * std::f32::consts::TAU).cos())
-                                .clamp(0., 1.)
-                        };
-                        let at = x + c.renderer().caret_x(&self.query, self.cursor);
-                        c.glow(at + 1., 31.5, 7., 16., hue, 0.3 * alpha);
-                        c.fill(at, 19., 2., 25., 1., PEARL, alpha)
-                    }
-                },
-            );
+                            match self.category {
+                                SearchCategory::All => "Search apps, files or actions",
+                                SearchCategory::Apps => "Find an app",
+                                SearchCategory::Files => "Find files and folders",
+                                SearchCategory::Actions => "Find an action or control",
+                                SearchCategory::Settings => "Find a Windows setting",
+                                SearchCategory::Shelf => "Search your Shelf",
+                            }
+                        },
+                        66.,
+                        31.,
+                        width - 160.,
+                        21.,
+                        0,
+                        secondary,
+                    )
+                } else {
+                    c.text(&self.query, x, 31., 8192., 21., 0, WHITE)
+                }
+                if focused && self.selection().is_none() {
+                    let alpha = if self.blink < 0.5 {
+                        1.
+                    } else {
+                        (0.5 + 0.73 * ((self.blink - 0.5) * std::f32::consts::TAU).cos())
+                            .clamp(0., 1.)
+                    };
+                    let at = x + c.renderer().caret_x(&self.query, self.cursor);
+                    c.glow(at + 1., 31.5, 7., 16., hue, 0.3 * alpha);
+                    c.fill(at, 19., 2., 25., 1., PEARL, alpha)
+                }
+            });
             if let Some(arg) = &self.argument {
                 let hint = if self.selected().is_some_and(|e| e.target.as_ref() == "web")
                     && !self.aliasing
@@ -1351,49 +1767,102 @@ impl Launcher {
                     LIGHT,
                 )
             }
-            c.wash(width - 73., 15., 57., 34., 9., self.hover.amount(Hit::Esc));
-            key(c, width - 66., 21., 43., "Esc");
-            c.fill(0., 64., width, c.px, 0., WHITE, 0.15);
+            if !stream || !self.has_filters() {
+                c.wash(width - 73., 15., 57., 34., 9., self.hover.amount(Hit::Esc));
+                key(c, width - 66., 21., 43., "Esc");
+            }
+            c.fill(20., 64., width - 40., c.px, 0., WHITE, 0.085);
+            // Stay visible when a temporary footer message replaces the label.
+            if self.show_activity() {
+                let t = if self.file_elapsed < 0. {
+                    0.5
+                } else {
+                    0.5 - 0.5 * (self.file_elapsed * 3.35).cos()
+                };
+                let span = width - 40.;
+                c.linear(
+                    20. + t * span * 0.64,
+                    63.,
+                    span * 0.36,
+                    1.5,
+                    0.,
+                    true,
+                    &[(0., hue, 0.), (0.5, hue, 0.80), (1., hue, 0.)],
+                );
+            }
             let left = self.left();
-            if self.preview {
+            let full_answer = self
+                .answer
+                .as_ref()
+                .is_some_and(|a| a.rgb.is_none() && (stream || self.time.is_some()));
+            let show_detail = self.preview
+                && !full_answer
+                && (self.answer.is_some() || self.selected().is_some());
+            if show_detail {
                 c.fill(
                     left,
                     65.,
                     width - left - 1.,
                     374.,
                     0.,
-                    if p.base == 0x15161b {
-                        0x090a0e
-                    } else {
-                        0x060607
-                    },
-                    1.,
+                    0x060607,
+                    if p.glass { 0.13 } else { 0.46 },
                 );
             }
             if let Some(answer) = &self.answer {
-                self.answer_view(c, answer)
+                if full_answer {
+                    let a = self.result_in.x;
+                    c.fade(0.68 + 0.32 * a, || {
+                        c.local(0., 4. * (1. - a), 1., || self.result(c, answer, p))
+                    })
+                } else {
+                    self.answer_view(c, answer)
+                }
             } else if self.search.hits.is_empty() {
-                c.text("No matches", 28., 120., 320., 19., 1, WHITE);
-                c.text(
-                    "Try an app name or a shorter query.",
-                    28.,
-                    151.,
-                    520.,
-                    15.,
-                    0,
-                    DIM,
-                )
+                let (title, hint, glyph) = match self.category {
+                    SearchCategory::Shelf if self.query.is_empty() => (
+                        "Your Shelf is empty",
+                        "Captures, notes and transcripts will appear here.",
+                        Glyph::Copy,
+                    ),
+                    SearchCategory::Files if self.query.trim().is_empty() => (
+                        "Find a file",
+                        "Type a name to search your chosen folders.",
+                        Glyph::Folder,
+                    ),
+                    SearchCategory::Files | SearchCategory::All if self.searching_files() => (
+                        "Searching files…",
+                        "Looking in the folders you chose in Search & Scope.",
+                        Glyph::Search,
+                    ),
+                    SearchCategory::All => (
+                        "No matches",
+                        "Try another name or a shorter query.",
+                        Glyph::Search,
+                    ),
+                    _ => (
+                        "No matches in this category",
+                        "Press Esc to search everywhere with the same text.",
+                        Glyph::Search,
+                    ),
+                };
+                c.glyph(glyph, width / 2. - 16., 192., 32., secondary);
+                c.text_center(title, 20., 252., width - 40., 17., 1, WHITE);
+                c.text_center(hint, 20., 278., width - 40., 13., 0, secondary);
             } else {
                 c.clip(0., 65., left, 374., || {
                     // The plate reaches a little toward the row it is
                     // gliding to, and is whole again as it settles there.
                     let reach = (self.selected_y.v * 0.011).clamp(-7., 7.);
-                    c.plate(
+                    let radius = if p.focus { c.pill(29.) } else { 13. };
+                    c.selection(
                         12.,
                         self.selected_y.x - self.scroll.x + 1. + reach.min(0.),
                         left - 24.,
                         self.row_height() - 2. + reach.abs(),
-                        8.,
+                        radius,
+                        hue,
+                        p,
                     );
                     for (i, y, header) in self.visible_rows() {
                         let e = self.search.entry(self.search.hits[i].id).unwrap();
@@ -1412,19 +1881,21 @@ impl Launcher {
                                 Kind::Transcript => "TRANSCRIPTS",
                                 Kind::Note => "NOTES",
                             });
-                            // A micro-header and a hairline that runs out to
-                            // the edge of the list.
-                            let rule = 36. + c.measure(label, 11.5, 1);
-                            c.text(label, 26., y - 12., 260., 11.5, 1, DIM);
-                            c.linear(
-                                rule,
-                                c.snap(y - 12.),
-                                (left - 26. - rule).max(0.),
-                                c.px,
-                                0.,
-                                true,
-                                &[(0., WHITE, 0.11), (1., WHITE, 0.)],
-                            )
+                            if p.focus || stream {
+                                c.text(section_title(label), 26., y - 12., 260., 12., 1, secondary);
+                            } else {
+                                let rule = 36. + c.measure(label, 11.5, 1);
+                                c.text(label, 26., y - 12., 260., 11.5, 1, secondary);
+                                c.linear(
+                                    rule,
+                                    c.snap(y - 12.),
+                                    (left - 26. - rule).max(0.),
+                                    c.px,
+                                    0.,
+                                    true,
+                                    &[(0., WHITE, 0.11), (1., WHITE, 0.)],
+                                )
+                            }
                         }
                         let h = self.row_height();
                         let mid = y + h / 2.;
@@ -1433,13 +1904,14 @@ impl Launcher {
                             y + 1.,
                             left - 24.,
                             h - 2.,
-                            8.,
+                            radius,
                             self.hover
                                 .amount(Hit::Row(i))
                                 .max(self.hover.amount(Hit::Toggle(i))),
                         );
-                        if selected {
-                            c.glyph(Glyph::Return, left - 49., mid - 9., 18., LIGHT)
+                        if selected && !stream {
+                            c.fill(left - 54., mid - 11., 28., 22., 7., WHITE, 0.085);
+                            c.glyph(Glyph::Return, left - 49., mid - 9., 18., WHITE)
                         }
                         let compact = self.prefs.launcher_density == LauncherDensity::Compact;
                         let size = if compact { 22. } else { 28. };
@@ -1453,41 +1925,164 @@ impl Launcher {
                         if app.is_some_and(|a| !a.windows.is_empty()) {
                             c.running(18., mid, 16., true, if selected { 1. } else { 0. })
                         }
-                        let compact = compact || !self.sections.is_empty();
-                        c.label(
-                            &self.title(e),
-                            if compact { 62. } else { 72. },
-                            if compact { mid } else { mid - 9. },
-                            left - 230.,
-                            if compact { 13. } else { 13.5 },
-                            1,
-                            WHITE,
-                            &self.query,
-                        );
-                        if let Some(a) = self.artifact(e).filter(|_| !compact) {
-                            let (kind, size, age) = crate::shelf::caption(a);
-                            let y = mid + 9.;
-                            c.text(kind, 72., y, 164., 12., 0, DIM);
-                            if !size.is_empty() {
-                                c.text(&size, 154., y, 110., 11.5, 2, LIGHT);
-                            }
-                            c.text_right(&age, left - 234., y, 80., 11.5, 0, DIM);
-                        } else if !compact {
-                            let subtitle = if let Some(a) = app {
-                                if a.source == "MSIX" {
-                                    "Windows  ›  Packaged app".into()
-                                } else {
-                                    std::path::Path::new(&a.target).parent().map_or_else(
-                                        || a.source.to_owned(),
-                                        |p| p.display().to_string(),
-                                    )
-                                }
-                            } else if web {
-                                "Opens in your default browser".into()
+                        if let Some(info) = e.file_info.as_deref() {
+                            let details = self.prefs.search_file_details;
+                            let tag = stream && self.prefs.search_type_labels;
+                            let reserve = if details {
+                                145.
+                            } else if tag {
+                                50.
                             } else {
-                                description(e)
+                                0.
                             };
-                            c.text(&subtitle, 72., mid + 9., left - 205., 12., 0, DIM);
+                            let x = if compact { 59. } else { 66. };
+                            let edge = left - if stream { 30. } else { 66. };
+                            let size = if compact { 13.5 } else { 14.5 };
+                            let subtitle = !stream
+                                && !compact
+                                && !self.preview
+                                && self.sections.is_empty()
+                                && self.prefs.preview_paths;
+                            c.label(
+                                &e.title,
+                                x,
+                                if subtitle { mid - 9. } else { mid },
+                                edge - x - reserve,
+                                size,
+                                1,
+                                WHITE,
+                                &self.query,
+                                mix(hue, p.ink(), 0.44),
+                            );
+                            if subtitle {
+                                c.text(
+                                    &e.synonym,
+                                    x,
+                                    mid + 9.,
+                                    edge - x - reserve,
+                                    12.,
+                                    0,
+                                    secondary,
+                                )
+                            }
+                            if details {
+                                c.text_right(
+                                    &file_type(e),
+                                    edge - 136.,
+                                    mid,
+                                    58.,
+                                    12.,
+                                    1,
+                                    secondary,
+                                );
+                                c.text_right(
+                                    &platform_win::files::size(info.bytes),
+                                    edge - 73.,
+                                    mid,
+                                    73.,
+                                    12.,
+                                    0,
+                                    secondary,
+                                );
+                            } else if tag {
+                                c.text_right("File", edge - 50., mid, 50., 12.5, 0, secondary);
+                            }
+                            continue;
+                        }
+                        if stream {
+                            let title = self.title(e);
+                            let x = if compact { 59. } else { 66. };
+                            let reserve = if !self.prefs.search_type_labels
+                                && !web
+                                && self.switch(e).is_none()
+                                && self.state(e).is_empty()
+                            {
+                                32.
+                            } else {
+                                162.
+                            };
+                            let max = left - x - reserve;
+                            let size = if compact { 13.5 } else { 15. };
+                            c.label(
+                                &title,
+                                x,
+                                mid,
+                                max,
+                                size,
+                                1,
+                                WHITE,
+                                &self.query,
+                                mix(hue, p.ink(), 0.44),
+                            );
+                            let end = x + c.measure(&title, size, 1) + 12.;
+                            if x + max - end > 70. {
+                                let context = if let Some(a) = self.artifact(e) {
+                                    crate::shelf::age(a.at)
+                                } else if let Some(a) = app {
+                                    if a.windows.is_empty() {
+                                        String::new()
+                                    } else {
+                                        "Running".into()
+                                    }
+                                } else if e.kind == Kind::Settings {
+                                    description(e)
+                                        .split('›')
+                                        .next()
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string()
+                                } else if e.kind == Kind::File {
+                                    file_kind(&e.target)
+                                } else {
+                                    String::new()
+                                };
+                                if !context.is_empty() && context != title {
+                                    c.text(&context, end, mid, x + max - end, 13., 0, secondary);
+                                }
+                            }
+                        }
+                        let compact = compact || !self.sections.is_empty();
+                        if !stream {
+                            c.label(
+                                &self.title(e),
+                                if compact { 62. } else { 72. },
+                                if compact { mid } else { mid - 9. },
+                                left - 230.,
+                                if compact { 13. } else { 13.5 },
+                                1,
+                                WHITE,
+                                &self.query,
+                                if p.glass {
+                                    render::mix(hue, p.ink(), 0.5)
+                                } else {
+                                    hue
+                                },
+                            );
+                            if let Some(a) = self.artifact(e).filter(|_| !compact) {
+                                let (kind, size, age) = crate::shelf::caption(a);
+                                let y = mid + 9.;
+                                c.text(kind, 72., y, 164., 12., 0, secondary);
+                                if !size.is_empty() {
+                                    c.text(&size, 154., y, 110., 11.5, 2, LIGHT);
+                                }
+                                c.text_right(&age, left - 234., y, 80., 11.5, 0, secondary);
+                            } else if !compact {
+                                let subtitle = if let Some(a) = app {
+                                    if a.source == "MSIX" {
+                                        "Windows  ›  Packaged app".into()
+                                    } else {
+                                        std::path::Path::new(&a.target).parent().map_or_else(
+                                            || a.source.to_owned(),
+                                            |p| p.display().to_string(),
+                                        )
+                                    }
+                                } else if web {
+                                    "Opens in your default browser".into()
+                                } else {
+                                    description(e)
+                                };
+                                c.text(&subtitle, 72., mid + 9., left - 205., 12., 0, secondary);
+                            }
                         }
                         if let Some(a) =
                             self.artifact(e).filter(|a| a.kind == artifacts::Kind::Clip)
@@ -1501,6 +2096,27 @@ impl Launcher {
                             );
                         } else if let Some(k) = self.switch(e) {
                             self.switch_view(c, k, left - 139., mid, Hit::Toggle(i))
+                        } else if stream {
+                            let state = self.state(e);
+                            let text = if !state.is_empty() {
+                                state.as_str()
+                            } else if web {
+                                "Web search"
+                            } else if !self.prefs.search_type_labels {
+                                ""
+                            } else if let Some(a) = self.artifact(e) {
+                                crate::shelf::tag(a.kind)
+                            } else {
+                                match e.kind {
+                                    Kind::App => "Application",
+                                    Kind::Command => "Command",
+                                    Kind::Settings => "Windows",
+                                    Kind::File => "File",
+                                    Kind::Toggle => "Control",
+                                    _ => "Shelf",
+                                }
+                            };
+                            c.text_right(text, left - 164., mid, 134., 12.5, 0, secondary);
                         } else {
                             let mut hint = self.state(e);
                             if self.pinning.is_some() {
@@ -1519,7 +2135,11 @@ impl Launcher {
                                     1..60 => format!("{mins} min ago"),
                                     _ => format!("{} h ago", mins / 60),
                                 };
-                            } else if hint.is_empty() && e.kind == Kind::Settings {
+                            } else if hint.is_empty()
+                                && e.kind == Kind::Settings
+                                && !p.focus
+                                && self.category == SearchCategory::All
+                            {
                                 hint = "Settings".into()
                             } else if let Some(a) = self.artifact(e) {
                                 // The word its Shelf cell carries.
@@ -1578,92 +2198,176 @@ impl Launcher {
                     }
                 }
             }
-            if self.preview {
-                c.fill(left, 64., c.px, 375., 0., WHITE, 0.065)
-            }
-            c.fill(0., 439., width, c.px, 0., WHITE, 0.14);
-            c.wash(
-                12.,
-                446.,
-                130.,
-                31.,
-                8.,
-                self.hover.amount(Hit::Button(Action::Preferences)),
-            );
-            c.glyph(Glyph::Gear, 19., 452., 18., WHITE);
-            c.text("Settings", 43., 461., 52., 12., 1, WHITE);
-            key(c, 98., 451., 43., "Ctrl ,");
-            if self.status.is_empty() {
-                // Picking for the Dock counts what can be picked.
-                let scope = self.search.scope;
-                let count = self
-                    .search
-                    .catalog
-                    .load()
-                    .rows
-                    .iter()
-                    .filter(|e| scope.is_none_or(|kinds| kinds.contains(&e.kind)))
-                    .count();
-                c.text(
-                    &format!("{count} items"),
-                    153.,
-                    461.,
-                    width - 617.,
-                    12.,
-                    0,
-                    DIM,
-                );
-            } else if self.preview {
-                c.text(&self.status, 153., 461., width - 617., 12., 0, LIGHT)
-            } else {
-                // A dark chip on any material, with its own pale ink.
-                c.inked(false, || {
-                    c.panel(20., 393., 270., 36., 12., POPUP);
-                    c.text(&self.status, 33., 411., 244., 12., 1, WHITE)
-                })
-            }
-            for (hit, dx, w) in FOOT {
-                c.wash(
-                    width - 457. + dx,
-                    445.,
-                    w - 2.,
-                    33.,
-                    8.,
-                    self.hover.amount(hit),
+            if show_detail {
+                let over = if self.resizing.is_some() {
+                    1.
+                } else {
+                    self.hover.amount(Hit::Divider)
+                };
+                c.fill(left, 64., c.px, 375., 0., WHITE, 0.078 + 0.1 * over);
+                c.fill(
+                    left - 1.,
+                    235.,
+                    2. + over,
+                    30.,
+                    1.5,
+                    WHITE,
+                    0.15 + 0.38 * over,
                 )
             }
-            let mut x = width - 451.;
-            let picking = self.pinning.is_some();
-            for (k, title, w, advance) in [
-                (
-                    "Tab",
-                    if self.answer.is_none()
-                        && self
-                            .selected()
-                            .is_some_and(|e| matches!(e.kind, Kind::Settings | Kind::Toggle))
-                    {
-                        "Settings"
+            c.fill(20., 439., width - 40., c.px, 0., WHITE, 0.1);
+            if stream {
+                self.foot(c, p)
+            } else {
+                c.fill(12., 446., 130., 31., c.pill(31.), WHITE, 0.045);
+                c.ring(12., 446., 130., 31., c.pill(31.), WHITE, 0.07, c.px);
+                c.wash(
+                    12.,
+                    446.,
+                    130.,
+                    31.,
+                    c.pill(31.),
+                    self.hover.amount(Hit::Button(Action::Preferences)),
+                );
+                c.glyph(Glyph::Gear, 19., 452., 18., WHITE);
+                c.text("Settings", 43., 461., 52., 12., 1, WHITE);
+                // Match the five-pixel vertical inset on the trailing side.
+                key(c, 95., 451., 42., "Ctrl ,");
+                let filter_hint = FILTERS
+                    .iter()
+                    .find(|(group, ..)| self.hover.target == Some(Hit::Filter(*group)));
+                let available = width - 611. + if self.has_file() { 117. } else { 0. };
+                if let Some((_, _, hint)) = filter_hint {
+                    c.text(hint, 152., 461., width - 612., 11.5, 1, WHITE);
+                } else if self.status.is_empty() && self.search_progress(c, p, 153., available) {
+                    // The activity label takes the place of a provisional count.
+                } else if self.status.is_empty() {
+                    let count = self.search.hits.len();
+                    let label = if self.answer.is_some() {
+                        "Result".into()
+                    } else if count == 1 {
+                        "1 item".into()
                     } else {
-                        "Arguments"
-                    },
-                    35.,
-                    117.,
-                ),
-                ("Ctrl K", "Actions", 48., 109.),
-                ("Ctrl P", "Preview", 48., 110.),
-                ("Enter", self.primary(), 44., 110.),
-            ] {
-                // Picking for the Dock takes Enter alone.
-                if !picking || k == "Enter" {
-                    key(c, x, 451., w, k);
-                    c.text(title, x + w + 7., 461., advance - w - 4., 11.5, 1, DIM)
+                        format!("{count} items")
+                    };
+                    c.text(&label, 153., 461., width - 617., 12., 0, secondary);
+                } else if self.preview {
+                    c.text(&self.status, 153., 461., width - 617., 12., 0, LIGHT)
+                } else {
+                    // A dark chip on any material, with its own pale ink.
+                    c.inked(false, || {
+                        c.panel(20., 393., 270., 36., 12., POPUP);
+                        c.text(&self.status, 33., 411., 244., 12., 1, WHITE)
+                    })
                 }
-                x += advance
+                let empty = self.selected().is_none() && self.answer.is_none();
+                for (hit, dx, w) in FOOT {
+                    if (empty && hit != Hit::Preview) || (hit == Hit::Tab && self.has_file()) {
+                        continue;
+                    }
+                    c.wash(
+                        width - 457. + dx,
+                        445.,
+                        w - 2.,
+                        33.,
+                        8.,
+                        self.hover.amount(hit),
+                    )
+                }
+                let mut x = width - 451.;
+                let picking = self.pinning.is_some();
+                for (k, title, w, advance) in [
+                    (
+                        "Tab",
+                        if self.aliasing {
+                            "Back"
+                        } else if self.answer.is_none()
+                            && self
+                                .selected()
+                                .is_some_and(|e| matches!(e.kind, Kind::Settings | Kind::Toggle))
+                        {
+                            "Open page"
+                        } else {
+                            "Arguments"
+                        },
+                        35.,
+                        117.,
+                    ),
+                    ("Ctrl K", "Actions", 48., 109.),
+                    ("Ctrl P", "Preview", 48., 110.),
+                    ("Enter", self.primary(), 44., 110.),
+                ] {
+                    // Picking for the Dock takes Enter alone.
+                    if (!empty || k == "Ctrl P")
+                        && (!picking || k == "Enter")
+                        && (k != "Tab" || !self.has_file())
+                    {
+                        key(c, x, 451., w, k);
+                        c.text(
+                            title,
+                            x + w + 7.,
+                            461.,
+                            advance - w - 4.,
+                            11.5,
+                            1,
+                            secondary,
+                        )
+                    }
+                    x += advance
+                }
             }
             if let Some(menu) = self.menu.as_ref().or(self.exiting.as_ref()) {
-                menu.draw(c)
+                menu.draw_accent(c, hue)
             }
         })
+    }
+    fn preview_light(&self, c: &Canvas, mid: f32, y: f32, size: f32, icon: u32) {
+        use platform_win::preferences::PreviewLight::*;
+        let color = match self.prefs.preview_light {
+            Off => return,
+            Icon => icon,
+            Accent => self.hue,
+            Neutral => WHITE,
+        };
+        let power = self.prefs.preview_intensity as f32 / 100.;
+        if power > 0. {
+            let alpha = power * if color == WHITE { 0.32 } else { 0.68 };
+            c.glow(mid, y + size * 0.05, size * 1.45, size * 0.96, color, alpha);
+        }
+    }
+    fn preview_row(&self, c: &Canvas, index: usize, label: &str, value: &str, copy: bool) {
+        use platform_win::preferences::PreviewRows::*;
+        let x = self.left() + 17.;
+        let w = self.width() - self.left() - 34.;
+        let y = 260. + 35. * index as f32;
+        match self.prefs.preview_rows {
+            Tinted if index.is_multiple_of(2) => {
+                c.fill(x, y - 16., w, 32., c.pill(23.), WHITE, 0.048)
+            }
+            Rules => c.fill(x + 9., y + 17., w - 18., c.px, 0., WHITE, 0.095),
+            _ => (),
+        }
+        if copy {
+            c.wash(
+                x,
+                y - 17.5,
+                w,
+                35.,
+                c.pill(23.),
+                self.hover.amount(Hit::Button(Action::Path)),
+            );
+            c.glyph(Glyph::Copy, x + w - 28., y - 8., 16., LIGHT);
+        }
+        c.text(label, x + 11., y, 83., 12.5, 0, DIM);
+        c.text_right(
+            value,
+            x + 98.,
+            y,
+            w - if copy { 137. } else { 109. },
+            12.5,
+            1,
+            WHITE,
+        );
     }
     fn detail(&self, c: &Canvas, e: &Entry) {
         if let Some(a) = self.artifact(e) {
@@ -1673,17 +2377,47 @@ impl Launcher {
         let w = self.width() - x;
         let mid = x + w / 2.;
         let web = self.web_row && e.target.as_ref() == "web";
-        // The icon stands on a lit floor, so the pane has a stage instead
-        // of a flat field.
-        c.glow(mid, 150., 150., 62., WHITE, 0.035);
-        c.glow(mid, 168., 44., 6., 0, 0.6);
-        if web {
-            c.meridian_globe(mid - 36., 91., 72., 0.6, self.hue)
+        let size = self.prefs.preview_icon_size as f32;
+        let tint = self
+            .icons
+            .as_ref()
+            .and_then(|icons| {
+                let key = self.app(e).map_or(e.target.as_ref(), |app| app.id.as_str());
+                icons.images.get(key)
+            })
+            .map_or(self.hue, |img| img.accent());
+        let picture = self
+            .shelf
+            .file_picture
+            .as_ref()
+            .filter(|(path, _)| {
+                self.prefs.preview_pictures
+                    && e.kind == Kind::File
+                    && path.as_str() == e.target.as_ref()
+            })
+            .map(|(_, img)| img);
+        if let Some(file) = picture {
+            let img = &file.thumbnail.image;
+            let k = ((w - 56.) / img.width as f32).min(102. / img.height as f32);
+            let (pw, ph) = (img.width as f32 * k, img.height as f32 * k);
+            let (px, py) = (mid - pw / 2., 123. - ph / 2.);
+            c.inked(false, || {
+                c.shadow(px, py, pw, ph, 6., 8.);
+                c.rounded_image(img, px, py, pw, ph, 6., false);
+                c.ring(px, py, pw, ph, 6., WHITE, 0.16, c.px);
+            });
         } else {
-            self.icon(c, e, mid - 36., 91., 72., self.sheen(self.search.index()))
+            self.preview_light(c, mid, 125., size, tint);
+            let (ix, iy) = (mid - size / 2., 125. - size / 2.);
+            if web {
+                c.meridian_globe(ix, iy, size, 0.6, self.hue)
+            } else {
+                self.icon(c, e, ix, iy, size, self.sheen(self.search.index()))
+            }
         }
+        let chars = ((w - 145.) / 7.5) as usize;
         c.text_center(
-            &short(&self.title(e), 27),
+            &short(&self.title(e), ((w - 36.) / 12.) as usize),
             x + 12.,
             187.,
             w - 24.,
@@ -1707,35 +2441,31 @@ impl Launcher {
                 0,
                 if open { LIGHT } else { DIM },
             );
-            c.wash(
-                x + 17.,
-                241.,
-                356.,
-                36.,
-                9.,
-                self.hover.amount(Hit::Button(Action::Path)),
+            let source = if a.source == "MSIX" {
+                "Windows"
+            } else {
+                a.source
+            };
+            let row = if self.prefs.preview_paths {
+                self.preview_row(
+                    c,
+                    0,
+                    "Path",
+                    &short(&a.target, chars.saturating_sub(5)),
+                    true,
+                );
+                1
+            } else {
+                0
+            };
+            self.preview_row(c, row, "Source", source, false);
+            self.preview_row(
+                c,
+                row + 1,
+                "Launches",
+                &self.search.visits(e.id).to_string(),
+                false,
             );
-            c.glyph(Glyph::Copy, x + 343., 251., 16., LIGHT);
-            for (i, (label, value)) in [
-                ("Path", short(&a.target, 27)),
-                (
-                    "Source",
-                    if a.source == "MSIX" {
-                        "Windows".to_owned()
-                    } else {
-                        a.source.to_string()
-                    },
-                ),
-                ("Launches", self.search.visits(e.id).to_string()),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let y = 260. + i as f32 * 35.;
-                c.text(label, x + 27., y, 87., 12.5, 0, DIM);
-                c.text(value, x + 108., y, w - 156., 12.5, 1, WHITE);
-                c.fill(x + 26., y + 17., w - 52., c.px, 0., WHITE, 0.09)
-            }
             for (act, dx, bw) in BUTTONS {
                 let title = match act {
                     Action::Primary => self.primary(),
@@ -1748,35 +2478,69 @@ impl Launcher {
                         }
                     }
                 };
-                self.button(c, x + dx, bw, act, title);
+                self.button(c, self.control_origin() + dx, bw, act, title);
             }
-        } else if web || e.kind == Kind::File {
-            // Files and the web row use the same caption and labelled rows
-            // as apps, so the pane keeps one layout.
-            let (caption, rows) = if web {
-                (
-                    "Web search".to_owned(),
-                    [
-                        ("Opens in", "Default browser".to_owned()),
-                        ("Query", short(&self.query, 27)),
-                    ],
-                )
+        } else if let Some(info) = e.file_info.as_deref() {
+            let mut row = 0;
+            let age = info.modified_ms.map(crate::shelf::age);
+            let caption = if self.prefs.search_file_details {
+                age.as_ref()
+                    .map_or_else(String::new, |s| format!("Modified {s}"))
             } else {
-                (
-                    file_kind(&e.target),
-                    [
-                        ("Location", short(&description(e), 30)),
-                        ("Path", short(&e.target, 27)),
-                    ],
+                format!(
+                    "{}  ·  {}",
+                    file_type(e),
+                    platform_win::files::size(info.bytes)
                 )
             };
-            c.text_center(&caption, x + 12., 212., w - 24., 12., 0, DIM);
-            for (i, (label, value)) in rows.iter().enumerate() {
-                let y = 260. + i as f32 * 35.;
-                c.text(label, x + 27., y, 87., 12.5, 0, DIM);
-                c.text(value, x + 108., y, w - 136., 12.5, 1, WHITE);
-                c.fill(x + 26., y + 17., w - 52., c.px, 0., WHITE, 0.09)
+            c.text_center(&caption, x + 12., 212., w - 24., 12., 0, LIGHT);
+            if self.prefs.preview_paths {
+                self.preview_row(
+                    c,
+                    row,
+                    "Location",
+                    &short(&e.synonym, chars.saturating_sub(5)),
+                    true,
+                );
+                row += 1;
             }
+            if let Some(age) = age.filter(|_| !self.prefs.search_file_details) {
+                self.preview_row(c, row, "Modified", &age, false);
+                row += 1;
+            }
+            if let Some(img) = picture {
+                let (width, height) = img.thumbnail.original;
+                self.preview_row(c, row, "Dimensions", &format!("{width} × {height}"), false)
+            }
+            self.button(c, mid - 135., 112., Action::Primary, "Open");
+            self.button(c, mid - 15., 150., Action::Location, "Show in folder")
+        } else if web || e.kind == Kind::File {
+            if web {
+                self.preview_row(c, 0, "Opens in", "Default browser", false);
+                self.preview_row(c, 1, "Query", &short(&self.query, chars), false);
+            } else if let Some(file) = picture {
+                let (width, height) = file.thumbnail.original;
+                self.preview_row(c, 0, "Dimensions", &format!("{width} × {height}"), false);
+                self.preview_row(c, 1, "Size", &file.size, false);
+                if self.prefs.preview_paths {
+                    self.preview_row(c, 2, "Location", &short(&description(e), chars), false);
+                }
+            } else {
+                self.preview_row(c, 0, "Kind", &file_kind(&e.target), false);
+                if self.prefs.preview_paths {
+                    self.preview_row(c, 1, "Location", &short(&description(e), chars), false);
+                    self.preview_row(c, 2, "Path", &short(&e.target, chars), false);
+                }
+            }
+            let kind = file_kind(&e.target);
+            let caption = if web {
+                "Web search"
+            } else if picture.is_some() {
+                &kind
+            } else {
+                "File search"
+            };
+            c.text_center(caption, x + 12., 212., w - 24., 12., 0, DIM);
             self.button(c, mid - 95., 190., Action::Primary, "Open")
         } else {
             if let Some(i) = self.switch(e) {
@@ -1943,8 +2707,9 @@ impl Launcher {
         if !self.preview {
             return;
         }
+        let left = self.control_origin();
         if let Some(n) = a.rgb {
-            c.glow(left + 195., 163., 209., 115., n, 0.35);
+            self.preview_light(c, left + 195., 163., 112., n);
             c.fill(left + 32., 92., 326., 142., 17., n, 1.);
             c.sheen(left + 32., 92., 326., 142., 17.);
             for (i, (k, value)) in ["HEX", "RGB", "HSL"].into_iter().zip(colors(n)).enumerate() {
@@ -1968,7 +2733,7 @@ impl Launcher {
                 12.,
                 self.hover.amount(Hit::Button(Action::Primary)),
             );
-            c.glow(left + 195., 226., 191., 160., WHITE, 0.08);
+            self.preview_light(c, left + 195., 226., 90., WHITE);
             c.text_center(&self.query, left + 15., 195., 360., 16., 0, DIM);
             c.text_center(
                 &a.text,
@@ -1986,6 +2751,14 @@ impl Launcher {
             c.text("Paste", left + 273., 393., 44., 12., 1, LIGHT);
         }
     }
+}
+/// Live rows always refer to regular files, including extensionless ones.
+fn file_type(e: &Entry) -> String {
+    std::path::Path::new(e.target.as_ref())
+        .extension()
+        .and_then(|v| v.to_str())
+        .filter(|v| !v.is_empty() && v.chars().count() <= 7)
+        .map_or_else(|| "File".into(), str::to_uppercase)
 }
 /// Caption for a file row, read from the name alone so drawing never
 /// touches the disk. A name without an extension is taken as a folder.
@@ -2107,6 +2880,23 @@ fn symbol(e: &Entry) -> (Glyph, u32) {
         },
     )
 }
+fn section_title(label: &str) -> &str {
+    match label {
+        "SUGGESTED" => "Suggested",
+        "RECENTLY OPENED" => "Recently opened",
+        "APPLICATIONS" => "Applications",
+        "FOLDERS" => "Folders",
+        "FILES" => "Files",
+        "WINDOWS SETTINGS" => "Windows settings",
+        "SUITE" => "Suite",
+        "SUITE & WEB" => "Suite & web",
+        "QUICK CONTROLS" => "Quick controls",
+        "CAPTURES" => "Captures",
+        "TRANSCRIPTS" => "Transcripts",
+        "NOTES" => "Notes",
+        other => other,
+    }
+}
 /// A glyph on a tinted tile: the icon of a row that has no picture.
 fn tile(c: &Canvas, g: Glyph, tint: u32, x: f32, y: f32, w: f32) {
     c.linear(
@@ -2142,7 +2932,10 @@ pub fn key(c: &Canvas, x: f32, y: f32, w: f32, s: &str) {
         1.,
         c.px,
     );
-    c.fill(x + 6., y + 21., w - 12., c.px, 0., 0, 0.5);
+    // The lower lip. Black keeps its colour on a pale sheet, where half
+    // strength would underline the key instead of seating it.
+    let lip = if c.is_pale() { 0.16 } else { 0.5 };
+    c.fill(x + 6., y + 21., w - 12., c.px, 0., 0, lip);
     c.text_center(s, x, y + 10., w, 11., 1, 0xdbdae6)
 }
 #[test]
@@ -2304,8 +3097,36 @@ mod interactions {
         assert!(has(&b, "Wi-Fi"));
     }
     #[test]
+    fn preview_tracks_the_divider_and_keeps_click_targets_aligned() {
+        let mut bar = populated();
+        for width in [360, 390, 490] {
+            bar.resizing = Some(width);
+            let left = bar.left();
+            assert_eq!(left, 960. - width as f32);
+            assert_eq!(bar.hit(left, 240.), Some(Hit::Divider));
+            let origin = (960. + left - 390.) / 2.;
+            for (action, x, w) in BUTTONS {
+                assert!(origin + x > left && origin + x + w < 960.);
+                assert_eq!(
+                    bar.hit(origin + x + w / 2., 385.),
+                    Some(Hit::Button(action))
+                );
+            }
+            bar.prefs.preview_paths = false;
+            assert_eq!(bar.hit(left + 52., 260.), None);
+            bar.prefs.preview_paths = true;
+            assert_eq!(bar.hit(left + 52., 260.), Some(Hit::Button(Action::Path)));
+        }
+        bar.apply_preview();
+        assert_eq!(bar.left(), 570.);
+        bar.set("ask history");
+        assert_eq!(bar.selected().unwrap().target.as_ref(), "answers");
+    }
+
+    #[test]
     fn hit_targets() {
         let mut b = populated();
+        b.prefs.search_layout = SearchLayout::Classic;
         for (x, y, expected) in [
             (125., 34., Hit::Input),
             (915., 30., Hit::Esc),
@@ -2322,7 +3143,8 @@ mod interactions {
         ] {
             assert_eq!(b.hit(x, y), Some(expected))
         }
-        assert_eq!(b.hit(572., 348.), None);
+        assert_eq!(b.hit(572., 348.), Some(Hit::Divider));
+        assert_eq!(b.hit(576., 348.), None);
         b.show_menu(Some((949., 430.)));
         let m = b.menu.as_ref().unwrap();
         assert!(m.x + menu::WIDTH <= b.width() && m.y + m.height() <= 439.);
@@ -2400,6 +3222,167 @@ mod interactions {
         b.select_all = true;
         b.edit(Some('s'), false);
         assert_eq!((b.query.as_str(), b.cursor, b.select_all), ("s", 1, false))
+    }
+    #[test]
+    fn paste_replaces_a_selection_without_splitting_unicode() {
+        let mut b = populated();
+        b.select_all = true;
+        b.paste("a😀z");
+        b.move_cursor(2);
+        b.extend(1);
+        assert_eq!(b.selected_text(), "😀");
+        b.paste("文\r\n本");
+        assert_eq!((b.query.as_str(), b.cursor), ("a文 本z", 4));
+        b.paste(&"😀".repeat(512));
+        assert!(b.query.len() <= 192 && b.query.ends_with('z'));
+        b.select_all = true;
+        b.paste("");
+        assert!(b.select_all);
+        b.edit(None, false);
+        assert!(b.query.is_empty());
+    }
+    #[test]
+    fn category_uses_the_full_catalog_and_preserves_the_query() {
+        let mut b = populated();
+        b.extend(3);
+        let selected = b.selected_text().to_owned();
+        b.filter_key(1);
+        assert_eq!(b.category, SearchCategory::Apps);
+        assert_eq!(b.selected_text(), selected);
+        assert!(
+            !b.web_row
+                && b.search
+                    .hits
+                    .iter()
+                    .all(|h| b.search.entry(h.id).unwrap().kind == Kind::App)
+        );
+        b.set("");
+        assert_eq!(b.search.hits.len(), 14);
+        b.select(13);
+        assert!(b.selected().is_some());
+        b.search
+            .set_artifacts([(Kind::Transcript, "Studio", 22), (Kind::Note, "Apple", 21)]);
+        b.filter_key(5);
+        assert_eq!(b.selected().unwrap().title.as_ref(), "Studio");
+        b.set("studio");
+        assert_eq!(b.search.hits.len(), 1);
+        assert_eq!(b.selected().unwrap().kind, Kind::Transcript);
+        b.filter_key(2);
+        let generation = b.search.generation;
+        b.search
+            .add_file(generation, "Studio.txt", "c:/Studio.txt", "Work");
+        assert_eq!(b.selected().unwrap().kind, Kind::File);
+        b.filter_key(4);
+        for g in [generation, b.search.generation] {
+            b.search.add_file(g, "Studio.txt", "c:/Studio.txt", "Work");
+        }
+        assert!(b
+            .search
+            .hits
+            .iter()
+            .all(|h| b.search.entry(h.id).unwrap().kind == Kind::Settings));
+        b.set("3+2");
+        assert!(b.answer.is_none());
+        b.filter_key(0);
+        assert!(b.answer.is_some() && b.search.scope.is_none());
+        b.set("studio");
+        b.filter_key(3);
+        b.filter_key(3);
+        assert_eq!(b.query, "studio");
+        assert!(b.web_row);
+    }
+    #[test]
+    fn streamlined_hits_follow_the_answer_and_filter_regions() {
+        let mut b = Launcher::new(false);
+        b.preview = false;
+        b.set("18% of 249");
+        b.update(0.045, false);
+        assert!(b.result_in.x > 0. && b.result_in.x < 1.);
+        b.update(0., true);
+        assert_eq!(b.result_in.x, 1.);
+        assert_eq!(b.hit(620., 32.), Some(Hit::Categories));
+        assert_eq!(b.hit(200., 140.), Some(Hit::Answer));
+        assert_eq!(b.hit(200., 290.), Some(Hit::Button(Action::Paste)));
+        assert_eq!(b.hit(200., 407.), Some(Hit::Button(Action::Equation)));
+        assert_eq!(b.hit(200., 408.), None);
+        assert_eq!(b.hit(65., 459.), Some(Hit::Preview));
+        assert_eq!(b.hit(495., 459.), Some(Hit::Enter));
+        assert_eq!(b.hit(593., 459.), Some(Hit::Actions));
+        b.show_filters();
+        assert!(b.menu.is_some());
+        assert_eq!(b.hit(200., 140.), None);
+        b.dismiss_menu();
+        b.choose_category(SearchCategory::Apps);
+        assert!(b.answer.is_none());
+        assert_eq!(b.hit(495., 459.), None);
+    }
+    #[test]
+    fn type_menu_limits_recognized_words_to_the_chosen_shelf_items() {
+        use search::ShelfType;
+        let mut b = Launcher::new(false);
+        b.search.index_shelf([
+            (
+                Kind::Capture,
+                "Poster",
+                9,
+                Some(ShelfType::Image),
+                "After the last light",
+            ),
+            (
+                Kind::Note,
+                "Summary",
+                6,
+                Some(ShelfType::Note),
+                "After the last light",
+            ),
+        ]);
+        b.set("after the last light");
+        assert!(!b
+            .search
+            .hits
+            .iter()
+            .any(|h| b.search.entry(h.id).unwrap().kind == Kind::Capture));
+        b.choose_filter(SearchCategory::Shelf, Some(ShelfType::Image));
+        assert_eq!(b.search.hits.len(), 1);
+        assert_eq!(b.selected().unwrap().title.as_ref(), "Poster");
+        b.show_filters();
+        let menu = b.menu.as_ref().unwrap();
+        assert!(menu.y >= 52. && menu.y + menu.height() <= 440.);
+        b.dismiss_menu();
+        b.filter_key(0);
+        assert_eq!(b.search.shelf_type, None);
+        b.choose_filter(SearchCategory::Shelf, Some(ShelfType::Note));
+        assert_eq!(b.selected().unwrap().title.as_ref(), "Summary");
+        b.clear_session();
+        assert_eq!(b.search.shelf_type, None);
+        assert_eq!(b.category, SearchCategory::All);
+    }
+    #[test]
+    fn filter_hits_respect_hidden_buttons_arguments_and_pinning() {
+        let mut b = populated();
+        b.prefs.search_layout = SearchLayout::Classic;
+        for preview in [false, true] {
+            b.preview = preview;
+            for (i, &(group, ..)) in FILTERS.iter().enumerate() {
+                let x = b.filters_left() + (i as f32 + 0.5) * FILTER_STEP;
+                assert_eq!(b.hit(x, 32.), Some(Hit::Filter(group)));
+            }
+            assert_eq!(b.hit(b.filters_left() - 18., 32.), Some(Hit::ClearQuery));
+        }
+        b.prefs.search_filters = false;
+        assert!(!b.has_filters());
+        b.filter_key(2);
+        assert!(b.has_filters());
+        b.argument = Some("test".into());
+        b.filter_key(1);
+        assert!(!b.has_filters() && b.category == SearchCategory::Files);
+        b.enter_pin_mode(0);
+        b.filter_key(5);
+        assert_eq!(b.search.scope, Some(search::PINNABLE));
+        assert!(!b.has_filters());
+        b.leave_pin_mode();
+        b.clear_session();
+        assert!(b.search.scope.is_none() && b.category == SearchCategory::All);
     }
     #[test]
     fn web_row_and_preview_default() {
@@ -2492,6 +3475,55 @@ mod interactions {
 }
 
 #[test]
+fn file_progress_and_actions_follow_the_query_and_divider() {
+    let mut b = Launcher::new(true);
+    b.files = Some(crate::live::FileWorker::new(Preferences {
+        search_scope: platform_win::preferences::SearchScopePreset::Deep,
+        search_roots: vec![],
+        ..Default::default()
+    }));
+    b.choose_category(SearchCategory::Files);
+    b.set("read");
+    b.preview = true;
+    assert!(b.searching_files());
+    b.search.add_file_with_info(
+        b.search.generation,
+        "README",
+        "C:/README",
+        "C:",
+        Some(search::FileInfo {
+            bytes: 0,
+            modified_ms: None,
+        }),
+    );
+    assert_eq!(file_type(b.selected().unwrap()), "File");
+    assert!(b.update(0.1, false));
+    assert!(b.file_elapsed >= 0.08);
+    b.update(1., true);
+    assert_eq!(b.file_elapsed, -1.);
+    for width in [360, 390, 490] {
+        b.prefs.preview_width = width;
+        let center = (b.left() + b.width()) / 2.;
+        assert_eq!(
+            b.hit(center - 90., 380.),
+            Some(Hit::Button(Action::Primary))
+        );
+        assert_eq!(
+            b.hit(center + 75., 380.),
+            Some(Hit::Button(Action::Location))
+        );
+        assert_eq!(b.hit(center, 260.), Some(Hit::Button(Action::Path)));
+        b.prefs.preview_paths = false;
+        assert_eq!(b.hit(center, 260.), None);
+        b.prefs.preview_paths = true;
+    }
+    b.choose_category(SearchCategory::Apps);
+    b.update(1., true);
+    assert!(!b.searching_files());
+    assert_eq!(b.file_elapsed, 0.);
+}
+
+#[test]
 fn editing() {
     let mut b = Launcher::new(true);
     b.set("a🦀b");
@@ -2512,7 +3544,7 @@ fn editing() {
     {
         let r = Renderer::new().unwrap();
         b.set("Hello world");
-        b.click_input(&r, 60. + r.caret_x(&b.query, 4));
+        b.click_input(&r, 60. + r.caret_x(&b.query, 4), false);
         assert_eq!(b.cursor, 4);
         b.move_cursor(b.cursor + 1);
         assert_eq!(b.cursor, 5);

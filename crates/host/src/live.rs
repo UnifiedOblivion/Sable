@@ -60,6 +60,10 @@ impl App {
             return;
         };
         cache.drain(wait);
+        self.refresh_context_icon(false);
+        if self.ui.ready {
+            self.ui.assets = true;
+        }
         // Every display's Dock shows the same pins. The list is built once
         // and each Dock takes a copy: the pictures in it are shared.
         let tiles = self.tiles();
@@ -169,23 +173,13 @@ impl App {
         }
     }
     pub fn receive_files(&mut self) {
-        let Some(worker) = &self.bar.files else {
+        let Some(worker) = &mut self.bar.files else {
             return;
         };
-        for (g, rows) in worker.matches.try_iter() {
-            if g != self.bar.search.generation {
-                continue;
-            }
-            for row in rows {
-                if let (Some(name), Some(path)) = (
-                    row.path.file_name().and_then(|s| s.to_str()),
-                    row.path.to_str(),
-                ) {
-                    self.bar.search.add_file(g, name, path, &row.breadcrumb);
-                }
-            }
-            self.search.dirty = true;
+        if !worker.drain(&mut self.bar.search) {
+            return;
         }
+        self.search.dirty = true;
         // Keep the web search row under the files that just arrived.
         self.bar.place_web_row();
         self.bar.queue_icons()
@@ -198,7 +192,7 @@ impl App {
             self.icon_urls = Default::default();
             self.suite_urls = Default::default();
             self.wallpaper = None;
-            self.assets_sent = (0, 0);
+            self.assets_sent.clear();
             self.hw = Default::default();
             self.previews.release()
         }
@@ -232,7 +226,9 @@ use std::sync::{
 pub struct FileWorker {
     epoch: Arc<AtomicU64>,
     requests: mpsc::Sender<(u64, String)>,
-    matches: mpsc::Receiver<(u64, Vec<files::Match>)>,
+    // None closes a query even if the index produced no rows.
+    matches: mpsc::Receiver<(u64, Option<Vec<files::Match>>)>,
+    pending: Option<u64>,
 }
 impl Drop for FileWorker {
     fn drop(&mut self) {
@@ -248,34 +244,129 @@ impl FileWorker {
         let thread = unsafe { GetCurrentThreadId() };
         std::thread::spawn(move || {
             let mut index = files::Index::default();
-            while let Ok((id, term)) = rx.recv() {
+            loop {
+                // Release the index while Search is idle. Coalesce bursts
+                // without making the last keystroke wait behind older work.
+                let req = match rx.recv_timeout(files::CACHE_TTL) {
+                    Ok(req) => req,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        index = files::Index::default();
+                        let Ok(req) = rx.recv() else { break };
+                        req
+                    }
+                };
+                let (id, term) = rx.try_iter().last().unwrap_or(req);
                 let stale = || current.load(Ordering::Acquire) != id;
                 if stale() {
                     continue;
                 }
-                std::thread::sleep(Duration::from_millis(90));
-                if stale() {
-                    continue;
-                }
-                index.search(&p, &term, stale, |batch| {
+                let post = |batch| {
                     if !stale() && tx.send((id, batch)).is_ok() {
                         unsafe {
                             let _ = PostThreadMessageW(thread, FILES_READY, WPARAM(0), LPARAM(0));
                         }
                     }
-                })
+                };
+                index.search(&p, &term, stale, |batch| post(Some(batch)));
+                post(None);
             }
         });
         Self {
             epoch,
             requests,
             matches,
+            pending: None,
         }
     }
-    pub fn request(&self, id: u64, q: &str) {
+    pub fn request(&mut self, id: u64, q: &str) {
         self.epoch.store(id, Ordering::Release);
-        if !q.is_empty() {
-            let _ = self.requests.send((id, q.into()));
-        }
+        self.pending = (!q.is_empty() && self.requests.send((id, q.into())).is_ok()).then_some(id);
     }
+    pub fn searching(&self, id: u64) -> bool {
+        self.pending == Some(id)
+    }
+    fn drain(&mut self, search: &mut search::Search) -> bool {
+        let mut changed = false;
+        for (id, batch) in self.matches.try_iter() {
+            if id != search.generation || self.pending != Some(id) {
+                continue;
+            }
+            changed = true;
+            let Some(rows) = batch else {
+                self.pending = None;
+                continue;
+            };
+            for row in rows {
+                if let (Some(name), Some(path)) = (
+                    row.path.file_name().and_then(|s| s.to_str()),
+                    row.path.to_str(),
+                ) {
+                    search.add_file_with_info(
+                        id,
+                        name,
+                        path,
+                        &row.breadcrumb,
+                        Some(search::FileInfo {
+                            bytes: row.bytes,
+                            modified_ms: row.modified_ms,
+                        }),
+                    );
+                }
+            }
+        }
+        changed
+    }
+}
+
+#[test]
+fn only_the_current_file_request_can_finish_or_add_results() {
+    let (requests, rx) = mpsc::channel();
+    let (tx, matches) = mpsc::channel();
+    let mut worker = FileWorker {
+        epoch: Arc::new(AtomicU64::new(0)),
+        requests,
+        matches,
+        pending: None,
+    };
+    let mut search = search::Search::new(search::CatalogSnapshot::live(vec![]));
+    search.scope = Some(&[search::Kind::File]);
+    search.query("draft");
+    let id = search.generation;
+    let batch = || {
+        Some(vec![files::Match {
+            path: "C:/Studio/draft.txt".into(),
+            breadcrumb: "Studio".into(),
+            bytes: 1325,
+            modified_ms: Some(42),
+        }])
+    };
+    worker.request(id, "draft");
+    tx.send((id - 1, batch())).unwrap();
+    tx.send((id - 1, None)).unwrap();
+    assert!(!worker.drain(&mut search) && worker.searching(id) && search.hits.is_empty());
+    tx.send((id, batch())).unwrap();
+    assert!(worker.drain(&mut search) && worker.searching(id));
+    assert_eq!(search.hits.len(), 1);
+    assert_eq!(
+        search
+            .entry(search.hits[0].id)
+            .unwrap()
+            .file_info
+            .as_ref()
+            .unwrap()
+            .bytes,
+        1325
+    );
+    tx.send((id, None)).unwrap();
+    assert!(worker.drain(&mut search) && !worker.searching(id));
+    search.query("missing");
+    worker.request(search.generation, "missing");
+    tx.send((search.generation, None)).unwrap();
+    assert!(
+        worker.drain(&mut search) && search.hits.is_empty() && !worker.searching(search.generation)
+    );
+    drop(rx);
+    worker.request(search.generation, "offline");
+    assert!(!worker.searching(search.generation));
 }

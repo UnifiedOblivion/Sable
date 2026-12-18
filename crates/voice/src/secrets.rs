@@ -14,6 +14,19 @@ use windows::Win32::Security::Credentials::{
 
 /// Sable's own Windows Credential Manager target.
 pub const SABLE_TARGET: &str = "openrouter.Sable";
+const ELEVEN: &str = "elevenlabs.Sable";
+pub fn has_eleven_key() -> bool {
+    target_exists(ELEVEN)
+}
+pub fn save_eleven_key(key: &str) -> Result<(), String> {
+    write_target_with_meta(ELEVEN, "elevenlabs", "Sable ElevenLabs API key", key)
+}
+pub(crate) fn read_eleven_key() -> Option<SecretKey> {
+    read_target(ELEVEN)
+}
+pub fn clear_eleven_key() -> Result<(), String> {
+    delete_target(ELEVEN)
+}
 /// Legacy Obsidian Shell target (checked only on explicit migration).
 pub const LEGACY_OBSIDIAN_TARGET: &str = "openrouter.ObsidianShell";
 /// Standalone Vellum's Windows Credential Manager target (read-only opt-in import).

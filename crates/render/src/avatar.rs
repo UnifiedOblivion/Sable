@@ -55,8 +55,8 @@ fn pose(e: Expression, t: f32, level: f32) -> (f32, f32) {
     let breath = (t * TAU / 3.2).sin();
     let talk = e.speaking * level.clamp(0., 1.);
     (
-        0.989 + 0.009 * breath + 0.026 * talk,
-        -0.25 * breath - 0.34 * e.listening - 0.32 * talk,
+        0.982 + 0.018 * breath + 0.033 * talk,
+        -0.48 * breath - 0.32 * e.listening - 0.44 * talk,
     )
 }
 /// A point on the tilted orbit. The lower half passes in front of the sphere.
@@ -425,7 +425,7 @@ impl Canvas<'_> {
             let i = (p as usize).min(26);
             values[i] + (values[i + 1] - values[i]) * (p - i as f32)
         };
-        let envelope = |u: f32| 0.035 + 1.18 * sample(bands, u);
+        let envelope = |u: f32| 0.035 + 0.99 * sample(bands, u) + 0.18 * level;
         let energy = 0.18 + 0.82 * level.clamp(0., 1.);
         let pale = mix(hue, 0xffffff, 0.56);
         // Ambient bleed along the ribbon's axis.
@@ -455,7 +455,7 @@ impl Canvas<'_> {
                     let edge = |u: f32, k: f32| {
                         let a = u * PI * freq;
                         let window = (PI * u).sin().max(0.).powf(1.45) * envelope(u);
-                        let carrier = 0.58
+                        let carrier = 0.62
                             + 0.42 * (a + t * 2.5 + phase).sin()
                             + 0.24 * (a * 1.65 - t * 1.9 + phase * 1.35).sin();
                         window

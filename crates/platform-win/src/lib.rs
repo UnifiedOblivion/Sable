@@ -219,6 +219,30 @@ pub fn process_age_ms() -> Result<f64> {
         )
     }
 }
+// Count this instance and its live helpers. A running desktop and an offline
+// proof can share a filename without sharing a process tree.
+fn tree_size(root: u32, processes: &[(u32, u32)]) -> u32 {
+    let mut tree = vec![root];
+    let mut next = 0;
+    while next < tree.len() {
+        for &(pid, parent) in processes {
+            if parent == tree[next] && !tree.contains(&pid) {
+                tree.push(pid);
+            }
+        }
+        next += 1;
+    }
+    tree.len() as u32
+}
+
+#[test]
+fn process_samples_include_helpers_but_exclude_other_sessions() {
+    let list = [(9, 7), (8, 7), (7, 3), (1, 0), (2, 1), (3, 1), (5, 2)];
+    assert_eq!(tree_size(3, &list), 4);
+    assert_eq!(tree_size(5, &list), 1);
+    assert_eq!(tree_size(1, &[(1, 2), (2, 1)]), 2);
+}
+
 pub fn process_count() -> Result<u32> {
     unsafe {
         let snap = Process(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
@@ -226,18 +250,15 @@ pub fn process_count() -> Result<u32> {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
-        let mut count = 0;
+        let mut processes = Vec::new();
         Process32FirstW(snap.0, &mut p)?;
         loop {
-            let end = p.szExeFile.iter().position(|v| *v == 0).unwrap_or(260);
-            if String::from_utf16_lossy(&p.szExeFile[..end]).eq_ignore_ascii_case("sable.exe") {
-                count += 1
-            }
+            processes.push((p.th32ProcessID, p.th32ParentProcessID));
             if Process32NextW(snap.0, &mut p).is_err() {
                 break;
             }
         }
-        Ok(count)
+        Ok(tree_size(GetCurrentProcessId(), &processes))
     }
 }
 #[derive(serde::Serialize, Debug)]

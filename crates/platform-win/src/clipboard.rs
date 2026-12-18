@@ -50,6 +50,23 @@ impl Drop for Open {
         }
     }
 }
+/// Read only Unicode text. Bound the read to what the caller can display.
+pub fn read_text(owner: HWND, max_units: usize) -> Option<String> {
+    let _open = Open::retry(owner).ok()?;
+    unsafe {
+        let handle = HGLOBAL(GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?.0);
+        let n = (GlobalSize(handle) / 2).min(max_units);
+        let ptr = GlobalLock(handle).cast::<u16>();
+        if ptr.is_null() {
+            return None;
+        }
+        let units = std::slice::from_raw_parts(ptr, n);
+        let end = units.iter().position(|&u| u == 0).unwrap_or(n);
+        let text = String::from_utf16_lossy(&units[..end]);
+        let _ = GlobalUnlock(handle);
+        Some(text)
+    }
+}
 /// A byte copy of every memory-backed clipboard format.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClipboardSnapshot {
@@ -135,9 +152,19 @@ pub fn text(owner: HWND, text: &str) -> Result<()> {
 /// Put text on the clipboard. When `private` is true, marks it so Windows
 /// Clipboard History (Win+V) and Cloud Clipboard skip transient voice pastes.
 pub fn text_with_flags(owner: HWND, text: &str, private: bool) -> Result<()> {
+    write_text(owner, text, private, None).map(|_| ())
+}
+/// Compare inside the clipboard lock so a later copy is never overwritten.
+pub fn replace_text(owner: HWND, text: &str, expected: u32) -> Result<bool> {
+    write_text(owner, text, false, Some(expected))
+}
+fn write_text(owner: HWND, text: &str, private: bool, expected: Option<u32>) -> Result<bool> {
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
     let _open = Open::retry(owner)?;
+    if expected.is_some_and(|v| v == 0 || v != sequence()) {
+        return Ok(false);
+    }
     unsafe { EmptyClipboard()? }
     put(CF_UNICODETEXT.0 as u32, bytes)?;
     if private {
@@ -153,7 +180,7 @@ pub fn text_with_flags(owner: HWND, text: &str, private: bool) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 /// A picture as the bytes of a `CF_DIB`: a header, then the rows from the
 /// bottom up. `pixels` is premultiplied BGRA from the top down. Where the

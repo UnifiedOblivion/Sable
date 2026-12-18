@@ -11,9 +11,9 @@ export const DEFAULT: Accent = { hue: 287, chroma: 0.171, lightness: 0.65 }
 
 /** Surfaces the accent is checked against as text or a thin line. */
 export const SURFACES: [string, number][] = [
-  ['Pitch Obsidian', 0x050506],
-  ['Pure Obsidian', 0x0f0f12],
-  ['Graphite', 0x15161b],
+  ['Pitch Obsidian', 0x000000],
+  ['Pure Obsidian', 0x0a0a0a],
+  ['Graphite', 0x101010],
   ['Light Liquid Glass', 0xeeeef3],
 ]
 
@@ -155,10 +155,35 @@ export function parseHex(text: string): number | null {
   if (/^[0-9a-f]{3}$/i.test(t)) return parseInt(t.split('').map((c) => c + c).join(''), 16)
   return /^[0-9a-f]{6}$/i.test(t) ? parseInt(t, 16) : null
 }
+/** A selection with small text needs a matched pair. Keep white on deeper
+ *  accents and a stable label through hover and press. Adjust only the
+ *  control face, leaving the original accent on switches and sliders. */
+function actionColors(selection: number) {
+  const white = 0xffffff
+  const text = contrast(selection, white) >= 4 ? white : 0x09090b
+  const away = text === white ? 0 : white
+  const readable = (color: number, minimum: number) => {
+    while (contrast(color, text) < minimum) color = over(away, color, .02)
+    return color
+  }
+  const face = readable(selection, 5.1)
+  return { text, face, hover: readable(over(white, face, .08), 4.5), pressed: readable(over(0, face, .10), 4.5) }
+}
 /** Point the `--live*` tokens at a pick. */
 export function apply(a: Accent, root: HTMLElement = document.documentElement) {
   const r = ramp(a)
   const set = (k: string, v: string) => root.style.setProperty(k, v)
   set('--live', hex(r.live)); set('--live-2', hex(r.live2)); set('--live-pale', hex(r.pale)); set('--live-deep', hex(r.deep))
   set('--live-ink', hex(r.ink)); set('--live-rgb', triple(r.live)); set('--live-2-rgb', triple(r.live2)); set('--live-deep-rgb', triple(r.deep))
+  // Keep links and checkmarks legible even with a pale pick such as Pearl.
+  const link = over(r.deep, 0x11121e, .82), lightRail = 0xe7e9ef
+  set('--light-link', hex(contrast(link, lightRail) >= 4.5 ? link : on(a, lightRail)[1]))
+  const controls = (theme: string, selection: number) => {
+    set(`--selection-${theme}`, hex(selection))
+    for (const [state, value] of Object.entries(actionColors(selection))) {
+      set(`--action-${theme}-${state}`, hex(value))
+    }
+  }
+  controls('dark', over(r.live, 0x494949, .76))
+  controls('light', over(r.live, r.deep, .38))
 }

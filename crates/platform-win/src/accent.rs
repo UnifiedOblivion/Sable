@@ -12,9 +12,9 @@ pub const C_CAP: f64 = 0.19;
 
 /// Surfaces the accent is checked against as text or a thin line.
 pub const SURFACES: [(&str, u32); 4] = [
-    ("Pitch Obsidian", 0x050506),
-    ("Pure Obsidian", 0x0f0f12),
-    ("Graphite", 0x15161b),
+    ("Pitch Obsidian", 0x000000),
+    ("Pure Obsidian", 0x0a0a0a),
+    ("Graphite", 0x101010),
     ("Light Liquid Glass", 0xeeeef3),
 ];
 

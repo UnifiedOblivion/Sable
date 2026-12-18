@@ -249,11 +249,19 @@ impl Canvas<'_> {
         };
         let cadence = (t * TAU / 3.2).sin();
         let plume =
-            2.2 * cadence * (1. - 0.68 * think) + 6. * voice + listen * 2. * level - 8. * turn;
-        let tilt = 8. * listen + 3. * think * (t * TAU / 2.8).sin() - 4. * turn;
+            5.8 * cadence * (1. - 0.44 * think) + 9. * voice + listen * 5. * level - 8. * turn;
+        let lift = (t * TAU / 2.1).sin();
+        let tilt = (9. + 4. * lift) * listen + 6. * think * (t * TAU / 2.8).sin() - 4. * turn
+            + 2.2 * cadence
+            + 3. * voice;
         let head_pose = |paint: &dyn Fn()| {
             self.rotated(tilt, 74., 112., || {
-                self.local(0., 4.5 * voice + 6. * turn, 1., paint)
+                self.local(
+                    0.,
+                    6. * voice + 6. * turn - 2.8 * lift - 4. * listen * level,
+                    1.,
+                    paint,
+                )
             })
         };
         let ears = |paint: &dyn Fn()| {
@@ -262,13 +270,13 @@ impl Canvas<'_> {
                     self.stretch(0., 0., side, 1., || self.rotated(angle, 0., 0., paint))
                 })
             };
-            ear(37., 45., 1., -9.);
+            ear(37., 45. - 2. * cadence, 1., -9. + 5. * lift);
             // The ear facing the waveform lifts and turns independently of RMS.
             ear(
                 112. + 3. * listen,
                 44. - 10. * listen,
                 -1.,
-                -9. - listen * (21. + 4. * cadence) - 6. * think,
+                -9. - listen * (22. + 9. * cadence + 7. * level) - 6. * think,
             );
         };
         if pale {

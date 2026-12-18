@@ -1,8 +1,18 @@
 /** What the shell sends the page, what the page sends back, and the look arithmetic the two
  *  share (`crates/platform-win/src/preferences.rs`). */
-import { hex, on, over, type Accent } from './accent'
+import { contrast, hex, on, over, ramp, type Accent } from './accent'
 
-export type Look = { inherit: boolean; material: string; glass_intensity: number; border_sheen: number; frost: number }
+export type Look = {
+  inherit: boolean; material: string; glass_intensity: number; border_sheen: number; frost: number
+  /** Accent carried by the sheet, colour of what shows through a glass, and depth of the shadow. */
+  accent_tint: number; vibrancy: number; shadow_depth: number
+}
+export type CornerStyle = 'Rounded' | 'Subtle' | 'Capsule'
+/** Corner radius of a control `h` tall: `CornerStyle::radius` in the shell, line for line. */
+export function cornerRadius(style: CornerStyle, h: number) {
+  const fit = (v: number, lo: number, hi: number) => Math.min(h / 2, Math.min(hi, Math.max(lo, v)))
+  return style === 'Capsule' ? h / 2 : style === 'Subtle' ? fit(h * 0.17, 2.5, 6) : fit(h * 0.3, 4, 11)
+}
 export type SurfaceKey = 'dock' | 'notch' | 'search' | 'popups'
 export type Placement = { id: string; notch: boolean; search: boolean; drawer: boolean }
 /** A display as the shell remembers it: by connector, then model, then the name people read. */
@@ -24,9 +34,9 @@ export function displayOf(key: MonitorKey, displays: Display[]) {
   return -1
 }
 export type HotkeyPrefs = {
-  search: string; shelf: string; dictate: string; ask: string
+  search: string; shelf: string; dictate: string; ask: string; edit: string
   capture_ocr: string; capture_screen: string; capture_region: string
-  record_region: string; record_screen: string
+  record_region: string; record_screen: string; circle: string
 }
 export type HotkeyKey = keyof HotkeyPrefs
 export const DEFAULT_HOTKEYS: HotkeyPrefs = {
@@ -34,11 +44,13 @@ export const DEFAULT_HOTKEYS: HotkeyPrefs = {
   shelf: 'Alt+`',
   dictate: 'Ctrl+Win',
   ask: 'Ctrl+Win+Shift',
+  edit: 'Ctrl+Alt+E',
   capture_ocr: 'Ctrl+Shift+2',
   capture_screen: 'Ctrl+Shift+3',
   capture_region: 'Ctrl+Shift+4',
   record_region: 'Ctrl+Shift+5',
   record_screen: 'Ctrl+Shift+6',
+  circle: 'Ctrl+Shift+1',
 }
 export type HotkeyStatus = {
   configured: string; active: string; fallback: boolean; chord: boolean
@@ -49,7 +61,7 @@ export type HotkeyCapture = {
 export const dockTools = ['dictate', 'capture', 'search', 'settings'] as const
 export type DockSuite = Record<typeof dockTools[number], boolean>
 export type WeatherSky = 'ClearDay' | 'ClearNight' | 'PartlyCloudy' | 'Cloudy' | 'Rain' | 'Storm' | 'Snow' | 'Fog'
-export type Weather = { sky: WeatherSky; c: number; city: string }
+export type Weather = { sky: WeatherSky; c: number; city: string; metrics?: [string,string][] }
 export const harnesses = ['Claude', 'Codex', 'OpenCode', 'Kiro', 'Cursor'] as const
 export const agentHosts = ['T3Code', 'WindowsTerminal', 'Orca', 'DesktopApp'] as const
 export type Harness = typeof harnesses[number]
@@ -60,6 +72,7 @@ export type AgentTools = {
   notice: [boolean, string] | null
   draft: Harness | null
   watching: boolean
+  sessions?: {harness:Harness;host:string;project:string;state:"Waiting"|"Working"|"Error"|"Completed"}[]
 }
 export type ConnectorConfig = {
   id: string; name: string; preset: string | null; enabled: boolean
@@ -69,7 +82,47 @@ export type ConnectorConfig = {
   cached_tools: {name: string; description: string; read_only: boolean}[]
 }
 export type ConnectorJob = {id: string; message: string; error?: boolean; busy?: boolean}
+export type Phrase = { spoken: string; written: string }
+export type CatalogModel = { id: string; name: string; pricing?: { prompt?: string; completion?: string }; voices?: string[] }
+export const HUB_TOOLS = {
+  Search: ['Search','suite2'], Dictate: ['Dictate','suite0'], Capture: ['Capture','suite1'],
+  Ask: ['Ask','ask'], Circle: ['Circle','lasso'], ReadText: ['Copy text','copy'],
+  Settings: ['Settings','suite3'], Tray: ['Tray','tray'], Agents: ['Agents','agents']
+} as const
+export type HubAction = keyof typeof HUB_TOOLS
+export const HUB_DEFAULTS: HubAction[] = ['Search','Dictate','Capture','Ask']
+export const SEARCH_GROUPS = [
+  ['All','search'], ['Apps','tray'], ['Files','folder'], ['Actions','command'],
+  ['Settings','controls'], ['Shelf','copy']
+] as const
 export type Prefs = {
+  check_updates:boolean; settings_density:'Compact'|'Regular'|'Spacious'
+  preview_layout:'Automatic'|'Expanded'|'Hidden';settings_theme:'System'|'Light'|'Dark'
+  interface_style:'Sable'|'Focus'; focus_tone:'Neutral'|'Slate'|'Sand'
+  focus_edges:'Soft'|'Balanced'|'Crisp'; focus_icons:'Outline'|'Accent'|'Color'; focus_desktop:boolean
+  inset_sidebar:boolean;settings_icons:boolean;tint_settings_icons:boolean;show_shortcut_hints:boolean;reduce_transparency:boolean
+  follow_windows_motion:boolean;follow_windows_transparency:boolean
+  increase_contrast: boolean; corner_style: CornerStyle; window_tinting: boolean
+  accent_tint: number; vibrancy: number; shadow_depth: number
+  dock_visibility: 'Always' | 'Smart' | 'Edge'
+  notch_visibility: 'Always' | 'Edge' | 'Activity'
+  dock_tracking_ms:number; dock_reveal_ms:number; dock_hide_ms:number
+  notch_width: number; hover_ms: number; hover_lift: number; edge_ms: number; bounce_count: number
+  speech_provider: 'Windows' | 'ElevenLabs' | 'OpenRouter'
+  cue_palette:'Soft'|'Glass'|'Wood'|'Pulse'
+  cue_capture:boolean; cue_success:boolean; dictation_gesture:'DoubleTap'|'SingleTap'|'Hold'
+  follow_focus:boolean; reply_seconds:number; deepgram_terms:boolean; smooth_pauses:boolean
+  edge_band:number; edge_hide_ms:number; notch_response:number; notch_elasticity:number
+  avatar_tempo:number; hover_close_ms:number; transcript_lines:number
+  waveform_gain:number; show_word_count:boolean
+  speech_speed: number; speech_volume: number; sound_volume: number
+  eleven_voice: string; eleven_model: string; windows_voice: string
+  router_voice: string; router_speech_model: string; voice_cleanup_model: string
+  dictionary: Phrase[]; snippets: Phrase[]; built_in_words: Phrase[]
+  review_edits: boolean
+  automatic_styles:boolean;circle_while_dictating:boolean;desktop_actions:boolean
+  indicator_intensity:number;default_style_apps:string[];style_instructions:Record<string,string>
+  app_writing_styles: {app:string;style:Prefs['voice_cleanup_style']}[]
   connector_write_safety: 'ConfirmInNotch' | 'ReadOnlyOnly'
   connectors: ConnectorConfig[]
   monitor_agents: boolean
@@ -81,12 +134,21 @@ export type Prefs = {
   default_agent_host: Host
   now_playing_side_ears: boolean
   notch_trigger: 'HoverAndClick' | 'ClickOnly'
-  hover_open_delay: 'Natural' | 'Instant' | 'Deliberate'
-  notch_scale: 'Balanced' | 'Compact' | 'Expansive'
-  default_expanded_tab: 'Controls' | 'Shelf' | 'Agents' | 'RememberLast'
+  hover_open_delay: 'Natural' | 'Instant' | 'Quick' | 'Patient' | 'Deliberate'
+  notch_scale: 'Balanced' | 'Compact' | 'Expansive' | 'Small' | 'Large' | 'Wide'
+  default_expanded_tab: 'Controls' | 'Shelf' | 'Agents' | 'Tray' | 'Hub' | 'RememberLast'
+  hub_shortcuts: HubAction[]; hub_prefer_shortcuts: boolean
   icon_micro_animations: boolean
-  animation_speed: 'Balanced' | 'Snappy' | 'Fluid'
+  animation_speed: 'Balanced' | 'Snappy' | 'Fluid' | 'Swift' | 'Brisk' | 'Gentle' | 'Relaxed'
   launcher_density: 'Comfortable' | 'Compact'
+  search_layout: 'Streamlined' | 'Classic'
+  preview_width:number; preview_icon_size:number; preview_intensity:number
+  preview_light:'Icon'|'Accent'|'Neutral'|'Off'
+  preview_rows:'Tinted'|'Rules'|'Plain'
+  preview_paths:boolean; preview_pictures:boolean; keep_answers:boolean; answer_text_size:number; answer_excerpts:boolean
+  search_type_labels: boolean
+  search_file_details: boolean
+  search_category: typeof SEARCH_GROUPS[number][0]; search_filters: boolean
   dock_screens: Screens; notch_screens: Screens; search_screen: Screens; hide_on_fullscreen: boolean
   material: string; glass_intensity: number; border_sheen: number; frost: number
   surface_overrides: boolean; looks: Record<SurfaceKey, Look>; accent: Accent
@@ -96,15 +158,21 @@ export type Prefs = {
   clock_format: 'Hour12' | 'Hour24'; clock_position: 'Right' | 'Left'
   measurement_system: 'Us' | 'Metric'; temperature_unit: 'Fahrenheit' | 'Celsius'
   show_weather: boolean; weather_location: string
-  show_clock: boolean; launch_bounce: string; bottom_offset: number; magnification: number
+  show_clock: boolean; dock_details: boolean; launch_bounce: string; bottom_offset: number; magnification: number
+  dock_widget_style: 'Integrated' | 'Separate' | 'Compact' | 'Dial'
+  dock_widget_hover: 'Off' | 'Highlight' | 'Detail'
+  dock_widget_delay_ms: number
+  notch_clock: boolean; notch_date: boolean; notch_timer: boolean
+  notch_weather: 'Off' | 'Symbol' | 'Temperature'
+  hover_curve: 'Dock' | 'Linear' | 'Smooth' | 'Steep'
   hover_reach: number; screen_edge: boolean; exit_smoothness: string; return_ms: number
-  window_previews: boolean; preview_delay_ms: number; preview_size: string
+  window_previews: boolean; preview_delay_ms: number; preview_private:boolean; preview_switch:'Brief'|'Instant'|'Full'; preview_size: string
   notch_style: string; voice_visual: string; animate_avatar: boolean; notch_peek: boolean
   show_recent: boolean; show_suggested: boolean; preview_pane: boolean; search_scope: string
   max_depth: number; everything: boolean; controls: Placement[]
-  voice_stt_model: string; voice_ask_model: string; voice_web_search: boolean
+  voice_stt_model: string; voice_ask_model: string; voice_vision_model: string; voice_web_search: boolean
   voice_speak_replies: boolean; voice_insert_mode: 'Paste' | 'CopyOnly'
-  voice_cleanup_style: 'Raw' | 'Clean' | 'Concise' | 'Email' | 'Code'
+  voice_cleanup_style: 'Raw' | 'Clean' | 'Concise' | 'Email' | 'Code' | 'Notes' | 'Formal' | 'Casual'
   voice_live_preview: boolean
   voice_mode: 'Cloud' | 'Local'
   local_stt_engine: 'Whisper' | 'WindowsOffline' | 'LocalServer'
@@ -120,9 +188,9 @@ export type Prefs = {
   screen_context_excluded_apps: string[]
   hotkeys: HotkeyPrefs
 }
-export const motionRate = { Snappy: 1.4, Balanced: 1, Fluid: .72 }
-export const notchScale = { Compact: .9, Balanced: 1, Expansive: 1.12 }
-export const hoverDelay = { Instant: 60, Natural: 220, Deliberate: 420 }
+export const motionRate = { Swift:1.7,Snappy: 1.4, Brisk:1.18,Balanced: 1,Gentle:.86, Fluid: .72,Relaxed:.58 }
+export const notchScale = { Small:.82,Compact: .9, Balanced: 1, Expansive: 1.12,Large:1.24,Wide:1.36 }
+export const hoverDelay = { Instant: 60, Quick:130,Natural: 220, Deliberate: 420,Patient:700 }
 
 export type WhisperModel = 'TinyEn' | 'BaseEn' | 'SmallEn' | 'LargeV3Turbo'
 export function whisperAvailable(voice: VoiceStatus, model: WhisperModel) {
@@ -131,12 +199,16 @@ export function whisperAvailable(voice: VoiceStatus, model: WhisperModel) {
 }
 export type Asset = 'Runtime' | { Model: WhisperModel }
 export type VoiceJob = {
+  kind?: 'text' | 'transcription' | 'vision' | 'speech'; catalog?: CatalogModel[]
   asset?: Asset; received?: number; total?: number; done?: boolean; error?: boolean
   stt?: boolean; url?: string; models?: string[]; message?: string
 }
 export type VoiceStatus = {
+  writing_apps?: Record<string,string>
+  suggestions?: Record<string,Prefs['voice_cleanup_style']>
+  word_defaults: Phrase[]
   library: {asset: Asset; name: string; bytes: number; installed: boolean}[]
-  has_key: boolean; vellum_key_available: boolean
+  has_key: boolean; vellum_key_available: boolean; has_eleven_key: boolean; windows_voices: string[]
   has_deepgram_key: boolean; vellum_deepgram_key_available: boolean
   dictate_hotkey: string; ask_hotkey: string; writable: boolean
   notice: { ok: boolean; message: string } | null
@@ -169,27 +241,49 @@ export type Pin = { open_only?: boolean; name: string; id: string; windows?: num
 export type BuiltIn = { id: string; name: string; present: boolean }
 /** The items a small picture of the Dock draws: those with an icon of their own. */
 export const tiles = (pins: Pin[]) => pins.filter(p => p.kind !== 'Spacer' && p.kind !== 'Widget')
+export type UpdateInfo = {current:string;checked:number|null;busy:boolean;error:string|null;ready:boolean;progress:number;available:{tag:string;notes:string;size:number}|null}
+export type NotebookEntry={id:number;body:string;due:number;alarm:boolean;done:boolean;timer_ms?:number}
+export type Turn={id:number;at:number;question:string;answer:string;starred:boolean;parent:number|null;partial:boolean}
+export type Activity = { today:string; days:Record<string,number>; sessionOnly:boolean; unsaved:boolean }
 export type Snapshot = {
+  activity:Activity
+  dock_motion_defaults:Partial<Prefs>
+  search_depths:Record<string, number>
+  notebook?:NotebookEntry[]
+  update:UpdateInfo
   catalog: {config: ConnectorConfig; description: string; auth: string}[]
   has_token: Record<string, boolean>
   agents: AgentTools
   dock_shortcuts: BuiltIn[]; dock_widgets: BuiltIn[]; max_pins: number; displays: Display[]
   preferences: Prefs; folders: string[]; fixed_drives: string[]; roots: string[]; custom: string[]
   controls: Control[]; materials: Material[]; hardware: Hardware; voice: VoiceStatus; import?: ImportStatus
-  glass: { active: number; available: boolean }
+  glass: { active: number; available: boolean; tunable?: boolean }
   everything_running: boolean; hotkey: string; hotkey_status?: Record<string, HotkeyStatus>; writable?: boolean
-  weather: Weather | null; dock_pins: Pin[]; system_reduced: boolean; clock: string
+  player?: {title: string; artist: string; playing: boolean}
+  weather: Weather | null; dock_pins: Pin[]; system_reduced: boolean; system_opaque:boolean; clock: string
 }
 export type Assets = { icons: Record<string, string>; wallpaper?: string | null }
+export type MemoryEntry = {id:number;body:string;topics:string;enabled:boolean;cloud:boolean;automatic:boolean}
+export type MemoryState = {
+  available:boolean;paused:boolean;cloud_default:boolean;learn:'Manual'|'Suggest'|'Repeated'
+  rows:MemoryEntry[];pending:{key:string;body:string}[];dismissed:number;draft?:string
+  message?:string;error?:string
+}
 export type Incoming = {
+  memory?:MemoryState
+  notebook_saved?:boolean
+  reader?:{rows?:Turn[];message?:string}
+  update?:UpdateInfo
+  phrase_result?: {id:number;text:string}
   connector_job?: ConnectorJob
   voice_job?: VoiceJob
   state?: Snapshot; assets?: Assets; meter?: number; hardware_result?: { ok: boolean }
-  tab?: number; capture?: boolean; section?: string; exercise?: boolean; hotkey_capture?: HotkeyCapture
+  tab?: number; capture?: boolean; overview?: boolean; section?: string; exercise?: boolean; hotkey_capture?: HotkeyCapture
 }
 type Bridge = {
   postMessage: (m: object) => void
   addEventListener: (type: string, cb: (e: MessageEvent<Incoming>) => void) => void
+  removeEventListener: (type: string, cb: (e: MessageEvent<Incoming>) => void) => void
 }
 export const web = (window as unknown as { chrome: { webview: Bridge } }).chrome.webview
 export const send = (cmd: string, data: object = {}) => web.postMessage({ cmd, ...data })
@@ -200,11 +294,42 @@ export const SURFACE_NAMES: [SurfaceKey, string][] = [['dock', 'Dock'], ['notch'
  *  one, the shared look otherwise. */
 export function lookOf(p: Prefs, surface: SurfaceKey): Look {
   const own = p.looks[surface]
-  return p.surface_overrides && !own.inherit
-    ? own
-    : { inherit: false, material: p.material, glass_intensity: p.glass_intensity, border_sheen: p.border_sheen, frost: p.frost }
+  const selected = p.surface_overrides && !own.inherit ? own : sharedLook(p)
+  return p.reduce_transparency && selected.material.includes('Glass') ? {...selected,material:'Graphite'} : selected
+}
+/** The shared look as one value. */
+export const sharedLook = (p: Prefs, material = p.material): Look => ({
+  inherit: false, material, glass_intensity: p.glass_intensity, border_sheen: p.border_sheen, frost: p.frost,
+  accent_tint: p.accent_tint, vibrancy: p.vibrancy, shadow_depth: p.shadow_depth,
+})
+/** The three glass characters, as the sliders they set. */
+export const GLASS_CHARACTERS = {
+  Clear: { glass_intensity: .9, frost: .1, vibrancy: .72 },
+  Balanced: { glass_intensity: .62, frost: .3, vibrancy: .6 },
+  Frosted: { glass_intensity: .3, frost: .82, vibrancy: .44 },
+} as const
+export type GlassCharacter = keyof typeof GLASS_CHARACTERS | 'Custom'
+/** Which character a look's sliders spell, or Custom when they have been moved by hand. */
+export function characterOf(look: Pick<Look, 'glass_intensity' | 'frost' | 'vibrancy'>): GlassCharacter {
+  const near = (a: number, b: number) => Math.abs(a - b) < .006
+  for (const [name, c] of Object.entries(GLASS_CHARACTERS))
+    if (near(look.glass_intensity, c.glass_intensity) && near(look.frost, c.frost) && near(look.vibrancy, c.vibrancy)) return name as GlassCharacter
+  return 'Custom'
 }
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+/** A sheet's fill once it carries the accent: `Palette::accented` in the shell. A solid takes a
+ *  little. A glass takes more and thickens until its ink still clears 4.5:1 on any desktop. */
+export function tinted(m: Material, alpha: number, tint: number, accent: Accent) {
+  const amount = clamp(tint, 0, 1)
+  const t = m.light ? amount : amount * amount, live = ramp(accent).live
+  if (t <= 0) return { top: m.top, bottom: m.bottom, alpha }
+  if (!m.glass) return { top: over(live, m.top, t * .16), bottom: over(live, m.bottom, t * .1), alpha }
+  const colour = over(live, m.top, t * (m.light ? .2 : .34))
+  const ink = m.light ? 0x0a0a0d : 0xf4f4f6, worst = m.light ? 0 : 0xffffff
+  const reads = (c: number, a: number) => contrast(ink, over(c, worst, a)) >= 4.5
+  if (reads(m.top, alpha)) while (!reads(colour, alpha) && alpha < .94) alpha += .01
+  return { top: colour, bottom: colour, alpha }
+}
 /** Opacity of a glass tint. More intensity shows more of the desktop, more frost shows less. */
 export function tintAlpha(m: Material, intensity: number, frost: number) {
   if (!m.glass) return 1
@@ -212,19 +337,30 @@ export function tintAlpha(m: Material, intensity: number, frost: number) {
   return clamp(base + (clamp(frost, 0, 1) - 0.3) * 0.22, m.floor, 0.92)
 }
 /** A look as the CSS variables a sheet is painted from. */
-export function sheet(materials: Material[], look: Look, accent: Accent) {
+export function sheet(materials: Material[], look: Look, accent: Accent, firm = false, search = false) {
   const m = materials.find((x) => x.id === look.material) ?? materials[0]
-  const alpha = tintAlpha(m, look.glass_intensity, look.frost)
+  const fill = tinted(m, tintAlpha(m, look.glass_intensity, look.frost), look.accent_tint ?? 0, accent)
+  // Match Palette::reading_surface and secondary_ink in the native renderer.
+  const base = firm && m.glass ? Math.max(fill.alpha, .84) : fill.alpha
+  const alpha = search && m.glass && !m.light ? base + (1 - base) * .54 : base
+  const secondary = (search && m.glass) || firm ? (m.light ? '#1b1b23' : '#dcdce4') : (m.light ? '#3a3a44' : '#a6a6ae')
   const sheen = 0.35 + look.border_sheen * 1.4444
   const [, line] = on(accent, m.surface)
+  // Mirror Look::saturation so the slider previews the desktop material.
+  const v = clamp(look.vibrancy ?? .6, 0, 1)
+  const saturation = !m.glass ? 1 : m.light ? .5 + 1.5 * v : 2 * v * v
+  // The compositor's own blur, then what frost past the default adds to it.
+  const blur = 13 + Math.max(0, (clamp(look.frost, 0, 1) - .3) / .7) * 21
   return {
-    material: m, alpha, light: m.light, glass: m.glass,
+    material: m, alpha, light: m.light, glass: m.glass, contrast: firm,
     style: [
-      `--top:${hex(m.top)}`, `--bottom:${hex(m.bottom)}`, `--alpha:${alpha.toFixed(3)}`,
-      `--blur:${m.glass ? (8 + look.frost * 26).toFixed(1) : 0}px`,
+      `--top:${hex(fill.top)}`, `--bottom:${hex(fill.bottom)}`, `--alpha:${alpha.toFixed(3)}`,
+      `--blur:${m.glass ? blur.toFixed(1) : 0}px`,
+      `--sat:${saturation.toFixed(3)}`,
+      `--cast:${(clamp(look.shadow_depth ?? .5, 0, 1) * 2).toFixed(3)}`,
       `--rim-top:${Math.min(1, m.rim[0] * sheen).toFixed(3)}`, `--rim-foot:${Math.min(1, m.rim[1] * sheen).toFixed(3)}`,
-      `--spec:${(m.specular * sheen).toFixed(3)}`,
-      `--ink:${m.light ? '#0a0a0d' : '#f4f4f6'}`, `--ink-2:${m.light ? '#3a3a44' : '#a6a6ae'}`,
+      `--spec:${(m.specular * Math.min(sheen, 1.5)).toFixed(3)}`,
+      `--ink:${m.light ? '#0a0a0d' : '#f4f4f6'}`, `--ink-2:${secondary}`,
       `--ink-rgb:${m.light ? '10 10 13' : '244 244 246'}`,
       `--line:${hex(line)}`,
     ].join(';'),
@@ -242,6 +378,12 @@ export function clockText(d = new Date(), format: Prefs['clock_format'] = 'Hour1
   const h = d.getHours(), mins = String(d.getMinutes()).padStart(2, '0')
   return format === 'Hour24' ? String(h).padStart(2, '0') + ':' + mins
     : (h % 12 || 12) + ':' + mins + (h < 12 ? ' AM' : ' PM')
+}
+export function countdownText(entry: NotebookEntry, now: number) {
+  const left = Math.ceil(Math.max(0, Math.min(entry.due - now, entry.timer_ms ?? 0)) / 1000)
+  const parts = [Math.floor(left / 60) % 60, left % 60]
+  if ((entry.timer_ms ?? 0) >= 3600000) parts.unshift(Math.floor(left / 3600))
+  return parts.map(n => String(n).padStart(2, '0')).join(':')
 }
 export function temperature(c: number, unit: Prefs['temperature_unit']) {
   const us = unit === 'Fahrenheit'

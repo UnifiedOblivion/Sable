@@ -15,8 +15,10 @@
   const ALL_ROWS: RowDef[] = [
     { key: 'search', label: 'Search / Command Bar', hint: 'Open the unified command bar from anywhere.' },
     { key: 'shelf', label: 'Notch Hub / File Shelf', hint: 'One-hand toggle straight to the Expanded Notch Shelf.' },
-    { key: 'dictate', label: 'Voice Dictate', hint: 'Hold ≥ 280 ms for push-to-talk, or tap for hands-free.' },
+    { key: 'dictate', label: 'Voice Dictate', hint: 'Hold while speaking. Choose a hands-free gesture under Voice, Transcript.' },
+    { key: 'edit', label: 'Edit selection', hint: 'Select text, then speak a change. Edit uses the cleanup model and skips web search.' },
     { key: 'ask', label: 'Voice Ask / Assistant', hint: 'Spoken question with optional web grounding & speech reply.' },
+    { key: 'circle', label: 'Circle a reference', hint: 'Move the pointer in a loop, then choose Ask about image or Dictate.' },
     { key: 'capture_ocr', label: 'Capture Text (OCR)', hint: 'Extract text from any screen region to clipboard & Shelf.' },
     { key: 'capture_screen', label: 'Capture Screen', hint: 'Capture the active display straight to clipboard & Shelf.' },
     { key: 'capture_region', label: 'Capture Region', hint: 'Freeze screen to select a window or custom region.' },
@@ -24,7 +26,7 @@
     { key: 'record_screen', label: 'Record Screen', hint: 'Start or stop full-screen H.264 MP4 recording.' },
   ]
 
-  const VOICE_ROWS: RowDef[] = ALL_ROWS.filter(r => r.key === 'dictate' || r.key === 'ask')
+  const VOICE_ROWS: RowDef[] = ALL_ROWS.filter(r => r.key === 'dictate' || r.key === 'ask' || r.key === 'edit' || r.key === 'circle')
 
   let {
     hotkeys,
@@ -36,6 +38,7 @@
     onstart,
     oncancel,
     onreset,
+    onrestore,
   }: {
     hotkeys: HotkeyPrefs
     statuses?: Record<string, HotkeyStatus>
@@ -46,6 +49,8 @@
     onstart: (action: HotkeyKey) => void
     oncancel: () => void
     onreset?: () => void
+    /** Put one shortcut back to its default. */
+    onrestore?: (action: HotkeyKey) => void
   } = $props()
 
   const rows = $derived(mode === 'voice' ? VOICE_ROWS : ALL_ROWS)
@@ -76,6 +81,12 @@
     }
     return hotkeys[key] || DEFAULT_HOTKEYS[key]
   }
+
+  /** The action that already uses another one's default keys, so restoring would collide. */
+  function holder(key: HotkeyKey): string {
+    const other = (Object.keys(DEFAULT_HOTKEYS) as HotkeyKey[]).find(k => k !== key && hotkeys[k] === DEFAULT_HOTKEYS[key])
+    return other ? ALL_ROWS.find(r => r.key === other)?.label ?? other : ''
+  }
 </script>
 
 {#if mode === 'all'}
@@ -89,7 +100,7 @@
     {/if}
   </h2>
 {:else}
-  <h2>Shortcuts<span>Hold for at least 280 ms to talk or tap for hands-free. Click to rebind.</span></h2>
+  <h2>Shortcuts<span>Select a shortcut to change its keys.</span></h2>
 {/if}
 
 <section id={sectionId} class:found={isFound}>
@@ -119,13 +130,26 @@
           class="hk-pill"
           class:recording={rec}
           aria-pressed={rec}
-          aria-label={`Rebind ${row.label} shortcut (currently ${hotkeys[row.key]})`}
+          aria-label={`Rebind ${row.label} shortcut (currently ${hotkeys[row.key] || DEFAULT_HOTKEYS[row.key]})`}
           disabled={!writable}
           onclick={() => toggleRecord(row.key)}
         >
           {#if rec}<Icon name="capture" size={12}/>{/if}
           <span>{pillText(row.key)}</span>
         </button>
+        {#if onrestore && !rec && hotkeys[row.key] && hotkeys[row.key] !== DEFAULT_HOTKEYS[row.key]}
+          {@const taken = holder(row.key)}
+          <button
+            type="button"
+            class="hk-restore"
+            disabled={!writable || !!activeRecording || !!taken}
+            title={taken ? `${DEFAULT_HOTKEYS[row.key]} is in use by ${taken}.` : `Reset to ${DEFAULT_HOTKEYS[row.key]}`}
+            aria-label={`Reset ${row.label} to ${DEFAULT_HOTKEYS[row.key]}`}
+            onclick={() => onrestore(row.key)}
+          >
+            <Icon name="reset" size={13}/>
+          </button>
+        {/if}
       </div>
     </div>
   {/each}
@@ -148,24 +172,27 @@
 </section>
 
 <style>
+  /* The heading holds a title, a hint and a button. On a narrow window the hint takes its own line. */
+  h2 {flex-wrap:wrap;row-gap:4px}
   h2 .sub {margin:0 auto 0 12px;padding-left:0;text-align:left;font-size:12px;color:var(--text-3)}
   .hk-row {gap:14px}
-  .hk-label {flex:1;min-width:0}
-  .hk-controls {display:flex;align-items:center;gap:8px;flex:none}
+  .hk-label {flex:1 1 220px;min-width:0}
+  .hk-controls {display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;flex:none;max-width:100%}
+  .hk-restore {width:28px;height:30px;color:var(--text-3);border-radius:var(--c-sm)}
 
   .hk-pill {
     display:inline-flex;align-items:center;justify-content:center;gap:7px;
     min-width:108px;min-height:30px;padding:5px 11px;
     font:520 12px/16px var(--face-mono);color:var(--text);
     background:var(--sheen) var(--bg-raised);
-    border:1px solid var(--border-control);border-radius:var(--r-soft);
-    box-shadow:var(--bevel-top),inset 0 -1px 0 rgb(0 0 0 / .4);
+    border:1px solid var(--border-control);border-radius:var(--c-sm);
+    box-shadow:var(--bevel-top),0 1px 1px rgb(0 0 0 / .13);
     transition:border-color 150ms,background-color 150ms,box-shadow 150ms,color 150ms,transform 160ms var(--ease-out);
   }
   .hk-pill:hover:not(:disabled) {
     border-color:var(--border-strong);
-    background:linear-gradient(#26262c,#1c1c21);
-    color:#fff;
+    background:var(--bg-pressed);
+    color:var(--text);
   }
   .hk-pill:disabled {opacity:1;cursor:default;color:var(--text-2)}
   .hk-pill.recording {
@@ -184,7 +211,7 @@
 
   .hk-fallback {
     display:inline-flex;align-items:center;gap:6px;
-    min-height:30px;padding:0 10px;border-radius:var(--r-soft);
+    min-height:30px;padding:0 10px;border-radius:var(--c-sm);
     white-space:nowrap;
     background:linear-gradient(180deg,rgb(255 255 255 / .025),transparent),var(--bg-well);
     border:1px solid var(--border);

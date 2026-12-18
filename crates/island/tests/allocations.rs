@@ -254,9 +254,11 @@ fn warm_live_voice_frames_do_not_allocate() {
             ..Default::default()
         };
         strip.update(1., true);
-        assert_eq!(strip.control(350., 88.), Some(Control::VoiceEngine));
+        assert_eq!(strip.control(350., 88.), None);
         assert_eq!(strip.control(430., 88.), Some(Control::VoiceStyle));
-        for voice in VoiceVisual::ALL {
+        for (idx, voice) in VoiceVisual::ALL.iter().enumerate() {
+            strip.style_open = idx % 2 == 1;
+            strip.update(1., true);
             strip.voice = *voice;
             let mut draw = || {
                 strip.edit_age = 0.09;

@@ -10,8 +10,78 @@ pub enum Owner {
     Shelf(u64),
     /// A pinned capture, by its window.
     Pin(isize),
+    Strip,
+    Shortcut(usize),
+}
+// Preserve the shared control order unless the user explicitly promotes a
+// new control in a full strip. Hiding a control affects only the Notch.
+fn change_strip(rows: &mut Vec<render::Placement>, id: render::ControlId, show: bool, full: bool) {
+    if let Some(index) = rows.iter().position(|r| r.id == id) {
+        rows[index].notch = show;
+        if show && full {
+            let row = rows.remove(index);
+            rows.insert(0, row)
+        }
+    }
+}
+#[test]
+fn customize_quick_strip_preserves_other_placements() {
+    use render::ControlId::*;
+    let mut rows = render::default_controls();
+    let original = rows.clone();
+    change_strip(&mut rows, DarkMode, true, true);
+    assert!(rows[0].id == DarkMode && rows[0].notch);
+    change_strip(&mut rows, Volume, false, true);
+    assert!(!rows.iter().find(|c| c.id == Volume).unwrap().notch);
+    for row in rows {
+        let old = original.iter().find(|c| c.id == row.id).unwrap();
+        assert_eq!((old.search, old.drawer), (row.search, row.drawer))
+    }
 }
 impl App {
+    pub fn shortcut_menu(&mut self, slot: usize) -> Result<()> {
+        if !self.bar.writable {
+            return Ok(());
+        }
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&mut point)? };
+        self.show_menu_at(
+            menu::hub_shortcut_items(self.bar.prefs.hub_shortcuts, slot),
+            Owner::Shortcut(slot),
+            point.x,
+            point.y,
+        )
+    }
+    pub fn strip_menu(&mut self) -> Result<()> {
+        if !self.bar.writable {
+            return Ok(());
+        }
+        let choices: Vec<_> = self
+            .bar
+            .prefs
+            .controls
+            .iter()
+            .map(|c| c.id)
+            .filter(|&id| self.bar.network.available(&self.bar.states, id).is_some())
+            .collect();
+        let shown: Vec<_> = self
+            .bar
+            .prefs
+            .controls
+            .iter()
+            .filter(|c| c.notch && choices.contains(&c.id))
+            .take(3)
+            .map(|c| c.id)
+            .collect();
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&mut point)? };
+        self.show_menu_at(
+            menu::strip_items(&choices, &shown),
+            Owner::Strip,
+            point.x,
+            point.y,
+        )
+    }
     pub fn dismiss_popup(&mut self) {
         if let Some(m) = self.popup.take() {
             self.exiting_popup = Some(m);
@@ -278,7 +348,7 @@ impl App {
         let hue = self.bar.hue;
         let region = if let Some(m) = self.popup.as_ref().or(self.exiting_popup.as_ref()) {
             self.renderer
-                .frame(&mut self.menu.cache, b, scale, |c| m.draw(c))?;
+                .frame(&mut self.menu.cache, b, scale, |c| m.draw_accent(c, hue))?;
             native::Region::Menu {
                 top: m.y,
                 height: m.height(),
@@ -353,6 +423,24 @@ impl App {
             return match owner {
                 Owner::Shelf(id) => self.shelf_action(id, action),
                 Owner::Pin(pin) => self.pin_action(pin, action),
+                Owner::Shortcut(slot) => match action {
+                    Action::Settings => self.show_settings_tab(Some(2)),
+                    Action::SetShortcut(action) => {
+                        let mut shortcuts = self.bar.prefs.hub_shortcuts;
+                        action.place(&mut shortcuts, slot);
+                        self.patch_settings(serde_json::json!({"hub_shortcuts":shortcuts}))
+                    }
+                    _ => Ok(()),
+                },
+                Owner::Strip => match action {
+                    Action::Settings => self.show_settings_tab(Some(6)),
+                    Action::Strip(id, show) => {
+                        let mut placements = self.bar.prefs.controls.clone();
+                        change_strip(&mut placements, id, show, self.bar.controls().len() >= 3);
+                        self.patch_settings(serde_json::json!({"controls": placements}))
+                    }
+                    _ => Ok(()),
+                },
                 Owner::Dock => Ok(()),
             };
         }
@@ -395,9 +483,14 @@ impl App {
                 self.refresh_weather(true);
                 Ok(())
             }
-            Action::ToggleClock | Action::ToggleTemp | Action::ToggleFormat | Action::MoveClock => {
+            Action::ToggleClock
+            | Action::ToggleTemp
+            | Action::ToggleFormat
+            | Action::MoveClock
+            | Action::WidgetLayout(_) => {
                 let p = &mut self.bar.prefs;
                 match action {
+                    Action::WidgetLayout(layout) => p.dock_widget_style = layout,
                     Action::ToggleTemp => {
                         p.temperature_unit = if p.temperature_unit == TemperatureUnit::Fahrenheit {
                             TemperatureUnit::Celsius

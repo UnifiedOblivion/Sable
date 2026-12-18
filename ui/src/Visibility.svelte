@@ -3,6 +3,7 @@
    *  quick controls in Search, and the Controls drawer. One list sets the order for all three. */
   import Switch from './Switch.svelte'
   import Icon, { glyphFor } from './Icon.svelte'
+  import SettingIcon from './SettingIcon.svelte'
   import { brief, type Control, type Placement } from './shell'
   let { controls, places, found, onchange }: {
     controls: Control[]; places: Placement[]; found: string; onchange: (next: Placement[]) => void
@@ -47,7 +48,7 @@
     <div class="grid row" class:lifted={dragging === p.id} role="group" aria-label={c.label} draggable="true"
       ondragstart={e => { dragging = p.id; e.dataTransfer?.setData('text/plain', p.id) }} ondragend={() => dragging = ''}
       ondragover={e => e.preventDefault()} ondrop={e => { e.preventDefault(); drop(p.id) }}>
-      <span class="well"><Icon name={glyphFor(p.id)} size={15}/></span>
+      <SettingIcon name={glyphFor(p.id)} size={26}/>
       <div>{c.label}<small title={c.status}>{c.status ? brief(c.status) : 'Runs when pressed'}</small></div>
       <span><Switch label="{c.label} on the expanded Notch" checked={p.notch} onchange={v => set(p.id, 'notch', v)}/></span>
       <span>{#if c.searchable}<Switch label="{c.label} in Search" checked={p.search} onchange={v => set(p.id, 'search', v)}/>{:else}<em title="Search has no row for an action that runs at once">No row</em>{/if}</span>
@@ -60,7 +61,7 @@
   {/each}
 </section>
 <p>
-  Drag a row, or use its arrows, to change the order everywhere at once.
+  Drag a row or use its arrows to set the order everywhere. Right-click a quick control on the Notch to change the first three.
   {#if absent.length}{absent.join(', ')} {absent.length > 1 ? 'are' : 'is'} left out: this PC has no such hardware.{/if}
 </p>
 

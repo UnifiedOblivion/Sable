@@ -26,7 +26,7 @@ pub const SC_RWIN: u8 = 1 << 5;
 pub const SC_RALT: u8 = 1 << 6;
 pub const SC_RSHIFT: u8 = 1 << 7;
 
-/// All nine global actions Sable exposes. Each has a unique Win32 `WM_HOTKEY` id (`1..=9`).
+/// Global actions. Append new ones to preserve existing WM_HOTKEY identifiers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HotkeyAction {
@@ -39,10 +39,12 @@ pub enum HotkeyAction {
     CaptureRegion,
     RecordRegion,
     RecordScreen,
+    Edit,
+    Circle,
 }
 
 impl HotkeyAction {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Search,
         Self::Shelf,
         Self::Dictate,
@@ -52,6 +54,8 @@ impl HotkeyAction {
         Self::CaptureRegion,
         Self::RecordRegion,
         Self::RecordScreen,
+        Self::Edit,
+        Self::Circle,
     ];
 
     pub const fn id(self) -> i32 {
@@ -68,11 +72,13 @@ impl HotkeyAction {
             Self::Shelf => "shelf",
             Self::Dictate => "dictate",
             Self::Ask => "ask",
+            Self::Edit => "edit",
             Self::CaptureOcr => "capture_ocr",
             Self::CaptureScreen => "capture_screen",
             Self::CaptureRegion => "capture_region",
             Self::RecordRegion => "record_region",
             Self::RecordScreen => "record_screen",
+            Self::Circle => "circle",
         }
     }
 
@@ -86,11 +92,13 @@ impl HotkeyAction {
             Self::Shelf => "Notch Shelf",
             Self::Dictate => "Voice Dictate",
             Self::Ask => "Voice Ask",
+            Self::Edit => "Edit selection",
             Self::CaptureOcr => "Capture Text (OCR)",
             Self::CaptureScreen => "Capture Screen",
             Self::CaptureRegion => "Capture Region",
             Self::RecordRegion => "Record Region",
             Self::RecordScreen => "Record Screen",
+            Self::Circle => "Circle a reference",
         }
     }
 
@@ -101,11 +109,13 @@ impl HotkeyAction {
             Self::Shelf => "Alt+`",
             Self::Dictate => "Ctrl+Win",
             Self::Ask => "Ctrl+Win+Shift",
+            Self::Edit => "Ctrl+Alt+E",
             Self::CaptureOcr => "Ctrl+Shift+2",
             Self::CaptureScreen => "Ctrl+Shift+3",
             Self::CaptureRegion => "Ctrl+Shift+4",
             Self::RecordRegion => "Ctrl+Shift+5",
             Self::RecordScreen => "Ctrl+Shift+6",
+            Self::Circle => "Ctrl+Shift+1",
         }
     }
 
@@ -117,11 +127,13 @@ impl HotkeyAction {
             Self::Shelf => &["Ctrl+Alt+`", "Ctrl+Shift+`"],
             Self::Dictate => &["Ctrl+Alt+D"],
             Self::Ask => &["Ctrl+Alt+A"],
+            Self::Edit => &["Ctrl+Alt+Shift+E"],
             Self::CaptureOcr => &["Ctrl+Alt+2"],
             Self::CaptureScreen => &["Ctrl+Alt+3"],
             Self::CaptureRegion => &["Ctrl+Alt+4"],
             Self::RecordRegion => &["Ctrl+Alt+5"],
             Self::RecordScreen => &["Ctrl+Alt+6"],
+            Self::Circle => &["Ctrl+Alt+1"],
         }
     }
 
@@ -132,11 +144,13 @@ impl HotkeyAction {
             Self::Shelf => &["Alt+`", "Ctrl+Alt+`", "Ctrl+Shift+`"],
             Self::Dictate => &["Ctrl+Win"],
             Self::Ask => &["Ctrl+Win+Shift"],
+            Self::Edit => &["Ctrl+Alt+E", "Ctrl+Alt+Shift+E"],
             Self::CaptureOcr => &["Ctrl+Shift+2", "Ctrl+Alt+2"],
             Self::CaptureScreen => &["Ctrl+Shift+3", "Ctrl+Alt+3"],
             Self::CaptureRegion => &["Ctrl+Shift+4", "Ctrl+Alt+4"],
             Self::RecordRegion => &["Ctrl+Shift+5", "Ctrl+Alt+5"],
             Self::RecordScreen => &["Ctrl+Shift+6", "Ctrl+Alt+6"],
+            Self::Circle => &["Ctrl+Shift+1", "Ctrl+Alt+1"],
         }
     }
 }
@@ -413,11 +427,13 @@ pub struct HotkeyPrefs {
     pub shelf: String,
     pub dictate: String,
     pub ask: String,
+    pub edit: String,
     pub capture_ocr: String,
     pub capture_screen: String,
     pub capture_region: String,
     pub record_region: String,
     pub record_screen: String,
+    pub circle: String,
 }
 
 impl Default for HotkeyPrefs {
@@ -428,11 +444,13 @@ impl Default for HotkeyPrefs {
             shelf: Shelf.default_shortcut().into(),
             dictate: Dictate.default_shortcut().into(),
             ask: Ask.default_shortcut().into(),
+            edit: Edit.default_shortcut().into(),
             capture_ocr: CaptureOcr.default_shortcut().into(),
             capture_screen: CaptureScreen.default_shortcut().into(),
             capture_region: CaptureRegion.default_shortcut().into(),
             record_region: RecordRegion.default_shortcut().into(),
             record_screen: RecordScreen.default_shortcut().into(),
+            circle: Circle.default_shortcut().into(),
         }
     }
 }
@@ -444,11 +462,13 @@ impl HotkeyPrefs {
             HotkeyAction::Shelf => &self.shelf,
             HotkeyAction::Dictate => &self.dictate,
             HotkeyAction::Ask => &self.ask,
+            HotkeyAction::Edit => &self.edit,
             HotkeyAction::CaptureOcr => &self.capture_ocr,
             HotkeyAction::CaptureScreen => &self.capture_screen,
             HotkeyAction::CaptureRegion => &self.capture_region,
             HotkeyAction::RecordRegion => &self.record_region,
             HotkeyAction::RecordScreen => &self.record_screen,
+            HotkeyAction::Circle => &self.circle,
         }
     }
 
@@ -458,11 +478,13 @@ impl HotkeyPrefs {
             HotkeyAction::Shelf => self.shelf = value,
             HotkeyAction::Dictate => self.dictate = value,
             HotkeyAction::Ask => self.ask = value,
+            HotkeyAction::Edit => self.edit = value,
             HotkeyAction::CaptureOcr => self.capture_ocr = value,
             HotkeyAction::CaptureScreen => self.capture_screen = value,
             HotkeyAction::CaptureRegion => self.capture_region = value,
             HotkeyAction::RecordRegion => self.record_region = value,
             HotkeyAction::RecordScreen => self.record_screen = value,
+            HotkeyAction::Circle => self.circle = value,
         }
     }
 
@@ -728,6 +750,30 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "Briefly registers and releases system hotkeys without sending input"]
+    fn capture_shortcuts_register_and_release() {
+        use HotkeyAction::*;
+        for _ in 0..2 {
+            let active = Hotkey::register_prefs(&HotkeyPrefs::default(), false).unwrap();
+            for action in [
+                CaptureOcr,
+                CaptureScreen,
+                CaptureRegion,
+                RecordRegion,
+                RecordScreen,
+                Edit,
+                Circle,
+            ] {
+                let shortcut = active
+                    .key(action)
+                    .expect("Both the shortcut and its fallback are in use");
+                println!("{action:?} registered {shortcut}");
+                assert!(active.registered_ids.contains(&action.id()));
+                assert_eq!(HotkeyAction::from_id(action.id() as usize), Some(action));
+            }
+        }
+    }
+    #[test]
     fn flagship_defaults_are_valid_and_disjoint() {
         let prefs = HotkeyPrefs::default();
         let validated = prefs.validate().expect("default hotkeys must be valid");
@@ -755,7 +801,9 @@ mod tests {
             seen.push(sc);
         }
         assert_eq!(HotkeyAction::from_id(0), None);
-        assert_eq!(HotkeyAction::from_id(10), None);
+        assert_eq!(HotkeyAction::from_id(10), Some(HotkeyAction::Edit));
+        assert_eq!(HotkeyAction::from_id(11), Some(HotkeyAction::Circle));
+        assert_eq!(HotkeyAction::from_id(12), None);
         assert_eq!(HotkeyAction::Search.id(), 1);
     }
 

@@ -23,6 +23,7 @@
   let ready = $state(false);
 
   const index = $derived(options.findIndex((o) => o.value === value));
+  const tabStop = $derived(index>=0 && !options[index].disabled ? index : options.findIndex(o=>!o.disabled));
   /** Options lit by the current value. */
   const lit = (i: number) => (cumulative && index > 0 ? i >= 1 && i <= index : i === index);
 
@@ -53,14 +54,16 @@
     onchange?.(v);
   }
   function key(e: KeyboardEvent) {
-    const i = options.findIndex((o) => o.value === value);
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-      e.preventDefault();
-      pick(options[(i + 1) % options.length].value);
-    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-      e.preventDefault();
-      pick(options[(i - 1 + options.length) % options.length].value);
-    }
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 :
+      e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if ((!step && e.key !== 'Home' && e.key !== 'End') || e.altKey || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    const usable = options.map((_,i)=>i).filter(i=>!options[i].disabled);
+    if (!usable.length) return;
+    const next = e.key === 'Home' ? usable[0] : e.key === 'End' ? usable[usable.length-1]
+      : usable[(usable.indexOf(tabStop)+step+usable.length)%usable.length];
+    el?.querySelectorAll<HTMLButtonElement>('button')[next]?.focus();
+    pick(options[next].value);
   }
 </script>
 
@@ -72,7 +75,8 @@
       type="button"
       role="radio"
       aria-checked={o.value === value}
-      tabindex={o.value === value ? 0 : -1}
+      disabled={o.disabled}
+      tabindex={i === tabStop ? 0 : -1}
       class:on={lit(i)}
       class:joined={cumulative && lit(i) && i > 1}
       class:muted={o.disabled}
@@ -88,24 +92,29 @@
   /* A recessed 30px track; one raised thumb slides to the choice. */
   .seg {
     position: relative;
+    max-width:100%;overflow-x:auto;scrollbar-width:none;
     display: inline-flex;
     padding: 2px;
     gap: 2px;
     border-radius: var(--r-md);
-    background: var(--bg-well);
+    background: var(--track, rgb(var(--text-rgb) / .067));
     border: 1px solid var(--border);
+    box-shadow: var(--recess);
   }
+  /* The chosen segment is a raised key: lit along its top edge, a hairline
+     all round, and a short shadow that seats it in the track. */
   .thumb {
     position: absolute;
     top: 2px;
     left: 2px;
     height: 24px;
     border-radius: var(--r-sm);
-    background: var(--bg-raised);
+    background: var(--sheen), var(--segment,var(--bg-raised));
     box-shadow:
-      inset 0 0 0 1px rgb(255 255 255 / 0.1),
-      var(--bevel-top),
-      0 1px 1px rgb(0 0 0 / 0.4); /* the key caps' shadow, so the two share one kind of paint */
+      inset 0 0 0 1px var(--border-lit),
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      0 1px 2px rgb(0 0 0 / 0.36),
+      0 0 0 0.5px rgb(0 0 0 / 0.3); /* the key caps' shadow, so the two share one kind of paint */
     opacity: 0;
     pointer-events: none;
   }
@@ -114,15 +123,15 @@
   }
   .thumb.ready {
     transition:
-      transform 220ms var(--ease-snap),
-      width 220ms var(--ease-snap);
+      transform 255ms cubic-bezier(.18,.9,.23,1.04),
+      width 220ms var(--ease-out);
   }
   button {
     position: relative;
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text-3);
+    color: var(--text-2);
     font: 500 12.5px / 1 var(--face-ui);
     letter-spacing: -0.005em;
     height: 24px;
@@ -136,7 +145,10 @@
   }
   button:hover:not(.on) {
     color: var(--text);
-    background: rgb(255 255 255 / 0.04);
+    background: rgb(var(--text-rgb) / 0.055);
+  }
+  button:active:not(.on):not(:disabled) {
+    background: rgb(var(--text-rgb) / 0.1);
   }
   button.on {
     color: var(--text);

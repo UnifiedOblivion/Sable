@@ -8,9 +8,10 @@
 </script>
 
 <script lang="ts">
-  let { size = 24, state: mode = 'idle', animate = false, light = false, level = .6 }: {
+  let { tempo = 1, size = 24, state: mode = 'idle', animate = false, light = false, level = .6 }: {
     size?: number
     state?: 'idle' | 'listening' | 'thinking' | 'speaking' | 'searching'
+    tempo?: number
     animate?: boolean
     light?: boolean
     level?: number
@@ -34,7 +35,7 @@
     function tick(now: number) {
       const dt = Math.min((now - last) / 1000, .05)
       last = now
-      t += dt
+      t += dt * tempo
       turn = Math.min(1, Math.max(0, turn + (target ? dt : -dt) / .52))
       raf = requestAnimationFrame(tick)
     }
@@ -43,20 +44,20 @@
   })
   const listen = $derived(mode === 'listening' ? 1 : 0)
   const think = $derived(mode === 'thinking' ? 1 : 0)
-  const energy = $derived(animate ? level * (.76 + .24 * Math.sin(t * 6)) : .6)
+  const energy = $derived(animate ? level * (.72 + .23 * Math.sin(t * 6) + .1 * Math.sin(t * 13)) : .6)
   const voice = $derived(mode === 'speaking' ? energy : 0)
   const pulse = $derived(Math.sin(Math.PI * turn))
   const breath = $derived(Math.sin(t * tau / 3.2))
-  const lift = $derived(-.25 * breath - .34 * listen - .32 * voice)
-  const scale = $derived(.989 + .009 * breath + .026 * voice)
+  const lift = $derived(-.43 * breath - (.29 + .48 * energy) * listen - .64 * voice)
+  const scale = $derived(.985 + .014 * breath + .034 * voice)
   const gather = $derived(.04 * Math.sin(Math.PI * Math.min(1, turn / .16)))
   const sx = $derived(scale * (1 + gather) * (1 - .95 * smooth(.16, .52, turn)))
   const coat = $derived((1 - .28 * smooth(.16, .42, turn)) * (1 - smooth(.42, .52, turn)))
   const globe = $derived(smooth(.44, .6, turn))
   const unfold = $derived(.05 + .97 * smooth(.44, .84, turn) - .02 * smooth(.84, 1, turn))
-  const head = $derived(`rotate(${8 * listen + 3 * think * Math.sin(t * tau / 2.8) - 4 * pulse} 74 112) translate(0 ${4.5 * voice + 6 * pulse})`)
-  const ear = $derived(`translate(${112 + 3 * listen} ${44 - 10 * listen}) scale(-1 1) rotate(${-9 - listen * (21 + 4 * breath) - 6 * think})`)
-  const tail = $derived(`rotate(${2.2 * breath * (1 - .68 * think) + 6 * voice + 2 * listen * energy - 8 * pulse} 117 155)`)
+  const head = $derived(`rotate(${(7 + 5 * energy + 2 * breath) * listen + 5 * think * Math.sin(t * tau / 2.4) - 4 * pulse} 74 112) translate(0 ${4.5 * voice + 6 * pulse})`)
+  const ear = $derived(`translate(${112 + 3 * listen} ${44 - 10 * listen}) scale(-1 1) rotate(${-9 - listen * (20 + 7 * breath + 6 * energy) - 6 * think})`)
+  const tail = $derived(`rotate(${4.2 * breath * (1 - .5 * think) + 10 * voice + 7 * listen * energy - 8 * pulse} 117 155)`)
   const blink = $derived(Math.max(0, t - .09) % (4.7 - 1.4 * think) / (1 + 1.55 * think))
   const eyes = $derived((1 - .92 * smooth(0, .056, blink) * (1 - smooth(.086, .185, blink))) * (1 + .1 * listen - .21 * think))
   const spark = $derived(t * tau / 2.8)

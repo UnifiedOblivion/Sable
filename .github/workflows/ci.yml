@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
 
 concurrency:
@@ -16,9 +17,23 @@ jobs:
     defaults:
       run:
         shell: pwsh
+        working-directory: C:/sable-build
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # The hosted runner checks out on D:, which Sable excludes from file
+      # operations. Test the tracked source on the system volume, leaving the
+      # same drive exclusions in place as a normal Windows installation.
+      - name: Prepare source and test directories on the system volume
+        working-directory: .
+        run: |
+          New-Item -ItemType Directory -Path C:/sable-build, C:/sable-temp | Out-Null
+          git checkout-index --all --prefix=C:/sable-build/
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "TMP=C:/sable-temp" >> $env:GITHUB_ENV
+          "TEMP=C:/sable-temp" >> $env:GITHUB_ENV
+          "CARGO_BUILD_JOBS=3" >> $env:GITHUB_ENV
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -28,10 +43,12 @@ jobs:
           cache-dependency-path: ui/package-lock.json
 
       - name: Install, check, and build UI
-        working-directory: ui
+        working-directory: C:/sable-build/ui
         run: |
           npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run build
 
       - name: Setup Rust toolchain
@@ -41,15 +58,37 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace -- --test-threads=1
+
+      - name: Exercise updater handoff on disposable test copies
+        run: cargo test --locked -p sable --bin sable -- --ignored --exact updates::tests::running_binary_can_be_replaced
+
+      - name: Check release tag matches the embedded Sable version
+        if: github.ref_type == 'tag'
+        run: |
+          $workspace = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($workspace.packages | Where-Object name -eq 'sable').version
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Release tag must be v$version for this build"
+          }
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --locked --release
+
+      - name: Prepare the verified updater asset for the release owner
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sable-windows
+          path: C:/sable-build/target/release/sable.exe
+          if-no-files-found: error

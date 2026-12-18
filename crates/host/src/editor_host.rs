@@ -236,6 +236,7 @@ impl App {
                 "height": h,
                 "title": title,
                 "accent": self.bar.prefs.accent,
+                "cornerStyle": self.bar.prefs.corner_style,
                 // The editor's own eases follow the same two switches the
                 // settings window does.
                 "calm": self.reduce || !self.bar.prefs.fades,

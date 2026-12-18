@@ -3,28 +3,50 @@ use std::{cell::RefCell, f32::consts::PI, sync::Arc};
 const MAX_TOOLS: usize = 4;
 
 pub const UTILITY: &str = "dock:utility";
+/// Integrated: the weather's share of the row, beside the clock's 88 or 65.
 const WEATHER_WIDTH: f32 = 83.;
+/// Separate: how far an instrument well sits from the panel's edges and from
+/// the icons, and the space between two wells.
+const WELL_INSET: f32 = 8.;
+const WELL_GAP: f32 = 6.;
+/// The plate the pointer lays under an instrument that has no well: how far
+/// it sits from the ends of the wing, and the space between two plates.
+const PLATE_INSET: f32 = 6.;
+const PLATE_GAP: f32 = 4.;
+/// Dial: the space on either side of a face and its reading, the space
+/// between the two, and the room a reading is given.
+const DIAL_PAD: f32 = 11.;
+const DIAL_GAP: f32 = 8.;
+const DIAL_READING: (f32, f32) = (40., 58.);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Utility {
     Weather,
     Clock,
 }
 pub const WIDTH: f32 = 1180.;
-pub const HEIGHT: f32 = 202.;
+pub const HEIGHT: f32 = FLOOR + 24.;
 pub const NAMES: [&str; 4] = ["Dictate", "Capture", "Search", "Settings"];
-/// Line the icons stand on.
-const BASE: f32 = 160.;
+/// Room for a 54 px tile at 180% plus lift, launch bounce and its label.
+/// FLOOR anchors the window, so the extra space is entirely above the Dock.
+const BASE: f32 = 196.;
 /// Lower edge of the panel. The window is placed from this line.
-pub const FLOOR: f32 = 180.;
+pub const FLOOR: f32 = BASE + 20.;
 /// Line the running marks sit on, between the icons and the panel edge.
-const MARK: f32 = 170.;
+const MARK: f32 = BASE + 10.;
 
 /// The colour of a destructive target: the Recycle Bin taking a file.
 const ROSE: u32 = 0xe87c86;
 /// A launch hop is three arcs. Each lasts 56% as long as the one before
 /// and reaches 31% of its height, like a ball with some give.
 const HOP: (f32, f32, f32) = (0.34, 0.56, 0.31);
-const HOP_TIME: f32 = HOP.0 * (1. + HOP.1 + HOP.1 * HOP.1);
+fn hop_time(count: u8) -> f32 {
+    HOP.0
+        * match count {
+            1 => 1.,
+            2 => 1. + HOP.1,
+            _ => 1. + HOP.1 + HOP.1 * HOP.1,
+        }
+}
 /// Initial space for every persistent tile. Temporary apps grow the rows
 /// only when the window list changes, never inside a frame.
 const TILES: usize = MAX_TOOLS + MAX_PINS;
@@ -138,8 +160,6 @@ pub struct Dock {
     pub grace: f32,
     pub tooltip: String,
     tip_source: String,
-    tip_old: String,
-    tip_swap: Spring,
     tip_w: Spring,
     tip_fit: RefCell<(String, f32)>,
     pub tip_alpha: Spring,
@@ -164,7 +184,7 @@ pub struct Dock {
     pub appear: Row<Spring, MAX_PINS>,
     pub span: Spring,
     pub lift: Spring,
-    /// Where the magnification wave sits. It glides after the pointer.
+    /// Horizontal tracking has its own time constant, independent of entry.
     pub focus: Spring,
     /// Share of the chosen magnification in effect, from 0 to 1.
     pub engage: Spring,
@@ -180,7 +200,14 @@ pub struct Dock {
     wing_delta: Spring,
     sky_motion: Spring,
     pub weather: Option<(WeatherSky, String)>,
+    pub short_date: String,
     utility_down: Option<Utility>,
+    /// How lit each instrument is under the pointer: the weather, then the
+    /// clock. Each fades on its own, so the light passes from one to the
+    /// other without either moving.
+    utility_hot: [Spring; 2],
+    /// Press feedback stays with the instrument that received the press.
+    utility_press: [Spring; 2],
     departures: Vec<(Tile, Slot, Spring)>,
     was: DockShape,
     reshape: Spring,
@@ -210,7 +237,16 @@ impl Dock {
     /// Steps the wave spans on each side: one more than the neighbours that
     /// rise, so the last of them still has somewhere to fall to.
     fn span_steps(&self) -> f32 {
-        self.prefs.hover_reach.clamp(1, 3) as f32 + 1.
+        self.prefs.hover_reach.min(4) as f32 + 1.
+    }
+    /// Deform the resting boundaries of a cell rather than scaling icons
+    /// independently. Each pair of neighbours shares one boundary. Its
+    /// displacement is zero under the cursor and flat beyond the last
+    /// neighbour. Normalise to one icon of growth at the centre and the
+    /// same total expansion as the other profiles, even on a dense Dock.
+    fn boundary(distance: f32, span: f32, frequency: f32) -> f32 {
+        let angle = (distance * frequency).clamp(-PI * 0.5, PI * 0.5);
+        0.5 * span * angle.sin()
     }
     fn exit_curve(&self) -> (f32, f32) {
         match self.prefs.exit_smoothness {
@@ -240,7 +276,7 @@ impl Dock {
             let r = if shape == DockShape::Pill {
                 h / 2.
             } else {
-                10.
+                (h * 0.245).clamp(11., 20.)
             };
             return (
                 Outline::Round {
@@ -428,13 +464,112 @@ impl Dock {
             15.
         }
     }
-    fn wing(p: &Preferences) -> f32 {
-        let clock = match (p.show_clock, p.clock_format) {
-            (false, _) => 0.,
-            (true, ClockFormat::Hour12) => 88.,
-            (true, ClockFormat::Hour24) => 65.,
+    /// The share of full size a Compact clock and weather are drawn at. It
+    /// follows the icon size, so the one line stays in scale with the row.
+    fn compact_scale(p: &Preferences) -> f32 {
+        0.5 + 0.5 * p.dock_icon_size.px() / 46.
+    }
+    /// Widths the weather and the clock take from the row, in the order they
+    /// are drawn. Layout, hit tests and paint all read these.
+    fn cells(p: &Preferences) -> (f32, f32) {
+        let twelve = p.clock_format == ClockFormat::Hour12;
+        let (weather, clock) = match p.dock_widget_style {
+            DockWidgetStyle::Integrated => (WEATHER_WIDTH, if twelve { 88. } else { 65. }),
+            DockWidgetStyle::Separate => {
+                // A well, a full inset where it meets the panel's edge or
+                // the icons, and half the gap where it meets the other well.
+                let margins =
+                    |paired: bool| WELL_INSET + if paired { WELL_GAP / 2. } else { WELL_INSET };
+                (
+                    80. + margins(p.show_clock),
+                    if twelve { 76. } else { 64. } + margins(p.show_weather),
+                )
+            }
+            DockWidgetStyle::Compact => {
+                let k = Self::compact_scale(p);
+                (
+                    (62. * k).round(),
+                    (if twelve { 68. } else { 52. } * k).round(),
+                )
+            }
+            DockWidgetStyle::Dial => {
+                // A face or the sky, then its reading, with the same space
+                // on both sides of the pair.
+                let own = Self::dial_size(p) + 2. * DIAL_PAD + DIAL_GAP;
+                (
+                    own + DIAL_READING.0,
+                    own + if twelve {
+                        DIAL_READING.1
+                    } else {
+                        DIAL_READING.0
+                    },
+                )
+            }
         };
-        clock + if p.show_weather { WEATHER_WIDTH } else { 0. }
+        (
+            if p.show_weather { weather } else { 0. },
+            if p.show_clock { clock } else { 0. },
+        )
+    }
+    /// Dial: how wide the clock's face and the sky beside it are drawn. They
+    /// follow the icon size, so the two stay in scale with the row.
+    fn dial_size(p: &Preferences) -> f32 {
+        (p.dock_icon_size.px() * 0.5 + 15.).round()
+    }
+    /// Two rounded boxes set into the wing, the weather's then the clock's:
+    /// left edge and width, measured from the start of the wing. Each stands
+    /// `inset` from the wing's ends and `gap` from the other.
+    fn insets(p: &Preferences, inset: f32, gap: f32) -> [Option<(f32, f32)>; 2] {
+        let (weather, clock) = Self::cells(p);
+        let lead = |paired: bool| if paired { gap / 2. } else { inset };
+        [
+            p.show_weather
+                .then(|| (inset, weather - inset - lead(p.show_clock))),
+            p.show_clock.then(|| {
+                let x = weather + lead(p.show_weather);
+                (x, weather + clock - inset - x)
+            }),
+        ]
+    }
+    /// The inset wells of the Separate style.
+    fn wells(p: &Preferences) -> [Option<(f32, f32)>; 2] {
+        if p.dock_widget_style != DockWidgetStyle::Separate {
+            return [None; 2];
+        }
+        Self::insets(p, WELL_INSET, WELL_GAP)
+    }
+    /// What the pointer lights under each instrument: its well in Separate,
+    /// and in the other styles a plate laid inside its cell.
+    fn plates(p: &Preferences) -> [Option<(f32, f32)>; 2] {
+        if p.dock_widget_style == DockWidgetStyle::Separate {
+            Self::wells(p)
+        } else {
+            Self::insets(p, PLATE_INSET, PLATE_GAP)
+        }
+    }
+    /// The middle of one instrument in the Dock's own coordinates: where a
+    /// popover about it hangs. An instrument that is hidden answers with the
+    /// middle of the wing.
+    pub fn utility_anchor(&self, utility: Utility) -> f32 {
+        let plate = Self::plates(&self.prefs)[utility as usize];
+        let Some((x, w)) = plate.filter(|_| Self::wing(&self.prefs) > 0.) else {
+            return self.utility_center();
+        };
+        let l = self.layout();
+        let start = if self.leading() { l.left } else { l.divider };
+        start + x + w * 0.5
+    }
+    /// The clock shows the day and the weather its conditions on a second
+    /// line. Compact is one line whatever the setting says, and a panel too
+    /// short for two lines drops the second.
+    fn detailed(&self, h: f32) -> bool {
+        self.prefs.dock_details
+            && self.prefs.dock_widget_style != DockWidgetStyle::Compact
+            && h >= 48.
+    }
+    fn wing(p: &Preferences) -> f32 {
+        let (weather, clock) = Self::cells(p);
+        weather + clock
     }
     pub fn utility_width(&self) -> f32 {
         (Self::wing(&self.prefs) + self.wing_delta.x).max(0.)
@@ -458,7 +593,8 @@ impl Dock {
         if !(0. ..=width).contains(&offset) {
             return None;
         }
-        if self.prefs.show_weather && (offset < WEATHER_WIDTH || !self.prefs.show_clock) {
+        let (weather, _) = Self::cells(&self.prefs);
+        if self.prefs.show_weather && (offset < weather || !self.prefs.show_clock) {
             Some(Utility::Weather)
         } else {
             Some(Utility::Clock)
@@ -499,6 +635,35 @@ impl Dock {
     }
     pub fn index(&self) -> Option<usize> {
         let x = self.hover?;
+        // A button or preview event can arrive between display frames. In
+        // direct tracking each boundary moves *away* from the current pointer:
+        // its resting side of x already tells us which cell will contain x.
+        // Keep using visible geometry during insertions, drags and filtering.
+        if self.prefs.hover_curve == HoverCurve::Dock
+            && self.prefs.dock_tracking_ms == 0
+            && self.focus.x != x
+            && self.drag.is_none()
+            && self.drop_x.is_none()
+            && self
+                .apps
+                .iter()
+                .enumerate()
+                .all(|(i, _)| self.appear[i].x == 1.)
+            && (self.span.x - self.pins_weight()).abs() < 0.001
+        {
+            let step = self.metrics().step();
+            let mut edge = self.center(0) - self.weight(0) * step * 0.5;
+            if x < edge {
+                return None;
+            }
+            for i in 0..self.suite_count() + self.apps.len() {
+                edge += self.weight(i) * step;
+                if x <= edge {
+                    return self.selectable(i).then_some(i);
+                }
+            }
+            return None;
+        }
         // Each icon owns half the gap on either side, so the highlight has
         // no dead strip to flicker over between two icons.
         let reach = self.metrics().gap * 0.5;
@@ -506,13 +671,14 @@ impl Dock {
             .slots
             .iter()
             .find(|s| x >= s.left() - reach && x <= s.right() + reach)
-            .filter(|s| {
-                !self
-                    .apps
-                    .get(s.index.wrapping_sub(self.suite_count()))
-                    .is_some_and(|a| a.open_only && a.spacer())
-            })
+            .filter(|s| self.selectable(s.index))
             .map(|s| s.index)
+    }
+    fn selectable(&self, i: usize) -> bool {
+        !self
+            .apps
+            .get(i.wrapping_sub(self.suite_count()))
+            .is_some_and(|a| a.open_only && a.spacer())
     }
     pub fn insertion(&self, x: f32) -> usize {
         // Use the resting centers both before and after the preview gap opens.
@@ -523,8 +689,13 @@ impl Dock {
     }
     pub fn start(&mut self, x: f32, y: f32) {
         self.hover = Some(x);
-        self.utility_down = self.utility_at(x);
-        self.down = self.index().map(|i| {
+        let index = self.index();
+        self.utility_down = if index.is_none() {
+            self.utility_at(x)
+        } else {
+            None
+        };
+        self.down = index.map(|i| {
             self.press[i].v = 6.;
             (i, x, y)
         });
@@ -587,11 +758,19 @@ impl Dock {
         }
         Some(i)
     }
-    /// The magnification wave. A raised cosine `span` steps wide on each
-    /// side, so the shares of evenly spaced icons always add up to `span`
-    /// and the row keeps one width while the pointer travels along it.
-    fn wave(d: f32, step: f32, span: f32) -> f32 {
-        0.5 * (1. + ((d.abs() / (span * step)).min(1.) * PI).cos())
+    /// Symmetric falloff keeps the total growth constant between icons.
+    /// Both the tile layout and the compensation at the ends use this curve.
+    fn wave(&self, d: f32, step: f32, span: f32) -> f32 {
+        let t = (d.abs() / (span * step)).min(1.);
+        match self.prefs.hover_curve {
+            HoverCurve::Dock => unreachable!("the Dock curve operates on cell boundaries"),
+            HoverCurve::Linear => 1. - t,
+            HoverCurve::Smooth => 0.5 * (1. + (t * PI).cos()),
+            HoverCurve::Steep => {
+                let u = 0.5 * (1. + (t * PI).cos());
+                u * u * (3. - 2. * u)
+            }
+        }
     }
     fn hop_lift(&self, i: usize, icon: f32) -> f32 {
         let (mut t, strength) = self.hops[i];
@@ -599,7 +778,7 @@ impl Dock {
             return 0.;
         }
         let (mut span, mut height) = (HOP.0, icon * 0.36 * strength);
-        for _ in 0..3 {
+        for _ in 0..self.prefs.bounce_count {
             if t < span {
                 let u = t / span;
                 return 4. * u * (1. - u) * height;
@@ -613,8 +792,23 @@ impl Dock {
     pub fn update(&mut self, dt: f32, reduce: bool) -> bool {
         let mut moving = false;
         let (exit, delay) = self.exit_curve();
+        // Resolve this boundary in resting coordinates. Using a moving
+        // divider to decide whether to magnify creates a feedback loop.
+        let instrument = self.utility_width() > 0.
+            && self.hover.is_some_and(|x| {
+                let row = (self.suite_count() as f32 + self.pins_weight()) * self.metrics().step();
+                let divider = (WIDTH + row + 20. - self.utility_width()) * 0.5;
+                if self.leading() {
+                    x <= WIDTH - divider
+                } else {
+                    x >= divider
+                }
+            });
         let grace = self.grace.min(dt);
-        if self.hover.is_some() {
+        if instrument {
+            self.grace = 0.;
+            self.last_hover = None;
+        } else if self.hover.is_some() {
             self.grace = delay;
             self.last_hover = self.hover
         } else if !reduce && self.grace > dt {
@@ -660,25 +854,62 @@ impl Dock {
             .drop_glow
             .fade(self.drop_on.is_some(), 0.12, 0.2, dt, instant);
         let mag = self.prefs.magnification;
+        let rise = 3890. / self.prefs.hover_ms.max(70) as f32;
         if let Some(x) = hover {
-            // First contact puts the wave under the pointer. After that it
-            // glides, so every icon moves as part of one shape.
-            moving |= self.focus.step(x, 38., dt, reduce || self.engage.x == 0.);
+            // The optional filter damps lateral jitter only.
+            let follow = self.prefs.dock_tracking_ms;
+            moving |= self.focus.step(
+                x,
+                3890. / follow.max(1) as f32,
+                dt,
+                reduce || follow == 0 || self.engage.x == 0.,
+            );
         }
         if mag == 0. {
             self.engage = Spring::default()
-        } else if target.is_some() {
-            moving |= self.engage.step(0., 18., dt, reduce)
-        } else if hover.is_some() {
-            moving |= self.engage.step(1., 18., dt, reduce)
+        } else if target.is_some() || instrument {
+            moving |= self
+                .engage
+                .step(0., if instrument { rise } else { 18. }, dt, reduce)
+        } else if self.hover.is_some() {
+            moving |= self.engage.step(1., rise, dt, reduce)
         } else {
-            // A critically damped spring reaches 90% at w*t = 3.89. Run the
-            // return clock faster to allow for the stationary grace interval.
-            moving |= self.engage.step(0., exit, (dt - grace) * 1.56, reduce)
+            // A frame can straddle the end of the grace interval. Integrate
+            // both legs even on a quick exit while icons are still growing.
+            if grace > 0. && !reduce {
+                moving |= self.engage.step(1., rise, grace, false);
+            }
+            if dt > grace || reduce {
+                // Keep velocity in logical units per second on both legs, so
+                // a direction change never rescales the current velocity.
+                moving |= self.engage.step(0., exit * 1.56, dt - grace, reduce)
+            }
         }
-        let step = self.metrics().step();
+        // Stop below a fraction of a pixel instead of resampling a nearly
+        // still icon for a long tail. Do not stop a reversal mid-flight.
+        let m = self.metrics();
         let span = self.span_steps();
-        for i in 0..self.suite_count() + self.apps.len() {
+        let end = if !instrument && hover.is_some() && target.is_none() && mag > 0. {
+            1.
+        } else {
+            0.
+        };
+        let travel = m.icon * mag * (span * 0.5).max(1. + self.prefs.hover_lift as f32 / 100.);
+        if (self.engage.x - end).abs() * travel < 0.16 && self.engage.v.abs() < 0.35 {
+            self.engage = Spring::new(end);
+        }
+        let step = m.step();
+        let frequency = 2. * span.recip().asin();
+        let count = self.suite_count() + self.apps.len();
+        // Walk the resting row once. Recomputing center() for each tile
+        // repeatedly summed the pins on every mouse sample.
+        let mut x = if count > 0 {
+            self.center(0) - 0.5 * self.weight(0) * step
+        } else {
+            0.
+        };
+        let mut edge = Self::boundary((x - self.focus.x) / step, span, frequency);
+        for i in 0..count {
             if i >= self.suite_count() {
                 let j = i - self.suite_count();
                 let windows = self.apps[j].windows;
@@ -688,9 +919,19 @@ impl Dock {
                 let showing = Self::showing(&self.apps[j]);
                 moving |= self.shown[j].step(showing, 30., dt, reduce);
             }
-            self.amounts[i] = Spring::new(
-                mag * self.engage.x * Self::wave(self.center(i) - self.focus.x, step, span),
-            );
+            let share = self.weight(i);
+            let next = x + share * step;
+            let amount = if self.prefs.hover_curve == HoverCurve::Dock {
+                let end = Self::boundary((next - self.focus.x) / step, span, frequency);
+                let zoom = (end - edge) / share;
+                edge = end;
+                zoom
+            } else {
+                self.wave((x + next) * 0.5 - self.focus.x, step, span)
+            };
+            x = next;
+            self.amounts[i] = Spring::new(mag * self.engage.x * amount);
+
             moving |= self.press[i].step(
                 if self.down.is_some_and(|d| d.0 == i) {
                     0.09
@@ -704,7 +945,7 @@ impl Dock {
             let hop = &mut self.hops[i];
             if hop.0 > 0. {
                 hop.0 += dt;
-                if reduce || hop.0 >= HOP_TIME {
+                if reduce || hop.0 >= hop_time(self.prefs.bounce_count) {
                     *hop = (0., 0.)
                 } else {
                     moving = true
@@ -714,11 +955,28 @@ impl Dock {
         let index = self.index();
         self.highlight.target = index;
         let animate = self.prefs.icon_micro_animations && !reduce;
-        let mut pulse = animate
-            && self.prefs.show_weather
-            && self
-                .hover
-                .is_some_and(|x| self.utility_at(x) == Some(Utility::Weather));
+        // The instrument under the pointer answers it, unless the setting
+        // says none should or a tile is on its way across the row.
+        let feedback = self.prefs.dock_widget_hover != DockWidgetHover::Off;
+        let over = self
+            .hover
+            .filter(|_| feedback && self.drag.is_none() && self.drop_x.is_none())
+            .and_then(|x| self.utility_at(x));
+        for (light, utility) in self
+            .utility_hot
+            .iter_mut()
+            .zip([Utility::Weather, Utility::Clock])
+        {
+            moving |= light.fade(over == Some(utility), 0.125, 0.195, dt, instant);
+            let pressed = feedback && self.utility_down == Some(utility);
+            moving |= self.utility_press[utility as usize].step(
+                if pressed { 1. } else { 0. },
+                48.,
+                dt,
+                instant,
+            );
+        }
+        let mut pulse = animate && self.prefs.show_weather && over == Some(Utility::Weather);
         moving |= self
             .sky_motion
             .step(if pulse { 1. } else { 0. }, 19., dt, !animate);
@@ -767,7 +1025,9 @@ impl Dock {
                         self.layout().slots[i].x,
                         // Above the icon at full magnification, so the label
                         // does not bob while the icon rises under it.
-                        BASE - m.icon * (1. + mag * 1.26) - 36. - self.hop_lift(i, m.icon),
+                        BASE - m.icon * (1. + mag * (1. + self.prefs.hover_lift as f32 / 100.))
+                            - 36.
+                            - self.hop_lift(i, m.icon),
                         if let Some(tool) = self.suite_slot_at(i) {
                             NAMES[tool]
                         } else {
@@ -785,15 +1045,8 @@ impl Dock {
             let fresh = instant || self.tip_alpha.x == 0.;
             if self.tip_source != name {
                 self.tip_source = name.to_owned();
-                let label = short(&self.tip_source);
-                let old = std::mem::replace(&mut self.tooltip, label);
-                // Gliding to another icon swaps the label with a short cross-fade.
-                if fresh {
-                    self.tip_swap = Spring::new(1.)
-                } else {
-                    self.tip_old = old;
-                    self.tip_swap = Spring::default()
-                }
+                // Move the plate, but never superimpose two app names.
+                self.tooltip = short(&self.tip_source);
             }
             let width = {
                 let fit = self.tip_fit.borrow();
@@ -804,15 +1057,14 @@ impl Dock {
                 }
             };
             self.tip_y = y;
-            moving |= self.tip_x.step(x, 30., dt, fresh);
-            moving |= self.tip_w.step(width, 34., dt, fresh);
+            let jumped = (x - self.tip_x.x).abs() > m.step() * 1.8;
+            moving |= self.tip_x.step(x, 78., dt, fresh || jumped);
+            moving |= self.tip_w.step(width, 46., dt, fresh || jumped);
         }
-        moving |= self.tip_swap.fade(true, 0.13, 0.13, dt, instant);
         moving |= self.tip_alpha.fade(has_tip, 0.15, 0.22, dt, instant);
         if self.tip_alpha.x == 0. {
             self.tooltip.clear();
-            self.tip_source.clear();
-            self.tip_old.clear()
+            self.tip_source.clear()
         }
         moving
     }
@@ -863,7 +1115,10 @@ impl Dock {
             slots.push(Slot {
                 index: i,
                 x: cursor + advance / 2.,
-                y: BASE - size - zoom * m.icon * 0.26 - self.hop_lift(i, m.icon),
+                y: BASE
+                    - size
+                    - zoom * m.icon * self.prefs.hover_lift as f32 / 100.
+                    - self.hop_lift(i, m.icon),
                 size,
             });
             cursor += advance;
@@ -887,13 +1142,19 @@ impl Dock {
         if growth > 0. {
             let first = self.center(0);
             let span = self.span_steps();
-            let before: f32 = (1..=span as usize + 2)
-                .map(|k| Self::wave(first - k as f32 * step - self.focus.x, step, span))
-                .sum();
+            let displacement = if self.prefs.hover_curve == HoverCurve::Dock {
+                let start = (first - self.focus.x) / step - self.weight(0) * 0.5;
+                Self::boundary(start, span, 2. * span.recip().asin())
+            } else {
+                (1..=span as usize + 2)
+                    .map(|k| self.wave(first - k as f32 * step - self.focus.x, step, span))
+                    .sum::<f32>()
+                    - span * 0.5
+            };
             let reach = m.icon * self.prefs.magnification * self.engage.x;
             // Past either end the row holds its resting edge instead of
             // pulling away from the pointer.
-            shift = (reach * (before - span / 2.)).min(0.).max(-growth)
+            shift = (reach * displacement).min(0.).max(-growth)
         }
         let start = origin + 10. + (rest - (cursor - growth)) / 2. + shift;
         for s in slots.iter_mut() {
@@ -944,7 +1205,7 @@ impl Dock {
         let corner = match shape {
             DockShape::Nook => 18.,
             DockShape::Pill => h / 2.,
-            _ => 10.,
+            _ => (h * 0.245).clamp(11., 20.),
         };
         let geometry = |closed| {
             if nook {
@@ -958,17 +1219,22 @@ impl Dock {
             return;
         };
         let b = (left, top, w, h);
-        c.cast_shadow(&body, b, corner, if nook { 12. } else { 18. }, p);
-        c.material(&body, b, p);
-        if !p.light {
-            c.inked(false, || c.lit_radial(&body, source, spread, &light, 1.))
-        }
         // The Nook leaves its foot open. A hairline along the screen edge
         // would read as a seam.
-        if let Some(edge) = geometry(!nook) {
-            c.material_edge(&edge, b, p)
+        let edge = geometry(!nook);
+        c.cast_shadow(&body, b, corner, if nook { 12. } else { 18. }, p);
+        if let Some(edge) = &edge {
+            c.keyline(edge, p)
         }
-        if !p.glass {
+        c.material(&body, b, p);
+        // Focus uses just the material's own light and edge, as in Settings.
+        if !p.light && !p.focus {
+            c.inked(false, || c.lit_radial(&body, source, spread, &light, 1.))
+        }
+        if let Some(edge) = &edge {
+            c.material_edge(edge, b, p)
+        }
+        if !p.glass && !p.focus {
             c.inked(false, || c.rim(left + corner, top, w - 2. * corner))
         }
     }
@@ -981,6 +1247,19 @@ impl Dock {
             top,
             marker,
         } = self.layout();
+        // Windows passes fully transparent pixels through a layered window.
+        // Carry the hit lane down to the work edge, including the float gap.
+        if self.bottom_offset() > 0. {
+            c.fill(
+                left,
+                FLOOR - 1.,
+                right - left,
+                self.bottom_offset() + 1.,
+                0.,
+                0,
+                1. / 255.,
+            );
+        }
         let shape = self.prefs.dock_shape;
         self.plate(c, p, shape, left, right, top);
         // A changed shape fades out over the new one. On glass the old
@@ -998,6 +1277,26 @@ impl Dock {
     fn icon(&self, c: &Canvas, icon: &Arc<Image>, x: f32, y: f32, w: f32) {
         match self.prefs.icon_style {
             IconStyle::Native => c.image(icon, x, y, w, w),
+            IconStyle::Carbon | IconStyle::Porcelain => {
+                let pale = self.prefs.icon_style == IconStyle::Porcelain;
+                let (a, b) = if pale {
+                    (0xffffff, 0xbfc4cd)
+                } else {
+                    (0x36383c, 0x101013)
+                };
+                c.linear(x, y, w, w, w * 0.24, false, &[(0., a, 1.), (1., b, 1.)]);
+                c.ring(
+                    x + 0.5,
+                    y + 0.5,
+                    w - 1.,
+                    w - 1.,
+                    w * 0.24,
+                    WHITE,
+                    if pale { 0.68 } else { 0.19 },
+                    1.,
+                );
+                c.image(icon, x + w * 0.105, y + w * 0.105, w * 0.79, w * 0.79);
+            }
             IconStyle::SquircleGlass => {
                 // A machined well with the picture set into it.
                 let r = w * 0.27;
@@ -1146,6 +1445,390 @@ impl Dock {
             )
         }
     }
+    /// The ground under one instrument. Separate sets each in a well: a
+    /// recess in the panel, shaded under its upper lip and lit along the
+    /// lower one. The pointer raises a well level with the panel, and lays a
+    /// plate under an instrument that has none. Either way the corners run
+    /// concentric with the panel's, and nothing changes place or size.
+    fn ground(
+        &self,
+        c: &Canvas,
+        p: Palette,
+        (x, y, w, h): (f32, f32, f32, f32),
+        (inset, well, foot): (f32, bool, bool),
+        (hot, press): (f32, f32),
+        (hue, tint): (u32, f32),
+    ) {
+        let r = match self.prefs.dock_shape {
+            DockShape::Pill => h / 2.,
+            DockShape::Nook => 18. - inset,
+            DockShape::Rectangular => ((h + 2. * inset) * 0.245).clamp(11., 20.) - inset,
+        }
+        .min(h / 2.)
+        .min(w / 2.);
+        let rest = if well { 0.05 } else { 0. };
+        let wash = rest + (if well { 0.05 } else { 0.07 } + 0.035 * press) * hot;
+        if wash > 0. {
+            c.fill(x, y, w, h, r, WHITE, wash)
+        }
+        // Focus keeps one quiet edge here, as on its other surfaces.
+        if well && !p.focus {
+            let shade: &[(f32, u32, f32)] = if p.light {
+                &[(0., 0, 0.09), (0.3, 0, 0.), (1., 0, 0.)]
+            } else {
+                &[(0., 0, 0.5), (0.3, 0, 0.), (1., 0, 0.)]
+            };
+            // A raised well keeps only a trace of the shade under its lip.
+            c.fade(1. - 0.72 * hot, || c.linear(x, y, w, h, r, false, shade))
+        }
+        if well {
+            let edge: &[(f32, u32, f32)] = if p.contrast {
+                &[(0., WHITE, 0.3), (1., WHITE, 0.42)]
+            } else {
+                &[(0., WHITE, 0.035), (1., WHITE, 0.12)]
+            };
+            c.ring_linear(x, y, w, h, r, edge, 1., c.px)
+        }
+        // The edge the pointer lights is brightest above, where the panel's
+        // own light falls.
+        let lit: &[(f32, u32, f32)] = if p.contrast {
+            &[(0., WHITE, 0.46), (1., WHITE, 0.3)]
+        } else if p.focus {
+            &[(0., WHITE, 0.13), (1., WHITE, 0.13)]
+        } else {
+            &[(0., WHITE, 0.2), (1., WHITE, 0.06)]
+        };
+        c.ring_linear(x, y, w, h, r, lit, hot, c.px);
+        if well && !p.focus && w > 2. * r + 1. {
+            // The lower lip is a light, on a pale sheet as on a dark one.
+            let lip = if p.light { 0.6 } else { 0.14 };
+            let stops = [(0., 0xffffff, 0.), (0.5, 0xffffff, lip), (1., 0xffffff, 0.)];
+            c.inked(false, || {
+                for strength in [1., 0.6 * hot] {
+                    c.fade(strength, || {
+                        c.linear(x + r, y + h, w - 2. * r, c.px, 0., true, &stops)
+                    })
+                }
+            })
+        }
+        // The accent pools at the foot, as it does on the shelf under an
+        // icon. Focus keeps its selections neutral.
+        if foot && hot > 0. && tint > 0. && !p.focus {
+            let half = (w * 0.5 - r * 0.6).clamp(8., w * 0.32);
+            let mid = x + w * 0.5;
+            c.clip(mid - half, y, 2. * half, h, || {
+                c.glow(
+                    mid,
+                    y + h,
+                    half,
+                    9.,
+                    mix(hue, WHITE, 0.35),
+                    (0.3 * hot * tint).min(0.6),
+                )
+            });
+            c.fade((0.55 * hot * tint).min(0.9), || {
+                c.linear(
+                    mid - half,
+                    y + h - 1.5,
+                    2. * half,
+                    1.5,
+                    0.75,
+                    true,
+                    &[
+                        (0., hue, 0.),
+                        (0.5, mix(hue, WHITE, 0.56), 1.),
+                        (1., hue, 0.),
+                    ],
+                )
+            })
+        }
+    }
+    /// The Dial's clock: an instrument well cut round, a tick at each hour
+    /// and two hands set from the time the Dock shows. Under the pointer the
+    /// rim lights, and the accent traces the hour so far, round to the
+    /// minute hand.
+    fn face(
+        &self,
+        c: &Canvas,
+        p: Palette,
+        (cx, cy, r): (f32, f32, f32),
+        time: &str,
+        hot: f32,
+        (hue, tint): (u32, f32),
+    ) {
+        c.disc(cx, cy, r, r, WHITE, 0.07 + 0.035 * hot);
+        if !p.focus {
+            let shade = if p.light { 0.1 } else { 0.44 };
+            c.disc_radial(
+                cx,
+                cy,
+                r,
+                r,
+                (cx, cy - r * 0.9),
+                (r * 1.3, r * 1.3),
+                &[(0., 0, 1.), (0.45, 0, 0.35), (0.8, 0, 0.)],
+                shade * (1. - 0.5 * hot),
+            )
+        }
+        let rim: &[(f32, u32, f32)] = if p.contrast {
+            &[(0., WHITE, 0.4), (1., WHITE, 0.52)]
+        } else if p.focus {
+            &[(0., WHITE, 0.16), (1., WHITE, 0.16)]
+        } else {
+            &[(0., WHITE, 0.1), (1., WHITE, 0.26)]
+        };
+        c.circle_linear(cx, cy, r, r, (cx, cy - r), (cx, cy + r), rim, 1.);
+        if hot > 0. {
+            c.circle(cx, cy, r, r, WHITE, 0.3 * hot, 1.)
+        }
+        for hour in 0..12 {
+            let (s, k) = (hour as f32 * PI / 6.).sin_cos();
+            // Twelve, three, six and nine carry the reading. The rest keep
+            // the count.
+            let (len, width, alpha) = if hour % 3 == 0 {
+                ((r * 0.17).max(2.), 1.25, 0.74)
+            } else {
+                ((r * 0.09).max(1.25), 1., 0.36 + 0.14 * hot)
+            };
+            let (a, b) = (r - 2.5, r - 2.5 - len);
+            c.line(
+                cx + s * a,
+                cy - k * a,
+                cx + s * b,
+                cy - k * b,
+                width,
+                WHITE,
+                alpha,
+            )
+        }
+        let Some((hour, minute)) = hands(time) else {
+            // A time it cannot read leaves the face without hands, which is
+            // better than a wrong hour.
+            return c.dot(cx, cy, 1.6, WHITE, 0.6);
+        };
+        let turn = minute as f32 * 6.;
+        for (degrees, len, width) in [
+            ((hour % 12) as f32 * 30. + minute as f32 * 0.5, r * 0.5, 2.),
+            (turn, r * 0.76, 1.5),
+        ] {
+            c.rotated(degrees, cx, cy, || {
+                c.fill(
+                    cx - width / 2.,
+                    cy - len,
+                    width,
+                    len + r * 0.14,
+                    width / 2.,
+                    WHITE,
+                    1.,
+                )
+            })
+        }
+        c.dot(cx, cy, 2.2, WHITE, 1.);
+        c.dot(cx, cy, 0.9, INK, 1.);
+        // The arc starts at twelve and grows with the light, in quarter
+        // turns or less so each is one true curve.
+        let sweep = turn * hot;
+        if sweep > 0.5 {
+            let (ink, alpha) = if p.focus {
+                (WHITE, 0.85 * hot)
+            } else {
+                (mix(hue, WHITE, 0.3), hot * (0.55 + 0.4 * tint).min(1.))
+            };
+            let count = ((sweep / 90.).ceil() as usize).clamp(1, 4);
+            let step = (sweep / count as f32).to_radians();
+            let reach = 4. / 3. * (step / 4.).tan() * r;
+            // A point on the rim and the way the rim runs there.
+            let at = |angle: f32| {
+                let (s, k) = angle.sin_cos();
+                (cx + r * s, cy - r * k, k, s)
+            };
+            let mut arc = [Path::Line(cx, cy - r); 4];
+            for (i, curve) in arc.iter_mut().take(count).enumerate() {
+                let (x0, y0, u0, v0) = at(i as f32 * step);
+                let (x1, y1, u1, v1) = at((i + 1) as f32 * step);
+                *curve = Path::Curve(
+                    x0 + reach * u0,
+                    y0 + reach * v0,
+                    x1 - reach * u1,
+                    y1 - reach * v1,
+                    x1,
+                    y1,
+                )
+            }
+            c.stroke(cx, cy - r, &arc[..count], ink, alpha, 1.75)
+        }
+    }
+    /// The clock and the weather in the chosen style, from the wing's start.
+    fn utilities(
+        &self,
+        c: &Canvas,
+        p: Palette,
+        time: &str,
+        (start, top, h): (f32, f32, f32),
+        light: (u32, f32),
+    ) {
+        let prefs = &self.prefs;
+        let style = prefs.dock_widget_style;
+        let separate = style == DockWidgetStyle::Separate;
+        let dial = style == DockWidgetStyle::Dial;
+        // Compact scales with the row. The others are drawn at full size.
+        let k = if style == DockWidgetStyle::Compact {
+            Self::compact_scale(prefs)
+        } else {
+            1.
+        };
+        let (weather_w, clock_w) = Self::cells(prefs);
+        let wells = Self::wells(prefs);
+        let hot = [self.utility_hot[0].x, self.utility_hot[1].x];
+        // A well is always there. A plate is there only under the pointer.
+        let inset = if separate { WELL_INSET } else { PLATE_INSET };
+        for (i, plate) in Self::plates(prefs).into_iter().enumerate() {
+            if let Some((x, w)) = plate.filter(|_| separate || hot[i] > 0.) {
+                let press = self.utility_press[i].x.clamp(0., 1.);
+                // Dial carries the accent on its instruments instead.
+                self.ground(
+                    c,
+                    p,
+                    (start + x, top + inset, w, h - 2. * inset),
+                    (inset, separate, !dial),
+                    (hot[i], press),
+                    light,
+                )
+            }
+        }
+        // The second line of an instrument comes up to full ink with it.
+        let lift = hot.map(|hot| 0.81 + 0.19 * hot);
+        // A face never outgrows a panel that a full row has scaled down.
+        let round = Self::dial_size(prefs).min(h - 24.).max(12.);
+        let split = self.detailed(h);
+        let y = top + h * 0.5 - 1.;
+        // Ink on smoked glass carries a shade, so it reads over any desktop.
+        let shaded = p.glass && !p.light;
+        let line = |t: &str,
+                    (x, y, w): (f32, f32, f32),
+                    (size, weight): (f32, u8),
+                    centred: bool,
+                    alpha: f32| {
+            let draw = |y: f32, n: u32| {
+                if centred {
+                    c.text_center(t, x, y, w, size, weight, n)
+                } else {
+                    c.text(t, x, y, w, size, weight, n)
+                }
+            };
+            if shaded {
+                c.fade(0.55 * alpha, || draw(y + 1., 0))
+            }
+            c.fade(alpha, || draw(y, WHITE))
+        };
+        let face = (13. * k, 1);
+        let detail = (10.5, 0);
+        if prefs.show_weather {
+            let (x, w) = wells[0].unwrap_or((0., weather_w));
+            // How large the sky is drawn, and how far its reading stands
+            // from it.
+            let (sky, gap) = match style {
+                DockWidgetStyle::Integrated => (25., 7.),
+                DockWidgetStyle::Separate => (23., 6.),
+                DockWidgetStyle::Compact => (17. * k, 5. * k),
+                DockWidgetStyle::Dial => (round, DIAL_GAP),
+            };
+            if let Some((kind, temp)) = &self.weather {
+                // One line has no room for the unit, and 72° says enough.
+                let reading = if style == DockWidgetStyle::Compact {
+                    temp.trim_end_matches(|ch: char| ch.is_ascii_alphabetic())
+                } else {
+                    temp.as_str()
+                };
+                let words = split.then(|| condition(*kind));
+                // The sky and its reading are one block, with both lines on
+                // one left edge. Dial starts the block at the cell's edge,
+                // in step with the clock. The others centre it.
+                let from = if dial {
+                    x + DIAL_PAD
+                } else {
+                    let text = words
+                        .map_or(0., |t| c.measure(t, detail.0, detail.1))
+                        .max(c.measure(reading, face.0, face.1));
+                    c.snap(x + ((w - sky - gap - text) / 2.).max(4.))
+                };
+                if dial && hot[0] > 0. && !p.focus {
+                    // The sky is the Dial's weather instrument. It takes
+                    // the accent as the clock's rim does.
+                    c.glow(
+                        start + from + sky / 2.,
+                        y + 0.5,
+                        sky * 0.74,
+                        sky * 0.74,
+                        light.0,
+                        (0.34 * hot[0] * light.1).min(0.6),
+                    )
+                }
+                c.weather(
+                    *kind,
+                    start + from,
+                    y + 0.5 - sky / 2.,
+                    sky,
+                    self.sky_motion.x,
+                    self.icon_time,
+                );
+                let text = start + from + sky + gap;
+                let at = if split { y - 6. } else { y };
+                line(reading, (text, at, w), face, false, 1.);
+                if let Some(words) = words {
+                    line(words, (text, y + 9.5, w), detail, false, lift[0])
+                }
+            } else {
+                line("—°", (start + x, y, w), face, true, 1.)
+            }
+        }
+        if prefs.show_clock {
+            let (x, w) = wells[1].unwrap_or((weather_w, clock_w));
+            let x = start + x;
+            let dated = split && !self.short_date.is_empty();
+            let at = if dated { y - 6. } else { y };
+            // Dial sets the time beside its face, on one left edge with the
+            // day. The other styles centre both in the cell.
+            let edge = dial.then(|| {
+                self.face(
+                    c,
+                    p,
+                    (x + DIAL_PAD + round / 2., y + 0.5, round / 2.),
+                    time,
+                    hot[1],
+                    light,
+                );
+                x + DIAL_PAD + round + DIAL_GAP
+            });
+            let set = |t: &str, at: f32, style: (f32, u8), alpha: f32| match edge {
+                Some(from) => line(t, (from, at, w), style, false, alpha),
+                None => line(t, (x, at, w), style, true, alpha),
+            };
+            match meridiem(time) {
+                // The digits carry the time. AM or PM is set small beside
+                // them, on their baseline.
+                Some((digits, half)) => {
+                    let small = (9.5 * k, 1);
+                    let gap = 3. * k;
+                    let a = c.measure(digits, face.0, face.1);
+                    let b = c.measure(half, small.0, small.1);
+                    let from = edge.unwrap_or_else(|| c.snap(x + (w - a - gap - b) / 2.));
+                    line(digits, (from, at, a + 4.), face, false, 1.);
+                    line(
+                        half,
+                        (from + a + gap, at + face.0 * 0.1, b + 4.),
+                        small,
+                        false,
+                        0.78 + 0.22 * hot[1],
+                    )
+                }
+                None => set(time, at, face, 1.),
+            }
+            if dated {
+                set(&self.short_date, y + 9.5, detail, lift[1])
+            }
+        }
+    }
     #[allow(clippy::type_complexity)]
     fn contents(
         &self,
@@ -1170,7 +1853,7 @@ impl Dock {
             let inset = match shape {
                 DockShape::Pill => h / 2.,
                 DockShape::Nook => 18.,
-                DockShape::Rectangular => 10.,
+                DockShape::Rectangular => (h * 0.245).clamp(11., 20.),
             };
             let (a, b) = (left + inset, right - inset);
             c.glow(
@@ -1198,43 +1881,23 @@ impl Dock {
         let width = self.utility_width();
         if width > 1. {
             let start = if self.leading() { left } else { divider };
-            c.linear(
-                c.snap(divider),
-                top + 14.,
-                c.px,
-                h - 28.,
-                0.,
-                false,
-                &[(0., WHITE, 0.), (0.5, WHITE, 0.3), (1., WHITE, 0.)],
-            );
+            // Wells set the instruments apart on their own. The other two
+            // styles share the panel with the icons, across a hairline.
+            if self.prefs.dock_widget_style != DockWidgetStyle::Separate {
+                c.linear(
+                    c.snap(divider),
+                    top + 14.,
+                    c.px,
+                    h - 28.,
+                    0.,
+                    false,
+                    &[(0., WHITE, 0.), (0.5, WHITE, 0.3), (1., WHITE, 0.)],
+                )
+            }
+            // The clip keeps a wing that is easing shut from spilling over
+            // the icons.
             c.clip(start, top, width, h, || {
-                let y = top + h * 0.5 - 1.;
-                let label = |t: &str, x: f32, w: f32| {
-                    if p.glass && !p.light {
-                        c.fade(0.55, || c.text_center(t, x, y + 1., w, 13., 2, 0))
-                    }
-                    c.text_center(t, x, y, w, 13., 2, WHITE)
-                };
-                let mut x = start;
-                if self.prefs.show_weather {
-                    if let Some((sky, temp)) = &self.weather {
-                        c.weather(
-                            *sky,
-                            x + 11.,
-                            y - 12.,
-                            25.,
-                            self.sky_motion.x,
-                            self.icon_time,
-                        );
-                        label(temp, x + 35., 48.);
-                    } else {
-                        label("—°", x, WEATHER_WIDTH);
-                    }
-                    x += WEATHER_WIDTH;
-                }
-                if self.prefs.show_clock {
-                    label(time, x, Self::wing(&self.prefs) - (x - start))
-                }
+                self.utilities(c, p, time, (start, top, h), (hue, tint))
             })
         }
         for (tile, slot, scale) in &self.departures {
@@ -1265,10 +1928,26 @@ impl Dock {
                 c.glow(
                     s.x,
                     y + w * 0.49,
-                    w * 0.9,
-                    w * 0.89,
+                    w * 0.72,
+                    w * 0.74,
                     hue,
                     (0.34 * hot * tint).min(0.7),
+                );
+                // The pool tightens against the contact point as the icon lifts.
+                let lift = ((BASE - y - w) / w).clamp(0., 1.);
+                let radius = w * (0.60 - 0.19 * lift);
+                c.linear(
+                    s.x - radius,
+                    BASE + 1.,
+                    2. * radius,
+                    2.,
+                    1.,
+                    true,
+                    &[
+                        (0., hue, 0.),
+                        (0.5, mix(hue, WHITE, 0.56), (0.46 * hot * tint).min(0.8)),
+                        (1., hue, 0.),
+                    ],
                 );
                 // Light spilled on the shelf under the icon.
                 c.glow(
@@ -1367,24 +2046,33 @@ impl Dock {
             if on > 0. && !lifted {
                 // A second window widens the bar or splits the mark in two.
                 let twin = self.multi[i - self.suite_count()].x.clamp(0., 1.);
-                c.fade(on, || match self.prefs.running_indicator {
-                    RunningIndicator::LuminousBar => c.running(
-                        s.x,
-                        MARK,
-                        (14. + 4. * twin) * (0.45 + 0.55 * on),
-                        false,
-                        hot,
-                    ),
-                    RunningIndicator::SubtleDot => {
-                        for side in [-1., 1.] {
-                            c.dot(s.x + side * 3.6 * twin, MARK, 1.7, PEARL, 0.72 + 0.28 * hot)
-                        }
+                let intensity = self.prefs.indicator_intensity as f32 / 100.;
+                c.fade(on * intensity.min(1.), || {
+                    if intensity > 1. {
+                        c.glow(s.x, MARK, 11., 3., PEARL, (intensity - 1.) * 0.75);
                     }
-                    RunningIndicator::MinimalLine => {
-                        let (half, gap) = (6. + 2. * twin, 1.6 * twin);
-                        let y = c.snap(MARK + 0.5);
-                        for x in [s.x - half, s.x + gap] {
-                            c.fill(x, y, half - gap, 1., 0., PEARL, 0.6 + 0.4 * hot)
+                    match self.prefs.running_indicator {
+                        RunningIndicator::LuminousBar => c.running(
+                            s.x,
+                            MARK,
+                            (14. + 4. * twin) * (0.45 + 0.55 * on),
+                            false,
+                            hot,
+                        ),
+                        RunningIndicator::SubtleDot => {
+                            // One window is one dot, drawn once, so it is no
+                            // brighter than either dot of a pair.
+                            let sides: &[f32] = if twin > 0. { &[-1., 1.] } else { &[1.] };
+                            for side in sides {
+                                c.dot(s.x + side * 3.6 * twin, MARK, 1.7, PEARL, 0.88 + 0.12 * hot)
+                            }
+                        }
+                        RunningIndicator::MinimalLine => {
+                            let (half, gap) = (6. + 2. * twin, 1.6 * twin);
+                            let y = c.snap(MARK + 0.5);
+                            for x in [s.x - half, s.x + gap] {
+                                c.fill(x, y, half - gap, 1., 0., PEARL, 0.6 + 0.4 * hot)
+                            }
                         }
                     }
                 })
@@ -1404,7 +2092,9 @@ impl Dock {
                     *fit = (self.tooltip.clone(), c.measure(label, 13., 1) + 26.)
                 }
             }
-            let w = self.tip_w.x.max(44.);
+            // A longer title needs its full width on the first frame.
+            // Shorter titles can contract with the width spring.
+            let w = self.tip_w.x.max(self.tip_fit.borrow().1).max(44.);
             let x = self.tip_x.x.clamp(18. + w / 2., WIDTH - 18. - w / 2.) - w / 2.;
             let y = self.tip_y + 7. * (1. - alpha);
             c.fade(alpha, || {
@@ -1416,24 +2106,45 @@ impl Dock {
                     28.,
                     8.,
                     false,
-                    &[(0., 0x25252b, 1.), (1., 0x17171b, 1.)],
+                    &[(0., 0x171717, 1.), (1., 0x090909, 1.)],
                 );
                 c.lip(x, y, w, 28., 8.);
-                let swap = self.tip_swap.x;
-                // A fixed text box, so a resizing chip does not reshape the line.
                 let mid = x + w / 2.;
                 c.clip(x + 5., y, w - 10., 28., || {
-                    if swap < 1. {
-                        c.fade(1. - swap, || {
-                            c.text_center(&self.tip_old, mid - 150., y + 13.5, 300., 13., 1, WHITE)
-                        })
-                    }
-                    c.fade(swap, || {
-                        c.text_center(label, mid - 150., y + 13.5, 300., 13., 1, WHITE)
-                    })
+                    c.text_center(label, mid - 150., y + 13.5, 300., 13., 1, WHITE)
                 })
             })
         }
+    }
+}
+/// The digits of a time and its AM or PM, when it ends in one.
+fn meridiem(time: &str) -> Option<(&str, &str)> {
+    let (digits, half) = time.rsplit_once(' ')?;
+    (!digits.is_empty()
+        && (1..=3).contains(&half.len())
+        && half.bytes().all(|b| b.is_ascii_alphabetic()))
+    .then_some((digits, half))
+}
+/// The hour and the minute a time shows, whatever is written around them:
+/// the Dial's hands are set from the same words its digits are.
+fn hands(time: &str) -> Option<(u32, u32)> {
+    let (before, after) = time.split_once(':')?;
+    let lead = before.len() - before.bytes().rev().take_while(u8::is_ascii_digit).count();
+    let end = after.bytes().take_while(u8::is_ascii_digit).count();
+    let (hour, minute) = (before[lead..].parse().ok()?, after[..end].parse().ok()?);
+    (hour < 24 && minute < 60).then_some((hour, minute))
+}
+/// One word for the sky, set under the temperature.
+fn condition(sky: WeatherSky) -> &'static str {
+    use WeatherSky::*;
+    match sky {
+        ClearDay | ClearNight => "Clear",
+        PartlyCloudy => "Mixed",
+        Cloudy => "Cloudy",
+        Rain => "Rain",
+        Storm => "Storm",
+        Snow => "Snow",
+        Fog => "Fog",
     }
 }
 fn short(name: &str) -> String {
@@ -1598,6 +2309,571 @@ mod tests {
         }
     }
 
+    /// Each widget style has its own widths. The layout, the hit tests and
+    /// the wells agree about them on both sides of the Dock, with either or
+    /// both instruments shown.
+    #[test]
+    fn widget_styles_share_geometry_with_clicks() {
+        for style in DockWidgetStyle::ALL {
+            for size in DockIconSize::ALL {
+                for position in ClockPosition::ALL {
+                    for shape in DockShape::ALL {
+                        for format in ClockFormat::ALL {
+                            for flags in 0..8 {
+                                let mut d = full_suite();
+                                d.prefs.dock_widget_style = *style;
+                                d.prefs.dock_icon_size = *size;
+                                d.prefs.clock_position = *position;
+                                d.prefs.dock_shape = *shape;
+                                d.prefs.clock_format = *format;
+                                d.prefs.show_weather = flags & 1 != 0;
+                                d.prefs.show_clock = flags & 2 != 0;
+                                d.prefs.dock_details = flags & 4 != 0;
+                                d.set_apps(vec![Tile {
+                                    id: "app".into(),
+                                    ..Default::default()
+                                }]);
+                                d.update(1., true);
+                                widget_geometry(&mut d)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fn widget_geometry(d: &mut Dock) {
+        let p = d.prefs.clone();
+        let tag = format!(
+            "{:?} {:?} {:?} {:?} weather {} clock {}",
+            p.dock_widget_style,
+            p.dock_icon_size,
+            p.clock_position,
+            p.clock_format,
+            p.show_weather,
+            p.show_clock
+        );
+        let l = d.layout();
+        let leading = p.clock_position == ClockPosition::Left;
+        let (weather, clock) = Dock::cells(&p);
+        let wing = weather + clock;
+        assert_eq!((weather > 0., clock > 0.), (p.show_weather, p.show_clock));
+        assert_eq!(d.utility_width(), wing, "{tag}");
+        let (start, edge) = if leading {
+            (l.left, l.divider)
+        } else {
+            (l.divider, l.right)
+        };
+        assert!((edge - start - wing).abs() < 0.001, "{tag}");
+        assert!((d.utility_center() - (edge + start) * 0.5).abs() < 0.001);
+        // The panel stays centred and inside its window.
+        assert!((l.left + l.right - WIDTH).abs() < 0.01, "{tag}");
+        assert!(l.left >= d.margin() && l.right <= WIDTH - d.margin());
+        // Each instrument answers across its whole cell, and nothing beyond
+        // the wing answers at all.
+        if p.show_weather {
+            for x in [0.5, weather * 0.5, weather - 0.5] {
+                assert_eq!(d.utility_at(start + x), Some(Utility::Weather), "{tag}")
+            }
+        }
+        if p.show_clock {
+            for x in [weather + 0.5, weather + clock * 0.5, wing - 0.5] {
+                assert_eq!(d.utility_at(start + x), Some(Utility::Clock), "{tag}")
+            }
+        }
+        assert_eq!(d.utility_at(start - 1.), None);
+        assert_eq!(d.utility_at(edge + 1.), None);
+        if wing == 0. {
+            assert_eq!(d.utility_at(start), None)
+        }
+        // A press and a release on the weather is a click. A release that
+        // has slid onto the clock is not.
+        if p.show_weather && p.show_clock {
+            d.start(start + 1., 140.);
+            assert_eq!(d.finish_utility(start + weather + 1.), None);
+            d.start(start + 1., 140.);
+            assert_eq!(
+                d.finish_utility(start + weather - 1.),
+                Some(Utility::Weather)
+            );
+            d.cancel()
+        }
+        // The icons keep clear of the wing and still take their clicks.
+        for (i, slot) in l.slots.iter().enumerate() {
+            assert!(d.utility_at(slot.x).is_none(), "{tag}");
+            if leading {
+                assert!(slot.left() > l.divider + 4., "{tag}")
+            } else {
+                assert!(slot.right() + 4. < l.divider, "{tag}")
+            }
+            assert!((slot.x - d.center(i)).abs() < 0.001);
+            d.start(slot.x, 140.);
+            assert_eq!(d.finish(slot.x, 140.), Some(i));
+            d.cancel()
+        }
+        // Only Separate has wells. They stand one inset in from both ends
+        // of the wing, a gap apart, each inside its own instrument's cell.
+        let wells: Vec<_> = Dock::wells(&p).into_iter().flatten().collect();
+        if p.dock_widget_style == DockWidgetStyle::Separate {
+            assert_eq!(wells.len(), p.show_weather as usize + p.show_clock as usize);
+            if let (Some(first), Some(last)) = (wells.first(), wells.last()) {
+                assert!((first.0 - WELL_INSET).abs() < 0.001, "{tag}");
+                assert!(
+                    (last.0 + last.1 - (wing - WELL_INSET)).abs() < 0.001,
+                    "{tag}"
+                );
+            }
+            if let [a, b] = wells[..] {
+                assert!((b.0 - a.0 - a.1 - WELL_GAP).abs() < 0.001, "{tag}");
+                assert_eq!(
+                    d.utility_at(start + a.0 + a.1 - 0.5),
+                    Some(Utility::Weather)
+                );
+                assert_eq!(d.utility_at(start + b.0 + 0.5), Some(Utility::Clock))
+            }
+            // Two lines and a well's own margins fit in the shortest panel.
+            let h = FLOOR - l.top;
+            assert!(wells.iter().all(|w| w.1 >= 64.) && h - 2. * WELL_INSET >= 44.)
+        } else {
+            assert!(wells.is_empty())
+        }
+        // What the pointer lights is the well where there is one, and
+        // elsewhere a plate inside the instrument's own cell. A popover
+        // hangs from its middle.
+        let plates = Dock::plates(&p);
+        for (plate, (utility, cell)) in plates.into_iter().zip([
+            (Utility::Weather, (0., weather)),
+            (Utility::Clock, (weather, clock)),
+        ]) {
+            let Some((x, w)) = plate else {
+                assert_eq!(cell.1, 0., "{tag}");
+                assert_eq!(d.utility_anchor(utility), d.utility_center(), "{tag}");
+                continue;
+            };
+            assert!(x > cell.0 && x + w < cell.0 + cell.1 && w > 30., "{tag}");
+            let anchor = d.utility_anchor(utility);
+            assert!((anchor - (start + x + w * 0.5)).abs() < 0.001, "{tag}");
+            assert_eq!(d.utility_at(anchor), Some(utility), "{tag}")
+        }
+        if p.dock_widget_style == DockWidgetStyle::Separate {
+            assert_eq!(plates, Dock::wells(&p))
+        } else if let [Some(a), Some(b)] = plates {
+            assert!((a.0 - PLATE_INSET).abs() < 0.001, "{tag}");
+            assert!((b.0 - a.0 - a.1 - PLATE_GAP).abs() < 0.001, "{tag}");
+            assert!((b.0 + b.1 - (wing - PLATE_INSET)).abs() < 0.001, "{tag}")
+        }
+        // Dial has room for a face, the space around it and a reading in
+        // each cell, and the face fits the shortest panel.
+        if p.dock_widget_style == DockWidgetStyle::Dial {
+            let face = Dock::dial_size(&p);
+            assert!((34. ..=FLOOR - l.top - 24.).contains(&face), "{tag}");
+            for cell in [weather, clock] {
+                assert!(cell == 0. || cell >= face + 2. * DIAL_PAD + DIAL_GAP + 40.)
+            }
+        }
+        // Compact is one line whatever the setting says.
+        assert_eq!(
+            d.detailed(FLOOR - l.top),
+            p.dock_details && p.dock_widget_style != DockWidgetStyle::Compact,
+            "{tag}"
+        );
+        assert!(!d.detailed(40.))
+    }
+    /// Integrated keeps the widths it always had. Separate adds only its
+    /// wells' margins. Compact is the narrowest and follows the icon size.
+    /// Dial is the widest: each instrument has a face and a reading.
+    #[test]
+    fn widget_style_widths() {
+        use DockWidgetStyle::*;
+        let wing = |style, size, format, weather, clock| {
+            Dock::wing(&Preferences {
+                dock_widget_style: style,
+                dock_icon_size: size,
+                clock_format: format,
+                show_weather: weather,
+                show_clock: clock,
+                ..Default::default()
+            })
+        };
+        let (std, small, large) = (
+            DockIconSize::Standard,
+            DockIconSize::Compact,
+            DockIconSize::Large,
+        );
+        for (format, integrated, separate, compact, dial) in [
+            (ClockFormat::Hour12, 171., 178., 130., 234.),
+            (ClockFormat::Hour24, 148., 166., 114., 216.),
+        ] {
+            assert_eq!(wing(Integrated, std, format, true, true), integrated);
+            assert_eq!(wing(Separate, std, format, true, true), separate);
+            assert_eq!(wing(Compact, std, format, true, true), compact);
+            assert_eq!(wing(Dial, std, format, true, true), dial);
+            // The faces follow the icons, and so does the wing: 35, 38 and
+            // 42 across, twice over.
+            let faces = [small, std, large].map(|s| wing(Dial, s, format, true, true));
+            assert_eq!([faces[0] - dial, faces[2] - dial], [-6., 8.]);
+            // Compact saves a seventh of the wing or more, at every icon size.
+            let sizes = [small, std, large].map(|s| wing(Compact, s, format, true, true));
+            assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2], "{sizes:?}");
+            assert!(sizes[2] < integrated * 0.86, "{sizes:?}");
+            // The full-size styles do not change with the icons.
+            for style in [Integrated, Separate] {
+                let at = |s| wing(style, s, format, true, true);
+                assert!(at(small) == at(std) && at(std) == at(large))
+            }
+            // Either instrument alone is narrower than the pair in any style.
+            for style in DockWidgetStyle::ALL {
+                let both = wing(*style, std, format, true, true);
+                let (weather, clock) = (
+                    wing(*style, std, format, true, false),
+                    wing(*style, std, format, false, true),
+                );
+                assert!(weather > 40. && clock > 40. && weather < both && clock < both);
+                assert_eq!(wing(*style, std, format, false, false), 0.)
+            }
+        }
+    }
+    /// A change of widget style eases the wing to its new width and leaves
+    /// the panel centred.
+    #[test]
+    fn widget_style_eases_between_widths() {
+        let mut d = styled(
+            DockShape::Pill,
+            DockIconSize::Standard,
+            DockSpacing::Balanced,
+            4,
+        );
+        d.prefs.show_weather = true;
+        d.update(1., true);
+        assert_eq!(d.utility_width(), 171.);
+        for style in [
+            DockWidgetStyle::Compact,
+            DockWidgetStyle::Dial,
+            DockWidgetStyle::Separate,
+            DockWidgetStyle::Integrated,
+        ] {
+            let from = d.utility_width();
+            let mut prefs = d.prefs.clone();
+            prefs.dock_widget_style = style;
+            let to = Dock::wing(&prefs);
+            d.restyle(&prefs);
+            // Nothing has moved yet.
+            assert!((d.utility_width() - from).abs() < 0.001);
+            assert!(d.update(0.03, false));
+            let part = d.utility_width();
+            assert!((part - from) * (part - to) < 0., "{style:?} {part}");
+            while d.update(1. / 60., false) {}
+            assert_eq!(d.utility_width(), to);
+            let l = d.layout();
+            assert!((l.left + l.right - WIDTH).abs() < 0.01);
+            assert!((l.right - l.divider - to).abs() < 0.001)
+        }
+    }
+    #[test]
+    fn meridiem_is_a_trailing_am_or_pm() {
+        assert_eq!(meridiem("9:41 AM"), Some(("9:41", "AM")));
+        assert_eq!(meridiem("12:05 PM"), Some(("12:05", "PM")));
+        for whole in ["21:41", "9:41 ", "", " AM", "오후 9:41", "9:41 A.M."] {
+            assert_eq!(meridiem(whole), None, "{whole}")
+        }
+    }
+    /// Every style paints on dark, pale and smoked sheets, in every shape
+    /// and on both sides. The choices that should change the picture do,
+    /// and the date setting changes nothing in Compact.
+    #[test]
+    fn widget_styles_paint_apart() {
+        let (renderer, _) = headless(WIDTH as i32, HEIGHT as i32).unwrap();
+        let mut d = full_suite();
+        d.prefs.show_weather = true;
+        d.weather = Some((WeatherSky::PartlyCloudy, "72°F".into()));
+        d.short_date = "Thu 17".into();
+        d.set_apps(vec![Tile {
+            id: "app".into(),
+            windows: 2,
+            ..Default::default()
+        }]);
+        let paint = |d: &mut Dock, material, time: &str| {
+            d.update(1., true);
+            let palette = Palette::of(
+                Look {
+                    material,
+                    ..Default::default()
+                },
+                false,
+            );
+            renderer
+                .snapshot(WIDTH, HEIGHT, 1., |c| d.draw(c, palette, time))
+                .unwrap()
+                .pixels
+        };
+        for (material, shape, position) in [
+            (
+                Material::PitchObsidian,
+                DockShape::Pill,
+                ClockPosition::Right,
+            ),
+            (
+                Material::LightLiquidGlass,
+                DockShape::Nook,
+                ClockPosition::Left,
+            ),
+            (
+                Material::DarkLiquidGlass,
+                DockShape::Rectangular,
+                ClockPosition::Right,
+            ),
+        ] {
+            d.prefs.dock_shape = shape;
+            d.prefs.clock_position = position;
+            let mut seen = vec![];
+            for style in DockWidgetStyle::ALL {
+                d.prefs.dock_widget_style = *style;
+                d.prefs.dock_details = true;
+                let dated = paint(&mut d, material, "9:41 AM");
+                d.prefs.dock_details = false;
+                let plain = paint(&mut d, material, "9:41 AM");
+                assert_eq!(
+                    dated == plain,
+                    *style == DockWidgetStyle::Compact,
+                    "{style:?}"
+                );
+                assert!(plain != paint(&mut d, material, "9:42 AM"), "{style:?}");
+                assert!(plain != paint(&mut d, material, "21:41"), "{style:?}");
+                // With no reading yet, and with either instrument alone.
+                let reading = d.weather.take();
+                assert!(plain != paint(&mut d, material, "9:41 AM"), "{style:?}");
+                d.weather = reading;
+                for (weather, clock) in [(true, false), (false, true)] {
+                    d.prefs.show_weather = weather;
+                    d.prefs.show_clock = clock;
+                    assert!(plain != paint(&mut d, material, "9:41 AM"), "{style:?}")
+                }
+                d.prefs.show_weather = true;
+                d.prefs.show_clock = true;
+                seen.push(dated)
+            }
+            for (i, a) in seen.iter().enumerate() {
+                assert!(seen[i + 1..].iter().all(|b| a != b), "{i}")
+            }
+        }
+    }
+    #[test]
+    fn hands_follow_the_written_time() {
+        assert_eq!(hands("9:41 AM"), Some((9, 41)));
+        assert_eq!(hands("12:05 PM"), Some((12, 5)));
+        assert_eq!(hands("21:41"), Some((21, 41)));
+        assert_eq!(hands("00:00"), Some((0, 0)));
+        assert_eq!(hands("오후 9:41"), Some((9, 41)));
+        assert_eq!(hands("9:41:30"), Some((9, 41)));
+        for unread in ["", "941", "9:", ":41", "25:00", "9:75", "noon"] {
+            assert_eq!(hands(unread), None, "{unread}")
+        }
+    }
+    /// The instrument under the pointer lights by itself and fades when the
+    /// pointer leaves it. Nothing in the row moves for it, reduced motion
+    /// shows it at once, and Off shows nothing at all.
+    #[test]
+    fn instruments_answer_the_pointer() {
+        let (renderer, _) = headless(WIDTH as i32, HEIGHT as i32).unwrap();
+        let palette = Palette::of(Look::default(), false);
+        for style in DockWidgetStyle::ALL {
+            let mut d = full_suite();
+            d.prefs.show_weather = true;
+            d.prefs.dock_widget_style = *style;
+            // The wave and the moving sky are other tests' business. With
+            // both off, whatever changes here is the instruments' own.
+            d.prefs.magnification = 0.;
+            d.prefs.icon_micro_animations = false;
+            d.weather = Some((WeatherSky::Rain, "72°F".into()));
+            d.short_date = "Thu 17".into();
+            d.set_apps(vec![Tile::default(); 3]);
+            d.update(1., true);
+            let paint = |d: &Dock| {
+                renderer
+                    .snapshot(WIDTH, HEIGHT, 1., |c| d.draw(c, palette, "9:41 AM"))
+                    .unwrap()
+                    .pixels
+            };
+            let (weather, clock) = (
+                d.utility_anchor(Utility::Weather),
+                d.utility_anchor(Utility::Clock),
+            );
+            let rest = (d.layout(), paint(&d));
+            let still = |d: &Dock| {
+                let l = d.layout();
+                assert_eq!(
+                    (l.left, l.divider, l.right, l.top),
+                    (rest.0.left, rest.0.divider, rest.0.right, rest.0.top),
+                    "{style:?}"
+                );
+                for (a, b) in l.slots.iter().zip(rest.0.slots.iter()) {
+                    assert_eq!((a.x, a.y, a.size), (b.x, b.y, b.size), "{style:?}")
+                }
+                assert_eq!(
+                    (weather, clock),
+                    (
+                        d.utility_anchor(Utility::Weather),
+                        d.utility_anchor(Utility::Clock)
+                    )
+                )
+            };
+            assert_eq!(DockWidgetHover::default(), DockWidgetHover::Detail);
+            for choice in [DockWidgetHover::Highlight, DockWidgetHover::Detail] {
+                d.prefs.dock_widget_hover = choice;
+                // The light comes up over an eighth of a second.
+                d.pointer(weather, FLOOR - 30.);
+                assert!(d.update(0.05, false));
+                let part = d.utility_hot[0].x;
+                assert!(part > 0. && part < 1. && d.utility_hot[1].x == 0.);
+                still(&d);
+                while d.update(1. / 120., false) {}
+                assert_eq!((d.utility_hot[0].x, d.utility_hot[1].x), (1., 0.));
+                still(&d);
+                let on_weather = paint(&d);
+                assert!(on_weather != rest.1, "{style:?} {choice:?}");
+                // It passes to the clock without either instrument moving.
+                d.pointer(clock, FLOOR - 30.);
+                assert!(d.update(0.05, false));
+                assert!(d.utility_hot[0].x < 1. && d.utility_hot[1].x > 0.);
+                while d.update(1. / 120., false) {}
+                assert_eq!((d.utility_hot[0].x, d.utility_hot[1].x), (0., 1.));
+                still(&d);
+                let on_clock = paint(&d);
+                assert!(on_clock != rest.1 && on_clock != on_weather, "{style:?}");
+                // A press on the weather goes in and comes back.
+                d.start(weather, FLOOR - 30.);
+                d.update(1., true);
+                assert_eq!((d.utility_press[0].x, d.utility_hot[0].x), (1., 1.));
+                assert!(paint(&d) != on_weather, "{style:?}");
+                assert_eq!(d.finish_utility(weather), Some(Utility::Weather));
+                d.update(1., true);
+                assert_eq!(d.utility_press[0].x, 0.);
+                assert!(paint(&d) == on_weather, "{style:?}");
+                d.start(clock, FLOOR - 30.);
+                d.update(1., true);
+                assert_eq!(d.utility_press[1].x, 1.);
+                assert_ne!(paint(&d), on_clock);
+                assert_eq!(d.finish_utility(clock), Some(Utility::Clock));
+                // Over an icon, and off the Dock, neither is lit.
+                d.pointer(d.center(0), FLOOR - 30.);
+                d.update(1., true);
+                assert_eq!((d.utility_hot[0].x, d.utility_hot[1].x), (0., 0.));
+                d.pointer(clock, FLOOR - 30.);
+                d.update(1., true);
+                d.hover = None;
+                assert!(d.update(0.05, false) && d.utility_hot[1].x < 1.);
+                while d.update(1. / 120., false) {}
+                assert!(paint(&d) == rest.1, "{style:?} {choice:?}")
+            }
+            // Reduced motion shows the same light with no fade.
+            d.pointer(clock, FLOOR - 30.);
+            d.update(1. / 120., true);
+            assert_eq!(d.utility_hot[1].x, 1.);
+            d.cancel();
+            d.update(1. / 120., true);
+            assert_eq!(d.utility_hot[1].x, 0.);
+            // Off leaves the instruments as they are, sky included.
+            d.prefs.icon_micro_animations = true;
+            d.prefs.dock_widget_hover = DockWidgetHover::Off;
+            for x in [weather, clock] {
+                d.start(x, FLOOR - 30.);
+                for _ in 0..12 {
+                    d.update(1. / 60., false);
+                }
+                assert_eq!((d.utility_hot[0].x, d.utility_hot[1].x), (0., 0.));
+                assert_eq!((d.utility_press[0].x, d.sky_motion.x), (0., 0.));
+                still(&d);
+                d.cancel()
+            }
+            while d.update(1. / 120., false) {}
+            assert!(paint(&d) == rest.1, "{style:?}");
+            // With it on, the sky moves under the pointer and nowhere else.
+            d.prefs.dock_widget_hover = DockWidgetHover::Highlight;
+            d.pointer(clock, FLOOR - 30.);
+            d.update(0.1, false);
+            assert_eq!(d.sky_motion.x, 0.);
+            d.pointer(weather, FLOOR - 30.);
+            d.update(0.1, false);
+            assert!(d.sky_motion.x > 0.);
+            d.update(1., true);
+            assert_eq!(d.sky_motion.x, 0.)
+        }
+    }
+    #[test]
+    fn clock_and_weather_do_not_pull_the_adjacent_icon_up() {
+        for position in ClockPosition::ALL {
+            let mut d = Dock::default();
+            d.prefs.show_weather = true;
+            d.prefs.show_clock = true;
+            d.prefs.clock_position = *position;
+            d.prefs.dock_suite = DockSuiteIcons::all(true);
+            d.prefs.magnification = 0.65;
+            for style in DockWidgetStyle::ALL {
+                d.prefs.dock_widget_style = *style;
+                d.hover = None;
+                d.update(1., true);
+                let edge = if d.leading() { 0 } else { 3 };
+                let base = d.layout().slots[edge].size;
+                for part in [Utility::Clock, Utility::Weather] {
+                    d.pointer(d.center(edge), FLOOR - 28.);
+                    d.update(1., true);
+                    assert!(d.layout().slots[edge].size > base);
+                    let x = d.utility_anchor(part);
+                    d.pointer(x, FLOOR - 28.);
+                    for _ in 0..100 {
+                        d.update(1. / 120., false);
+                    }
+                    assert_eq!(d.layout().slots[edge].size, base);
+                    assert_eq!(d.utility_at(x), Some(part));
+                    assert_eq!(d.index(), None);
+                }
+            }
+        }
+    }
+    /// The Dial's hands are set from the time as written, on a twelve-hour
+    /// face. The arc is as long as the hour is old and grows with the
+    /// light, and a time the face cannot read leaves it without hands.
+    #[test]
+    fn dial_face_reads_the_time() {
+        let (renderer, _) = headless(96, 96).unwrap();
+        let d = full_suite();
+        for (material, focus) in [
+            (Material::PitchObsidian, false),
+            (Material::LightLiquidGlass, false),
+            (Material::DarkLiquidGlass, true),
+        ] {
+            let mut palette = Palette::of(
+                Look {
+                    material,
+                    ..Default::default()
+                },
+                false,
+            );
+            palette.focus = focus;
+            let face = |time: &str, hot: f32| {
+                renderer
+                    .snapshot(96., 96., 2., |c| {
+                        c.inked(palette.light, || {
+                            d.face(c, palette, (48., 48., 19.), time, hot, (VIOLET, 1.))
+                        })
+                    })
+                    .unwrap()
+                    .pixels
+            };
+            let rest = face("9:41 AM", 0.);
+            assert!(rest == face("21:41", 0.) && rest == face("오후 9:41", 0.));
+            assert!(rest != face("9:42 AM", 0.) && rest != face("10:41 AM", 0.));
+            let bare = face("noon", 0.);
+            assert!(bare != rest && bare == face("", 0.) && bare != face("12:00", 0.));
+            // At the top of the hour there is no arc yet: the rim's own
+            // light is the whole difference, at any strength.
+            let lit = face("9:41 AM", 1.);
+            let half = face("9:41 AM", 0.5);
+            assert!(lit != rest && half != rest && half != lit);
+            assert!(face("9:00", 1.) != face("9:00", 0.));
+            assert!(face("9:59", 1.) != face("9:01", 1.))
+        }
+    }
     #[test]
     fn open_tiles_have_no_persistent_drag_targets_and_exit_at_rest() {
         let mut d = Dock::default();
@@ -1712,7 +2988,7 @@ mod tests {
         let x = d.center(4);
         d.start(x, 140.);
         d.update(1., true);
-        assert_eq!(d.amounts[4].x, 0.55);
+        assert!((d.amounts[4].x - d.prefs.magnification).abs() < 1e-5);
         d.pointer(x + 6., 140.);
         assert_eq!(d.finish(x + 6., 140.), Some(4));
         d.start(x, 140.);
@@ -1727,7 +3003,8 @@ mod tests {
         d.prefs.dock_shape = shape;
         d.prefs.dock_icon_size = size;
         d.prefs.dock_spacing = spacing;
-        d.prefs.magnification = 0.65;
+        d.prefs.magnification = 0.8;
+        d.prefs.hover_lift = 85;
         d.set_apps(
             (0..apps)
                 .map(|i| Tile {
@@ -1784,6 +3061,19 @@ mod tests {
         }
     }
     #[test]
+    fn largest_hover_keeps_label_and_bounce_in_frame() {
+        let mut d = styled(DockShape::Pill, DockIconSize::Large, DockSpacing::Tight, 1);
+        d.apps[0].name = "Test app".into();
+        d.hover = Some(d.center(SUITE));
+        d.update(1., true);
+        d.hops[SUITE] = (0.17, 1.);
+        d.update(0.001, false);
+        let layout = d.layout();
+        let slot = &layout.slots[SUITE];
+        assert!(slot.size > 95. && slot.y > 36.);
+        assert!(d.tip_y >= 0. && d.tip_y + 28. <= slot.y);
+    }
+    #[test]
     fn size_and_spacing_choices() {
         let mut steps = vec![];
         for (size, px) in DockIconSize::ALL.iter().zip([46., 40., 54.]) {
@@ -1791,7 +3081,7 @@ mod tests {
                 let d = styled(DockShape::Pill, *size, *spacing, 4);
                 let (m, l) = (d.metrics(), d.layout());
                 assert_eq!((m.icon, m.gap), (px, gap));
-                assert_eq!(l.top, 150. - px);
+                assert_eq!(l.top, BASE - 10. - px);
                 assert!(l.slots.iter().all(|s| s.size == px && s.y == BASE - px));
                 assert!((l.slots[1].x - l.slots[0].x - px - gap).abs() < 0.001);
                 // The panel stays centered on the window.
@@ -1812,42 +3102,47 @@ mod tests {
     /// the row holds its resting edge.
     #[test]
     fn wave_keeps_the_row_still() {
-        for (size, reach) in DockIconSize::ALL.iter().zip([2, 1, 3]) {
-            let mut d = styled(DockShape::Rectangular, *size, DockSpacing::Balanced, 8);
-            d.prefs.hover_reach = reach;
-            d.update(1., true);
-            let rest = d.layout();
-            // Far enough from both ends that the whole wave is on the row.
-            let inset = (d.span_steps() as usize - 1).max(2);
-            let (from, to) = (d.center(inset), d.center(11 - inset));
-            d.hover = Some(from);
-            d.update(1., true);
-            let held = d.layout();
-            // The wave adds one icon's growth per step it spans, half on
-            // each side of the row.
-            let reach = d.metrics().icon * 0.65 * d.span_steps() / 2.;
-            assert!((rest.left - held.left - reach).abs() < 0.01);
-            assert!((held.right - rest.right - reach).abs() < 0.01);
-            for i in 0..=400 {
-                let x = from + (to - from) * i as f32 / 400.;
-                d.hover = Some(x);
+        for curve in [HoverCurve::Smooth, HoverCurve::Steep, HoverCurve::Linear] {
+            for (size, reach) in DockIconSize::ALL.iter().zip([2, 1, 3]) {
+                let mut d = styled(DockShape::Rectangular, *size, DockSpacing::Balanced, 8);
+                d.prefs.hover_reach = reach;
+                d.prefs.hover_curve = curve;
+                d.update(1., true);
+                let rest = d.layout();
+                // Far enough from both ends that the whole wave is on the row.
+                let inset = (d.span_steps() as usize - 1).max(2);
+                let (from, to) = (d.center(inset), d.center(11 - inset));
+                d.hover = Some(from);
+                d.update(1., true);
+                let held = d.layout();
+                // The wave adds one icon's growth per step it spans, half on
+                // each side of the row.
+                let reach = d.metrics().icon * d.prefs.magnification * d.span_steps() / 2.;
+                assert!((rest.left - held.left - reach).abs() < 0.01);
+                assert!((held.right - rest.right - reach).abs() < 0.01);
+                for i in 0..=400 {
+                    let x = from + (to - from) * i as f32 / 400.;
+                    d.hover = Some(x);
+                    d.update(1., true);
+                    let l = d.layout();
+                    assert!(
+                        (l.left - held.left).abs() < 0.01 && (l.right - held.right).abs() < 0.01
+                    );
+                    // The icon under the pointer stays under it.
+                    let at = d.index().expect("no dead strip between icons");
+                    assert!((d.center(at) - x).abs() <= d.metrics().step() * 0.5 + 1.)
+                }
+                for x in [rest.divider + 30., rest.right - 2.] {
+                    d.hover = Some(x);
+                    d.update(1., true);
+                    let l = d.layout();
+                    assert!((l.right - rest.right).abs() < 0.01 && l.left <= rest.left + 0.01)
+                }
+                d.hover = Some(rest.left + 1.);
                 d.update(1., true);
                 let l = d.layout();
-                assert!((l.left - held.left).abs() < 0.01 && (l.right - held.right).abs() < 0.01);
-                // The icon under the pointer stays under it.
-                let at = d.index().expect("no dead strip between icons");
-                assert!((d.center(at) - x).abs() <= d.metrics().step() * 0.5 + 1.)
+                assert!(l.left <= rest.left + 0.01 && l.right >= rest.right - 0.01)
             }
-            for x in [rest.divider + 30., rest.right - 2.] {
-                d.hover = Some(x);
-                d.update(1., true);
-                let l = d.layout();
-                assert!((l.right - rest.right).abs() < 0.01 && l.left <= rest.left + 0.01)
-            }
-            d.hover = Some(rest.left + 1.);
-            d.update(1., true);
-            let l = d.layout();
-            assert!(l.left <= rest.left + 0.01 && l.right >= rest.right - 0.01)
         }
     }
     #[test]
@@ -1921,7 +3216,7 @@ mod tests {
     /// every reach, return time, icon style and bounce keeps the icons apart.
     #[test]
     fn reach_and_style_combinations() {
-        for reach in 1..=3u8 {
+        for reach in 0..=4u8 {
             let mut d = styled(
                 DockShape::Pill,
                 DockIconSize::Standard,
@@ -1933,7 +3228,7 @@ mod tests {
             let at = SUITE + 4;
             d.hover = Some(d.center(at));
             d.update(1., true);
-            let share = |i: usize| d.amounts[i].x / 0.65;
+            let share = |i: usize| d.amounts[i].x / d.prefs.magnification;
             assert!((share(at) - 1.).abs() < 1e-4);
             for k in 1..=4 {
                 let rises = share(at - k) > 1e-4;
@@ -1950,7 +3245,9 @@ mod tests {
             // Midway between two icons the shares still add up.
             d.hover = Some(d.center(at) + d.metrics().step() * 0.5);
             d.update(1., true);
-            let total: f32 = (0..SUITE + 10).map(|i| d.amounts[i].x / 0.65).sum();
+            let total: f32 = (0..SUITE + 10)
+                .map(|i| d.amounts[i].x / d.prefs.magnification)
+                .sum();
             assert!(
                 (total - (reach as f32 + 1.)).abs() < 1e-3,
                 "{reach} {total}"
@@ -1959,10 +3256,10 @@ mod tests {
         // Out-of-range values in a hand-edited state file are held in range.
         let mut d = full_suite();
         d.prefs.hover_reach = 0;
-        assert_eq!(d.span_steps(), 2.);
+        assert_eq!(d.span_steps(), 1.);
         d.prefs.hover_reach = 9;
-        assert_eq!(d.span_steps(), 4.);
-        for reach in 1..=3u8 {
+        assert_eq!(d.span_steps(), 5.);
+        for reach in 0..=4u8 {
             for smooth in ExitSmoothness::ALL {
                 for (style, bounce) in IconStyle::ALL.iter().zip(LaunchBounce::ALL) {
                     for shape in DockShape::ALL {
@@ -2261,10 +3558,89 @@ mod tests {
 }
 
 #[test]
+fn dock_tracks_the_pointer_and_keeps_a_fixed_baseline() {
+    for hz in [60., 90., 120., 144., 165., 240.] {
+        for speed in [500., 1500., 3000.] {
+            let mut d = full_suite();
+            d.set_apps(vec![Tile::default(); 9]);
+            d.update(1., true);
+            let step = d.metrics().step();
+            let start = d.center(0);
+            let mut x = start;
+            for direction in [1., -1.] {
+                for _ in 0..(12. * step * hz / speed) as usize {
+                    x += direction * speed / hz;
+                    d.pointer(x, BASE - 10.);
+                    let before_paint = d.index().expect("pending mouse report");
+                    assert!(
+                        (d.center(before_paint) - x).abs() <= step * 0.5 + 0.01,
+                        "stale hit before paint at {hz} Hz, speed {speed}"
+                    );
+                    d.update(1. / hz, false);
+                    assert!((d.focus.x - x).abs() < 0.001);
+                    let at = d.index().expect("continuous hit area");
+                    assert!(
+                        (d.center(at) - x).abs() <= step * 0.5 + 0.01,
+                        "{hz} Hz at {speed}"
+                    );
+                    let l = d.layout();
+                    assert!(l.slots.iter().all(|s| (s.y + s.size - BASE).abs() < 0.001));
+                    assert!(l.slots.windows(2).all(|s| s[0].right() < s[1].left()));
+                }
+                let stop = d.index();
+                for _ in 0..20 {
+                    d.update(1. / hz, false);
+                    assert_eq!(d.index(), stop)
+                }
+            }
+            d.hover = None;
+            let mut prev = d.engage.x;
+            for _ in 0..(hz * 0.45) as usize {
+                d.update(1. / hz, false);
+                assert!(d.engage.x <= prev + 1e-6);
+                prev = d.engage.x;
+            }
+            assert_eq!(d.engage.x, 0.);
+        }
+    }
+}
+
+#[test]
+fn motion_is_consistent_at_shared_timestamps() {
+    let pose = |ticks: &[f32]| {
+        let mut d = full_suite();
+        d.update(1., true);
+        d.hover = Some(d.center(1));
+        for &dt in ticks {
+            d.update(dt, false);
+        }
+        let held = d.layout().slots[1].size;
+        d.hover = None;
+        for &dt in ticks {
+            d.update(dt, false);
+        }
+        let released = d.layout().slots[1].size;
+        d.hover = Some(d.center(3));
+        d.update(0.008, false);
+        assert_eq!(d.index(), Some(3));
+        (held, released)
+    };
+    let base = pose(&[1. / 60.; 6]);
+    for other in [
+        pose(&[1. / 120.; 12]),
+        pose(&[1. / 240.; 24]),
+        pose(&[0.003, 0.007, 0.027, 0.022, 0.031, 0.01]),
+    ] {
+        assert!((base.0 - other.0).abs() < 0.01 && (base.1 - other.1).abs() < 0.01);
+    }
+}
+
+#[test]
 fn asymmetric_return() {
     for shape in DockShape::ALL {
         let mut d = full_suite();
         d.prefs.dock_shape = *shape;
+        d.prefs.exit_smoothness = ExitSmoothness::Gentle;
         d.set_apps(vec![Tile::default(); 12]);
         d.prefs.magnification = 0.65;
         d.hover = Some(d.center(8));
@@ -2272,7 +3648,7 @@ fn asymmetric_return() {
         check_max(&d);
         d.hover = None;
         d.update(0.07, false);
-        assert_eq!(d.amounts[8].x, 0.65);
+        assert!((d.amounts[8].x - 0.65).abs() < 1e-5);
         d.update(0.01, false);
         d.update(0.1, false);
         assert!(d.amounts[8].x > 0.38);

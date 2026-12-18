@@ -227,6 +227,56 @@ pub(crate) fn take(s: PWSTR) -> String {
         text
     }
 }
+/// Respect Windows' redirected libraries, including the local drive policy.
+pub fn media_folder(pictures: bool) -> Option<PathBuf> {
+    folder(if pictures {
+        &FOLDERID_Pictures
+    } else {
+        &FOLDERID_Music
+    })
+}
+/// Read only descriptive metadata from local media, on the caller's COM worker.
+/// Shell handlers are never asked to open offline files or fetch remote content.
+pub fn media_tags(path: &Path, pictures: bool) -> String {
+    use windows::Win32::Storage::EnhancedStorage::{
+        PKEY_Keywords, PKEY_Music_AlbumTitle, PKEY_Music_Artist, PKEY_Music_Genre, PKEY_Subject,
+        PKEY_Title,
+    };
+    if !crate::files::allowed(path) {
+        return String::new();
+    }
+    let fields = if pictures {
+        &[PKEY_Title, PKEY_Keywords, PKEY_Subject][..]
+    } else {
+        &[
+            PKEY_Title,
+            PKEY_Music_AlbumTitle,
+            PKEY_Music_Artist,
+            PKEY_Music_Genre,
+        ][..]
+    };
+    unsafe {
+        let Ok(store): windows::core::Result<IPropertyStore> = SHGetPropertyStoreFromParsingName(
+            &HSTRING::from(path.as_os_str()),
+            None,
+            GPS_BESTEFFORT,
+        ) else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for field in fields {
+            if let Ok(mut v) = store.GetValue(field) {
+                if let Ok(p) = PSFormatForDisplayAlloc(field, &v, PROPDESC_FORMAT_FLAGS(0)) {
+                    out.push(' ');
+                    out.extend(take(p).chars().take(512));
+                }
+                let _ = PropVariantClear(&mut v);
+            }
+        }
+        out
+    }
+}
+
 fn folder(id: &GUID) -> Option<PathBuf> {
     unsafe {
         SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)

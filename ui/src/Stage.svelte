@@ -4,15 +4,16 @@
    *  brings one surface forward, the chips play its states, and the background chips put it over
    *  a dark, a bright and a busy desktop to check the material holds up. */
   import Segmented from './Segmented.svelte'
+  import Coast from './Coast.svelte'
   import Icon from './Icon.svelte'
   import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
-  import { brief, lookOf, sheet, tiles, notchScale, whisperAvailable, type Snapshot } from './shell'
+  import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, whisperAvailable, type Snapshot } from './shell'
 
-  let { connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, calm = false, onscene, onvoice }: {
-    connectorPage?: boolean
-    agentPage?: boolean; snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string
+  let { overview=false, tone=0, trying=false, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, calm = false, onscene, onvoice }: {
+    overview?:boolean; tone?:number; trying?:boolean; connectorPage?: boolean
+    agentPage?: boolean; snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string; shortDate: string
     scene?: string; surface?: string; scrolled?: boolean; compact?: boolean; calm?: boolean; onscene?: (scene: string) => void
     onvoice?: (patch: Partial<Snapshot['preferences']>) => void
   } = $props()
@@ -28,47 +29,67 @@
   let closed = $state(false)
   let width = $state(800)
   const grounds = $derived([...(wallpaper ? [['Yours', 'Yours']] : []), ['Dark', 'Dark'], ['Bright', 'Bright'], ['Busy', 'Busy']] as [string, string][])
-  const back = $derived(grounds.some(([g]) => g === ground) ? ground : grounds[0][0])
+  const back = $derived(trying ? 'Dark' : grounds.some(([g]) => g === ground) ? ground : grounds[0][0])
   const skin = $derived({
-    dock: sheet(snapshot.materials, lookOf(prefs, 'dock'), prefs.accent),
-    notch: sheet(snapshot.materials, lookOf(prefs, 'notch'), prefs.accent),
-    search: sheet(snapshot.materials, lookOf(prefs, 'search'), prefs.accent),
-    popups: sheet(snapshot.materials, lookOf(prefs, 'popups'), prefs.accent),
+    dock: sheet(snapshot.materials, lookOf(prefs, 'dock'), prefs.accent, prefs.increase_contrast),
+    notch: sheet(snapshot.materials, lookOf(prefs, 'notch'), prefs.accent, prefs.increase_contrast),
+    search: sheet(snapshot.materials, lookOf(prefs, 'search'), prefs.accent, prefs.increase_contrast, true),
+    popups: sheet(snapshot.materials, lookOf(prefs, 'popups'), prefs.accent, prefs.increase_contrast),
   })
+  // The radius the shell gives a control of each height drawn on the stage, so the small
+  // desktop rounds its tabs and buttons exactly as the real one does.
+  const pills = $derived([19, 22, 24, 26, 27, 29, 30, 32, 34, 35].map(h => `--p${h}:${cornerRadius(prefs.corner_style, h)}px`).join(';'))
   const mood = $derived(({ Actions: 'Rest', Rest: 'Rest', Hover: 'Rest', Launch: 'Rest', Searching: 'Searching Web' } as Record<string, string>)[scene] ?? scene)
   const placed = (where: 'notch' | 'search') => prefs.controls.filter(c => c[where])
     .map(c => snapshot.controls.find(x => x.id === c.id)).filter(c => c?.status != null)
     .map(c => [c!.label, brief(c!.status!)] as [string, string])
-  const height = $derived(closed ? 0 : small ? 132 : 236)
+  const voiceDetail = $derived(surface === 'notch' && ['Listening','Thinking','Speaking','Searching Web'].includes(mood))
+  const gallery=$derived(overview && surface==='all')
+  const height = $derived(closed ? 0 : small ? voiceDetail ? 154 : 116 : gallery?180:216)
   // How large each surface is drawn, by what the switch has brought forward.
   const scale = $derived.by(() => {
     const fit = (k: number, w: number) => Math.min(k, (width - 24) / w)
     if (connectorPage) return { dock: 0, notch: fit(small ? .48 : .89, NW), search: 0 }
     if (agentPage) return { dock: fit(small ? .42 : .68, DW), notch: fit(small ? .34 : .68, NW), search: 0 }
     if (surface === 'dock') return { dock: fit(small ? .72 : 1, DW), notch: 0, search: 0 }
-    if (surface === 'notch') return { dock: 0, notch: fit((small ? .45 : .84) * notchScale[prefs.notch_scale], NW), search: 0 }
-    if (surface === 'search') return { dock: 0, notch: 0, search: fit(small ? .52 : .9, SW) }
-    return { dock: fit(small ? .5 : .64, DW), notch: fit((small ? .42 : .59) * notchScale[prefs.notch_scale], NW), search: !small && scene === 'Searching' ? fit(.5, SW) : 0 }
+    if (surface === 'notch') return { dock: 0, notch: fit(voiceDetail && small ? Math.min(.74, .68 * notchScale[prefs.notch_scale]) : Math.min(small ? .49 : .91,(small ? .45 : .84) * notchScale[prefs.notch_scale]), NW), search: 0 }
+    if (surface === 'search') return { dock: 0, notch: 0, search: fit(small ? .44 : .84, SW) }
+    return { dock: fit(small ? .5 : .64, DW), notch: fit((small ? .42 : .59) * notchScale[prefs.notch_scale], NW), search: !small && scene === 'Searching' ? fit(.45, SW) : 0 }
   })
+  const states = $derived(
+    surface === 'search' ? ['Rest','Hover','Searching','Files','Actions'] :
+    surface === 'dock' ? ['Rest','Hover','Launch',...(!overview && prefs.show_clock?['Clock']:[]),...(!overview && prefs.show_weather?['Weather']:[])] :
+    surface === 'notch' ? onvoice ? ['Rest','Listening','Thinking','Speaking','Searching'] :
+      ['Rest','Hover','Expanded','Listening','Searching','Recording'] :
+    ['Rest','Hover','Launch','Listening','Searching']
+  )
+  function choose(next:string){
+    surface=next
+    if(!states.includes(scene)) scene='Rest'
+  }
   function play(next: string) {
     scene = next
     onscene?.(next)
   }
 </script>
 
-<div class="stage" class:closed class:compact role="region" aria-label="Live desktop preview">
+<div class="stage" class:overview class:gallery class:closed class:small class:compact class:voiceDetail style={pills} role="region" aria-label="Live desktop preview">
   <div class="body">
   <div class="screen {back}" bind:clientWidth={width} style:height="{height}px" style:background-image={back === 'Yours' ? `url(${wallpaper})` : undefined} inert={closed}>
-    {#if back === 'Busy'}
+    {#if back==='Dark'||back==='Bright'}
+      {#key back==='Bright'?3:tone}
+        <div class="sky"><Coast tone={back==='Bright'?3:tone}/></div>
+      {/key}
+    {:else if back === 'Busy'}
       <div class="clutter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     {/if}
     <div class="slot top" class:away={!scale.notch} style:--k={scale.notch || .62} style:--w="{NW}px">
-      <NotchPreview {mood} {prefs} visible={!closed && scale.notch > 0} style={prefs.notch_style} visual={prefs.voice_visual} animate={prefs.animate_avatar && !calm && !closed && scale.notch > 0} peek={prefs.notch_peek}
+      <NotchPreview {mood} {prefs} {icons} {time} {shortDate} weather={snapshot.weather} entries={snapshot.notebook} player={snapshot.player} visible={!closed && scale.notch > 0} style={prefs.notch_style} visual={prefs.voice_visual} animate={prefs.animate_avatar && !calm && !closed && scale.notch > 0} peek={prefs.notch_peek}
         onchange={onvoice} fallback={prefs.local_stt_engine === 'Whisper' && !whisperAvailable(snapshot.voice, prefs.local_whisper_model)}
         look={skin.notch} hover={scene === 'Hover'} {calm} quick={placed('notch')}/>
     </div>
     <div class="slot mid" class:away={!scale.search} style:--k={scale.search || .5} style:--w="{SW}px" style:--h="{SH}px">
-      <SearchPreview {prefs} look={skin.search} {pins} {icons} {scene} quick={placed('search')} pane={prefs.preview_pane && surface === 'search' && !small}/>
+      <SearchPreview {prefs} look={skin.search} {pins} {icons} {scene} quick={placed('search')} pane={surface === 'search' && (prefs.preview_pane || scene === 'Searching' || scene === 'Files')}/>
     </div>
     <div class="slot foot" class:away={!scale.dock} style:--k={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">
       <DockPreview {prefs} pins={dockPins} weather={snapshot.weather} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm}/>
@@ -80,17 +101,21 @@
     {:else if agentPage}
       <Segmented label="Agent preview" value={scene} onchange={play} options={[{value:'Agents',label:'Sessions'},{value:'Ears',label:'Side ears'}]}/>
     {:else}
-    <Segmented label="Surface on stage" value={surface} onchange={v => surface = v}
-      options={[{ value: 'all', label: 'All surfaces' }, { value: 'dock', label: 'Dock' }, { value: 'notch', label: 'Top Notch' }, { value: 'search', label: 'Search' }]}/>
+    {#if overview}
+    <Segmented label="Surface on stage" value={surface} onchange={choose}
+      options={[{ value: 'all', label: 'All' }, { value: 'dock', label: 'Dock' }, { value: 'notch', label: 'Notch' }, { value: 'search', label: 'Search' }]}/>
+    {/if}
+    {#if !gallery}
     <span data-moods>
-      <Segmented label="State on stage" value={scene} onchange={play}
-        options={(surface === 'search' ? ['Rest', 'Hover', 'Searching', 'Actions'] : surface === 'notch' ? ['Rest', 'Hover', 'Expanded', 'Listening', 'Searching', 'Recording'] : ['Rest', 'Hover', 'Launch', 'Listening', 'Searching']).map(value => ({ value, label: value }))}/>
+      <Segmented label="State on stage" value={scene==='Hub'?'Expanded':scene} onchange={play}
+        options={states.map(value => ({ value, label: value==='Searching' && surface==='notch'?'Web':value }))}/>
     </span>
+    {/if}
     {/if}
     <div class="grounds" role="radiogroup" aria-label="Desktop behind the surfaces">
       {#each grounds as [id, name]}
         <button role="radio" aria-checked={back === id} title="{name} desktop" aria-label="{name} desktop" class={id}
-          style:background-image={id === 'Yours' ? `url(${wallpaper})` : undefined} onclick={() => ground = id}></button>
+          style:background-image={id === 'Yours' ? `url(${wallpaper})` : undefined} onclick={() => ground = id}>{#if id==='Dark'||id==='Bright'}<Coast tone={id==='Bright'?3:tone}/>{/if}</button>
       {/each}
     </div>
     <button class="fold" aria-expanded={!closed} aria-label={closed ? 'Show the desktop preview' : 'Hide the desktop preview'} title={closed ? 'Show preview' : 'Hide preview'} onclick={() => closed = !closed}>
@@ -103,13 +128,27 @@
 <style>
   /* The stage holds its full height in the page while the screen inside it shrinks, so scrolling
      never moves the content it is pinned over. */
-  .stage {position:sticky;top:0;z-index:1;height:306px;pointer-events:none}
-  .stage.compact {height:202px}
+  .stage {position:sticky;top:0;z-index:1;height:279px;pointer-events:none}
+  .stage.gallery:not(.closed){height:196px}
+  .stage.gallery:not(.closed) .body{padding-bottom:9px}
+  .gallery:not(.closed) .tools {position:absolute;left:12px;right:12px;top:17px;padding:0;pointer-events:none}
+  .gallery:not(.closed) .tools :global(.seg),.gallery:not(.closed) .tools .grounds,.gallery:not(.closed) .tools .fold {
+    pointer-events:auto;color:white;--text:white;--text-2:#eeeeff;--text-rgb:255 255 255;--segment:#ffffff30;--border-lit:#ffffff2b;background:#1414149c;
+    backdrop-filter:blur(18px) saturate(1.5);border-radius:var(--c-md,8.5px);border:1px solid #ffffff2e;box-shadow:inset 0 1px 0 #ffffff14,0 1px 5px #0002}
+  .gallery:not(.closed) .grounds {padding:4px 5px;gap:5px}
+  .gallery:not(.closed) .grounds button {width:22px;height:22px;border-radius:calc(var(--c-md,8.5px) - 3px)}
+  .gallery:not(.closed) .grounds button[aria-checked=true]{box-shadow:none;outline-color:white!important}
+  .gallery:not(.closed) .tools .fold{width:32px;height:32px}
+  .stage.compact {height:179px;background:var(--bg-canvas)}
+  .stage.small:not(.closed) .body{box-shadow:0 9px 16px -17px #0007}
+  .stage.compact.voiceDetail:not(.closed) {height:217px}
   .stage.closed {height:58px}
-  .body {pointer-events:auto;padding:14px 0 0;background:linear-gradient(var(--bg-canvas) calc(100% - 12px),transparent)}
-  .screen {position:relative;overflow:hidden;border-radius:12px;background-size:cover;background-position:50% 60%;
-    box-shadow:inset 0 0 0 1px rgb(255 255 255 / .1),0 18px 30px -22px #000;transition:height 300ms var(--ease-out)}
+  .body {pointer-events:auto;padding:5px 0 0;background:var(--bg-canvas)}
+  .screen {position:relative;overflow:hidden;border-radius:18px;background-size:cover;background-position:50% 60%;
+    box-shadow:inset 0 0 0 1px rgb(255 255 255 / .1),0 9px 18px -13px #0007;transition:height var(--tempo) var(--ease-out)}
   .screen::after {content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .12);pointer-events:none}
+  .sky {position:absolute;inset:0;animation:light-change var(--tempo) var(--ease-out)}
+  @keyframes light-change {from {opacity:.48;transform:scale(1.016)}}
   .Dark {background-image:radial-gradient(90% 120% at 78% 108%,#3a2d78 0,transparent 58%),radial-gradient(70% 110% at 12% -12%,#1d3b5c 0,transparent 62%),linear-gradient(160deg,#10111c,#07070c)}
   .Bright {background-image:radial-gradient(80% 120% at 20% 110%,#ffd9b8 0,transparent 60%),radial-gradient(70% 110% at 88% -10%,#bfe0ff 0,transparent 64%),linear-gradient(160deg,#f6f3ee,#e9eef6)}
   .Busy {background-image:linear-gradient(135deg,#19324d,#4a2a59 46%,#7a3b33)}
@@ -132,21 +171,24 @@
   .mid.away {transform:translateY(16px) scale(calc(var(--k) * .94))}
 
   .tools {display:flex;align-items:center;gap:10px;padding:10px 0 14px}
+  .tools [data-moods] {min-width:0}
+  .tools [data-moods] :global(.seg) {display:flex}
+  .tools :global(.seg) {flex-shrink:0}
   .closed .tools {padding-top:0}
-  .grounds {display:flex;gap:5px;margin-left:auto}
-  .grounds button {width:24px;height:24px;border-radius:6px;background-size:cover;background-position:center;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .2)}
+  .grounds {display:flex;flex:none;gap:5px;margin-left:auto}
+  .grounds button {position:relative;overflow:hidden;width:26px;height:23px;border-radius:var(--c-sm,6.5px);background-size:cover;background-position:center;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .2)}
   .grounds button:hover:not(:disabled) {background-color:transparent;transform:scale(1.08)}
   .grounds [aria-checked=true] {box-shadow:inset 0 0 0 1px rgb(0 0 0 / .3),0 0 0 2px var(--bg-canvas),0 0 0 3.5px var(--primary-bg)}
-  .fold {width:28px;height:28px;color:var(--text-2);border:1px solid var(--border)}
+  .fold {width:28px;height:28px;color:var(--text-2);border:1px solid var(--border);border-radius:var(--c-md,8.5px)}
   @media(max-width:1180px){
-    .tools {gap:8px;flex-wrap:wrap}
+    .tools {gap:7px;flex-wrap:wrap}
     .tools :global(.seg button[role=radio]) {padding-inline:5px}
     .grounds button {width:21px;height:21px}
   }
   @media(max-width:1024px){
-    .stage {height:346px}
-    .stage.compact {height:242px}
-    .stage.closed {height:98px}
-    .tools [data-moods] {order:1;width:100%}
+    .stage.overview:not(.gallery,.closed) {height:319px}
+    .stage.overview.closed:not(.gallery) {height:98px}
+    .overview .tools [data-moods] {order:1;width:100%}
+    .gallery:not(.closed) .tools :global(.seg button[role=radio]) {padding-inline:4px}
   }
 </style>

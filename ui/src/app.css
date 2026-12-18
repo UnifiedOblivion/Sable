@@ -13,15 +13,15 @@ button:focus-visible,input:focus-visible,[role=option]:focus-visible {outline:2p
 ::-webkit-scrollbar-thumb:hover {background:#ffffff54}
 ::-webkit-search-cancel-button {display:none}
 .window {position:relative;display:grid;height:100vh;grid-template:52px 1fr / 216px minmax(0,1fr);--wash:color-mix(in srgb,var(--live) 12%,transparent)}
-header,.brand,.filter,.range,.row,.caption,.roots label,h2,nav button,nav p,#finds li {display:flex;align-items:center}
+header,.brand,.filter,.range,.row,.caption,.roots label,h2,nav button,#finds li {display:flex;align-items:center}
 
 /* Lit wells: one material for every glyph tile. A solid dark tile tinted from the top down to
    a deep foot, light pooled behind the glyph, a crisp top edge, a hairline rim, a dark lip. */
-.well {--w:118 118 130;flex:none;display:grid;place-items:center;width:26px;height:26px;border-radius:7px;color:#dcdce2;font:650 12px var(--face-ui);
+:where(span).well {--w:118 118 130;flex:none;display:grid;place-items:center;width:26px;height:26px;border-radius:7px;color:#dcdce2;font:650 12px var(--face-ui);
   background:radial-gradient(62% 58% at 50% 52%,rgb(var(--w) / .2),transparent 74%),linear-gradient(180deg,rgb(var(--w) / .3),rgb(18 18 22 / .9)),#0c0c0f;
   box-shadow:inset 0 1px 0 rgb(255 255 255 / .26),inset 0 0 0 1px rgb(var(--w) / .2),inset 0 -1px 0 rgb(0 0 0 / .5),0 1px 1.5px rgb(0 0 0 / .6),0 7px 16px -8px rgb(0 0 0 / .8);
   transition:color 200ms,background-color 200ms}
-.well svg {filter:drop-shadow(0 0 1.5px rgb(var(--w) / .35))}
+:where(span).well svg {filter:drop-shadow(0 0 1.5px rgb(var(--w) / .35))}
 
 header {grid-column:1/-1;position:relative;z-index:3;border-bottom:1px solid var(--border);justify-content:flex-end;background:linear-gradient(#0b0b0d,var(--bg-canvas))}
 .drag {position:absolute;inset:0}
@@ -43,33 +43,69 @@ input::placeholder {color:var(--text-3)}
 #finds small {margin:0;font-size:11.5px;color:var(--text-3)}
 #finds mark {background:none;color:var(--live-2);font-weight:650}
 #finds .none {color:var(--text-2);padding-left:10px;cursor:default}
-#finds .well {width:22px;height:22px;border-radius:6px}
 
 /* The rail: three groups, one plate that slides to the page on screen. */
 nav {position:relative;border-right:1px solid var(--border);background:var(--bg-rail);padding:8px 12px 0;overflow:hidden}
-nav .plate {position:absolute;left:12px;right:12px;top:0;height:38px;border-radius:var(--r-md);background:linear-gradient(#232328,#1b1b20);box-shadow:inset 0 1px 0 #ffffff21,inset 0 0 0 1px #ffffff0d,0 6px 14px -8px #000;transition:transform var(--tempo) cubic-bezier(.21,.94,.25,1.12)}
+nav .plate {position:absolute;left:12px;right:12px;top:0;height:38px;border-radius:var(--r-md);background:linear-gradient(#232328,#1b1b20);box-shadow:inset 0 1px 0 #ffffff21,inset 0 0 0 1px #ffffff0d,0 6px 14px -8px #000;transition:transform var(--tempo) cubic-bezier(.22,.82,.26,1)}
 nav h3 {margin:16px 8px 6px;font-size:11.5px;font-weight:560;letter-spacing:.01em;color:var(--text-3)}
 nav button {position:relative;width:100%;height:38px;margin:0 0 2px;justify-content:start;padding:0 8px;gap:11px;color:var(--text-2);font-size:13.5px;font-weight:500;border-radius:var(--r-md)}
 nav button:hover:not(:disabled) {background-color:var(--rail-row-hover)}
 nav button:active:not(:disabled) {transform:none}
 nav button.current {color:var(--text)}
 nav button.current:hover {background-color:transparent}
-nav .current .well {--w:var(--live-rgb);color:#fff}
-nav button:hover .well {color:#fff}
 nav em {margin-left:auto;font:600 11px var(--face-mono);font-style:normal;color:var(--live-ink,var(--text-inv));background:var(--live-2);border-radius:5px;padding:1px 6px}
-nav p {position:absolute;left:20px;right:12px;bottom:15px;margin:0;gap:12px;font-size:11.5px;color:var(--text-3);flex-wrap:wrap}
-nav p span {display:flex;align-items:center;gap:4px}
 nav kbd {padding:1px 5px;font-size:10.5px;min-width:0}
 
 main {position:relative;background:var(--ground-light);overflow:auto;scrollbar-gutter:stable;scroll-padding:220px 0 60px}
 .column {width:min(100% - 52px,780px);margin:0 auto}
 article {margin:0 0 44px;animation:enter 300ms var(--ease-out)}
 @keyframes enter {from {opacity:0;transform:translateY(calc(var(--dir)*10px));filter:blur(3px)}}
+/* The host resolves Windows, Full and Reduced. A second media query here
+   would override Full on desktops with system animations turned off. */
 .still *, .still *::before, .still *::after {animation:none!important;transition:none!important}
-h1 {font-size:23px;letter-spacing:-.03em;font-weight:620;line-height:32px;margin:6px 0 16px}
+h1 {font-size:25px;letter-spacing:-.032em;font-weight:610;line-height:32px;margin:6px 0 16px}
 h2 {font-size:14px;letter-spacing:-.012em;line-height:22px;justify-content:space-between;font-weight:560;margin:26px 0 9px}
 h2>span {font-size:12.5px;font-weight:400;color:var(--text-2);letter-spacing:0;padding-left:16px;text-align:right}
 h1+h2 {margin-top:0}
+#s-speech,#s-phrases,#s-voice_models,#s-voice_cleanup_style {
+  :is(input:not([type=range]),select,textarea) {
+    min-width:0;min-height:34px;border-radius:8px;font:inherit;color:var(--text);user-select:text;
+    border:1px solid var(--border-control);box-shadow:var(--recess);background:var(--bg-well);padding:7px 10px;
+    transition:border-color .16s,box-shadow .16s;
+  }
+  select {cursor:pointer;font-size:13px;background-color:var(--bg-raised);box-shadow:var(--bevel-top)}
+  :is(input:not([type=range]),select,textarea):focus-visible {outline:none;border-color:var(--live);box-shadow:0 0 0 3px var(--live-wash)}
+}
+/* Let WebView2 own focus, keyboard navigation and placement above the scroll pane. */
+main select, main .agent-settings select, main :is(#s-speech,#s-voice_cleanup_style) select {
+  color-scheme:dark;cursor:pointer;min-height:34px;max-width:100%;min-width:132px;
+  color:var(--text);background:var(--sheen),var(--bg-raised);border:1px solid var(--border-control);
+  padding:6px 10px 6px 12px;border-radius:9px;font:500 13px/1.45 var(--face-ui);
+  box-shadow:var(--bevel-top),0 1px 2px #0002;transition:border-color .16s,background-color .16s,box-shadow .16s;
+  &:hover {background-color:var(--bg-pressed);border-color:var(--border-strong)}
+  &:focus-visible,&:open {outline:none;border-color:var(--live);box-shadow:0 0 0 3px var(--live-wash)}
+}
+@supports (appearance:base-select) {
+  select,select::picker(select) {appearance:base-select}
+  select {align-items:center;gap:15px;justify-content:space-between}
+  select::picker-icon {content:"";width:7px;height:7px;flex:none;margin:-3px 3px 0 4px;rotate:45deg;
+    border:solid var(--text-2);border-width:0 1.5px 1.5px 0;transition:rotate 170ms}
+  select:open::picker-icon {rotate:225deg;margin-top:3px}
+  select::picker(select) {padding:5px;border-radius:13px;border:1px solid var(--border-strong);
+    background:color-mix(in srgb,var(--bg-menu) 96%,transparent);backdrop-filter:blur(24px);
+    box-shadow:var(--bevel-top),0 16px 44px -6px #000a,0 3px 8px #0004;
+    color:var(--text);min-width:max(174px,anchor-size(width));max-height:min(320px,48vh);margin-block:5px;
+    font:480 13px/1.45 var(--face-ui);scrollbar-width:thin;overscroll-behavior:contain}
+  select:open::picker(select) {animation:picker-in .15s cubic-bezier(.2,.75,.25,1)}
+  select option {padding:7px 12px 7px 8px;border-radius:8px;gap:10px;align-items:center;
+    background:transparent;color:var(--text);min-height:32px;cursor:pointer}
+  select option::checkmark {content:"";width:6px;height:10px;margin:0 5px 3px;border:solid var(--live);
+    border-width:0 1.75px 1.75px 0;rotate:45deg}
+  select option:checked {color:var(--live);background:var(--live-wash);font-weight:560}
+  select option:is(:focus-visible,:hover) {outline:none;background:var(--rail-row-active)}
+  @keyframes picker-in {from{opacity:0;transform:translateY(-3px) scale(.99)}}
+  .still select:open::picker(select) {animation:none}
+}
 section,.card {background:var(--pane);border:1px solid var(--border);border-top-color:var(--border-lit);border-radius:var(--r-lg);overflow:hidden}
 section+section,.cards+section {margin-top:12px}
 .themes {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
@@ -82,7 +118,7 @@ section+section,.cards+section {margin-top:12px}
 section > div:has(> #s-hover_open_delay) {border-block:1px solid var(--border)}
 .window nav .plate {background:linear-gradient(115deg,rgb(var(--live-rgb) / .17),rgb(255 255 255 / .055));box-shadow:inset 0 0 0 1px rgb(var(--live-rgb) / .27)}
 .row {position:relative;justify-content:space-between;min-height:57px;padding:10px 18px;gap:18px;font-size:13.5px;transition:background-color 160ms}
-.row:hover {background-color:rgb(255 255 255 / .022)}
+.row:hover {background-color:rgb(255 255 255 / .03)}
 .row+.row::before,.own+.row::before,.row+.own::before {content:"";position:absolute;inset:0 18px auto;border-top:1px solid var(--border-subtle)}
 .row>span:last-child,small {color:var(--text-2)}
 .row>div:first-child {min-width:0}
@@ -124,8 +160,11 @@ kbd,.add {background:var(--sheen) var(--bg-raised);border:1px solid var(--border
 .slab>span {position:absolute;inset:0;display:flex;align-items:center;gap:6px;padding:0 11px 0 10px;color:var(--ink)}
 .slab img {flex:none}
 .slab b {margin-left:auto;font:500 11px var(--face-mono);letter-spacing:-.02em}
-.scope {display:flex;gap:3px;margin:2px 0 11px}
-.scope i {height:13px;width:6px;background:#ffffff16;border-radius:1.5px}
+/* Keep the preset and its reset button in view when jumping to the slider. */
+#s-max_depth {scroll-margin-top:112px}
+.scope {display:flex;align-items:center;gap:2px;margin:2px 0 11px}
+.scope span {margin-left:auto;padding-left:6px;color:var(--text-2);white-space:nowrap;font-size:12px;font-weight:500;font-variant-numeric:tabular-nums}
+.scope i {height:12px;width:5px;background:var(--border);border-radius:1.5px}
 .scope .lit {background:var(--text-2)}
 [aria-pressed=true] .scope .lit {background:var(--live-2)}
 
@@ -178,4 +217,5 @@ h2>.count {margin:0 auto 0 10px;padding-left:0}
  .range .slider {max-width:32vw}
  .themes {grid-template-columns:repeat(3,minmax(0,1fr))}
  .cards {grid-template-columns:repeat(2,minmax(0,1fr))}
+ #s-search_scope {grid-template-columns:repeat(3,minmax(0,1fr))}
 }

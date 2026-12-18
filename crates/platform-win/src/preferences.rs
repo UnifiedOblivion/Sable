@@ -255,20 +255,112 @@ choices!(MeasurementSystem: Us, Metric);
 choices!(TemperatureUnit: Fahrenheit, Celsius);
 choices!(WeatherSky: ClearDay, ClearNight, PartlyCloudy, Cloudy, Rain, Storm, Snow, Fog);
 choices!(DockShape: Nook,Rectangular,Pill);
+choices!(DockWidgetStyle: Integrated, Separate, Compact, Dial);
+choices!(DockWidgetHover: Detail, Highlight, Off);
+choices!(NotchWeather: Off, Symbol, Temperature);
+choices!(SearchCategory: All, Apps, Files, Actions, Settings, Shelf);
+choices!(SearchLayout: Streamlined, Classic);
+choices!(PreviewLight: Icon, Accent, Neutral, Off);
+choices!(PreviewRows: Tinted, Rules, Plain);
+choices!(HubAction: Search, Dictate, Capture, Ask, Circle, ReadText, Settings, Tray, Agents);
+impl HubAction {
+    pub const DEFAULTS: [Self; 4] = [Self::Search, Self::Dictate, Self::Capture, Self::Ask];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Search => "Search",
+            Self::Dictate => "Dictate",
+            Self::Capture => "Capture",
+            Self::Ask => "Ask",
+            Self::Circle => "Circle",
+            Self::ReadText => "Copy text",
+            Self::Settings => "Settings",
+            Self::Tray => "Tray",
+            Self::Agents => "Agents",
+        }
+    }
+
+    /// Moving an existing shortcut swaps the two positions.
+    pub fn place(self, slots: &mut [Self; 4], at: usize) {
+        if at >= slots.len() {
+            return;
+        }
+        if let Some(from) = slots.iter().position(|&other| other == self) {
+            slots.swap(from, at);
+        } else {
+            slots[at] = self;
+        }
+    }
+}
 choices!(ExitSmoothness: Gentle,Balanced,Crisp,UltraGentle,Custom);
 choices!(VoiceVisual: Aurora,Halftone,StudioBars);
 choices!(SearchScopePreset: Quick,Standard,Deep);
+impl SearchScopePreset {
+    /// Files directly in a selected folder are at level one. Zero is unlimited.
+    pub const fn default_depth(self) -> u8 {
+        match self {
+            Self::Quick => 6,
+            Self::Standard | Self::Deep => 8,
+        }
+    }
+}
+
 choices!(Hue: Violet,Ice,Rose,Amber,Pearl);
 choices!(DockIconSize: Standard,Compact,Large);
 choices!(DockSpacing: Balanced,Tight,Airy);
 choices!(RunningIndicator: LuminousBar,SubtleDot,MinimalLine);
 choices!(NotchStyle: HardwareNotch,FloatingPill,MinimalHairline);
 choices!(HoverTint: Balanced,Whisper,Defined);
-choices!(IconStyle: Native,SquircleGlass,Monochrome);
+choices!(IconStyle: Native,SquircleGlass,Monochrome,Porcelain,Carbon);
 choices!(LaunchBounce: Lively,Subtle,Off);
 choices!(PreviewSize: Standard,Compact,Large);
+choices!(PreviewSwitch: Brief,Instant,Full);
+impl PreviewSwitch {
+    pub fn delay(self, initial_ms: u16) -> f64 {
+        let wait = f64::from(initial_ms) / 1000.;
+        match self {
+            Self::Instant => 0.,
+            Self::Brief => (wait * 0.5).clamp(0.09, 0.18),
+            Self::Full => wait,
+        }
+    }
+}
 choices!(InsertBehavior: Paste,CopyOnly);
-choices!(CleanupStyle: Clean,Raw,Concise,Email,Code);
+choices!(SettingsDensity: Regular, Compact, Spacious);
+choices!(PreviewLayout: Automatic, Expanded, Hidden);
+choices!(SettingsTheme: Dark, Light, System);
+choices!(InterfaceStyle: Sable, Focus);
+choices!(FocusTone: Neutral, Slate, Sand);
+choices!(FocusEdges: Balanced, Soft, Crisp);
+choices!(FocusIcons: Outline, Accent, Color);
+choices!(CornerStyle: Rounded, Subtle, Capsule);
+impl CornerStyle {
+    /// Corner radius of a control `h` tall: a tab, a button, a chip, a
+    /// switch. `Rounded` is a rounded rectangle, `Subtle` is nearly square
+    /// and `Capsule` is the full half-height round.
+    pub fn radius(self, h: f32) -> f32 {
+        match self {
+            Self::Rounded => (h * 0.3).clamp(4., 11.).min(h / 2.),
+            Self::Subtle => (h * 0.17).clamp(2.5, 6.).min(h / 2.),
+            Self::Capsule => h / 2.,
+        }
+    }
+}
+choices!(CleanupStyle: Clean,Raw,Concise,Email,Code,Notes,Formal,Casual);
+impl CleanupStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clean => "Default",
+            Self::Code => "Coding",
+            Self::Email => "Email",
+            Self::Casual => "Casual",
+            Self::Concise => "Concise",
+            Self::Formal => "Formal",
+            Self::Notes => "Notes",
+            Self::Raw => "Raw",
+        }
+    }
+}
 choices!(VoiceMode: Cloud, Local);
 choices!(LocalSttEngine: Whisper, WindowsOffline, LocalServer);
 choices!(LocalWhisperModel: BaseEn, TinyEn, SmallEn, LargeV3Turbo);
@@ -365,6 +457,8 @@ pub enum HoverOpenDelay {
     #[default]
     Natural,
     Instant,
+    Quick,
+    Patient,
     Deliberate,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -372,14 +466,19 @@ pub enum NotchScale {
     #[default]
     Balanced,
     Compact,
+    Small,
+    Large,
+    Wide,
     Expansive,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DefaultNotchTab {
-    #[default]
     Controls,
     Shelf,
     Agents,
+    Tray,
+    #[default]
+    Hub,
     RememberLast,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -387,6 +486,10 @@ pub enum AnimationSpeed {
     #[default]
     Balanced,
     Snappy,
+    Swift,
+    Brisk,
+    Gentle,
+    Relaxed,
     Fluid,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -499,6 +602,8 @@ impl NotchTrigger {
     pub fn hover_delay(self, delay: HoverOpenDelay) -> Option<f64> {
         (self == Self::HoverAndClick).then_some(match delay {
             HoverOpenDelay::Instant => 0.06,
+            HoverOpenDelay::Quick => 0.13,
+            HoverOpenDelay::Patient => 0.7,
             HoverOpenDelay::Natural => 0.22,
             HoverOpenDelay::Deliberate => 0.42,
         })
@@ -510,6 +615,9 @@ impl NotchScale {
             Self::Compact => 0.9,
             Self::Balanced => 1.,
             Self::Expansive => 1.12,
+            Self::Small => 0.82,
+            Self::Large => 1.24,
+            Self::Wide => 1.36,
         }
     }
 }
@@ -519,6 +627,8 @@ impl DefaultNotchTab {
             Self::Controls => 2,
             Self::Shelf => 1,
             Self::Agents => 3,
+            Self::Tray => 4,
+            Self::Hub => 0,
             Self::RememberLast => last,
         }
     }
@@ -527,6 +637,10 @@ impl AnimationSpeed {
     pub fn factor(self) -> f32 {
         match self {
             Self::Snappy => 1.4,
+            Self::Swift => 1.7,
+            Self::Brisk => 1.18,
+            Self::Gentle => 0.86,
+            Self::Relaxed => 0.58,
             Self::Balanced => 1.,
             Self::Fluid => 0.72,
         }
@@ -605,13 +719,15 @@ impl Material {
             specular,
         };
         match self {
-            // The tone of Vellum's notch. Reads as a cut-out of the screen.
-            Self::PitchObsidian => solid(0x0a0a0c, 0x050506, (0.16, 0.05)),
-            Self::PureObsidian => solid(0x17171c, 0x09090d, (0.24, 0.08)),
-            Self::Graphite => solid(0x2b2d36, 0x15161b, (0.28, 0.10)),
-            Self::LiquidGlass => glass(0x1a1a26, (0.62, 0.10), 0.08, (0.8, 0.22), 0.22, false),
-            Self::LightLiquidGlass => glass(0xf8f8fc, (0.68, 0.55), 0.55, (1., 0.6), 0.5, true),
-            Self::DarkLiquidGlass => glass(0x050508, (0.80, 0.58), 0.58, (0.5, 0.12), 0.10, false),
+            // Neutral steps. Pitch meets the black edge of the display.
+            Self::PitchObsidian => solid(0x030303, 0x000000, (0.16, 0.05)),
+            Self::PureObsidian => solid(0x101010, 0x040404, (0.22, 0.08)),
+            Self::Graphite => solid(0x202020, 0x101010, (0.25, 0.10)),
+            // The rim and specular are quiet on purpose: one fine highlight
+            // along the upper edge, as on a machined sheet, not a plastic bead.
+            Self::LiquidGlass => glass(0x0a0a0a, (0.66, 0.16), 0.10, (0.58, 0.18), 0.12, false),
+            Self::LightLiquidGlass => glass(0xf8f8fc, (0.68, 0.55), 0.55, (0.94, 0.5), 0.34, true),
+            Self::DarkLiquidGlass => glass(0x000000, (0.87, 0.70), 0.62, (0.40, 0.12), 0.06, false),
         }
     }
     pub fn is_glass(self) -> bool {
@@ -650,9 +766,9 @@ impl Material {
     /// The surface the accent is measured against as text.
     pub fn accent_surface(self) -> u32 {
         match self {
-            Self::PitchObsidian => 0x050506,
-            Self::PureObsidian | Self::LiquidGlass | Self::DarkLiquidGlass => 0x0f0f12,
-            Self::Graphite => 0x15161b,
+            Self::PitchObsidian => 0x000000,
+            Self::PureObsidian | Self::LiquidGlass | Self::DarkLiquidGlass => 0x0a0a0a,
+            Self::Graphite => 0x101010,
             Self::LightLiquidGlass => 0xeeeef3,
         }
     }
@@ -756,6 +872,13 @@ pub struct Look {
     pub glass_intensity: f32,
     pub border_sheen: f32,
     pub frost: f32,
+    /// How much of the accent the sheet carries. Zero is neutral.
+    pub accent_tint: f32,
+    /// Colour of what shows through a glass: muted at zero, as it is at a
+    /// third, vivid at one.
+    pub vibrancy: f32,
+    /// Depth of the shadow the surface casts. Zero casts none.
+    pub shadow_depth: f32,
 }
 impl Default for Look {
     fn default() -> Self {
@@ -765,19 +888,47 @@ impl Default for Look {
             glass_intensity: 0.62,
             border_sheen: 0.45,
             frost: 0.3,
+            accent_tint: 0.,
+            vibrancy: 0.6,
+            shadow_depth: 0.5,
         }
     }
 }
 impl Look {
     fn clamped(mut self) -> Self {
-        for v in [
-            &mut self.glass_intensity,
-            &mut self.border_sheen,
-            &mut self.frost,
+        let d = Self::default();
+        for (v, or) in [
+            (&mut self.glass_intensity, 0.5),
+            (&mut self.border_sheen, 0.5),
+            (&mut self.frost, 0.5),
+            (&mut self.accent_tint, d.accent_tint),
+            (&mut self.vibrancy, d.vibrancy),
+            (&mut self.shadow_depth, d.shadow_depth),
         ] {
-            *v = if v.is_finite() { v.clamp(0., 1.) } else { 0.5 }
+            *v = if v.is_finite() { v.clamp(0., 1.) } else { or }
         }
         self
+    }
+    /// Saturation the compositor gives the desktop behind a glass. One
+    /// leaves its colours as they are.
+    pub fn saturation(self) -> f32 {
+        let v = self.vibrancy.clamp(0., 1.);
+        // Dark glass suppresses wallpaper color at everyday levels. Retain
+        // full saturation at the top of the slider. Mirror in shell.ts.
+        match self.material {
+            Material::LiquidGlass | Material::DarkLiquidGlass => 2. * v * v,
+            Material::LightLiquidGlass => 0.5 + 1.5 * v,
+            _ => 1.,
+        }
+    }
+    /// Blur added to the compositor's own, in pixels. Frost up to the
+    /// default adds none.
+    pub fn extra_blur(self) -> f32 {
+        ((self.frost.clamp(0., 1.) - 0.3) / 0.7).max(0.) * 26.
+    }
+    /// Strength of the cast shadow. One at the default depth.
+    pub fn shadow(self) -> f32 {
+        self.shadow_depth.clamp(0., 1.) * 2.
     }
     /// Multiplier for rim light. One at the default sheen.
     pub fn sheen(self) -> f32 {
@@ -819,14 +970,241 @@ impl Default for Looks {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DockVisibility {
+    Always,
+    #[default]
+    Smart,
+    Edge,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum NotchVisibility {
+    #[default]
+    Always,
+    Edge,
+    Activity,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum CuePalette {
+    #[default]
+    Soft,
+    Glass,
+    Wood,
+    Pulse,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DictationGesture {
+    #[default]
+    DoubleTap,
+    SingleTap,
+    Hold,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SpeechProvider {
+    #[default]
+    Windows,
+    ElevenLabs,
+    OpenRouter,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum HoverCurve {
+    /// Move shared boundaries along a sine curve about the pointer.
+    #[default]
+    Dock,
+    Linear,
+    Smooth,
+    Steep,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Phrase {
+    pub spoken: String,
+    pub written: String,
+}
+
+/// Factory entries are copied on first use. A saved empty list stays empty.
+pub fn built_in_words() -> Vec<Phrase> {
+    const WORDS: &[(&str, &str)] = include!("vocabulary.rs");
+    WORDS
+        .iter()
+        .map(|&(s, w)| Phrase {
+            spoken: s.into(),
+            written: w.into(),
+        })
+        .collect()
+}
+
+#[test]
+fn coding_hosts_use_exact_process_names_and_respect_exceptions() {
+    let mut p = Preferences::default();
+    for exe in [
+        r"C:\Apps\T3 Code (Nightly).exe",
+        "T3 Code.exe",
+        "codex.exe",
+        "ChatGPT.exe",
+        "claude.exe",
+        "Claude Code.exe",
+        "OpenCode.exe",
+        "kiro-cli.exe",
+        "Cursor.exe",
+        "cursor-agent.exe",
+        "Orca.exe",
+        "WindowsTerminal.exe",
+        "Code - Insiders.exe",
+        "Windsurf.exe",
+        "Antigravity.exe",
+    ] {
+        assert_eq!(p.writing_style(exe), CleanupStyle::Code, "{exe}");
+    }
+    assert_eq!(p.writing_style("chatgpt-notes.exe"), p.voice_cleanup_style);
+    p.default_style_apps.push("chatgpt".into());
+    assert_eq!(p.writing_style("ChatGPT.exe"), p.voice_cleanup_style);
+    p.automatic_styles = false;
+    assert_eq!(p.writing_style("claude.exe"), p.voice_cleanup_style);
+}
+
+#[test]
+fn factory_words_and_automatic_styles_upgrade_without_replacing_overrides() {
+    let p = Preferences::restore(
+        &serde_json::to_vec(&serde_json::json!({"built_in_words":old_words()})).unwrap(),
+    );
+    assert!(p.built_in_words.len() > 450);
+    assert_eq!(p.writing_style("Code.exe"), CleanupStyle::Code);
+    assert_eq!(p.writing_style("Slack.exe"), CleanupStyle::Concise);
+    assert_eq!(p.writing_style("Unknown.exe"), p.voice_cleanup_style);
+    let mut old = old_words();
+    old.remove(1);
+    let custom=Preferences::restore(&serde_json::to_vec(&serde_json::json!({"built_in_words":old,"default_style_apps":["slack"],"app_writing_styles":[{"app":"code","style":"Email"}]})).unwrap());
+    assert_eq!(custom.built_in_words, old);
+    assert_eq!(
+        custom.writing_style("slack.exe"),
+        custom.voice_cleanup_style
+    );
+    assert_eq!(custom.writing_style("code"), CleanupStyle::Email);
+}
+
+fn old_words() -> Vec<Phrase> {
+    [
+        ("11 labs", "ElevenLabs"),
+        ("eleven labs", "ElevenLabs"),
+        ("11labs", "ElevenLabs"),
+        ("elevenlabs", "ElevenLabs"),
+        ("open router", "OpenRouter"),
+        ("openrouter", "OpenRouter"),
+        ("deep gram", "Deepgram"),
+        ("open ai", "OpenAI"),
+        ("chat gpt", "ChatGPT"),
+        ("chat g p t", "ChatGPT"),
+        ("git hub", "GitHub"),
+        ("git lab", "GitLab"),
+        ("mac os", "macOS"),
+        ("vs code", "VS Code"),
+        ("t 3 code", "T3 Code"),
+        ("t three code", "T3 Code"),
+        ("type script", "TypeScript"),
+        ("java script", "JavaScript"),
+        ("node js", "Node.js"),
+        ("notch nook", "NotchNook"),
+        ("wispr flow", "Wispr Flow"),
+        ("super whisper", "Superwhisper"),
+    ]
+    .into_iter()
+    .map(|(spoken, written)| Phrase {
+        spoken: spoken.into(),
+        written: written.into(),
+    })
+    .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AppWritingStyle {
+    pub app: String,
+    pub style: CleanupStyle,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Preferences {
+    pub check_updates: bool,
+    pub settings_density: SettingsDensity,
+    pub preview_layout: PreviewLayout,
+    pub settings_theme: SettingsTheme,
+    pub interface_style: InterfaceStyle,
+    pub focus_tone: FocusTone,
+    pub focus_edges: FocusEdges,
+    pub focus_icons: FocusIcons,
+    pub focus_desktop: bool,
+    pub settings_icons: bool,
+    /// Use the chosen accent for filled Settings icons. Previously saved outline mode takes priority.
+    pub tint_settings_icons: bool,
+    pub inset_sidebar: bool,
+    pub show_shortcut_hints: bool,
+    pub reduce_transparency: bool,
+    pub follow_windows_motion: bool,
+    pub follow_windows_transparency: bool,
+    /// Thicker glass, firmer edges and brighter secondary text.
+    pub increase_contrast: bool,
+    /// How round tabs, buttons, chips and switches are, on every surface.
+    pub corner_style: CornerStyle,
+    /// Let the accent warm the neutral greys of the Settings window.
+    pub window_tinting: bool,
+    pub dock_visibility: DockVisibility,
+    pub notch_visibility: NotchVisibility,
+    pub notch_width: u16,
+    pub edge_ms: u16,
+    pub edge_band: u8,
+    pub edge_hide_ms: u16,
+    pub notch_response: u16,
+    pub notch_elasticity: u8,
+    pub avatar_tempo: u16,
+    pub hover_close_ms: u16,
+    pub transcript_lines: u8,
+    pub hover_ms: u16,
+    /// Time to close 90% of a horizontal step. Zero locks to the pointer.
+    pub dock_tracking_ms: u16,
+    pub dock_reveal_ms: u16,
+    pub dock_hide_ms: u16,
+    pub hover_lift: u8,
+    pub hover_curve: HoverCurve,
+    pub bounce_count: u8,
+    pub speech_provider: SpeechProvider,
+    pub speech_speed: u16,
+    pub speech_volume: u8,
+    pub windows_voice: String,
+    pub eleven_voice: String,
+    pub eleven_model: String,
+    pub router_voice: String,
+    pub router_speech_model: String,
+    pub sound_volume: u8,
+    pub cue_palette: CuePalette,
+    pub cue_capture: bool,
+    pub cue_success: bool,
+    pub dictation_gesture: DictationGesture,
+    pub follow_focus: bool,
+    pub reply_seconds: u8,
+    pub deepgram_terms: bool,
+    pub smooth_pauses: bool,
+    pub waveform_gain: u16,
+    pub show_word_count: bool,
+    pub voice_cleanup_model: String,
+    pub dictionary: Vec<Phrase>,
+    pub built_in_words: Vec<Phrase>,
+    pub app_writing_styles: Vec<AppWritingStyle>,
+    pub automatic_styles: bool,
+    pub style_instructions: std::collections::BTreeMap<String, String>,
+    pub default_style_apps: Vec<String>,
+    pub circle_while_dictating: bool,
+    pub indicator_intensity: u8,
+    pub desktop_actions: bool,
+    pub review_edits: bool,
+    pub snippets: Vec<Phrase>,
     /// The shared look: material and the three surface sliders.
     pub material: Material,
     pub glass_intensity: f32,
     pub border_sheen: f32,
     pub frost: f32,
+    pub accent_tint: f32,
+    pub vibrancy: f32,
+    pub shadow_depth: f32,
     /// Let each surface depart from the shared look.
     pub surface_overrides: bool,
     pub looks: Looks,
@@ -861,12 +1239,29 @@ pub struct Preferences {
     pub notch_scale: NotchScale,
     #[serde(default)]
     pub default_expanded_tab: DefaultNotchTab,
+    pub hub_shortcuts: [HubAction; 4],
+    pub hub_prefer_shortcuts: bool,
     #[serde(default = "enabled")]
     pub icon_micro_animations: bool,
     #[serde(default)]
     pub animation_speed: AnimationSpeed,
     #[serde(default)]
     pub launcher_density: LauncherDensity,
+    pub search_category: SearchCategory,
+    pub search_layout: SearchLayout,
+    pub search_type_labels: bool,
+    pub search_file_details: bool,
+    pub preview_width: u16,
+    pub preview_icon_size: u8,
+    pub preview_light: PreviewLight,
+    pub preview_intensity: u8,
+    pub preview_rows: PreviewRows,
+    pub preview_paths: bool,
+    pub preview_pictures: bool,
+    pub keep_answers: bool,
+    pub answer_text_size: u8,
+    pub answer_excerpts: bool,
+    pub search_filters: bool,
     pub reduced_motion: bool,
     pub dock_shape: DockShape,
     pub bottom_offset: f32,
@@ -892,6 +1287,14 @@ pub struct Preferences {
     pub icon_style: IconStyle,
     pub running_indicator: RunningIndicator,
     pub show_clock: bool,
+    pub dock_details: bool,
+    pub dock_widget_style: DockWidgetStyle,
+    pub dock_widget_hover: DockWidgetHover,
+    pub dock_widget_delay_ms: u16,
+    pub notch_clock: bool,
+    pub notch_date: bool,
+    pub notch_weather: NotchWeather,
+    pub notch_timer: bool,
     #[serde(default)]
     pub dock_suite: DockSuiteIcons,
     #[serde(default = "enabled")]
@@ -911,6 +1314,8 @@ pub struct Preferences {
     pub launch_bounce: LaunchBounce,
     pub window_previews: bool,
     pub preview_delay_ms: u16,
+    pub preview_switch: PreviewSwitch,
+    pub preview_private: bool,
     pub preview_size: PreviewSize,
     pub notch_style: NotchStyle,
     pub hover_tint: HoverTint,
@@ -927,6 +1332,8 @@ pub struct Preferences {
     pub voice_stt_model: String,
     /// OpenRouter model slug used for Voice Ask & Web Search.
     pub voice_ask_model: String,
+    /// Independent, image-capable model for an explicitly selected area.
+    pub voice_vision_model: String,
     /// Include OpenRouter web search plugin when using Voice Ask.
     pub voice_web_search: bool,
     /// Speak assistant replies aloud via Windows SpeechSynthesizer.
@@ -964,18 +1371,92 @@ pub struct Preferences {
     /// Global keyboard shortcuts (9 actions, canonical strings).
     pub hotkeys: HotkeyPrefs,
 }
+pub const DEFAULT_STT_MODEL: &str = "microsoft/mai-transcribe-2.5";
+pub const DEFAULT_ASK_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
+
 impl Default for Preferences {
     fn default() -> Self {
         let shared = Look::default();
         Self {
             material: shared.material,
+            check_updates: true,
+            settings_density: SettingsDensity::Regular,
+            preview_layout: PreviewLayout::Automatic,
+            settings_theme: SettingsTheme::Dark,
+            interface_style: InterfaceStyle::Sable,
+            focus_tone: FocusTone::Neutral,
+            focus_edges: FocusEdges::Balanced,
+            focus_icons: FocusIcons::Outline,
+            focus_desktop: true,
+            settings_icons: true,
+            tint_settings_icons: false,
+            inset_sidebar: false,
+            show_shortcut_hints: true,
+            reduce_transparency: false,
+            follow_windows_motion: true,
+            follow_windows_transparency: true,
+            increase_contrast: false,
+            corner_style: CornerStyle::Rounded,
+            window_tinting: false,
             glass_intensity: shared.glass_intensity,
             border_sheen: shared.border_sheen,
             frost: shared.frost,
+            accent_tint: shared.accent_tint,
+            vibrancy: shared.vibrancy,
+            shadow_depth: shared.shadow_depth,
             surface_overrides: true,
             looks: Looks::default(),
             accent: Accent::default(),
             fades: true,
+            dock_visibility: DockVisibility::Smart,
+            notch_visibility: NotchVisibility::Always,
+            notch_width: 164,
+            edge_ms: 230,
+            edge_band: 4,
+            edge_hide_ms: 190,
+            notch_response: 100,
+            notch_elasticity: 45,
+            avatar_tempo: 110,
+            hover_close_ms: 360,
+            transcript_lines: 4,
+            hover_ms: 140,
+            dock_tracking_ms: 0,
+            dock_reveal_ms: 220,
+            dock_hide_ms: 190,
+            hover_lift: 0,
+            hover_curve: HoverCurve::Dock,
+            bounce_count: 2,
+            speech_provider: SpeechProvider::Windows,
+            speech_speed: 100,
+            speech_volume: 65,
+            windows_voice: String::new(),
+            eleven_voice: "SAz9YHcvj6GT2YYXdXww".into(),
+            eleven_model: "eleven_flash_v2_5".into(),
+            router_voice: "sarah".into(),
+            router_speech_model: "elevenlabs/eleven-v4-turbo".into(),
+            sound_volume: 22,
+            cue_palette: CuePalette::Soft,
+            cue_capture: true,
+            cue_success: true,
+            dictation_gesture: DictationGesture::DoubleTap,
+            follow_focus: true,
+            reply_seconds: 18,
+            deepgram_terms: false,
+            smooth_pauses: true,
+            waveform_gain: 115,
+            show_word_count: true,
+            voice_cleanup_model: String::new(),
+            dictionary: vec![],
+            built_in_words: built_in_words(),
+            app_writing_styles: Vec::new(),
+            automatic_styles: true,
+            style_instructions: Default::default(),
+            default_style_apps: vec![],
+            circle_while_dictating: true,
+            indicator_intensity: 100,
+            desktop_actions: true,
+            review_edits: true,
+            snippets: vec![],
             notch_peek: true,
             now_playing_side_ears: true,
             monitor_agents: true,
@@ -991,23 +1472,40 @@ impl Default for Preferences {
             hover_open_delay: HoverOpenDelay::default(),
             notch_scale: NotchScale::default(),
             default_expanded_tab: DefaultNotchTab::default(),
+            hub_shortcuts: HubAction::DEFAULTS,
+            hub_prefer_shortcuts: false,
             icon_micro_animations: true,
             animation_speed: AnimationSpeed::default(),
             launcher_density: LauncherDensity::default(),
+            search_category: SearchCategory::All,
+            search_layout: SearchLayout::Streamlined,
+            search_type_labels: true,
+            search_file_details: true,
+            preview_width: 390,
+            preview_icon_size: 72,
+            preview_light: PreviewLight::Icon,
+            preview_intensity: 32,
+            preview_rows: PreviewRows::Tinted,
+            preview_paths: true,
+            preview_pictures: true,
+            keep_answers: true,
+            answer_text_size: 14,
+            answer_excerpts: true,
+            search_filters: true,
             reduced_motion: false,
             dock_shape: DockShape::default(),
             bottom_offset: 4.,
             screen_edge: true,
-            magnification: 0.55,
+            magnification: 0.68,
             hover_reach: 2,
-            exit_smoothness: ExitSmoothness::default(),
+            exit_smoothness: ExitSmoothness::Crisp,
             return_ms: 300,
             voice_visual: VoiceVisual::default(),
             animate_avatar: true,
             show_suggested: true,
             show_recent: true,
-            search_scope: SearchScopePreset::Quick,
-            max_depth: 2,
+            search_scope: SearchScopePreset::default(),
+            max_depth: SearchScopePreset::default().default_depth(),
             search_roots: vec![],
             everything: false,
             excluded_dirs: [
@@ -1027,6 +1525,14 @@ impl Default for Preferences {
             icon_style: IconStyle::default(),
             running_indicator: RunningIndicator::default(),
             show_clock: true,
+            dock_details: true,
+            dock_widget_style: DockWidgetStyle::Integrated,
+            dock_widget_hover: DockWidgetHover::Detail,
+            dock_widget_delay_ms: 240,
+            notch_clock: false,
+            notch_date: false,
+            notch_weather: NotchWeather::Off,
+            notch_timer: true,
             dock_suite: DockSuiteIcons::default(),
             show_open_apps: true,
             clock_format: ClockFormat::Hour12,
@@ -1037,7 +1543,9 @@ impl Default for Preferences {
             weather_location: String::new(),
             launch_bounce: LaunchBounce::default(),
             window_previews: true,
-            preview_delay_ms: 320,
+            preview_delay_ms: 480,
+            preview_switch: PreviewSwitch::default(),
+            preview_private: false,
             preview_size: PreviewSize::default(),
             notch_style: NotchStyle::default(),
             hover_tint: HoverTint::default(),
@@ -1046,8 +1554,9 @@ impl Default for Preferences {
             notch_screens: Screens::Primary,
             search_screen: Screens::Active,
             hide_on_fullscreen: true,
-            voice_stt_model: "cohere/transcribe-2".into(),
-            voice_ask_model: "deepseek/deepseek-v4.1-flash".into(),
+            voice_stt_model: DEFAULT_STT_MODEL.into(),
+            voice_ask_model: DEFAULT_ASK_MODEL.into(),
+            voice_vision_model: DEFAULT_ASK_MODEL.into(),
             voice_web_search: false,
             voice_speak_replies: true,
             voice_insert_mode: InsertBehavior::Paste,
@@ -1076,6 +1585,24 @@ fn migrate(state: &mut serde_json::Value) {
     let Some(map) = state.as_object_mut() else {
         return;
     };
+    // Existing installations used one pair of durations for both edges.
+    for (key, previous) in [
+        ("dock_reveal_ms", "edge_ms"),
+        ("dock_hide_ms", "edge_hide_ms"),
+    ] {
+        if let Some(old) = map.get(previous).cloned() {
+            map.entry(key).or_insert(old);
+        }
+    }
+    // Only upgrade an untouched factory list. Explicit removals and edits survive.
+    if map
+        .get("built_in_words")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.len() == 22)
+        && map["built_in_words"] == json!(old_words())
+    {
+        map.remove("built_in_words");
+    }
     // The accent was one of five named swatches.
     if !map.contains_key("accent") {
         if let Some(Ok(hue)) = map
@@ -1126,10 +1653,96 @@ fn migrate(state: &mut serde_json::Value) {
     }
 }
 impl Preferences {
+    pub fn effective_motion_reduction(&self, system: bool) -> bool {
+        self.reduced_motion || (self.follow_windows_motion && system)
+    }
+    pub fn effective_transparency_reduction(&self, system: bool) -> bool {
+        self.reduce_transparency || (self.follow_windows_transparency && system)
+    }
+    /// One reset patch for both the native export and Settings. Keep the
+    /// user's visibility, screen, material, pins and top-edge timings.
+    pub fn dock_motion_defaults() -> serde_json::Value {
+        let p = Self::default();
+        serde_json::json!({
+            "dock_icon_size":p.dock_icon_size,"dock_spacing":p.dock_spacing,
+            "magnification":p.magnification,"hover_lift":p.hover_lift,
+            "hover_curve":p.hover_curve,"hover_reach":p.hover_reach,
+            "hover_ms":p.hover_ms,"dock_tracking_ms":p.dock_tracking_ms,
+            "exit_smoothness":p.exit_smoothness,"return_ms":p.return_ms,
+            "dock_reveal_ms":p.dock_reveal_ms,"dock_hide_ms":p.dock_hide_ms,
+            "launch_bounce":p.launch_bounce,"bounce_count":p.bounce_count,
+            "preview_switch":p.preview_switch,"preview_delay_ms":p.preview_delay_ms
+        })
+    }
+
+    /// Match the executable, never a document title, URL or substring.
+    pub fn suggested_style(stem: &str) -> Option<CleanupStyle> {
+        use CleanupStyle::*;
+        Some(match stem {
+            "code" | "code - insiders" | "cursor" | "windsurf" | "devenv" | "idea64"
+            | "rustrover64" | "pycharm64" | "webstorm64" | "zed" | "sublime_text" | "notepad++"
+            | "t3 code" | "t3code" | "t3-code" | "t3 code (nightly)" | "t3 code nightly"
+            | "t3code-nightly" | "codex" | "codex cli" | "chatgpt" | "claude" | "claude code"
+            | "claude-code" | "opencode" | "opencode desktop" | "opencode-cli" | "antigravity"
+            | "kiro" | "kiro-cli" | "cursor-agent" | "cursor nightly" | "cursor - insiders"
+            | "orca" | "t3" | "vscodium" | "codium" | "rider64" | "goland64" | "clion64"
+            | "phpstorm64" | "datagrip64" | "wezterm" | "wt" | "alacritty" | "windowsterminal"
+            | "powershell" | "pwsh" | "wezterm-gui" | "warp" | "androidstudio" | "studio64" => Code,
+            "outlook" | "olk" | "thunderbird" | "hxoutlook" | "mailspring" | "mailbird" => Email,
+            "teams" | "ms-teams" | "slack" | "zoom" | "mattermost" => Concise,
+            "winword" | "powerpnt" | "soffice.bin" => Formal,
+            "discord" | "discordcanary" | "whatsapp" | "telegram" | "signal" | "messenger" => {
+                Casual
+            }
+            "obsidian" | "onenote" | "notion" | "logseq" | "evernote" | "onenoteim" => Notes,
+            _ => return None,
+        })
+    }
+    pub fn instructions(&self, style: CleanupStyle) -> &str {
+        self.style_instructions
+            .get(style.label())
+            .map_or("", |s| s.trim())
+    }
+    pub fn writing_style(&self, process: &str) -> CleanupStyle {
+        let exe = process
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        let stem = exe.strip_suffix(".exe").unwrap_or(&exe);
+        self.app_writing_styles
+            .iter()
+            .find(|r| r.app == stem)
+            .map(|r| r.style)
+            .or_else(|| {
+                if self.automatic_styles && !self.default_style_apps.iter().any(|a| a == stem) {
+                    Self::suggested_style(stem)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(self.voice_cleanup_style)
+    }
+
     pub fn restore(bytes: &[u8]) -> Self {
         let mut state: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
         migrate(&mut state);
+        let has_depth = state.get("max_depth").is_some();
         let mut p: Self = serde_json::from_value(state).unwrap_or_default();
+        // Older profiles may only contain the scope. Preserve explicit limits, including zero.
+        if !has_depth {
+            p.max_depth = p.search_scope.default_depth();
+        }
+        for i in 0..p.hub_shortcuts.len() {
+            if p.hub_shortcuts[..i].contains(&p.hub_shortcuts[i]) {
+                if let Some(&spare) = HubAction::DEFAULTS
+                    .iter()
+                    .find(|a| !p.hub_shortcuts.contains(a))
+                {
+                    p.hub_shortcuts[i] = spare;
+                }
+            }
+        }
         let mut ids = std::collections::HashSet::new();
         p.connectors
             .retain(|c| c.valid() && ids.insert(c.id.clone()));
@@ -1138,6 +1751,9 @@ impl Preferences {
         p.glass_intensity = unit(p.glass_intensity, d.glass_intensity);
         p.border_sheen = unit(p.border_sheen, d.border_sheen);
         p.frost = unit(p.frost, d.frost);
+        p.accent_tint = unit(p.accent_tint, d.accent_tint);
+        p.vibrancy = unit(p.vibrancy, d.vibrancy);
+        p.shadow_depth = unit(p.shadow_depth, d.shadow_depth);
         for look in [
             &mut p.looks.dock,
             &mut p.looks.notch,
@@ -1150,9 +1766,75 @@ impl Preferences {
         p.weather_location = p.weather_location.trim().chars().take(80).collect();
         p.accent = p.accent.normalized();
         p.bottom_offset = p.bottom_offset.clamp(0., 24.);
-        p.magnification = p.magnification.clamp(0., 0.65);
-        p.hover_reach = p.hover_reach.clamp(1, 3);
+        p.magnification = p.magnification.clamp(0., 0.8);
+        p.hover_reach = p.hover_reach.min(4);
         p.return_ms = p.return_ms.clamp(120, 900);
+        p.notch_width = p.notch_width.clamp(92, 340);
+        p.hover_ms = p.hover_ms.clamp(70, 500);
+        p.dock_tracking_ms = p.dock_tracking_ms.min(100);
+        p.dock_reveal_ms = p.dock_reveal_ms.clamp(90, 550);
+        p.dock_hide_ms = p.dock_hide_ms.clamp(80, 680);
+        p.hover_lift = p.hover_lift.min(85);
+        p.indicator_intensity = p.indicator_intensity.clamp(10, 160);
+        p.preview_width = p.preview_width.clamp(360, 490);
+        p.preview_icon_size = p.preview_icon_size.clamp(48, 88);
+        p.preview_intensity = p.preview_intensity.min(100);
+        p.answer_text_size = p.answer_text_size.clamp(13, 18);
+        p.default_style_apps
+            .retain(|s| !s.is_empty() && s.len() <= 96);
+        p.default_style_apps.truncate(256);
+        p.style_instructions.retain(|name, text| {
+            CleanupStyle::ALL
+                .iter()
+                .any(|s| s.label() == name && *s != CleanupStyle::Raw)
+                && text.chars().count() <= 1200
+                && !text.trim().is_empty()
+        });
+        p.bounce_count = p.bounce_count.clamp(1, 3);
+        p.edge_ms = p.edge_ms.clamp(90, 550);
+        p.edge_band = p.edge_band.clamp(1, 14);
+        p.edge_hide_ms = p.edge_hide_ms.clamp(80, 680);
+        p.notch_response = p.notch_response.clamp(55, 170);
+        p.notch_elasticity = p.notch_elasticity.min(100);
+        p.avatar_tempo = p.avatar_tempo.clamp(55, 170);
+        p.hover_close_ms = p.hover_close_ms.clamp(100, 1500);
+        p.dock_widget_delay_ms = p.dock_widget_delay_ms.min(1200);
+        p.transcript_lines = p.transcript_lines.clamp(2, 4);
+        p.speech_speed = p.speech_speed.clamp(70, 120);
+        p.speech_volume = p.speech_volume.min(100);
+        p.sound_volume = p.sound_volume.min(100);
+        p.reply_seconds = p.reply_seconds.clamp(5, 60);
+        p.waveform_gain = p.waveform_gain.clamp(40, 220);
+        for mut rule in std::mem::take(&mut p.app_writing_styles) {
+            let name = rule.app.trim().to_lowercase();
+            let stem = name.strip_suffix(".exe").unwrap_or(&name).trim();
+            if !stem.is_empty()
+                && stem.len() <= 96
+                && !stem.contains("..")
+                && !stem.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+                && !stem.contains(char::is_control)
+                && !p.app_writing_styles.iter().any(|r| r.app == stem)
+            {
+                rule.app = stem.into();
+                p.app_writing_styles.push(rule);
+                if p.app_writing_styles.len() == 256 {
+                    break;
+                }
+            }
+        }
+        for (list, limit) in [
+            (&mut p.dictionary, 256),
+            (&mut p.snippets, 256),
+            (&mut p.built_in_words, 1024),
+        ] {
+            list.truncate(limit);
+            list.retain(|item| {
+                !item.spoken.trim().is_empty()
+                    && item.spoken.len() <= 120
+                    && !item.written.trim().is_empty()
+                    && item.written.len() <= 4096
+            });
+        }
         p.preview_delay_ms = p.preview_delay_ms.clamp(150, 900);
         p.max_depth = p.max_depth.min(12);
         p.search_roots.retain(|r| crate::files::allowed(r));
@@ -1182,13 +1864,32 @@ impl Preferences {
                 && t.bytes()
                     .all(|b| b.is_ascii_graphic() && !b.is_ascii_whitespace())
         };
+        if !valid_model(&p.voice_cleanup_model) {
+            p.voice_cleanup_model.clear();
+        }
+        let defaults = Self::default();
+        for (value, default) in [
+            (&mut p.router_speech_model, defaults.router_speech_model),
+            (&mut p.router_voice, defaults.router_voice),
+            (&mut p.eleven_model, defaults.eleven_model),
+            (&mut p.eleven_voice, defaults.eleven_voice),
+        ] {
+            if !valid_model(value) {
+                *value = default;
+            }
+        }
         if !valid_model(&p.voice_stt_model) {
-            p.voice_stt_model = "cohere/transcribe-2".into()
+            p.voice_stt_model = DEFAULT_STT_MODEL.into()
         } else {
             p.voice_stt_model = p.voice_stt_model.trim().into()
         }
+        p.voice_vision_model = if valid_model(&p.voice_vision_model) {
+            p.voice_vision_model.trim().into()
+        } else {
+            DEFAULT_ASK_MODEL.into()
+        };
         if !valid_model(&p.voice_ask_model) {
-            p.voice_ask_model = "deepseek/deepseek-v4.1-flash".into()
+            p.voice_ask_model = DEFAULT_ASK_MODEL.into()
         } else {
             p.voice_ask_model = p.voice_ask_model.trim().into()
         }
@@ -1258,6 +1959,9 @@ impl Preferences {
             glass_intensity: self.glass_intensity,
             border_sheen: self.border_sheen,
             frost: self.frost,
+            accent_tint: self.accent_tint,
+            vibrancy: self.vibrancy,
+            shadow_depth: self.shadow_depth,
         }
     }
     /// What a surface is drawn with: its own look when overrides are on and
@@ -1269,14 +1973,57 @@ impl Preferences {
             SurfaceId::Search => self.looks.search,
             SurfaceId::Popups => self.looks.popups,
         };
-        if self.surface_overrides && !own.inherit {
+        let mut look = if self.surface_overrides && !own.inherit {
             Look {
                 inherit: false,
                 ..own.clamped()
             }
         } else {
             self.shared().clamped()
+        };
+        if self.reduce_transparency && look.material.is_glass() {
+            look.material = Material::Graphite;
         }
+        look
+    }
+    pub fn desktop_focus(&self) -> bool {
+        self.interface_style == InterfaceStyle::Focus && self.focus_desktop
+    }
+    /// The desktop and the live previews use the same finish. Focus changes
+    /// only the paint, so switching back restores even per-surface choices.
+    pub fn material_spec(&self, material: Material) -> MaterialSpec {
+        let mut spec = material.spec();
+        if !self.desktop_focus() {
+            return spec;
+        }
+        // Narrow the gap between the two ends of a solid. Keep the black
+        // foot of Pitch at the display edge and leave glass opacity alone.
+        let (top, bottom) = match material {
+            Material::PitchObsidian => (0x030303, 0),
+            Material::PureObsidian => (0x101010, 0x0c0c0c),
+            Material::Graphite => (0x1b1b1b, 0x171717),
+            Material::LightLiquidGlass => (0xf8f8f8, 0xf8f8f8),
+            Material::LiquidGlass => (0x0c0c0c, 0x0c0c0c),
+            Material::DarkLiquidGlass => (0x040404, 0x040404),
+        };
+        let tint = |color| match (self.focus_tone, spec.light) {
+            (_, _) if color == 0 => 0,
+            (FocusTone::Slate, false) => color + 0x000104,
+            (FocusTone::Slate, true) => 0xf3f5fb,
+            (FocusTone::Sand, false) => color + 0x040200,
+            (FocusTone::Sand, true) => 0xfbf7ef,
+            (FocusTone::Neutral, _) => color,
+        };
+        spec.top = tint(top);
+        spec.bottom = tint(bottom);
+        let edge = match self.focus_edges {
+            FocusEdges::Soft => 0.42,
+            FocusEdges::Balanced => 0.68,
+            FocusEdges::Crisp => 1.,
+        };
+        spec.rim = (spec.rim.0 * edge, spec.rim.1 * edge);
+        spec.specular *= 0.5 * edge;
+        spec
     }
     /// Whether any surface is drawn in glass, and so needs the compositor.
     pub fn any_glass(&self) -> bool {
@@ -1306,7 +2053,82 @@ impl Preferences {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn file_depth_defaults_only_apply_when_missing() {
+        let fresh = Preferences::restore(b"{}");
+        assert_eq!(
+            (fresh.search_scope, fresh.max_depth),
+            (SearchScopePreset::Quick, 6)
+        );
+        for scope in SearchScopePreset::ALL {
+            let mut state = serde_json::json!({"search_scope":scope});
+            let restore = |v: &serde_json::Value| {
+                Preferences::restore(&serde_json::to_vec(v).unwrap()).max_depth
+            };
+            assert_eq!(restore(&state), scope.default_depth());
+            for depth in [0u8, 2, 4, 6, 8, 10, 12, 13] {
+                state["max_depth"] = depth.into();
+                assert_eq!(restore(&state), depth.min(12));
+            }
+        }
+    }
+    #[test]
+    fn reducing_transparency_preserves_glass_choices() {
+        let mut p = Preferences {
+            surface_overrides: false,
+            material: Material::LightLiquidGlass,
+            ..Default::default()
+        };
+        assert!(p.any_glass());
+        assert!(p.effective_motion_reduction(true));
+        assert!(p.effective_transparency_reduction(true));
+        p.follow_windows_motion = false;
+        p.follow_windows_transparency = false;
+        assert!(!p.effective_motion_reduction(true));
+        assert!(!p.effective_transparency_reduction(true));
+        p.reduce_transparency = true;
+        assert!(!p.any_glass());
+        let mut restored = Preferences::restore(&serde_json::to_vec(&p).unwrap());
+        assert!(!restored.any_glass());
+        restored.reduce_transparency = false;
+        assert_eq!(
+            restored.look(SurfaceId::Dock).material,
+            Material::LightLiquidGlass
+        );
+    }
+    #[test]
+    fn old_model_choices_survive_the_new_default_and_missing_image_field() {
+        let mut value = serde_json::to_value(Preferences::default()).unwrap();
+        value["voice_stt_model"] = "cohere/transcribe-2".into();
+        value["voice_ask_model"] = "deepseek/deepseek-v4.1-flash".into();
+        value["voice_cleanup_model"] = "other/writer".into();
+        value["router_voice"] = "beth".into();
+        value["router_speech_model"] = "speechify/simba-3.5".into();
+        value.as_object_mut().unwrap().remove("voice_vision_model");
+        value["hotkeys"].as_object_mut().unwrap().remove("circle");
+        let p = Preferences::restore(&serde_json::to_vec(&value).unwrap());
+        assert_eq!(p.voice_stt_model, "cohere/transcribe-2");
+        assert_eq!(p.voice_ask_model, "deepseek/deepseek-v4.1-flash");
+        assert_eq!(p.voice_cleanup_model, "other/writer");
+        assert_eq!(p.router_voice, "beth");
+        assert_eq!(p.router_speech_model, "speechify/simba-3.5");
+        assert_eq!(p.voice_vision_model, DEFAULT_ASK_MODEL);
+        assert_eq!(p.hotkeys.circle, "Ctrl+Shift+1");
+        assert_eq!(Preferences::default().voice_stt_model, DEFAULT_STT_MODEL);
+    }
     use super::*;
+    #[test]
+    fn writing_profiles_and_word_removal_survive_restore() {
+        let defaults = Preferences::restore(b"{}");
+        assert!(!defaults.built_in_words.is_empty() && defaults.review_edits);
+        let p=Preferences::restore(br#"{"voice_cleanup_style":"Email","built_in_words":[],"review_edits":false,"app_writing_styles":[{"app":" Code.EXE ","style":"Code"},{"app":"code","style":"Casual"},{"app":"../x","style":"Raw"},{"app":"discord","style":"Casual"}]}"#);
+        let p = Preferences::restore(&serde_json::to_vec(&p).unwrap());
+        assert_eq!(p.app_writing_styles.len(), 2);
+        assert_eq!(p.writing_style(r"C:\apps\CODE.exe"), CleanupStyle::Code);
+        assert_eq!(p.writing_style("discord.exe"), CleanupStyle::Casual);
+        assert_eq!(p.writing_style("decode.exe"), CleanupStyle::Email);
+        assert!(p.built_in_words.is_empty() && !p.review_edits);
+    }
     use serde_json::json;
     #[test]
     fn roundtrip() {
@@ -1323,9 +2145,18 @@ mod tests {
                     glass_intensity: 1.,
                     border_sheen: 0.,
                     frost: 0.,
+                    accent_tint: 0.35,
+                    vibrancy: 0.1,
+                    shadow_depth: 0.8,
                 },
                 ..Default::default()
             },
+            accent_tint: 0.25,
+            vibrancy: 0.9,
+            shadow_depth: 0.2,
+            increase_contrast: true,
+            corner_style: CornerStyle::Capsule,
+            window_tinting: false,
             accent: Accent {
                 hue: 162.,
                 chroma: 0.1,
@@ -1399,6 +2230,8 @@ mod tests {
             launch_bounce: LaunchBounce::Subtle,
             window_previews: false,
             preview_delay_ms: 500,
+            preview_switch: PreviewSwitch::Full,
+            preview_private: true,
             preview_size: PreviewSize::Large,
             notch_style: NotchStyle::FloatingPill,
             hover_tint: HoverTint::Defined,
@@ -1437,6 +2270,7 @@ mod tests {
                 ask: "RightCtrl".into(),
                 ..HotkeyPrefs::default()
             },
+            ..Default::default()
         };
         let bytes = p.merge(
             br#"{"usage":{},"dock_pins":[],"hue":"Rose","pinned":[true,true,true,true,true,true]}"#,
@@ -1641,6 +2475,11 @@ mod tests {
             (2, 300, IconStyle::Native)
         );
         assert!(old.window_previews && old.show_clock && old.preview_pane);
+        assert_eq!(old.preview_switch, PreviewSwitch::Brief);
+        assert_eq!(old.preview_switch.delay(320), 0.16);
+        assert_eq!(old.preview_switch.delay(900), 0.18);
+        assert_eq!(PreviewSwitch::Full.delay(900), 0.9);
+        assert_eq!(PreviewSwitch::Instant.delay(150), 0.);
         assert!(old.show_open_apps && old.show_weather && old.weather_location.is_empty());
         assert!(!old.dock_suite.any_on());
         assert_eq!(old.clock_format, ClockFormat::Hour12);
@@ -1649,7 +2488,7 @@ mod tests {
         assert_eq!(old.temperature_unit, TemperatureUnit::Fahrenheit);
         assert_eq!(
             (old.preview_delay_ms, old.preview_size),
-            (320, PreviewSize::Standard)
+            (480, PreviewSize::Standard)
         );
         assert_eq!(old.looks, d.looks);
         assert_eq!(old.look(SurfaceId::Notch).material, Material::PitchObsidian);
@@ -1686,9 +2525,9 @@ mod tests {
         assert_eq!((p.glass_intensity, p.border_sheen, p.frost), (1., 0., 1.));
         assert_eq!(
             (p.hover_reach, p.return_ms, p.preview_delay_ms),
-            (3, 120, 900)
+            (4, 120, 900)
         );
-        assert_eq!((p.bottom_offset, p.magnification), (24., 0.65));
+        assert_eq!((p.bottom_offset, p.magnification), (24., 0.8));
         assert_eq!(p.accent.hue, 287.);
         assert_eq!(p.looks.search.frost, 1.);
         assert_eq!(p.looks.search.border_sheen, 0.45);
@@ -1734,6 +2573,7 @@ mod tests {
             glass_intensity: 0.9,
             border_sheen: 0.1,
             frost: 0.6,
+            ..Default::default()
         };
         p.looks.popups.material = Material::DarkLiquidGlass;
         assert_eq!(p.look(Dock), p.looks.dock);
@@ -1784,13 +2624,13 @@ mod tests {
         let top = |m: Material| crate::accent::luminance(m.spec().top);
         assert!(top(Material::PitchObsidian) < top(Material::PureObsidian));
         assert!(top(Material::PureObsidian) < top(Material::Graphite));
-        assert_eq!(Material::PitchObsidian.spec().bottom, 0x050506);
+        assert_eq!(Material::PitchObsidian.spec().bottom, 0x000000);
         // The concept's numbers at the default sliders.
         let d = Look::default();
         for (m, alpha) in [
-            (Material::LiquidGlass, 0.30),
+            (Material::LiquidGlass, 0.35),
             (Material::LightLiquidGlass, 0.60),
-            (Material::DarkLiquidGlass, 0.66),
+            (Material::DarkLiquidGlass, 0.765),
         ] {
             let a = m.tint_alpha(d.glass_intensity, d.frost);
             assert!((a - alpha).abs() < 0.01, "{m:?} {a}")
@@ -1847,5 +2687,85 @@ mod tests {
             assert!(m.tint_alpha(1., 0.3) <= m.tint_alpha(0., 0.3));
             assert!(m.tint_alpha(0.5, 1.) >= m.tint_alpha(0.5, 0.))
         }
+    }
+    #[test]
+    fn dark_materials_keep_neutral_blacks_and_adjustable_wallpaper_color() {
+        for &material in Material::ALL {
+            let spec = material.spec();
+            let look = Look {
+                material,
+                ..Look::default()
+            };
+            if spec.light {
+                assert!((look.saturation() - 1.4).abs() < 0.001);
+                continue;
+            }
+            for rgb in [spec.top, spec.bottom, material.accent_surface()] {
+                assert_eq!(rgb, (rgb & 255) * 0x010101, "{material:?}");
+            }
+            if spec.glass {
+                assert!((look.saturation() - 0.72).abs() < 0.001);
+                assert_eq!(
+                    Look {
+                        vibrancy: 0.,
+                        ..look
+                    }
+                    .saturation(),
+                    0.
+                );
+                assert_eq!(
+                    Look {
+                        vibrancy: 1.,
+                        ..look
+                    }
+                    .saturation(),
+                    2.
+                );
+            }
+        }
+    }
+    /// A state file written before the finish controls loads with their
+    /// defaults, and out-of-range values are brought back into range.
+    #[test]
+    fn finish_controls_default_clamp_and_scale() {
+        let old = Preferences::restore(br#"{"material":"DarkLiquidGlass","frost":0.3}"#);
+        let d = Look::default();
+        assert_eq!(
+            (old.accent_tint, old.vibrancy, old.shadow_depth),
+            (d.accent_tint, d.vibrancy, d.shadow_depth)
+        );
+        assert_eq!(old.corner_style, CornerStyle::Rounded);
+        assert!(!old.increase_contrast && !old.window_tinting);
+        assert!(Preferences::restore(br#"{"window_tinting":true}"#).window_tinting);
+        assert_eq!(old.looks.dock.vibrancy, d.vibrancy);
+        let p = Preferences::restore(
+            json!({"accent_tint":4,"vibrancy":-1,"shadow_depth":2,"corner_style":"Capsule",
+                "looks":{"dock":{"inherit":false,"accent_tint":9,"shadow_depth":-3}}})
+            .to_string()
+            .as_bytes(),
+        );
+        assert_eq!((p.accent_tint, p.vibrancy, p.shadow_depth), (1., 0., 1.));
+        assert_eq!(
+            (p.looks.dock.accent_tint, p.looks.dock.shadow_depth),
+            (1., 0.)
+        );
+        assert_eq!(p.shared().accent_tint, 1.);
+        assert_eq!(d.saturation(), 1.);
+        assert_eq!(d.extra_blur(), 0.);
+        assert_eq!(d.shadow(), 1.);
+        let frosted = Look { frost: 1., ..d };
+        assert!((frosted.extra_blur() - 26.).abs() < 0.001);
+        // A control is never rounder than a capsule, and the three styles
+        // stay in order at every height a control is drawn at.
+        for h in [15., 19., 22., 28., 34., 48.] {
+            let (subtle, rounded, capsule) = (
+                CornerStyle::Subtle.radius(h),
+                CornerStyle::Rounded.radius(h),
+                CornerStyle::Capsule.radius(h),
+            );
+            assert!(subtle < rounded && rounded < capsule, "{h}");
+            assert_eq!(capsule, h / 2.);
+        }
+        assert_eq!(CornerStyle::Rounded.radius(6.), 3.);
     }
 }

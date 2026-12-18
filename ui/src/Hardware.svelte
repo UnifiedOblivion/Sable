@@ -5,6 +5,7 @@
   import Slider from './Slider.svelte'
   import Segmented from './Segmented.svelte'
   import Icon from './Icon.svelte'
+  import SettingIcon from './SettingIcon.svelte'
   import { adapter, brief, type Hardware } from './shell'
   let { hw, meter, icons, found, act, open }: {
     hw: Hardware; meter: number; icons: Record<string, string>; found: string
@@ -96,7 +97,7 @@
       {@const level = seen('app' + s.pid, s.volume)}
       {@const quiet = seen('appmute' + s.pid, s.muted)}
       <div class="row lead">
-        {#if s.icon && icons[s.icon]}<img class="app" src={icons[s.icon]} alt=""/>{:else}<span class="well"><Icon name="app" size={14}/></span>{/if}
+        {#if s.icon && icons[s.icon]}<img class="app" src={icons[s.icon]} alt=""/>{:else}<SettingIcon name="app" size={26}/>{/if}
         <div class="name">{s.name}<small>{s.active ? 'Playing' : 'Open'}{s.device ? ' on ' + brief(s.device) : ''}</small></div>
         <div class="range">
           <button class="icon" class:lit={quiet} aria-pressed={quiet} aria-label="{quiet ? 'Unmute' : 'Mute'} {s.name}" disabled={off}
@@ -142,7 +143,7 @@
   {#each hw.monitors as m (m.device)}
     {@const level = seen('b' + m.device, m.brightness ?? 0)}
     <div class="row lead">
-      <span class="well"><Icon name="monitor" size={15}/></span>
+      <SettingIcon name="monitor" size={26}/>
       <div class="name">{m.name}{#if m.primary}<em>Main</em>{/if}<small>{m.detail}</small></div>
       {#if m.ddc && m.brightness !== null}
         <div class="range">
@@ -167,7 +168,7 @@
 <h2>Network</h2>
 <section id="s-network" class:found={found === 'network'}>
   {#if hw.ethernet}
-    <div class="row lead"><span class="well"><Icon name="ethernet" size={15}/></span>
+    <div class="row lead"><SettingIcon name="ethernet" size={26}/>
       <div class="name">{hw.ethernet.name}
         <small>{hw.ethernet.connected ? 'Connected' : 'Cable unplugged'}{#if hw.ipv4}<span>IPv4 {hw.ipv4}</span>{/if}</small>
       </div>
@@ -175,8 +176,8 @@
       <button class="link" onclick={() => open('ms-settings:network-ethernet')}>Ethernet settings<Icon name="external" size={14}/></button>
     </div>
   {/if}
-  {#if hw.has_wifi}<div class="row lead"><span class="well"><Icon name="wifi" size={15}/></span><div class="name">Wi-Fi<small>Adapter present</small></div></div>{/if}
-  {#if hw.has_bluetooth}<div class="row lead"><span class="well"><Icon name="bluetooth" size={15}/></span><div class="name">Bluetooth<small>Radio present</small></div></div>{/if}
+  {#if hw.has_wifi}<div class="row lead"><SettingIcon name="wifi" size={26}/><div class="name">Wi-Fi<small>Adapter present</small></div></div>{/if}
+  {#if hw.has_bluetooth}<div class="row lead"><SettingIcon name="bluetooth" size={26}/><div class="name">Bluetooth<small>Radio present</small></div></div>{/if}
   {#if !hw.ethernet && !hw.has_wifi && !hw.has_bluetooth}<div class="row quiet">No network adapter answered.</div>{/if}
 </section>
 

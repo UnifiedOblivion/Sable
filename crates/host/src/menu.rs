@@ -33,6 +33,7 @@ pub enum Action {
     SyncTaskbar,
     ToggleTemp,
     ToggleFormat,
+    WidgetLayout(DockWidgetStyle),
     MoveClock,
     RefreshWeather,
     DockSettings,
@@ -45,6 +46,9 @@ pub enum Action {
     /// Previous, play or pause, next: 0, 1, 2.
     Media(usize),
     OpenHub,
+    Strip(ControlId, bool),
+    SetShortcut(HubAction),
+    Category(SearchCategory, Option<search::ShelfType>),
     /// Take a capture: a region, the screen under the pointer, or text.
     Capture(usize),
     /// Start screen recording: 0 a region, 1 the screen under the pointer.
@@ -114,7 +118,7 @@ pub struct Item {
     danger: bool,
 }
 impl Item {
-    fn new(
+    pub(super) fn new(
         action: Action,
         label: impl Into<Cow<'static, str>>,
         icon: Glyph,
@@ -130,7 +134,7 @@ impl Item {
             danger: action == Quit,
         }
     }
-    fn group(mut self) -> Self {
+    pub(super) fn group(mut self) -> Self {
         self.divider = true;
         self
     }
@@ -138,7 +142,7 @@ impl Item {
         self.trail = Trail::More;
         self
     }
-    fn on(mut self, on: bool) -> Self {
+    pub(super) fn on(mut self, on: bool) -> Self {
         if on {
             self.trail = Trail::On
         }
@@ -214,6 +218,23 @@ pub fn utility_items(p: &render::Preferences) -> Vec<Item> {
         if left { Glyph::Left } else { Glyph::Right },
         "",
     ));
+    if p.show_clock || p.show_weather {
+        use DockWidgetStyle::*;
+        for (layout, label, glyph) in [
+            (Integrated, "Integrated", Glyph::Hub),
+            (Separate, "Separate", Glyph::Grid),
+            (Compact, "Compact", Glyph::Spacer),
+            (Dial, "Dial", Glyph::Hub),
+        ] {
+            let row =
+                Item::new(WidgetLayout(layout), label, glyph, "").on(p.dock_widget_style == layout);
+            rows.push(if layout == Integrated {
+                row.group()
+            } else {
+                row
+            });
+        }
+    }
     rows.push(Item::new(DockSettings, "Dock Settings…", Glyph::Gear, "").group());
     rows
 }
@@ -327,6 +348,69 @@ pub fn volume_menu(muted: bool) -> Vec<Item> {
         add_app(),
     ]
 }
+pub fn hub_shortcut_items(slots: [HubAction; 4], at: usize) -> Vec<Item> {
+    let mut rows = Vec::new();
+    for &action in HubAction::ALL {
+        let glyph = match action {
+            HubAction::Search => Glyph::Search,
+            HubAction::Dictate => Glyph::Wave,
+            HubAction::Ask => Glyph::Sparkles,
+            HubAction::Capture => Glyph::Camera,
+            HubAction::ReadText => Glyph::Copy,
+            HubAction::Circle => Glyph::Lasso,
+            HubAction::Settings => Glyph::Gear,
+            HubAction::Tray => Glyph::Grid,
+            HubAction::Agents => Glyph::Terminal,
+        };
+        let active = slots.get(at) == Some(&action);
+        let label = if !active && slots.contains(&action) {
+            format!("Swap with {}", action.label())
+        } else {
+            action.label().into()
+        };
+        rows.push(Item::new(SetShortcut(action), label, glyph, "").on(active));
+    }
+    rows.push(Item::new(Settings, "Notch settings…", Glyph::Sliders, "").group());
+    rows
+}
+pub fn strip_items(choices: &[ControlId], shown: &[ControlId]) -> Vec<Item> {
+    let mut rows: Vec<_> = choices
+        .iter()
+        .map(|&id| {
+            use ControlId::*;
+            let glyph = match id {
+                Volume | OutputDevice => Glyph::Volume,
+                MicMute => Glyph::Mic,
+                Brightness => Glyph::Sun,
+                DarkMode => Glyph::Moon,
+                Ethernet => Glyph::Network,
+                Media => Glyph::Play,
+                WiFi => Glyph::Wifi,
+                Bluetooth => Glyph::Bluetooth,
+                Lock => Glyph::Shield,
+                DisplayOff => Glyph::Display,
+            };
+            let active = shown.contains(&id);
+            let verb = if active {
+                "Hide"
+            } else if shown.len() >= 3 {
+                "Move to front ·"
+            } else {
+                "Add"
+            };
+            Item::new(
+                Strip(id, !active),
+                format!("{verb} {}", id.label()),
+                glyph,
+                "",
+            )
+            .on(active)
+        })
+        .collect();
+    rows.push(Item::new(Settings, "Control visibility…", Glyph::Sliders, "").group());
+    rows
+}
+
 pub fn media_menu(playing: bool) -> Vec<Item> {
     vec![
         Item::new(
@@ -652,7 +736,7 @@ impl Menu {
     /// Height of a page of `rows` in a menu like this one.
     pub fn height_of(&self, rows: &[Item]) -> f32 {
         (if self.dock.is_some() { 8. } else { 34. })
-            + rows.len() as f32 * 34.
+            + rows.len() as f32 * Self::pitch(rows)
             + rows.iter().filter(|r| r.divider).count() as f32 * 9.
             + 8.
     }
@@ -688,9 +772,20 @@ impl Menu {
         // Carry on from wherever an unfinished turn had the edge.
         self.rise = Spring::new(self.rise.x + was - self.height())
     }
+    // Eleven category and Shelf choices fit between the query and the action bar.
+    fn pitch(rows: &[Item]) -> f32 {
+        if rows
+            .first()
+            .is_some_and(|r| matches!(r.action, Action::Category(..)))
+        {
+            32.
+        } else {
+            34.
+        }
+    }
     fn top(&self, i: usize) -> f32 {
         (if self.dock.is_some() { 8. } else { 34. })
-            + i as f32 * 34.
+            + i as f32 * Self::pitch(&self.rows)
             + self.rows.iter().take(i + 1).filter(|r| r.divider).count() as f32 * 9.
     }
     pub fn height(&self) -> f32 {
@@ -700,7 +795,8 @@ impl Menu {
         if !(self.x + 7. ..self.x + WIDTH - 7.).contains(&x) {
             return None;
         }
-        (0..self.rows.len()).find(|i| (0. ..34.).contains(&(y - self.y - self.top(*i))))
+        (0..self.rows.len())
+            .find(|i| (0. ..Self::pitch(&self.rows)).contains(&(y - self.y - self.top(*i))))
     }
     pub fn navigate(&mut self, d: isize) {
         self.selected = (self.selected as isize + d).rem_euclid(self.rows.len() as isize) as usize;
@@ -725,13 +821,16 @@ impl Menu {
             y: self.y + 8. * (1. - t) - self.rise.x * s,
             w: WIDTH * s,
             h: (self.height() + self.rise.x) * s,
-            r: 12. * s,
+            r: 18. * s,
         }
     }
     pub fn draw(&self, c: &Canvas) {
+        self.draw_accent(c, VIOLET)
+    }
+    pub fn draw_accent(&self, c: &Canvas, hue: u32) {
         let t = self.reveal.x;
         let s = 1. - (1. - t) * 0.035;
-        let skin = SKIN.get();
+        let skin = SKIN.get().reading_surface();
         // A page that has just taken the last one's place: how far its
         // rows have come, and from which side.
         let (turn, rise) = (self.turn.x, self.rise.x);
@@ -743,29 +842,31 @@ impl Menu {
             || {
                 c.opacity(t);
                 let h = self.height();
-                c.panel(0., -rise, WIDTH, h + rise, 12., skin);
+                c.panel(0., -rise, WIDTH, h + rise, 18., skin);
                 let _ink = c.pale_scope(skin.light);
                 c.radial(
                     0.,
                     -rise,
                     WIDTH,
                     h + rise,
-                    12.,
+                    18.,
                     (WIDTH / 2., -rise),
                     (WIDTH * 0.7, 120.),
                     &[(0., WHITE, 0.05), (1., WHITE, 0.)],
-                    1.,
+                    if skin.focus { 0.25 } else { 1. },
                 );
                 if self.dock.is_none() {
-                    c.text("Actions", 19., 18., 120., 11.5, 1, DIM)
+                    c.text("Actions", 19., 18., 120., 11.5, 1, skin.secondary_ink())
                 }
                 let (x, y) = (7., self.highlight.x + 1.);
+                let pitch = Self::pitch(&self.rows);
                 // While the card's edge is still on its way, nothing is
                 // drawn past it.
                 let _edge = c.clip_scope(0., -rise, WIDTH, h + rise);
                 c.fade(turn, || {
-                    c.plate(x, y, WIDTH - 14., 32., 6.);
-                    c.wash(x, y, WIDTH - 14., 32., 6., self.tint.x)
+                    let radius = if skin.focus { c.pill(24.) } else { 11. };
+                    c.selection(x, y, WIDTH - 14., pitch - 2., radius, hue, skin);
+                    c.wash(x, y, WIDTH - 14., pitch - 2., radius, self.tint.x)
                 });
                 for (i, item) in self.rows.iter().enumerate() {
                     let top = self.top(i);
@@ -785,8 +886,8 @@ impl Menu {
                         // The plate takes a rose tint as it glides onto a
                         // row that closes something.
                         let near = 1. - ((self.highlight.x - top).abs() / 34.).min(1.);
-                        c.fill(x, top + 1., WIDTH - 14., 32., 6., ROSE, 0.14 * near);
-                        c.ring(x, top + 1., WIDTH - 14., 32., 6., ROSE, 0.3 * near, c.px)
+                        c.fill(x, top + 1., WIDTH - 14., 32., 11., ROSE, 0.14 * near);
+                        c.ring(x, top + 1., WIDTH - 14., 32., 11., ROSE, 0.3 * near, c.px)
                     }
                     // Rows arrive one after another, each a few pixels low.
                     // On a new page they come in from the side it leads to.
@@ -795,8 +896,30 @@ impl Menu {
                     let color = if danger { ROSE } else { WHITE };
                     c.fade(a * across, || {
                         c.local(self.way * 12. * (1. - across), 5. * (1. - a), 1., || {
+                            let top = top + (pitch - 34.) / 2.;
                             let y = top + 7.;
                             match item.action {
+                                WidgetLayout(layout) => {
+                                    use DockWidgetStyle::*;
+                                    let h = if layout == Compact { 7. } else { 13. };
+                                    let top = y + 10. - h * 0.5;
+                                    if layout == Dial {
+                                        c.timepiece(18., y, 20., None);
+                                    } else if layout == Separate {
+                                        for x in [18.5, 29.5] {
+                                            c.fill(x, top, 8., h, 2.5, LIGHT, 0.12);
+                                            c.ring(x, top, 8., h, 2.5, LIGHT, 0.94, 1.45);
+                                        }
+                                    } else {
+                                        c.ring(18.5, top, 19., h, 3., LIGHT, 0.94, 1.45);
+                                        c.line(28., top + 2., 28., top + h - 2., 1.3, LIGHT, 0.88);
+                                    }
+                                }
+                                SetShortcut(HubAction::Search) => c.suite(2, 18., y, 20.),
+                                SetShortcut(HubAction::Capture) => c.suite(1, 18., y, 20.),
+                                SetShortcut(HubAction::Dictate) => c.suite(0, 18., y, 20.),
+                                SetShortcut(HubAction::Settings) => c.suite(3, 18., y, 20.),
+                                SetShortcut(HubAction::Ask) => c.mark(Mark::Ask(0.72), 18., y, 20.),
                                 SyncTaskbar => c.taskbar_sync(18., y, 20.),
                                 ToggleTemp => c.weather(WeatherSky::ClearDay, 18., y, 20., 0., 0.),
                                 RefreshWeather => {
@@ -834,15 +957,29 @@ impl Menu {
                                 color,
                             );
                             match item.trail {
-                                Trail::More => {
-                                    c.glyph(Glyph::Right, WIDTH - 36., top + 9., 16., DIM)
-                                }
+                                Trail::More => c.glyph(
+                                    Glyph::Right,
+                                    WIDTH - 36.,
+                                    top + 9.,
+                                    16.,
+                                    skin.secondary_ink(),
+                                ),
                                 Trail::On => {
                                     c.glyph(Glyph::Check, WIDTH - 36., top + 9., 16., LIGHT)
                                 }
                                 Trail::None => {}
                             }
-                            if self.dock.is_some() {
+                            if matches!(item.action, Category(..)) && !item.key.is_empty() {
+                                c.text_right(
+                                    item.key,
+                                    WIDTH - 113.,
+                                    top + 16.5,
+                                    67.,
+                                    11.5,
+                                    0,
+                                    skin.secondary_ink(),
+                                );
+                            } else if self.dock.is_some() {
                                 if i == 0 && self.count > 0 {
                                     super::launcher::key(
                                         c,
@@ -877,10 +1014,61 @@ pub struct Line {
     pub value: String,
     pub bar: Option<f32>,
 }
-/// A card to read, hung above a Dock tile: the drives and the network for
-/// the Storage widget and This PC. It takes no pointer and no focus.
+/// Seven even columns. Unoccupied dates stay blank, so a neighbouring
+/// month never competes with today. Labels are shaped once per hover.
+struct Month {
+    offset: usize,
+    today: usize,
+    start: usize,
+    time: String,
+    year: String,
+    days: Vec<String>,
+}
+impl Month {
+    fn rows(&self) -> usize {
+        (self.days.len() + self.offset).div_ceil(7)
+    }
+    fn draw(&self, c: &Canvas, month: &str, ink: u32) {
+        let warm = if c.is_pale() { 0xb22c20 } else { 0xff776b };
+        c.text(month, 19., 24., 141., 17., 1, WHITE);
+        c.text(&self.year, 20., 44., 70., 11.5, 1, ink);
+        c.text_right(&self.time, 160., 29., 124., 19., 1, WHITE);
+        c.fill(18., c.snap(60.), WIDTH - 36., c.px, 0., WHITE, 0.12);
+        let width = (WIDTH - 38.) / 7.;
+        let x = |d: usize| 19. + width * (d % 7) as f32;
+        for col in 0..7 {
+            let day = (self.start + col) % 7;
+            let title = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"][day];
+            c.text_center(title, x(col), 77., width, 10.5, 1, ink);
+        }
+        for (i, label) in self.days.iter().enumerate() {
+            let d = i + self.offset;
+            let y = 101. + (d / 7) as f32 * 26.;
+            let x = x(d);
+            let today = i + 1 == self.today;
+            let weekend = matches!((d + self.start) % 7, 0 | 6);
+            if today {
+                c.dot(x + width / 2., y, 11.6, warm, 1.);
+                let text = if c.is_pale() { WHITE } else { 0x171314 };
+                c.inked(false, || c.text_center(label, x, y, width, 12., 1, text));
+            } else {
+                c.text_center(
+                    label,
+                    x,
+                    y,
+                    width,
+                    12.,
+                    1,
+                    if weekend { ink } else { WHITE },
+                );
+            }
+        }
+    }
+}
+/// A card hung above a Dock instrument. It takes no pointer or focus.
 pub struct Card {
     pub weather: Option<(WeatherSky, &'static str, String)>,
+    calendar: Option<Month>,
     pub title: String,
     pub lines: Vec<Line>,
     pub x: f32,
@@ -894,12 +1082,92 @@ impl Card {
         Self {
             title: title.into(),
             weather: None,
+            calendar: None,
             lines,
             x: 0.,
             y: 0.,
             reveal: Spring::default(),
             at,
         }
+    }
+    pub fn calendar(
+        date: windows::Win32::Foundation::SYSTEMTIME,
+        time: &str,
+        units: MeasurementSystem,
+        at: usize,
+    ) -> Self {
+        let year = date.wYear;
+        let month = date.wMonth.clamp(1, 12) as usize;
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let count = match month {
+            2 => 28 + usize::from(leap),
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        let today = (date.wDay as usize).clamp(1, count);
+        let start = usize::from(units == MeasurementSystem::Metric);
+        let offset = (date.wDayOfWeek as usize + 42 - (today - 1) - start) % 7;
+        let name = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ][month - 1];
+        let mut card = Self::new(name, vec![], (at, CHROME));
+        card.calendar = Some(Month {
+            offset,
+            today,
+            start,
+            time: time.into(),
+            year: format!("{year}"),
+            days: (1..=count).map(|d| d.to_string()).collect(),
+        });
+        card
+    }
+    fn draw_weather(&self, c: &Canvas, sky: WeatherSky, condition: &str, date: &str, ink: u32) {
+        use WeatherSky::*;
+        let light = match sky {
+            ClearDay | PartlyCloudy => 0xffbd56,
+            ClearNight | Storm => 0x9e9be4,
+            Rain => 0x5faee6,
+            Snow | Cloudy | Fog => 0xb3d5eb,
+        };
+        let hero = self.lines.first().map_or("—", |line| line.value.as_str());
+        c.radial(
+            0.,
+            0.,
+            WIDTH,
+            self.height(),
+            18.,
+            (31., 21.),
+            (175., 98.),
+            &[(0., light, 0.14), (1., light, 0.)],
+            1.,
+        );
+        c.weather(sky, 15., 17., 46., self.reveal.x, 0.);
+        c.text(&self.title, 70., 28., 123., 15., 1, WHITE);
+        c.text(condition, 70., 50., 124., 12., 1, LIGHT);
+        c.text_right(hero, 187., 35., 100., 26., 1, WHITE);
+        c.fill(18., c.snap(76.), WIDTH - 36., c.px, 0., WHITE, 0.13);
+        c.fill(c.snap(WIDTH / 2.), 89., c.px, 86., 0., WHITE, 0.10);
+        for (i, metric) in self.lines.iter().skip(1).take(4).enumerate() {
+            let x = if i % 2 == 0 { 21. } else { 171. };
+            let y = 95. + (i / 2) as f32 * 50.;
+            c.text(&metric.label, x, y, 112., 11., 1, ink);
+            c.text(&metric.value, x, y + 20., 112., 15., 1, WHITE);
+        }
+        c.fill(18., c.snap(190.), WIDTH - 36., c.px, 0., WHITE, 0.10);
+        c.text("Open-Meteo", 20., 207., 110., 10.5, 1, ink);
+        c.text_right(date, 132., 207., 152., 11., 1, ink);
     }
     fn row(line: &Line) -> f32 {
         if line.bar.is_some() {
@@ -909,14 +1177,16 @@ impl Card {
         }
     }
     pub fn height(&self) -> f32 {
+        if let Some(m) = &self.calendar {
+            return 100. + m.rows() as f32 * 26.;
+        }
+        if self.weather.is_some() {
+            return 224.;
+        }
         self.header() + self.lines.iter().map(Self::row).sum::<f32>() + 10.
     }
     fn header(&self) -> f32 {
-        if self.weather.is_some() {
-            64.
-        } else {
-            38.
-        }
+        38.
     }
     pub fn outline(&self) -> Outline {
         let t = self.reveal.x;
@@ -926,13 +1196,13 @@ impl Card {
             y: self.y + 8. * (1. - t),
             w: WIDTH * s,
             h: self.height() * s,
-            r: 12. * s,
+            r: 18. * s,
         }
     }
     pub fn draw(&self, c: &Canvas, hue: u32) {
         let t = self.reveal.x;
         let s = 1. - (1. - t) * 0.035;
-        let skin = SKIN.get();
+        let skin = SKIN.get().reading_surface();
         c.local(
             self.x + WIDTH * (1. - s) * 0.5,
             self.y + 8. * (1. - t),
@@ -940,26 +1210,29 @@ impl Card {
             || {
                 c.opacity(t);
                 let h = self.height();
-                c.panel(0., 0., WIDTH, h, 12., skin);
+                c.panel(0., 0., WIDTH, h, 18., skin);
                 let _ink = c.pale_scope(skin.light);
                 c.radial(
                     0.,
                     0.,
                     WIDTH,
                     h,
-                    12.,
+                    18.,
                     (WIDTH / 2., 0.),
                     (WIDTH * 0.7, 120.),
                     &[(0., WHITE, 0.05), (1., WHITE, 0.)],
                     1.,
                 );
-                if let Some((sky, condition, date)) = &self.weather {
-                    c.weather(*sky, 15., 11., 38., 0., 0.);
-                    c.text(&self.title, 64., 21., WIDTH - 78., 14., 2, WHITE);
-                    c.text(condition, 64., 41., 102., 11.5, 1, LIGHT);
-                    c.text_right(date, 170., 41., WIDTH - 189., 11., 0, DIM);
+                if let Some(month) = &self.calendar {
+                    month.draw(c, &self.title, skin.secondary_ink());
+                    c.opacity(1.);
+                    return;
+                } else if let Some((sky, condition, date)) = &self.weather {
+                    self.draw_weather(c, *sky, condition, date, skin.secondary_ink());
+                    c.opacity(1.);
+                    return;
                 } else {
-                    c.text(&self.title, 19., 19., 260., 10.5, 1, DIM);
+                    c.text(&self.title, 19., 19., 260., 10.5, 1, skin.secondary_ink());
                 }
                 c.linear(
                     16.,
@@ -996,6 +1269,77 @@ mod tests {
     use super::*;
     fn actions(items: Vec<Item>) -> Vec<Action> {
         items.into_iter().map(|i| i.action).collect()
+    }
+    #[test]
+    fn calendars_follow_regional_weeks_and_leap_days() {
+        use windows::Win32::Foundation::SYSTEMTIME;
+        let date = SYSTEMTIME {
+            wYear: 2024,
+            wMonth: 2,
+            wDay: 29,
+            wDayOfWeek: 4,
+            ..Default::default()
+        };
+        for (units, offset) in [(MeasurementSystem::Us, 4), (MeasurementSystem::Metric, 3)] {
+            let month = Card::calendar(date, "12:11", units, 0).calendar.unwrap();
+            assert_eq!(
+                (month.offset, month.days.len(), month.rows()),
+                (offset, 29, 5)
+            );
+        }
+        let long = SYSTEMTIME {
+            wYear: 2026,
+            wMonth: 8,
+            wDay: 1,
+            wDayOfWeek: 6,
+            ..Default::default()
+        };
+        assert_eq!(
+            Card::calendar(long, "11:00 PM", MeasurementSystem::Us, 0)
+                .calendar
+                .unwrap()
+                .rows(),
+            6
+        );
+    }
+    #[test]
+    fn widget_layout_marks_only_the_active_choice() {
+        use DockWidgetStyle::*;
+        for style in [Integrated, Separate, Compact, Dial] {
+            let rows = utility_items(&render::Preferences {
+                show_weather: true,
+                show_clock: true,
+                dock_widget_style: style,
+                ..Default::default()
+            });
+            assert_eq!(
+                rows.iter()
+                    .filter(|i| matches!(i.action, WidgetLayout(_)))
+                    .count(),
+                4
+            );
+            assert_eq!(
+                rows.iter()
+                    .filter(|i| i.checked())
+                    .map(|i| i.action)
+                    .collect::<Vec<_>>(),
+                [WidgetLayout(style)]
+            );
+        }
+    }
+    #[test]
+    fn shortcut_menu_distinguishes_new_actions_and_swaps() {
+        let rows = hub_shortcut_items(HubAction::DEFAULTS, 1);
+        assert_eq!(
+            rows.iter().find(|i| i.checked()).unwrap().action,
+            SetShortcut(HubAction::Dictate)
+        );
+        assert!(rows
+            .iter()
+            .any(|i| i.action == SetShortcut(HubAction::Search) && i.label == "Swap with Search"));
+        assert!(rows
+            .iter()
+            .any(|i| i.action == SetShortcut(HubAction::Circle) && i.label == "Circle"));
     }
     /// The Dock's own menu, its pages and each item's menu offer exactly
     /// what they should, and every one of them ends on Add App.

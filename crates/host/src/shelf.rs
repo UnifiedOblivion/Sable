@@ -43,6 +43,7 @@ pub enum Then {
 }
 /// What a worker hands back.
 pub enum Ready {
+    Answers(u64, Vec<answers::Turn>),
     /// A capture is in the store. `copy` is its picture and PNG where it
     /// goes to the clipboard too, and `pin` the pinned capture it came from.
     Saved {
@@ -57,6 +58,7 @@ pub enum Ready {
         id: u64,
         image: Option<Image>,
     },
+    FilePicture(String, Option<FilePreview>),
     /// The picture for Search's preview pane.
     Preview {
         id: u64,
@@ -101,6 +103,9 @@ pub struct Shelf {
     /// Full body text loaded asynchronously for Transcript/Note/OCR preview.
     pub preview_text: Option<(u64, String)>,
     preview_asked: Option<u64>,
+    pub file_picture: Option<(String, FilePreview)>,
+    picture_request: Option<String>,
+    decoding_picture: bool,
     tx: mpsc::Sender<Ready>,
     rx: mpsc::Receiver<Ready>,
     thread: u32,
@@ -127,6 +132,9 @@ impl Default for Shelf {
             preview: None,
             preview_text: None,
             preview_asked: None,
+            file_picture: None,
+            picture_request: None,
+            decoding_picture: false,
             tx,
             rx,
             thread: unsafe { GetCurrentThreadId() },
@@ -281,6 +289,47 @@ pub fn save_shot_with_meta(
     }
     Some((artifact, png))
 }
+fn is_picture(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            [
+                "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "avif", "heic",
+            ]
+            .iter()
+            .any(|s| ext.eq_ignore_ascii_case(s))
+        })
+}
+pub struct FilePreview {
+    pub thumbnail: render::Thumbnail,
+    pub size: String,
+}
+fn local_picture(path: &Path) -> Option<FilePreview> {
+    use std::os::windows::fs::MetadataExt;
+    if !is_picture(path)
+        || !files::allowed(path)
+        || !files::drives().iter().any(|d| path.starts_with(d))
+        || !files::local(path)
+    {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 32 * 1024 * 1024 || meta.file_attributes() & 0x401000 != 0 {
+        return None;
+    }
+    let bytes = meta.len();
+    let size = if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1_048_576 {
+        format!("{} KB", bytes.div_ceil(1024))
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.)
+    };
+    Some(FilePreview {
+        thumbnail: render::file_thumbnail(path)?,
+        size,
+    })
+}
 /// The whole of a kept text: its file where that can be read, else the
 /// start of it the index holds.
 fn full_text(a: &Artifact) -> String {
@@ -356,6 +405,8 @@ impl Shelf {
     pub fn drop_preview(&mut self) {
         self.preview = None;
         self.preview_text = None;
+        self.file_picture = None;
+        self.picture_request = None;
         self.preview_asked = None
     }
 }
@@ -390,6 +441,9 @@ impl App {
     }
     /// The store changed: the Notches and Search follow it.
     pub fn shelf_changed(&mut self) {
+        if self.ui.tab == answers::PAGE {
+            self.request_answers()
+        }
         self.shelf_sync();
         self.bar.index_artifacts();
         if self.visible {
@@ -435,8 +489,35 @@ impl App {
     /// preview pane is open.
     pub fn shelf_preview(&mut self) {
         if !self.visible || !self.bar.preview {
+            self.bar.shelf.drop_preview();
             return;
         }
+        // Decode at most one local image at a time. Moving the selection
+        // skips intermediate files, even if an earlier request is in flight.
+        if self.bar.prefs.preview_pictures && self.bar.answer.is_none() {
+            if let Some(e) = self
+                .bar
+                .selected()
+                .filter(|e| e.kind == search::Kind::File && is_picture(Path::new(&*e.target)))
+            {
+                if !self.bar.shelf.decoding_picture
+                    && self.bar.shelf.picture_request.as_deref() != Some(e.target.as_ref())
+                {
+                    let path = e.target.to_string();
+                    let shelf = &mut self.bar.shelf;
+                    shelf.picture_request = Some(path.clone());
+                    shelf.file_picture = None;
+                    shelf.decoding_picture = true;
+                    shelf.spawn(move |tx| {
+                        let img = local_picture(Path::new(&path));
+                        let _ = tx.send(Ready::FilePicture(path, img));
+                    });
+                }
+                return;
+            }
+        }
+        self.bar.shelf.picture_request = None;
+        self.bar.shelf.file_picture = None;
         let id = self
             .bar
             .selected()
@@ -502,6 +583,16 @@ impl App {
                         clipboard::add_png(self.search.hwnd(), &png);
                     }
                 }
+                Ready::Answers(token, turns) => {
+                    if self.ui.visible()
+                        && self.ui.tab == answers::PAGE
+                        && token == self.ui.reader_generation
+                    {
+                        self.ui.turns = turns;
+                        self.ui
+                            .send(serde_json::json!({"reader":{"rows":self.ui.turns}}));
+                    }
+                }
                 Ready::Cell { id, image } => {
                     if let Some(image) = image {
                         let shelf = &mut self.bar.shelf;
@@ -513,6 +604,18 @@ impl App {
                         // The Shelf closed while its pictures were read.
                         self.trim_at = Some(now() + 3.)
                     }
+                }
+                Ready::FilePicture(path, image) => {
+                    let shelf = &mut self.bar.shelf;
+                    shelf.decoding_picture = false;
+                    if shelf.picture_request.as_ref() == Some(&path)
+                        && self.visible
+                        && self.bar.preview
+                        && self.bar.prefs.preview_pictures
+                    {
+                        shelf.file_picture = image.map(|img| (path, img));
+                    }
+                    self.search.dirty = true;
                 }
                 Ready::Preview { id, image } => {
                     let shelf = &mut self.bar.shelf;
@@ -617,7 +720,15 @@ impl App {
                             self.notice("Recording unavailable");
                         }
                     }
-                    Act::Cancel => {}
+                    Act::AskImage { cloud } => {
+                        if cloud != (self.bar.prefs.voice_mode == VoiceMode::Cloud) {
+                            self.notice("Voice mode changed. Select the area again.")
+                        } else {
+                            self.start_reference(image, true);
+                        }
+                    }
+                    Act::Dictate => self.start_reference(image, false),
+                    Act::Redraw | Act::Cancel => {}
                 },
                 Event::Cancelled | Event::PinClosed { .. } => {}
                 Event::PinMenu { pin, x, y } => {
@@ -704,9 +815,12 @@ impl App {
         }
     }
     /// Take a capture: 0 a region, 1 the screen under the pointer, 2 text,
-    /// 3 select region to record.
+    /// 3 select region to record, 4 circle a reference.
     pub fn capture(&mut self, mode: usize) -> Result<()> {
         if capture::overlay::is_open() {
+            return Ok(());
+        }
+        if mode == 4 && !self.open_voice_circle() {
             return Ok(());
         }
         self.clear_stage();
@@ -715,9 +829,13 @@ impl App {
             return Ok(());
         }
         let opened = capture::overlay::open(capture::overlay::Opts {
+            corners: self.bar.prefs.corner_style,
             intent: match mode {
                 2 => Intent::Text,
                 3 => Intent::Record,
+                4 => Intent::Circle {
+                    cloud: self.bar.prefs.voice_mode == VoiceMode::Cloud,
+                },
                 _ => Intent::Capture,
             },
             activate: self.bar.writable,
@@ -1172,6 +1290,28 @@ mod tests {
             height: h,
             pixels,
         }
+    }
+    #[test]
+    fn preview_decodes_a_local_image_and_refuses_broken_or_remote_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "sable-image-{}-{}",
+            std::process::id(),
+            artifacts::now_ms()
+        ));
+        assert!(files::allowed(&dir));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("thumbnail.PNG");
+        std::fs::write(&path, render::encode_png(&picture(1024, 512)).unwrap()).unwrap();
+        let info = local_picture(&path).unwrap();
+        assert_eq!(info.thumbnail.original, (1024, 512));
+        let image = info.thumbnail.image;
+        assert_eq!((image.width, image.height), (768, 384));
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(local_picture(&path).is_none());
+        assert!(local_picture(Path::new(r"\\server\share\photo.png")).is_none());
+        assert!(!is_picture(Path::new("photo.png.exe")));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
     /// A cell's picture is the middle of the capture at the cell's shape,
     /// whichever way the capture is longer, and never larger than the cell.

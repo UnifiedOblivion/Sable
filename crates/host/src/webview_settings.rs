@@ -46,7 +46,34 @@ impl Drop for WriteOnlySecret {
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 enum Message {
     Hydrate,
+    Memory {
+        op: memory::Edit,
+    },
+    Answer {
+        id: u64,
+        action: String,
+        #[serde(default)]
+        route: String,
+    },
+    Timer {
+        id: u64,
+        duration: u64,
+        body: String,
+    },
+    Notebook {
+        id: u64,
+        body: String,
+        due: u64,
+        alarm: bool,
+        remove: bool,
+    },
+    WritingIcons {
+        stems: Vec<String>,
+    },
     Ready,
+    Update {
+        action: String,
+    },
     AgentRefresh,
     ConnectorTest {
         config: ConnectorConfig,
@@ -105,6 +132,22 @@ enum Message {
     },
     /// Remove Sable's stored OpenRouter key from Credential Manager.
     VoiceClearKey,
+    VoiceSaveElevenKey {
+        key: WriteOnlySecret,
+        model: String,
+        voice: String,
+    },
+    VoiceClearElevenKey,
+    VoiceTryPhrase {
+        text: String,
+        id: u32,
+        style: CleanupStyle,
+    },
+    VoiceCatalog {
+        kind: String,
+    },
+    VoiceSample,
+    SoundSample,
     VoiceInstall {
         asset: voice::local::Asset,
     },
@@ -165,6 +208,36 @@ enum Message {
     Closed,
 }
 
+fn windows_voices() -> &'static [String] {
+    static VOICES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    VOICES.get_or_init(voice::tts::windows_voices)
+}
+
+pub(super) fn phrase_result(
+    prefs: &Preferences,
+    text: &str,
+    id: u32,
+    style: CleanupStyle,
+) -> Option<Value> {
+    if text.chars().count() > 400 {
+        return None;
+    }
+    let result = voice::cleanup::dictation(text, style, &Default::default(), prefs);
+    Some(json!({"phrase_result":{"id":id,"text":result}}))
+}
+
+pub(super) fn material_samples(prefs: &Preferences) -> Vec<Value> {
+    Material::ALL
+        .iter()
+        .map(|m| {
+            let s = prefs.material_spec(*m);
+            json!({"id":m,"label":m.label(),"top":s.top,"bottom":s.bottom,"glass":s.glass,
+            "light":s.light,"tint":[s.tint.0,s.tint.1],"floor":s.floor,
+            "rim":[s.rim.0,s.rim.1],"specular":s.specular,"surface":m.accent_surface()})
+        })
+        .collect()
+}
+
 fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     let mut v = serde_json::to_value(old).ok()?;
     let mut check_hotkeys = false;
@@ -180,6 +253,16 @@ fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     let mut p: Preferences = serde_json::from_value(v).ok()?;
     if check_hotkeys {
         p.hotkeys = p.hotkeys.validate().ok()?;
+    }
+    // Checking a folder also switches to Deep. Only choosing a preset
+    // directly should change the depth, and an explicit limit always wins.
+    if old.search_scope != p.search_scope && patch.get("search_roots").is_none() {
+        if patch.get("max_depth").is_none() {
+            p.max_depth = p.search_scope.default_depth();
+        }
+        if p.search_scope == SearchScopePreset::Deep && p.search_roots.is_empty() {
+            p.search_roots = files::roots(old);
+        }
     }
     if p.search_roots.iter().any(|path| !files::allowed(path)) {
         return None;
@@ -206,10 +289,13 @@ pub struct Settings {
     pub ready: bool,
     pub browser: u32,
     pub captures: Vec<usize>,
+    pub writing_icons: Vec<(String, String)>,
     pub closed: bool,
     preview: bool,
     /// The page on screen.
     pub tab: usize,
+    pub reader_generation: u64,
+    pub turns: Vec<answers::Turn>,
     /// The page asked for its pictures again.
     pub assets: bool,
     /// The page to turn to once Settings has loaded.
@@ -270,6 +356,153 @@ impl Settings {
         }
     }
 }
+/// Use the executable identity shared by dictation, the style picker and icon
+/// lookup. AppsFolder supplies an AUMID but no exe for packaged apps.
+fn writing_stem(app: &discovery::Application) -> Option<String> {
+    let exe = std::path::Path::new(&app.executable);
+    let stem = if exe
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        exe.file_stem()?.to_str()?.to_lowercase()
+    } else if app.source == "MSIX" {
+        let family = app.aumid.split_once('_')?.0.to_ascii_lowercase();
+        match family.as_str() {
+            "openai.codex" if app.name.eq_ignore_ascii_case("ChatGPT") => "chatgpt",
+            "openai.codex" => "codex",
+            "openai.chatgpt" => "chatgpt",
+            "claude" | "anthropic.claude" => "claude",
+            "microsoft.windowsterminal" | "microsoft.windowsterminalpreview" => "windowsterminal",
+            _ => return None,
+        }
+        .to_owned()
+    } else {
+        return None;
+    };
+    (stem != "sable" && !stem.is_empty() && stem.len() <= 96).then_some(stem)
+}
+fn writing_apps<'a>(
+    apps: &'a [discovery::Application],
+    tools: &'a [platform_win::agents::launch::Tool],
+) -> std::collections::BTreeMap<String, &'a str> {
+    let mut names: std::collections::BTreeMap<_, _> = apps
+        .iter()
+        .filter_map(|app| Some((writing_stem(app)?, app.name.as_str())))
+        .collect();
+    for tool in tools {
+        for path in tool.desktop.iter().chain(&tool.cli) {
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let key = stem.to_lowercase();
+            if Preferences::suggested_style(&key)
+                == Some(platform_win::preferences::CleanupStyle::Code)
+            {
+                names.entry(key).or_insert(match tool.name.as_str() {
+                    "Claude" => "Claude Code",
+                    "T3Code" => "T3 Code",
+                    "WindowsTerminal" => "Windows Terminal",
+                    _ => &tool.name,
+                });
+            }
+        }
+    }
+    names
+}
+#[test]
+fn packaged_apps_and_agent_tools_share_writing_identities() {
+    let apps = [
+        discovery::Application {
+            name: "ChatGPT".into(),
+            source: "MSIX",
+            aumid: "openai.codex_2p2nqsd0c76g0!app".into(),
+            ..Default::default()
+        },
+        discovery::Application {
+            name: "Claude".into(),
+            source: "MSIX",
+            aumid: "claude_pzs8sxrjxfjjc!claude".into(),
+            ..Default::default()
+        },
+        discovery::Application {
+            name: "T3 Code (Nightly)".into(),
+            executable: "C:/T3/T3 Code (Nightly).exe".into(),
+            ..Default::default()
+        },
+    ];
+    let tools = [platform_win::agents::launch::Tool {
+        name: "Codex".into(),
+        cli: Some("C:/apps/codex.exe".into()),
+        config: None,
+        desktop: None,
+    }];
+    let found = writing_apps(&apps, &tools);
+    assert_eq!(found.len(), 4);
+    for key in ["claude", "chatgpt", "t3 code (nightly)", "codex"] {
+        assert!(found.contains_key(key));
+        assert_eq!(
+            Preferences::default().writing_style(key),
+            platform_win::preferences::CleanupStyle::Code
+        )
+    }
+}
+#[test]
+#[ignore = "Reads the installed application inventory on a Windows desktop"]
+fn installed_agent_styles() {
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+    let apps = discovery::discover();
+    let tools = platform_win::agents::launch::Inventory::detect();
+    let found = writing_apps(&apps.apps, &tools.tools);
+    let prefs = Preferences::default();
+    for process in [
+        "t3 code (nightly)",
+        "t3 code",
+        "claude",
+        "chatgpt",
+        "codex",
+        "opencode",
+        "cursor",
+        "kiro",
+        "orca",
+        "windowsterminal",
+    ] {
+        if let Some(name) = found.get(process) {
+            let style = prefs.writing_style(&format!("{process}.exe"));
+            println!("{process}.exe ({name}) -> {style:?}");
+            assert_eq!(style, platform_win::preferences::CleanupStyle::Code);
+        }
+    }
+    unsafe { CoUninitialize() };
+}
+#[test]
+fn reset_motion_preserves_pins_theme_and_notch_timing() {
+    let p=Preferences::restore(br#"{"hover_ms":420,"edge_ms":470,"edge_hide_ms":380,"dock_shape":"Pill","hover_curve":"Linear","dock_tracking_ms":200}"#);
+    assert_eq!(
+        (p.dock_reveal_ms, p.dock_hide_ms, p.dock_tracking_ms),
+        (470, 380, 100)
+    );
+    let patch = Preferences::dock_motion_defaults();
+    let defaults = serde_json::to_value(Preferences::default()).unwrap();
+    let previous = serde_json::to_value(&p).unwrap();
+    let changed = serde_json::to_value(patched(&p, patch.clone()).unwrap()).unwrap();
+    for (k, v) in previous.as_object().unwrap() {
+        if patch.get(k).is_none() {
+            assert_eq!(&changed[k], v, "{k}");
+        }
+    }
+    for k in patch.as_object().unwrap().keys() {
+        assert_eq!(changed[k], defaults[k], "{k}")
+    }
+    assert_eq!(changed["dock_shape"], "Pill");
+    assert_eq!(changed["edge_ms"], 470);
+    assert_eq!(changed["edge_hide_ms"], 380);
+}
 /// What one Dock item is called on the Settings page.
 fn item_name(tile: &dock::Tile) -> String {
     match tile.kind {
@@ -292,6 +525,7 @@ impl App {
     }
     /// Open Settings, on one of its pages where one is asked for.
     pub fn show_settings_tab(&mut self, tab: Option<usize>) -> Result<()> {
+        self.automatic_updates();
         self.agents.inventory = platform_win::agents::launch::Inventory::detect();
         if self.bar.writable {
             self.agents.enabled = platform_win::agents::hooks::installed();
@@ -374,6 +608,8 @@ impl App {
                     "style":a.style,"open_only":a.open_only})
             })
             .collect();
+        // Only executable stems and display names, never paths or window titles.
+        let writing_apps = writing_apps(&b.inventory.apps, &self.agents.inventory.tools);
         let pinned = |id: &str| b.pins.position(id).is_some();
         let shortcuts: Vec<_> = shortcuts::ALL
             .iter()
@@ -383,15 +619,7 @@ impl App {
             .iter()
             .map(|w| json!({"id":w.0,"name":w.1,"present":pinned(w.0)}))
             .collect();
-        let materials: Vec<_> = Material::ALL
-            .iter()
-            .map(|m| {
-                let s = m.spec();
-                json!({"id":m,"label":m.label(),"top":s.top,"bottom":s.bottom,"glass":s.glass,
-                    "light":s.light,"tint":[s.tint.0,s.tint.1],"floor":s.floor,
-                    "rim":[s.rim.0,s.rim.1],"specular":s.specular,"surface":m.accent_surface()})
-            })
-            .collect();
+        let materials = material_samples(&b.prefs);
         let voice_status = voice::secrets::status();
         let dictate_hotkey = if self.voice_keys[0].is_empty() {
             b.prefs.hotkeys.dictate.as_str()
@@ -437,13 +665,21 @@ impl App {
                 artifacts::import::SourceProbe::default(),
             )
         };
-        json!({"state":{
+        let mut state = json!({"state":{
+            "notebook":self.notebook.entries,
             "preferences":b.prefs,"controls":controls,"network":b.network,
+            "dock_motion_defaults":Preferences::dock_motion_defaults(),
+            "update":self.updates.state(),
             "materials":materials,"ramp":b.prefs.accent.ramp(),
             "hardware":self.hardware_json(),
             "voice":{
+                "writing_apps":writing_apps,
+                "suggestions":writing_apps.keys().filter_map(|stem|Some((stem,Preferences::suggested_style(stem)?))).collect::<std::collections::BTreeMap<_,_>>(),
                 "library": if b.writable {voice::local::library()} else {Vec::new()},
+                "word_defaults":platform_win::preferences::built_in_words(),
                 "has_key":voice_status.has_key,
+                "has_eleven_key":b.writable && voice::secrets::has_eleven_key(),
+                "windows_voices":windows_voices(),
                 "vellum_key_available":voice_status.vellum_key_available,
                 "has_deepgram_key":voice_status.has_deepgram_key,
                 "vellum_deepgram_key_available":voice_status.vellum_deepgram_key_available,
@@ -459,20 +695,31 @@ impl App {
                 "notice":self.ui.import_notice.as_ref().map(|(ok, msg)| json!({"ok":ok,"message":msg}))
             },
             "glass":{"active":self.glass.as_ref().map_or(0, glass::Glass::count),
-                "available":!self.glass_failed},
+                "available":!self.glass_failed,
+                "tunable":self.glass.as_ref().is_none_or(glass::Glass::tunable)},
             "fixed_drives":files::drives(),
             "folders":files::folders(),"roots":files::roots(&b.prefs),"custom":b.prefs.search_roots,
             "everything_running":files::running(),"hotkey":search_hotkey,
             "hotkey_status":hotkey_status,"writable":b.writable,"dock_pins":pins,
             "dock_shortcuts":shortcuts,"dock_widgets":widgets,"max_pins":storage::MAX_PINS,
             "displays":self.displays_json(),
-            "weather":self.weather.reading.as_ref().map(|r|json!({"sky":r.sky,"c":r.c,"city":r.city})),
+            "weather":self.weather.reading.as_ref().map(|r|json!({"sky":r.sky,"c":r.c,"city":r.city,
+                "metrics":r.details(&b.prefs).into_iter().skip(1).map(|l|(l.label,l.value)).collect::<Vec<_>>()})),
             "catalog":ConnectorPreset::ALL.iter().map(|p|p.info()).collect::<Vec<_>>(),
             "has_token":b.prefs.connectors.iter().map(|c|(&c.id,b.writable && voice::secrets::has_connector_token(&c.id,&c.url))).collect::<std::collections::BTreeMap<_,_>>(),
             "agents":{"tools":self.agents.inventory.tools,"notice":self.agents.notice,"draft":self.agents.draft,
-                "installed":self.agents.enabled,"watching":self.agents.watch.is_some()},
-            "system_reduced":reduced_motion(),"clock":self.clock
-        }})
+                "installed":self.agents.enabled,"watching":self.agents.watch.is_some(),
+                "sessions": self.agents.rows.iter().take(16).map(|s|json!({"harness":s.harness,"state":s.state,"project":s.project_name(),"host":s.host_name()})).collect::<Vec<_>>()},
+            "player":{"title":self.media.player.title,"artist":self.media.player.artist,"playing":self.playing()},
+            "system_reduced":b.writable && reduced_motion(),"system_opaque":b.writable && settings::reduced_transparency(),"clock":self.clock
+        }});
+        state["state"]["activity"] = self.activity.snapshot();
+        state["state"]["search_depths"] = json!({
+            "Quick":SearchScopePreset::Quick.default_depth(),
+            "Standard":SearchScopePreset::Standard.default_depth(),
+            "Deep":SearchScopePreset::Deep.default_depth()
+        });
+        state
     }
     pub(crate) fn patch_settings(&mut self, patch: Value) -> Result<()> {
         self.ui.dirty = true;
@@ -490,23 +737,13 @@ impl App {
         } else {
             patch
         };
-        let explicit_roots = patch.get("search_roots").is_some();
-        let Some(mut p) = patched(old, patch) else {
+        let Some(p) = patched(old, patch) else {
             return Ok(());
         };
-        if old.search_scope != p.search_scope {
-            match p.search_scope {
-                SearchScopePreset::Quick => p.max_depth = 2,
-                SearchScopePreset::Standard => p.max_depth = 4,
-                SearchScopePreset::Deep if !explicit_roots && p.search_roots.is_empty() => {
-                    p.search_roots = files::roots(old)
-                }
-                _ => {}
-            }
-        }
         if old.search_scope != p.search_scope
             || old.search_roots != p.search_roots
             || old.max_depth != p.max_depth
+            || old.excluded_dirs != p.excluded_dirs
             || old.everything != p.everything
         {
             self.bar.files = Some(live::FileWorker::new(p.clone()));
@@ -517,10 +754,12 @@ impl App {
         let layout = old.screen_edge != p.screen_edge
             || old.notch_scale != p.notch_scale
             || old.reduced_motion != p.reduced_motion
+            || old.follow_windows_motion != p.follow_windows_motion
             || old.dock_screens != p.dock_screens
             || old.notch_screens != p.notch_screens
             || old.search_screen != p.search_screen;
-        let cover = old.hide_on_fullscreen != p.hide_on_fullscreen;
+        let cover = old.hide_on_fullscreen != p.hide_on_fullscreen
+            || old.dock_visibility != p.dock_visibility;
         // The Nook sits on the screen edge whatever the offset says.
         let offset = old.bottom_offset != p.bottom_offset || old.dock_shape != p.dock_shape;
         if old.notch_trigger != p.notch_trigger || old.hover_open_delay != p.hover_open_delay {
@@ -533,6 +772,7 @@ impl App {
             || old.search_scope != p.search_scope
             || old.search_roots != p.search_roots
             || old.max_depth != p.max_depth
+            || old.excluded_dirs != p.excluded_dirs
             || old.everything != p.everything;
         let suite_changed = old.dock_suite != p.dock_suite;
         let monitor_changed = old.monitor_agents != p.monitor_agents;
@@ -550,9 +790,29 @@ impl App {
             || old.local_stt_model != p.local_stt_model
             || old.voice_live_preview != p.voice_live_preview
             || old.voice_stt_model != p.voice_stt_model;
-        let style_changed = old.voice_cleanup_style != p.voice_cleanup_style;
+        let enable_updates = !old.check_updates && p.check_updates;
+        let style_changed = old.voice_cleanup_style != p.voice_cleanup_style
+            || old.app_writing_styles != p.app_writing_styles
+            || old.default_style_apps != p.default_style_apps
+            || old.automatic_styles != p.automatic_styles
+            || old.dictionary != p.dictionary
+            || old.snippets != p.snippets
+            || old.built_in_words != p.built_in_words;
         let safety_changed = old.connector_write_safety != p.connector_write_safety;
+        let reference_changed = self.voice_engine.has_reference()
+            && (old.voice_mode != p.voice_mode
+                || old.voice_vision_model != p.voice_vision_model
+                || old.local_llm_url != p.local_llm_url
+                || old.local_llm_model != p.local_llm_model);
         self.bar.prefs = p;
+        if enable_updates {
+            self.automatic_updates();
+        }
+        if reference_changed
+            || privacy && self.voice_engine.mode() == Some(voice::pipeline::Mode::Edit)
+        {
+            self.cancel_voice();
+        }
         if safety_changed
             && matches!(
                 self.voice_engine.mode(),
@@ -563,22 +823,11 @@ impl App {
         }
         if restart {
             self.refresh_voice(privacy)
-        } else if style_changed && self.voice_engine.is_recording() {
-            let sc = self.voice_engine.screen();
-            let frame = self
-                .voice_engine
-                .stabilizer
-                .restyle(self.bar.prefs.voice_cleanup_style, &sc);
-            let style = voice::cleanup::style_label(self.bar.prefs.voice_cleanup_style);
-            let island = self.island_mut();
-            if let Some(lp) = &mut island.live_preview {
-                lp.style = style.into();
-                lp.text = frame.committed;
-                lp.interim = frame.tentative;
-                island.preview_edits = frame.edits;
-                island.preview_fresh = frame.fresh;
-                island.edit_age = 0.;
-            }
+        } else if style_changed
+            && self.voice_engine.is_recording()
+            && self.voice_engine.mode() == Some(voice::pipeline::Mode::Dictate)
+        {
+            self.restyle_dictation();
         }
         if suite_changed {
             self.dismiss_popup();
@@ -624,6 +873,10 @@ impl App {
                 Ok(msg) => msg,
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ui.turns.clear();
+                    self.ui.reader_generation = self.ui.reader_generation.wrapping_add(1);
+                    self.ui.tab = 0;
+                    self.memory.forget_draft();
                     let mut s = self.ui.session.take().unwrap();
                     if let Ok(status) = s.child.wait() {
                         if !status.success() {
@@ -649,8 +902,55 @@ impl App {
                 }
             };
             match msg {
+                Memory { op } => self.memory_action(op),
+                Answer { id, action, route } => {
+                    let message = self.answer_action(id, &action, &route);
+                    self.ui.send(json!({"reader":{"message":message}}))
+                }
+                WritingIcons { stems } => {
+                    self.ui.writing_icons.clear();
+                    for stem in stems.into_iter().take(512) {
+                        if let Some(app) = self
+                            .bar
+                            .inventory
+                            .apps
+                            .iter()
+                            .find(|app| writing_stem(app).as_deref() == Some(&stem))
+                        {
+                            if let Some(cache) = &mut self.bar.icons {
+                                cache.request(app, false);
+                            }
+                            self.ui.writing_icons.push((stem, app.id.clone()));
+                        }
+                    }
+                    self.ui.assets = true;
+                    self.send_assets();
+                }
+                Timer { id, duration, body } => {
+                    let ok = self.bar.writable
+                        && match (id, duration) {
+                            (0, ms) => self.notebook.start_timer(body, ms),
+                            (id, 0) => self.notebook.stop_timer(id),
+                            _ => false,
+                        };
+                    self.ui.send(json!({"notebook_saved":ok}));
+                    self.ui.dirty = true;
+                }
+                Notebook {
+                    id,
+                    body,
+                    due,
+                    alarm,
+                    remove,
+                } => {
+                    let ok = self.bar.writable && self.notebook.edit(id, body, due, alarm, remove);
+                    self.ui.send(json!({"notebook_saved":ok}));
+                    self.ui.dirty = true;
+                }
+                Update { action } => self.update_action(&action),
                 Browser { pid } => self.ui.browser = pid,
                 Hydrate => {
+                    self.assets_sent.clear();
                     self.ui.assets = true;
                     self.read_hardware();
                     self.paint_settings()?;
@@ -658,8 +958,15 @@ impl App {
                         self.ui.send(json!({"tab":tab}))
                     }
                 }
+                VoiceTryPhrase { text, id, style } => {
+                    if let Some(message) = phrase_result(&self.bar.prefs, &text, id, style) {
+                        self.ui.send(message);
+                    }
+                }
                 AgentRefresh => {
                     self.agents.inventory = platform_win::agents::launch::Inventory::detect();
+                    self.agents.enabled = platform_win::agents::hooks::installed();
+                    self.refresh_agents();
                     self.ui.dirty = true;
                 }
                 ConnectorChanged { .. } | ConnectorRemove { .. } | ConnectorPolicy { .. }
@@ -814,6 +1121,8 @@ impl App {
                 }
                 Page { tab } => {
                     self.ui.tab = tab;
+                    self.ui.turns.clear();
+                    self.request_answers();
                     if tab != AGENTS_PAGE {
                         self.agents.draft = None
                     }
@@ -827,6 +1136,11 @@ impl App {
                 Ready => self.ui.ready = true,
                 Captured { tab } => self.ui.captures.push(tab),
                 Closed => self.ui.closed = true,
+                VoiceSample if self.bar.writable && !self.voice_engine.is_active() => self
+                    .speak_text(
+                        "Hi, I'm Sable. Here's how I'll sound when I read your answers.".into(),
+                    ),
+                SoundSample => self.cue(voice::tts::Cue::Listen),
                 Patch { patch } => self.patch_settings(patch)?,
                 ReorderPin { id, to } => {
                     if let Some(from) = self.bar.pins.position(&id) {
@@ -890,7 +1204,12 @@ pub const DOCK_PAGE: usize = 1;
 pub const VOICE_PAGE: usize = 4;
 /// What the shell may send the page once it is on screen. Anything else
 /// from the shell is dropped here, outside a proof.
-const TO_PAGE: [&str; 8] = [
+const TO_PAGE: [&str; 13] = [
+    "memory",
+    "reader",
+    "notebook_saved",
+    "update",
+    "phrase_result",
     "connector_job",
     "voice_job",
     "state",
@@ -902,7 +1221,7 @@ const TO_PAGE: [&str; 8] = [
 ];
 pub const AGENTS_PAGE: usize = 7;
 /// Settings pages in stable capture order.
-pub const PAGES: [&str; 9] = [
+pub const PAGES: [&str; 13] = [
     "appearance",
     "dock",
     "notch",
@@ -912,6 +1231,10 @@ pub const PAGES: [&str; 9] = [
     "visibility",
     "agents",
     "connectors",
+    "general",
+    "notes",
+    "answers",
+    "memory",
 ];
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if msg == WM_CLOSE {
@@ -997,6 +1320,7 @@ pub fn host() -> AnyResult<()> {
         let rect = if proof.is_some() {
             monitor.scale = 2.;
             let height = match std::env::args().nth(3).as_deref() {
+                Some("--studio-review") => 820.,
                 Some("--voice-local-review") => 1776.,
                 Some("--voice-cloud-review") => 1946.,
                 Some("--dock-review") => 1628.,
@@ -1256,7 +1580,11 @@ pub fn host() -> AnyResult<()> {
                             cancel.store(true, std::sync::atomic::Ordering::Release)
                         }
                     }
-                    VoiceInstall { .. } | VoiceDelete { .. } | VoiceProbe { .. }
+                    VoiceInstall { .. }
+                    | VoiceSaveElevenKey { .. }
+                    | VoiceDelete { .. }
+                    | VoiceProbe { .. }
+                    | VoiceCatalog { .. }
                         if proof.is_none() && job.is_none() =>
                     {
                         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1268,11 +1596,29 @@ pub fn host() -> AnyResult<()> {
                                 let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
                             };
                             let result = match event {
+                                VoiceSaveElevenKey{key,model,voice}=>{
+                                    let prefs=Preferences{eleven_model:model,eleven_voice:voice,..Preferences::default()};
+                                    voice::tts::verify_eleven(&key.0,&prefs).and_then(|pcm|{
+                                        if stop.load(std::sync::atomic::Ordering::Acquire){return Err("Cancelled. Saved key unchanged.".into())}
+                                        if pcm.samples.len()<pcm.sample_rate as usize/5 || !pcm.samples.iter().any(|v|v.abs()>0.01){
+                                            return Err("No audible speech returned. Saved key unchanged.".into());
+                                        }
+                                        voice::secrets::save_eleven_key(&key.0).map(|_|"Voice verified. Key saved in Credential Manager.".into())
+                                    })
+                                }
                                 VoiceInstall { asset } => voice::local::install(asset, &stop, |received, total| {
                                     report(json!({"asset":asset,"received":received,"total":total}));
                                 }).map(|_| "Whisper download verified".to_owned()),
                                 VoiceDelete { model } => voice::local::delete_model(model)
                                     .map(|_| "Model removed".to_owned()),
+                                VoiceCatalog { kind } => {
+                                    let payload = match voice::http::model_catalog(&kind) {
+                                        Ok(rows) => json!({"done":true,"kind":kind,"catalog":rows,"message":format!("{} models",rows.len())}),
+                                        Err(e)=> json!({"done":true,"kind":kind,"error":true,"message":e}),
+                                    };
+                                    report(payload);
+                                    return;
+                                }
                                 VoiceProbe { url, stt } => {
                                     let payload = match voice::http::discover(&url) {
                                         Ok(models) => json!({
@@ -1324,6 +1670,25 @@ pub fn host() -> AnyResult<()> {
                         if proof.is_none() && discovery.is_none() =>
                     {
                         emit(event)
+                    }
+                    VoiceSaveElevenKey { .. } if proof.is_none() => emit(VoiceKeyChanged {
+                        ok: false,
+                        message: "Wait for the current voice operation to finish.".into(),
+                    }),
+                    VoiceClearElevenKey if job.is_some() => emit(VoiceKeyChanged {
+                        ok: false,
+                        message: "Wait for the current voice operation to finish.".into(),
+                    }),
+                    VoiceClearElevenKey => {
+                        if proof.is_none() {
+                            let result = voice::secrets::clear_eleven_key();
+                            emit(VoiceKeyChanged {
+                                ok: result.is_ok(),
+                                message: result
+                                    .err()
+                                    .unwrap_or_else(|| "ElevenLabs key removed".into()),
+                            });
+                        }
                     }
                     VoiceSaveKey { key } => {
                         if proof.is_none() {
@@ -1436,7 +1801,14 @@ pub fn host() -> AnyResult<()> {
                         emit(event)
                     }
                     Hydrate
+                    | Memory { .. }
+                    | Answer { .. }
+                    | Notebook { .. }
+                    | Timer { .. }
+                    | WritingIcons { .. }
+                    | Update { .. }
                     | Patch { .. }
+                    | VoiceTryPhrase { .. }
                     | PreviewNotchState { .. }
                     | Hardware { .. }
                     | Page { .. }
@@ -1484,13 +1856,259 @@ mod tests {
         };
         let p = patched(&Preferences::default(), patch).unwrap();
         assert!(!p.fades && p.notch_peek);
-        assert_eq!(p.magnification, 0.65);
+        assert_eq!(p.magnification, 0.8);
         assert_eq!(p.dock_shape, DockShape::Pill);
         assert!(patched(&p, json!({"dock_shape":"invalid"})).is_none());
         assert!(patched(&p, json!({"dock_pins":[]})).is_none());
     }
+    #[test]
+    fn folder_presets_and_manual_depth_are_independent_of_folder_edits() {
+        let p = Preferences::default();
+        let standard = patched(&p, json!({"search_scope":"Standard"})).unwrap();
+        assert_eq!(standard.max_depth, 8);
+        let quick = patched(&standard, json!({"search_scope":"Quick"})).unwrap();
+        assert_eq!(quick.max_depth, 6);
+        let deep = patched(&quick, json!({"search_scope":"Deep"})).unwrap();
+        assert_eq!(deep.max_depth, 8);
+        assert_eq!(deep.search_roots, files::roots(&quick));
+        let custom = patched(&deep, json!({"search_scope":"Standard","max_depth":10})).unwrap();
+        assert_eq!(custom.max_depth, 10);
+        let edited = patched(&custom, json!({"search_scope":"Deep","search_roots":[]})).unwrap();
+        assert_eq!(edited.max_depth, 10);
+        assert!(edited.search_roots.is_empty());
+        let unlimited = patched(&edited, json!({"search_scope":"Quick","max_depth":0})).unwrap();
+        assert_eq!(unlimited.max_depth, 0);
+    }
+    #[test]
+    fn instruments_restore_and_validate() {
+        let p = Preferences::restore(b"{}");
+        assert!(
+            !p.notch_clock
+                && !p.notch_date
+                && p.notch_timer
+                && p.notch_weather == NotchWeather::Off
+        );
+        let p=patched(&p,json!({"notch_clock":true,"notch_weather":"Temperature","notch_date":true,"notch_timer":false,
+        "dock_widget_hover":"Highlight","dock_widget_delay_ms":5000,"dock_widget_style":"Dial","show_weather":false})).unwrap();
+        let p = Preferences::restore(&serde_json::to_vec(&p).unwrap());
+        assert!(p.notch_clock && p.notch_date && !p.notch_timer && !p.show_weather);
+        assert_eq!(p.notch_weather, NotchWeather::Temperature);
+        assert_eq!(p.dock_widget_style, DockWidgetStyle::Dial);
+        assert_eq!(p.dock_widget_hover, DockWidgetHover::Highlight);
+        assert_eq!(p.dock_widget_delay_ms, 1200);
+        assert!(patched(&p, json!({"notch_weather":"rain"})).is_none());
+        for (id, duration) in [(0, 5000), (56, 0)] {
+            let msg = json!({"cmd":"timer","id":id,"duration":duration,"body":"Tea"});
+            assert!(matches!(
+                serde_json::from_value::<Message>(msg),
+                Ok(Message::Timer { .. })
+            ));
+        }
+    }
+    #[test]
+    fn desktop_preferences_restore_and_swap() {
+        use HubAction::*;
+        let p =
+            Preferences::restore(br#"{"default_expanded_tab":"Controls","dock_details":false}"#);
+        assert_eq!(p.default_expanded_tab, DefaultNotchTab::Controls);
+        assert_eq!(p.dock_widget_style, DockWidgetStyle::Integrated);
+        assert_eq!(p.hub_shortcuts, HubAction::DEFAULTS);
+        let mut slots = p.hub_shortcuts;
+        Dictate.place(&mut slots, 0);
+        Circle.place(&mut slots, 3);
+        assert_eq!(slots, [Dictate, Search, Capture, Circle]);
+        let p = patched(
+            &p,
+            json!({"hub_shortcuts":slots,"hub_prefer_shortcuts":true,
+            "search_filters":false,"search_category":"Shelf","dock_widget_style":"Compact"}),
+        )
+        .unwrap();
+        assert_eq!(p.hub_shortcuts, slots);
+        assert!(p.hub_prefer_shortcuts && !p.search_filters && !p.dock_details);
+        assert_eq!(p.search_category, SearchCategory::Shelf);
+        assert_eq!(p.dock_widget_style, DockWidgetStyle::Compact);
+        assert_eq!(Preferences::restore(&p.merge(b"{}")), p);
+        for bad in [
+            json!({"hub_shortcuts":["Dictate"]}),
+            json!({"search_category":"Other"}),
+            json!({"dock_widget_style":4}),
+        ] {
+            assert!(patched(&p, bad).is_none())
+        }
+    }
+    #[test]
+    fn focus_is_reversible_and_previews_match_desktop() {
+        let classic = Preferences::restore(
+            br#"{"settings_icons":false,"surface_overrides":true,
+            "looks":{"dock":{"inherit":false,"material":"LightLiquidGlass","frost":0.61}}}"#,
+        );
+        assert_eq!(classic.interface_style, InterfaceStyle::Sable);
+        let focus = patched(
+            &classic,
+            json!({"interface_style":"Focus","focus_tone":"Sand",
+            "focus_edges":"Soft","focus_icons":"Accent"}),
+        )
+        .unwrap();
+        assert!(focus.desktop_focus());
+        assert_eq!(focus.focus_icons, FocusIcons::Accent);
+        assert!(!focus.settings_icons);
+        assert_eq!(focus.looks, classic.looks);
+        let saved = Preferences::restore(&focus.merge(b"{}"));
+        assert_eq!(saved, focus);
+        let samples = material_samples(&saved);
+        for (&material, sample) in Material::ALL.iter().zip(&samples) {
+            let look = Look {
+                material,
+                ..Default::default()
+            };
+            let p = Palette::for_preferences(look, true, &saved, saved.accent.ramp().live);
+            assert_eq!(sample["top"], p.raised);
+            assert_eq!(sample["bottom"], p.base);
+            assert_eq!(p.alpha, look.tint_alpha());
+            assert!(p.focus && p.rim.0 < Palette::of(look, true).rim.0);
+        }
+        let local = patched(&saved, json!({"focus_desktop":false})).unwrap();
+        assert!(!local.desktop_focus());
+        assert_eq!(material_samples(&local), material_samples(&classic));
+        let back = patched(&saved, json!({"interface_style":"Sable"})).unwrap();
+        assert_eq!(material_samples(&back), material_samples(&classic));
+        assert_eq!(back.looks, classic.looks);
+        assert_eq!(back.focus_tone, FocusTone::Sand);
+        for invalid in [
+            json!({"interface_style":"unknown"}),
+            json!({"focus_tone":"red"}),
+            json!({"focus_icons":"None"}),
+            json!({"focus_edges":"none"}),
+            json!({"focus_desktop":1}),
+        ] {
+            assert!(patched(&saved, invalid).is_none());
+        }
+    }
     /// Every option added to Settings crosses the bridge by name, survives
     /// a round trip through state.json and refuses values it does not know.
+    #[test]
+    fn reader_and_preview_settings_round_trip() {
+        let p=patched(&Preferences::default(),json!({"preview_width":501,"preview_icon_size":10,
+          "search_file_details":false,"preview_light":"Off","preview_intensity":123,"preview_paths":false,"preview_rows":"Rules","preview_pictures":false,"keep_answers":false,"answer_text_size":48,"answer_excerpts":false})).unwrap();
+        assert_eq!(p.preview_width, 490);
+        assert_eq!(p.answer_text_size, 18);
+        assert!(!p.answer_excerpts);
+        assert_eq!(p.preview_icon_size, 48);
+        assert_eq!(p.preview_intensity, 100);
+        assert!(!p.preview_paths && !p.preview_pictures && !p.keep_answers);
+        assert!(!p.search_file_details);
+        assert_eq!(
+            p.preview_rows,
+            platform_win::preferences::PreviewRows::Rules
+        );
+        assert_eq!(
+            p.preview_light,
+            platform_win::preferences::PreviewLight::Off
+        );
+        assert_eq!(p, Preferences::restore(&serde_json::to_vec(&p).unwrap()));
+        assert!(TO_PAGE.contains(&"reader"));
+        assert!(serde_json::from_value::<Message>(
+            json!({"cmd":"answer","id":5,"action":"copy","file":"other"})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn personal_settings_round_trip() {
+        let old = Preferences::default();
+        assert!(old.voice_speak_replies);
+        assert_eq!(old.speech_provider, SpeechProvider::Windows);
+        let next = patched(
+            &old,
+            json!({
+                "voice_cleanup_model":"example/new-model",
+                "voice_cleanup_style":"Casual","review_edits":false,"built_in_words":[],
+                "app_writing_styles":[{"app":"Code.exe","style":"Code"}],
+                "speech_speed":115,"speech_volume":40,"sound_volume":0,
+                "hover_curve":"Steep","hover_reach":4,"notch_visibility":"Edge",
+                "default_expanded_tab":"Tray","notch_width":275,"dock_visibility":"Smart",
+                "dictionary":[{"spoken":"open router","written":"OpenRouter"}],
+                "snippets":[{"spoken":"my signoff","written":"Kind regards"}]
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            next,
+            Preferences::restore(&serde_json::to_vec(&next).unwrap())
+        );
+        assert_eq!(next.default_expanded_tab.resolve(0), 4);
+        assert_eq!(next.dictionary[0].written, "OpenRouter");
+        assert_eq!(next.voice_cleanup_model, "example/new-model");
+        assert_eq!(next.writing_style("Code.EXE"), CleanupStyle::Code);
+        assert_eq!(next.writing_style("Discord.EXE"), CleanupStyle::Casual);
+        assert!(!next.review_edits && next.built_in_words.is_empty());
+        assert!(TO_PAGE.contains(&"phrase_result"));
+        assert!(TO_PAGE.contains(&"notebook_saved"));
+        assert!(matches!(
+            serde_json::from_value::<Message>(
+                json!({"cmd":"notebook","body":"Fixture","id":0,"alarm":false,"remove":false,"due":0})
+            ),
+            Ok(Message::Notebook { .. })
+        ));
+        assert!(TO_PAGE.contains(&"update"));
+        assert_eq!(
+            serde_json::from_value::<Message>(json!({"cmd":"update","action":"check"})).unwrap(),
+            Message::Update {
+                action: "check".into()
+            }
+        );
+        assert!(serde_json::from_value::<Message>(
+            json!({"cmd":"update","action":"install","url":"other"})
+        )
+        .is_err());
+        let studio=patched(&next,json!({"check_updates":false,"settings_theme":"Light","settings_icons":false,"settings_density":"Compact","preview_layout":"Hidden","reduce_transparency":true})).unwrap();
+        assert!(!studio.check_updates && !studio.settings_icons && studio.reduce_transparency);
+        assert_eq!(studio.settings_theme, render::SettingsTheme::Light);
+        assert_eq!(studio.settings_density, render::SettingsDensity::Compact);
+        assert_eq!(studio.preview_layout, render::PreviewLayout::Hidden);
+        assert_eq!(studio.voice_cleanup_model, next.voice_cleanup_model);
+        assert!(!studio.tint_settings_icons);
+        let tinted = patched(
+            &studio,
+            json!({"settings_icons":true,"tint_settings_icons":true}),
+        )
+        .unwrap();
+        assert!(tinted.settings_icons && tinted.tint_settings_icons);
+        assert_eq!(Preferences::restore(&tinted.merge(b"{}")), tinted);
+        assert!(patched(&tinted, json!({"tint_settings_icons":"yes"})).is_none());
+        let sample = phrase_result(&old, "check 11 labs", 42, CleanupStyle::Clean).unwrap();
+        assert_eq!(sample["phrase_result"]["text"], "Check ElevenLabs");
+        assert!(phrase_result(&old, &"a".repeat(401), 42, CleanupStyle::Raw).is_none());
+        assert!(serde_json::from_value::<Message>(
+            json!({"cmd":"voice_try_phrase","id":9,"style":"Casual","text":"11 labs"})
+        )
+        .is_ok());
+        assert!(patched(&old, json!({"speech_provider":"Other"})).is_none());
+        assert!(patched(&old, json!({"eleven_key":"test"})).is_none());
+    }
+    #[test]
+    #[ignore = "Reads the public model catalogs over HTTPS without credentials"]
+    fn public_voice_catalogs() {
+        for kind in ["text", "vision", "transcription", "speech"] {
+            let rows = voice::http::model_catalog(kind).unwrap();
+            assert!(!rows.is_empty() && rows.iter().all(|r| r["id"].is_string()));
+            if kind == "vision" {
+                assert!(rows
+                    .iter()
+                    .any(|r| r["id"] == voice::http::DEFAULT_ASK_MODEL));
+            }
+            if kind == "text" {
+                assert!(rows
+                    .iter()
+                    .any(|r| !r["pricing"]["prompt"].is_null()
+                        && !r["pricing"]["completion"].is_null()));
+            }
+            if kind == "speech" {
+                assert!(rows.iter().any(|r| r["voices"].is_array()));
+            }
+            println!("{kind}: {} compatible models", rows.len());
+        }
+    }
     #[test]
     fn bridge_motion_and_notch() {
         let p = Preferences::default();
@@ -1624,7 +2242,7 @@ mod tests {
                         "glass_intensity":0.62,"border_sheen":0.45,"frost":0.3}},
                 "hover_reach":3,"exit_smoothness":"Custom","return_ms":2000,
                 "icon_style":"SquircleGlass","launch_bounce":"Subtle",
-                "window_previews":false,"preview_delay_ms":10,"preview_size":"Large"}),
+                "window_previews":false,"preview_delay_ms":10,"preview_size":"Large","preview_private":true,"preview_switch":"Full"}),
         )
         .unwrap();
         // Sliders are held to their range on the way in.
@@ -1639,6 +2257,9 @@ mod tests {
             (IconStyle::SquircleGlass, LaunchBounce::Subtle)
         );
         assert!(!p.window_previews && p.preview_size == PreviewSize::Large);
+        assert!(
+            p.preview_private && p.preview_switch == platform_win::preferences::PreviewSwitch::Full
+        );
         assert_eq!(p.accent.hue, 162.);
         assert_eq!(p.look(SurfaceId::Dock).material, Material::LightLiquidGlass);
         assert_eq!(p.look(SurfaceId::Dock).frost, 0.8);
@@ -1713,7 +2334,21 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Message>(bad).is_err(), "{bad}")
         }
-        assert_eq!(PAGES.len(), 9);
+        assert_eq!(PAGES.len(), 13);
+        assert_eq!(PAGES[memory::PAGE], "memory");
+        assert!(TO_PAGE.contains(&"memory"));
+        assert!(matches!(
+            serde_json::from_value::<Message>(
+                json!({"cmd":"memory","op":{"action":"learn","value":"Repeated"}})
+            ),
+            Ok(Message::Memory { .. })
+        ));
+        assert!(serde_json::from_value::<Message>(
+            json!({"cmd":"memory","op":{"action":"save","id":0,"body":"Example","topics":""}})
+        )
+        .is_err());
+        assert_eq!(PAGES[answers::PAGE], "answers");
+        assert_eq!(PAGES[9], "general");
         assert_eq!(PAGES[8], "connectors");
         assert!(patched(&d, json!({"connectors":[]})).is_none());
         let test = Message::ConnectorTest {

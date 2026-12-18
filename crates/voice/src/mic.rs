@@ -32,8 +32,9 @@ use windows::Win32::System::Threading::{
 };
 
 pub const TARGET_RATE: u32 = 16_000;
-/// Cap one continuous take at 5 minutes (~9.15 MiB of 16 kHz mono PCM).
-const MAX_SAMPLES: usize = TARGET_RATE as usize * 300;
+/// The host submits the take at this boundary. Allow two seconds for dispatch.
+pub const TAKE_SECONDS: usize = 30 * 60;
+const MAX_SAMPLES: usize = TARGET_RATE as usize * (TAKE_SECONDS + 2);
 const WAVE_FORMAT_PCM_TAG: u16 = 1;
 /// Standard `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT` (`{00000003-0000-0010-8000-00aa00389b71}`).
 const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID =

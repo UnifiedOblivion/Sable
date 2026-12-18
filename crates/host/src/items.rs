@@ -13,6 +13,7 @@ use std::{path::PathBuf, thread::JoinHandle};
 /// Seconds a reported change of the bin waits for the ones that follow it.
 /// Deleting a folder is reported once for each file in it.
 const BIN_WAIT: f64 = 0.4;
+pub const CLOCK: &str = "dock:clock";
 /// The share of the range one notch of the wheel moves the volume.
 const WHEEL_STEP: f32 = 0.02;
 
@@ -79,6 +80,7 @@ pub struct Items {
     system_read: Option<JoinHandle<System>>,
     /// The item the pointer is on: its display and its id.
     pub over: Option<(usize, String)>,
+    pub detail_at: Option<f64>,
 }
 impl Items {
     pub fn append_open(
@@ -180,7 +182,10 @@ fn open_apps_stay_ordered_and_leave_the_live_section_when_pinned() {
     assert_eq!(build(&mut items, &pins, &apps).len(), 1);
 }
 
-fn spawn<T: Send + 'static>(msg: u32, f: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
+pub(super) fn spawn<T: Send + 'static>(
+    msg: u32,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> JoinHandle<T> {
     let id = unsafe { GetCurrentThreadId() };
     std::thread::spawn(move || {
         let result = f();
@@ -293,25 +298,8 @@ impl App {
         }
         tiles
     }
-    /// Whether the media the Notch plays is running.
     pub fn playing(&self) -> bool {
-        self.screens
-            .iter()
-            .filter_map(|s| s.notch.as_ref())
-            .any(|n| n.1.playing)
-    }
-    /// Previous, play or pause, next. Every display's Notch and the Dock's
-    /// media widget show the one state.
-    pub fn media(&mut self, i: usize) {
-        for screen in &mut self.screens {
-            if let Some((surface, island)) = &mut screen.notch {
-                island.playback(i);
-                surface.dirty = true
-            }
-        }
-        if self.pinned(dock::MEDIA) {
-            self.sync_icons(false)
-        }
+        self.media.player.rate > 0.
     }
 
     // ---- The Recycle Bin ----
@@ -431,7 +419,12 @@ impl App {
         if let Some(Ok(system)) = self.items.system_read.take().map(JoinHandle::join) {
             self.items.system = Some(system);
             // Show it if the pointer is still where it was asked from.
-            if let Some((s, id)) = self.items.over.clone() {
+            if let Some((s, id)) = self
+                .items
+                .over
+                .clone()
+                .filter(|(_, id)| matches!(id.as_str(), shortcuts::THIS_PC | dock::SYSTEM))
+            {
                 let _ = self.show_card(s, &id);
             }
         }
@@ -446,6 +439,20 @@ impl App {
 
     // ---- The pointer ----
 
+    pub fn show_due_detail(&mut self, t: f64) -> Result<()> {
+        if self.items.detail_at.is_some_and(|deadline| deadline <= t) {
+            self.items.detail_at = None;
+            if self.bar.prefs.dock_widget_hover == DockWidgetHover::Detail {
+                if let Some((s, id)) = self.items.over.clone().filter(|(s, id)| {
+                    *s < self.screens.len() && matches!(id.as_str(), CLOCK | dock::UTILITY)
+                }) {
+                    self.show_card(s, &id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The pointer came onto an item, or left the one it was on.
     pub fn hover_item(&mut self, s: usize, id: Option<String>) -> Result<()> {
         let over = id.map(|id| (s, id));
@@ -453,12 +460,18 @@ impl App {
             return Ok(());
         }
         self.items.over = over;
+        self.items.detail_at = None;
         self.hide_card();
         let Some((s, id)) = self.items.over.clone() else {
             return Ok(());
         };
         match id.as_str() {
-            dock::UTILITY => self.show_card(s, &id)?,
+            dock::UTILITY | CLOCK
+                if self.bar.prefs.dock_widget_hover == DockWidgetHover::Detail =>
+            {
+                self.items.detail_at =
+                    Some(now() + self.bar.prefs.dock_widget_delay_ms as f64 / 1000.);
+            }
             shortcuts::RECYCLE_BIN if self.items.live => self.count_bin(),
             shortcuts::THIS_PC | dock::SYSTEM => {
                 // What was read last shows at once, and is read again.
@@ -493,9 +506,19 @@ impl App {
     }
     /// The card for an item on display `s`, from what was last read.
     fn card(&self, s: usize, id: &str) -> Option<Card> {
+        if id == CLOCK && self.bar.prefs.show_clock {
+            let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+            let p = &self.bar.prefs;
+            return Some(Card::calendar(
+                t,
+                &native::clock_text(t.wHour, t.wMinute, p.clock_format),
+                p.measurement_system,
+                s,
+            ));
+        }
         if id == dock::UTILITY {
             let p = &self.bar.prefs;
-            if !p.show_weather && !p.show_clock {
+            if !p.show_weather {
                 return None;
             }
             return Some(weather::card(
@@ -529,8 +552,13 @@ impl App {
             }
         }
         let h = card.height();
-        if id == dock::UTILITY {
-            self.place_popup_at(s, self.screens[s].dock().utility_center(), h)
+        if matches!(id, dock::UTILITY | CLOCK) {
+            let utility = if id == CLOCK {
+                dock::Utility::Clock
+            } else {
+                dock::Utility::Weather
+            };
+            self.place_popup_at(s, self.screens[s].dock().utility_anchor(utility), h)
         } else {
             self.place_popup(s, card.at.1, h);
         }

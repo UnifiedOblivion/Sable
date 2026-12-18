@@ -103,6 +103,10 @@ impl App {
     /// Look at the pointer and open, switch or close the preview. Runs each
     /// pass of the loop, which only spins while a preview is armed or up.
     pub fn preview_tick(&mut self, t: f64, dt: f32) -> Result<()> {
+        if self.previews.private != self.bar.prefs.preview_private {
+            self.close_preview(true);
+            self.previews.private = self.bar.prefs.preview_private;
+        }
         let prefs = &self.bar.prefs;
         if !prefs.window_previews {
             if self.previews.phase.active() || self.previews.open() {
@@ -135,7 +139,13 @@ impl App {
                 .map(|i| tile_key(s, i))
         });
         let inside = quiet && self.previews.inside(pt.x, pt.y);
-        match self.previews.phase.step(t, over, inside, delay) {
+        match self.previews.phase.step(
+            t,
+            over,
+            inside,
+            delay,
+            prefs.preview_switch.delay(prefs.preview_delay_ms),
+        ) {
             Some(Change::Open(tile)) => self.open_preview(tile)?,
             Some(Change::Close) => self.close_preview(false),
             None => {}
@@ -154,6 +164,13 @@ impl App {
     /// Open the preview above a tile. `key` names the display and the tile.
     fn open_preview(&mut self, key: usize) -> Result<()> {
         let (at, tile) = tile_of(key);
+        if self
+            .previews
+            .tile()
+            .is_some_and(|previous| tile_of(previous).0 != at)
+        {
+            self.close_preview(false);
+        }
         let Some((surface, dock)) = self.screens.get(at).and_then(|s| s.dock.as_ref()) else {
             return Ok(());
         };
@@ -348,26 +365,35 @@ impl App {
             return;
         };
         for s in &self.hw.sessions {
-            if let Some(app) = self
-                .bar
-                .inventory
-                .apps
-                .iter()
-                .find(|a| !a.executable.is_empty() && a.executable == s.exe)
-            {
-                if !cache.images.contains_key(&app.id) {
-                    cache.request(app, false)
-                }
+            if let Some(app) = process_app(&self.bar.inventory.apps, &s.exe) {
+                cache.request(&app, false);
             }
         }
     }
-    /// The app a sound session belongs to, when the shell knows it.
-    fn session_app(&self, exe: &str) -> Option<&discovery::Application> {
-        self.bar
-            .inventory
-            .apps
-            .iter()
-            .find(|a| !a.executable.is_empty() && a.executable == exe)
+    fn session_app(&self, exe: &str) -> Option<discovery::Application> {
+        process_app(&self.bar.inventory.apps, exe)
+    }
+    pub fn refresh_context_icon(&mut self, request: bool) {
+        if self.voice_engine.has_reference() {
+            return;
+        }
+        let Some(target) = self.voice_target.as_ref() else {
+            return;
+        };
+        let Some(app) = process_app(&self.bar.inventory.apps, &target.process) else {
+            return;
+        };
+        let Some(cache) = self.bar.icons.as_mut() else {
+            return;
+        };
+        if request {
+            cache.request(&app, true);
+        }
+        let image = cache.images.get(&app.id).cloned();
+        if let Some(s) = self.listener() {
+            self.screens[s].island_mut().context_icon = image;
+            self.screens[s].notch_surface_mut().dirty = true;
+        }
     }
     pub fn hardware_json(&self) -> Value {
         let mut v = serde_json::to_value(&self.hw).unwrap_or_default();
@@ -375,7 +401,9 @@ impl App {
             for (row, s) in sessions.iter_mut().zip(&self.hw.sessions) {
                 if let Some(app) = self.session_app(&s.exe) {
                     row["icon"] = json!(app.id);
-                    row["name"] = json!(app.name)
+                    if !app.name.is_empty() {
+                        row["name"] = json!(app.name)
+                    }
                 }
             }
         }
@@ -454,6 +482,11 @@ impl App {
             .filter_map(|a| Some((a.id.clone(), a.icon.clone()?)))
             .collect();
         if let Some(cache) = &self.bar.icons {
+            for (stem, id) in &self.ui.writing_icons {
+                if let Some(img) = cache.images.get(id) {
+                    wanted.push((format!("writer:{stem}"), img.clone()));
+                }
+            }
             for s in &self.hw.sessions {
                 if let Some(app) = self.session_app(&s.exe) {
                     if let Some(img) = cache.images.get(&app.id) {
@@ -479,17 +512,59 @@ impl App {
                 .and_then(|img| data_url(&img));
             self.wallpaper = Some(picture.unwrap_or_default())
         }
-        let sent = (icons.len(), self.wallpaper.as_ref().map_or(0, String::len));
-        if sent == self.assets_sent && !self.ui.assets {
+        // WebView merges icons by ID. Requests for new writing profiles must
+        // not transfer the desktop image and every other tile on each search.
+        use std::hash::{Hash, Hasher};
+        let mut changed = |id: String, data: &str| {
+            let mut hash = std::hash::DefaultHasher::new();
+            data.hash(&mut hash);
+            let digest = hash.finish();
+            self.assets_sent.insert(id, digest) != Some(digest)
+        };
+        icons.retain(|id, data| changed(id.to_owned(), data.as_str().unwrap_or_default()));
+        let wallpaper = changed(
+            "wallpaper:".to_owned(),
+            self.wallpaper.as_deref().unwrap_or_default(),
+        );
+        self.ui.assets = false;
+        if icons.is_empty() && !wallpaper {
             return;
         }
-        self.assets_sent = sent;
-        self.ui.assets = false;
-        self.ui
-            .send(json!({"assets":{"icons":icons,"wallpaper":self.wallpaper}}))
+        let mut msg = json!({"assets":{"icons":icons}});
+        if wallpaper {
+            msg["assets"]["wallpaper"] = json!(self.wallpaper)
+        }
+        self.ui.send(msg)
     }
 }
 use std::sync::Arc;
+
+// Audio clients and dictation targets need not have a Start menu entry.
+// Fall back to the process image through the same asynchronous icon cache.
+fn process_app(apps: &[discovery::Application], exe: &str) -> Option<discovery::Application> {
+    let exe = exe.trim_start_matches(r"\\?\");
+    if exe.is_empty() {
+        return None;
+    }
+    if let Some(a) = apps
+        .iter()
+        .find(|a| !a.icon.is_empty() && a.executable.eq_ignore_ascii_case(exe))
+    {
+        return Some(a.clone());
+    }
+    let path = std::path::Path::new(exe);
+    if !files::allowed(path) || !path.extension()?.eq_ignore_ascii_case("exe") {
+        return None;
+    }
+    Some(discovery::Application {
+        id: format!("process:{}", exe.to_lowercase()),
+        executable: exe.into(),
+        icon: exe.into(),
+        target: exe.into(),
+        source: "Process",
+        ..Default::default()
+    })
+}
 
 #[cfg(test)]
 mod tests {

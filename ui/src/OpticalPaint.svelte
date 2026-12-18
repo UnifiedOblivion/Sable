@@ -158,5 +158,14 @@
       <stop offset="0" stop-color="#343441" stop-opacity="1"/>
       <stop offset="0.5" stop-color="#1a1925" stop-opacity="1"/>
       <stop offset="1" stop-color="#0c0c12" stop-opacity="1"/></radialGradient>
+    <!-- The suite tile and the finishes its glyphs are painted with, in the tile's own 100 units. -->
+    <radialGradient id="cut-housing" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(34 2) scale(98 106)"><stop stop-color="#3a3a49"/><stop offset=".46" stop-color="#1c1b28"/><stop offset="1" stop-color="#0c0c13"/></radialGradient>
+    <radialGradient id="cut-housing-light" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(36 0) scale(110 60)"><stop stop-color="#fff" stop-opacity=".6"/><stop offset=".55" stop-color="#fff" stop-opacity=".2"/><stop offset="1" stop-color="#fff" stop-opacity=".07"/></radialGradient>
+    <radialGradient id="cut-housing-bounce" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(78 100) scale(50 32)"><stop stop-color="var(--cut-light)" stop-opacity=".46"/><stop offset="1" stop-color="var(--cut-light)" stop-opacity="0"/></radialGradient>
+    <linearGradient id="cut-wave" gradientUnits="userSpaceOnUse" x1="40" y1="8" x2="60" y2="110"><stop stop-color="var(--cut-cold)"/><stop offset=".24" stop-color="#fff"/><stop offset=".5" stop-color="var(--cut-light)"/><stop offset=".78" stop-color="var(--cut-violet)"/><stop offset="1" stop-color="var(--cut-deep)"/></linearGradient>
+    <radialGradient id="cut-glass" gradientUnits="userSpaceOnUse" cx="33" cy="29" r="46"><stop stop-color="#4c4967"/><stop offset=".5" stop-color="#1d1b2e"/><stop offset="1" stop-color="#0c0b15"/></radialGradient>
+    <radialGradient id="cut-caustic" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(55 57) scale(27 24)"><stop stop-color="var(--cut-violet)" stop-opacity=".62"/><stop offset=".55" stop-color="var(--cut-violet)" stop-opacity=".2"/><stop offset="1" stop-color="var(--cut-violet)" stop-opacity="0"/></radialGradient>
+    <linearGradient id="cut-loupe" gradientUnits="userSpaceOnUse" x1="22" y1="14" x2="60" y2="72"><stop stop-color="#fffff8"/><stop offset=".36" stop-color="#fffaff"/><stop offset=".7" stop-color="var(--cut-light)"/><stop offset="1" stop-color="var(--cut-violet)"/></linearGradient>
+    <linearGradient id="cut-bore" gradientUnits="userSpaceOnUse" x1="50" y1="35" x2="50" y2="65"><stop stop-color="#05050a" stop-opacity=".8"/><stop offset=".5" stop-color="#05050a" stop-opacity=".3"/><stop offset="1" stop-color="var(--cut-light)" stop-opacity=".85"/></linearGradient>
   </defs>
 </svg>

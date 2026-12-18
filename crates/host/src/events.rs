@@ -5,11 +5,30 @@ use menu::Action;
 use native::*;
 use search::Kind;
 impl App {
+    fn hold_answer(&mut self) {
+        if self.reply_until.is_some() {
+            self.reply_until = Some(now() + self.bar.prefs.reply_seconds as f64);
+        }
+    }
+    fn preview_scroll(&mut self, s: usize, delta: f32, raw: bool, time: u32) {
+        if self
+            .preview_wheel
+            .is_some_and(|(t, r, d)| r != raw && delta == d && time.abs_diff(t) <= 10)
+        {
+            self.preview_wheel = None;
+            return;
+        }
+        self.preview_wheel = Some((time, raw, delta));
+        self.screens[s].island_mut().scroll_preview(delta);
+        self.screens[s].notch_surface_mut().dirty = true;
+        self.hold_answer();
+    }
     /// Set the state of the Notch the handlers speak of. One Notch at a
     /// time listens or stands open: the others go back to rest, and keep a
     /// glance if that is what they show.
     pub fn island_state(&mut self, state: State) {
         self.hover_open = None;
+        self.hover_panel = None;
         let at = self.notch_at;
         if matches!(state, State::Active | State::Expanded) {
             for (s, screen) in self.screens.iter_mut().enumerate() {
@@ -24,6 +43,9 @@ impl App {
         }
         let island = self.island_mut();
         island.hover.target = None;
+        if state == State::Expanded && island.state != State::Expanded {
+            island.alternate_hub = false;
+        }
         island.state = state;
         self.screens[at].notch_surface_mut().dirty = true;
         // Behind a full-screen app the Notch comes out to act, and steps
@@ -32,6 +54,9 @@ impl App {
             let _ = self.reveal(s);
         }
         if state == State::Expanded {
+            if self.island().tab == 4 {
+                self.refresh_tray();
+            }
             // A Shelf that has just come into view wants its pictures.
             self.shelf_thumbs()
         } else if !self.bar.shelf.cells.is_empty() {
@@ -68,6 +93,22 @@ impl App {
         self.island_state(State::Expanded)
     }
     fn hover_tick(&mut self, t: f64) {
+        if let Some((s, Some(due))) = self.hover_panel {
+            if t >= due {
+                self.hover_panel = None;
+                if self
+                    .screens
+                    .get(s)
+                    .and_then(|m| m.notch.as_ref())
+                    .is_some_and(|(_, n)| {
+                        n.state == State::Expanded && n.pressed.is_none() && !n.dropping
+                    })
+                {
+                    self.notch_at = s;
+                    self.island_state(State::Rest);
+                }
+            }
+        }
         let Some((s, deadline)) = self.hover_open else {
             return;
         };
@@ -90,11 +131,13 @@ impl App {
                     && n.state == State::Rest
                     && !n.dropping
                     && n.pressed.is_none()
-                    && n.hover.target == Some(Control::Expand)
+                    && (n.hover.target == Some(Control::Expand)
+                        || (n.hover.target.is_none() && self.screens[s].edges.at_top))
             })
         {
             self.notch_at = s;
-            self.open_default_tab()
+            self.open_default_tab();
+            self.hover_panel = Some((s, None));
         }
     }
     pub fn voice(&mut self, m: avatar::Mood) {
@@ -339,6 +382,10 @@ impl App {
         if action == Preferences {
             return self.show_settings();
         }
+        if let Category(group, filter) = action {
+            self.bar.choose_filter(group, filter);
+            return Ok(());
+        }
         if let Some(at) = self.bar.pinning {
             if action == Primary {
                 self.pin_selected(at)
@@ -362,7 +409,7 @@ impl App {
             return Ok(());
         }
         if let Some(a) = &self.bar.answer {
-            let text = if let Some(n) = a.rgb {
+            let text = if let Some(n) = a.rgb.filter(|_| !matches!(action, Primary | Paste)) {
                 launcher::colors(n)[match action {
                     Hex => 0,
                     Hsl => 2,
@@ -392,6 +439,13 @@ impl App {
                 app.map_or_else(|| e.target.to_string(), |a| a.target)
             };
             return self.copy_result(&text, false, true);
+        }
+        if action == Location && e.file_info.is_some() {
+            if !launch("explorer.exe", &format!(r#"/select,"{}""#, e.target)) {
+                self.bar.status = "Unable to show this file in Explorer".into();
+                return Ok(());
+            }
+            return self.close(false, false);
         }
         if let Some(a) = app {
             if action == Pin {
@@ -424,12 +478,34 @@ impl App {
                     self.toggle_voice_click(voice::pipeline::Mode::Dictate);
                     return Ok(());
                 }
+                "memories" => {
+                    self.bar.remember();
+                    return self.show_settings_tab(Some(memory::PAGE));
+                }
+                "answers" => {
+                    self.bar.remember();
+                    return self.show_settings_tab(Some(answers::PAGE));
+                }
                 "ask" => {
                     self.bar.remember();
                     self.close(true, false)?;
-                    self.toggle_voice_click(voice::pipeline::Mode::Ask {
-                        web_search: self.bar.prefs.voice_web_search,
-                    });
+                    self.toggle_voice_click(voice::pipeline::Mode::Ask { web_search: false });
+                    return Ok(());
+                }
+                "circle" => {
+                    self.bar.remember();
+                    self.close(true, false)?;
+                    return self.capture(4);
+                }
+                "editclip" => {
+                    let seq = clipboard::sequence();
+                    self.bar.remember();
+                    self.close(true, false)?;
+                    if seq == 0 {
+                        self.notice("Copy some text first");
+                    } else {
+                        self.toggle_voice_click(voice::pipeline::Mode::EditClipboard(seq));
+                    }
                     return Ok(());
                 }
                 "voiceweb" => {
@@ -559,6 +635,12 @@ impl App {
         Ok(())
     }
     fn tab(&mut self) -> Result<()> {
+        if self.bar.selected().is_some_and(|e| e.file_info.is_some()) {
+            return Ok(());
+        }
+        if self.bar.selected().is_none() && self.bar.answer.is_none() {
+            return Ok(());
+        }
         if self.bar.aliasing {
             self.bar.aliasing = false;
             self.bar.argument = None
@@ -579,9 +661,28 @@ impl App {
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         let key = VIRTUAL_KEY(v);
+        if key == VK_ESCAPE && self.edit_review.is_some() {
+            self.decide_edit(voice::pipeline::EditChoice::Cancel);
+            return Ok(());
+        }
         if key == VK_ESCAPE && self.write_reply.is_some() {
             self.decide_write(false);
             return Ok(());
+        }
+        if (ctrl && key == VK_V) || (shift && key == VK_INSERT) {
+            if let Some(text) = clipboard::read_text(self.search.hwnd(), 1024) {
+                self.bar.paste(&text);
+            }
+            return Ok(());
+        }
+        if self.bar.argument.is_none() && self.bar.selection().is_some() {
+            let cut = (ctrl && key == VK_X) || (shift && key == VK_DELETE);
+            if cut || (ctrl && !shift && matches!(key, VK_C | VK_INSERT)) {
+                if clipboard::text(self.search.hwnd(), self.bar.selected_text()).is_ok() && cut {
+                    self.bar.edit(None, false)
+                }
+                return Ok(());
+            }
         }
         // Picking for the Dock: type, move, Enter to add, Esc to close.
         // Nothing opens, copies or takes an argument.
@@ -603,8 +704,23 @@ impl App {
             return Ok(());
         }
         match key {
+            _ if ctrl
+                && !shift
+                && (0x30..=0x35).contains(&v)
+                && unsafe { GetKeyState(VK_MENU.0 as i32) } >= 0 =>
+            {
+                self.bar.filter_key((v - 0x30) as usize);
+            }
+            VK_OEM_2 if ctrl && !shift && unsafe { GetKeyState(VK_MENU.0 as i32) } >= 0 => {
+                if self.bar.menu.is_some() {
+                    self.bar.dismiss_menu()
+                } else {
+                    self.bar.show_filters()
+                }
+            }
             VK_OEM_COMMA if ctrl => return self.show_settings(),
             VK_A if ctrl && !shift && self.bar.argument.is_none() => {
+                self.bar.move_cursor(usize::MAX);
                 self.bar.select_all = true;
                 self.bar.reset_blink()
             }
@@ -613,12 +729,16 @@ impl App {
                 let to = match key {
                     VK_HOME => 0,
                     VK_END => usize::MAX,
-                    VK_LEFT if b.select_all => 0,
-                    VK_RIGHT if b.select_all => usize::MAX,
+                    VK_LEFT if !shift && b.selection().is_some() => b.selection().unwrap().0,
+                    VK_RIGHT if !shift && b.selection().is_some() => b.selection().unwrap().1,
                     VK_LEFT => b.cursor.saturating_sub(1),
                     _ => b.cursor + 1,
                 };
-                b.move_cursor(to)
+                if shift {
+                    b.extend(to)
+                } else {
+                    b.move_cursor(to)
+                }
             }
             VK_DELETE if self.bar.argument.is_none() => self.bar.edit(None, false),
             VK_P if ctrl => self.preview()?,
@@ -650,6 +770,14 @@ impl App {
                 }
                 self.bar.aliasing = false;
                 if self.bar.argument.take().is_none() {
+                    if self.bar.search.shelf_type.is_some() {
+                        self.bar.choose_category(SearchCategory::Shelf);
+                        return Ok(());
+                    }
+                    if self.bar.category != SearchCategory::All {
+                        self.bar.choose_category(SearchCategory::All);
+                        return Ok(());
+                    }
                     return self.close(true, false);
                 }
             }
@@ -704,6 +832,9 @@ impl App {
     }
     fn bar_click(&mut self, hit: Hit) -> Result<()> {
         match hit {
+            Hit::Categories => self.bar.show_filters(),
+            Hit::Filter(group) => self.bar.toggle_category(group),
+            Hit::ClearQuery => self.bar.set(""),
             Hit::Input => {
                 self.bar.argument = None;
                 self.bar.aliasing = false;
@@ -723,6 +854,7 @@ impl App {
             Hit::Button(a) => return self.invoke(a),
             Hit::Tab => return self.tab(),
             Hit::Actions => self.bar.show_menu(None),
+            Hit::Divider => (),
             Hit::Preview => return self.preview(),
             Hit::Enter | Hit::Answer | Hit::PreviewToggle => return self.invoke(self.bar.action()),
             Hit::Menu(i) => {
@@ -733,8 +865,14 @@ impl App {
         }
         Ok(())
     }
-    fn island_click(&mut self, k: Control) -> Result<()> {
+    pub(super) fn island_click(&mut self, k: Control) -> Result<()> {
         match k {
+            Control::FollowUp => self.follow_up(),
+            Control::AskHistory => return self.show_settings_tab(Some(answers::PAGE)),
+            Control::EditApply => self.decide_edit(voice::pipeline::EditChoice::Apply),
+            Control::EditCopy => self.decide_edit(voice::pipeline::EditChoice::Copy),
+            Control::EditCancel => self.decide_edit(voice::pipeline::EditChoice::Cancel),
+            Control::EditCompare => self.compare_edit(),
             Control::VoiceEngine => {
                 let mode = if self.bar.prefs.voice_mode == VoiceMode::Cloud {
                     VoiceMode::Local
@@ -743,12 +881,37 @@ impl App {
                 };
                 self.patch_settings(serde_json::json!({"voice_mode":mode}))?;
             }
+            Control::ChooseStyle(style) => {
+                if self.island().style_open
+                    && self.voice_engine.is_recording()
+                    && self.voice_engine.mode() == Some(voice::pipeline::Mode::Dictate)
+                {
+                    self.island_mut().style_open = false;
+                    self.session_style = Some(style);
+                    self.restyle_dictation();
+                }
+            }
+            Control::CircleReference => return self.capture(4),
             Control::VoiceStyle => {
+                if self.voice_engine.is_recording()
+                    && self.voice_engine.mode() == Some(voice::pipeline::Mode::Dictate)
+                {
+                    self.island_mut().style_open = true;
+                    self.mark_notches();
+                    return Ok(());
+                }
+                // The Hub changes the saved default only when voice is idle.
+                if self.voice_engine.is_active() || self.island().state != State::Expanded {
+                    return Ok(());
+                }
                 let style = match self.bar.prefs.voice_cleanup_style {
                     CleanupStyle::Clean => CleanupStyle::Concise,
                     CleanupStyle::Concise => CleanupStyle::Email,
                     CleanupStyle::Email => CleanupStyle::Code,
-                    CleanupStyle::Code => CleanupStyle::Raw,
+                    CleanupStyle::Code => CleanupStyle::Notes,
+                    CleanupStyle::Notes => CleanupStyle::Formal,
+                    CleanupStyle::Formal => CleanupStyle::Casual,
+                    CleanupStyle::Casual => CleanupStyle::Raw,
                     CleanupStyle::Raw => CleanupStyle::Clean,
                 };
                 self.patch_settings(serde_json::json!({"voice_cleanup_style":style}))?;
@@ -756,7 +919,24 @@ impl App {
             // Held controls. `mouse` follows the pointer and applies on release.
             Control::Scrub | Control::Level(_) => {}
             Control::Expand => self.open_default_tab(),
-            Control::Tab(i) => self.island_mut().tab = i,
+            Control::StopTimer(id) => {
+                if self.notebook.stop_timer(id) {
+                    self.ui.dirty = true;
+                    self.sync_countdown();
+                } else if self.notebook.timer().is_some_and(|n| n.id == id) {
+                    self.notice("Couldn’t stop the timer")
+                }
+            }
+            Control::Tab(i) => {
+                self.island_mut().tab = i;
+                if i == 4 {
+                    self.refresh_tray();
+                }
+            }
+            Control::TrayItem(i, menu) => self.tray_action(Some((i, menu))),
+            Control::HiddenIcons => self.tray_action(None),
+            Control::PowerOptions => self.power_dialog(),
+            Control::TrayPage => self.island_mut().tray.next(),
             Control::Dispatch => return self.open_dispatch(self.bar.prefs.default_agent_harness),
             Control::AgentPage => {
                 let a = &mut self.island_mut().agents;
@@ -767,8 +947,24 @@ impl App {
             Control::FocusAgent(at) => self.agent_action(at, None),
             Control::Shelf => self.island_mut().tab = 1,
             Control::Item(i) => return self.shelf_menu(self.notch_at, i),
+            Control::History(back) => {
+                if back {
+                    let amount = self.island().transcript_lines.saturating_sub(1).max(1) as f32;
+                    self.island_mut().scroll_preview(amount);
+                } else {
+                    self.island_mut().scroll = None;
+                }
+                self.hold_answer();
+                self.mark_notches();
+            }
             Control::Close => {
-                if self.recorder.is_active() {
+                if self.island().is_reply() {
+                    if self.voice_engine.is_active() {
+                        self.cancel_voice_inner(false);
+                    } else {
+                        self.clear_active_voice_notch();
+                    }
+                } else if self.recorder.is_active() {
                     self.stop_recording(false);
                 } else if self.voice_engine.is_active() {
                     self.cancel_voice();
@@ -777,7 +973,17 @@ impl App {
                 }
             }
             Control::Accept => {
-                if self.recorder.is_active() {
+                if self.island().is_reply() {
+                    let answer = self.island().live_preview.as_ref().unwrap().text.clone();
+                    let ok = clipboard::text(self.search.hwnd(), &answer).is_ok();
+                    self.island_mut().answer_status = if ok {
+                        "Answer copied"
+                    } else {
+                        "Clipboard busy"
+                    }
+                    .into();
+                    self.mark_notches();
+                } else if self.recorder.is_active() {
                     self.stop_recording(true);
                 } else if self.voice_engine.is_recording() {
                     self.finish_voice();
@@ -787,7 +993,46 @@ impl App {
                     self.island_state(State::Glance);
                 }
             }
-            Control::Command(2) => self.island_state(State::Glance),
+            Control::Command(2) => {
+                let panel = self.island_mut();
+                panel.tab = 0;
+                panel.alternate_hub = panel.prefer_shortcuts && !panel.player.title.is_empty();
+            }
+            Control::SwitchHub => {
+                let panel = self.island_mut();
+                panel.alternate_hub = !panel.alternate_hub;
+                panel.hover.target = None;
+                *panel.hub_frame.get_mut() = None;
+            }
+            Control::HubShortcut(i) => {
+                let Some(&action) = self.island().hub_shortcuts.get(i) else {
+                    return Ok(());
+                };
+                match action {
+                    HubAction::Search => {
+                        self.search_on = Some(self.notch_at);
+                        self.island_state(State::Rest);
+                        return self.open(false);
+                    }
+                    HubAction::Ask => {
+                        self.toggle_voice_click(voice::pipeline::Mode::Ask { web_search: false })
+                    }
+                    HubAction::Dictate => self.toggle_voice_click(voice::pipeline::Mode::Dictate),
+                    HubAction::Capture => {
+                        return self.trigger_hotkey_action(HotkeyAction::CaptureRegion)
+                    }
+                    HubAction::ReadText => {
+                        return self.trigger_hotkey_action(HotkeyAction::CaptureOcr)
+                    }
+                    HubAction::Circle => return self.trigger_hotkey_action(HotkeyAction::Circle),
+                    HubAction::Settings => {
+                        self.island_state(State::Rest);
+                        return self.show_settings();
+                    }
+                    HubAction::Tray => return self.island_click(Control::Tab(4)),
+                    HubAction::Agents => return self.island_click(Control::Tab(3)),
+                }
+            }
             Control::Media(i) => self.media(i),
             Control::Command(i) => {
                 // The Notch opens Search on its own display.
@@ -798,6 +1043,7 @@ impl App {
                     self.open(false)?
                 }
             }
+            Control::CustomizeStrip => return self.strip_menu(),
             Control::Quick(i) => {
                 let Some((id, _, _)) = self.island().quick(i) else {
                     return Ok(());
@@ -865,6 +1111,7 @@ impl App {
                 let t = now();
                 if delta != 0
                     && t - self.last_skip >= 0.30
+                    && !self.screens[s].island().player.title.is_empty()
                     && self.screens[s].island().state != State::Active
                 {
                     self.last_skip = t;
@@ -880,6 +1127,9 @@ impl App {
                     self.bar.wheel(notches);
                     self.bar.hover.target = None;
                     self.search.dirty = true;
+                }
+                Role::Notch(s) => {
+                    self.preview_scroll(s, notches, false, msg.time);
                 }
                 Role::Dock(s) => {
                     // The wheel over the volume widget turns the volume.
@@ -932,8 +1182,29 @@ impl App {
         let mut dirty = id != WM_MOUSEMOVE;
         match role {
             Role::Notch(s) => {
+                if !leave
+                    && self.screens[s].island().is_reply()
+                    && self.screens[s].island().hit(x, y)
+                {
+                    self.hold_answer();
+                }
                 let island = self.screens[s].island_mut();
-                let hit = if leave { None } else { island.control(x, y) };
+                let (over_rail, dragging) = if leave && unsafe { GetCapture() } == msg.hwnd {
+                    // WM_MOUSELEAVE has no coordinates. The captured move/up
+                    // messages continue to own this drag outside the panel.
+                    (false, false)
+                } else {
+                    island.preview_pointer(x, y, down, id == WM_MOUSEMOVE && msg.wParam.0 & 1 != 0)
+                };
+                if over_rail {
+                    cursor = IDC_HAND;
+                }
+                dirty |= dragging;
+                let hit = if leave || over_rail {
+                    None
+                } else {
+                    island.control(x, y)
+                };
                 if id == WM_MOUSEMOVE
                     && hit == Some(Control::Expand)
                     && island.state == State::Rest
@@ -979,7 +1250,9 @@ impl App {
                     _ => None,
                 };
                 self.screens[s].notch_surface_mut().dirty |= dirty;
-                if let Some(Control::Level(_)) = held {
+                if held == Some(Control::Scrub) {
+                    self.media.seek(self.screens[s].island().progress);
+                } else if let Some(Control::Level(_)) = held {
                     if self.control.is_none() && self.bar.writable {
                         if let Some((id, value)) = change {
                             self.change_control(id, value)
@@ -996,6 +1269,20 @@ impl App {
                         }
                     }
                     self.island_click(k)?
+                }
+                if right
+                    && matches!(
+                        hit,
+                        Some(Control::Quick(0..=2) | Control::Level(_) | Control::CustomizeStrip)
+                    )
+                {
+                    return self.strip_menu();
+                }
+                if let Some(Control::HubShortcut(i)) = hit.filter(|_| right) {
+                    return self.shortcut_menu(i);
+                }
+                if let Some(Control::TrayItem(i, _)) = hit.filter(|_| right) {
+                    self.tray_action(Some((i, true)));
                 }
                 if let Some(Control::Item(i)) = hit.filter(|_| right) {
                     self.shelf_menu(s, i)?
@@ -1028,7 +1315,7 @@ impl App {
                     dock.pointer(x, y)
                 }
                 let utility = (!leave && !menu).then(|| dock.utility_at(x)).flatten();
-                let utility_click = up && dock.finish_utility(x) == Some(dock::Utility::Weather);
+                let utility_click = up.then(|| dock.finish_utility(x)).flatten();
                 let over = dock.index();
                 let drag = dock.drag;
                 let click = if up { dock.finish(x, y) } else { None };
@@ -1041,20 +1328,33 @@ impl App {
                 let clicked = click.and_then(tile);
                 let tool = click.and_then(|n| dock.suite_slot_at(n));
                 self.screens[s].dock_surface_mut().dirty |= dirty;
-                if utility == Some(dock::Utility::Weather)
+                if utility.is_some()
                     || over.is_some() && !under.as_ref().is_some_and(|t| t.1 == ItemKind::Spacer)
                 {
                     cursor = IDC_HAND
                 }
                 self.hover_item(
                     s,
-                    under
-                        .map(|t| t.0)
-                        .filter(|_| !leave && !menu)
-                        .or_else(|| utility.map(|_| dock::UTILITY.to_owned())),
+                    under.map(|t| t.0).filter(|_| !leave && !menu).or_else(|| {
+                        utility.map(|part| match part {
+                            dock::Utility::Clock => items::CLOCK.to_owned(),
+                            dock::Utility::Weather => dock::UTILITY.to_owned(),
+                        })
+                    }),
                 )?;
-                if utility_click {
-                    self.refresh_weather(true);
+                if let Some(part) = utility_click {
+                    self.items.detail_at = None;
+                    if part == dock::Utility::Weather {
+                        self.refresh_weather(true)
+                    }
+                    self.show_card(
+                        s,
+                        if part == dock::Utility::Weather {
+                            dock::UTILITY
+                        } else {
+                            items::CLOCK
+                        },
+                    )?;
                 }
                 if right {
                     match over {
@@ -1098,6 +1398,7 @@ impl App {
                 }
                 let hit = if leave { None } else { self.bar.hit(x, y) };
                 cursor = match hit {
+                    _ if self.bar.resizing.is_some() || hit == Some(Hit::Divider) => IDC_SIZEWE,
                     Some(Hit::Input) => IDC_IBEAM,
                     Some(_) => IDC_HAND,
                     None => IDC_ARROW,
@@ -1116,8 +1417,34 @@ impl App {
                         self.bar.dismiss_menu()
                     }
                 }
+                if down && hit == Some(Hit::Divider) {
+                    self.bar.resizing = Some(self.bar.prefs.preview_width);
+                }
+                if self.bar.resizing.is_some() && (id == WM_MOUSEMOVE || up) {
+                    let width = (self.bar.width() - x).round().clamp(360., 490.) as u16;
+                    self.search.dirty = true;
+                    if up {
+                        self.bar.resizing = None;
+                        self.bar.pressed = None;
+                        if width != self.bar.prefs.preview_width {
+                            self.patch_settings(serde_json::json!({"preview_width":width}))?;
+                        }
+                    } else {
+                        self.bar.resizing = Some(width);
+                    }
+                }
                 if down {
-                    self.bar.pressed = hit
+                    self.bar.pressed = hit;
+                    if hit == Some(Hit::Input) {
+                        self.bar.click_input(
+                            &self.renderer,
+                            x,
+                            unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0,
+                        );
+                    }
+                } else if id == WM_MOUSEMOVE && self.bar.pressed == Some(Hit::Input) {
+                    self.bar.click_input(&self.renderer, x, true);
+                    self.search.dirty = true;
                 }
                 if right
                     && self.bar.pinning.is_none()
@@ -1132,9 +1459,6 @@ impl App {
                 }
                 if up {
                     if let Some(k) = self.bar.pressed.take().filter(|k| Some(*k) == hit) {
-                        if k == Hit::Input {
-                            self.bar.click_input(&self.renderer, x)
-                        }
                         self.bar_click(k)?
                     }
                 }
@@ -1181,13 +1505,25 @@ impl App {
         dock.drop_on = bin.filter(|_| what == 2);
         surface.dirty = true
     }
-    /// Dispatch one of the 9 global shortcut actions (from `WM_HOTKEY` or modifier-only chord).
+    /// Dispatch a global shortcut action (from `WM_HOTKEY` or modifier-only chord).
     pub fn trigger_hotkey_action(&mut self, action: HotkeyAction) -> Result<()> {
         self.dismiss_popup();
+        if matches!(
+            action,
+            HotkeyAction::CaptureRegion
+                | HotkeyAction::CaptureScreen
+                | HotkeyAction::CaptureOcr
+                | HotkeyAction::Circle
+                | HotkeyAction::RecordRegion
+                | HotkeyAction::RecordScreen
+        ) {
+            self.cue(voice::tts::Cue::Capture);
+        }
         match action {
             HotkeyAction::CaptureRegion => self.capture(0)?,
             HotkeyAction::CaptureScreen => self.capture(1)?,
             HotkeyAction::CaptureOcr => self.capture(2)?,
+            HotkeyAction::Circle => self.capture(4)?,
             HotkeyAction::RecordRegion => {
                 if self.recorder.is_active() {
                     self.stop_recording(true);
@@ -1215,15 +1551,22 @@ impl App {
                     .hotkeys
                     .shortcut(HotkeyAction::Ask)
                     .map_or(b'A' as u16, |s| s.vk);
-                self.toggle_voice_hotkey(
-                    voice::pipeline::Mode::Ask {
-                        web_search: self.bar.prefs.voice_web_search,
-                    },
-                    vk,
-                );
+                self.toggle_voice_hotkey(voice::pipeline::Mode::Ask { web_search: false }, vk);
+            }
+            HotkeyAction::Edit => {
+                let vk = self
+                    .hotkeys
+                    .shortcut(HotkeyAction::Edit)
+                    .map_or(b'E' as u16, |s| s.vk);
+                self.toggle_voice_hotkey(voice::pipeline::Mode::Edit, vk);
             }
             HotkeyAction::Search => {
                 capture::overlay::cancel();
+                if !self.visible && self.bar.prefs.search_screen == Screens::Active {
+                    let order = self.connected();
+                    let rects: Vec<_> = order.iter().map(|&i| self.screens[i].rect).collect();
+                    self.search_on = screens::pointer(&rects).map(|i| order[i]);
+                }
                 if self.visible {
                     self.close(true, false)?
                 } else {
@@ -1307,15 +1650,16 @@ impl App {
                 }
             }
             Down(action) => match action {
+                HotkeyAction::Edit => {
+                    self.voice_chord_down(HotkeyAction::Edit, voice::pipeline::Mode::Edit)
+                }
                 HotkeyAction::Dictate => {
                     self.voice_chord_down(HotkeyAction::Dictate, voice::pipeline::Mode::Dictate);
                 }
                 HotkeyAction::Ask => {
                     self.voice_chord_down(
                         HotkeyAction::Ask,
-                        voice::pipeline::Mode::Ask {
-                            web_search: self.bar.prefs.voice_web_search,
-                        },
+                        voice::pipeline::Mode::Ask { web_search: false },
                     );
                 }
                 other => {
@@ -1323,7 +1667,9 @@ impl App {
                 }
             },
             Up(action) => match action {
-                HotkeyAction::Dictate | HotkeyAction::Ask => self.voice_chord_up(action),
+                HotkeyAction::Dictate | HotkeyAction::Ask | HotkeyAction::Edit => {
+                    self.voice_chord_up(action)
+                }
                 other if self.pending_action_chord == Some(other) => {
                     self.pending_action_chord = None;
                     self.trigger_hotkey_action(other)?;
@@ -1334,7 +1680,10 @@ impl App {
                 if self.pending_action_chord == Some(action) {
                     self.pending_action_chord = None;
                 }
-                if matches!(action, HotkeyAction::Dictate | HotkeyAction::Ask) {
+                if matches!(
+                    action,
+                    HotkeyAction::Dictate | HotkeyAction::Ask | HotkeyAction::Edit
+                ) {
                     self.voice_chord_abort(action);
                 }
             }
@@ -1357,6 +1706,8 @@ impl App {
                 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                 TIMER_ALL_ACCESS.0,
             )?);
+            self.media.start();
+            edges::watch_pointer(anchor)?;
             self.cover = fullscreen::Watch::new();
             self.cover_soon();
 
@@ -1375,6 +1726,7 @@ impl App {
                         _ => {}
                     }
                     match msg.message {
+                        native::CLOCK_CHANGED => next_clock = 0.,
                         m if m == shell && shell != 0 => {
                             let code = msg.wParam.0 as u32 & 0x7fff;
                             let window = matches!(
@@ -1404,13 +1756,19 @@ impl App {
                         CONTROL_READY => self.finish_control(),
                         CATALOG_READY => self.finish_scan(),
                         RESCAN => self.scan(),
-                        ICON_READY => self.sync_icons(false),
+                        ICON_READY => {
+                            self.sync_icons(false);
+                            self.sync_tray_icons()
+                        }
                         FILES_READY => self.receive_files(),
                         HARDWARE_READY => self.finish_hardware(),
                         HARDWARE_DONE => self.finish_hardware_action(),
                         BIN_CHANGED => self.bin_changed(),
                         BIN_READY => self.finish_bin(),
                         WEATHER_READY => self.weather_ready(),
+                        UPDATE_READY => self.update_ready(),
+                        media::READY => self.media_ready(),
+                        notification_area::READY => self.tray_ready(),
                         SYSTEM_READY => self.finish_system(),
                         VOLUME_CHANGED => self.volume_changed(),
                         COVER_CHANGED => {
@@ -1427,8 +1785,25 @@ impl App {
                         {
                             self.preview_mouse(&msg)?
                         }
+                        WM_INPUT => {
+                            if let Some(s) = self.listener() {
+                                let surface = self.screens[s].notch_surface();
+                                if self.screens[s].island().live_preview.is_some()
+                                    && WindowFromPoint(msg.pt) == surface.hwnd()
+                                {
+                                    if let Some(delta) = edges::raw_wheel(msg.lParam) {
+                                        self.preview_scroll(s, delta, true, msg.time);
+                                    }
+                                }
+                            }
+                            DispatchMessageW(&msg);
+                        }
                         WM_HOTKEY if msg.wParam.0 == voice_host::WRITE_ESCAPE as usize => {
-                            self.decide_write(false)
+                            if self.edit_review.is_some() {
+                                self.decide_edit(voice::pipeline::EditChoice::Cancel)
+                            } else {
+                                self.decide_write(false)
+                            }
                         }
                         WM_HOTKEY => {
                             let action =
@@ -1510,6 +1885,7 @@ impl App {
                                 }
                             }
                             Some(Role::Search) => {
+                                self.bar.resizing = None;
                                 self.search.dirty |= self.bar.pressed.take().is_some()
                             }
                             Some(Role::Menu) => {
@@ -1552,8 +1928,15 @@ impl App {
                         // the capture overlay or a pinned capture, goes to
                         // that window below.
                         WM_KEYDOWN if self.visible && (role.is_some() || msg.hwnd.is_invalid()) => {
-                            self.key(msg.wParam.0 as u16)?;
-                            let _ = TranslateMessage(&msg);
+                            let key = msg.wParam.0 as u16;
+                            self.key(key)?;
+                            if !(0x30..=0x35).contains(&key)
+                                || GetKeyState(VK_CONTROL.0 as i32) >= 0
+                                || GetKeyState(VK_MENU.0 as i32) < 0
+                                || GetKeyState(VK_SHIFT.0 as i32) < 0
+                            {
+                                let _ = TranslateMessage(&msg);
+                            }
                         }
                         WM_CHAR if self.visible && (role.is_some() || msg.hwnd.is_invalid()) => {
                             let u = msg.wParam.0 as u16;
@@ -1586,7 +1969,14 @@ impl App {
                 }
                 if now() >= next_clock {
                     next_clock = now() + native::next_minute();
+                    self.scheduled_updates();
                     self.clock = native::time_formatted(self.bar.prefs.clock_format);
+                    let date = native::short_date();
+                    for screen in &mut self.screens {
+                        if let Some((_, dock)) = &mut screen.dock {
+                            dock.short_date.clone_from(&date)
+                        }
+                    }
                     self.refresh_weather(false);
                     self.ui.dirty = true;
                     self.refresh_windows();
@@ -1611,6 +2001,7 @@ impl App {
                         self.check_covers()?
                     }
                 }
+                self.show_due_detail(t)?;
                 if self.items.bin_at.is_some_and(|at| at <= t) {
                     self.count_bin()
                 }
@@ -1634,6 +2025,10 @@ impl App {
                     self.tray_dirty = false;
                     tray.set_tip(&self.hotkey);
                 }
+                let note_timeout = self
+                    .notebook
+                    .tick(&mut tray, &mut self.ui.dirty)
+                    .min(self.sync_countdown());
                 if self.ui.visible() && self.ui.ready && self.ui.dirty {
                     self.paint_settings()?
                 }
@@ -1650,10 +2045,12 @@ impl App {
                     }
                     self.search.dirty |= self.bar.blink >= 0.5;
                 }
-                self.tick(((t - last) as f32).min(0.018))?;
+                self.tick(((t - last) as f32).min(0.05))?;
                 last = t;
                 let next = now();
-                let frame = self.moving().then_some(1. / 165. - (next - t));
+                // A live meter is functional feedback even when the user turns
+                // off motion. Match its audio packet cadence in that mode.
+                let frame = self.next_frame(t, next);
                 if self.trim_at.is_some_and(|t| t <= next) {
                     self.trim_idle()
                 }
@@ -1671,7 +2068,19 @@ impl App {
                 } else {
                     clock_deadline
                 };
-                let timeout = self.agent_timeout(timeout);
+                let timeout = self.agent_timeout(timeout).min(note_timeout);
+                let timeout = if self.reduce
+                    && self.playing()
+                    && self.screens.iter().any(|s| {
+                        s.notch
+                            .as_ref()
+                            .is_some_and(|n| n.1.state == State::Expanded && n.1.tab == 0)
+                    }) {
+                    self.mark_notches();
+                    timeout.min(1.)
+                } else {
+                    timeout
+                };
                 let timeout = if self.reduce && self.listener().is_some() {
                     timeout.min(1.)
                 } else {
@@ -1693,9 +2102,13 @@ impl App {
                 // The waits set above, each for as long as it has left.
                 let timeout = [
                     self.hover_open.map(|(_, deadline)| deadline),
+                    self.hover_panel.and_then(|(_, due)| due),
                     self.reply_until,
+                    self.pending_voice_cue.map(|v| v.0),
+                    self.dictation_tap,
                     self.reflow_at,
                     self.items.bin_at,
+                    self.items.detail_at,
                     self.bar.shelf.notice_until,
                 ]
                 .into_iter()

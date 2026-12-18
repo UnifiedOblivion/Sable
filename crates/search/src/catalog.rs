@@ -240,7 +240,27 @@ impl CatalogSnapshot {
         }
         for (title, key, syn) in [
             ("Voice Dictate", "dictate", "voice"),
+            (
+                "Edit clipboard",
+                "editclip",
+                "rewrite polish copied text voice concise",
+            ),
+            (
+                "Circle a reference",
+                "circle",
+                "circle to ask image screenshot text dictate screen OCR",
+            ),
             ("Voice Ask", "ask", "assistant"),
+            (
+                "Ask history",
+                "answers",
+                "previous answers replies conversations",
+            ),
+            (
+                "Assistant memory",
+                "memories",
+                "remember forget recall preferences personalize Ask",
+            ),
             ("Voice Web Search", "voiceweb", "web ask"),
             ("Capture Screen", "screen", "screenshot"),
             ("Record Screen", "record", "screen recording video"),

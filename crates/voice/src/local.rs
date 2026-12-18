@@ -473,8 +473,8 @@ impl Transport for Local {
         }
         http::local_chat(
             &p.local_llm_url,
-            http::build_ask_payload(&p.local_llm_model, r.prompt, false),
-            r.screen,
+            r.body(&p.local_llm_model, false),
+            &Default::default(),
             false,
         )
     }
@@ -485,7 +485,7 @@ impl Transport for Local {
         }
         Ok(http::local_chat(
             &p.local_llm_url,
-            http::build_cleanup_payload(&p.local_llm_model, r.raw, r.style),
+            r.payload(&p.local_llm_model),
             r.screen,
             r.style == platform_win::preferences::CleanupStyle::Clean,
         )?

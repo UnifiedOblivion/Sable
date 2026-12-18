@@ -15,9 +15,10 @@ pub fn run(dir: &Path) -> AnyResult<()> {
     fs::create_dir_all(dir)?;
     let r = Renderer::new()?;
     let mut dock = Dock::default();
-    dock.prefs.magnification = 0.56;
-    dock.prefs.hover_reach = 2;
-    dock.prefs.exit_smoothness = ExitSmoothness::Gentle;
+    fs::write(
+        dir.join("dock-motion.json"),
+        serde_json::to_vec_pretty(&Preferences::dock_motion_defaults())?,
+    )?;
     dock.prefs.show_clock = true;
     dock.prefs.dock_suite = DockSuiteIcons::all(true);
     dock.weather = Some((WeatherSky::PartlyCloudy, "72°F".into()));

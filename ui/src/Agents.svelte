@@ -92,6 +92,18 @@
   {#if tools.notice}
     <p role="status" class:error={!tools.notice[0]}>{tools.notice[1]}</p>
   {/if}
+  {#if prefs.monitor_agents && tools.sessions?.length}
+    <h2>Recent activity<span>{tools.sessions.length} sessions</span></h2>
+    <section aria-label="Recent agent activity">
+      {#each tools.sessions as session}
+        <div class="row tool">
+          <Optic name={session.harness} size={27}/>
+          <div class="name"><b>{session.project || labels[session.harness]}</b><small>{labels[session.harness]}{session.host!==labels[session.harness]?' · '+session.host:''}</small></div>
+          <span class="status" data-state={session.state}>{session.state==='Waiting'?'Needs attention':session.state}</span>
+        </div>
+      {/each}
+    </section>
+  {/if}
   <h2>Monitoring</h2>
   <section>
     {@render toggle('monitor_agents','Monitor agents in Notch')}
@@ -120,7 +132,7 @@
       </div>
     </div>
   </section>
-  <h2>Harnesses &amp; Hosts<button onclick={() => send('agent_refresh')}>Refresh</button></h2>
+  <h2>Apps on this PC<button onclick={() => send('agent_refresh')}>Refresh</button></h2>
   <section id="s-agent_tools" class:found={found === 'agent_tools'}>
     {#each tools.tools as tool}
       {@const installed = tool.cli || tool.desktop}
@@ -130,19 +142,17 @@
         {:else}<Optic name={tool.name} size={34}/>{/if}
         <div class="name">
           <b title={installed ?? undefined}>{labels[tool.name]}</b>
-          <small>{installed ? enabled ? 'Hooks installed by Sable' : tool.config || tool.name === 'Cursor' ? 'Installed, passive read-only' : 'Installed' : 'Not found'}</small>
-          {#if tool.config}<code>{tool.config}</code>{/if}
+          <small title={tool.config ?? undefined}>{enabled ? (installed?'Hooks added · '+(tools.sessions?.some(s=>s.harness===tool.name)?'Activity received':'Awaiting first event'):'App missing · Remove hooks') : !installed ? 'Not detected' : tool.config ? 'Available for activity updates' : tool.name==='Cursor'?'Launch only':'Launch host'}</small>
         </div>
         {#if tool.config}
           <div class="actions">
-            <button disabled={!writable || !installed || enabled} onclick={() => send('agent_hooks_enable',{harness:tool.name})}>Enable Live Hooks</button>
-            <button disabled={!writable} onclick={() => send('agent_hooks_remove',{harness:tool.name})}>Remove Hooks</button>
+            <button class:connect={!enabled && !!installed} title={(enabled?'Remove Sable from ':'Add Sable to ')+tool.config} disabled={!writable || (!installed && !enabled)} onclick={() => send(enabled?'agent_hooks_remove':'agent_hooks_enable',{harness:tool.name})}>{enabled?'Remove hooks':'Enable hooks'}</button>
           </div>
         {/if}
       </div>
     {/each}
   </section>
-  <small class="note">Hooks report session activity to Sable. Review and trust new hooks in your harness if prompted.</small>
+  <small class="note">Hooks report activity from supported sessions. Start a new session after setup and review any trust prompt in the app. Hover over the button to see the configuration path.</small>
 </div>
 
 <style>
@@ -152,8 +162,16 @@
   .tool {gap:12px;min-height:62px}
   .name,.pair label {flex:1;min-width:0}
   b {font-weight:580}
-  small,code {display:block;font-size:12px}
-  code {font:11px/1.5 var(--face-mono);color:var(--text-2);overflow-wrap:anywhere;user-select:text}
+  small {display:block;font-size:12px}
+  .name b {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .status {display:flex;gap:7px;align-items:center;font-size:12px;color:var(--text-2)}
+  .status::before {content:'';width:6px;height:6px;border-radius:50%;background:var(--live)}
+  .status[data-state=Waiting]::before {background:#ecc176}
+  .status[data-state=Error]::before {background:#f18a82}
+  .status[data-state=Completed]::before {background:#78d9ae}
+  button.connect {color:var(--live);background:var(--live-wash)}
+  button:hover:enabled {background:var(--rail-row-active);border-color:var(--border-strong)}
+  button {transition:background .18s,border-color .18s}
   .terminal {width:34px;display:grid;place-items:center}
   button,select,input,textarea {font:inherit;color:inherit;background:var(--ground-light);border:1px solid var(--border-control);border-radius:var(--r-soft);padding:7px 10px}
   button {font:550 12px var(--face-ui);white-space:nowrap}

@@ -12,6 +12,16 @@
     <path d="M16 57C31 65 71 63 85 57" fill="none" stroke="url(#cut-pearl)" stroke-width="2" opacity=".84"/></g>`
   const low = `<g transform="translate(3 -1) scale(.94)">${cloud}</g>`
   const star = '<path d="M0 -14L4 -4 12 0 4 4 0 14 -4 4 -12 0 -4 -4Z" fill="url(#cut-pearl)" stroke="#c2ecff" stroke-width="1.6"/>'
+  // The suite tiles as the native Dock paints them (render/src/icons.rs, suite_pose): one obsidian
+  // body lit from the upper left with no ring round it, and a silhouette of its own for each tool.
+  // Keep the same parts for hover and motion in every preview.
+  const tile = `<rect x="1.3" y="1.3" width="97.4" height="97.4" rx="26" fill="url(#cut-housing)"/>
+    <ellipse cx="50" cy="67" rx="46" ry="30" fill="url(#cut-aura)" opacity=".25"/>
+    <rect x="1.3" y="1.3" width="97.4" height="97.4" rx="26" fill="none" stroke="url(#cut-housing-light)" stroke-width="1.5"/>
+    <rect x="1.3" y="1.3" width="97.4" height="97.4" rx="26" fill="none" stroke="url(#cut-housing-bounce)" stroke-width="1.5"/>`
+  const glyph = (body: string) => `${tile}<g transform="translate(8 8) scale(.84)">${body}</g>`
+  const turns = (count: number, part: string) =>
+    Array.from({ length: count }, (_, i) => `<g transform="rotate(${360 / count * i} 50 50)">${part}</g>`).join('')
   const artwork: Record<string, string> = {
     GitHub: `<use href="#agent-frame"/><g transform="translate(18 18) scale(2.6666666666666665)">
       <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" fill="#ffffff" fill-rule="evenodd"/></g>`,
@@ -561,227 +571,46 @@
     <rect x="-5" y="-27" width="10" height="54" rx="5" fill="url(#cut-ice)"/>
     </g>
     </g>`,
-  suite0: `
-    <rect x="1.3" y="1.3" width="97.4" height="97.4" rx="26" fill="url(#cut-graphite)" stroke="url(#cut-metal)" stroke-width="2.1"/>
-    <rect x="4" y="4" width="92" height="92" rx="23.5" fill="url(#cut-tile)" stroke="#08080c" stroke-width="1.4"/>
-    <path d="M18 6Q22 3 32 3H68Q77 3 83 7" fill="none" stroke="url(#cut-chamfer)" stroke-width="1.4"/>
-    <ellipse cx="50" cy="67" rx="46" ry="30" fill="url(#cut-aura)" opacity=".25"/>
-    <g transform="translate(8 8) scale(.84)" >
-    <g transform="translate(11 50)" >
-    <g transform="scale(1 0.3)" data-part="r" style="--order:0">
-    <rect x="-4" y="-24" width="8" height="48" rx="4" fill="url(#cut-ice)" stroke="url(#cut-pearl)" stroke-width="1.1"/>
-    <ellipse cx="0" cy="-21" rx="3" ry="2" fill="#fff"/>
-    </g>
-    </g>
-    <g transform="translate(24 50)" >
-    <g transform="scale(1 0.65)" data-part="r" style="--order:1">
-    <rect x="-4" y="-24" width="8" height="48" rx="4" fill="url(#cut-ice)" stroke="url(#cut-pearl)" stroke-width="1.1"/>
-    <ellipse cx="0" cy="-21" rx="3" ry="2" fill="#fff"/>
-    </g>
-    </g>
-    <g transform="translate(37 50)" >
-    <g transform="scale(1 1.1)" data-part="r" style="--order:2">
-    <rect x="-4" y="-24" width="8" height="48" rx="4" fill="url(#cut-ice)" stroke="url(#cut-pearl)" stroke-width="1.1"/>
-    <ellipse cx="0" cy="-21" rx="3" ry="2" fill="#fff"/>
-    </g>
-    </g>
-    <g transform="translate(50 50)" >
-    <g transform="scale(1 1.48)" data-part="r" style="--order:3">
-    <rect x="-4" y="-24" width="8" height="48" rx="4" fill="url(#cut-ice)" stroke="url(#cut-pearl)" stroke-width="1.1"/>
-    <ellipse cx="0" cy="-21" rx="3" ry="2" fill="#fff"/>
-    </g>
-    </g>
-    <g transform="translate(63 50)" >
-    <g transform="scale(1 0.94)" data-part="r" style="--order:4">
-    <rect x="-4" y="-24" width="8" height="48" rx="4" fill="url(#cut-ice)" stroke="url(#cut-pearl)" stroke-width="1.1"/>
-    <ellipse cx="0" cy="-21" rx="3" ry="2" fill="#fff"/>
-    </g>
-    </g>
-    <g transform="translate(76 50)" >
-    <g transform="scale(1 0.61)" data-part="r" style="--order:5">
-    <rect x="-4" y="-24" width="8" height="48" rx="4" fill="url(#cut-ice)" stroke="url(#cut-pearl)" stroke-width="1.1"/>
-    <ellipse cx="0" cy="-21" rx="3" ry="2" fill="#fff"/>
-    </g>
-    </g>
-    <g transform="translate(89 50)" >
-    <g transform="scale(1 0.26)" data-part="r" style="--order:6">
-    <rect x="-4" y="-24" width="8" height="48" rx="4" fill="url(#cut-ice)" stroke="url(#cut-pearl)" stroke-width="1.1"/>
-    <ellipse cx="0" cy="-21" rx="3" ry="2" fill="#fff"/>
-    </g>
-    </g>
-    </g>`,
-  suite1: `
-    <rect x="1.3" y="1.3" width="97.4" height="97.4" rx="26" fill="url(#cut-graphite)" stroke="url(#cut-metal)" stroke-width="2.1"/>
-    <rect x="4" y="4" width="92" height="92" rx="23.5" fill="url(#cut-tile)" stroke="#08080c" stroke-width="1.4"/>
-    <path d="M18 6Q22 3 32 3H68Q77 3 83 7" fill="none" stroke="url(#cut-chamfer)" stroke-width="1.4"/>
-    <ellipse cx="50" cy="67" rx="46" ry="30" fill="url(#cut-aura)" opacity=".25"/>
-    <g transform="translate(8 8) scale(.84)" >
-    <g transform="rotate(0 50 50)" >
-    <g data-part="arm" style="--order:0">
-    <path d="M15 36V22Q15 15 22 15H36" fill="none" stroke="url(#cut-pearl)" stroke-width="7"/>
-    <path d="M13 34V20Q13 13 20 13H33" fill="none" stroke="#fff" stroke-width="1.6"/>
-    </g>
-    </g>
-    <g transform="rotate(90 50 50)" >
-    <g data-part="arm" style="--order:1">
-    <path d="M15 36V22Q15 15 22 15H36" fill="none" stroke="url(#cut-pearl)" stroke-width="7"/>
-    <path d="M13 34V20Q13 13 20 13H33" fill="none" stroke="#fff" stroke-width="1.6"/>
-    </g>
-    </g>
-    <g transform="rotate(180 50 50)" >
-    <g data-part="arm" style="--order:2">
-    <path d="M15 36V22Q15 15 22 15H36" fill="none" stroke="url(#cut-pearl)" stroke-width="7"/>
-    <path d="M13 34V20Q13 13 20 13H33" fill="none" stroke="#fff" stroke-width="1.6"/>
-    </g>
-    </g>
-    <g transform="rotate(270 50 50)" >
-    <g data-part="arm" style="--order:3">
-    <path d="M15 36V22Q15 15 22 15H36" fill="none" stroke="url(#cut-pearl)" stroke-width="7"/>
-    <path d="M13 34V20Q13 13 20 13H33" fill="none" stroke="#fff" stroke-width="1.6"/>
-    </g>
-    </g>
-    <ellipse cx="50" cy="50" rx="20" ry="20" fill="url(#cut-lens)" stroke="url(#cut-frost)" stroke-width="5"/>
-    <ellipse cx="50" cy="50" rx="11" ry="11" fill="url(#cut-silk)" stroke="url(#cut-ice)" stroke-width="2"/>
-    <g data-part="glint">
-    <ellipse cx="44" cy="42" rx="14" ry="14" fill="url(#cut-spot)"/>
-    <ellipse cx="44" cy="42" rx="3.6" ry="3.6" fill="#fff"/>
-    </g>
-    </g>`,
-  suite2: `
-    <rect x="1.3" y="1.3" width="97.4" height="97.4" rx="26" fill="url(#cut-graphite)" stroke="url(#cut-metal)" stroke-width="2.1"/>
-    <rect x="4" y="4" width="92" height="92" rx="23.5" fill="url(#cut-tile)" stroke="#08080c" stroke-width="1.4"/>
-    <path d="M18 6Q22 3 32 3H68Q77 3 83 7" fill="none" stroke="url(#cut-chamfer)" stroke-width="1.4"/>
-    <ellipse cx="50" cy="67" rx="46" ry="30" fill="url(#cut-aura)" opacity=".25"/>
-    <g transform="translate(8 8) scale(.84)" >
-    <g data-part="lens">
-    <path d="M64 64L87 87" fill="none" stroke="url(#cut-metal)" stroke-width="12"/>
-    <path d="M68 65L88 85" fill="none" stroke="url(#cut-pearl)" stroke-width="3.5"/>
-    <ellipse cx="42" cy="42" rx="30" ry="30" fill="url(#cut-globe)" stroke="url(#cut-metal)" stroke-width="8"/>
-    <ellipse cx="42" cy="42" rx="31" ry="31" fill="none" stroke="url(#cut-pearl)" stroke-width="4"/>
-    <path d="M20 38Q23 20 44 20" fill="none" stroke="url(#cut-frost)" stroke-width="2.6"/>
-    <g data-part="reflection">
-    <path d="M24 47Q21 37 29 29L53 56Q43 65 37 63Z" fill="url(#cut-shade)"/>
-    </g>
-    </g>
-    </g>`,
-  suite3: `
-    <rect x="1.3" y="1.3" width="97.4" height="97.4" rx="26" fill="url(#cut-graphite)" stroke="url(#cut-metal)" stroke-width="2.1"/>
-    <rect x="4" y="4" width="92" height="92" rx="23.5" fill="url(#cut-tile)" stroke="#08080c" stroke-width="1.4"/>
-    <path d="M18 6Q22 3 32 3H68Q77 3 83 7" fill="none" stroke="url(#cut-chamfer)" stroke-width="1.4"/>
-    <ellipse cx="50" cy="67" rx="46" ry="30" fill="url(#cut-aura)" opacity=".25"/>
-    <g transform="translate(8 8) scale(.84)" >
-    <g data-part="gear">
-    <g transform="rotate(0 50 50)" >
-    <path d="M41 20L44 6H56L59 20Z" fill="url(#cut-metal)" stroke="url(#cut-pearl)" stroke-width="1.9"/>
-    </g>
-    <g transform="rotate(45 50 50)" >
-    <path d="M41 20L44 6H56L59 20Z" fill="url(#cut-metal)" stroke="url(#cut-pearl)" stroke-width="1.9"/>
-    </g>
-    <g transform="rotate(90 50 50)" >
-    <path d="M41 20L44 6H56L59 20Z" fill="url(#cut-metal)" stroke="url(#cut-pearl)" stroke-width="1.9"/>
-    </g>
-    <g transform="rotate(135 50 50)" >
-    <path d="M41 20L44 6H56L59 20Z" fill="url(#cut-metal)" stroke="url(#cut-pearl)" stroke-width="1.9"/>
-    </g>
-    <g transform="rotate(180 50 50)" >
-    <path d="M41 20L44 6H56L59 20Z" fill="url(#cut-metal)" stroke="url(#cut-pearl)" stroke-width="1.9"/>
-    </g>
-    <g transform="rotate(225 50 50)" >
-    <path d="M41 20L44 6H56L59 20Z" fill="url(#cut-metal)" stroke="url(#cut-pearl)" stroke-width="1.9"/>
-    </g>
-    <g transform="rotate(270 50 50)" >
-    <path d="M41 20L44 6H56L59 20Z" fill="url(#cut-metal)" stroke="url(#cut-pearl)" stroke-width="1.9"/>
-    </g>
-    <g transform="rotate(315 50 50)" >
-    <path d="M41 20L44 6H56L59 20Z" fill="url(#cut-metal)" stroke="url(#cut-pearl)" stroke-width="1.9"/>
-    </g>
-    <ellipse cx="50" cy="50" rx="32" ry="32" fill="url(#cut-metal)" stroke="url(#cut-pearl)" stroke-width="2.4"/>
-    <ellipse cx="50" cy="50" rx="23" ry="23" fill="url(#cut-graphite)" stroke="url(#cut-ice)" stroke-width="3"/>
-    <ellipse cx="50" cy="50" rx="13" ry="13" fill="url(#cut-silk)" stroke="url(#cut-pearl)" stroke-width="4.5"/>
-    <ellipse cx="48" cy="48" rx="6.7" ry="6.7" fill="url(#cut-graphite)"/>
-    </g>
-    </g>`,
-  suite4: `
-    <rect x="1.3" y="1.3" width="97.4" height="97.4" rx="26" fill="url(#cut-graphite)" stroke="url(#cut-metal)" stroke-width="2.1"/>
-    <rect x="4" y="4" width="92" height="92" rx="23.5" fill="url(#cut-tile)" stroke="#08080c" stroke-width="1.4"/>
-    <path d="M18 6Q22 3 32 3H68Q77 3 83 7" fill="none" stroke="url(#cut-chamfer)" stroke-width="1.4"/>
-    <ellipse cx="50" cy="67" rx="46" ry="30" fill="url(#cut-aura)" opacity=".25"/>
-    <g transform="translate(8 8) scale(.84)" >
-    <path d="M25 15H75L87 46V57H13V46Z" fill="url(#cut-bezel)" stroke="url(#cut-pearl)" stroke-width="4.5"/>
-    <path d="M30 22H70" fill="none" stroke="url(#cut-metal)" stroke-width="3"/>
-    <rect x="13" y="41" width="74" height="23" rx="8" fill="url(#cut-graphite)" stroke="url(#cut-pearl)" stroke-width="4.2"/>
-    <g data-part="led">
-    <ellipse cx="73" cy="52" rx="10" ry="10" fill="url(#cut-spot)"/>
-    <ellipse cx="73" cy="52" rx="4" ry="4" fill="#95ffce"/>
-    </g>
-    <g data-part="bar" style="--order:0">
-    <rect x="18" y="80" width="6.4" height="8" rx="3" fill="url(#cut-jade)"/>
-    </g>
-    <g data-part="bar" style="--order:1">
-    <rect x="30" y="74" width="6.4" height="14" rx="3" fill="url(#cut-jade)"/>
-    </g>
-    <g data-part="bar" style="--order:2">
-    <rect x="42" y="68" width="6.4" height="20" rx="3" fill="url(#cut-jade)"/>
-    </g>
-    <rect x="58" y="81" width="25" height="6.5" rx="3" fill="url(#cut-bezel)"/>
-    </g>`,
-  suite5: `
-    <rect x="1.3" y="1.3" width="97.4" height="97.4" rx="26" fill="url(#cut-graphite)" stroke="url(#cut-metal)" stroke-width="2.1"/>
-    <rect x="4" y="4" width="92" height="92" rx="23.5" fill="url(#cut-tile)" stroke="#08080c" stroke-width="1.4"/>
-    <path d="M18 6Q22 3 32 3H68Q77 3 83 7" fill="none" stroke="url(#cut-chamfer)" stroke-width="1.4"/>
-    <ellipse cx="50" cy="67" rx="46" ry="30" fill="url(#cut-aura)" opacity=".25"/>
-    <g transform="translate(8 8) scale(.84)" >
-    <path d="M13 40H27L48 21Q51 19 51 24V76Q51 81 48 79L27 60H13Z" fill="url(#cut-pearl)" stroke="url(#cut-ice)" stroke-width="2.8"/>
-    <path d="M28 41L48 24L47 74L28 59Z" fill="url(#cut-silk)"/>
-    <path d="M28 41V59" fill="none" stroke="#fff" stroke-width="2.2"/>
-    <g data-part="sound" style="--order:0">
-    <path d="M62 34Q77 50 62 66" fill="none" stroke="url(#cut-ice)" stroke-width="6.4"/>
-    </g>
-    <g data-part="sound" style="--order:1">
-    <path d="M75 21Q100 50 75 79" fill="none" stroke="url(#cut-ice)" stroke-width="6.4"/>
-    </g>
-    </g>`,
-  suite6: `
-    <rect x="1.3" y="1.3" width="97.4" height="97.4" rx="26" fill="url(#cut-graphite)" stroke="url(#cut-metal)" stroke-width="2.1"/>
-    <rect x="4" y="4" width="92" height="92" rx="23.5" fill="url(#cut-tile)" stroke="#08080c" stroke-width="1.4"/>
-    <path d="M18 6Q22 3 32 3H68Q77 3 83 7" fill="none" stroke="url(#cut-chamfer)" stroke-width="1.4"/>
-    <ellipse cx="50" cy="67" rx="46" ry="30" fill="url(#cut-aura)" opacity=".25"/>
-    <g transform="translate(8 8) scale(.84)" >
-    <rect x="12" y="12" width="76" height="76" rx="15" fill="url(#cut-globe)" stroke="url(#cut-rim)" stroke-width="2"/>
-    <path d="M14 57Q31 36 50 44T85 21V70Q85 86 70 86H28Q14 86 14 71Z" fill="url(#cut-bounce)"/>
-    <path d="M14 62Q53 39 86 57V70Q86 86 70 86H28Q14 86 14 71Z" fill="url(#cut-graphite)"/>
-    <g transform="translate(27 53)" >
-    <g transform="scale(1 0.43)" data-part="eq" style="--order:0">
-    <rect x="-3.5" y="-19" width="7" height="38" rx="3.5" fill="url(#cut-ice)"/>
-    </g>
-    </g>
-    <g transform="translate(38.5 53)" >
-    <g transform="scale(1 0.82)" data-part="eq" style="--order:1">
-    <rect x="-3.5" y="-19" width="7" height="38" rx="3.5" fill="url(#cut-pearl)"/>
-    </g>
-    </g>
-    <g transform="translate(50 53)" >
-    <g transform="scale(1 1.2)" data-part="eq" style="--order:2">
-    <rect x="-3.5" y="-19" width="7" height="38" rx="3.5" fill="url(#cut-ice)"/>
-    </g>
-    </g>
-    <g transform="translate(61.5 53)" >
-    <g transform="scale(1 0.67)" data-part="eq" style="--order:3">
-    <rect x="-3.5" y="-19" width="7" height="38" rx="3.5" fill="url(#cut-pearl)"/>
-    </g>
-    </g>
-    <g transform="translate(73 53)" >
-    <g transform="scale(1 0.92)" data-part="eq" style="--order:4">
-    <rect x="-3.5" y="-19" width="7" height="38" rx="3.5" fill="url(#cut-ice)"/>
-    </g>
-    </g>
-    </g>`,
-  suite7: `
-    <rect x="1.3" y="1.3" width="97.4" height="97.4" rx="26" fill="url(#cut-graphite)" stroke="url(#cut-metal)" stroke-width="2.1"/>
-    <rect x="4" y="4" width="92" height="92" rx="23.5" fill="url(#cut-tile)" stroke="#08080c" stroke-width="1.4"/>
-    <path d="M18 6Q22 3 32 3H68Q77 3 83 7" fill="none" stroke="url(#cut-chamfer)" stroke-width="1.4"/>
-    <ellipse cx="50" cy="67" rx="46" ry="30" fill="url(#cut-aura)" opacity=".25"/>
-    <g transform="translate(8 8) scale(.84)" >
+    // Dictate: five bars cut from one sheet of light.
+    suite0: glyph([25.4, 44.4, 63.4, 44.4, 25.4].map((h, m) => `<g data-part="r" style="--order:${m};transform-origin:${18 + 16 * m}px 50px">
+      <rect x="${13 + 16 * m}" y="${50 - h / 2}" width="10" height="${h}" rx="5" fill="url(#cut-wave)"/>
+      <ellipse cx="${18 + 16 * m}" cy="${53.2 - h / 2}" rx="3" ry="2" fill="#fff"/></g>`).join('')),
+    // Capture: a frame and a shutter button.
+    suite1: glyph(`${turns(4, '<g data-part="arm"><path d="M15 36V22Q15 15 22 15H36" fill="none" stroke="url(#cut-pearl)" stroke-width="7"/></g>')}
+      <circle cx="50" cy="50" r="14.08" fill="url(#cut-silk)" stroke="url(#cut-ice)" stroke-width="2.56"/>
+      <g data-part="glint"><circle cx="44" cy="42" r="8.68" fill="url(#cut-spot)"/><circle cx="44" cy="42" r="2.23" fill="#fff"/></g>`),
+    // Search: clear glass in one bold ring.
+    suite2: glyph(`<g data-part="lens">
+      <path d="M64 64L87 87" fill="none" stroke="url(#cut-metal)" stroke-width="12"/>
+      <path d="M68 65L88 85" fill="none" stroke="url(#cut-pearl)" stroke-width="3.5"/>
+      <circle cx="42" cy="42" r="30" fill="url(#cut-glass)"/>
+      <circle cx="42" cy="42" r="27" fill="url(#cut-caustic)"/>
+      <circle cx="42" cy="42" r="30" fill="none" stroke="url(#cut-loupe)" stroke-width="8.5"/>
+      <path d="M20 38Q23 20 44 20" fill="none" stroke="url(#cut-frost)" stroke-width="2.6"/>
+      <g data-part="reflection"><path d="M24 47Q21 37 29 29L53 56Q43 65 37 63Z" fill="url(#cut-shade)"/></g></g>`),
+    // Settings: a toothed wheel of plain metal with one bore.
+    suite3: glyph(`<g data-part="gear">${turns(8, '<path d="M41 20L44 6H56L59 20Z" fill="url(#cut-metal)" stroke="url(#cut-pearl)" stroke-width="1.9"/>')}
+      <circle cx="50" cy="50" r="32" fill="url(#cut-metal)" stroke="url(#cut-pearl)" stroke-width="2.4"/>
+      <circle cx="50" cy="50" r="15" fill="#0d0c16"/>
+      <circle cx="50" cy="50" r="15" fill="none" stroke="url(#cut-bore)" stroke-width="2.2"/></g>`),
+    // The widgets use the same tile as the tools.
+    suite4: glyph(`<path d="M25 15H75L87 46V57H13V46Z" fill="url(#cut-bezel)" stroke="url(#cut-pearl)" stroke-width="4.5"/>
+      <path d="M30 22H70" fill="none" stroke="url(#cut-metal)" stroke-width="3"/>
+      <rect x="13" y="41" width="74" height="23" rx="8" fill="url(#cut-graphite)" stroke="url(#cut-pearl)" stroke-width="4.2"/>
+      <g data-part="led"><circle cx="73" cy="52" r="10" fill="url(#cut-spot)"/><circle cx="73" cy="52" r="4" fill="#95ffce"/></g>
+      ${[8, 14, 20].map((h, m) => `<g data-part="bar" style="--order:${m}"><rect x="${18 + 12 * m}" y="${88 - h}" width="6.4" height="${h}" rx="3" fill="url(#cut-jade)"/></g>`).join('')}
+      <rect x="58" y="81" width="25" height="6.5" rx="3" fill="url(#cut-bezel)"/>`),
+    suite5: glyph(`<path d="M13 40H27L48 21Q51 19 51 24V76Q51 81 48 79L27 60H13Z" fill="url(#cut-pearl)" stroke="url(#cut-ice)" stroke-width="2.8"/>
+      <path d="M28 41L48 24L47 74L28 59Z" fill="url(#cut-silk)"/>
+      <path d="M28 41V59" fill="none" stroke="#fff" stroke-width="2.2"/>
+      <g data-part="sound" style="--order:0"><path d="M62 34Q77 50 62 66" fill="none" stroke="url(#cut-ice)" stroke-width="6.4"/></g>
+      <g data-part="sound" style="--order:1"><path d="M75 21Q100 50 75 79" fill="none" stroke="url(#cut-ice)" stroke-width="6.4"/></g>`),
+    suite6: glyph(`<rect x="12" y="12" width="76" height="76" rx="15" fill="url(#cut-globe)" stroke="url(#cut-rim)" stroke-width="2"/>
+      <path d="M14 57Q31 36 50 44T85 21V70Q85 86 70 86H28Q14 86 14 71Z" fill="url(#cut-bounce)"/>
+      <path d="M14 62Q53 39 86 57V70Q86 86 70 86H28Q14 86 14 71Z" fill="url(#cut-graphite)"/>
+      ${[.43, .82, 1.2, .67, .92].map((s, m) => `<g transform="translate(${27 + 11.5 * m} 53)"><g transform="scale(1 ${s})" data-part="eq" style="--order:${m}">
+        <rect x="-3.5" y="-19" width="7" height="38" rx="3.5" fill="url(#cut-${m % 2 ? 'pearl' : 'ice'})"/></g></g>`).join('')}`),
+    suite7: glyph(`
     <g transform="translate(7 7) scale(.86)" >
     <rect x="4" y="12" width="92" height="76" rx="13" fill="url(#cut-graphite)" stroke="url(#cut-rim)" stroke-width="2.2"/>
     <rect x="9" y="18" width="82" height="64" rx="8" fill="#090813" stroke="url(#cut-bezel)" stroke-width="1.4"/>
@@ -811,7 +640,7 @@
     </g>
     <path d="M34 86H64" fill="none" stroke="url(#cut-chamfer)" stroke-width="1.5"/>
     </g>
-    </g>`,
+    `),
   }
   artwork.dictate = artwork.suite0
   artwork.capture = artwork.suite1

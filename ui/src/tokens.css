@@ -6,20 +6,20 @@
 :root {
   color-scheme: dark;
 
-  --bg-well: #060607;
-  --bg-rail: #050506;
-  --bg-canvas: #060607;
-  --bg-folio: #111114;
+  --bg-well: #070707;
+  --bg-rail: #0b0b0b;
+  --bg-canvas: #030303;
+  --bg-folio: #121212;
 
-  --pane: linear-gradient(180deg, #17171b, #0f0f12 200px);
+  --pane: linear-gradient(180deg, #141414, #101010 200px);
 
   --ground-light: radial-gradient(120% 70% at 62% -10%, rgb(255 255 255 / 0.035), transparent 60%);
-  --bg-surface: #131316;
-  --bg-raised: #19191d;
-  --bg-pressed: #222227;
-  --bg-overlay: #0c0c0e;
-  --bg-menu: #16161a;
-  --bg-dialog: #121215;
+  --bg-surface: #161616;
+  --bg-raised: #1f1f1f;
+  --bg-pressed: #2b2b2b;
+  --bg-overlay: #090909;
+  --bg-menu: #171717;
+  --bg-dialog: #121212;
 
   --rail-row-hover: rgb(244 244 246 / 0.055);
   --rail-row-selected: rgb(244 244 246 / 0.09);

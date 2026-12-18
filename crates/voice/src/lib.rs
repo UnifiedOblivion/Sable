@@ -10,9 +10,12 @@ pub mod bands;
 pub mod cleanup;
 pub mod connectors;
 pub mod context;
+pub mod desktop;
 pub mod live_stream;
 pub mod local;
+pub mod memory;
 mod sapi;
+pub mod spoken_settings;
 
 pub(crate) fn simulated() -> bool {
     cfg!(test)

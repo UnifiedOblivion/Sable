@@ -7,10 +7,24 @@
 //!
 //! Nothing here exists until a glass material is chosen, and all of it is
 //! released when the last one is given up.
+//!
+//! The backdrop passes through two compositor effects on its way to a
+//! plate: a saturation, which gives the glass its vibrancy, and a blur
+//! added to the compositor's own, which is the frost. Both are properties
+//! of the plate's brush, so a slider moves them without rebuilding
+//! anything. Where the compositor refuses the effects, a plate shows the
+//! plain backdrop, as it always did.
 use super::*;
 use windows::{
-    core::{implement, w, Interface, Ref},
-    Graphics::{IGeometrySource2D, IGeometrySource2D_Impl},
+    core::{h, implement, w, Interface, Ref, GUID, HSTRING, PCWSTR},
+    Foundation::{IPropertyValue, PropertyValue},
+    Graphics::{
+        Effects::{
+            IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl,
+            IGraphicsEffect_Impl,
+        },
+        IGeometrySource2D, IGeometrySource2D_Impl,
+    },
     System::DispatcherQueueController,
     Win32::{
         Graphics::{Direct2D::*, Dwm::*},
@@ -40,10 +54,120 @@ impl IGeometrySource2DInterop_Impl for Source_Impl {
     }
 }
 
+/// CLSID_D2D1GaussianBlur and CLSID_D2D1Saturation.
+const GAUSSIAN_BLUR: GUID = GUID::from_u128(0x1feb6d69_2fe6_4ac9_8c58_1d7f93e7a6a5);
+const SATURATION: GUID = GUID::from_u128(0x5cb2d9cf_327d_459f_a0ce_40c0b2086bf7);
+#[derive(Clone, Copy)]
+enum Setting {
+    Float(f32),
+    Enum(u32),
+}
+/// One Direct2D effect as the compositor reads it: which effect, the
+/// starting value of each of its properties in the effect's own order, the
+/// names the compositor may ask for them by, and the picture it works on.
+#[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
+struct Effect {
+    id: GUID,
+    name: &'static str,
+    settings: &'static [(&'static str, Setting)],
+    source: IGraphicsEffectSource,
+}
+impl IGraphicsEffectSource_Impl for Effect_Impl {}
+impl IGraphicsEffect_Impl for Effect_Impl {
+    fn Name(&self) -> Result<HSTRING> {
+        Ok(self.name.into())
+    }
+    fn SetName(&self, _: &HSTRING) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+}
+impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
+    fn GetEffectId(&self) -> Result<GUID> {
+        Ok(self.id)
+    }
+    fn GetNamedPropertyMapping(
+        &self,
+        name: &PCWSTR,
+        index: *mut u32,
+        mapping: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING,
+    ) -> Result<()> {
+        let name = unsafe { name.to_string() }.map_err(|_| windows::core::Error::from(E_FAIL))?;
+        let at = self
+            .settings
+            .iter()
+            .position(|(known, _)| *known == name)
+            .ok_or_else(|| windows::core::Error::from(E_INVALIDARG))?;
+        unsafe {
+            *index = at as u32;
+            *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT
+        }
+        Ok(())
+    }
+    fn GetPropertyCount(&self) -> Result<u32> {
+        Ok(self.settings.len() as u32)
+    }
+    fn GetProperty(&self, index: u32) -> Result<IPropertyValue> {
+        let (_, setting) = self
+            .settings
+            .get(index as usize)
+            .ok_or_else(|| windows::core::Error::from(E_INVALIDARG))?;
+        match *setting {
+            Setting::Float(v) => PropertyValue::CreateSingle(v),
+            Setting::Enum(v) => PropertyValue::CreateUInt32(v),
+        }?
+        .cast()
+    }
+    fn GetSource(&self, index: u32) -> Result<IGraphicsEffectSource> {
+        if index == 0 {
+            Ok(self.source.clone())
+        } else {
+            Err(E_INVALIDARG.into())
+        }
+    }
+    fn GetSourceCount(&self) -> Result<u32> {
+        Ok(1)
+    }
+}
+/// A maker of brushes that show the host backdrop with its saturation and
+/// an added blur under the caller's hand. Windows compiles the pair once.
+fn vivid(compositor: &Compositor) -> Result<CompositionEffectFactory> {
+    let backdrop: IGraphicsEffectSource =
+        CompositionEffectSourceParameter::Create(h!("backdrop"))?.cast()?;
+    let blur: IGraphicsEffectSource = Effect {
+        id: GAUSSIAN_BLUR,
+        name: "Blur",
+        // No added blur to begin with, balanced quality, and a hard border
+        // so the edge of the plate does not fade to clear.
+        settings: &[
+            ("BlurAmount", Setting::Float(0.)),
+            ("Optimization", Setting::Enum(1)),
+            ("BorderMode", Setting::Enum(1)),
+        ],
+        source: backdrop,
+    }
+    .into();
+    let saturate: IGraphicsEffect = Effect {
+        id: SATURATION,
+        name: "Saturation",
+        settings: &[("Saturation", Setting::Float(1.))],
+        source: blur,
+    }
+    .into();
+    let animated = windows_collections::IIterable::<HSTRING>::from(vec![
+        HSTRING::from("Saturation.Saturation"),
+        HSTRING::from("Blur.BlurAmount"),
+    ]);
+    compositor.CreateEffectFactoryWithProperties(&saturate, &animated)
+}
+
 struct Plate {
     // Declared in the order they must go: visuals, then target, then window.
     geometry: CompositionPathGeometry,
     clip: CompositionGeometricClip,
+    /// The plate's own tuned backdrop. Absent while it shows the plain one.
+    effect: Option<CompositionEffectBrush>,
+    /// Saturation and added blur last given to `effect`.
+    tuned: (f32, f32),
     visual: SpriteVisual,
     _target: DesktopWindowTarget,
     win: Window,
@@ -59,6 +183,9 @@ pub struct Glass {
     /// share this one compositor and this one brush.
     plates: Vec<(isize, Plate)>,
     brush: CompositionBackdropBrush,
+    /// Makes each plate's tuned backdrop. Absent where the compositor
+    /// refuses the effects: every plate then shows the plain backdrop.
+    vivid: Option<CompositionEffectFactory>,
     compositor: Compositor,
     _queue: DispatcherQueueController,
 }
@@ -110,9 +237,15 @@ impl Glass {
         Ok(Self {
             plates: Vec::new(),
             brush: compositor.CreateHostBackdropBrush()?,
+            vivid: vivid(&compositor).ok(),
             compositor,
             _queue: queue,
         })
+    }
+    /// Whether vibrancy and frost reach the compositor, or glass is the
+    /// plain backdrop under its tint.
+    pub fn tunable(&self) -> bool {
+        self.vivid.is_some()
     }
     fn plate(&self) -> Result<Plate> {
         unsafe {
@@ -154,6 +287,8 @@ impl Glass {
             Ok(Plate {
                 geometry,
                 clip,
+                effect: None,
+                tuned: (1., 0.),
                 visual,
                 _target: target,
                 win,
@@ -173,15 +308,47 @@ impl Glass {
     pub fn remove(&mut self, chrome: HWND) {
         self.plates.retain(|(win, _)| *win != chrome.0 as isize)
     }
+    /// Give a plate its saturation and added blur. A plate asking for the
+    /// backdrop as it is goes back to the shared plain brush.
+    fn tune(&mut self, at: usize, (saturation, blur): (f32, f32)) -> Result<()> {
+        let p = &mut self.plates[at].1;
+        let wanted = (saturation.clamp(0., 2.), blur.clamp(0., 40.));
+        if p.tuned == wanted {
+            return Ok(());
+        }
+        let plain = (wanted.0 - 1.).abs() < 0.005 && wanted.1 < 0.05;
+        match &self.vivid {
+            Some(factory) if !plain => {
+                if p.effect.is_none() {
+                    let brush = factory.CreateBrush()?;
+                    brush.SetSourceParameter(h!("backdrop"), &self.brush)?;
+                    p.visual.SetBrush(&brush)?;
+                    p.effect = Some(brush)
+                }
+                let properties = p.effect.as_ref().unwrap().Properties()?;
+                properties.InsertScalar(h!("Saturation.Saturation"), wanted.0)?;
+                properties.InsertScalar(h!("Blur.BlurAmount"), wanted.1)?
+            }
+            _ => {
+                if p.effect.take().is_some() {
+                    p.visual.SetBrush(&self.brush)?
+                }
+            }
+        }
+        p.tuned = wanted;
+        Ok(())
+    }
     /// Put glass behind a surface, shaped to `outline` in the surface's own
     /// units, or take it away with `None`. `chrome` is the surface's window,
     /// `bounds` its place on screen and `scale` its pixels per unit.
+    /// `backdrop` is the saturation and the added blur of what shows through.
     pub fn set(
         &mut self,
         renderer: &Renderer,
         (chrome, bounds, scale): (HWND, RECT, f32),
         outline: Option<&Outline>,
         opacity: f32,
+        backdrop: (f32, f32),
     ) -> Result<()> {
         let Some(outline) = outline else {
             self.remove(chrome);
@@ -196,6 +363,16 @@ impl Glass {
                 self.plates.len() - 1
             }
         };
+        if self.tune(at, backdrop).is_err() {
+            // The effects were lost, not the glass: keep the plates and
+            // show the plain backdrop on all of them from here on.
+            self.vivid = None;
+            for (_, plate) in &mut self.plates {
+                plate.effect = None;
+                plate.tuned = (1., 0.);
+                plate.visual.SetBrush(&self.brush)?
+            }
+        }
         let p = &mut self.plates[at].1;
         unsafe {
             if p.outline.as_ref() != Some(outline) {
@@ -239,5 +416,40 @@ impl Glass {
             }
         }
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Windows accepts the effect graph, makes a brush from it over the
+    /// host backdrop and takes both tuned properties by the names used.
+    #[test]
+    #[ignore = "Requires the Windows compositor"]
+    fn compositor_accepts_the_tuned_backdrop() {
+        let _queue = queue().unwrap();
+        let compositor = Compositor::new().unwrap();
+        let factory = vivid(&compositor).unwrap();
+        let status = factory.LoadStatus().unwrap();
+        assert!(
+            status == CompositionEffectFactoryLoadStatus::Success
+                || status == CompositionEffectFactoryLoadStatus::Pending,
+            "{status:?} {:?}",
+            factory.ExtendedError()
+        );
+        let brush = factory.CreateBrush().unwrap();
+        let backdrop = compositor.CreateHostBackdropBrush().unwrap();
+        brush.SetSourceParameter(h!("backdrop"), &backdrop).unwrap();
+        let properties = brush.Properties().unwrap();
+        for (name, value) in [
+            (h!("Saturation.Saturation"), 2.),
+            (h!("Blur.BlurAmount"), 26.),
+        ] {
+            properties.InsertScalar(name, value).unwrap();
+            let mut read = 0.;
+            let found = properties.TryGetScalar(name, &mut read).unwrap();
+            assert_eq!((found, read), (CompositionGetValueStatus::Succeeded, value))
+        }
+        let visual = compositor.CreateSpriteVisual().unwrap();
+        visual.SetBrush(&brush).unwrap()
     }
 }

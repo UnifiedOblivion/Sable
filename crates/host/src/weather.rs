@@ -51,6 +51,28 @@ fn condition(sky: WeatherSky) -> &'static str {
     }
 }
 impl WeatherReading {
+    pub fn details(&self, p: &Preferences) -> Vec<Line> {
+        let temp = |v| format_temp(v, p.temperature_unit);
+        let sys = p.measurement_system;
+        [
+            ("Temperature", temp(self.c)),
+            ("Feels like", temp(self.feels)),
+            ("Wind", format_wind(self.wind, sys)),
+            ("Humidity", format!("{}%", self.humidity)),
+            (
+                "Visibility",
+                self.visibility
+                    .map_or_else(|| "—".to_owned(), |v| format_distance(v, sys)),
+            ),
+        ]
+        .into_iter()
+        .map(|(label, value)| Line {
+            label: label.into(),
+            value,
+            bar: None,
+        })
+        .collect()
+    }
     pub fn sample() -> Self {
         Self {
             city: "New York".into(),
@@ -98,27 +120,7 @@ impl WeatherReading {
 pub fn card(reading: Option<&WeatherReading>, p: &Preferences, date: String, at: usize) -> Card {
     let mut lines = Vec::new();
     if let Some(r) = reading.filter(|_| p.show_weather) {
-        let temp = |v| format_temp(v, p.temperature_unit);
-        let sys = p.measurement_system;
-        lines = [
-            ("Temperature", temp(r.c)),
-            ("Feels like", temp(r.feels)),
-            ("Wind", format_wind(r.wind, sys)),
-            ("Humidity", format!("{}%", r.humidity)),
-            (
-                "Visibility",
-                r.visibility
-                    .map_or_else(|| "—".to_owned(), |v| format_distance(v, sys)),
-            ),
-        ]
-        .into_iter()
-        .map(|(label, value)| Line {
-            label: label.into(),
-            value,
-            bar: None,
-        })
-        .collect();
-        let mut card = Card::new(&r.city, lines, (at, menu::CHROME));
+        let mut card = Card::new(&r.city, r.details(p), (at, menu::CHROME));
         card.weather = Some((r.sky, condition(r.sky), date));
         return card;
     } else if p.show_weather {
@@ -274,7 +276,8 @@ impl Weather {
     }
     fn refresh(&mut self, live: bool, p: &Preferences, manual: bool) {
         let changed = self.location != p.weather_location;
-        if changed || !p.show_weather || !live {
+        let enabled = p.show_weather || p.notch_weather != NotchWeather::Off;
+        if changed || !enabled || !live {
             if let Some(pending) = &self.pending {
                 pending.cancel.store(true, Ordering::Release)
             }
@@ -282,7 +285,7 @@ impl Weather {
             self.last = None;
             self.reading = None;
         }
-        if !p.show_weather {
+        if !enabled {
             return;
         }
         if !live {
@@ -321,7 +324,7 @@ impl App {
     // Changing units only reformats the cached reading, even between the
     // cache expiring and the next minute tick.
     pub fn configure_weather(&mut self) {
-        if !self.bar.prefs.show_weather
+        if (!self.bar.prefs.show_weather && self.bar.prefs.notch_weather == NotchWeather::Off)
             || self.weather.last.is_none()
             || self.weather.location != self.bar.prefs.weather_location
         {
@@ -338,13 +341,51 @@ impl App {
         );
         self.update_weather();
     }
+    pub fn rest_readout(&self) -> island::Readout {
+        let p = &self.bar.prefs;
+        island::Readout {
+            time: if p.notch_clock {
+                self.clock.clone()
+            } else {
+                String::new()
+            },
+            date: if !p.notch_date {
+                String::new()
+            } else if self.bar.writable {
+                native::short_date()
+            } else {
+                "Mon 14".into()
+            },
+            weather: self
+                .weather
+                .reading
+                .as_ref()
+                .and_then(|r| match p.notch_weather {
+                    NotchWeather::Off => None,
+                    NotchWeather::Symbol => Some((r.sky, String::new())),
+                    NotchWeather::Temperature => {
+                        Some((r.sky, format_temp(r.c, p.temperature_unit)))
+                    }
+                }),
+            countdown: None,
+        }
+    }
     fn update_weather(&mut self) {
         let pill = self
             .weather
             .reading
             .as_ref()
             .map(|r| (r.sky, format_temp(r.c, self.bar.prefs.temperature_unit)));
+        let readout = self.rest_readout();
         for screen in &mut self.screens {
+            if let Some((surface, island)) = &mut screen.notch {
+                let mut next = readout.clone();
+                next.countdown = island.readout.countdown;
+                if next != island.readout {
+                    island.readout = next;
+                    surface.dirty = true;
+                }
+            }
             if let Some((surface, dock)) = &mut screen.dock {
                 if dock.weather != pill {
                     dock.weather.clone_from(&pill);
@@ -352,9 +393,12 @@ impl App {
                 }
             }
         }
-        if let Some((s, id)) = &self.items.over {
-            if id == dock::UTILITY && *s < self.screens.len() {
-                let _ = self.show_card(*s, dock::UTILITY);
+        if let Some((s, id)) = self.items.over.clone() {
+            if self.card.is_some()
+                && matches!(id.as_str(), dock::UTILITY | items::CLOCK)
+                && s < self.screens.len()
+            {
+                let _ = self.show_card(s, &id);
             }
         }
     }
@@ -438,6 +482,12 @@ mod tests {
         p.show_weather = false;
         w.refresh(true, &p, true);
         assert!(w.reading.is_none() && w.pending.is_none());
+        p.notch_weather = NotchWeather::Symbol;
+        w.refresh(false, &p, true);
+        assert!(w.reading.is_some());
+        p.notch_weather = NotchWeather::Off;
+        w.refresh(false, &p, true);
+        assert!(w.reading.is_none());
         w.last = Some(10.);
         assert!(!w.due(1809., false) && w.due(1810., false));
         assert!(!w.due(19., true) && w.due(20., true));

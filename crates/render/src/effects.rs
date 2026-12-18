@@ -341,8 +341,11 @@ impl Canvas<'_> {
         )
     }
     pub fn shadow(&self, x: f32, y: f32, w: f32, h: f32, r: f32, d: f32) {
-        for i in (1..=6).rev() {
-            let t = i as f32 / 6.;
+        // Distributed falloff avoids visible bands behind floating menus.
+        // Twenty thin layers reach the same depth as twelve heavier ones,
+        // with each step under one pixel beside a glass rim.
+        for i in (1..=20).rev() {
+            let t = i as f32 / 20.;
             let v = t * d;
             self.fill(
                 x - v,
@@ -351,10 +354,10 @@ impl Canvas<'_> {
                 h + v * 1.53,
                 r + v,
                 0x010107,
-                0.19 * (1. - t) + 0.019,
+                0.0675 * (1. - t).powi(2) + 0.0018,
             )
         }
-        self.fill(x - 1., y + 2., w + 2., h + 1., r + 1., 0x010106, 0.32)
+        self.fill(x - 1., y + 2., w + 2., h + 1., r + 1., 0x010106, 0.19)
     }
     pub fn surface(&self, x: f32, y: f32, w: f32, h: f32, r: f32, p: Palette) {
         if p.glass {
@@ -378,7 +381,7 @@ impl Canvas<'_> {
     /// is a tint over the compositor's blur, a specular wash from the top
     /// and a grain of frost. `b` is the outline's box.
     pub fn material(&self, s: &Shape, b: (f32, f32, f32, f32), p: Palette) {
-        let (x, y, _, h) = b;
+        let (x, y, w, h) = b;
         self.inked(false, || {
             if !p.glass {
                 return self.lit(
@@ -391,20 +394,61 @@ impl Canvas<'_> {
                 );
             }
             self.solid(s, p.raised, p.alpha, 0.);
-            if p.specular > 0. {
-                self.lit(
-                    s,
-                    (x, y),
-                    (x, y + h),
-                    &[(0., 0xffffff, p.specular), (0.5, 0xffffff, 0.)],
-                    1.,
-                    0.,
-                )
-            }
-            if let Some(grain) = self.grain_brush(0.014 + 0.07 * p.frost) {
+            // The sheet is one even tint. Light arrives from the upper left
+            // as a single broad, faint wash. The centre stays clear for the
+            // live desktop behind it.
+            self.lit_radial(
+                s,
+                (x + w * 0.22, y - h * 0.35),
+                (w * 0.78, h * 1.25),
+                &[
+                    (0., 0xffffff, p.specular * 0.46),
+                    (0.55, 0xffffff, p.specular * 0.12),
+                    (1., 0xffffff, 0.),
+                ],
+                1.,
+            );
+            // The thickness of the sheet, inside its outline: a polished
+            // upper edge and a shaded foot. Both are measured in pixels, so
+            // a tall panel and a low dock show the same depth of glass, and
+            // both follow the rim, so the edge highlight slider moves them.
+            // The stops never change. Only the brush is placed, which keeps
+            // a sheet that is changing size from building new gradients.
+            let bevel = (h * 0.5).min(18.);
+            self.lit(
+                s,
+                (x, y),
+                (x, y + bevel),
+                &[
+                    (0., 0xffffff, 1.),
+                    (0.22, 0xffffff, 0.4),
+                    (1., 0xffffff, 0.),
+                ],
+                p.rim.0 * 0.22 + p.specular * 0.4,
+                0.,
+            );
+            let reach = (h * 0.6).min(40.);
+            self.lit(
+                s,
+                (x, y + h - reach),
+                (x, y + h),
+                &[(0., 0, 0.), (1., 0, 1.)],
+                if p.light { 0.04 } else { 0.11 },
+                0.,
+            );
+            if let Some(grain) = self.grain_brush(0.003 + 0.014 * p.frost) {
                 self.paint_shape(s, &grain, 0.)
             }
         })
+    }
+    /// The keyline that keeps a pale sheet's edge on a desktop of its own
+    /// tone. Draw it before `material`: the sheet then covers the half that
+    /// falls inside the outline, and only a fine dark line outside the rim
+    /// is left. Pass an open outline to leave a side clear, as with the rim.
+    pub fn keyline(&self, s: &Shape, p: Palette) {
+        if p.light && !p.contrast {
+            self.inked(false, || self.solid(s, 0, 0.17, 2.))
+        }
     }
     /// Light the edge of an outline. Pass an open outline to leave a side
     /// unlit, as the Nook does along the screen edge.
@@ -412,54 +456,50 @@ impl Canvas<'_> {
         let (x, y, w, h) = b;
         let (top, foot) = p.rim;
         self.inked(false, || {
-            if p.light {
-                // A dark keyline outside the white rim keeps the sheet's
-                // edge on a pale desktop.
-                self.solid(s, 0, 0.22, 2.6)
+            if p.contrast {
+                // Replace the decorative rim. A white glint crossing the
+                // dark keyline splits the edge on pale glass at 100% DPI.
+                let (ink, a) = if p.light { (0, 0.62) } else { (0xffffff, 0.46) };
+                return self.solid(s, ink, a, 2.);
             }
             if p.glass {
-                // The thickness of the sheet: lit from above, shaded below.
-                let (lit, shade) = if p.light { (0.34, 0.05) } else { (0.16, 0.16) };
-                self.lit(
+                // One light, upper left. It catches the near shoulder and
+                // returns, fainter, at the far lower corner, and leaves the
+                // middle of every side still. Each glint is held to its
+                // corner and sized by the sheet's height, so a wide panel
+                // is not outlined end to end and a long dock keeps a short
+                // one. It runs further along the lit edge than down the
+                // side. The sheet's thickness is painted inside the outline
+                // by `material`, which keeps this line crisp.
+                let near = (h * 0.6).clamp(14., 150.);
+                let glint = [
+                    (0., 0xffffff, 0.86),
+                    (0.45, 0xffffff, 0.4),
+                    (1., 0xffffff, 0.),
+                ];
+                let k = (top / 0.75).min(1.);
+                self.lit_radial_edge(s, (x, y), (near * 1.7, near), &glint, k, 1.);
+                self.lit_radial_edge(
                     s,
-                    (x, y),
-                    (x, y + h),
-                    &[
-                        (0., 0xffffff, lit),
-                        (0.4, 0xffffff, 0.),
-                        (0.6, 0, 0.),
-                        (1., 0, shade),
-                    ],
+                    (x + w, y + h),
+                    (near * 1.36, near * 0.8),
+                    &glint,
+                    k * 0.58,
                     1.,
-                    3.,
-                );
-                // Light splits along a glass edge: cool on one end, warm on
-                // the other.
-                self.lit(
-                    s,
-                    (x, y),
-                    (x + w, y),
-                    &[
-                        (0., 0x9db4ff, 0.42),
-                        (0.34, 0x9db4ff, 0.),
-                        (0.66, 0xffb38a, 0.),
-                        (1., 0xffb38a, 0.36),
-                    ],
-                    (top / 0.8).min(1.2),
-                    1.4,
                 )
             }
+            let even = if p.glass { 0.62 } else { 1. };
             self.lit(
                 s,
                 (x, y),
                 (x, y + h),
                 &[
-                    (0., 0xffffff, top),
-                    (0.55, 0xffffff, (top + foot) / 2.4),
-                    (1., 0xffffff, foot),
+                    (0., 0xffffff, top * even),
+                    (0.55, 0xffffff, (top + foot) / 2.4 * even),
+                    (1., 0xffffff, foot * even),
                 ],
                 1.,
-                if p.glass { 1.2 } else { self.px },
+                if p.glass { 1. } else { self.px },
             )
         })
     }
@@ -482,12 +522,24 @@ impl Canvas<'_> {
     /// The shadow a surface casts, cleared from under a glass one.
     pub fn cast_shadow(&self, s: &Shape, b: (f32, f32, f32, f32), r: f32, depth: f32, p: Palette) {
         self.inked(false, || {
-            self.fade(if p.light { 0.5 } else { 1. }, || {
-                self.shadow(b.0, b.1, b.2, b.3, r, depth)
-            });
+            self.shade(b, r, depth, p);
             if p.glass {
                 self.punch(s)
             }
+        })
+    }
+    /// A sheet's shadow at the depth its look asks for. A pale sheet casts
+    /// half as much: it sits on bright desktops, where a full one is soot.
+    pub(crate) fn shade(&self, b: (f32, f32, f32, f32), r: f32, depth: f32, p: Palette) {
+        let k = p.shadow.clamp(0., 2.);
+        if k <= 0. {
+            return;
+        }
+        // Up to the designed strength a shadow thins. Past it, it also
+        // reaches further, the way a higher sheet's would.
+        let reach = depth * (0.7 + 0.3 * k);
+        self.fade(k.min(1.) * if p.light { 0.5 } else { 1. }, || {
+            self.shadow(b.0, b.1, b.2, b.3, r, reach)
         })
     }
     /// A whole rounded surface: shadow, material and edge.
@@ -495,6 +547,7 @@ impl Canvas<'_> {
         if let Some(s) = self.round(x, y, w, h, r) {
             let b = (x, y, w, h);
             self.cast_shadow(&s, b, r, depth, p);
+            self.keyline(&s, p);
             self.material(&s, b, p);
             self.material_edge(&s, b, p)
         }
@@ -503,16 +556,49 @@ impl Canvas<'_> {
         if t <= 0. {
             return;
         }
+        let amount = t.min(1.);
+        // Let the surface underneath provide the colour, even over glass.
+        let strength = if t > 1. { 0.16 } else { 0.095 };
+        self.fill(x, y, w, h, r, WHITE, strength * amount);
+        self.ring(x, y, w, h, r, WHITE, 0.052 * amount, self.px)
+    }
+    /// An inset selection moves with the caller's spring. The darkest
+    /// point is under the trailing accessories to keep shortcut hints legible.
+    pub fn selection(&self, x: f32, y: f32, w: f32, h: f32, r: f32, hue: u32, skin: Palette) {
+        if skin.focus {
+            // A neutral face leaves the accent for matched text and actions.
+            // The canvas maps white to dark ink on pale sheets.
+            self.fill(x, y, w, h, r, WHITE, if skin.light { 0.085 } else { 0.105 });
+            if skin.contrast {
+                self.ring(x, y, w, h, r, WHITE, 0.45, self.px);
+            }
+            return;
+        }
+        // Use luminance for selection on black, reserving stronger color for icons.
+        let hue = if self.is_pale() {
+            hue
+        } else {
+            mix(hue, 0x888888, 0.72)
+        };
         self.fill(
             x,
             y,
             w,
             h,
             r,
-            if t > 1. { 0x222227 } else { 0x19191d },
-            t.min(1.),
+            WHITE,
+            if self.is_pale() { 0.045 } else { 0.067 },
         );
-        self.ring(x, y, w, h, r, WHITE, 0.08 * t.min(1.), self.px)
+        self.linear(
+            x,
+            y,
+            w,
+            h,
+            r,
+            true,
+            &[(0., hue, 0.22), (0.65, hue, 0.14), (1., hue, 0.10)],
+        );
+        self.ring(x, y, w, h, r, hue, 0.22, self.px)
     }
     /// The raised key-switch plate under a chosen row.
     pub fn plate(&self, x: f32, y: f32, w: f32, h: f32, r: f32) {
@@ -523,7 +609,7 @@ impl Canvas<'_> {
             h,
             r,
             false,
-            &[(0., 0x26262b, 1.), (1., 0x1f1f24, 1.)],
+            &[(0., 0x202020, 1.), (1., 0x181818, 1.)],
         );
         self.ring(x, y, w, h, r, WHITE, 0.065, self.px);
         self.fill(x + r, y, w - 2. * r, self.px, 0., WHITE, 0.16)
@@ -578,15 +664,25 @@ impl Canvas<'_> {
         self.fill(x + r, y + s - self.px, s - 2. * r, self.px, 0., 0, 0.5)
     }
     pub fn running(&self, x: f32, y: f32, length: f32, vertical: bool, t: f32) {
+        let t = t.clamp(0., 1.);
+        let thickness = 2.5 + 0.7 * t;
         let (w, h) = if vertical {
-            (2.5, length)
+            (thickness, length)
         } else {
-            (length + 2. * t, 2.5)
+            (length + 4. * t, thickness)
         };
         self.glow(x, y, w * 0.72 + 3., h * 0.72 + 3., PEARL, 0.32 + 0.18 * t);
-        self.fill(x - w / 2., y - h / 2., w, h, 1.25, PEARL, 0.77 + 0.23 * t);
+        self.fill(
+            x - w / 2.,
+            y - h / 2.,
+            w,
+            h,
+            thickness / 2.,
+            PEARL,
+            0.77 + 0.23 * t,
+        );
         if t > 0. {
-            self.fill(x - w / 2., y - h / 2., w, h, 1.25, 0xffffff, t)
+            self.fill(x - w / 2., y - h / 2., w, h, thickness / 2., 0xffffff, t)
         }
     }
     fn bitmap(&self, img: &Image) -> Result<ID2D1Bitmap> {

@@ -249,10 +249,17 @@ impl Writer {
     }
     /// Keep an assistant note: full text in `text.txt`, snippet in the index.
     pub fn note(&self, title: &str, body: &str) -> io::Result<Artifact> {
+        self.answer(title, body, None)
+    }
+    pub fn answer(&self, title: &str, body: &str, parent: Option<u64>) -> io::Result<Artifact> {
         let (id, dir) = self.reserve()?;
         let file = dir.join("text.txt");
         fs::write(&file, body)?;
         let clean = title.trim();
+        // The Shelf header stays short. Only long turns need a full question alongside the answer.
+        if clean.chars().count() > TITLE {
+            fs::write(dir.join("question.txt"), clean)?;
+        }
         let heading = if clean.is_empty() {
             title_of(body)
         } else {
@@ -268,7 +275,7 @@ impl Writer {
             w: 0,
             h: 0,
             dur_ms: 0,
-            parent: None,
+            parent,
             pinned: false,
             source_key: None,
         };

@@ -5,12 +5,13 @@
 use super::*;
 use native::VOICE_EVENT;
 use std::sync::Arc;
-use voice::pipeline::{Engine, Mode, Phase, PipelineConfig, VoiceEvent};
+use voice::pipeline::{EditChoice, Engine, Mode, Phase, PipelineConfig, VoiceEvent};
+use voice::tts::Cue;
 pub const WRITE_ESCAPE: i32 = 0x51b;
 
 /// Tracks an active modifier-only chord gesture (`Ctrl+Win`, `Ctrl+Win+Shift`, `RightCtrl`, ...)
 /// delivered by `WH_KEYBOARD_LL` so hold >= 280 ms finishes on release, tap < 280 ms stays
-/// hands-free, and extra keys (`Ctrl+Win+D` / `Ctrl+Win+Left`) abort silently.
+/// follows the chosen latch gesture, and extra keys (`Ctrl+Win+D` / `Ctrl+Win+Left`) abort silently.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum VoiceChord {
     #[default]
@@ -33,9 +34,108 @@ pub fn new_engine() -> Engine {
     Engine::new(wake)
 }
 
+#[derive(Debug, PartialEq)]
+enum Release {
+    Submit,
+    Lock,
+    WaitForSecondTap,
+}
+fn release_action(gesture: platform_win::preferences::DictationGesture, held: f64) -> Release {
+    use platform_win::preferences::DictationGesture::*;
+    if held >= 0.28 || gesture == Hold {
+        Release::Submit
+    } else if gesture == SingleTap {
+        Release::Lock
+    } else {
+        Release::WaitForSecondTap
+    }
+}
+#[test]
+fn a_short_tap_does_not_stop_a_new_double_tap_recording() {
+    use platform_win::preferences::DictationGesture::*;
+    assert_eq!(release_action(DoubleTap, 0.11), Release::WaitForSecondTap);
+    assert_eq!(release_action(SingleTap, 0.11), Release::Lock);
+    assert_eq!(release_action(Hold, 0.11), Release::Submit);
+    for g in [DoubleTap, SingleTap, Hold] {
+        assert_eq!(release_action(g, 0.28), Release::Submit);
+    }
+}
 impl App {
+    pub fn cue(&self, cue: Cue) {
+        if self.bar.writable {
+            let p = &self.bar.prefs;
+            if (matches!(cue, Cue::Capture) && !p.cue_capture)
+                || (matches!(cue, Cue::Success) && !p.cue_success)
+            {
+                return;
+            }
+            voice::tts::cue(cue, p.sound_volume, p.cue_palette);
+        }
+    }
+    pub(super) fn effective_style(&self) -> CleanupStyle {
+        if self.voice_engine.mode() != Some(Mode::Dictate) {
+            return CleanupStyle::Clean;
+        }
+        if let Some(style) = self.session_style {
+            return style;
+        }
+        self.voice_target
+            .as_ref()
+            .map_or(self.bar.prefs.voice_cleanup_style, |w| {
+                self.bar.prefs.writing_style(&w.process)
+            })
+    }
+
+    pub(super) fn restyle_dictation(&mut self) {
+        let sc = self.voice_engine.screen();
+        let selected = self.effective_style();
+        let frame = self
+            .voice_engine
+            .stabilizer
+            .dictation(None, selected, &sc, &self.bar.prefs);
+        let style = voice::cleanup::style_label(selected);
+        let island = self.island_mut();
+        if let Some(lp) = &mut island.live_preview {
+            lp.style = style.into();
+            lp.text = frame.committed;
+            lp.interim = frame.tentative;
+            island.preview_edits = frame.edits;
+            island.preview_fresh = frame.fresh;
+            island.edit_age = 0.;
+        }
+        self.mark_notches();
+    }
     pub fn voice_config(&self) -> PipelineConfig {
         PipelineConfig {
+            known_apps: if self.bar.prefs.desktop_actions
+                && matches!(self.voice_engine.mode(), Some(Mode::Ask { .. }))
+            {
+                self.bar
+                    .inventory
+                    .apps
+                    .iter()
+                    .flat_map(|a| {
+                        let stem = std::path::Path::new(&a.executable)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or_default();
+                        [
+                            voice::desktop::app_key(&a.name),
+                            voice::desktop::app_key(stem),
+                        ]
+                    })
+                    .collect()
+            } else {
+                Default::default()
+            },
+            previous: None,
+            memory: Default::default(),
+            previous_id: self.previous_turn.as_ref().and(self.reply_id),
+            preferences: self.bar.prefs.clone(),
+            edit_target: self
+                .voice_target
+                .as_ref()
+                .map(|w| (w.hwnd, w.pid, w.process.clone())),
             connectors: self.bar.prefs.connectors.clone(),
             write_safety: self.bar.prefs.connector_write_safety,
             screen: Default::default(),
@@ -46,7 +146,7 @@ impl App {
             ask_model: self.bar.prefs.voice_ask_model.clone(),
             speak_replies: self.bar.prefs.voice_speak_replies,
             audible_tts: self.bar.writable,
-            cleanup_style: self.bar.prefs.voice_cleanup_style,
+            cleanup_style: self.effective_style(),
             live_preview: self.bar.prefs.voice_live_preview,
         }
     }
@@ -56,22 +156,40 @@ impl App {
             return;
         }
         let p = &self.bar.prefs;
-        self.voice_engine
-            .preview(p, self.voice_target.clone(), capture);
+        self.voice_engine.preview(
+            p,
+            self.voice_target.clone(),
+            capture && self.previous_turn.is_none(),
+        );
         let label = match self.voice_engine.mode() {
-            Some(Mode::Ask { web_search: true }) if p.voice_mode == VoiceMode::Cloud => "Web Ask",
+            Some(Mode::Edit) => "Edit selection",
+            Some(Mode::EditClipboard(_)) => "Edit clipboard",
+            Some(Mode::Ask { .. }) if self.previous_turn.is_some() => "Follow-up",
             Some(Mode::Ask { .. }) => "Voice Ask",
             _ => "Live dictation",
         };
-        let badge = self.voice_engine.screen().badge();
+        let badge = if self.voice_engine.has_reference() {
+            if self.voice_engine.mode() == Some(Mode::Dictate) {
+                "Local OCR"
+            } else {
+                "Image"
+            }
+            .into()
+        } else {
+            self.voice_engine.screen().badge()
+        };
         let (engine, hint) = voice::local::label_and_fallback(p);
         let lp = p.voice_live_preview.then(|| island::LivePreview {
             label: label.into(),
-            style: voice::cleanup::style_label(p.voice_cleanup_style).into(),
+            style: voice::cleanup::style_label(self.effective_style()).into(),
             streaming: true,
             ..Default::default()
         });
+        let gain = p.waveform_gain as f32 / 100.;
+        let counts = p.show_word_count;
         let island = self.island_mut();
+        island.waveform_gain = gain;
+        island.show_word_count = counts;
         island.context_badge = badge;
         island.engine_label = engine;
         island.preview_edits.clear();
@@ -85,6 +203,161 @@ impl App {
     /// a short tap (< 280 ms) switches into hands-free mode until pressed again
     /// or the Notch check button is clicked.
     pub fn start_voice(&mut self, mode: Mode, hold_vk: Option<u16>) {
+        self.begin_voice(mode, hold_vk, false, None, None)
+    }
+    fn answer_route(&self) -> (VoiceMode, String) {
+        let p = &self.bar.prefs;
+        (
+            p.voice_mode,
+            if p.voice_mode == VoiceMode::Local {
+                p.local_llm_url.clone()
+            } else {
+                String::new()
+            },
+        )
+    }
+    pub(super) fn continue_answer(&mut self, id: u64, question: String, answer: String) -> bool {
+        if self.voice_engine.is_active() || self.edit_review.is_some() || self.write_reply.is_some()
+        {
+            return false;
+        }
+        self.begin_voice(
+            Mode::Ask { web_search: false },
+            None,
+            false,
+            None,
+            Some((question, answer)),
+        );
+        if !self.voice_engine.is_recording() {
+            return false;
+        }
+        self.reply_route = Some(self.answer_route());
+        self.reply_id = Some(id);
+        true
+    }
+    pub(super) fn follow_up(&mut self) {
+        if !self.island().is_reply() || self.island().reply_question.is_empty() {
+            return;
+        }
+        if self.reply_route.as_ref() != Some(&self.answer_route()) {
+            self.notice("Voice provider changed. Start a new Ask.");
+            return;
+        }
+        let Some(reply) = self.island().live_preview.as_ref() else {
+            return;
+        };
+        let pair = (self.island().reply_question.clone(), reply.text.clone());
+        self.begin_voice(
+            Mode::Ask { web_search: false },
+            None,
+            false,
+            None,
+            Some(pair),
+        );
+    }
+    fn prepare_crop(&mut self, image: capture::Image, mode: Mode) -> bool {
+        use voice::context::{Crop, ScreenContext};
+        let ready = self
+            .voice_engine
+            .attach_reference(self.bar.prefs.voice_mode);
+        let started = if mode == Mode::Dictate {
+            capture::ocr::start(image, move |text| {
+                // Lack of readable text must not discard the user's dictation.
+                // Only local hints are optional. Never fall back to a wider capture.
+                ready(Ok(ScreenContext::from_local_ocr(&text.unwrap_or_default())));
+            })
+        } else {
+            std::thread::Builder::new()
+                .name("sable-reference".into())
+                .spawn(move || {
+                    let small = capture::frame::downscale(&image, 1920, 1920);
+                    ready(
+                        render::encode_png(&small)
+                            .filter(|bytes| bytes.len() <= 8 * 1024 * 1024)
+                            .map(|bytes| {
+                                ScreenContext::from_crop(Crop::png(voice::http::base64_encode(
+                                    &bytes,
+                                )))
+                            })
+                            .ok_or_else(|| "Select a smaller area".into()),
+                    );
+                })
+        };
+        started.is_ok()
+    }
+    pub(super) fn open_voice_circle(&mut self) -> bool {
+        if !self.voice_engine.is_active() {
+            return true;
+        }
+        if !self.bar.prefs.circle_while_dictating
+            || !self.voice_engine.is_recording()
+            || self.voice_engine.mode() != Some(Mode::Dictate)
+        {
+            self.notice("Finish the current voice session first");
+            return false;
+        }
+        self.voice_hold = None;
+        self.voice_chord = VoiceChord::None;
+        if !self.island().hands_free {
+            self.lock_dictation();
+        }
+        true
+    }
+    pub(super) fn start_reference(&mut self, image: capture::Image, ask: bool) {
+        if self.voice_engine.is_recording()
+            && self.voice_engine.mode() == Some(Mode::Dictate)
+            && self.bar.prefs.circle_while_dictating
+        {
+            if ask
+                && self.bar.prefs.voice_mode == VoiceMode::Local
+                && self.bar.prefs.local_llm_mode == LocalLlmMode::Off
+            {
+                self.notice("Enable Local Server for Ask. Still dictating.");
+                return;
+            }
+            self.voice_engine.reference_mode(ask);
+            let mode = self.voice_engine.mode().unwrap();
+            if !self.prepare_crop(image, mode) {
+                self.cancel_voice_inner(false);
+                self.notice("Couldn’t prepare the selection");
+                return;
+            }
+            // Keep the live transcript and microphone. The eventual request uses
+            // only this crop, replacing all automatically gathered context.
+            let island = self.island_mut();
+            island.asking = ask;
+            island.context_icon = None;
+            island.context_badge = if ask { "Image" } else { "Local OCR" }.into();
+            if let Some(lp) = &mut island.live_preview {
+                lp.label = if ask { "Voice Ask" } else { "Live dictation" }.into();
+            }
+            self.mark_notches();
+            return;
+        }
+        if self.voice_engine.is_active() {
+            self.notice("Finish the current voice session first");
+            return;
+        }
+        let mode = if ask {
+            Mode::Ask { web_search: false }
+        } else {
+            Mode::Dictate
+        };
+        self.begin_voice(mode, None, false, Some(image), None);
+    }
+
+    fn begin_voice(
+        &mut self,
+        mode: Mode,
+        hold_vk: Option<u16>,
+        chord: bool,
+        reference: Option<capture::Image>,
+        previous: Option<(String, String)>,
+    ) {
+        if mode == Mode::Edit && self.bar.prefs.screen_context_mode == ScreenContextMode::Off {
+            self.notice("Enable screen context to edit");
+            return;
+        }
         if self.bar.writable
             && self.bar.prefs.voice_mode == VoiceMode::Cloud
             && !voice::secrets::has_key()
@@ -93,23 +366,48 @@ impl App {
             return;
         }
         if self.bar.prefs.voice_mode == VoiceMode::Local
-            && matches!(mode, Mode::Ask { .. })
+            && mode != Mode::Dictate
+            && !(matches!(mode, Mode::Ask { .. })
+                && self.bar.prefs.desktop_actions
+                && reference.is_none())
             && self.bar.prefs.local_llm_mode == LocalLlmMode::Off
         {
-            self.notice("Enable Local Server in Voice Settings for Ask");
+            self.notice("Enable Local Server for Ask and Edit");
             return;
         }
-        if self.write_reply.is_some() {
+        if self.write_reply.is_some() || self.edit_review.is_some() {
             self.cancel_voice();
         }
+        self.dictation_tap = None;
+        self.redirect = None;
         self.voice_target = insert::WindowIdentity::capture();
         self.aim_notch();
         match self.voice_engine.start_recording(mode) {
             Ok(_) => {
+                self.previous_turn = previous;
+                self.session_style = None;
+                if let Some(image) = reference {
+                    if !self.prepare_crop(image, mode) {
+                        self.cancel_voice_inner(false);
+                        self.notice("Couldn’t prepare the selection");
+                        return;
+                    }
+                }
+                self.reply_until = None;
                 self.voice_start = now();
                 self.voice_hold = hold_vk.map(|vk| (vk, self.voice_start));
                 self.meter = None;
                 let island = self.island_mut();
+                island.editing = mode.editing();
+                island.clipboard_edit = matches!(mode, Mode::EditClipboard(_));
+                island.asking = matches!(mode, Mode::Ask { .. });
+                island.answer_status.clear();
+                island.reply_question.clear();
+                island.hands_free = hold_vk.is_none();
+                island.style_open = false;
+                island.style_reveal = Default::default();
+                island.scroll = None;
+                island.context_icon = None;
                 island.recording = false;
                 island.recording_saving = false;
                 island.mood = avatar::Mood::Listening;
@@ -118,6 +416,24 @@ impl App {
                 island.energy = Some(0.);
                 self.refresh_voice(true);
                 self.island_state(State::Active);
+                if self.previous_turn.is_none()
+                    && !matches!(mode, Mode::EditClipboard(_))
+                    && self.bar.prefs.screen_context_mode != ScreenContextMode::Off
+                {
+                    self.refresh_context_icon(true);
+                }
+                let cue = match mode {
+                    Mode::Dictate => Cue::Listen,
+                    Mode::Ask { .. } => Cue::Ask,
+                    Mode::Edit | Mode::EditClipboard(_) => Cue::Edit,
+                };
+                // Capture immediately, give Ctrl+Win+Shift a beat to resolve
+                // before playing the sound for a shorter modifier chord.
+                if chord {
+                    self.pending_voice_cue = Some((self.voice_start + 0.10, cue));
+                } else {
+                    self.cue(cue);
+                }
             }
             Err(e) => {
                 self.voice_target = None;
@@ -127,9 +443,43 @@ impl App {
         }
     }
 
+    fn lock_dictation(&mut self) {
+        self.dictation_tap = None;
+        self.pending_voice_cue = None;
+        self.island_mut().hands_free = true;
+        self.cue(Cue::Locked);
+        self.mark_notches();
+    }
+    fn voice_released(&mut self, held: f64) {
+        use platform_win::preferences::DictationGesture::*;
+        let gesture = if self.voice_engine.mode() == Some(Mode::Dictate) {
+            self.bar.prefs.dictation_gesture
+        } else {
+            SingleTap
+        };
+        match release_action(gesture, held) {
+            Release::Submit => self.finish_voice(),
+            Release::Lock => self.lock_dictation(),
+            Release::WaitForSecondTap => self.dictation_tap = Some(now() + 0.36),
+        }
+    }
+    fn second_tap(&mut self, mode: Mode) -> bool {
+        if mode == Mode::Dictate
+            && self.dictation_tap.is_some_and(|due| now() <= due)
+            && self.voice_engine.is_recording()
+        {
+            self.lock_dictation();
+            return true;
+        }
+        false
+    }
+
     /// Standard `WM_HOTKEY` voice entry (when bound to a non-modifier-only shortcut):
     /// start with hold-to-talk, or finish recording / interrupt playback when already active.
     pub fn toggle_voice_hotkey(&mut self, mode: Mode, hold_vk: u16) {
+        if self.second_tap(mode) {
+            return;
+        }
         if self.voice_engine.is_recording() {
             self.finish_voice();
         } else if self.voice_engine.is_active() {
@@ -143,13 +493,17 @@ impl App {
     /// starts recording immediately with zero polling, or arms stop/cancel on release
     /// so OS shortcuts like `Ctrl+Win+Left` during hands-free dictation abort harmlessly.
     pub fn voice_chord_down(&mut self, action: HotkeyAction, mode: Mode) {
+        if self.second_tap(mode) {
+            return;
+        }
         if self.voice_engine.is_recording() {
             self.voice_chord = VoiceChord::Stopping(action);
         } else if self.voice_engine.is_active() {
             self.voice_chord = VoiceChord::Canceling(action);
         } else {
-            self.start_voice(mode, None);
+            self.begin_voice(mode, None, true, None, None);
             if self.voice_engine.is_recording() {
+                self.island_mut().hands_free = false;
                 self.voice_chord = VoiceChord::Held {
                     action,
                     down_at: now(),
@@ -159,7 +513,7 @@ impl App {
     }
 
     /// Modifier-only chord release: hold >= 280 ms finishes immediately (push-to-talk),
-    /// tap < 280 ms leaves recording running hands-free.
+    /// short taps follow the selected hands-free gesture.
     pub fn voice_chord_up(&mut self, action: HotkeyAction) {
         match self.voice_chord {
             VoiceChord::Held {
@@ -167,9 +521,7 @@ impl App {
                 down_at,
             } if active == action => {
                 self.voice_chord = VoiceChord::None;
-                if (now() - down_at) * 1000.0 >= 280.0 {
-                    self.finish_voice();
-                }
+                self.voice_released(now() - down_at);
             }
             VoiceChord::Stopping(active) if active == action => {
                 self.voice_chord = VoiceChord::None;
@@ -190,7 +542,7 @@ impl App {
         match self.voice_chord {
             VoiceChord::Held { action: active, .. } if active == action => {
                 self.voice_chord = VoiceChord::None;
-                self.cancel_voice();
+                self.cancel_voice_inner(false);
             }
             VoiceChord::Stopping(active) | VoiceChord::Canceling(active) if active == action => {
                 self.voice_chord = VoiceChord::None;
@@ -212,14 +564,77 @@ impl App {
 
     /// Stop active recording and run STT (+ Ask/Web/TTS when in Ask mode).
     pub fn finish_voice(&mut self) {
+        self.pending_voice_cue = None;
+        if let Some(s) = self.listener() {
+            self.notch_at = s;
+        }
         self.voice_hold = None;
         self.voice_chord = VoiceChord::None;
         if !self.voice_engine.is_recording() {
             return;
         }
-        let cfg = self.voice_config();
+        self.dictation_tap = None;
+        if self.voice_engine.mode() == Some(Mode::Dictate) && self.bar.prefs.follow_focus {
+            // Freeze the intended window on release. Never follow a later switch while STT runs.
+            if let Some(next) = insert::WindowIdentity::capture() {
+                if self
+                    .voice_target
+                    .as_ref()
+                    .is_none_or(|old| !old.matches(&next))
+                {
+                    self.redirect = Some(voice::context::redirect_target(&next, &self.bar.prefs));
+                    self.voice_target = Some(next);
+                }
+            }
+        }
+        let mut cfg = self.voice_config();
+        if matches!(self.voice_engine.mode(), Some(Mode::Ask { .. })) {
+            let route = self.answer_route();
+            if self.previous_turn.is_some() && self.reply_route.as_ref() != Some(&route) {
+                self.cancel_voice_inner(false);
+                self.notice("Voice provider changed. Start a new Ask.");
+                return;
+            }
+            cfg.previous = self.previous_turn.take();
+            if cfg.previous.is_none()
+                && self.voice_engine.mode() == Some(Mode::Ask { web_search: false })
+                && !self.voice_engine.has_reference()
+            {
+                cfg.memory = self.memory.context()
+            }
+            self.reply_route = Some(route);
+        }
+        if let Some(Mode::EditClipboard(seq)) = self.voice_engine.mode() {
+            // Read once, only for the explicit Search command, when the user submits.
+            let original = if seq != 0 && clipboard::sequence() == seq {
+                clipboard::read_text(self.search.hwnd(), 8001)
+            } else {
+                None
+            };
+            let Some(text) = original.filter(|s| {
+                !s.trim().is_empty()
+                    && s.encode_utf16().count() <= 8000
+                    && clipboard::sequence() == seq
+            }) else {
+                self.cancel_voice_inner(false);
+                self.notice(if clipboard::sequence() != seq {
+                    "Clipboard changed. Edit cancelled."
+                } else {
+                    "Copy up to 8,000 characters first"
+                });
+                return;
+            };
+            cfg.screen.selection = text;
+            cfg.edit_target = None;
+        }
+        self.cue(Cue::Submit);
         let writer = self.bar.shelf.writer();
         let island = self.island_mut();
+        island.hands_free = false;
+        island.scroll = None;
+        if let Some(lp) = island.live_preview.as_mut() {
+            lp.streaming = false;
+        }
         island.mood = avatar::Mood::Thinking;
         island.spectrum = None;
         island.energy = None;
@@ -230,7 +645,18 @@ impl App {
 
     /// Cancel active voice capture, request, or TTS playback and return Notch to Rest.
     pub fn cancel_voice(&mut self) {
+        self.cancel_voice_inner(true)
+    }
+    pub(super) fn cancel_voice_inner(&mut self, notify: bool) {
+        self.dictation_tap = None;
+        if let Some(s) = self.listener() {
+            self.notch_at = s;
+        }
+        self.pending_voice_cue = None;
         let pending = self.write_reply.is_some();
+        if notify {
+            self.cue(Cue::Cancel);
+        }
         self.voice_hold = None;
         self.voice_chord = VoiceChord::None;
         self.voice_target = None;
@@ -250,7 +676,7 @@ impl App {
             self.notice("Nothing to speak");
             return;
         }
-        if self.write_reply.is_some() {
+        if self.write_reply.is_some() || self.edit_review.is_some() {
             self.cancel_voice();
         }
         self.aim_notch();
@@ -261,8 +687,49 @@ impl App {
         island.spectrum = Some([0.; 28]);
         island.energy = Some(0.);
         self.island_state(State::Active);
-        self.voice_engine
-            .speak_text(trimmed.to_owned(), self.bar.writable);
+        self.voice_engine.speak_text(
+            trimmed.to_owned(),
+            self.bar.writable,
+            self.bar.prefs.clone(),
+        );
+    }
+
+    pub(super) fn compare_edit(&mut self) {
+        let Some((revision, _)) = &self.edit_review else {
+            return;
+        };
+        let original = self
+            .island()
+            .live_preview
+            .as_ref()
+            .is_some_and(|p| p.label == "Original");
+        let (label, text) = if original {
+            ("Revision", revision.clone())
+        } else {
+            ("Original", self.voice_engine.screen().selection)
+        };
+        let island = self.island_mut();
+        island.scroll = Some(0);
+        island.live_preview = Some(island::LivePreview {
+            label: label.into(),
+            text,
+            ..Default::default()
+        });
+        self.mark_notches();
+    }
+
+    pub(super) fn decide_edit(&mut self, choice: EditChoice) {
+        if let Some((_, reply)) = self.edit_review.take() {
+            unsafe {
+                let _ = UnregisterHotKey(None, WRITE_ESCAPE);
+            }
+            let island = self.island_mut();
+            island.reviewing = false;
+            island.pressed = None;
+            island.mood = avatar::Mood::Thinking;
+            let _ = reply.send(choice);
+            self.mark_notches();
+        }
     }
 
     pub(crate) fn decide_write(&mut self, approve: bool) {
@@ -289,7 +756,12 @@ impl App {
         }
     }
 
-    fn clear_active_voice_notch(&mut self) {
+    pub(super) fn clear_active_voice_notch(&mut self) {
+        self.session_style = None;
+        self.previous_turn = None;
+        self.reply_route = None;
+        self.reply_id = None;
+        self.decide_edit(EditChoice::Cancel);
         self.decide_write(false);
         self.reply_until = None;
         for screen in &mut self.screens {
@@ -297,6 +769,12 @@ impl App {
                 island.spectrum = None;
                 island.energy = None;
                 island.live_preview = None;
+                island.editing = false;
+                island.numbers_changed = false;
+                island.reviewing = false;
+                island.clipboard_edit = false;
+                island.asking = false;
+                island.hands_free = false;
                 island.connector = None;
                 if island.state == State::Active && !island.recording {
                     island.hover.target = None;
@@ -313,7 +791,29 @@ impl App {
     /// Poll hold-to-talk key release (ONLY while recording with `voice_hold` set)
     /// and drain pipeline events into Notch state, Shelf store, and gated insert.
     pub fn voice_tick(&mut self, t: f64) {
+        if self.voice_engine.is_recording()
+            && t - self.voice_start >= voice::mic::TAKE_SECONDS as f64
+        {
+            self.finish_voice();
+        }
+        if self.dictation_tap.is_some_and(|due| t >= due) {
+            self.cancel_voice_inner(false);
+        }
+        if self.voice_engine.is_active() {
+            if let Some(s) = self.listener() {
+                self.notch_at = s;
+            }
+        }
+        if let Some((_, cue)) = self.pending_voice_cue.filter(|(due, _)| t >= *due) {
+            self.pending_voice_cue = None;
+            if self.voice_engine.is_recording() {
+                self.cue(cue);
+            }
+        }
         // Another app can already own Escape. Poll only while approval is pending.
+        if self.edit_review.is_some() && unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0 {
+            self.decide_edit(EditChoice::Cancel);
+        }
         if self.write_reply.is_some() && unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0 {
             self.decide_write(false);
         }
@@ -328,7 +828,6 @@ impl App {
                     && !self.screens[s].island().recording
             }) {
                 self.clear_active_voice_notch();
-                self.notice("Saved answer to Shelf");
             }
         }
         if let Some((vk, down_at)) = self.voice_hold {
@@ -338,10 +837,7 @@ impl App {
                 let held = unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
                 if !held {
                     self.voice_hold = None;
-                    // >= 280 ms hold-to-talk finishes on release; < 280 ms tap stays hands-free.
-                    if (t - down_at) * 1000.0 >= 280.0 {
-                        self.finish_voice();
-                    }
+                    self.voice_released(t - down_at);
                 }
             }
         }
@@ -349,6 +845,11 @@ impl App {
         let events = self.voice_engine.drain();
         for ev in events {
             match ev {
+                VoiceEvent::MemoryDraft(text) => {
+                    self.clear_active_voice_notch();
+                    self.remember_draft(text)
+                }
+                VoiceEvent::Desktop(cmd, reply) => self.desktop_command(cmd, reply),
                 VoiceEvent::Lookup { preset, name } => {
                     let island = self.island_mut();
                     let mut sources = match island.connector.take() {
@@ -438,7 +939,11 @@ impl App {
                         self.island_state(State::Active);
                     }
                     Phase::Idle => {
-                        if self.reply_until.is_none() {
+                        if self.island().is_reply() {
+                            self.island_mut().mood = avatar::Mood::Idle;
+                            self.reply_until = Some(t + self.bar.prefs.reply_seconds as f64);
+                            self.mark_notches();
+                        } else if self.reply_until.is_none() {
                             self.clear_active_voice_notch();
                         }
                     }
@@ -449,13 +954,22 @@ impl App {
                 }
                 VoiceEvent::Hypothesis(raw) => {
                     let sc = self.voice_engine.screen();
-                    let frame = self.voice_engine.stabilizer.update(
-                        &raw,
-                        self.bar.prefs.voice_cleanup_style,
-                        &sc,
-                    );
+                    let style = self.effective_style();
+                    let frame = if self.voice_engine.mode() == Some(Mode::Dictate) {
+                        self.voice_engine.stabilizer.dictation(
+                            Some(&raw),
+                            style,
+                            &sc,
+                            &self.bar.prefs,
+                        )
+                    } else {
+                        self.voice_engine.stabilizer.update(&raw, style, &sc)
+                    };
+                    let reference = self.voice_engine.has_reference();
                     let island = self.island_mut();
-                    island.context_badge = sc.badge();
+                    if !reference || sc.state == voice::context::ScreenContextState::LocalOcr {
+                        island.context_badge = sc.badge();
+                    }
                     if let Some(lp) = &mut island.live_preview {
                         if lp.text != frame.committed || lp.interim != frame.tentative {
                             lp.text = frame.committed;
@@ -474,7 +988,7 @@ impl App {
                     style,
                     streaming,
                 } => {
-                    if self.bar.prefs.voice_live_preview {
+                    if self.bar.prefs.voice_live_preview || label == "Assistant reply" {
                         let frame = self.voice_engine.stabilizer.finish(&text);
                         let island = self.island_mut();
                         island.preview_edits = frame.edits;
@@ -490,12 +1004,69 @@ impl App {
                         self.screens[self.notch_at].notch_surface_mut().dirty = true;
                     }
                 }
-                VoiceEvent::Dictated { text, artifact, .. } => {
+                VoiceEvent::ReviewEdit {
+                    revision,
+                    instruction,
+                    numbers_changed,
+                    reply,
+                } => {
+                    self.edit_review = Some((revision.clone(), reply));
+                    unsafe {
+                        let _ =
+                            RegisterHotKey(None, WRITE_ESCAPE, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
+                    }
+                    let copy_only = self.bar.prefs.voice_insert_mode == InsertBehavior::CopyOnly;
+                    let island = self.island_mut();
+                    island.reviewing = true;
+                    island.numbers_changed = numbers_changed;
+                    island.copy_only = copy_only;
+                    island.editing = true;
+                    island.pressed = None;
+                    island.reply_question = instruction;
+                    island.mood = avatar::Mood::Idle;
+                    island.scroll = Some(0);
+                    island.preview_edits.clear();
+                    island.preview_fresh = 0;
+                    island.live_preview = Some(island::LivePreview {
+                        label: "Revision".into(),
+                        text: revision,
+                        ..Default::default()
+                    });
+                    self.island_state(State::Active);
+                    self.mark_notches();
+                }
+                VoiceEvent::CopyEdit { text, expected } => {
+                    self.clear_active_voice_notch();
+                    let result = if !self.bar.writable {
+                        Ok(false)
+                    } else if let Some(seq) = expected {
+                        clipboard::replace_text(self.search.hwnd(), &text, seq)
+                    } else {
+                        clipboard::text(self.search.hwnd(), &text).map(|_| true)
+                    };
+                    match result {
+                        Ok(true) => {
+                            self.cue(Cue::Success);
+                            self.notice("Revision copied");
+                        }
+                        Ok(false) => self.notice("Clipboard changed. Edit cancelled."),
+                        Err(_) => self.notice("Clipboard busy. Couldn’t copy edit."),
+                    }
+                }
+                VoiceEvent::Dictated {
+                    text,
+                    artifact,
+                    words,
+                    ..
+                } => {
                     if let (Some(a), Some(store)) = (artifact, &mut self.bar.shelf.store) {
                         store.insert(a);
                         self.shelf_changed();
                     }
-                    let target = self.voice_target.take();
+                    let target = self
+                        .voice_target
+                        .take()
+                        .filter(|_| self.redirect.take().is_none_or(|rx| rx.try_recv().is_ok()));
                     let mode: insert::InsertMode = self.bar.prefs.voice_insert_mode.into();
                     self.bar.shelf.copied = Some(shelf::Copied::Text(text.clone()));
                     self.clear_active_voice_notch();
@@ -503,42 +1074,69 @@ impl App {
                         let outcome =
                             insert::insert_text(self.search.hwnd(), target.as_ref(), &text, mode);
                         self.voice_last_insert = Some(outcome);
+                        self.cue(Cue::Success);
                         self.notice(outcome.notice());
+                        if words > 0 {
+                            self.activity.record(words);
+                            self.ui.dirty = true;
+                        }
                     } else {
                         self.notice("Copied");
                     }
                 }
                 VoiceEvent::Answered {
-                    answer, artifact, ..
+                    memories,
+                    preference,
+                    question,
+                    answer,
+                    artifact,
+                    sources,
                 } => {
+                    self.reply_id = artifact.as_ref().map(|a| a.id);
                     if let (Some(a), Some(store)) = (artifact, &mut self.bar.shelf.store) {
                         store.insert(a);
                         self.shelf_changed();
                     }
                     self.bar.shelf.copied = Some(shelf::Copied::Text(answer));
-                    if !self.bar.prefs.voice_speak_replies {
-                        // The pipeline can emit the reply and Idle in the same drain.
-                        // Keep the final strip through its single caustic sweep.
-                        if self.bar.prefs.voice_live_preview
-                            && self
-                                .island()
-                                .live_preview
-                                .as_ref()
-                                .is_some_and(|lp| lp.label == "Assistant reply")
-                        {
-                            self.island_mut().mood = avatar::Mood::Idle;
-                            self.reply_until = Some(t + 1.55);
-                        } else {
-                            self.clear_active_voice_notch();
-                            self.notice("Saved answer to Shelf");
-                        }
-                    }
+                    self.island_mut().reply_question =
+                        question.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let status = preference.and_then(|p| self.preference_heard(p));
+                    self.island_mut().answer_status = match sources.len() {
+                        0 => status.map(str::to_owned).unwrap_or_else(|| match memories {
+                            0 => String::new(),
+                            1 => "1 memory included".into(),
+                            n => format!("{n} memories included"),
+                        }),
+                        1 => "1 web source".into(),
+                        n => format!("{n} web sources"),
+                    };
+                    self.mark_notches();
+                }
+                VoiceEvent::SpeechStatus(msg) => {
+                    self.ui.voice_notice = Some((false, msg.clone()));
+                    self.ui.dirty = true;
+                    self.island_mut().answer_status = msg;
+                    self.mark_notches();
                 }
                 VoiceEvent::Notice(msg) | VoiceEvent::Error(msg) => {
+                    self.cue(Cue::Alert);
                     self.voice_hold = None;
                     self.voice_target = None;
-                    self.clear_active_voice_notch();
-                    self.notice(msg);
+                    if self.listener().is_some() && self.island().asking {
+                        let island = self.island_mut();
+                        island.answer_status = "Couldn’t complete Ask".into();
+                        island.mood = avatar::Mood::Idle;
+                        island.live_preview = Some(island::LivePreview {
+                            label: "Assistant reply".into(),
+                            text: msg,
+                            ..Default::default()
+                        });
+                        self.reply_until = Some(t + self.bar.prefs.reply_seconds as f64);
+                        self.mark_notches();
+                    } else {
+                        self.clear_active_voice_notch();
+                        self.notice(msg);
+                    }
                 }
                 VoiceEvent::Done => {
                     self.voice_hold = None;

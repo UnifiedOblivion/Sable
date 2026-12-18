@@ -16,7 +16,7 @@ pub fn target(h: AgentHarness) -> Option<PathBuf> {
             .unwrap_or_else(|| home.join(".config"))
             .join(r"opencode\plugins\sable.js"),
         AgentHarness::Kiro => home.join(r".kiro\hooks\sable.json"),
-        AgentHarness::Cursor => return None,
+        AgentHarness::Cursor => home.join(r".cursor\hooks.json"),
     };
     files::allowed(&path).then_some(path)
 }
@@ -32,7 +32,9 @@ pub fn installed() -> Vec<AgentHarness> {
         .unwrap_or_default();
     records
         .into_iter()
-        .filter_map(|(h, p)| (Some(p) == target(h)).then_some(h))
+        .filter_map(|(h, p)| {
+            (target(h).as_ref() == Some(&p) && safe(&p).is_ok() && p.is_file()).then_some(h)
+        })
         .collect()
 }
 pub fn configure(h: AgentHarness, enable: bool) -> io::Result<PathBuf> {
@@ -44,13 +46,13 @@ pub fn configure(h: AgentHarness, enable: bool) -> io::Result<PathBuf> {
     }
     let records: Vec<_> = enabled.into_iter().map(|a| (a, target(a))).collect();
     change(&path, h, &std::env::current_exe()?, enable)?;
-    if let Ok(store) = Store::local() {
-        let _ = write_atomic(
-            &store.0.join("installed.json"),
-            &serde_json::to_vec(&records)?,
-            true,
-        );
-    }
+    let store = Store::local()?;
+    write_atomic(
+        &store.0.join("installed.json"),
+        &serde_json::to_vec(&records)?,
+        true,
+    )
+    .map_err(|_| io::Error::other("Hook file changed, but Sable could not save setup status."))?;
     Ok(path)
 }
 fn change(path: &Path, h: AgentHarness, exe: &Path, enable: bool) -> io::Result<()> {
@@ -113,7 +115,16 @@ export const Sable = async ({ directory }) => ({
             }
             owned
         }
-        _ => return Err(invalid()),
+        AgentHarness::Cursor => {
+            let original = old.as_deref().unwrap_or(r#"{"version":1}"#);
+            let value: Value = serde_json::from_str(original.trim_start_matches('\u{feff}'))?;
+            if value["version"] != 1 {
+                return Err(io::Error::other(
+                    "Expected a Cursor version 1 hook file. Existing file unchanged.",
+                ));
+            }
+            merge(original, &command, enable)?
+        }
     };
     if old.as_ref() != Some(&new) {
         write_atomic(path, new.as_bytes(), true)?
@@ -169,6 +180,46 @@ fn remove(s: &mut String, mut start: usize, mut end: usize) {
     }
     s.replace_range(start..end, "")
 }
+// Only an exact Sable-generated group can be migrated. A shell wrapper,
+// custom matcher, another harness or a changed timeout belongs to the user.
+fn same_installation(item: &Value, group: &Value, cmd: &str) -> bool {
+    if item == group {
+        return true;
+    }
+    let cursor = group.get("command").is_some();
+    let Some(old) = (if cursor {
+        item["command"].as_str()
+    } else {
+        item["hooks"][0]["command"].as_str()
+    }) else {
+        return false;
+    };
+    let split = |s: &str| {
+        s.strip_prefix('"')
+            .and_then(|s| s.split_once("\" --agent-hook "))
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+    };
+    let (Some((exe, h)), Some((new, next))) = (split(old), split(cmd)) else {
+        return false;
+    };
+    let owned = |p: &str| {
+        !p.contains('"')
+            && Path::new(p).is_absolute()
+            && Path::new(p)
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("sable.exe"))
+    };
+    if h != next || !owned(&exe) || !owned(&new) {
+        return false;
+    }
+    let mut expected = group.clone();
+    if cursor {
+        expected["command"] = old.into();
+    } else {
+        expected["hooks"][0]["command"] = old.into();
+    }
+    &expected == item
+}
 fn merge(original: &str, cmd: &str, enable: bool) -> io::Result<String> {
     let raw = original.trim_start_matches('\u{feff}');
     let _: Value = serde_json::from_str(raw)?;
@@ -181,8 +232,18 @@ fn merge(original: &str, cmd: &str, enable: bool) -> io::Result<String> {
         insert(&mut s, root, r#""hooks":{}"#);
     }
     let (_, hooks, _) = field(&s, root, "hooks")?.ok_or_else(invalid)?;
-    for event in ["UserPromptSubmit", "PermissionRequest", "Stop"] {
-        let group = json!({"hooks":[{"type":"command","command":cmd,"timeout":if event=="PermissionRequest"{310}else{10}}]});
+    let cursor = cmd.ends_with(" --agent-hook cursor");
+    let events = if cursor {
+        ["beforeSubmitPrompt", "stop", "sessionEnd"]
+    } else {
+        ["UserPromptSubmit", "PermissionRequest", "Stop"]
+    };
+    for event in events {
+        let group = if cursor {
+            json!({"command":cmd})
+        } else {
+            json!({"hooks":[{"type":"command","command":cmd,"timeout":if event=="PermissionRequest"{310}else{10}}]})
+        };
         let Some((key, arr, end)) = field(&s, hooks, event)? else {
             if enable {
                 insert(&mut s, hooks, &format!(r#""{event}":[{group}]"#))
@@ -190,11 +251,11 @@ fn merge(original: &str, cmd: &str, enable: bool) -> io::Result<String> {
             continue;
         };
         let items: Vec<Value> = serde_json::from_str(&s[arr..end])?;
-        if let Some(pos) = items.iter().position(|v| v == &group) {
-            if enable {
+        if let Some(pos) = items.iter().position(|v| same_installation(v, &group, cmd)) {
+            if enable && items[pos] == group {
                 continue;
             }
-            if items.len() == 1 {
+            if items.len() == 1 && !enable {
                 remove(&mut s, key, end)
             } else {
                 let mut start = skip(&s, arr + 1);
@@ -202,7 +263,11 @@ fn merge(original: &str, cmd: &str, enable: bool) -> io::Result<String> {
                     start = skip(&s, skip(&s, value_end(&s, start)?) + 1)
                 }
                 let stop = value_end(&s, start)?;
-                remove(&mut s, start, stop)
+                if enable {
+                    s.replace_range(start..stop, &group.to_string())
+                } else {
+                    remove(&mut s, start, stop)
+                }
             }
         } else if enable {
             insert(&mut s, arr, &group.to_string())
@@ -248,6 +313,8 @@ fn ingest(
         .unwrap_or_default();
     let key = v["session_id"]
         .as_str()
+        .or(v["conversation_id"].as_str())
+        .or(v["sessionId"].as_str())
         .or(v["id"].as_str())
         .ok_or_else(invalid)?;
     if !valid_id(key) {
@@ -307,11 +374,15 @@ fn ingest(
     if s.harness != h {
         return Err(invalid());
     }
-    if s.started_at == 0 || event == "UserPromptSubmit" {
+    if s.started_at == 0 || matches!(event, "UserPromptSubmit" | "beforeSubmitPrompt") {
         s.started_at = now
     }
     s.updated_at = now;
-    if let Some(p) = v["cwd"].as_str().or(v["project"].as_str()) {
+    if let Some(p) = v["cwd"]
+        .as_str()
+        .or(v["project"].as_str())
+        .or(v["workspace_roots"][0].as_str())
+    {
         s.project = p.to_owned()
     }
     if let Ok(host) = serde_json::from_value(v["host"].clone()) {
@@ -329,7 +400,11 @@ fn ingest(
     s.hwnd = v["hwnd"].as_i64().map(|p| p as isize).or(s.hwnd);
     s.state = match event {
         "PermissionRequest" => Status::Waiting,
-        "Stop" | "SessionEnd" | "AgentStop" | "agentStop" => Status::Completed,
+        "stop" if v["status"] == "error" => Status::Error,
+        "sessionEnd" if s.state == Status::Error => Status::Error,
+        "Stop" | "SessionEnd" | "AgentStop" | "agentStop" | "stop" | "sessionEnd" => {
+            Status::Completed
+        }
         "StopFailure" | "Error" => Status::Error,
         _ => serde_json::from_value(v["state"].clone()).unwrap_or_default(),
     };
@@ -396,6 +471,54 @@ mod tests {
             .join(unique().unwrap());
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+    #[test]
+    fn cursor_hooks_roundtrip_and_live_events() {
+        let dir = temp();
+        let path = dir.join("hooks.json");
+        let exe = dir.join("sable.exe");
+        let original = r#"{"version":1,"hooks":{"stop":[{"command":"another-program"}]}}"#;
+        fs::write(&path, original).unwrap();
+        change(&path, AgentHarness::Cursor, &exe, true).unwrap();
+        change(&path, AgentHarness::Cursor, &exe, true).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .matches("--agent-hook cursor")
+                .count(),
+            3
+        );
+        change(&path, AgentHarness::Cursor, &exe, false).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let store = Store::at(dir.clone()).unwrap();
+        for (event, state) in [
+            ("beforeSubmitPrompt", Status::Working),
+            ("stop", Status::Error),
+            ("sessionEnd", Status::Error),
+        ] {
+            let data = json!({"conversation_id":"hello","hook_event_name":event,"status":"error","workspace_roots":["C:/project"]});
+            ingest(&store, AgentHarness::Cursor, &data, None).unwrap();
+            let row = store.get("cursor-hello").unwrap();
+            assert_eq!(row.project, "C:/project");
+            assert_eq!(row.state, state);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn migrate_sable_binary_without_touching_other_commands() {
+        let first = merge("{}", r#""C:/first/sable.exe" --agent-hook codex"#, true).unwrap();
+        let second = merge(&first, r#""C:/second/sable.exe" --agent-hook codex"#, true).unwrap();
+        assert!(!second.contains("first"));
+        assert_eq!(second.matches("second").count(), 3);
+        assert_eq!(
+            merge(&second, r#""C:/third/sable.exe" --agent-hook codex"#, false).unwrap(),
+            "{}"
+        );
+        let other = first.replace("sable.exe", "other.exe");
+        assert_eq!(
+            merge(&other, r#""C:/second/sable.exe" --agent-hook codex"#, false).unwrap(),
+            other
+        );
     }
     #[test]
     fn opt_in_only_and_reversible() {

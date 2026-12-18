@@ -349,6 +349,20 @@ pub(super) fn capture_settings(
         }
     });
     let mut captured = false;
+    let expect_action = (review == "--studio-review"
+        && request["overview"] == true
+        && request["tab"] == 9
+        && state["state"]["update"]["ready"] != true)
+        .then(|| {
+            if state["state"]["update"]["available"].is_null() {
+                "check"
+            } else {
+                "download"
+            }
+        });
+    let mut received_action = None;
+    let mut copied = false;
+    let review_answers = request["section"] == "answers" && request["tab"] == 11;
     while let Ok(line) = rx.recv_timeout(Duration::from_secs(20)) {
         let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
@@ -356,6 +370,37 @@ pub(super) fn capture_settings(
         match msg["cmd"].as_str() {
             Some("hydrate") => writeln!(input, "{assets}\n{state}")?,
             Some("ready") => writeln!(input, "{request}")?,
+            Some("page") if review_answers && msg["tab"] == 11 => {
+                let turns = &state["proof_turns"];
+                writeln!(input, "{}", serde_json::json!({"reader":{"rows":turns}}))?;
+            }
+            Some("memory") if request["tab"] == 12 && msg["op"]["action"] == "list" => {
+                let data = serde_json::json!({"memory":{"available":true,"paused":false,"learn":"Suggest","cloud_default":false,"dismissed":0,"rows":[
+                    {"id":3,"body":"For Sable, use Rust examples that run on Windows.","topics":"Sable, desktop apps","enabled":true,"cloud":false,"automatic":false},
+                    {"id":2,"body":"I prefer concise answers.","topics":"","enabled":true,"cloud":true,"automatic":false},
+                    {"id":1,"body":"I prefer metric units.","topics":"","enabled":true,"cloud":false,"automatic":true}],
+                    "pending":[{"key":"Clock24","body":"I prefer 24-hour time."}]}});
+                writeln!(input, "{data}")?;
+            }
+            Some("answer") if review_answers => {
+                copied = msg["action"] == "copy" && msg["id"] == 6;
+            }
+            Some("voice_try_phrase") => {
+                let prefs = serde_json::from_value(state["state"]["preferences"].clone())?;
+                let style = serde_json::from_value(msg["style"].clone())?;
+                if let Some(result) = webview_settings::phrase_result(
+                    &prefs,
+                    msg["text"].as_str().unwrap_or_default(),
+                    msg["id"].as_u64().unwrap_or_default() as u32,
+                    style,
+                ) {
+                    writeln!(input, "{result}")?;
+                }
+            }
+            Some("update") => {
+                // Never forward proof actions to the live updater.
+                received_action = msg["action"].as_str().map(str::to_owned)
+            }
             Some("captured") => {
                 captured = true;
                 break;
@@ -365,7 +410,11 @@ pub(super) fn capture_settings(
     }
     let _ = writeln!(input, "{{\"close\":true}}");
     drop(input);
-    if !child.wait()?.success() || !captured {
+    if !child.wait()?.success()
+        || !captured
+        || (review_answers && !copied)
+        || received_action.as_deref() != expect_action
+    {
         return Err("Settings capture failed".into());
     }
     Ok(())

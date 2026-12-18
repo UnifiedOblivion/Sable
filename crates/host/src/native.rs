@@ -8,6 +8,8 @@ use windows::{
     },
 };
 pub const WEATHER_READY: u32 = WM_APP + 31;
+pub const CLOCK_CHANGED: u32 = WM_APP + 67;
+pub const UPDATE_READY: u32 = WM_APP + 45;
 pub const FILES_READY: u32 = WM_APP + 13;
 pub const HARDWARE_READY: u32 = WM_APP + 14;
 pub const HARDWARE_DONE: u32 = WM_APP + 15;
@@ -64,11 +66,12 @@ pub enum Region {
         float: f32,
         chips: Option<island::VoiceTargets>,
     },
-    /// The Dock: its panel, up to the top of the tallest icon.
+    /// The Dock panel, plus a separate hit area over each raised tile.
     Dock {
         left: f32,
         right: f32,
         top: f32,
+        bottom: f32,
     },
     Search,
     /// A menu's card. Nothing while the window shows a card to read.
@@ -83,6 +86,7 @@ struct Hold {
     bounds: RECT,
     scale: f32,
     region: Region,
+    caps: Vec<(f32, f32, f32)>,
     /// The Notch's shape, kept so a hit test builds nothing.
     island: Option<Box<Island>>,
 }
@@ -94,17 +98,32 @@ thread_local! {
     /// one change. Only the first asks for the layout.
     static REFLOWING: Cell<bool> = const { Cell::new(false) };
 }
-pub fn dock_region(d: &Dock) -> Region {
+pub fn update_dock_hit(win: HWND, bounds: RECT, scale: f32, d: &Dock) {
     let l = d.layout();
-    Region::Dock {
-        left: l.left,
-        right: l.right,
-        top: l.slots.iter().map(|s| s.y).fold(l.top, f32::min),
-    }
+    update_hit(
+        win,
+        bounds,
+        scale,
+        Region::Dock {
+            left: l.left,
+            right: l.right,
+            top: l.top,
+            bottom: dock::FLOOR + d.bottom_offset(),
+        },
+    );
+    HOLDS.with_borrow_mut(|holds| {
+        if let Some(hold) = holds.iter_mut().find(|h| h.win == win) {
+            let half_gap = d.metrics().gap * 0.5;
+            hold.caps.clear();
+            for slot in l.slots.iter().filter(|s| s.y < l.top) {
+                hold.caps.push((slot.x, slot.size * 0.5 + half_gap, slot.y));
+            }
+        }
+    });
 }
 pub fn notch_region(island: &Island) -> Region {
     Region::Notch {
-        size: (island.size.0.x, island.size.1.x),
+        size: island.surface_size(),
         float: island.float.x,
         chips: island.voice_targets(),
     }
@@ -118,6 +137,7 @@ pub fn update_hit(win: HWND, bounds: RECT, scale: f32, region: Region) {
                 bounds,
                 scale,
                 region: Region::Search,
+                caps: vec![],
                 island: None,
             });
             holds.len() - 1
@@ -149,8 +169,19 @@ fn hit(hwnd: HWND, l: LPARAM) -> Option<bool> {
                 chips.and_then(|t| t.control(x, y)).is_some()
                     || hold.island.as_ref().is_some_and(|n| n.hit(x, y))
             }
-            Region::Dock { left, right, top } => {
-                (left..right).contains(&x) && (top..dock::FLOOR).contains(&y)
+            Region::Dock {
+                left,
+                right,
+                top,
+                bottom,
+            } => {
+                (left..right).contains(&x)
+                    && y < bottom
+                    && (y >= top
+                        || hold
+                            .caps
+                            .iter()
+                            .any(|&(mid, r, cap)| y >= cap && (mid - x).abs() <= r))
             }
             Region::Menu { top, height, live } => {
                 live && (menu::PAD..menu::PAD + menu::WIDTH).contains(&x)
@@ -192,9 +223,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 let _ = PostThreadMessageW(GetCurrentThreadId(), REFLOW, WPARAM(0), LPARAM(0));
             }
         }
-        // The clock is read on every pass of the loop, and this message
-        // has just started one. Nothing moves, so nothing is laid out.
-        WM_TIMECHANGE => {}
+        // A suspended process can miss the minute boundary. Invalidate
+        // the wall-clock sample without re-enumerating the displays.
+        WM_TIMECHANGE | WM_POWERBROADCAST => {
+            let _ = PostThreadMessageW(GetCurrentThreadId(), CLOCK_CHANGED, WPARAM(0), LPARAM(0));
+        }
         // Taken here, whichever loop is running: the shell's own, a
         // menu's, or a proof's that reads window messages only.
         BIN_NOTIFY => {
@@ -227,10 +260,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     DefWindowProcW(hwnd, msg, w, l)
 }
 fn class() -> Result<HINSTANCE> {
-    thread_local! { static REGISTERED: Cell<bool> = const { Cell::new(false) }; }
+    // The window class belongs to the module. Separate UI threads in the
+    // same process must share it, even when their windows never overlap.
+    static REGISTERED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         let h = HINSTANCE(GetModuleHandleW(None)?.0);
-        if !REGISTERED.get() {
+        if !*registered {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: h,
@@ -241,7 +277,7 @@ fn class() -> Result<HINSTANCE> {
             if RegisterClassW(&class) == 0 {
                 return Err(windows::core::Error::from_thread());
             }
-            REGISTERED.set(true)
+            *registered = true;
         }
         Ok(h)
     }
@@ -315,6 +351,11 @@ pub fn next_minute() -> f64 {
     let t = unsafe { GetLocalTime() };
     60. - t.wSecond as f64 - t.wMilliseconds as f64 / 1000.
 }
+pub fn short_date() -> String {
+    let t = unsafe { GetLocalTime() };
+    let name = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][t.wDayOfWeek as usize];
+    format!("{name} {}", t.wDay)
+}
 pub fn time_formatted(format: ClockFormat) -> String {
     let t = unsafe { GetLocalTime() };
     clock_text(t.wHour, t.wMinute, format)
@@ -332,6 +373,36 @@ pub fn clock_text(hour: u16, minute: u16, format: ClockFormat) -> String {
 pub fn date(sys: MeasurementSystem) -> String {
     let t = unsafe { GetLocalTime() };
     format_date(t.wYear, t.wMonth, t.wDay, t.wDayOfWeek, sys)
+}
+#[test]
+fn dock_hit_includes_edge_gap_and_only_the_raised_tiles() {
+    let mut dock = Dock::default();
+    dock.prefs.dock_suite = DockSuiteIcons::all(true);
+    dock.prefs.dock_shape = platform_win::preferences::DockShape::Rectangular;
+    dock.prefs.bottom_offset = 18.;
+    dock.hover = Some(dock.center(0));
+    dock.update(1., true);
+    let hwnd = HWND::default();
+    let bounds = RECT {
+        left: -1800,
+        top: 600,
+        right: 0,
+        bottom: 960,
+    };
+    let scale = 1.5;
+    update_dock_hit(hwnd, bounds, scale, &dock);
+    let inside = |x: f32, y: f32| {
+        let x = bounds.left + (x * scale).round() as i32;
+        let y = bounds.top + (y * scale).round() as i32;
+        hit(hwnd, LPARAM(((y << 16) | (x & 0xffff)) as isize)) == Some(true)
+    };
+    let layout = dock.layout();
+    assert!(inside(dock.center(0), dock::FLOOR + 17.));
+    assert!(!inside(dock.center(0), dock::FLOOR + 19.));
+    assert!(inside(layout.slots[0].x, layout.top - 5.));
+    assert!(!inside(layout.slots[3].x, layout.top - 5.));
+    assert!(!inside(layout.left - 1., dock::FLOOR));
+    HOLDS.with_borrow_mut(|holds| holds.retain(|h| h.win != hwnd));
 }
 #[test]
 fn clock_at_midnight_noon_and_evening() {
@@ -431,6 +502,24 @@ impl Tray {
             Ok(Self { data, _icon: icon })
         }
     }
+    pub fn reminder(&self, title: &str, body: &str) {
+        let mut data = self.data;
+        data.uFlags = NIF_INFO;
+        for (to, c) in data
+            .szInfoTitle
+            .iter_mut()
+            .take(63)
+            .zip(title.encode_utf16())
+        {
+            *to = c;
+        }
+        for (to, c) in data.szInfo.iter_mut().take(255).zip(body.encode_utf16()) {
+            *to = c;
+        }
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
     pub fn set_tip(&mut self, name: &str) {
         self.data.szTip.fill(0);
         for (d, s) in self
@@ -500,6 +589,13 @@ impl Drop for Tray {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
         }
+    }
+}
+pub fn frame_interval(reduced: bool) -> f64 {
+    if reduced {
+        1. / 60.
+    } else {
+        1. / 165.
     }
 }
 pub fn wait(frame: Option<f64>, release: Option<f64>, timer: HANDLE) -> Result<()> {

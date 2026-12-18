@@ -7,11 +7,46 @@ use std::{
 };
 use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
+fn registered_program(command: &str) -> Option<&str> {
+    let s = command.trim();
+    if let Some(quoted) = s.strip_prefix('"') {
+        return quoted.split_once('"').map(|(path, _)| path);
+    }
+    let end = s.to_ascii_lowercase().find(".exe")? + 4;
+    s[end..]
+        .chars()
+        .next()
+        .is_none_or(char::is_whitespace)
+        .then_some(&s[..end])
+}
+#[test]
+fn recognizes_windows_protocol_paths() {
+    assert_eq!(
+        registered_program(r#""C:\Program Files\Claude\Claude.exe" --url "%1""#),
+        Some(r"C:\Program Files\Claude\Claude.exe")
+    );
+    assert_eq!(registered_program(r"C:\app.exe %1"), Some(r"C:\app.exe"));
+    assert_eq!(registered_program(r"C:\app.exe.bak %1"), None);
+}
+#[test]
+#[ignore = "Read-only inventory of installed apps"]
+fn inspect_installed_apps() {
+    let inventory = Inventory::detect();
+    for tool in inventory.tools {
+        println!(
+            "{} CLI={} desktop={} hook_target={}",
+            tool.name,
+            tool.cli.is_some(),
+            tool.desktop.is_some(),
+            tool.config.is_some()
+        );
+    }
+}
 // Only hand a prompt to a recognized, local desktop protocol handler.
 fn handler(h: AgentHarness) -> Option<PathBuf> {
     let key = format!(r"{}\shell\open\command", h.slug());
     let command = crate::discovery::reg(HKEY_CLASSES_ROOT, &key, "")?;
-    let program = command.split('"').next()?.trim().trim_end_matches(" %1");
+    let program = registered_program(&command)?;
     let path = PathBuf::from(program);
     let expected = format!("{}.exe", h.slug());
     (path.file_name()?.eq_ignore_ascii_case(&expected) && executable(&path)).then_some(path)
@@ -50,6 +85,66 @@ fn executable(p: &Path) -> bool {
                 .is_some_and(|dir| dir.ends_with("Microsoft/WindowsApps") && files::local(dir)))
         && p.is_file()
 }
+/// Resolve only the standalone installer's version redirect. The resolved
+/// executable must still be a plain local file inside the releases directory.
+fn standalone_codex() -> Option<PathBuf> {
+    let root = PathBuf::from(env::var_os("USERPROFILE")?).join(r".codex\packages\standalone");
+    if !files::local(&root) {
+        return None;
+    }
+    let resolved = std::fs::canonicalize(root.join(r"current\bin\codex.exe")).ok()?;
+    let exe = PathBuf::from(resolved.to_str()?.strip_prefix(r"\\?\")?);
+    (exe.starts_with(root.join("releases"))
+        && exe.ends_with(r"bin\codex.exe")
+        && files::local(&exe)
+        && exe.is_file())
+    .then_some(exe)
+}
+/// Current-user package registration is independent of desktop URL handlers.
+fn packaged_desktop(h: AgentHarness) -> Option<PathBuf> {
+    use windows::{
+        core::{HSTRING, PWSTR},
+        Win32::Storage::Packaging::Appx::*,
+    };
+    let family = match h {
+        AgentHarness::Claude => "Claude_pzs8sxrjxfjjc",
+        AgentHarness::Codex => "OpenAI.Codex_2p2nqsd0c76g0",
+        _ => return None,
+    };
+    let mut names = [PWSTR::null(); 16];
+    let mut chars = [0u16; 4096];
+    let (mut count, mut capacity) = (names.len() as u32, chars.len() as u32);
+    unsafe {
+        GetPackagesByPackageFamily(
+            &HSTRING::from(family),
+            &mut count,
+            Some(names.as_mut_ptr()),
+            &mut capacity,
+            Some(PWSTR(chars.as_mut_ptr())),
+        )
+        .ok()
+        .ok()?;
+        names.iter().take(count as usize).find_map(|name| {
+            if name.is_null() {
+                return None;
+            }
+            let mut path = [0u16; 1024];
+            let mut n = path.len() as u32;
+            GetPackagePathByFullName(
+                windows::core::PCWSTR(name.0),
+                &mut n,
+                Some(PWSTR(path.as_mut_ptr())),
+            )
+            .ok()
+            .ok()?;
+            let root = PathBuf::from(
+                String::from_utf16(&path[..path.iter().position(|v| *v == 0)?]).ok()?,
+            );
+            let file = root.join("app").join(format!("{}.exe", h.slug()));
+            executable(&file).then_some(file)
+        })
+    }
+}
 impl Inventory {
     pub fn detect() -> Self {
         let mut paths =
@@ -85,6 +180,10 @@ impl Inventory {
                     "Microsoft/WindowsApps",
                     "Programs/OpenAI/Codex/bin",
                     "Programs/t3code",
+                    "Programs/T3 Code",
+                    "Programs/T3 Code (Nightly)",
+                    "Programs/t3code-nightly",
+                    "Programs/OpenAI/Codex",
                     "Programs/Orca",
                     "Programs/cursor/resources/app/bin",
                     "Programs/Kiro/bin",
@@ -133,12 +232,14 @@ impl Inventory {
                 AgentHarness::Codex => (&["codex.exe", "codex.cmd"], &["Codex.exe"]),
                 AgentHarness::OpenCode => (&["opencode.exe", "opencode.cmd"], &["OpenCode.exe"]),
                 AgentHarness::Kiro => (&["kiro-cli.exe", "kiro.exe", "kiro.cmd"], &["Kiro.exe"]),
-                AgentHarness::Cursor => {
-                    (&["cursor-agent.exe", "cursor-agent.cmd"], &["Cursor.exe"])
-                }
+                AgentHarness::Cursor => (
+                    &["cursor-agent.exe", "cursor-agent.cmd", "cursor-agent.bat"],
+                    &["Cursor.exe"],
+                ),
             };
             let registered = handler(h);
             let desktop = registered
+                .or_else(|| packaged_desktop(h))
                 .or_else(|| {
                     let name = apps[0];
                     ["LOCALAPPDATA", "ProgramFiles"]
@@ -150,12 +251,20 @@ impl Inventory {
                         .find(|p| executable(p))
                 })
                 .or_else(|| (h == AgentHarness::Cursor).then(|| find(apps)).flatten());
-            let cli = find(commands).filter(|x| {
-                desktop.as_ref().is_none_or(|y| {
-                    !x.to_string_lossy()
-                        .eq_ignore_ascii_case(&y.to_string_lossy())
+            let cli = find(commands)
+                .or_else(|| {
+                    if h == AgentHarness::Codex {
+                        standalone_codex()
+                    } else {
+                        None
+                    }
                 })
-            });
+                .filter(|x| {
+                    desktop.as_ref().is_none_or(|y| {
+                        !x.to_string_lossy()
+                            .eq_ignore_ascii_case(&y.to_string_lossy())
+                    })
+                });
             tools.push(Tool {
                 name: format!("{h:?}"),
                 cli,
@@ -166,7 +275,7 @@ impl Inventory {
         for (name, commands, apps) in [
             (
                 "T3Code",
-                &["t3.exe", "t3.cmd"][..],
+                &["t3.exe", "t3.cmd", "t3code.exe"][..],
                 &["T3 Code.exe", "T3 Code (Nightly).exe"][..],
             ),
             ("WindowsTerminal", &["wt.exe"], &["WindowsTerminal.exe"]),

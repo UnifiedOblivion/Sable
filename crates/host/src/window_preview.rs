@@ -41,6 +41,12 @@ pub enum Phase {
     Open {
         tile: usize,
     },
+    /// Keep the existing window stable while crossing other apps.
+    Switching {
+        tile: usize,
+        pending: usize,
+        since: f64,
+    },
     /// Off the icon and the card, inside the grace.
     Leaving {
         tile: usize,
@@ -62,6 +68,7 @@ impl Phase {
         over: Option<usize>,
         inside: bool,
         delay: f64,
+        switch_delay: f64,
     ) -> Option<Change> {
         let (next, change) = match (*self, over) {
             (Self::Idle, Some(tile)) => (Self::Arming { tile, since: now }, None),
@@ -76,17 +83,40 @@ impl Phase {
             // Another icon before the first opened: start its wait.
             (Self::Arming { .. }, Some(tile)) => (Self::Arming { tile, since: now }, None),
             (Self::Arming { .. }, None) => (Self::Idle, None),
-            (Self::Open { tile } | Self::Leaving { tile, .. }, Some(t)) if t == tile => {
-                (Self::Open { tile }, None)
+            (
+                Self::Open { tile } | Self::Leaving { tile, .. } | Self::Switching { tile, .. },
+                Some(t),
+            ) if t == tile => (Self::Open { tile }, None),
+            (
+                Self::Open { tile } | Self::Leaving { tile, .. } | Self::Switching { tile, .. },
+                Some(pending),
+            ) => {
+                let since = match *self {
+                    Self::Switching {
+                        pending: p, since, ..
+                    } if p == pending => since,
+                    _ => now,
+                };
+                if now - since >= switch_delay {
+                    (Self::Open { tile: pending }, Some(Change::Open(pending)))
+                } else {
+                    (
+                        Self::Switching {
+                            tile,
+                            pending,
+                            since,
+                        },
+                        None,
+                    )
+                }
             }
-            // Sideways to a neighbour with a preview already up: no new wait.
-            (Self::Open { .. } | Self::Leaving { .. }, Some(tile)) => {
-                (Self::Open { tile }, Some(Change::Open(tile)))
+            (
+                Self::Open { tile } | Self::Leaving { tile, .. } | Self::Switching { tile, .. },
+                None,
+            ) if inside => (Self::Open { tile }, None),
+            (Self::Open { tile } | Self::Switching { tile, .. }, None) => {
+                (Self::Leaving { tile, since: now }, None)
             }
-            (Self::Open { tile } | Self::Leaving { tile, .. }, None) if inside => {
-                (Self::Open { tile }, None)
-            }
-            (Self::Open { tile }, None) => (Self::Leaving { tile, since: now }, None),
             (Self::Leaving { since, .. }, None) => {
                 if now - since >= LEAVE {
                     (Self::Idle, Some(Change::Close))
@@ -101,7 +131,9 @@ impl Phase {
     #[cfg(test)]
     pub fn tile(self) -> Option<usize> {
         match self {
-            Self::Open { tile } | Self::Leaving { tile, .. } => Some(tile),
+            Self::Open { tile } | Self::Leaving { tile, .. } | Self::Switching { tile, .. } => {
+                Some(tile)
+            }
             _ => None,
         }
     }
@@ -118,6 +150,7 @@ pub enum Fallback {
     Minimized,
     /// On another virtual desktop, or suspended by the system.
     Hidden,
+    Private,
     /// The window gave no size. It may be closing.
     Unavailable,
 }
@@ -125,6 +158,7 @@ impl Fallback {
     pub fn label(self) -> &'static str {
         match self {
             Self::Live => "",
+            Self::Private => "Private preview",
             Self::Minimized => "Minimized",
             Self::Hidden => "On another desktop",
             Self::Unavailable => "No preview",
@@ -266,9 +300,21 @@ pub struct Tile {
     pub facts: WindowFacts,
     pub source: Option<(i32, i32)>,
     thumbnail: Option<isize>,
+    private: bool,
 }
 impl Tile {
+    /// Mask before thumbnail registration. Neither the title nor a live
+    /// DWM surface is needed for the app and window-number view.
+    pub fn mask(&mut self, index: usize) {
+        debug_assert!(self.thumbnail.is_none());
+        self.private = true;
+        self.facts.title = format!("Window {}", index + 1);
+        self.source = None;
+    }
     pub fn fallback(&self) -> Fallback {
+        if self.private {
+            return Fallback::Private;
+        }
         fallback(self.facts.minimized, self.facts.cloaked, self.source)
     }
     /// A stand-in for stills and tests: no window behind it.
@@ -283,6 +329,7 @@ impl Tile {
             },
             source: Some(size),
             thumbnail: None,
+            private: false,
         }
     }
 }
@@ -376,8 +423,27 @@ impl Card {
                         }
                         // A well under the picture: the bars of a letterboxed
                         // window, and the whole tile of one with no surface.
-                        c.fill(picture.x, picture.y, picture.w, picture.h, 7., 0x060607, 1.);
                         let state = self.tiles[i].fallback();
+                        let well = if skin.light {
+                            0xeff0f2
+                        } else {
+                            mix(skin.base, 0xffffff, if skin.focus { 0.045 } else { 0.065 })
+                        };
+                        c.inked(false, || {
+                            c.fill(
+                                picture.x,
+                                picture.y,
+                                picture.w,
+                                picture.h,
+                                7.,
+                                if state == Fallback::Live {
+                                    0x060607
+                                } else {
+                                    well
+                                },
+                                1.,
+                            )
+                        });
                         if state != Fallback::Live {
                             let s = (picture.h * 0.4).min(44.);
                             let (ix, iy) = (
@@ -385,13 +451,15 @@ impl Card {
                                 picture.y + (picture.h - s) / 2. - 9.,
                             );
                             match &self.icon {
-                                Some(icon) => c.fade(0.75, || c.image(icon, ix, iy, s, s)),
+                                Some(icon) => c.image(icon, ix, iy, s, s),
                                 None => c.glyph(Glyph::Grid, ix, iy, s, DIM),
                             }
                             let label = state.label();
                             let w = c.measure(label, 10.5, 1) + 16.;
                             let (bx, by) = (picture.x + (picture.w - w) / 2., iy + s + 6.);
-                            c.fill(bx, by, w, 17., 8.5, WHITE, 0.1);
+                            if state != Fallback::Private {
+                                c.fill(bx, by, w, 17., c.pill(17.), WHITE, 0.08);
+                            }
                             c.text_center(label, bx, by + 8.5, w, 10.5, 1, LIGHT)
                         }
                     }
@@ -473,7 +541,13 @@ impl Card {
                                 tile.h - 1.,
                                 9.5,
                                 PEARL,
-                                0.36,
+                                if skin.contrast {
+                                    0.65
+                                } else if skin.focus {
+                                    0.20
+                                } else {
+                                    0.32
+                                },
                                 1.,
                             )
                         }
@@ -490,7 +564,7 @@ impl Card {
                             title,
                             tile.x + SIDE + 22.,
                             ty,
-                            tile.w - 2. * SIDE - 46.,
+                            tile.w - 2. * SIDE - if on_tile { 46. } else { 22. },
                             12.,
                             1,
                             WHITE,
@@ -499,26 +573,40 @@ impl Card {
                         if on_tile {
                             let b = self.close(i);
                             let hot = self.hover == Some(Spot::Close(i));
-                            c.inked(false, || {
-                                c.fill(b.x, b.y, b.w, b.h, 5., ROSE, if hot { 0.3 } else { 0.14 });
-                                c.ring(
-                                    b.x + 0.5,
-                                    b.y + 0.5,
-                                    b.w - 1.,
-                                    b.h - 1.,
-                                    4.5,
-                                    ROSE,
-                                    if hot { 0.6 } else { 0.3 },
-                                    1.,
-                                );
-                                c.glyph(
-                                    Glyph::Close,
-                                    b.x + 4.,
-                                    b.y + 4.,
-                                    12.,
-                                    if hot { 0xffd5d9 } else { ROSE },
-                                )
-                            })
+                            let radius = c.pill(b.h);
+                            let fill = if hot { ROSE } else { WHITE };
+                            c.fill(
+                                b.x,
+                                b.y,
+                                b.w,
+                                b.h,
+                                radius,
+                                fill,
+                                if hot { 0.24 } else { 0.07 },
+                            );
+                            c.ring(
+                                b.x + 0.5,
+                                b.y + 0.5,
+                                b.w - 1.,
+                                b.h - 1.,
+                                radius - 0.5,
+                                fill,
+                                if hot { 0.52 } else { 0.13 },
+                                1.,
+                            );
+                            c.glyph(
+                                Glyph::Close,
+                                b.x + 4.,
+                                b.y + 4.,
+                                12.,
+                                if !hot {
+                                    LIGHT
+                                } else if skin.light {
+                                    0x982432
+                                } else {
+                                    0xffd5d9
+                                },
+                            )
                         }
                     }
                 },
@@ -547,6 +635,7 @@ struct Shown {
 }
 pub struct Previews {
     pub phase: Phase,
+    pub private: bool,
     wins: Option<[Window; 2]>,
     cache: [Option<Cache>; 2],
     shown: Option<Shown>,
@@ -557,6 +646,7 @@ impl Default for Previews {
     fn default() -> Self {
         Self {
             phase: Phase::Idle,
+            private: false,
             wins: None,
             cache: Default::default(),
             shown: None,
@@ -684,7 +774,8 @@ impl Previews {
         let was_open = self.shown.take().is_some_and(|s| !s.closing);
         let tiles: Vec<Tile> = windows
             .iter()
-            .filter_map(|&(raw, pid)| {
+            .enumerate()
+            .filter_map(|(index, &(raw, pid))| {
                 // The shell's own demo windows in a proof are passed as
                 // trusted. Everything else is checked at the moment of use.
                 let facts = if trusted {
@@ -698,8 +789,11 @@ impl Previews {
                     facts,
                     source: None,
                     thumbnail: None,
+                    private: false,
                 };
-                if !tile.facts.minimized && !tile.facts.cloaked {
+                if self.private {
+                    tile.mask(index);
+                } else if !tile.facts.minimized && !tile.facts.cloaked {
                     if let Some((t, size)) = thumbnail(base, raw) {
                         tile.thumbnail = Some(t);
                         tile.source = Some(size)
@@ -921,39 +1015,76 @@ mod tests {
     use super::*;
     const EDGES: (f32, f32, f32) = (240., 184., 148.);
     #[test]
-    fn hover_opens_switches_and_leaves() {
+    fn switching_requires_a_stable_neighbour_and_preserves_the_bridge() {
+        let mut p = Phase::Open { tile: 1 };
+        assert_eq!(p.step(0., Some(2), false, 0.32, 0.16), None);
+        assert_eq!(p.step(0.13, Some(3), false, 0.32, 0.16), None);
+        assert_eq!(p.step(0.28, Some(3), false, 0.32, 0.16), None);
+        assert_eq!(p.tile(), Some(1));
+        assert_eq!(
+            p.step(0.30, Some(3), false, 0.32, 0.16),
+            Some(Change::Open(3))
+        );
+        assert_eq!(p.step(0.31, Some(2), false, 0.32, 0.16), None);
+        assert_eq!(p.step(0.4, None, true, 0.32, 0.16), None);
+        assert_eq!(p, Phase::Open { tile: 3 });
+        assert_eq!(p.step(0.6, Some(2), false, 0.32, 0.16), None);
+        assert_eq!(p.step(0.7, Some(3), false, 0.32, 0.16), None);
+        assert_eq!(p, Phase::Open { tile: 3 });
+        assert_eq!(p.step(0.8, None, false, 0.32, 0.32), None);
+        assert_eq!(p.step(0.9, Some(1), false, 0.32, 0.32), None);
+        assert_eq!(p.step(1.21, Some(1), false, 0.32, 0.32), None);
+        assert_eq!(
+            p.step(1.23, Some(1), false, 0.32, 0.32),
+            Some(Change::Open(1))
+        );
+        assert_eq!(p.step(2., Some(2), false, 0.32, 0.32), None);
+        assert_eq!(p.step(2.02, None, false, 0.32, 0.32), None);
+        assert_eq!(p.step(2.26, None, false, 0.32, 0.32), Some(Change::Close));
+    }
+    #[test]
+    fn instant_hover_opens_switches_and_leaves() {
         let mut p = Phase::Idle;
         let delay = 0.32;
-        assert_eq!(p.step(0., Some(5), false, delay), None);
+        assert_eq!(p.step(0., Some(5), false, delay, 0.), None);
         assert_eq!(p, Phase::Arming { tile: 5, since: 0. });
         // Still waiting at 319 ms, open at 320.
-        assert_eq!(p.step(0.319, Some(5), false, delay), None);
-        assert_eq!(p.step(0.32, Some(5), false, delay), Some(Change::Open(5)));
+        assert_eq!(p.step(0.319, Some(5), false, delay, 0.), None);
+        assert_eq!(
+            p.step(0.32, Some(5), false, delay, 0.),
+            Some(Change::Open(5))
+        );
         assert_eq!(p.tile(), Some(5));
         // A neighbour opens at once. The wait is not served again.
-        assert_eq!(p.step(0.33, Some(6), false, delay), Some(Change::Open(6)));
-        assert_eq!(p.step(0.34, Some(6), false, delay), None);
+        assert_eq!(
+            p.step(0.33, Some(6), false, delay, 0.),
+            Some(Change::Open(6))
+        );
+        assert_eq!(p.step(0.34, Some(6), false, delay, 0.), None);
         // Off the icon and onto the bridge or the card: it stays.
-        assert_eq!(p.step(0.4, None, true, delay), None);
+        assert_eq!(p.step(0.4, None, true, delay, 0.), None);
         assert_eq!(p, Phase::Open { tile: 6 });
         // Off everything: 220 ms of grace, then it closes.
-        assert_eq!(p.step(1., None, false, delay), None);
+        assert_eq!(p.step(1., None, false, delay, 0.), None);
         assert_eq!(p, Phase::Leaving { tile: 6, since: 1. });
-        assert_eq!(p.step(1.219, None, false, delay), None);
+        assert_eq!(p.step(1.219, None, false, delay, 0.), None);
         // Back inside the grace keeps it, with nothing reopened.
-        assert_eq!(p.step(1.2, None, true, delay), None);
+        assert_eq!(p.step(1.2, None, true, delay, 0.), None);
         assert_eq!(p, Phase::Open { tile: 6 });
-        assert_eq!(p.step(2., None, false, delay), None);
+        assert_eq!(p.step(2., None, false, delay, 0.), None);
         // Another icon inside the grace switches without a new wait.
-        assert_eq!(p.step(2.1, Some(4), false, delay), Some(Change::Open(4)));
-        assert_eq!(p.step(3., None, false, delay), None);
-        assert_eq!(p.step(3.22, None, false, delay), Some(Change::Close));
+        assert_eq!(
+            p.step(2.1, Some(4), false, delay, 0.),
+            Some(Change::Open(4))
+        );
+        assert_eq!(p.step(3., None, false, delay, 0.), None);
+        assert_eq!(p.step(3.22, None, false, delay, 0.), Some(Change::Close));
         assert_eq!(p, Phase::Idle);
         assert!(!p.active());
         // Passing over an icon without resting on it opens nothing, and
         // moving to another before the delay restarts the wait.
-        assert_eq!(p.step(4., Some(1), false, delay), None);
-        assert_eq!(p.step(4.3, Some(2), false, delay), None);
+        assert_eq!(p.step(4., Some(1), false, delay, 0.), None);
+        assert_eq!(p.step(4.3, Some(2), false, delay, 0.), None);
         assert_eq!(
             p,
             Phase::Arming {
@@ -961,12 +1092,20 @@ mod tests {
                 since: 4.3
             }
         );
-        assert_eq!(p.step(4.5, None, false, delay), None);
+        assert_eq!(p.step(4.5, None, false, delay, 0.), None);
         assert_eq!(p, Phase::Idle);
         // The delay is the setting's: a longer one waits longer.
-        assert_eq!(p.step(5., Some(1), false, 0.9), None);
-        assert_eq!(p.step(5.5, Some(1), false, 0.9), None);
-        assert_eq!(p.step(5.9, Some(1), false, 0.9), Some(Change::Open(1)));
+        assert_eq!(p.step(5., Some(1), false, 0.9, 0.), None);
+        assert_eq!(p.step(5.5, Some(1), false, 0.9, 0.), None);
+        assert_eq!(p.step(5.9, Some(1), false, 0.9, 0.), Some(Change::Open(1)));
+    }
+    #[test]
+    fn private_cards_never_expose_the_title_or_image() {
+        let mut tile = Tile::sample("Project Inbox — sensitive subject", (1410, 910), false);
+        tile.mask(1);
+        assert_eq!(tile.facts.title, "Window 2");
+        assert_eq!(tile.fallback(), Fallback::Private);
+        assert!(tile.source.is_none() && tile.thumbnail.is_none());
     }
     #[test]
     fn one_window_is_240_in_its_own_shape() {

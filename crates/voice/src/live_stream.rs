@@ -55,6 +55,10 @@ fn edits(old: &str, new: &str) -> Vec<(usize, usize)> {
 
 impl Stabilizer {
     pub fn update(&mut self, raw: &str, style: CleanupStyle, screen: &ScreenContext) -> Frame {
+        self.observe(raw);
+        self.restyle(style, screen)
+    }
+    fn observe(&mut self, raw: &str) {
         let words: Vec<_> = raw.split_whitespace().map(String::from).collect();
         let common = self
             .previous
@@ -62,11 +66,38 @@ impl Stabilizer {
             .zip(&words)
             .take_while(|(a, b)| a == b)
             .count();
-        if common > self.stable.len() {
-            self.stable = words[..common].to_vec();
-        }
+        // A provider may revise even a previously repeated word.
+        self.stable = words[..common].to_vec();
         self.previous = words;
-        self.restyle(style, screen)
+    }
+    /// Retain the recognizer's words so rules can be changed while speaking.
+    /// If the committed boundary splits a phrase, show that phrase as tentative.
+    pub fn dictation(
+        &mut self,
+        raw: Option<&str>,
+        style: CleanupStyle,
+        screen: &ScreenContext,
+        prefs: &platform_win::preferences::Preferences,
+    ) -> Frame {
+        if let Some(raw) = raw {
+            self.observe(raw);
+        }
+        if style == CleanupStyle::Raw {
+            return self.restyle(style, screen);
+        }
+        let full = cleanup::dictation(&self.previous.join(" "), style, screen, prefs);
+        if self.previous.len() == self.stable.len() {
+            return self.present(full, String::new());
+        }
+        let partial = cleanup::dictation(&self.stable.join(" "), style, screen, prefs);
+        let mut split = 0;
+        for (a, b) in full.split_whitespace().zip(partial.split_whitespace()) {
+            if a != b {
+                break;
+            }
+            split = full.len() - full[split..].trim_start().len() + a.len();
+        }
+        self.present(full[..split].to_string(), full[split..].trim_start().into())
     }
     pub fn restyle(&mut self, style: CleanupStyle, screen: &ScreenContext) -> Frame {
         let committed = cleanup::format(&self.stable.join(" "), style, screen);
@@ -75,6 +106,11 @@ impl Stabilizer {
             .get(self.stable.len()..)
             .unwrap_or_default()
             .join(" ");
+        let tentative = if style == CleanupStyle::Raw {
+            tentative
+        } else {
+            cleanup::correct_terms(&tentative, &screen.terms)
+        };
         self.present(committed, tentative)
     }
     pub fn finish(&mut self, final_text: &str) -> Frame {
@@ -98,6 +134,30 @@ impl Stabilizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_words_are_replaced_when_a_provider_revises_them() {
+        let mut stream = Stabilizer::default();
+        let sc = ScreenContext::default();
+        for _ in 0..2 {
+            stream.update("five old words", CleanupStyle::Raw, &sc);
+        }
+        let revised = stream.update("five new words", CleanupStyle::Raw, &sc);
+        assert_eq!(revised.committed, "five");
+        assert_eq!(revised.tentative, "new words");
+    }
+    #[test]
+    fn a_name_can_span_the_live_commit_boundary() {
+        let mut flow = Stabilizer::default();
+        let p = platform_win::preferences::Preferences::default();
+        let sc = ScreenContext::default();
+        flow.dictation(Some("open 11"), CleanupStyle::Clean, &sc, &p);
+        let f = flow.dictation(Some("open 11 labs"), CleanupStyle::Clean, &sc, &p);
+        assert_eq!(f.committed, "Open");
+        assert_eq!(f.tentative, "ElevenLabs");
+        let f = flow.dictation(None, CleanupStyle::Raw, &sc, &p);
+        assert_eq!(f.committed, "open 11");
+        assert_eq!(f.tentative, "labs");
+    }
     #[test]
     fn two_observations_then_local_rewrite_and_final_diff() {
         let mut stream = Stabilizer::default();

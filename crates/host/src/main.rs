@@ -1,8 +1,12 @@
 #![windows_subsystem = "windows"]
 
 mod agents;
+mod answers;
 mod cockpit;
+mod desktop;
+mod dictation_activity;
 mod drop_target;
+mod edges;
 mod editor_host;
 mod events;
 mod export_agents;
@@ -15,12 +19,20 @@ mod glass;
 mod items;
 mod launcher;
 mod live;
+mod media;
+mod memory;
 mod menu;
 mod native;
+mod notebook;
+mod notification_area;
 mod popup;
 mod proof;
 mod record_host;
 mod shelf;
+mod time_query;
+mod updates;
+#[cfg(test)]
+mod voice_frames;
 mod voice_host;
 mod weather;
 mod webview_settings;
@@ -113,6 +125,8 @@ pub struct Screen {
     pub connected: bool,
     /// A full-screen app covers this display.
     pub fullscreen: bool,
+    edges: edges::Edges,
+    dock_clock: edges::DockClock,
     /// The settings put a Dock, a Notch, on this display.
     pub dock_wanted: bool,
     pub notch_wanted: bool,
@@ -136,6 +150,8 @@ impl Screen {
             primary: false,
             connected: false,
             fullscreen: false,
+            edges: Default::default(),
+            dock_clock: Default::default(),
             dock_wanted: false,
             notch_wanted: false,
             dock: None,
@@ -177,13 +193,21 @@ impl Screen {
     }
     /// Whether this display's Dock is on screen now.
     pub fn dock_visible(&self) -> bool {
-        self.connected && self.dock_wanted && !self.fullscreen
+        self.connected
+            && self.dock_wanted
+            && (!self.fullscreen || self.edges.exiting)
+            && self.edges.bottom.x > 0.
     }
     /// The Notch stays through a full-screen app while it is doing
     /// something: listening, or open. At rest it steps aside.
     pub fn notch_visible(&self) -> bool {
         self.connected
             && self.notch_wanted
+            && (self.edges.top.x > 0.
+                || self
+                    .notch
+                    .as_ref()
+                    .is_some_and(|n| n.1.state != State::Rest))
             && !(self.fullscreen && self.notch.as_ref().is_none_or(|n| n.1.state == State::Rest))
     }
 }
@@ -198,8 +222,15 @@ pub enum Role {
 
 struct App {
     agents: agents::Monitor,
+    media: media::Monitor,
+    area: notification_area::Area,
+    hover_panel: Option<(usize, Option<f64>)>,
     meter: Option<settings::VoiceMeter>,
     voice_start: f64,
+    notebook: notebook::Notebook,
+    activity: dictation_activity::Activity,
+    memory: memory::Store,
+    undo_setting: Option<(serde_json::Value, serde_json::Value)>,
 
     settings: Option<std::thread::JoinHandle<(settings::States, settings::Network)>>,
     control: Option<std::thread::JoinHandle<bool>>,
@@ -269,12 +300,21 @@ struct App {
     /// Native WASAPI + WinHTTP + SpeechSynthesizer voice pipeline.
     voice_engine: voice::pipeline::Engine,
     write_reply: Option<std::sync::mpsc::Sender<bool>>,
+    edit_review: Option<(String, std::sync::mpsc::Sender<voice::pipeline::EditChoice>)>,
     /// Foreground window captured at voice key-down for gated text insertion.
     voice_target: Option<insert::WindowIdentity>,
+    session_style: Option<CleanupStyle>,
+    previous_turn: Option<(String, String)>,
+    reply_route: Option<(VoiceMode, String)>,
+    reply_id: Option<u64>,
+    redirect: Option<std::sync::mpsc::Receiver<()>>,
     /// Active standard-hotkey hold-to-talk `(vk, down_at_sec)` polled ONLY while recording.
     voice_hold: Option<(u16, f64)>,
+    dictation_tap: Option<f64>,
+    preview_wheel: Option<(u32, bool, f32)>,
     /// Active modifier-only chord gesture (`Ctrl+Win` / `Ctrl+Win+Shift`).
     voice_chord: voice_host::VoiceChord,
+    pending_voice_cue: Option<(f64, voice::tts::Cue)>,
     /// Most recent gated insertion outcome (for diagnostics and proofs).
     voice_last_insert: Option<insert::InsertOutcome>,
     /// A card to read, in the menu's window: the drives and the network.
@@ -282,6 +322,9 @@ struct App {
     exiting_card: Option<menu::Card>,
     /// What each kind of window is drawn with: Notch, Dock, Search, Popups.
     palettes: [Palette; 4],
+    /// Saturation and added blur of the desktop behind each kind of
+    /// window, in the order of `palettes`. Used only under glass.
+    backdrops: [(f32, f32); 4],
     /// The compositor blur behind glass surfaces. Absent while every
     /// surface is solid, so an opaque shell pays nothing for it.
     glass: Option<glass::Glass>,
@@ -306,21 +349,28 @@ struct App {
     icon_urls: std::collections::HashMap<String, (usize, String)>,
     suite_urls: std::collections::HashMap<String, String>,
     wallpaper: Option<String>,
-    assets_sent: (usize, usize),
+    assets_sent: std::collections::HashMap<String, u64>,
 
     target: Option<Target>,
     visible: bool,
     reduce: bool,
     clock: String,
     weather: weather::Weather,
+    updates: updates::Updates,
 }
 impl App {
     fn new(live: bool) -> Result<Self> {
-        Island::prepare_art();
         let mut app = Self {
             agents: Default::default(),
+            media: Default::default(),
+            area: Default::default(),
+            hover_panel: None,
             meter: None,
             voice_start: 0.,
+            notebook: notebook::Notebook::open(live),
+            activity: dictation_activity::Activity::default(),
+            memory: memory::Store::open(live),
+            undo_setting: None,
 
             settings: None,
             control: None,
@@ -364,13 +414,23 @@ impl App {
             voice_keys: Default::default(),
             voice_engine: voice_host::new_engine(),
             write_reply: None,
+            edit_review: None,
             voice_target: None,
+            session_style: None,
+            previous_turn: None,
+            reply_route: None,
+            reply_id: None,
+            redirect: None,
             voice_hold: None,
+            dictation_tap: None,
+            preview_wheel: None,
             voice_chord: voice_host::VoiceChord::None,
+            pending_voice_cue: None,
             voice_last_insert: None,
             card: None,
             exiting_card: None,
             palettes: [POPUP; 4],
+            backdrops: [(1., 0.); 4],
             glass: None,
             glass_failed: false,
             renderer: Renderer::new()?,
@@ -389,13 +449,14 @@ impl App {
             icon_urls: Default::default(),
             suite_urls: Default::default(),
             wallpaper: None,
-            assets_sent: (0, 0),
+            assets_sent: Default::default(),
 
             target: None,
             visible: false,
             reduce: false,
             clock: native::clock_text(20, 39, ClockFormat::Hour12),
             weather: Default::default(),
+            updates: Default::default(),
         };
         app.layout()?;
         Ok(app)
@@ -502,21 +563,50 @@ impl App {
         self.search.motion
             || self.menu.motion
             || self.screens.iter().any(|s| {
-                s.dock.as_ref().is_some_and(|d| d.0.motion)
+                s.edges.moving
+                    || s.dock.as_ref().is_some_and(|d| d.0.motion)
                     || s.notch.as_ref().is_some_and(|n| n.0.motion)
             })
     }
 
+    // A skipped Dock paint remains dirty until its own display deadline.
+    // Other surfaces can wake earlier without forcing a redundant Dock frame.
+    fn next_frame(&self, start: f64, now: f64) -> Option<f64> {
+        let other = self.search.motion
+            || self.menu.motion
+            || self
+                .screens
+                .iter()
+                .any(|s| s.edges.moving || s.notch.as_ref().is_some_and(|n| n.0.motion));
+        let mut delay = other.then(|| native::frame_interval(self.reduce) - (now - start));
+        for s in &self.screens {
+            if s.dock
+                .as_ref()
+                .is_some_and(|(surface, _)| surface.shown && (surface.motion || surface.dirty))
+            {
+                let due = s.dock_clock.wait(now);
+                delay = Some(delay.map_or(due, |d| d.min(due)));
+            }
+        }
+        delay
+    }
+
     fn apply_preferences(&mut self) {
-        // Sable's own Reduced Motion setting controls the shell, even when
-        // Windows client-area animation is disabled. Never change the OS flag.
+        // Resolve accessibility choices on startup and WM_SETTINGCHANGE.
+        // Keep saved materials and explicit reductions intact.
         self.clock = if self.bar.writable {
             native::time_formatted(self.bar.prefs.clock_format)
         } else {
             native::clock_text(20, 39, self.bar.prefs.clock_format)
         };
         self.configure_weather();
-        self.reduce = self.bar.prefs.reduced_motion;
+        self.reduce = self
+            .bar
+            .prefs
+            .effective_motion_reduction(self.bar.writable && platform_win::reduced_motion());
+        let opaque = self.bar.prefs.effective_transparency_reduction(
+            self.bar.writable && settings::reduced_transparency(),
+        );
         capture::set_reduced(self.reduce);
         let prefs = &self.bar.prefs;
         self.renderer.set_icon_accent(prefs.accent);
@@ -525,9 +615,15 @@ impl App {
         // Light cast on a dark surface is the accent itself. On a pale one
         // it is the darker step that still reads there.
         let mut hues = [live; 4];
+        render::set_corners(prefs.corner_style);
         for (i, surface) in SURFACES.into_iter().enumerate() {
-            let look = prefs.look(surface);
-            self.palettes[i] = Palette::of(look, backed);
+            let mut look = prefs.look(surface);
+            if opaque && look.material.is_glass() {
+                look.material = Material::Graphite;
+            }
+            self.palettes[i] = Palette::for_preferences(look, backed, prefs, live);
+            // What the compositor does to the desktop behind this surface.
+            self.backdrops[i] = (look.saturation(), look.extra_blur());
             if self.palettes[i].light {
                 hues[i] = prefs.accent_on(surface)
             }
@@ -539,6 +635,11 @@ impl App {
         for screen in &mut self.screens {
             if let Some((_, dock)) = &mut screen.dock {
                 dock.restyle(prefs);
+                dock.short_date = if self.bar.writable {
+                    native::short_date()
+                } else {
+                    "Mon 14".into()
+                };
                 dock.accent = hues[DOCK]
             }
             if let Some((_, island)) = &mut screen.notch {
@@ -549,15 +650,29 @@ impl App {
         }
     }
     fn style_island(island: &mut Island, prefs: &Preferences, hue: u32) {
+        if island.prefer_shortcuts != prefs.hub_prefer_shortcuts {
+            island.alternate_hub = false;
+        }
+        island.prefer_shortcuts = prefs.hub_prefer_shortcuts;
+        island.hub_shortcuts = prefs.hub_shortcuts;
+        *island.hub_frame.get_mut() = None;
+        island.rest_width = prefs.notch_width as f32;
         island.style = prefs.notch_style;
         island.tint = prefs.hover_tint.strength();
         island.peek = prefs.notch_peek;
+        island.circle_enabled = prefs.circle_while_dictating;
         island.side_ears = prefs.now_playing_side_ears;
         island.agents.priority = prefs.agent_ear_priority;
         island.agents.style = prefs.agent_attention_style;
         island.agents.paused = !prefs.monitor_agents;
         island.micro = prefs.icon_micro_animations;
         island.speed = prefs.animation_speed.factor();
+        island.transition_rate = prefs.notch_response as f32 / 100.;
+        island.elasticity = prefs.notch_elasticity as f32 / 100.;
+        island.avatar_tempo = prefs.avatar_tempo as f32 / 100.;
+        island.waveform_gain = prefs.waveform_gain as f32 / 100.;
+        island.show_word_count = prefs.show_word_count;
+        island.transcript_lines = prefs.transcript_lines.clamp(2, 4) as usize;
         island.fades = prefs.fades;
         island.voice = prefs.voice_visual;
         island.engine_label = voice::local::label(prefs);
@@ -591,6 +706,7 @@ impl App {
             chrome,
             outline.as_ref().filter(|_| wanted),
             opacity,
+            self.backdrops[kind],
         );
         if set.is_err() {
             return self.glass_lost();
@@ -637,7 +753,7 @@ impl App {
         let chrome = (surface.hwnd(), surface.bounds, surface.scale);
         let outline =
             (self.palettes[DOCK].glass && self.screens[s].dock_visible()).then(|| dock.outline());
-        self.set_glass(DOCK, chrome, outline, 1.)
+        self.set_glass(DOCK, chrome, outline, self.screens[s].edges.bottom.x)
     }
     fn glass_notch(&mut self, s: usize) {
         let Some((surface, island)) = &self.screens[s].notch else {
@@ -646,7 +762,7 @@ impl App {
         let chrome = (surface.hwnd(), surface.bounds, surface.scale);
         let outline = (self.palettes[NOTCH].glass && self.screens[s].notch_visible())
             .then(|| island.outline());
-        self.set_glass(NOTCH, chrome, outline, 1.)
+        self.set_glass(NOTCH, chrome, outline, self.screens[s].edges.top.x)
     }
     /// The compositor is not available. Draw glass as a thick tint instead.
     fn glass_lost(&mut self) {
@@ -707,6 +823,11 @@ impl App {
         for s in &mut self.screens {
             s.connected = false
         }
+        let rates = if self.bar.writable {
+            screens::targets()
+        } else {
+            vec![]
+        };
         for d in found {
             // A display already matched in this pass is not matched again.
             let pool: Vec<MonitorKey> = self
@@ -733,6 +854,8 @@ impl App {
                     self.screens.len() - 1
                 });
             let s = &mut self.screens[at];
+            s.dock_clock
+                .set_rate(rates.iter().find(|r| r.key == d.key).map_or(120., |r| r.hz));
             s.key = d.key;
             s.name = d.name;
             s.rect = d.screen;
@@ -796,6 +919,11 @@ impl App {
             // with the pins every other Dock shows.
             let mut dock = Dock::default();
             dock.prefs = prefs.clone();
+            dock.short_date = if self.bar.writable {
+                native::short_date()
+            } else {
+                "Mon 14".into()
+            };
             dock.weather = self
                 .weather
                 .reading
@@ -816,6 +944,8 @@ impl App {
             let mut island = Island::default();
             let hue = hue.unwrap_or(island.hue);
             Self::style_island(&mut island, &prefs, hue);
+            island.readout = self.rest_readout();
+            island.set_player(self.media.player.clone());
             island.controls = self.bar.controls();
             island.drawer = self.bar.placed(|c| c.drawer);
             island.shelf = self.bar.shelf.items();
@@ -891,12 +1021,16 @@ impl App {
             m.work = m.screen
         }
         let m = Self::fitted(m, dock::WIDTH, dock::HEIGHT);
+        let slide = 1. - self.screens[s].edges.bottom.x;
         let Some((surface, dock)) = &mut self.screens[s].dock else {
             return;
         };
         surface.scale = m.scale;
         surface.bounds = m.rect(dock::WIDTH, dock::HEIGHT, 1.);
-        let dy = ((dock::HEIGHT - dock::FLOOR - dock.bottom_offset()) * m.scale).round() as i32;
+        let dy = ((dock::HEIGHT - dock::FLOOR - dock.bottom_offset()
+            + slide * (94. + dock.bottom_offset()))
+            * m.scale)
+            .round() as i32;
         surface.bounds.top += dy;
         surface.bounds.bottom += dy
     }
@@ -906,9 +1040,12 @@ impl App {
         let mut m = self.screens[s].monitor();
         m.scale *= self.bar.prefs.notch_scale.factor();
         let m = Self::fitted(m, 500., 266.);
+        let slide = ((1. - self.screens[s].edges.top.x) * 42. * m.scale).round() as i32;
         if let Some((surface, _)) = &mut self.screens[s].notch {
             surface.scale = m.scale;
-            surface.bounds = m.rect(500., 266., 0.)
+            surface.bounds = m.rect(500., 266., 0.);
+            surface.bounds.top -= slide;
+            surface.bounds.bottom -= slide;
         }
     }
     fn place_search(&mut self, m: Monitor) {
@@ -918,8 +1055,8 @@ impl App {
         self.search.bounds = m.rect(w, h, 0.34)
     }
     /// The display Search opens on: the one asked for by a Dock, else the
-    /// one the setting names. "Focused" is the display of the window in
-    /// front, read at this moment.
+    /// one the setting names. The Focused hotkey supplies the pointer display
+    /// and falls back to the foreground window when unavailable.
     fn search_screen(&self) -> usize {
         let order = self.connected();
         if let Some(s) = self.search_on.filter(|s| order.contains(s)) {
@@ -956,16 +1093,18 @@ impl App {
     fn check_covers(&mut self) -> Result<()> {
         let order = self.connected();
         let rects: Vec<RECT> = order.iter().map(|s| self.screens[*s].rect).collect();
-        let covered = if !self.bar.prefs.hide_on_fullscreen {
-            vec![false; order.len()]
-        } else if let Some(given) = &self.covers {
-            given.clone()
+        let covered = if let Some(given) = &self.covers {
+            given.iter().map(|full| (*full, false)).collect()
         } else {
-            screens::fullscreen(&rects)
+            screens::window_coverage(&rects)
         };
         for (n, s) in order.into_iter().enumerate() {
-            let now = covered.get(n).copied().unwrap_or(false);
+            let (full, maximized) = covered.get(n).copied().unwrap_or_default();
+            self.screens[s].edges.maximized = maximized && !full;
+            let now = full && self.bar.prefs.hide_on_fullscreen;
             if self.screens[s].fullscreen != now {
+                self.screens[s].edges.exiting =
+                    now && self.bar.writable && !self.reduce && self.screens[s].dock_visible();
                 self.screens[s].fullscreen = now;
                 self.reveal(s)?
             }
@@ -1077,6 +1216,7 @@ impl App {
         }
     }
     fn rest_dock(&mut self, s: usize) -> Result<()> {
+        let alpha = self.screens[s].edges.bottom.x;
         let palette = self.palettes[DOCK];
         let Some((surface, dock)) = &mut self.screens[s].dock else {
             return Ok(());
@@ -1085,21 +1225,32 @@ impl App {
         self.renderer.frame(&mut surface.cache, b, scale, |c| {
             dock.draw(c, palette, &self.clock)
         })?;
-        native::update_hit(h, b, scale, native::dock_region(dock));
-        surface.cache.as_ref().unwrap().submit(h, b, 255)?;
+        native::update_dock_hit(h, b, scale, dock);
+        surface
+            .cache
+            .as_ref()
+            .unwrap()
+            .submit(h, b, (255. * alpha).round() as u8)?;
         self.glass_dock(s);
         Ok(())
     }
     fn rest_notch(&mut self, s: usize) -> Result<()> {
+        let alpha = self.screens[s].edges.top.x;
         let palette = self.palettes[NOTCH];
         let Some((surface, island)) = &mut self.screens[s].notch else {
             return Ok(());
         };
         let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
-        self.renderer
-            .frame(&mut surface.cache, b, scale, |c| island.draw(c, palette))?;
+        self.renderer.frame(&mut surface.cache, b, scale, |c| {
+            island.measure_preview(c);
+            island.draw(c, palette)
+        })?;
         native::update_hit(h, b, scale, native::notch_region(island));
-        surface.cache.as_ref().unwrap().submit(h, b, 255)?;
+        surface
+            .cache
+            .as_ref()
+            .unwrap()
+            .submit(h, b, (255. * alpha).round() as u8)?;
         self.glass_notch(s);
         Ok(())
     }
@@ -1129,6 +1280,9 @@ impl App {
         }
         self.bar.reset_blink();
         self.bar.apply_preview();
+        if !proof && self.bar.query.is_empty() {
+            self.bar.choose_category(self.bar.prefs.search_category);
+        }
         self.target = Target::capture();
         self.bar
             .search
@@ -1204,6 +1358,7 @@ impl App {
             self.bar.leave_pin_mode()
         }
         if pinning
+            || self.bar.category != SearchCategory::All
             || !self.bar.query.is_empty()
             || self.bar.menu.is_some()
             || self.bar.select_all
@@ -1214,7 +1369,7 @@ impl App {
             || !self.bar.status.is_empty()
             || self.bar.aliasing
         {
-            self.bar.set("");
+            self.bar.clear_session();
         }
         self.bar.hover = Hover::default();
         self.bar.pressed = None;
@@ -1301,6 +1456,9 @@ impl App {
         drop_target::set_bin(surface.hwnd(), rect)
     }
     fn tick(&mut self, dt: f32) -> Result<()> {
+        self.edge_tick(dt)?;
+        let clock = self.bar.writable.then(now);
+        let dt = if clock.is_some() { dt.min(0.018) } else { dt };
         // One Notch at a time listens. The meter is its alone.
         let listener = self.listener();
         if listener.is_none() {
@@ -1346,10 +1504,19 @@ impl App {
                     self.screens[s].notch_surface_mut().motion = moving
                 }
             }
-            if let Some((surface, dock)) = &mut self.screens[s].dock {
+            let screen = &mut self.screens[s];
+            if let Some((surface, dock)) = &mut screen.dock {
                 if surface.shown && (surface.motion || surface.dirty) {
+                    let elapsed = if let Some(t) = clock {
+                        let Some(delta) = screen.dock_clock.frame(t, surface.motion) else {
+                            continue;
+                        };
+                        delta
+                    } else {
+                        dt
+                    };
                     surface.dirty = false;
-                    let moving = dock.update(dt, self.reduce);
+                    let moving = dock.update(elapsed, self.reduce);
                     self.rest_dock(s)?;
                     self.screens[s].dock_surface_mut().motion = moving;
                     if !moving {
@@ -1472,6 +1639,7 @@ fn run() -> AnyResult<()> {
         Some("--record-host") => return capture::record::run_host(),
         _ => {}
     }
+    updates::wait_for_previous();
     let keys = Hotkey::register()?;
     println!(
         "Search shortcut {}. Conflicts {:?}",
@@ -1556,6 +1724,7 @@ fn run() -> AnyResult<()> {
             app.bar.files = Some(live::FileWorker::new(app.bar.prefs.clone()));
             // The Shelf's store lives beside the settings, never elsewhere.
             if let Some(dir) = storage::data_dir() {
+                app.activity = dictation_activity::Activity::open(dir.join("dictation-counts.json"));
                 app.shelf_open(&dir.join("artifacts"))
             }
             app.take_drops();
@@ -1563,6 +1732,7 @@ fn run() -> AnyResult<()> {
             app.scan();
             app.read_settings();
             app.monitor_agents();
+            app.automatic_updates();
             app.events()
         }
         _ => {

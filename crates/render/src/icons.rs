@@ -24,6 +24,7 @@ pub enum Glyph {
     Code,
     Terminal,
     Search,
+    Lasso,
     Sparkles,
     Play,
     Pause,
@@ -311,6 +312,26 @@ impl Canvas<'_> {
                     ring(3., 3., 14., 14., 7.);
                     line(&[(15., 15.), (21., 21.)])
                 }
+                Lasso => {
+                    use Path::{Curve, Move};
+                    self.stroke(
+                        5.,
+                        17.5,
+                        &[
+                            Curve(-1., 11.5, 4., 4., 12.5, 4.),
+                            Curve(18., 4., 22., 7.4, 22., 11.5),
+                            Curve(22., 16.1, 17.3, 19., 11.8, 19.),
+                            Move(8.8, 16.1),
+                            Curve(10.7, 16.3, 11.6, 18.2, 9.9, 19.2),
+                            Curve(8.6, 20., 6.1, 19.4, 6.4, 17.8),
+                            Curve(6.7, 15.8, 9.7, 16.1, 9.7, 18.4),
+                            Curve(9.7, 19.9, 8.1, 21.4, 5.9, 21.5),
+                        ],
+                        n,
+                        1.,
+                        stroke,
+                    );
+                }
                 Sparkles | Mark => {
                     line(&[
                         (10., 3.),
@@ -455,6 +476,30 @@ enum Geometry {
 }
 struct Plate(Geometry, Paint, Paint, f32, f32);
 pub(super) const VIOLET_FINISH: [u32; 5] = [0x997bff, 0xd7cdff, 0xaaeeff, 0x5334b8, 0xffc8db];
+// Finishes the suite tiles are painted with directly. Their stops never
+// move, so each makes one brush that every pose and size shares.
+const TILE_BODY: Stops = &[(0., 0x3a3a49, 1.), (0.46, 0x1c1b28, 1.), (1., 0x0c0c13, 1.)];
+const TILE_LIGHT: Stops = &[
+    (0., 0xffffff, 0.6),
+    (0.55, 0xffffff, 0.2),
+    (1., 0xffffff, 0.07),
+];
+const TILE_BOUNCE: Stops = &[(0., 0xd7cdff, 0.46), (1., 0xd7cdff, 0.)];
+#[rustfmt::skip]
+const WAVE: Stops = &[(0., 0xaaeeff, 1.), (0.24, 0xffffff, 1.), (0.5, 0xd7cdff, 1.), (0.78, 0x997bff, 1.), (1., 0x5334b8, 1.)];
+const GLASS: Stops = &[(0., 0x4c4967, 1.), (0.5, 0x1d1b2e, 1.), (1., 0x0c0b15, 1.)];
+const CAUSTIC: Stops = &[
+    (0., 0x997bff, 0.62),
+    (0.55, 0x997bff, 0.2),
+    (1., 0x997bff, 0.),
+];
+#[rustfmt::skip]
+const LOUPE: Stops = &[(0., 0xfffff8, 1.), (0.36, 0xfffaff, 1.), (0.7, 0xd7cdff, 1.), (1., 0x997bff, 1.)];
+const BORE: Stops = &[
+    (0., 0x05050a, 0.8),
+    (0.5, 0x05050a, 0.3),
+    (1., 0xd7cdff, 0.85),
+];
 impl Renderer {
     pub fn set_icon_accent(&self, accent: Accent) {
         let ramp = accent.ramp();
@@ -972,41 +1017,127 @@ impl Canvas<'_> {
     pub fn suite(&self, i: usize, x: f32, y: f32, w: f32) {
         self.suite_pose(i, x, y, w, 0., 0., 1.)
     }
+    /// The tile under every suite glyph: one obsidian body lit from the
+    /// upper left. Its edge catches that light and, opposite it, a little
+    /// of the accent, so no bright ring runs all the way round.
+    fn housing(&self) {
+        let Cut(shape, _) = &self.r.optics[HOUSING_PLATE.start];
+        let mut mapped = [(0., 0, 0.); 7];
+        self.lit_radial(shape, (34., 2.), (98., 106.), TILE_BODY, 1.);
+        self.cut(HOUSING_PLATE.end - 1..HOUSING_PLATE.end);
+        self.lit_radial_edge(shape, (36., 0.), (110., 60.), TILE_LIGHT, 1., 1.5);
+        self.lit_radial_edge(
+            shape,
+            (78., 100.),
+            (50., 32.),
+            self.optic_stops(TILE_BOUNCE, &mut mapped),
+            1.,
+            1.5,
+        )
+    }
     pub fn suite_pose(&self, i: usize, x: f32, y: f32, w: f32, amp: f32, t: f32, level: f32) {
         let _scope = self.pale_scope(false);
         self.prepare_optics();
         self.local(x, y, w / 100., || {
-            self.cut(HOUSING_PLATE);
+            self.housing();
+            // Each tool keeps one silhouette of its own: bars, a frame, a
+            // ring on a handle, a toothed wheel. Only Dictate is all accent.
             self.local(8., 8., 0.84, || match i {
                 0 => {
-                    for m in 0..7 {
+                    // Five bars cut from one sheet of light. Each is drawn at
+                    // its own height, so its caps stay round.
+                    let mut bars = [(0., 0., 0., 0.); 5];
+                    for (m, bar) in bars.iter_mut().enumerate() {
                         let m = m as f32;
-                        let h = 0.38
-                            + (0.97 - 0.31 * (m - 3.).abs()) * (0.82 + 0.18 * amp)
-                            + amp * 0.36 * (t * 8.1 - m * 1.2).sin();
-                        self.filament(11. + m * 13., 50., h, RIBBON_PLATE)
+                        let h = 58.
+                            * (0.38
+                                + (0.87 - 0.4 * (m - 2.).abs()) * (0.82 + 0.18 * amp)
+                                + amp * 0.36 * (t * 8.1 - m * 1.2).sin())
+                            .clamp(0.24, 1.55);
+                        *bar = (13. + m * 16., 50. - h / 2., 10., h)
+                    }
+                    let mut mapped = [(0., 0, 0.); 7];
+                    self.bars(
+                        &bars,
+                        5.,
+                        (40., 8.),
+                        (60., 110.),
+                        self.optic_stops(WAVE, &mut mapped),
+                        1.,
+                    );
+                    for (left, top, ..) in bars {
+                        self.local(left + 5., top + 24.2, 1., || {
+                            self.cut(RIBBON_PLATE.end - 1..RIBBON_PLATE.end)
+                        })
                     }
                 }
                 1 => {
                     for j in 0..4 {
                         self.rotated(90. * j as f32, 50., 50., || {
-                            self.local(amp * 5.7, amp * 5.7, 1., || self.cut(ARM_PLATE))
+                            self.local(amp * 5.7, amp * 5.7, 1., || {
+                                self.cut(ARM_PLATE.start..ARM_PLATE.start + 1)
+                            })
                         })
                     }
-                    self.cut(FOCUS_PLATE);
+                    // A shutter button in the frame. The lens belongs to Search.
+                    self.stretch(50., 50., 1.28, 1.28, || {
+                        self.cut(FOCUS_PLATE.end - 1..FOCUS_PLATE.end)
+                    });
+                    // The glint keeps its travel, at the size of the button.
                     self.fade(0.3 + amp * 0.72, || {
-                        self.local(9. * amp, -1.3 * amp, 1., || self.cut(GLINT_PLATE))
+                        self.local(9. * amp, -1.3 * amp, 1., || {
+                            self.stretch(44., 42., 0.62, 0.62, || self.cut(GLINT_PLATE))
+                        })
                     })
                 }
                 2 => self.rotated(-12. * amp, 47., 47., || {
-                    self.cut(LENS_PLATE);
+                    let mut mapped = [(0., 0, 0.); 7];
+                    self.cut(LENS_PLATE.start..LENS_PLATE.start + 2);
+                    // Clear glass in one bold ring, so the loupe reads by its
+                    // outline. The accent pools where the glass focuses it.
+                    self.disc_radial(42., 42., 30., 30., (33., 29.), (46., 46.), GLASS, 1.);
+                    self.disc_radial(
+                        42.,
+                        42.,
+                        27.,
+                        27.,
+                        (55., 57.),
+                        (27., 24.),
+                        self.optic_stops(CAUSTIC, &mut mapped),
+                        1.,
+                    );
+                    self.circle_linear(
+                        42.,
+                        42.,
+                        30.,
+                        30.,
+                        (22., 14.),
+                        (60., 72.),
+                        self.optic_stops(LOUPE, &mut mapped),
+                        8.5,
+                    );
+                    self.cut(LENS_PLATE.end - 1..LENS_PLATE.end);
                     self.local(12. * amp, -10. * amp, 1., || self.cut(REFLECTION_PLATE))
                 }),
                 3 => self.rotated(45. * amp, 50., 50., || {
                     for j in 0..8 {
                         self.rotated(45. * j as f32, 50., 50., || self.cut(TOOTH_PLATE))
                     }
-                    self.cut(GEAR_PLATE)
+                    self.cut(GEAR_PLATE.start..GEAR_PLATE.start + 1);
+                    // One bore through plain metal: shaded under its upper
+                    // lip, lit along the lower one.
+                    let mut mapped = [(0., 0, 0.); 7];
+                    self.disc(50., 50., 15., 15., 0x0d0c16, 1.);
+                    self.circle_linear(
+                        50.,
+                        50.,
+                        15.,
+                        15.,
+                        (50., 35.),
+                        (50., 65.),
+                        self.optic_stops(BORE, &mut mapped),
+                        2.2,
+                    )
                 }),
                 4 => {
                     self.cut(DRIVE_PLATE);
@@ -1057,5 +1188,37 @@ impl Canvas<'_> {
                 _ => self.mark(Mark::Clip(amp), 7., 7., 86.),
             })
         })
+    }
+}
+#[test]
+fn suite_tiles_differ_and_carry_no_bright_ring() {
+    let (r, _) = headless(64, 64).unwrap();
+    let paint = |i: usize, amp: f32| {
+        r.snapshot(64., 64., 1., |c| c.suite_pose(i, 0., 0., 64., amp, 0., 1.))
+            .unwrap()
+            .pixels
+    };
+    let rest: Vec<_> = (0..4).map(|i| paint(i, 0.)).collect();
+    for (i, tile) in rest.iter().enumerate() {
+        // A pose repeats exactly, hover still moves the glyph, and no two
+        // tools share a picture.
+        assert!(*tile == paint(i, 0.) && *tile != paint(i, 1.), "{i}");
+        assert!(rest[i + 1..].iter().all(|other| other != tile), "{i}");
+        // The edge is lit where the light falls, along the top. Half way
+        // down either side it stays dark, where a ring would be bright.
+        let light =
+            |x: usize, y: usize| tile[(y * 64 + x) * 4..][..3].iter().copied().max().unwrap();
+        let top = (0..3).map(|y| light(22, y)).max().unwrap();
+        let right = (61..64).map(|x| light(x, 30)).max().unwrap();
+        let left = (0..3).map(|x| light(x, 46)).max().unwrap();
+        assert!(
+            top > 80 && right < 56 && left < 56,
+            "{i}: {top} {right} {left}"
+        )
+    }
+    // Every tile follows the accent, the parts painted here included.
+    r.set_icon_accent(Accent::from_rgb(0xed85b5));
+    for (i, tile) in rest.iter().enumerate() {
+        assert!(*tile != paint(i, 0.), "{i}")
     }
 }

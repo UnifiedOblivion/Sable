@@ -39,6 +39,11 @@ fn theme(k: PCWSTR) -> Option<u32> {
     }
     Some(value)
 }
+/// Only read the Windows personalization flag. Missing values keep the
+/// normal Sable material so older versions of Windows still work.
+pub fn reduced_transparency() -> bool {
+    theme(w!("EnableTransparency")) == Some(0)
+}
 fn dark() -> Option<()> {
     let apps = w!("AppsUseLightTheme");
     let system = w!("SystemUsesLightTheme");

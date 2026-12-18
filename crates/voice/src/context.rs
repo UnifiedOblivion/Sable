@@ -26,6 +26,7 @@ pub enum ScreenContextState {
     #[default]
     Off,
     Protected,
+    LocalOcr,
     Active,
 }
 
@@ -48,10 +49,32 @@ impl AppStyle {
     }
 }
 
+/// One explicitly chosen crop. Keep image data out of logs and serialized prompts.
+#[derive(Clone)]
+pub struct Crop(std::sync::Arc<str>);
+impl std::fmt::Debug for Crop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Selected image")
+    }
+}
+impl Crop {
+    pub fn png(encoded: String) -> Self {
+        Self(encoded.into())
+    }
+    pub(crate) fn encoded(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct ScreenContext {
+    pub crop: Option<Crop>,
     pub state: ScreenContextState,
     pub app: String,
+    pub selection: String,
+    /// Ephemeral UI Automation identity. Never included in the model prompt.
+    pub edit_field: Vec<i32>,
+    pub edit_offset: Option<usize>,
     pub terms: Vec<String>,
     pub before_caret: String,
     pub snippet: String,
@@ -59,15 +82,32 @@ pub struct ScreenContext {
 }
 
 impl ScreenContext {
+    pub fn from_crop(crop: Crop) -> Self {
+        Self {
+            crop: Some(crop),
+            ..Default::default()
+        }
+    }
+    /// LocalOcr provides spelling hints without enabling automatic screen
+    /// prompts or sharing a list of recognized words with a cloud service.
+    pub fn from_local_ocr(text: &str) -> Self {
+        Self {
+            state: ScreenContextState::LocalOcr,
+            terms: terms(text),
+            ..Default::default()
+        }
+    }
     pub fn badge(&self) -> String {
         match self.state {
             ScreenContextState::Off => String::new(),
             ScreenContextState::Protected => "Protected".into(),
+            ScreenContextState::LocalOcr if self.terms.is_empty() => "No spelling hints".into(),
+            ScreenContextState::LocalOcr => "Local OCR".into(),
             ScreenContextState::Active => self.app.clone(),
         }
     }
     pub fn prompt(&self) -> String {
-        if self.state != ScreenContextState::Active {
+        if self.state != ScreenContextState::Active || self.crop.is_some() {
             return String::new();
         }
         let mut v = serde_json::json!({"Active app":self.app,"Before cursor":self.before_caret,"On-screen terms":self.terms});
@@ -125,6 +165,10 @@ fn blocked(exe: &str, title: &str, password: bool, excluded: &[String]) -> bool 
 
 fn friendly(exe: &str) -> (&str, AppStyle) {
     let app = match exe {
+        "t3 code" | "t3code" => "T3 Code",
+        "windsurf" => "Windsurf",
+        "thunderbird" => "Thunderbird",
+        "zed" => "Zed",
         "code" => "VS Code",
         "cursor" => "Cursor",
         "slack" => "Slack",
@@ -142,8 +186,9 @@ fn friendly(exe: &str) -> (&str, AppStyle) {
         _ => exe,
     };
     let style = match app {
-        "VS Code" | "Cursor" | "Windows Terminal" | "PowerShell" => AppStyle::Technical,
-        "Outlook" => AppStyle::Email,
+        "T3 Code" | "Windsurf" | "Zed" | "VS Code" | "Cursor" | "Windows Terminal"
+        | "PowerShell" => AppStyle::Technical,
+        "Outlook" | "Thunderbird" => AppStyle::Email,
         "Slack" | "Discord" | "Teams" => AppStyle::Chat,
         _ => AppStyle::Neutral,
     };
@@ -237,9 +282,19 @@ fn terms(text: &str) -> Vec<String> {
             continue;
         }
         terms.push(w.to_owned());
-        if terms.len() == 50 {
+        if terms.len() == 256 {
             break;
         }
+    }
+    // Preserve reading order on small surfaces. Keep distinctive names from
+    // falling behind the first toolbar's worth of title-cased words.
+    if terms.len() > 50 {
+        terms.sort_by_key(|w| {
+            !w.chars()
+                .skip(1)
+                .any(|c| c.is_uppercase() || c.is_ascii_digit() || c == '_')
+        });
+        terms.truncate(50);
     }
     terms
 }
@@ -247,10 +302,19 @@ fn terms(text: &str) -> Vec<String> {
 fn snapshot(p: &Preferences, exe: &str, title: &str, before: &str, visible: &str) -> ScreenContext {
     let (app, style) = friendly(exe);
     let before = last_sentence(before);
+    let mut names = terms(&format!("{before}\n{title}\n{visible}"));
+    if app != exe && !names.iter().any(|n| n.eq_ignore_ascii_case(app)) {
+        names.insert(0, app.to_owned());
+        names.truncate(50);
+    }
     ScreenContext {
+        crop: None,
         state: ScreenContextState::Active,
         app: app.chars().take(18).collect(),
-        terms: terms(&format!("{before}\n{title}\n{visible}")),
+        selection: String::new(),
+        edit_field: Vec::new(),
+        edit_offset: None,
+        terms: names,
         before_caret: before,
         style: if p.screen_context_auto_style {
             style
@@ -271,9 +335,90 @@ fn snapshot(p: &Preferences, exe: &str, title: &str, before: &str, visible: &str
     }
 }
 
+/// Verify a deliberate dictation destination change without reading the field's content.
+/// UI Automation runs off the capture and UI threads. A late check never redirects a paste.
+pub fn redirect_target(
+    target: &platform_win::insert::WindowIdentity,
+    p: &Preferences,
+) -> std::sync::mpsc::Receiver<()> {
+    let (hwnd, process) = (target.hwnd, target.process.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let excluded = p.screen_context_excluded_apps.clone();
+    let _ = std::thread::Builder::new()
+        .name("sable-dictation-focus".into())
+        .spawn(move || unsafe {
+            use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+            if RoInitialize(RO_INIT_MULTITHREADED).is_err() {
+                return;
+            }
+            let check = || -> Option<bool> {
+                let exe = Path::new(&process).file_stem()?.to_str()?.to_lowercase();
+                let mut buf = [0u16; 1024];
+                let len = GetWindowTextW(HWND(hwnd as _), &mut buf);
+                if len <= 0
+                    || blocked(
+                        &exe,
+                        &String::from_utf16_lossy(&buf[..len as usize]),
+                        false,
+                        &excluded,
+                    )
+                {
+                    return None;
+                }
+                let a: IUIAutomation =
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+                if let Ok(a2) = windows::core::Interface::cast::<IUIAutomation2>(&a) {
+                    let _ = a2.SetConnectionTimeout(200);
+                    let _ = a2.SetTransactionTimeout(200);
+                }
+                let el = a.GetFocusedElement().ok()?;
+                if el.CurrentIsPassword().ok()?.as_bool()
+                    || !el.CurrentIsEnabled().ok()?.as_bool()
+                    || !el.CurrentHasKeyboardFocus().ok()?.as_bool()
+                {
+                    return None;
+                }
+                let can_write = el
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .map_or_else(
+                        |_| {
+                            el.CurrentControlType().is_ok_and(|id| {
+                                id == UIA_EditControlTypeId || id == UIA_DocumentControlTypeId
+                            }) && el
+                                .GetCurrentPatternAs::<IUIAutomationTextPattern2>(
+                                    UIA_TextPattern2Id,
+                                )
+                                .is_ok()
+                        },
+                        |v| v.CurrentIsReadOnly().is_ok_and(|b| !b.as_bool()),
+                    );
+                Some(
+                    can_write
+                        && GetForegroundWindow() == HWND(hwnd as _)
+                        && a.CompareElements(&el, &a.GetFocusedElement().ok()?)
+                            .ok()?
+                            .as_bool(),
+                )
+            };
+            if check() == Some(true) {
+                let _ = tx.send(());
+            }
+            RoUninitialize();
+        });
+    rx
+}
+
 static BUSY: AtomicBool = AtomicBool::new(false);
 
 pub fn capture(p: &Preferences, target: Option<&(isize, u32, String)>) -> ScreenContext {
+    capture_for(p, target, false)
+}
+
+pub(crate) fn capture_for(
+    p: &Preferences,
+    target: Option<&(isize, u32, String)>,
+    edit: bool,
+) -> ScreenContext {
     if crate::simulated()
         || p.screen_context_mode == ScreenContextMode::Off
         || BUSY.swap(true, Ordering::AcqRel)
@@ -293,7 +438,7 @@ pub fn capture(p: &Preferences, target: Option<&(isize, u32, String)>) -> Screen
     target
         .and_then(|t| {
             if guard.0 {
-                unsafe { read_window(p, t) }
+                unsafe { read_window(p, t, edit) }
             } else {
                 None
             }
@@ -304,7 +449,103 @@ pub fn capture(p: &Preferences, target: Option<&(isize, u32, String)>) -> Screen
         })
 }
 
-unsafe fn read_window(p: &Preferences, target: &(isize, u32, String)) -> Option<ScreenContext> {
+// A window can host multiple editors with identical selections. Recheck the
+// UIA runtime ID as well as the selected text before releasing a replacement.
+unsafe fn field_id(focus: &IUIAutomationElement) -> Option<Vec<i32>> {
+    use windows::Win32::System::Ole::*;
+    let id = focus.GetRuntimeId().ok()?;
+    if id.is_null() {
+        return None;
+    }
+    let read = || {
+        if SafeArrayGetDim(id) != 1 || SafeArrayGetElemsize(id) != 4 {
+            return None;
+        }
+        let first = SafeArrayGetLBound(id, 1).ok()?;
+        let last = SafeArrayGetUBound(id, 1).ok()?;
+        if !(0..128).contains(&last.checked_sub(first)?) {
+            return None;
+        }
+        (first..=last)
+            .map(|i| {
+                let mut value = 0i32;
+                SafeArrayGetElement(id, &i, (&raw mut value).cast()).ok()?;
+                Some(value)
+            })
+            .collect()
+    };
+    let values = read();
+    let _ = SafeArrayDestroy(id);
+    values
+}
+
+// Some standard Win32 EDIT controls have no UIA TextPattern. Read only
+// through the selection end into a temporary buffer. No simulated Copy,
+// cross-process pointers in private messages, or clipboard access.
+unsafe fn standard_edit(hwnd: HWND) -> Option<(String, Option<usize>)> {
+    use windows::Win32::UI::Controls::{EM_GETPASSWORDCHAR, EM_GETSEL};
+    let mut class = [0u16; 16];
+    let n = GetClassNameW(hwnd, &mut class) as usize;
+    let name = String::from_utf16_lossy(&class[..n]).to_ascii_lowercase();
+    if !(name == "edit" || name.starts_with("richedit"))
+        || GetWindowLongW(hwnd, GWL_STYLE) & (ES_PASSWORD | ES_READONLY) != 0
+    {
+        return None;
+    }
+    let query = |msg, w, l| {
+        let mut out = 0;
+        let ok = SendMessageTimeoutW(
+            hwnd,
+            msg,
+            WPARAM(w),
+            LPARAM(l),
+            SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+            150,
+            Some(&mut out),
+        );
+        (ok.0 != 0).then_some(out)
+    };
+    if query(EM_GETPASSWORDCHAR, 0, 0)? != 0 {
+        return None;
+    }
+    let range = query(EM_GETSEL, 0, 0)?;
+    let (from, to) = (range & 0xffff, (range >> 16) & 0xffff);
+    if to <= from || to - from > 8000 || to == 0xffff {
+        return None;
+    }
+    let mut buffer = vec![0u16; to + 1];
+    if query(WM_GETTEXT, buffer.len(), buffer.as_mut_ptr() as isize)? != to
+        || query(EM_GETSEL, 0, 0)? != range
+    {
+        return None;
+    }
+    let text = String::from_utf16(&buffer[from..to]).ok()?;
+    (!text.trim().is_empty()).then_some((text, Some(from)))
+}
+
+unsafe fn selected_text(focus: &IUIAutomationElement) -> Option<(String, Option<usize>)> {
+    if focus.CurrentIsPassword().ok()?.as_bool() {
+        return None;
+    }
+    let via_pattern = || {
+        let pattern = focus
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()?;
+        let selected = pattern.GetSelection().ok()?;
+        if selected.Length().ok()? != 1 {
+            return None;
+        }
+        let text = selected.GetElement(0).ok()?.GetText(8001).ok()?.to_string();
+        (!text.trim().is_empty() && text.encode_utf16().count() <= 8000).then_some((text, None))
+    };
+    via_pattern().or_else(|| standard_edit(focus.CurrentNativeWindowHandle().ok()?))
+}
+
+unsafe fn read_window(
+    p: &Preferences,
+    target: &(isize, u32, String),
+    edit: bool,
+) -> Option<ScreenContext> {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     let hwnd = HWND(target.0 as _);
     let image = Path::new(&target.2).file_name()?.to_str()?.to_lowercase();
@@ -345,6 +586,46 @@ unsafe fn read_window(p: &Preferences, target: &(isize, u32, String)) -> Option<
     };
     if !safe() {
         return None;
+    }
+    if edit {
+        // WebView and Chromium often focus a child while the text provider
+        // belongs to the surrounding document. Keep both identities for Apply.
+        let mut node = focus.clone();
+        let mut identity = field_id(&focus)?;
+        let mut found = selected_text(&node);
+        if found.is_none() {
+            let walker = a.ControlViewWalker().ok()?;
+            for _ in 0..4 {
+                node = walker.GetParentElement(&node).ok()?;
+                if node.CurrentIsPassword().ok()?.as_bool()
+                    || node.CurrentProcessId().ok()? != focus.CurrentProcessId().ok()?
+                {
+                    return None;
+                }
+                let role = node.CurrentControlType().ok()?;
+                if role == UIA_WindowControlTypeId {
+                    break;
+                }
+                if role == UIA_EditControlTypeId || role == UIA_DocumentControlTypeId {
+                    found = selected_text(&node);
+                    if found.is_some() {
+                        identity.push(-1);
+                        identity.extend(field_id(&node)?);
+                        break;
+                    }
+                }
+            }
+        }
+        let (selection, edit_offset) = found?;
+        if !safe() {
+            return None;
+        }
+        return Some(ScreenContext {
+            selection,
+            edit_offset,
+            edit_field: identity,
+            ..snapshot(p, exe, "", "", "")
+        });
     }
     let before = caret(&focus).unwrap_or_default();
     let mut visible = String::new();
@@ -509,6 +790,84 @@ unsafe fn ocr(hwnd: HWND) -> Result<String> {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "Windows UI Automation on two synthetic hidden edit controls"]
+    fn hidden_edit_fields_have_distinct_ids_and_bounded_selections() {
+        use windows::{
+            core::w,
+            Win32::System::{
+                Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+                Threading::GetCurrentThreadId,
+            },
+            Win32::UI::Controls::EM_SETSEL,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let owner = std::thread::spawn(move || unsafe {
+            let create = || {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE,
+                    w!("EDIT"),
+                    w!("Keep ElevenLabs and Jo"),
+                    WS_POPUP | WINDOW_STYLE(ES_MULTILINE as u32),
+                    0,
+                    0,
+                    400,
+                    80,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            let a = create();
+            let b = create();
+            SendMessageW(a, EM_SETSEL, Some(WPARAM(5)), Some(LPARAM(15)));
+            tx.send((GetCurrentThreadId(), a.0 as isize, b.0 as isize))
+                .unwrap();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                DispatchMessageW(&message);
+            }
+            let _ = DestroyWindow(a);
+            let _ = DestroyWindow(b);
+        });
+        let (tid, a, b) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let inspected = unsafe {
+            RoInitialize(RO_INIT_MULTITHREADED).unwrap();
+            let read = || -> Result<_> {
+                let uia: IUIAutomation =
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+                let first = uia.ElementFromHandle(HWND(a as _))?;
+                let other = uia.ElementFromHandle(HWND(b as _))?;
+                let before = field_id(&first);
+                let text = selected_text(&first);
+                let again = field_id(&uia.ElementFromHandle(HWND(a as _))?);
+                let empty = selected_text(&other);
+                let hwnd = HWND(b as _);
+                SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(4)));
+                SendMessageW(
+                    hwnd,
+                    windows::Win32::UI::Controls::EM_SETPASSWORDCHAR,
+                    Some(WPARAM(42)),
+                    None,
+                );
+                assert!(standard_edit(hwnd).is_none());
+                Ok((before, again, field_id(&other), text, empty))
+            };
+            let got = read();
+            RoUninitialize();
+            PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)).unwrap();
+            got
+        };
+        owner.join().unwrap();
+        let (first, same, other, text, blank) = inspected.unwrap();
+        assert!(first.is_some() && other.is_some());
+        assert_eq!(first, same);
+        assert_ne!(first, other);
+        assert_eq!(text.as_ref().map(|v| v.0.as_str()), Some("ElevenLabs"));
+        assert_eq!(blank, None);
+    }
+    #[test]
     fn privacy_precedes_text() {
         for name in [
             "1password.exe",
@@ -545,9 +904,31 @@ mod tests {
         assert_eq!(s.before_caret, "Last thought ");
         assert_eq!(
             s.terms,
-            ["Last", "OpenRouter", "useEffect", "foo_bar", "sable.exe"]
+            [
+                "VS Code",
+                "Last",
+                "OpenRouter",
+                "useEffect",
+                "foo_bar",
+                "sable.exe"
+            ]
         );
         assert_eq!(s.app, "VS Code");
+        let crowded = (0..100)
+            .map(|n| {
+                format!(
+                    "Label{}{}",
+                    (b'a' + (n / 10) as u8) as char,
+                    (b'a' + (n % 10) as u8) as char
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let visible = format!("{crowded} ElevenLabs");
+        assert!(snapshot(&p, "chrome", "", "", &visible)
+            .terms
+            .iter()
+            .any(|t| t == "ElevenLabs"));
         assert_eq!(s.badge(), "VS Code");
         let mut guarded = s.clone();
         guarded.state = ScreenContextState::Protected;

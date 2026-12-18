@@ -14,7 +14,7 @@ pub struct Monitor {
     pub draft: Option<AgentHarness>,
     pub notice: Option<(bool, String)>,
     pub enabled: Vec<AgentHarness>,
-    rows: Arc<[AgentSession]>,
+    pub(super) rows: Arc<[AgentSession]>,
     wake: Option<u64>,
 }
 impl App {
@@ -50,9 +50,7 @@ impl App {
                     })
             })
         {
-            unsafe {
-                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONINFORMATION);
-            }
+            self.cue(voice::tts::Cue::Alert);
         }
         self.agents.wake = rows
             .iter()
@@ -66,6 +64,9 @@ impl App {
             .min();
         if self.agents.rows.as_ref() != rows {
             self.agents.rows = rows.into();
+            if self.ui.tab == webview_settings::AGENTS_PAGE {
+                self.ui.dirty = true;
+            }
         }
         self.sync_agents()
     }

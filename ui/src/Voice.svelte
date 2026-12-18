@@ -2,9 +2,13 @@
   /** Atelier Stage Voice & Assistant page: OpenRouter key status (never secret bytes),
    *  STT & Ask models, web search, SpeechSynthesizer playback, gated insert behavior,
    *  and non-conflicting voice shortcuts. */
+  import Slider from './Slider.svelte'
   import Switch from './Switch.svelte'
   import Optic from './Optic.svelte'
-  import VoiceStrip from './VoiceStrip.svelte'
+  import Speech from './Speech.svelte'
+  import Phrases from './Phrases.svelte'
+  import ModelPicker from './ModelPicker.svelte'
+  import Writing from './Writing.svelte'
   import {send, whisperAvailable, type VoiceJob, type WhisperModel} from './shell'
   import Segmented from './Segmented.svelte'
   import Icon from './Icon.svelte'
@@ -12,17 +16,19 @@
   import type { HotkeyCapture, HotkeyKey, HotkeyStatus, ImportStatus, Prefs, VoiceStatus } from './shell'
 
   let {
-    prefs,
+    prefs,icons,
     voice,
     job,
     startJob,
     hotkeyStatus = {},
     capture = null,
     historyImport,
+    chapter, jump,
     found,
     onchange,
     onStartCapture,
     onCancelCapture,
+    onRestoreShortcut,
     saveKey,
     clearKey,
     importVellum,
@@ -33,16 +39,20 @@
     importVellumHistory,
   }: {
     prefs: Prefs
+    icons:Record<string,string>
     voice: VoiceStatus
     job?: VoiceJob
     startJob: (cmd: string, data: VoiceJob & {model?: WhisperModel}) => void
     hotkeyStatus?: Record<string, HotkeyStatus>
     capture?: HotkeyCapture | null
     historyImport?: ImportStatus
+    chapter: string
+    jump: (id:string)=>void
     found: string
     onchange: (patch: Partial<Prefs>) => void
     onStartCapture: (action: HotkeyKey) => void
     onCancelCapture: () => void
+    onRestoreShortcut?: (action: HotkeyKey) => void
     saveKey: (key: string) => void
     clearKey: () => void
     importVellum: () => void
@@ -53,28 +63,23 @@
     importVellumHistory: () => void
   } = $props()
 
-  const cleanupStyles: { value: Prefs['voice_cleanup_style']; label: string }[] = [
-    { value: 'Raw', label: 'Raw' },
-    { value: 'Clean', label: 'Clean' },
-    { value: 'Concise', label: 'Concise' },
-    { value: 'Email', label: 'Email' },
-    { value: 'Code', label: 'Code' },
-  ]
-
   const sttModels: [id: string, name: string, note: string][] = [
-    ['cohere/transcribe-2', 'Cohere Transcribe 2', 'Fast, accurate transcription'],
-    ['mistralai/voxtral-mini-transcribe-3-0', 'Voxtral Mini 3.0', 'Compact multilingual STT'],
-    ['openai/whisper-large-v3', 'Whisper Large v3', 'Broad domain vocabulary'],
+    ['microsoft/mai-transcribe-2.5', 'MAI-Transcribe 2.5', 'Default · $0.10/hr in Dec 2026'],
+    ['cohere/transcribe-2', 'Cohere Transcribe 2', '$0.09/hr in Dec 2026'],
+    ['elevenlabs/scribe-v2', 'ElevenLabs Scribe v2', 'From $0.22/hr in Dec 2026'],
+    ['mistralai/voxtral-small-transcribe-3-0', 'Voxtral Small Transcribe 3', 'Alternative for English'],
   ]
   const askModels: [id: string, name: string, note: string][] = [
-    ['deepseek/deepseek-v4.1-flash', 'DeepSeek v4.1 Flash', 'Low-latency answers'],
-    ['google/gemini-2.5-flash', 'Gemini 2.5 Flash', 'Crisp synthesis & web grounding'],
-    ['anthropic/claude-sonnet-4', 'Claude Sonnet 4', 'Deep reasoning & editing'],
+    ['deepseek/deepseek-v4.1-flash-1214', 'DeepSeek V4.1 Flash · 1214', 'Default · Fast responses'],
+    ['openai/gpt-6.2-sol', 'GPT-6.2 Sol', 'Short rewrites and image questions'],
+    ['google/gemini-4-hydrogen', 'Gemini 4 Hydrogen', 'Multimodal reasoning'],
+    ['google/gemini-4-neon', 'Gemini 4 Neon', 'Complex questions'],
   ]
 
   let draft = $state('')
   let dgDraft = $state('')
   const off = $derived(!voice.writable)
+  const local = $derived(prefs.voice_mode === 'Local')
   const canSave = $derived(!off && draft.trim().length >= 8)
   const canSaveDg = $derived(!off && dgDraft.trim().length >= 8)
 
@@ -107,7 +112,6 @@
   }
 
   const models: Record<WhisperModel,string> = {TinyEn:'Tiny.en',BaseEn:'Base.en',SmallEn:'Small.en',LargeV3Turbo:'Large-v3-Turbo'}
-  const local = $derived(prefs.voice_mode === 'Local')
   const whisper = $derived(prefs.local_stt_engine === 'Whisper')
   const available = $derived(whisperAvailable(voice, prefs.local_whisper_model))
   const engine = $derived(prefs.local_stt_engine === 'LocalServer' ? prefs.local_stt_model :
@@ -116,8 +120,6 @@
   const context = $derived(prefs.screen_context_mode !== 'Off')
   let app = $state('')
   let error = $state('')
-  const sample = $derived(({Clean:'OpenRouter, check the', Raw:'um open router check the',
-    Email:'Hi Sam, please check the', Concise:'Review the', Code:'OpenRouter calls useEffect in the'})[prefs.voice_cleanup_style])
   function addApp(){
     const exe = app.trim().toLowerCase().replace(/\.exe$/, '').trim()
     if (!exe || exe.includes('..') || /[\\/:*?"<>|]/.test(exe)) { error='Enter an app name, such as notes.exe.';return }
@@ -158,6 +160,9 @@
   </div>
 {/snippet}
 
+<!-- Keep draft credentials, unsaved dictionary entries and open model
+     pickers in memory while navigating within Voice. -->
+<div hidden={chapter!=='Models'} class="voice-section">
 <h2>Voice engine</h2>
 <section id="s-voice_mode" class:found={found==='voice_mode'}>
   <div class="row engine">
@@ -229,7 +234,7 @@
         </div>
       {/each}
       {#if !available}<div class="row"><small>Using Windows Offline until the runtime and {models[prefs.local_whisper_model]} are installed.</small></div>{/if}
-      {#if job?.done && job.stt===undefined}<div class="row status" role="status" class:err={job.error}>{job.message}</div>{/if}
+      {#if job?.done && !job.kind && job.stt===undefined}<div class="row status" role="status" class:err={job.error}>{job.message}</div>{/if}
     </section>
   {/if}
   <h2>Local AI cleanup &amp; Ask</h2>
@@ -241,7 +246,8 @@
     </div>
     {#if prefs.local_llm_mode==='LocalServer'}{@render server(false)}{/if}
   </section>
-{:else}
+{/if}
+{#if !local || prefs.speech_provider==='OpenRouter'}
 <h2>OpenRouter API key</h2>
 <section id="s-voice_key" class:found={found === 'voice_key'}>
   <div class="row">
@@ -287,40 +293,18 @@
   {/if}
 </section>
 
-<h2>Models<span>Routed over WinHTTP to OpenRouter on demand.</span></h2>
+{/if}
+{#if !local}
+<h2>OpenRouter models<span>Search the catalog or enter a new ID.</span></h2>
 <section id="s-voice_models" class:found={found === 'voice_models'}>
-  <div class="row stack">
-    <div class="shead">
-      <span>Speech-to-text model</span>
-      <small>Used for Dictate and voice Ask transcription.</small>
-    </div>
-    <div class="models" role="radiogroup" aria-label="Speech-to-text model">
-      {#each sttModels as [id, name, note], i}
-        {@const on = prefs.voice_stt_model === id}
-        <button role="radio" aria-checked={on} onclick={() => onchange({ voice_stt_model: id })}>
-          <span class="mhead"><strong>{name}</strong>{#if on}<Icon name="check" size={14}/>{/if}</span>
-          <code>{id}</code>
-          <small>{#if i === 0}<b>Default</b>{/if}{note}</small>
-        </button>
-      {/each}
-    </div>
-  </div>
-  <div class="row stack">
-    <div class="shead">
-      <span>Ask assistant model</span>
-      <small>Answers spoken questions and saves each reply as a searchable Note.</small>
-    </div>
-    <div class="models" role="radiogroup" aria-label="Ask assistant model">
-      {#each askModels as [id, name, note], i}
-        {@const on = prefs.voice_ask_model === id}
-        <button role="radio" aria-checked={on} onclick={() => onchange({ voice_ask_model: id })}>
-          <span class="mhead"><strong>{name}</strong>{#if on}<Icon name="check" size={14}/>{/if}</span>
-          <code>{id}</code>
-          <small>{#if i === 0}<b>Default</b>{/if}{note}</small>
-        </button>
-      {/each}
-    </div>
-  </div>
+  <ModelPicker label="Transcription" kind="transcription" value={prefs.voice_stt_model} presets={sttModels}
+    {job} {off} {startJob} onpick={id=>onchange({voice_stt_model:id})}/>
+  <ModelPicker label="Ask" kind="text" value={prefs.voice_ask_model} presets={askModels}
+    {job} {off} {startJob} onpick={id=>onchange({voice_ask_model:id})}/>
+  <ModelPicker label="Ask about image" kind="vision" value={prefs.voice_vision_model} presets={askModels}
+    {job} {off} {startJob} onpick={id=>onchange({voice_vision_model:id})}/>
+  <ModelPicker label="Cleanup & Edit" kind="text" value={prefs.voice_cleanup_model} presets={[['','Same as Ask',''],...askModels]}
+    {job} {off} {startJob} onpick={id=>onchange({voice_cleanup_model:id})}/>
 </section>
 <h2>Deepgram live preview key<span>Optional key stored in Windows Credential Manager.</span></h2>
 <section id="s-voice_deepgram" class:found={found === 'voice_deepgram'}>
@@ -365,41 +349,121 @@
   <div class="row" id="s-voice_web_search" class:found={found === 'voice_web_search'}>
     <div>
       Web search in Ask
-      <small>Adds OpenRouter web grounding and morphs the Notch into the Celestial Meridian Globe while searching.</small>
+      <small>Start with “search the web” or “look up” to use OpenRouter search. Regular questions get a direct answer.</small>
     </div>
     <Switch label="Web search in Ask" checked={prefs.voice_web_search} onchange={v => onchange({ voice_web_search: v })}/>
   </div>
 </section>
 {/if}
 
-<h2>Live preview &amp; cleanup</h2>
+</div>
+<div hidden={chapter!=='Transcript'} class="voice-section">
+<h2>Live transcript</h2>
 <section>
   <div class="row" id="s-voice_live_preview" class:found={found === 'voice_live_preview'}>
     <div>
-      Live dictation preview strip
-      <small>Watch words settle as you speak. Switch engines and styles on the strip.</small>
+      Live transcript
+      <small>Scroll up to review earlier lines. Scroll to the end to follow new words.</small>
     </div>
-    <Switch label="Live dictation preview strip" checked={prefs.voice_live_preview} onchange={v => onchange({ voice_live_preview: v })}/>
+    <Switch label="Live transcript" checked={prefs.voice_live_preview} onchange={v => onchange({ voice_live_preview: v })}/>
   </div>
-  <div class="row" id="s-voice_cleanup_style" class:found={found === 'voice_cleanup_style'}>
-    <div>
-      Dictation cleanup style
-      <small>Change the style to preview how your words will read.</small>
-    </div>
-    <Segmented
-      label="Dictation cleanup style"
-      value={prefs.voice_cleanup_style}
-      options={cleanupStyles}
-      onchange={v => onchange({ voice_cleanup_style: v as Prefs['voice_cleanup_style'] })}
-    />
+  <div class="row" id="s-dictation_gesture" class:found={found==='dictation_gesture'}>
+    <div>Hands-free dictation<small>Hold to speak. Tap again when locked to finish.</small></div>
+    <Segmented label="Hands-free activation" value={prefs.dictation_gesture}
+      options={[{value:'DoubleTap',label:'Double tap'},{value:'SingleTap',label:'Single tap'},{value:'Hold',label:'Hold only'}]}
+      onchange={v=>onchange({dictation_gesture:v as Prefs['dictation_gesture']})}/>
   </div>
-  {#if prefs.voice_live_preview}
-    <div class="row sample">
-      <VoiceStrip {prefs} {onchange} fallback={whisper && !available} text={sample} interim="latest changes" replayable/>
+  <div class="row" id="s-waveform_gain" class:found={found==='waveform_gain'}>
+    <div>Waveform response<small>Changes the motion without changing microphone volume.</small></div>
+    <div class="range"><Slider label="Waveform response" value={prefs.waveform_gain} min={40} max={220} step={5} format={n=>n+'%'} onchange={v=>onchange({waveform_gain:v})}/><output>{prefs.waveform_gain}%</output></div>
+  </div>
+  <div class="row" id="s-transcript_lines" class:found={found==='transcript_lines'}>
+    <div>Transcript height<small>Choose how much stays in view before scrolling.</small></div>
+    <Segmented label="Transcript height" value={String(prefs.transcript_lines)} options={[2,3,4].map(n=>({value:String(n),label:n+' lines'}))} onchange={v=>onchange({transcript_lines:Number(v)})}/>
+  </div>
+  <div class="row">Show word count<Switch label="Show word count" checked={prefs.show_word_count} onchange={v=>onchange({show_word_count:v})}/></div>
+  <div class="row" id="s-smooth_pauses" class:found={found==='smooth_pauses'}>
+    <div>Allow longer pauses<small>Give Deepgram more time between phrases and join incomplete sentences during cleanup.</small></div>
+    <Switch label="Allow longer pauses" checked={prefs.smooth_pauses} onchange={v=>onchange({smooth_pauses:v})}/>
+  </div>
+  {#if prefs.voice_mode==='Cloud'}
+    <div class="row" id="s-deepgram_terms" class:found={found==='deepgram_terms'}>
+      <div>Recognition hints<small>Send up to 24 dictionary entries and visible terms to Deepgram for live transcription. Screen exclusions still apply. Snippet rules stay local.</small></div>
+      <Switch label="Share recognition hints with Deepgram" checked={prefs.deepgram_terms} onchange={v=>onchange({deepgram_terms:v})}/>
     </div>
   {/if}
 </section>
 
+</div>
+<div hidden={chapter!=='Writing'} class="voice-section">
+<Writing {icons} suggestions={voice.suggestions??{}} {prefs} {onchange} {found} apps={voice.writing_apps ?? {}} fallback={whisper && !available}/>
+</div>
+<div hidden={chapter!=='Dictionary'} class="voice-section">
+<Phrases {prefs} {onchange} {found} defaults={voice.word_defaults}/>
+</div>
+<div hidden={chapter!=='Editing'} class="voice-section">
+<h2>Voice editing</h2>
+<section id="s-review_edits" class:found={found==='review_edits'}>
+  <div class="row">
+    <div>Review before replacing<small>{prefs.voice_insert_mode==='CopyOnly'?'Copy only is on. Revisions go to the clipboard.':prefs.review_edits?'Compare with the original, then apply, copy or cancel.':'Replace immediately if the same text is still selected.'}</small></div>
+    <Switch label="Review before replacing" checked={prefs.review_edits} onchange={v=>onchange({review_edits:v})}/>
+  </div>
+  <div class="row lead">
+    <Optic name="quill" size={24}/>
+    <div>Edit selection<small>{context?'Select text, use the Edit shortcut and say “Make this more concise.”':'Turn on screen context below to read selected text.'}</small></div>
+    <button class="add" onclick={()=>jump(context?'voice_shortcuts':'screen_context')}>{context?'Shortcuts':'Screen context'}<Icon name="external" size={13}/></button>
+  </div>
+  <div class="row lead">
+    <Icon name="copy" size={21}/>
+    <div>Edit clipboard<small>Copy text, choose “Edit clipboard” in Sable Search and speak. Press the checkmark to copy the revision back. Applies to plain text up to 8,000 characters.</small></div>
+  </div>
+  <div class="row status"><Icon name="lock" size={15}/>{local ? 'Edit requires a local language server.' : 'Cloud Edit sends the chosen text and your instruction to the cleanup model.'}</div>
+</section>
+<h2>Insertion</h2>
+<section>
+  {#if prefs.voice_insert_mode==='Paste'}
+    <div class="row" id="s-follow_focus" class:found={found==='follow_focus'}>
+      <div>Follow focus while dictating<small>Use the text field you’re in when you finish. Edits always stay with the original selection.</small></div>
+      <Switch label="Follow focus while dictating" checked={prefs.follow_focus} onchange={v=>onchange({follow_focus:v})}/>
+    </div>
+  {/if}
+  <div class="row" id="s-voice_insert_mode" class:found={found === 'voice_insert_mode'}>
+    <div>
+      Insert behavior
+      <small>If the window changes after submission, Sable keeps the text on the clipboard.</small>
+    </div>
+    <Segmented
+      label="Insert behavior"
+      value={prefs.voice_insert_mode}
+      options={[{ value: 'Paste', label: 'Paste into focused app' }, { value: 'CopyOnly', label: 'Copy only' }]}
+      onchange={v => onchange({ voice_insert_mode: v as 'Paste' | 'CopyOnly' })}
+    />
+  </div>
+</section>
+
+</div>
+<div hidden={chapter!=='Context'} class="voice-section">
+<h2>Circle a reference<span>One question or dictation at a time</span></h2>
+<section id="s-circle" class:found={found==='circle'}>
+  <div class="row reference">
+    <svg aria-hidden="true" viewBox="0 0 114 74" width="114" height="74" fill="none">
+      <g stroke="currentColor" stroke-linecap="round" stroke-width="3" opacity=".24">
+        <path d="M11 11h40m6 0h32M11 23h6m11 0h23m7 0h24m9 0h10M11 36h12m9 0h16m7 0h30m6 0h6M11 49h16m7 0h37m7 0h18M11 62h55"/>
+      </g>
+      <rect x="30" y="32" width="57" height="8" rx="3" fill="currentColor" opacity=".72"/>
+      <path class="trace" pathLength="1" d="M86 20C55 8 14 19 19 39S97 66 97 35Q97 23 79 18" stroke="currentColor" stroke-linecap="round" stroke-width="2.2" fill="var(--live-wash)"/>
+      <path d="m87 17 6 21 4-7 7 7 3-3-7-7 7-4Z" stroke="var(--bg-raised)" stroke-linejoin="round" stroke-width="1.8" fill="var(--text)"/>
+    </svg>
+    <div>Move in a loop or drag a box
+      <small>Use the shortcut or search for “Circle a reference”. No click is needed for a loop. Choose an action, speak, then press the checkmark. Esc cancels.</small>
+    </div>
+    <button class="add" title="Change shortcut" onclick={()=>jump('voice_shortcuts')}>{hotkeyStatus.circle?.active || prefs.hotkeys.circle}<Icon name="external" size={13}/></button>
+  </div>
+  <div class="row" id="s-circle_while_dictating" class:found={found==='circle_while_dictating'}><div>Circle during dictation<small>Click Circle while speaking. Sable keeps listening hands-free. Choose Ask about image to use this take as a question, or Dictate for local spelling hints.</small></div>
+  <Switch label="Circle during dictation" checked={prefs.circle_while_dictating} onchange={v=>onchange({circle_while_dictating:v})}/></div>
+  <div class="row lead"><kbd>A</kbd><div>Ask about image<small>{local ? 'Your local server needs a model that accepts images.' : 'Only this crop goes to the selected OpenRouter vision model when you submit. Usage charges apply.'} Web search and connectors stay off.</small></div></div>
+  <div class="row lead"><kbd>D</kbd><div>Dictate<small>Windows reads the area on this PC for spelling hints. The image and list of hints stay here. Your usual audio and writing settings apply.</small></div></div>
+</section>
 <h2>Screen context &amp; privacy</h2>
 <section id="s-screen_context" class:found={found==='screen_context'}>
   <div class="row">
@@ -414,7 +478,7 @@
       <Switch label="On-device OCR fallback" checked={prefs.screen_context_ocr_fallback} onchange={v=>onchange({screen_context_ocr_fallback:v})}/>
     </div>
     <div class="row">
-      <div>Smart app style adaptation<small>Keep technical terms, email structure and chat phrasing in Clean.</small></div>
+      <div>Smart app style adaptation<small>Keep technical terms, email structure and chat phrasing in Default.</small></div>
       <Switch label="Smart app style adaptation" checked={prefs.screen_context_auto_style} onchange={v=>onchange({screen_context_auto_style:v})}/>
     </div>
     <div class="row stack">
@@ -431,35 +495,17 @@
   {/if}
   <div class="row privacy">
     <Optic name="guard" size={26}/>
-    <div>Password fields, password managers, incognito windows, and Sable are always blocked.
-      {#if context}<small>{local ? 'Local engines can use' : 'Cloud Ask and AI cleanup receive'} the app name, terms and up to 200 characters before the cursor{prefs.screen_context_mode==='FullSnippet' ? ', plus up to 1,200 visible characters' : ''}. Screen images stay on your PC.</small>{/if}
+    <div>Automatic context skips password fields, password managers, incognito windows and Sable.
+      {#if context}<small>{local ? 'Local engines can use' : 'Cloud Ask and AI cleanup receive'} the app name, terms and up to 200 characters before the cursor{prefs.screen_context_mode==='FullSnippet' ? ', plus up to 1,200 visible characters' : ''}. {local ? 'Edit uses the selected text on this PC.' : 'Edit sends the selected text and your instruction to the cleanup model.'} Automatic context never uploads screen images.</small>{/if}
     </div>
   </div>
 </section>
 
-<h2>Audio &amp; insertion</h2>
-<section>
-  <div class="row" id="s-voice_speak_replies" class:found={found === 'voice_speak_replies'}>
-    <div>
-      Speak replies
-      <small>Reads answers aloud via Windows SpeechSynthesizer and drives the Notch FFT visualizer.</small>
-    </div>
-    <Switch label="Speak replies" checked={prefs.voice_speak_replies} onchange={v => onchange({ voice_speak_replies: v })}/>
-  </div>
-  <div class="row" id="s-voice_insert_mode" class:found={found === 'voice_insert_mode'}>
-    <div>
-      Insert behavior
-      <small>Re-verifies target window identity before pasting; elevated apps always copy safely.</small>
-    </div>
-    <Segmented
-      label="Insert behavior"
-      value={prefs.voice_insert_mode}
-      options={[{ value: 'Paste', label: 'Paste into focused app' }, { value: 'CopyOnly', label: 'Copy only' }]}
-      onchange={v => onchange({ voice_insert_mode: v as 'Paste' | 'CopyOnly' })}
-    />
-  </div>
-</section>
-
+</div>
+<div hidden={chapter!=='Audio'} class="voice-section">
+<Speech {prefs} {voice} {job} {startJob} {found} {onchange}/>
+</div>
+<div hidden={chapter!=='Shortcuts'} class="voice-section">
 <ShortcutsCard
   hotkeys={prefs.hotkeys}
   statuses={hotkeyStatus}
@@ -469,6 +515,7 @@
   {found}
   onstart={onStartCapture}
   oncancel={onCancelCapture}
+  onrestore={onRestoreShortcut}
 />
 <h2>Import standalone history<span>Optional read-only import. Sable leaves source folders unchanged and skips drive D.</span></h2>
 <section id="s-standalone_import" class:found={found === 'standalone_import'}>
@@ -516,6 +563,7 @@
     </div>
   {/if}
 </section>
+</div>
 
 {#snippet credential(saved: boolean, empty: string)}
   <span class="pill" class:saved>
@@ -525,6 +573,16 @@
 {/snippet}
 
 <style>
+  .reference {background:linear-gradient(100deg,var(--live-wash),transparent 48%);padding-block:16px;gap:16px}
+  .reference svg {color:var(--live);flex:none}
+  .reference button {flex:none}
+  #s-circle kbd {min-width:25px;padding:4px 6px;text-align:center}
+  #s-circle .lead>div {margin-left:0;flex:1}
+  .trace {stroke-dasharray:1;animation:draw-loop 1s cubic-bezier(.18,.6,.24,1) both}
+  .reference:hover .trace {animation-name:draw-again}
+  @keyframes draw-loop {from{stroke-dashoffset:1;fill:transparent}}
+  @keyframes draw-again {from{stroke-dashoffset:1;fill:transparent}}
+  @media (max-width:830px) {.reference svg{width:70px}.reference{gap:10px}}
   .stack {flex-direction:column;align-items:stretch;gap:9px;padding-block:12px}
   .fields, .privacy {display:flex;align-items:center;gap:10px}
   .wrap {flex-wrap:wrap}
@@ -541,14 +599,13 @@
   .installed.current {color:var(--live-pale)}
   .model-row small {font:11px/16px var(--face-mono);margin-top:3px}
   .model-row small span {margin-left:10px;padding-left:10px;border-left:1px solid var(--border-control);white-space:nowrap}
-  .sample {padding:5px 2px 1px;background:linear-gradient(rgb(var(--live-rgb) / .05),transparent),var(--bg-well)}
   .privacy {justify-content:flex-start;font-size:12.5px}
   .err {color:var(--danger)}
   progress {accent-color:var(--live);height:6px;width:100px}
-  @media (max-width:870px) {.engine,.fields {flex-wrap:wrap}.models {grid-template-columns:1fr}}
+  @media (max-width:870px) {.engine,.fields {flex-wrap:wrap}}
   .shead {display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
   .shead small {margin:0}
-  .pill {display:inline-flex;align-items:center;gap:8px;padding:5px 11px;border-radius:99px;font-size:12px;font-weight:520;
+  .pill {display:inline-flex;align-items:center;gap:8px;padding:5px 11px;border-radius:var(--c-sm,6.5px);font-size:12px;font-weight:520;
     color:var(--text-2);background:var(--bg-raised);border:1px solid var(--border-control);white-space:nowrap;
     transition:color 200ms,background-color 200ms,border-color 200ms}
   .pill :global(svg) {flex:none}
@@ -563,11 +620,7 @@
     box-shadow:var(--recess),0 0 0 3px color-mix(in srgb,var(--live) 16%,transparent)}
   .key-row input:disabled {opacity:.45}
 
-  .primary {height:34px;padding:0 13px;font-size:12.5px;font-weight:600;color:var(--text-inv);
-    background:linear-gradient(180deg,#ffffff,#dcdce2);border:1px solid #ffffff;border-radius:var(--r-soft);
-    box-shadow:var(--lip-pearl)}
-  .primary:hover:not(:disabled) {background:#ffffff;color:var(--text-inv)}
-  .primary:active:not(:disabled) {background:var(--primary-bg-active);border-color:var(--primary-bg-active)}
+  .primary {height:34px;border:1px solid transparent}
   /* With nothing to save the pearl key rests as a quiet outline, so the row never carries a
      greyed slab beside an empty field. */
   .primary:disabled {opacity:1;color:var(--text-3);background:var(--bg-raised);border-color:var(--border-control);box-shadow:var(--bevel-top)}
@@ -577,17 +630,7 @@
 
   .status.err {color:var(--danger)}
 
-  .models {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;width:100%}
-  .models button {display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:4px;
-    padding:11px 13px 12px;text-align:left;background:var(--bg-well);border:1px solid var(--border);border-radius:var(--r-md);
-    box-shadow:var(--recess);transition:background-color 180ms,border-color 180ms,box-shadow 180ms,transform 180ms var(--ease-out)}
-  .models button:hover:not(:disabled) {border-color:var(--border-strong);background:var(--bg-raised)}
-  .models button[aria-checked=true] {border-color:var(--live-border);background:linear-gradient(var(--live-wash),transparent),var(--bg-raised);
-    box-shadow:inset 0 1px 0 rgb(var(--live-2-rgb) / .16)}
-  .mhead {display:flex;align-items:center;justify-content:space-between;width:100%;min-height:16px;gap:6px;font-size:12.5px;line-height:16px;color:var(--text)}
-  .mhead strong {font-weight:560;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .mhead :global(svg) {color:var(--live-2);flex:none;animation:tick 260ms var(--ease-tactile)}
-  .models code {font:450 10.5px/14px var(--face-mono);color:var(--text-3);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .models small {margin:2px 0 0;font-size:11.5px;line-height:15px;color:var(--text-3)}
-  .models small b {font-weight:560;font-size:10.5px;color:var(--text-2);margin-right:8px}
+  .voice-section:not([hidden]){animation:section-in var(--tempo) var(--ease-out)}
+  .voice-section :global(h2:first-child){margin-top:12px}
+  @keyframes section-in{from{opacity:.42;transform:translateY(4px)}}
 </style>

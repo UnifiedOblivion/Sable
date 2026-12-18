@@ -46,14 +46,29 @@ impl Kind {
         matches!(self, Kind::Capture | Kind::Transcript | Kind::Note)
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShelfType {
+    Image,
+    Recording,
+    Text,
+    Transcript,
+    Note,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileInfo {
+    pub bytes: u64,
+    pub modified_ms: Option<u64>,
+}
 #[derive(Clone)]
 pub struct Entry {
+    pub file_info: Option<Box<FileInfo>>,
     pub id: u32,
     pub title: Box<str>,
     pub kind: Kind,
     pub target: Box<str>,
     pub alias: Box<str>,
     pub synonym: Box<str>,
+    shelf_type: Option<ShelfType>,
     key: Box<str>,
     initials: Box<str>,
     words: u64,
@@ -97,6 +112,8 @@ impl Entry {
             target: target.into(),
             alias: fold(alias).as_str().into(),
             synonym: fold(synonym).as_str().into(),
+            file_info: None,
+            shelf_type: None,
             bits: mask(&key),
             key: key.as_str().into(),
             initials: initials.into(),
@@ -175,6 +192,7 @@ pub struct Search {
     /// Rank rows of these kinds only. Set while Search picks something to
     /// pin, so a setting or a command cannot crowd an app out of the results.
     pub scope: Option<&'static [Kind]>,
+    pub shelf_type: Option<ShelfType>,
 }
 /// What can be pinned to the Dock: apps, and the folders the catalog lists
 /// as files.
@@ -231,6 +249,7 @@ impl Search {
             selected: None,
             manual: false,
             scope: None,
+            shelf_type: None,
         }
     }
     pub fn entry(&self, id: u32) -> Option<&Entry> {
@@ -302,6 +321,17 @@ impl Search {
     /// becomes the row's target. The new snapshot is swapped in whole, so a
     /// query never sees half of it and ranks it without allocating.
     pub fn set_artifacts<'a>(&mut self, items: impl IntoIterator<Item = (Kind, &'a str, u64)>) {
+        self.index_shelf(
+            items
+                .into_iter()
+                .map(|(kind, title, id)| (kind, title, id, None, "")),
+        )
+    }
+    /// Index only the local snippets already retained on the Shelf.
+    pub fn index_shelf<'a>(
+        &mut self,
+        items: impl IntoIterator<Item = (Kind, &'a str, u64, Option<ShelfType>, &'a str)>,
+    ) {
         let mut data = self.catalog.load_full();
         let rows = &mut Arc::make_mut(&mut data).rows;
         let keep = rows
@@ -309,10 +339,20 @@ impl Search {
             .position(|e| e.kind.artifact())
             .unwrap_or(rows.len());
         rows.truncate(keep);
-        for (kind, title, id) in items {
+        for (kind, title, id, media, body) in items {
             if kind.artifact() {
                 let row = rows.len() as u32;
-                rows.push(Entry::new(row, title, kind, "", &id.to_string(), ""))
+                let mut e = Entry::new(row, title, kind, "", &id.to_string(), "");
+                e.shelf_type = media;
+                e.synonym = body
+                    .chars()
+                    .take(2048)
+                    .nfkd()
+                    .filter(|c| c.is_alphanumeric())
+                    .flat_map(char::to_lowercase)
+                    .collect::<String>()
+                    .into();
+                rows.push(e)
             }
         }
         // Results that pointed past the fixed rows no longer name the same
@@ -429,13 +469,30 @@ impl Search {
     pub fn last_opened(&self, id: u32) -> u64 {
         self.usage.get(&id).map_or(0, |u| u.last)
     }
+    pub fn file_count(&self) -> usize {
+        self.files.len()
+    }
     pub fn add_file(&mut self, generation: u64, name: &str, path: &str, crumb: &str) {
-        if generation != self.generation || self.files.iter().any(|e| e.target.as_ref() == path) {
+        self.add_file_with_info(generation, name, path, crumb, None)
+    }
+    pub fn add_file_with_info(
+        &mut self,
+        generation: u64,
+        name: &str,
+        path: &str,
+        crumb: &str,
+        info: Option<FileInfo>,
+    ) {
+        if generation != self.generation
+            || self.scope.is_some_and(|kinds| !kinds.contains(&Kind::File))
+            || self.files.iter().any(|e| e.target.as_ref() == path)
+        {
             return;
         }
         let id = (self.snapshot.rows.len() + self.files.len()) as u32;
         let mut e = Entry::new(id, name, Kind::File, "", path, "");
         e.synonym = crumb.into();
+        e.file_info = info.map(Box::new);
         self.files.push(e);
         self.hits.push(Hit { id, score: 0 });
         self.selected.get_or_insert(id);
@@ -478,6 +535,34 @@ impl Search {
     pub fn query(&mut self, text: &str) {
         self.rank(text, |_| Signals::default())
     }
+    /// Opening a category with no query browses the whole category, independent
+    /// of the ranked result limit. Preserve newest-first Shelf order.
+    pub fn browse(&mut self, kinds: &'static [Kind]) {
+        self.scope = Some(kinds);
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .expect("generation exhausted");
+        self.snapshot = self.catalog.load_full();
+        self.files.clear();
+        self.hits.clear();
+        let mut rows: Vec<_> = self
+            .snapshot
+            .rows
+            .iter()
+            .filter(|e| {
+                kinds.contains(&e.kind) && self.shelf_type.is_none_or(|k| e.shelf_type == Some(k))
+            })
+            .collect();
+        if !kinds.iter().any(|k| k.artifact()) {
+            rows.sort_by_cached_key(|e| (e.kind as u8, e.title.to_lowercase()));
+        }
+        self.hits
+            .extend(rows.into_iter().map(|e| Hit { id: e.id, score: 0 }));
+        self.selected = self.hits.first().map(|h| h.id);
+        self.position = 0;
+        self.manual = false;
+    }
     pub fn rank(&mut self, text: &str, signals: impl Fn(u32) -> Signals) {
         self.generation = self
             .generation
@@ -491,7 +576,11 @@ impl Search {
         let ascii = q.is_ascii();
         let mut strong = 0;
         let scope = self.scope;
-        let outside = |e: &Entry| scope.is_some_and(|kinds| !kinds.contains(&e.kind));
+        let filter = self.shelf_type;
+        let outside = |e: &Entry| {
+            scope.is_some_and(|kinds| !kinds.contains(&e.kind))
+                || filter.is_some_and(|k| e.shelf_type != Some(k))
+        };
         for e in &self.snapshot.rows {
             if outside(e) {
                 continue;
@@ -506,7 +595,9 @@ impl Search {
                 1500
             } else if k == q.as_str() {
                 1250
-            } else if *e.synonym == *q {
+            } else if e.kind.artifact() && scope.is_some() && e.synonym.contains(q.as_str()) {
+                740
+            } else if !e.kind.artifact() && *e.synonym == *q {
                 1180
             } else if bits & !e.bits != 0 || k.len() < q.len() {
                 continue;

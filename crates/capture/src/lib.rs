@@ -9,6 +9,7 @@
 //! them, so that thread's message loop drives them, and what they decide
 //! comes back as `Event`s.
 
+mod circle;
 pub mod frame;
 pub mod gfx;
 pub mod ocr;

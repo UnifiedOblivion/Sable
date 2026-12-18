@@ -14,7 +14,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 /// Obsidian Press: the neutral ladder, pearl for controls, and violet only
 /// for what is live (the window being targeted, the region being drawn).
 pub const INK: u32 = 0x09090b;
-pub const MENU: u32 = 0x17171b;
+pub const MENU: u32 = 0x101010;
 pub const RAISED: u32 = 0x25252a;
 pub const TEXT: u32 = 0xf4f4f6;
 pub const DIM: u32 = 0xa6a6ae;

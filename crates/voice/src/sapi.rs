@@ -97,7 +97,7 @@ impl IStream_Impl for Audio_Impl {
         let size = if self.data.closed.load(Ordering::Acquire) {
             self.data.pcm.lock().unwrap().len() as u64 * 2
         } else {
-            300 * 32000
+            (crate::mic::TAKE_SECONDS as u64 + 2) * crate::mic::TARGET_RATE as u64 * 2
         };
         unsafe {
             out.write(STATSTG {

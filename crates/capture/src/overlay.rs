@@ -17,6 +17,7 @@ use super::frame::{bounds, monitor_at, short_title, Frame, Monitor, Rect, Win};
 use super::gfx::{self, hex, pt, rectf, rrect, Gfx};
 use super::wgc::{Gpu, Grab};
 use super::{emit, Event, Image, Via};
+use platform_win::preferences::CornerStyle;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use windows::core::{w, Interface, BOOL};
@@ -40,6 +41,8 @@ const RISE: Duration = Duration::from_millis(190);
 /// What a selection is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Intent {
+    /// Explicit, one-turn reference. A loop or a box, never a whole window by click.
+    Circle { cloud: bool },
     /// The selection offers the action bar.
     Capture,
     /// The text in the selection goes to the clipboard, at once.
@@ -51,6 +54,9 @@ pub enum Intent {
 /// What the action bar does with a selection.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Act {
+    AskImage { cloud: bool },
+    Dictate,
+    Redraw,
     Copy,
     Shelf,
     Annotate,
@@ -71,6 +77,9 @@ impl Act {
     ];
     pub fn label(self) -> &'static str {
         match self {
+            Act::AskImage { .. } => "Ask about image",
+            Act::Dictate => "Dictate",
+            Act::Redraw => "Redraw",
             Act::Copy => "Copy",
             Act::Shelf => "Shelf",
             Act::Annotate => "Annotate",
@@ -83,6 +92,9 @@ impl Act {
     /// The key that does the same.
     pub fn key(self) -> &'static str {
         match self {
+            Act::AskImage { .. } => "A",
+            Act::Dictate => "D",
+            Act::Redraw => "R",
             Act::Copy => "C",
             Act::Shelf => "S",
             Act::Annotate => "A",
@@ -96,6 +108,9 @@ impl Act {
     /// Fixed, so a hit never depends on text measurement.
     fn width(self) -> f32 {
         match self {
+            Act::AskImage { .. } => 156.,
+            Act::Dictate => 92.,
+            Act::Redraw => 94.,
             Act::Copy => 76.0,
             Act::Shelf => 76.0,
             Act::Annotate => 100.0,
@@ -164,6 +179,7 @@ pub struct Scene {
     pub intent: Intent,
     /// Reduced motion: the highlight and the bar take their places at once.
     pub reduce: bool,
+    pub corners: CornerStyle,
     /// When the action bar began to rise.
     bar_t0: Option<Instant>,
     mode: Mode,
@@ -178,6 +194,7 @@ pub struct Scene {
     armed: Option<Act>,
     dragged: bool,
     square: bool,
+    trace: super::circle::Trace,
 }
 impl Scene {
     pub fn new(mons: Vec<Monitor>, wins: Vec<Win>, intent: Intent, x: i32, y: i32) -> Scene {
@@ -187,6 +204,7 @@ impl Scene {
             wins,
             intent,
             reduce: false,
+            corners: CornerStyle::Rounded,
             bar_t0: None,
             mode: Mode::Hover,
             cx: x,
@@ -200,6 +218,7 @@ impl Scene {
             armed: None,
             dragged: false,
             square: false,
+            trace: Default::default(),
         };
         s.retarget(true);
         s
@@ -229,7 +248,18 @@ impl Scene {
     }
     /// Picks the window under the pointer, front-most first, or over the
     /// desktop the monitor.
+    fn ask_image(&self) -> Act {
+        Act::AskImage {
+            cloud: matches!(self.intent, Intent::Circle { cloud: true }),
+        }
+    }
+    fn circle(&self) -> bool {
+        matches!(self.intent, Intent::Circle { .. })
+    }
     fn retarget(&mut self, instant: bool) {
+        if self.circle() {
+            return;
+        }
         let t = self
             .wins
             .iter()
@@ -353,6 +383,14 @@ impl Scene {
         match self.mode {
             Mode::Hover => {
                 (self.cx, self.cy) = (x, y);
+                if self.circle() {
+                    let scale = self.mon().map_or(1., |m| m.scale);
+                    if let Some(rect) = self.trace.push((x, y), scale) {
+                        if let Some(valid) = rect.intersect(&self.area) {
+                            return self.choose(valid);
+                        }
+                    }
+                }
                 self.retarget(false)
             }
             Mode::Pressed { x: px, y: py } => {
@@ -360,10 +398,10 @@ impl Scene {
                 if (x - px).abs() > DRAG_PX || (y - py).abs() > DRAG_PX {
                     self.mode = Mode::Drag { ax: px, ay: py };
                     self.dragged = true;
-                    (self.cx, self.cy) = self.snap(x, y, mods.alt);
+                    (self.cx, self.cy) = self.snap(x, y, mods.alt || self.circle());
                 }
             }
-            Mode::Drag { .. } => (self.cx, self.cy) = self.snap(x, y, mods.alt),
+            Mode::Drag { .. } => (self.cx, self.cy) = self.snap(x, y, mods.alt || self.circle()),
             Mode::Chosen(_) => {
                 (self.cx, self.cy) = (x, y);
                 self.hot = self.act_at(x, y);
@@ -392,12 +430,16 @@ impl Scene {
             self.hot = None;
             self.retarget(true);
         }
+        self.trace = Default::default();
         self.mode = Mode::Pressed { x, y };
         Step::Redraw
     }
     pub fn up(&mut self, x: i32, y: i32) -> Step {
         if let Some(a) = self.armed.take() {
             return if self.act_at(x, y) == Some(a) {
+                if a == Act::Redraw {
+                    return self.right();
+                }
                 self.act(a)
             } else {
                 Step::Redraw
@@ -428,6 +470,8 @@ impl Scene {
             return Step::Cancel;
         }
         self.mode = Mode::Hover;
+        self.trace = Default::default();
+        self.dragged = false;
         (self.armed, self.hot) = (None, None);
         self.retarget(true);
         Step::Redraw
@@ -437,6 +481,25 @@ impl Scene {
             return Step::Cancel;
         }
         let letter = |c: char| vk == c as u16;
+        if self.circle() {
+            if letter('R') {
+                if self.mode == Mode::Hover {
+                    self.trace = Default::default();
+                    return Step::Redraw;
+                }
+                return self.right();
+            }
+            if matches!(self.mode, Mode::Chosen(_)) {
+                return match vk as u8 {
+                    b'A' => self.act(self.ask_image()),
+                    b'D' => self.act(Act::Dictate),
+                    b'C' => self.act(Act::Copy),
+                    b'T' => self.act(Act::Ocr),
+                    b'P' => self.act(Act::Pin),
+                    _ => Step::Nothing,
+                };
+            }
+        }
         match self.mode {
             Mode::Chosen(_) if vk == VK_RETURN.0 || letter('C') => self.act(Act::Copy),
             Mode::Chosen(_) if letter('S') => self.act(Act::Shelf),
@@ -480,24 +543,44 @@ impl Scene {
         }
     }
 
-    /// The action bar under a chosen region: right-aligned below it, above
-    /// when there is no room below, inside when there is none above either,
-    /// and always whole on the region's monitor.
+    /// Keep the reference actions on one line on narrow, scaled displays.
+    fn bar_scale(&self, m: &Monitor) -> f32 {
+        if self.circle() {
+            m.scale.min(m.rect.w() as f32 / 720.)
+        } else {
+            m.scale
+        }
+    }
+    /// Place the actions below the selection, above if there is no room,
+    /// or inside the selection if it spans most of the display.
     pub fn bar(&self) -> Option<Bar> {
         let Mode::Chosen(sel) = self.mode else {
             return None;
         };
         let mon = self.mon_of(&sel)?;
-        let s = mon.scale;
+        let s = self.bar_scale(mon);
         let px = |v: f32| (v * s).round() as i32;
         let (pad, gap, h, edge, off) = (px(5.0), px(2.0), px(40.0), px(8.0), px(10.0));
-        let widths = Act::ALL.map(|a| px(a.width()));
+        let actions = if self.circle() {
+            [
+                self.ask_image(),
+                Act::Dictate,
+                Act::Copy,
+                Act::Ocr,
+                Act::Pin,
+                Act::Redraw,
+                Act::Cancel,
+            ]
+        } else {
+            Act::ALL
+        };
+        let widths = actions.map(|a| px(a.width()));
         // Room for the hairline that parts one group from the next.
         let part = |a: Act| if a.opens_group() { px(8.0) } else { 0 };
         let w = pad * 2
             + widths.iter().sum::<i32>()
             + gap * (Act::ALL.len() as i32 - 1)
-            + Act::ALL.iter().map(|a| part(*a)).sum::<i32>();
+            + actions.iter().map(|a| part(*a)).sum::<i32>();
         let m = mon.rect;
         let mut y = sel.b + off;
         if y + h > m.b - edge {
@@ -510,7 +593,7 @@ impl Scene {
         let x = (sel.r - w).clamp(m.l + edge, (m.r - edge - w).max(m.l + edge));
         let mut at = x + pad;
         let buttons = std::array::from_fn(|i| {
-            at += part(Act::ALL[i]);
+            at += part(actions[i]);
             let r = Rect {
                 l: at,
                 t: y + pad,
@@ -518,7 +601,7 @@ impl Scene {
                 b: y + h - pad,
             };
             at += widths[i] + gap;
-            (Act::ALL[i], r)
+            (actions[i], r)
         });
         Some(Bar {
             rect: Rect {
@@ -569,6 +652,7 @@ impl Scene {
 // Drawing
 
 struct Painter<'a> {
+    corners: CornerStyle,
     g: &'a Gfx,
     rt: &'a ID2D1RenderTarget,
     b: &'a ID2D1SolidColorBrush,
@@ -619,7 +703,8 @@ impl Painter<'_> {
     }
     /// A floating panel: shadow, opaque body and a light rim, so it reads on
     /// dark title bars and white pages alike.
-    unsafe fn panel(&self, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32) {
+    unsafe fn panel(&self, x: f32, y: f32, w: f32, h: f32, s: f32) {
+        let r = self.corners.radius(h / s) * s;
         gfx::soft_shadow(
             self.rt,
             self.b,
@@ -671,7 +756,7 @@ impl Painter<'_> {
         if bw > fit.0 || bh > fit.1 {
             return;
         }
-        self.panel(x, y, bw, bh, 7.0 * s, s);
+        self.panel(x, y, bw, bh, s);
         let mut at = x + pad;
         for ((t, rgb, wt, mono), m) in runs.iter().zip(&sizes) {
             // Each run is centred on the chip, so two faces share a line.
@@ -795,7 +880,7 @@ impl Painter<'_> {
         let (bw, bh) = ((lw + 20.0 * s).ceil(), (lh + 9.0 * s).ceil());
         if let Some((x, y)) = scene.pill(bw as i32, bh as i32) {
             let (x, y) = (x as f32 - self.ox, y as f32 - self.oy);
-            self.panel(x, y, bw, bh, 7.0 * s, s);
+            self.panel(x, y, bw, bh, s);
             self.dims(
                 r.w(),
                 r.h(),
@@ -815,7 +900,7 @@ impl Painter<'_> {
             )
         };
         let (l, t, r, b) = f(&bar.rect);
-        self.panel(l, t, r - l, b - t, 11.0 * s, s);
+        self.panel(l, t, r - l, b - t, s);
         // A hairline between one group and the next.
         for pair in bar.buttons.windows(2) {
             if pair[1].0.opens_group() {
@@ -825,11 +910,16 @@ impl Painter<'_> {
                     .DrawLine(pt(x, t + 11.0 * s), pt(x, b - 11.0 * s), self.b, 1.0, None);
             }
         }
-        let (size, small, round) = (12.5 * s, 10.5 * s, 7.0 * s);
+        let (size, small) = (12.5 * s, 10.5 * s);
         for (act, rect) in &bar.buttons {
             let (l, t, r, b) = f(rect);
+            let round = self.corners.radius((b - t) / s) * s;
             let (hot, armed) = (scene.hot == Some(*act), scene.armed == Some(*act));
-            let primary = *act == Act::Copy;
+            let primary = if scene.circle() {
+                matches!(act, Act::AskImage { .. })
+            } else {
+                *act == Act::Copy
+            };
             // Copy is the pearl primary; the rest are quiet until pointed at.
             let (fill, a) = match (primary, armed, hot) {
                 (true, true, _) => (0xd9d9de, 1.0),
@@ -905,11 +995,171 @@ impl Painter<'_> {
             );
         }
     }
-    /// What the keys and the mouse do, bottom-centre of the pointer's
-    /// monitor until the first drag.
+    /// Follow the pointer until a loop closes, then reveal the exact crop.
+    unsafe fn reference(&self, scene: &Scene, now: Option<Instant>) {
+        let sel = scene.selection();
+        let Some(m) = sel
+            .as_ref()
+            .and_then(|r| scene.mon_of(r))
+            .or_else(|| scene.mon())
+        else {
+            return;
+        };
+        let s = m.scale.min(m.rect.w() as f32 / 545.);
+        let xy = |(x, y): (i32, i32)| pt(x as f32 - self.ox, y as f32 - self.oy);
+        let w = scene.area.w() as f32;
+        let h = scene.area.h() as f32;
+        let chosen = matches!(scene.mode, Mode::Chosen(_));
+        let trace = &scene.trace;
+        let points = &trace.points;
+        let rise = scene.bar_in(now);
+        let pulse = if chosen { 1. - rise } else { 0. };
+        self.b
+            .SetColor(&hex(gfx::INK, if sel.is_some() { 0.60 } else { 0.22 }));
+        if let Some(r) = sel {
+            if let Ok(path) = self.g.d2d.CreatePathGeometry() {
+                if let Ok(sink) = path.Open() {
+                    sink.SetFillMode(D2D1_FILL_MODE_ALTERNATE);
+                    sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_FILLED);
+                    for a in [pt(w, 0.), pt(w, h), pt(0., h)] {
+                        sink.AddLine(a);
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    if trace.closed {
+                        sink.BeginFigure(xy(points[0]), D2D1_FIGURE_BEGIN_FILLED);
+                        for &q in &points[1..] {
+                            sink.AddLine(xy(q));
+                        }
+                    } else {
+                        sink.BeginFigure(xy((r.l, r.t)), D2D1_FIGURE_BEGIN_FILLED);
+                        for q in [(r.r, r.t), (r.r, r.b), (r.l, r.b)] {
+                            sink.AddLine(xy(q));
+                        }
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    if sink.Close().is_ok() {
+                        self.rt.FillGeometry(&path, self.b, None);
+                    }
+                }
+            }
+            if !trace.closed {
+                self.selection(scene, r, s);
+            }
+        } else {
+            self.rt.FillRectangle(&rectf(0., 0., w, h), self.b);
+        }
+        // The fading tail shows direction. Once closed the entire edge holds
+        // at full opacity and briefly glows in sync with the action strip.
+        let glow = [
+            (12. + 14. * pulse, gfx::VIOLET, 0.14 + 0.18 * pulse),
+            (5., 0x7963e9, 0.75),
+            (2., 0xf2edff, 1.),
+        ];
+        if trace.closed {
+            // A continuous stroke keeps the outer glow smooth at segment joins.
+            if let Ok(path) = self.g.d2d.CreatePathGeometry() {
+                if let Ok(sink) = path.Open() {
+                    sink.BeginFigure(xy(points[0]), D2D1_FIGURE_BEGIN_HOLLOW);
+                    for &q in &points[1..] {
+                        sink.AddLine(xy(q));
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    if sink.Close().is_ok() {
+                        for (width, color, opacity) in glow {
+                            self.b.SetColor(&hex(color, opacity));
+                            self.rt.DrawGeometry(&path, self.b, width * s, None);
+                        }
+                    }
+                }
+            }
+        } else {
+            let line = &points[points.len().saturating_sub(120)..];
+            for (width, color, opacity) in glow {
+                for (i, pair) in line.windows(2).enumerate() {
+                    let alpha = ((i + 1) as f32 / line.len() as f32).sqrt();
+                    self.b.SetColor(&hex(color, opacity * alpha));
+                    self.rt
+                        .DrawLine(xy(pair[0]), xy(pair[1]), self.b, width * s, None);
+                }
+            }
+        }
+        if !chosen && sel.is_none() {
+            for (radius, c, alpha) in [
+                (12., gfx::VIOLET, 0.27),
+                (6., gfx::VIOLET, 1.),
+                (3.5, gfx::PEARL, 1.),
+            ] {
+                self.b.SetColor(&hex(c, alpha));
+                self.rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: xy((scene.cx, scene.cy)),
+                        radiusX: s * radius,
+                        radiusY: s * radius,
+                    },
+                    self.b,
+                );
+            }
+        }
+        let (title, detail) = if !chosen {
+            (
+                "Circle a reference",
+                "Move in a loop or drag a box     ·     Esc to cancel",
+            )
+        } else if matches!(scene.intent, Intent::Circle { cloud: true }) {
+            (
+                "Only this area",
+                "Ask sends this crop on submit via OpenRouter     ·     Dictate reads it locally",
+            )
+        } else {
+            (
+                "Only this area",
+                "Ask uses your local vision model     ·     Dictate reads it locally",
+            )
+        };
+        let (tw, th) = self.measure(title, 13. * s, 600);
+        let (dw, dh) = self.measure(detail, 12. * s, 450);
+        let width = tw + dw + 62. * s;
+        let height = 40. * s;
+        let x = m.rect.center().0 as f32 - self.ox - width / 2.;
+        let top = m.rect.t as f32 - self.oy + 24. * s;
+        let avoid =
+            |r: Rect| r.t as f32 - self.oy < top + height + 6. * s && r.b as f32 - self.oy > top;
+        let y = if sel.is_some_and(avoid) || scene.bar().is_some_and(|bar| avoid(bar.rect)) {
+            m.rect.b as f32 - self.oy - height - 24. * s
+        } else {
+            top
+        };
+        self.panel(x, y, width, height, s);
+        self.text(
+            title,
+            x + 16. * s,
+            y + (height - th) / 2.,
+            13. * s,
+            600,
+            gfx::VIOLET_PALE,
+        );
+        let mid = x + tw + 31. * s;
+        self.b.SetColor(&hex(gfx::PEARL, 0.2));
+        self.rt
+            .DrawLine(pt(mid, y + 13. * s), pt(mid, y + 27. * s), self.b, s, None);
+        self.text(
+            detail,
+            mid + 15. * s,
+            y + (height - dh) / 2.,
+            12. * s,
+            450,
+            0xd4d4db,
+        );
+    }
+
     unsafe fn hint(&self, scene: &Scene, m: &Monitor) {
         let s = m.scale;
         let items: &[(&str, &str)] = match scene.intent {
+            Intent::Circle { .. } => &[
+                ("Circle", "with the pointer"),
+                ("Drag", "for a box"),
+                ("Esc", "to cancel"),
+            ],
             Intent::Capture => &[
                 ("Drag", "to select"),
                 ("Click", "a window"),
@@ -940,7 +1190,7 @@ impl Painter<'_> {
         let h = 40.0 * s;
         let x = (m.rect.l + m.rect.r) as f32 / 2.0 - self.ox - total / 2.0;
         let y = m.rect.b as f32 - self.oy - 64.0 * s - h;
-        self.panel(x, y, total, h, 12.0 * s, s);
+        self.panel(x, y, total, h, s);
         let mut at = x + pad;
         let top = y + (h - kh) / 2.0;
         for ((k, t), (km, tm)) in items.iter().zip(&parts) {
@@ -980,6 +1230,7 @@ unsafe fn paint(
 ) {
     let a = scene.area;
     let p = Painter {
+        corners: scene.corners,
         g,
         rt,
         b,
@@ -996,78 +1247,82 @@ unsafe fn paint(
         D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
         None,
     );
-    let sel = scene.selection();
-    let dragging = matches!(scene.mode, Mode::Drag { .. });
-    let focus = match sel {
-        Some(r) => r,
-        None if dragging => Rect {
-            l: scene.cx,
-            t: scene.cy,
-            r: scene.cx,
-            b: scene.cy,
-        },
-        None => scene.highlight(now),
-    };
-    let (fl, ft) = (focus.l as f32 - p.ox, focus.t as f32 - p.oy);
-    let (fr, fb) = (focus.r as f32 - p.ox, focus.b as f32 - p.oy);
-    // The veil: four bands around what is in focus, no geometry work.
-    b.SetColor(&hex(gfx::INK, 0.5));
-    rt.FillRectangle(&rectf(0.0, 0.0, w, ft.max(0.0)), b);
-    rt.FillRectangle(&rectf(0.0, fb.min(h), w, h), b);
-    rt.FillRectangle(&rectf(0.0, ft, fl.max(0.0), fb), b);
-    rt.FillRectangle(&rectf(fr.min(w), ft, w, fb), b);
+    if scene.circle() {
+        p.reference(scene, now);
+    } else {
+        let sel = scene.selection();
+        let dragging = matches!(scene.mode, Mode::Drag { .. });
+        let focus = match sel {
+            Some(r) => r,
+            None if dragging => Rect {
+                l: scene.cx,
+                t: scene.cy,
+                r: scene.cx,
+                b: scene.cy,
+            },
+            None => scene.highlight(now),
+        };
+        let (fl, ft) = (focus.l as f32 - p.ox, focus.t as f32 - p.oy);
+        let (fr, fb) = (focus.r as f32 - p.ox, focus.b as f32 - p.oy);
+        // The veil: four bands around what is in focus, no geometry work.
+        b.SetColor(&hex(gfx::INK, 0.5));
+        rt.FillRectangle(&rectf(0.0, 0.0, w, ft.max(0.0)), b);
+        rt.FillRectangle(&rectf(0.0, fb.min(h), w, h), b);
+        rt.FillRectangle(&rectf(0.0, ft, fl.max(0.0), fb), b);
+        rt.FillRectangle(&rectf(fr.min(w), ft, w, fb), b);
 
-    let scale = |r: &Rect| scene.mon_of(r).map_or(1.0, |m| m.scale);
-    match sel {
-        Some(r) => p.selection(scene, r, scale(&r)),
-        None if dragging => {}
-        None => p.highlight(
-            scene,
-            focus,
-            now.is_none_or(|n| !scene.gliding(n)),
-            scale(&focus),
-        ),
-    }
-    let chosen = matches!(scene.mode, Mode::Chosen(_));
-    if let (Some(m), false) = (scene.mon(), chosen) {
-        // The crosshair: a hairline pair, light over dark, across the
-        // pointer's monitor, so it reads on white pages and black terminals.
-        let (px, py) = (scene.cx as f32 - p.ox, scene.cy as f32 - p.oy);
-        let (ml, mt) = (m.rect.l as f32 - p.ox, m.rect.t as f32 - p.oy);
-        let (mr, mb) = (m.rect.r as f32 - p.ox, m.rect.b as f32 - p.oy);
-        let alpha = if sel.is_some() { 0.16 } else { 0.30 };
-        let (gx, gy) = (px.floor() + 0.5, py.floor() + 0.5);
-        b.SetColor(&hex(0xffffff, alpha));
-        rt.DrawLine(pt(gx, mt), pt(gx, mb), b, 1.0, None);
-        rt.DrawLine(pt(ml, gy), pt(mr, gy), b, 1.0, None);
-        b.SetColor(&hex(0x000000, alpha * 0.7));
-        rt.DrawLine(pt(gx + 1.0, mt), pt(gx + 1.0, mb), b, 1.0, None);
-        rt.DrawLine(pt(ml, gy + 1.0), pt(mr, gy + 1.0), b, 1.0, None);
-        if !scene.dragged && !dragging {
-            p.hint(scene, m)
+        let scale = |r: &Rect| scene.mon_of(r).map_or(1.0, |m| m.scale);
+        match sel {
+            Some(r) => p.selection(scene, r, scale(&r)),
+            None if dragging => {}
+            None => p.highlight(
+                scene,
+                focus,
+                now.is_none_or(|n| !scene.gliding(n)),
+                scale(&focus),
+            ),
         }
-        if scene.intent == Intent::Text {
-            let s = m.scale;
-            let runs = [
-                ("Capture text", gfx::TEXT, 600, false),
-                ("select the text to copy", gfx::DIM, 500, false),
-            ];
-            let wide: f32 = runs
-                .iter()
-                .map(|(t, _, wt, _)| p.measure(t, 12.5 * s, *wt).0)
-                .sum::<f32>()
-                + 32.0 * s;
-            p.badge(
-                &runs,
-                (ml + mr - wide) / 2.0,
-                mt + 24.0 * s,
-                (mr - ml, mb - mt),
-                s,
-            );
+        let chosen = matches!(scene.mode, Mode::Chosen(_));
+        if let (Some(m), false) = (scene.mon(), chosen) {
+            // The crosshair: a hairline pair, light over dark, across the
+            // pointer's monitor, so it reads on white pages and black terminals.
+            let (px, py) = (scene.cx as f32 - p.ox, scene.cy as f32 - p.oy);
+            let (ml, mt) = (m.rect.l as f32 - p.ox, m.rect.t as f32 - p.oy);
+            let (mr, mb) = (m.rect.r as f32 - p.ox, m.rect.b as f32 - p.oy);
+            let alpha = if sel.is_some() { 0.16 } else { 0.30 };
+            let (gx, gy) = (px.floor() + 0.5, py.floor() + 0.5);
+            b.SetColor(&hex(0xffffff, alpha));
+            rt.DrawLine(pt(gx, mt), pt(gx, mb), b, 1.0, None);
+            rt.DrawLine(pt(ml, gy), pt(mr, gy), b, 1.0, None);
+            b.SetColor(&hex(0x000000, alpha * 0.7));
+            rt.DrawLine(pt(gx + 1.0, mt), pt(gx + 1.0, mb), b, 1.0, None);
+            rt.DrawLine(pt(ml, gy + 1.0), pt(mr, gy + 1.0), b, 1.0, None);
+            if !scene.dragged && !dragging {
+                p.hint(scene, m)
+            }
+            if scene.intent == Intent::Text {
+                let s = m.scale;
+                let runs = [
+                    ("Capture text", gfx::TEXT, 600, false),
+                    ("select the text to copy", gfx::DIM, 500, false),
+                ];
+                let wide: f32 = runs
+                    .iter()
+                    .map(|(t, _, wt, _)| p.measure(t, 12.5 * s, *wt).0)
+                    .sum::<f32>()
+                    + 32.0 * s;
+                p.badge(
+                    &runs,
+                    (ml + mr - wide) / 2.0,
+                    mt + 24.0 * s,
+                    (mr - ml, mb - mt),
+                    s,
+                );
+            }
         }
     }
     if let Some(bar) = scene.bar() {
-        let s = scale(&bar.rect);
+        let s = scene.mon_of(&bar.rect).map_or(1., |m| scene.bar_scale(m));
         let seated = scene.bar_in(now);
         if seated >= 1.0 {
             return p.bar(scene, &bar, s);
@@ -1253,6 +1508,7 @@ pub fn bar() -> Option<Bar> {
 
 pub struct Opts {
     pub intent: Intent,
+    pub corners: CornerStyle,
     /// Take the keyboard. Off, the overlay shows without activating and
     /// answers only what is sent to its window.
     pub activate: bool,
@@ -1422,6 +1678,7 @@ unsafe fn build(
     let warp = gpu.warp;
     let mut scene = Scene::new(mons, wins, o.intent, p.x, p.y);
     scene.reduce = crate::reduced();
+    scene.corners = o.corners;
     Ok((
         Parts {
             hwnd,
@@ -1489,10 +1746,13 @@ fn finish(result: Option<(Rect, Act)>) {
         active,
     } = ov;
     let shot = result.and_then(|(rect, act)| {
-        let image = match &source {
+        let mut image = match &source {
             Source::Gpu(g) => gpu.read(g, rect).ok(),
             Source::Cpu(f) => f.crop(rect),
         }?;
+        if !scene.trace.mask(&mut image, rect) {
+            return None;
+        }
         Some(Event::Shot { image, rect, act })
     });
     unsafe {
@@ -1565,7 +1825,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
                 let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let vk = wp.0 as u16;
-                if down || vk == VK_SHIFT.0 {
+                if ov.scene.circle()
+                    && vk != VK_ESCAPE.0
+                    && (mods.alt
+                        || mods.shift
+                        || GetKeyState(VK_CONTROL.0 as i32) < 0
+                        || (lp.0 & (1 << 30)) != 0)
+                {
+                    Step::Nothing
+                } else if down || vk == VK_SHIFT.0 {
                     ov.scene.key(vk, mods)
                 } else {
                     Step::Nothing
@@ -1648,6 +1916,65 @@ mod tests {
     /// The overlay covers both displays, and what is under the pointer is
     /// what a click takes: the front window, then the one behind, then the
     /// display.
+    #[test]
+    fn circle_only_submits_an_explicit_action_and_can_redraw() {
+        let mut s = scene(Intent::Circle { cloud: true });
+        s.down(32, 32);
+        assert_eq!(s.up(32, 32), Step::Redraw);
+        assert_eq!(s.selection(), None);
+        for i in 0..=64 {
+            let a = std::f32::consts::TAU * i as f32 / 64.;
+            s.moved(
+                400 + (150. * a.cos()) as i32,
+                450 + (90. * a.sin()) as i32,
+                NONE,
+            );
+        }
+        let rect = s.selection().unwrap();
+        assert_eq!(s.key(VK_RETURN.0, NONE), Step::Nothing);
+        assert_eq!(
+            s.key(b'A' as u16, NONE),
+            Step::Done(rect, Act::AskImage { cloud: true })
+        );
+        assert_eq!(s.key(b'D' as u16, NONE), Step::Done(rect, Act::Dictate));
+        assert_eq!(s.key(b'R' as u16, NONE), Step::Redraw);
+        assert!(s.selection().is_none() && s.trace.points.is_empty());
+        s.down(52, 62);
+        s.moved(320, 245, NONE);
+        s.up(320, 245);
+        assert_eq!(
+            s.selection(),
+            Some(Rect {
+                l: 52,
+                t: 62,
+                r: 320,
+                b: 245
+            })
+        );
+        assert!(!s.trace.closed);
+        assert_eq!(s.key(VK_ESCAPE.0, NONE), Step::Cancel);
+    }
+    #[test]
+    fn circle_actions_fit_a_narrow_scaled_display() {
+        let mut s = Scene::new(
+            vec![mon(-960, 0, 2.)],
+            vec![],
+            Intent::Circle { cloud: false },
+            -640,
+            240,
+        );
+        s.down(-800, 40);
+        s.moved(-210, 110, NONE);
+        s.up(-210, 110);
+        let bar = s.bar().unwrap();
+        assert!(bar.rect.l >= -960 && bar.rect.r <= 0);
+        let (x, y) = bar.buttons[0].1.center();
+        s.down(x, y);
+        assert!(matches!(
+            s.up(x, y),
+            Step::Done(_, Act::AskImage { cloud: false })
+        ));
+    }
     #[test]
     fn targets_follow_the_pointer_across_displays() {
         let mut s = scene(Intent::Capture);

@@ -64,14 +64,14 @@
   button {position:absolute;padding:1.5px;border-radius:0;background:none}
   button:hover:not(:disabled),button:active:not(:disabled) {background:none;transform:none}
   button:disabled {opacity:1}
-  span {display:grid;align-content:center;justify-items:center;gap:2px;width:100%;height:100%;min-width:0;padding:0 5px;border-radius:5px;
-    color:var(--text-3);background:linear-gradient(#17171b,#101013);border:1px solid var(--border-control);border-top-color:var(--border-strong);
+  span {display:grid;align-content:center;justify-items:center;gap:2px;width:100%;height:100%;min-width:0;padding:0 5px;border-radius:8px;
+    color:var(--text-3);background:var(--bg-well);border:1px solid var(--border-control);border-top-color:var(--border-strong);
     transition:border-color 180ms,background-color 180ms,color 180ms,transform 220ms var(--ease-out)}
   b {max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:560 11px/13px var(--face-ui);letter-spacing:.01em}
   .map small {display:flex;flex-wrap:wrap;justify-content:center;gap:2px 4px;margin:0;font-size:10px;line-height:12px;color:var(--text-3)}
   .map em {font-style:normal;padding:0 3px;background:color-mix(in srgb,currentColor 8%,transparent);border-radius:3px}
   [aria-pressed=true] span {color:var(--text);border-color:color-mix(in srgb,var(--live) 72%,transparent);
-    background:linear-gradient(var(--wash),transparent),linear-gradient(#1b1b21,#121216)}
+    background:linear-gradient(var(--wash),transparent),var(--bg-raised)}
   [aria-pressed=true] small {color:var(--live-2)}
   .pick button:hover:not(:disabled) span {color:var(--text);border-color:var(--border-strong);transform:translateY(-1px)}
   .pick [aria-pressed=true]:hover:not(:disabled) span {border-color:var(--live-2)}
