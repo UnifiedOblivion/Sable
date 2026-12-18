@@ -1021,16 +1021,45 @@ pub struct Phrase {
     pub written: String,
 }
 
+/// Settings browses the factory vocabulary by category and written term.
+/// Profiles still store individual spoken rules, including edits and deletions.
+pub type BuiltInTerm = (&'static str, &'static [&'static str]);
+pub const WORD_GROUPS: &[(&str, &[BuiltInTerm])] = include!("vocabulary.rs");
+
 /// Factory entries are copied on first use. A saved empty list stays empty.
 pub fn built_in_words() -> Vec<Phrase> {
-    const WORDS: &[(&str, &str)] = include!("vocabulary.rs");
-    WORDS
+    WORD_GROUPS
         .iter()
-        .map(|&(s, w)| Phrase {
-            spoken: s.into(),
-            written: w.into(),
+        .flat_map(|&(_, terms)| terms)
+        .flat_map(|&(written, forms)| {
+            forms.iter().map(move |&spoken| Phrase {
+                spoken: spoken.into(),
+                written: written.into(),
+            })
         })
         .collect()
+}
+
+#[test]
+fn built_in_terms_and_spoken_forms_have_one_owner() {
+    use std::collections::HashSet;
+    let mut categories = HashSet::new();
+    let mut spellings = HashSet::new();
+    let mut spoken = HashSet::new();
+    for &(category, terms) in WORD_GROUPS {
+        assert!(!terms.is_empty() && categories.insert(category));
+        for &(word, forms) in terms {
+            assert!(!forms.is_empty() && spellings.insert(word), "{word}");
+            for form in forms {
+                assert!(spoken.insert(form.to_lowercase()), "{form}");
+            }
+        }
+    }
+    let mut words = built_in_words();
+    assert_eq!(words.len(), spoken.len());
+    words.retain(|p| p.written != "ChatGPT" && p.spoken != "11 labs");
+    let saved = serde_json::to_vec(&serde_json::json!({"built_in_words":words})).unwrap();
+    assert_eq!(Preferences::restore(&saved).built_in_words, words);
 }
 
 #[test]

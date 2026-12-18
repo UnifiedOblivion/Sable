@@ -83,6 +83,7 @@ export type ConnectorConfig = {
 }
 export type ConnectorJob = {id: string; message: string; error?: boolean; busy?: boolean}
 export type Phrase = { spoken: string; written: string }
+export type WordGroup = [category: string, terms: [written: string, forms: string[]][]]
 export type CatalogModel = { id: string; name: string; pricing?: { prompt?: string; completion?: string }; voices?: string[] }
 export const HUB_TOOLS = {
   Search: ['Search','suite2'], Dictate: ['Dictate','suite0'], Capture: ['Capture','suite1'],
@@ -206,7 +207,7 @@ export type VoiceJob = {
 export type VoiceStatus = {
   writing_apps?: Record<string,string>
   suggestions?: Record<string,Prefs['voice_cleanup_style']>
-  word_defaults: Phrase[]
+  word_groups: WordGroup[]
   library: {asset: Asset; name: string; bytes: number; installed: boolean}[]
   has_key: boolean; vellum_key_available: boolean; has_eleven_key: boolean; windows_voices: string[]
   has_deepgram_key: boolean; vellum_deepgram_key_available: boolean

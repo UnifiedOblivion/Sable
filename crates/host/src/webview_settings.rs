@@ -676,7 +676,7 @@ impl App {
                 "writing_apps":writing_apps,
                 "suggestions":writing_apps.keys().filter_map(|stem|Some((stem,Preferences::suggested_style(stem)?))).collect::<std::collections::BTreeMap<_,_>>(),
                 "library": if b.writable {voice::local::library()} else {Vec::new()},
-                "word_defaults":platform_win::preferences::built_in_words(),
+                "word_groups":platform_win::preferences::WORD_GROUPS,
                 "has_key":voice_status.has_key,
                 "has_eleven_key":b.writable && voice::secrets::has_eleven_key(),
                 "windows_voices":windows_voices(),

@@ -11,7 +11,8 @@ Use **Ask** for commands. **Dictate** writes what you say, even when the words s
 
 ## Teach Sable how you write
 
-- **Voice & Assistant → Dictionary** lets you test phrases, change built-in spellings and add your own. Try “check 11 labs and open router.” Personal rules take precedence over identical built-in entries. A customized older dictionary stays intact. Use the restore option only if you want the current factory list in place of edited built-ins.
+- In **Voice & Assistant → Dictionary**, search by spelling or spoken form. Choose a category under **Built-in terms** or select **Show all** to browse every group. Select a term to see how Sable hears it. Choose a spoken form to edit it, use its × to remove that form, or choose **Delete term** to remove every form of that spelling.
+- **Undo** reverses the last change. **Restore built-ins** replaces all built-in edits and deletions with the factory list after confirmation. Your personal words and snippets stay in place and take priority when the spoken form matches. Test a rule with **Try a phrase** using “check 11 labs and open router.”
 - **Writing** sets your main style. Open its instructions to add guidance for the selected style. Custom instructions require a local language model or cloud cleanup. In cloud mode, the provider receives the draft and instructions. Raw skips cleanup, the dictionary and snippets.
 - **Styles by app** recognizes familiar editors, terminals, mail apps, messengers and note apps. Search by name, browse for an executable, or paste a path. Drag a row onto a style or use the row’s menu. An assignment applies to every executable with the same filename. Choose **Main style** to follow your default, or reset the assignment to allow automatic matching again. Saying “Set the writing style for Slack to default” makes Slack follow the main style. Say “Set the writing style for Slack to automatic” to return it to automatic matching.
 

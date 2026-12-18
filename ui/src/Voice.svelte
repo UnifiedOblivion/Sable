@@ -399,7 +399,7 @@
 <Writing active={chapter==='Writing'} {icons} suggestions={voice.suggestions??{}} {prefs} {onchange} {found} apps={voice.writing_apps ?? {}} fallback={whisper && !available}/>
 </div>
 <div hidden={chapter!=='Dictionary'} class="voice-section">
-<Phrases {prefs} {onchange} {found} defaults={voice.word_defaults}/>
+<Phrases {prefs} {onchange} {found} groups={voice.word_groups}/>
 </div>
 <div hidden={chapter!=='Editing'} class="voice-section">
 <h2>Voice editing</h2>
