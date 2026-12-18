@@ -1,4 +1,4 @@
-# Performance of Sable v0.2.1
+# Performance of Sable v0.3.0
 
 We measured the Windows x64 executable extracted from the portable ZIP on one Windows 11 Pro PC (build 26300, AMD Ryzen 7 5800X, 8 cores and 16 logical processors). Rust 1.100.0 compiled the locked workspace with its release profile. The reported file and desktop tests ran separately. The measurements below describe this PC and these workloads. Other hardware, apps, display scales and search folders can change the results.
 
@@ -6,10 +6,10 @@ We measured the Windows x64 executable extracted from the portable ZIP on one Wi
 
 | Measured during the desktop test | Result |
 | --- | ---: |
-| Windows executable | 5,937,152 bytes (5.66 MiB) |
-| Working set after Settings closed, before idle cleanup | 16.4 MiB |
-| Working set after settling | 32.2 MiB |
-| Private committed memory after settling | 61.3 MiB |
+| Windows executable | 6,055,936 bytes (5.78 MiB) |
+| Working set after Settings closed, before idle cleanup | 16.3 MiB |
+| Working set after settling | 32.5 MiB |
+| Private committed memory after settling | 67.6 MiB |
 | CPU time during the 20-second sample | No CPU ticks recorded |
 | Sable process tree after settling | 1 process |
 | WebView2 processes with Settings open → closed | 5 → 0 |
@@ -20,7 +20,7 @@ Windows counts shared and private pages resident in RAM in the working set. Priv
 
 After closing Settings, Sable releases previews, temporary artwork and device data. When the desktop is quiet and the working set exceeds 45 MiB, it also asks Windows to release cold pages. The test finishes pending animations, applies this idle policy, redraws the Dock and allows workers to settle before sampling. It measures process CPU time over 20 seconds. Windows accounts for that time in ticks, so a reading of zero means no measurable CPU time in the interval. The desktop can wake for input, clock changes and background activity.
 
-The idle run used the default opaque Dock with Settings closed. Active file indexing, speech models, recording, Settings, previews and glass can all increase resource use.
+The idle run used the default opaque Dock with Settings closed. It excludes live agent monitoring. When enabled, the T3 Code observer checks the local v2 database on a separate thread every 1.2 seconds with sessions present, or every three seconds with none. It asks the desktop to redraw only when the observed data changes. Active file indexing, speech models, recording, Settings, previews and glass can all increase resource use.
 
 ## Search
 
@@ -30,23 +30,23 @@ We generated **32,768 files in 2,592 subfolders**, with 32 files named `Cargo.to
 
 | Query in each process | Median of nine runs |
 | --- | ---: |
-| First full scan, no matches | 21.906 ms |
-| Different missing name, cached index | 0.031 ms |
-| Cached search for Cargo.toml, first result | 0.310 ms |
-| Same query, first ten results | 2.656 ms |
-| Same query, all 32 results | 7.979 ms |
+| First full scan, no matches | 21.920 ms |
+| Different missing name, cached index | 0.030 ms |
+| Cached search for Cargo.toml, first result | 0.298 ms |
+| Same query, first ten results | 2.467 ms |
+| Same query, all 32 results | 8.633 ms |
 
-The first full scan took 21.274–81.835 ms. Every run returned all 32 expected hits. Cached matches still require file checks to return current metadata. Deep searches on a large drive can take much longer. Sable streams results while the search indicator is active.
+The first full scan took 20.775–23.624 ms. Every run returned all 32 expected hits. Cached matches still require file checks to return current metadata. Deep searches on a large drive can take much longer. Sable streams results while the search indicator is active.
 
 ### Apps, commands and motion
 
 | Timed work | Samples | Median | 95th percentile |
 | --- | ---: | ---: | ---: |
-| Rank the local catalog (460 items) | 500 | 0.0050 ms | 0.0095 ms |
+| Rank the local catalog (460 items) | 500 | 0.0055 ms | 0.0109 ms |
 | Rank a synthetic catalog (10,000 items) | 500 | 0.10 ms | 0.25 ms |
-| Warm Search open, posted hotkey to open handler return | 50 | 0.67 ms | 1.15 ms |
-| Dock update and draw | 60 | 1.19 ms | 1.42 ms |
-| Notch update and draw | 60 | 1.14 ms | 1.48 ms |
+| Warm Search open, posted hotkey to open handler return | 50 | 0.51 ms | 0.65 ms |
+| Dock update and draw | 60 | 1.41 ms | 1.91 ms |
+| Notch update and draw | 60 | 1.47 ms | 2.02 ms |
 
 The ranking test mixes short terms, exact names and prefixes. Its timer stops after choosing the top result. It excludes disk search and drawing. The hotkey test uses a Windows thread message. The animation test advances each frame by 1/60 second and measures the work done by the app. These measurements exclude physical keyboard latency and the time it takes a monitor to display the result.
 

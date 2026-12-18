@@ -20,24 +20,24 @@ Press **Alt+Space** to find an app, a document, or even a phrase inside a saved 
 
 ## Small at rest
 
-Both downloads use the same **5.66 MiB** executable. Rust and Direct2D draw the everyday desktop. Settings and the annotation editor start WebView2 when you open them and release it when you close them.
+Both downloads use the same **5.78 MiB** executable. Rust and Direct2D draw the everyday desktop. Settings and the annotation editor start WebView2 when you open them and release it when you close them.
 
-| Measured on one PC | Sable v0.2.1 |
+| Measured on one PC | Sable v0.3.0 |
 | --- | ---: |
-| Idle desktop after Settings closed | **32.2 MiB** working set · 61.3 MiB private commit |
+| Idle desktop after Settings closed | **32.5 MiB** working set · 67.6 MiB private commit |
 | Idle CPU over 20 seconds | No CPU ticks recorded |
 | Settled processes | **1** Sable · **0** WebView2 helpers |
-| Ranking 460 local entries | **0.0095 ms** at the 95th percentile |
+| Ranking 460 local entries | **0.0109 ms** at the 95th percentile |
 | Native file scan, 32,768 files | **21.9 ms** median · empty Sable index, Windows cache intact |
 
-[How we measured it](docs/performance.md) · Windows 11 Pro, Ryzen 7 5800X. Results vary with hardware, apps, displays and workload. Capture, local speech models, file searches and Settings use additional resources.
+[How we measured it](docs/performance.md) · Windows 11 Pro, Ryzen 7 5800X. Results vary with hardware, apps, displays and workload. Live agent monitoring, capture, local speech models, file searches and Settings use additional resources.
 
 ## Choose a download
 
 | Windows 11 x64 | Where your profile lives |
 | --- | --- |
-| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · 5.66 MiB | Run `sable.exe` directly. Settings, captures and history stay in `%LOCALAPPDATA%\Sable`. |
-| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) · 2.75 MiB | Extract the whole folder. Keep `sable.portable` beside `sable.exe`. The first launch creates a separate `Data` folder there. |
+| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · 5.78 MiB | Run `sable.exe` directly. Settings, captures and history stay in `%LOCALAPPDATA%\Sable`. |
+| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) · 2.80 MiB | Extract the whole folder. Keep `sable.portable` beside `sable.exe`. The first launch creates a separate `Data` folder there. |
 
 1. Quit any other copy of Sable. Run your chosen EXE in a writable local folder outside drive D. Settings and the editor require Microsoft Edge WebView2.
 2. Press **Alt+Space**, then **Ctrl+,** to open Settings. Choose a display and tune the Dock. **Appearance** previews your changes.
@@ -84,7 +84,7 @@ Choose Integrated, Separate, Compact or Dial for time and weather. Choose Detail
 
 ![Calendar and weather details above four Dock layouts and the corresponding Notch clock and timer options](docs/media/dock-instruments.png)
 
-**Appearance → Interface style** offers Sable, Focus and Dither. Focus gives Settings and desktop surfaces a quieter palette. Dither adds adjustable halftone textures to navigation, activity charts, Search, the Notch and the Dock. Use **Finish → Lens depth** to tune the reflections at the edges of glass surfaces.
+New profiles start in **Dither**. Existing profiles keep their interface style. Switch between Sable, Focus and Dither under **Appearance → Interface style**. Focus gives Settings and desktop surfaces a quieter palette. Dither adds adjustable halftone textures to navigation, activity charts, Search, the Notch and the Dock. Use **Finish → Lens depth** to tune the reflections at the edges of glass surfaces.
 
 **Status lights** show what voice, file search and agents are doing. Choose animated Matrix lights, still patterns or classic icons. The lights can use distinct colors, your accent or pearl. Motion and transparency can follow Windows. [See the Dock in motion](docs/media/dock-motion.webp).
 
@@ -117,7 +117,13 @@ Select a region across displays, extract text with Windows OCR or pin the image 
 
 <br />
 
-In **Agents**, detect installed tools and enable hooks for supported harnesses. The Notch and Dock show active sessions and requests for attention. Remove hooks from the same page. Integration features depend on the host and harness.
+Open **Agents → T3 Code → Enable activity** to follow local threads across providers. Sable reads thread titles, project names, models and activity from T3 Code’s local v2 database. It leaves conversations, configuration and approvals in T3 Code. Select a thread to open it there. If the database format changes, Settings shows that the connection is unavailable.
+
+The closed Notch shows the highest-priority state and a count when several sessions are active. Expand it to page through individual threads. Amber means a request needs attention, red marks a failure and green briefly confirms completion. The optional chime plays only for requests.
+
+For standalone Claude Code, Codex, OpenCode, Cursor and Kiro CLI v3 sessions, choose **Enable hooks** under **Apps on this PC**. Check trust in `/hooks` for Codex. Some hosts load new hooks at session start. **Refresh** checks the registrations saved by this profile. **Remove hooks** removes Sable’s entries.
+
+By default, approve requests in the original app. **Review requests in the Notch** lets supported Claude Code and Codex permission hooks wait up to five minutes while you review a request in Sable. Each approval needs confirmation. T3 Code handles its own requests.
 
 Use **Connectors** to let Ask consult tools through the Model Context Protocol. Start with read-only access. Sable asks before a connected tool writes. Local servers run on demand.
 
