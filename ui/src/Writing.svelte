@@ -4,7 +4,7 @@
   import Optic from './Optic.svelte'
   import {send,type Prefs} from './shell'
   import Switch from './Switch.svelte'
-  let {prefs,onchange,found,fallback,apps,icons,suggestions}: {prefs:Prefs;onchange:(p:Partial<Prefs>)=>void;found:string;fallback:boolean;apps:Record<string,string>;icons:Record<string,string>;suggestions:Record<string,Prefs['voice_cleanup_style']>}=$props()
+  let {active,prefs,onchange,found,fallback,apps,icons,suggestions}: {active:boolean;prefs:Prefs;onchange:(p:Partial<Prefs>)=>void;found:string;fallback:boolean;apps:Record<string,string>;icons:Record<string,string>;suggestions:Record<string,Prefs['voice_cleanup_style']>}=$props()
   type Style = Prefs['voice_cleanup_style']
   /** Where an app can be sent: a style, the main style, or back to what Sable would choose. */
   type Dest = Style|'Auto'|'Reset'
@@ -110,6 +110,8 @@
   // Ask for missing icons after a search settles. Only list changes restart the debounce.
   const stems=$derived(shown.flatMap(b=>b.keys).filter(k=>Object.hasOwn(apps,k)).join('|'))
   $effect(()=>{
+    // Keep drafts when another chapter opens, but stop requesting shell icons.
+    if(!active)return
     const current=stems.split('|')
     const missing=untrack(()=>current.filter(k=>k&&!icons['writer:'+k]))
     if(!missing.length)return

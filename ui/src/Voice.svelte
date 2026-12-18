@@ -396,7 +396,7 @@
 
 </div>
 <div hidden={chapter!=='Writing'} class="voice-section">
-<Writing {icons} suggestions={voice.suggestions??{}} {prefs} {onchange} {found} apps={voice.writing_apps ?? {}} fallback={whisper && !available}/>
+<Writing active={chapter==='Writing'} {icons} suggestions={voice.suggestions??{}} {prefs} {onchange} {found} apps={voice.writing_apps ?? {}} fallback={whisper && !available}/>
 </div>
 <div hidden={chapter!=='Dictionary'} class="voice-section">
 <Phrases {prefs} {onchange} {found} defaults={voice.word_defaults}/>

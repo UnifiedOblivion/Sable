@@ -6,7 +6,9 @@ Sable is a native Rust desktop shell for Windows 11 built directly on Win32, Dir
 
 - **OS:** Windows 11 (x64, Windows 11 SDK installed with MSVC build tools)
 - **Rust:** Stable toolchain (`rustfmt` and `clippy` components installed)
-- **Node.js:** Node 20+ and `npm` (for the on-demand Svelte 5 Settings and Annotation Editor bundles in `ui/`)
+- **Node.js:** Node 22 and `npm` (for the on-demand Svelte 5 Settings and Annotation Editor bundles in `ui/`)
+
+Use a checkout and temporary folder on a local drive other than D. Sable excludes that volume in tests and in the application.
 
 ## Build and verify
 
@@ -24,9 +26,10 @@ Sable is a native Rust desktop shell for Windows 11 built directly on Win32, Dir
 
    ```powershell
    cargo fmt --all -- --check
-   cargo clippy --workspace --all-targets -- -D warnings
-   cargo test --workspace
-   cargo build --release
+   cargo clippy --locked --workspace --all-targets -- -D warnings
+   cargo test --locked --workspace -- --test-threads=1
+   cargo test --locked -p sable --bin sable -- --ignored --exact updates::tests::running_binary_can_be_replaced
+   cargo build --locked --release
    ```
 
 ## Automated proof suites
@@ -45,6 +48,13 @@ Deterministic media frames for the avatar and dock can be regenerated without ho
 .\target\release\sable.exe --export-avatar-frames target\avatar-frames
 .\target\release\sable.exe --export-dock-frames target\dock-frames
 ```
+
+## Releases
+
+1. Bump the workspace version in `Cargo.toml` and refresh `Cargo.lock`. Run the checks above and follow the [benchmark procedure](docs/performance.md).
+2. Tag the verified commit with its matching stable version, for example `v0.2.0`. The Windows workflow checks the version and prepares a build artifact.
+3. Attach the tested x64 executable directly to the GitHub release as `sable.exe`. Compare the asset size and GitHub SHA-256 digest with the local file before publishing.
+4. Check the stable release after publication with `cargo test --locked -p sable --bin sable -- --ignored --exact updates::tests::verify_published_release --nocapture`. This downloads and verifies the file without executing it.
 
 ## Engineering standards
 
