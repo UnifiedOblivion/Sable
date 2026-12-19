@@ -535,37 +535,38 @@ pub fn numbers_kept(original: &str, cleaned: &str) -> bool {
             .filter(|n| !n.is_empty())
             .collect()
     }
-    let (was, now) = (digits(original), digits(cleaned));
+    let words: Vec<&str> = original.split_whitespace().collect();
+    let was: Vec<(usize, &str)> = words
+        .iter()
+        .enumerate()
+        .flat_map(|(i, w)| digits(w).into_iter().map(move |n| (i, n)))
+        .collect();
+    let now = digits(cleaned);
     // In order: the cleaned numbers are the said ones with some left out.
-    let mut said = was.iter();
-    if !now.iter().all(|n| said.any(|w| w == n)) {
+    let mut said = was.iter().map(|(_, n)| *n);
+    if !now.iter().all(|n| said.any(|w| w == *n)) {
         return false;
     }
-    let words: Vec<String> = original
-        .split_whitespace()
-        .map(|w| w.to_lowercase())
-        .collect();
-    // Taken back: a word that corrects follows within two words ("3 pm,
-    // no"), and the number said in its place follows that within three.
-    was.iter().all(|n| {
+    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    // Taken back: a word that corrects follows this occurrence within two
+    // words ("3 pm, no"), and the number said in its place follows that
+    // within three.
+    was.iter().all(|(i, n)| {
         now.contains(n)
-            || words.iter().enumerate().any(|(i, w)| {
-                digits(w).contains(n)
-                    && (i + 1..words.len().min(i + 3)).any(|at| {
-                        matches!(
-                            strip_edge_punct(&words[at]),
-                            "no" | "sorry"
-                                | "actually"
-                                | "rather"
-                                | "wait"
-                                | "scratch"
-                                | "correction"
-                                | "mean"
-                        ) && words[at + 1..]
-                            .iter()
-                            .take(3)
-                            .any(|next| !digits(next).is_empty())
-                    })
+            || (*i + 1..lower.len().min(*i + 3)).any(|at| {
+                matches!(
+                    strip_edge_punct(&lower[at]),
+                    "no" | "sorry"
+                        | "actually"
+                        | "rather"
+                        | "wait"
+                        | "scratch"
+                        | "correction"
+                        | "mean"
+                ) && lower[at + 1..]
+                    .iter()
+                    .take(3)
+                    .any(|next| !digits(next).is_empty())
             })
     })
 }
@@ -1378,6 +1379,15 @@ mod tests {
         assert!(!numbers_kept(
             "take 1 of the 10, no, 11",
             "Take one of the 11."
+        ));
+        // Taking back an earlier occurrence does not excuse dropping a later one.
+        assert!(!numbers_kept(
+            "at 3, no, 4, bring 3 chairs",
+            "At 4, bring chairs."
+        ));
+        assert!(numbers_kept(
+            "at 3, no, 4, bring 3 chairs",
+            "At 4, bring 3 chairs."
         ));
         assert!(!numbers_kept("May 12 then June 3", "June 3, then May 12."));
     }

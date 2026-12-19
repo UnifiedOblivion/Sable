@@ -15,7 +15,10 @@
 //! They come back when the setting is turned off and when Sable quits, so
 //! a PC is never left without any taskbar.
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering::{AcqRel, Acquire, Relaxed, Release},
+};
 use windows::{
     core::{w, PCWSTR},
     Win32::UI::{Accessibility::*, Shell::*},
@@ -101,7 +104,7 @@ pub struct Hidden {
 }
 impl Hidden {
     pub fn active(&self) -> bool {
-        HIDING.load(Relaxed)
+        HIDING.load(Acquire)
     }
     /// Hide every taskbar and keep them so. True when Windows had to be
     /// told to slide its taskbar away first, which the caller remembers so
@@ -110,11 +113,14 @@ impl Hidden {
         if bars().is_empty() {
             // Explorer is not running: there is nothing to hide yet.
             self.watch = None;
-            HIDING.store(true, Relaxed);
+            HIDING.store(true, Release);
             return false;
         }
         let changed = !slides_away();
         if changed {
+            // Record SLID before HIDING is published so a panic on another
+            // thread restores auto-hide alongside the hidden windows.
+            SLID.store(true, Release);
             slide_away(true)
         }
         self.keep();
@@ -124,7 +130,7 @@ impl Hidden {
     /// them. Asks Explorer nothing and waits for nothing, so it is safe to
     /// repeat while Explorer is busy.
     pub fn keep(&mut self) {
-        HIDING.store(true, Relaxed);
+        HIDING.store(true, Release);
         let all = bars();
         let Some(&main) = all.first() else {
             self.watch = None;
@@ -157,21 +163,23 @@ impl Hidden {
         }
     }
     /// Bring every taskbar back. `stay` also tells Windows to stop sliding
-    /// it away, where Sable was what turned that on.
-    pub fn show(&mut self, stay: bool) {
+    /// it away, where Sable was what turned that on. True when Sable was
+    /// hiding them.
+    pub fn show(&mut self, stay: bool) -> bool {
         self.watch = None;
         if !show_all() {
-            return;
+            return false;
         }
         if stay {
             slide_away(false)
         }
+        true
     }
 }
 /// Bring every taskbar back, if Sable is what hid them. True when it was.
 /// Safe from any thread: a failing one calls this before it stops.
 pub fn show_all() -> bool {
-    if !HIDING.swap(false, Relaxed) {
+    if !HIDING.swap(false, AcqRel) {
         return false;
     }
     for bar in bars() {
@@ -188,7 +196,7 @@ pub fn restore_on_panic() {
     std::panic::set_hook(Box::new(move |info| {
         // Where Sable was what told Windows to slide its taskbar away,
         // that is given back too.
-        if show_all() && SLID.load(Relaxed) {
+        if show_all() && SLID.load(Acquire) {
             slide_away(false)
         }
         usual(info)
@@ -204,11 +212,14 @@ impl App {
             return;
         }
         if self.bar.prefs.hide_windows_taskbar {
+            if self.bar.prefs.windows_taskbar_slid {
+                SLID.store(true, Release);
+            }
             if self.windows_taskbar.hide() && !self.bar.prefs.windows_taskbar_slid {
                 self.bar.prefs.windows_taskbar_slid = true;
                 self.bar.persist()
             }
-            SLID.store(self.bar.prefs.windows_taskbar_slid, Relaxed)
+            SLID.store(self.bar.prefs.windows_taskbar_slid, Release)
         } else {
             // Turned off. Windows stops sliding its taskbar away where it
             // was Sable that asked for that, also when this is a later
@@ -216,7 +227,7 @@ impl App {
             let stay = self.bar.prefs.windows_taskbar_slid;
             let told = !bars().is_empty();
             if self.windows_taskbar.active() {
-                self.windows_taskbar.show(stay)
+                self.windows_taskbar.show(stay);
             } else if stay && told {
                 slide_away(false)
             }
@@ -224,7 +235,7 @@ impl App {
             // to tell, it waits for the one that starts next.
             if stay && told {
                 self.bar.prefs.windows_taskbar_slid = false;
-                SLID.store(false, Relaxed);
+                SLID.store(false, Release);
                 self.bar.persist()
             }
         }
@@ -238,10 +249,16 @@ impl App {
     }
     /// Sable is closing: the Windows taskbar comes back as it was for as
     /// long as Sable is not running, standing still where Sable was what
-    /// made it slide away. The setting and its record stay, and the next
-    /// start hides it again.
+    /// made it slide away. Where Explorer was told, clear the slid record
+    /// so a user who turns Windows auto-hide on while Sable is closed keeps
+    /// their choice on the next start.
     pub fn restore_windows_taskbar(&mut self) {
-        self.windows_taskbar
-            .show(self.bar.prefs.windows_taskbar_slid)
+        let stay = self.bar.prefs.windows_taskbar_slid;
+        let told = !bars().is_empty();
+        if self.windows_taskbar.show(stay) && stay && told && self.bar.writable {
+            self.bar.prefs.windows_taskbar_slid = false;
+            SLID.store(false, Release);
+            self.bar.persist()
+        }
     }
 }

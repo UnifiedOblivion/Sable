@@ -1839,6 +1839,19 @@ mod tests {
             &|c| c.screen.before_caret = "I think that ".into(),
         );
         assert!(out.starts_with("we should"), "{out}");
+        // Default takes with the owner's own style instructions use the general
+        // model branch (not the strict polish content gate), even with polish off
+        // or on short takes.
+        for polish in [true, false] {
+            let (out, calls) = run("review Friday", "- Review on Friday.", &|c| {
+                c.preferences.voice_polish = polish;
+                c.preferences
+                    .style_instructions
+                    .insert("Default".into(), "Use bullet points.".into());
+            });
+            assert_eq!(calls, 1, "polish={polish}");
+            assert_eq!(out, "- Review on Friday.", "polish={polish}");
+        }
     }
 
     #[test]

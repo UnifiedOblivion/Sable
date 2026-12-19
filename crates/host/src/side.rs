@@ -636,12 +636,12 @@ impl App {
         let (x, y, w, h, _) = side.shape();
         native::update_hit(hwnd, b, scale, native::Region::Side { x, y, w, h });
         self.side.cache.as_ref().unwrap().submit(hwnd, b, 255)?;
-        let (outline, opacity) = (side.outline(), side.reveal.x);
-        self.set_glass(NOTCH, (hwnd, b, scale), Some(outline), opacity);
         if !self.side.shown {
             backdrop(hwnd, false, false);
             self.side.show_quiet()
         }
+        let (outline, opacity) = (side.outline(), side.reveal.x);
+        self.set_glass(NOTCH, (hwnd, b, scale), Some(outline), opacity);
         Ok(())
     }
     /// The pointer on the Side Notch: `x` and `y` in its own units.
