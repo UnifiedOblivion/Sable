@@ -167,6 +167,8 @@ export type Prefs = {
   preview_light:'Icon'|'Accent'|'Neutral'|'Off'
   preview_rows:'Tinted'|'Rules'|'Plain'
   preview_paths:boolean; preview_pictures:boolean; keep_answers:boolean; answer_text_size:number; answer_excerpts:boolean
+  /** Dictation history: whether text is kept, which takes keep a recording, and for how long. */
+  keep_dictations:boolean; dictation_audio:'Off'|'Failed'|'All'; dictation_audio_keep:'Week'|'TwoWeeks'|'Month'|'Forever'
   search_type_labels: boolean
   search_file_details: boolean
   search_category: typeof SEARCH_GROUPS[number][0]; search_filters: boolean
@@ -270,6 +272,21 @@ export const tiles = (pins: Pin[]) => pins.filter(p => p.kind !== 'Spacer' && p.
 export type UpdateInfo = {current:string;checked:number|null;busy:boolean;error:string|null;ready:boolean;progress:number;available:{tag:string;notes:string;size:number}|null}
 export type NotebookEntry={id:number;body:string;due:number;alarm:boolean;done:boolean;timer_ms?:number}
 export type Turn={id:number;at:number;question:string;answer:string;starred:boolean;parent:number|null;partial:boolean}
+/** One dictation in Dictation history: what was heard, what was written, and where it went. */
+export type Take={
+  id:number;at:number;dur_ms:number;status:'Inserted'|'Copied'|'Failed'|'Recovered'|'Saved'
+  /** Why it was copied and not inserted, or what went wrong. */
+  note:string;raw:string;text:string;style:string;engine:string;app:string;words:number
+  /** Bytes of its recording on disk. Zero when there is none. */
+  audio:number
+}
+/** What a delete would take, for each age the Delete sheet offers. */
+export type TakeCounts=Record<'All'|'Week'|'TwoWeeks'|'Month',{entries:number;recordings:number;bytes:number}>
+export type Dictations={
+  rows?:Take[];total?:number;failed?:number;matching?:number;more?:boolean;counts?:TakeCounts
+  /** The entry being transcribed again, and the one playing. */
+  retrying?:number|null;playing?:number|null;message?:string
+}
 export type Activity = { today:string; days:Record<string,number>; sessionOnly:boolean; unsaved:boolean }
 export type Snapshot = {
   activity:Activity
@@ -304,6 +321,7 @@ export type Incoming = {
   memory?:MemoryState
   notebook_saved?:boolean
   reader?:{rows?:Turn[];message?:string}
+  dictations?:Dictations
   update?:UpdateInfo
   phrase_result?: {id:number;text:string}
   connector_job?: ConnectorJob

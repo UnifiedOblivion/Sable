@@ -589,6 +589,48 @@ pub fn encode_wav(samples: &[i16], rate: u32) -> Vec<u8> {
     out
 }
 
+/// The samples of a recording `encode_wav` wrote at `TARGET_RATE`: mono,
+/// 16-bit, a 44-byte header. Anything else is refused, so a file that was
+/// changed on disk is never sent for transcription as if it were a take.
+pub fn decode_wav(wav: &[u8]) -> Option<Vec<i16>> {
+    let field = |at: usize, len: usize| wav.get(at..at + len);
+    let word = |at: usize| Some(u16::from_le_bytes(field(at, 2)?.try_into().ok()?));
+    let long = |at: usize| Some(u32::from_le_bytes(field(at, 4)?.try_into().ok()?));
+    let shaped = field(0, 4)? == b"RIFF"
+        && field(8, 8)? == b"WAVEfmt "
+        && long(16)? == 16
+        && word(20)? == 1
+        && word(22)? == 1
+        && long(24)? == TARGET_RATE
+        && word(34)? == 16
+        && field(36, 4)? == b"data";
+    let data = wav.get(44..)?;
+    if !shaped || data.is_empty() || long(40)? as usize != data.len() || data.len() % 2 != 0 {
+        return None;
+    }
+    Some(
+        data.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|s| i16::from_le_bytes(*s))
+            .collect(),
+    )
+}
+
+#[test]
+fn a_saved_take_reads_back_and_a_changed_file_is_refused() {
+    let samples: Vec<i16> = (0..3200).map(|i| ((i * 37) % 2000 - 1000) as i16).collect();
+    let wav = encode_wav(&samples, TARGET_RATE);
+    assert_eq!(decode_wav(&wav).as_deref(), Some(samples.as_slice()));
+    assert!(decode_wav(&wav[..wav.len() - 1]).is_none());
+    assert!(decode_wav(&encode_wav(&samples, 44_100)).is_none());
+    assert!(decode_wav(&encode_wav(&[], TARGET_RATE)).is_none());
+    assert!(decode_wav(b"RIFF").is_none());
+    let mut stereo = wav.clone();
+    stereo[22] = 2;
+    assert!(decode_wav(&stereo).is_none());
+}
+
 /// Count active WASAPI audio sessions belonging to this process across all
 /// active capture and render endpoints. Used by proofs to verify 0 leaked sessions.
 pub fn active_self_audio_sessions() -> usize {

@@ -5,6 +5,7 @@ mod answers;
 mod cockpit;
 mod desktop;
 mod dictation_activity;
+mod dictations;
 mod drop_target;
 mod edges;
 mod editor_host;
@@ -234,6 +235,7 @@ struct App {
     voice_start: f64,
     notebook: notebook::Notebook,
     activity: dictation_activity::Activity,
+    dictations: dictations::Dictations,
     memory: memory::Store,
     undo_setting: Option<(serde_json::Value, serde_json::Value)>,
 
@@ -381,6 +383,7 @@ impl App {
             voice_start: 0.,
             notebook: notebook::Notebook::open(live),
             activity: dictation_activity::Activity::default(),
+            dictations: Default::default(),
             memory: memory::Store::open(live),
             undo_setting: None,
 
@@ -1834,7 +1837,8 @@ fn run() -> AnyResult<()> {
             // The Shelf's store lives beside the settings, never elsewhere.
             if let Some(dir) = storage::data_dir() {
                 app.activity = dictation_activity::Activity::open(dir.join("dictation-counts.json"));
-                app.shelf_open(&dir.join("artifacts"))
+                app.shelf_open(&dir.join("artifacts"));
+                app.open_dictations(&dir.join("dictations"))
             }
             app.take_drops();
             app.watch(None);

@@ -8,7 +8,7 @@
     sound:'#4992fa', headphones:'#5778f3', mic:'#dd5987', sun:'#ee9524',
     moon:'#8054dd', ethernet:'#29aca4', play:'#dc4d76', wifi:'#219cfa',
     bluetooth:'#3d7bfd', lock:'#838ba8', displayoff:'#6572a9', monitor:'#5384f0',
-    app:'#8885bc', folder:'#25a6de', drive:'#8592ac'
+    app:'#8885bc', folder:'#25a6de', drive:'#8592ac', dictation:'#d9578f'
   }
 </script>
 
@@ -67,6 +67,12 @@
     {:else if name==='history'}
       <path d="M5 16a11 11 0 1 1 5.5 9.5L4 27l1.7-6A11 11 0 0 1 5 16Z" fill={gem} stroke={face} stroke-width="2.35"/>
       <path d="M16 9.8V16l4.3 2.7" fill="none" stroke={face} stroke-width="2.8"/>
+    {:else if name==='dictation'}
+      <!-- A written sheet, and the microphone it came from. -->
+      <rect x="12.2" y="4.6" width="16" height="21" rx="3.2" fill={gem} stroke={face} stroke-width="1.6"/>
+      <path d="M17 10.4h7M17 15h7M20 19.6h4" fill="none" stroke={face} stroke-width="1.9"/>
+      <rect x="5" y="9.4" width="7.6" height="12.4" rx="3.8" stroke="var(--shadow)" stroke-width="1.2"/>
+      <path d="M2.8 18.4a6 6 0 0 0 12 0M8.8 24.6v3" fill="none" stroke={face} stroke-width="2.3"/>
     {:else if name==='wave'}
       {#each [5,12,19,25,15,10,5] as height,i}
         <rect x={2.55+4*i} y={(32-height)/2} width="2.9" {height} rx="1.45" fill={i===0||i===6?'var(--ice)':face}/>

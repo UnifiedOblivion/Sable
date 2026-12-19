@@ -44,6 +44,25 @@ pub enum Then {
 /// What a worker hands back.
 pub enum Ready {
     Answers(u64, Vec<answers::Turn>),
+    /// Dictation history's list, for the page that asked with `token`.
+    Takes {
+        token: u64,
+        rows: Vec<dictations::Take>,
+        page: serde_json::Value,
+    },
+    /// The history changed on disk. The text is for the open page.
+    TakesChanged(String),
+    TakesRemoved(dictations::Removed, dictations::What),
+    /// A failed take was transcribed again: what was heard, and the text.
+    Retried {
+        id: u64,
+        result: std::result::Result<(String, String), String>,
+    },
+    /// A recording finished playing, or could not be played.
+    Played {
+        id: u64,
+        failed: Option<String>,
+    },
     /// A capture is in the store. `copy` is its picture and PNG where it
     /// goes to the clipboard too, and `pin` the pinned capture it came from.
     Saved {
@@ -593,6 +612,11 @@ impl App {
                             .send(serde_json::json!({"reader":{"rows":self.ui.turns}}));
                     }
                 }
+                Ready::Takes { token, rows, page } => self.show_dictations(token, rows, page),
+                Ready::TakesChanged(message) => self.dictations_changed(&message),
+                Ready::TakesRemoved(removed, what) => self.dictations_removed(removed, what),
+                Ready::Retried { id, result } => self.dictation_retried(id, result),
+                Ready::Played { id, failed } => self.dictation_played(id, failed),
                 Ready::Cell { id, image } => {
                     if let Some(image) = image {
                         let shelf = &mut self.bar.shelf;

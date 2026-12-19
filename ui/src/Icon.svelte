@@ -68,6 +68,12 @@
     undo:'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
     redo:'M15 14l5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13',
     copy:'M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1',
+    // Dictation history: a microphone beside lines of text, a take that failed, one tried
+    // again, and the square that stops a recording playing.
+    dictation:'M8 3.5A2.5 2.5 0 0 0 5.5 6v4a2.5 2.5 0 0 0 5 0V6A2.5 2.5 0 0 0 8 3.5ZM3 10.5a5 5 0 0 0 10 0M8 15.5V19m-2.5 0h5M16 7h5m-5 5h5m-3.5 5H21',
+    alert:'M12 4 2.8 19.5h18.4ZM12 10v4.5m0 3v.01',
+    retry:'M20 11.5a8 8 0 1 0-2.6 6.4M20 5v6.5h-6.5',
+    stop:'M7.5 7.5h9v9h-9z',
     save:'M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6',
     trash:'M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13M10 11v5m4-5v5',
     download:'M12 4v11m0 0l-4-4m4 4l4-4M4 19h16',

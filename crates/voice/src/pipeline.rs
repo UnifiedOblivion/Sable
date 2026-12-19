@@ -17,7 +17,9 @@ use artifacts::{Artifact, Writer};
 use platform_win::preferences::CleanupStyle;
 use platform_win::{
     insert::WindowIdentity,
-    preferences::{LocalSttEngine, Preferences, ScreenContextMode, VoiceMode, WebAccess},
+    preferences::{
+        DictationAudio, LocalSttEngine, Preferences, ScreenContextMode, VoiceMode, WebAccess,
+    },
 };
 use std::sync::Mutex;
 use std::sync::{
@@ -169,6 +171,22 @@ pub enum VoiceEvent {
         text: String,
         artifact: Option<Artifact>,
         duration_ms: u32,
+        /// For Dictation history: what the speech model heard before any
+        /// cleanup, and the recording where Settings keeps every take's.
+        /// Both are empty for an edited selection.
+        raw: String,
+        wav: Option<Vec<u8>>,
+        /// The writing style the text was cleaned in, as Settings names it.
+        style: String,
+    },
+    /// A Dictate take that produced no text: transcription failed, or
+    /// nothing was heard in a take long enough to have been meant. It comes
+    /// before the `Error` or `Notice` the Notch shows, and carries the
+    /// recording where Settings keeps it for another try.
+    TakeFailed {
+        message: String,
+        duration_ms: u32,
+        wav: Option<Vec<u8>>,
     },
     Answered {
         memories: usize,
@@ -782,6 +800,129 @@ fn dictated_words(mode: Mode, text: &str) -> u64 {
         .count() as u64
 }
 
+/// The model, the style's own instructions and whether a model cleans the
+/// text at all, for a dictation under these settings.
+fn cleanup_plan(config: &PipelineConfig) -> (&str, &str, bool) {
+    let model = if config.preferences.voice_cleanup_model.trim().is_empty() {
+        &config.ask_model
+    } else {
+        &config.preferences.voice_cleanup_model
+    };
+    let instructions = config.preferences.instructions(config.cleanup_style);
+    let ai = (config.preferences.voice_mode == VoiceMode::Cloud || config.local_ai)
+        && (cleanup::needs_llm_cleanup(config.cleanup_style) || !instructions.is_empty())
+        || (config.local_ai && config.cleanup_style == CleanupStyle::Clean);
+    (model, instructions, ai)
+}
+
+/// A dictation's text as it is written: by the model where the style asks
+/// for one and its answer keeps the numbers and the meaning, and by the
+/// local rules otherwise.
+fn clean_dictation(
+    text: &str,
+    config: &PipelineConfig,
+    transport: &dyn Transport,
+    model: &str,
+    instructions: &str,
+    ai: bool,
+) -> String {
+    let local = || {
+        cleanup::dictation(
+            text,
+            config.cleanup_style,
+            &config.screen,
+            &config.preferences,
+        )
+    };
+    if config.cleanup_style == CleanupStyle::Raw {
+        cleanup::apply_local(text, CleanupStyle::Raw)
+    } else if ai {
+        transport
+            .cleanup(&CleanupRequest {
+                instructions,
+                screen: &config.screen,
+                model,
+                raw: text,
+                style: config.cleanup_style,
+            })
+            .ok()
+            .filter(|s| {
+                !s.trim().is_empty()
+                    && !numbers_changed(text, s)
+                    && cleanup::preserves_intent(text, s)
+            })
+            .map(|t| cleanup::rewrite_dictation(&t, &config.screen, &config.preferences))
+            .unwrap_or_else(local)
+    } else {
+        local()
+    }
+}
+
+/// The transport a take uses under these settings: this PC's own models in
+/// Local mode, the configured provider otherwise.
+fn transport_for(
+    p: &Preferences,
+    screen: &ScreenContext,
+    stop: &Arc<AtomicBool>,
+) -> Arc<dyn Transport> {
+    if p.voice_mode == VoiceMode::Local {
+        Arc::new(Local {
+            prefs: p.clone(),
+            screen: screen.clone(),
+            stop: stop.clone(),
+        })
+    } else {
+        Arc::new(WinHttpTransport)
+    }
+}
+
+/// Transcribe and clean a saved recording again, for Dictation history's
+/// Retry. It runs on the caller's thread, shows nothing on the Notch and
+/// writes nowhere: the caller keeps the result. Returns what was heard and
+/// the text as it would be written.
+pub fn retranscribe(
+    wav: Vec<u8>,
+    config: &PipelineConfig,
+    stop: &Arc<AtomicBool>,
+) -> Result<(String, String), String> {
+    let samples = mic::decode_wav(&wav).ok_or("This recording can no longer be read.")?;
+    let capture = CaptureResult {
+        duration_ms: (samples.len() as u64 * 1000 / mic::TARGET_RATE as u64) as u32,
+        samples,
+        wav,
+        peak: 0.,
+        open_ms: 0.,
+    };
+    let transport = transport_for(&config.preferences, &config.screen, stop);
+    retranscribe_with(&capture, config, transport.as_ref(), stop)
+}
+
+fn retranscribe_with(
+    capture: &CaptureResult,
+    config: &PipelineConfig,
+    transport: &dyn Transport,
+    stop: &AtomicBool,
+) -> Result<(String, String), String> {
+    let heard = transcribe_take(capture, transport, &config.stt_model, stop)
+        .map_err(|e| e.to_string())?
+        .trim()
+        .to_owned();
+    if stop.load(Ordering::Acquire) {
+        return Err("Cancelled".into());
+    }
+    if heard.is_empty() {
+        return Err("Nothing was heard in this recording.".into());
+    }
+    let joined = if config.preferences.smooth_pauses && config.cleanup_style != CleanupStyle::Raw {
+        cleanup::join_pauses(&heard)
+    } else {
+        heard.clone()
+    };
+    let (model, instructions, ai) = cleanup_plan(config);
+    let cleaned = clean_dictation(&joined, config, transport, model, instructions, ai);
+    Ok((heard, cleaned))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_pipeline(
     capture: CaptureResult,
@@ -838,9 +979,20 @@ fn run_pipeline(
         return;
     }
 
+    // Dictation history keeps a take that came to nothing, with its
+    // recording where Settings keeps one, so it can be tried again.
+    let keeps = config.preferences.dictation_audio;
+    let lost = |message: &str, capture: CaptureResult| VoiceEvent::TakeFailed {
+        message: message.to_owned(),
+        duration_ms: capture.duration_ms,
+        wav: (keeps != DictationAudio::Off).then_some(capture.wav),
+    };
     let text = match stt_res {
         Ok(t) => t.trim().to_owned(),
         Err(e) => {
+            if mode == Mode::Dictate {
+                emit(tx, wake, lost(&e.to_string(), capture));
+            }
             emit(tx, wake, VoiceEvent::Error(e.to_string()));
             emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
             emit(tx, wake, VoiceEvent::Done);
@@ -849,12 +1001,21 @@ fn run_pipeline(
     };
 
     if text.is_empty() {
+        // A tap by mistake is not a failed dictation.
+        if mode == Mode::Dictate && capture.duration_ms >= 1500 {
+            emit(tx, wake, lost("Nothing was heard.", capture));
+        }
         emit(tx, wake, VoiceEvent::Notice("Didn't catch anything".into()));
         emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
         emit(tx, wake, VoiceEvent::Done);
         return;
     }
 
+    let heard = if mode == Mode::Dictate {
+        text.clone()
+    } else {
+        String::new()
+    };
     let text = if mode == Mode::Dictate
         && config.preferences.smooth_pauses
         && config.cleanup_style != CleanupStyle::Raw
@@ -866,15 +1027,7 @@ fn run_pipeline(
     let style_chip = cleanup::style_label(config.cleanup_style).to_owned();
     match mode {
         Mode::Dictate | Mode::Edit | Mode::EditClipboard(_) => {
-            let model = if config.preferences.voice_cleanup_model.trim().is_empty() {
-                &config.ask_model
-            } else {
-                &config.preferences.voice_cleanup_model
-            };
-            let instructions = config.preferences.instructions(config.cleanup_style);
-            let ai = (config.preferences.voice_mode == VoiceMode::Cloud || config.local_ai)
-                && (cleanup::needs_llm_cleanup(config.cleanup_style) || !instructions.is_empty())
-                || (config.local_ai && config.cleanup_style == CleanupStyle::Clean);
+            let (model, instructions, ai) = cleanup_plan(&config);
             if config.live_preview && (ai || mode.editing()) {
                 emit(
                     tx,
@@ -912,39 +1065,8 @@ fn run_pipeline(
                         return;
                     }
                 }
-            } else if config.cleanup_style == CleanupStyle::Raw {
-                cleanup::apply_local(&text, CleanupStyle::Raw)
-            } else if ai {
-                transport
-                    .cleanup(&CleanupRequest {
-                        instructions,
-                        screen: &config.screen,
-                        model,
-                        raw: &text,
-                        style: config.cleanup_style,
-                    })
-                    .ok()
-                    .filter(|s| {
-                        !s.trim().is_empty()
-                            && !numbers_changed(&text, s)
-                            && cleanup::preserves_intent(&text, s)
-                    })
-                    .map(|t| cleanup::rewrite_dictation(&t, &config.screen, &config.preferences))
-                    .unwrap_or_else(|| {
-                        cleanup::dictation(
-                            &text,
-                            config.cleanup_style,
-                            &config.screen,
-                            &config.preferences,
-                        )
-                    })
             } else {
-                cleanup::dictation(
-                    &text,
-                    config.cleanup_style,
-                    &config.screen,
-                    &config.preferences,
-                )
+                clean_dictation(&text, &config, transport.as_ref(), model, instructions, ai)
             };
             if cancel.load(Ordering::Acquire) {
                 emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
@@ -1070,6 +1192,10 @@ fn run_pipeline(
                     text: cleaned,
                     artifact,
                     duration_ms: capture.duration_ms,
+                    raw: heard,
+                    wav: (mode == Mode::Dictate && keeps == DictationAudio::All)
+                        .then_some(capture.wav),
+                    style: cleanup::style_label(config.cleanup_style).to_owned(),
                 },
             );
             emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
@@ -1604,6 +1730,92 @@ mod tests {
                 sources: vec![("https://example.com".into(), "Example".into())],
             })
         }
+    }
+
+    #[test]
+    fn a_failed_dictation_is_reported_with_its_recording_only_where_settings_keep_one() {
+        struct Says(Result<&'static str, ()>);
+        impl Transport for Says {
+            fn transcribe(&self, _: &SttRequest<'_>) -> Result<String, VoiceError> {
+                self.0
+                    .map(str::to_owned)
+                    .map_err(|_| VoiceError::Network("offline".into()))
+            }
+            fn ask(&self, _: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+                panic!()
+            }
+        }
+        let run = |keep, mode, says: Says, seconds: u32| {
+            let (tx, rx) = mpsc::channel();
+            let wake: WakeFn = Arc::new(|| {});
+            let mut config = PipelineConfig::default();
+            config.preferences.dictation_audio = keep;
+            run_pipeline(
+                synthetic_capture(400., seconds * 1000),
+                mode,
+                config,
+                None,
+                Arc::new(says),
+                Arc::new(LiveSpectrum::new()),
+                Arc::new(AtomicBool::new(false)),
+                &tx,
+                &wake,
+            );
+            rx.try_iter().collect::<Vec<_>>()
+        };
+        let lost = |events: &[VoiceEvent]| {
+            events.iter().find_map(|e| match e {
+                VoiceEvent::TakeFailed { message, wav, .. } => Some((
+                    message.clone(),
+                    wav.as_ref().map(|w| mic::decode_wav(w).is_some()),
+                )),
+                _ => None,
+            })
+        };
+        // A provider that is down: the take is reported, then the error the Notch shows.
+        let events = run(DictationAudio::Failed, Mode::Dictate, Says(Err(())), 2);
+        let (message, audio) = lost(&events).unwrap();
+        assert!(message.contains("offline") && audio == Some(true));
+        assert!(events.iter().any(|e| matches!(e, VoiceEvent::Error(_))));
+        let events = run(DictationAudio::Off, Mode::Dictate, Says(Err(())), 2);
+        assert_eq!(lost(&events).unwrap().1, None);
+        // Silence in a take long enough to be meant, never a tap or an Ask.
+        let events = run(DictationAudio::All, Mode::Dictate, Says(Ok("  ")), 2);
+        assert_eq!(
+            lost(&events),
+            Some(("Nothing was heard.".into(), Some(true)))
+        );
+        assert!(lost(&run(DictationAudio::All, Mode::Dictate, Says(Ok("")), 1)).is_none());
+        let ask = Mode::Ask { web_search: false };
+        assert!(lost(&run(DictationAudio::All, ask, Says(Err(())), 2)).is_none());
+        // A finished take carries what was heard, and its recording only under All.
+        let done = |keep| {
+            run(keep, Mode::Dictate, Says(Ok(" um hello world ")), 2)
+                .into_iter()
+                .find_map(|e| match e {
+                    VoiceEvent::Dictated { raw, text, wav, .. } => Some((raw, text, wav.is_some())),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (raw, text, audio) = done(DictationAudio::All);
+        assert!(raw == "um hello world" && !text.is_empty() && audio);
+        assert!(!done(DictationAudio::Failed).2 && !done(DictationAudio::Off).2);
+
+        // Retry reads the same recording again, off the Notch.
+        let take = synthetic_capture(400., 2000);
+        let config = PipelineConfig::default();
+        let stop = AtomicBool::new(false);
+        let (heard, cleaned) =
+            retranscribe_with(&take, &config, &Says(Ok(" hello again ")), &stop).unwrap();
+        assert!(heard == "hello again" && !cleaned.is_empty());
+        assert!(retranscribe_with(&take, &config, &Says(Ok(" ")), &stop)
+            .unwrap_err()
+            .contains("Nothing was heard"));
+        assert!(retranscribe_with(&take, &config, &Says(Err(())), &stop)
+            .unwrap_err()
+            .contains("offline"));
+        assert!(retranscribe(vec![1, 2, 3], &config, &Arc::new(AtomicBool::new(false))).is_err());
     }
 
     #[test]

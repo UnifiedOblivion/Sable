@@ -48,6 +48,7 @@
   import DictationActivity from './DictationActivity.svelte'
   import Memory from './Memory.svelte'
   import AskHistory from './AskHistory.svelte'
+  import DictationHistory from './DictationHistory.svelte'
   const tempo = { Swift:175,Snappy: 215,Brisk:275,Balanced: 340,Gentle:410,Fluid: 505,Relaxed:590 }
   let trial = $state<number | null>(null)
   function useTheme(theme: typeof themes[number]) {
@@ -59,7 +60,7 @@
   const corners: [CornerStyle, string][] = [['Subtle', 'Subtle'], ['Rounded', 'Rounded'], ['Capsule', 'Capsule']]
   const groups = [
     { name: 'Desktop', pages: [0, 1, 2] },
-    { name: 'Search & voice', pages: [3, 4, 11, 12] },
+    { name: 'Search & voice', pages: [3, 4, 13, 11, 12] },
     { name: 'System', pages: [5, 6, 7, 8, 9, 10] },
   ]
   const pages = [
@@ -76,9 +77,15 @@
     { title: 'Notes & Alerts', icon: 'notes', surface: 'all' },
     { title: 'Ask history', icon: 'history', surface: 'all' },
     { title: 'Memory', icon: 'memory', surface: 'all' },
+    { title: 'Dictation history', icon: 'dictation', surface: 'all' },
   ]
   // Every control the filter can find. The id is the id of its row or section.
   const index: Find[] = [
+    [13,'dictations','Dictation history','past dictations transcripts raw cleaned text heard written review copy timestamps dates retry failed'],
+    [13,'keep_dictations','Save dictation history','privacy retain transcripts raw text local'],
+    [13,'dictation_audio','Keep recordings','voice audio on disk failed takes retry every take privacy none'],
+    [13,'dictation_audio_keep','Delete recordings after','retention window week two weeks month forever never automatic'],
+    [13,'dictation_delete','Delete dictations and recordings','clear history remove older than purge storage disk space'],
     [11,'answers','Ask history','assistant conversations previous questions responses replies favorites starred continue'],
     [11,'answer_text_size','Answer text size','reading history font zoom'],
     [11,'answer_excerpts','Show answer excerpts','history list preview privacy'],
@@ -372,7 +379,7 @@
     + ' borders, ' + prefs.focus_icons.toLowerCase() + ' icons.' + (prefs.focus_desktop ? ' Also on the desktop.' : '') : '')
   const iconStyle = $derived(focus ? prefs?.focus_icons : !prefs?.settings_icons ? 'Outline' : prefs.tint_settings_icons ? 'Accent' : 'Color')
   const light=$derived(prefs?.settings_theme==='Light'||(prefs?.settings_theme==='System'&&lightSystem))
-  const showPreview=$derived(prefs?.preview_layout!=='Hidden'&&page!==12&&page!==11&&page!==10&&page!==9&&page!==5 &&
+  const showPreview=$derived(prefs?.preview_layout!=='Hidden'&&page!==13&&page!==12&&page!==11&&page!==10&&page!==9&&page!==5 &&
     (page!==4 || chapter==='Transcript' || prefs?.preview_layout==='Expanded'))
   const time = $derived(snapshot?.writable === false ? snapshot.clock : clockText(minute, prefs?.clock_format))
   const enabled = $derived(dockTools.filter(key => prefs?.dock_suite[key]))
@@ -1141,6 +1148,8 @@
     <article style:--dir={page >= from ? 1 : -1}>
       {#if page===12}
         <Memory {found} cloudAsk={prefs.voice_mode==='Cloud'} hasTools={prefs.connectors.some(c=>c.enabled&&c.access!=='Disabled')}/>
+      {:else if page===13}
+        <DictationHistory {prefs} {found} onchange={change}/>
       {:else if page===11}
         <AskHistory {prefs} {found} onchange={change}/>
       {:else if page===10}

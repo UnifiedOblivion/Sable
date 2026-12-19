@@ -453,6 +453,22 @@ impl Store {
         let _ = fs::remove_dir_all(self.writer.dir(id));
         Ok(true)
     }
+    /// Delete a record by its id whether or not it is one of those in
+    /// memory: Dictation history deletes a take's transcript however old it
+    /// is. False if the store has no folder for it.
+    pub fn forget(&mut self, id: u64) -> io::Result<bool> {
+        if self.delete(id)? {
+            return Ok(true);
+        }
+        let dir = self.writer.dir(id);
+        if !dir.is_dir() {
+            return Ok(false);
+        }
+        self.writer.append(&Line::Del { id })?;
+        self.total = self.total.saturating_sub(1);
+        let _ = fs::remove_dir_all(dir);
+        Ok(true)
+    }
 }
 
 #[cfg(test)]
@@ -691,10 +707,21 @@ mod tests {
             .sum();
         assert!(bytes < 160 * 1024, "{bytes}");
         drop(store);
-        let again = Store::open(&root, save).unwrap();
+        let mut again = Store::open(&root, save).unwrap();
         assert_eq!((again.len(), again.total()), (KEEP, KEEP + 44));
         // The older records are still in the index.
         assert_eq!(lines(&root).len(), KEEP + 44);
+        // A record out of memory and one in it are forgotten alike, once.
+        let (old, new) = (ids[0], *ids.last().unwrap());
+        assert!(again.get(old).is_none() && again.get(new).is_some());
+        assert!(again.forget(old).unwrap() && again.forget(new).unwrap());
+        assert!(!again.forget(old).unwrap() && !again.forget(new).unwrap());
+        assert_eq!((again.len(), again.total()), (KEEP - 1, KEEP + 42));
+        assert!(!again.writer().dir(old).exists() && !again.writer().dir(new).exists());
+        drop(again);
+        let again = Store::open(&root, save).unwrap();
+        assert_eq!((again.len(), again.total()), (KEEP, KEEP + 42));
+        assert!(again.rows().all(|a| a.id != old && a.id != new));
         let _ = fs::remove_dir_all(&root);
     }
     #[test]

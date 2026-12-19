@@ -60,6 +60,26 @@ enum Message {
         #[serde(default)]
         route: String,
     },
+    /// Dictation history asks for its list: the newest `limit` entries
+    /// that match.
+    Dictations {
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        show: dictations::Show,
+        #[serde(default)]
+        limit: usize,
+    },
+    /// Copy, retry, play or delete one entry.
+    Dictation {
+        id: u64,
+        action: String,
+    },
+    /// Delete recordings or whole entries, all or those past an age.
+    DictationPurge {
+        what: dictations::What,
+        older: dictations::Older,
+    },
     Timer {
         id: u64,
         duration: u64,
@@ -309,6 +329,9 @@ impl Message {
             self,
             Memory { .. }
                 | Answer { .. }
+                | Dictations { .. }
+                | Dictation { .. }
+                | DictationPurge { .. }
                 | Notebook { .. }
                 | Timer { .. }
                 | WritingIcons { .. }
@@ -966,6 +989,7 @@ impl App {
                     self.ui.turns.clear();
                     self.ui.reader_generation = self.ui.reader_generation.wrapping_add(1);
                     self.ui.tab = 0;
+                    self.close_dictations();
                     self.memory.forget_draft();
                     let mut s = self.ui.session.take().unwrap();
                     if let Ok(status) = s.child.wait() {
@@ -997,6 +1021,9 @@ impl App {
                     let message = self.answer_action(id, &action, &route);
                     self.ui.send(json!({"reader":{"message":message}}))
                 }
+                Dictations { query, show, limit } => self.list_dictations(query, show, limit),
+                Dictation { id, action } => self.dictation_action(id, &action),
+                DictationPurge { what, older } => self.purge_dictations(what, older),
                 WritingIcons { stems } => {
                     self.ui.writing_icons.clear();
                     for stem in stems.into_iter().take(512) {
@@ -1227,6 +1254,10 @@ impl App {
                     self.ui.tab = tab;
                     self.ui.turns.clear();
                     self.request_answers();
+                    // Dictation history asks for its own list when it opens.
+                    if tab != dictations::PAGE {
+                        self.close_dictations()
+                    }
                     if tab != AGENTS_PAGE {
                         self.agents.draft = None
                     }
@@ -1335,9 +1366,10 @@ pub const DOCK_PAGE: usize = 1;
 pub const VOICE_PAGE: usize = 4;
 /// What the shell may send the page once it is on screen. Anything else
 /// from the shell is dropped here, outside a proof.
-const TO_PAGE: [&str; 13] = [
+const TO_PAGE: [&str; 14] = [
     "memory",
     "reader",
+    "dictations",
     "notebook_saved",
     "update",
     "phrase_result",
@@ -1352,7 +1384,7 @@ const TO_PAGE: [&str; 13] = [
 ];
 pub const AGENTS_PAGE: usize = 7;
 /// Settings pages in stable capture order.
-pub const PAGES: [&str; 13] = [
+pub const PAGES: [&str; 14] = [
     "appearance",
     "dock",
     "notch",
@@ -1366,6 +1398,7 @@ pub const PAGES: [&str; 13] = [
     "notes",
     "answers",
     "memory",
+    "dictations",
 ];
 /// The variable the shell names the window's size in: `1040x820`.
 const WINDOW_SIZE: &str = "SABLE_SETTINGS_SIZE";
@@ -2649,7 +2682,37 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Message>(bad).is_err(), "{bad}")
         }
-        assert_eq!(PAGES.len(), 13);
+        assert_eq!(PAGES.len(), 14);
+        assert_eq!(PAGES[dictations::PAGE], "dictations");
+        // The history's requests reach the shell, and nothing else of that shape does.
+        for (text, ok) in [
+            (
+                json!({"cmd":"dictations","query":"notes","show":"Failed","limit":400}),
+                true,
+            ),
+            (json!({"cmd":"dictations"}), true),
+            (json!({"cmd":"dictation","id":7,"action":"retry"}), true),
+            (
+                json!({"cmd":"dictation_purge","what":"Audio","older":"TwoWeeks"}),
+                true,
+            ),
+            (
+                json!({"cmd":"dictation_purge","what":"Everything","older":"Week"}),
+                false,
+            ),
+            (
+                json!({"cmd":"dictation_purge","what":"All","older":"Year"}),
+                false,
+            ),
+            (
+                json!({"cmd":"dictation","id":7,"action":"retry","path":"C:\\x"}),
+                false,
+            ),
+        ] {
+            let parsed = serde_json::from_value::<Message>(text.clone());
+            assert_eq!(parsed.is_ok(), ok, "{text}");
+            assert!(parsed.is_ok_and(|m| m.forwards()) == ok);
+        }
         assert_eq!(PAGES[memory::PAGE], "memory");
         assert!(TO_PAGE.contains(&"memory"));
         assert!(matches!(

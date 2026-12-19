@@ -341,6 +341,22 @@ choices!(SettingsTheme: Dark, Light, System);
 choices!(InterfaceStyle: Sable, Focus, Dither);
 choices!(SignalMode: Matrix, Still, Classic);
 choices!(SignalColor: Spectrum, Accent, Pearl);
+// Which dictations leave a recording on disk: none, the ones that failed
+// (so they can be tried again), or every one.
+choices!(DictationAudio: Off, Failed, All);
+// How long a recording is kept before Sable deletes it.
+choices!(KeepFor: Week, TwoWeeks, Month, Forever);
+impl KeepFor {
+    /// The age, in days, past which a recording is deleted. None keeps it.
+    pub fn days(self) -> Option<u64> {
+        match self {
+            Self::Week => Some(7),
+            Self::TwoWeeks => Some(14),
+            Self::Month => Some(30),
+            Self::Forever => None,
+        }
+    }
+}
 // How far a voice light moves for the same speech.
 choices!(SignalResponse: Balanced, Calm, Lively);
 impl SignalResponse {
@@ -1425,6 +1441,11 @@ pub struct Preferences {
     pub preview_paths: bool,
     pub preview_pictures: bool,
     pub keep_answers: bool,
+    /// Keep each dictation's text, raw and cleaned, in Dictation history.
+    pub keep_dictations: bool,
+    /// Which dictations keep their recording, and for how long.
+    pub dictation_audio: DictationAudio,
+    pub dictation_audio_keep: KeepFor,
     pub answer_text_size: u8,
     pub answer_excerpts: bool,
     pub search_filters: bool,
@@ -1677,6 +1698,9 @@ impl Default for Preferences {
             preview_paths: true,
             preview_pictures: true,
             keep_answers: true,
+            keep_dictations: true,
+            dictation_audio: DictationAudio::Off,
+            dictation_audio_keep: KeepFor::Week,
             answer_text_size: 14,
             answer_excerpts: true,
             search_filters: true,

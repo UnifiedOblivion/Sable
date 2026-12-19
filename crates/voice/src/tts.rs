@@ -518,6 +518,25 @@ fn level(cue: Cue, palette: CuePalette) -> f32 {
     };
     10f32.powf(db / 20.)
 }
+/// Play a saved dictation back at the voice volume, on the caller's
+/// thread, until it ends or `cancel` is set.
+pub fn play_recording(
+    samples: &[i16],
+    rate: u32,
+    volume: u8,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let gain = (volume as f32 / 100.).powf(1.45) / 32768.;
+    let mut samples: Vec<f32> = samples.iter().map(|s| *s as f32 * gain).collect();
+    // The same rest after the last sample that a sound gets.
+    samples.extend(std::iter::repeat_n(0., rate as usize / 5));
+    let pcm = SynthesizedPcm {
+        sample_rate: rate,
+        wav_bytes: samples.len() * 2,
+        samples,
+    };
+    play_pcm_wasapi(&pcm, &Arc::new(LiveSpectrum::new()), cancel, true)
+}
 pub fn cue(cue: Cue, volume: u8, palette: CuePalette) {
     if volume == 0 || crate::simulated() {
         return;

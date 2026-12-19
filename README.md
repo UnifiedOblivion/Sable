@@ -151,11 +151,16 @@ Use **Connectors** to let Ask consult tools through the Model Context Protocol. 
 | Capture screen · Capture region | `Ctrl+Shift+3` · `Ctrl+Shift+4` |
 | Record region · Record screen | `Ctrl+Shift+5` · `Ctrl+Shift+6` |
 
+**Dictation history** in Settings keeps every dictation with its date, time, length and the app it went to. Each entry shows what was written beside what the speech model heard, with the words cleanup added or removed marked, and a Copy button for each. An entry says whether the text was inserted, left on the clipboard and why, or failed. Search the list, or show only failed dictations or those with a recording.
+
+A failed dictation can be retried when its recording was kept. **Keep recordings** offers None, Failed only or Every take, and starts at None: your voice is not written to disk until you choose otherwise. With Failed only, a recording is deleted once its retry succeeds. With Every take, any dictation can be played back or transcribed again with the current model and writing style. **Delete recordings after** removes them after one week, two weeks or one month, or never. **Delete…** removes recordings alone or whole dictations, all of them or only those older than a week, two weeks or a month. Deleting a dictation also deletes its transcript on the Shelf.
+
 If a shortcut conflicts with another app, check **Settings → Search & Scope → Keyboard shortcuts** for the active binding.
 
 ## Local data and cloud features
 
 - **Activity** keeps a date and daily word total on this PC. Counting starts with v0.2.0. It skips edits, Ask replies and canceled takes. Transcripts and Ask history have separate storage.
+- **Dictation history** keeps the raw and cleaned text of each dictation in the `dictations` folder of Sable's data folder, and can be turned off. Recordings are kept only if you turn **Keep recordings** on, as 16 kHz mono WAV files in the same folder, about 1.9 MB a minute. A retry sends the recording to the speech provider you have configured, as a live dictation does. The first time it opens, the history takes in the transcripts already on the Shelf.
 - **Speech** can use Windows recognition, a downloaded Whisper model or a configured server. Cloud transcription, writing assistance, image questions and speech providers can receive the relevant audio, text or crop and may incur charges. Windows Credential Manager holds provider keys.
 - **Memory** lets you review saved preferences. Sharing memories with cloud Ask is opt-in. **Ask history** can be turned off separately.
 - **Updates** check the latest stable GitHub release at startup and every 12 hours when enabled. Sable checks the asset size, Windows architecture and SHA-256 digest. The download is unsigned. GitHub supplies the digest alongside the file, so it verifies the download against the release but does not authenticate the publisher.

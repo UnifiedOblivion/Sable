@@ -1102,12 +1102,31 @@ impl App {
                         Err(_) => self.notice("Clipboard busy. Couldn’t copy edit."),
                     }
                 }
+                VoiceEvent::TakeFailed {
+                    message,
+                    duration_ms,
+                    wav,
+                } => {
+                    let app = self
+                        .voice_target
+                        .as_ref()
+                        .map_or(String::new(), |w| w.process.clone());
+                    self.keep_failed(message, duration_ms, app, wav)
+                }
                 VoiceEvent::Dictated {
                     text,
                     artifact,
                     words,
-                    ..
+                    duration_ms,
+                    raw,
+                    wav,
+                    style,
                 } => {
+                    let shelf_id = artifact.as_ref().map(|a| a.id);
+                    let app = self
+                        .voice_target
+                        .as_ref()
+                        .map_or(String::new(), |w| w.process.clone());
                     if let (Some(a), Some(store)) = (artifact, &mut self.bar.shelf.store) {
                         store.insert(a);
                         self.shelf_changed();
@@ -1128,6 +1147,19 @@ impl App {
                         if words > 0 {
                             self.activity.record(words);
                             self.ui.dirty = true;
+                        }
+                        // An edited selection has no raw text and is not a dictation.
+                        if !raw.is_empty() {
+                            self.keep_dictated(
+                                raw,
+                                &text,
+                                style,
+                                duration_ms,
+                                Some(outcome),
+                                app,
+                                shelf_id,
+                                wav,
+                            );
                         }
                     } else {
                         self.notice("Copied");
