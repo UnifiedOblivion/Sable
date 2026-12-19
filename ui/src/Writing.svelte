@@ -11,7 +11,7 @@
   /** The shell keeps at most this many assignments, and this many apps held to the main style. */
   const LIMIT=256
   const styles: {value:Style;label:string;icon:string;hint:string;example:string}[]=[
-    {value:'Clean',label:'Default',icon:'wave',hint:'Tidy pauses and repeats while keeping your phrasing.',example:'Let’s check the ElevenLabs update before Friday.'},
+    {value:'Clean',label:'Default',icon:'wave',hint:'Remove filler, false starts and repeated points while keeping your phrasing.',example:'Let’s check the ElevenLabs update before Friday.'},
     {value:'Code',label:'Coding',icon:'code',hint:'Keep paths, identifiers and symbols intact.',example:'Run npm test before changing src/lib.rs.'},
     {value:'Email',label:'Email',icon:'mail',hint:'Break greetings, body and sign-offs into paragraphs.',example:'Hi Jo,\n\nCould you review the update by Friday?'},
     {value:'Casual',label:'Casual',icon:'chat',hint:'Keep contractions and skip the last period in short chats.',example:'Looks good, let’s check on Friday'},
@@ -207,13 +207,21 @@
     {/each}
   </div>
   <div class="example">
-    <div class="heading"><Optic name="quill" size={20}/>Example<span>{assisted&&selected.value!=='Raw'&&(selected.value!=='Clean'||saved)?(prefs.voice_mode==='Cloud'?'Cloud cleanup':'Local model'):selected.value==='Raw'?'As transcribed':'On-device cleanup'}</span></div>
+    <div class="heading"><Optic name="quill" size={20}/>Example<span>{assisted&&selected.value!=='Raw'&&(selected.value!=='Clean'||saved||(prefs.voice_polish&&prefs.voice_mode==='Cloud')||prefs.voice_mode!=='Cloud')?(prefs.voice_mode==='Cloud'?'Cloud cleanup':'Local model'):selected.value==='Raw'?'As transcribed':'On-device cleanup'}</span></div>
     {#key selected.value}
       <div class="copy" class:animate={!prefs.reduced_motion} class:mono={selected.value==='Code'}>{selected.example}</div>
     {/key}
     <small>{selected.hint}</small>
     {#if fallback}<small>Windows Offline is handling transcription.</small>{/if}
   </div>
+  {#if selected.value==='Clean'}
+    <div class="row" id="s-voice_polish" class:found={found==='voice_polish'} class:off={prefs.voice_mode!=='Cloud'} inert={prefs.voice_mode!=='Cloud'}>
+      <div>Polish with the cleanup model<small>{prefs.voice_mode!=='Cloud'?'Cloud mode only. A local language model already cleans Default on this PC.'
+        :prefs.voice_polish?'Takes out false starts, restarted sentences and points made twice, and keeps every fact. Short replies stay on this PC. Usage charges apply.'
+        :'Default uses on-device cleanup only: filler sounds and doubled words.'}</small></div>
+      <Switch label="Polish with the cleanup model" checked={prefs.voice_polish} onchange={v=>onchange({voice_polish:v})}/>
+    </div>
+  {/if}
   {#if selected.value!=='Raw'}
     <details class="tuning" id="s-style_instructions" class:found={found==='style_instructions'} bind:open={unfolded}>
       <summary>Instructions for {selected.label}<span>{saved?'Customized':'Optional'}</span><Icon name="down" size={15}/></summary>

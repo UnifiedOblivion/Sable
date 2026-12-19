@@ -811,8 +811,26 @@ fn cleanup_plan(config: &PipelineConfig) -> (&str, &str, bool) {
     let instructions = config.preferences.instructions(config.cleanup_style);
     let ai = (config.preferences.voice_mode == VoiceMode::Cloud || config.local_ai)
         && (cleanup::needs_llm_cleanup(config.cleanup_style) || !instructions.is_empty())
-        || (config.local_ai && config.cleanup_style == CleanupStyle::Clean);
+        || (config.local_ai && config.cleanup_style == CleanupStyle::Clean)
+        || polishes(config);
     (model, instructions, ai)
+}
+
+/// A Default take too short to hold a false start or a repeated point: the
+/// local rules clean it and it lands at once.
+fn too_short(text: &str, config: &PipelineConfig, instructions: &str) -> bool {
+    config.cleanup_style == CleanupStyle::Clean
+        && !config.local_ai
+        && instructions.is_empty()
+        && !cleanup::polishable(text)
+}
+
+/// Whether the Default style's text goes to the cloud model to have false
+/// starts and repeated points taken out.
+fn polishes(config: &PipelineConfig) -> bool {
+    config.cleanup_style == CleanupStyle::Clean
+        && config.preferences.voice_polish
+        && config.preferences.voice_mode == VoiceMode::Cloud
 }
 
 /// A dictation's text as it is written: by the model where the style asks
@@ -836,6 +854,36 @@ fn clean_dictation(
     };
     if config.cleanup_style == CleanupStyle::Raw {
         cleanup::apply_local(text, CleanupStyle::Raw)
+    } else if ai && config.cleanup_style == CleanupStyle::Clean && !config.local_ai {
+        // The Default style: the local rules lay the take out, the model
+        // takes out what was never meant to be written, and the result is
+        // used only if everything that was said is still in it.
+        if too_short(text, config, instructions) {
+            return local();
+        }
+        let laid = cleanup::laid_out(text, config.cleanup_style, &config.screen);
+        transport
+            .cleanup(&CleanupRequest {
+                instructions,
+                screen: &config.screen,
+                model,
+                raw: &laid,
+                style: config.cleanup_style,
+            })
+            .ok()
+            .filter(|s| {
+                !s.trim().is_empty()
+                    && cleanup::numbers_kept(&laid, s)
+                    && cleanup::keeps_what_was_said(&laid, s)
+            })
+            .map(|t| {
+                cleanup::rewrite_dictation(
+                    &cleanup::keep_opening(&laid, &t),
+                    &config.screen,
+                    &config.preferences,
+                )
+            })
+            .unwrap_or_else(local)
     } else if ai {
         transport
             .cleanup(&CleanupRequest {
@@ -1028,6 +1076,7 @@ fn run_pipeline(
     match mode {
         Mode::Dictate | Mode::Edit | Mode::EditClipboard(_) => {
             let (model, instructions, ai) = cleanup_plan(&config);
+            let ai = ai && !too_short(&text, &config, instructions);
             if config.live_preview && (ai || mode.editing()) {
                 emit(
                     tx,
@@ -1047,7 +1096,10 @@ fn run_pipeline(
                 );
             }
             let cleaned = if mode.editing() {
-                let body = crate::http::build_edit_payload(model, &text, &config.screen.selection);
+                // "Polish this" stands for the full polish a dictation gets.
+                let instruction = cleanup::polish_request(&text).unwrap_or(&text);
+                let body =
+                    crate::http::build_edit_payload(model, instruction, &config.screen.selection);
                 match transport
                     .complete(body, &mut |_| {})
                     .ok()
@@ -1730,6 +1782,54 @@ mod tests {
                 sources: vec![("https://example.com".into(), "Example".into())],
             })
         }
+    }
+
+    #[test]
+    fn default_polishes_long_takes_and_falls_back_when_the_model_drops_a_point() {
+        struct Polisher(&'static str, Arc<Mutex<Vec<String>>>);
+        impl Transport for Polisher {
+            fn transcribe(&self, _: &SttRequest<'_>) -> Result<String, VoiceError> {
+                panic!()
+            }
+            fn ask(&self, _: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+                panic!()
+            }
+            fn cleanup(&self, r: &CleanupRequest<'_>) -> Result<String, VoiceError> {
+                self.1.lock().unwrap().push(r.raw.to_owned());
+                Ok(self.0.to_owned())
+            }
+        }
+        let said = "so I think we should, I think we should probably move the review to Friday because um the build is not ready";
+        let clean = "I think we should probably move the review to Friday because the build is not ready.";
+        let run = |text: &str, reply: &'static str, change: &dyn Fn(&mut PipelineConfig)| {
+            let mut config = PipelineConfig::default();
+            config.preferences.voice_mode = VoiceMode::Cloud;
+            change(&mut config);
+            let sent = Arc::new(Mutex::new(vec![]));
+            let transport = Polisher(reply, sent.clone());
+            let (model, instructions, ai) = cleanup_plan(&config);
+            let out = clean_dictation(text, &config, &transport, model, instructions, ai);
+            let calls = sent.lock().unwrap().len();
+            (out, calls)
+        };
+        // The model's text is used when everything said is still in it.
+        assert_eq!(run(said, clean, &|_| {}), (clean.to_owned(), 1));
+        // A reply that lost the reason is refused: the local text stands.
+        let (out, calls) = run(said, "Move the review to Friday.", &|_| {});
+        assert_eq!(calls, 1);
+        assert!(out.contains("the build is not ready") && out.contains("I think we should"));
+        // A short reply never leaves the PC, and neither does any take with
+        // the switch off or in Local mode without a language model.
+        assert_eq!(run("sounds good thanks", "x", &|_| {}).1, 0);
+        assert_eq!(run(said, clean, &|c| c.preferences.voice_polish = false).1, 0);
+        assert_eq!(run(said, clean, &|c| c.preferences.voice_mode = VoiceMode::Local).1, 0);
+        // A take that carries on a sentence keeps its small first letter.
+        let (out, _) = run(
+            "we should probably move the review to Friday because the build is not ready yet",
+            "We should probably move the review to Friday because the build is not ready yet.",
+            &|c| c.screen.before_caret = "I think that ".into(),
+        );
+        assert!(out.starts_with("we should"), "{out}");
     }
 
     #[test]

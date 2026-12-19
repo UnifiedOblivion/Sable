@@ -137,7 +137,7 @@ export type Prefs = {
   router_voice: string; router_speech_model: string; voice_cleanup_model: string
   dictionary: Phrase[]; snippets: Phrase[]; built_in_words: Phrase[]
   review_edits: boolean
-  automatic_styles:boolean;circle_while_dictating:boolean;desktop_actions:boolean
+  automatic_styles:boolean;voice_polish:boolean;circle_while_dictating:boolean;desktop_actions:boolean
   indicator_intensity:number;default_style_apps:string[];style_instructions:Record<string,string>
   app_writing_styles: {app:string;style:Prefs['voice_cleanup_style']}[]
   connector_write_safety: 'ConfirmInNotch' | 'ReadOnlyOnly'

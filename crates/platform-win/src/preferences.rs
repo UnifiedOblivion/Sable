@@ -1538,6 +1538,9 @@ pub struct Preferences {
     pub voice_insert_mode: InsertBehavior,
     /// Dictation transcript cleanup preset (Raw, Clean, Concise, Email, Code).
     pub voice_cleanup_style: CleanupStyle,
+    /// In Cloud mode, send a Default dictation to the cleanup model to have
+    /// false starts, restarts and repeated points taken out.
+    pub voice_polish: bool,
     /// Show the native live dictation preview card directly beneath the Active Notch.
     pub voice_live_preview: bool,
     #[serde(default)]
@@ -1785,6 +1788,7 @@ impl Default for Preferences {
             voice_speak_replies: true,
             voice_insert_mode: InsertBehavior::Paste,
             voice_cleanup_style: CleanupStyle::Clean,
+            voice_polish: true,
             voice_live_preview: true,
             voice_mode: VoiceMode::Cloud,
             local_stt_engine: LocalSttEngine::Whisper,

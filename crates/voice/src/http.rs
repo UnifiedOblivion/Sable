@@ -780,7 +780,8 @@ impl Transport for WinHttpTransport {
     }
 
     fn cleanup(&self, req: &CleanupRequest<'_>) -> Result<String, VoiceError> {
-        if !cleanup::needs_llm_cleanup(req.style) && req.instructions.is_empty() {
+        // The pipeline decides which takes a model cleans. Raw never is.
+        if req.style == CleanupStyle::Raw {
             return Ok(cleanup::apply_local(req.raw, req.style));
         }
         let Some(key) = secrets::read_key() else {

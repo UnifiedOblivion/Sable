@@ -269,6 +269,7 @@
     [4, 'voice_key', 'OpenRouter API key', 'credential manager vellum import key secret voice'],
     [4, 'voice_models', 'Speech-to-text and assistant models', 'stt transcribe microsoft mai cohere whisper scribe deepseek gemini gpt vision voice'],
     [4, 'voice_live_preview', 'Live transcript', 'notch card streaming interim caret preview'],
+    [4, 'voice_polish', 'Polish with the cleanup model', 'filler false starts restart repeat redundancy stutter default dictation cleanup rephrase'],
     [4, 'voice_cleanup_style', 'Writing style', 'raw clean default dictation concise email code coding tidy formal notes casual writing profiles per app'],
     [4, 'review_edits', 'Review voice edits', 'polish selected text selection rewrite preview apply copy edit clipboard compare original'],
     [4, 'voice_web_access', 'Web search and research in Ask', 'globe search online internet look up browse deep research report sources citations automatic voice assistant'],
@@ -330,7 +331,7 @@
   const chapters=['Models','Transcript','Writing','Dictionary','Editing','Context','Audio','Shortcuts']
   const chapterFor = (id:string) => {
     if(['voice_live_preview','transcript_lines','dictation_gesture','waveform_gain','smooth_pauses','deepgram_terms'].includes(id))return 'Transcript'
-    if(['voice_cleanup_style','app_styles','automatic_styles','style_instructions'].includes(id))return 'Writing'
+    if(['voice_cleanup_style','voice_polish','app_styles','automatic_styles','style_instructions'].includes(id))return 'Writing'
     if(id==='phrases')return 'Dictionary'
     if(['review_edits','voice_insert_mode','follow_focus'].includes(id))return 'Editing'
     if(['circle','circle_while_dictating','screen_context'].includes(id))return 'Context'
