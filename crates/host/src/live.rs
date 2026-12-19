@@ -110,7 +110,7 @@ impl App {
         if drained || any_dock_changed || wait || self.visible {
             self.search.dirty = true;
         }
-        if !self.visible && (drained || any_dock_changed || wait) {
+        if !self.visible {
             self.trim_at = Some(now() + 3.)
         }
     }
@@ -163,9 +163,6 @@ impl App {
     pub fn finish_settings(&mut self) {
         if let Some(task) = self.settings.take() {
             if let Ok((s, n)) = task.join() {
-                if s == self.bar.states && n == self.bar.network {
-                    return;
-                }
                 self.bar.states = s;
                 self.bar.network = n;
                 let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));

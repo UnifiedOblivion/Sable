@@ -2218,14 +2218,11 @@ impl App {
                     && self.bar.argument.is_none()
                     && !self.bar.select_all
                 {
-                    let before = self.bar.caret_alpha();
                     self.bar.blink += (t - last) as f32;
                     if self.bar.blink > 1.5 {
                         self.bar.blink = 0.5 + (self.bar.blink - 0.5) % 1.
                     }
-                    if self.bar.caret_alpha() != before {
-                        self.search.dirty = true;
-                    }
+                    self.search.dirty |= self.bar.blink >= 0.5;
                 }
                 self.side_tick(t);
                 self.tick(((t - last) as f32).min(0.05))?;
