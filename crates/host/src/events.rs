@@ -1992,6 +1992,7 @@ impl App {
                 if now() >= next_clock {
                     next_clock = now() + native::next_minute();
                     self.scheduled_updates();
+                    self.scheduled_dictations();
                     self.clock = native::time_formatted(self.bar.prefs.clock_format);
                     let date = native::short_date();
                     for screen in &mut self.screens {

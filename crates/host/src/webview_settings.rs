@@ -912,6 +912,7 @@ impl App {
             || old.snippets != p.snippets
             || old.built_in_words != p.built_in_words;
         let safety_changed = old.connector_write_safety != p.connector_write_safety;
+        let window_changed = old.dictation_audio_keep != p.dictation_audio_keep;
         let reference_changed = self.voice_engine.has_reference()
             && (old.voice_mode != p.voice_mode
                 || old.voice_vision_model != p.voice_vision_model
@@ -920,6 +921,10 @@ impl App {
         self.bar.prefs = p;
         if enable_updates {
             self.automatic_updates();
+        }
+        if window_changed {
+            // A shorter time to keep recordings applies from now.
+            self.expire_dictations()
         }
         if reference_changed
             || privacy && self.voice_engine.mode() == Some(voice::pipeline::Mode::Edit)

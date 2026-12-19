@@ -60,7 +60,8 @@ pub enum Ready {
     },
     /// A recording finished playing, or could not be played.
     Played {
-        id: u64,
+        /// The switch that stops it, which tells one playback from the next.
+        stop: Arc<std::sync::atomic::AtomicBool>,
         failed: Option<String>,
     },
     /// A capture is in the store. `copy` is its picture and PNG where it
@@ -616,7 +617,7 @@ impl App {
                 Ready::TakesChanged(message) => self.dictations_changed(&message),
                 Ready::TakesRemoved(removed, what) => self.dictations_removed(removed, what),
                 Ready::Retried { id, result } => self.dictation_retried(id, result),
-                Ready::Played { id, failed } => self.dictation_played(id, failed),
+                Ready::Played { stop, failed } => self.dictation_played(stop, failed),
                 Ready::Cell { id, image } => {
                     if let Some(image) = image {
                         let shelf = &mut self.bar.shelf;

@@ -1700,7 +1700,9 @@ impl Default for Preferences {
             keep_answers: true,
             keep_dictations: true,
             dictation_audio: DictationAudio::Off,
-            dictation_audio_keep: KeepFor::Week,
+            // Never, until a time is chosen: a settings file an older Sable
+            // rewrote without this key must not delete recordings at start.
+            dictation_audio_keep: KeepFor::Forever,
             answer_text_size: 14,
             answer_excerpts: true,
             search_filters: true,

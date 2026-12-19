@@ -18,6 +18,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
+    time::Instant,
 };
 
 pub const PAGE: usize = 13;
@@ -25,6 +26,11 @@ const INDEX: &str = "index.jsonl";
 const AUDIO: &str = "audio.wav";
 /// Entries the page is sent at first, and with each "Show older".
 pub const ROWS: usize = 200;
+/// Added to the note of a take that reached its app and was then
+/// transcribed again.
+const AGAIN: &str = "Transcribed again: this text is newer than what the app received.";
+/// The most entries one page lists.
+const MOST: usize = 20 * ROWS;
 const DAY: u64 = 86_400_000;
 /// The largest recording read back for a retry or playback: an hour.
 const LONGEST: u64 = 44 + 3600 * 16_000 * 2;
@@ -155,10 +161,13 @@ fn next_id() -> u64 {
 fn audio_file(root: &Path, id: u64) -> PathBuf {
     root.join(id.to_string()).join(AUDIO)
 }
+fn writing() -> std::sync::MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// Add a line to the index. The caller holds `WRITING`.
 fn append(root: &Path, line: &Line) -> io::Result<()> {
     let mut text = serde_json::to_string(line)?;
     text.push('\n');
-    let _held = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(root)?;
     // One write of one whole line, at the end of the file.
     fs::OpenOptions::new()
@@ -215,24 +224,44 @@ fn rewrite(root: &Path, takes: &[Take], other: &[&str]) -> io::Result<()> {
 }
 
 /// Keep a take. Its recording is written first, so an entry never claims
-/// one that is not there.
+/// one that is not there, and a recording whose entry cannot be written
+/// does not stay behind.
 pub fn add(root: &Path, mut take: Take, wav: Option<&[u8]>) -> io::Result<Take> {
+    let _held = writing();
     take.id = next_id();
     take.audio = 0;
+    let folder = root.join(take.id.to_string());
     if let Some(wav) = wav.filter(|w| w.len() > 44) {
-        let file = audio_file(root, take.id);
-        fs::create_dir_all(file.parent().unwrap())?;
-        if fs::write(&file, wav).is_ok() {
+        fs::create_dir_all(&folder)?;
+        if fs::write(folder.join(AUDIO), wav).is_ok() {
             take.audio = wav.len() as u64
         } else {
-            let _ = fs::remove_dir_all(file.parent().unwrap());
+            let _ = fs::remove_dir_all(&folder);
         }
     }
-    append(root, &Line::Add { t: take.clone() })?;
+    if let Err(e) = append(root, &Line::Add { t: take.clone() }) {
+        if take.audio > 0 {
+            let _ = fs::remove_dir_all(&folder);
+        }
+        return Err(e);
+    }
     Ok(take)
 }
+#[cfg(test)]
 pub fn edit(root: &Path, take: &Take) -> io::Result<()> {
+    let _held = writing();
     append(root, &Line::Edit { t: take.clone() })
+}
+/// Change one entry as the index holds it now, not as a page last saw it:
+/// a delete that ran meanwhile is not undone. False when the entry is gone.
+pub fn amend(root: &Path, id: u64, change: impl FnOnce(&Path, &mut Take)) -> io::Result<bool> {
+    let _held = writing();
+    let Some(mut take) = replay(&read(root)?).0.into_iter().find(|t| t.id == id) else {
+        return Ok(false);
+    };
+    change(root, &mut take);
+    append(root, &Line::Edit { t: take })?;
+    Ok(true)
 }
 /// A take's recording, when it is the size its entry says and no longer
 /// than Sable records.
@@ -245,11 +274,17 @@ pub fn recording(root: &Path, take: &Take) -> Option<Vec<u8>> {
         .ok()
         .filter(|wav| wav.len() as u64 == take.audio)
 }
-fn drop_recording(root: &Path, take: &mut Take) -> u64 {
-    let bytes = std::mem::take(&mut take.audio);
+/// Delete a take's recording. None when the file would not go, held open
+/// by another program: the entry then still says it has one, so a later
+/// delete tries again.
+fn drop_recording(root: &Path, take: &mut Take) -> Option<u64> {
     // The folder holds nothing but the recording.
-    let _ = fs::remove_dir_all(root.join(take.id.to_string()));
-    bytes
+    let folder = root.join(take.id.to_string());
+    let _ = fs::remove_dir_all(&folder);
+    if folder.join(AUDIO).exists() {
+        return None;
+    }
+    Some(std::mem::take(&mut take.audio))
 }
 
 /// Delete entries, or only their recordings: one by id, or all those made
@@ -260,15 +295,25 @@ pub fn remove(
     before: Option<u64>,
     only: Option<u64>,
 ) -> io::Result<Removed> {
-    let _held = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let _held = writing();
     let text = read(root)?;
     let (mut takes, other) = replay(&text);
     let hit = |t: &Take| only.is_none_or(|id| t.id == id) && before.is_none_or(|at| t.at < at);
     let mut out = Removed::default();
+    // Entries whose recording would not go stay, with it, to be tried again.
+    let mut stuck = vec![];
     for t in takes.iter_mut().filter(|t| hit(t)) {
         if t.audio > 0 {
-            out.recordings += 1;
-            out.bytes += drop_recording(root, t)
+            match drop_recording(root, t) {
+                Some(bytes) => {
+                    out.recordings += 1;
+                    out.bytes += bytes
+                }
+                None => {
+                    stuck.push(t.id);
+                    continue;
+                }
+            }
         }
         if what == What::All {
             out.entries += 1;
@@ -276,7 +321,7 @@ pub fn remove(
         }
     }
     if what == What::All {
-        takes.retain(|t| !hit(t))
+        takes.retain(|t| !hit(t) || stuck.contains(&t.id))
     }
     if out.entries + out.recordings > 0 {
         rewrite(root, &takes, &other)?
@@ -294,6 +339,38 @@ pub fn expire(root: &Path, keep: preferences::KeepFor, now: u64) -> io::Result<R
         return Ok(Removed::default());
     }
     remove(root, What::Audio, Some(before), None)
+}
+/// Make the index and the folder agree again after a crash or a full disk:
+/// an entry whose recording is gone stops claiming one, and a recording no
+/// entry owns is deleted, so nothing spoken stays where no delete reaches.
+pub fn reconcile(root: &Path) -> io::Result<()> {
+    let _held = writing();
+    let text = read(root)?;
+    let (mut takes, other) = replay(&text);
+    let mut changed = false;
+    for t in takes.iter_mut().filter(|t| t.audio > 0) {
+        if !audio_file(root, t.id).is_file() {
+            t.audio = 0;
+            changed = true
+        }
+    }
+    // A line this Sable cannot read may own a folder: then none is touched.
+    if other.is_empty() {
+        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+            let owned = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u64>().ok())
+                .map(|id| takes.iter().any(|t| t.id == id && t.audio > 0));
+            if owned == Some(false) && entry.path().join(AUDIO).is_file() {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    if changed {
+        rewrite(root, &takes, &other)?
+    }
+    Ok(())
 }
 
 /// What each choice in the Delete sheet would take, and what is kept now.
@@ -342,7 +419,8 @@ pub fn list(takes: &[Take], query: &str, show: Show, limit: usize, now: u64) -> 
         "total": takes.len(),
         "failed": failed,
         "matching": matching,
-        "more": matching > rows.len(),
+        // Past the most a page lists, older entries are found by searching.
+        "more": matching > rows.len() && rows.len() < MOST,
         "counts": counts(takes, now),
     });
     (rows, page)
@@ -362,6 +440,8 @@ pub struct Dictations {
     retrying: Option<u64>,
     /// The entry playing, and the switch that stops it.
     playing: Option<(u64, Arc<AtomicBool>)>,
+    /// When recordings past their time were last looked for.
+    expired: Option<Instant>,
 }
 
 /// A Shelf transcript from before the history began, as an entry of it.
@@ -401,7 +481,7 @@ impl App {
             return;
         }
         self.dictations.root = Some(dir.to_owned());
-        let (root, keep) = (dir.to_owned(), self.bar.prefs.dictation_audio_keep);
+        let root = dir.to_owned();
         // The first time, the history starts with the transcripts the Shelf
         // already holds, so it is not empty for someone who has dictated.
         let earlier: Vec<(artifacts::Artifact, PathBuf)> = match &self.bar.shelf.store {
@@ -433,8 +513,37 @@ impl App {
                     .unwrap_or_else(|| a.text.to_string());
                 let _ = add(&root, earlier_take(&a, text), None);
             }
-            let _ = expire(&root, keep, artifacts::now_ms());
+            let _ = reconcile(&root);
         });
+        self.expire_dictations()
+    }
+    /// Let go of recordings past the time Settings keeps them. It runs at
+    /// start, each hour, when the setting changes and after each take, so a
+    /// PC that stays on for weeks does not keep them longer than was asked.
+    pub fn expire_dictations(&mut self) {
+        let Some(root) = self.dictations.root.clone() else {
+            return;
+        };
+        self.dictations.expired = Some(Instant::now());
+        let keep = self.bar.prefs.dictation_audio_keep;
+        if !self.bar.writable || keep.days().is_none() {
+            return;
+        }
+        self.bar.shelf.spawn(move |tx| {
+            if expire(&root, keep, artifacts::now_ms()).is_ok_and(|gone| gone.recordings > 0) {
+                let _ = tx.send(shelf::Ready::TakesChanged(String::new()));
+            }
+        });
+    }
+    /// Called each minute: an hour after the last pass, another is due.
+    pub fn scheduled_dictations(&mut self) {
+        if self
+            .dictations
+            .expired
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(3600))
+        {
+            self.expire_dictations()
+        }
     }
     fn engine_label(&self) -> String {
         let p = &self.bar.prefs;
@@ -450,16 +559,23 @@ impl App {
         let Some(root) = self.dictations.root.clone() else {
             return;
         };
+        // Recordings age out whether or not this take is kept.
+        self.expire_dictations();
         if !self.bar.writable || !self.bar.prefs.keep_dictations {
             return;
         }
+        // The setting as it is now decides, not as it was when the key was
+        // pressed: a recording switched off during a long take is not kept.
+        use preferences::DictationAudio as Audio;
+        let wav = wav.filter(|_| match self.bar.prefs.dictation_audio {
+            Audio::Off => false,
+            Audio::Failed => take.status == Status::Failed,
+            Audio::All => true,
+        });
         take.at = artifacts::now_ms().saturating_sub(take.dur_ms as u64);
         take.engine = self.engine_label();
-        let keep = self.bar.prefs.dictation_audio_keep;
         self.bar.shelf.spawn(move |tx| {
-            let saved = add(&root, take, wav.as_deref()).is_ok();
-            let _ = expire(&root, keep, artifacts::now_ms());
-            if saved {
+            if add(&root, take, wav.as_deref()).is_ok() {
                 let _ = tx.send(shelf::Ready::TakesChanged(String::new()));
             }
         });
@@ -546,7 +662,7 @@ impl App {
         let d = &mut self.dictations;
         d.query = query.chars().take(128).collect();
         d.show = show;
-        d.limit = limit.clamp(ROWS, 20 * ROWS);
+        d.limit = limit.clamp(ROWS, MOST);
         self.request_dictations()
     }
     /// Read the history again for the open page.
@@ -704,6 +820,10 @@ impl App {
                         .and_then(|wav| voice::mic::decode_wav(&wav))
                         .ok_or_else(|| "This recording can no longer be read.".to_owned())
                         .and_then(|samples| {
+                            // Stopped while the file was read: say nothing.
+                            if stop.load(Ordering::Acquire) {
+                                return Ok(());
+                            }
                             voice::tts::play_recording(
                                 &samples,
                                 voice::mic::TARGET_RATE,
@@ -712,7 +832,7 @@ impl App {
                             )
                         });
                     let _ = tx.send(shelf::Ready::Played {
-                        id,
+                        stop,
                         failed: played.err(),
                     });
                 });
@@ -782,28 +902,32 @@ impl App {
             Ok((raw, text)) => {
                 let keep_audio = self.bar.prefs.dictation_audio == preferences::DictationAudio::All;
                 self.bar.shelf.spawn(move |tx| {
-                    // The entry is read from disk: the page may have moved on.
-                    let saved = load(&root).ok().and_then(|takes| {
-                        let mut take = takes.into_iter().find(|t| t.id == id)?;
-                        // Only a failed take is recovered: one that reached
-                        // its app keeps saying so after a second pass.
+                    // The entry is changed as the index holds it now: the
+                    // page may have moved on, and a delete may have run.
+                    let saved = amend(&root, id, |root, take| {
                         if take.status == Status::Failed {
                             take.status = Status::Recovered;
                             take.note.clear();
+                        } else if !take.note.contains(AGAIN) {
+                            // It reached its app once, and still says so:
+                            // the note tells that this text is the newer.
+                            if !take.note.is_empty() {
+                                take.note.push(' ')
+                            }
+                            take.note.push_str(AGAIN)
                         }
                         take.words = words(&text);
                         take.raw = raw;
                         take.text = text.trim().to_owned();
                         if !keep_audio {
-                            drop_recording(&root, &mut take);
+                            drop_recording(root, take);
                         }
-                        edit(&root, &take).ok()
                     });
                     let _ = tx.send(shelf::Ready::TakesChanged(
-                        if saved.is_some() {
-                            "Transcribed. The text is ready to copy."
-                        } else {
-                            "Couldn’t save the retried text."
+                        match saved {
+                            Ok(true) => "Transcribed. The text is ready to copy.",
+                            Ok(false) => "That entry was deleted before the text came back.",
+                            Err(_) => "Couldn’t save the retried text.",
                         }
                         .into(),
                     ));
@@ -811,10 +935,18 @@ impl App {
             }
         }
     }
-    pub fn dictation_played(&mut self, id: u64, failed: Option<String>) {
-        if self.dictations.playing.as_ref().is_some_and(|p| p.0 == id) {
-            self.dictations.playing = None
+    /// A playback ended. Only the one still playing changes what the page
+    /// shows: one stopped earlier, ending late, leaves a newer one alone.
+    pub fn dictation_played(&mut self, stop: Arc<AtomicBool>, failed: Option<String>) {
+        if !self
+            .dictations
+            .playing
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(&p.1, &stop))
+        {
+            return;
         }
+        self.dictations.playing = None;
         self.say_dictations(failed.as_deref().unwrap_or(""))
     }
 }
@@ -978,6 +1110,70 @@ mod tests {
             remove(&root, What::All, None, None).unwrap(),
             Removed::default()
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_index_and_the_folder_agree_again_after_a_fault() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = folder("fault");
+        let now = artifacts::now_ms();
+        let sound = wav(1);
+        let bytes = sound.len() as u64;
+        let kept = add(&root, take(now - 3000, Status::Failed, ""), Some(&sound)).unwrap();
+        let lost = add(
+            &root,
+            take(now - 2000, Status::Inserted, "Its file is gone."),
+            Some(&sound),
+        )
+        .unwrap();
+        // A recording whose entry was never written, a folder that is not a
+        // recording, and an entry whose recording went missing.
+        let orphan = root.join("12345");
+        fs::create_dir_all(&orphan).unwrap();
+        fs::write(orphan.join(AUDIO), &sound).unwrap();
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::remove_dir_all(root.join(lost.id.to_string())).unwrap();
+        reconcile(&root).unwrap();
+        assert!(!orphan.exists() && root.join("notes").exists());
+        assert_eq!(
+            load(&root)
+                .unwrap()
+                .iter()
+                .map(|t| t.audio)
+                .collect::<Vec<_>>(),
+            [bytes, 0]
+        );
+
+        // A retry's text lands on the entry as it is now: the recording
+        // deleted while it ran does not come back, and a deleted entry stays so.
+        remove(&root, What::Audio, None, Some(kept.id)).unwrap();
+        assert!(amend(&root, kept.id, |_, t| t.text = "Recovered.".into()).unwrap());
+        let takes = load(&root).unwrap();
+        assert_eq!((takes[0].text.as_str(), takes[0].audio), ("Recovered.", 0));
+        assert!(!amend(&root, 99, |_, _| ()).unwrap());
+
+        // A recording another program holds open stays, with its entry, and
+        // is not counted as deleted. It goes once it is let go.
+        let held = add(&root, take(now, Status::Inserted, "Held."), Some(&sound)).unwrap();
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(audio_file(&root, held.id))
+            .unwrap();
+        let removed = remove(&root, What::All, None, None).unwrap();
+        assert_eq!((removed.entries, removed.recordings), (2, 0));
+        assert_eq!(
+            load(&root)
+                .unwrap()
+                .iter()
+                .map(|t| (t.id, t.audio))
+                .collect::<Vec<_>>(),
+            [(held.id, bytes)]
+        );
+        drop(file);
+        let removed = remove(&root, What::All, None, None).unwrap();
+        assert_eq!((removed.entries, removed.recordings), (1, 1));
         fs::remove_dir_all(root).unwrap();
     }
 

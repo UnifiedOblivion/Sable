@@ -22,6 +22,7 @@
   let purging=$state(false), what=$state<'Audio'|'All'>('Audio'), older=$state<Older>('All')
   let timer:ReturnType<typeof setTimeout>, typing:ReturnType<typeof setTimeout>
   let sheet:HTMLElement, settle:ReturnType<typeof setTimeout>
+  let opener:HTMLButtonElement, asker:HTMLElement|undefined
   // The sheet opens at the foot of the page, often below the window's edge:
   // once it has its height the page follows, so Delete is never out of sight.
   function toggleSheet(){
@@ -120,8 +121,8 @@
     if(e.defaultPrevented)return
     if(e.key==='Escape'&&(pending||purging||query)){
       e.preventDefault()
-      if(pending)pending=undefined
-      else if(purging)purging=false
+      if(pending)answer()
+      else if(purging)closeSheet()
       else{query='';search()}
       return
     }
@@ -134,6 +135,9 @@
   // What the Delete sheet would take, in words.
   const due=$derived(counts?.[older])
   const nothing=$derived(!due||(what==='Audio'?!due.recordings:!due.entries))
+  // No recordings are kept and none are here: their time to live has
+  // nothing to act on.
+  const idle=$derived(prefs.dictation_audio==='Off'&&!counts?.All.recordings)
   const sentence=$derived.by(()=>{
     if(!due)return ''
     const span=older==='All'?'':' older than '+({Week:'a week',TwoWeeks:'two weeks',Month:'a month'} as Record<string,string>)[older]
@@ -144,9 +148,27 @@
       ?'Deletes '+many(due.entries,'dictation')+span+(due.recordings?', with '+many(due.recordings,'recording')+' ('+size(due.bytes)+')':'')+', and their transcripts on the Shelf. This cannot be undone.'
       :'No dictations'+span+' are on this PC.'
   })
+  // Closing the sheet makes it inert, so the key focus goes back to the
+  // button that opened it and is not lost.
+  function closeSheet(){
+    purging=false
+    clearTimeout(settle)
+    opener?.focus()
+  }
   function purge(){
     send('dictation_purge',{what,older})
-    purging=false
+    closeSheet()
+  }
+  // The same for a row's question: its buttons leave the page with it.
+  function question(e:MouseEvent,kind:'entry'|'audio'){
+    if(!active)return
+    asker=e.currentTarget as HTMLElement
+    pending={id:active.id,what:kind}
+  }
+  function answer(action?:string){
+    if(action)act(action)
+    pending=undefined
+    asker?.focus()
   }
   onMount(()=>{
     function listen({data}:MessageEvent<Incoming>){
@@ -201,7 +223,8 @@
       {:else}
         <div class="none">{!rows?'Loading dictations…':query?'No matches':show==='Failed'?'No failed dictations':show==='Recorded'?'No recordings kept':'No dictations yet'}</div>
       {/each}
-      {#if more}<button class="older" onclick={()=>{limit+=STEP;ask()}}>Show older dictations</button>{/if}
+      {#if more}<button class="older" onclick={()=>{limit+=STEP;ask()}}>Show older dictations</button>
+      {:else if rows&&matching>rows.length}<div class="none">Showing the newest {rows.length.toLocaleString()}. Search to find older dictations.</div>{/if}
     </div>
     <div class="count"><span>{#if query||show!=='All'}{many(matching,'match','matches')} of {total.toLocaleString()}{:else}{many(total,'dictation')}{/if}</span></div>
   </div>
@@ -213,10 +236,10 @@
         <time>{day(active.at)} · {clock(active.at)}</time>
         {#if active.audio}
           <button class="tool" class:on={active.id===playing} aria-pressed={active.id===playing} aria-label={active.id===playing?'Stop the recording':'Play the recording'} title={active.id===playing?'Stop':'Play the recording ('+size(active.audio)+')'} onclick={()=>act(active.id===playing?'stop':'play')}><Icon name={active.id===playing?'stop':'play'} size={15}/></button>
-          <button class="tool remove" aria-label="Delete the recording" title="Delete the recording and keep the text" disabled={busy} onclick={()=>pending={id:active.id,what:'audio'}}><Icon name="micoff" size={16}/></button>
+          <button class="tool remove" aria-label="Delete the recording" title="Delete the recording and keep the text" disabled={busy} onclick={e=>question(e,'audio')}><Icon name="micoff" size={16}/></button>
         {/if}
         <button class="tool" aria-label="Copy text" title="Copy the text" disabled={!active.text} onclick={()=>act('copy')}><Icon name="copy" size={16}/></button>
-        <button class="tool remove" aria-label="Delete dictation" title="Delete this dictation" disabled={busy} onclick={()=>pending={id:active.id,what:'entry'}}><Icon name="trash" size={16}/></button>
+        <button class="tool remove" aria-label="Delete dictation" title="Delete this dictation" disabled={busy} onclick={e=>question(e,'entry')}><Icon name="trash" size={16}/></button>
       </div>
       {#key active.id}
         <div id="take-text" class="paper" role="region" aria-label="Selected dictation" tabindex="-1">
@@ -259,9 +282,9 @@
       {/key}
       <div class="actions">
         {#if pending&&pending.id===active.id}
-          <p>{pending.what==='audio'?'Delete this recording? The text stays.':'Delete this dictation'+(active.audio?' and its recording':'')+' from history and the Shelf?'}</p>
-          <button class="add" onclick={()=>pending=undefined}>Cancel</button>
-          <button class="add danger" onclick={()=>act(pending?.what==='audio'?'delete_audio':'delete')}>Delete</button>
+          <p role="alert">{pending.what==='audio'?'Delete this recording? The text stays.':'Delete this dictation'+(active.audio?' and its recording':'')+' from history and the Shelf?'}</p>
+          <button class="add" onclick={()=>answer()}>Cancel</button>
+          <button class="add danger" onclick={()=>answer(pending?.what==='audio'?'delete_audio':'delete')}>Delete</button>
         {:else}
           <span role="status">{notice||(busy?'Transcribing…':active.audio?'Recording kept · '+size(active.audio):'')}</span>
           {#if active.audio&&active.status==='Failed'&&!active.text}
@@ -292,18 +315,16 @@
     <Switch label="Save dictation history" checked={prefs.keep_dictations} onchange={keep_dictations=>onchange({keep_dictations})}/>
   </div>
   <div class="row" id="s-dictation_audio" class:found={found==='dictation_audio'} class:off={!prefs.keep_dictations} inert={!prefs.keep_dictations}>
-    <div>Keep recordings<small>{prefs.dictation_audio==='Off'?'Your voice is never written to disk. A dictation that fails cannot be retried.':prefs.dictation_audio==='Failed'?'Only a dictation that fails keeps its recording, so you can retry it. The recording is deleted once a retry succeeds.':'Every dictation keeps its recording, to play back or transcribe again.'}</small></div>
+    <div>Keep recordings<small>{prefs.dictation_audio==='Off'?(counts?.All.recordings?'New dictations keep no recording. Those already here stay until they are deleted.':'Your voice is never written to disk. A dictation that fails cannot be retried.'):prefs.dictation_audio==='Failed'?'Only a dictation that fails keeps its recording, so you can retry it. The recording is deleted once a retry succeeds.':'Every dictation keeps its recording, to play back or transcribe again.'}</small></div>
     <Segmented label="Keep recordings" value={prefs.dictation_audio} options={[{value:'Off',label:'None'},{value:'Failed',label:'Failed only'},{value:'All',label:'Every take'}]} onchange={v=>onchange({dictation_audio:v as Prefs['dictation_audio']})}/>
   </div>
-  {#if prefs.dictation_audio!=='Off'||counts?.All.recordings}
-    <div class="row" id="s-dictation_audio_keep" class:found={found==='dictation_audio_keep'}>
-      <div>Delete recordings after<small>{prefs.dictation_audio_keep==='Forever'?'Recordings stay until you delete them.':'Older recordings are deleted on their own. The text stays.'}</small></div>
-      <Segmented label="Delete recordings after" value={prefs.dictation_audio_keep} options={[{value:'Week',label:'1 week'},{value:'TwoWeeks',label:'2 weeks'},{value:'Month',label:'1 month'},{value:'Forever',label:'Never'}]} onchange={v=>onchange({dictation_audio_keep:v as Prefs['dictation_audio_keep']})}/>
-    </div>
-  {/if}
+  <div class="row" id="s-dictation_audio_keep" class:found={found==='dictation_audio_keep'} class:off={idle} inert={idle}>
+    <div>Delete recordings after<small>{idle?'Applies once recordings are kept.':prefs.dictation_audio_keep==='Forever'?'Recordings stay until you delete them.':'Older recordings are deleted on their own, within the hour. The text stays.'}</small></div>
+    <Segmented label="Delete recordings after" value={prefs.dictation_audio_keep} options={[{value:'Week',label:'1 week'},{value:'TwoWeeks',label:'2 weeks'},{value:'Month',label:'1 month'},{value:'Forever',label:'Never'}]} onchange={v=>onchange({dictation_audio_keep:v as Prefs['dictation_audio_keep']})}/>
+  </div>
   <div class="row" id="s-dictation_delete" class:found={found==='dictation_delete'}>
     <div>On this PC<small>{#if counts}{many(counts.All.entries,'dictation')}{#if counts.All.recordings} · {many(counts.All.recordings,'recording')}, {size(counts.All.bytes)}{:else} · no recordings{/if}{:else}Reading…{/if}</small></div>
-    <button class="add" aria-expanded={purging} aria-controls="dictation-purge" disabled={!counts?.All.entries} onclick={toggleSheet}><Icon name="trash" size={15}/>Delete…</button>
+    <button class="add" bind:this={opener} aria-expanded={purging} aria-controls="dictation-purge" disabled={!counts?.All.entries} onclick={toggleSheet}><Icon name="trash" size={15}/>Delete…</button>
   </div>
   <div class="purge" id="dictation-purge" bind:this={sheet} class:open={purging} inert={!purging}>
     <div>
@@ -317,7 +338,7 @@
       </div>
       <div class="row confirm">
         <p role="status">{sentence}</p>
-        <button class="add" onclick={()=>purging=false}>Cancel</button>
+        <button class="add" onclick={closeSheet}>Cancel</button>
         <button class="add danger" disabled={nothing} onclick={purge}>Delete</button>
       </div>
     </div>
