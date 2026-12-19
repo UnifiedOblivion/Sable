@@ -1068,16 +1068,19 @@ impl Dock {
                     || tile.is_some_and(|a| matches!(a.id.as_str(), VOLUME | MEDIA | SYSTEM)));
         }
         let other_pulse = pulse;
-        // A still LED tile has nothing to play, so it asks for no frames.
+        // Use the same winning session as draw_slot. A quiet request for
+        // input can cover a working session in the same app.
         let badge_pulse = animate
             && self.prefs.monitor_agents
             && self.prefs.dock_agent_badges
+            && !self.agents.is_empty()
             && self.signal().is_none_or(|style| style.animated)
-            && self.agents.iter().any(|s| {
-                (s.state == AgentStatus::Working
-                    || (s.state == AgentStatus::Waiting
-                        && self.prefs.agent_attention_style != AgentAttentionStyle::Quiet))
-                    && self.apps.iter().any(|tile| s.matches(&tile.name))
+            && self.apps.iter().any(|tile| match self.tile_badge(tile) {
+                Some(AgentStatus::Working) => true,
+                Some(AgentStatus::Waiting) => {
+                    self.prefs.agent_attention_style != AgentAttentionStyle::Quiet
+                }
+                _ => false,
             });
         pulse |= badge_pulse;
         if pulse {
@@ -1141,20 +1144,28 @@ impl Dock {
             self.tooltip.clear();
             self.tip_source.clear()
         }
+        // Once an ordinary app has finished lifting, its icon, highlight
+        // and tooltip hold still. Widgets and suite tools have other clocks.
+        let app_hover = (self.tip_alpha.x == 0. || self.tip_fit.borrow().0 == self.tooltip)
+            && index
+                .and_then(|i| self.apps.get(i.wrapping_sub(self.suite_count())))
+                .is_some_and(|tile| tile.kind == ItemKind::App);
         self.ambient_badge_only = badge_pulse
             && !other_moving
             && !other_pulse
-            && self.hover.is_none()
-            && self.last_hover.is_none()
-            && self.dock_hover_alpha.x == 0.
+            && (app_hover
+                || (self.hover.is_none()
+                    && self.last_hover.is_none()
+                    && self.dock_hover_alpha.x == 0.
+                    && self.tip_alpha.x == 0.
+                    && self.optics.iter().all(|s| s.x == 0.)))
             && self.down.is_none()
             && self.drag.is_none()
             && self.drop_x.is_none()
-            && self.tip_alpha.x == 0.
+            && self.drop_on.is_none()
             && self.reshape.x == 0.
             && self.departures.is_empty()
-            && self.sky_motion.x == 0.
-            && self.optics.iter().all(|s| s.x == 0.);
+            && self.sky_motion.x == 0.;
         other_moving || pulse
     }
     pub fn layout(&self) -> Layout {
@@ -1527,6 +1538,9 @@ impl Dock {
                     self.draw_slot(c, p, s, ctx, SlotParts::ALL);
                 }
             }
+            // Keep the tooltip above the badge, including where its
+            // shadow overlaps the top edge of the patch.
+            self.draw_tip(c);
         });
     }
     /// The LED tile that stands in for an agent's emblem. Quiet keeps the
@@ -2512,6 +2526,9 @@ impl Dock {
             c.glow(x, y, 12., 31., 0xa8b2ff, 0.32);
             c.running(x, y, m.icon - 4., true, 1.);
         }
+        self.draw_tip(c);
+    }
+    fn draw_tip(&self, c: &Canvas) {
         let alpha = self.tip_alpha.x;
         if alpha > 0. {
             let label = &self.tooltip;
@@ -4101,6 +4118,107 @@ fn asymmetric_return() {
 }
 
 #[test]
+fn only_visible_agent_badges_keep_the_dock_awake() {
+    let mut d = full_suite();
+    d.prefs.agent_attention_style = AgentAttentionStyle::Quiet;
+    d.set_apps(vec![Tile {
+        name: "T3 Code".into(),
+        ..Default::default()
+    }]);
+    let session = |state| AgentSession {
+        state,
+        host: AgentHost::T3Code,
+        ..Default::default()
+    };
+    d.agents = Arc::from([session(AgentStatus::Waiting), session(AgentStatus::Working)]);
+    d.update(1., true);
+    assert_eq!(d.tile_badge(&d.apps[0]), Some(AgentStatus::Waiting));
+    assert!(!d.update(1. / 144., false), "the working badge is hidden");
+    d.agents = Arc::from([session(AgentStatus::Working)]);
+    assert!(d.update(1. / 144., false));
+    d.apps[0].kind = ItemKind::Shortcut;
+    assert!(
+        !d.update(1. / 144., false),
+        "shortcuts never show agent badges"
+    );
+}
+
+#[test]
+fn settled_app_hover_with_a_badge_keeps_the_tooltip_and_only_updates_the_badge() {
+    let (r, bounds) = headless(WIDTH as i32, HEIGHT as i32).unwrap();
+    let p = Palette::of(
+        Look {
+            material: Material::DarkLiquidGlass,
+            ..Default::default()
+        },
+        true,
+    );
+    let mut d = full_suite();
+    d.prefs.signal_mode = SignalMode::Matrix;
+    d.set_apps(
+        ["T3 Code", "Neighbor"]
+            .map(|name| Tile {
+                id: name.into(),
+                name: name.into(),
+                windows: 1,
+                ..Default::default()
+            })
+            .into(),
+    );
+    d.agents = Arc::from([AgentSession {
+        state: AgentStatus::Working,
+        host: AgentHost::T3Code,
+        ..Default::default()
+    }]);
+    d.update(1., true);
+    let (mut full, mut patched) = (None, None);
+    for index in [d.suite_count(), d.suite_count() + 1] {
+        d.hover = Some(d.center(index));
+        d.update(1. / 144., false);
+        assert!(!d.ambient_badge_only, "never reuse a moving wave");
+        // As in the live path, measure the new tooltip before it settles.
+        r.frame(&mut full, bounds, 1., |c| d.draw(c, p, "12:45 PM"))
+            .unwrap();
+        for _ in 0..200 {
+            d.update(1. / 144., false);
+        }
+        assert_eq!(d.tip_alpha.x, 1.);
+        assert!(
+            d.ambient_badge_only,
+            "a stationary pointer is not an animation"
+        );
+        r.frame_with_overlay(
+            &mut patched,
+            bounds,
+            1.,
+            d.badge_patch().unwrap(),
+            |c| d.draw_badge_base(c, p, "12:45 PM"),
+            |c| d.draw_badge_overlay(c, p),
+        )
+        .unwrap();
+        for step in 0..18 {
+            d.update(1. / 144., false);
+            assert!(d.ambient_badge_only, "still moving at {step}");
+            r.frame(&mut full, bounds, 1., |c| d.draw(c, p, "12:45 PM"))
+                .unwrap();
+            r.patch_cycle(&mut patched, bounds, 1., d.badge_lights(), |c| {
+                d.draw_badge_overlay(c, p)
+            })
+            .unwrap()
+            .unwrap();
+            let mismatch = full
+                .as_ref()
+                .unwrap()
+                .pixels()
+                .iter()
+                .zip(patched.as_ref().unwrap().pixels())
+                .position(|(a, b)| a != b);
+            assert_eq!(mismatch, None, "hover {index}, frame {step}");
+        }
+    }
+}
+
+#[test]
 fn ambient_badge_overlay_and_light_skip_are_pixel_identical() {
     for scale in [1.0_f32, 1.25, 1.5, 2.0] {
         let (r, bounds) = headless(
@@ -4213,7 +4331,7 @@ fn ambient_badge_overlay_and_light_skip_are_pixel_identical() {
                 } else {
                     last_lights = lights;
                     let dirty = r
-                        .patch_overlay(&mut patch_cache, bounds, scale, |c| {
+                        .patch_cycle(&mut patch_cache, bounds, scale, lights, |c| {
                             d.draw_badge_overlay(c, p)
                         })
                         .unwrap();

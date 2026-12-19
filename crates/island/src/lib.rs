@@ -5088,7 +5088,7 @@ fn ambient_ear_overlay_and_light_skip_are_pixel_identical() {
                 } else {
                     last_lights = lights;
                     let dirty = r
-                        .patch_overlay(&mut patch_cache, bounds, scale, |c| {
+                        .patch_cycle(&mut patch_cache, bounds, scale, lights, |c| {
                             island.draw_ear_overlay(c, p)
                         })
                         .unwrap();

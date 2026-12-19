@@ -157,6 +157,9 @@ pub(super) struct Edges {
     pub maximized: bool,
     pub exiting: bool,
     pub moving: bool,
+    /// A slide owes the window a new position and alpha at its next
+    /// display frame, even when the last spring step has just settled.
+    pub dock_moved: bool,
     at_bottom: bool,
     pub(super) at_top: bool,
 }
@@ -168,6 +171,7 @@ impl Default for Edges {
             maximized: false,
             exiting: false,
             moving: false,
+            dock_moved: false,
             at_bottom: false,
             at_top: false,
         }
@@ -344,8 +348,12 @@ impl App {
             let changed = (old.0 != e.bottom.x, old.1 != e.top.x);
             if changed.0 {
                 self.place_dock(s);
-                if let Some((surface, _)) = &mut self.screens[s].dock {
-                    surface.dirty = true;
+                let screen = &mut self.screens[s];
+                if let Some((surface, _)) = &mut screen.dock {
+                    // A newly shown Dock needs fresh contents. Subsequent
+                    // steps only move the layered window and its glass.
+                    surface.dirty |= !surface.shown;
+                    screen.edges.dock_moved = true;
                 }
             }
             if changed.1 {
@@ -360,6 +368,55 @@ impl App {
         }
         Ok(())
     }
+}
+#[test]
+fn dock_slide_submits_the_last_position_and_honors_content_changes() {
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+    let _com = Com;
+    let mut app = App::new(false).unwrap();
+    let s = app.dock_at;
+    app.reduce = true;
+    app.tick(1. / 144.).unwrap();
+    let pixels = |app: &App| {
+        app.screens[s]
+            .dock_surface()
+            .cache
+            .as_ref()
+            .unwrap()
+            .pixels()
+            .to_vec()
+    };
+    let before = pixels(&app);
+    let start = app.screens[s].dock_surface().bounds;
+    // A frame deferred until after the spring stops is still owed.
+    for alpha in [0.5, 1.] {
+        app.screens[s].edges.bottom.x = alpha;
+        app.screens[s].edges.dock_moved = true;
+        app.place_dock(s);
+        assert!(app.next_frame(0., 0.).is_some());
+        app.tick(1. / 144.).unwrap();
+        assert!(!app.screens[s].edges.dock_moved);
+        let surface = app.screens[s].dock_surface();
+        let mut actual = RECT::default();
+        unsafe { GetWindowRect(surface.hwnd(), &mut actual).unwrap() }
+        assert_eq!(actual, surface.bounds);
+        assert_eq!(actual == start, alpha == 1.);
+        assert!(pixels(&app) == before);
+    }
+    // A content edit arriving on the same frame must still repaint.
+    app.screens[s].edges.dock_moved = true;
+    app.screens[s]
+        .dock_mut()
+        .set_apps(vec![dock::Tile::default(); 3]);
+    app.screens[s].dock_surface_mut().dirty = true;
+    app.tick(1. / 144.).unwrap();
+    assert!(pixels(&app) != before);
 }
 #[test]
 fn edges_latch_across_the_taskbar_and_release_on_the_next_display() {

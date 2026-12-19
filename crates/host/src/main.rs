@@ -656,10 +656,9 @@ impl App {
                     delay = Some(delay.map_or(due, |d| d.min(due)));
                 }
             }
-            if s.dock
-                .as_ref()
-                .is_some_and(|(surface, _)| surface.shown && (surface.motion || surface.dirty))
-            {
+            if s.dock.as_ref().is_some_and(|(surface, _)| {
+                surface.shown && (surface.motion || surface.dirty || s.edges.dock_moved)
+            }) {
                 let due = s.dock_clock.wait(now);
                 delay = Some(delay.map_or(due, |d| d.min(due)));
             }
@@ -1008,7 +1007,9 @@ impl App {
             .iter()
             .position(|s| self.screens[*s].primary)
             .unwrap_or(0);
-        let active = screens::active(&rects).min(order.len().saturating_sub(1));
+        let previous = order.iter().position(|&s| s == self.active);
+        let active =
+            screens::active_after_switch(&rects, previous).min(order.len().saturating_sub(1));
         self.active = order[active];
         let prefs = &self.bar.prefs;
         let docks = prefs.dock_screens.shows(&keys, primary, active);
@@ -1116,6 +1117,7 @@ impl App {
             }
             surface.show(dock_on);
             if !dock_on {
+                screen.edges.dock_moved = false;
                 surface.motion = false;
                 screen.dock_lights = None;
                 if !keep || !screen.dock_wanted {
@@ -1282,7 +1284,10 @@ impl App {
         }
         let order = self.connected();
         let rects: Vec<RECT> = order.iter().map(|s| self.screens[*s].rect).collect();
-        let active = order.get(screens::active(&rects)).copied();
+        let previous = order.iter().position(|&s| s == self.active);
+        let active = order
+            .get(screens::active_after_switch(&rects, previous))
+            .copied();
         if active.is_some_and(|a| a != self.active) {
             self.layout()?
         }
@@ -1356,12 +1361,11 @@ impl App {
         }
     }
     fn rest_dock(&mut self, s: usize) -> Result<()> {
-        let alpha = self.screens[s].edges.bottom.x;
         let palette = self.palettes[DOCK];
         let Some((surface, dock)) = &mut self.screens[s].dock else {
             return Ok(());
         };
-        let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
+        let (b, scale) = (surface.bounds, surface.scale);
         let lights = if let Some(patch) = dock.badge_patch() {
             self.renderer.frame_with_overlay(
                 &mut surface.cache,
@@ -1378,13 +1382,20 @@ impl App {
             })?;
             None
         };
-        native::update_dock_hit(h, b, scale, dock);
+        self.screens[s].dock_lights = lights;
+        self.present_dock(s)
+    }
+    fn present_dock(&mut self, s: usize) -> Result<()> {
+        let screen = &self.screens[s];
+        let surface = screen.dock_surface();
+        let alpha = screen.edges.bottom.x;
+        let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
+        native::update_dock_hit(h, b, scale, screen.dock());
         surface
             .cache
             .as_ref()
             .unwrap()
             .submit(h, b, (255. * alpha).round() as u8)?;
-        self.screens[s].dock_lights = lights;
         self.glass_dock(s);
         Ok(())
     }
@@ -1702,12 +1713,13 @@ impl App {
                         } else if !island.needs_measure && island.ear_patch().is_some() {
                             let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
                             let alpha = (255. * screen.edges.top.x).round() as u8;
-                            if let Some(dirty) =
-                                self.renderer
-                                    .patch_overlay(&mut surface.cache, b, scale, |c| {
-                                        island.draw_ear_overlay(c, notch_palette)
-                                    })?
-                            {
+                            if let Some(dirty) = self.renderer.patch_cycle(
+                                &mut surface.cache,
+                                b,
+                                scale,
+                                lights,
+                                |c| island.draw_ear_overlay(c, notch_palette),
+                            )? {
                                 surface.cache.as_ref().unwrap().submit_dirty(
                                     h,
                                     b,
@@ -1728,7 +1740,7 @@ impl App {
             let dock_palette = self.palettes[DOCK];
             let screen = &mut self.screens[s];
             if let Some((surface, dock)) = &mut screen.dock {
-                if surface.shown && (surface.motion || surface.dirty) {
+                if surface.shown && (surface.motion || surface.dirty || screen.edges.dock_moved) {
                     let elapsed = if let Some(t) = clock {
                         let Some(delta) = screen.dock_clock.frame(t, surface.motion) else {
                             continue;
@@ -1737,10 +1749,14 @@ impl App {
                     } else {
                         dt
                     };
-                    let was_dirty = surface.dirty;
-                    surface.dirty = false;
+                    let moved = std::mem::take(&mut screen.edges.dock_moved);
+                    let was_dirty = std::mem::take(&mut surface.dirty);
                     let moving = dock.update(elapsed, self.reduce);
-                    let mut painted = false;
+                    let mut painted = moved
+                        && !was_dirty
+                        && !surface.motion
+                        && !moving
+                        && surface.cache.is_some();
                     if !was_dirty && dock.ambient_badge_only {
                         let lights = dock.badge_lights();
                         if lights.is_some()
@@ -1751,18 +1767,21 @@ impl App {
                         } else if dock.badge_patch().is_some() {
                             let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
                             let alpha = (255. * screen.edges.bottom.x).round() as u8;
-                            if let Some(dirty) =
-                                self.renderer
-                                    .patch_overlay(&mut surface.cache, b, scale, |c| {
-                                        dock.draw_badge_overlay(c, dock_palette)
-                                    })?
-                            {
-                                surface.cache.as_ref().unwrap().submit_dirty(
-                                    h,
-                                    b,
-                                    alpha,
-                                    Some(dirty),
-                                )?;
+                            if let Some(dirty) = self.renderer.patch_cycle(
+                                &mut surface.cache,
+                                b,
+                                scale,
+                                lights,
+                                |c| dock.draw_badge_overlay(c, dock_palette),
+                            )? {
+                                if !moved {
+                                    surface.cache.as_ref().unwrap().submit_dirty(
+                                        h,
+                                        b,
+                                        alpha,
+                                        Some(dirty),
+                                    )?;
+                                }
                                 screen.dock_lights = lights;
                                 painted = true;
                             }
@@ -1770,6 +1789,8 @@ impl App {
                     }
                     if !painted {
                         self.rest_dock(s)?;
+                    } else if moved {
+                        self.present_dock(s)?;
                     }
                     self.screens[s].dock_surface_mut().motion = moving;
                     if !moving {

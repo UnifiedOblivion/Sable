@@ -246,8 +246,25 @@ pub fn display_at(x: i32, y: i32, screens: &[RECT]) -> Option<usize> {
 /// The display the user is working on: the one holding the foreground
 /// window, else the one under the pointer, else the first.
 pub fn active(screens: &[RECT]) -> usize {
+    active_after_switch(screens, None)
+}
+
+/// An Alt+Tab popup belongs to Explorer. Keep a surface that follows focus
+/// on its previous display until Windows activates the chosen app.
+pub fn active_after_switch(screens: &[RECT], previous: Option<usize>) -> usize {
     unsafe {
         let foreground = GetForegroundWindow();
+        if let Some(i) = previous.filter(|i| *i < screens.len()) {
+            // Focus can briefly be unassigned between the two applications.
+            if foreground.is_invalid() {
+                return i;
+            }
+            let mut class = [0u16; 64];
+            let n = GetClassNameW(foreground, &mut class).max(0) as usize;
+            if is_switcher(&class[..n]) {
+                return i;
+            }
+        }
         let mut r = RECT::default();
         if !foreground.is_invalid()
             && !IsIconic(foreground).as_bool()
@@ -299,10 +316,8 @@ impl Seen {
             && !self.cloaked
             && !self.own
             && self.ex_style & (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) == 0
-            && !matches!(
-                self.class.as_str(),
-                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-            )
+            && !DESKTOP.contains(&self.class.as_str())
+            && !SWITCHERS.contains(&self.class.as_str())
             && self.rect.right > self.rect.left
             && self.rect.bottom > self.rect.top
     }
@@ -361,10 +376,30 @@ fn window_rect(h: HWND) -> RECT {
     }
     rect
 }
+const DESKTOP: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+];
+// Windows 11 briefly activates ForegroundStaging before its monitor-sized
+// Alt+Tab popup. Look past the switcher even while it fades out.
+const SWITCHERS: &[&str] = &[
+    "ForegroundStaging",
+    "XamlExplorerHostIslandWindow",
+    "MultitaskingViewFrame",
+    "TaskSwitcherWnd",
+];
+fn class_in(class: &[u16], names: &[&str]) -> bool {
+    names
+        .iter()
+        .any(|s| class.len() == s.len() && class.iter().copied().eq(s.bytes().map(u16::from)))
+}
+fn is_switcher(class: &[u16]) -> bool {
+    class_in(class, SWITCHERS)
+}
 fn is_shell_class(class: &[u16]) -> bool {
-    let eq =
-        |s: &[u8]| class.len() == s.len() && class.iter().zip(s).all(|(&w, &b)| w == u16::from(b));
-    eq(b"Progman") || eq(b"WorkerW") || eq(b"Shell_TrayWnd") || eq(b"Shell_SecondaryTrayWnd")
+    class_in(class, DESKTOP) || is_switcher(class)
 }
 fn see_real(h: HWND, own_pid: u32) -> Option<Seen> {
     unsafe {
@@ -522,6 +557,48 @@ mod tests {
             class: "App".into(),
             ..Default::default()
         }
+    }
+    #[test]
+    fn alt_tab_keeps_the_underlying_app_in_charge_of_each_display() {
+        let main = rect(0, 0, 2560, 1440);
+        let other = rect(-2560, 0, 0, 1440);
+        let screens = [main, other];
+        let maximized = Seen {
+            style: (WS_OVERLAPPEDWINDOW | WS_MAXIMIZE | WS_VISIBLE).0,
+            ..window(main)
+        };
+        for class in [
+            "ForegroundStaging",
+            "XamlExplorerHostIslandWindow",
+            "MultitaskingViewFrame",
+            "TaskSwitcherWnd",
+        ] {
+            // The Windows 11 switcher is an activating, monitor-sized popup.
+            let switcher = Seen {
+                class: class.into(),
+                ex_style: (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP).0,
+                ..window(main)
+            };
+            assert_eq!(
+                coverage(
+                    &screens,
+                    [switcher.clone(), maximized.clone(), window(other)]
+                ),
+                [(false, true), (true, false)],
+                "{class}"
+            );
+            let native = class.encode_utf16().collect::<Vec<_>>();
+            assert!(is_switcher(&native));
+            assert!(is_shell_class(&native));
+            assert_eq!(covered(&screens, [switcher.clone()]), [false, false]);
+            assert_eq!(covered(&screens, [switcher, window(main)]), [true, false]);
+        }
+        // The same styles on a borderless app still count.
+        let game = Seen {
+            ex_style: (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP).0,
+            ..window(main)
+        };
+        assert_eq!(covered(&screens, [game]), [true, false]);
     }
     /// The topmost real window on a display decides. Overlays, the desktop,
     /// hidden windows and the shell's own surfaces never do.

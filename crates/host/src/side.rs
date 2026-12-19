@@ -985,12 +985,13 @@ impl App {
                 return Ok(());
             }
             if self.side.shown && self.side_overlay.is_some_and(|prev| prev.base == key.base) {
-                if let Some(dirty) =
-                    self.renderer
-                        .patch_overlay(&mut self.side.cache, b, scale, |c| {
-                            side.draw_tab_overlay(c, skin)
-                        })?
-                {
+                if let Some(dirty) = self.renderer.patch_cycle(
+                    &mut self.side.cache,
+                    b,
+                    scale,
+                    side.signal.animated.then_some(key),
+                    |c| side.draw_tab_overlay(c, skin),
+                )? {
                     self.side
                         .cache
                         .as_ref()
@@ -1289,9 +1290,13 @@ mod tests {
                             })
                             .unwrap();
                             let dirty = r
-                                .patch_overlay(&mut patch_cache, bounds, scale, |c| {
-                                    side.draw_tab_overlay(c, skin)
-                                })
+                                .patch_cycle(
+                                    &mut patch_cache,
+                                    bounds,
+                                    scale,
+                                    Some(side.tab_marks()),
+                                    |c| side.draw_tab_overlay(c, skin),
+                                )
                                 .unwrap();
                             assert!(dirty.is_some());
                             assert_eq!(
@@ -1543,6 +1548,13 @@ mod tests {
                 true,
             ),
             (
+                "cycle_glass_matrix",
+                Material::DarkLiquidGlass,
+                SignalMode::Matrix,
+                true,
+                true,
+            ),
+            (
                 "fixed_glass_classic",
                 Material::DarkLiquidGlass,
                 SignalMode::Classic,
@@ -1552,6 +1564,7 @@ mod tests {
         ];
 
         for (label, material, mode, with_side, optimized) in cases {
+            let reuse = label == "cycle_glass_matrix";
             let p = Palette::of(
                 Look {
                     material,
@@ -1650,9 +1663,13 @@ mod tests {
                             skips += 1;
                         } else {
                             let _ = r
-                                .patch_overlay(&mut dock_c[k], dock_b, 1., |c| {
-                                    docks[k].draw_badge_overlay(c, p)
-                                })
+                                .patch_cycle(
+                                    &mut dock_c[k],
+                                    dock_b,
+                                    1.,
+                                    lights.filter(|_| reuse),
+                                    |c| docks[k].draw_badge_overlay(c, p),
+                                )
                                 .unwrap();
                             dock_lights[k] = lights;
                             patch_draws += 1;
@@ -1672,9 +1689,13 @@ mod tests {
                                 skips += 1;
                             } else {
                                 let _ = r
-                                    .patch_overlay(&mut notch_c[k], notch_b, 1., |c| {
-                                        notches[k].draw_ear_overlay(c, p)
-                                    })
+                                    .patch_cycle(
+                                        &mut notch_c[k],
+                                        notch_b,
+                                        1.,
+                                        lights.filter(|_| reuse),
+                                        |c| notches[k].draw_ear_overlay(c, p),
+                                    )
                                     .unwrap();
                                 notch_lights[k] = lights;
                                 patch_draws += 1;
@@ -1698,9 +1719,13 @@ mod tests {
                                 skips += 1;
                             } else {
                                 let _ = r
-                                    .patch_overlay(&mut side_c, side_b, 1., |c| {
-                                        side.draw_tab_overlay(c, side_skin)
-                                    })
+                                    .patch_cycle(
+                                        &mut side_c,
+                                        side_b,
+                                        1.,
+                                        b.filter(|_| reuse),
+                                        |c| side.draw_tab_overlay(c, side_skin),
+                                    )
                                     .unwrap();
                                 side_breath = b;
                                 patch_draws += 1;

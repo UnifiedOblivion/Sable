@@ -8,6 +8,13 @@ struct Overlay {
     logical: D2D_RECT_F,
     /// Snapshot of the base render pass inside `rect`, taken before the overlay pass.
     bitmap: ID2D1Bitmap,
+    /// Completed frames belong to this exact base. Repainting, resizing,
+    /// hiding or trimming the surface drops the entire history.
+    frames: Vec<OverlayFrame>,
+}
+struct OverlayFrame {
+    key: Box<dyn std::any::Any>,
+    pixels: Box<[u8]>,
 }
 pub struct Cache {
     dc: MemoryDc,
@@ -179,6 +186,7 @@ impl Renderer {
                     Some(&src),
                 )?;
                 Ok(Overlay {
+                    frames: Vec::new(),
                     rect: RECT {
                         left,
                         top,
@@ -274,6 +282,80 @@ impl Renderer {
             c.source.CopyPixels(&wic_rect, stride, dst)?;
         }
         Ok(Some(rect))
+    }
+    /// For a repeating animation, the key describes every pixel that changes
+    /// over this particular base. Continuous effects pass None.
+    pub fn patch_cycle<K: Copy + PartialEq + 'static>(
+        &self,
+        cache: &mut Option<Cache>,
+        bounds: RECT,
+        scale: f32,
+        key: Option<K>,
+        overlay: impl FnOnce(&Canvas),
+    ) -> Result<Option<RECT>> {
+        let Some(key) = key else {
+            return self.patch_overlay(cache, bounds, scale, overlay);
+        };
+        let Some(c) = cache.as_mut() else {
+            return Ok(None);
+        };
+        if c.size.cx != bounds.right - bounds.left
+            || c.size.cy != bounds.bottom - bounds.top
+            || c.scale != scale
+        {
+            return Ok(None);
+        }
+        let Some(base) = c.overlay.get_mut() else {
+            return Ok(None);
+        };
+        let rect = base.rect;
+        let stride = c.size.cx as usize * 4;
+        let width = (rect.right - rect.left) as usize * 4;
+        let height = (rect.bottom - rect.top) as usize;
+        let offset = rect.top as usize * stride + rect.left as usize * 4;
+        // Compare the exact signal grids, never just a hash or a time bucket.
+        if let Some(frame) = base
+            .frames
+            .iter()
+            .find(|f| f.key.downcast_ref::<K>() == Some(&key))
+        {
+            // Only the DIB is submitted. The next WIC draw restores the
+            // entire patch from the stationary base before drawing into it.
+            unsafe {
+                GdiFlush().ok()?;
+                // frame_with_overlay clipped rect to this DIB, whose size
+                // was checked above. The source is separate, packed storage.
+                for (i, row) in frame.pixels.chunks_exact(width).enumerate() {
+                    c.pixels
+                        .add(offset + i * stride)
+                        .copy_from_nonoverlapping(row.as_ptr(), width);
+                }
+            }
+            return Ok(Some(rect));
+        }
+        // Only small patches benefit. Once full, keep the existing entries
+        // and draw misses normally, without allocating on each cycle.
+        let bytes = width * height;
+        let limit = (256 * 1024 / (bytes + size_of::<K>())).min(32);
+        let save = limit >= 4 && base.frames.len() < limit;
+        let dirty = self.patch_overlay(cache, bounds, scale, overlay)?;
+        if save && dirty.is_some() {
+            let c = cache.as_mut().unwrap();
+            let mut pixels = Vec::with_capacity(bytes);
+            for row in c.pixels()[offset..].chunks(stride).take(height) {
+                pixels.extend_from_slice(&row[..width]);
+            }
+            c.overlay
+                .get_mut()
+                .as_mut()
+                .unwrap()
+                .frames
+                .push(OverlayFrame {
+                    key: Box::new(key),
+                    pixels: pixels.into_boxed_slice(),
+                });
+        }
+        Ok(dirty)
     }
     fn surface(&self, bounds: RECT, scale: f32) -> Result<Cache> {
         unsafe {
@@ -964,14 +1046,18 @@ fn overlay_patch_is_pixel_identical_across_palettes_scales_and_edges() {
                 );
 
                 // Subsequent overlay updates match single-pass frame bit-for-bit.
-                for t in [0.42_f32, 0.87, 1.31, 0.15] {
+                let mut draws = 0;
+                for t in [0.42_f32, 0.87, 1.31, 0.15, 0.42, 0.87] {
                     r.frame(&mut full_cache, bounds, scale, |c| {
                         draw_base(c);
                         draw_overlay(c, t);
                     })
                     .unwrap();
                     let dirty = r
-                        .patch_overlay(&mut patch_cache, bounds, scale, |c| draw_overlay(c, t))
+                        .patch_cycle(&mut patch_cache, bounds, scale, Some(t.to_bits()), |c| {
+                            draws += 1;
+                            draw_overlay(c, t)
+                        })
                         .unwrap();
                     assert!(dirty.is_some());
                     assert_eq!(
@@ -980,6 +1066,28 @@ fn overlay_patch_is_pixel_identical_across_palettes_scales_and_edges() {
                         "patch mismatch t={t} scale={scale} material={material:?} patch={patch:?}"
                     );
                 }
+
+                assert_eq!(draws, 4, "repeated frames must not rasterize again");
+                // A different base, even at the very same bounds, invalidates the cycle.
+                r.frame_with_overlay(&mut patch_cache, bounds, scale, patch, |_| {}, |_| {})
+                    .unwrap();
+                r.patch_cycle(
+                    &mut patch_cache,
+                    bounds,
+                    scale,
+                    Some(0.42_f32.to_bits()),
+                    |_| {
+                        draws += 1;
+                    },
+                )
+                .unwrap();
+                assert_eq!(draws, 5);
+                assert!(patch_cache
+                    .as_ref()
+                    .unwrap()
+                    .pixels()
+                    .iter()
+                    .all(|&p| p == 0));
 
                 // trim_resources drops the overlay and patch_overlay cleanly returns None.
                 patch_cache.as_ref().unwrap().trim_resources();
