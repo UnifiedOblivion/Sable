@@ -474,6 +474,9 @@ pub struct Island {
     /// Reduced motion, as the last update was given it. What pulses on
     /// its own holds still at full strength.
     pub reduced: bool,
+    /// Balanced motion: lights step half as often and nothing moves only
+    /// because the pointer rests somewhere.
+    pub calm: bool,
     /// The last update moved nothing but status lights, which are drawn in
     /// steps. The host may then paint every few display frames, not each.
     pub ambient: bool,
@@ -590,6 +593,7 @@ impl Default for Island {
             edit_age: 1.,
             notice_pop: Spring::default(),
             reduced: false,
+            calm: false,
             ambient: false,
             signal: Default::default(),
             dither: 0.,
@@ -642,7 +646,17 @@ impl Island {
     /// under reduced motion, with small motion off, or when its own
     /// animation is off.
     fn signal_time(&self, seconds: f32) -> Option<f32> {
-        (self.signal.animated && self.micro && !self.reduced).then_some(seconds)
+        (self.signal.animated && self.micro && !self.reduced).then_some(self.stepped(seconds))
+    }
+    /// A light's clock under Balanced motion: it moves on fifteen times a
+    /// second, so a light steps at that pace however often the Notch is
+    /// painted for something else.
+    fn stepped(&self, seconds: f32) -> f32 {
+        if self.calm {
+            (seconds * 15.).floor() / 15.
+        } else {
+            seconds
+        }
     }
     /// The clock of a tile that waits on a decision. The quiet attention
     /// style holds it still, as it holds the beacon.
@@ -1086,7 +1100,7 @@ impl Island {
             dt,
             instant,
         );
-        if self.peek_alpha.x > 0. && !reduce {
+        if self.peek_alpha.x > 0. && !reduce && !self.calm {
             // A peeked notch breathes for as long as the pointer rests on it.
             self.breath = (self.breath + dt * 2.6) % TAU;
             moving = true

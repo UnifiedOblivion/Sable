@@ -64,8 +64,11 @@ impl DockClock {
     /// the whole number that comes nearest thirty steps a second, so the
     /// steps land evenly on the display's own frames.
     pub fn stride(&self, reduce: bool) -> f64 {
-        let slowest = if reduce { 60. } else { STEPPED };
-        (1. / (slowest * self.period.max(1e-4))).round().max(1.)
+        self.stride_at(if reduce { 60. } else { STEPPED })
+    }
+    /// The same for lights that step `steps` times a second.
+    pub fn stride_at(&self, steps: f64) -> f64 {
+        (1. / (steps * self.period.max(1e-4))).round().max(1.)
     }
     /// The wait for a frame that comes once in `stride` display frames.
     pub fn wait_every(&self, now: f64, stride: f64) -> f64 {
@@ -127,6 +130,9 @@ fn stepped_lights_take_a_whole_number_of_display_frames() {
         assert!(c.frame_every(late + 1.2 / hz, true, 1.).is_some());
         // Reduced motion keeps a live meter at sixty steps where it can.
         assert!((hz / c.stride(true) - 60f64.min(hz)).abs() < 12.5, "{hz}");
+        // Balanced motion steps its lights half as often as Full.
+        assert!((hz / c.stride_at(15.) - 15.).abs() < 0.75, "{hz}");
+        assert!(c.stride_at(15.) > 1.5 * stride, "{hz}");
     }
 }
 #[test]

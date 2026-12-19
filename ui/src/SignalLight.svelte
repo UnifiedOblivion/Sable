@@ -36,6 +36,8 @@
     if(!ctx || !strip)return
     const playing=animate && visible
     const speed=rate
+    // Balanced motion shows every second frame: the same pace in half the steps.
+    const skip=prefs.balanced_motion?2:1
     const bloom=glow
     const rgb=[color>>16,(color>>8)&255,color&255]
     const palette=Array.from({length:16},(_,i)=>{
@@ -61,7 +63,7 @@
         if(light>=8 && bloom)dot(x,y,6,level*bloom*.3,palette[0])
         dot(x,y,2.32+level*(size<=22?1.36:.9),.13+level*.87,palette[light])
       }
-      if(frame){tick++;timer=window.setTimeout(draw,50/speed)}
+      if(frame){tick+=skip;timer=window.setTimeout(draw,50*skip/speed)}
     }
     function sync(){clearTimeout(timer);if(!document.hidden)draw()}
     sync()

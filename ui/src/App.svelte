@@ -196,7 +196,7 @@
     [0, 'overrides', 'Per-surface looks', 'override dock notch search popups own material'],
     [0, 'accent', 'Accent colour', 'hue color oklch hex tone pad green teal cyan violet ramp contrast'],
     [0, 'fades', 'Subtle hover and fade animations', 'motion transitions'],
-    [9, 'reduced_motion', 'Reduce motion', 'animation accessibility still reduced windows'],
+    [9, 'reduced_motion', 'Motion', 'reduce animation accessibility still reduced balanced calm full windows'],
     [1, 'dock_shape', 'Dock shape', 'nook rectangular pill'],
     [1, 'icon_style', 'Icon style', 'native squircle glass monochrome'],
     [1, 'dock_icon_size', 'Icon size', 'compact standard large 40 46 54'],
@@ -1192,10 +1192,12 @@
                 : 'Live audio levels stay visible. Other animations are reduced.'
               : prefs.follow_windows_motion
                 ? 'Sable follows the Windows animation setting.'
-                : 'Sable animates independently of Windows, including the voice panel.'}</small></div>
-            <Segmented label="Motion" value={prefs.reduced_motion?'Reduced':prefs.follow_windows_motion?'Windows':'Full'}
-              options={options([['Windows','Windows'],['Full','Full'],['Reduced','Reduced']])}
-              onchange={v=>change({follow_windows_motion:v==='Windows',reduced_motion:v==='Reduced'})}/>
+                : prefs.balanced_motion
+                  ? 'Lights step half as often, panels settle without a bounce and nothing moves while idle.'
+                  : 'Sable animates independently of Windows, including the voice panel.'}</small></div>
+            <Segmented label="Motion" value={prefs.reduced_motion?'Reduced':prefs.follow_windows_motion?'Windows':prefs.balanced_motion?'Balanced':'Full'}
+              options={options([['Windows','Windows'],['Full','Full'],['Balanced','Balanced'],['Reduced','Reduced']])}
+              onchange={v=>change({follow_windows_motion:v==='Windows',reduced_motion:v==='Reduced',balanced_motion:v==='Balanced'})}/>
           </div>
           <div class="row" id="s-reduce_transparency" class:found={found==='reduce_transparency'}>
             <div>Transparency<small>{opaque?'Graphite replaces glass. Your finishes are saved.':'Use the materials you chose in Appearance.'}</small></div>

@@ -597,7 +597,7 @@ impl App {
         if surface.dirty {
             1.
         } else if island.ambient {
-            s.notch_clock.stride(false)
+            s.notch_clock.stride_at(self.bar.prefs.light_steps())
         } else if self.reduce {
             s.notch_clock.stride(true)
         } else {
@@ -722,7 +722,13 @@ impl App {
         island.dither = prefs.dither();
         island.speed = prefs.animation_speed.factor();
         island.transition_rate = prefs.notch_response as f32 / 100.;
-        island.elasticity = prefs.notch_elasticity as f32 / 100.;
+        // Balanced motion: panels still open and close, and settle at once.
+        island.calm = prefs.balanced_motion;
+        island.elasticity = if prefs.balanced_motion {
+            0.
+        } else {
+            prefs.notch_elasticity as f32 / 100.
+        };
         island.avatar_tempo = prefs.avatar_tempo as f32 / 100.;
         island.waveform_gain = prefs.waveform_gain as f32 / 100.;
         island.show_word_count = prefs.show_word_count;

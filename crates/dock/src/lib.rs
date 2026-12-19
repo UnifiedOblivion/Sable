@@ -749,7 +749,7 @@ impl Dock {
         self.press[i].x = 0.115;
         self.press[i].v = -8.;
         if let Some(tile) = self.apps.get(i.wrapping_sub(self.suite_count())) {
-            let strength = self.prefs.launch_bounce.strength();
+            let strength = self.hop_style().0;
             if strength > 0. && tile.hops() {
                 // A full hop for a launch, a short one to switch to an open app.
                 let kind = if tile.windows == 0 { 1. } else { 0.45 };
@@ -772,13 +772,27 @@ impl Dock {
             }
         }
     }
+    /// How high a launch hops, as a share of the lively hop, and how many
+    /// times. Balanced motion keeps one short hop: the launch is still
+    /// acknowledged, and nothing bounces after it.
+    fn hop_style(&self) -> (f32, u8) {
+        let (strength, count) = (
+            self.prefs.launch_bounce.strength(),
+            self.prefs.bounce_count,
+        );
+        if self.prefs.balanced_motion {
+            (strength.min(0.5), 1)
+        } else {
+            (strength, count)
+        }
+    }
     fn hop_lift(&self, i: usize, icon: f32) -> f32 {
         let (mut t, strength) = self.hops[i];
         if t <= 0. {
             return 0.;
         }
         let (mut span, mut height) = (HOP.0, icon * 0.36 * strength);
-        for _ in 0..self.prefs.bounce_count {
+        for _ in 0..self.hop_style().1 {
             if t < span {
                 let u = t / span;
                 return 4. * u * (1. - u) * height;
@@ -909,6 +923,7 @@ impl Dock {
             0.
         };
         let mut edge = Self::boundary((x - self.focus.x) / step, span, frequency);
+        let hops = self.hop_style().1;
         for i in 0..count {
             if i >= self.suite_count() {
                 let j = i - self.suite_count();
@@ -945,7 +960,7 @@ impl Dock {
             let hop = &mut self.hops[i];
             if hop.0 > 0. {
                 hop.0 += dt;
-                if reduce || hop.0 >= hop_time(self.prefs.bounce_count) {
+                if reduce || hop.0 >= hop_time(hops) {
                     *hop = (0., 0.)
                 } else {
                     moving = true

@@ -185,7 +185,7 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
             let state = if on { "on" } else { "off" };
             return Some(match key {
                 "motion" | "reduced" => Apply(
-                    json!({"follow_windows_motion":false,"reduced_motion":on==(key=="reduced")}),
+                    json!({"follow_windows_motion":false,"balanced_motion":false,"reduced_motion":on==(key=="reduced")}),
                     format!("{label} is {state}."),
                 ),
                 "voice_speak_replies" if on && p.speech_provider!=platform_win::preferences::SpeechProvider::Windows && !p.voice_speak_replies=>Explain("Turn on cloud speech in Voice settings to confirm use of your speech provider.".into()),
@@ -238,11 +238,13 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
     let bad = |choices: &str| Some(Explain(format!("For {name}, choose {choices}.")));
     if matches!(name, "motion" | "motion mode" | "animation mode") {
         return match value {
-            "full" | "full motion" | "reduced" | "windows" | "follow windows" => Some(Apply(
-                json!({"follow_windows_motion":value.ends_with("windows"),"reduced_motion":value=="reduced"}),
-                format!("Motion set to {value}."),
-            )),
-            _ => bad("Full, Reduced or Windows"),
+            "full" | "full motion" | "balanced" | "reduced" | "windows" | "follow windows" => {
+                Some(Apply(
+                    json!({"follow_windows_motion":value.ends_with("windows"),"reduced_motion":value=="reduced","balanced_motion":value=="balanced"}),
+                    format!("Motion set to {value}."),
+                ))
+            }
+            _ => bad("Full, Balanced, Reduced or Windows"),
         };
     }
     let (key, options) = match name {

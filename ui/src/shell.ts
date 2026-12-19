@@ -175,7 +175,7 @@ export type Prefs = {
   dock_screens: Screens; notch_screens: Screens; search_screen: Screens; hide_on_fullscreen: boolean; hide_windows_taskbar: boolean
   material: string; glass_intensity: number; border_sheen: number; frost: number
   surface_overrides: boolean; looks: Record<SurfaceKey, Look>; accent: Accent
-  hover_tint: string; reduced_motion: boolean; fades: boolean
+  hover_tint: string; reduced_motion: boolean; balanced_motion: boolean; fades: boolean
   dock_shape: string; dock_icon_size: string; dock_spacing: string; icon_style: string; running_indicator: string
   /** The light an icon throws on the Dock under the pointer. */
   dock_hover_light: 'Glow' | 'Line' | 'Off'

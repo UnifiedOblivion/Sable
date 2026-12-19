@@ -1450,6 +1450,10 @@ pub struct Preferences {
     pub answer_excerpts: bool,
     pub search_filters: bool,
     pub reduced_motion: bool,
+    /// The level between Full and Reduced: lights step half as often,
+    /// nothing bounces and nothing moves while idle. Never set together
+    /// with `reduced_motion` or `follow_windows_motion`.
+    pub balanced_motion: bool,
     pub dock_shape: DockShape,
     pub bottom_offset: f32,
     pub screen_edge: bool,
@@ -1715,6 +1719,7 @@ impl Default for Preferences {
             answer_excerpts: true,
             search_filters: true,
             reduced_motion: false,
+            balanced_motion: false,
             dock_shape: DockShape::default(),
             bottom_offset: 4.,
             screen_edge: true,
@@ -1884,6 +1889,15 @@ impl Preferences {
     pub fn effective_motion_reduction(&self, system: bool) -> bool {
         self.reduced_motion || (self.follow_windows_motion && system)
     }
+    /// Steps a second for lights that step on their own with nothing else
+    /// moving: thirty at Full, half that at Balanced.
+    pub fn light_steps(&self) -> f64 {
+        if self.balanced_motion {
+            15.
+        } else {
+            30.
+        }
+    }
     pub fn effective_transparency_reduction(&self, system: bool) -> bool {
         self.reduce_transparency || (self.follow_windows_transparency && system)
     }
@@ -2034,6 +2048,8 @@ impl Preferences {
         p.edge_hide_ms = p.edge_hide_ms.clamp(80, 680);
         p.notch_response = p.notch_response.clamp(55, 170);
         p.notch_elasticity = p.notch_elasticity.min(100);
+        // One motion level at a time. Reduced and Windows come first.
+        p.balanced_motion &= !p.reduced_motion && !p.follow_windows_motion;
         p.avatar_tempo = p.avatar_tempo.clamp(55, 170);
         p.hover_close_ms = p.hover_close_ms.clamp(100, 1500);
         p.dock_widget_delay_ms = p.dock_widget_delay_ms.min(1200);
@@ -2630,6 +2646,21 @@ mod tests {
     }
     /// A state file from before this build keeps every value it holds and
     /// takes the defaults for the rest.
+    #[test]
+    fn balanced_motion_is_a_level_of_its_own() {
+        let p = Preferences::restore(br#"{"follow_windows_motion":false,"balanced_motion":true}"#);
+        assert!(p.balanced_motion && !p.effective_motion_reduction(true));
+        assert_eq!((p.light_steps(), Preferences::default().light_steps()), (15., 30.));
+        // Reduced and Windows come first: Balanced never rides along.
+        for other in [
+            r#"{"balanced_motion":true,"follow_windows_motion":false,"reduced_motion":true}"#,
+            r#"{"balanced_motion":true,"follow_windows_motion":true}"#,
+            r#"{"balanced_motion":true}"#,
+        ] {
+            assert!(!Preferences::restore(other.as_bytes()).balanced_motion, "{other}");
+        }
+    }
+
     #[test]
     fn notch_open_choices() {
         use HoverOpenDelay::*;
