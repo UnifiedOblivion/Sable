@@ -92,20 +92,22 @@ Rust and Direct2D render every desktop surface. Settings and the Annotation Edit
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/media/benchmarks-light.svg" />
-  <img src="docs/media/benchmarks.svg" width="100%" alt="Sable v0.5.0 performance chart: 34.0 MiB idle working set, 0 idle CPU ticks over 20 s, 0.009 cores dual-144 Hz ambient agent CPU (-99.7% vs v0.4.2), and 0.008 ms p95 Tier-0 search." />
+  <img src="docs/media/benchmarks.svg" width="100%" alt="Sable v0.5.0 used 34.0 MiB at idle and recorded no CPU ticks in 20 seconds. In the dual-display rendering test, Matrix lights used 0.009 CPU cores with frame reuse and 3.022 with full redraws." />
 </picture>
 
 | Workload (Windows 11 Pro build 26300, Ryzen 7 5800X, Rust 1.100.0) | Sable v0.5.0 |
 | --- | ---: |
 | Idle desktop working set · private commit (opaque Dock, Settings closed) | **34.0 MiB** · 68.6 MiB |
 | Idle CPU over 20 seconds · process tree | **0 ticks** · **1** Sable / **0** WebView2 |
-| Ambient working-agent CPU (dual 144 Hz, 2× Dock + 2× Notch + Side Notch, Dark Glass) | **0.009 cores** (-99.7% vs. v0.4.2) |
+| Agent indicator rendering (two displays at 144 Hz, Dark Liquid Glass, Matrix) | **0.009 cores** with frame reuse |
 | Tier-0 local catalog ranking (462 items, p50 / p95) | **0.0051 ms** / **0.0080 ms** |
 | Warm Search open (posted hotkey, p50 / p95) | **0.45 ms** / **0.62 ms** |
 | Native file search (32,768 files, 9-run median first scan / cached first hit) | **23.0 ms** / **0.31 ms** |
 | Voice 1024-pt FFT · 237-rule local dictation cleanup | **8.63 µs** · **16.90 µs** |
 
-Idle numbers measure the settled opaque Dock with Settings closed and exclude live agent monitoring, local speech models, file scans, capture, glass compositing, and open Settings. In v0.5.0, quantized status-light frame skips, dirty-rect overlay patching (`UpdateLayeredWindowIndirect`), settled animation frame reuse, and zero-syscall idle mouse-move paths cut active ambient agent CPU on dual 144 Hz glass displays from **3.022 cores** in v0.4.2 to **0.009 cores** while keeping **0 Rust heap allocations** per warmed frame.
+We measured idle use with an opaque Dock and Settings closed. Speech models, agent monitoring, file scans and recording add work.
+
+In a separate five-second test, Sable drew status lights for a working agent on two simulated 144 Hz displays. Redrawing the Dock and Top Notch in full used **3.022 CPU cores**. Updating only the changed lights and reusing frames used **0.009 cores**, including the Side Notch. Both tests used the v0.5.0 renderer. These figures cover drawing the indicators alone.
 
 [Full methodology, tables and reproduction commands](docs/performance.md)
 

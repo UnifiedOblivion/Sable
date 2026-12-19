@@ -811,7 +811,7 @@
       <p class="lead">Measured on Windows 11 Pro (build 26300, Ryzen 7 5800X) with the release binary compiled on Rust 1.100.0. Idle tests exclude active speech models, live agent polling, file scans, and open Settings.</p>
       <div class="perf-grid">
         <div class="perf-img">
-          <img src="media/benchmarks.svg" alt="Sable v0.5.0 performance chart showing 34.0 MiB idle working set, 0 idle CPU ticks, 0.009 cores dual-144 Hz ambient agent CPU (-99.7% vs v0.4.2), and 0.008 ms p95 Tier-0 search." />
+          <img src="media/benchmarks.svg" alt="Sable v0.5.0 used 34.0 MiB at idle and recorded no CPU ticks in 20 seconds. In the dual-display rendering test, Matrix lights used 0.009 CPU cores with frame reuse and 3.022 with full redraws." />
         </div>
         <div class="table-wrap">
         <table class="metrics">
@@ -821,7 +821,7 @@
           <tbody>
             <tr><td>Idle working set · private commit</td><td>Opaque Dock, Settings closed, 20 s settle</td><td class="num">34.0 MiB · 68.6 MiB</td></tr>
             <tr><td>Idle CPU · process tree</td><td>20 s settle; WebView2 helpers tear down 5 → 0 (225 ms)</td><td class="num">0 ticks · 1 process</td></tr>
-            <tr><td>Ambient agent CPU (dual 144 Hz)</td><td>2× Dock + 2× Notch + Side Notch, Dark Liquid Glass, Matrix</td><td class="num">0.009 cores (-99.7%)</td></tr>
+            <tr><td>Agent indicator rendering</td><td>Two simulated 144 Hz displays, Dark Liquid Glass, Matrix with frame reuse</td><td class="num">0.009 cores</td></tr>
             <tr><td>Tier-0 local catalog search (462 items)</td><td>500 mixed prefix/fuzzy queries, p50 / p95</td><td class="num">0.0051 / 0.0080 ms</td></tr>
             <tr><td>Native file scan (32,768 files)</td><td>Deep scan, 9 runs median · cached first hit</td><td class="num">23.0 ms · 0.31 ms</td></tr>
             <tr><td>Voice FFT · 237-rule dictation cleanup</td><td>1024-pt FFT + 28 log bands · default rules</td><td class="num">8.63 µs · 16.90 µs</td></tr>

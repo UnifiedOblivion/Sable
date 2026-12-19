@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 524" width="960" height="524" role="img" aria-labelledby="title desc">
   <title id="title">Sable v0.5.0 Measured Performance and Resource Profile on Windows 11</title>
-  <desc id="desc">Performance profile of Sable v0.5.0 measured on Windows 11 Pro build 26300 (AMD Ryzen 7 5800X): 34.0 MiB settled idle working set with 68.6 MiB private commit, 0 CPU ticks over 20 seconds, 1 Sable process and 0 WebView2 helpers after Settings closes. On dual 144 Hz displays with working coding agents, quantized dirty-rect overlay patching and settled frame reuse cut ambient CPU from 3.022 cores in v0.4.2 Dark Liquid Glass to 0.009 cores in v0.5.0 (-99.7%). Tier-0 local search ranks 462 items in 0.0080 ms at p95; native file search scans 32,768 files in 23.0 ms median.</desc>
+  <desc id="desc">Sable v0.5.0 on Windows 11 Pro, Ryzen 7 5800X. The idle test measured 34.0 MiB of resident memory and no CPU ticks in 20 seconds. In a separate five-second rendering test with two simulated displays, full redraws used 3.022 CPU cores with Dark Liquid Glass. Matrix lights with frame reuse used 0.009 cores, including the Side Notch. Both cases ran in the same build.</desc>
 
   <defs>
     <linearGradient id="shell-bg" x1="0" y1="0" x2="0" y2="1">
@@ -52,8 +52,8 @@
 
   <rect x="488" y="84" width="212" height="78" rx="10" fill="#f3f0ff" stroke="#d5cdf7" stroke-width="1"/>
   <text x="504" y="116" class="mono" font-size="23" font-weight="700" fill="#4f3cb8">0.009 c</text>
-  <text x="504" y="136" class="sans" font-size="12" font-weight="600" fill="#181924">Dual-144 Hz agent CPU</text>
-  <text x="504" y="152" class="sans" font-size="11" fill="#4d4a69">-99.7% vs. v0.4.2 full redraws</text>
+  <text x="504" y="136" class="sans" font-size="12" font-weight="600" fill="#181924">Indicator rendering</text>
+  <text x="504" y="152" class="sans" font-size="11" fill="#4d4a69">99.7% less than full redraws</text>
 
   <rect x="716" y="84" width="212" height="78" rx="10" fill="#ffffff" stroke="#e0e1ea" stroke-width="1"/>
   <text x="732" y="116" class="mono" font-size="23" font-weight="700" fill="#161722">0.008 ms</text>
@@ -63,7 +63,7 @@
   <line x1="32" y1="180" x2="928" y2="180" stroke="#e4e5ee" stroke-width="1"/>
 
   <!-- Section: Ambient Working-Agent CPU -->
-  <text x="32" y="206" class="sans" font-size="14.5" font-weight="600" fill="#12131a">Ambient CPU while coding agents work (dual 144 Hz benchmark)</text>
+  <text x="32" y="206" class="sans" font-size="14.5" font-weight="600" fill="#12131a">Rendering agent indicators on two simulated 144 Hz displays</text>
   <text x="928" y="206" text-anchor="end" class="sans" font-size="11.5" fill="#5b5d70">Lower is better · CPU cores (5.0 s high-res timer)</text>
 
   <!-- Vertical gridlines -->
@@ -73,14 +73,14 @@
   <line x1="789" y1="220" x2="789" y2="404" stroke="#e5e6ef" stroke-width="1" stroke-dasharray="3 4"/>
 
   <!-- Row 1 -->
-  <text x="36" y="242" class="sans" font-size="13" font-weight="500" fill="#20222f">v0.4.2 Dark Liquid Glass</text>
+  <text x="36" y="242" class="sans" font-size="13" font-weight="500" fill="#20222f">Dark Liquid Glass · Full redraw</text>
   <text x="36" y="258" class="sans" font-size="11" fill="#5f6275">2× Dock + 2× Notch · 1,728 full redraws</text>
   <rect x="320" y="233" width="472" height="18" rx="4" fill="url(#bar-old)"/>
   <text x="802" y="247" class="mono" font-size="12.5" font-weight="600" fill="#323445">3.022 c</text>
   <text x="928" y="247" text-anchor="end" class="mono" font-size="11" fill="#65677a">baseline</text>
 
   <!-- Row 2 -->
-  <text x="36" y="288" class="sans" font-size="13" font-weight="500" fill="#20222f">v0.4.2 Opaque (Pure Obsidian)</text>
+  <text x="36" y="288" class="sans" font-size="13" font-weight="500" fill="#20222f">Pure Obsidian · Full redraw</text>
   <text x="36" y="304" class="sans" font-size="11" fill="#5f6275">2× Dock + 2× Notch · 1,728 full redraws</text>
   <rect x="320" y="279" width="249" height="18" rx="4" fill="url(#bar-old)"/>
   <text x="579" y="293" class="mono" font-size="12.5" font-weight="600" fill="#323445">1.593 c</text>
@@ -112,5 +112,5 @@
   <line x1="32" y1="438" x2="928" y2="438" stroke="#e4e5ee" stroke-width="1"/>
   <text x="32" y="462" class="sans" font-size="12" fill="#3a3c4d">Warm Search open: <tspan class="mono" font-weight="600" fill="#12131a">0.45 ms</tspan> · Dock frame: <tspan class="mono" font-weight="600" fill="#12131a">1.21 ms</tspan> · Notch frame: <tspan class="mono" font-weight="600" fill="#12131a">1.38 ms</tspan> · Voice FFT: <tspan class="mono" font-weight="600" fill="#12131a">8.63 µs</tspan> · Cleanup: <tspan class="mono" font-weight="600" fill="#12131a">16.9 µs</tspan></text>
   <text x="32" y="484" class="sans" font-size="11.5" fill="#54566a">Downloads: Setup <tspan class="mono" fill="#232536">5.98 MiB</tspan> · Standard EXE <tspan class="mono" fill="#232536">9.12 MiB</tspan> · Portable ZIP <tspan class="mono" fill="#232536">5.11 MiB</tspan>. Active speech models, capture, file scans and Settings add workload.</text>
-  <text x="32" y="504" class="sans" font-size="11" fill="#64667a">Idle test uses opaque Dock with Settings closed; ambient agent benchmark runs headless against real Direct2D surfaces. Reproduce via docs/performance.md.</text>
+  <text x="32" y="504" class="sans" font-size="11" fill="#64667a">Idle test with Settings closed. The rendering test compares full redraws and partial updates in the same build. See docs/performance.md.</text>
 </svg>

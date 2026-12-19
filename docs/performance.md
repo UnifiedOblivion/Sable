@@ -4,7 +4,7 @@ All measurements below were collected on **Sable v0.5.0** compiled from the lock
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="media/benchmarks-light.svg" />
-  <img src="media/benchmarks.svg" width="100%" alt="Sable v0.5.0 performance summary showing 34.0 MiB settled idle working set, 0 idle CPU ticks over 20 seconds, 0.009 cores ambient agent CPU on dual 144 Hz displays (-99.7% vs v0.4.2), and 0.0080 ms p95 Tier-0 search latency." />
+  <img src="media/benchmarks.svg" width="100%" alt="Sable v0.5.0 used 34.0 MiB at idle and recorded no CPU ticks in 20 seconds. In the dual-display rendering test, Matrix lights used 0.009 CPU cores with frame reuse and 3.022 with full redraws." />
 </picture>
 
 ## Package sizes (Windows 11 x64)
@@ -36,7 +36,7 @@ After closing Settings or the Annotation Editor, Sable releases WebView2 child p
 
 In v0.5.0, idle wakeups avoid unnecessary kernel and repaint work: raw mouse moves (`WM_INPUT`) execute **0 Win32 syscalls** when Dock previews are closed and edge springs are settled, idle timer checks avoid clock syscalls when no timer is scheduled, and unchanged 60-second settings polls, window switches, and agent polls trigger **0 repaints**.
 
-## Active workload: ambient coding agents on dual 144 Hz displays
+## Drawing agent indicators on two 144 Hz displays
 
 Idle measurements above exclude active agent monitoring, local speech models, file indexing, recording, glass compositing, and open Settings. When live agents work on the desktop, status marks animate across the Dock, Top Notch, and Side Notch.
 
@@ -46,15 +46,17 @@ In v0.5.0, settled surfaces no longer re-rasterize full layered WIC frames throu
 2. **Dirty-rect base-bitmap overlay patching:** Only the small badge, ear, or collapsed Side Notch rail rectangle (`~44×44` px or `~14×92` px) is restored from a cached snapshot, composited, and submitted via `UpdateLayeredWindowIndirect` (`prcDirty`).
 3. **Settled animation frame reuse & move-without-repaint:** Repeating status-light phases reuse cached frames directly (`patch_cycle`), and Dock slide motion moves stationary content without repainting icons.
 
-Measured with the reproducible headless dual-144 Hz benchmark (`bench_ambient_cpu`, 5.00 s paced with a high-resolution waitable timer across 2× Dock @ 144 Hz with 12 apps + weather + clock + working agent, 2× Top Notch, and 1× Side Notch @ 30 Hz):
+The [rendering benchmark](../crates/host/src/side.rs) runs each case for five seconds in the same v0.5.0 test binary. It simulates two 144 Hz displays. Each has a Dock with 12 apps, weather, a clock and a working agent, plus a Top Notch. The test measures CPU time spent drawing these surfaces offscreen. One core means one logical processor busy for the whole sample.
 
-| Configuration (5.00 s @ dual 144 Hz) | Total CPU | Main thread | WARP pool | Full draws | Patch draws | Skipped | Working set | vs. v0.4.2 |
+The cases named `v042_*` model the older full-redraw approach with the Side Notch off. The optimized cases also draw the Side Notch. Each percentage compares against full redraws with the same material. These figures describe rendering work in this test. They exclude the Windows compositor, live agent monitoring and the coding agents themselves.
+
+| Configuration (5.00 s @ dual 144 Hz) | Total CPU | Main thread | WARP pool | Full draws | Patch draws | Skipped | Working set | vs. full redraw |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| v0.4.2 Opaque (2× Dock + 2× Notch, full redraws) | 1.593 cores | 0.468 c | 1.124 c | 1,728 | 0 | 0 | 45.6 MiB | baseline |
-| v0.4.2 Dark Liquid Glass (2× Dock + 2× Notch, full redraws) | 3.022 cores | 0.548 c | 2.474 c | 1,728 | 0 | 0 | 55.2 MiB | baseline |
-| v0.5.0 Opaque · Matrix (+ Side Notch, dirty-rect patch) | **0.009 cores** | 0.009 c | 0.000 c | 0 | 597 | 1,275 | 50.5 MiB | **-99.4%** |
-| v0.5.0 Dark Liquid Glass · Matrix + frame reuse (+ Side Notch, default) | **0.009 cores** | 0.006 c | 0.003 c | 0 | 597 | 1,275 | 54.1 MiB | **-99.7%** |
-| v0.5.0 Dark Liquid Glass · Classic emblems (+ Side Notch, worst case) | **0.091 cores** | 0.037 c | 0.053 c | 0 | 2,993 | 31 | 50.5 MiB | **-97.0%** |
+| Opaque (full redraws, no Side Notch) | 1.593 cores | 0.468 c | 1.124 c | 1,728 | 0 | 0 | 45.6 MiB | baseline |
+| Dark Liquid Glass (full redraws, no Side Notch) | 3.022 cores | 0.548 c | 2.474 c | 1,728 | 0 | 0 | 55.2 MiB | baseline |
+| Opaque · Matrix (+ Side Notch, dirty-rect patch) | **0.009 cores** | 0.009 c | 0.000 c | 0 | 597 | 1,275 | 50.5 MiB | **-99.4%** |
+| Dark Liquid Glass · Matrix + frame reuse (+ Side Notch, default) | **0.009 cores** | 0.006 c | 0.003 c | 0 | 597 | 1,275 | 54.1 MiB | **-99.7%** |
+| Dark Liquid Glass · Classic emblems (+ Side Notch) | **0.091 cores** | 0.037 c | 0.053 c | 0 | 2,993 | 31 | 50.5 MiB | **-97.0%** |
 
 Warmed allocation tests (`crates/dock/tests/allocations.rs`, `crates/island/tests/allocations.rs`) assert **0 Rust heap allocations** per warmed frame on both full and overlay-patched paths.
 
