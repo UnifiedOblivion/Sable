@@ -92,11 +92,7 @@ fn setup(path: &Path, h: AgentHarness, exe: &Path, enable: bool, check: bool) ->
     if !enable && old.is_none() {
         return Ok(());
     }
-    let command = format!(
-        r#""{}" --agent-hook {}"#,
-        exe.display().to_string().replace('\\', "/"),
-        h.slug()
-    );
+    let command = invocation(exe, h);
     let unchanged = || -> io::Result<()> {
         match bounded(path) {
             Ok(current) if old.as_deref().map(str::as_bytes) == Some(current.as_slice()) => Ok(()),
@@ -111,29 +107,13 @@ fn setup(path: &Path, h: AgentHarness, exe: &Path, enable: bool, check: bool) ->
             merge(old.as_deref().unwrap_or("{}"), &command, enable)?
         }
         AgentHarness::Kiro | AgentHarness::OpenCode => {
-            let owned = if h == AgentHarness::Kiro {
-                let hooks=["UserPromptSubmit","Stop"].map(|event|json!({"name":format!("Sable-{event}"),"trigger":event,"action":{"type":"command","command":command},"timeout":10,"enabled":true}));
-                serde_json::to_string_pretty(&json!({"version":"v1","hooks":hooks}))?
-            } else {
-                r#"// Sable live sessions
-import { spawn } from 'node:child_process'
-export const Sable = async ({ directory }) => ({
-  async event({ event }) {
-    const p = event.properties
-    const id = p.sessionID ?? p.info?.id
-    if (!id || !['session.status','session.idle','session.error','permission.asked'].includes(event.type)) return
-    const state = event.type === 'session.error' ? 'Error' : event.type === 'permission.asked' ? 'Waiting' :
-      event.type === 'session.idle' || p.status?.type === 'idle' ? 'Completed' : 'Working'
-    await new Promise(resolve => {
-      const child = spawn(EXE, ['--agent-hook','opencode'], {windowsHide:true, stdio:['pipe','ignore','ignore']})
-      child.on('error',resolve).on('close',resolve)
-      child.stdin.on('error',resolve).end(JSON.stringify({session_id:id,cwd:directory,state,detail:event.type}))
-    })
-  }
-})
-"#.replace("EXE",&serde_json::to_string(exe)?)
-            };
-            if old.as_ref().is_some_and(|s| s != &owned) {
+            let owned = written(h, exe)?;
+            // A file another copy of Sable wrote is Sable's still, and gives
+            // way to this copy. Anything else in it is the owner's.
+            if old
+                .as_ref()
+                .is_some_and(|s| s != &owned && written_by(h, s).is_none())
+            {
                 return Err(io::Error::other(
                     "The integration file has local edits. Left it intact.",
                 ));
@@ -168,6 +148,64 @@ export const Sable = async ({ directory }) => ({
         ));
     }
     Ok(())
+}
+/// How a hook calls one copy of Sable.
+fn invocation(exe: &Path, h: AgentHarness) -> String {
+    format!(
+        r#""{}" --agent-hook {}"#,
+        exe.display().to_string().replace('\\', "/"),
+        h.slug()
+    )
+}
+/// The copy of Sable a whole-file integration calls, when Sable wrote that
+/// file: the same text, around another copy's path.
+fn written_by(h: AgentHarness, text: &str) -> Option<PathBuf> {
+    let exe = if h == AgentHarness::Kiro {
+        let value: Value = serde_json::from_str(text).ok()?;
+        let command = value["hooks"][0]["action"]["command"].as_str()?;
+        let (exe, _) = command.strip_prefix('"')?.split_once("\" --agent-hook ")?;
+        PathBuf::from(exe)
+    } else {
+        let at = text.find("spawn(")? + 6;
+        serde_json::Deserializer::from_str(&text[at..])
+            .into_iter::<PathBuf>()
+            .next()?
+            .ok()?
+    };
+    (exe.is_absolute()
+        && exe
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("sable.exe"))
+        && written(h, &exe).is_ok_and(|ours| ours == text))
+    .then_some(exe)
+}
+/// The whole file Sable keeps for Kiro's hooks or OpenCode's plugin.
+fn written(h: AgentHarness, exe: &Path) -> io::Result<String> {
+    let command = invocation(exe, h);
+    Ok({
+        if h == AgentHarness::Kiro {
+            let hooks=["UserPromptSubmit","Stop"].map(|event|json!({"name":format!("Sable-{event}"),"trigger":event,"action":{"type":"command","command":command},"timeout":10,"enabled":true}));
+            serde_json::to_string_pretty(&json!({"version":"v1","hooks":hooks}))?
+        } else {
+            r#"// Sable live sessions
+import { spawn } from 'node:child_process'
+export const Sable = async ({ directory }) => ({
+  async event({ event }) {
+    const p = event.properties
+    const id = p.sessionID ?? p.info?.id
+    if (!id || !['session.status','session.idle','session.error','permission.asked'].includes(event.type)) return
+    const state = event.type === 'session.error' ? 'Error' : event.type === 'permission.asked' ? 'Waiting' :
+      event.type === 'session.idle' || p.status?.type === 'idle' ? 'Completed' : 'Working'
+    await new Promise(resolve => {
+      const child = spawn(EXE, ['--agent-hook','opencode'], {windowsHide:true, stdio:['pipe','ignore','ignore']})
+      child.on('error',resolve).on('close',resolve)
+      child.stdin.on('error',resolve).end(JSON.stringify({session_id:id,cwd:directory,state,detail:event.type}))
+    })
+  }
+})
+"#.replace("EXE",&serde_json::to_string(exe)?)
+        }
+    })
 }
 
 // Splice only our entries. Re-encoding the full user document would change other
@@ -742,7 +780,27 @@ mod tests {
             assert!(change(&path, h, &exe, false).is_err());
             assert!(change(&path, h, &exe, true).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), "custom edits");
-            fs::write(&path, owned).unwrap();
+            fs::write(&path, &owned).unwrap();
+            change(&path, h, &exe, false).unwrap();
+            assert!(!path.exists());
+            // Sable moved: the file its old copy wrote gives way to the new
+            // copy, on Enable and on Remove, and still not when it was edited.
+            let (first, moved) = (
+                dir.join("sable.exe"),
+                Path::new(r"C:\Program Files\Sable\sable.exe"),
+            );
+            change(&path, h, &first, true).unwrap();
+            let owned = fs::read_to_string(&path).unwrap();
+            assert_eq!(written_by(h, &owned).unwrap(), first);
+            change(&path, h, moved, true).unwrap();
+            let next = fs::read_to_string(&path).unwrap();
+            assert_ne!(next, owned);
+            assert_eq!(written_by(h, &next).unwrap(), moved);
+            fs::write(&path, next.replace("Sable", "Mine")).unwrap();
+            assert!(change(&path, h, &exe, true).is_err());
+            fs::write(&path, next.replace("sable.exe", "other.exe")).unwrap();
+            assert!(change(&path, h, &exe, true).is_err());
+            fs::write(&path, &next).unwrap();
             change(&path, h, &exe, false).unwrap();
             assert!(!path.exists());
         }
