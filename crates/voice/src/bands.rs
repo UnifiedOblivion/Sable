@@ -194,8 +194,7 @@ pub fn analyze_frame(samples: &[f32], sample_rate: u32) -> ([f32; BANDS], f32) {
     let offset = FFT_SIZE - count;
     let mut sum_sq = 0.0f32;
     let tail = &samples[samples.len() - count..];
-    for i in 0..count {
-        let s = tail[i];
+    for (i, &s) in tail.iter().enumerate() {
         let s = if s.is_finite() { s } else { 0.0 };
         sum_sq += s * s;
         let idx = offset + i;
@@ -360,9 +359,9 @@ mod tests {
     #[test]
     fn precomputed_tables_match_direct_formulas_bit_for_bit() {
         let denom = (FFT_SIZE - 1) as f32;
-        for idx in 0..FFT_SIZE {
+        for (idx, &w) in TABLES.hann.iter().enumerate() {
             let expected = 0.5 * (1.0 - (TAU * idx as f32 / denom).cos());
-            assert_eq!(TABLES.hann[idx].to_bits(), expected.to_bits());
+            assert_eq!(w.to_bits(), expected.to_bits());
         }
         let ratio = MAX_HZ / MIN_HZ;
         for band in 0..BANDS {
