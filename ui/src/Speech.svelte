@@ -116,7 +116,7 @@
 </section>
 <h2>Sound effects</h2>
 <section id="s-sounds" class:found={found==='sounds'}>
-  <div class="row"><div>Sound palette<small>{prefs.cue_palette==='Studio' ? 'Recorded sounds made for Sable.' : 'Synthesized tones. Studio is a recorded set.'} Applies to every sound below.</small></div>
+  <div class="row"><div>Sound palette<small>{({Soft:'Felt piano and a warm tone.',Glass:'Struck crystal and small glass bells.',Wood:'Marimba and wood block.',Pulse:'Analog synthesizer.',Studio:'Soft mallet on glass, with a synthesizer for timers.'})[prefs.cue_palette]} Recorded for Sable. Applies to every sound below.</small></div>
     <Segmented label="Sound palette" value={prefs.cue_palette} options={['Soft','Glass','Wood','Pulse','Studio'].map(value=>({value,label:value}))} onchange={v=>onchange({cue_palette:v as Prefs['cue_palette']})}/>
   </div>
   {#each [

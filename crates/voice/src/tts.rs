@@ -424,35 +424,52 @@ pub enum Cue {
     /// A Notch timer reached zero.
     TimerDone,
 }
-/// The Studio palette: recordings made for Sable with ElevenLabs Sound
-/// Effects, mono 16-bit at 32 kHz, trimmed and set to one level. A cue with
-/// no recording of its own plays the listening sound at another pitch.
-fn recorded(cue: Cue, volume: u8) -> SynthesizedPcm {
+/// Every palette is a set of recordings made for Sable with ElevenLabs
+/// Sound Effects, mono 16-bit at 32 kHz, with its whole tail and set to one
+/// level. A palette is one material, and an event has one shape in all of
+/// them: a rising glide to listen, a falling pair for sent, a rising pair
+/// for text, a double knock for attention, a chord upward for an agent that
+/// finished and a low falling pair for one that failed, a single note for an
+/// answer, a climb that settles for a report, and two double rings for a
+/// timer. In Soft, Glass, Wood and Pulse the figures of several notes are
+/// the palette's own recorded note played at other pitches. A cue with no
+/// recording of its own plays the listening sound at another pitch.
+fn tone(cue: Cue, volume: u8, palette: CuePalette) -> SynthesizedPcm {
     const RATE: f32 = 32000.;
-    macro_rules! take {
-        ($name:literal) => {
-            &include_bytes!(concat!("../assets/cues/studio/", $name, ".pcm"))[..]
+    macro_rules! set {
+        ($folder:literal) => {
+            set!($folder: "listen", "submit", "cancel", "success", "capture", "alert", "agent_done",
+                "agent_failed", "answer_ready", "report_ready", "timer_done")
+        };
+        ($folder:literal: $($name:literal),*) => {
+            [$(&include_bytes!(concat!("../assets/cues/", $folder, "/", $name, ".pcm"))[..]),*]
         };
     }
-    let (bytes, pitch) = match cue {
-        Cue::Listen => (take!("listen"), 1.),
-        Cue::Ask => (take!("listen"), 1.19),
-        Cue::Edit => (take!("listen"), 0.84),
-        Cue::Locked => (take!("listen"), 1.33),
-        Cue::Submit => (take!("submit"), 1.),
-        Cue::Cancel => (take!("cancel"), 1.),
-        Cue::Success => (take!("success"), 1.),
-        Cue::Capture => (take!("capture"), 1.),
-        Cue::Alert => (take!("alert"), 1.),
-        Cue::AgentDone => (take!("agent_done"), 1.),
-        Cue::AgentFailed => (take!("agent_failed"), 1.),
-        Cue::AnswerReady => (take!("answer_ready"), 1.),
-        Cue::ReportReady => (take!("report_ready"), 1.),
-        Cue::TimerDone => (take!("timer_done"), 1.),
+    let takes: [&[u8]; 11] = match palette {
+        CuePalette::Soft => set!("soft"),
+        CuePalette::Glass => set!("glass"),
+        CuePalette::Wood => set!("wood"),
+        CuePalette::Pulse => set!("pulse"),
+        CuePalette::Studio => set!("studio"),
     };
-    // The recordings peak near full scale. This sets them beside the
-    // synthesized palettes at the same volume setting.
-    let gain = volume as f32 * 0.009 / 32768. * level(cue, CuePalette::Studio);
+    let (take, pitch) = match cue {
+        Cue::Listen => (0, 1.),
+        Cue::Ask => (0, 1.19),
+        Cue::Edit => (0, 0.84),
+        Cue::Locked => (0, 1.33),
+        Cue::Submit => (1, 1.),
+        Cue::Cancel => (2, 1.),
+        Cue::Success => (3, 1.),
+        Cue::Capture => (4, 1.),
+        Cue::Alert => (5, 1.),
+        Cue::AgentDone => (6, 1.),
+        Cue::AgentFailed => (7, 1.),
+        Cue::AnswerReady => (8, 1.),
+        Cue::ReportReady => (9, 1.),
+        Cue::TimerDone => (10, 1.),
+    };
+    let bytes = takes[take];
+    let gain = volume as f32 * 0.009 / 32768. * level(cue, palette);
     let samples: Vec<f32> = bytes
         .as_chunks::<2>()
         .0
@@ -465,18 +482,21 @@ fn recorded(cue: Cue, volume: u8) -> SynthesizedPcm {
         samples,
     }
 }
-/// The gain that sets a sound at the level of the Soft palette, so that
-/// changing the palette, or the event, never changes how loud Sable is.
-/// Each figure is the measured difference in dB: the loudest tenth of a
-/// second, K weighted. The test below measures every sound again.
+/// The gain that sets every sound at one level, so that changing the
+/// palette, or the event, never changes how loud Sable is. Each figure is a
+/// measured difference in dB: the loudest tenth of a second, K weighted.
+/// The test below measures every sound again.
 fn level(cue: Cue, palette: CuePalette) -> f32 {
     let db = match (palette, cue) {
-        (CuePalette::Soft, _) => 0.,
-        (CuePalette::Glass, Cue::TimerDone) => -5.1,
-        (CuePalette::Glass, _) => -3.,
-        (CuePalette::Wood, _) => 0.9,
-        (CuePalette::Pulse, Cue::Alert | Cue::TimerDone) => 0.3,
-        (CuePalette::Pulse, _) => -0.7,
+        // These four palettes' files share one loudness. Only the listening
+        // sound played at another pitch moves from it.
+        (CuePalette::Glass, Cue::Locked) => -1.2,
+        (CuePalette::Glass, Cue::Ask) => -1.6,
+        (CuePalette::Glass, Cue::Edit) => -2.6,
+        (CuePalette::Pulse, Cue::Locked) => -1.3,
+        (CuePalette::Pulse, Cue::Ask) => -1.7,
+        (CuePalette::Pulse, Cue::Edit) => -2.4,
+        (CuePalette::Soft | CuePalette::Glass | CuePalette::Wood | CuePalette::Pulse, _) => -2.1,
         (CuePalette::Studio, cue) => match cue {
             Cue::Locked => 1.3,
             Cue::Listen => 0.5,
@@ -489,58 +509,14 @@ fn level(cue: Cue, palette: CuePalette) -> f32 {
             Cue::Alert => -0.9,
             Cue::AgentDone => -1.8,
             Cue::AgentFailed => -0.3,
-            Cue::AnswerReady => -1.3,
+            // A little under the rest: an answer arrives while you wait
+            // for it, so it need not call for attention.
+            Cue::AnswerReady => -2.9,
             Cue::ReportReady => -1.7,
-            Cue::TimerDone => -6.2,
+            Cue::TimerDone => -2.1,
         },
     };
     10f32.powf(db / 20.)
-}
-fn tone(cue: Cue, volume: u8, palette: CuePalette) -> SynthesizedPcm {
-    if palette == CuePalette::Studio {
-        return recorded(cue, volume);
-    }
-    let level = level(cue, palette);
-    let (a, b) = match cue {
-        Cue::Locked => (622., 932.),
-        Cue::Listen => (554., 831.),
-        Cue::Ask => (659., 988.),
-        Cue::Edit => (494., 740.),
-        Cue::Submit => (831., 622.),
-        Cue::Cancel => (494., 370.),
-        Cue::Success => (740., 988.),
-        Cue::Capture => (1046., 784.),
-        Cue::Alert => (440., 415.),
-        Cue::AgentDone => (587., 880.),
-        Cue::AgentFailed => (392., 311.),
-        Cue::AnswerReady => (880., 1175.),
-        Cue::ReportReady => (523., 784.),
-        Cue::TimerDone => (988., 988.),
-    };
-    let (pitch, attack, decay, gap, harm, partial) = match palette {
-        CuePalette::Studio => unreachable!(),
-        CuePalette::Soft => (1., 145., 32., 0.045, 0.12, 2.01),
-        CuePalette::Glass => (1.32, 230., 21., 0.036, 0.21, 2.68),
-        CuePalette::Wood => (0.74, 400., 46., 0.062, 0.29, 1.51),
-        CuePalette::Pulse => (0.58, 105., 25., 0.025, 0.06, 3.),
-    };
-    let samples: Vec<f32> = (0..4320)
-        .map(|i| {
-            let t = i as f32 / 24000.;
-            let note = |x: f32, f: f32| {
-                let t = x.max(0.);
-                let fade = (t * attack).min(1.) * (-t * decay).exp() * ((0.18 - t) * 90.).min(1.);
-                let phase = std::f32::consts::TAU * t * f * pitch;
-                fade * (phase.sin() + harm * (partial * phase).sin())
-            };
-            (note(t, a) + 0.68 * note(t - gap, b)) * volume as f32 * 0.003 * level
-        })
-        .collect();
-    SynthesizedPcm {
-        sample_rate: 24000,
-        wav_bytes: samples.len() * 2,
-        samples,
-    }
 }
 pub fn cue(cue: Cue, volume: u8, palette: CuePalette) {
     if volume == 0 || crate::simulated() {
@@ -549,8 +525,15 @@ pub fn cue(cue: Cue, volume: u8, palette: CuePalette) {
     let _ = std::thread::Builder::new()
         .name("sable-cue".into())
         .spawn(move || {
+            // The stream stops when its last sample is handed over, while a
+            // wireless headset or a virtual mixer still holds the end of
+            // the sound. A little silence after it keeps the tail whole.
+            let mut pcm = tone(cue, volume, palette);
+            let rest = pcm.sample_rate as usize / 5;
+            pcm.samples.extend(std::iter::repeat_n(0., rest));
+            pcm.wav_bytes = pcm.samples.len() * 2;
             let _ = play_pcm_wasapi(
-                &tone(cue, volume, palette),
+                &pcm,
                 &Arc::new(LiveSpectrum::new()),
                 &Arc::new(AtomicBool::new(false)),
                 true,
@@ -646,7 +629,9 @@ fn loudness(pcm: &SynthesizedPcm) -> f32 {
 #[test]
 fn every_sound_in_every_palette_is_as_loud_as_the_next() {
     // Soft is the palette Sable starts with, so it sets the level.
-    let soft = loudness(&tone(Cue::Listen, 100, CuePalette::Soft));
+    // The level Sable's sounds have had at full volume since its first
+    // palette, so the volume setting keeps its meaning.
+    let soft = -21.05;
     for palette in [
         CuePalette::Soft,
         CuePalette::Glass,
@@ -690,23 +675,24 @@ const ALL_CUES: [Cue; 14] = [
 ];
 
 #[test]
-fn every_cue_has_a_studio_recording() {
-    for cue in ALL_CUES {
-        let full = tone(cue, 100, CuePalette::Studio);
-        let seconds = full.samples.len() as f32 / full.sample_rate as f32;
-        // Short, and begun and ended in silence. The test above holds each
-        // to one level and keeps it from clipping.
-        assert!((0.1..1.3).contains(&seconds), "{seconds}");
-        assert!(full.samples[0].abs() < 0.02 && full.samples.last().unwrap().abs() < 0.005);
-        assert!(tone(cue, 0, CuePalette::Studio)
-            .samples
-            .iter()
-            .all(|s| *s == 0.));
-        // The synthesized palettes cover the same events.
-        assert!(tone(cue, 100, CuePalette::Soft)
-            .samples
-            .iter()
-            .any(|s| s.abs() > 0.05));
+fn every_cue_has_a_recording_in_every_palette() {
+    for palette in [
+        CuePalette::Soft,
+        CuePalette::Glass,
+        CuePalette::Wood,
+        CuePalette::Pulse,
+        CuePalette::Studio,
+    ] {
+        for cue in ALL_CUES {
+            let full = tone(cue, 100, palette);
+            let seconds = full.samples.len() as f32 / full.sample_rate as f32;
+            // Short, and begun and ended in silence. The test above holds
+            // each to one level and keeps it from clipping.
+            assert!((0.1..1.7).contains(&seconds), "{palette:?} {seconds}");
+            assert!(full.samples[0].abs() < 0.02 && full.samples.last().unwrap().abs() < 0.005);
+            assert!(full.samples.iter().any(|s| s.abs() > 0.05));
+            assert!(tone(cue, 0, palette).samples.iter().all(|s| *s == 0.));
+        }
     }
 }
 
