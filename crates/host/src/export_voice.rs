@@ -569,6 +569,8 @@ fn instruments_review(app: &App, dir: &Path) -> AnyResult<()> {
         notch_clock: true,
         notch_date: true,
         notch_weather: NotchWeather::Temperature,
+        notch_sky: true,
+        notch_temp: true,
         dock_suite: DockSuiteIcons::all(true),
         interface_style: InterfaceStyle::Focus,
         ..Default::default()
@@ -642,7 +644,13 @@ fn instruments_review(app: &App, dir: &Path) -> AnyResult<()> {
                         } else {
                             String::new()
                         },
-                        weather: (i != 0).then(|| (WeatherSky::PartlyCloudy, "72°F".into())),
+                        sky: (i != 0).then_some(WeatherSky::PartlyCloudy),
+                        temp: if i != 0 {
+                            "72°F".into()
+                        } else {
+                            String::new()
+                        },
+                        order: NotchPart::DEFAULTS,
                         countdown: if i >= 2 {
                             Some(island::Countdown {
                                 id: 1,
@@ -683,7 +691,7 @@ fn instruments_review(app: &App, dir: &Path) -> AnyResult<()> {
         )?;
     }
     for (tab, section, name) in [
-        (2, "notch_weather", "notch"),
+        (2, "notch_order", "notch"),
         (1, "dock_widget_hover", "dock"),
         (1, "dock_widget_delay_ms", "weather"),
         (10, "timer", "timer"),
@@ -700,6 +708,8 @@ fn instruments_review(app: &App, dir: &Path) -> AnyResult<()> {
             config[field] = true.into();
         }
         config["notch_weather"] = "Temperature".into();
+        config["notch_sky"] = true.into();
+        config["notch_temp"] = true.into();
         config["interface_style"] = "Focus".into();
         config["settings_theme"] = "Dark".into();
         config["preview_layout"] = "Expanded".into();

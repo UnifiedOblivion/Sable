@@ -5032,7 +5032,8 @@ fn ambient_ear_overlay_and_light_skip_are_pixel_identical() {
                 readout: if with_readout {
                     Readout {
                         time: "12:45 PM".into(),
-                        weather: Some((WeatherSky::ClearDay, "72°".into())),
+                        sky: Some(WeatherSky::ClearDay),
+                        temp: "72°".into(),
                         ..Default::default()
                     }
                 } else {

@@ -12,7 +12,7 @@
   import Segmented from './Segmented.svelte'
   import Icon from './Icon.svelte'
   import SettingIcon from './SettingIcon.svelte'
-  import { HUB_TOOLS, HUB_DEFAULTS, HUB_MOST, HUB_TIMERS, SEARCH_GROUPS, hubKey, hubName as nameHub, type HubAction, type HubItem } from './shell'
+  import { HUB_TOOLS, HUB_DEFAULTS, HUB_MOST, HUB_TIMERS, NOTCH_PARTS, NOTCH_ORDER, SEARCH_GROUPS, hubKey, hubName as nameHub, temperature, type HubAction, type HubItem, type NotchPart } from './shell'
   import HubFavourite from './HubFavourite.svelte'
   import Preview from './Preview.svelte'
   import Sheet from './Sheet.svelte'
@@ -149,9 +149,11 @@
     [2, 'side_notch_edge', 'Side Notch screen edge', 'side widget left right position'],
     [2, 'side_notch_timers', 'Timers in the Side Notch', 'side widget countdown'],
     [2, 'notch_width', 'Resting width', 'notch size wider thinner'],
+    [2, 'notch_order', 'Resting line order', 'notch rest arrange position move left right layout customize clock date weather temperature'],
     [2, 'notch_clock', 'Notch clock', 'time resting display hour'],
     [2, 'notch_date', 'Notch date', 'weekday calendar'],
-    [2, 'notch_weather', 'Notch weather', 'sky temperature symbol forecast degrees'],
+    [2, 'notch_sky', 'Notch weather icon', 'sky symbol forecast conditions resting'],
+    [2, 'notch_temp', 'Notch temperature', 'weather degrees forecast resting'],
     [2, 'notch_timer', 'Timer countdown', 'resting stop timer alarm progress'],
     [4, 'phrases', 'Dictionary and snippets', 'vocabulary substitutions replacements phrases expand spelling built in words elevenlabs'],
     [4, 'speech', 'Assistant voice', 'elevenlabs windows openrouter speech speed volume voice model'],
@@ -389,6 +391,7 @@
   const showPreview=$derived(prefs?.preview_layout!=='Hidden'&&page!==13&&page!==12&&page!==11&&page!==10&&page!==9&&page!==5 &&
     (page!==4 || chapter==='Transcript' || prefs?.preview_layout==='Expanded'))
   const time = $derived(snapshot?.writable === false ? snapshot.clock : clockText(minute, prefs?.clock_format))
+  const shortDate = $derived(snapshot?.writable === false ? 'Mon 14' : ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][minute.getDay()] + ' ' + minute.getDate())
   const enabled = $derived(dockTools.filter(key => prefs?.dock_suite[key]))
   const toolNames = ['Dictate', 'Capture', 'Search', 'Settings']
   const shortcuts = $derived([prefs?.hotkeys.dictate, prefs?.hotkeys.capture_region, prefs?.hotkeys.search, 'Ctrl+,'])
@@ -522,7 +525,7 @@
     if (Object.keys(patch).some(k=>page===3 && k.startsWith('preview_'))) {surface='search';scene='Searching'}
     if (patch.launcher_density || patch.search_layout || patch.search_category || patch.search_filters !== undefined || patch.search_type_labels !== undefined) { surface = 'search'; scene = 'Rest' }
     if (patch.search_file_details !== undefined) { surface = 'search'; scene = 'Files' }
-    if (patch.notch_weather || patch.notch_clock !== undefined || patch.notch_date !== undefined || patch.notch_timer !== undefined) {surface='notch'; scene='Rest'}
+    if (patch.notch_weather || patch.notch_order || patch.notch_sky !== undefined || patch.notch_temp !== undefined || patch.notch_clock !== undefined || patch.notch_date !== undefined || patch.notch_timer !== undefined) {surface='notch'; scene='Rest'}
     if (patch.dock_widget_style || patch.show_clock!==undefined || patch.show_weather!==undefined) { surface = 'dock'; scene = 'Rest' }
     if (patch.dock_widget_hover && prefs) { surface='dock'; scene=prefs.show_clock?'Clock':prefs.show_weather?'Weather':'Rest' }
     if (patch.default_expanded_tab) { surface = 'notch'; scene = 'Expanded' }
@@ -561,6 +564,23 @@
     if (has ? prefs.hub_items.length < 2 : prefs.hub_items.length >= HUB_MOST) return
     change({hub_items: has ? prefs.hub_items.filter(i => hubKey(i) !== key) : [...prefs.hub_items, item]})
   }
+  // The resting Notch line: each part shows what it would read right now.
+  const restDefault = $derived(!!prefs && prefs.notch_order.every((part, i) => part === NOTCH_ORDER[i]))
+  const restAny = $derived(!!prefs && (prefs.notch_date || prefs.notch_clock || prefs.notch_sky || prefs.notch_temp))
+  const restNow = $derived.by((): Record<NotchPart, string> => {
+    const sky = snapshot?.weather
+    return {
+      Date: shortDate, Clock: time,
+      Sky: sky ? sky.city : 'No reading yet',
+      Temp: sky && prefs ? temperature(sky.c, prefs.temperature_unit) : 'No reading yet'
+    }
+  })
+  function moveRest(from: number, to: number) {
+    if (!prefs) return
+    const next = [...prefs.notch_order]
+    next.splice(to, 0, ...next.splice(from, 1))
+    change({notch_order: next})
+  }
   function moveHub(from: number, to: number) {
     if (!prefs) return
     const next = [...prefs.hub_items]
@@ -590,7 +610,8 @@
     field?.blur()
     navigate(to,false,chapterFor(id))
     if (id.startsWith('hub_')) scene='Hub'
-    if (to===2 && ['notch_clock','notch_timer','notch_date','notch_weather'].includes(id)) scene='Rest'
+    if (to===2 && id==='notch_weather') id='notch_order'
+    if (to===2 && ['notch_clock','notch_timer','notch_date','notch_order','notch_sky','notch_temp'].includes(id)) scene='Rest'
     if ((id==='dither_strength' || id==='dither_accent') && !dither) id='interface_style'
     if (id.startsWith('signal_') && prefs?.signal_mode==='Classic') id='signal_mode'
     // Light response shows with animated lights only.
@@ -1161,7 +1182,7 @@
       </div>
     {/if}
     {#if showPreview && shownSnapshot}
-    <Stage overview={page===0} tone={trial ?? (theme ? themes.indexOf(theme) : focus ? 5 : 0)} trying={!!previewTheme} agentPage={page === 7} connectorPage={page === 8} snapshot={shownSnapshot} {icons} {wallpaper} {time} shortDate={snapshot.writable===false?'Mon 14':['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][minute.getDay()]+' '+minute.getDate()} bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout==='Automatic'} compact={!wide && prefs.preview_layout==='Automatic' && page===4} side={wide} {calm} onscene={play} onvoice={page === 4 ? change : undefined}/>
+    <Stage overview={page===0} tone={trial ?? (theme ? themes.indexOf(theme) : focus ? 5 : 0)} trying={!!previewTheme} agentPage={page === 7} connectorPage={page === 8} snapshot={shownSnapshot} {icons} {wallpaper} {time} {shortDate} bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout==='Automatic'} compact={!wide && prefs.preview_layout==='Automatic' && page===4} side={wide} {calm} onscene={play} onvoice={page === 4 ? change : undefined}/>
     {:else}<div class="stage absent"></div>{/if}
     {#key page}
     <article style:--dir={page >= from ? 1 : -1}>
@@ -1545,14 +1566,26 @@
         </section>
         <h2>At rest</h2>
         <section>
-          {@render toggle('Notch clock','notch_clock','The Notch widens just enough to fit your choices, even in Hairline.')}
-          {@render toggle('Day and date','notch_date')}
-          {@render segmented('notch_weather','Weather',[['Off','Off'],['Symbol','Icon'],['Temperature','Icon & temp']],
-            'Uses the Dock location. Auto uses GeoJS to estimate your city by IP.')}
-          {#if prefs.notch_clock || prefs.notch_weather!=='Off'}
+          <div class="row" id="s-notch_order" class:found={found==='notch_order'}>
+            <div>Resting line<small>Switch on what the Notch shows at rest and set the order: top to bottom here, left to right there. The Notch widens just enough to fit, even in Hairline. Weather uses the Dock location; Auto uses GeoJS to estimate your city by IP.</small></div>
+            <button class="add" disabled={restDefault} onclick={()=>change({notch_order:NOTCH_ORDER})}>Reset order</button>
+          </div>
+          <div class="hub-list">
+            {#each prefs.notch_order as part, i (part)}
+              {@const [name, field, glyph] = NOTCH_PARTS[part]}
+              <div class="row pin rest-part" class:idle={!prefs[field]} id={'s-' + field} class:found={found === field}>
+                <Icon name={glyph} size={19}/><span>{name}<small class="kind">{restNow[part]}</small></span>
+                {#each [-1, 1] as d}
+                  <button aria-label={'Move ' + name + (d < 0 ? ' up' : ' down')} title={d < 0 ? 'Move left in the Notch' : 'Move right in the Notch'} disabled={i + d < 0 || i + d >= prefs.notch_order.length} onclick={() => moveRest(i, i + d)}><Icon name={d < 0 ? 'up' : 'down'}/></button>
+                {/each}
+                <Switch label={name} checked={prefs[field]} onchange={v => change({[field]: v})}/>
+              </div>
+            {/each}
+          </div>
+          {#if restAny}
             <div class="row">
-              <div>Shared with the Dock<small>{[prefs.notch_clock?(prefs.clock_format==='Hour12'?'12-hour':'24-hour'):'',prefs.notch_weather!=='Off'?(snapshot.weather?.city??(prefs.weather_location||'Auto')):'',prefs.notch_weather==='Temperature'?(prefs.temperature_unit==='Celsius'?'°C':'°F'):''].filter(Boolean).join(' · ')}</small></div>
-              <button class="add" onclick={()=>{jump([1,prefs?.notch_weather==='Off'?'clock_format':'weather_location','Clock & weather',''])}}>Clock & weather…</button>
+              <div>Shared with the Dock<small>{[prefs.notch_clock?(prefs.clock_format==='Hour12'?'12-hour':'24-hour'):'',prefs.notch_sky||prefs.notch_temp?(snapshot.weather?.city??(prefs.weather_location||'Auto')):'',prefs.notch_temp?(prefs.temperature_unit==='Celsius'?'°C':'°F'):''].filter(Boolean).join(' · ') || 'Clock format, location and units'}</small></div>
+              <button class="add" onclick={()=>{jump([1,prefs?.notch_sky||prefs?.notch_temp?'weather_location':'clock_format','Clock & weather',''])}}>Clock & weather…</button>
             </div>
           {/if}
           {@render toggle('Timer countdown','notch_timer','Show the next timer due with a Stop button. Your usual view returns when it ends.')}

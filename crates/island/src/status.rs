@@ -2,12 +2,39 @@
 //! activity icons. A countdown borrows this line until its deadline.
 use super::*;
 
-#[derive(Default, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Readout {
     pub time: String,
     pub date: String,
-    pub weather: Option<(WeatherSky, String)>,
+    /// The weather icon and the temperature. Each shows without the other.
+    pub sky: Option<WeatherSky>,
+    pub temp: String,
+    /// The parts from left to right. An empty part takes no room.
+    pub order: [NotchPart; 4],
     pub countdown: Option<Countdown>,
+}
+impl Default for Readout {
+    fn default() -> Self {
+        Self {
+            time: String::new(),
+            date: String::new(),
+            sky: None,
+            temp: String::new(),
+            order: NotchPart::DEFAULTS,
+            countdown: None,
+        }
+    }
+}
+/// One piece of the line between two hairlines. The icon and the
+/// temperature make one piece while they stand side by side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cell {
+    Date,
+    Clock,
+    Sky,
+    Temp,
+    SkyTemp,
+    TempSky,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Countdown {
@@ -83,54 +110,69 @@ impl Readout {
         let t = self.countdown?;
         ((x - t.stop_x()).abs() <= 13.).then_some(Control::StopTimer(t.id))
     }
-    fn cells(&self) -> [f32; 3] {
-        [
-            if self.date.is_empty() { 0. } else { 42. },
-            if self.time.is_empty() {
-                0.
-            } else if self.time.contains(' ') {
-                61.
-            } else {
-                39.
-            },
-            match &self.weather {
-                None => 0.,
-                Some((_, t)) if t.is_empty() => 20.,
-                Some((_, t)) => {
-                    if t.len() > 5 {
-                        69.
-                    } else {
-                        57.
-                    }
+    /// The pieces in order, each with its width, and how many there are.
+    fn cells(&self) -> ([(Cell, f32); 4], usize) {
+        // Room for the figures: the icon takes 20 and stands 3 away.
+        let figures = if self.temp.len() > 5 { 46. } else { 34. };
+        let mut cells = [(Cell::Date, 0.); 4];
+        let mut n = 0usize;
+        for part in self.order {
+            let cell = match part {
+                NotchPart::Date if !self.date.is_empty() => (Cell::Date, 42.),
+                NotchPart::Clock if !self.time.is_empty() => {
+                    (Cell::Clock, if self.time.contains(' ') { 61. } else { 39. })
                 }
-            },
-        ]
+                NotchPart::Sky if self.sky.is_some() => (Cell::Sky, 20.),
+                NotchPart::Temp if !self.temp.is_empty() => (Cell::Temp, figures),
+                _ => continue,
+            };
+            match (n.checked_sub(1).map(|last| cells[last].0), cell.0) {
+                (Some(Cell::Sky), Cell::Temp) => cells[n - 1] = (Cell::SkyTemp, 23. + figures),
+                (Some(Cell::Temp), Cell::Sky) => cells[n - 1] = (Cell::TempSky, 23. + figures),
+                _ if n < cells.len() => {
+                    cells[n] = cell;
+                    n += 1
+                }
+                _ => {}
+            }
+        }
+        (cells, n)
+    }
+    /// Each piece with its left edge and width, 17 apart for the hairline.
+    fn places(&self) -> ([(Cell, f32, f32); 4], usize) {
+        let (cells, n) = self.cells();
+        let mut x = 250. - self.width() / 2.;
+        let mut places = [(Cell::Date, 0., 0.); 4];
+        for (place, (cell, w)) in places.iter_mut().zip(&cells[..n]) {
+            *place = (*cell, x, *w);
+            x += w + 17.
+        }
+        (places, n)
     }
     pub(super) fn width(&self) -> f32 {
         if let Some(timer) = self.countdown {
             return timer.width();
         }
-        let sizes = self.cells();
-        let count = sizes.iter().filter(|w| **w > 0.).count();
-        sizes.iter().sum::<f32>() + count.saturating_sub(1) as f32 * 17.
+        let (cells, n) = self.cells();
+        cells[..n].iter().map(|c| c.1).sum::<f32>() + n.saturating_sub(1) as f32 * 17.
     }
     pub(super) fn draw(&self, c: &Canvas, i: &Island) {
         if let Some(t) = self.countdown {
             return t.draw(c, i);
         }
-        let mut x = 250. - self.width() / 2.;
-        let mut first = true;
-        for (cell, w) in self.cells().into_iter().enumerate() {
-            if w == 0. {
-                continue;
+        let (places, n) = self.places();
+        let sky = |x: f32| {
+            if let Some(sky) = self.sky {
+                c.weather(sky, x, 2., 20., i.peek_alpha.x, i.breath)
             }
-            if !first {
-                c.fill(c.snap(x + 8.5), 6.5, c.px, 11., 0., WHITE, 0.22);
-                x += 17.;
+        };
+        for (at, &(cell, x, w)) in places[..n].iter().enumerate() {
+            if at > 0 {
+                c.fill(c.snap(x - 8.5), 6.5, c.px, 11., 0., WHITE, 0.22)
             }
             match cell {
-                0 => c.text_center(&self.date, x - 2., 12., w + 4., 11.5, 1, LIGHT),
-                1 => {
+                Cell::Date => c.text_center(&self.date, x - 2., 12., w + 4., 11.5, 1, LIGHT),
+                Cell::Clock => {
                     if let Some((digits, ap)) = self.time.split_once(' ') {
                         c.text_right(digits, x - 2., 12., 42., 13.5, 1, WHITE);
                         c.text(ap, x + 43., 12.8, 20., 10., 1, LIGHT)
@@ -138,18 +180,147 @@ impl Readout {
                         c.text_center(&self.time, x - 2., 12., w + 4., 13.5, 1, WHITE)
                     }
                 }
-                _ => {
-                    if let Some((sky, temp)) = &self.weather {
-                        c.weather(*sky, x, 2., 20., i.peek_alpha.x, i.breath);
-                        if !temp.is_empty() {
-                            c.text(temp, x + 23., 12., w - 19., 12.5, 1, WHITE)
-                        }
-                    }
+                Cell::Sky => sky(x),
+                Cell::Temp => c.text_center(&self.temp, x - 2., 12., w + 4., 12.5, 1, WHITE),
+                Cell::SkyTemp => {
+                    sky(x);
+                    c.text(&self.temp, x + 23., 12., w - 19., 12.5, 1, WHITE)
+                }
+                // The same piece turned round: the figures end 3 short of
+                // the icon.
+                Cell::TempSky => {
+                    c.text_right(&self.temp, x - 4., 12., w - 19., 12.5, 1, WHITE);
+                    sky(x + w - 20.)
                 }
             }
-            x += w;
-            first = false;
         }
+    }
+}
+
+/// The line as it was laid out when its order was fixed: date, clock,
+/// then the icon with its temperature. Each piece's left edge and width.
+#[cfg(test)]
+fn fixed_line(date: &str, time: &str, weather: Option<&str>) -> Vec<(f32, f32)> {
+    let sizes = [
+        if date.is_empty() { 0. } else { 42. },
+        if time.is_empty() {
+            0.
+        } else if time.contains(' ') {
+            61.
+        } else {
+            39.
+        },
+        match weather {
+            None => 0.,
+            Some("") => 20.,
+            Some(t) if t.len() > 5 => 69.,
+            Some(_) => 57.,
+        },
+    ];
+    let count = sizes.iter().filter(|w| **w > 0.).count();
+    let width = sizes.iter().sum::<f32>() + count.saturating_sub(1) as f32 * 17.;
+    let mut x = 250. - width / 2.;
+    let mut out = Vec::new();
+    for w in sizes.into_iter().filter(|w| *w > 0.) {
+        if !out.is_empty() {
+            x += 17.
+        }
+        out.push((x, w));
+        x += w
+    }
+    out
+}
+
+#[test]
+fn the_usual_order_stands_exactly_where_it_did() {
+    for date in ["", "Wed 23"] {
+        for time in ["", "20:39", "11:59 PM"] {
+            for weather in [None, Some(""), Some("5°C"), Some("72°F"), Some("-100°F")] {
+                let line = Readout {
+                    time: time.into(),
+                    date: date.into(),
+                    sky: weather.map(|_| WeatherSky::Rain),
+                    temp: weather.unwrap_or_default().into(),
+                    ..Default::default()
+                };
+                let (places, n) = line.places();
+                let now: Vec<_> = places[..n].iter().map(|p| (p.1, p.2)).collect();
+                let then = fixed_line(date, time, weather);
+                assert_eq!(now, then, "{date:?} {time:?} {weather:?}");
+                assert_eq!(
+                    line.width(),
+                    then.last().map_or(0., |l| l.0 + l.1) - then.first().map_or(0., |f| f.0)
+                );
+                let kinds: Vec<_> = places[..n].iter().map(|p| p.0).collect();
+                let mut want = Vec::new();
+                if !date.is_empty() {
+                    want.push(Cell::Date)
+                }
+                if !time.is_empty() {
+                    want.push(Cell::Clock)
+                }
+                match weather {
+                    Some("") => want.push(Cell::Sky),
+                    Some(_) => want.push(Cell::SkyTemp),
+                    None => {}
+                }
+                assert_eq!(kinds, want);
+            }
+        }
+    }
+}
+
+#[test]
+fn parts_stand_in_any_order_and_the_weather_joins_side_by_side() {
+    use NotchPart::*;
+    let line = |order, sky: bool, temp: &str| Readout {
+        time: "9:41".into(),
+        date: "Wed 23".into(),
+        sky: sky.then_some(WeatherSky::ClearDay),
+        temp: temp.into(),
+        order,
+        countdown: None,
+    };
+    let kinds = |r: &Readout| {
+        let (cells, n) = r.cells();
+        cells[..n].to_vec()
+    };
+    // The temperature alone, and first.
+    let alone = line([Temp, Clock, Date, Sky], false, "72°F");
+    assert_eq!(
+        kinds(&alone),
+        [(Cell::Temp, 34.), (Cell::Clock, 39.), (Cell::Date, 42.)]
+    );
+    assert_eq!(alone.width(), 34. + 39. + 42. + 2. * 17.);
+    // Side by side they are one piece either way round, as wide as ever.
+    let joined = line([Clock, Sky, Temp, Date], true, "72°F");
+    let turned = line([Clock, Temp, Sky, Date], true, "72°F");
+    assert_eq!(kinds(&joined)[1], (Cell::SkyTemp, 57.));
+    assert_eq!(kinds(&turned)[1], (Cell::TempSky, 57.));
+    assert_eq!(joined.width(), turned.width());
+    // A hidden part between them does not keep them apart.
+    let mut close = line([Sky, Clock, Temp, Date], true, "-100°F");
+    close.time.clear();
+    assert_eq!(kinds(&close), [(Cell::SkyTemp, 69.), (Cell::Date, 42.)]);
+    // Apart, each is its own piece with a hairline between.
+    let apart = line([Sky, Clock, Temp, Date], true, "-100°F");
+    assert_eq!(
+        kinds(&apart),
+        [
+            (Cell::Sky, 20.),
+            (Cell::Clock, 39.),
+            (Cell::Temp, 46.),
+            (Cell::Date, 42.)
+        ]
+    );
+    // Pieces never overlap and the line stays centred on the Notch.
+    for r in [&alone, &joined, &turned, &close, &apart] {
+        let (places, n) = r.places();
+        for pair in places[..n].windows(2) {
+            assert_eq!(pair[0].1 + pair[0].2 + 17., pair[1].1);
+        }
+        let (first, last) = (places[0], places[n - 1]);
+        assert_eq!(first.1 + (last.1 + last.2 - first.1) / 2., 250.);
     }
 }
 
@@ -168,8 +339,9 @@ fn readout_fits_narrow_notches_and_only_exposes_stop_at_rest() {
         island.readout = Readout {
             time: "11:59 PM".into(),
             date: "Wed 23".into(),
-            weather: Some((WeatherSky::Snow, "-100°F".into())),
-            countdown: None,
+            sky: Some(WeatherSky::Snow),
+            temp: "-100°F".into(),
+            ..Default::default()
         };
         island.update(1., true);
         assert!(island.size.0.x >= island.readout.width() + 30.);

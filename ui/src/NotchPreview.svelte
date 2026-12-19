@@ -71,10 +71,26 @@
     const id=window.setInterval(()=>now=Date.now(),500)
     return ()=>clearInterval(id)
   })
-  const sky=$derived(prefs.notch_weather!=='Off'&&weather)
-  const temp=$derived(sky&&prefs.notch_weather==='Temperature'?temperature(sky.c,prefs.temperature_unit):'')
-  const cells=$derived([prefs.notch_date?42:0,prefs.notch_clock?(time.includes(' ')?61:39):0,sky?(temp?(temp.length>4?69:57):20):0].filter(Boolean))
-  const line=$derived(countdown?((countdown.timer_ms??0)>=3600000?124:100):cells.reduce((n,w)=>n+w,0)+Math.max(cells.length-1,0)*17)
+  const sky=$derived(prefs.notch_sky&&weather?weather.sky:undefined)
+  const temp=$derived(prefs.notch_temp&&weather?temperature(weather.c,prefs.temperature_unit):'')
+  // The resting line as the shell lays it out: the parts in their order,
+  // the icon and the temperature one piece while they stand side by side.
+  type Piece={kind:'Date'|'Clock'|'Sky'|'Temp'|'SkyTemp'|'TempSky';w:number}
+  const pieces=$derived.by(()=>{
+    const figures=temp.length>4?46:34,out:Piece[]=[]
+    for(const part of prefs.notch_order){
+      const piece:Piece|false|''|undefined=part==='Date'?prefs.notch_date&&{kind:'Date',w:42}
+        :part==='Clock'?prefs.notch_clock&&{kind:'Clock',w:time.includes(' ')?61:39}
+        :part==='Sky'?sky&&{kind:'Sky',w:20}:temp&&{kind:'Temp',w:figures}
+      if(!piece)continue
+      const last=out[out.length-1]
+      if(last?.kind==='Sky'&&piece.kind==='Temp')out[out.length-1]={kind:'SkyTemp',w:23+figures}
+      else if(last?.kind==='Temp'&&piece.kind==='Sky')out[out.length-1]={kind:'TempSky',w:23+figures}
+      else out.push(piece)
+    }
+    return out
+  })
+  const line=$derived(countdown?((countdown.timer_ms??0)>=3600000?124:100):pieces.reduce((n,p)=>n+p.w,0)+Math.max(pieces.length-1,0)*17)
   const fitRest=$derived(line?line+(ears?100:36):112)
   const goal = $derived.by(() => {
     if (phase==='Rest'&&line)return [Math.max(prefs.notch_width,fitRest)+(peeking?12:0),ears?36:32]
@@ -149,9 +165,13 @@
             </span>
           {:else}
             <span class="instruments">
-              {#if prefs.notch_date}<span class="day">{shortDate}</span>{/if}
-              {#if prefs.notch_clock}<span>{time.split(' ')[0]}{#if time.includes(' ')}<em>{time.split(' ')[1]}</em>{/if}</span>{/if}
-              {#if sky}<span class="weather"><Optic name={sky.sky} size={20} active={live && peeking}/>{temp}</span>{/if}
+              {#each pieces as piece (piece.kind)}
+                {#if piece.kind==='Date'}<span class="day">{shortDate}</span>
+                {:else if piece.kind==='Clock'}<span>{time.split(' ')[0]}{#if time.includes(' ')}<em>{time.split(' ')[1]}</em>{/if}</span>
+                {:else if piece.kind==='Temp'}<span class="weather">{temp}</span>
+                {:else if sky}<span class="weather" class:turned={piece.kind==='TempSky'}>{#if piece.kind==='TempSky'}{temp}{/if}<Optic name={sky} size={20} active={live && peeking}/>{#if piece.kind==='SkyTemp'}{temp}{/if}</span>
+                {/if}
+              {/each}
             </span>
           {/if}
           {#if agentEars}{@render emblem('Waiting',20)}{:else if ears}<Optic name="ears" size={20} active={live && peeking}/>{/if}
@@ -412,6 +432,7 @@
   .instruments em{margin:1px 0 0 3px;font-style:normal;font-size:10px}
   .weather{font-size:12.5px;font-weight:500}
   .weather :global(svg){margin-right:3px}
+  .weather.turned :global(svg){margin:0 0 0 3px}
   .timer{justify-content:space-between;--timer:#ffb448}
   .light .timer{--timer:#994307}
   .timer svg{position:static;transform:rotate(-90deg);stroke:var(--timer);stroke-linecap:round;stroke-width:2;fill:none}

@@ -199,6 +199,11 @@ kbd,.add {background:var(--sheen) var(--bg-raised);border:1px solid var(--border
 .pin button:last-child {margin-left:8px}
 .pin img {flex:none}
 .pin small.kind {color:var(--text-3)}
+/* A part of the resting Notch line that is switched off keeps its place in
+   the order and steps back. */
+.rest-part>svg,.rest-part>span:nth-child(2) {transition:opacity .19s var(--ease-out)}
+.rest-part.idle>svg,.rest-part.idle>span:nth-child(2) {opacity:.5}
+.rest-part small.kind {font-variant-numeric:tabular-nums}
 /* What the Dock can hold besides apps: one line of chips a kind, each on or off the Dock. */
 .tool-name,.location {display:flex;align-items:center;gap:12px}
 .tool-count {margin-left:4px;font:500 11.5px var(--face-ui);font-variant-numeric:tabular-nums;color:var(--text-2)}

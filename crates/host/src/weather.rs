@@ -343,6 +343,7 @@ impl App {
     }
     pub fn rest_readout(&self) -> island::Readout {
         let p = &self.bar.prefs;
+        let reading = self.weather.reading.as_ref();
         island::Readout {
             time: if p.notch_clock {
                 self.clock.clone()
@@ -356,17 +357,12 @@ impl App {
             } else {
                 "Mon 14".into()
             },
-            weather: self
-                .weather
-                .reading
-                .as_ref()
-                .and_then(|r| match p.notch_weather {
-                    NotchWeather::Off => None,
-                    NotchWeather::Symbol => Some((r.sky, String::new())),
-                    NotchWeather::Temperature => {
-                        Some((r.sky, format_temp(r.c, p.temperature_unit)))
-                    }
-                }),
+            sky: reading.filter(|_| p.notch_sky).map(|r| r.sky),
+            temp: reading
+                .filter(|_| p.notch_temp)
+                .map(|r| format_temp(r.c, p.temperature_unit))
+                .unwrap_or_default(),
+            order: NotchPart::order(&p.notch_order),
             countdown: None,
         }
     }

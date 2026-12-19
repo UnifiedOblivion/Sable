@@ -522,6 +522,7 @@ fn resting_notch_switches_to_timer_and_back() {
     app.notebook.path = Some(path.clone());
     app.bar.prefs.notch_clock = true;
     app.bar.prefs.notch_weather = NotchWeather::Temperature;
+    app.bar.prefs.weather_parts();
     app.bar.prefs.show_weather = false;
     app.bar.prefs.clock_format = ClockFormat::Hour24;
     app.bar.prefs.temperature_unit = TemperatureUnit::Celsius;
@@ -529,8 +530,8 @@ fn resting_notch_switches_to_timer_and_back() {
     let before = app.island().readout.clone();
     assert_eq!(before.time, "20:39");
     assert_eq!(
-        before.weather,
-        Some((WeatherSky::PartlyCloudy, "22°C".into()))
+        (before.sky, before.temp.as_str()),
+        (Some(WeatherSky::PartlyCloudy), "22°C")
     );
     app.island_mut().state = State::Rest;
     assert!(app

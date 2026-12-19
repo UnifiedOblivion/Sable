@@ -81,7 +81,11 @@
     note:'M6 3.5h8.5L18 7v13.5H6ZM14.5 3.5V7H18M9 11.5h6M9 15.5h4',
     bell:'M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15ZM10 21.5h4',
     timer:'M9.6 2.4h4.8M12 2.4v3.1M17.5 7.9l1.9-2M12 5.5a7.8 7.8 0 1 0 0 15.6 7.8 7.8 0 1 0 0-15.6ZM12 13.3l2.9-3.2M12 13.3h.01',
-    alarm:'M12 6.5a7 7 0 1 0 0 14 7 7 0 1 0 0-14ZM12 10v3.5l2.3 1.4M4.2 7l3-2.6M19.8 7l-3-2.6'
+    alarm:'M12 6.5a7 7 0 1 0 0 14 7 7 0 1 0 0-14ZM12 10v3.5l2.3 1.4M4.2 7l3-2.6M19.8 7l-3-2.6',
+    // The resting Notch line: a day, the hour, and degrees.
+    calendar:'M6 5h12q2.5 0 2.5 2.5v10q0 2.5-2.5 2.5H6q-2.5 0-2.5-2.5v-10Q3.5 5 6 5ZM3.5 10h17M8 3v4m8-4v4M8 14h.01m4 0h.01m4 0h.01',
+    clock:'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 1 0 0-17ZM12 7.5V12l3 2',
+    thermometer:'M10 5.5a2 2 0 0 1 4 0v8.2a4 4 0 1 1-4 0ZM12 9v7.5m0 0h.01M17 6h3m-3 3.5h2'
   }
   const glyphs:Record<string,string>={
     Volume:'sound',OutputDevice:'headphones','Output device':'headphones',MicMute:'mic','Mic mute':'mic',Brightness:'sun',

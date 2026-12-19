@@ -101,6 +101,13 @@ export const HUB_TOOLS = {
   Ask: ['Ask','ask'], Circle: ['Circle','lasso'], ReadText: ['Copy text','copy'],
   Settings: ['Settings','suite3'], Tray: ['Tray','tray'], Agents: ['Agents','agents']
 } as const
+/** The parts of the resting Notch line: name, its switch and its glyph. `notch_order` is the line from left to right. */
+export const NOTCH_PARTS = {
+  Date: ['Day and date','notch_date','calendar'], Clock: ['Clock','notch_clock','clock'],
+  Sky: ['Weather icon','notch_sky','sun'], Temp: ['Temperature','notch_temp','thermometer']
+} as const
+export type NotchPart = keyof typeof NOTCH_PARTS
+export const NOTCH_ORDER: NotchPart[] = ['Date','Clock','Sky','Temp']
 export type HubAction = keyof typeof HUB_TOOLS
 export const HUB_DEFAULTS: HubAction[] = ['Search','Dictate','Capture','Ask']
 /** One favourite in the Notch Hub: a Sable tool, a Dock item by its id, a quick control or a countdown in minutes. */
@@ -208,6 +215,7 @@ export type Prefs = {
   dock_widget_delay_ms: number
   notch_clock: boolean; notch_date: boolean; notch_timer: boolean
   notch_weather: 'Off' | 'Symbol' | 'Temperature'
+  notch_sky: boolean; notch_temp: boolean; notch_order: NotchPart[]
   hover_curve: 'Dock' | 'Linear' | 'Smooth' | 'Steep'
   hover_reach: number; screen_edge: boolean; exit_smoothness: string; return_ms: number
   window_previews: boolean; preview_delay_ms: number; preview_private:boolean; preview_switch:'Brief'|'Instant'|'Full'; preview_size: string

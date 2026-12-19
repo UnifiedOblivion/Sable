@@ -148,6 +148,8 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         ("dock clock", "show_clock"),
         ("notch clock", "notch_clock"),
         ("notch date", "notch_date"),
+        ("notch weather icon", "notch_sky"),
+        ("notch temperature", "notch_temp"),
         ("notch countdown", "notch_timer"),
         ("dock weather", "show_weather"),
         ("dock details", "dock_details"),

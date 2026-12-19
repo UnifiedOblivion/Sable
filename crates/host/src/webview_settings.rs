@@ -299,6 +299,13 @@ fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     if patch.get("hub_shortcuts").is_some() && patch.get("hub_items").is_none() {
         p.hub_items = p.hub_shortcuts.map(HubItem::Action).into()
     }
+    // The two weather switches and the one older choice say the same
+    // thing. Whichever the caller sent decides the other.
+    if patch.get("notch_sky").is_some() || patch.get("notch_temp").is_some() {
+        p.notch_weather = p.weather_choice()
+    } else if patch.get("notch_weather").is_some() {
+        p.weather_parts()
+    }
     if check_hotkeys {
         p.hotkeys = p.hotkeys.validate().ok()?;
     }
@@ -2215,6 +2222,30 @@ mod tests {
         assert_eq!(p.dock_widget_hover, DockWidgetHover::Highlight);
         assert_eq!(p.dock_widget_delay_ms, 1200);
         assert!(patched(&p, json!({"notch_weather":"rain"})).is_none());
+        // The older choice sets both switches; a switch alone moves the
+        // older choice with it.
+        assert!(p.notch_sky && p.notch_temp);
+        let icon = patched(&p, json!({"notch_temp":false})).unwrap();
+        assert!(icon.notch_sky && !icon.notch_temp);
+        assert_eq!(icon.notch_weather, NotchWeather::Symbol);
+        let alone = patched(&p, json!({"notch_sky":false})).unwrap();
+        assert!(!alone.notch_sky && alone.notch_temp);
+        assert_eq!(alone.notch_weather, NotchWeather::Temperature);
+        let spoken = patched(&alone, json!({"notch_weather":"Symbol"})).unwrap();
+        assert!(spoken.notch_sky && !spoken.notch_temp);
+        let off = patched(&alone, json!({"notch_temp":false})).unwrap();
+        assert_eq!(off.notch_weather, NotchWeather::Off);
+        let order = patched(&p, json!({"notch_order":["Temp","Sky"]})).unwrap();
+        assert_eq!(
+            order.notch_order,
+            [
+                NotchPart::Temp,
+                NotchPart::Sky,
+                NotchPart::Date,
+                NotchPart::Clock
+            ]
+        );
+        assert!(order.notch_sky && order.notch_temp);
         for (id, duration) in [(0, 5000), (56, 0)] {
             let msg = json!({"cmd":"timer","id":id,"duration":duration,"body":"Tea"});
             assert!(matches!(

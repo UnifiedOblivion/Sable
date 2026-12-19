@@ -261,6 +261,35 @@ choices!(DockShape: Nook,Rectangular,Pill);
 choices!(DockWidgetStyle: Integrated, Separate, Compact, Dial);
 choices!(DockWidgetHover: Detail, Highlight, Off);
 choices!(NotchWeather: Off, Symbol, Temperature);
+// The parts of the resting Notch line. Each has its own switch, and they
+// stand in the order the list gives.
+choices!(NotchPart: Date, Clock, Sky, Temp);
+impl NotchPart {
+    pub const DEFAULTS: [Self; 4] = [Self::Date, Self::Clock, Self::Sky, Self::Temp];
+    /// Every part once: the given order first, then any part it lacks.
+    pub fn order(parts: &[Self]) -> [Self; 4] {
+        let mut out = Self::DEFAULTS;
+        let mut n = 0;
+        for &part in parts.iter().chain(&Self::DEFAULTS) {
+            if n < out.len() && !out[..n].contains(&part) {
+                out[n] = part;
+                n += 1
+            }
+        }
+        out
+    }
+}
+/// A part this build does not know is left out. Refusing the list would
+/// put every preference back to its default.
+fn known_parts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<NotchPart>, D::Error> {
+    let list = serde_json::Value::deserialize(d)?;
+    Ok(list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| serde_json::from_value(part.clone()).ok())
+        .collect())
+}
 choices!(SearchCategory: All, Apps, Files, Actions, Settings, Shelf);
 choices!(SearchLayout: Streamlined, Classic);
 choices!(PreviewLight: Icon, Accent, Neutral, Off);
@@ -1541,7 +1570,15 @@ pub struct Preferences {
     pub dock_widget_delay_ms: u16,
     pub notch_clock: bool,
     pub notch_date: bool,
+    /// What the two weather switches come to, for the builds that read
+    /// this alone. Kept in step with them.
     pub notch_weather: NotchWeather,
+    /// The weather icon and the temperature, each on its own.
+    pub notch_sky: bool,
+    pub notch_temp: bool,
+    /// The resting line from left to right.
+    #[serde(deserialize_with = "known_parts")]
+    pub notch_order: Vec<NotchPart>,
     pub notch_timer: bool,
     #[serde(default)]
     pub dock_suite: DockSuiteIcons,
@@ -1827,6 +1864,9 @@ impl Default for Preferences {
             notch_clock: false,
             notch_date: false,
             notch_weather: NotchWeather::Off,
+            notch_sky: false,
+            notch_temp: false,
+            notch_order: NotchPart::DEFAULTS.into(),
             notch_timer: true,
             dock_suite: DockSuiteIcons::default(),
             show_open_apps: true,
@@ -2037,6 +2077,21 @@ impl Preferences {
             .unwrap_or(self.voice_cleanup_style)
     }
 
+    /// Set the two weather switches from the one older choice.
+    pub fn weather_parts(&mut self) {
+        self.notch_sky = self.notch_weather != NotchWeather::Off;
+        self.notch_temp = self.notch_weather == NotchWeather::Temperature;
+    }
+    /// The older choice the two weather switches come to.
+    pub fn weather_choice(&self) -> NotchWeather {
+        match (self.notch_sky, self.notch_temp) {
+            (false, false) => NotchWeather::Off,
+            (true, false) => NotchWeather::Symbol,
+            // An older build has no temperature without its icon.
+            _ => NotchWeather::Temperature,
+        }
+    }
+
     pub fn restore(bytes: &[u8]) -> Self {
         let mut state: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
         migrate(&mut state);
@@ -2049,7 +2104,16 @@ impl Preferences {
         }
         let has_depth = state.get("max_depth").is_some();
         let has_favourites = state.get("hub_items").is_some();
+        let has_parts = state.get("notch_sky").is_some() || state.get("notch_temp").is_some();
         let mut p: Self = serde_json::from_value(state).unwrap_or_default();
+        // A file from before the two weather switches holds one choice.
+        // An older build that kept the switches changes only that choice,
+        // and then the two disagree: its change is the newer one.
+        if !has_parts || p.notch_weather != p.weather_choice() {
+            p.weather_parts()
+        }
+        p.notch_weather = p.weather_choice();
+        p.notch_order = NotchPart::order(&p.notch_order).into();
         // Older profiles may only contain the scope. Preserve explicit limits, including zero.
         if !has_depth {
             p.max_depth = p.search_scope.default_depth();
@@ -2795,6 +2859,52 @@ mod tests {
             HubAction::DEFAULTS.map(HubItem::Action)
         );
         assert_eq!(Preferences::restore(&p.merge(b"{}")), p);
+    }
+
+    #[test]
+    fn resting_notch_parts_keep_an_older_choice_and_any_order() {
+        use NotchPart::*;
+        let p = Preferences::default();
+        assert!(!p.notch_sky && !p.notch_temp);
+        assert_eq!(p.notch_order, NotchPart::DEFAULTS);
+        // The one older choice becomes the two switches.
+        for (old, sky, temp) in [
+            ("Off", false, false),
+            ("Symbol", true, false),
+            ("Temperature", true, true),
+        ] {
+            let text = format!(r#"{{"notch_weather":"{old}"}}"#);
+            let p = Preferences::restore(text.as_bytes());
+            assert_eq!((p.notch_sky, p.notch_temp), (sky, temp), "{old}");
+            assert_eq!(p.notch_order, NotchPart::DEFAULTS);
+            assert_eq!(Preferences::restore(&p.merge(b"{}")), p);
+        }
+        // The temperature alone is kept, and reads as icon and
+        // temperature to an older build.
+        let alone = br#"{"notch_weather":"Temperature","notch_sky":false,"notch_temp":true}"#;
+        let p = Preferences::restore(alone);
+        assert!(!p.notch_sky && p.notch_temp);
+        assert_eq!(p.notch_weather, NotchWeather::Temperature);
+        assert_eq!(Preferences::restore(&p.merge(b"{}")), p);
+        // An older build kept the switches and changed its one choice.
+        for (old, sky, temp) in [("Off", false, false), ("Symbol", true, false)] {
+            let text =
+                format!(r#"{{"notch_weather":"{old}","notch_sky":false,"notch_temp":true}}"#);
+            let p = Preferences::restore(text.as_bytes());
+            assert_eq!((p.notch_sky, p.notch_temp), (sky, temp), "{old}");
+            assert_eq!(p.notch_weather, p.weather_choice());
+        }
+        // Each part once, missing ones after, unknown ones left out.
+        let p = Preferences::restore(
+            br#"{"notch_order":["Temp","Clock","Temp","Moon","Sky"],"show_clock":false}"#,
+        );
+        assert_eq!(p.notch_order, [Temp, Clock, Sky, Date]);
+        assert!(!p.show_clock);
+        assert_eq!(
+            Preferences::restore(br#"{"notch_order":7}"#).notch_order,
+            NotchPart::DEFAULTS
+        );
+        assert_eq!(NotchPart::order(&[]), NotchPart::DEFAULTS);
     }
 
     #[test]
