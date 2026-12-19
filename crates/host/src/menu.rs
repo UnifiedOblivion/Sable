@@ -68,7 +68,7 @@ pub enum Action {
     /// Keep a pinned capture on the Shelf.
     ToShelf,
     ClosePin,
-    /// Start Voice Ask (with configured web search setting).
+    /// Start Voice Ask. Whether it may search follows the web access setting.
     VoiceAsk,
     /// Start Voice Ask with Web Search explicitly enabled.
     VoiceWebSearch,

@@ -46,6 +46,33 @@ Start a fresh **Ask** with **Ctrl+Win+Shift**. Direct commands run on the PC aft
 
 Media search checks the Windows Pictures or Music folder, including subfolders, with a limit of 25,000 entries and 500 matches. It checks file and folder names and samples descriptive tags from up to 600 local files for up to four seconds. It doesn’t analyze image contents. Explorer selects the first matching photo. Each playlist is a new M3U8 file in Music.
 
+## Search the web and research
+
+Cloud Ask can look things up. Ask the question the way you would ask a person. Sable searches when the answer depends on something current or specific, such as a price, a release, a score or a recent event. It answers general knowledge directly.
+
+| Goal | Say |
+| --- | --- |
+| Get a current answer | “What’s the latest stable Rust version?” |
+| Force a search | “Search the web for…” or “Look up…” |
+| Get a cited report | “Research heat pumps versus gas furnaces in cold climates” or “Look into…” |
+| Set the depth | “Do a quick research on…” or “Do a deep dive on…” |
+| Cancel a report | “Stop the research” |
+
+1. A search answer is spoken and shown on the Notch like any Ask reply.
+2. Research runs in the background, so you can keep working or dictating. Sable runs one report at a time. A quick report takes under a minute and a deep one a few minutes.
+3. When the report is ready, the Notch reads a short summary. Choose **History** to read the whole report.
+4. A report opens with the answer, then key findings, the sections the question needs, how sure the evidence is, and next steps. Each numbered citation opens its source in your browser. The last line shows the date, the number of searches, the model and the cost.
+
+Choose when Ask may go online in **Voice & Assistant → Web search and research**:
+
+- **Automatic** lets the Ask model decide. This is the default.
+- **When asked** searches only after a phrase from the table above.
+- **Off** keeps the Ask shortcut offline. **Ask with Web Search** in the menu still searches.
+
+Pick the model that writes reports under **Research** in **Voice & Assistant → OpenRouter models**. Stronger models cost more per report.
+
+A search or research request carries your spoken question and, for a follow-up, the earlier question and answer. It never carries your memories, the screen or anything a connected tool returned. Searches run through Exa on OpenRouter and are billed to your OpenRouter key: about $0.007 per search plus the model’s tokens. A report uses 3 to 10 searches. A citation appears only when its page was returned by a search in the same run. Local mode has no web access.
+
 ## Give Ask a memory
 
 1. Go to **Settings → Search & voice → Memory → Add memory** or say “Remember that I use Rust for desktop projects” in Ask. The spoken shortcut opens an unsaved draft. With cloud transcription, the speech still goes to your speech provider. Type private information directly in Settings.
@@ -54,13 +81,13 @@ Media search checks the Windows Pictures or Music folder, including subfolders, 
 
 **Review** suggests a preference after a clear statement such as “I prefer metric units.” **After two Asks** saves it locally after two separate requests. Only answer length, bullet points, units and time format qualify. Sable keeps the preference, never the full request, in Memory. **Off** clears pending suggestions. The main switch pauses learning and recall together.
 
-Start with “Using my memories, …” to ask without connected tools or screen context. Memory applies to new spoken Ask questions. Web searches, follow-ups, image questions, desktop actions, requests with connected tools, Dictate and Edit skip it. Use **Open memory** in Ask to find, edit, pause or forget entries. Forgotten automatic preferences stay dismissed until you allow them again. Windows encrypts the memory file for your account. Ask history is separate and can contain details that appeared in a reply.
+Start with “Using my memories, …” to ask without connected tools or screen context. Memory applies to new spoken Ask questions. Web searches, research, follow-ups, image questions, desktop actions, requests with connected tools, Dictate and Edit skip it. Use **Open memory** in Ask to find, edit, pause or forget entries. Forgotten automatic preferences stay dismissed until you allow them again. Windows encrypts the memory file for your account. Ask history is separate and can contain details that appeared in a reply.
 
 ## Find an earlier answer
 
 1. Choose **History** on an Ask reply, search for **Ask history**, or open **Settings → Ask history**. “Show previous answers” also opens this page when voice actions are enabled.
 2. Type words from the question or answer. Use the arrow keys to move between matches and Enter to focus the answer. The star above the list filters to starred exchanges. The star above the answer marks the selected exchange.
-3. Use **Copy answer** or **Save as note** for a separate copy. The two A buttons change reading size. The list button at the bottom left hides excerpts.
+3. Use **Copy answer** or **Save as note** for a separate copy. In a research report, select a citation number or a row under **Sources** to open that page in your browser. The two A buttons change reading size. The list button at the bottom left hides excerpts.
 4. Choose **Follow up** and check the provider before starting. When you finish speaking, Sable includes the selected question and answer as context for the new question. It leaves earlier images out. You can navigate between linked questions that are still in the list.
 
 Sable reads the saved responses in the most recent 256 Shelf items on this PC. Older questions can have shortened titles. Saving is on by default, as it was for Shelf replies. Turn off **Save Ask history** to stop saving new exchanges. Removing an exchange removes it from the Shelf too. Copies made in Notes & Alerts stay separate.

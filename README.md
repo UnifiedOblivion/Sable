@@ -62,7 +62,7 @@ Open **Voice & Assistant → Dictionary** to browse 237 built-in terms across se
 
 - **Edit** works on selected text. Review underlined changes and compare the original and revision before you apply it. **Edit clipboard** copies the result back.
 - **Circle** lets you draw around an on-screen reference. Dictate reads that region locally. Choose **Ask about image** to include the crop in a question.
-- **Ask** can adjust a setting, create a note, start a timer or answer a question. In [Ask history](docs/media/ask-history.png), search earlier replies, star one, save it as a note or ask a follow-up.
+- **Ask** can adjust a setting, create a note, start a timer or answer a question. With a cloud provider it searches the web when a question needs it and writes cited research reports in the background. In [Ask history](docs/media/ask-history.png), search earlier replies, star one, save it as a note or ask a follow-up.
 
 ![A circled build row with actions for asking about the image, dictating, copying, extracting text and pinning](docs/media/circle-reference.png)
 

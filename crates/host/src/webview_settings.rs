@@ -2441,7 +2441,8 @@ mod tests {
             json!({
                 "voice_stt_model": "openai/whisper-large-v3",
                 "voice_ask_model": "google/gemini-2.5-flash",
-                "voice_web_search": false,
+                "voice_web_access": "WhenAsked",
+                "voice_research_model": "openai/gpt-6.2-sol",
                 "voice_speak_replies": true,
                 "voice_insert_mode": "CopyOnly",
                 "voice_cleanup_style": "Code",
@@ -2451,7 +2452,8 @@ mod tests {
         .unwrap();
         assert_eq!(vp.voice_stt_model, "openai/whisper-large-v3");
         assert_eq!(vp.voice_ask_model, "google/gemini-2.5-flash");
-        assert!(!vp.voice_web_search);
+        assert_eq!(vp.voice_web_access, WebAccess::WhenAsked);
+        assert_eq!(vp.voice_research_model, "openai/gpt-6.2-sol");
         assert!(vp.voice_speak_replies);
         assert_eq!(vp.voice_insert_mode, InsertBehavior::CopyOnly);
         assert_eq!(vp.voice_cleanup_style, CleanupStyle::Code);

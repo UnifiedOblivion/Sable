@@ -364,6 +364,9 @@ impl CleanupStyle {
     }
 }
 choices!(VoiceMode: Cloud, Local);
+// Automatic lets the Ask model hand a question to web search or research
+// when it needs current or outside facts. WhenAsked waits for the words.
+choices!(WebAccess: Automatic, WhenAsked, Off);
 choices!(LocalSttEngine: Whisper, WindowsOffline, LocalServer);
 choices!(LocalWhisperModel: BaseEn, TinyEn, SmallEn, LargeV3Turbo);
 choices!(LocalLlmMode: Off, LocalServer);
@@ -1374,8 +1377,10 @@ pub struct Preferences {
     pub voice_ask_model: String,
     /// Independent, image-capable model for an explicitly selected area.
     pub voice_vision_model: String,
-    /// Include OpenRouter web search plugin when using Voice Ask.
-    pub voice_web_search: bool,
+    /// When cloud Ask may search the web or start a research run.
+    pub voice_web_access: WebAccess,
+    /// OpenRouter model that searches, weighs sources and writes research reports.
+    pub voice_research_model: String,
     /// Speak assistant replies aloud via Windows SpeechSynthesizer.
     pub voice_speak_replies: bool,
     /// Whether dictated text pastes into the focused app or copies to clipboard only.
@@ -1414,6 +1419,7 @@ pub struct Preferences {
 pub const DEFAULT_GLASS_LENS: f32 = 0.52;
 pub const DEFAULT_STT_MODEL: &str = "microsoft/mai-transcribe-2.5";
 pub const DEFAULT_ASK_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
+pub const DEFAULT_RESEARCH_MODEL: &str = "google/gemini-4-hydrogen";
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -1605,7 +1611,8 @@ impl Default for Preferences {
             voice_stt_model: DEFAULT_STT_MODEL.into(),
             voice_ask_model: DEFAULT_ASK_MODEL.into(),
             voice_vision_model: DEFAULT_ASK_MODEL.into(),
-            voice_web_search: false,
+            voice_web_access: WebAccess::Automatic,
+            voice_research_model: DEFAULT_RESEARCH_MODEL.into(),
             voice_speak_replies: true,
             voice_insert_mode: InsertBehavior::Paste,
             voice_cleanup_style: CleanupStyle::Clean,
@@ -1951,6 +1958,11 @@ impl Preferences {
         } else {
             p.voice_ask_model = p.voice_ask_model.trim().into()
         }
+        p.voice_research_model = if valid_model(&p.voice_research_model) {
+            p.voice_research_model.trim().into()
+        } else {
+            DEFAULT_RESEARCH_MODEL.into()
+        };
         for (url, fallback) in [
             (&mut p.local_stt_url, stt_url as fn() -> String),
             (&mut p.local_llm_url, llm_url),
@@ -2313,7 +2325,8 @@ mod tests {
             hide_on_fullscreen: false,
             voice_stt_model: "mistralai/voxtral-mini-transcribe-3-0".into(),
             voice_ask_model: "google/gemini-2.5-flash".into(),
-            voice_web_search: true,
+            voice_web_access: WebAccess::WhenAsked,
+            voice_research_model: "openai/gpt-6.2-sol".into(),
             voice_speak_replies: false,
             voice_insert_mode: InsertBehavior::CopyOnly,
             voice_cleanup_style: CleanupStyle::Concise,

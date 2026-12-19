@@ -27,11 +27,25 @@ pub enum VoiceChord {
 /// Create a `voice::pipeline::Engine` whose wake callback posts `VOICE_EVENT`
 /// to the calling Win32 UI thread.
 pub fn new_engine() -> Engine {
+    Engine::new(wake())
+}
+
+/// The background research runner, waking the same thread.
+pub fn new_desk() -> voice::research::Desk {
+    voice::research::Desk::new(wake())
+}
+
+fn wake() -> voice::pipeline::WakeFn {
     let tid = unsafe { GetCurrentThreadId() };
-    let wake = Arc::new(move || unsafe {
+    Arc::new(move || unsafe {
         let _ = PostThreadMessageW(tid, VOICE_EVENT, WPARAM(0), LPARAM(0));
-    });
-    Engine::new(wake)
+    })
+}
+
+/// How a research run ended, kept until the Notch is free to say so.
+pub enum ResearchNews {
+    Ready(Box<voice::research::Finished>),
+    Failed { question: String, message: String },
 }
 
 #[derive(Debug, PartialEq)]
@@ -144,6 +158,8 @@ impl App {
             animate_final: self.bar.writable && !self.reduce,
             stt_model: self.bar.prefs.voice_stt_model.clone(),
             ask_model: self.bar.prefs.voice_ask_model.clone(),
+            research_model: self.bar.prefs.voice_research_model.clone(),
+            research_busy: self.research.running().map(|(q, _)| q.to_owned()),
             speak_replies: self.bar.prefs.voice_speak_replies,
             audible_tts: self.bar.writable,
             cleanup_style: self.effective_style(),
@@ -904,6 +920,23 @@ impl App {
                     self.island_mut().connector = None;
                     self.mark_notches();
                 }
+                VoiceEvent::Research(job) => {
+                    // A proof or a read-only run starts nothing on the network.
+                    if self.bar.writable {
+                        let writer = self
+                            .bar
+                            .shelf
+                            .writer()
+                            .filter(|_| self.bar.prefs.keep_answers);
+                        self.research_news = None;
+                        self.research
+                            .start(job, Arc::new(voice::http::WinHttpTransport), writer);
+                    }
+                }
+                VoiceEvent::StopResearch => {
+                    self.research.stop();
+                    self.research_news = None;
+                }
                 VoiceEvent::Transcribing(route) => {
                     self.island_mut().transcribing = route;
                     self.mark_notches();
@@ -1150,6 +1183,96 @@ impl App {
                     self.trim_at = Some(now() + 2.);
                 }
             }
+        }
+        for update in self.research.drain() {
+            use voice::research::Update;
+            match update {
+                Update::Step(_) => {}
+                Update::Ready(done) => self.research_news = Some(ResearchNews::Ready(done)),
+                Update::Failed { question, message } => {
+                    self.research_news = Some(ResearchNews::Failed { question, message })
+                }
+            }
+        }
+        self.tell_research(t);
+    }
+
+    /// Say how the research ended: a short spoken summary on the reply card,
+    /// with the full report one click away in Ask history. It waits for a
+    /// free Notch, so it never talks over dictation, a review or a reply.
+    fn tell_research(&mut self, t: f64) {
+        if self.research_news.is_none()
+            || self.voice_engine.is_active()
+            || self.edit_review.is_some()
+            || self.write_reply.is_some()
+            || self.reply_until.is_some()
+            || self.recorder.is_active()
+            || self.listener().is_none()
+            || self.island().state == State::Expanded
+        {
+            return;
+        }
+        let (title, text, status, body, artifact) = match self.research_news.take().unwrap() {
+            ResearchNews::Ready(done) => {
+                let voice::research::Finished {
+                    report, artifact, ..
+                } = *done;
+                let n = report.sources.len();
+                let status = format!(
+                    "Research ready · {n} {}",
+                    if n == 1 { "source" } else { "sources" }
+                );
+                (
+                    report.title,
+                    report.summary,
+                    status,
+                    Some(report.body),
+                    artifact,
+                )
+            }
+            ResearchNews::Failed { question, message } => (
+                question.split_whitespace().collect::<Vec<_>>().join(" "),
+                format!("I couldn’t finish that research. {message}"),
+                "Research failed".to_owned(),
+                None,
+                None,
+            ),
+        };
+        self.clear_active_voice_notch();
+        self.reply_id = artifact.as_ref().map(|a| a.id);
+        if let (Some(a), Some(store)) = (artifact, &mut self.bar.shelf.store) {
+            store.insert(a);
+            self.shelf_changed();
+        }
+        // Copy takes the whole report, not only the lines that were spoken.
+        self.bar.shelf.copied = Some(shelf::Copied::Text(body.unwrap_or_else(|| text.clone())));
+        self.reply_route = Some(self.answer_route());
+        self.aim_notch();
+        self.cue(if status == "Research failed" {
+            Cue::Alert
+        } else {
+            Cue::Success
+        });
+        let speak = self.bar.prefs.voice_speak_replies && self.bar.prefs.speech_volume > 0;
+        let island = self.island_mut();
+        island.asking = true;
+        island.reply_question = title;
+        island.answer_status = status;
+        island.mood = avatar::Mood::Idle;
+        island.scroll = None;
+        island.live_preview = Some(island::LivePreview {
+            label: "Assistant reply".into(),
+            text: text.clone(),
+            ..Default::default()
+        });
+        self.island_state(State::Active);
+        self.mark_notches();
+        if speak {
+            self.voice_start = now();
+            self.voice_engine
+                .speak_text(text, self.bar.writable, self.bar.prefs.clone());
+        } else {
+            self.reply_until = Some(t + self.bar.prefs.reply_seconds as f64);
         }
     }
 }

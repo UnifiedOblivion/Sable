@@ -299,6 +299,10 @@ struct App {
     voice_keys: [String; 2],
     /// Native WASAPI + WinHTTP + SpeechSynthesizer voice pipeline.
     voice_engine: voice::pipeline::Engine,
+    /// The research running behind the voice turn that asked for it, and
+    /// its outcome while the Notch is busy with something else.
+    research: voice::research::Desk,
+    research_news: Option<voice_host::ResearchNews>,
     write_reply: Option<std::sync::mpsc::Sender<bool>>,
     edit_review: Option<(String, std::sync::mpsc::Sender<voice::pipeline::EditChoice>)>,
     /// Foreground window captured at voice key-down for gated text insertion.
@@ -413,6 +417,8 @@ impl App {
             editor: Default::default(),
             voice_keys: Default::default(),
             voice_engine: voice_host::new_engine(),
+            research: voice_host::new_desk(),
+            research_news: None,
             write_reply: None,
             edit_review: None,
             voice_target: None,

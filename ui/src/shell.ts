@@ -176,7 +176,8 @@ export type Prefs = {
   notch_style: string; voice_visual: string; animate_avatar: boolean; notch_peek: boolean
   show_recent: boolean; show_suggested: boolean; preview_pane: boolean; search_scope: string
   max_depth: number; everything: boolean; controls: Placement[]
-  voice_stt_model: string; voice_ask_model: string; voice_vision_model: string; voice_web_search: boolean
+  voice_stt_model: string; voice_ask_model: string; voice_vision_model: string
+  voice_web_access: 'Automatic' | 'WhenAsked' | 'Off'; voice_research_model: string
   voice_speak_replies: boolean; voice_insert_mode: 'Paste' | 'CopyOnly'
   voice_cleanup_style: 'Raw' | 'Clean' | 'Concise' | 'Email' | 'Code' | 'Notes' | 'Formal' | 'Casual'
   voice_live_preview: boolean

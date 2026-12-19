@@ -26,5 +26,6 @@ pub(crate) fn simulated() -> bool {
 pub mod http;
 pub mod mic;
 pub mod pipeline;
+pub mod research;
 pub mod secrets;
 pub mod tts;

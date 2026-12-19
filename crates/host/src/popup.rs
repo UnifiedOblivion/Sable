@@ -561,9 +561,9 @@ impl App {
             }
             Action::VoiceAsk => {
                 self.aim_notch();
-                self.toggle_voice_click(voice::pipeline::Mode::Ask {
-                    web_search: self.bar.prefs.voice_web_search,
-                });
+                // Whether this question goes to the web is decided once it is
+                // heard, by the web access setting.
+                self.toggle_voice_click(voice::pipeline::Mode::Ask { web_search: false });
                 Ok(())
             }
             Action::VoiceWebSearch => {

@@ -76,6 +76,13 @@
     ['google/gemini-4-hydrogen', 'Gemini 4 Hydrogen', 'Multimodal reasoning'],
     ['google/gemini-4-neon', 'Gemini 4 Neon', 'Complex questions'],
   ]
+  // The research model runs the searches, weighs the sources and writes the report.
+  const researchModels: [id: string, name: string, note: string][] = [
+    ['google/gemini-4-hydrogen', 'Gemini 4 Hydrogen', 'Default'],
+    ['openai/gpt-6.2-sol', 'GPT-6.2 Sol', ''],
+    ['anthropic/claude-sonnet-5.5', 'Claude Sonnet 5.5', ''],
+    ['deepseek/deepseek-v4.1-flash-1214', 'DeepSeek V4.1 Flash · 1214', 'Lowest cost'],
+  ]
 
   let draft = $state('')
   let dgDraft = $state('')
@@ -303,6 +310,8 @@
     {job} {off} {startJob} onpick={id=>onchange({voice_stt_model:id})}/>
   <ModelPicker label="Ask" kind="text" value={prefs.voice_ask_model} presets={askModels}
     {job} {off} {startJob} onpick={id=>onchange({voice_ask_model:id})}/>
+  <ModelPicker label="Research" kind="text" value={prefs.voice_research_model} presets={researchModels}
+    {job} {off} {startJob} onpick={id=>onchange({voice_research_model:id})}/>
   <ModelPicker label="Ask about image" kind="vision" value={prefs.voice_vision_model} presets={askModels}
     {job} {off} {startJob} onpick={id=>onchange({voice_vision_model:id})}/>
   <ModelPicker label="Cleanup & Edit" kind="text" value={prefs.voice_cleanup_model} presets={[['','Same as Ask',''],...askModels]}
@@ -348,12 +357,27 @@
   {/if}
 </section>
 <section>
-  <div class="row" id="s-voice_web_search" class:found={found === 'voice_web_search'}>
+  <div class="row" id="s-voice_web_access" class:found={found === 'voice_web_access'}>
     <div>
-      Web search in Ask
-      <small>Start with “search the web” or “look up” to use OpenRouter search. Regular questions get a direct answer.</small>
+      Web search and research
+      <small>
+        {#if prefs.voice_web_access === 'Automatic'}
+          Ask searches when a question needs current or outside facts, and starts a research report when you ask for one or the question needs sources weighed. Say “stop the research” to cancel a report.
+        {:else if prefs.voice_web_access === 'WhenAsked'}
+          Start with “search the web” or “look up” for a quick answer, or “research” or “look into” for a report. Other questions get a direct answer.
+        {:else}
+          Ask answers from the model alone. <b>Ask with Web Search</b> in the menu still searches.
+        {/if}
+        Only the question goes to the search: saved memories, screen data and connected tools stay out. OpenRouter bills each search, and a report runs several.
+      </small>
     </div>
-    <Switch label="Web search in Ask" checked={prefs.voice_web_search} onchange={v => onchange({ voice_web_search: v })}/>
+    <Segmented label="Web search and research" value={prefs.voice_web_access}
+      onchange={v => onchange({ voice_web_access: v })}
+      options={[
+        {value:'Automatic',label:'Automatic',desc:'Ask decides when a question needs the web.'},
+        {value:'WhenAsked',label:'When asked',desc:'Only when you say search, look up or research.'},
+        {value:'Off',label:'Off',desc:'No web search or research from the Ask shortcut.'},
+      ]}/>
   </div>
 </section>
 {/if}

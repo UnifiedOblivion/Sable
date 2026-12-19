@@ -255,7 +255,7 @@
     [4, 'voice_live_preview', 'Live transcript', 'notch card streaming interim caret preview'],
     [4, 'voice_cleanup_style', 'Writing style', 'raw clean default dictation concise email code coding tidy formal notes casual writing profiles per app'],
     [4, 'review_edits', 'Review voice edits', 'polish selected text selection rewrite preview apply copy edit clipboard compare original'],
-    [4, 'voice_web_search', 'Web search in Ask', 'globe plugin search online voice assistant'],
+    [4, 'voice_web_access', 'Web search and research in Ask', 'globe search online internet look up browse deep research report sources citations automatic voice assistant'],
     [4, 'voice_speak_replies', 'Speak replies', 'tts speech synthesizer voice read aloud'],
     [4, 'voice_insert_mode', 'Insert behavior', 'paste copy clipboard dictation voice'],
     [4, 'voice_shortcuts', 'Voice shortcuts', 'hotkey dictate ask edit ctrl win shift rebind hold talk hands free'],

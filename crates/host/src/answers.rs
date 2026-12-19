@@ -52,6 +52,28 @@ fn load(root: &Path, a: &Artifact) -> Turn {
     }
 }
 
+/// The address of a report's numbered source, when it is safe to open: an
+/// https page with nothing a shell or a browser could read as a second argument.
+fn source_address(answer: &str, number: &str) -> Option<String> {
+    let n: usize = number.parse().ok()?;
+    let listed = voice::research::listed_sources(answer);
+    let url = &listed.get(n.checked_sub(1)?)?.url;
+    (url.starts_with("https://") && !url.contains(['"', '\'', '`', '<', '>'])).then(|| url.clone())
+}
+
+#[test]
+fn a_source_opens_only_as_a_listed_https_page() {
+    let report = "# T\n\nGas costs less [1].\n\n## Sources\n1. [State office](https://energy.example/gas?a=1%20b)\n2. [Old](http://plain.example/)\n3. [Odd](https://x.example/\"calc)\n\n---\n_Researched 18 December 2026_";
+    assert_eq!(
+        source_address(report, "1").as_deref(),
+        Some("https://energy.example/gas?a=1%20b")
+    );
+    for n in ["0", "2", "3", "4", "-1", "https://evil.example", ""] {
+        assert_eq!(source_address(report, n), None, "{n}");
+    }
+    assert_eq!(source_address("See [1](https://loose.example).", "1"), None);
+}
+
 impl App {
     pub fn request_answers(&mut self) {
         self.ui.reader_generation = self.ui.reader_generation.wrapping_add(1);
@@ -125,6 +147,13 @@ impl App {
                     "Couldn’t save the note. Check the notes limit."
                 }
             }
+            // The page names a source by its number. The address comes from the
+            // saved report, and only a web address is handed to the browser.
+            "source" => match source_address(&t.answer, route) {
+                Some(url) if native::launch(&url, "") => "",
+                Some(_) => "Couldn’t open your browser.",
+                None => "That source is not in this report.",
+            },
             "continue" => {
                 let prefs = &self.bar.prefs;
                 let cloud = prefs.voice_mode == VoiceMode::Cloud;

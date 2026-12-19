@@ -242,9 +242,114 @@ fn run(test: &str) -> Result<(), String> {
                 return Err("Unexpected transcription".into());
             }
         }
+        "route" => {
+            use http::{Routed, WebNeed};
+            if !secrets::has_key() {
+                return Err("No OpenRouter key".into());
+            }
+            for (prompt, expected) in [
+                ("What is nine times seven? Use digits only.", None),
+                (
+                    "What is the latest stable Rust release?",
+                    Some(WebNeed::Search),
+                ),
+                (
+                    "Research whether a heat pump or a gas furnace costs less to run in Minnesota.",
+                    Some(WebNeed::Research),
+                ),
+            ] {
+                let started = std::time::Instant::now();
+                let routed = WinHttpTransport
+                    .route(&http::AskRequest {
+                        memory: None,
+                        previous: None,
+                        screen: &Default::default(),
+                        model: &prefs.voice_ask_model,
+                        prompt,
+                        web_search: false,
+                    })
+                    .map_err(http_error)?;
+                let need = match &routed {
+                    Routed::Web(need) => Some(*need),
+                    Routed::Answer(_) => None,
+                };
+                println!("{need:?} in {} ms", started.elapsed().as_millis());
+                if need != expected {
+                    return Err(format!("Expected {expected:?}"));
+                }
+            }
+        }
+        "research" | "compare-research" => {
+            use voice::research::{self, Depth, Job, Step};
+            if !secrets::has_key() {
+                return Err("No OpenRouter key".into());
+            }
+            let compare = test == "compare-research";
+            let models = if compare {
+                vec![
+                    "deepseek/deepseek-v4.1-flash-1214",
+                    "google/gemini-4-hydrogen",
+                    "openai/gpt-6.2-sol",
+                    "anthropic/claude-sonnet-5.5",
+                ]
+            } else {
+                vec![prefs.voice_research_model.as_str()]
+            };
+            // Reports land in the build folder for reading, never in the tree.
+            let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/research-samples");
+            let _ = std::fs::create_dir_all(&out);
+            for model in models {
+                let job = Job {
+                    question: "Is a heat pump or a gas furnace cheaper to run in a cold climate like Minnesota?".into(),
+                    context: None,
+                    depth: if compare { Depth::Standard } else { Depth::Quick },
+                    model: model.into(),
+                };
+                let (mut found, mut writing) = (0, false);
+                let report =
+                    research::run(&WinHttpTransport, &job, &AtomicBool::new(false), &mut |step| {
+                        match step {
+                            Step::Found(n) => found = n,
+                            Step::Writing => writing = true,
+                        }
+                    });
+                let report = match report {
+                    Ok(report) => report,
+                    Err(e) if compare => {
+                        println!("{model}: {e:?}");
+                        continue;
+                    }
+                    Err(e) => return Err(format!("{e:?}")),
+                };
+                println!(
+                    "{model}: {} s, {} searches, {found} pages found, {} cited, ${:.3}, {} words, summary {} characters",
+                    report.seconds,
+                    report.searches,
+                    report.sources.len(),
+                    report.cost,
+                    report.body.split_whitespace().count(),
+                    report.summary.len()
+                );
+                let name = model.replace('/', "_");
+                let _ = std::fs::write(
+                    out.join(format!("{name}.md")),
+                    format!("> Spoken: {}\n\n{}\n", report.summary, report.body),
+                );
+                if !compare
+                    && (!writing
+                        || report.sources.len() < 2
+                        || report.summary.is_empty()
+                        || !report.body.contains("## Key findings")
+                        || !report.body.contains("## Sources"))
+                {
+                    return Err("Report is missing its findings or sources".into());
+                }
+            }
+        }
         _ => {
             return Err(
-                "Expected ask, web, edit, stt, speech, eleven, deepgram, compare or compare-output"
+                "Expected ask, web, route, research, edit, stt, speech, eleven, deepgram, compare, compare-output or compare-research"
                     .into(),
             )
         }

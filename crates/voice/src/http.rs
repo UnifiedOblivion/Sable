@@ -149,6 +149,96 @@ pub struct AskReply {
     pub sources: Vec<(String, String)>,
 }
 
+/// What a question needs from the web, as the Ask model judged it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebNeed {
+    /// One or two searches and a short spoken answer.
+    Search,
+    /// A background research run that ends in a cited report.
+    Research,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Routed {
+    Answer(AskReply),
+    Web(WebNeed),
+}
+
+/// The only tool the Ask model gets for the web. Its one argument is a fixed
+/// choice, so nothing from memory, the screen or a connector can ride along:
+/// the web request that follows is built from the spoken question alone.
+pub const ROUTER_TOOL: &str = "use_web";
+
+pub fn router_tool() -> Value {
+    json!({"type":"function","function":{"name":ROUTER_TOOL,
+        "description":"Hand this question to Sable's web tools when a correct answer needs current or outside information. Sable then searches and answers for you.",
+        "parameters":{"type":"object","properties":{"mode":{"type":"string","enum":["search","research"],
+            "description":"search: one quick fact or a current detail. research: the user asked to research, investigate or compare in depth, or the question needs several sources weighed."}},
+            "required":["mode"]}}})
+}
+
+/// Add the web hand-off to an Ask request that carries no web tool itself.
+pub fn with_router(mut body: Value) -> Value {
+    let system = body["messages"][0]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    body["messages"][0]["content"] = format!("{system} You can reach the web through {ROUTER_TOOL}. Call it with mode search when a correct answer needs current or outside facts: news, prices, releases, versions, schedules, scores, weather, a person, product or company you are not sure about, or anything that may have changed. Call it with mode research when the user asks to research, investigate, look into or compare something in depth. Call it alone, with no other text. Answer directly when you already know. Never say you cannot browse or look things up.").into();
+    let mut tools = body["tools"].as_array().cloned().unwrap_or_default();
+    tools.push(router_tool());
+    body["tools"] = tools.into();
+    body
+}
+
+/// The hand-off the model asked for, if any. An unknown mode is a search.
+pub fn routed_need(message: &Value) -> Option<WebNeed> {
+    let call = message["tool_calls"]
+        .as_array()?
+        .iter()
+        .find(|c| c["function"]["name"] == ROUTER_TOOL)?;
+    let args = call["function"]["arguments"].as_str().unwrap_or_default();
+    let mode = serde_json::from_str::<Value>(args)
+        .ok()
+        .and_then(|v| v["mode"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    Some(if mode == "research" {
+        WebNeed::Research
+    } else {
+        WebNeed::Search
+    })
+}
+
+#[test]
+fn the_web_hand_off_carries_only_a_fixed_choice() {
+    let body = with_router(build_ask_payload("m", "What changed in Rust?", false));
+    let tool = &body["tools"][0];
+    assert_eq!(tool["function"]["name"], ROUTER_TOOL);
+    let props = tool["function"]["parameters"]["properties"]
+        .as_object()
+        .unwrap();
+    assert_eq!(props.len(), 1);
+    assert_eq!(props["mode"]["enum"], json!(["search", "research"]));
+    assert!(body["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("Never say you cannot browse"));
+    let call = |args: &str| json!({"tool_calls":[{"id":"1","type":"function","function":{"name":ROUTER_TOOL,"arguments":args}}]});
+    assert_eq!(
+        routed_need(&call(r#"{"mode":"research"}"#)),
+        Some(WebNeed::Research)
+    );
+    assert_eq!(
+        routed_need(&call(r#"{"mode":"search"}"#)),
+        Some(WebNeed::Search)
+    );
+    assert_eq!(routed_need(&call("not json")), Some(WebNeed::Search));
+    assert_eq!(routed_need(&json!({"content":"An answer"})), None);
+    assert_eq!(
+        routed_need(&json!({"tool_calls":[{"function":{"name":"other","arguments":"{}"}}]})),
+        None
+    );
+}
+
 /// Injectable transport trait so tests and `--phase2-proof` verify the complete
 /// dictation / Ask / Web Search state machine without making live paid calls.
 pub trait Transport: Send + Sync {
@@ -157,6 +247,23 @@ pub trait Transport: Send + Sync {
     fn complete(&self, _body: Value, _delta: &mut dyn FnMut(&str)) -> Result<Value, VoiceError> {
         Err(VoiceError::Local(
             "This voice server does not support tools".into(),
+        ))
+    }
+    /// Ask, or let the model hand the question to the web. Only a cloud
+    /// transport offers the hand-off. Everything else answers.
+    fn route(&self, req: &AskRequest<'_>) -> Result<Routed, VoiceError> {
+        self.ask(req).map(Routed::Answer)
+    }
+    /// One streamed chat completion, chunk by chunk, for at most `seconds`.
+    /// `on` returns false to stop reading.
+    fn events(
+        &self,
+        _body: Value,
+        _seconds: u64,
+        _on: &mut dyn FnMut(&Value) -> bool,
+    ) -> Result<(), VoiceError> {
+        Err(VoiceError::Local(
+            "This voice server cannot research the web".into(),
         ))
     }
     fn cleanup(&self, req: &CleanupRequest<'_>) -> Result<String, VoiceError> {
@@ -197,9 +304,10 @@ pub fn build_stt_payload(model: &str, wav: &[u8]) -> Value {
 /// Build the OpenRouter `/api/v1/chat/completions` JSON payload for Ask & Web Search.
 pub fn build_ask_payload(model: &str, prompt: &str, web_search: bool) -> Value {
     let system = if web_search {
-        "You are Sable's concise desktop assistant. Answer accurately from the web search results in under 100 words. Avoid markdown clutter."
+        format!("You are Sable's concise desktop assistant. Today is {}. Search the web, then answer accurately from the results in under 100 words. Lead with the answer and the number, date or name that settles it. If the results disagree or do not settle it, say so in one sentence. Say nothing about searching. Avoid markdown clutter and URLs.", today())
     } else {
         "You are Sable's concise desktop assistant. Answer clearly and directly in under 100 words."
+            .to_owned()
     };
     let mut body = json!({
         "model": model,
@@ -212,11 +320,46 @@ pub fn build_ask_payload(model: &str, prompt: &str, web_search: bool) -> Value {
         "provider": { "sort": "latency" },
     });
     if web_search {
-        body["tools"] =
-            json!([{"type":"openrouter:web_search","parameters":{"engine":"exa","max_results":4}}]);
-        body["max_tool_calls"] = json!(1);
+        // A second search lets the model check a thin or conflicting first result.
+        body["tools"] = json!([{"type":"openrouter:web_search","parameters":{"engine":"exa","max_results":5,"max_uses":2}}]);
+        body["max_tool_calls"] = json!(2);
     }
     body
+}
+
+/// The local date as a person writes it, so a model can judge "latest" and "last week".
+pub(crate) fn today() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    format!(
+        "{} {} {} {}",
+        DAYS[t.wDayOfWeek as usize % 7],
+        t.wDay,
+        MONTHS[(t.wMonth as usize).clamp(1, 12) - 1],
+        t.wYear
+    )
 }
 
 /// Edit has no tools, search, history, screen snippet or dictation style.
@@ -507,7 +650,99 @@ fn post_json(path: &str, api_key: &str, body: &Value) -> Result<Value, VoiceErro
     }
 }
 
+/// One non-streamed chat completion with the stored key, returned as the
+/// provider sent it. Billable checks use it to read usage and tool calls.
+pub fn raw_chat(body: &Value) -> Result<Value, VoiceError> {
+    let key = secrets::read_key().ok_or(VoiceError::NoKey)?;
+    post_json("/api/v1/chat/completions", key.as_str(), body)
+}
+
+/// Each parsed chunk of one streamed chat completion goes to `on`, which
+/// returns false to stop. Keep-alive comments and blank events are skipped.
+pub(crate) fn chat_events(
+    url: &str,
+    key: &str,
+    mut body: Value,
+    seconds: u64,
+    on: &mut dyn FnMut(&Value) -> bool,
+) -> Result<(), VoiceError> {
+    if !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(VoiceError::Unauthorized);
+    }
+    let headers = format!(
+        "Content-Type: application/json\r\nAccept: text/event-stream\r\nAuthorization: Bearer {key}\r\nHTTP-Referer: {REFERER}\r\nX-Title: {TITLE}\r\n"
+    );
+    body["stream"] = true.into();
+    let mut events = Events::default();
+    let mut failure = None;
+    let sent = stream_post_within(url, &headers, &body, seconds, |bytes| {
+        events.feed(bytes, |data| {
+            if data == b"[DONE]" {
+                return Ok(true);
+            }
+            let Ok(chunk) = serde_json::from_slice::<Value>(data) else {
+                return Ok(false);
+            };
+            if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
+                failure = Some(VoiceError::Api(
+                    error["code"].as_u64().unwrap_or(502) as u16,
+                    "The model could not finish.".into(),
+                ));
+                return Ok(true);
+            }
+            Ok(!on(&chunk))
+        })
+    });
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    sent.map(|_| ()).map_err(|message| {
+        if message.ends_with("HTTP 401") {
+            VoiceError::Unauthorized
+        } else if message.ends_with("HTTP 402") {
+            VoiceError::NoCredits
+        } else {
+            VoiceError::Local(message)
+        }
+    })
+}
+
 impl Transport for WinHttpTransport {
+    fn route(&self, req: &AskRequest<'_>) -> Result<Routed, VoiceError> {
+        let key = secrets::read_key().ok_or(VoiceError::NoKey)?;
+        let body = with_router(req.body(req.model, true));
+        let resp = match post_json("/api/v1/chat/completions", key.as_str(), &body) {
+            // A model or provider without tool calling still answers.
+            Err(VoiceError::Api(400 | 404 | 422, _)) => return self.ask(req).map(Routed::Answer),
+            other => other?,
+        };
+        if !resp["error"].is_null() {
+            return self.ask(req).map(Routed::Answer);
+        }
+        if let Some(need) = routed_need(&resp["choices"][0]["message"]) {
+            return Ok(Routed::Web(need));
+        }
+        let reply = parse_ask_response(&resp);
+        if reply.text.is_empty() {
+            return self.ask(req).map(Routed::Answer);
+        }
+        Ok(Routed::Answer(reply))
+    }
+    fn events(
+        &self,
+        body: Value,
+        seconds: u64,
+        on: &mut dyn FnMut(&Value) -> bool,
+    ) -> Result<(), VoiceError> {
+        let key = secrets::read_key().ok_or(VoiceError::NoKey)?;
+        chat_events(
+            "https://openrouter.ai/api/v1/chat/completions",
+            key.as_str(),
+            body,
+            seconds,
+            on,
+        )
+    }
     fn complete(&self, body: Value, delta: &mut dyn FnMut(&str)) -> Result<Value, VoiceError> {
         let key = secrets::read_key().ok_or(VoiceError::NoKey)?;
         stream_chat(
@@ -1272,6 +1507,18 @@ pub(crate) fn stream_post(
     url: &str,
     headers: &str,
     body: &Value,
+    consume: impl FnMut(&[u8]) -> Result<bool, String>,
+) -> Result<Option<String>, String> {
+    stream_post_within(url, headers, body, 90, consume)
+}
+
+/// `stream_post` with its own ceiling on the whole response, for a research
+/// run that searches for a minute or more before it writes.
+pub(crate) fn stream_post_within(
+    url: &str,
+    headers: &str,
+    body: &Value,
+    seconds: u64,
     mut consume: impl FnMut(&[u8]) -> Result<bool, String>,
 ) -> Result<Option<String>, String> {
     use windows::Win32::Networking::WinHttp::*;
@@ -1376,7 +1623,7 @@ pub(crate) fn stream_post(
                     break;
                 }
                 total += read as usize;
-                if total > MAX_RESPONSE_BYTES || start.elapsed().as_secs() > 90 {
+                if total > MAX_RESPONSE_BYTES || start.elapsed().as_secs() > seconds {
                     return Err("Server response exceeded its limit".into());
                 }
                 if consume(&chunk[..read as usize])? {
@@ -1778,7 +2025,12 @@ mod tests {
         assert!(ask_plain.get("plugins").is_none());
         let ask_web = build_ask_payload(DEFAULT_ASK_MODEL, "Latest weather", true);
         assert_eq!(ask_web["tools"][0]["type"], "openrouter:web_search");
-        assert_eq!(ask_web["max_tool_calls"], 1);
+        assert_eq!(ask_web["tools"][0]["parameters"]["max_uses"], 2);
+        assert_eq!(ask_web["max_tool_calls"], 2);
+        assert!(ask_web["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(&today()));
         assert!(ask_plain.get("tools").is_none());
 
         for style in CleanupStyle::ALL {

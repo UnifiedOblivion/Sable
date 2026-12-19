@@ -7,8 +7,8 @@
 use crate::bands::LiveSpectrum;
 use crate::cleanup;
 use crate::http::{
-    AskRequest, CleanupRequest, SttRequest, Transport, WinHttpTransport, DEFAULT_ASK_MODEL,
-    DEFAULT_STT_MODEL,
+    AskReply, AskRequest, CleanupRequest, Routed, SttRequest, Transport, WebNeed, WinHttpTransport,
+    DEFAULT_ASK_MODEL, DEFAULT_STT_MODEL,
 };
 use crate::mic::{self, CaptureResult, MicSession};
 use crate::tts;
@@ -17,7 +17,7 @@ use artifacts::{Artifact, Writer};
 use platform_win::preferences::CleanupStyle;
 use platform_win::{
     insert::WindowIdentity,
-    preferences::{LocalSttEngine, Preferences, ScreenContextMode, VoiceMode},
+    preferences::{LocalSttEngine, Preferences, ScreenContextMode, VoiceMode, WebAccess},
 };
 use std::sync::Mutex;
 use std::sync::{
@@ -78,6 +78,10 @@ pub struct PipelineConfig {
     pub animate_final: bool,
     pub stt_model: String,
     pub ask_model: String,
+    /// The model a research run searches and writes with.
+    pub research_model: String,
+    /// The question of the research already running, if one is.
+    pub research_busy: Option<String>,
     pub speak_replies: bool,
     /// When false (proof/test), TTS generates real PCM & exercises WASAPI render silently.
     pub audible_tts: bool,
@@ -103,6 +107,8 @@ impl Default for PipelineConfig {
             animate_final: false,
             stt_model: DEFAULT_STT_MODEL.into(),
             ask_model: DEFAULT_ASK_MODEL.into(),
+            research_model: platform_win::preferences::DEFAULT_RESEARCH_MODEL.into(),
+            research_busy: None,
             speak_replies: true,
             audible_tts: true,
             cleanup_style: CleanupStyle::Clean,
@@ -129,6 +135,11 @@ pub enum VoiceEvent {
         reply: mpsc::Sender<bool>,
     },
     ConnectorDone,
+    /// Ask handed this question to a background research run. The host
+    /// starts it, so it outlives the voice turn that asked.
+    Research(crate::research::Job),
+    /// "Stop the research."
+    StopResearch,
     Context(String),
     SpeechStatus(String),
     Hypothesis(String),
@@ -667,7 +678,7 @@ fn delayed_reference_cannot_leak_into_the_next_turn() {
     assert!(engine.screen().terms.is_empty());
 }
 
-fn spawn_worker(name: &str, f: impl FnOnce() + Send + 'static) {
+pub(crate) fn spawn_worker(name: &str, f: impl FnOnce() + Send + 'static) {
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -1087,13 +1098,26 @@ fn run_pipeline(
                 } else {
                     None
                 };
-            let web_search = desktop.is_none()
-                && memory_question.is_none()
-                && !image
-                && (web_search
-                    || (config.preferences.voice_mode == VoiceMode::Cloud
-                        && config.preferences.voice_web_search
-                        && requests_web(&text)));
+            // The web is for a spoken question on a cloud route: never an image,
+            // a memory question or a command for this PC.
+            let cloud = config.preferences.voice_mode == VoiceMode::Cloud;
+            let access = config.preferences.voice_web_access;
+            let open = desktop.is_none() && memory_question.is_none() && !image;
+            let online = open && cloud && access != WebAccess::Off;
+            let stop_research = online && fresh && crate::research::wants_stop(&text);
+            let research = (online && !stop_research)
+                .then(|| crate::research::requested(&text))
+                .flatten();
+            let web_search = open
+                && !stop_research
+                && research.is_none()
+                && (web_search || (online && requests_web(&text)));
+            // Otherwise the Ask model may hand the question over by itself.
+            let router = online
+                && access == WebAccess::Automatic
+                && !web_search
+                && !stop_research
+                && research.is_none();
             let blank = ScreenContext::default();
             let screen = if memory_question.is_some() {
                 &blank
@@ -1122,18 +1146,51 @@ fn run_pipeline(
                     },
                 );
             }
-            // `Phase::Searching` (Celestial Meridian Globe) is active STRICTLY while
-            // the web-search network request is in flight.
-            if web_search {
-                emit(tx, wake, VoiceEvent::Phase(Phase::Searching));
-            }
             let tools = fresh
                 && memory_question.is_none()
                 && !web_search
+                && !stop_research
+                && research.is_none()
                 && config.connectors.iter().any(|c| {
                     c.enabled && c.access != platform_win::preferences::ConnectorAccess::Disabled
                 });
-            let personal = fresh && !web_search && !tools && desktop.is_none();
+            let personal = fresh
+                && !web_search
+                && !tools
+                && desktop.is_none()
+                && !stop_research
+                && research.is_none();
+            // Sable's own line about a research run is no model answer: it is
+            // never saved, and nothing is learned from it.
+            let mut own_words = false;
+            let mut searched = false;
+            let hand_off = |depth: crate::research::Depth| -> AskReply {
+                let text = if let Some(running) = &config.research_busy {
+                    format!(
+                        "I’m still researching {}. Say stop the research to cancel it.",
+                        crate::research::spoken(running).trim_end_matches(['.', '?', '!'])
+                    )
+                } else {
+                    emit(
+                        tx,
+                        wake,
+                        VoiceEvent::Research(crate::research::Job {
+                            question: prompt.clone(),
+                            context: config.previous.clone(),
+                            depth,
+                            model: config.research_model.clone(),
+                        }),
+                    );
+                    format!(
+                        "Researching that now. It should take {}. I’ll tell you when the report is ready.",
+                        depth.wait()
+                    )
+                };
+                AskReply {
+                    text,
+                    sources: vec![],
+                }
+            };
             let request = AskRequest {
                 memory: personal.then_some(&config.memory),
                 previous: config.previous.as_ref(),
@@ -1146,7 +1203,7 @@ fn run_pipeline(
                 prompt: &prompt,
                 web_search,
             };
-            let reply_res = if let Some(cmd) = desktop {
+            let first = if let Some(cmd) = desktop {
                 let mut approved = true;
                 if let crate::desktop::Command::Close(ref app) = cmd {
                     let (reply, rx) = mpsc::channel();
@@ -1181,46 +1238,109 @@ fn run_pipeline(
                 } else {
                     "Cancelled.".into()
                 };
-                Ok(crate::http::AskReply {
+                Ok(Routed::Answer(AskReply {
                     text: result,
                     sources: vec![],
-                })
+                }))
+            } else if stop_research {
+                own_words = true;
+                emit(tx, wake, VoiceEvent::StopResearch);
+                Ok(Routed::Answer(AskReply {
+                    text: if config.research_busy.is_some() {
+                        "Research stopped. Nothing was saved."
+                    } else {
+                        "No research is running."
+                    }
+                    .into(),
+                    sources: vec![],
+                }))
+            } else if let Some(depth) = research {
+                own_words = true;
+                Ok(Routed::Answer(hand_off(depth)))
+            } else if web_search {
+                Ok(Routed::Web(WebNeed::Search))
             } else if tools {
-                crate::connectors::ask(&config, &request, transport.as_ref(), &cancel, |ev| {
-                    emit(tx, wake, ev)
-                })
+                crate::connectors::ask(
+                    &config,
+                    &request,
+                    transport.as_ref(),
+                    &cancel,
+                    router,
+                    |ev| emit(tx, wake, ev),
+                )
+            } else if router {
+                transport.route(&request)
             } else {
-                transport.ask(&request)
+                transport.ask(&request).map(Routed::Answer)
             };
-            // Immediately exit Searching as soon as the web call completes.
-            if web_search && !cancel.load(Ordering::Acquire) {
-                emit(tx, wake, VoiceEvent::Phase(Phase::Thinking));
-            }
             if cancel.load(Ordering::Acquire) {
                 emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
                 emit(tx, wake, VoiceEvent::Done);
                 return;
             }
-            let reply_res = if web_search
-                && match &reply_res {
-                    Ok(r) => r.text.trim().is_empty(),
-                    Err(crate::http::VoiceError::Api(code, _)) => !matches!(code, 401..=403 | 429),
-                    Err(_) => false,
-                } {
-                let qualified = format!("Web search failed. Begin by saying that you could not check the web. Answer only from reliable background knowledge, without guessing current information. Question: {prompt}");
-                let fallback = transport.ask(&AskRequest {
-                    prompt: &qualified,
-                    web_search: false,
-                    ..request
-                });
-                if cancel.load(Ordering::Acquire) {
-                    emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
-                    emit(tx, wake, VoiceEvent::Done);
-                    return;
+            let reply_res = match first {
+                Ok(Routed::Answer(reply)) => Ok(reply),
+                Ok(Routed::Web(WebNeed::Research)) => {
+                    own_words = true;
+                    Ok(hand_off(crate::research::Depth::Standard))
                 }
-                fallback
-            } else {
-                reply_res
+                Ok(Routed::Web(WebNeed::Search)) => {
+                    searched = true;
+                    // The search request is built from the question alone:
+                    // saved memories never travel with it.
+                    let search = AskRequest {
+                        memory: None,
+                        web_search: true,
+                        ..request
+                    };
+                    if config.live_preview && !web_search {
+                        emit(
+                            tx,
+                            wake,
+                            VoiceEvent::LivePreview {
+                                label: "Web Ask".into(),
+                                text: prompt.clone(),
+                                interim: String::new(),
+                                style: style_chip.clone(),
+                                streaming: true,
+                            },
+                        );
+                    }
+                    // `Phase::Searching` (Celestial Meridian Globe) is active STRICTLY while
+                    // the web-search network request is in flight.
+                    emit(tx, wake, VoiceEvent::Phase(Phase::Searching));
+                    let found = transport.ask(&search);
+                    if cancel.load(Ordering::Acquire) {
+                        emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
+                        emit(tx, wake, VoiceEvent::Done);
+                        return;
+                    }
+                    // Immediately exit Searching as soon as the web call completes.
+                    emit(tx, wake, VoiceEvent::Phase(Phase::Thinking));
+                    if match &found {
+                        Ok(r) => r.text.trim().is_empty(),
+                        Err(crate::http::VoiceError::Api(code, _)) => {
+                            !matches!(code, 401..=403 | 429)
+                        }
+                        Err(_) => false,
+                    } {
+                        let qualified = format!("Web search failed. Begin by saying that you could not check the web. Answer only from reliable background knowledge, without guessing current information. Question: {prompt}");
+                        let fallback = transport.ask(&AskRequest {
+                            prompt: &qualified,
+                            web_search: false,
+                            ..search
+                        });
+                        if cancel.load(Ordering::Acquire) {
+                            emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
+                            emit(tx, wake, VoiceEvent::Done);
+                            return;
+                        }
+                        fallback
+                    } else {
+                        found
+                    }
+                }
+                Err(e) => Err(e),
             };
             let reply = match reply_res {
                 Ok(r) if !r.text.trim().is_empty() => r,
@@ -1240,14 +1360,18 @@ fn run_pipeline(
 
             let artifact = writer
                 .as_ref()
-                .filter(|_| config.preferences.keep_answers)
+                .filter(|_| config.preferences.keep_answers && !own_words)
                 .and_then(|w| w.answer(&prompt, &reply.text, config.previous_id).ok());
+            // An answer that came from the web, or from Sable itself, used no memory.
+            let personal = personal && !searched && !own_words;
             let preference = personal
                 .then(|| crate::memory::Preference::detect(&text))
                 .flatten();
-            let memories = request
-                .personal(config.preferences.voice_mode == VoiceMode::Cloud)
-                .len();
+            let memories = if personal {
+                request.personal(cloud).len()
+            } else {
+                0
+            };
             let answer_text = reply.text.clone();
             {
                 emit(
@@ -1639,7 +1763,7 @@ mod tests {
             screen: ScreenContext::from_crop(crate::context::Crop::png("cG5n".into())),
             speak_replies: false,
             preferences: Preferences {
-                voice_web_search: true,
+                voice_web_access: WebAccess::Automatic,
                 voice_mode: VoiceMode::Cloud,
                 voice_vision_model: "fixture/vision".into(),
                 ..Default::default()
@@ -1808,7 +1932,7 @@ mod tests {
                 live_preview: false,
                 speak_replies: false,
                 preferences: Preferences {
-                    voice_web_search: true,
+                    voice_web_access: WebAccess::WhenAsked,
                     voice_mode: VoiceMode::Cloud,
                     ..Default::default()
                 },
@@ -1843,6 +1967,219 @@ mod tests {
             );
         }
     }
+    /// Answers the first request the way the Ask model would: by handing
+    /// the question to the web, or not.
+    struct Router {
+        need: Option<WebNeed>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    impl Transport for Router {
+        fn transcribe(&self, _: &SttRequest<'_>) -> Result<String, VoiceError> {
+            Ok(self.log.lock().unwrap()[0].clone())
+        }
+        fn route(&self, req: &AskRequest<'_>) -> Result<Routed, VoiceError> {
+            assert!(!req.web_search);
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("route memory={}", req.memory.is_some()));
+            Ok(match self.need {
+                Some(need) => Routed::Web(need),
+                None => Routed::Answer(AskReply {
+                    text: "From what I know".into(),
+                    sources: vec![],
+                }),
+            })
+        }
+        fn ask(&self, req: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+            self.log.lock().unwrap().push(format!(
+                "ask web={} memory={}",
+                req.web_search,
+                req.memory.is_some()
+            ));
+            Ok(AskReply {
+                text: "From the web".into(),
+                sources: vec![("https://example.com".into(), "Example".into())],
+            })
+        }
+    }
+
+    fn routed(
+        said: &str,
+        need: Option<WebNeed>,
+        access: WebAccess,
+        busy: Option<&str>,
+    ) -> (
+        Vec<String>,
+        Vec<VoiceEvent>,
+        artifacts::Store,
+        std::path::PathBuf,
+    ) {
+        let log = Arc::new(Mutex::new(vec![said.to_owned()]));
+        let root = std::env::temp_dir().join(format!(
+            "sable-routed-{}-{}",
+            std::process::id(),
+            artifacts::now_ms()
+        ));
+        let store = artifacts::Store::open(&root, |p, d| std::fs::write(p, d)).unwrap();
+        let cfg = PipelineConfig {
+            speak_replies: false,
+            research_model: "lab/analyst".into(),
+            research_busy: busy.map(str::to_owned),
+            preferences: Preferences {
+                voice_web_access: access,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        let wake: WakeFn = Arc::new(|| {});
+        run_pipeline(
+            synthetic_capture(1000., 300),
+            Mode::Ask { web_search: false },
+            cfg,
+            Some(store.writer()),
+            Arc::new(Router {
+                need,
+                log: log.clone(),
+            }),
+            Arc::new(LiveSpectrum::new()),
+            Arc::new(AtomicBool::new(false)),
+            &tx,
+            &wake,
+        );
+        let calls = log.lock().unwrap()[1..].to_vec();
+        (calls, rx.try_iter().collect(), store, root)
+    }
+    fn answer(events: &[VoiceEvent]) -> (&str, usize, bool) {
+        events
+            .iter()
+            .find_map(|e| match e {
+                VoiceEvent::Answered {
+                    answer,
+                    sources,
+                    artifact,
+                    ..
+                } => Some((answer.as_str(), sources.len(), artifact.is_some())),
+                _ => None,
+            })
+            .expect("answered")
+    }
+    fn searching(events: &[VoiceEvent]) -> usize {
+        events
+            .iter()
+            .filter(|e| matches!(e, VoiceEvent::Phase(Phase::Searching)))
+            .count()
+    }
+
+    #[test]
+    fn the_ask_model_can_hand_a_question_to_search_without_memory() {
+        use WebAccess::*;
+        // Automatic: the model decides. Its hand-off becomes one search
+        // built without the memories the first request carried.
+        let (calls, events, _, root) = routed(
+            "Who won the race last weekend?",
+            Some(WebNeed::Search),
+            Automatic,
+            None,
+        );
+        assert_eq!(calls, ["route memory=true", "ask web=true memory=false"]);
+        assert_eq!(answer(&events), ("From the web", 1, true));
+        assert_eq!(searching(&events), 1);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, VoiceEvent::LivePreview{label,..} if label=="Web Ask")));
+        std::fs::remove_dir_all(root).unwrap();
+        // It can also answer by itself, and then nothing is searched.
+        let (calls, events, _, root) = routed("Why is the sky blue?", None, Automatic, None);
+        assert_eq!(calls, ["route memory=true"]);
+        assert_eq!(answer(&events), ("From what I know", 0, true));
+        assert_eq!(searching(&events), 0);
+        std::fs::remove_dir_all(root).unwrap();
+        // When asked: no hand-off is offered, and the words still search.
+        let (calls, _, _, root) =
+            routed("Who won the race?", Some(WebNeed::Search), WhenAsked, None);
+        assert_eq!(calls, ["ask web=false memory=true"]);
+        std::fs::remove_dir_all(root).unwrap();
+        let (calls, _, _, root) = routed("Look up who won the race", None, WhenAsked, None);
+        assert_eq!(calls, ["ask web=true memory=false"]);
+        std::fs::remove_dir_all(root).unwrap();
+        // Off: neither.
+        let (calls, events, _, root) = routed("Look up who won the race", None, Off, None);
+        assert_eq!(calls, ["ask web=false memory=true"]);
+        assert_eq!(searching(&events), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn research_starts_in_the_background_and_its_status_line_is_not_history() {
+        use WebAccess::*;
+        let job = |events: &[VoiceEvent]| {
+            events.iter().find_map(|e| match e {
+                VoiceEvent::Research(job) => Some(job.clone()),
+                _ => None,
+            })
+        };
+        // Said outright: no model decides, and the depth is heard.
+        let (calls, events, store, root) = routed(
+            "Do a deep dive on solid-state batteries",
+            None,
+            WhenAsked,
+            None,
+        );
+        assert!(calls.is_empty());
+        let started = job(&events).expect("research job");
+        assert_eq!(started.depth, crate::research::Depth::Deep);
+        assert_eq!(started.model, "lab/analyst");
+        assert!(started.question.contains("solid-state batteries"));
+        let (said, sources, saved) = answer(&events);
+        assert!(said.starts_with("Researching that now. It should take a few minutes."));
+        assert_eq!((sources, saved), (0, false));
+        assert!(store.is_empty());
+        assert_eq!(searching(&events), 0);
+        std::fs::remove_dir_all(root).unwrap();
+        // Chosen by the Ask model.
+        let (calls, events, _, root) = routed(
+            "Is a heat pump or a furnace cheaper in Minnesota?",
+            Some(WebNeed::Research),
+            Automatic,
+            None,
+        );
+        assert_eq!(calls, ["route memory=true"]);
+        assert_eq!(
+            job(&events).unwrap().depth,
+            crate::research::Depth::Standard
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        // One at a time: a second request starts nothing.
+        let (_, events, _, root) = routed(
+            "Research mirrorless cameras",
+            None,
+            Automatic,
+            Some("Heat pump or furnace?"),
+        );
+        assert!(job(&events).is_none());
+        assert!(answer(&events)
+            .0
+            .starts_with("I’m still researching Heat pump or furnace."));
+        std::fs::remove_dir_all(root).unwrap();
+        // Stopping is said, never guessed by a model.
+        let (calls, events, _, root) =
+            routed("Stop the research", None, Automatic, Some("Heat pumps"));
+        assert!(calls.is_empty());
+        assert!(events.iter().any(|e| matches!(e, VoiceEvent::StopResearch)));
+        assert_eq!(
+            answer(&events),
+            ("Research stopped. Nothing was saved.", 0, false)
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        // With web access off, the words are an ordinary question.
+        let (calls, events, _, root) = routed("Research mirrorless cameras", None, Off, None);
+        assert_eq!(calls, ["ask web=false memory=true"]);
+        assert!(job(&events).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn pausing_history_keeps_the_live_reply_without_creating_a_note() {
         let root = std::env::temp_dir().join(format!(
