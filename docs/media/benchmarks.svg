@@ -1,137 +1,123 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 472" width="960" height="472" role="img" aria-labelledby="title desc">
-  <title id="title">Sable Idle Memory and Process Footprint Comparison on Windows 11</title>
-  <desc id="desc">Horizontal bar chart comparing settled idle working set memory and background process counts on Windows 11 build 26300: Sable all-in-one shell uses 24 MiB across 1 process, MyDockFinder uses 196 MiB across 4 processes, Raycast for Windows 2.16 uses 963 MiB across 10 processes, and a typical 4-app stack uses over 1,300 MiB across 20 or more processes.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 524" width="960" height="524" role="img" aria-labelledby="title desc">
+  <title id="title">Sable v0.5.0 Measured Performance and Resource Profile on Windows 11</title>
+  <desc id="desc">Performance profile of Sable v0.5.0 measured on Windows 11 Pro build 26300 (AMD Ryzen 7 5800X): 34.0 MiB settled idle working set with 68.6 MiB private commit, 0 CPU ticks over 20 seconds, 1 Sable process and 0 WebView2 helpers after Settings closes. On dual 144 Hz displays with working coding agents, quantized dirty-rect overlay patching and settled frame reuse cut ambient CPU from 3.022 cores in v0.4.2 Dark Liquid Glass to 0.009 cores in v0.5.0 (-99.7%). Tier-0 local search ranks 462 items in 0.0080 ms at p95; native file search scans 32,768 files in 23.0 ms median.</desc>
 
   <defs>
-    <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#0f0f14"/>
-      <stop offset="100%" stop-color="#0a0a0d"/>
+    <linearGradient id="shell-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#111116"/>
+      <stop offset="100%" stop-color="#09090c"/>
     </linearGradient>
-    <radialGradient id="ambient-glow" cx="14%" cy="0%" r="58%">
-      <stop offset="0%" stop-color="#9482f2" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#9482f2" stop-opacity="0"/>
+    <radialGradient id="top-bloom" cx="18%" cy="0%" r="54%">
+      <stop offset="0%" stop-color="#8b7af0" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#8b7af0" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="top-rim" x1="0" y1="0" x2="1" y2="0">
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
-      <stop offset="30%" stop-color="#b7acff" stop-opacity="0.28"/>
-      <stop offset="70%" stop-color="#ffffff" stop-opacity="0.14"/>
+      <stop offset="28%" stop-color="#b4a7ff" stop-opacity="0.34"/>
+      <stop offset="72%" stop-color="#ffffff" stop-opacity="0.14"/>
       <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
     </linearGradient>
-    <linearGradient id="sable-bar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#8370ea"/>
-      <stop offset="100%" stop-color="#b7acff"/>
+    <linearGradient id="bar-new" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7c6be6"/>
+      <stop offset="100%" stop-color="#c4b8ff"/>
     </linearGradient>
-    <linearGradient id="stack-bar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#3a3a46"/>
-      <stop offset="86%" stop-color="#484856"/>
-      <stop offset="100%" stop-color="#484856" stop-opacity="0.25"/>
+    <linearGradient id="bar-old" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#343440"/>
+      <stop offset="100%" stop-color="#4e4e60"/>
     </linearGradient>
-    <linearGradient id="sable-row-bg" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#171426"/>
+    <linearGradient id="row-hi" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1a172c"/>
       <stop offset="100%" stop-color="#111118"/>
     </linearGradient>
   </defs>
 
   <style>
-    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-    .mono { font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace; }
+    .sans { font-family: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+    .mono { font-family: "Geist Mono Variable", "Cascadia Mono", "Consolas", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
   </style>
 
-  <!-- Card Shell -->
-  <rect x="0.5" y="0.5" width="959" height="471" rx="14" fill="url(#bg-grad)" stroke="#23232b" stroke-width="1"/>
-  <rect x="1" y="1" width="958" height="220" rx="13" fill="url(#ambient-glow)"/>
-  <line x1="20" y1="1" x2="940" y2="1" stroke="url(#top-rim)" stroke-width="1"/>
+  <!-- Outer obsidian surface -->
+  <rect x="0.5" y="0.5" width="959" height="523" rx="14" fill="url(#shell-bg)" stroke="#24242d" stroke-width="1"/>
+  <rect x="1" y="1" width="958" height="230" rx="13" fill="url(#top-bloom)"/>
+  <line x1="24" y1="1" x2="936" y2="1" stroke="url(#rim)" stroke-width="1"/>
 
-  <!-- Header -->
-  <text x="32" y="34" class="sans" font-size="11" font-weight="600" letter-spacing="1.4" fill="#9482f2">IDLE FOOTPRINT BENCHMARK  WINDOWS 11</text>
-  <text x="32" y="59" class="sans" font-size="19" font-weight="600" fill="#f4f4f6">One 4.25 MiB native shell vs. a multi-app desktop stack</text>
+  <!-- Heading (direct, no eyebrow) -->
+  <text x="32" y="42" class="sans" font-size="21" font-weight="600" letter-spacing="-0.4" fill="#f4f4f6">Sable v0.5.0 measured performance</text>
+  <text x="32" y="64" class="sans" font-size="12.5" fill="#9a9aa8">Windows 11 Pro (build 26300) · Ryzen 7 5800X · Rust 1.100.0 release build (9.12 MiB EXE, 2.76 MiB recorded sounds)</text>
 
-  <!-- Scale Pill -->
-  <rect x="708" y="28" width="220" height="28" rx="14" fill="#14141b" stroke="#24242f" stroke-width="1"/>
-  <rect x="721" y="39" width="6" height="6" rx="1.5" fill="#9482f2"/>
-  <text x="735" y="46" class="sans" font-size="11" fill="#a8a8ba">Lower is better (Idle Working Set)</text>
+  <!-- Top KPI strip (4 measured metrics) -->
+  <rect x="32" y="84" width="212" height="78" rx="10" fill="#151324" stroke="#352f59" stroke-width="1"/>
+  <text x="48" y="116" class="mono" font-size="23" font-weight="700" fill="#cbbfff">34.0 MiB</text>
+  <text x="48" y="136" class="sans" font-size="12" font-weight="600" fill="#f0f0f5">Idle working set</text>
+  <text x="48" y="152" class="sans" font-size="11" fill="#9a98b2">68.6 MiB private commit · 1 proc</text>
 
-  <!-- KPI Stat Cards -->
-  <!-- Card 1 -->
-  <rect x="32" y="78" width="212" height="72" rx="10" fill="#141220" stroke="#312b52" stroke-width="1"/>
-  <text x="48" y="106" class="mono" font-size="22" font-weight="700" fill="#c3b9ff">24 MiB</text>
-  <text x="48" y="124" class="sans" font-size="11.5" font-weight="600" fill="#e6e6ee">Settled Idle RAM</text>
-  <text x="48" y="139" class="sans" font-size="10.5" fill="#8d8ba6">1 process, 0.0% idle CPU</text>
+  <rect x="260" y="84" width="212" height="78" rx="10" fill="#121218" stroke="#23232e" stroke-width="1"/>
+  <text x="276" y="116" class="mono" font-size="23" font-weight="700" fill="#f4f4f6">0 ticks</text>
+  <text x="276" y="136" class="sans" font-size="12" font-weight="600" fill="#f0f0f5">Idle CPU over 20 s</text>
+  <text x="276" y="152" class="sans" font-size="11" fill="#8e8ea0">WebView2 helpers: 5 → 0 on close</text>
 
-  <!-- Card 2 -->
-  <rect x="260" y="78" width="212" height="72" rx="10" fill="#121218" stroke="#22222c" stroke-width="1"/>
-  <text x="276" y="106" class="mono" font-size="22" font-weight="700" fill="#f4f4f6">4.25 MiB</text>
-  <text x="276" y="124" class="sans" font-size="11.5" font-weight="600" fill="#e6e6ee">Single Native Exe</text>
-  <text x="276" y="139" class="sans" font-size="10.5" fill="#868699">Rust, Win32, Direct2D (70 crates)</text>
+  <rect x="488" y="84" width="212" height="78" rx="10" fill="#151324" stroke="#352f59" stroke-width="1"/>
+  <text x="504" y="116" class="mono" font-size="23" font-weight="700" fill="#cbbfff">0.009 c</text>
+  <text x="504" y="136" class="sans" font-size="12" font-weight="600" fill="#f0f0f5">Dual-144 Hz agent CPU</text>
+  <text x="504" y="152" class="sans" font-size="11" fill="#9a98b2">-99.7% vs. v0.4.2 full redraws</text>
 
-  <!-- Card 3 -->
-  <rect x="488" y="78" width="212" height="72" rx="10" fill="#121218" stroke="#22222c" stroke-width="1"/>
-  <text x="504" y="106" class="mono" font-size="22" font-weight="700" fill="#f4f4f6">0.01 ms</text>
-  <text x="504" y="124" class="sans" font-size="11.5" font-weight="600" fill="#e6e6ee">Tier 0 Search</text>
-  <text x="504" y="139" class="sans" font-size="10.5" fill="#868699">0 heap allocs per keystroke</text>
+  <rect x="716" y="84" width="212" height="78" rx="10" fill="#121218" stroke="#23232e" stroke-width="1"/>
+  <text x="732" y="116" class="mono" font-size="23" font-weight="700" fill="#f4f4f6">0.008 ms</text>
+  <text x="732" y="136" class="sans" font-size="12" font-weight="600" fill="#f0f0f5">Tier-0 search (p95)</text>
+  <text x="732" y="152" class="sans" font-size="11" fill="#8e8ea0">462 items · 23.0 ms 32k file scan</text>
 
-  <!-- Card 4 -->
-  <rect x="716" y="78" width="212" height="72" rx="10" fill="#121218" stroke="#22222c" stroke-width="1"/>
-  <text x="732" y="106" class="mono" font-size="22" font-weight="700" fill="#c3b9ff">40&#215;</text>
-  <text x="732" y="124" class="sans" font-size="11.5" font-weight="600" fill="#e6e6ee">Less RAM vs. Raycast</text>
-  <text x="732" y="139" class="sans" font-size="10.5" fill="#868699">&gt;50&#215; vs. typical 4-app stack</text>
+  <line x1="32" y1="180" x2="928" y2="180" stroke="#1f1f29" stroke-width="1"/>
 
-  <!-- Section Divider -->
-  <line x1="32" y1="168" x2="928" y2="168" stroke="#1e1e27" stroke-width="1"/>
+  <!-- Section: Ambient Working-Agent CPU (Dual 144 Hz benchmark) -->
+  <text x="32" y="206" class="sans" font-size="14.5" font-weight="600" fill="#f4f4f6">Ambient CPU while coding agents work (dual 144 Hz benchmark)</text>
+  <text x="928" y="206" text-anchor="end" class="sans" font-size="11.5" fill="#8c8c9e">Lower is better · CPU cores (5.0 s high-res timer)</text>
 
-  <!-- Chart Column Headers -->
-  <text x="38" y="191" class="sans" font-size="11" font-weight="600" letter-spacing="0.9" fill="#7c7c90">APPLICATION / STACK</text>
-  <text x="275" y="191" class="sans" font-size="11" font-weight="600" letter-spacing="0.9" fill="#7c7c90">SETTLED IDLE WORKING SET (MiB)</text>
-  <text x="920" y="191" text-anchor="end" class="sans" font-size="11" font-weight="600" letter-spacing="0.9" fill="#7c7c90">PROCESSES</text>
+  <!-- Vertical scale grid (0, 1, 2, 3 cores across x=320..820 => 500 px / 3.2 cores = 156.25 px/core) -->
+  <line x1="320" y1="220" x2="320" y2="404" stroke="#252531" stroke-width="1"/>
+  <line x1="476" y1="220" x2="476" y2="404" stroke="#1b1b25" stroke-width="1" stroke-dasharray="3 4"/>
+  <line x1="632" y1="220" x2="632" y2="404" stroke="#1b1b25" stroke-width="1" stroke-dasharray="3 4"/>
+  <line x1="789" y1="220" x2="789" y2="404" stroke="#1b1b25" stroke-width="1" stroke-dasharray="3 4"/>
 
-  <!-- Vertical Gridlines (0, 500, 1000, 1500 MiB across x=275..620, width=345 => 0.23 px/MiB) -->
-  <line x1="275" y1="202" x2="275" y2="399" stroke="#23232e" stroke-width="1"/>
-  <line x1="390" y1="202" x2="390" y2="399" stroke="#1a1a23" stroke-width="1" stroke-dasharray="3 4"/>
-  <line x1="505" y1="202" x2="505" y2="399" stroke="#1a1a23" stroke-width="1" stroke-dasharray="3 4"/>
-  <line x1="620" y1="202" x2="620" y2="399" stroke="#1a1a23" stroke-width="1" stroke-dasharray="3 4"/>
+  <!-- Row 1: v0.4.2 Glass full (3.022c * 156.25 = 472 px) -->
+  <text x="36" y="242" class="sans" font-size="13" font-weight="500" fill="#dadce6">v0.4.2 Dark Liquid Glass</text>
+  <text x="36" y="258" class="sans" font-size="11" fill="#7f8094">2× Dock + 2× Notch · 1,728 full redraws</text>
+  <rect x="320" y="233" width="472" height="18" rx="4" fill="url(#bar-old)"/>
+  <text x="802" y="247" class="mono" font-size="12.5" font-weight="600" fill="#c8c9d6">3.022 c</text>
+  <text x="928" y="247" text-anchor="end" class="mono" font-size="11" fill="#84859a">baseline</text>
 
-  <!-- Row 1: Sable (24 MiB -> 5.5 px, shown as 10 px crisp bar) -->
-  <rect x="24" y="204" width="912" height="46" rx="9" fill="url(#sable-row-bg)" stroke="#332c57" stroke-width="1"/>
-  <text x="38" y="224" class="sans" font-size="13.5" font-weight="700" fill="#ffffff">Sable</text>
-  <text x="38" y="240" class="sans" font-size="11" fill="#a69ec9">All-in-One Desktop Shell</text>
-  <rect x="275" y="218" width="10" height="18" rx="4" fill="url(#sable-bar)"/>
-  <text x="295" y="232" class="mono" font-size="13" font-weight="700" fill="#c3b9ff">24 MiB</text>
-  <rect x="356" y="217" width="84" height="20" rx="10" fill="#221d3b" stroke="#473b80" stroke-width="1"/>
-  <text x="398" y="231" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#cfc7ff">1&#215; baseline</text>
-  <text x="920" y="232" text-anchor="end" class="mono" font-size="12.5" font-weight="700" fill="#c3b9ff">1 process</text>
+  <!-- Row 2: v0.4.2 Solid full (1.593c * 156.25 = 249 px) -->
+  <text x="36" y="288" class="sans" font-size="13" font-weight="500" fill="#dadce6">v0.4.2 Opaque (Pure Obsidian)</text>
+  <text x="36" y="304" class="sans" font-size="11" fill="#7f8094">2× Dock + 2× Notch · 1,728 full redraws</text>
+  <rect x="320" y="279" width="249" height="18" rx="4" fill="url(#bar-old)"/>
+  <text x="579" y="293" class="mono" font-size="12.5" font-weight="600" fill="#c8c9d6">1.593 c</text>
+  <text x="928" y="293" text-anchor="end" class="mono" font-size="11" fill="#84859a">baseline</text>
 
-  <!-- Row 2: MyDockFinder (196 MiB * 0.23 = 45 px) -->
-  <text x="38" y="274" class="sans" font-size="13" font-weight="600" fill="#e2e2ea">MyDockFinder</text>
-  <text x="38" y="290" class="sans" font-size="11" fill="#7c7c90">Dock only</text>
-  <rect x="275" y="268" width="45" height="18" rx="4" fill="#3a3a46"/>
-  <text x="330" y="282" class="mono" font-size="12.5" font-weight="600" fill="#d4d4df">196 MiB</text>
-  <text x="398" y="282" class="sans" font-size="11.5" fill="#8c8ca0">8&#215; RAM</text>
-  <text x="920" y="282" text-anchor="end" class="mono" font-size="12" fill="#9a9aad">4 processes</text>
+  <!-- Row 3: v0.5.0 Glass Classic (0.091c * 156.25 = 14 px) -->
+  <text x="36" y="334" class="sans" font-size="13" font-weight="500" fill="#e6e6f0">v0.5.0 Dark Liquid Glass · Classic</text>
+  <text x="36" y="350" class="sans" font-size="11" fill="#8a8b9e">+ Side Notch · 2,993 dirty-rect patches</text>
+  <rect x="320" y="325" width="16" height="18" rx="4" fill="#685bc2"/>
+  <text x="346" y="339" class="mono" font-size="12.5" font-weight="600" fill="#d7d0ff">0.091 c</text>
+  <text x="928" y="339" text-anchor="end" class="mono" font-size="11.5" font-weight="600" fill="#a89df5">-97.0%</text>
 
-  <!-- Row 3: Raycast for Windows 2.16 (963 MiB * 0.23 = 221 px) -->
-  <text x="38" y="324" class="sans" font-size="13" font-weight="600" fill="#e2e2ea">Raycast for Windows 2.16</text>
-  <text x="38" y="340" class="sans" font-size="11" fill="#7c7c90">Launcher only</text>
-  <rect x="275" y="318" width="221" height="18" rx="4" fill="#3a3a46"/>
-  <text x="506" y="332" class="mono" font-size="12.5" font-weight="600" fill="#d4d4df">963 MiB</text>
-  <text x="574" y="332" class="sans" font-size="11.5" fill="#8c8ca0">40&#215; RAM</text>
-  <text x="920" y="332" text-anchor="end" class="mono" font-size="12" fill="#9a9aad">10 processes</text>
+  <!-- Row 4: v0.5.0 Glass Matrix + cycle reuse (0.009c -> crisp 6 px marker bar) -->
+  <rect x="24" y="362" width="912" height="44" rx="9" fill="url(#row-hi)" stroke="#3b3366" stroke-width="1"/>
+  <text x="36" y="381" class="sans" font-size="13.5" font-weight="700" fill="#ffffff">v0.5.0 Dark Liquid Glass · Matrix (default)</text>
+  <text x="36" y="397" class="sans" font-size="11" fill="#ada5d9">+ Side Notch · 0 full redraws · 1,275 skips · frame reuse</text>
+  <rect x="320" y="375" width="8" height="18" rx="4" fill="url(#bar-new)"/>
+  <text x="338" y="389" class="mono" font-size="13" font-weight="700" fill="#d5cbff">0.009 c</text>
+  <text x="412" y="389" class="sans" font-size="11.5" fill="#ada5d9">(0.003 c WARP pool · 0 heap allocs/frame)</text>
+  <text x="924" y="389" text-anchor="end" class="mono" font-size="12.5" font-weight="700" fill="#cbbfff">-99.7%</text>
 
-  <!-- Row 4: Typical 4-App Stack (1300+ MiB * 0.23 = 299 px + 14 px fade = 313 px -> ends 588) -->
-  <text x="38" y="374" class="sans" font-size="13" font-weight="600" fill="#e2e2ea">Typical 4-App Stack</text>
-  <text x="38" y="390" class="sans" font-size="11" fill="#7c7c90">Raycast + MyDockFinder + voice + capture</text>
-  <rect x="275" y="368" width="313" height="18" rx="4" fill="url(#stack-bar)"/>
-  <text x="598" y="382" class="mono" font-size="12.5" font-weight="600" fill="#d4d4df">1,300+ MiB</text>
-  <text x="690" y="382" class="sans" font-size="11.5" fill="#8c8ca0">&gt;50&#215; RAM</text>
-  <text x="920" y="382" text-anchor="end" class="mono" font-size="12" fill="#9a9aad">20+ processes</text>
+  <!-- X-axis scale ticks -->
+  <text x="320" y="422" text-anchor="middle" class="mono" font-size="10.5" fill="#727286">0 c</text>
+  <text x="476" y="422" text-anchor="middle" class="mono" font-size="10.5" fill="#727286">1.0 c</text>
+  <text x="632" y="422" text-anchor="middle" class="mono" font-size="10.5" fill="#727286">2.0 c</text>
+  <text x="789" y="422" text-anchor="middle" class="mono" font-size="10.5" fill="#727286">3.0 c</text>
 
-  <!-- X-axis Scale Labels -->
-  <text x="275" y="415" text-anchor="middle" class="mono" font-size="10" fill="#636375">0</text>
-  <text x="390" y="415" text-anchor="middle" class="mono" font-size="10" fill="#636375">500 MiB</text>
-  <text x="505" y="415" text-anchor="middle" class="mono" font-size="10" fill="#636375">1,000 MiB</text>
-  <text x="620" y="415" text-anchor="middle" class="mono" font-size="10" fill="#636375">1,500 MiB</text>
-
-  <!-- Footer -->
-  <line x1="32" y1="432" x2="928" y2="432" stroke="#1b1b24" stroke-width="1"/>
-  <text x="32" y="453" class="sans" font-size="11" fill="#727285">Measured at settled idle on the same Windows 11 (build 26300) workstation. Sable idle reading taken after 20 s settle with 0.0% CPU and zero retained GPU context.</text>
+  <!-- Bottom micro-benchmark & package strip -->
+  <line x1="32" y1="438" x2="928" y2="438" stroke="#1e1e28" stroke-width="1"/>
+  <text x="32" y="462" class="sans" font-size="12" fill="#b4b4c4">Warm Search open: <tspan class="mono" font-weight="600" fill="#f0f0f5">0.45 ms</tspan> · Dock frame: <tspan class="mono" font-weight="600" fill="#f0f0f5">1.21 ms</tspan> · Notch frame: <tspan class="mono" font-weight="600" fill="#f0f0f5">1.38 ms</tspan> · Voice FFT: <tspan class="mono" font-weight="600" fill="#f0f0f5">8.63 µs</tspan> · Cleanup: <tspan class="mono" font-weight="600" fill="#f0f0f5">16.9 µs</tspan></text>
+  <text x="32" y="484" class="sans" font-size="11.5" fill="#828296">Downloads: Setup <tspan class="mono" fill="#b8b8c8">5.98 MiB</tspan> · Standard EXE <tspan class="mono" fill="#b8b8c8">9.12 MiB</tspan> · Portable ZIP <tspan class="mono" fill="#b8b8c8">5.11 MiB</tspan>. Active speech models, capture, file scans and Settings add workload.</text>
+  <text x="32" y="504" class="sans" font-size="11" fill="#6b6b7e">Idle test uses opaque Dock with Settings closed; ambient agent benchmark runs headless against real Direct2D surfaces. Reproduce via docs/performance.md.</text>
 </svg>

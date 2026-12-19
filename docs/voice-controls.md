@@ -16,7 +16,7 @@ During review, choose **Show original** or **Show revision** to compare versions
 - In **Voice & Assistant → Dictionary**, search by spelling or spoken form. Choose a category under **Built-in terms** or select **Show all** to browse every group. Select a term to see how Sable hears it. Choose a spoken form to edit it, use its × to remove that form, or choose **Delete term** to remove every form of that spelling.
 - **Undo** reverses the last change. **Restore built-ins** replaces all built-in edits and deletions with the factory list after confirmation. Your personal words and snippets stay in place and take priority when the spoken form matches.
 - Test a rule with **Try a phrase** using “check 11 labs and open router.” Choose a writing style under **Preview only** to compare local cleanup without changing the style you dictate with. The preview skips screen context and AI cleanup.
-- **Writing** sets your main style. Open its instructions to add guidance for the selected style. Custom instructions require a local language model or cloud cleanup. In cloud mode, the provider receives the draft and instructions. Raw skips cleanup, the dictionary and snippets.
+- **Writing** sets your main style. In Cloud mode, **Default** can also polish takes of eight words or more (**Voice & Assistant → Writing → Polish with the cleanup model**) after local rules run, removing false starts, restarted sentences, and repeated points while keeping your phrasing. Sable accepts the polished answer only when every number (unless self-corrected), negation, condition, and at least 90% of content words stay intact; otherwise the local text stands. Short replies stay on this PC, and personal spellings and snippets always apply locally afterward. In **Edit**, saying “polish this” applies the same polish to the selected text. Open a style's instructions to add guidance (requires a local language model or cloud cleanup; in cloud mode the provider receives the draft and instructions). **Raw** skips cleanup, screen corrections, the dictionary, and snippets.
 - **Styles by app** recognizes familiar editors, terminals, mail apps, messengers and note apps. Search by name, browse for an executable, or paste a path. Drag a row onto a style or use the row’s menu. An assignment applies to every executable with the same filename. Choose **Main style** to follow your default, or reset the assignment to allow automatic matching again. Saying “Set the writing style for Slack to default” makes Slack follow the main style. Say “Set the writing style for Slack to automatic” to return it to automatic matching.
 
 ## Read the status lights
@@ -34,9 +34,9 @@ Start a fresh **Ask** with **Ctrl+Win+Shift**. Direct commands run on the PC aft
 | Goal | Say |
 | --- | --- |
 | Change Sable’s appearance | “Set control corners to subtle” or “Set icon style to Carbon” |
-| Change motion | “Set animation speed to Brisk” or “Set motion to full” |
+| Change motion | “Set animation speed to Brisk” or “Set motion to balanced” (Full, Balanced, Reduced, or Windows) |
 | Adjust the Dock | “Set hover lift to 75 percent” or “Set indicator intensity to 130 percent” |
-| Tune voice and the Notch | “Set speech volume to 60 percent” or “Set Notch scale to large” |
+| Tune voice, Notch and Side Notch | “Set speech volume to 60 percent”, “Set Notch scale to large”, “Set Side Notch size to large”, or “Turn on notch temperature” |
 | Pick a writing style | “Set my writing style to coding” or “Set the writing style for Slack to concise” |
 | Reverse a voice change | “Undo last setting” works during the same session if the setting hasn’t changed again. |
 | Open or manage an app | “Open VS Code”, “Minimize this window” or “Close this window”. Closing requires confirmation. |

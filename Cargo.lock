@@ -25,7 +25,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "artifacts"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -46,7 +46,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "capture"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "platform-win",
  "serde",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "dock"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "render",
 ]
@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "island"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "render",
 ]
@@ -206,7 +206,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "platform-win"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "serde",
@@ -254,7 +254,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "render"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "platform-win",
  "png",
@@ -270,7 +270,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "sable"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "artifacts",
  "capture",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "search"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "arc-swap",
  "arrayvec",
@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "voice"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "artifacts",
  "platform-win",

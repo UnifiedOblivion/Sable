@@ -1,173 +1,262 @@
 <div align="center">
 
-<img src="docs/media/sable-icon-256.png" width="84" height="84" alt="" />
+<img src="docs/media/sable-icon-256.png" width="84" height="84" alt="Sable" />
 
 # Sable
 
-**A native Windows 11 Dock, launcher and voice assistant.**
+**A native Windows 11 desktop shell, launcher, and voice assistant in Rust and Direct2D.**
 
-[**Download Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
+[**Download Sable Setup (5.98 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE (9.12 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download Portable ZIP (5.11 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
 
-Windows 11 x64 · [Release notes](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
+Windows 11 x64 · [Release notes (v0.5.0)](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Watch 1080p tour](docs/media/sable-v05-tour.mp4) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
 
 </div>
 
 <p align="center">
-  <img src="docs/media/search-shelf.png" width="880" alt="Sable finds a saved screenshot by the words on its poster. Its preview offers Open, Annotate, Copy and Pin above the Dock." />
+  <img src="docs/media/hero.png" width="100%" alt="Sable v0.5.0 desktop showing the Top Notch Hub with compact media player and five favourites, the expanded Side Notch tracking live coding agents and a countdown timer, the divider-free weather hover card, and the multi-app Dock." />
 </p>
 
-Press **Alt+Space** to find an app, a document, or even a phrase inside a saved screenshot. Hold **Ctrl+Win** to dictate into the app you're using. The Top Notch shows the transcript, then folds back into a clock, timer or media player.
+Sable brings together a multi-monitor Dock, a customizable Top Notch, an edge-mounted Side Notch for live agents and timers, an instant Command Bar (**Alt+Space**), system-wide dictation (**Ctrl+Win**), Ask with web search and cited research, and screen capture — all drawn natively in Rust, Win32, Direct2D, and Windows Composition. Settings and the Annotation Editor start WebView2 only while open and release every browser process on close.
 
-## Small at rest
+<p align="center">
+  <img src="docs/media/sable-live-motion.gif" width="100%" alt="Sable v0.5.0 live desktop motion loop: the Top Notch moves from resting clock and weather through listening, Celestial Meridian Globe web search, and speaking; the Side Notch expands live coding agents and a ticking timer; the Dock sweeps a spring hover wave and reveals the divider-free weather hover card." />
+</p>
 
-All three downloads carry the same **8.91 MiB** executable, 2.76 MiB of it the recorded sounds. Rust and Direct2D draw the everyday desktop. Settings and the annotation editor start WebView2 when you open them and release it when you close them.
+<p align="center">
+  <a href="docs/media/sable-v05-tour.mp4">
+    <img src="docs/media/tour-poster.png" width="760" alt="Watch the 18-second Sable v0.5.0 1080p H.264 product tour with recorded Studio sound-palette chimes" />
+  </a>
+  <br />
+  <sub><a href="docs/media/sable-v05-tour.mp4"><strong>Play the 18-second 1080p product tour (MP4 with Studio audio cues)</strong></a> · <a href="docs/media/avatar-motion.webp">Notch companion loop (WebP)</a> · <a href="docs/media/dock-motion.webp">Dock hover loop (WebP)</a> · <a href="docs/showcase.html">Interactive local showcase</a> <em>(open locally after cloning; GitHub Markdown does not run scripts)</em></sub>
+</p>
 
-| Measured on one PC | Sable v0.3.0 |
-| --- | ---: |
-| Idle desktop after Settings closed | **32.5 MiB** working set · 67.6 MiB private commit |
-| Idle CPU over 20 seconds | No CPU ticks recorded |
-| Settled processes | **1** Sable · **0** WebView2 helpers |
-| Ranking 460 local entries | **0.0109 ms** at the 95th percentile |
-| Native file scan, 32,768 files | **21.9 ms** median · empty Sable index, Windows cache intact |
+---
 
-[How we measured it](docs/performance.md) · Windows 11 Pro, Ryzen 7 5800X. Results vary with hardware, apps, displays and workload. Live agent monitoring, capture, local speech models, file searches and Settings use additional resources.
+## Side Notch for live agents and timers
 
-## Choose a download
+A slim rail hangs on the left or right edge of your main display with one status mark for each active coding agent and running countdown timer. Point at the rail — or click it — to open a priority-ordered list with requests needing your attention at the top, followed by errors, running sessions, completed turns, and countdowns.
 
-| Windows 11 x64 | Where your profile lives |
-| --- | --- |
-| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · 5.92 MiB | Installs for your Windows account with no administrator prompt. Adds Sable to the Start menu and to **Installed apps**, and can start it when you sign in. Settings, captures and history stay in `%LOCALAPPDATA%\Sable`. |
-| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · 8.91 MiB | Run `sable.exe` directly. It uses the same profile as an installed copy. |
-| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) · 5.02 MiB | Extract the whole folder. Keep `sable.portable` beside `sable.exe`. The first launch creates a separate `Data` folder there. |
+<p align="center">
+  <img src="docs/media/side-notch.png" width="100%" alt="Side Notch in Dark Liquid Glass with Dither and Light Liquid Glass showing the collapsed rail, expanded priority-ordered panel, Compact/Balanced/Large independent scale options, and Matrix vs Classic status marks." />
+</p>
 
-1. Run Sable Setup, or quit any other copy of Sable and run your chosen EXE in a writable local folder outside drive D. Settings and the editor require Microsoft Edge WebView2.
-2. Press **Alt+Space**, then **Ctrl+,** to open Settings. Choose a display and tune the Dock. **Appearance** previews your changes. Drag an edge of the Settings window to resize it, or double-click its top bar to fill the display. It reopens at the size you left it. In a window 1,500 pixels wide or more, the desktop preview sits beside the settings and stays whole while you scroll.
-3. Open **Voice & Assistant** to choose local speech recognition or connect a cloud provider. The Dock, Search and capture tools work without an AI account.
-
-**Start with Windows.** Turn on **General & Updates → Start Sable when I sign in**. It works for an installed copy, the standard EXE and a portable folder, and it is the same entry as Startup apps in Windows Settings. The switch follows the copy you turned it on in: after moving Sable, turn it on again.
-
-**Installed with Sable Setup?** Setup closes a running Sable before it copies the new one, and installs to `%LOCALAPPDATA%\Programs\Sable`. In-app updates replace the installed executable in place. Removing Sable from **Installed apps** closes it, takes its entries out of the agent hook files that call the installed copy, removes its startup entry and deletes the program. Your settings, history and saved provider keys stay, so a later install picks them up. The downloads are unsigned, so Windows SmartScreen may ask before the first run.
-
-**Moving a portable folder?** Quit Sable first. Keep the entire folder together and protect it like your documents. Provider keys stay in Windows Credential Manager. Portable copies on the same Windows account share their own credential entries, separate from the standard version. Encrypted memory is account-bound. Remove enabled agent hooks before moving and check app paths on the other PC.
-
-**Upgrading from v0.1.0?** Quit Sable and replace the old executable with this download. Keep your local settings folder. Starting with v0.2.0, go to **General & Updates → Check now** for future versions. You choose when to download and restart. Portable updates replace the executable and keep the marker and data folder.
-
-## Speak, edit and follow up
-
-Hold the dictation shortcut while you speak, or double-tap it to go hands-free. Press it again to finish. Scroll up to check earlier words while the microphone stays active. Assign writing styles to apps, add recurring phrases and teach Sable how to spell product names and code identifiers.
-
-Open **Voice & Assistant → Dictionary** to browse 237 built-in terms across seven categories. Search for a spelling or spoken form, remove individual forms or delete a term, then try a phrase with different writing styles. [See the dictionary](docs/media/built-in-dictionary.png).
-
-**Sound palette** in Voice & Assistant sets the sounds Sable plays. Every palette is a recorded set made with ElevenLabs Sound Effects: Soft is felt piano, Glass is struck crystal, Wood is marimba and wood block, Pulse is an analog synthesizer and Studio is a soft mallet on glass, with an electric piano note for an answer and a synthesizer for timers. An event has one shape in every palette, so you know it by ear whichever material you choose: a rising glide when Sable listens, a falling pair when text is sent, a rising pair when text is ready, a double knock when an agent needs you, a chord played upward when an agent finishes, a low falling pair when one fails, a single note for an answer, a climb that settles for a report and two double rings for a timer. In Soft, Glass, Wood and Pulse, the figures of several notes are the palette's own recorded note played at other pitches. The palette also covers the listening, sending and cancelling sounds. Eight events have their own switch and a **Play** button: text ready, screen capture, an answer ready, a research report ready, a timer ending, an agent that needs you, an agent finishing and an agent failing. The research report and timer sounds start on. The answer and the two agent result sounds start off. Every sound in every palette plays at one level, within a decibel, so changing the palette never changes how loud Sable is.
-
-**Dictation activity** sits directly below the preview in Appearance. Expand the row to see each day's word count, then move between weeks. The numbers update after each completed dictation. The screenshot uses sample data.
-
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/media/dictation-activity-light.png" />
-  <img src="docs/media/dictation-activity-dark.png" width="100%" alt="Appearance showing today's word count, weekly and lifetime totals, active days and an expanded seven-day chart." />
-</picture>
-
-- **Edit** works on selected text. Review underlined changes and compare the original and revision before you apply it. **Edit clipboard** copies the result back.
-- **Circle** lets you draw around an on-screen reference. Dictate reads that region locally. Choose **Ask about image** to include the crop in a question.
-- **Ask** can adjust a setting, create a note, start a timer or answer a question. With a cloud provider it searches the web when a question needs it and writes cited research reports in the background. In [Ask history](docs/media/ask-history.png), search earlier replies, star one, save it as a note or ask a follow-up.
-
-![A circled build row with actions for asking about the image, dictating, copying, extracting text and pinning](docs/media/circle-reference.png)
-
-[Voice commands, writing styles, memory and privacy](docs/voice-controls.md) · [See the animated marten](docs/media/avatar-motion.webp)
-
-## Search while files arrive
-
-The launcher ranks local apps and commands immediately. A separate worker scans your selected folders. Watch the search indicator, compare sizes and file types in the list, then open the original or reveal it in Explorer. File previews have adjustable lighting, size and detail.
-
-![Search showing live file results, types and sizes, folder location and the search progress indicator](docs/media/files-in-progress.png)
-
-Try `18% of 249`, a Windows setting such as `display`, or `12pm New York in London`. Press **Ctrl+K** for [actions on the current result](docs/media/search-glass.png). Adjust folders, depth and exclusions in **Search & Scope**. Quick starts at six levels, Standard and Deep at eight. You can change these limits.
-
-## A Dock for each display
-
-Sync pinned apps from the Windows taskbar, add your own shortcuts or drag files onto the Dock. Tune magnification, hover lift, running indicators and window previews. Auto-hide and edge reveal work per display. Reset motion settings independently from the rest of your layout.
-
-Choose Integrated, Separate, Compact or Dial for time and weather. Choose Detail on hover to see the month or the forecast. The resting Notch can show a countdown and a stop button without opening the Hub.
-
-![Calendar and weather details above four Dock layouts and the corresponding Notch clock and timer options](docs/media/dock-instruments.png)
-
-New profiles start in **Dither**. Existing profiles keep their interface style. Switch between Sable, Focus and Dither under **Appearance → Interface style**. Focus gives Settings and desktop surfaces a quieter palette. Dither adds adjustable halftone textures to navigation, activity charts, Search, the Notch and the Dock. On the Dock, **Dither marks** chooses a dithered fade, dots or none, and **Hover light** chooses the light under an icon or turns it off. Use **Finish → Lens depth** to tune the reflections at the edges of glass surfaces.
-
-The three glass materials show the desktop through a thin tint. **Transparency** thins the tint further, down to a few percent. Light and Dark Liquid Glass keep text readable by narrowing how bright or dark the desktop behind them can get, so the wallpaper stays visible at any setting. Liquid Glass is the clearest of the three and leaves the desktop as it is.
-
-**Status lights** show what voice, file search and agents are doing. Choose animated Matrix lights, still patterns or classic icons. The lights can use distinct colors, your accent or pearl. Motion and transparency can follow Windows. The listening and speaking lights follow your voice: ordinary speech fills the tile, and an open microphone in a quiet room keeps a low ripple. With animated lights, **Light response** under **Customize status lights** sets how far they move for the same speech: Calm, Balanced or Lively. [See the Dock in motion](docs/media/dock-motion.webp).
-
-![The status light controls in Appearance with eight example patterns, color options and a glow slider](docs/media/status-lights.png)
+- **Independent scaling:** Tune **Settings → Top Notch → Side Notch → Side Notch scale** from **Small (82%)** to **Wide (136%)** — or say *"Set side notch size to large"* in Ask — to resize the rail, status marks, and open panel together without changing the Top Notch scale.
+- **Direct control:** Click an agent row to jump to its window, click a countdown row to stop it, click the pin icon to keep the panel open, or drag the rail vertically along either screen edge and click **Centre** in Settings to reset its position.
+- **Stays out of the way:** Choose **Always** or **While something runs**, toggle **Timers** independently, and rely on automatic hiding whenever a full-screen app or game covers the display.
 
 <details>
-<summary><strong>Inside the Notch</strong> · media, tray icons, quick controls and the File Shelf</summary>
+<summary><strong>Preview Side Notch settings</strong> · edge, visibility, scale and live preview</summary>
 
 <br />
 
-![Dark and light Hub layouts showing media, shortcuts, brightness, volume and the Shelf](docs/media/notch-hub.png)
+<img src="docs/media/settings-side-notch.png" width="100%" alt="Sable Settings on the Top Notch page showing Side Notch visibility, screen edge, independent Side Notch scale options, and the live desktop preview." />
 
-The Hub shows playback controls for active media and shortcuts when idle. Open Tray to reach background apps: right-click one for its own menu, which opens beside the Notch while the Notch stays open. **Power** in the Tray offers Lock, Sleep, Sign out, Restart, Shut down and Display off; the ones that end work ask for a second click. Drop a file on the Shelf to bring it into another window. Hardware controls depend on the devices and drivers Windows exposes.
+</details>
+
+---
+
+## Top Notch Hub, favourites and resting layout
+
+The Top Notch stays unobtrusive at rest, expands on hover, click, or <kbd>Alt</kbd>+<kbd>&#96;</kbd> into five focused tabs (**Hub**, **Shelf**, **Controls**, **Agents**, **Tray**), and widens smoothly for live dictation, Edit reviews, Ask answers, and screen recordings.
+
+<p align="center">
+  <img src="docs/media/notch-hub.png" width="100%" alt="Top Notch Hub showing the compact media player sitting above five favourites in Pitch Obsidian and Light Liquid Glass, a two-row grid of eight favourites, and four custom Resting Top Notch layouts." />
+</p>
+
+- **Up to eight Hub favourites:** Under **Settings → Top Notch → Hub and tabs**, choose one to eight favourites from four kinds — **Sable tools**, **pinned Dock apps**, **quick controls**, and **one-click countdown timers**. Up to five sit in one row; six to eight form two rows. Right-click any tile in the Notch to swap or remove it.
+- **Player with favourites:** On by default. While media plays, a compact player (artwork, title, artist, progress, transport controls) sits directly above one row of favourites so playback and shortcuts remain on screen together. Turn it off if you prefer them to alternate.
+- **Custom resting line:** Open **Settings → Top Notch → At rest** to switch **Day and date**, **Clock**, **Weather icon**, and **Temperature** on or off independently — including showing temperature without an icon — and arrange them in any left-to-right order. Adjacent weather icon and temperature render as one piece; separated parts get a hairline divider. Active timers show a live countdown ring and Stop button directly on the resting line.
+- **Tray & Power:** Open the **Tray** tab to reach background tray icons (right-clicking opens an app's own menu beside the Notch without closing it) and **Power** actions (Lock, Sleep, Sign out, Restart, Shut down, Display off — destructive actions require a second click).
+
+---
+
+## Multi-monitor Dock, taskbar mode and weather optics
+
+Configure the Dock per display under **Settings → Dock**: sync pinned apps from the Windows taskbar, drag files or apps directly onto the bar, and tune shape (**Nook**, **Rectangular**, **Pill**), icon framing (**Native**, **Glass**, **Porcelain**, **Carbon**, **Mono**), magnification curve, hover lift, running indicators, and window hover previews (including **Private previews**).
+
+<p align="center">
+  <img src="docs/media/dock-instruments.png" width="100%" alt="Calendar card alongside the new divider-free US and Metric weather hover cards with observation time and vector metric glyphs, all nine refined optical weather marks, and Integrated, Separate, Compact, and Dial Dock layouts." />
+</p>
+
+- **Native Windows taskbar mode:** **Settings → Dock → Hide the Windows taskbar** is on by default, putting Explorer's taskbars away on every display while Sable runs while keeping Start and the Win key working. Turning the switch off, quitting Sable, or an unexpected crash restores the Windows taskbar and Windows auto-hide state automatically.
+- **Every open app on the Dock:** **Show open unpinned apps** keeps running windows after the divider — including standalone executables not listed in Start Menu shortcuts, AppX packages, or the registry.
+- **Steady through Alt+Tab:** Sable looks past Explorer's full-screen Alt+Tab switcher for full-screen and Smart visibility checks and preserves the active display until you pick a window, so your Dock, Top Notch, and Side Notch do not flicker away while switching apps.
+- **Refined weather optics & divider-free hover pane:** Nine crisp optical sky marks (adding a dedicated **Partly cloudy night** moon-and-cloud optic) pair with a redesigned divider-free weather hover card featuring a sky-tinted radial glow, optional Dither fade, vector metric glyphs (Feels like, Wind, Humidity, Visibility), and the city's own local observation date and time from Open-Meteo. Choose **Integrated**, **Separate**, **Compact**, or **Dial** layouts.
+- **Quick Dock weather toggle:** Right-click the Dock weather for **Hide Weather**; right-click blank Dock space at either end (or the clock if visible) for **Show Weather**. This works even with the clock turned off and leaves the Top Notch unchanged.
+
+---
+
+## Measured performance and resource footprint (v0.5.0)
+
+Rust and Direct2D render every desktop surface. Settings and the Annotation Editor launch WebView2 only when opened and release all browser helpers on close.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/benchmarks-light.svg" />
+  <img src="docs/media/benchmarks.svg" width="100%" alt="Sable v0.5.0 performance chart: 34.0 MiB idle working set, 0 idle CPU ticks over 20 s, 0.009 cores dual-144 Hz ambient agent CPU (-99.7% vs v0.4.2), and 0.008 ms p95 Tier-0 search." />
+</picture>
+
+| Workload (Windows 11 Pro build 26300, Ryzen 7 5800X, Rust 1.100.0) | Sable v0.5.0 |
+| --- | ---: |
+| Idle desktop working set · private commit (opaque Dock, Settings closed) | **34.0 MiB** · 68.6 MiB |
+| Idle CPU over 20 seconds · process tree | **0 ticks** · **1** Sable / **0** WebView2 |
+| Ambient working-agent CPU (dual 144 Hz, 2× Dock + 2× Notch + Side Notch, Dark Glass) | **0.009 cores** (-99.7% vs. v0.4.2) |
+| Tier-0 local catalog ranking (462 items, p50 / p95) | **0.0051 ms** / **0.0080 ms** |
+| Warm Search open (posted hotkey, p50 / p95) | **0.45 ms** / **0.62 ms** |
+| Native file search (32,768 files, 9-run median first scan / cached first hit) | **23.0 ms** / **0.31 ms** |
+| Voice 1024-pt FFT · 237-rule local dictation cleanup | **8.63 µs** · **16.90 µs** |
+
+Idle numbers measure the settled opaque Dock with Settings closed and exclude live agent monitoring, local speech models, file scans, capture, glass compositing, and open Settings. In v0.5.0, quantized status-light frame skips, dirty-rect overlay patching (`UpdateLayeredWindowIndirect`), settled animation frame reuse, and zero-syscall idle mouse-move paths cut active ambient agent CPU on dual 144 Hz glass displays from **3.022 cores** in v0.4.2 to **0.009 cores** while keeping **0 Rust heap allocations** per warmed frame.
+
+[Full methodology, tables and reproduction commands](docs/performance.md)
+
+---
+
+## Speak, edit, search the web and research
+
+Hold **Ctrl+Win** to dictate into any focused app, or double-tap for hands-free recording (press again to finish). Scroll earlier words while the microphone stays live, assign writing styles per executable, and manage personal spellings and recurring phrases.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/dictation-activity-light.png" />
+  <img src="docs/media/dictation-activity-dark.png" width="100%" alt="Appearance in Dither style showing today's dictation word count, weekly and lifetime totals, active days, and the dotted seven-day chart." />
+</picture>
+
+- **Default dictation polish:** In Cloud mode, Default style takes of eight words or more can now run through the cleanup model (**Voice & Assistant → Writing → Polish with the cleanup model**) after local rules run — removing false starts, restarted sentences, and repeated points while preserving your phrasing. Sable accepts the revision only when every number (unless self-corrected), negation, condition, and at least 90% of content words stay intact; otherwise local cleanup stands. Short replies stay on-device, and personal dictionary terms and snippets apply locally afterward. In **Edit**, saying *"polish this"* applies the same polish to selected text.
+- **Edit & Circle:** Select editable text and press **Ctrl+Alt+E** to revise it with underlined diff review before applying (**Edit clipboard** works in apps without accessible text fields). Press **Ctrl+Shift+1** (or click **Circle** while dictating) to loop any screen area for local OCR or **Ask about image**.
+- **Ask, Web Search & Cited Research:** Press **Ctrl+Win+Shift** to adjust Sable settings by voice, create notes or timers, control app volume, or answer questions. With a cloud provider, Ask searches the web automatically via Exa on OpenRouter when a question needs current facts, and writes background cited research reports (say *"Research…"* or *"Do a deep dive on…"* and *"Stop the research"* to cancel). Browse, star, copy, save as notes, or follow up in [Ask history](docs/media/ask-history.png).
+- **237-term Built-in Dictionary & Dictation history:** Search, edit, or customize 237 built-in technical terms across seven categories in [Voice & Assistant → Dictionary](docs/media/built-in-dictionary.png). **Dictation history** logs raw vs. cleaned text with inline diffs, delivery status, and optional local recordings (**None**, **Failed only**, or **Every take**) so failed dictations can be retried with auto-expiry rules.
+- **Five recorded sound palettes:** Choose **Soft** (felt piano), **Glass** (struck crystal), **Wood** (marimba and wood block), **Pulse** (analog synthesizer), or **Studio** (soft mallet on glass) in **Voice & Assistant**, each leveled within a decibel with individual per-event toggles and Play previews.
+
+<p align="center">
+  <img src="docs/media/circle-reference.png" width="760" alt="A circled screen region offering Ask about image, Dictate, Copy, Copy text with OCR, and Pin actions." />
+</p>
+
+[Complete voice commands, writing styles, web research and memory guide](docs/voice-controls.md)
+
+---
+
+## Instant search while files stream in
+
+Press **Alt+Space** to rank apps, Windows settings, calculator math (`18% of 249`), time-zone conversions (`12pm New York in London`), Shelf items, and screenshot OCR text immediately while a background worker streams matching local files.
+
+<p align="center">
+  <img src="docs/media/files-in-progress.png" width="100%" alt="Sable Search streaming local file results with file types, sizes, folder locations, and live search progress indicator." />
+</p>
+
+- Filter categories without losing your query using **Ctrl+1**–**5** (Apps, Files, Actions, Settings, Shelf) and **Ctrl+0** to clear.
+- Press **Ctrl+K** for [contextual actions](docs/media/search-glass.png), **Ctrl+P** to toggle the resizable preview pane (with adjustable icon lighting, glow intensity, and local image thumbnails up to 32 MB), or search [saved screenshots by recognized text](docs/media/search-shelf.png).
+- Tune folders, depth limits, exclusions, and optional Everything integration under **Settings → Search & Scope**.
+
+---
+
+## Materials, styles, status lights and motion levels
+
+Customize every surface globally or independently under **Settings → Appearance**: six finishes (**Pitch Obsidian**, **Pure Obsidian**, **Graphite**, **Liquid Glass**, **Light Liquid Glass**, **Dark Liquid Glass**), live **Lens depth**, **Transparency**, **Frost**, and **Vibrancy** controls, a 360° OKLCH accent wheel enforcing 4.5:1 AA contrast, three interface styles (**Dither** default, **Sable**, **Focus** + **Eclipse** preset), and three explicit motion levels:
+
+- **Full:** Complete spring choreography and 30 Hz animated Matrix status lights.
+- **Balanced:** Keeps motion alive while calming excess movement — Matrix lights step at 15 Hz, the Notch opens and closes without bounce, hover peek stays still, and Dock launches use a single short hop. Spoken command: *"Set motion to balanced"*.
+- **Reduced:** Holds every light still and seats surfaces immediately (Windows Reduced Motion always takes priority when enabled).
+
+<p align="center">
+  <img src="docs/media/status-lights.png" width="100%" alt="Appearance settings in Dither style showing Matrix, Still, and Classic status lights, eight activity patterns, Spectrum/Accent/Pearl colors, glow slider, and Calm/Balanced/Lively Light response." />
+</p>
+
+With animated **Matrix** lights, tune **Light color** (**Spectrum**, **Accent**, **Pearl**), **Light glow**, and **Light response** (**Calm**, **Balanced**, **Lively**) so listening and speaking lights fill smoothly at your speaking volume.
+
+---
+
+## Explore more
+
+<details>
+<summary><strong>Coding agents and MCP connectors</strong> · T3 Code v2, standalone CLI hooks, Notch approvals and tools</summary>
+
+<br />
+
+Open **Settings → Agents → T3 Code → Enable activity** to monitor local T3 Code v2 threads and sub-agents read-only across providers (titles, project folders, worktrees, models, current tool step, and status). Conversations and approvals remain in T3 Code; clicking a thread opens it there.
+
+For standalone **Claude Code**, **Codex**, **OpenCode**, **Cursor**, and **Kiro CLI v3** sessions, choose **Enable hooks** under **Apps on this PC**. Expand the Notch **Agents** tab (three or five sessions per page) or use the **Side Notch** to track every session at a glance. Opt into **Review requests in the Notch** to approve or deny supported Claude Code and Codex permission hooks right from Sable (with up to a five-minute wait and confirmation). Use **Settings → Connectors** to connect local or remote Model Context Protocol (MCP) tools to Ask with read-only defaults and explicit write approvals.
+
+[Agent monitor in Notch & Dock](docs/media/agents-notch-dock.png) · [Connector approval card](docs/media/connectors-notch.png)
 
 </details>
 
 <details>
-<summary><strong>Capture and record</strong> · screenshots, text recognition and video</summary>
+<summary><strong>Capture, OCR and H.264 screen recording</strong> · cross-display selection, pinning and Annotation Editor</summary>
 
 <br />
 
-Select a region across displays, extract text with Windows OCR or pin the image over your work. The editor supports arrows, shapes, freehand marks and blur. Region and display recording use Windows Media Foundation to produce H.264 MP4 files.
+Select regions across multi-monitor seams, extract text instantly with Windows OCR (**Ctrl+Shift+2**), pin screenshots cleanly over active windows, or open the on-demand Svelte 5 Annotation Editor (arrows, shapes, freehand ink, text, and privacy blur). Region (**Ctrl+Shift+5**) and display (**Ctrl+Shift+6**) recording run out-of-process using Windows Graphics Capture and Media Foundation to produce H.264 MP4 files cleanly stored on your Shelf.
 
 [Capture overlay](docs/media/capture-overlay.png) · [Annotation editor](docs/media/annotation-editor.png)
 
 </details>
 
 <details>
-<summary><strong>Coding agents and connectors</strong> · session status, approvals and tools</summary>
+<summary><strong>Settings window layout and input reliability</strong> · wide preview, clean teardown and IME focus safety</summary>
 
 <br />
 
-Open **Agents → T3 Code → Enable activity** to follow local threads across providers. Sable reads thread and sub-agent titles, project folders, models and activity from T3 Code’s local v2 database. It leaves conversations, prompts, configuration and approvals in T3 Code. Select a thread to open it there. If the database format changes, Settings shows that the connection is unavailable.
+Drag any edge of Settings to resize it (or double-click its title bar to maximize); Sable remembers your size. At **1,500 px** wide or more, the desktop preview docks beside the settings column and stays whole while you scroll. Closing Settings releases WebView2 completely (5 → 0 browser processes).
 
-The closed Notch shows the highest-priority state and a count when several sessions are active. Expand it to page through individual threads, three to a page. **Agents → Sessions per page → Five** puts each session on one line so five fit. There a long step takes the timer’s room, and the timer returns under the pointer. A session that arrives eases in, and the rest glide to their places. Each thread shows its project folder, with the worktree beside it when it has one. A thread at work names the step it is on, such as “Editing lib.rs” or “Searching the web”: the tool and a file’s own name, never a command, a search or a message. Turn this off with **Agents → Show what agents are doing**. Sub-agents hang under the thread that started them, with their own model, status and time, and never add to the counts. Amber means a request needs attention, red marks a failure and green briefly confirms completion. The optional chime plays only for requests.
-
-For standalone Claude Code, Codex, OpenCode, Cursor and Kiro CLI v3 sessions, choose **Enable hooks** under **Apps on this PC**. Check trust in `/hooks` for Codex. Some hosts load new hooks at session start. **Refresh** checks the registrations saved by this profile. **Remove hooks** removes Sable’s entries. Hooks call the copy of Sable that set them up. After you move Sable or switch to another copy, Settings says so: choose **Refresh**, then **Enable hooks** again. Claude Code hooks also report each tool as it starts and finishes, and sub-agents, so a session names its current step and a request you answer in Claude Code clears in Sable.
-
-By default, approve requests in the original app. **Review requests in the Notch** lets supported Claude Code and Codex permission hooks wait up to five minutes while you review a request in Sable. Each approval needs confirmation. T3 Code handles its own requests.
-
-Use **Connectors** to let Ask consult tools through the Model Context Protocol. Start with read-only access. Sable asks before a connected tool writes. Local servers run on demand.
-
-[Agent monitor](docs/media/agents-notch-dock.png) · [Connector approval](docs/media/connectors-notch.png)
+In v0.5.0, minimizing Settings hides WebView2 cleanly while preserving valid input bounds for restore, window moves notify WebView2 of position changes, keyboard shortcuts respect active IME text composition (`isComposing`), and changing Settings pages blurs active text inputs cleanly before unmounting the previous view.
 
 </details>
 
-## Shortcuts
+<details>
+<summary><strong>Keyboard shortcuts</strong> · defaults and customization</summary>
 
-| Action | Default |
+<br />
+
+| Action | Default shortcut |
 | --- | --- |
-| Search · Settings while Search is open | `Alt+Space` · `Ctrl+,` |
-| Notch and File Shelf | <kbd>Alt</kbd> + <kbd>&#96;</kbd> |
+| Search · Open Settings from Search | `Alt+Space` · `Ctrl+,` |
+| Toggle Top Notch & File Shelf | <kbd>Alt</kbd> + <kbd>&#96;</kbd> |
 | Dictate · Ask · Edit selection | `Ctrl+Win` · `Ctrl+Win+Shift` · `Ctrl+Alt+E` |
-| Circle · Copy text with OCR | `Ctrl+Shift+1` · `Ctrl+Shift+2` |
+| Circle reference · Copy text (OCR) | `Ctrl+Shift+1` · `Ctrl+Shift+2` |
 | Capture screen · Capture region | `Ctrl+Shift+3` · `Ctrl+Shift+4` |
 | Record region · Record screen | `Ctrl+Shift+5` · `Ctrl+Shift+6` |
+| Search category filters · Clear filter | `Ctrl+1`–`5` · `Ctrl+0` |
+| Result actions · Toggle preview pane | `Ctrl+K` · `Ctrl+P` |
 
-**Dictation history** in Settings keeps every dictation with its date, time, length and the app it went to. Each entry shows what was written beside what the speech model heard, with the words cleanup added or removed marked, and a Copy button for each. An entry says whether the text was inserted, left on the clipboard and why, or failed. Search the list, or show only failed dictations or those with a recording.
+Check or rebind shortcuts in **Settings → Search & Scope → Keyboard shortcuts**.
 
-A failed dictation can be retried when its recording was kept. **Keep recordings** offers None, Failed only or Every take, and starts at None: your voice is not written to disk until you choose otherwise. With Failed only, a recording is deleted once its retry succeeds. With Every take, any dictation can be played back or transcribed again with the current model and writing style; the new text replaces the one shown, and a note says the app received the earlier one. **Delete recordings after** starts at Never; choose one week, two weeks or one month and Sable deletes older recordings on its own, checking each hour. **Delete…** removes recordings alone or whole dictations, all of them or only those older than a week, two weeks or a month. Deleting a dictation also deletes its transcript on the Shelf.
+</details>
 
-If a shortcut conflicts with another app, check **Settings → Search & Scope → Keyboard shortcuts** for the active binding.
+<details>
+<summary><strong>Local data, privacy and system requirements</strong> · storage boundaries, credentials and updates</summary>
 
-## Local data and cloud features
+<br />
 
-- **Activity** keeps a date and daily word total on this PC. Counting starts with v0.2.0. It skips edits, Ask replies and canceled takes. Transcripts and Ask history have separate storage.
-- **Dictation history** keeps the raw and cleaned text of each dictation in the `dictations` folder of Sable's data folder, and can be turned off. Recordings are kept only if you turn **Keep recordings** on, as 16 kHz mono WAV files in the same folder, about 1.9 MB a minute. A retry sends the recording to the speech provider you have configured, as a live dictation does. On its first start with history on, it takes in the transcripts among the Shelf's newest 256 items.
-- **Speech** can use Windows recognition, a downloaded Whisper model or a configured server. Cloud transcription, writing assistance, image questions and speech providers can receive the relevant audio, text or crop and may incur charges. Windows Credential Manager holds provider keys.
-- **Memory** lets you review saved preferences. Sharing memories with cloud Ask is opt-in. **Ask history** can be turned off separately.
-- **Updates** check the latest stable GitHub release at startup and every 12 hours when enabled. Sable checks the asset size, Windows architecture and SHA-256 digest. The download is unsigned. GitHub supplies the digest alongside the file, so it verifies the download against the release but does not authenticate the publisher.
+- **Requirements:** 64-bit Windows 11 (x64) on a writable local drive other than drive `D:` (Sable excludes drive `D:` in tests and file operations). Settings and the Annotation Editor require the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
+- **Local storage:** Installed and Standard copies store preferences, Shelf captures, Notes & Alerts, Ask history, daily dictation word counts, and Dictation history under `%LOCALAPPDATA%\Sable`. Portable copies keep a separate `Data` folder beside `sable.exe` whenever `sable.portable` is present.
+- **Recordings & speech:** Voice audio is never saved to disk unless you turn on **Keep recordings** (**Failed only** or **Every take**, stored as 16 kHz mono WAVs with optional automatic expiry). Dictation works offline with Windows recognition or downloaded Whisper models; cloud transcription, Default cloud polish, writing instructions, Ask web search, and cloud speech send only the relevant audio, text, or image crop to your configured provider and may incur provider charges.
+- **Credentials & memory:** Provider API keys live in Windows Credential Manager (portable copies share separate credential entries from the standard installation). Assistant Memory is encrypted for your Windows account, and sharing memories with cloud Ask is opt-in.
+- **Updates:** Automatic checks query the latest stable GitHub release at startup and every 12 hours when enabled, verifying asset name (`sable.exe`), architecture, size, and GitHub's SHA-256 digest before prompting to restart. Downloads are unsigned, so Windows SmartScreen may ask before the first run.
 
-## Build and verify
+</details>
 
-Use 64-bit Windows 11, MSVC build tools, the Windows SDK, stable Rust and Node.js 22 with npm. Build the embedded Settings bundle first.
+---
+
+## Choose a download
+
+All three Windows 11 x64 downloads ship the same **9.12 MiB** native executable (2.76 MiB of which are the five recorded sound palettes).
+
+| Windows 11 x64 download | Size | Profile & install behavior |
+| --- | ---: | --- |
+| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) | 5.98 MiB | Per-user installer with no admin prompt. Installs to `%LOCALAPPDATA%\Programs\Sable`, adds Start menu & **Installed apps** entries, and optionally starts at sign-in. Profile stays in `%LOCALAPPDATA%\Sable` across upgrades and uninstalls. |
+| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) | 9.12 MiB | Run `sable.exe` directly from any writable local folder outside drive `D:`. Shares the standard `%LOCALAPPDATA%\Sable` profile. |
+| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) | 5.11 MiB | Extract the whole folder and keep `sable.portable` beside `sable.exe`. First launch creates an isolated `Data` folder right beside the executable. |
+
+**Getting started:**
+1. Run **Sable Setup**, or quit any running copy of Sable and launch your downloaded `sable.exe` outside drive `D:`. (Downloads are unsigned, so Windows SmartScreen may prompt on first run.)
+2. Press **Alt+Space**, then **Ctrl+,** to open Settings. Pick displays and tune the Dock, Top Notch, Side Notch, and Appearance.
+3. Open **Voice & Assistant** to configure local speech recognition or connect a cloud provider. The Dock, Top Notch, Side Notch, Search, and capture tools all work without an AI account.
+4. **Updating:** On v0.2.0 or later, open **General & Updates → Check now** to update in place (portable updates preserve `sable.portable` and `Data`). Enable **Start Sable when I sign in** on the same page for any edition.
+
+---
+
+## Build from source
+
+Requires 64-bit Windows 11, MSVC build tools, the Windows 11 SDK, stable Rust, and Node.js 22 with npm. Build the embedded Svelte 5 UI bundle first:
 
 ```powershell
 git clone https://github.com/UnifiedOblivion/Sable.git
@@ -178,4 +267,4 @@ cargo build --locked --release
 .\target\release\sable.exe
 ```
 
-[Contributing and testing](CONTRIBUTING.md) · [Architecture](PRODUCT.md) · [Design](DESIGN.md) · [MIT license](LICENSE)
+[Contributing and verification](CONTRIBUTING.md) · [Architecture](PRODUCT.md) · [Design system](DESIGN.md) · [MIT License](LICENSE)

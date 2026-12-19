@@ -1,0 +1,973 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sable v0.5.0 — Interactive Desktop Showcase</title>
+  <meta name="description" content="Explore Sable v0.5.0 for Windows 11: live Side Notch simulator, Resting Top Notch layout composer, material & motion switcher, product film, and measured benchmarks." />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #050507;
+      --bg-well: #0a0a0e;
+      --bg-surface: #121217;
+      --bg-raised: #1a1a22;
+      --bg-hover: rgb(244 244 246 / 0.06);
+      --border: rgb(255 255 255 / 0.09);
+      --border-strong: rgb(255 255 255 / 0.18);
+      --bevel-top: inset 0 1px 0 rgb(255 255 255 / 0.09);
+      --text: #f4f4f6;
+      --text-2: #a8a8b4;
+      --text-3: #838392;
+      --live: #8b7af0;
+      --live-2: #c0b4ff;
+      --live-wash: rgb(139 122 240 / 0.14);
+      --live-border: rgb(139 122 240 / 0.38);
+      --warn: #f0b44c;
+      --danger: #f0717c;
+      --ok: #5be0b5;
+      --face-ui: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+      --face-mono: "Geist Mono Variable", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+      --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    ::selection { background: rgb(139 122 240 / 0.34); color: #ffffff; }
+    ::-webkit-scrollbar { width: 10px; height: 10px; }
+    ::-webkit-scrollbar-track { background: var(--bg-canvas); }
+    ::-webkit-scrollbar-thumb { background: #262632; border-radius: 6px; border: 2px solid var(--bg-canvas); }
+    ::-webkit-scrollbar-thumb:hover { background: #38384a; }
+
+    html { scroll-behavior: smooth; overflow-x: clip; }
+    body {
+      margin: 0;
+      overflow-x: clip;
+      font: 400 15px/1.6 var(--face-ui);
+      color: var(--text);
+      background:
+        radial-gradient(90% 55% at 50% -12%, rgb(139 122 240 / 0.14), transparent 62%),
+        var(--bg-canvas);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    a {
+      color: var(--live-2);
+      text-underline-offset: 3px;
+      text-decoration-color: rgb(192 180 255 / 0.35);
+      transition: color 140ms ease, text-decoration-color 140ms ease;
+    }
+    a:hover { color: #ffffff; text-decoration-color: #ffffff; }
+    :focus-visible {
+      outline: 2px solid var(--live-2);
+      outline-offset: 2px;
+      border-radius: 6px;
+    }
+
+    .wrap {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Top bar */
+    header.topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgb(7 7 11 / 0.84);
+      backdrop-filter: blur(18px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 60px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .brand img { width: 28px; height: 28px; border-radius: 7px; display: block; }
+    .brand .ver {
+      font: 500 12px var(--face-mono);
+      color: var(--live-2);
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--live-wash);
+      border: 1px solid var(--live-border);
+    }
+    nav.links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 13.5px;
+    }
+    nav.links a { color: var(--text-2); text-decoration: none; }
+    nav.links a:hover { color: var(--text); }
+    .cta-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 15px;
+      border-radius: 8px;
+      background: #f0f0f3;
+      color: #09090d;
+      font-size: 13.5px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: background 140ms ease, transform 140ms var(--ease-out);
+    }
+    .cta-btn:hover { background: #ffffff; color: #09090d; transform: translateY(-1px); }
+    .cta-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      background: var(--bg-surface);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--bevel-top);
+      font-size: 13.5px;
+      font-weight: 500;
+      text-decoration: none;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+    .cta-secondary:hover { background: var(--bg-raised); color: var(--text); border-color: rgb(255 255 255 / 0.28); }
+
+    /* Hero */
+    .hero {
+      padding: 56px 0 40px;
+    }
+    .hero-head {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+      gap: 32px;
+      align-items: end;
+      margin-bottom: 28px;
+    }
+    h1 {
+      margin: 0;
+      font-size: clamp(32px, 4.4vw, 52px);
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+      font-weight: 650;
+      text-wrap: balance;
+    }
+    .hero-copy p {
+      margin: 0 0 18px;
+      color: var(--text-2);
+      max-width: 56ch;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .hero-frame {
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--bevel-top), 0 32px 80px -28px rgb(0 0 0 / 0.85);
+      background: #09090d;
+    }
+    .hero-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    /* Sections */
+    section {
+      padding: 52px 0 12px;
+    }
+    section h2 {
+      margin: 0 0 8px;
+      font-size: clamp(22px, 2.5vw, 30px);
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+      font-weight: 600;
+    }
+    .lead {
+      margin: 0 0 24px;
+      color: var(--text-2);
+      max-width: 68ch;
+    }
+
+    /* Interactive Workbench */
+    .workbench {
+      display: grid;
+      grid-template-columns: minmax(0, 1.25fr) minmax(300px, 0.75fr);
+      gap: 20px;
+      align-items: start;
+    }
+    .stage {
+      position: relative;
+      min-height: 452px;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border-strong);
+      background:
+        radial-gradient(64% 64% at 80% 18%, rgb(139 122 240 / 0.34), transparent 62%),
+        radial-gradient(58% 60% at 14% 82%, rgb(64 114 214 / 0.32), transparent 60%),
+        linear-gradient(140deg, #16182c 0%, #0d0d17 52%, #19132b 100%);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 0 16px 18px;
+      transition: background 240ms var(--ease-out);
+    }
+    .stage.pale-bg {
+      background:
+        radial-gradient(62% 62% at 78% 22%, rgb(156 140 236 / 0.34), transparent 60%),
+        linear-gradient(140deg, #c6d5ec 0%, #dcdaf0 52%, #ece4f8 100%);
+    }
+
+    /* Simulated real Sable surface finishes */
+    .sable-surface {
+      --s-bg: #08080b;
+      --s-border: rgb(255 255 255 / 0.13);
+      --s-text: #f4f4f6;
+      --s-dim: #9e9eae;
+      --s-blur: 0px;
+      background: var(--s-bg);
+      border: 1px solid var(--s-border);
+      color: var(--s-text);
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12), 0 18px 42px -16px rgb(0 0 0 / 0.72);
+      backdrop-filter: blur(var(--s-blur));
+      transition: background 200ms ease, border-color 200ms ease, color 200ms ease, transform 240ms var(--ease-out);
+    }
+    .stage[data-material="PureObsidian"] .sable-surface { --s-bg: #101014; --s-border: rgb(255 255 255 / 0.13); }
+    .stage[data-material="Graphite"] .sable-surface { --s-bg: #1c1d23; --s-border: rgb(255 255 255 / 0.16); }
+    .stage[data-material="LiquidGlass"] .sable-surface { --s-bg: rgb(18 18 28 / 0.42); --s-border: rgb(255 255 255 / 0.24); --s-blur: 18px; }
+    .stage[data-material="DarkLiquidGlass"] .sable-surface { --s-bg: rgb(11 11 18 / 0.72); --s-border: rgb(255 255 255 / 0.18); --s-blur: 20px; }
+    .stage[data-material="LightLiquidGlass"] .sable-surface {
+      --s-bg: rgb(246 247 252 / 0.84);
+      --s-border: rgb(255 255 255 / 0.72);
+      --s-text: #161722;
+      --s-dim: #54566a;
+      --s-blur: 20px;
+      box-shadow: inset 0 1px 0 #ffffff, 0 14px 36px -14px rgb(34 38 66 / 0.28);
+    }
+    .stage[data-style="Dither"] .sable-surface::after {
+      content: "";
+      position: absolute;
+      inset: auto 10px 4px 10px;
+      height: 8px;
+      pointer-events: none;
+      background-image: radial-gradient(circle, rgb(139 122 240 / 0.42) 1px, transparent 1.2px);
+      background-size: 5px 5px;
+      opacity: 0.72;
+    }
+    .stage[data-style="Focus"] .sable-surface {
+      border-color: rgb(255 255 255 / 0.18);
+      box-shadow: 0 10px 26px -14px rgb(0 0 0 / 0.65);
+    }
+
+    /* Resting Top Notch Simulator */
+    .notch-dock-top {
+      display: flex;
+      justify-content: center;
+      padding-top: 0;
+    }
+    .rest-notch {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 140px;
+      min-height: 36px;
+      padding: 6px 18px;
+      border-top: 0;
+      border-radius: 0 0 16px 16px;
+      font: 500 13px var(--face-ui);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .rest-notch .sep {
+      width: 1px;
+      height: 13px;
+      background: currentColor;
+      opacity: 0.22;
+    }
+    .rest-notch .weather-pair {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    /* Side Notch Simulator inside stage */
+    .stage-mid {
+      position: relative;
+      flex: 1;
+      display: flex;
+      align-items: center;
+      min-height: 292px;
+      padding: 18px 0;
+    }
+    .side-wrap {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      transition: left 200ms var(--ease-out), right 200ms var(--ease-out);
+    }
+    .side-wrap.left { left: -16px; flex-direction: row; }
+    .side-wrap.right { right: -16px; flex-direction: row-reverse; }
+
+    .side-rail {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 7px;
+      padding: 10px 5px;
+      cursor: pointer;
+      border-radius: 0 12px 12px 0;
+      transform-origin: left center;
+    }
+    .side-wrap.right .side-rail {
+      border-radius: 12px 0 0 12px;
+      transform-origin: right center;
+    }
+    .dot-mark {
+      width: 14px;
+      height: 14px;
+      border-radius: 4px;
+      display: grid;
+      place-items: center;
+      font: 700 10px var(--face-mono);
+      background: rgb(255 255 255 / 0.08);
+    }
+    .dot-mark.wait { color: var(--warn); box-shadow: inset 0 0 0 1px rgb(240 180 76 / 0.45); }
+    .dot-mark.fail { color: var(--danger); box-shadow: inset 0 0 0 1px rgb(240 113 124 / 0.45); }
+    .dot-mark.work { color: var(--live-2); box-shadow: inset 0 0 0 1px rgb(139 122 240 / 0.5); }
+    .dot-mark.done { color: var(--ok); box-shadow: inset 0 0 0 1px rgb(91 224 181 / 0.45); }
+    .dot-mark.timer { color: var(--warn); box-shadow: inset 0 0 0 1px rgb(240 180 76 / 0.45); }
+
+    @keyframes pulse-full { 0%, 100% { opacity: 1; } 50% { opacity: 0.42; } }
+    @keyframes pulse-balanced { 0%, 100% { opacity: 1; } 50% { opacity: 0.72; } }
+    .stage[data-motion="Full"] .dot-mark.work { animation: pulse-full 1.2s ease-in-out infinite; }
+    .stage[data-motion="Balanced"] .dot-mark.work { animation: pulse-balanced 2.0s steps(6) infinite; }
+    .stage[data-motion="Reduced"] .dot-mark.work { animation: none; }
+
+    .side-panel {
+      position: relative;
+      width: 242px;
+      border-radius: 14px;
+      padding: 12px;
+      transform-origin: left center;
+      display: none;
+    }
+    .side-wrap.open .side-panel { display: block; }
+    .side-wrap.right .side-panel { transform-origin: right center; }
+    .side-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--warn);
+      margin-bottom: 8px;
+    }
+    .side-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 6px 7px;
+      border-radius: 8px;
+      font-size: 12px;
+      line-height: 1.3;
+    }
+    .side-row:hover { background: rgb(139 122 240 / 0.14); }
+    .side-row .meta { flex: 1; min-width: 0; }
+    .side-row .name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .side-row .sub { font-size: 11px; color: var(--s-dim); }
+    .side-row .tag { font-size: 11px; font-weight: 550; font-variant-numeric: tabular-nums; }
+    .tag.wait { color: var(--warn); }
+    .tag.fail { color: var(--danger); }
+    .tag.done { color: var(--ok); }
+
+    .stage-hint {
+      position: absolute;
+      bottom: 8px;
+      left: 50%;
+      transform: translateX(-50%);
+      margin: 0;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgb(9 9 14 / 0.52);
+      font-size: 11.5px;
+      color: rgb(244 244 246 / 0.78);
+      text-align: center;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 1;
+      transition: opacity 160ms ease;
+    }
+    .stage-mid:has(.side-wrap.open) .stage-hint { opacity: 0; }
+    .stage.pale-bg .stage-hint { background: rgb(255 255 255 / 0.65); color: rgb(22 23 34 / 0.78); }
+
+    /* Bottom mini Dock inside stage */
+    .mini-dock-wrap {
+      display: flex;
+      justify-content: center;
+    }
+    .mini-dock {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 16px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    .mini-dock .ico {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: rgb(139 122 240 / 0.18);
+      border: 1px solid rgb(255 255 255 / 0.14);
+      display: grid;
+      place-items: center;
+      color: var(--live-2);
+      transition: transform 180ms var(--ease-out);
+    }
+    .stage[data-motion="Full"] .mini-dock .ico:hover { transform: translateY(-6px) scale(1.16); }
+    .stage[data-motion="Balanced"] .mini-dock .ico:hover { transform: translateY(-3px) scale(1.08); }
+    .mini-dock .div { width: 1px; height: 22px; background: currentColor; opacity: 0.18; }
+
+    /* Control panel beside stage */
+    .controls {
+      border-radius: 14px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--bevel-top);
+      padding: 18px;
+      display: grid;
+      gap: 16px;
+    }
+    .ctrl-group h3 {
+      margin: 0 0 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .ctrl-group h3 span {
+      font: 500 11.5px var(--face-mono);
+      color: var(--text-3);
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    button.chip {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+      color: var(--text-2);
+      font: 500 12px var(--face-ui);
+      padding: 6px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+    button.chip:hover { color: var(--text); border-color: var(--border-strong); }
+    button.chip[aria-pressed="true"] {
+      color: #ffffff;
+      background: var(--live-wash);
+      border-color: var(--live-border);
+    }
+    .order-list {
+      display: grid;
+      gap: 6px;
+    }
+    .order-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: var(--bg-well);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+    }
+    .order-row label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+      cursor: pointer;
+    }
+    .order-row input[type="checkbox"] { accent-color: var(--live); width: 15px; height: 15px; }
+    .move-btn {
+      appearance: none;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-2);
+      font: 600 12px var(--face-mono);
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+    }
+    .move-btn:disabled { opacity: 0.3; cursor: default; }
+    .move-btn:hover:not(:disabled) { color: #ffffff; border-color: var(--border-strong); }
+
+    /* Media switcher & Video */
+    .media-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .media-stage {
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border-strong);
+      background: #09090d;
+    }
+    .media-stage img, .media-stage video {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .media-caption {
+      padding: 14px 18px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-surface);
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-size: 13.5px;
+      color: var(--text-2);
+    }
+    .media-caption strong { color: var(--text); font-weight: 600; }
+
+    /* Benchmarks table + SVG */
+    .perf-grid {
+      display: grid;
+      gap: 18px;
+    }
+    .perf-img {
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #09090c;
+    }
+    .perf-img img { display: block; width: 100%; height: auto; }
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+    }
+    table.metrics {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    table.metrics th, table.metrics td {
+      padding: 11px 16px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    table.metrics th {
+      font-weight: 600;
+      color: var(--text-2);
+      background: var(--bg-well);
+      font-size: 12px;
+    }
+    table.metrics tr:last-child td { border-bottom: 0; }
+    table.metrics td.num {
+      text-align: right;
+      font-family: var(--face-mono);
+      font-variant-numeric: tabular-nums;
+      color: var(--live-2);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    footer {
+      margin-top: 64px;
+      padding: 28px 0 44px;
+      border-top: 1px solid var(--border);
+      color: var(--text-3);
+      font-size: 13px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    @media (max-width: 900px) {
+      .wrap { padding: 0 16px; }
+      .hero { padding: 32px 0 28px; }
+      .hero-head, .workbench { grid-template-columns: minmax(0, 1fr); }
+      .hero-head > *, .workbench > *, .perf-grid > * { min-width: 0; }
+      nav.links { display: none; }
+      .stage { min-height: 410px; padding: 0 10px 14px; }
+      .side-panel { width: 212px; padding: 10px; }
+      .mini-dock { gap: 7px; padding: 7px 10px; font-size: 11px; flex-wrap: wrap; justify-content: center; }
+      .mini-dock .ico { width: 24px; height: 24px; }
+      .rest-notch { font-size: 12px; padding: 6px 12px; gap: 7px; }
+      .cta-btn { padding: 7px 12px; font-size: 12.5px; }
+      .stage-hint { white-space: normal; max-width: 240px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="#top">
+        <img src="media/sable-icon-256.png" alt="Sable" />
+        <span>Sable</span>
+        <span class="ver">v0.5.0</span>
+      </a>
+      <nav class="links" aria-label="Page sections">
+        <a href="#workbench">Interactive surfaces</a>
+        <a href="#film">Product tour</a>
+        <a href="#gallery">Real captures</a>
+        <a href="#performance">Performance</a>
+      </nav>
+      <a class="cta-btn" href="https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe">Download Setup</a>
+    </div>
+  </header>
+
+  <main id="top" class="wrap">
+    <section class="hero">
+      <div class="hero-head">
+        <h1>A native Windows 11 shell built for calm, speed, and control.</h1>
+        <div class="hero-copy">
+          <p>Dock, Top Notch, Side Notch, Command Bar, dictation, web research, and screen capture in one 9.12 MiB Rust and Direct2D executable.</p>
+          <div class="actions">
+            <a class="cta-btn" href="https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe">Sable Setup (5.98 MiB)</a>
+            <a class="cta-secondary" href="https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe">Standard EXE (9.12 MiB)</a>
+            <a class="cta-secondary" href="https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip">Portable ZIP (5.11 MiB)</a>
+          </div>
+        </div>
+      </div>
+      <div class="hero-frame">
+        <img src="media/hero.png" alt="Sable v0.5.0 desktop showing the Top Notch Hub with compact player and five favourites, the expanded Side Notch tracking live agents and a timer, the divider-free weather hover card, and the multi-app Dock." />
+      </div>
+    </section>
+
+    <section id="workbench">
+      <h2>Try the v0.5.0 surfaces</h2>
+      <p class="lead">Reorder the resting Top Notch, resize and move the Side Notch independently, and test how Sable's six materials, three interface styles, and three motion levels behave together.</p>
+
+      <div class="workbench">
+        <div class="stage" id="stage" data-material="DarkLiquidGlass" data-style="Dither" data-motion="Full">
+          <div class="notch-dock-top">
+            <div class="sable-surface rest-notch" id="restNotch" aria-live="polite"></div>
+          </div>
+
+          <div class="stage-mid">
+            <div class="side-wrap left open" id="sideWrap">
+              <button type="button" class="sable-surface side-rail" id="sideRail" aria-expanded="true" aria-label="Toggle Side Notch panel" title="Click to toggle Side Notch panel">
+                <span class="dot-mark wait">!</span>
+                <span class="dot-mark fail">×</span>
+                <span class="dot-mark work">··</span>
+                <span class="dot-mark done">✓</span>
+                <span class="dot-mark timer">◔</span>
+              </button>
+              <div class="sable-surface side-panel" id="sidePanel">
+                <div class="side-head"><span>1 needs you</span><span>Pinned</span></div>
+                <div class="side-row"><span class="dot-mark wait">!</span><div class="meta"><div class="name">Review the migration</div><div class="sub">Claude · sable</div></div><span class="tag wait">Needs you</span></div>
+                <div class="side-row"><span class="dot-mark fail">×</span><div class="meta"><div class="name">Deploy preview</div><div class="sub">Codex · storefront</div></div><span class="tag fail">Failed</span></div>
+                <div class="side-row"><span class="dot-mark work">··</span><div class="meta"><div class="name">Refactor the renderer</div><div class="sub">Claude · sable</div></div><span class="tag">Working</span></div>
+                <div class="side-row"><span class="dot-mark done">✓</span><div class="meta"><div class="name">Write release notes</div><div class="sub">Cursor · docs</div></div><span class="tag done">Done</span></div>
+                <div class="side-row"><span class="dot-mark timer">◔</span><div class="meta"><div class="name">Tea</div><div class="sub">5:00 countdown</div></div><span class="tag">3:00</span></div>
+              </div>
+            </div>
+            <p class="stage-hint">Click the edge rail to collapse or expand the Side Notch</p>
+          </div>
+
+          <div class="mini-dock-wrap">
+            <div class="sable-surface mini-dock">
+              <span class="ico" title="Dictate">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v12M5 5v6M11 5v6M2.5 7v2M13.5 7v2" stroke-linecap="round"/></svg>
+              </span>
+              <span class="ico" title="Capture">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 6V4a1.5 1.5 0 0 1 1.5-1.5h2M10 2.5h2A1.5 1.5 0 0 1 13.5 4v2M13.5 10v2a1.5 1.5 0 0 1-1.5 1.5h-2M6 13.5H4A1.5 1.5 0 0 1 2.5 12v-2" stroke-linecap="round"/></svg>
+              </span>
+              <span class="ico" title="Search">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7.2" cy="7.2" r="4.4"/><path d="M10.6 10.6L13.6 13.6" stroke-linecap="round"/></svg>
+              </span>
+              <span class="div" aria-hidden="true"></span>
+              <span>72°F · Partly cloudy</span>
+              <span class="div" aria-hidden="true"></span>
+              <span>9:41 AM</span>
+            </div>
+          </div>
+        </div>
+
+        <aside class="controls" aria-label="Surface controls">
+          <div class="ctrl-group">
+            <h3>Material <span id="matLabel">Dark Liquid Glass</span></h3>
+            <div class="chips" data-group="material">
+              <button class="chip" type="button" data-val="PitchObsidian" aria-pressed="false">Pitch Obsidian</button>
+              <button class="chip" type="button" data-val="PureObsidian" aria-pressed="false">Pure Obsidian</button>
+              <button class="chip" type="button" data-val="Graphite" aria-pressed="false">Graphite</button>
+              <button class="chip" type="button" data-val="LiquidGlass" aria-pressed="false">Liquid Glass</button>
+              <button class="chip" type="button" data-val="DarkLiquidGlass" aria-pressed="true">Dark Glass</button>
+              <button class="chip" type="button" data-val="LightLiquidGlass" aria-pressed="false">Light Glass</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <h3>Interface style &amp; motion</h3>
+            <div class="chips" data-group="style" style="margin-bottom:8px">
+              <button class="chip" type="button" data-val="Dither" aria-pressed="true">Dither</button>
+              <button class="chip" type="button" data-val="Sable" aria-pressed="false">Sable</button>
+              <button class="chip" type="button" data-val="Focus" aria-pressed="false">Focus</button>
+            </div>
+            <div class="chips" data-group="motion">
+              <button class="chip" type="button" data-val="Full" aria-pressed="true">Full (30 Hz)</button>
+              <button class="chip" type="button" data-val="Balanced" aria-pressed="false">Balanced (15 Hz)</button>
+              <button class="chip" type="button" data-val="Reduced" aria-pressed="false">Reduced (Still)</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <h3>Side Notch edge &amp; scale <span id="scaleLabel">100%</span></h3>
+            <div class="chips" data-group="edge" style="margin-bottom:8px">
+              <button class="chip" type="button" data-val="left" aria-pressed="true">Left edge</button>
+              <button class="chip" type="button" data-val="right" aria-pressed="false">Right edge</button>
+            </div>
+            <div class="chips" data-group="scale">
+              <button class="chip" type="button" data-val="0.82" aria-pressed="false">82%</button>
+              <button class="chip" type="button" data-val="0.90" aria-pressed="false">90%</button>
+              <button class="chip" type="button" data-val="1.00" aria-pressed="true">100%</button>
+              <button class="chip" type="button" data-val="1.12" aria-pressed="false">112%</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <h3>Resting Top Notch order <span>Left → right</span></h3>
+            <div class="order-list" id="orderList"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="film">
+      <h2>Watch Sable v0.5.0 in motion</h2>
+      <p class="lead">Rendered directly from Sable's native Direct2D surfaces with recorded chimes from the built-in Studio sound palette.</p>
+      <div class="media-stage">
+        <video controls preload="metadata" poster="media/tour-poster.png">
+          <source src="media/sable-v05-tour.mp4" type="video/mp4" />
+          <img src="media/sable-live-motion.gif" alt="Animated loop of Sable v0.5.0 surfaces in motion." />
+        </video>
+        <div class="media-caption">
+          <span><strong>Sable v0.5.0 Product Tour</strong> — 1920×1080 H.264, 30 fps, 18 seconds</span>
+          <a href="media/sable-live-motion.gif">View looping GIF (1.40 MiB)</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="gallery">
+      <h2>Real Direct2D &amp; Settings captures</h2>
+      <p class="lead">Every screenshot below comes directly from Sable v0.5.0's native Direct2D renderer or its embedded Svelte 5 Settings host using synthetic demo data.</p>
+      <div class="media-tabs" role="tablist" aria-label="Capture gallery">
+        <button class="chip" type="button" role="tab" aria-pressed="true" data-src="media/side-notch.png" data-title="Side Notch — Dark &amp; Light Liquid Glass" data-desc="Collapsed edge rail, priority-ordered panel, independent scale options (Compact 90%, Balanced 100%, Large 124%), and Matrix vs. Classic status marks.">Side Notch</button>
+        <button class="chip" type="button" role="tab" aria-pressed="false" data-src="media/notch-hub.png" data-title="Hub favourites &amp; Resting Top Notch" data-desc="Compact media player above five favourites, two-row 8-favourite grid, and four independent resting Notch parts in custom order.">Hub &amp; Resting Notch</button>
+        <button class="chip" type="button" role="tab" aria-pressed="false" data-src="media/dock-instruments.png" data-title="Refined weather optics &amp; Dock layouts" data-desc="Divider-free US and Metric weather hover cards with observation time, nine refined optical sky marks, and Integrated, Separate, Compact, and Dial Dock layouts.">Weather &amp; Dock</button>
+        <button class="chip" type="button" role="tab" aria-pressed="false" data-src="media/settings-side-notch.png" data-title="Settings → Top Notch → Side Notch" data-desc="Independent Side Notch scale, screen edge, Active-only mode, timer tracking, and live desktop preview in Dither style.">Settings · Side Notch</button>
+        <button class="chip" type="button" role="tab" aria-pressed="false" data-src="media/status-lights.png" data-title="Status lights &amp; Light response" data-desc="Matrix, Still, and Classic modes with Spectrum, Accent, or Pearl color schemes, glow slider, and Calm / Balanced / Lively voice sensitivity.">Status lights</button>
+        <button class="chip" type="button" role="tab" aria-pressed="false" data-src="media/dictation-activity-dark.png" data-title="Dictation activity in Dither style" data-desc="Daily, weekly, and lifetime word counts with a dotted 7-day chart stored locally on your PC.">Dictation activity</button>
+        <button class="chip" type="button" role="tab" aria-pressed="false" data-src="media/agents-notch-dock.png" data-title="Coding agents across Notch and Dock" data-desc="Read-only T3 Code v2 monitoring and standalone provider hooks for Claude Code, Codex, OpenCode, Cursor, and Kiro CLI.">Coding agents</button>
+      </div>
+      <div class="media-stage">
+        <img id="galleryImg" src="media/side-notch.png" alt="Side Notch in Dark and Light Liquid Glass showing independent scaling and Matrix vs Classic status marks." />
+        <div class="media-caption">
+          <div><strong id="galleryTitle">Side Notch — Dark &amp; Light Liquid Glass</strong> — <span id="galleryDesc">Collapsed edge rail, priority-ordered panel, independent scale options (Compact 90%, Balanced 100%, Large 124%), and Matrix vs. Classic status marks.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="performance">
+      <h2>Measured resource profile (v0.5.0)</h2>
+      <p class="lead">Measured on Windows 11 Pro (build 26300, Ryzen 7 5800X) with the release binary compiled on Rust 1.100.0. Idle tests exclude active speech models, live agent polling, file scans, and open Settings.</p>
+      <div class="perf-grid">
+        <div class="perf-img">
+          <img src="media/benchmarks.svg" alt="Sable v0.5.0 performance chart showing 34.0 MiB idle working set, 0 idle CPU ticks, 0.009 cores dual-144 Hz ambient agent CPU (-99.7% vs v0.4.2), and 0.008 ms p95 Tier-0 search." />
+        </div>
+        <div class="table-wrap">
+        <table class="metrics">
+          <thead>
+            <tr><th>Workload</th><th>Conditions</th><th style="text-align:right">Measured v0.5.0</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Idle working set · private commit</td><td>Opaque Dock, Settings closed, 20 s settle</td><td class="num">34.0 MiB · 68.6 MiB</td></tr>
+            <tr><td>Idle CPU · process tree</td><td>20 s settle; WebView2 helpers tear down 5 → 0 (225 ms)</td><td class="num">0 ticks · 1 process</td></tr>
+            <tr><td>Ambient agent CPU (dual 144 Hz)</td><td>2× Dock + 2× Notch + Side Notch, Dark Liquid Glass, Matrix</td><td class="num">0.009 cores (-99.7%)</td></tr>
+            <tr><td>Tier-0 local catalog search (462 items)</td><td>500 mixed prefix/fuzzy queries, p50 / p95</td><td class="num">0.0051 / 0.0080 ms</td></tr>
+            <tr><td>Native file scan (32,768 files)</td><td>Deep scan, 9 runs median · cached first hit</td><td class="num">23.0 ms · 0.31 ms</td></tr>
+            <tr><td>Voice FFT · 237-rule dictation cleanup</td><td>1024-pt FFT + 28 log bands · default rules</td><td class="num">8.63 µs · 16.90 µs</td></tr>
+          </tbody>
+        </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <span>Sable v0.5.0 · MIT License · Windows 11 x64</span>
+    <span>
+      <a href="https://github.com/UnifiedOblivion/Sable">GitHub</a> ·
+      <a href="performance.md">Benchmarks &amp; reproduction</a> ·
+      <a href="voice-controls.md">Voice guide</a>
+    </span>
+  </footer>
+
+  <script>
+    const stage = document.getElementById('stage');
+    const sideWrap = document.getElementById('sideWrap');
+    const sideRail = document.getElementById('sideRail');
+    const sidePanel = document.getElementById('sidePanel');
+    const restNotch = document.getElementById('restNotch');
+    const orderList = document.getElementById('orderList');
+    const matLabel = document.getElementById('matLabel');
+    const scaleLabel = document.getElementById('scaleLabel');
+
+    const matNames = {
+      PitchObsidian: 'Pitch Obsidian',
+      PureObsidian: 'Pure Obsidian',
+      Graphite: 'Graphite',
+      LiquidGlass: 'Liquid Glass',
+      DarkLiquidGlass: 'Dark Liquid Glass',
+      LightLiquidGlass: 'Light Liquid Glass'
+    };
+
+    const parts = [
+      { id: 'date', label: 'Day & date', on: true },
+      { id: 'clock', label: 'Clock', on: true },
+      { id: 'sky', label: 'Weather icon', on: true },
+      { id: 'temp', label: 'Temperature', on: true }
+    ];
+
+    const skySvg = '<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="12.5" cy="7" r="3.4" fill="#ffb84d"/><path d="M5.5 15h8.2a3 3 0 0 0 .4-5.96A4.5 4.5 0 0 0 5.4 10a2.6 2.6 0 0 0 .1 5z" fill="#dce3f5"/></svg>';
+
+    function renderNotch() {
+      const active = parts.filter(p => p.on);
+      if (!active.length) {
+        restNotch.innerHTML = '<span style="opacity:.45">Minimal hairline</span>';
+        return;
+      }
+      const cells = [];
+      for (let i = 0; i < active.length; i++) {
+        const cur = active[i];
+        const next = active[i + 1];
+        if ((cur.id === 'sky' && next && next.id === 'temp') || (cur.id === 'temp' && next && next.id === 'sky')) {
+          cells.push(cur.id === 'sky'
+            ? `<span class="weather-pair">${skySvg}<span>72°F</span></span>`
+            : `<span class="weather-pair"><span>72°F</span>${skySvg}</span>`);
+          i++;
+        } else if (cur.id === 'date') cells.push('<span>Mon 14</span>');
+        else if (cur.id === 'clock') cells.push('<span>9:41 AM</span>');
+        else if (cur.id === 'sky') cells.push(`<span class="weather-pair">${skySvg}</span>`);
+        else if (cur.id === 'temp') cells.push('<span>72°F</span>');
+      }
+      restNotch.innerHTML = cells.join('<span class="sep" aria-hidden="true"></span>');
+    }
+
+    function renderOrderControls() {
+      orderList.innerHTML = '';
+      parts.forEach((p, idx) => {
+        const row = document.createElement('div');
+        row.className = 'order-row';
+        row.innerHTML = `
+          <label><input type="checkbox" ${p.on ? 'checked' : ''} /><span>${p.label}</span></label>
+          <button type="button" class="move-btn" aria-label="Move ${p.label} left" ${idx === 0 ? 'disabled' : ''}>↑</button>
+          <button type="button" class="move-btn" aria-label="Move ${p.label} right" ${idx === parts.length - 1 ? 'disabled' : ''}>↓</button>
+        `;
+        row.querySelector('input').addEventListener('change', e => {
+          p.on = e.target.checked;
+          renderNotch();
+        });
+        const [up, down] = row.querySelectorAll('.move-btn');
+        up.addEventListener('click', () => {
+          if (idx > 0) { [parts[idx - 1], parts[idx]] = [parts[idx], parts[idx - 1]]; renderOrderControls(); renderNotch(); }
+        });
+        down.addEventListener('click', () => {
+          if (idx < parts.length - 1) { [parts[idx + 1], parts[idx]] = [parts[idx], parts[idx + 1]]; renderOrderControls(); renderNotch(); }
+        });
+        orderList.appendChild(row);
+      });
+    }
+
+    function bindGroup(name, cb) {
+      const box = document.querySelector(`[data-group="${name}"]`);
+      box.querySelectorAll('button').forEach(btn => {
+        btn.addEventListener('click', () => {
+          box.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', 'false'));
+          btn.setAttribute('aria-pressed', 'true');
+          cb(btn.dataset.val);
+        });
+      });
+    }
+
+    bindGroup('material', v => {
+      stage.dataset.material = v;
+      stage.classList.toggle('pale-bg', v === 'LightLiquidGlass');
+      matLabel.textContent = matNames[v] || v;
+    });
+    bindGroup('style', v => { stage.dataset.style = v; });
+    bindGroup('motion', v => { stage.dataset.motion = v; });
+    bindGroup('edge', v => {
+      sideWrap.classList.toggle('left', v === 'left');
+      sideWrap.classList.toggle('right', v === 'right');
+    });
+    bindGroup('scale', v => {
+      const k = parseFloat(v);
+      sideRail.style.transform = `scale(${k})`;
+      sidePanel.style.transform = `scale(${k})`;
+      scaleLabel.textContent = `${Math.round(k * 100)}%`;
+    });
+
+    sideRail.addEventListener('click', () => {
+      const open = sideWrap.classList.toggle('open');
+      sideRail.setAttribute('aria-expanded', String(open));
+    });
+
+    // Gallery tabs
+    const gImg = document.getElementById('galleryImg');
+    const gTitle = document.getElementById('galleryTitle');
+    const gDesc = document.getElementById('galleryDesc');
+    document.querySelectorAll('.media-tabs button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.media-tabs button').forEach(b => b.setAttribute('aria-pressed', 'false'));
+        btn.setAttribute('aria-pressed', 'true');
+        gImg.src = btn.dataset.src;
+        gImg.alt = btn.dataset.title;
+        gTitle.textContent = btn.dataset.title;
+        gDesc.textContent = btn.dataset.desc;
+      });
+    });
+
+    renderOrderControls();
+    renderNotch();
+  </script>
+</body>
+</html>

@@ -1,71 +1,112 @@
-# Performance of Sable v0.3.0
+# Performance of Sable v0.5.0
 
-We measured the Windows x64 executable extracted from the portable ZIP on one Windows 11 Pro PC (build 26300, AMD Ryzen 7 5800X, 8 cores and 16 logical processors). Rust 1.100.0 compiled the locked workspace with its release profile. The reported file and desktop tests ran separately. The measurements below describe this PC and these workloads. Other hardware, apps, display scales and search folders can change the results.
+All measurements below were collected on **Sable v0.5.0** compiled from the locked workspace with its release profile (`opt-level = "s"`, LTO, stripped) using **Rust 1.100.0** on one Windows 11 Pro PC (build 26300, AMD Ryzen 7 5800X, 8 cores / 16 logical processors). Desktop idle, native file search, ambient agent CPU, and crate micro-benchmarks ran separately. Results vary with hardware, installed apps, display refresh rates, scaling, active glass backdrops, and search scope.
 
-The tables were not measured again for v0.4.0, v0.4.1 or v0.4.2. The v0.4.2 executable is 9,347,072 bytes (8.91 MiB); its five recorded sound palettes account for 2,897,728 of them. The two paragraphs on agent monitoring and the Notch at the end of the next section describe v0.4.0 and were measured on it.
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="media/benchmarks-light.svg" />
+  <img src="media/benchmarks.svg" width="100%" alt="Sable v0.5.0 performance summary showing 34.0 MiB settled idle working set, 0 idle CPU ticks over 20 seconds, 0.009 cores ambient agent CPU on dual 144 Hz displays (-99.7% vs v0.4.2), and 0.0080 ms p95 Tier-0 search latency." />
+</picture>
 
-## At rest
+## Package sizes (Windows 11 x64)
 
-| Measured during the desktop test | Result |
+| Artifact | Exact bytes | Size | Notes |
+| --- | ---: | ---: | --- |
+| `sable.exe` | 9,558,016 | **9.12 MiB** | Single native executable; 55 recorded cues across 5 sound palettes account for 2,897,728 bytes (2.76 MiB) |
+| `Sable-Setup-x64.exe` | 6,272,929 | **5.98 MiB** | Per-user Inno Setup 6 installer (LZMA2), no admin prompt |
+| `Sable-portable-x64.zip` | 5,360,061 | **5.11 MiB** | Portable folder containing `sable.exe`, `sable.portable`, `Read me.txt`, and `LICENSE` |
+
+## At rest (idle desktop)
+
+Measured with `sable.exe --phase1-proof` against the clean v0.5.0 release executable. All **24 of 24** desktop gates passed.
+
+| Measured during the desktop proof | Sable v0.5.0 |
 | --- | ---: |
-| Windows executable | 6,055,936 bytes (5.78 MiB) |
-| Working set after Settings closed, before idle cleanup | 16.3 MiB |
-| Working set after settling | 32.5 MiB |
-| Private committed memory after settling | 67.6 MiB |
-| CPU time during the 20-second sample | No CPU ticks recorded |
-| Sable process tree after settling | 1 process |
-| WebView2 processes with Settings open → closed | 5 → 0 |
+| Working set after Settings closed, before idle cleanup | **18.0 MiB** (17.95 MiB) |
+| Working set after settling (20 s, single-display opaque Dock) | **34.0 MiB** (34.02 MiB) |
+| Private committed memory after settling | **68.6 MiB** (68.62 MiB) |
+| Two-display idle working set (Dock widgets on both displays) | **17.8 MiB** working set · 68.1 MiB commit · 0 CPU ticks |
+| CPU time during the 20-second idle sample | **No CPU ticks recorded** (0.0%) |
+| Sable process tree after settling | **1** process |
+| WebView2 processes with Settings open → closed | **5 → 0** (225 ms teardown) |
+| GDI / USER / handle leaks across 9 repeat Settings visits | **0** GDI · **0** USER · **0** handle growth |
 
-The desktop suite passed all 24 checks. It counts Sable and its descendants separately from other running copies. After the first initialization visit, the test opened Settings nine more times and checked that browser processes exited. The final sample showed no increase in GDI or USER objects relative to the warmed baseline.
+Windows counts shared and private resident pages in **Working set** and process-private allocations (including pages Windows can page out) in **Private commit** — corresponding to **Working set** and **Commit size** in Task Manager's Details tab.
 
-Windows counts shared and private pages resident in RAM in the working set. Private committed memory measures the process's private allocation, including pages that Windows can keep outside physical RAM. You can compare these with **Working set** and **Commit size** in the Details tab of Task Manager.
+After closing Settings or the Annotation Editor, Sable releases WebView2 child processes, previews, temporary artwork, and device data. When idle and above 45 MiB working set, Sable asks Windows to release cold pages. Idle CPU is sampled over 20.0 seconds (`cpu_100ns = 0`); Windows accounts process CPU in 15.625 ms ticks, so zero means no measurable CPU time elapsed during the quiet window.
 
-After closing Settings, Sable releases previews, temporary artwork and device data. When the desktop is quiet and the working set exceeds 45 MiB, it also asks Windows to release cold pages. The test finishes pending animations, applies this idle policy, redraws the Dock and allows workers to settle before sampling. It measures process CPU time over 20 seconds. Windows accounts for that time in ticks, so a reading of zero means no measurable CPU time in the interval. The desktop can wake for input, clock changes and background activity.
+In v0.5.0, idle wakeups avoid unnecessary kernel and repaint work: raw mouse moves (`WM_INPUT`) execute **0 Win32 syscalls** when Dock previews are closed and edge springs are settled, idle timer checks avoid clock syscalls when no timer is scheduled, and unchanged 60-second settings polls, window switches, and agent polls trigger **0 repaints**.
 
-The idle run used the default opaque Dock with Settings closed. It excludes live agent monitoring. When enabled, the T3 Code observer checks the local v2 database on a separate thread every 1.2 seconds with sessions present, or every three seconds with none. Each check first reads the head of the database's write-ahead index and the size and time of its files, which takes about 1 ms. It opens the database, 10 to 43 ms on the test PC, only when one of them has changed, or after five seconds with sessions on show and fifteen with none. It asks the desktop to redraw only when the observed data changes.
+## Active workload: ambient coding agents on dual 144 Hz displays
 
-The Notch paints on its display's own frames, and never faster than 165 a second. While an agent works and nothing else in the Notch moves, its status lights step once in every few display frames, the whole number nearest 30 steps a second: 28.8 on a 144 Hz display. One such frame took a median of 2.6 ms on the test PC, so a working agent costs about 75 ms of drawing a second where it cost about 430. A drawn mark in the classic style turns smoothly and keeps every frame. Active file indexing, speech models, recording, Settings, previews and glass can all increase resource use.
+Idle measurements above exclude active agent monitoring, local speech models, file indexing, recording, glass compositing, and open Settings. When live agents work on the desktop, status marks animate across the Dock, Top Notch, and Side Notch.
 
-## Search
+In v0.5.0, settled surfaces no longer re-rasterize full layered WIC frames through Direct2D WARP when only status lights or badges move:
+
+1. **Quantized no-op frame skips:** Matrix LED cells quantize to 4 bits (`0..=15`); frames whose visible light grid matches the last painted frame are skipped entirely (~68% of ticks on the benchmark below).
+2. **Dirty-rect base-bitmap overlay patching:** Only the small badge, ear, or collapsed Side Notch rail rectangle (`~44×44` px or `~14×92` px) is restored from a cached snapshot, composited, and submitted via `UpdateLayeredWindowIndirect` (`prcDirty`).
+3. **Settled animation frame reuse & move-without-repaint:** Repeating status-light phases reuse cached frames directly (`patch_cycle`), and Dock slide motion moves stationary content without repainting icons.
+
+Measured with the reproducible headless dual-144 Hz benchmark (`bench_ambient_cpu`, 5.00 s paced with a high-resolution waitable timer across 2× Dock @ 144 Hz with 12 apps + weather + clock + working agent, 2× Top Notch, and 1× Side Notch @ 30 Hz):
+
+| Configuration (5.00 s @ dual 144 Hz) | Total CPU | Main thread | WARP pool | Full draws | Patch draws | Skipped | Working set | vs. v0.4.2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| v0.4.2 Opaque (2× Dock + 2× Notch, full redraws) | 1.593 cores | 0.468 c | 1.124 c | 1,728 | 0 | 0 | 45.6 MiB | baseline |
+| v0.4.2 Dark Liquid Glass (2× Dock + 2× Notch, full redraws) | 3.022 cores | 0.548 c | 2.474 c | 1,728 | 0 | 0 | 55.2 MiB | baseline |
+| v0.5.0 Opaque · Matrix (+ Side Notch, dirty-rect patch) | **0.009 cores** | 0.009 c | 0.000 c | 0 | 597 | 1,275 | 50.5 MiB | **-99.4%** |
+| v0.5.0 Dark Liquid Glass · Matrix + frame reuse (+ Side Notch, default) | **0.009 cores** | 0.006 c | 0.003 c | 0 | 597 | 1,275 | 54.1 MiB | **-99.7%** |
+| v0.5.0 Dark Liquid Glass · Classic emblems (+ Side Notch, worst case) | **0.091 cores** | 0.037 c | 0.053 c | 0 | 2,993 | 31 | 50.5 MiB | **-97.0%** |
+
+Warmed allocation tests (`crates/dock/tests/allocations.rs`, `crates/island/tests/allocations.rs`) assert **0 Rust heap allocations** per warmed frame on both full and overlay-patched paths.
+
+When live T3 Code monitoring is enabled, its background observer checks the local v2 database WAL header and file metadata every 1.2 s while sessions are active (or every 3 s with none), opening SQLite only when files change or at the fallback interval, and asking the desktop to repaint only when observed session data changes.
+
+## Search, rendering and voice latency
 
 ### Native file search
 
-We generated **32,768 files in 2,592 subfolders**, with 32 files named `Cargo.toml`. We used Deep with unlimited depth, the default folder exclusions and Everything turned off. Each of nine processes started with an empty Sable index. The Windows filesystem cache stayed in place. This measures the native search worker on a small local tree with short filenames and empty files. It skips file contents, rendering and hotkey handling.
+Measured on a generated local tree of **32,768 files in 2,592 subfolders** containing 32 files named `Cargo.toml`, using Deep scope with unlimited depth, default folder exclusions, and Everything disabled. Nine separate processes each started with an empty Sable filename index while the Windows filesystem cache stayed intact.
 
-| Query in each process | Median of nine runs |
+| Query across 9 fresh processes | Median |
 | --- | ---: |
-| First full scan, no matches | 21.920 ms |
-| Different missing name, cached index | 0.030 ms |
-| Cached search for Cargo.toml, first result | 0.298 ms |
-| Same query, first ten results | 2.467 ms |
-| Same query, all 32 results | 8.633 ms |
+| First full scan, no matches | **22.979 ms** |
+| Different missing name, cached index | **0.031 ms** |
+| Cached search for `Cargo.toml`, first result | **0.307 ms** |
+| Same query, first ten results | **2.713 ms** |
+| Same query, all 32 results | **8.228 ms** |
 
-The first full scan took 20.775–23.624 ms. Every run returned all 32 expected hits. Cached matches still require file checks to return current metadata. Deep searches on a large drive can take much longer. Sable streams results while the search indicator is active.
+First full scans ranged from 22.018 to 32.674 ms (22.018–24.108 ms across the 8 warm runs). Every run returned all 32 expected hits. Cached matches still check filesystem metadata before display. Scanning large drives with cold OS caches takes longer; Sable streams results progressively as the search worker runs.
 
-### Apps, commands and motion
+### Apps, commands, surfaces and voice
 
-| Timed work | Samples | Median | 95th percentile |
+| Timed workload | Samples | Median | 95th percentile |
 | --- | ---: | ---: | ---: |
-| Rank the local catalog (460 items) | 500 | 0.0055 ms | 0.0109 ms |
-| Rank a synthetic catalog (10,000 items) | 500 | 0.10 ms | 0.25 ms |
-| Warm Search open, posted hotkey to open handler return | 50 | 0.51 ms | 0.65 ms |
-| Dock update and draw | 60 | 1.41 ms | 1.91 ms |
-| Notch update and draw | 60 | 1.47 ms | 2.02 ms |
+| Tier-0 local catalog ranking (462 items) | 500 | **0.0051 ms** | **0.0080 ms** |
+| Tier-0 synthetic catalog ranking (10,000 items) | 500 | **0.0992 ms** | **0.2326 ms** |
+| Warm Search open (posted hotkey to handler return) | 50 | **0.448 ms** | **0.624 ms** |
+| Dock update and draw (1.0× scale) | 60 | **1.21 ms** | **1.40 ms** |
+| Notch update and draw (1.0× scale, 0 blank morph frames) | 60 | **1.38 ms** | **1.81 ms** |
+| Direct2D 15-icon draw (cached vs. uncached) | 200 | **0.143 ms** (vs. 0.396 ms) | **0.160 ms** (vs. 0.447 ms) |
+| Direct2D Search 10 highlighted labels + caret | 200 | **0.275 ms** | **0.310 ms** |
+| Dock 12-app full hover wave (1180×202) | 200 | **1.589 ms** | **1.859 ms** |
+| Voice 1024-pt FFT + Hann + 28 log bands | 5,000 | **8.63 µs/frame** | — |
+| Voice local dictation cleanup (237 built-in rules) | 1,000 | **16.90 µs/call** | — |
 
-The ranking test mixes short terms, exact names and prefixes. Its timer stops after choosing the top result. It excludes disk search and drawing. The hotkey test uses a Windows thread message. The animation test advances each frame by 1/60 second and measures the work done by the app. These measurements exclude physical keyboard latency and the time it takes a monitor to display the result.
+Active workloads — local Whisper models, cloud or local LLM requests, screen recording, live preview thumbnails, open Settings, large file scans, and glass backdrop compositing — add CPU, RAM, and GPU activity while in use.
 
-## Reproduce the measurements
+## Reproduce these measurements
 
-Start in a fresh checkout on Windows 11 x64. See [build requirements](../CONTRIBUTING.md). Use an ordinary local folder outside any excluded directory, including `target`. The generated files stay in the new `proof/sable-benchmark` directory.
+Run on Windows 11 x64 in a clean local checkout outside drive D (see [CONTRIBUTING.md](../CONTRIBUTING.md)):
 
 ```powershell
+# 1. Build embedded UI and release binaries
 npm --prefix ui ci
 npm --prefix ui run build
 cargo build --locked --release -p sable
 cargo build --locked --release -p platform-win --example search_latency
 
+# 2. Native file search (32,768 files, 9 fresh processes)
 $ErrorActionPreference = 'Stop'
-$root = (New-Item -ItemType Directory -Path 'proof/sable-benchmark').FullName
+$root = (New-Item -ItemType Directory -Path 'proof/sable-benchmark' -Force).FullName
 foreach ($a in 1..32) {
     foreach ($b in 1..16) {
         foreach ($c in 1..4) {
@@ -77,23 +118,26 @@ foreach ($a in 1..32) {
         }
     }
 }
-
-$root=(Resolve-Path 'proof/sable-benchmark').Path
 foreach ($iteration in 1..9) {
     & '.\target\release\examples\search_latency.exe' $root
-    if($LASTEXITCODE -ne 0){throw 'benchmark failed'}
+    if ($LASTEXITCODE -ne 0) { throw 'benchmark failed' }
 }
-```
 
-For the desktop run we used the same binary available as the direct EXE download. To reproduce portable mode, run [the packaging script](../scripts/package-portable.ps1) on a clean build, extract the ZIP and substitute the extracted executable path below. Leave the PC idle while the test opens temporary Sable windows, exercises Settings, checks displays and captures screenshots. The report and images can include local app names, paths, wallpaper and hardware details. Keep those files private.
-
-```powershell
+# 3. Desktop idle, WebView2 teardown, Tier-0 search and surface animation proof
+#    (keep generated reports and proof screenshots private)
 $run = Start-Process -FilePath .\target\release\sable.exe -ArgumentList '--phase1-proof','proof-phase1/release' -PassThru -Wait
-if ($run.ExitCode) { throw 'A desktop check failed. Inspect the local report.' }
+if ($run.ExitCode) { throw 'A desktop check failed. Inspect proof-phase1/release/phase1-report.json.' }
 $report = Get-Content -Raw proof-phase1/release/phase1-report.json | ConvertFrom-Json
 $report.ImmediateGpuRelease
 $report.tier0_real
 $report.warm_posted_hotkey
+$report.animations
+
+# 4. Dual-display 144 Hz ambient agent CPU & crate hot-path benchmarks
+cargo test --release --locked -p sable --bin sable -- --ignored --nocapture bench_ambient_cpu
+cargo test --release --locked -p render --test perf_bench -- --ignored --nocapture
+cargo test --release --locked -p dock --test perf_bench -- --ignored --nocapture
+cargo test --release --locked -p voice --test perf_bench -- --ignored --nocapture
 ```
 
-[File search benchmark](../crates/platform-win/examples/search_latency.rs) · [Desktop checks](../crates/host/src/proof/phase1.rs) · [Idle measurement](../crates/host/src/proof.rs) · [Settings teardown](../crates/host/src/proof/phase1/motion.rs)
+[File search benchmark](../crates/platform-win/examples/search_latency.rs) · [Desktop checks](../crates/host/src/proof/phase1.rs) · [Ambient CPU benchmark](../crates/host/src/side.rs) · [Idle measurement](../crates/host/src/proof.rs) · [Settings teardown](../crates/host/src/proof/phase1/motion.rs)

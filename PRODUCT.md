@@ -1,12 +1,12 @@
 # Sable for Windows 11
 
-The Dock and Top Notch stay on the desktop. Search opens on demand. Voice sessions, screen captures, recording and editing share shortcuts, preferences and a local Shelf. [Performance measurements](docs/performance.md) cover desktop memory use, search and rendering.
+The Dock, Top Notch and Side Notch stay on the desktop. Search opens on demand. Voice sessions, screen captures, recording and editing share shortcuts, preferences and a local Shelf. [Performance measurements](docs/performance.md) cover desktop memory use, ambient agent CPU, search and rendering.
 
 ## Where the work runs
 
 | Component | Responsibility |
 | --- | --- |
-| [Host](crates/host) | Runs the Win32 event loop, coordinates displays, draws glass with Windows Composition and manages previews, weather, activity counts, timers, notes and updates. |
+| [Host](crates/host) | Runs the Win32 event loop, coordinates displays, draws glass with Windows Composition, hosts the Side Notch, hides/restores the Windows taskbar and manages previews, weather, activity counts, timers, notes and updates. |
 | [Render](crates/render) | Draws text, icons and avatars with Direct2D and DirectWrite. Uses Windows Imaging Component for image encoding. |
 | [Dock](crates/dock) | Positions apps, animates hover and launch, and draws running indicators, agent badges, clocks and weather. |
 | [Island](crates/island) | Controls the Notch and its transitions between the resting view, live voice and recording controls, media, tray and File Shelf. |
@@ -25,4 +25,4 @@ The Dock and Top Notch stay on the desktop. Search opens on demand. Voice sessio
 
 ## Release contract
 
-A stable GitHub tag must match the Rust workspace version with a leading `v`. Publish `sable.exe` and `Sable-portable-x64.zip` for Windows x64. The ZIP contains the same executable, a `sable.portable` marker, instructions and the license. With that marker present, Sable opens a separate `Data` folder next to the executable. If that folder is unavailable, it stops before registering shortcuts. The updater selects only the exact `sable.exe` asset and leaves the marker in place. The updater ignores drafts and prereleases, verifies the asset against GitHub’s SHA-256 digest and asks before installation. The release account controls both the file and the published digest. The updater keeps the previous executable beside the replacement.
+A stable GitHub tag must match the Rust workspace version with a leading `v`. Publish `sable.exe`, `Sable-portable-x64.zip` and `Sable-Setup-x64.exe` for Windows x64. The ZIP contains the same executable, a `sable.portable` marker, instructions and the license. With that marker present, Sable opens a separate `Data` folder next to the executable. If that folder is unavailable, it stops before registering shortcuts. The updater selects only the exact `sable.exe` asset and leaves the marker in place. The updater ignores drafts and prereleases, verifies the asset against GitHub’s SHA-256 digest and asks before installation. The release account controls both the file and the published digest. The updater keeps the previous executable beside the replacement.
