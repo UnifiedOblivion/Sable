@@ -88,6 +88,13 @@ pub enum Region {
         height: f32,
         live: bool,
     },
+    /// The Side Notch's plate: its tab, or its open panel.
+    Side {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
 }
 struct Hold {
     win: HWND,
@@ -195,6 +202,12 @@ fn hit(hwnd: HWND, l: LPARAM) -> Option<bool> {
                 live && (menu::PAD..menu::PAD + menu::WIDTH).contains(&x)
                     && (top..top + height).contains(&y)
             }
+            Region::Side {
+                x: left,
+                y: top,
+                w,
+                h,
+            } => (left..left + w).contains(&x) && (top..top + h).contains(&y),
             Region::Search => {
                 (20.0..((b.right - b.left) as f32 / s - 20.)).contains(&x)
                     && (20.0..504.).contains(&y)

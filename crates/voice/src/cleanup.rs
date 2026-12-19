@@ -99,11 +99,10 @@ pub fn polish_request(spoken: &str) -> Option<&'static str> {
         .filter(|w| !matches!(*w, "please" | "can" | "could" | "you" | "just" | "now"))
         .collect();
     let (verb, rest) = words.split_first()?;
-    let verb_ok = match *verb {
-        "polish" | "proofread" | "tidy" => true,
-        "clean" | "fix" | "tighten" | "smooth" => true,
-        _ => false,
-    };
+    let verb_ok = matches!(
+        *verb,
+        "polish" | "proofread" | "tidy" | "clean" | "fix" | "tighten" | "smooth"
+    );
     // "Polish", "polish this up", "clean up the text": the verb, then only
     // words that point at the selection. Anything more is a real request.
     let pointing = rest.iter().all(|w| {

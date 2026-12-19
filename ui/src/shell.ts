@@ -173,6 +173,9 @@ export type Prefs = {
   hub_shortcuts: HubAction[]; hub_prefer_shortcuts: boolean
   /** The Hub's favourites in order, and whether the player sits above them while something plays. */
   hub_items: HubItem[]; hub_player_beside: boolean
+  /** The Side Notch: on or off, its edge, when it shows, and where along the edge (0 top, 1 bottom). */
+  side_notch: boolean; side_notch_edge: 'Left'|'Right'; side_notch_show: 'Always'|'Active'
+  side_notch_place: number; side_notch_timers: boolean
   icon_micro_animations: boolean
   animation_speed: 'Balanced' | 'Snappy' | 'Fluid' | 'Swift' | 'Brisk' | 'Gentle' | 'Relaxed'
   launcher_density: 'Comfortable' | 'Compact'

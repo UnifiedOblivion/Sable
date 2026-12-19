@@ -339,6 +339,10 @@ impl HubItem {
         }
     }
 }
+// The screen edge the Side Notch hangs on, and when it is there: always,
+// or only while an agent or a timer is at work.
+choices!(SideEdge: Left, Right);
+choices!(SideShow: Always, Active);
 choices!(ExitSmoothness: Gentle,Balanced,Crisp,UltraGentle,Custom);
 choices!(VoiceVisual: Aurora,Halftone,StudioBars);
 choices!(SearchScopePreset: Quick,Standard,Deep);
@@ -1577,6 +1581,15 @@ pub struct Preferences {
     /// Sable told Windows to slide its taskbar away, and gives that back
     /// when the setting above is turned off.
     pub windows_taskbar_slid: bool,
+    /// The Side Notch: a slim tab at a screen edge with a light for each
+    /// agent and timer at work. The pointer opens it into a list of them.
+    pub side_notch: bool,
+    pub side_notch_edge: SideEdge,
+    pub side_notch_show: SideShow,
+    /// Where along the edge the tab sits: 0 at the top, 1 at the bottom.
+    pub side_notch_place: f32,
+    /// Running timers have a light and a row of their own.
+    pub side_notch_timers: bool,
     /// OpenRouter model slug used for Voice Dictation (STT).
     pub voice_stt_model: String,
     /// OpenRouter model slug used for Voice Ask & Web Search.
@@ -1838,6 +1851,11 @@ impl Default for Preferences {
             hide_on_fullscreen: true,
             hide_windows_taskbar: true,
             windows_taskbar_slid: false,
+            side_notch: true,
+            side_notch_edge: SideEdge::Left,
+            side_notch_show: SideShow::Always,
+            side_notch_place: 0.5,
+            side_notch_timers: true,
             voice_stt_model: DEFAULT_STT_MODEL.into(),
             voice_ask_model: DEFAULT_ASK_MODEL.into(),
             voice_vision_model: DEFAULT_ASK_MODEL.into(),
@@ -2118,6 +2136,11 @@ impl Preferences {
         p.notch_elasticity = p.notch_elasticity.min(100);
         // One motion level at a time. Reduced and Windows come first.
         p.balanced_motion &= !p.reduced_motion && !p.follow_windows_motion;
+        p.side_notch_place = if p.side_notch_place.is_finite() {
+            p.side_notch_place.clamp(0., 1.)
+        } else {
+            0.5
+        };
         p.avatar_tempo = p.avatar_tempo.clamp(55, 170);
         p.hover_close_ms = p.hover_close_ms.clamp(100, 1500);
         p.dock_widget_delay_ms = p.dock_widget_delay_ms.min(1200);
@@ -2770,6 +2793,24 @@ mod tests {
         assert_eq!(
             Preferences::restore(br#"{"hub_items":[]}"#).hub_items,
             HubAction::DEFAULTS.map(HubItem::Action)
+        );
+        assert_eq!(Preferences::restore(&p.merge(b"{}")), p);
+    }
+
+    #[test]
+    fn side_notch_starts_on_the_left_and_keeps_its_place_on_the_edge() {
+        let p = Preferences::default();
+        assert!(p.side_notch && p.side_notch_timers);
+        assert_eq!(
+            (p.side_notch_edge, p.side_notch_show, p.side_notch_place),
+            (SideEdge::Left, SideShow::Always, 0.5)
+        );
+        let p = Preferences::restore(
+            br#"{"side_notch_edge":"Right","side_notch_show":"Active","side_notch_place":7.5}"#,
+        );
+        assert_eq!(
+            (p.side_notch_edge, p.side_notch_show, p.side_notch_place),
+            (SideEdge::Right, SideShow::Active, 1.)
         );
         assert_eq!(Preferences::restore(&p.merge(b"{}")), p);
     }

@@ -1281,6 +1281,7 @@ impl App {
             Role::Dock(s) => self.screens[s].dock_surface().scale,
             Role::Search => self.search.scale,
             Role::Menu => self.menu.scale,
+            Role::Side => self.side.scale,
         };
         let x = msg.lParam.0 as i16 as f32 / scale;
         let y = (msg.lParam.0 >> 16) as i16 as f32 / scale;
@@ -1620,6 +1621,11 @@ impl App {
                 }
                 if up && m.pressed.take().is_some_and(|k| Some(k) == m.hover) {
                     self.popup_action()?
+                }
+            }
+            Role::Side => {
+                if self.side_mouse(id, x, y)? {
+                    cursor = IDC_HAND
                 }
             }
         }
@@ -2037,6 +2043,11 @@ impl App {
                                     m.pressed = None
                                 }
                             }
+                            Some(Role::Side) => {
+                                self.side_notch.pressed = None;
+                                self.side_notch.drag = None;
+                                self.side.dirty = true
+                            }
                             None => {}
                         },
                         WM_DROPFILES if matches!(role, Some(Role::Dock(_))) => {
@@ -2204,6 +2215,7 @@ impl App {
                     }
                     self.search.dirty |= self.bar.blink >= 0.5;
                 }
+                self.side_tick(t);
                 self.tick(((t - last) as f32).min(0.05))?;
                 last = t;
                 let next = now();
@@ -2258,6 +2270,7 @@ impl App {
                     timeout
                 };
                 let timeout = cockpit.map_or(timeout, |s| timeout.min(s));
+                let timeout = self.side_timeout(timeout, next);
                 // The waits set above, each for as long as it has left.
                 let timeout = [
                     self.hover_open.map(|(_, deadline)| deadline),
@@ -2269,6 +2282,8 @@ impl App {
                     self.items.bin_at,
                     self.items.detail_at,
                     self.bar.shelf.notice_until,
+                    self.side_open_at,
+                    self.side_close_at,
                 ]
                 .into_iter()
                 .chain(self.cover_at)

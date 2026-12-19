@@ -876,9 +876,9 @@ impl Island {
                 if self.tab == 0 {
                     if self.shortcuts_visible() {
                         if self.strip_visible() {
-                            for i in 0..3 {
+                            for (i, shown) in self.player.buttons.iter().enumerate() {
                                 let (x, y, w, h) = Self::strip_button(i);
-                                if self.player.buttons[i] && inside(x, y, w, h) {
+                                if *shown && inside(x, y, w, h) {
                                     return Some(Media(i));
                                 }
                             }

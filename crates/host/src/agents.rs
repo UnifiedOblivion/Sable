@@ -227,6 +227,7 @@ impl App {
                 surface.dirty = true;
             }
         }
+        self.sync_side()
     }
     pub fn agent_clock(&mut self) {
         if self.agents.rows.is_empty() {

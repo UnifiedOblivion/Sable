@@ -144,6 +144,10 @@
     [1, 'hover_lift', 'Hover lift', 'rise height animation'],
     [1, 'bounce_count', 'Launch bounces', 'hop animation count'],
     [2, 'notch_visibility', 'Show Top Notch', 'disable hide hover edge reveal activity only'],
+    [2, 'side_notch', 'Show the Side Notch', 'side widget sidebar edge tab agents timers lights status tasks left right'],
+    [2, 'side_notch_show', 'Show the Side Notch always or while something runs', 'side widget visible hide idle active'],
+    [2, 'side_notch_edge', 'Side Notch screen edge', 'side widget left right position'],
+    [2, 'side_notch_timers', 'Timers in the Side Notch', 'side widget countdown'],
     [2, 'notch_width', 'Resting width', 'notch size wider thinner'],
     [2, 'notch_clock', 'Notch clock', 'time resting display hour'],
     [2, 'notch_date', 'Notch date', 'weekday calendar'],
@@ -1598,6 +1602,16 @@
           {@render hubChips('Timers', HUB_TIMERS.map(Timer => ({Timer})))}
           {@render toggle('Player with favourites','hub_player_beside','While something plays, playback controls sit above one row of favourites. Turn off to have the two take turns.')}
           {@render toggle('Keep shortcuts in front','hub_prefer_shortcuts','While media is available, choose Player in the Hub to see playback controls.',prefs.hub_player_beside)}
+        </section>
+        <h2>Side Notch</h2>
+        <section>
+          {@render toggle('Show the Side Notch','side_notch','A slim tab at the edge of the main display with a light for each agent and timer at work. Point at it for the list, click a row to go to that agent or stop that timer, and drag the tab to move it along the edge.')}
+          {@render segmented('side_notch_show','Show it',[['Always','Always'],['Active','While something runs']],'While something runs keeps the edge clear until an agent or a timer starts.')}
+          {@render segmented('side_notch_edge','Screen edge',[['Left','Left'],['Right','Right']])}
+          {@render toggle('Timers','side_notch_timers','Give each running countdown a light and a row.',!prefs.side_notch)}
+          <div class="row" class:off={!prefs.side_notch} inert={!prefs.side_notch}><div>Position<small>{prefs.side_notch_place===.5?'Centred on the edge.':'Moved along the edge.'}</small></div>
+            <button class="add" disabled={prefs.side_notch_place===.5} onclick={()=>change({side_notch_place:.5})}>Centre</button>
+          </div>
         </section>
         <h2>Notch resting style</h2>
         {@render choices('notch_style', [['HardwareNotch', 'Hardware notch', 'Hangs from the screen edge.'], ['FloatingPill', 'Floating pill', 'Sits just below the edge.'], ['MinimalHairline', 'Minimal hairline', 'A thin line until you reach for it.']])}

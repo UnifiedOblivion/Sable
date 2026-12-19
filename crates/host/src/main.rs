@@ -31,6 +31,7 @@ mod popup;
 mod proof;
 mod record_host;
 mod shelf;
+mod side;
 mod time_query;
 mod updates;
 #[cfg(test)]
@@ -225,6 +226,8 @@ pub enum Role {
     Dock(usize),
     Search,
     Menu,
+    /// The Side Notch at the screen edge.
+    Side,
 }
 
 struct App {
@@ -257,6 +260,14 @@ struct App {
     /// shell hook: it is never unplugged.
     search: Surface,
     menu: Surface,
+    /// The Side Notch: its window, what it shows, the hover that opens it,
+    /// the wait that closes it, when it last painted, and its timers' mark.
+    side: Surface,
+    side_notch: side::Side,
+    side_open_at: Option<f64>,
+    side_close_at: Option<f64>,
+    side_painted: f64,
+    side_timers: u64,
     /// Displays to lay out in place of the ones Windows reports. A proof
     /// sets this to unplug and replug a display that stays connected.
     displays: Option<Vec<screens::Display>>,
@@ -400,6 +411,12 @@ impl App {
             notch_at: 0,
             search: Surface::new(true)?,
             menu: Surface::new(true)?,
+            side: Surface::new(false)?,
+            side_notch: Default::default(),
+            side_open_at: None,
+            side_close_at: None,
+            side_painted: 0.,
+            side_timers: 0,
             displays: None,
             covers: None,
             reflow_at: None,
@@ -527,6 +544,9 @@ impl App {
         if hwnd == self.menu.hwnd() {
             return Some(Role::Menu);
         }
+        if hwnd == self.side.hwnd() {
+            return Some(Role::Side);
+        }
         self.screens.iter().enumerate().find_map(|(s, screen)| {
             if screen.dock.as_ref().is_some_and(|d| d.0.hwnd() == hwnd) {
                 Some(Role::Dock(s))
@@ -583,6 +603,7 @@ impl App {
     pub fn moving(&self) -> bool {
         self.search.motion
             || self.menu.motion
+            || self.side.motion
             || self.screens.iter().any(|s| {
                 s.edges.moving
                     || s.dock.as_ref().is_some_and(|d| d.0.motion)
@@ -608,8 +629,10 @@ impl App {
     // A skipped Dock paint remains dirty until its own display deadline.
     // Other surfaces can wake earlier without forcing a redundant Dock frame.
     fn next_frame(&self, start: f64, now: f64) -> Option<f64> {
-        let other =
-            self.search.motion || self.menu.motion || self.screens.iter().any(|s| s.edges.moving);
+        let other = self.search.motion
+            || self.menu.motion
+            || self.side.motion
+            || self.screens.iter().any(|s| s.edges.moving);
         let mut delay = other.then(|| native::frame_interval(self.reduce) - (now - start));
         for s in &self.screens {
             // The Notch waits for its own display's frame, and longer when
@@ -698,7 +721,9 @@ impl App {
                 island.drawer = drawer.clone()
             }
         }
-        self.sync_hub()
+        self.sync_hub();
+        self.style_side();
+        self.side.dirty = true
     }
     fn style_island(island: &mut Island, prefs: &Preferences, hue: u32) {
         if island.prefer_shortcuts != prefs.hub_prefer_shortcuts {
@@ -872,6 +897,9 @@ impl App {
             self.publish_bin(s)
         }
         backdrop(self.search.hwnd(), false, false);
+        self.place_side();
+        self.sync_side();
+        self.side.dirty = true;
         self.place_search(self.search_monitor());
         if !self.visible && !self.closing {
             self.bar.reveal = Spring::new(if self.reduce { 1. } else { 0. });
@@ -1646,6 +1674,9 @@ impl App {
         }
         if self.menu.motion || self.menu.dirty {
             self.paint_popup(dt)?
+        }
+        if self.side.motion || self.side.dirty {
+            self.paint_side(now())?
         }
         Ok(())
     }

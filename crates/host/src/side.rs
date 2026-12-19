@@ -1,0 +1,845 @@
+//! The Side Notch: a slim tab at a screen edge with one light for each
+//! agent and timer at work. The pointer opens it into a list of them, and a
+//! click on a row goes to the agent's window or stops the timer.
+use super::*;
+use platform_win::agents::Status;
+
+/// The box the Side Notch is drawn in, hard against its screen edge.
+pub const W: f32 = 268.;
+pub const H: f32 = 440.;
+const PANEL: f32 = 236.;
+/// The open panel stands this far off the edge.
+const GAP: f32 = 10.;
+const TAB: f32 = 14.;
+const HEAD: f32 = 40.;
+const ROW: f32 = 48.;
+const FOOT: f32 = 42.;
+/// The most rows the panel lists, and the most lights the tab stacks.
+const ROWS: usize = 6;
+const LIGHTS: usize = 5;
+const AMBER: u32 = 0xf2b45a;
+const ROSE: u32 = 0xf0708a;
+const ICE: u32 = 0x7ab8f5;
+/// Seconds one breath of a working light takes.
+const BREATH: f32 = 1.6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Working,
+    Waiting,
+    Failed,
+    Done,
+    Timer,
+}
+impl Tone {
+    fn colour(self, hue: u32) -> u32 {
+        match self {
+            Self::Working => hue,
+            Self::Waiting => AMBER,
+            Self::Failed => ROSE,
+            Self::Done => ICE,
+            Self::Timer => WHITE,
+        }
+    }
+    fn word(self) -> &'static str {
+        match self {
+            Self::Working => "Working",
+            Self::Waiting => "Needs you",
+            Self::Failed => "Failed",
+            Self::Done => "Done",
+            Self::Timer => "",
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// A session, by its place among the monitor's rows.
+    Agent(usize),
+    /// A countdown, by its id, and when it ends.
+    Timer(u64, u64),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub tone: Tone,
+    pub title: String,
+    pub detail: String,
+    pub target: Target,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    Tab,
+    Row(usize),
+    /// Keep the panel open after the pointer leaves.
+    Pin,
+    /// The Agents page of Settings.
+    Foot,
+    Panel,
+}
+pub struct Side {
+    pub items: Vec<Item>,
+    pub right: bool,
+    /// Show the tab with nothing at work, too.
+    pub always: bool,
+    /// Balanced motion: the working light breathes in fewer steps.
+    pub calm: bool,
+    /// A full-screen app covers the display, or the setting is off.
+    pub away: bool,
+    pub open: bool,
+    pub pinned: bool,
+    pub over: Option<Hit>,
+    pub pressed: Option<Hit>,
+    /// The pointer's screen row when the tab was pressed, the place then,
+    /// and whether it has since been dragged.
+    pub drag: Option<(i32, f32, bool)>,
+    /// Where along the edge the tab sits, 0 to 1.
+    pub place: f32,
+    /// The time rows count their timers down to, in milliseconds.
+    pub now_ms: u64,
+    pub reveal: Spring,
+    grow: Spring,
+    lift: Spring,
+    glow: Spring,
+    /// The top of the highlighted row, gliding from one to the next.
+    lit: Spring,
+    phase: f32,
+}
+impl Default for Side {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            right: false,
+            always: true,
+            calm: false,
+            away: true,
+            open: false,
+            pinned: false,
+            over: None,
+            pressed: None,
+            drag: None,
+            place: 0.5,
+            now_ms: 0,
+            reveal: Spring::new(0.),
+            grow: Spring::new(0.),
+            lift: Spring::new(0.),
+            glow: Spring::new(0.),
+            lit: Spring::new(0.),
+            phase: 0.,
+        }
+    }
+}
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+/// What is left of a countdown, as a clock reads it.
+pub fn remaining(ms: u64) -> String {
+    let s = ms.div_ceil(1000);
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+impl Side {
+    /// Whether the Side Notch belongs on screen now.
+    pub fn wanted(&self) -> bool {
+        !self.away && (self.always || !self.items.is_empty() || self.pinned)
+    }
+    /// Nothing of it is left to draw.
+    pub fn gone(&self) -> bool {
+        !self.wanted() && self.reveal.x <= 0.
+    }
+    /// A working light breathes for as long as it shows.
+    pub fn pulsing(&self) -> bool {
+        self.reveal.x > 0. && self.items.iter().any(|i| i.tone == Tone::Working)
+    }
+    /// A timer counts down in the open panel.
+    pub fn counting(&self) -> bool {
+        self.open && self.items.iter().any(|i| i.tone == Tone::Timer)
+    }
+    fn rows(&self) -> usize {
+        self.items.len().min(ROWS)
+    }
+    fn tab_height(&self) -> f32 {
+        (20. + 14. * self.items.len().clamp(1, LIGHTS) as f32).max(48.)
+    }
+    fn panel_height(&self) -> f32 {
+        HEAD + ROW * self.rows().max(1) as f32 + FOOT
+    }
+    /// The plate as it stands now, measured from the docking edge: how far
+    /// off the edge it starts, its top, width, height and corner.
+    fn plate(&self) -> (f32, f32, f32, f32, f32) {
+        let g = self.grow.x.clamp(0., 1.1);
+        let tab = 12. + TAB + 4. * self.lift.x;
+        let away = (1. - self.reveal.x) * (TAB + 10.);
+        let h = mix(self.tab_height(), self.panel_height(), g);
+        (
+            mix(-12., GAP, g) - away,
+            (H - h) / 2.,
+            mix(tab, PANEL, g),
+            h,
+            mix(9., 18., g.min(1.)),
+        )
+    }
+    /// The same plate in the window: on the right edge it is mirrored.
+    pub fn shape(&self) -> (f32, f32, f32, f32, f32) {
+        let (x, y, w, h, r) = self.plate();
+        (if self.right { W - x - w } else { x }, y, w, h, r)
+    }
+    pub fn outline(&self) -> Outline {
+        let (x, y, w, h, r) = self.shape();
+        Outline::Round { x, y, w, h, r }
+    }
+    fn row_top(&self, i: usize) -> f32 {
+        (H - self.panel_height()) / 2. + HEAD + ROW * i as f32
+    }
+    pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        let (sx, sy, w, h, _) = self.shape();
+        if !(sx..sx + w).contains(&x) || !(sy..sy + h).contains(&y) {
+            return None;
+        }
+        if self.grow.x < 0.5 {
+            return Some(Hit::Tab);
+        }
+        let y = y - sy;
+        if y < HEAD {
+            let pin = if self.right { sx + 10. } else { sx + w - 36. };
+            return Some(if (pin..pin + 26.).contains(&x) {
+                Hit::Pin
+            } else {
+                Hit::Panel
+            });
+        }
+        if y >= h - FOOT {
+            return Some(Hit::Foot);
+        }
+        let row = ((y - HEAD) / ROW) as usize;
+        Some(if row < self.rows() {
+            Hit::Row(row)
+        } else {
+            Hit::Panel
+        })
+    }
+    /// Move everything one step on. True while any of it is still moving.
+    pub fn update(&mut self, dt: f32, reduce: bool) -> bool {
+        let wanted = self.wanted();
+        if !wanted {
+            self.open = false
+        }
+        let over = self.over.is_some() || self.drag.is_some();
+        let row = match self.over {
+            Some(Hit::Row(i)) => Some(self.row_top(i)),
+            Some(Hit::Foot) => Some((H + self.panel_height()) / 2. - FOOT),
+            _ => None,
+        };
+        if let Some(top) = row {
+            // The highlight glides between rows and starts on the first.
+            if self.glow.x <= 0. {
+                self.lit = Spring::new(top)
+            }
+        }
+        let mut moving = self.reveal.fade(wanted, 0.2, 0.16, dt, reduce);
+        moving |= self
+            .grow
+            .sway(if self.open { 1. } else { 0. }, 21., 0.86, dt, reduce);
+        moving |= self
+            .lift
+            .step(if over && !self.open { 1. } else { 0. }, 26., dt, reduce);
+        moving |= self.glow.fade(row.is_some(), 0.1, 0.16, dt, reduce);
+        if let Some(top) = row {
+            moving |= self.lit.step(top, 30., dt, reduce)
+        }
+        if self.pulsing() && !reduce {
+            self.phase = (self.phase + dt) % BREATH
+        }
+        moving
+    }
+    /// How far through a breath the working light is, 0 to 1 and back.
+    fn breath(&self) -> f32 {
+        let mut t = self.phase / BREATH;
+        if self.calm {
+            t = (t * 12.).floor() / 12.
+        }
+        0.5 - 0.5 * (t * std::f32::consts::TAU).cos()
+    }
+    fn light(&self, c: &Canvas, tone: Tone, x: f32, y: f32, hue: u32) {
+        let colour = tone.colour(hue);
+        if tone == Tone::Working {
+            let b = self.breath();
+            c.dot(x, y, 4. + 3.5 * b, colour, 0.22 * (1. - b));
+            c.dot(x, y, 3.5, colour, 0.62 + 0.38 * b)
+        } else {
+            c.dot(
+                x,
+                y,
+                3.5,
+                colour,
+                if tone == Tone::Timer { 0.8 } else { 1. },
+            )
+        }
+    }
+    pub fn draw(&self, c: &Canvas, skin: Palette, hue: u32) {
+        if self.reveal.x <= 0. {
+            return;
+        }
+        let (x, y, w, h, r) = self.shape();
+        let g = self.grow.x.clamp(0., 1.);
+        c.fade(self.reveal.x, || {
+            c.panel(x, y, w, h, r, skin);
+            let _ink = c.pale_scope(skin.light);
+            let _edge = c.clip_scope(x, y, w, h);
+            if g < 1. {
+                c.fade(1. - g, || self.lights(c, hue))
+            }
+            if g > 0. {
+                c.fade(g * g, || self.list(c, skin, hue))
+            }
+        })
+    }
+    /// The closed tab: one light a thing at work, or a quiet grip.
+    fn lights(&self, c: &Canvas, hue: u32) {
+        let half = (TAB + 4. * self.lift.x) / 2. - (1. - self.reveal.x) * (TAB + 10.);
+        let x = if self.right { W - half } else { half };
+        let count = self.items.len().min(LIGHTS);
+        if count == 0 {
+            return c.fill(x - 1.5, H / 2. - 9., 3., 18., 1.5, WHITE, 0.3);
+        }
+        let top = H / 2. - 7. * (count as f32 - 1.);
+        for (i, item) in self.items.iter().take(count).enumerate() {
+            self.light(c, item.tone, x, top + 14. * i as f32, hue)
+        }
+        if self.items.len() > LIGHTS {
+            c.dot(x, top + 14. * count as f32 - 5., 1.3, WHITE, 0.5)
+        }
+    }
+    /// The open panel: a heading, a row for each thing at work, and the way
+    /// to the Agents page.
+    fn list(&self, c: &Canvas, skin: Palette, hue: u32) {
+        let (x, _, _, _, _) = self.shape();
+        // Rows keep their place in the full panel while the plate grows to it.
+        let x = if self.right {
+            x.min(W - GAP - PANEL)
+        } else {
+            x.max(GAP)
+        };
+        let top = (H - self.panel_height()) / 2.;
+        let dim = skin.secondary_ink();
+        let heading = match self.items.len() {
+            0 => "Nothing running".to_owned(),
+            1 => "1 at work".to_owned(),
+            n => format!("{n} at work"),
+        };
+        let (label, pin) = if self.right {
+            (46., 10.)
+        } else {
+            (16., PANEL - 36.)
+        };
+        c.text(&heading, x + label, top + 13., PANEL - 62., 12.5, 1, dim);
+        let lit = self.pinned || self.over == Some(Hit::Pin);
+        if self.pinned {
+            c.fill(x + pin, top + 7., 26., 26., c.pill(26.), hue, 0.22)
+        } else if self.over == Some(Hit::Pin) {
+            c.fill(x + pin, top + 7., 26., 26., c.pill(26.), WHITE, 0.09)
+        }
+        c.glyph(
+            Glyph::Pin,
+            x + pin + 6.,
+            top + 13.,
+            14.,
+            if lit { WHITE } else { dim },
+        );
+        c.fade(self.glow.x, || {
+            c.selection(
+                x + 6.,
+                self.lit.x + 1.,
+                PANEL - 12.,
+                ROW - 2.,
+                12.,
+                hue,
+                skin,
+            )
+        });
+        if self.items.is_empty() {
+            c.text_center(
+                "Agents and timers show here",
+                x,
+                top + HEAD + 9.,
+                PANEL,
+                12.5,
+                0,
+                WHITE,
+            );
+            c.text_center("while they run.", x, top + HEAD + 26., PANEL, 12.5, 0, dim)
+        }
+        for (i, item) in self.items.iter().take(ROWS).enumerate() {
+            let y = top + HEAD + ROW * i as f32;
+            self.light(c, item.tone, x + 23., y + ROW / 2., hue);
+            let over = self.over == Some(Hit::Row(i));
+            let (word, colour) = match item.target {
+                Target::Timer(..) if over => ("Stop".to_owned(), WHITE),
+                Target::Timer(_, due) => (remaining(due.saturating_sub(self.now_ms)), WHITE),
+                Target::Agent(_) => (
+                    item.tone.word().to_owned(),
+                    if item.tone == Tone::Working {
+                        dim
+                    } else {
+                        item.tone.colour(hue)
+                    },
+                ),
+            };
+            let room = c.measure(&word, 11.5, 1) + 8.;
+            c.text(
+                &item.title,
+                x + 40.,
+                y + 8.,
+                PANEL - 56. - room,
+                13.,
+                1,
+                WHITE,
+            );
+            c.text(&item.detail, x + 40., y + 26., PANEL - 56., 11.5, 0, dim);
+            c.text_right(&word, x + 40., y + 9., PANEL - 56., 11.5, 1, colour)
+        }
+        let foot = top + self.panel_height() - FOOT;
+        c.linear(
+            x + 16.,
+            c.snap(foot),
+            PANEL - 32.,
+            c.px,
+            0.,
+            true,
+            &[(0., WHITE, 0.03), (0.5, WHITE, 0.16), (1., WHITE, 0.03)],
+        );
+        let more = self.items.len().saturating_sub(ROWS);
+        let label = if more > 0 {
+            format!("{more} more in Agents")
+        } else {
+            "Open Agents".to_owned()
+        };
+        c.text(&label, x + 16., foot + 13., PANEL - 60., 12.5, 1, WHITE);
+        c.glyph(Glyph::External, x + PANEL - 32., foot + 13., 15., dim)
+    }
+}
+/// The rows for the sessions and timers at work: what needs the owner
+/// first, then failures, work in hand, and what has finished.
+pub fn items(sessions: &[AgentSession], timers: &[notebook::Entry], now_ms: u64) -> Vec<Item> {
+    let rank = |s: Status| match s {
+        Status::Waiting => 0,
+        Status::Error => 1,
+        Status::Working => 2,
+        Status::Completed => 3,
+    };
+    let mut rows: Vec<_> = sessions.iter().enumerate().collect();
+    rows.sort_by_key(|(_, s)| rank(s.state));
+    let mut items: Vec<Item> = rows
+        .into_iter()
+        .map(|(i, s)| Item {
+            tone: match s.state {
+                Status::Waiting => Tone::Waiting,
+                Status::Error => Tone::Failed,
+                Status::Working => Tone::Working,
+                Status::Completed => Tone::Done,
+            },
+            title: if s.title.is_empty() {
+                s.project_name().to_owned()
+            } else {
+                s.title.clone()
+            },
+            detail: if s.title.is_empty() {
+                s.harness.label().to_owned()
+            } else {
+                format!("{} · {}", s.harness.label(), s.project_name())
+            },
+            target: Target::Agent(i),
+        })
+        .collect();
+    items.extend(
+        timers
+            .iter()
+            .filter(|n| !n.done && n.timer_ms > 0 && n.due > now_ms)
+            .map(|n| Item {
+                tone: Tone::Timer,
+                title: if n.body.trim().is_empty() {
+                    "Timer".to_owned()
+                } else {
+                    n.body.clone()
+                },
+                detail: format!("{} countdown", remaining(n.timer_ms)),
+                target: Target::Timer(n.id, n.due),
+            }),
+    );
+    items
+}
+impl App {
+    /// The display the Side Notch hangs on: the main one.
+    fn side_screen(&self) -> Option<usize> {
+        self.screens.iter().position(|s| s.connected && s.primary)
+    }
+    pub fn place_side(&mut self) {
+        let Some(s) = self.side_screen() else {
+            return;
+        };
+        let screen = &self.screens[s];
+        let m = Self::fitted(screen.monitor(), W, H);
+        let (w, h) = ((W * m.scale).round() as i32, (H * m.scale).round() as i32);
+        let left = if self.side_notch.right {
+            screen.rect.right - w
+        } else {
+            screen.rect.left
+        };
+        let span = (screen.work.bottom - screen.work.top - h).max(0) as f32;
+        let top = screen.work.top + (span * self.side_notch.place).round() as i32;
+        self.side.scale = m.scale;
+        self.side.bounds = RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        }
+    }
+    /// Take the Side Notch's settings, and its place unless it is in hand.
+    pub fn style_side(&mut self) {
+        let p = &self.bar.prefs;
+        let n = &mut self.side_notch;
+        n.right = p.side_notch_edge == SideEdge::Right;
+        n.always = p.side_notch_show == SideShow::Always;
+        n.calm = p.balanced_motion;
+        if n.drag.is_none() {
+            n.place = p.side_notch_place
+        }
+        self.place_side();
+        self.sync_side()
+    }
+    /// List what is at work now, and whether the Side Notch may show.
+    pub fn sync_side(&mut self) {
+        let p = &self.bar.prefs;
+        let on = self.bar.writable && p.side_notch;
+        let away = !on
+            || self
+                .side_screen()
+                .is_none_or(|s| self.screens[s].fullscreen);
+        let now_ms = artifacts::now_ms();
+        let items = if on {
+            items(
+                if p.monitor_agents {
+                    &self.agents.rows
+                } else {
+                    &[]
+                },
+                if p.side_notch_timers {
+                    &self.notebook.entries
+                } else {
+                    &[]
+                },
+                now_ms,
+            )
+        } else {
+            Vec::new()
+        };
+        let n = &mut self.side_notch;
+        if n.away != away || n.items != items {
+            n.away = away;
+            n.items = items;
+            if matches!(n.over, Some(Hit::Row(_))) {
+                n.over = None
+            }
+            n.pressed = None;
+            self.side.dirty = true
+        }
+        self.side_timers = self.timer_mark()
+    }
+    /// A number that changes when a countdown starts, ends or is put away.
+    fn timer_mark(&self) -> u64 {
+        self.notebook
+            .entries
+            .iter()
+            .filter(|n| !n.done && n.timer_ms > 0)
+            .fold(0, |mark, n| {
+                mark.wrapping_mul(31).wrapping_add(n.id ^ n.due)
+            })
+    }
+    /// What the Side Notch owes this pass of the loop: its list, the hover
+    /// that opens it, the wait that closes it, and its slow lights.
+    pub fn side_tick(&mut self, t: f64) {
+        if !self.bar.writable || (!self.bar.prefs.side_notch && self.side_notch.gone()) {
+            return;
+        }
+        let away = !self.bar.prefs.side_notch
+            || self
+                .side_screen()
+                .is_none_or(|s| self.screens[s].fullscreen);
+        if self.side_timers != self.timer_mark() || away != self.side_notch.away {
+            self.sync_side()
+        }
+        if self.side_open_at.is_some_and(|at| at <= t) {
+            self.side_open_at = None;
+            self.side_notch.open = true;
+            self.side.dirty = true
+        }
+        if self.side_close_at.is_some_and(|at| at <= t) {
+            self.side_close_at = None;
+            if !self.side_notch.pinned {
+                self.side_notch.open = false;
+                self.side.dirty = true
+            }
+        }
+        if self.side.shown {
+            let due = self.side_step();
+            if due.is_some_and(|step| t - self.side_painted >= step) {
+                self.side.dirty = true
+            }
+        }
+    }
+    /// Seconds between paints while nothing but a light or a countdown
+    /// changes: the light steps, and a countdown turns once a second.
+    fn side_step(&self) -> Option<f64> {
+        if self.side_notch.pulsing() && !self.reduce {
+            Some(1. / self.bar.prefs.light_steps())
+        } else if self.side_notch.counting() {
+            Some(1.)
+        } else {
+            None
+        }
+    }
+    /// The loop may sleep no longer than the Side Notch's next step.
+    pub fn side_timeout(&self, timeout: f64, now: f64) -> f64 {
+        match self.side_step().filter(|_| self.side.shown) {
+            Some(step) => timeout.min((self.side_painted + step - now).max(0.)),
+            None => timeout,
+        }
+    }
+    pub fn paint_side(&mut self, t: f64) -> Result<()> {
+        self.side.dirty = false;
+        let dt = ((t - self.side_painted) as f32).clamp(0., 0.25);
+        self.side_painted = t;
+        // A step between slow lights is not a step of a spring.
+        let moving = self.side_notch.update(
+            if self.side.motion { dt.min(0.05) } else { dt },
+            self.reduce,
+        );
+        self.side.motion = moving;
+        let chrome = (self.side.hwnd(), self.side.bounds, self.side.scale);
+        if self.side_notch.gone() {
+            if self.side.shown {
+                self.side.hide();
+                self.set_glass(NOTCH, chrome, None, 0.)
+            }
+            return Ok(());
+        }
+        if !self.side.shown {
+            self.place_side()
+        }
+        let (hwnd, b, scale) = (self.side.hwnd(), self.side.bounds, self.side.scale);
+        let skin = self.palettes[NOTCH].reading_surface();
+        let hue = self.bar.hue;
+        self.side_notch.now_ms = artifacts::now_ms();
+        let side = &self.side_notch;
+        self.renderer
+            .frame(&mut self.side.cache, b, scale, |c| side.draw(c, skin, hue))?;
+        let (x, y, w, h, _) = side.shape();
+        native::update_hit(hwnd, b, scale, native::Region::Side { x, y, w, h });
+        self.side.cache.as_ref().unwrap().submit(hwnd, b, 255)?;
+        let (outline, opacity) = (side.outline(), side.reveal.x);
+        self.set_glass(NOTCH, (hwnd, b, scale), Some(outline), opacity);
+        if !self.side.shown {
+            backdrop(hwnd, false, false);
+            self.side.show_quiet()
+        }
+        Ok(())
+    }
+    /// The pointer on the Side Notch: `x` and `y` in its own units.
+    pub fn side_mouse(&mut self, id: u32, x: f32, y: f32) -> Result<bool> {
+        let leave = id == native::LEAVE;
+        let mut point = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut point);
+        }
+        let hit = if leave {
+            None
+        } else {
+            self.side_notch.hit(x, y)
+        };
+        let n = &mut self.side_notch;
+        let mut dirty = n.over != hit || id != WM_MOUSEMOVE;
+        n.over = hit;
+        if let Some((from, place, dragged)) = &mut n.drag {
+            // Past a few pixels the tab is being moved along its edge.
+            if id == WM_MOUSEMOVE && (*dragged || (point.y - *from).abs() > 5) {
+                *dragged = true;
+                let span = self
+                    .screens
+                    .iter()
+                    .find(|s| s.connected && s.primary)
+                    .map_or(1, |s| s.work.bottom - s.work.top)
+                    - (self.side.bounds.bottom - self.side.bounds.top);
+                n.place = (*place + (point.y - *from) as f32 / span.max(1) as f32).clamp(0., 1.);
+                self.side_open_at = None;
+                self.place_side();
+                self.side.dirty = true;
+                return Ok(true);
+            }
+        }
+        let n = &mut self.side_notch;
+        if hit.is_some() {
+            self.side_close_at = None;
+            if !n.open && n.drag.is_none() && self.side_open_at.is_none() {
+                self.side_open_at = Some(now() + 0.24)
+            }
+        } else if n.drag.is_none() {
+            self.side_open_at = None;
+            if n.open && !n.pinned && self.side_close_at.is_none() {
+                self.side_close_at = Some(now() + 0.45)
+            }
+        }
+        if id == WM_LBUTTONDOWN {
+            n.pressed = hit;
+            if hit == Some(Hit::Tab) {
+                n.drag = Some((point.y, n.place, false))
+            }
+        }
+        if id == WM_LBUTTONUP {
+            let pressed = n.pressed.take();
+            if let Some((_, _, true)) = n.drag.take() {
+                let place = n.place;
+                self.side.dirty = true;
+                self.patch_settings(serde_json::json!({ "side_notch_place": place }))?;
+                return Ok(false);
+            }
+            if pressed.is_some() && pressed == hit {
+                dirty = true;
+                self.side_open_at = None;
+                match pressed {
+                    Some(Hit::Tab) => {
+                        n.open = !n.open;
+                        n.pinned &= n.open
+                    }
+                    Some(Hit::Pin) => n.pinned = !n.pinned,
+                    Some(Hit::Row(i)) => self.side_row(i),
+                    Some(Hit::Foot) => {
+                        n.open = n.pinned;
+                        self.show_settings_tab(Some(webview_settings::AGENTS_PAGE))?
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.side.dirty |= dirty;
+        Ok(matches!(
+            hit,
+            Some(Hit::Tab | Hit::Row(_) | Hit::Pin | Hit::Foot)
+        ))
+    }
+    fn side_row(&mut self, i: usize) {
+        match self.side_notch.items.get(i).map(|item| item.target.clone()) {
+            Some(Target::Agent(k)) => {
+                self.side_notch.open = self.side_notch.pinned;
+                self.agent_action(k, None)
+            }
+            Some(Target::Timer(id, _)) => {
+                if self.notebook.stop_timer(id) {
+                    self.ui.dirty = true;
+                    self.mark_notches()
+                }
+                self.sync_side()
+            }
+            None => {}
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn working(count: usize) -> Side {
+        Side {
+            items: (0..count)
+                .map(|i| Item {
+                    tone: Tone::Working,
+                    title: format!("Session {i}"),
+                    detail: String::new(),
+                    target: Target::Agent(i),
+                })
+                .collect(),
+            away: false,
+            reveal: Spring::new(1.),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn the_tab_hugs_its_edge_and_the_panel_stands_off_it() {
+        let mut n = working(2);
+        let (x, y, w, h, _) = n.shape();
+        assert!(x < 0. && x + w == TAB && h == 48. && y == (H - 48.) / 2.);
+        assert_eq!(n.hit(6., H / 2.), Some(Hit::Tab));
+        assert_eq!(n.hit(TAB + 2., H / 2.), None);
+        n.right = true;
+        let (x, _, w, _, _) = n.shape();
+        assert!(x == W - TAB && x + w > W);
+        assert_eq!(n.hit(W - 6., H / 2.), Some(Hit::Tab));
+        n.open = true;
+        while n.update(1. / 120., false) {}
+        let (x, y, w, h, _) = n.shape();
+        assert_eq!((x, w, h), (W - GAP - PANEL, PANEL, HEAD + 2. * ROW + FOOT));
+        assert_eq!(n.hit(x + 60., y + HEAD + 10.), Some(Hit::Row(0)));
+        assert_eq!(n.hit(x + 60., y + HEAD + ROW + 10.), Some(Hit::Row(1)));
+        assert_eq!(n.hit(x + 20., y + 20.), Some(Hit::Pin));
+        assert_eq!(n.hit(x + 60., y + h - 10.), Some(Hit::Foot));
+        n.right = false;
+        let (x, y, _, _, _) = n.shape();
+        assert_eq!(x, GAP);
+        assert_eq!(n.hit(x + PANEL - 20., y + 20.), Some(Hit::Pin));
+        assert_eq!(n.hit(x + 60., y + 20.), Some(Hit::Panel));
+    }
+    #[test]
+    fn it_shows_while_something_runs_and_lists_what_needs_the_owner_first() {
+        let mut n = Side {
+            always: false,
+            away: false,
+            ..Default::default()
+        };
+        assert!(!n.wanted() && n.gone());
+        n.pinned = true;
+        assert!(n.wanted());
+        n.pinned = false;
+        n.away = true;
+        n.items = working(1).items;
+        assert!(!n.wanted());
+        n.away = false;
+        assert!(n.wanted() && !n.pulsing());
+        while n.update(1. / 120., false) {}
+        assert!(n.pulsing() && !n.gone());
+        // More than the panel lists: the rest are counted, not drawn.
+        let many = working(9);
+        assert_eq!(many.rows(), ROWS);
+        assert!(many.panel_height() <= H - 30.);
+        let session = |state, title: &str| AgentSession {
+            state,
+            title: title.into(),
+            ..Default::default()
+        };
+        let timer = notebook::Entry {
+            id: 7,
+            due: 90_000,
+            timer_ms: 60_000,
+            ..Default::default()
+        };
+        let rows = items(
+            &[
+                session(Status::Working, "Build"),
+                session(Status::Completed, "Docs"),
+                session(Status::Waiting, "Review"),
+                session(Status::Error, "Deploy"),
+            ],
+            std::slice::from_ref(&timer),
+            30_000,
+        );
+        let order: Vec<_> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(order, ["Review", "Deploy", "Build", "Docs", "Timer"]);
+        assert_eq!(rows[0].target, Target::Agent(2));
+        assert_eq!(rows[4].target, Target::Timer(7, 90_000));
+        // A countdown that has run out has no row.
+        assert_eq!(items(&[], &[timer], 90_000).len(), 0);
+        assert_eq!(
+            (remaining(59_001), remaining(3_600_000)),
+            ("1:00".into(), "1:00:00".into())
+        );
+    }
+}
