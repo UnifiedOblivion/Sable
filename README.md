@@ -20,7 +20,7 @@ Press **Alt+Space** to find an app, a document, or even a phrase inside a saved 
 
 ## Small at rest
 
-All three downloads carry the same **6.36 MiB** executable. Rust and Direct2D draw the everyday desktop. Settings and the annotation editor start WebView2 when you open them and release it when you close them.
+All three downloads carry the same **6.38 MiB** executable. Rust and Direct2D draw the everyday desktop. Settings and the annotation editor start WebView2 when you open them and release it when you close them.
 
 | Measured on one PC | Sable v0.3.0 |
 | --- | ---: |
@@ -37,8 +37,8 @@ All three downloads carry the same **6.36 MiB** executable. Rust and Direct2D dr
 | Windows 11 x64 | Where your profile lives |
 | --- | --- |
 | [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · 4.55 MiB | Installs for your Windows account with no administrator prompt. Adds Sable to the Start menu and to **Installed apps**, and can start it when you sign in. Settings, captures and history stay in `%LOCALAPPDATA%\Sable`. |
-| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · 6.36 MiB | Run `sable.exe` directly. It uses the same profile as an installed copy. |
-| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) · 3.20 MiB | Extract the whole folder. Keep `sable.portable` beside `sable.exe`. The first launch creates a separate `Data` folder there. |
+| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · 6.38 MiB | Run `sable.exe` directly. It uses the same profile as an installed copy. |
+| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) · 3.21 MiB | Extract the whole folder. Keep `sable.portable` beside `sable.exe`. The first launch creates a separate `Data` folder there. |
 
 1. Run Sable Setup, or quit any other copy of Sable and run your chosen EXE in a writable local folder outside drive D. Settings and the editor require Microsoft Edge WebView2.
 2. Press **Alt+Space**, then **Ctrl+,** to open Settings. Choose a display and tune the Dock. **Appearance** previews your changes. Drag an edge of the Settings window to resize it, or double-click its top bar to fill the display. It reopens at the size you left it.
@@ -46,7 +46,7 @@ All three downloads carry the same **6.36 MiB** executable. Rust and Direct2D dr
 
 **Start with Windows.** Turn on **General & Updates → Start Sable when I sign in**. It works for an installed copy, the standard EXE and a portable folder, and it is the same entry as Startup apps in Windows Settings. The switch follows the copy you turned it on in: after moving Sable, turn it on again.
 
-**Installed with Sable Setup?** Setup closes a running Sable before it copies the new one, and installs to `%LOCALAPPDATA%\Programs\Sable`. In-app updates replace the installed executable in place. Removing Sable from **Installed apps** closes it, takes its entries out of the agent hook files that call the installed copy and deletes the program. Your settings, history and saved provider keys stay, so a later install picks them up. The downloads are unsigned, so Windows SmartScreen may ask before the first run.
+**Installed with Sable Setup?** Setup closes a running Sable before it copies the new one, and installs to `%LOCALAPPDATA%\Programs\Sable`. In-app updates replace the installed executable in place. Removing Sable from **Installed apps** closes it, takes its entries out of the agent hook files that call the installed copy, removes its startup entry and deletes the program. Your settings, history and saved provider keys stay, so a later install picks them up. The downloads are unsigned, so Windows SmartScreen may ask before the first run.
 
 **Moving a portable folder?** Quit Sable first. Keep the entire folder together and protect it like your documents. Provider keys stay in Windows Credential Manager. Portable copies on the same Windows account share their own credential entries, separate from the standard version. Encrypted memory is account-bound. Remove enabled agent hooks before moving and check app paths on the other PC.
 

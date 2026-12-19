@@ -29,6 +29,8 @@ header {grid-column:1/-1;position:relative;z-index:3;border-bottom:1px solid var
 .edge {position:absolute;z-index:9}
 .edge:is(.n,.s) {left:12px;right:12px;height:5px;cursor:ns-resize}
 .edge:is(.e,.w) {top:12px;bottom:12px;width:4px;cursor:ew-resize}
+/* The page's scrollbar runs down the right edge. Leave it all but a sliver. */
+.edge.e {width:2px}
 .edge:is(.ne,.nw,.se,.sw) {width:12px;height:12px}
 .edge:is(.n,.ne,.nw) {top:0}
 .edge:is(.s,.se,.sw) {bottom:0}

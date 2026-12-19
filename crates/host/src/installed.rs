@@ -71,7 +71,8 @@ pub fn refresh_version() {
 
 /// Where Windows keeps what a person starts at sign-in, and where it notes
 /// the entries switched off in Task Manager. Sable Setup writes the same
-/// value when its startup box is ticked, so the two always agree.
+/// value when its startup box is ticked, so the switch in Settings shows
+/// that choice too. Running Setup again applies its box once more.
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const APPROVED: PCWSTR =
     w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
@@ -125,6 +126,11 @@ pub fn starts_at_sign_in() -> bool {
 /// Start this copy at sign-in, or stop any copy of Sable starting there.
 /// Turning it on also clears a switch-off left in Task Manager.
 pub fn start_at_sign_in(on: bool) -> windows::core::Result<()> {
+    let wide: Vec<u16> = command()
+        .ok_or_else(windows::core::Error::from_thread)?
+        .encode_utf16()
+        .chain([0])
+        .collect();
     unsafe {
         let mut key = HKEY::default();
         RegCreateKeyExW(
@@ -140,11 +146,6 @@ pub fn start_at_sign_in(on: bool) -> windows::core::Result<()> {
         )
         .ok()?;
         let done = if on {
-            let wide: Vec<u16> = command()
-                .ok_or_else(windows::core::Error::from_thread)?
-                .encode_utf16()
-                .chain([0])
-                .collect();
             let bytes = std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2);
             RegSetValueExW(key, NAME, None, REG_SZ, Some(bytes))
         } else {

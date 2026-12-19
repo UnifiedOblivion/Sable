@@ -1723,7 +1723,12 @@ fn run() -> AnyResult<()> {
         Some("--record-host") => return capture::record::run_host(),
         // Sable Setup's uninstaller, before it removes the program.
         Some("--remove-agent-hooks") => {
+            // Sable Setup runs this as it removes the program: nothing is
+            // left calling, or starting, a copy that is gone.
             installed::remove_agent_hooks();
+            if installed::starts_at_sign_in() {
+                let _ = installed::start_at_sign_in(false);
+            }
             return Ok(());
         }
         _ => {}

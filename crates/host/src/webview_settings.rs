@@ -16,7 +16,7 @@ use windows::{
     core::{w, Interface, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Graphics::Gdi::{
-            CreateSolidBrush, GetMonitorInfoW, MonitorFromWindow, MONITORINFO,
+            CreateSolidBrush, GetMonitorInfoW, MonitorFromRect, MONITORINFO,
             MONITOR_DEFAULTTONEAREST,
         },
         System::LibraryLoader::GetModuleHandleW,
@@ -1392,13 +1392,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_NCCALCSIZE if sizable => {
             if w.0 != 0 && IsZoomed(hwnd).as_bool() {
                 // A maximized frame overhangs its display. Keep the page
-                // on the work area.
+                // on the work area of the display the window is going to,
+                // which is not always the one it is on.
                 let area = &mut (*(l.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
                 let mut info = MONITORINFO {
                     cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                     ..Default::default()
                 };
-                if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
+                if GetMonitorInfoW(MonitorFromRect(area, MONITOR_DEFAULTTONEAREST), &mut info)
                     .as_bool()
                 {
                     *area = info.rcWork
@@ -1553,8 +1554,9 @@ pub fn host() -> AnyResult<()> {
                 SETTINGS_SMALLEST[1],
                 monitor.work.bottom - monitor.work.top,
             );
+            // Rounded as a drag's size is, so moving the window matches it.
             REPORTED.store(
-                (width as u32) << 16 | height as u32,
+                (width.round() as u32) << 16 | height.round() as u32,
                 std::sync::atomic::Ordering::Relaxed,
             );
             monitor.rect(width, height, 0.5)
@@ -1570,10 +1572,13 @@ pub fn host() -> AnyResult<()> {
             class.lpszClassName,
             w!("Sable Settings"),
             // A proof keeps the fixed window its pictures were taken in.
+            // The caption is never drawn. With it Windows maximizes the
+            // window to the work area, as it does any titled window, and
+            // the shell does not take it for a full-screen app.
             if proof.is_some() {
                 WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX
             } else {
-                WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME
+                WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME
             },
             rect.left,
             rect.top,
@@ -2097,6 +2102,8 @@ pub fn host() -> AnyResult<()> {
         core.remove_WebMessageReceived(token)?;
         core.remove_NavigationStarting(nav_token)?;
         drop(core);
+        // The window procedure's reference goes before the controller closes.
+        drop(VIEW.take());
         drop(ctl);
         drop(env);
         drop(window);
