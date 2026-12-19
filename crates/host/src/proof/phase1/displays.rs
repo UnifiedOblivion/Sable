@@ -404,7 +404,7 @@ pub(super) fn displays(app: &mut App) -> AnyResult<Value> {
             "network":{"name":system.link().0,"speed":system.link().1},
             "excluded_drive_untouched":safe,"listeners_released":listeners_released,
             "idle":rest,"gate":status(widgets)},
-        "menus":{"dock":rows(&menu::surface_items(saved.show_clock)),
+        "menus":{"dock":rows(&menu::surface_items(&saved)),
             "add_shortcut":rows(&menu::shortcut_items(|_| false)),
             "add_widget":rows(&menu::widget_items(|_| false)),
             "recycle_bin":rows(&menu::shortcut_menu("Recycle Bin", Some(true), true)),
@@ -512,7 +512,7 @@ pub(super) fn items_showcase(app: &mut App, out: &Path, bg: &Image) -> AnyResult
     let menus = vec![
         (
             "Right-click the Dock",
-            menu::surface_items(true),
+            menu::surface_items(&app.bar.prefs),
             None,
             (60., 96.),
         ),

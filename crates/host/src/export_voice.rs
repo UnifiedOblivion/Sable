@@ -530,7 +530,7 @@ fn customization_menus(app: &App, dir: &Path) -> AnyResult<()> {
                 366.,
                 Material::LightLiquidGlass,
                 menu::utility_items(&prefs),
-                5,
+                6,
             ),
         ] {
             let hue = prefs.accent.ramp().live;

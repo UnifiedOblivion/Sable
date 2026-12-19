@@ -30,6 +30,7 @@ pub enum Action {
     AddSpacer,
     AddDivider,
     ToggleClock,
+    SetDockWeather(bool),
     SyncTaskbar,
     ToggleTemp,
     ToggleFormat,
@@ -172,8 +173,21 @@ fn back() -> Item {
 fn remove(label: &'static str) -> Item {
     Item::new(Remove, label, Glyph::Pin, "")
 }
-/// The menu of the Dock itself: its margins, its clock, the space between
-/// its tiles.
+// Keep the action available on the background even when both instruments
+// are hidden. The target state matches the label if Settings changes mid-menu.
+fn weather_visibility(visible: bool) -> Item {
+    Item::new(
+        SetDockWeather(!visible),
+        if visible {
+            "Hide Weather"
+        } else {
+            "Show Weather"
+        },
+        Glyph::Sun,
+        "",
+    )
+}
+/// Right-click on the clock or weather.
 pub fn utility_items(p: &render::Preferences) -> Vec<Item> {
     let mut rows = Vec::new();
     if p.show_weather {
@@ -194,6 +208,7 @@ pub fn utility_items(p: &render::Preferences) -> Vec<Item> {
             "",
         ));
     }
+    rows.push(weather_visibility(p.show_weather));
     rows.push(
         Item::new(
             ToggleFormat,
@@ -238,7 +253,7 @@ pub fn utility_items(p: &render::Preferences) -> Vec<Item> {
     rows.push(Item::new(DockSettings, "Dock Settings…", Glyph::Gear, "").group());
     rows
 }
-pub fn surface_items(clock: bool) -> Vec<Item> {
+pub fn surface_items(p: &render::Preferences) -> Vec<Item> {
     vec![
         Item::new(AddApp, "Add App…", Glyph::Plus, ""),
         Item::new(Sub(Page::Shortcuts), "Add Shortcut", Glyph::FolderOpen, "").more(),
@@ -246,8 +261,9 @@ pub fn surface_items(clock: bool) -> Vec<Item> {
         Item::new(AddSpacer, "Add Spacer", Glyph::Spacer, "").group(),
         Item::new(AddDivider, "Add Divider", Glyph::Divider, ""),
         Item::new(ToggleClock, "Show Clock", Glyph::Clock, "")
-            .on(clock)
+            .on(p.show_clock)
             .group(),
+        weather_visibility(p.show_weather),
         Item::new(SyncTaskbar, "Sync Windows Taskbar", Glyph::Display, "").group(),
         Item::new(DockSettings, "Dock Settings…", Glyph::Gear, ""),
     ]
@@ -943,6 +959,13 @@ impl Menu {
                                 RefreshWeather => {
                                     c.weather(WeatherSky::PartlyCloudy, 18., y, 20., 0., 0.)
                                 }
+                                SetDockWeather(show) => {
+                                    c.weather(WeatherSky::Cloudy, 18., y, 20., 0., 0.);
+                                    if !show {
+                                        c.line(20., y + 2., 36., y + 18., 3.5, INK, 0.8);
+                                        c.line(20., y + 2., 36., y + 18., 1.5, WHITE, 1.);
+                                    }
+                                }
                                 ToggleFormat | ToggleClock => c.timepiece(18., y, 20., None),
                                 MoveClock => {
                                     c.timepiece(18., y, 20., Some(matches!(item.icon, Glyph::Left)))
@@ -1336,8 +1359,13 @@ mod tests {
     /// what they should, and every one of them ends on Add App.
     #[test]
     fn dock_menus() {
+        let mut prefs = render::Preferences {
+            show_clock: true,
+            show_weather: true,
+            ..Default::default()
+        };
         assert_eq!(
-            actions(surface_items(true)),
+            actions(surface_items(&prefs)),
             [
                 AddApp,
                 Sub(Page::Shortcuts),
@@ -1345,11 +1373,12 @@ mod tests {
                 AddSpacer,
                 AddDivider,
                 ToggleClock,
+                SetDockWeather(false),
                 SyncTaskbar,
                 DockSettings
             ]
         );
-        let labels: Vec<_> = surface_items(true)
+        let labels: Vec<_> = surface_items(&prefs)
             .iter()
             .map(|i| i.label().to_owned())
             .collect();
@@ -1362,11 +1391,14 @@ mod tests {
                 "Add Spacer",
                 "Add Divider",
                 "Show Clock",
+                "Hide Weather",
                 "Sync Windows Taskbar",
                 "Dock Settings…"
             ]
         );
-        assert!(surface_items(true)[5].checked() && !surface_items(false)[5].checked());
+        assert!(surface_items(&prefs)[5].checked());
+        prefs.show_clock = false;
+        assert!(!surface_items(&prefs)[5].checked());
         // Every stored shortcut and widget has a row, after Back.
         let shortcuts = shortcut_items(|id| id == platform_win::shortcuts::RECYCLE_BIN);
         assert_eq!(shortcuts[0].action, Back);
@@ -1419,7 +1451,7 @@ mod tests {
         assert_eq!(actions(system_menu()), [Remove, AddApp]);
         // A page takes the first one's place on the same lower edge, and
         // Back restores it.
-        let mut m = Menu::new(surface_items(true), Some(CHROME), 0);
+        let mut m = Menu::new(surface_items(&prefs), Some(CHROME), 0);
         m.y = 100.;
         let (bottom, tall) = (m.y + m.height(), m.height());
         m.page(widget_items(|_| false));

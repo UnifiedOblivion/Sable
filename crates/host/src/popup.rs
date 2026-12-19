@@ -38,6 +38,62 @@ fn customize_quick_strip_preserves_other_placements() {
         assert_eq!((old.search, old.drawer), (row.search, row.drawer))
     }
 }
+#[test]
+fn dock_weather_can_be_restored_without_the_clock() -> Result<()> {
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? }
+    let _com = Com;
+    let mut app = App::new(false)?;
+    let choose = |app: &mut App, x: f32, show: bool| -> Result<()> {
+        app.dock_mut().pointer(x, dock::FLOOR - 12.);
+        assert!(app.dock().index().is_none());
+        app.prepare_surface_popup(x)?;
+        let popup = app.popup.as_mut().unwrap();
+        popup.selected = popup
+            .rows
+            .iter()
+            .position(|r| r.action == Action::SetDockWeather(show))
+            .expect("weather visibility on the Dock menu");
+        let label = if show { "Show Weather" } else { "Hide Weather" };
+        assert_eq!(popup.rows[popup.selected].label(), label);
+        app.popup_action()?;
+        assert!(app.popup.is_none());
+        assert_eq!(app.bar.prefs.show_weather, show);
+        app.dock_mut().update(1., true);
+        Ok(())
+    };
+    for (clock, notch) in [(false, false), (false, true), (true, false), (true, true)] {
+        app.patch_settings(serde_json::json!({
+            "show_clock": clock, "show_weather": true, "notch_sky": notch, "notch_temp": false,
+            "weather_location": "Berlin", "temperature_unit": "Celsius"
+        }))?;
+        app.dock_mut().update(1., true);
+        let weather = app.dock().utility_anchor(dock::Utility::Weather);
+        assert_eq!(app.dock().utility_at(weather), Some(dock::Utility::Weather));
+        choose(&mut app, weather, false)?;
+        assert_eq!(app.dock().utility_width() > 0., clock);
+        assert_eq!(app.weather.reading.is_some(), notch);
+        // With no instruments left, the Dock's outer margin still answers.
+        let restore = if clock {
+            app.dock().utility_anchor(dock::Utility::Clock)
+        } else {
+            app.dock().layout().left + 4.
+        };
+        choose(&mut app, restore, true)?;
+        let weather = app.dock().utility_anchor(dock::Utility::Weather);
+        assert_eq!(app.dock().utility_at(weather), Some(dock::Utility::Weather));
+        assert_eq!(app.bar.prefs.show_clock, clock);
+        assert_eq!(app.bar.prefs.notch_sky, notch);
+        assert_eq!(app.bar.prefs.weather_location, "Berlin");
+        assert_eq!(app.bar.prefs.temperature_unit, TemperatureUnit::Celsius);
+    }
+    Ok(())
+}
 impl App {
     pub fn shortcut_menu(&mut self, slot: usize) -> Result<()> {
         if !self.bar.writable {
@@ -230,7 +286,7 @@ impl App {
         let rows = if self.dock().utility_at(x).is_some() {
             menu::utility_items(&self.bar.prefs)
         } else {
-            menu::surface_items(self.bar.prefs.show_clock)
+            menu::surface_items(&self.bar.prefs)
         };
         let slot = self.dock().insertion(x);
         self.open_menu(rows, CHROME, 0, x, slot);
@@ -496,6 +552,9 @@ impl App {
             Action::RefreshWeather => {
                 self.refresh_weather(true);
                 Ok(())
+            }
+            Action::SetDockWeather(show) => {
+                self.patch_settings(serde_json::json!({"show_weather": show}))
             }
             Action::ToggleClock
             | Action::ToggleTemp
