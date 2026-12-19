@@ -348,8 +348,11 @@ pub fn volume_menu(muted: bool) -> Vec<Item> {
         add_app(),
     ]
 }
-pub fn hub_shortcut_items(slots: [HubAction; 4], at: usize) -> Vec<Item> {
+/// The menu of one favourite in the Hub: the tools it can become, a way
+/// to take it out, and the way to the rest of the choices.
+pub fn hub_shortcut_items(slots: &[HubItem], at: usize) -> Vec<Item> {
     let mut rows = Vec::new();
+    let slots: Vec<Option<HubAction>> = slots.iter().map(HubItem::action).collect();
     for &action in HubAction::ALL {
         let glyph = match action {
             HubAction::Search => Glyph::Search,
@@ -362,34 +365,49 @@ pub fn hub_shortcut_items(slots: [HubAction; 4], at: usize) -> Vec<Item> {
             HubAction::Tray => Glyph::Grid,
             HubAction::Agents => Glyph::Terminal,
         };
-        let active = slots.get(at) == Some(&action);
-        let label = if !active && slots.contains(&action) {
+        let active = slots.get(at) == Some(&Some(action));
+        let label = if !active && slots.contains(&Some(action)) {
             format!("Swap with {}", action.label())
         } else {
             action.label().into()
         };
         rows.push(Item::new(SetShortcut(action), label, glyph, "").on(active));
     }
-    rows.push(Item::new(Settings, "Notch settings…", Glyph::Sliders, "").group());
+    // The last favourite stays: the Hub is never empty.
+    if slots.len() > 1 {
+        rows.push(remove("Remove from Hub").group());
+        rows.push(Item::new(
+            Settings,
+            "Apps, controls and timers…",
+            Glyph::Sliders,
+            "",
+        ));
+    } else {
+        rows.push(Item::new(Settings, "Apps, controls and timers…", Glyph::Sliders, "").group());
+    }
     rows
+}
+/// The mark a quick control is shown with, in a menu and in the Hub.
+pub fn control_glyph(id: ControlId) -> Glyph {
+    use ControlId::*;
+    match id {
+        Volume | OutputDevice => Glyph::Volume,
+        MicMute => Glyph::Mic,
+        Brightness => Glyph::Sun,
+        DarkMode => Glyph::Moon,
+        Ethernet => Glyph::Network,
+        Media => Glyph::Play,
+        WiFi => Glyph::Wifi,
+        Bluetooth => Glyph::Bluetooth,
+        Lock => Glyph::Shield,
+        DisplayOff => Glyph::Display,
+    }
 }
 pub fn strip_items(choices: &[ControlId], shown: &[ControlId]) -> Vec<Item> {
     let mut rows: Vec<_> = choices
         .iter()
         .map(|&id| {
-            use ControlId::*;
-            let glyph = match id {
-                Volume | OutputDevice => Glyph::Volume,
-                MicMute => Glyph::Mic,
-                Brightness => Glyph::Sun,
-                DarkMode => Glyph::Moon,
-                Ethernet => Glyph::Network,
-                Media => Glyph::Play,
-                WiFi => Glyph::Wifi,
-                Bluetooth => Glyph::Bluetooth,
-                Lock => Glyph::Shield,
-                DisplayOff => Glyph::Display,
-            };
+            let glyph = control_glyph(id);
             let active = shown.contains(&id);
             let verb = if active {
                 "Hide"
@@ -1329,7 +1347,16 @@ mod tests {
     }
     #[test]
     fn shortcut_menu_distinguishes_new_actions_and_swaps() {
-        let rows = hub_shortcut_items(HubAction::DEFAULTS, 1);
+        let mut slots: Vec<HubItem> = HubAction::DEFAULTS.map(HubItem::Action).into();
+        // A favourite that is no tool can become one, and none is checked.
+        slots.push(HubItem::Timer(15));
+        let timer = hub_shortcut_items(&slots, 4);
+        assert!(timer.iter().all(|i| !i.checked()));
+        assert!(timer.iter().any(|i| i.action == Remove));
+        assert!(hub_shortcut_items(&slots[..1], 0)
+            .iter()
+            .all(|i| i.action != Remove));
+        let rows = hub_shortcut_items(&slots, 1);
         assert_eq!(
             rows.iter().find(|i| i.checked()).unwrap().action,
             SetShortcut(HubAction::Dictate)

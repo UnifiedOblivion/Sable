@@ -264,12 +264,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         WM_ERASEBKGND => return LRESULT(1),
         m if m == taskbar_created() && m != 0 => {
-            let _ = PostThreadMessageW(
-                GetCurrentThreadId(),
-                TASKBAR_CREATED,
-                WPARAM(0),
-                LPARAM(0),
-            );
+            let _ = PostThreadMessageW(GetCurrentThreadId(), TASKBAR_CREATED, WPARAM(0), LPARAM(0));
         }
         _ => {}
     }

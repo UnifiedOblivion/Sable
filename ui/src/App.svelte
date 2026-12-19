@@ -12,8 +12,8 @@
   import Segmented from './Segmented.svelte'
   import Icon from './Icon.svelte'
   import SettingIcon from './SettingIcon.svelte'
-  import HubIcon from './HubIcon.svelte'
-  import { HUB_TOOLS, HUB_DEFAULTS, SEARCH_GROUPS, type HubAction } from './shell'
+  import { HUB_TOOLS, HUB_DEFAULTS, HUB_MOST, HUB_TIMERS, SEARCH_GROUPS, hubKey, hubName as nameHub, type HubAction, type HubItem } from './shell'
+  import HubFavourite from './HubFavourite.svelte'
   import Preview from './Preview.svelte'
   import Sheet from './Sheet.svelte'
   import Stage from './Stage.svelte'
@@ -189,7 +189,8 @@
     [2, 'hover_open_delay', 'Hover open delay', 'instant natural deliberate'],
     [2, 'notch_scale', 'Notch scale', 'size compact balanced expansive'],
     [2, 'default_expanded_tab', 'Open Notch to', 'default expanded tab controls shelf agents remember last hub media player tray background apps hidden icons power menu'],
-    [2, 'hub_shortcuts', 'Hub shortcuts', 'nook notch widgets customize rearrange search capture dictate circle copy text tray agents ask'],
+    [2, 'hub_shortcuts', 'Hub favourites', 'nook notch widgets customize rearrange shortcuts favorites apps controls timers most used menu search capture dictate circle copy text tray agents ask'],
+    [2, 'hub_player_beside', 'Player with favourites', 'hub music video player playback notch automatic beside shortcuts now playing'],
     [2, 'hub_prefer_shortcuts', 'Keep shortcuts in front', 'hub music video player playback notch'],
     [0, 'material', 'Material', 'pitch pure obsidian graphite liquid glass light dark surface theme'],
     [0, 'glass', 'Glass finish', 'transparency frost edge highlight intensity blur border sheen rim sliders'],
@@ -521,7 +522,7 @@
     if (patch.dock_widget_style || patch.show_clock!==undefined || patch.show_weather!==undefined) { surface = 'dock'; scene = 'Rest' }
     if (patch.dock_widget_hover && prefs) { surface='dock'; scene=prefs.show_clock?'Clock':prefs.show_weather?'Weather':'Rest' }
     if (patch.default_expanded_tab) { surface = 'notch'; scene = 'Expanded' }
-    if (patch.hub_shortcuts || patch.hub_prefer_shortcuts !== undefined) { surface = 'notch'; scene = patch.hub_shortcuts ? 'Hub' : 'Expanded' }
+    if (patch.hub_items || patch.hub_prefer_shortcuts !== undefined || patch.hub_player_beside !== undefined) { surface = 'notch'; scene = patch.hub_items ? 'Hub' : 'Expanded' }
     if (patch.notch_width || patch.notch_visibility || patch.now_playing_side_ears !== undefined || patch.notch_trigger || patch.hover_open_delay) { surface = 'notch'; scene = 'Rest' }
     if (patch.measurement_system) {
       const us = patch.measurement_system === 'Us'
@@ -543,13 +544,24 @@
     for (const key of Object.keys(patch)) touched.set(key, Date.now())
     send('patch', { patch })
   }
-  function chooseHubShortcut(index: number, action: HubAction) {
+  const hubName = (item: HubItem) => nameHub(item, snapshot)
+  const hubKind = (item: HubItem) => 'Pin' in item ? 'Dock item' : 'Control' in item ? 'Control' : 'Timer' in item ? 'Timer' : ''
+  const hubHas = (item: HubItem) => !!prefs?.hub_items.some(i => hubKey(i) === hubKey(item))
+  const hubDefault = $derived(!!prefs && prefs.hub_items.length === HUB_DEFAULTS.length && prefs.hub_items.every((v, i) => 'Action' in v && v.Action === HUB_DEFAULTS[i]))
+  const hubFull = $derived(!!prefs && prefs.hub_items.length >= HUB_MOST)
+  const hubLast = $derived(!!prefs && prefs.hub_items.length < 2)
+  /** Add a favourite to the end, or take it out. The Hub keeps at least one and at most eight. */
+  function toggleHub(item: HubItem) {
     if (!prefs) return
-    const next = [...prefs.hub_shortcuts]
-    const other = next.indexOf(action)
-    if (other >= 0) next[other] = next[index]
-    next[index] = action
-    change({hub_shortcuts: next})
+    const key = hubKey(item), has = hubHas(item)
+    if (has ? prefs.hub_items.length < 2 : prefs.hub_items.length >= HUB_MOST) return
+    change({hub_items: has ? prefs.hub_items.filter(i => hubKey(i) !== key) : [...prefs.hub_items, item]})
+  }
+  function moveHub(from: number, to: number) {
+    if (!prefs) return
+    const next = [...prefs.hub_items]
+    next.splice(to, 0, ...next.splice(from, 1))
+    change({hub_items: next})
   }
   function setCharacter(name: string) {
     if (name in GLASS_CHARACTERS) change({ ...GLASS_CHARACTERS[name as keyof typeof GLASS_CHARACTERS] })
@@ -808,14 +820,15 @@
           await tick()
         }
         if (data.section === 'hub_shortcuts') {
-          const first = main?.querySelector<HTMLSelectElement>('.hub-picks select')
-          if (!first || !prefs) throw new Error('Missing Hub shortcuts')
-          for (const [action, second] of [['Dictate','Search'], ['Search','Dictate']]) {
-            first.value = action
-            first.dispatchEvent(new Event('change',{bubbles:true}))
-            await tick()
-            if (prefs.hub_shortcuts[0]!==action || prefs.hub_shortcuts[1]!==second) throw new Error('Hub swap failed')
-          }
+          const down = main?.querySelector<HTMLButtonElement>('.hub-list .pin button[aria-label$=" down"]')
+          if (!down || !prefs) throw new Error('Missing Hub favourites')
+          const [first, second] = prefs.hub_items.map(hubKey)
+          down.click()
+          await tick()
+          if (hubKey(prefs.hub_items[0])!==second || hubKey(prefs.hub_items[1])!==first) throw new Error('Hub move failed')
+          main?.querySelector<HTMLButtonElement>('.hub-list .pin:nth-child(2) button[aria-label$=" up"]')?.click()
+          await tick()
+          if (hubKey(prefs.hub_items[0])!==first) throw new Error('Hub move back failed')
         }
         if(data.section==='dock_motion' && prefs && snapshot){
           scene='Hover'
@@ -1551,22 +1564,40 @@
               {/each}
             </select>
           </div>
-          <div class="row hub-editor" id="s-hub_shortcuts" class:found={found==='hub_shortcuts'}>
-            <div class="hub-heading">
-              <div>Hub shortcuts<small>Right-click a shortcut in the Notch to change it. Choosing one already in use swaps their positions.</small></div>
-              <button class="add" disabled={prefs.hub_shortcuts.every((v,i)=>v===HUB_DEFAULTS[i])} onclick={()=>change({hub_shortcuts:[...HUB_DEFAULTS]})}>Reset</button>
-            </div>
-            <div class="hub-picks">
-              {#each prefs.hub_shortcuts as action,i}
-                <div><HubIcon {action} {icons} size={28}/>
-                  <select value={action} aria-label={'Hub shortcut '+(i+1)} onchange={e=>chooseHubShortcut(i,e.currentTarget.value as HubAction)}>
-                    {#each Object.entries(HUB_TOOLS) as [id,[label]]}<option value={id}>{label}</option>{/each}
-                  </select>
-                </div>
-              {/each}
-            </div>
+          <div class="row" id="s-hub_shortcuts" class:found={found==='hub_shortcuts'}>
+            <div>Hub favourites<span class="tool-count">{prefs.hub_items.length} of {HUB_MOST}</span><small>The tools, Dock items, controls and timers you use most, one click away. Up to five stand in one row; more make two. Right-click one in the Notch to swap or remove it.</small></div>
+            <button class="add" disabled={hubDefault} onclick={()=>change({hub_items:HUB_DEFAULTS.map(Action=>({Action}))})}>Reset</button>
           </div>
-          {@render toggle('Keep shortcuts in front','hub_prefer_shortcuts','While media is available, choose Player in the Hub to see playback controls.')}
+          <div class="hub-list">
+            {#each prefs.hub_items as item, i (hubKey(item))}
+              {@const name = hubName(item)}
+              {@const kind = hubKind(item)}
+              <div class="row pin"><HubFavourite {item} {icons} size={28} label={name}/><span>{name}{#if kind}<small class="kind">{kind}</small>{/if}</span>
+                {#each [-1, 1] as d}
+                  <button aria-label={'Move ' + name + (d < 0 ? ' up' : ' down')} disabled={i + d < 0 || i + d >= prefs.hub_items.length} onclick={() => moveHub(i, i + d)}><Icon name={d < 0 ? 'up' : 'down'}/></button>
+                {/each}
+                <button aria-label={'Remove ' + name + ' from the Hub'} title="Remove" disabled={hubLast} onclick={() => toggleHub(item)}><Icon name="close" size={15}/></button>
+              </div>
+            {/each}
+          </div>
+          {#snippet hubChips(label: string, items: HubItem[])}
+            {#if items.length}
+              <div class="row adds"><div>{label}</div>
+                <div class="chips">
+                  {#each items as item (hubKey(item))}
+                    {@const on = hubHas(item)}
+                    <button aria-pressed={on} disabled={on ? hubLast : hubFull} onclick={() => toggleHub(item)}><Icon name={on ? 'check' : 'plus'} size={13}/>{hubName(item)}</button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          {/snippet}
+          {@render hubChips('Tools', (Object.keys(HUB_TOOLS) as HubAction[]).map(Action => ({Action})))}
+          {@render hubChips('Dock items', tiles(pinned).map(p => ({Pin: p.id})))}
+          {@render hubChips('Controls', snapshot.controls.map(c => ({Control: c.id})))}
+          {@render hubChips('Timers', HUB_TIMERS.map(Timer => ({Timer})))}
+          {@render toggle('Player with favourites','hub_player_beside','While something plays, playback controls sit above one row of favourites. Turn off to have the two take turns.')}
+          {@render toggle('Keep shortcuts in front','hub_prefer_shortcuts','While media is available, choose Player in the Hub to see playback controls.',prefs.hub_player_beside)}
         </section>
         <h2>Notch resting style</h2>
         {@render choices('notch_style', [['HardwareNotch', 'Hardware notch', 'Hangs from the screen edge.'], ['FloatingPill', 'Floating pill', 'Sits just below the edge.'], ['MinimalHairline', 'Minimal hairline', 'A thin line until you reach for it.']])}

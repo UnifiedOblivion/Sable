@@ -9,7 +9,7 @@
   import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
-  import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, whisperAvailable, type Snapshot } from './shell'
+  import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, whisperAvailable, hubName, type Snapshot } from './shell'
 
   let { overview=false, tone=0, trying=false, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, onscene, onvoice }: {
     overview?:boolean; tone?:number; trying?:boolean; connectorPage?: boolean
@@ -89,7 +89,7 @@
     <div class="slot top" class:away={!scale.notch} style:--k={scale.notch || .62} style:--w="{NW}px">
       <NotchPreview {mood} {prefs} {icons} {time} {shortDate} weather={snapshot.weather} entries={snapshot.notebook} player={snapshot.player} visible={!closed && scale.notch > 0} style={prefs.notch_style} visual={prefs.voice_visual} animate={prefs.animate_avatar && !calm && !closed && scale.notch > 0} peek={prefs.notch_peek}
         onchange={onvoice} fallback={prefs.local_stt_engine === 'Whisper' && !whisperAvailable(snapshot.voice, prefs.local_whisper_model)}
-        look={skin.notch} hover={scene === 'Hover'} {calm} quick={placed('notch')}/>
+        look={skin.notch} hover={scene === 'Hover'} {calm} quick={placed('notch')} hub={prefs.hub_items.map(item => ({item, label: hubName(item, snapshot)}))}/>
     </div>
     <div class="slot mid" class:away={!scale.search} style:--k={scale.search || .5} style:--w="{SW}px" style:--h="{SH}px">
       <SearchPreview {prefs} look={skin.search} {pins} {icons} {scene} quick={placed('search')} pane={surface === 'search' && (prefs.preview_pane || scene === 'Searching' || scene === 'Files')}/>

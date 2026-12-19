@@ -338,12 +338,43 @@ fn strip_height(lines: usize) -> f32 {
 const GAP: f32 = 6.;
 /// Tiles the Controls drawer has room for.
 pub const DRAWER: usize = 6;
+/// One favourite as the Hub draws it. The host says what it stands for.
+#[derive(Clone)]
+pub struct HubTile {
+    pub label: String,
+    pub icon: HubIcon,
+    /// A switch's state, where the favourite is one: lit while on.
+    pub on: Option<bool>,
+}
+#[derive(Clone)]
+pub enum HubIcon {
+    /// One of Sable's own tools, drawn with its own mark.
+    Tool(HubAction),
+    /// An app's or a folder's own icon.
+    Image(std::sync::Arc<Image>),
+    Glyph(Glyph),
+}
+impl HubTile {
+    pub fn tool(action: HubAction) -> Self {
+        Self {
+            label: action.label().into(),
+            icon: HubIcon::Tool(action),
+            on: None,
+        }
+    }
+}
+/// The most favourites the Hub shows: two rows of four.
+pub const FAVOURITES: usize = 8;
 pub struct Island {
     pub agents: Agents,
     pub hover: Hover<Control>,
     pub pressed: Option<Control>,
     pub player: Player,
-    pub hub_shortcuts: [HubAction; 4],
+    /// The Hub's favourites, in order.
+    pub hub: Vec<HubTile>,
+    /// While something plays, a compact player sits with the favourites.
+    /// Off, the player and the favourites take turns as before.
+    pub beside: bool,
     pub prefer_shortcuts: bool,
     pub alternate_hub: bool,
     pub state: State,
@@ -492,7 +523,8 @@ impl Default for Island {
             hover: Hover::default(),
             pressed: None,
             player: Player::default(),
-            hub_shortcuts: HubAction::DEFAULTS,
+            hub: HubAction::DEFAULTS.map(HubTile::tool).into(),
+            beside: false,
             prefer_shortcuts: false,
             alternate_hub: false,
             state: State::Rest,
@@ -602,15 +634,65 @@ impl Default for Island {
 }
 impl Island {
     pub fn shortcuts_visible(&self) -> bool {
-        self.player.title.is_empty() || (self.prefer_shortcuts != self.alternate_hub)
+        self.player.title.is_empty()
+            || if self.beside {
+                !self.alternate_hub
+            } else {
+                self.prefer_shortcuts != self.alternate_hub
+            }
+    }
+    /// The compact player above the favourites: something plays, the two
+    /// share the Hub, and the full player has not been asked for.
+    pub fn strip_visible(&self) -> bool {
+        self.beside && !self.player.title.is_empty() && !self.alternate_hub
+    }
+    /// A Player tile stands with the favourites where the two take turns.
+    fn player_tile(&self) -> bool {
+        !self.beside && !self.player.title.is_empty()
+    }
+    fn favourites(&self) -> usize {
+        self.hub.len().min(FAVOURITES)
+    }
+    fn tile_count(&self) -> usize {
+        self.favourites() + usize::from(self.player_tile())
+    }
+    /// Up to five tiles stand tall in one row. More make two rows of small
+    /// tiles, and under the compact player there is one row of small ones.
+    fn small_tiles(&self) -> bool {
+        self.strip_visible() || self.tile_count() > 5
     }
     fn shortcut_bounds(&self, slot: usize) -> (f32, f32, f32, f32) {
-        let step = if self.player.title.is_empty() {
-            104.
+        let count = self.tile_count().max(1);
+        let centred = |step: f32, n: usize| 44. + ((416. - step * n as f32) / 2.).floor();
+        if self.strip_visible() {
+            let step = (416. / count as f32).floor().min(104.);
+            return (
+                centred(step, count) + slot as f32 * step,
+                102.,
+                step - 4.,
+                48.,
+            );
+        }
+        if count > 5 {
+            let columns = count.div_ceil(2);
+            let step = (416. / columns as f32).floor();
+            let (row, column) = (slot / columns, slot % columns);
+            // A shorter second row sits centred under the first.
+            let here = if row == 0 { columns } else { count - columns };
+            return (
+                centred(step, here) + column as f32 * step,
+                54. + 49. * row as f32,
+                step - 4.,
+                46.,
+            );
+        }
+        let step = (416. / count as f32).floor().min(104.);
+        let left = if count >= 4 {
+            44.
         } else {
-            83.
+            centred(step, count)
         };
-        (44. + slot as f32 * step, 55., step - 4., 95.)
+        (left + slot as f32 * step, 55., step - 4., 95.)
     }
     pub fn set_player(&mut self, player: Player) {
         if self.player.title.is_empty() || player.title.is_empty() {
@@ -793,10 +875,27 @@ impl Island {
                 }
                 if self.tab == 0 {
                     if self.shortcuts_visible() {
-                        for i in 0..4 + usize::from(!self.player.title.is_empty()) {
+                        if self.strip_visible() {
+                            for i in 0..3 {
+                                let (x, y, w, h) = Self::strip_button(i);
+                                if self.player.buttons[i] && inside(x, y, w, h) {
+                                    return Some(Media(i));
+                                }
+                            }
+                            let (x, y, w, h) = Self::strip_button(3);
+                            if inside(x, y, w, h) {
+                                return Some(SwitchHub);
+                            }
+                        }
+                        let favourites = self.favourites();
+                        for i in 0..self.tile_count() {
                             let (x, y, w, h) = self.shortcut_bounds(i);
                             if inside(x, y, w, h) {
-                                return Some(if i == 4 { SwitchHub } else { HubShortcut(i) });
+                                return Some(if i == favourites {
+                                    SwitchHub
+                                } else {
+                                    HubShortcut(i)
+                                });
                             }
                         }
                     } else {
@@ -1307,7 +1406,7 @@ impl Island {
         if self.state == State::Expanded
             && self.tab == 0
             && self.playing
-            && !self.shortcuts_visible()
+            && (!self.shortcuts_visible() || self.strip_visible())
         {
             if self.pressed != Some(Control::Scrub) {
                 self.progress = self.player.progress();
@@ -3218,41 +3317,135 @@ impl Island {
             })
         }
     }
-    fn shortcuts(&self, c: &Canvas) {
+    /// A favourite's picture, `size` wide with its corner at `l`, `top`.
+    fn hub_icon(&self, c: &Canvas, tile: &HubTile, l: f32, top: f32, size: f32) {
         use HubAction::*;
-        for (i, &action) in self.hub_shortcuts.iter().enumerate() {
-            let bounds @ (x, y, w, _) = self.shortcut_bounds(i);
-            let k = Control::HubShortcut(i);
-            self.button(c, k, bounds, c.pill(38.), || {
-                let mid = x + w * 0.5;
-                let l = mid - 22.;
-                let top = y + 11.;
-                match action {
-                    Search => c.suite(2, l, top, 44.),
-                    Dictate => c.suite(0, l, top, 44.),
-                    Capture => c.suite(1, l, top, 44.),
-                    Settings => c.suite(3, l, top, 44.),
-                    Ask => c.mark(Mark::Ask(0.72), l, top, 44.),
-                    other => {
-                        let glyph = match other {
-                            ReadText => Glyph::Copy,
-                            Agents => Glyph::Terminal,
-                            Tray => Glyph::Grid,
-                            _ => Glyph::Lasso,
-                        };
-                        c.well(l, top, 44., 44., 11.);
-                        c.glyph(glyph, l + 10., top + 10., 24., LIGHT);
-                    }
-                }
-                c.text_center(action.label(), x, y + 73., w, 12.5, 1, WHITE);
+        // A glyph sits on a well. A switch that is on lights its well.
+        let plate = |glyph: Glyph| {
+            let lit = tile.on == Some(true);
+            c.well(l, top, size, size, size * 0.25);
+            if lit {
+                c.fill(l, top, size, size, size * 0.25, self.hue, 0.3)
+            }
+            let (inset, mark) = (size * 10. / 44., size * 24. / 44.);
+            c.glyph(
+                glyph,
+                l + inset,
+                top + inset,
+                mark,
+                if lit { WHITE } else { LIGHT },
+            )
+        };
+        match &tile.icon {
+            HubIcon::Tool(Search) => c.suite(2, l, top, size),
+            HubIcon::Tool(Dictate) => c.suite(0, l, top, size),
+            HubIcon::Tool(Capture) => c.suite(1, l, top, size),
+            HubIcon::Tool(Settings) => c.suite(3, l, top, size),
+            HubIcon::Tool(Ask) => c.mark(Mark::Ask(0.72), l, top, size),
+            HubIcon::Tool(other) => plate(match other {
+                ReadText => Glyph::Copy,
+                Agents => Glyph::Terminal,
+                Tray => Glyph::Grid,
+                _ => Glyph::Lasso,
+            }),
+            HubIcon::Image(img) => c.image(img, l, top, size, size),
+            HubIcon::Glyph(glyph) => plate(*glyph),
+        }
+    }
+    /// Where the compact player's buttons are: previous, play or pause,
+    /// next, and the one that opens the full player.
+    fn strip_button(i: usize) -> (f32, f32, f32, f32) {
+        if i == 3 {
+            (420., 59., 32., 32.)
+        } else {
+            (296. + 38. * i as f32, 59., 32., 32.)
+        }
+    }
+    /// The compact player: what plays, how far along it is, and its keys.
+    fn player_strip(&self, c: &Canvas) {
+        let player = &self.player;
+        c.fill(44., 53., 412., 44., 12., WHITE, 0.045);
+        self.artwork(c, 49., 57., 36.);
+        c.text(&player.title, 95., 68., 190., 13., 1, WHITE);
+        c.text(&player.artist, 95., 83., 190., 11., 0, DIM);
+        if player.duration > 0. {
+            c.fill(95., 92., 190., 2., 1., WHITE, 0.13);
+            c.linear(
+                95.,
+                92.,
+                (190. * self.progress.clamp(0., 1.)).max(2.),
+                2.,
+                1.,
+                true,
+                &[(0., self.hue, 1.), (1., WHITE, 1.)],
+            );
+        }
+        for (i, (glyph, inset, size)) in [
+            (Glyph::Prev, 7., 18.),
+            (
+                if self.playing {
+                    Glyph::Pause
+                } else {
+                    Glyph::Play
+                },
+                5.,
+                22.,
+            ),
+            (Glyph::Next, 7., 18.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !player.buttons[i] {
+                continue;
+            }
+            let bounds @ (x, y, _, _) = Self::strip_button(i);
+            self.button(c, Control::Media(i), bounds, 8., || {
+                c.glyph(glyph, x + inset, y + inset, size, WHITE)
             })
         }
-        if !self.player.title.is_empty() {
-            let bounds @ (x, y, w, _) = self.shortcut_bounds(4);
-            self.button(c, Control::SwitchHub, bounds, c.pill(38.), || {
-                self.artwork(c, x + w / 2. - 21., y + 12., 42.);
-                c.text_center("Player", x, y + 73., w, 12.5, 1, WHITE);
-            });
+        let bounds @ (x, y, _, _) = Self::strip_button(3);
+        self.button(c, Control::SwitchHub, bounds, c.pill(32.), || {
+            c.glyph(Glyph::External, x + 8., y + 8., 16., LIGHT)
+        })
+    }
+    fn shortcuts(&self, c: &Canvas) {
+        if self.strip_visible() {
+            self.player_strip(c)
+        }
+        let small = self.small_tiles();
+        let favourites = self.favourites();
+        for (i, tile) in self.hub.iter().take(favourites).enumerate() {
+            let bounds @ (x, y, w, _) = self.shortcut_bounds(i);
+            let k = Control::HubShortcut(i);
+            self.button(c, k, bounds, if small { 12. } else { c.pill(38.) }, || {
+                let mid = x + w * 0.5;
+                if small {
+                    self.hub_icon(c, tile, mid - 13., y + 4., 26.);
+                    c.text_center(&tile.label, x + 1., y + 39., w - 2., 10.5, 1, WHITE)
+                } else {
+                    self.hub_icon(c, tile, mid - 22., y + 11., 44.);
+                    c.text_center(&tile.label, x, y + 73., w, 12.5, 1, WHITE)
+                }
+            })
+        }
+        if self.player_tile() {
+            let bounds @ (x, y, w, _) = self.shortcut_bounds(favourites);
+            self.button(
+                c,
+                Control::SwitchHub,
+                bounds,
+                if small { 12. } else { c.pill(38.) },
+                || {
+                    if small {
+                        self.artwork(c, x + w / 2. - 13., y + 4., 26.);
+                        c.text_center("Player", x + 1., y + 39., w - 2., 10.5, 1, WHITE)
+                    } else {
+                        self.artwork(c, x + w / 2. - 21., y + 12., 42.);
+                        c.text_center("Player", x, y + 73., w, 12.5, 1, WHITE)
+                    }
+                },
+            );
         }
     }
     fn body(&self, c: &Canvas, tab: usize) {
@@ -3475,6 +3668,71 @@ fn sample_player() -> Player {
         buttons: [true; 3],
         ..Default::default()
     }
+}
+#[test]
+fn favourites_stand_in_one_row_two_rows_or_under_the_player() {
+    let mut i = Island {
+        state: State::Expanded,
+        ..Default::default()
+    };
+    i.update(1., true);
+    // Four tall tiles stand where they always did.
+    assert_eq!(i.shortcut_bounds(0), (44., 55., 100., 95.));
+    // Three are centred, never stretched.
+    i.hub.truncate(3);
+    assert_eq!(i.shortcut_bounds(0).0, 96.);
+    // Eight make two rows of four small ones.
+    i.hub = HubAction::ALL
+        .iter()
+        .take(FAVOURITES)
+        .map(|a| HubTile::tool(*a))
+        .collect();
+    assert_eq!(i.shortcut_bounds(0), (44., 54., 100., 46.));
+    assert_eq!(i.shortcut_bounds(4), (44., 103., 100., 46.));
+    assert_eq!(i.control(60., 70.), Some(Control::HubShortcut(0)));
+    assert_eq!(i.control(60., 120.), Some(Control::HubShortcut(4)));
+    assert_eq!(i.control(440., 120.), Some(Control::HubShortcut(7)));
+    // A ninth is never shown, however many the host hands over.
+    i.hub.push(HubTile::tool(HubAction::Agents));
+    assert_eq!(i.tile_count(), FAVOURITES);
+    i.hub.pop();
+    // Where the two take turns, the Player tile joins them as a ninth and
+    // every tile stays inside the body, above the quick controls.
+    i.prefer_shortcuts = true;
+    i.set_player(sample_player());
+    assert_eq!(i.tile_count(), FAVOURITES + 1);
+    for slot in 0..i.tile_count() {
+        let (x, y, w, h) = i.shortcut_bounds(slot);
+        assert!(
+            x >= 44. && x + w <= 460. && y >= 52. && y + h <= 152.,
+            "{slot}"
+        );
+    }
+    assert_eq!(i.control(370., 125.), Some(Control::SwitchHub));
+    assert_eq!(i.control(100., 125.), Some(Control::HubShortcut(5)));
+    // Beside the favourites, the player is a strip with its own keys and
+    // the favourites one row under it.
+    i.beside = true;
+    assert!(i.strip_visible() && i.shortcuts_visible());
+    assert_eq!(i.control(350., 75.), Some(Control::Media(1)));
+    assert_eq!(i.control(436., 75.), Some(Control::SwitchHub));
+    assert_eq!(i.control(60., 125.), Some(Control::HubShortcut(0)));
+    assert_eq!(i.control(440., 125.), Some(Control::HubShortcut(7)));
+    for slot in 0..i.tile_count() {
+        let (x, y, w, h) = i.shortcut_bounds(slot);
+        assert!(
+            x >= 44. && x + w <= 460. && y >= 100. && y + h <= 152.,
+            "{slot}"
+        );
+    }
+    // Its last key opens the full player, whose own key comes back.
+    i.alternate_hub = true;
+    assert!(!i.strip_visible() && !i.shortcuts_visible());
+    assert_eq!(i.control(438., 70.), Some(Control::SwitchHub));
+    assert_eq!(i.control(262., 130.), Some(Control::Media(0)));
+    // Nothing playing: the favourites alone, whatever was showing.
+    i.set_player(Player::default());
+    assert!(i.shortcuts_visible() && !i.strip_visible() && !i.alternate_hub);
 }
 #[test]
 fn strip_actions_follow_recording_and_completed_answer() {

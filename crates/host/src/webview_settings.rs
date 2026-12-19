@@ -294,6 +294,11 @@ fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
         v[key] = value.clone();
     }
     let mut p: Preferences = serde_json::from_value(v).ok()?;
+    // The four shortcuts alone, as an older caller sends them: they are
+    // the favourites from here on.
+    if patch.get("hub_shortcuts").is_some() && patch.get("hub_items").is_none() {
+        p.hub_items = p.hub_shortcuts.map(HubItem::Action).into()
+    }
     if check_hotkeys {
         p.hotkeys = p.hotkeys.validate().ok()?;
     }
@@ -2237,6 +2242,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.hub_shortcuts, slots);
+        // The four alone are the favourites, and favourites set the four.
+        assert_eq!(p.hub_items, slots.map(HubItem::Action));
+        let q = patched(
+            &p,
+            json!({"hub_items":[{"Timer":25},{"Action":"Ask"},{"Control":"Lock"}],"hub_player_beside":false}),
+        )
+        .unwrap();
+        assert_eq!(q.hub_items.len(), 3);
+        assert_eq!(q.hub_shortcuts[0], Ask);
+        assert!(!q.hub_player_beside);
+        assert!(patched(&p, json!({"hub_items":[{"Launch":"x"}]})).is_none());
         assert!(p.hub_prefer_shortcuts && !p.search_filters && !p.dock_details);
         assert_eq!(p.search_category, SearchCategory::Shelf);
         assert_eq!(p.dock_widget_style, DockWidgetStyle::Compact);

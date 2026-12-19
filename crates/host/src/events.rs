@@ -172,6 +172,8 @@ impl App {
         self.bar.queue_icons();
         self.sync_items();
         self.sync_icons(false);
+        // A Dock item among the Hub's favourites may have come or gone.
+        self.sync_hub();
     }
     /// Put an app or a folder of the catalog on the Dock at `at`.
     pub fn pin_app(&mut self, id: &str, at: usize) -> bool {
@@ -1008,7 +1010,10 @@ impl App {
             Control::Command(2) => {
                 let panel = self.island_mut();
                 panel.tab = 0;
-                panel.alternate_hub = panel.prefer_shortcuts && !panel.player.title.is_empty();
+                // "Now playing" leads to the full player, however the Hub
+                // shares itself between the player and the favourites.
+                panel.alternate_hub =
+                    (panel.prefer_shortcuts || panel.beside) && !panel.player.title.is_empty();
             }
             Control::SwitchHub => {
                 let panel = self.island_mut();
@@ -1017,8 +1022,25 @@ impl App {
                 *panel.hub_frame.get_mut() = None;
             }
             Control::HubShortcut(i) => {
-                let Some(&action) = self.island().hub_shortcuts.get(i) else {
-                    return Ok(());
+                let action = match self.bar.prefs.hub_items.get(i).cloned() {
+                    Some(HubItem::Action(action)) => action,
+                    Some(HubItem::Pin(id)) => {
+                        self.island_state(State::Rest);
+                        return self.hub_pin(&id);
+                    }
+                    Some(HubItem::Control(id)) => return self.quick_control(settings::slot(id)),
+                    Some(HubItem::Timer(minutes)) => {
+                        if self
+                            .notebook
+                            .start_timer(String::new(), minutes as u64 * 60_000)
+                        {
+                            self.ui.dirty = true;
+                            self.island_state(State::Rest)
+                        }
+                        self.mark_notches();
+                        return Ok(());
+                    }
+                    None => return Ok(()),
                 };
                 match action {
                     HubAction::Search => {
@@ -1061,52 +1083,149 @@ impl App {
                     return Ok(());
                 };
                 let id = *id;
-                if matches!(id, 0..=2 | 12) && self.bar.states[id] != "Settings" {
-                    self.change_control(id, String::new());
-                    return Ok(());
-                }
-                use hardware::{Action as Change, MediaKey, Power};
-                match id {
-                    11 => {
-                        launch("ms-settings:network-ethernet", "");
-                        return Ok(());
-                    }
-                    // The device list lives on the Hardware page.
-                    7 => return self.show_settings(),
-                    13 => {
-                        self.quick_action(Change::Media {
-                            key: MediaKey::PlayPause,
-                        });
-                        return Ok(());
-                    }
-                    14 | 15 => {
-                        self.quick_action(Change::Power {
-                            kind: if id == 14 {
-                                Power::Lock
-                            } else {
-                                Power::DisplayOff
-                            },
-                            confirmed: false,
-                        });
-                        return Ok(());
-                    }
-                    _ => {}
-                }
-                self.bar.set(match id {
-                    0 => "wifi",
-                    1 => "bluetooth",
-                    2 => "dark",
-                    3 => "bright",
-                    _ => "volume",
-                });
-                self.search_on = Some(self.notch_at);
-                self.rest(SEARCH)?;
-                self.open(false)?
+                return self.quick_control(id);
             }
         }
         // The Shelf may have just come into view.
         self.shelf_thumbs();
         Ok(())
+    }
+    /// Carry out a quick control, by its slot: flip a switch, press a key,
+    /// or open Search on the slider that sets it.
+    fn quick_control(&mut self, id: usize) -> Result<()> {
+        if matches!(id, 0..=2 | 12) && self.bar.states[id] != "Settings" {
+            self.change_control(id, String::new());
+            return Ok(());
+        }
+        use hardware::{Action as Change, MediaKey, Power};
+        match id {
+            11 => {
+                launch("ms-settings:network-ethernet", "");
+                return Ok(());
+            }
+            // The device list lives on the Hardware page.
+            7 => return self.show_settings(),
+            13 => {
+                self.quick_action(Change::Media {
+                    key: MediaKey::PlayPause,
+                });
+                return Ok(());
+            }
+            14 | 15 => {
+                self.quick_action(Change::Power {
+                    kind: if id == 14 {
+                        Power::Lock
+                    } else {
+                        Power::DisplayOff
+                    },
+                    confirmed: false,
+                });
+                return Ok(());
+            }
+            _ => {}
+        }
+        self.bar.set(match id {
+            0 => "wifi",
+            1 => "bluetooth",
+            2 => "dark",
+            3 => "bright",
+            _ => "volume",
+        });
+        self.search_on = Some(self.notch_at);
+        self.rest(SEARCH)?;
+        self.open(false)?;
+        self.shelf_thumbs();
+        Ok(())
+    }
+    /// Open a Dock item from the Hub, the way a click on the Dock would.
+    fn hub_pin(&mut self, id: &str) -> Result<()> {
+        let Some(kind) = self.bar.pins.0.iter().find(|p| p.id == id).map(|p| p.kind) else {
+            return Ok(());
+        };
+        match kind {
+            ItemKind::Shortcut | ItemKind::Widget => self.item_click(id),
+            ItemKind::App | ItemKind::Folder => {
+                let app = self.bar.inventory.apps.iter().find(|a| a.id == id).cloned();
+                if let Some(app) = app {
+                    self.app_action(&app, Action::Primary, "");
+                }
+                Ok(())
+            }
+            ItemKind::Spacer => Ok(()),
+        }
+    }
+    /// The Hub's favourites as each Notch draws them: a name, a picture
+    /// and, for a switch, whether it is on.
+    pub fn hub_tiles(&self) -> Vec<island::HubTile> {
+        use island::{HubIcon, HubTile};
+        let images = self.bar.icons.as_ref().map(|c| &c.images);
+        self.bar
+            .prefs
+            .hub_items
+            .iter()
+            .map(|item| match item {
+                HubItem::Action(action) => HubTile::tool(*action),
+                HubItem::Pin(id) => {
+                    let kind = self.bar.pins.0.iter().find(|p| p.id == *id).map(|p| p.kind);
+                    let name = match kind {
+                        Some(ItemKind::App | ItemKind::Folder) => self
+                            .bar
+                            .inventory
+                            .apps
+                            .iter()
+                            .find(|a| a.id == *id)
+                            .map(|a| a.name.clone()),
+                        Some(_) => shortcuts::find(id).map(|s| s.name.to_owned()),
+                        None => None,
+                    };
+                    HubTile {
+                        label: name.unwrap_or_else(|| "Unavailable".into()),
+                        icon: images.and_then(|i| i.get(id.as_str()).cloned()).map_or(
+                            HubIcon::Glyph(if kind == Some(ItemKind::Folder) {
+                                Glyph::Folder
+                            } else {
+                                Glyph::External
+                            }),
+                            HubIcon::Image,
+                        ),
+                        on: None,
+                    }
+                }
+                HubItem::Control(id) => {
+                    let state = self.bar.network.available(&self.bar.states, *id);
+                    HubTile {
+                        label: id.label().into(),
+                        icon: HubIcon::Glyph(menu::control_glyph(*id)),
+                        on: match state.as_deref() {
+                            Some("On") => Some(true),
+                            Some("Off") => Some(false),
+                            _ => None,
+                        },
+                    }
+                }
+                HubItem::Timer(minutes) => HubTile {
+                    label: if minutes % 60 == 0 {
+                        format!("{} h timer", minutes / 60)
+                    } else {
+                        format!("{minutes} min")
+                    },
+                    icon: HubIcon::Glyph(Glyph::Clock),
+                    on: None,
+                },
+            })
+            .collect()
+    }
+    /// Hand every Notch the favourites as they stand: after a setting, an
+    /// icon, a switch or the Dock's items changed.
+    pub fn sync_hub(&mut self) {
+        let tiles = self.hub_tiles();
+        for screen in &mut self.screens {
+            if let Some((surface, island)) = &mut screen.notch {
+                island.hub = tiles.clone();
+                *island.hub_frame.get_mut() = None;
+                surface.dirty = true
+            }
+        }
     }
     fn mouse(&mut self, role: Role, msg: &MSG) -> Result<()> {
         let id = msg.message;
@@ -1782,7 +1901,8 @@ impl App {
                         RESCAN => self.scan(),
                         ICON_READY => {
                             self.sync_icons(false);
-                            self.sync_tray_icons()
+                            self.sync_tray_icons();
+                            self.sync_hub()
                         }
                         FILES_READY => self.receive_files(),
                         HARDWARE_READY => self.finish_hardware(),

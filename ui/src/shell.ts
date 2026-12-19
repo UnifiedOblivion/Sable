@@ -103,6 +103,18 @@ export const HUB_TOOLS = {
 } as const
 export type HubAction = keyof typeof HUB_TOOLS
 export const HUB_DEFAULTS: HubAction[] = ['Search','Dictate','Capture','Ask']
+/** One favourite in the Notch Hub: a Sable tool, a Dock item by its id, a quick control or a countdown in minutes. */
+export type HubItem = {Action: HubAction} | {Pin: string} | {Control: string} | {Timer: number}
+/** The most favourites the Hub holds: two rows of four. */
+export const HUB_MOST = 8
+export const HUB_TIMERS = [5, 10, 15, 25, 45, 60]
+export const hubKey = (item: HubItem) => JSON.stringify(item)
+export const timerName = (minutes: number) => minutes % 60 ? minutes + ' min' : minutes / 60 + ' h timer'
+/** A favourite's name as the Notch writes it under the tile. */
+export const hubName = (item: HubItem, from?: {dock_pins: Pin[]; controls: Control[]}) => 'Action' in item ? HUB_TOOLS[item.Action][0]
+  : 'Pin' in item ? from?.dock_pins.find(p => p.id === item.Pin)?.name ?? 'Unavailable'
+  : 'Control' in item ? from?.controls.find(c => c.id === item.Control)?.label ?? item.Control
+  : timerName(item.Timer)
 export const SEARCH_GROUPS = [
   ['All','search'], ['Apps','tray'], ['Files','folder'], ['Actions','command'],
   ['Settings','controls'], ['Shelf','copy']
@@ -159,6 +171,8 @@ export type Prefs = {
   notch_scale: 'Balanced' | 'Compact' | 'Expansive' | 'Small' | 'Large' | 'Wide'
   default_expanded_tab: 'Controls' | 'Shelf' | 'Agents' | 'Tray' | 'Hub' | 'RememberLast'
   hub_shortcuts: HubAction[]; hub_prefer_shortcuts: boolean
+  /** The Hub's favourites in order, and whether the player sits above them while something plays. */
+  hub_items: HubItem[]; hub_player_beside: boolean
   icon_micro_animations: boolean
   animation_speed: 'Balanced' | 'Snappy' | 'Fluid' | 'Swift' | 'Brisk' | 'Gentle' | 'Relaxed'
   launcher_density: 'Comfortable' | 'Compact'

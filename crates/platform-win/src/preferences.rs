@@ -295,6 +295,50 @@ impl HubAction {
         }
     }
 }
+/// One favourite in the Notch Hub: a Sable tool, a Dock item, a quick
+/// control or a countdown.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum HubItem {
+    Action(HubAction),
+    /// An app, a folder or a shortcut on the Dock, by its id there.
+    Pin(String),
+    Control(ControlId),
+    /// A countdown of this many minutes, started with one click.
+    Timer(u16),
+}
+impl HubItem {
+    /// The most favourites the Hub holds: two rows of four.
+    pub const MOST: usize = 8;
+    pub fn action(&self) -> Option<HubAction> {
+        match self {
+            Self::Action(a) => Some(*a),
+            _ => None,
+        }
+    }
+    fn valid(&self) -> bool {
+        match self {
+            Self::Pin(id) => !id.is_empty() && id.len() <= 520,
+            Self::Timer(minutes) => (1..=1440).contains(minutes),
+            _ => true,
+        }
+    }
+    /// A favourites list as the Hub can show it: each one once, no more
+    /// than fit, and never none.
+    pub fn tidy(items: &mut Vec<Self>) {
+        let mut seen: Vec<Self> = Vec::new();
+        items.retain(|i| {
+            let keep = i.valid() && !seen.contains(i);
+            if keep {
+                seen.push(i.clone())
+            }
+            keep
+        });
+        items.truncate(Self::MOST);
+        if items.is_empty() {
+            *items = HubAction::DEFAULTS.map(Self::Action).into()
+        }
+    }
+}
 choices!(ExitSmoothness: Gentle,Balanced,Crisp,UltraGentle,Custom);
 choices!(VoiceVisual: Aurora,Halftone,StudioBars);
 choices!(SearchScopePreset: Quick,Standard,Deep);
@@ -1421,8 +1465,15 @@ pub struct Preferences {
     pub notch_scale: NotchScale,
     #[serde(default)]
     pub default_expanded_tab: DefaultNotchTab,
+    /// The first four tools among the favourites. Builds from before
+    /// favourites read this, so it is kept in step with `hub_items`.
     pub hub_shortcuts: [HubAction; 4],
+    /// The Hub's favourites in order, at most eight.
+    pub hub_items: Vec<HubItem>,
     pub hub_prefer_shortcuts: bool,
+    /// While something plays, show a compact player with the favourites
+    /// instead of one replacing the other.
+    pub hub_player_beside: bool,
     #[serde(default = "enabled")]
     pub icon_micro_animations: bool,
     #[serde(default)]
@@ -1694,6 +1745,8 @@ impl Default for Preferences {
             notch_scale: NotchScale::default(),
             default_expanded_tab: DefaultNotchTab::default(),
             hub_shortcuts: HubAction::DEFAULTS,
+            hub_items: HubAction::DEFAULTS.map(HubItem::Action).into(),
+            hub_player_beside: true,
             hub_prefer_shortcuts: false,
             icon_micro_animations: true,
             animation_speed: AnimationSpeed::default(),
@@ -1977,6 +2030,7 @@ impl Preferences {
             state["interface_style"] = "Sable".into();
         }
         let has_depth = state.get("max_depth").is_some();
+        let has_favourites = state.get("hub_items").is_some();
         let mut p: Self = serde_json::from_value(state).unwrap_or_default();
         // Older profiles may only contain the scope. Preserve explicit limits, including zero.
         if !has_depth {
@@ -1992,6 +2046,20 @@ impl Preferences {
                 }
             }
         }
+        // A file from before favourites holds only the four shortcuts.
+        if !has_favourites || p.hub_items.is_empty() {
+            p.hub_items = p.hub_shortcuts.map(HubItem::Action).into()
+        }
+        HubItem::tidy(&mut p.hub_items);
+        // The four shortcuts stay in step, for the builds that read them:
+        // the first four tools among the favourites, then the usual ones.
+        let mut tools: Vec<HubAction> = p.hub_items.iter().filter_map(HubItem::action).collect();
+        for &spare in HubAction::DEFAULTS.iter().chain(HubAction::ALL) {
+            if tools.len() < 4 && !tools.contains(&spare) {
+                tools.push(spare)
+            }
+        }
+        p.hub_shortcuts.copy_from_slice(&tools[..4]);
         let mut ids = std::collections::HashSet::new();
         p.connectors
             .retain(|c| c.valid() && ids.insert(c.id.clone()));
@@ -2650,15 +2718,60 @@ mod tests {
     fn balanced_motion_is_a_level_of_its_own() {
         let p = Preferences::restore(br#"{"follow_windows_motion":false,"balanced_motion":true}"#);
         assert!(p.balanced_motion && !p.effective_motion_reduction(true));
-        assert_eq!((p.light_steps(), Preferences::default().light_steps()), (15., 30.));
+        assert_eq!(
+            (p.light_steps(), Preferences::default().light_steps()),
+            (15., 30.)
+        );
         // Reduced and Windows come first: Balanced never rides along.
         for other in [
             r#"{"balanced_motion":true,"follow_windows_motion":false,"reduced_motion":true}"#,
             r#"{"balanced_motion":true,"follow_windows_motion":true}"#,
             r#"{"balanced_motion":true}"#,
         ] {
-            assert!(!Preferences::restore(other.as_bytes()).balanced_motion, "{other}");
+            assert!(
+                !Preferences::restore(other.as_bytes()).balanced_motion,
+                "{other}"
+            );
         }
+    }
+
+    #[test]
+    fn hub_favourites_come_from_the_four_shortcuts_and_keep_them_in_step() {
+        use HubAction::*;
+        // A file from before favourites: its four shortcuts become them.
+        let old =
+            Preferences::restore(br#"{"hub_shortcuts":["Dictate","Search","Circle","Tray"]}"#);
+        assert_eq!(
+            old.hub_items,
+            [Dictate, Search, Circle, Tray].map(HubItem::Action)
+        );
+        assert!(old.hub_player_beside);
+        // Each favourite once, bad ones out, no more than fit, and the four
+        // shortcuts follow the tools among them.
+        let p = Preferences::restore(
+            br#"{"hub_items":[{"Timer":15},{"Action":"Ask"},{"Pin":"shortcut:downloads"},
+            {"Action":"Ask"},{"Timer":0},{"Pin":""},{"Control":"DarkMode"},{"Action":"Agents"}]}"#,
+        );
+        assert_eq!(
+            p.hub_items,
+            [
+                HubItem::Timer(15),
+                HubItem::Action(Ask),
+                HubItem::Pin("shortcut:downloads".into()),
+                HubItem::Control(ControlId::DarkMode),
+                HubItem::Action(Agents),
+            ]
+        );
+        assert_eq!(p.hub_shortcuts, [Ask, Agents, Search, Dictate]);
+        let many: Vec<_> = (1..=12).map(HubItem::Timer).collect();
+        let text = serde_json::to_vec(&serde_json::json!({ "hub_items": many })).unwrap();
+        assert_eq!(Preferences::restore(&text).hub_items.len(), HubItem::MOST);
+        // The Hub is never left with none.
+        assert_eq!(
+            Preferences::restore(br#"{"hub_items":[]}"#).hub_items,
+            HubAction::DEFAULTS.map(HubItem::Action)
+        );
+        assert_eq!(Preferences::restore(&p.merge(b"{}")), p);
     }
 
     #[test]

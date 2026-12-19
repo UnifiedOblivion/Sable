@@ -11,12 +11,14 @@
   import VoiceControls from './VoiceControls.svelte'
   import VoiceStrip from './VoiceStrip.svelte'
   import Optic from './Optic.svelte'
-  import HubIcon from './HubIcon.svelte'
-  import { hoverDelay, motionRate, HUB_TOOLS, temperature, countdownText, type NotebookEntry, type Weather, type Prefs } from './shell'
+  import HubFavourite from './HubFavourite.svelte'
+  import { hoverDelay, motionRate, HUB_MOST, temperature, countdownText, type HubItem, type NotebookEntry, type Weather, type Prefs } from './shell'
   import Preview from './Preview.svelte'
   import Sheet from './Sheet.svelte'
   import Icon, { glyphFor } from './Icon.svelte'
-  let { mood, prefs, icons, player, time, shortDate, weather, entries=[], visible, style, visual, animate, peek, look, hover = false, calm = false, quick = [], fallback = false, onchange }: {
+  let { mood, prefs, icons, player, time, shortDate, weather, entries=[], visible, style, visual, animate, peek, look, hover = false, calm = false, quick = [], hub = [], fallback = false, onchange }: {
+    /** The Hub's favourites in order, each with the name under its tile. */
+    hub?: {item: HubItem; label: string}[]
     icons: Record<string,string>
     player?: { title: string; artist: string; playing: boolean }
     time: string; shortDate: string; weather: Weather | null; entries?: NotebookEntry[]
@@ -34,14 +36,20 @@
   const live = $derived(visible && prefs.icon_micro_animations && !calm)
   const phase = $derived(mood === 'Agents' || mood === 'Hub' ? 'Expanded' : mood === 'Ears' ? 'Rest' : opened && mood === 'Rest' ? 'Expanded' : mood === 'Rest' || mood === 'Glance' || mood === 'Expanded' ? mood : 'Active')
   let alternate = $state(false)
-  const shortcuts = $derived(!player?.title || ((mood === 'Hub' || prefs.hub_prefer_shortcuts) !== alternate))
+  const shortcuts = $derived(!player?.title || (prefs.hub_player_beside ? !alternate : (mood === 'Hub' || prefs.hub_prefer_shortcuts) !== alternate))
+  // As the Notch lays them out: the compact player above one row, or the
+  // favourites alone with a Player tile, in two rows past five tiles.
+  const favourites = $derived(hub.slice(0, HUB_MOST))
+  const strip = $derived(!!player?.title && prefs.hub_player_beside && !alternate)
+  const tileCount = $derived(favourites.length + (player?.title && !prefs.hub_player_beside ? 1 : 0))
+  const columns = $derived(strip || tileCount <= 5 ? tileCount : Math.ceil(tileCount / 2))
   const label = $derived(({ Lookup: 'Thinking', Write: 'Voice Ask', Listening: 'Listening', Thinking: 'Thinking', Speaking: 'Speaking', 'Searching Web': 'Searching web' } as Record<string, string>)[mood] ?? '')
   let over = $state(false)
   const agentEars = $derived(mood === 'Ears' && prefs.monitor_agents && prefs.agent_ear_priority !== 'Off')
   const ears = $derived(agentEars || (mood !== 'Ears' && player?.playing && prefs.now_playing_side_ears && phase === 'Rest'))
   $effect(() => {
     if (phase === 'Expanded') tab = mood === 'Agents' || mood === 'Hub' ? mood : prefs.default_expanded_tab === 'RememberLast' ? remembered : prefs.default_expanded_tab
-    void [prefs.hub_prefer_shortcuts, player?.title, prefs.hub_shortcuts.join()]
+    void [prefs.hub_prefer_shortcuts, prefs.hub_player_beside, player?.title, hub.length]
     alternate = false
   })
   function enter() {
@@ -260,13 +268,24 @@
         {/each}
       </div>
     {:else if shortcuts || !player?.title}
-      <div class="shortcuts">
-        {#each prefs.hub_shortcuts as action}
-          <div><HubIcon {action} {icons} size={44}/>{HUB_TOOLS[action][0]}</div>
-        {/each}
-        {#if player?.title}
-          <button onclick={()=>alternate=!alternate}><Icon name="play" size={40}/>Player</button>
+      {@const small = strip || tileCount > 5}
+      <div class="hub" class:strip>
+        {#if strip && player}
+          <div class="mini">
+            <Icon name="film" size={30}/>
+            <div><b>{player.title}</b><span>{player.artist || (player.playing ? 'Playing' : 'Paused')}</span></div>
+            <p><Icon name="prev" size={18}/><Icon name={player.playing ? 'pause' : 'play'} size={22}/><Icon name="next" size={18}/></p>
+            <button aria-label="Show the full player" onclick={()=>alternate=true}><Icon name="external" size={16}/></button>
+          </div>
         {/if}
+        <div class="shortcuts" class:small style:--columns={columns}>
+          {#each favourites as {item, label}}
+            <div><HubFavourite {item} {icons} size={small ? 26 : 44} {label}/><span>{label}</span></div>
+          {/each}
+          {#if player?.title && !prefs.hub_player_beside}
+            <button onclick={()=>alternate=!alternate}><Icon name="play" size={small ? 24 : 40}/><span>Player</span></button>
+          {/if}
+        </div>
       </div>
     {:else}
     <div class="now">
@@ -370,9 +389,20 @@
   .paused {height:150px;display:grid;place-items:center}
   .tabs > :global(svg) {margin-left:auto}
   .now {display:flex;min-height:112px;gap:19px;padding:7px 2px 9px;align-items:center}
-  .shortcuts {display:flex;align-items:center;gap:4px;min-height:112px}
-  .shortcuts>* {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;font-weight:560;font-size:12.5px;height:95px}
-  .shortcuts button:hover,.now button:hover {background:rgb(var(--ink-rgb) / .08);border-radius:var(--p32)}
+  .hub {display:flex;flex-direction:column;justify-content:center;min-height:112px}
+  .hub.strip {gap:5px}
+  .shortcuts {display:flex;flex-wrap:wrap;align-items:center;justify-content:center;row-gap:3px}
+  .shortcuts>* {flex:0 0 calc(100% / var(--columns));max-width:104px;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;font-weight:560;font-size:12.5px;height:95px}
+  .shortcuts span {max-width:100%;padding-inline:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .shortcuts.small>* {gap:3px;font-size:10.5px;height:46px}
+  .shortcuts button:hover,.now button:hover,.mini button:hover {background:rgb(var(--ink-rgb) / .08);border-radius:var(--p32)}
+  .mini {display:flex;align-items:center;gap:10px;height:44px;padding:0 6px 0 8px;border-radius:12px;background:rgb(var(--ink-rgb) / .045)}
+  .mini div {flex:1;min-width:0;display:grid}
+  .mini b,.mini span {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mini b {font-size:13px;line-height:16px}
+  .mini span {color:var(--ink-2);font-size:11px;line-height:14px}
+  .mini p {margin:0;display:flex;align-items:center;gap:14px}
+  .mini button {width:32px;height:32px;display:grid;place-items:center;color:var(--ink-2)}
   .rest {display:flex;align-items:center;justify-content:space-between;padding-inline:12px;margin:auto;color:var(--ink)}
   .rest:hover:not(:disabled) {background:transparent}
   .readout,.timer,.instruments,.instruments>span{display:flex;align-items:center;justify-content:center}

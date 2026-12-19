@@ -776,10 +776,7 @@ impl Dock {
     /// times. Balanced motion keeps one short hop: the launch is still
     /// acknowledged, and nothing bounces after it.
     fn hop_style(&self) -> (f32, u8) {
-        let (strength, count) = (
-            self.prefs.launch_bounce.strength(),
-            self.prefs.bounce_count,
-        );
+        let (strength, count) = (self.prefs.launch_bounce.strength(), self.prefs.bounce_count);
         if self.prefs.balanced_motion {
             (strength.min(0.5), 1)
         } else {

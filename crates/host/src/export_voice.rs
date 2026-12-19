@@ -471,12 +471,14 @@ fn hub_views(app: &App, dir: &Path) -> AnyResult<()> {
                     ..Default::default()
                 });
             } else if i == 3 {
-                hub.hub_shortcuts = [
+                hub.hub = [
                     HubAction::Circle,
                     HubAction::ReadText,
                     HubAction::Tray,
                     HubAction::Agents,
-                ];
+                ]
+                .map(island::HubTile::tool)
+                .into();
             }
             let palette = Palette::for_preferences(
                 Look {
@@ -521,7 +523,7 @@ fn customization_menus(app: &App, dir: &Path) -> AnyResult<()> {
             (
                 30.,
                 Material::DarkLiquidGlass,
-                menu::hub_shortcut_items(prefs.hub_shortcuts, 1),
+                menu::hub_shortcut_items(&prefs.hub_items, 1),
                 4,
             ),
             (

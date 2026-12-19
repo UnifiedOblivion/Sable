@@ -46,7 +46,7 @@ impl App {
         let mut point = POINT::default();
         unsafe { GetCursorPos(&mut point)? };
         self.show_menu_at(
-            menu::hub_shortcut_items(self.bar.prefs.hub_shortcuts, slot),
+            menu::hub_shortcut_items(&self.bar.prefs.hub_items, slot),
             Owner::Shortcut(slot),
             point.x,
             point.y,
@@ -426,9 +426,23 @@ impl App {
                 Owner::Shortcut(slot) => match action {
                     Action::Settings => self.show_settings_tab(Some(2)),
                     Action::SetShortcut(action) => {
-                        let mut shortcuts = self.bar.prefs.hub_shortcuts;
-                        action.place(&mut shortcuts, slot);
-                        self.patch_settings(serde_json::json!({"hub_shortcuts":shortcuts}))
+                        // A tool already in the Hub swaps places with this one.
+                        let mut items = self.bar.prefs.hub_items.clone();
+                        let tool = HubItem::Action(action);
+                        if slot < items.len() {
+                            match items.iter().position(|i| *i == tool) {
+                                Some(from) => items.swap(from, slot),
+                                None => items[slot] = tool,
+                            }
+                        }
+                        self.patch_settings(serde_json::json!({"hub_items":items}))
+                    }
+                    Action::Remove => {
+                        let mut items = self.bar.prefs.hub_items.clone();
+                        if slot < items.len() && items.len() > 1 {
+                            items.remove(slot);
+                        }
+                        self.patch_settings(serde_json::json!({"hub_items":items}))
                     }
                     _ => Ok(()),
                 },

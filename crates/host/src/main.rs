@@ -698,13 +698,17 @@ impl App {
                 island.drawer = drawer.clone()
             }
         }
+        self.sync_hub()
     }
     fn style_island(island: &mut Island, prefs: &Preferences, hue: u32) {
         if island.prefer_shortcuts != prefs.hub_prefer_shortcuts {
             island.alternate_hub = false;
         }
+        if island.beside != prefs.hub_player_beside {
+            island.alternate_hub = false;
+        }
         island.prefer_shortcuts = prefs.hub_prefer_shortcuts;
-        island.hub_shortcuts = prefs.hub_shortcuts;
+        island.beside = prefs.hub_player_beside;
         *island.hub_frame.get_mut() = None;
         island.rest_width = prefs.notch_width as f32;
         island.style = prefs.notch_style;
@@ -1020,6 +1024,7 @@ impl App {
             island.set_player(self.media.player.clone());
             island.controls = self.bar.controls();
             island.drawer = self.bar.placed(|c| c.drawer);
+            island.hub = self.hub_tiles();
             island.shelf = self.bar.shelf.items();
             island.update(1., true);
             let surface = Surface::new(false)?;

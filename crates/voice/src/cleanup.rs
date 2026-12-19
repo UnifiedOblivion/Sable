@@ -109,8 +109,22 @@ pub fn polish_request(spoken: &str) -> Option<&'static str> {
     let pointing = rest.iter().all(|w| {
         matches!(
             *w,
-            "this" | "that" | "it" | "the" | "my" | "up" | "text" | "selection" | "selected"
-                | "paragraph" | "sentence" | "message" | "writing" | "wording" | "draft" | "out"
+            "this"
+                | "that"
+                | "it"
+                | "the"
+                | "my"
+                | "up"
+                | "text"
+                | "selection"
+                | "selected"
+                | "paragraph"
+                | "sentence"
+                | "message"
+                | "writing"
+                | "wording"
+                | "draft"
+                | "out"
         )
     });
     (verb_ok && pointing && rest.len() <= 4).then_some(
@@ -380,8 +394,7 @@ pub fn preserves_intent(input: &str, output: &str) -> bool {
     // than it was said, and none arrives that was not there.
     let (was, now) = (qualifiers(&src), qualifiers(&dst));
     let count = |v: &[String], w: &String| v.iter().filter(|x| *x == w).count();
-    was.iter().all(|w| count(&now, w) >= 1)
-        && now.iter().all(|w| count(&now, w) <= count(&was, w))
+    was.iter().all(|w| count(&now, w) >= 1) && now.iter().all(|w| count(&now, w) <= count(&was, w))
 }
 
 /// The stricter test for the Default style, which cleans and never
@@ -399,12 +412,70 @@ pub fn keeps_what_was_said(input: &str, output: &str) -> bool {
 /// Words that carry no content of their own: a cleanup may drop or change
 /// any of them without losing what was said.
 const PLAIN: &[&str] = &[
-    "about", "actually", "after", "again", "also", "basically", "because", "been", "before",
-    "being", "could", "does", "doing", "done", "each", "even", "from", "going", "gonna", "have",
-    "having", "here", "into", "just", "kind", "like", "literally", "mean", "more", "most", "much",
-    "okay", "really", "right", "should", "some", "sort", "such", "than", "that", "their", "them",
-    "then", "there", "these", "they", "thing", "things", "this", "those", "very", "want", "well",
-    "were", "what", "when", "where", "which", "while", "will", "with", "would", "yeah", "your",
+    "about",
+    "actually",
+    "after",
+    "again",
+    "also",
+    "basically",
+    "because",
+    "been",
+    "before",
+    "being",
+    "could",
+    "does",
+    "doing",
+    "done",
+    "each",
+    "even",
+    "from",
+    "going",
+    "gonna",
+    "have",
+    "having",
+    "here",
+    "into",
+    "just",
+    "kind",
+    "like",
+    "literally",
+    "mean",
+    "more",
+    "most",
+    "much",
+    "okay",
+    "really",
+    "right",
+    "should",
+    "some",
+    "sort",
+    "such",
+    "than",
+    "that",
+    "their",
+    "them",
+    "then",
+    "there",
+    "these",
+    "they",
+    "thing",
+    "things",
+    "this",
+    "those",
+    "very",
+    "want",
+    "well",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "while",
+    "will",
+    "with",
+    "would",
+    "yeah",
+    "your",
 ];
 
 /// Whether the cleaned text still holds what the take said: of its words
@@ -463,8 +534,13 @@ pub fn numbers_kept(original: &str, cleaned: &str) -> bool {
                     && words[i + 1..].iter().take(4).any(|next| {
                         matches!(
                             strip_edge_punct(next),
-                            "no" | "sorry" | "actually" | "rather" | "wait" | "scratch"
-                                | "correction" | "mean"
+                            "no" | "sorry"
+                                | "actually"
+                                | "rather"
+                                | "wait"
+                                | "scratch"
+                                | "correction"
+                                | "mean"
                         )
                     })
             })
@@ -495,12 +571,7 @@ pub fn keep_opening(local: &str, polished: &str) -> String {
         return polished.into();
     }
     let lead = polished.len() - polished.trim_start().len();
-    format!(
-        "{}{}{}",
-        &polished[..lead],
-        a,
-        &polished[lead + b.len()..]
-    )
+    format!("{}{}{}", &polished[..lead], a, &polished[lead + b.len()..])
 }
 
 fn format_code_spoken_tokens(s: &str) -> String {
@@ -1194,7 +1265,10 @@ mod tests {
             "We should move the review to Friday."
         ));
         // A negation may be said twice and kept once, never dropped or added.
-        assert!(preserves_intent("do not ship it, do not ship it today", "Do not ship it today."));
+        assert!(preserves_intent(
+            "do not ship it, do not ship it today",
+            "Do not ship it today."
+        ));
         assert!(!preserves_intent("do not ship it today", "Ship it today."));
         assert!(!preserves_intent("ship it today", "Do not ship it today."));
         // A summary is refused however true it is.
@@ -1206,9 +1280,18 @@ mod tests {
 
     #[test]
     fn numbers_stay_unless_the_speaker_took_one_back() {
-        assert!(numbers_kept("call at 3, no, 4 on May 12", "Call at 4 on May 12."));
-        assert!(numbers_kept("it costs 45, it costs 45 a month", "It costs 45 a month."));
-        assert!(!numbers_kept("it costs 45 a month for 3 seats", "It costs 45 a month."));
+        assert!(numbers_kept(
+            "call at 3, no, 4 on May 12",
+            "Call at 4 on May 12."
+        ));
+        assert!(numbers_kept(
+            "it costs 45, it costs 45 a month",
+            "It costs 45 a month."
+        ));
+        assert!(!numbers_kept(
+            "it costs 45 a month for 3 seats",
+            "It costs 45 a month."
+        ));
         assert!(!numbers_kept("it costs 45 a month", "It costs 54 a month."));
         assert!(!numbers_kept("May 12 then June 3", "June 3, then May 12."));
     }
@@ -1217,19 +1300,39 @@ mod tests {
     fn short_takes_skip_the_model_and_bare_polish_requests_are_known() {
         assert!(!polishable("sounds good, thanks"));
         assert!(polishable("so I think we should move the review to Friday"));
-        for said in ["Polish this.", "polish the text", "Please clean this up", "Tidy it up", "proofread"] {
+        for said in [
+            "Polish this.",
+            "polish the text",
+            "Please clean this up",
+            "Tidy it up",
+            "proofread",
+        ] {
             assert!(polish_request(said).is_some(), "{said}");
         }
-        for said in ["make this shorter", "polish this into a poem", "translate to French", "fix the second date"] {
+        for said in [
+            "make this shorter",
+            "polish this into a poem",
+            "translate to French",
+            "fix the second date",
+        ] {
             assert!(polish_request(said).is_none(), "{said}");
         }
     }
 
     #[test]
     fn a_polished_take_keeps_the_local_opening() {
-        assert_eq!(keep_opening("we should go now", "We should go now."), "we should go now.");
-        assert_eq!(keep_opening("We should go", "We should go."), "We should go.");
-        assert_eq!(keep_opening("so we should go", "We should go."), "We should go.");
+        assert_eq!(
+            keep_opening("we should go now", "We should go now."),
+            "we should go now."
+        );
+        assert_eq!(
+            keep_opening("We should go", "We should go."),
+            "We should go."
+        );
+        assert_eq!(
+            keep_opening("so we should go", "We should go."),
+            "We should go."
+        );
     }
 
     #[test]

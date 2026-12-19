@@ -1800,7 +1800,8 @@ mod tests {
             }
         }
         let said = "so I think we should, I think we should probably move the review to Friday because um the build is not ready";
-        let clean = "I think we should probably move the review to Friday because the build is not ready.";
+        let clean =
+            "I think we should probably move the review to Friday because the build is not ready.";
         let run = |text: &str, reply: &'static str, change: &dyn Fn(&mut PipelineConfig)| {
             let mut config = PipelineConfig::default();
             config.preferences.voice_mode = VoiceMode::Cloud;
@@ -1821,8 +1822,16 @@ mod tests {
         // A short reply never leaves the PC, and neither does any take with
         // the switch off or in Local mode without a language model.
         assert_eq!(run("sounds good thanks", "x", &|_| {}).1, 0);
-        assert_eq!(run(said, clean, &|c| c.preferences.voice_polish = false).1, 0);
-        assert_eq!(run(said, clean, &|c| c.preferences.voice_mode = VoiceMode::Local).1, 0);
+        assert_eq!(
+            run(said, clean, &|c| c.preferences.voice_polish = false).1,
+            0
+        );
+        assert_eq!(
+            run(said, clean, &|c| c.preferences.voice_mode =
+                VoiceMode::Local)
+            .1,
+            0
+        );
         // A take that carries on a sentence keeps its small first letter.
         let (out, _) = run(
             "we should probably move the review to Friday because the build is not ready yet",

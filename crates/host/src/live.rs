@@ -165,6 +165,8 @@ impl App {
                         surface.dirty = true
                     }
                 }
+                // A switch among the favourites shows its new state.
+                self.sync_hub();
                 self.bar.home();
                 self.bar.queue_icons();
                 self.ui.dirty = true;
