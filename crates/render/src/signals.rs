@@ -18,7 +18,7 @@ pub enum Signal {
     Error,
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct SignalStyle {
     pub enabled: bool,
     pub animated: bool,
@@ -73,6 +73,12 @@ impl Signal {
             AgentStatus::Error => Self::Error,
             AgentStatus::Completed => Self::Done,
         }
+    }
+
+    /// The quantized 9 × 9 light intensities (0..=15) drawn for this state.
+    /// Identical grids draw pixel-identical output for a fixed [`SignalStyle`].
+    pub fn frame_lights(self, time: Option<f32>, level: f32) -> [u8; PIXELS] {
+        self.lights(time, level)
     }
 
     /// Each pixel is lit to one of sixteen intensities. Avoid heap allocations

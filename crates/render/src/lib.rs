@@ -964,14 +964,13 @@ impl Renderer {
             Ok(f)
         }
     }
-    fn paint(
-        &self,
-        rt: &ID2D1RenderTarget,
+    pub(crate) fn prepare_canvas<'a>(
+        &'a self,
+        rt: &'a ID2D1RenderTarget,
         scale: f32,
-        res: &RefCell<Resources>,
+        res: &'a RefCell<Resources>,
         cubic: bool,
-        draw: impl FnOnce(&Canvas),
-    ) -> Result<()> {
+    ) -> Result<Canvas<'a>> {
         unsafe {
             let brush = {
                 let mut r = res.borrow_mut();
@@ -986,7 +985,7 @@ impl Renderer {
             };
             brush.SetColor(&color(0, 1.));
             brush.SetOpacity(1.);
-            let c = Canvas {
+            Ok(Canvas {
                 rt,
                 context: if cubic { rt.cast().ok() } else { None },
                 r: self,
@@ -994,7 +993,19 @@ impl Renderer {
                 px: 1. / scale,
                 res,
                 pale: Default::default(),
-            };
+            })
+        }
+    }
+    fn paint(
+        &self,
+        rt: &ID2D1RenderTarget,
+        scale: f32,
+        res: &RefCell<Resources>,
+        cubic: bool,
+        draw: impl FnOnce(&Canvas),
+    ) -> Result<()> {
+        let c = self.prepare_canvas(rt, scale, res, cubic)?;
+        unsafe {
             rt.BeginDraw();
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             rt.Clear(Some(&color(0, 0.)));

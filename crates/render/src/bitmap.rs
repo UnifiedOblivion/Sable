@@ -1,6 +1,14 @@
 use super::*;
 use platform_win::{Bitmap, MemoryDc};
 use windows::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
+struct Overlay {
+    /// Device-pixel dirty rectangle in `[0..size.cx, 0..size.cy]`.
+    rect: RECT,
+    /// Exact logical DIP rectangle matching `rect` (`rect / scale`).
+    logical: D2D_RECT_F,
+    /// Snapshot of the base render pass inside `rect`, taken before the overlay pass.
+    bitmap: ID2D1Bitmap,
+}
 pub struct Cache {
     dc: MemoryDc,
     _bitmap: Bitmap,
@@ -10,6 +18,8 @@ pub struct Cache {
     pixels: *mut u8,
     scale: f32,
     resources: std::cell::RefCell<Resources>,
+    overlay: std::cell::RefCell<Option<Overlay>>,
+    submitted: std::cell::Cell<Option<(POINT, u8)>>,
 }
 impl Renderer {
     pub(crate) fn raster(
@@ -51,6 +61,22 @@ impl Renderer {
             pixels,
         })
     }
+    fn ensure_surface<'a>(
+        &self,
+        cache: &'a mut Option<Cache>,
+        bounds: RECT,
+        scale: f32,
+    ) -> Result<&'a mut Cache> {
+        let w = bounds.right - bounds.left;
+        let h = bounds.bottom - bounds.top;
+        if cache
+            .as_ref()
+            .is_none_or(|c| c.size.cx != w || c.size.cy != h || c.scale != scale)
+        {
+            *cache = Some(self.surface(bounds, scale)?);
+        }
+        Ok(cache.as_mut().unwrap())
+    }
     pub fn frame(
         &self,
         cache: &mut Option<Cache>,
@@ -60,13 +86,8 @@ impl Renderer {
     ) -> Result<()> {
         let w = bounds.right - bounds.left;
         let h = bounds.bottom - bounds.top;
-        if cache
-            .as_ref()
-            .is_none_or(|c| c.size.cx != w || c.size.cy != h || c.scale != scale)
-        {
-            *cache = Some(self.surface(bounds, scale)?);
-        }
-        let c = cache.as_mut().unwrap();
+        let c = self.ensure_surface(cache, bounds, scale)?;
+        *c.overlay.borrow_mut() = None;
         // WIC exposes ID2D1DeviceContext but cubic interpolation there
         // runs in software. Use the linear sampler for the live surfaces.
         self.paint(&c.target, scale, &c.resources, false, draw)?;
@@ -79,6 +100,180 @@ impl Renderer {
                 std::slice::from_raw_parts_mut(c.pixels, (w * h * 4) as usize),
             )
         }
+    }
+    /// Render a full frame in two ordered passes (`base` then `overlay`) and
+    /// cache the rendered base pixels inside `patch` (logical DIPs `(x, y, w, h)`)
+    /// so subsequent ambient frames can call [`Self::patch_overlay`] without
+    /// re-rasterizing the stationary base surface.
+    pub fn frame_with_overlay(
+        &self,
+        cache: &mut Option<Cache>,
+        bounds: RECT,
+        scale: f32,
+        patch: (f32, f32, f32, f32),
+        base: impl FnOnce(&Canvas),
+        overlay: impl FnOnce(&Canvas),
+    ) -> Result<()> {
+        let w = bounds.right - bounds.left;
+        let h = bounds.bottom - bounds.top;
+        let left = (patch.0 * scale).floor().clamp(0., w as f32) as i32;
+        let top = (patch.1 * scale).floor().clamp(0., h as f32) as i32;
+        let right = ((patch.0 + patch.2) * scale).ceil().clamp(0., w as f32) as i32;
+        let bottom = ((patch.1 + patch.3) * scale).ceil().clamp(0., h as f32) as i32;
+        if right <= left || bottom <= top {
+            return self.frame(cache, bounds, scale, |canvas| {
+                base(canvas);
+                overlay(canvas);
+            });
+        }
+        let c = self.ensure_surface(cache, bounds, scale)?;
+        let canvas = self.prepare_canvas(&c.target, scale, &c.resources, false)?;
+        unsafe {
+            c.target.BeginDraw();
+            c.target
+                .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            c.target.Clear(Some(&color(0, 0.)));
+            canvas.transform(0., 0., 1.);
+            base(&canvas);
+            let snap = (|| -> Result<Overlay> {
+                c.target.Flush(None, None)?;
+                let rw = (right - left) as u32;
+                let rh = (bottom - top) as u32;
+                let reuse = c
+                    .overlay
+                    .borrow()
+                    .as_ref()
+                    .filter(|o| {
+                        o.rect.right - o.rect.left == right - left
+                            && o.rect.bottom - o.rect.top == bottom - top
+                    })
+                    .map(|o| o.bitmap.clone());
+                let bitmap = match reuse {
+                    Some(b) => b,
+                    None => c.target.CreateBitmap(
+                        D2D_SIZE_U {
+                            width: rw,
+                            height: rh,
+                        },
+                        None,
+                        0,
+                        &D2D1_BITMAP_PROPERTIES {
+                            pixelFormat: D2D1_PIXEL_FORMAT {
+                                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                            },
+                            dpiX: 96. * scale,
+                            dpiY: 96. * scale,
+                        },
+                    )?,
+                };
+                let src = D2D_RECT_U {
+                    left: left as u32,
+                    top: top as u32,
+                    right: right as u32,
+                    bottom: bottom as u32,
+                };
+                bitmap.CopyFromRenderTarget(
+                    Some(&D2D_POINT_2U { x: 0, y: 0 }),
+                    &c.target,
+                    Some(&src),
+                )?;
+                Ok(Overlay {
+                    rect: RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                    logical: D2D_RECT_F {
+                        left: left as f32 / scale,
+                        top: top as f32 / scale,
+                        right: right as f32 / scale,
+                        bottom: bottom as f32 / scale,
+                    },
+                    bitmap,
+                })
+            })()
+            .ok();
+            canvas.brush.SetColor(&color(0, 1.));
+            canvas.brush.SetOpacity(1.);
+            canvas.pale.set(false);
+            canvas.transform(0., 0., 1.);
+            overlay(&canvas);
+            c.target.EndDraw(None, None)?;
+            *c.overlay.borrow_mut() = snap;
+            GdiFlush().ok()?;
+            c.source.CopyPixels(
+                std::ptr::null(),
+                w as u32 * 4,
+                std::slice::from_raw_parts_mut(c.pixels, (w * h * 4) as usize),
+            )
+        }
+    }
+    /// Repaint only the cached overlay region previously captured by
+    /// [`Self::frame_with_overlay`]. Restores the base snapshot inside the
+    /// dirty rectangle with `D2D1_PRIMITIVE_BLEND_COPY`, draws `overlay` over
+    /// it, and copies only that device-pixel rectangle into the surface DIB.
+    /// Returns `Ok(None)` if no compatible overlay snapshot is cached.
+    pub fn patch_overlay(
+        &self,
+        cache: &mut Option<Cache>,
+        bounds: RECT,
+        scale: f32,
+        overlay: impl FnOnce(&Canvas),
+    ) -> Result<Option<RECT>> {
+        let w = bounds.right - bounds.left;
+        let h = bounds.bottom - bounds.top;
+        let Some(c) = cache.as_mut() else {
+            return Ok(None);
+        };
+        if c.size.cx != w || c.size.cy != h || c.scale != scale {
+            return Ok(None);
+        }
+        let (rect, logical, bitmap) = {
+            let guard = c.overlay.borrow();
+            let Some(o) = guard.as_ref() else {
+                return Ok(None);
+            };
+            (o.rect, o.logical, o.bitmap.clone())
+        };
+        let Ok(dc) = c.target.cast::<ID2D1DeviceContext>() else {
+            return Ok(None);
+        };
+        let canvas = self.prepare_canvas(&c.target, scale, &c.resources, false)?;
+        unsafe {
+            c.target.BeginDraw();
+            c.target
+                .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            canvas.transform(0., 0., 1.);
+            c.target
+                .PushAxisAlignedClip(&logical, D2D1_ANTIALIAS_MODE_ALIASED);
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            c.target.DrawBitmap(
+                &bitmap,
+                Some(&logical),
+                1.,
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                None,
+            );
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            overlay(&canvas);
+            c.target.PopAxisAlignedClip();
+            c.target.EndDraw(None, None)?;
+            let wic_rect = WICRect {
+                X: rect.left,
+                Y: rect.top,
+                Width: rect.right - rect.left,
+                Height: rect.bottom - rect.top,
+            };
+            let stride = w as u32 * 4;
+            let offset = (rect.top as usize * w as usize + rect.left as usize) * 4;
+            let total = (w * h * 4) as usize;
+            let dst = std::slice::from_raw_parts_mut(c.pixels.add(offset), total - offset);
+            GdiFlush().ok()?;
+            c.source.CopyPixels(&wic_rect, stride, dst)?;
+        }
+        Ok(Some(rect))
     }
     fn surface(&self, bounds: RECT, scale: f32) -> Result<Cache> {
         unsafe {
@@ -132,6 +327,8 @@ impl Renderer {
                 pixels: raw.cast(),
                 size,
                 resources: Default::default(),
+                overlay: Default::default(),
+                submitted: Default::default(),
             })
         }
     }
@@ -481,9 +678,26 @@ pub fn headless(width: i32, height: i32) -> Result<(Renderer, RECT)> {
 }
 impl Cache {
     /// Release cached D2D bitmaps whose source images have been dropped,
-    /// and drop transient highlighted-label layouts on an idle surface.
+    /// transient highlighted-label layouts, and any cached overlay snapshot.
     pub fn trim_resources(&self) {
         self.resources.borrow_mut().trim();
+        *self.overlay.borrow_mut() = None;
+    }
+    /// Whether this surface currently holds a cached overlay base snapshot.
+    pub fn has_overlay(&self) -> bool {
+        self.overlay.borrow().is_some()
+    }
+    /// Drop any cached overlay snapshot and force the next submit to update
+    /// the full layered window.
+    pub fn clear_overlay(&self) {
+        *self.overlay.borrow_mut() = None;
+        self.submitted.set(None);
+    }
+    /// The most recently rendered premultiplied BGRA pixels, row-major top-down.
+    pub fn pixels(&self) -> &[u8] {
+        unsafe {
+            std::slice::from_raw_parts(self.pixels, (self.size.cx * self.size.cy * 4) as usize)
+        }
     }
     /// Sample only the interior, excluding the rim and shadow. A blank
     /// obsidian surface has no bright content in this region.
@@ -508,14 +722,15 @@ impl Cache {
             })
     }
     pub fn submit(&self, hwnd: HWND, r: RECT, alpha: u8) -> Result<()> {
+        let pos = POINT {
+            x: r.left,
+            y: r.top,
+        };
         unsafe {
             UpdateLayeredWindow(
                 hwnd,
                 None,
-                Some(&POINT {
-                    x: r.left,
-                    y: r.top,
-                }),
+                Some(&pos),
                 Some(&self.size),
                 Some(self.dc.0),
                 Some(&POINT::default()),
@@ -526,8 +741,42 @@ impl Cache {
                     ..Default::default()
                 }),
                 ULW_ALPHA,
-            )
+            )?;
         }
+        self.submitted.set(Some((pos, alpha)));
+        Ok(())
+    }
+    /// Submit only `dirty` when the layered window was already submitted at
+    /// the same position and alpha, falling back to a full [`Self::submit`].
+    pub fn submit_dirty(&self, hwnd: HWND, r: RECT, alpha: u8, dirty: Option<RECT>) -> Result<()> {
+        let pos = POINT {
+            x: r.left,
+            y: r.top,
+        };
+        if let Some(rc) = dirty.filter(|_| self.submitted.get() == Some((pos, alpha))) {
+            let src = POINT::default();
+            let blend = BLENDFUNCTION {
+                SourceConstantAlpha: alpha,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+                ..Default::default()
+            };
+            let info = UPDATELAYEREDWINDOWINFO {
+                cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                hdcDst: HDC::default(),
+                pptDst: &pos,
+                psize: &self.size,
+                hdcSrc: self.dc.0,
+                pptSrc: &src,
+                crKey: COLORREF(0),
+                pblend: &blend,
+                dwFlags: ULW_ALPHA,
+                prcDirty: &rc,
+            };
+            if unsafe { UpdateLayeredWindowIndirect(hwnd, &info) }.as_bool() {
+                return Ok(());
+            }
+        }
+        self.submit(hwnd, r, alpha)
     }
 }
 
@@ -659,4 +908,87 @@ fn cached_render_resources_are_pixel_identical() {
     assert_eq!(x1, x2);
     assert_eq!(x1, x4);
     assert!(x1 > 0. && x3 > 0.);
+}
+
+#[test]
+fn overlay_patch_is_pixel_identical_across_palettes_scales_and_edges() {
+    let style = SignalStyle::from_prefs(&Preferences::default(), VIOLET);
+    for scale in [1.0_f32, 1.25, 1.3333, 1.5, 2.0] {
+        let w = (240. * scale).round() as i32;
+        let h = (140. * scale).round() as i32;
+        let (r, bounds) = headless(w, h).unwrap();
+        for material in [
+            Material::PitchObsidian,
+            Material::DarkLiquidGlass,
+            Material::LightLiquidGlass,
+        ] {
+            let p = Palette::of(
+                Look {
+                    material,
+                    ..Default::default()
+                },
+                true,
+            );
+            // Exercise both an interior patch and one touching the bottom-right corner.
+            for &(ox, oy, patch) in &[
+                (120., 46., (102., 28., 56., 56.)),
+                (212., 112., (196., 96., 44., 44.)),
+            ] {
+                let draw_base = |c: &Canvas| {
+                    c.panel(12., 12., 216., 116., 16., p);
+                    c.inked(p.light, || {
+                        c.text("Overlay base", 24., 32., 120., 13., 1, WHITE);
+                    });
+                };
+                let draw_overlay = |c: &Canvas, t: f32| {
+                    c.signal(ox, oy, 20., Signal::Coding, Some(t), 0., style);
+                };
+                let mut full_cache = None;
+                let mut patch_cache = None;
+
+                // Initial frame via frame_with_overlay matches single-pass frame bit-for-bit.
+                r.frame(&mut full_cache, bounds, scale, |c| {
+                    draw_base(c);
+                    draw_overlay(c, 0.15);
+                })
+                .unwrap();
+                r.frame_with_overlay(&mut patch_cache, bounds, scale, patch, draw_base, |c| {
+                    draw_overlay(c, 0.15)
+                })
+                .unwrap();
+                assert!(patch_cache.as_ref().unwrap().has_overlay());
+                assert_eq!(
+                    patch_cache.as_ref().unwrap().pixels(),
+                    full_cache.as_ref().unwrap().pixels(),
+                    "initial frame mismatch scale={scale} material={material:?} patch={patch:?}"
+                );
+
+                // Subsequent overlay updates match single-pass frame bit-for-bit.
+                for t in [0.42_f32, 0.87, 1.31, 0.15] {
+                    r.frame(&mut full_cache, bounds, scale, |c| {
+                        draw_base(c);
+                        draw_overlay(c, t);
+                    })
+                    .unwrap();
+                    let dirty = r
+                        .patch_overlay(&mut patch_cache, bounds, scale, |c| draw_overlay(c, t))
+                        .unwrap();
+                    assert!(dirty.is_some());
+                    assert_eq!(
+                        patch_cache.as_ref().unwrap().pixels(),
+                        full_cache.as_ref().unwrap().pixels(),
+                        "patch mismatch t={t} scale={scale} material={material:?} patch={patch:?}"
+                    );
+                }
+
+                // trim_resources drops the overlay and patch_overlay cleanly returns None.
+                patch_cache.as_ref().unwrap().trim_resources();
+                assert!(!patch_cache.as_ref().unwrap().has_overlay());
+                assert!(r
+                    .patch_overlay(&mut patch_cache, bounds, scale, |c| draw_overlay(c, 0.2))
+                    .unwrap()
+                    .is_none());
+            }
+        }
+    }
 }
