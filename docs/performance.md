@@ -2,7 +2,7 @@
 
 We measured the Windows x64 executable extracted from the portable ZIP on one Windows 11 Pro PC (build 26300, AMD Ryzen 7 5800X, 8 cores and 16 logical processors). Rust 1.100.0 compiled the locked workspace with its release profile. The reported file and desktop tests ran separately. The measurements below describe this PC and these workloads. Other hardware, apps, display scales and search folders can change the results.
 
-The tables were not measured again for v0.4.0 or v0.4.1. The v0.4.1 executable is 6,689,792 bytes (6.38 MiB). The two paragraphs on agent monitoring and the Notch at the end of the next section describe v0.4.0 and were measured on it.
+The tables were not measured again for v0.4.0, v0.4.1 or v0.4.2. The v0.4.2 executable is 9,347,072 bytes (8.91 MiB); its five recorded sound palettes account for 2,897,728 of them. The two paragraphs on agent monitoring and the Notch at the end of the next section describe v0.4.0 and were measured on it.
 
 ## At rest
 

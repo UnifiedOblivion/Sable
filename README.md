@@ -20,7 +20,7 @@ Press **Alt+Space** to find an app, a document, or even a phrase inside a saved 
 
 ## Small at rest
 
-All three downloads carry the same **6.38 MiB** executable. Rust and Direct2D draw the everyday desktop. Settings and the annotation editor start WebView2 when you open them and release it when you close them.
+All three downloads carry the same **8.91 MiB** executable, 2.76 MiB of it the recorded sounds. Rust and Direct2D draw the everyday desktop. Settings and the annotation editor start WebView2 when you open them and release it when you close them.
 
 | Measured on one PC | Sable v0.3.0 |
 | --- | ---: |
@@ -36,9 +36,9 @@ All three downloads carry the same **6.38 MiB** executable. Rust and Direct2D dr
 
 | Windows 11 x64 | Where your profile lives |
 | --- | --- |
-| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · 4.55 MiB | Installs for your Windows account with no administrator prompt. Adds Sable to the Start menu and to **Installed apps**, and can start it when you sign in. Settings, captures and history stay in `%LOCALAPPDATA%\Sable`. |
-| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · 6.38 MiB | Run `sable.exe` directly. It uses the same profile as an installed copy. |
-| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) · 3.21 MiB | Extract the whole folder. Keep `sable.portable` beside `sable.exe`. The first launch creates a separate `Data` folder there. |
+| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · 5.92 MiB | Installs for your Windows account with no administrator prompt. Adds Sable to the Start menu and to **Installed apps**, and can start it when you sign in. Settings, captures and history stay in `%LOCALAPPDATA%\Sable`. |
+| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · 8.91 MiB | Run `sable.exe` directly. It uses the same profile as an installed copy. |
+| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) · 5.02 MiB | Extract the whole folder. Keep `sable.portable` beside `sable.exe`. The first launch creates a separate `Data` folder there. |
 
 1. Run Sable Setup, or quit any other copy of Sable and run your chosen EXE in a writable local folder outside drive D. Settings and the editor require Microsoft Edge WebView2.
 2. Press **Alt+Space**, then **Ctrl+,** to open Settings. Choose a display and tune the Dock. **Appearance** previews your changes. Drag an edge of the Settings window to resize it, or double-click its top bar to fill the display. It reopens at the size you left it. In a window 1,500 pixels wide or more, the desktop preview sits beside the settings and stays whole while you scroll.
