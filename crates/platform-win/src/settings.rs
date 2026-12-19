@@ -268,12 +268,12 @@ fn operations() {
 }
 
 use windows::Win32::NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp};
-#[derive(Clone, Default, serde::Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Network {
     pub has_wifi: bool,
     pub ethernet: Option<EthernetInfo>,
 }
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
 pub struct EthernetInfo {
     pub name: String,
     pub connected: bool,

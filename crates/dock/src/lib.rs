@@ -102,6 +102,21 @@ impl Tile {
     pub fn spacer(&self) -> bool {
         self.kind == ItemKind::Spacer
     }
+    pub fn same(&self, other: &Self) -> bool {
+        self.open_only == other.open_only
+            && self.id == other.id
+            && self.name == other.name
+            && match (&self.icon, &other.icon) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+            && self.windows == other.windows
+            && self.kind == other.kind
+            && self.style == other.style
+            && self.level.to_bits() == other.level.to_bits()
+            && self.on == other.on
+    }
     /// A click on this tile starts something that takes a moment to show.
     fn hops(&self) -> bool {
         self.kind.launches() || self.kind == ItemKind::Shortcut
@@ -326,6 +341,15 @@ impl Dock {
     }
     pub fn pinned_count(&self) -> usize {
         self.apps.iter().take_while(|a| !a.open_only).count()
+    }
+    pub fn same_apps(&self, tiles: &[Tile]) -> bool {
+        let pins = tiles.iter().take_while(|t| !t.open_only).count();
+        let skip = pins.saturating_sub(MAX_PINS);
+        if self.apps.len() != tiles.len() - skip {
+            return false;
+        }
+        let kept = tiles[..pins.min(MAX_PINS)].iter().chain(&tiles[pins..]);
+        self.apps.iter().zip(kept).all(|(a, b)| a.same(b))
     }
     pub fn set_apps(&mut self, mut apps: Vec<Tile>) {
         let suite = self.suite_count();

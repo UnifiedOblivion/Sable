@@ -200,7 +200,18 @@ impl App {
         let now = transport::seconds();
         for screen in &mut self.screens {
             if let Some((surface, i)) = &mut screen.notch {
-                if !Arc::ptr_eq(&i.agents.rows, &self.agents.rows) {
+                let rows_changed = !Arc::ptr_eq(&i.agents.rows, &self.agents.rows);
+                let badge_changed = !rows_changed
+                    && i.agents.now != now
+                    && i.agents
+                        .rows
+                        .iter()
+                        .any(|s| s.badge(i.agents.now) != s.badge(now));
+                let elapsed_changed = !rows_changed
+                    && i.state == State::Expanded
+                    && i.agents.now != now
+                    && !i.agents.rows.is_empty();
+                if rows_changed {
                     if matches!(
                         i.pressed,
                         Some(island::Control::Decision(..) | island::Control::FocusAgent(_))
@@ -219,12 +230,24 @@ impl App {
                     i.agents.page = i.agents.page.min(i.agents.pages() - 1);
                 }
                 i.agents.now = now;
-                surface.dirty = true;
+                if rows_changed || badge_changed || elapsed_changed {
+                    surface.dirty = true;
+                }
             }
             if let Some((surface, d)) = &mut screen.dock {
-                d.agents = self.agents.rows.clone();
+                let rows_changed = !Arc::ptr_eq(&d.agents, &self.agents.rows);
+                let badge_changed = !rows_changed
+                    && d.agent_now != now
+                    && d.agents
+                        .iter()
+                        .any(|s| s.badge(d.agent_now) != s.badge(now));
+                if rows_changed {
+                    d.agents = self.agents.rows.clone();
+                }
                 d.agent_now = now;
-                surface.dirty = true;
+                if rows_changed || badge_changed {
+                    surface.dirty = true;
+                }
             }
         }
         self.sync_side()

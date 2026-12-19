@@ -59,9 +59,11 @@ impl App {
         let Some(cache) = self.bar.icons.as_mut() else {
             return;
         };
+        let before = (cache.counts.hits, cache.counts.extracted);
         cache.drain(wait);
+        let drained = (cache.counts.hits, cache.counts.extracted) != before;
         self.refresh_context_icon(false);
-        if self.ui.ready {
+        if self.ui.ready && drained {
             self.ui.assets = true;
         }
         // Every display's Dock shows the same pins. The list is built once
@@ -89,20 +91,26 @@ impl App {
             }
             self.ui.assets = true;
         }
-        if self.ui.ready {
-            self.ui.dirty = true;
-        }
+        let mut any_dock_changed = false;
         for screen in &mut self.screens {
             if let Some((surface, dock)) = &mut screen.dock {
-                dock.set_apps(tiles.clone());
-                if wait {
-                    dock.update(1., true);
+                if wait || !dock.same_apps(&tiles) {
+                    dock.set_apps(tiles.clone());
+                    if wait {
+                        dock.update(1., true);
+                    }
+                    surface.dirty = true;
+                    any_dock_changed = true;
                 }
-                surface.dirty = true
             }
         }
-        self.search.dirty = true;
-        if !self.visible {
+        if self.ui.ready && (drained || any_dock_changed || wait) {
+            self.ui.dirty = true;
+        }
+        if drained || any_dock_changed || wait || self.visible {
+            self.search.dirty = true;
+        }
+        if !self.visible && (drained || any_dock_changed || wait) {
             self.trim_at = Some(now() + 3.)
         }
     }
@@ -155,6 +163,9 @@ impl App {
     pub fn finish_settings(&mut self) {
         if let Some(task) = self.settings.take() {
             if let Ok((s, n)) = task.join() {
+                if s == self.bar.states && n == self.bar.network {
+                    return;
+                }
                 self.bar.states = s;
                 self.bar.network = n;
                 let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
