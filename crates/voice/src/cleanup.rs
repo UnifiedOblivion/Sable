@@ -363,7 +363,8 @@ pub fn preserves_intent(input: &str, output: &str) -> bool {
     }
     let qualifiers = |v: &[String]| {
         v.iter()
-            .filter(|s| {
+            .enumerate()
+            .filter(|(_, s)| {
                 matches!(
                     s.as_str(),
                     "no" | "not"
@@ -385,15 +386,33 @@ pub fn preserves_intent(input: &str, output: &str) -> bool {
                 ) || s.ends_with("n't")
                     || s.ends_with("n’t")
             })
-            .cloned()
+            .map(|(i, s)| (i, s.clone()))
             .collect::<Vec<_>>()
     };
-    // A sentence said twice says "not" twice and means it once. Each word
-    // that turns or limits a meaning stays at least once, never more often
-    // than it was said, and none arrives that was not there.
+    // A stretch said twice in a row says "not" twice and means it once:
+    // the first of the two was taken back. A word at `i` is taken back
+    // where some run of words that holds it is at once said again.
+    let taken_back = |i: usize| {
+        (1..=8usize).any(|len| {
+            (i.saturating_sub(len - 1)..=i).any(|start| {
+                start + 2 * len <= src.len()
+                    && src[start..start + len] == src[start + len..start + 2 * len]
+            })
+        })
+    };
+    // Each word that turns or limits a meaning stays as often as it was
+    // meant, never more often than it was said, and none arrives that was
+    // not there. "Don't merge and don't delete" keeps both.
     let (was, now) = (qualifiers(&src), qualifiers(&dst));
-    let count = |v: &[String], w: &String| v.iter().filter(|x| *x == w).count();
-    was.iter().all(|w| count(&now, w) >= 1) && now.iter().all(|w| count(&now, w) <= count(&was, w))
+    let count = |v: &[(usize, String)], w: &String| v.iter().filter(|x| x.1 == *w).count();
+    let meant = |w: &String| {
+        was.iter()
+            .filter(|(i, x)| x == w && !taken_back(*i))
+            .count()
+            .max(1)
+    };
+    was.iter().all(|(_, w)| count(&now, w) >= meant(w))
+        && now.iter().all(|(_, w)| count(&now, w) <= count(&was, w))
 }
 
 /// The stricter test for the Default style, which cleans and never
@@ -526,13 +545,15 @@ pub fn numbers_kept(original: &str, cleaned: &str) -> bool {
         .split_whitespace()
         .map(|w| w.to_lowercase())
         .collect();
+    // Taken back: a word that corrects follows within two words ("3 pm,
+    // no"), and the number said in its place follows that within three.
     was.iter().all(|n| {
         now.contains(n)
             || words.iter().enumerate().any(|(i, w)| {
-                w.contains(n)
-                    && words[i + 1..].iter().take(4).any(|next| {
+                digits(w).contains(n)
+                    && (i + 1..words.len().min(i + 3)).any(|at| {
                         matches!(
-                            strip_edge_punct(next),
+                            strip_edge_punct(&words[at]),
                             "no" | "sorry"
                                 | "actually"
                                 | "rather"
@@ -540,7 +561,10 @@ pub fn numbers_kept(original: &str, cleaned: &str) -> bool {
                                 | "scratch"
                                 | "correction"
                                 | "mean"
-                        )
+                        ) && words[at + 1..]
+                            .iter()
+                            .take(3)
+                            .any(|next| !digits(next).is_empty())
                     })
             })
     })
@@ -1270,6 +1294,19 @@ mod tests {
         ));
         assert!(!preserves_intent("do not ship it today", "Ship it today."));
         assert!(!preserves_intent("ship it today", "Do not ship it today."));
+        // Two negations in two clauses are two things said: both stay.
+        assert!(!preserves_intent(
+            "don't merge the branch and don't delete the tag",
+            "Don't merge the branch and delete the tag."
+        ));
+        assert!(!preserves_intent(
+            "it is not the red one and not the blue one",
+            "It is not the red one and the blue one."
+        ));
+        assert!(preserves_intent(
+            "don't merge the branch and don't delete the tag",
+            "Don't merge the branch, and don't delete the tag."
+        ));
         // A summary is refused however true it is.
         assert!(!preserves_intent(
             "first we check the logs then we restart the service then we watch the dashboard for ten minutes and then we tell the team",
@@ -1292,6 +1329,20 @@ mod tests {
             "It costs 45 a month."
         ));
         assert!(!numbers_kept("it costs 45 a month", "It costs 54 a month."));
+        // A word that can correct is no correction without the new number.
+        assert!(!numbers_kept(
+            "we need 12 more licences, actually that covers the quarter",
+            "We need more licences, which covers the quarter."
+        ));
+        assert!(!numbers_kept(
+            "I have 3 kids, no pets",
+            "I have kids, no pets."
+        ));
+        // A number inside a longer one is another number.
+        assert!(!numbers_kept(
+            "take 1 of the 10, no, 11",
+            "Take one of the 11."
+        ));
         assert!(!numbers_kept("May 12 then June 3", "June 3, then May 12."));
     }
 

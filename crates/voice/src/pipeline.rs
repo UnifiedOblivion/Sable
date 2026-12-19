@@ -854,7 +854,7 @@ fn clean_dictation(
     };
     if config.cleanup_style == CleanupStyle::Raw {
         cleanup::apply_local(text, CleanupStyle::Raw)
-    } else if ai && config.cleanup_style == CleanupStyle::Clean && !config.local_ai {
+    } else if ai && polishes(config) && instructions.is_empty() && !config.local_ai {
         // The Default style: the local rules lay the take out, the model
         // takes out what was never meant to be written, and the result is
         // used only if everything that was said is still in it.

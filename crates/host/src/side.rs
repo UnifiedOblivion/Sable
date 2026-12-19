@@ -248,10 +248,14 @@ impl Side {
         if let Some(top) = row {
             moving |= self.lit.step(top, 30., dt, reduce)
         }
-        if self.pulsing() && !reduce {
-            self.phase = (self.phase + dt) % BREATH
-        }
         moving
+    }
+    /// The working light breathes by the clock: a long wait between paints
+    /// is that much of a breath, and no step of a spring.
+    pub fn breathe(&mut self, seconds: f32, reduce: bool) {
+        if self.pulsing() && !reduce {
+            self.phase = (self.phase + seconds) % BREATH
+        }
     }
     /// How far through a breath the working light is, 0 to 1 and back.
     fn breath(&self) -> f32 {
@@ -611,11 +615,11 @@ impl App {
         self.side.dirty = false;
         let dt = ((t - self.side_painted) as f32).clamp(0., 0.25);
         self.side_painted = t;
-        // A step between slow lights is not a step of a spring.
-        let moving = self.side_notch.update(
-            if self.side.motion { dt.min(0.05) } else { dt },
-            self.reduce,
-        );
+        // The light breathes by the clock. A spring never plays the idle
+        // wait before its first frame: that frame is one frame long.
+        self.side_notch.breathe(dt, self.reduce);
+        let step = if self.side.motion { 0.05 } else { 1. / 60. };
+        let moving = self.side_notch.update(dt.min(step), self.reduce);
         self.side.motion = moving;
         let chrome = (self.side.hwnd(), self.side.bounds, self.side.scale);
         if self.side_notch.gone() {
