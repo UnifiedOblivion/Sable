@@ -506,10 +506,14 @@ fn ingest(
     }
     // This arrives after every tool. It only matters to a session that waits
     // on the same agent, where it means the request was settled in the host.
+    // A request under review in the Notch is settled there and nowhere
+    // else: another tool finishing beside it must not take it off the row.
     if event == "PostToolUse"
-        && !saved
-            .as_ref()
-            .is_some_and(|s| s.state == Status::Waiting && (s.asker.is_empty() || s.asker == actor))
+        && !saved.as_ref().is_some_and(|s| {
+            s.state == Status::Waiting
+                && s.approval_id.is_none()
+                && (s.asker.is_empty() || s.asker == actor)
+        })
     {
         return Ok(None);
     }

@@ -1218,7 +1218,8 @@ impl App {
             || self.write_reply.is_some()
             || self.reply_until.is_some()
             || self.recorder.is_active()
-            || self.listener().is_none()
+            // A Notch in use is not free. One at rest is.
+            || self.listener().is_some()
             || self.island().state == State::Expanded
         {
             return;

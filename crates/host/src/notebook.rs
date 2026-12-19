@@ -193,7 +193,8 @@ impl Notebook {
                 },
                 &n.body,
             );
-            if n.alarm {
+            // A finished timer has one sound, which the caller chooses.
+            if n.alarm && n.timer_ms == 0 {
                 unsafe {
                     let _ =
                         windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONEXCLAMATION);

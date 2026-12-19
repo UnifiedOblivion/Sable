@@ -16,6 +16,7 @@ mod export_taskbar;
 mod export_voice;
 mod fullscreen;
 mod glass;
+mod installed;
 mod items;
 mod launcher;
 mod live;
@@ -330,14 +331,17 @@ struct App {
     exiting_card: Option<menu::Card>,
     /// What each kind of window is drawn with: Notch, Dock, Search, Popups.
     palettes: [Palette; 4],
-    /// Saturation and added blur of the desktop behind each kind of
-    /// window, in the order of `palettes`. Used only under glass.
-    backdrops: [(f32, f32); 4],
+    /// What the compositor does to the desktop behind each kind of window,
+    /// in the order of `palettes`. Used only under glass.
+    backdrops: [glass::Backdrop; 4],
     /// The compositor blur behind glass surfaces. Absent while every
     /// surface is solid, so an opaque shell pays nothing for it.
     glass: Option<glass::Glass>,
     /// The compositor refused. Glass falls back to a thicker tint.
     glass_failed: bool,
+    /// The compositor shows the desktop but will not tone it. The tint
+    /// then keeps the floor that carries the ink on its own.
+    glass_untoned: bool,
     renderer: Renderer,
     bar: Launcher,
     previews: window_preview::Previews,
@@ -440,7 +444,8 @@ impl App {
             card: None,
             exiting_card: None,
             palettes: [POPUP; 4],
-            backdrops: [(1., 0.); 4],
+            backdrops: Default::default(),
+            glass_untoned: false,
             glass: None,
             glass_failed: false,
             renderer: Renderer::new()?,
@@ -652,9 +657,17 @@ impl App {
             if opaque && look.material.is_glass() {
                 look.material = Material::Graphite;
             }
-            self.palettes[i] = Palette::for_preferences(look, backed, prefs, live);
+            self.palettes[i] = if backed && self.glass_untoned {
+                Palette::untoned(look, prefs, live)
+            } else {
+                Palette::for_preferences(look, backed, prefs, live)
+            };
             // What the compositor does to the desktop behind this surface.
-            self.backdrops[i] = (look.saturation(), look.extra_blur());
+            self.backdrops[i] = glass::Backdrop {
+                saturation: look.saturation(),
+                blur: look.extra_blur(),
+                tone: self.palettes[i].tone,
+            };
             if self.palettes[i].light {
                 hues[i] = prefs.accent_on(surface)
             }
@@ -745,6 +758,17 @@ impl App {
         );
         if set.is_err() {
             return self.glass_lost();
+        }
+        if !glass.toned() && !self.glass_untoned {
+            // Windows shows the desktop but will not tone it: give every
+            // glass back the tint that carries its ink alone.
+            self.glass_untoned = true;
+            self.apply_preferences();
+            self.mark_docks();
+            self.mark_notches();
+            self.search.dirty = true;
+            self.menu.dirty = true;
+            return;
         }
         if glass.count() == 0 {
             // Back to solid everywhere: give the compositor back, and the
@@ -1619,7 +1643,13 @@ fn attach_parent_console_if_cli() {
     };
     if matches!(
         arg.to_str(),
-        Some("--agent-hook" | "--settings-host" | "--editor-host" | "--record-host")
+        Some(
+            "--agent-hook"
+                | "--settings-host"
+                | "--editor-host"
+                | "--record-host"
+                | "--remove-agent-hooks"
+        )
     ) {
         return;
     }
@@ -1691,9 +1721,15 @@ fn run() -> AnyResult<()> {
         Some("--settings-host") => return webview_settings::host(),
         Some("--editor-host") => return editor_host::host(),
         Some("--record-host") => return capture::record::run_host(),
+        // Sable Setup's uninstaller, before it removes the program.
+        Some("--remove-agent-hooks") => {
+            installed::remove_agent_hooks();
+            return Ok(());
+        }
         _ => {}
     }
     updates::wait_for_previous();
+    installed::refresh_version();
     if std::env::args_os().nth(1).is_none() {
         if let Err(err) = storage::check_profile() {
             use windows::core::w;

@@ -2052,7 +2052,16 @@ impl App {
                     .tick(&mut tray, &mut self.ui.dirty)
                     .min(self.sync_countdown());
                 if std::mem::take(&mut self.notebook.rang) {
-                    self.cue(voice::tts::Cue::TimerDone)
+                    // Sable's own sound, or the Windows one where that is
+                    // switched off or turned all the way down. Never both.
+                    let p = &self.bar.prefs;
+                    if self.bar.writable && p.cue_timer && p.sound_volume > 0 {
+                        self.cue(voice::tts::Cue::TimerDone)
+                    } else {
+                        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
+                            MB_ICONEXCLAMATION,
+                        );
+                    }
                 }
                 if self.ui.visible() && self.ui.ready && self.ui.dirty {
                     self.paint_settings()?

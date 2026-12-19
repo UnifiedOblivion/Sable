@@ -246,7 +246,7 @@ export type ImportStatus = {
 }
 export type Material = {
   id: string; label: string; top: number; bottom: number; glass: boolean; light: boolean
-  tint: [number, number]; floor: number; rim: [number, number]; specular: number; surface: number
+  tint: [number, number]; curve: number; floor: number; rim: [number, number]; specular: number; surface: number
 }
 export type Device = { id: string; name: string; default: boolean }
 export type AppSound = { pid: number; name: string; volume: number; muted: boolean; active: boolean; device: string; icon?: string }
@@ -342,38 +342,65 @@ export function characterOf(look: Pick<Look, 'glass_intensity' | 'frost' | 'vibr
   return 'Custom'
 }
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
-/** A sheet's fill once it carries the accent: `Palette::accented` in the shell. A solid takes a
- *  little. A glass takes more and thickens until its ink still clears 4.5:1 on any desktop. */
+/** A colour as a glass's compositor leaves it: `accent::toned` in the shell. */
+const toned = (colour: number, [amplitude, exponent, offset]: number[]) => [16, 8, 0].reduce((out, shift) =>
+  out | Math.round(clamp(amplitude * ((colour >> shift & 255) / 255) ** exponent + offset, 0, 1) * 255) << shift, 0)
+/** A sheet's fill once it carries the accent, and what the compositor does to the desktop under
+ *  it: `Palette::accented` and `Palette::carry` in the shell. A solid takes a little. A glass
+ *  takes more, and narrows the desktop until its ink still clears 4.5:1 on any of them. */
 export function tinted(m: Material, alpha: number, tint: number, accent: Accent) {
   const amount = clamp(tint, 0, 1)
   const t = m.light ? amount : amount * amount, live = ramp(accent).live
-  if (t <= 0) return { top: m.top, bottom: m.bottom, alpha }
-  if (!m.glass) return { top: over(live, m.top, t * .16), bottom: over(live, m.bottom, t * .1), alpha }
-  const colour = over(live, m.top, t * (m.light ? .2 : .34))
-  const ink = m.light ? 0x0a0a0d : 0xf4f4f6, worst = m.light ? 0 : 0xffffff
-  const reads = (c: number, a: number) => contrast(ink, over(c, worst, a)) >= 4.5
-  if (reads(m.top, alpha)) while (!reads(colour, alpha) && alpha < .94) alpha += .01
-  return { top: colour, bottom: colour, alpha }
+  const shade = tone(m, alpha)
+  if (!m.glass) return t <= 0 ? { top: m.top, bottom: m.bottom, alpha, tone: shade }
+    : { top: over(live, m.top, t * .16), bottom: over(live, m.bottom, t * .1), alpha, tone: shade }
+  const colour = t <= 0 ? m.top : over(live, m.top, t * (m.light ? .2 : .34))
+  const ink = m.light ? 0x0a0a0d : 0xffffff, worst = m.light ? 0 : 0xffffff
+  const reads = (c: number) => contrast(ink, over(c, toned(worst, shade), alpha)) >= 4.5
+  if (m.id === 'DarkLiquidGlass' || m.id === 'LightLiquidGlass' || reads(m.top)) while (!reads(colour)) {
+    if (m.light && shade[2] < 1) { shade[2] = Math.min(shade[2] + .01, 1); shade[0] = Math.min(shade[0], 1 - shade[2]) }
+    else if (!m.light && shade[0] > 0) shade[0] = Math.max(shade[0] - .01, 0)
+    else if (alpha < .94) alpha += .01
+    else break
+  }
+  return { top: colour, bottom: t <= 0 ? m.bottom : colour, alpha, tone: shade }
 }
 /** Opacity of a glass tint. More intensity shows more of the desktop, more frost shows less. */
 export function tintAlpha(m: Material, intensity: number, frost: number) {
   if (!m.glass) return 1
-  const base = m.tint[0] + (m.tint[1] - m.tint[0]) * clamp(intensity, 0, 1)
+  const base = m.tint[0] + (m.tint[1] - m.tint[0]) * clamp(intensity, 0, 1) ** (m.curve ?? 1)
   return clamp(base + (clamp(frost, 0, 1) - 0.3) * 0.22, m.floor, 0.92)
+}
+/** What the compositor does to the desktop behind a glass before its tint: each channel becomes
+ *  `amplitude * v ** exponent + offset`. Mirrors `Material::tone` in the shell. */
+export function tone(m: Material, alpha: number): [number, number, number] {
+  const open = Math.max(1 - alpha, .01), past = (from: number, to: number) => clamp((from - alpha) / (from - to), 0, 1)
+  if (m.id === 'DarkLiquidGlass') return [Math.min(.43 / open, 1), 1 - .25 * past(.57, .16), 0]
+  if (m.id === 'LightLiquidGlass') {
+    const lift = clamp((.48 - .973 * alpha) / open, 0, 1)
+    return [1 - lift, 1 - .2 * past(.49, .1), lift]
+  }
+  if (m.id === 'LiquidGlass') return [1, 1 - .2 * past(.35, .04), 0]
+  return [1, 1, 0]
 }
 /** A look as the CSS variables a sheet is painted from. */
 export function sheet(materials: Material[], look: Look, accent: Accent, firm = false, search = false) {
   const m = materials.find((x) => x.id === look.material) ?? materials[0]
-  const fill = tinted(m, tintAlpha(m, look.glass_intensity, look.frost), look.accent_tint ?? 0, accent)
+  const thin = tintAlpha(m, look.glass_intensity, look.frost)
+  const fill = tinted(m, thin, look.accent_tint ?? 0, accent)
+  // The compositor narrows the brightness of the desktop under a thin tint. A preview has no
+  // compositor, so it thickens the tint by the same amount: a cap on the brightest is a dark
+  // layer under the tint, and a lift of the darkest is a pale one.
+  const thick = 1 - fill.tone[0] * (1 - fill.alpha)
   // Match Palette::reading_surface and secondary_ink in the native renderer.
-  const base = firm && m.glass ? Math.max(fill.alpha, .84) : fill.alpha
+  const base = firm && m.glass ? Math.max(thick, .84) : thick
   const alpha = search && m.glass && !m.light ? base + (1 - base) * .54 : base
   const secondary = (search && m.glass) || firm ? (m.light ? '#1b1b23' : '#dcdce4') : (m.light ? '#3a3a44' : '#a6a6ae')
   const sheen = 0.35 + look.border_sheen * 1.4444
   const [, line] = on(accent, m.surface)
   // Mirror Look::saturation so the slider previews the desktop material.
   const v = clamp(look.vibrancy ?? .6, 0, 1)
-  const saturation = !m.glass ? 1 : m.light ? .5 + 1.5 * v : 2 * v * v
+  const saturation = !m.glass ? 1 : m.light ? .5 + 1.5 * v : 2 * v ** .85
   // The compositor's own blur, then what frost past the default adds to it.
   const blur = 13 + Math.max(0, (clamp(look.frost, 0, 1) - .3) / .7) * 21
   return {
@@ -392,7 +419,10 @@ export function sheet(materials: Material[], look: Look, accent: Accent, firm = 
   }
 }
 /** The colour the eye sees where a look covers `backdrop`. */
-export const seen = (m: Material, look: Look, backdrop: number) => over(m.top, backdrop, tintAlpha(m, look.glass_intensity, look.frost))
+export const seen = (m: Material, look: Look, backdrop: number) => {
+  const alpha = tintAlpha(m, look.glass_intensity, look.frost)
+  return over(m.top, toned(backdrop, tone(m, alpha)), alpha)
+}
 
 /** A device as people call it: `Speakers (Realtek USB Audio)` is `Speakers`. */
 export const brief = (name: string) => name.replace(/\s*\([^)]*\)\s*$/, '') || name

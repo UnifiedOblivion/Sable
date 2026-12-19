@@ -91,7 +91,31 @@ pub struct Palette {
     pub contrast: bool,
     /// Focus uses quieter controls and the material's own edge on solids.
     pub focus: bool,
+    /// What the compositor does to the brightness of the desktop under a
+    /// glass before the tint: amplitude, exponent, offset. See
+    /// `Material::tone`. Left alone on a solid.
+    pub tone: [f32; 3],
 }
+/// What a glass has behind it.
+#[derive(Clone, Copy, PartialEq)]
+enum Behind {
+    /// The desktop, blurred and toned by the compositor.
+    Toned,
+    /// The desktop, blurred only. The tint carries the ink alone.
+    Plain,
+    /// No compositor at all.
+    Nothing,
+}
+impl Behind {
+    fn of(backed: bool) -> Self {
+        if backed {
+            Self::Toned
+        } else {
+            Self::Nothing
+        }
+    }
+}
+const UNTONED: [f32; 3] = [1., 1., 0.];
 impl Palette {
     pub const fn solid(raised: u32, base: u32) -> Self {
         Self {
@@ -108,34 +132,51 @@ impl Palette {
             shadow: 1.,
             contrast: false,
             focus: false,
+            tone: UNTONED,
         }
     }
     /// The palette of a surface's look. `backed` says the compositor is
     /// blurring the desktop behind the window. Without it a glass thickens,
     /// so its ink still reads over whatever shows through.
     pub fn of(look: Look, backed: bool) -> Self {
-        Self::from_spec(look, backed, look.material.spec())
+        Self::from_spec(look, Behind::of(backed), look.material.spec())
     }
     pub fn for_preferences(look: Look, backed: bool, prefs: &Preferences, live: u32) -> Self {
-        let mut palette = Self::from_spec(look, backed, prefs.material_spec(look.material));
+        Self::behind(look, Behind::of(backed), prefs, live)
+    }
+    /// The palette where the compositor shows the desktop but will not tone
+    /// it: a glass keeps the tint that carries its ink alone.
+    pub fn untoned(look: Look, prefs: &Preferences, live: u32) -> Self {
+        Self::behind(look, Behind::Plain, prefs, live)
+    }
+    fn behind(look: Look, behind: Behind, prefs: &Preferences, live: u32) -> Self {
+        let mut palette = Self::from_spec(look, behind, prefs.material_spec(look.material));
         palette.focus = prefs.desktop_focus();
         palette.glass_lens = if prefs.increase_contrast || !palette.glass {
             0.
         } else {
             prefs.glass_lens
         };
-        palette.accented(live).contrasted(prefs.increase_contrast)
+        palette
+            .accented(live, behind)
+            .contrasted(prefs.increase_contrast)
     }
-    fn from_spec(look: Look, backed: bool, spec: MaterialSpec) -> Self {
+    fn from_spec(look: Look, behind: Behind, spec: MaterialSpec) -> Self {
         let sheen = look.sheen();
         let alpha = look.tint_alpha();
-        Self {
+        let mut palette = Self {
             base: spec.bottom,
             raised: spec.top,
-            alpha: if spec.glass && !backed {
-                alpha.max(0.9)
+            alpha: match behind {
+                _ if !spec.glass => alpha,
+                Behind::Toned => alpha,
+                Behind::Plain => look.plain_alpha(),
+                Behind::Nothing => alpha.max(0.9),
+            },
+            tone: if spec.glass && behind == Behind::Toned {
+                look.tone()
             } else {
-                alpha
+                UNTONED
             },
             glass: spec.glass,
             light: spec.light,
@@ -147,12 +188,43 @@ impl Palette {
             shadow: look.shadow(),
             contrast: false,
             focus: false,
+        };
+        // A Focus tone recolours the tint. The glass still keeps the
+        // promise its material makes in its own colour.
+        if spec.glass && palette.reads(look.material.spec().top) {
+            palette.carry(spec.top, behind)
+        }
+        palette
+    }
+    /// The ink clears 4.5:1 where a tint of `colour` covers the desktop
+    /// that is hardest on it, as the compositor leaves that desktop.
+    fn reads(&self, colour: u32) -> bool {
+        use platform_win::accent::{contrast, over, toned};
+        let worst = toned(if self.light { 0x000000 } else { 0xffffff }, self.tone);
+        contrast(self.ink(), over(colour, worst, self.alpha as f64)) >= 4.5
+    }
+    /// Make a tint of `colour` readable. Where the compositor tones the
+    /// desktop it narrows that further and the tint stays as thin as it
+    /// was. Elsewhere the tint thickens.
+    fn carry(&mut self, colour: u32, behind: Behind) {
+        while !self.reads(colour) {
+            let [amplitude, _, offset] = &mut self.tone;
+            if behind == Behind::Toned && self.light && *offset < 1. {
+                *offset = (*offset + 0.01).min(1.);
+                *amplitude = amplitude.min(1. - *offset)
+            } else if behind == Behind::Toned && !self.light && *amplitude > 0. {
+                *amplitude = (*amplitude - 0.01).max(0.)
+            } else if self.alpha < 0.94 {
+                self.alpha += 0.01
+            } else {
+                break;
+            }
         }
     }
     /// Carry the accent in the sheet, by the look's accent tint. A solid
-    /// takes a little in its fill. A glass takes more, and thickens just
-    /// enough that its ink still clears 4.5:1 over any desktop.
-    pub fn accented(mut self, accent: u32) -> Self {
+    /// takes a little in its fill. A glass takes more, and its ink still
+    /// clears 4.5:1 over any desktop.
+    fn accented(mut self, accent: u32, behind: Behind) -> Self {
         let t = self.tint.clamp(0., 1.);
         // Give subtle tints more travel without limiting the strongest tint.
         let t = if self.light { t } else { t * t };
@@ -167,15 +239,8 @@ impl Palette {
         let colour = mix(self.raised, accent, t * if self.light { 0.2 } else { 0.34 });
         // The promise is kept by the glasses that make it: those whose own
         // tint already carries their ink over the worst backdrop.
-        let (ink, worst) = (self.ink(), if self.light { 0x000000 } else { 0xffffff });
-        let reads = |colour: u32, alpha: f32| {
-            use platform_win::accent::{contrast, over};
-            contrast(ink, over(colour, worst, alpha as f64)) >= 4.5
-        };
-        if reads(self.raised, self.alpha) {
-            while !reads(colour, self.alpha) && self.alpha < 0.94 {
-                self.alpha += 0.01
-            }
+        if self.reads(self.raised) {
+            self.carry(colour, behind)
         }
         self.raised = colour;
         self.base = colour;
@@ -488,7 +553,7 @@ fn lens_depth_is_limited_to_glass_without_increased_contrast() {
 }
 #[test]
 fn focus_preserves_original_finishes_and_glass_legibility() {
-    use platform_win::accent::{contrast, over};
+    use platform_win::accent::{contrast, over, toned};
     for &material in Material::ALL {
         let look = Look {
             material,
@@ -496,6 +561,12 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
             frost: 0.,
             ..Default::default()
         };
+        // Where nothing tones the desktop a glass carries no tone, and one
+        // that promises to read keeps a tint thick enough to do it alone.
+        let plain = Palette::untoned(look, &Preferences::default(), VIOLET);
+        assert_eq!(plain.tone, UNTONED);
+        assert_eq!(plain.alpha, look.plain_alpha());
+        assert_eq!(Palette::of(look, false).tone, UNTONED);
         for &focus_tone in FocusTone::ALL {
             for &focus_edges in FocusEdges::ALL {
                 let mut prefs = Preferences {
@@ -514,20 +585,22 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
                 ) {
                     let backdrop = if p.light { 0 } else { 0xffffff };
                     for tint in [0, VIOLET, 0xffffff] {
-                        let tinted = Palette::for_preferences(
-                            Look {
-                                accent_tint: 1.,
-                                ..look
-                            },
-                            true,
-                            &prefs,
-                            tint,
-                        );
-                        let paint = over(tinted.raised, backdrop, tinted.alpha as f64);
-                        assert!(
-                            contrast(tinted.ink(), paint) >= 4.5,
-                            "{focus_tone:?} {material:?} {tint:x}"
-                        );
+                        let accented = Look {
+                            accent_tint: 1.,
+                            ..look
+                        };
+                        let tinted = Palette::for_preferences(accented, true, &prefs, tint);
+                        // The accent narrows what shows through and leaves
+                        // the tint as thin as the sliders set it.
+                        assert_eq!(tinted.alpha, look.tint_alpha());
+                        for tinted in [tinted, Palette::untoned(accented, &prefs, tint)] {
+                            let seen = toned(backdrop, tinted.tone);
+                            let paint = over(tinted.raised, seen, tinted.alpha as f64);
+                            assert!(
+                                contrast(tinted.ink(), paint) >= 4.5,
+                                "{focus_tone:?} {material:?} {tint:x}"
+                            );
+                        }
                     }
                 }
                 prefs.focus_desktop = false;
@@ -553,7 +626,7 @@ fn pale_sheets_swap_ink() {
         },
         true,
     );
-    assert!(p.glass && p.light && (p.alpha - 0.6).abs() < 0.01);
+    assert!(p.glass && p.light && (p.alpha - 0.333).abs() < 0.01);
     assert_eq!(p.ink(), 0x0a0a0d);
     let pitch = Palette::of(
         Look {

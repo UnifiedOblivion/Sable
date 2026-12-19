@@ -89,7 +89,16 @@ jobs:
         if: github.ref_type == 'tag'
         run: ./scripts/package-portable.ps1
 
-      - name: Prepare both downloads for the release owner
+      # Present on some hosted images already. Chocolatey then leaves it be.
+      - name: Install Inno Setup
+        if: github.ref_type == 'tag'
+        run: choco install innosetup --no-progress -y
+
+      - name: Build and verify Sable Setup
+        if: github.ref_type == 'tag'
+        run: ./scripts/package-installer.ps1
+
+      - name: Prepare the downloads for the release owner
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@v4
         with:
@@ -97,4 +106,5 @@ jobs:
           path: |
             C:/sable-build/target/release/sable.exe
             C:/sable-build/target/release/Sable-portable-x64.zip
+            C:/sable-build/target/release/Sable-Setup-x64.exe
           if-no-files-found: error

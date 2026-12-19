@@ -110,6 +110,15 @@ pub fn over(top: u32, under: u32, alpha: f64) -> u32 {
     };
     ch(16) | ch(8) | ch(0)
 }
+/// `colour` as a glass's compositor leaves it: each channel becomes
+/// `amplitude * v ^ exponent + offset`.
+pub fn toned(colour: u32, [amplitude, exponent, offset]: [f32; 3]) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |toned, shift| {
+        let v = (colour >> shift & 255) as f32 / 255.;
+        let v = (amplitude * v.powf(exponent) + offset).clamp(0., 1.);
+        toned | ((v * 255.).round() as u32) << shift
+    })
+}
 
 /// The text colour that reads on a fill: white on a dark one, the suite's
 /// near-black on a bright one, and plain black in the narrow band between

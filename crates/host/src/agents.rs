@@ -73,7 +73,9 @@ impl App {
         if let Some(observer) = &self.agents.t3 {
             observer.follow_steps(steps)
         }
-        if active {
+        // Hooks keep reporting while monitoring is off, so they are told as
+        // long as any are set up.
+        if active || !transport::hooks::installed().is_empty() {
             let _ = Store::local().and_then(|s| s.set_quiet(!steps));
         }
         self.refresh_agents();

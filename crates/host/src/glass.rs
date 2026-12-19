@@ -61,7 +61,55 @@ const SATURATION: GUID = GUID::from_u128(0x5cb2d9cf_327d_459f_a0ce_40c0b2086bf7)
 enum Setting {
     Float(f32),
     Enum(u32),
+    Bool(bool),
 }
+/// What a plate does to the desktop behind it: its saturation, the blur
+/// added to the compositor's own, and the tone each colour channel takes,
+/// `amplitude * v.powf(exponent) + offset`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Backdrop {
+    pub saturation: f32,
+    pub blur: f32,
+    pub tone: [f32; 3],
+}
+impl Default for Backdrop {
+    /// The desktop as the compositor gives it.
+    fn default() -> Self {
+        Self {
+            saturation: 1.,
+            blur: 0.,
+            tone: [1., 1., 0.],
+        }
+    }
+}
+impl Backdrop {
+    fn plain(self) -> bool {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+        near(self.saturation, 1.)
+            && self.blur < 0.05
+            && near(self.tone[0], 1.)
+            && near(self.tone[1], 1.)
+            && near(self.tone[2], 0.)
+    }
+}
+/// The tone's three numbers as the compositor names them, a channel at a time.
+const TONE: [[&windows::core::HSTRING; 3]; 3] = [
+    [
+        h!("Tone.RedAmplitude"),
+        h!("Tone.RedExponent"),
+        h!("Tone.RedOffset"),
+    ],
+    [
+        h!("Tone.GreenAmplitude"),
+        h!("Tone.GreenExponent"),
+        h!("Tone.GreenOffset"),
+    ],
+    [
+        h!("Tone.BlueAmplitude"),
+        h!("Tone.BlueExponent"),
+        h!("Tone.BlueOffset"),
+    ],
+];
 /// One Direct2D effect as the compositor reads it: which effect, the
 /// starting value of each of its properties in the effect's own order, the
 /// names the compositor may ask for them by, and the picture it works on.
@@ -114,6 +162,7 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
         match *setting {
             Setting::Float(v) => PropertyValue::CreateSingle(v),
             Setting::Enum(v) => PropertyValue::CreateUInt32(v),
+            Setting::Bool(v) => PropertyValue::CreateBoolean(v),
         }?
         .cast()
     }
@@ -128,9 +177,10 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
         Ok(1)
     }
 }
-/// A maker of brushes that show the host backdrop with its saturation and
-/// an added blur under the caller's hand. Windows compiles the pair once.
-fn vivid(compositor: &Compositor) -> Result<CompositionEffectFactory> {
+/// A maker of brushes that show the host backdrop with its saturation, an
+/// added blur and, when `toned`, its tone under the caller's hand. Windows
+/// compiles the chain once.
+fn vivid(compositor: &Compositor, toned: bool) -> Result<CompositionEffectFactory> {
     let backdrop: IGraphicsEffectSource =
         CompositionEffectSourceParameter::Create(h!("backdrop"))?.cast()?;
     let blur: IGraphicsEffectSource = Effect {
@@ -146,18 +196,49 @@ fn vivid(compositor: &Compositor) -> Result<CompositionEffectFactory> {
         source: backdrop,
     }
     .into();
-    let saturate: IGraphicsEffect = Effect {
+    let saturate = Effect {
         id: SATURATION,
         name: "Saturation",
         settings: &[("Saturation", Setting::Float(1.))],
         source: blur,
-    }
-    .into();
-    let animated = windows_collections::IIterable::<HSTRING>::from(vec![
+    };
+    let mut animated = vec![
         HSTRING::from("Saturation.Saturation"),
         HSTRING::from("Blur.BlurAmount"),
-    ]);
-    compositor.CreateEffectFactoryWithProperties(&saturate, &animated)
+    ];
+    let last: IGraphicsEffect = if toned {
+        animated.extend(TONE.iter().flatten().map(|name| (*name).clone()));
+        // The tone works on colour alone and leaves the plate's alpha be.
+        Effect {
+            id: CLSID_D2D1GammaTransfer,
+            name: "Tone",
+            settings: &[
+                ("RedAmplitude", Setting::Float(1.)),
+                ("RedExponent", Setting::Float(1.)),
+                ("RedOffset", Setting::Float(0.)),
+                ("RedDisable", Setting::Bool(false)),
+                ("GreenAmplitude", Setting::Float(1.)),
+                ("GreenExponent", Setting::Float(1.)),
+                ("GreenOffset", Setting::Float(0.)),
+                ("GreenDisable", Setting::Bool(false)),
+                ("BlueAmplitude", Setting::Float(1.)),
+                ("BlueExponent", Setting::Float(1.)),
+                ("BlueOffset", Setting::Float(0.)),
+                ("BlueDisable", Setting::Bool(false)),
+                ("AlphaAmplitude", Setting::Float(1.)),
+                ("AlphaExponent", Setting::Float(1.)),
+                ("AlphaOffset", Setting::Float(0.)),
+                ("AlphaDisable", Setting::Bool(true)),
+                ("ClampOutput", Setting::Bool(true)),
+            ],
+            source: IGraphicsEffectSource::from(saturate),
+        }
+        .into()
+    } else {
+        saturate.into()
+    };
+    let animated = windows_collections::IIterable::<HSTRING>::from(animated);
+    compositor.CreateEffectFactoryWithProperties(&last, &animated)
 }
 
 struct Plate {
@@ -166,8 +247,8 @@ struct Plate {
     clip: CompositionGeometricClip,
     /// The plate's own tuned backdrop. Absent while it shows the plain one.
     effect: Option<CompositionEffectBrush>,
-    /// Saturation and added blur last given to `effect`.
-    tuned: (f32, f32),
+    /// What `effect` was last given.
+    tuned: Backdrop,
     visual: SpriteVisual,
     _target: DesktopWindowTarget,
     win: Window,
@@ -183,9 +264,10 @@ pub struct Glass {
     /// share this one compositor and this one brush.
     plates: Vec<(isize, Plate)>,
     brush: CompositionBackdropBrush,
-    /// Makes each plate's tuned backdrop. Absent where the compositor
-    /// refuses the effects: every plate then shows the plain backdrop.
-    vivid: Option<CompositionEffectFactory>,
+    /// Makes each plate's tuned backdrop, and whether that includes its
+    /// tone. Absent where the compositor refuses the effects: every plate
+    /// then shows the plain backdrop.
+    vivid: Option<(CompositionEffectFactory, bool)>,
     compositor: Compositor,
     _queue: DispatcherQueueController,
 }
@@ -237,7 +319,12 @@ impl Glass {
         Ok(Self {
             plates: Vec::new(),
             brush: compositor.CreateHostBackdropBrush()?,
-            vivid: vivid(&compositor).ok(),
+            // With the tone where Windows takes it, and without it where it
+            // takes only the saturation and the blur.
+            vivid: vivid(&compositor, true)
+                .map(|factory| (factory, true))
+                .or_else(|_| vivid(&compositor, false).map(|factory| (factory, false)))
+                .ok(),
             compositor,
             _queue: queue,
         })
@@ -246,6 +333,11 @@ impl Glass {
     /// plain backdrop under its tint.
     pub fn tunable(&self) -> bool {
         self.vivid.is_some()
+    }
+    /// Whether the compositor limits the brightness of what shows through.
+    /// Where it does not, the tint has to carry the ink alone.
+    pub fn toned(&self) -> bool {
+        matches!(self.vivid, Some((_, true)))
     }
     fn plate(&self) -> Result<Plate> {
         unsafe {
@@ -288,7 +380,7 @@ impl Glass {
                 geometry,
                 clip,
                 effect: None,
-                tuned: (1., 0.),
+                tuned: Backdrop::default(),
                 visual,
                 _target: target,
                 win,
@@ -308,17 +400,29 @@ impl Glass {
     pub fn remove(&mut self, chrome: HWND) {
         self.plates.retain(|(win, _)| *win != chrome.0 as isize)
     }
-    /// Give a plate its saturation and added blur. A plate asking for the
-    /// backdrop as it is goes back to the shared plain brush.
-    fn tune(&mut self, at: usize, (saturation, blur): (f32, f32)) -> Result<()> {
+    /// Give a plate its saturation, added blur and tone. A plate asking for
+    /// the backdrop as it is goes back to the shared plain brush.
+    fn tune(&mut self, at: usize, backdrop: Backdrop) -> Result<()> {
         let p = &mut self.plates[at].1;
-        let wanted = (saturation.clamp(0., 2.), blur.clamp(0., 40.));
+        let toned = matches!(self.vivid, Some((_, true)));
+        let wanted = Backdrop {
+            saturation: backdrop.saturation.clamp(0., 2.),
+            blur: backdrop.blur.clamp(0., 40.),
+            tone: if toned {
+                [
+                    backdrop.tone[0].clamp(0., 1.),
+                    backdrop.tone[1].clamp(0.2, 1.),
+                    backdrop.tone[2].clamp(0., 1.),
+                ]
+            } else {
+                Backdrop::default().tone
+            },
+        };
         if p.tuned == wanted {
             return Ok(());
         }
-        let plain = (wanted.0 - 1.).abs() < 0.005 && wanted.1 < 0.05;
         match &self.vivid {
-            Some(factory) if !plain => {
+            Some((factory, _)) if !wanted.plain() => {
                 if p.effect.is_none() {
                     let brush = factory.CreateBrush()?;
                     brush.SetSourceParameter(h!("backdrop"), &self.brush)?;
@@ -326,8 +430,15 @@ impl Glass {
                     p.effect = Some(brush)
                 }
                 let properties = p.effect.as_ref().unwrap().Properties()?;
-                properties.InsertScalar(h!("Saturation.Saturation"), wanted.0)?;
-                properties.InsertScalar(h!("Blur.BlurAmount"), wanted.1)?
+                properties.InsertScalar(h!("Saturation.Saturation"), wanted.saturation)?;
+                properties.InsertScalar(h!("Blur.BlurAmount"), wanted.blur)?;
+                if toned {
+                    for channel in TONE {
+                        for (name, value) in channel.into_iter().zip(wanted.tone) {
+                            properties.InsertScalar(name, value)?
+                        }
+                    }
+                }
             }
             _ => {
                 if p.effect.take().is_some() {
@@ -341,14 +452,14 @@ impl Glass {
     /// Put glass behind a surface, shaped to `outline` in the surface's own
     /// units, or take it away with `None`. `chrome` is the surface's window,
     /// `bounds` its place on screen and `scale` its pixels per unit.
-    /// `backdrop` is the saturation and the added blur of what shows through.
+    /// `backdrop` is what the compositor does to what shows through.
     pub fn set(
         &mut self,
         renderer: &Renderer,
         (chrome, bounds, scale): (HWND, RECT, f32),
         outline: Option<&Outline>,
         opacity: f32,
-        backdrop: (f32, f32),
+        backdrop: Backdrop,
     ) -> Result<()> {
         let Some(outline) = outline else {
             self.remove(chrome);
@@ -369,7 +480,7 @@ impl Glass {
             self.vivid = None;
             for (_, plate) in &mut self.plates {
                 plate.effect = None;
-                plate.tuned = (1., 0.);
+                plate.tuned = Backdrop::default();
                 plate.visual.SetBrush(&self.brush)?
             }
         }
@@ -428,28 +539,40 @@ mod tests {
     fn compositor_accepts_the_tuned_backdrop() {
         let _queue = queue().unwrap();
         let compositor = Compositor::new().unwrap();
-        let factory = vivid(&compositor).unwrap();
-        let status = factory.LoadStatus().unwrap();
-        assert!(
-            status == CompositionEffectFactoryLoadStatus::Success
-                || status == CompositionEffectFactoryLoadStatus::Pending,
-            "{status:?} {:?}",
-            factory.ExtendedError()
-        );
-        let brush = factory.CreateBrush().unwrap();
-        let backdrop = compositor.CreateHostBackdropBrush().unwrap();
-        brush.SetSourceParameter(h!("backdrop"), &backdrop).unwrap();
-        let properties = brush.Properties().unwrap();
-        for (name, value) in [
-            (h!("Saturation.Saturation"), 2.),
-            (h!("Blur.BlurAmount"), 26.),
-        ] {
-            properties.InsertScalar(name, value).unwrap();
-            let mut read = 0.;
-            let found = properties.TryGetScalar(name, &mut read).unwrap();
-            assert_eq!((found, read), (CompositionGetValueStatus::Succeeded, value))
+        // With the tone, and as it was before the tone.
+        for toned in [true, false] {
+            let factory = vivid(&compositor, toned).unwrap();
+            let status = factory.LoadStatus().unwrap();
+            assert!(
+                status == CompositionEffectFactoryLoadStatus::Success
+                    || status == CompositionEffectFactoryLoadStatus::Pending,
+                "{toned} {status:?} {:?}",
+                factory.ExtendedError()
+            );
+            let brush = factory.CreateBrush().unwrap();
+            let backdrop = compositor.CreateHostBackdropBrush().unwrap();
+            brush.SetSourceParameter(h!("backdrop"), &backdrop).unwrap();
+            let properties = brush.Properties().unwrap();
+            let tone = TONE
+                .iter()
+                .flatten()
+                .zip([0.54, 0.75, 0.].into_iter().cycle())
+                .filter(|_| toned)
+                .map(|(name, value)| (*name, value));
+            for (name, value) in [
+                (h!("Saturation.Saturation"), 2.),
+                (h!("Blur.BlurAmount"), 26.),
+            ]
+            .into_iter()
+            .chain(tone)
+            {
+                properties.InsertScalar(name, value).unwrap();
+                let mut read = 0.;
+                let found = properties.TryGetScalar(name, &mut read).unwrap();
+                assert_eq!((found, read), (CompositionGetValueStatus::Succeeded, value))
+            }
+            let visual = compositor.CreateSpriteVisual().unwrap();
+            visual.SetBrush(&brush).unwrap()
         }
-        let visual = compositor.CreateSpriteVisual().unwrap();
-        visual.SetBrush(&brush).unwrap()
     }
 }

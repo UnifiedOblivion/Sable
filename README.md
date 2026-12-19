@@ -6,7 +6,7 @@
 
 **A native Windows 11 Dock, launcher and voice assistant.**
 
-[**Download EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
+[**Download Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
 
 Windows 11 x64 · [Release notes](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
 
@@ -20,7 +20,7 @@ Press **Alt+Space** to find an app, a document, or even a phrase inside a saved 
 
 ## Small at rest
 
-Both downloads use the same **5.78 MiB** executable. Rust and Direct2D draw the everyday desktop. Settings and the annotation editor start WebView2 when you open them and release it when you close them.
+All three downloads carry the same **6.36 MiB** executable. Rust and Direct2D draw the everyday desktop. Settings and the annotation editor start WebView2 when you open them and release it when you close them.
 
 | Measured on one PC | Sable v0.3.0 |
 | --- | ---: |
@@ -36,12 +36,15 @@ Both downloads use the same **5.78 MiB** executable. Rust and Direct2D draw the 
 
 | Windows 11 x64 | Where your profile lives |
 | --- | --- |
-| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · 5.78 MiB | Run `sable.exe` directly. Settings, captures and history stay in `%LOCALAPPDATA%\Sable`. |
-| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) · 2.80 MiB | Extract the whole folder. Keep `sable.portable` beside `sable.exe`. The first launch creates a separate `Data` folder there. |
+| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · 4.55 MiB | Installs for your Windows account with no administrator prompt. Adds Sable to the Start menu and to **Installed apps**, and can start it when you sign in. Settings, captures and history stay in `%LOCALAPPDATA%\Sable`. |
+| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · 6.36 MiB | Run `sable.exe` directly. It uses the same profile as an installed copy. |
+| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) · 3.20 MiB | Extract the whole folder. Keep `sable.portable` beside `sable.exe`. The first launch creates a separate `Data` folder there. |
 
-1. Quit any other copy of Sable. Run your chosen EXE in a writable local folder outside drive D. Settings and the editor require Microsoft Edge WebView2.
+1. Run Sable Setup, or quit any other copy of Sable and run your chosen EXE in a writable local folder outside drive D. Settings and the editor require Microsoft Edge WebView2.
 2. Press **Alt+Space**, then **Ctrl+,** to open Settings. Choose a display and tune the Dock. **Appearance** previews your changes.
 3. Open **Voice & Assistant** to choose local speech recognition or connect a cloud provider. The Dock, Search and capture tools work without an AI account.
+
+**Installed with Sable Setup?** Setup closes a running Sable before it copies the new one, and installs to `%LOCALAPPDATA%\Programs\Sable`. In-app updates replace the installed executable in place. Removing Sable from **Installed apps** closes it, takes its entries out of the agent hook files that call the installed copy and deletes the program. Your settings, history and saved provider keys stay, so a later install picks them up. The downloads are unsigned, so Windows SmartScreen may ask before the first run.
 
 **Moving a portable folder?** Quit Sable first. Keep the entire folder together and protect it like your documents. Provider keys stay in Windows Credential Manager. Portable copies on the same Windows account share their own credential entries, separate from the standard version. Encrypted memory is account-bound. Remove enabled agent hooks before moving and check app paths on the other PC.
 
@@ -87,6 +90,8 @@ Choose Integrated, Separate, Compact or Dial for time and weather. Choose Detail
 ![Calendar and weather details above four Dock layouts and the corresponding Notch clock and timer options](docs/media/dock-instruments.png)
 
 New profiles start in **Dither**. Existing profiles keep their interface style. Switch between Sable, Focus and Dither under **Appearance → Interface style**. Focus gives Settings and desktop surfaces a quieter palette. Dither adds adjustable halftone textures to navigation, activity charts, Search, the Notch and the Dock. On the Dock, **Dither marks** chooses a dithered fade, dots or none, and **Hover light** chooses the light under an icon or turns it off. Use **Finish → Lens depth** to tune the reflections at the edges of glass surfaces.
+
+The three glass materials show the desktop through a thin tint. **Transparency** thins the tint further, down to a few percent. Light and Dark Liquid Glass keep text readable by narrowing how bright or dark the desktop behind them can get, so the wallpaper stays visible at any setting. Liquid Glass is the clearest of the three and leaves the desktop as it is.
 
 **Status lights** show what voice, file search and agents are doing. Choose animated Matrix lights, still patterns or classic icons. The lights can use distinct colors, your accent or pearl. Motion and transparency can follow Windows. [See the Dock in motion](docs/media/dock-motion.webp).
 

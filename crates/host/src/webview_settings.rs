@@ -239,7 +239,7 @@ pub(super) fn material_samples(prefs: &Preferences) -> Vec<Value> {
         .map(|m| {
             let s = prefs.material_spec(*m);
             json!({"id":m,"label":m.label(),"top":s.top,"bottom":s.bottom,"glass":s.glass,
-            "light":s.light,"tint":[s.tint.0,s.tint.1],"floor":s.floor,
+            "light":s.light,"tint":[s.tint.0,s.tint.1],"curve":s.curve,"floor":s.floor,
             "rim":[s.rim.0,s.rim.1],"specular":s.specular,"surface":m.accent_surface()})
         })
         .collect()

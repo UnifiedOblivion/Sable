@@ -1288,7 +1288,32 @@ pub(crate) fn ask_body(
         ]);
         return body;
     }
+    // The model writes its search queries from this request, and those go
+    // to a search service. So a search is built from the question alone:
+    // nothing read from the screen travels with it.
+    if web_search {
+        return body;
+    }
     contextual(body, screen, false)
+}
+
+#[test]
+fn a_web_search_carries_the_question_and_nothing_from_the_screen() {
+    use crate::context::{ScreenContext, ScreenContextState};
+    let screen = ScreenContext {
+        state: ScreenContextState::Active,
+        app: "Ledger".into(),
+        before_caret: "account 4471".into(),
+        snippet: "private balance".into(),
+        ..Default::default()
+    };
+    let offline = ask_body("test", "what is the rate?", false, &screen, None).to_string();
+    assert!(offline.contains("Ledger") && offline.contains("private balance"));
+    let search = ask_body("test", "what is the rate?", true, &screen, None).to_string();
+    assert!(search.contains("what is the rate?"));
+    for private in ["Ledger", "4471", "private balance", "Screen data"] {
+        assert!(!search.contains(private), "{private}")
+    }
 }
 
 #[test]
