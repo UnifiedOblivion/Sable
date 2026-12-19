@@ -145,6 +145,8 @@
  .window .column.beside > * {grid-column:1}
  .window .column.beside > .stage {grid-column:2;grid-row:1 / span 3}
  .window main:has(.column.beside) {scroll-padding-top:24px}
+ /* Voice & Assistant keeps its section bar pinned over the settings column. */
+ .window main:has(.column.beside > .chapters) {scroll-padding-top:72px}
 }
 .window article {animation-name:page-arrival;animation-duration:var(--tempo)}
 @keyframes page-arrival {from {opacity:.25;transform:translateX(calc(var(--dir)*11px))}}

@@ -568,6 +568,8 @@
     if (to===2 && ['notch_clock','notch_timer','notch_date','notch_weather'].includes(id)) scene='Rest'
     if ((id==='dither_strength' || id==='dither_accent') && !dither) id='interface_style'
     if (id.startsWith('signal_') && prefs?.signal_mode==='Classic') id='signal_mode'
+    // Light response shows with animated lights only.
+    if (id==='signal_response' && (calm || !prefs?.icon_micro_animations || prefs?.signal_mode!=='Matrix')) id='signal_mode'
     if (to === 0 && id.startsWith('focus_')) {
       editingFocus = true
       if (!focus) id = 'interface_style'
@@ -1250,8 +1252,10 @@
               {@render segmented('signal_color','Light color',[['Spectrum','Spectrum'],['Accent','Accent'],['Pearl','Pearl']],'Spectrum assigns a color to each activity.')}
               {@render slider('signal_glow','Light glow',percent(prefs.signal_glow),0,100,v=>v+'%',v=>change({signal_glow:v/100}),
                 prefs.increase_contrast?'Increased contrast turns off the glow.':'Adjust the light around each dot.',prefs.increase_contrast)}
-              {@render segmented('signal_response','Light response',[['Calm','Calm'],['Balanced','Balanced'],['Lively','Lively']],
-                prefs.signal_response==='Calm'?'The listening light moves only for a raised voice.':prefs.signal_response==='Lively'?'The listening light fills for quiet speech.':'The listening light fills for speech at a normal level.')}
+              {#if !calm && prefs.icon_micro_animations && prefs.signal_mode==='Matrix'}
+                {@render segmented('signal_response','Light response',[['Calm','Calm'],['Balanced','Balanced'],['Lively','Lively']],
+                  'The listening and speaking lights fill for '+(prefs.signal_response==='Calm'?'a raised voice':prefs.signal_response==='Lively'?'quiet speech':'speech at a normal level')+'.')}
+              {/if}
             </details>
           {/if}
         </section>
