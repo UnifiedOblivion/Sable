@@ -136,7 +136,16 @@
 /* Page. */
 .window main {background:none;outline:none;scroll-padding-top:185px;overflow-anchor:none}
 .window main:focus-visible {outline:2px solid var(--selection);outline-offset:-3px;border-radius:var(--r-sheet)}
-.window .column {width:min(100% - 48px,820px)}
+/* A wider window gives the settings more room, up to a line that still reads across. */
+.window .column {width:min(100% - 48px,clamp(820px,58vw,960px))}
+/* A wide window sets the desktop preview beside the settings, where it stays whole while the
+   page scrolls. App.svelte reads the same width to stop the preview shrinking. */
+@media(min-width:1500px){
+ .window .column.beside {display:grid;grid-template-columns:minmax(0,1fr) clamp(440px,34vw,560px);column-gap:36px;align-items:start;width:min(100% - 64px,1500px);padding-top:18px}
+ .window .column.beside > * {grid-column:1}
+ .window .column.beside > .stage {grid-column:2;grid-row:1 / span 3}
+ .window main:has(.column.beside) {scroll-padding-top:24px}
+}
 .window article {animation-name:page-arrival;animation-duration:var(--tempo)}
 @keyframes page-arrival {from {opacity:.25;transform:translateX(calc(var(--dir)*11px))}}
 .window h2 {margin:22px 2px 8px;font-weight:620;font-size:13.5px;line-height:20px;letter-spacing:-.012em}

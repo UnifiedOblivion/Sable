@@ -98,6 +98,7 @@
     [0,'signal_mode','Status lights','matrix indicators animated still classic dots voice agents'],
     [0,'signal_color','Light color','signal spectrum accent pearl status indicator'],
     [0,'signal_glow','Light glow','signal status brightness bloom'],
+    [0,'signal_response','Light response','signal status listening meter voice calm lively sensitivity movement'],
     [0,'focus_tone','Focus surface tone','neutral slate sand warm cool'],
     [0,'focus_edges','Focus borders','soft balanced crisp edge definition separators'],
     [0,'focus_icons','Focus icons','settings outline accent color sidebar'],
@@ -340,6 +341,8 @@
   let scene = $state('Rest')
   let surface = $state('all')
   let scrolled = $state(false)
+  // A wide window sets the desktop preview beside the settings.
+  let wide = $state(false)
   let main = $state<HTMLElement>()
   let notebook=$state<ReturnType<typeof Notebook>>()
   async function newTimer(){
@@ -640,6 +643,11 @@
     const sync=()=>lightSystem=system.matches
     sync()
     system.addEventListener('change',sync)
+    // The same width as the two-column rule in atelier.css.
+    const roomy=matchMedia('(min-width:1500px)')
+    const fit=()=>wide=roomy.matches
+    fit()
+    roomy.addEventListener('change',fit)
     web.addEventListener('message', async ({ data }) => {
       if (data.signal_frames) frames=data.signal_frames
       if (data.window) maximized=!!data.window.maximized
@@ -1117,7 +1125,7 @@
     {/each}
   </nav>
   <main class:reading={scrolled} tabindex="-1" bind:this={main} aria-label={pages[page].title} onscroll={() => scrolled = (main?.scrollTop ?? 0) > 40}>
-    <div class="column">
+    <div class="column" class:beside={wide && showPreview && !!shownSnapshot}>
     {#if page===4}
       <div class="chapters">
         <Segmented label="Voice and assistant sections" value={chapter} options={chapters.map(value=>({value,label:value}))}
@@ -1125,7 +1133,7 @@
       </div>
     {/if}
     {#if showPreview && shownSnapshot}
-    <Stage overview={page===0} tone={trial ?? (theme ? themes.indexOf(theme) : focus ? 5 : 0)} trying={!!previewTheme} agentPage={page === 7} connectorPage={page === 8} snapshot={shownSnapshot} {icons} {wallpaper} {time} shortDate={snapshot.writable===false?'Mon 14':['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][minute.getDay()]+' '+minute.getDate()} bind:scene bind:surface scrolled={scrolled && prefs.preview_layout==='Automatic'} compact={prefs.preview_layout==='Automatic' && page===4} {calm} onscene={play} onvoice={page === 4 ? change : undefined}/>
+    <Stage overview={page===0} tone={trial ?? (theme ? themes.indexOf(theme) : focus ? 5 : 0)} trying={!!previewTheme} agentPage={page === 7} connectorPage={page === 8} snapshot={shownSnapshot} {icons} {wallpaper} {time} shortDate={snapshot.writable===false?'Mon 14':['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][minute.getDay()]+' '+minute.getDate()} bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout==='Automatic'} compact={!wide && prefs.preview_layout==='Automatic' && page===4} side={wide} {calm} onscene={play} onvoice={page === 4 ? change : undefined}/>
     {:else}<div class="stage absent"></div>{/if}
     {#key page}
     <article style:--dir={page >= from ? 1 : -1}>
@@ -1151,7 +1159,7 @@
         <section>
           {@render segmented('settings_theme','Appearance',[['System','System'],['Light','Light'],['Dark','Dark']],'Only changes Settings. Desktop materials stay as chosen.')}
           {@render segmented('settings_density','List spacing',[['Compact','Compact'],['Regular','Regular'],['Spacious','Spacious']])}
-          {@render segmented('preview_layout','Desktop preview',[['Automatic','Automatic'],['Expanded','Expanded'],['Hidden','Hidden']],'Automatic shrinks the preview as you scroll.')}
+          {@render segmented('preview_layout','Desktop preview',[['Automatic','Automatic'],['Expanded','Expanded'],['Hidden','Hidden']],'Automatic shrinks the preview as you scroll. A wide window sets it beside the settings.')}
           {@render toggle('Floating sidebar','inset_sidebar','Inset navigation from the window edges.')}
           {@render toggle('Tint window with accent','window_tinting','Add a subtle tint to the neutral background.')}
           <div class="row" id="s-settings_icons" class:found={found==='settings_icons'}>
@@ -1242,6 +1250,8 @@
               {@render segmented('signal_color','Light color',[['Spectrum','Spectrum'],['Accent','Accent'],['Pearl','Pearl']],'Spectrum assigns a color to each activity.')}
               {@render slider('signal_glow','Light glow',percent(prefs.signal_glow),0,100,v=>v+'%',v=>change({signal_glow:v/100}),
                 prefs.increase_contrast?'Increased contrast turns off the glow.':'Adjust the light around each dot.',prefs.increase_contrast)}
+              {@render segmented('signal_response','Light response',[['Calm','Calm'],['Balanced','Balanced'],['Lively','Lively']],
+                prefs.signal_response==='Calm'?'The listening light moves only for a raised voice.':prefs.signal_response==='Lively'?'The listening light fills for quiet speech.':'The listening light fills for speech at a normal level.')}
             </details>
           {/if}
         </section>

@@ -24,10 +24,13 @@ pub struct SignalStyle {
     pub animated: bool,
     tint: Option<u32>,
     glow: f32,
+    /// What a voice meter is multiplied by before it fills a light.
+    pub response: f32,
 }
 impl SignalStyle {
     pub fn from_prefs(p: &Preferences, accent: u32) -> Self {
         Self {
+            response: p.signal_response.gain(),
             enabled: p.signal_mode != SignalMode::Classic,
             animated: p.signal_mode == SignalMode::Matrix
                 && p.icon_micro_animations

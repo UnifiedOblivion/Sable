@@ -341,6 +341,19 @@ choices!(SettingsTheme: Dark, Light, System);
 choices!(InterfaceStyle: Sable, Focus, Dither);
 choices!(SignalMode: Matrix, Still, Classic);
 choices!(SignalColor: Spectrum, Accent, Pearl);
+// How far a voice light moves for the same speech.
+choices!(SignalResponse: Balanced, Calm, Lively);
+impl SignalResponse {
+    /// What the meter is multiplied by before it fills the light. Speech
+    /// into a headset reads between a quarter and a half of the meter.
+    pub fn gain(self) -> f32 {
+        match self {
+            Self::Calm => 1.2,
+            Self::Balanced => 1.9,
+            Self::Lively => 3.,
+        }
+    }
+}
 choices!(FocusTone: Neutral, Slate, Sand);
 choices!(FocusEdges: Balanced, Soft, Crisp);
 choices!(FocusIcons: Outline, Accent, Color);
@@ -1262,6 +1275,7 @@ pub struct Preferences {
     pub signal_mode: SignalMode,
     pub signal_color: SignalColor,
     pub signal_glow: f32,
+    pub signal_response: SignalResponse,
     pub focus_tone: FocusTone,
     pub focus_edges: FocusEdges,
     pub focus_icons: FocusIcons,
@@ -1547,6 +1561,7 @@ impl Default for Preferences {
             signal_mode: SignalMode::Matrix,
             signal_color: SignalColor::Spectrum,
             signal_glow: 0.65,
+            signal_response: SignalResponse::Balanced,
             focus_tone: FocusTone::Neutral,
             focus_edges: FocusEdges::Balanced,
             focus_icons: FocusIcons::Outline,

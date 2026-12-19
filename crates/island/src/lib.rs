@@ -680,7 +680,7 @@ impl Island {
         };
         let level = match kind {
             Signal::Listening | Signal::Speaking if time.is_some() => {
-                Self::light_level(self.level())
+                Self::light_level(self.level(), self.signal.response)
             }
             Signal::Listening | Signal::Speaking => 0.5,
             _ => 0.,
@@ -691,9 +691,10 @@ impl Island {
     /// headset reads between a quarter and a half of the meter, which left
     /// the bars a row or two tall where the preview in Settings fills the
     /// tile. So that range fills it here too, and silence keeps a low
-    /// ripple that says the microphone is open.
-    fn light_level(meter: f32) -> f32 {
-        0.16 + 0.84 * (meter * 1.9).clamp(0., 1.)
+    /// ripple that says the microphone is open. `response` is the Light
+    /// response setting: 1.9 at Balanced, less at Calm, more at Lively.
+    fn light_level(meter: f32, response: f32) -> f32 {
+        0.16 + 0.84 * (meter * response).clamp(0., 1.)
     }
     fn can_circle(&self) -> bool {
         self.circle_enabled

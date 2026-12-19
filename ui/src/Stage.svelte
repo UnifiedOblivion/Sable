@@ -11,10 +11,12 @@
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
   import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, whisperAvailable, type Snapshot } from './shell'
 
-  let { overview=false, tone=0, trying=false, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, calm = false, onscene, onvoice }: {
+  let { overview=false, tone=0, trying=false, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, onscene, onvoice }: {
     overview?:boolean; tone?:number; trying?:boolean; connectorPage?: boolean
     agentPage?: boolean; snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string; shortDate: string
     scene?: string; surface?: string; scrolled?: boolean; compact?: boolean; calm?: boolean; onscene?: (scene: string) => void
+    /** Set beside the settings in a wide window: a taller screen that never shrinks. */
+    side?: boolean
     onvoice?: (patch: Partial<Snapshot['preferences']>) => void
   } = $props()
   // The screen is small once the page has scrolled, and from the start on a page that only
@@ -45,7 +47,8 @@
     .map(c => [c!.label, brief(c!.status!)] as [string, string])
   const voiceDetail = $derived(surface === 'notch' && ['Listening','Thinking','Speaking','Searching Web'].includes(mood))
   const gallery=$derived(overview && surface==='all')
-  const height = $derived(closed ? 0 : small ? voiceDetail ? 154 : 116 : gallery?180:216)
+  // Beside the settings the screen takes the shape of a display, within what the column allows.
+  const height = $derived(closed ? 0 : side ? Math.round(Math.min(340, Math.max(250, width * .6))) : small ? voiceDetail ? 154 : 116 : gallery?180:216)
   // How large each surface is drawn, by what the switch has brought forward.
   const scale = $derived.by(() => {
     const fit = (k: number, w: number) => Math.min(k, (width - 24) / w)
@@ -73,7 +76,7 @@
   }
 </script>
 
-<div class="stage" class:overview class:gallery class:closed class:small class:compact class:voiceDetail style={pills} role="region" aria-label="Live desktop preview">
+<div class="stage" class:overview class:gallery class:closed class:small class:compact class:side class:voiceDetail style={pills} role="region" aria-label="Live desktop preview">
   <div class="body">
   <div class="screen {back}" bind:clientWidth={width} style:height="{height}px" style:background-image={back === 'Yours' ? `url(${wallpaper})` : undefined} inert={closed}>
     {#if back==='Dark'||back==='Bright'}
@@ -143,6 +146,10 @@
   .stage.small:not(.closed) .body{box-shadow:0 9px 16px -17px #0007}
   .stage.compact.voiceDetail:not(.closed) {height:217px}
   .stage.closed {height:58px}
+  /* Beside the settings the stage is as tall as its screen and tools, and nothing passes under it. */
+  .stage.side,.stage.side.gallery:not(.closed),.stage.side.closed {position:sticky;top:18px;height:auto;pointer-events:auto}
+  .stage.side .body {padding:0;background:none}
+  .stage.side:not(.gallery) .tools,.stage.side.closed .tools {flex-wrap:wrap;row-gap:8px;padding-bottom:0}
   .body {pointer-events:auto;padding:5px 0 0;background:var(--bg-canvas)}
   .screen {position:relative;overflow:hidden;border-radius:18px;background-size:cover;background-position:50% 60%;
     box-shadow:inset 0 0 0 1px rgb(255 255 255 / .1),0 9px 18px -13px #0007;transition:height var(--tempo) var(--ease-out)}

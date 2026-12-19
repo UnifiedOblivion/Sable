@@ -41,7 +41,7 @@ All three downloads carry the same **6.38 MiB** executable. Rust and Direct2D dr
 | [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) · 3.21 MiB | Extract the whole folder. Keep `sable.portable` beside `sable.exe`. The first launch creates a separate `Data` folder there. |
 
 1. Run Sable Setup, or quit any other copy of Sable and run your chosen EXE in a writable local folder outside drive D. Settings and the editor require Microsoft Edge WebView2.
-2. Press **Alt+Space**, then **Ctrl+,** to open Settings. Choose a display and tune the Dock. **Appearance** previews your changes. Drag an edge of the Settings window to resize it, or double-click its top bar to fill the display. It reopens at the size you left it.
+2. Press **Alt+Space**, then **Ctrl+,** to open Settings. Choose a display and tune the Dock. **Appearance** previews your changes. Drag an edge of the Settings window to resize it, or double-click its top bar to fill the display. It reopens at the size you left it. In a window 1,500 pixels wide or more, the desktop preview sits beside the settings and stays whole while you scroll.
 3. Open **Voice & Assistant** to choose local speech recognition or connect a cloud provider. The Dock, Search and capture tools work without an AI account.
 
 **Start with Windows.** Turn on **General & Updates → Start Sable when I sign in**. It works for an installed copy, the standard EXE and a portable folder, and it is the same entry as Startup apps in Windows Settings. The switch follows the copy you turned it on in: after moving Sable, turn it on again.
@@ -95,7 +95,7 @@ New profiles start in **Dither**. Existing profiles keep their interface style. 
 
 The three glass materials show the desktop through a thin tint. **Transparency** thins the tint further, down to a few percent. Light and Dark Liquid Glass keep text readable by narrowing how bright or dark the desktop behind them can get, so the wallpaper stays visible at any setting. Liquid Glass is the clearest of the three and leaves the desktop as it is.
 
-**Status lights** show what voice, file search and agents are doing. Choose animated Matrix lights, still patterns or classic icons. The lights can use distinct colors, your accent or pearl. Motion and transparency can follow Windows. The listening and speaking lights follow your voice: ordinary speech fills the tile, and an open microphone in a quiet room keeps a low ripple. [See the Dock in motion](docs/media/dock-motion.webp).
+**Status lights** show what voice, file search and agents are doing. Choose animated Matrix lights, still patterns or classic icons. The lights can use distinct colors, your accent or pearl. Motion and transparency can follow Windows. The listening and speaking lights follow your voice: ordinary speech fills the tile, and an open microphone in a quiet room keeps a low ripple. **Light response** under **Customize status lights** sets how far they move for the same speech: Calm, Balanced or Lively. [See the Dock in motion](docs/media/dock-motion.webp).
 
 ![The status light controls in Appearance with eight example patterns, color options and a glow slider](docs/media/status-lights.png)
 

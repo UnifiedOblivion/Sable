@@ -113,6 +113,8 @@ export type Prefs = {
   interface_style:'Sable'|'Focus'|'Dither'; focus_tone:'Neutral'|'Slate'|'Sand'
   dither_strength:number; glass_lens:number
   signal_mode:'Matrix'|'Still'|'Classic'; signal_color:'Spectrum'|'Accent'|'Pearl'; signal_glow:number
+  /** How far a voice light moves for the same speech. */
+  signal_response:'Calm'|'Balanced'|'Lively'
   focus_edges:'Soft'|'Balanced'|'Crisp'; focus_icons:'Outline'|'Accent'|'Color'; focus_desktop:boolean
   inset_sidebar:boolean;settings_icons:boolean;tint_settings_icons:boolean;show_shortcut_hints:boolean;reduce_transparency:boolean
   follow_windows_motion:boolean;follow_windows_transparency:boolean
