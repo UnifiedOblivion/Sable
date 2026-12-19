@@ -1244,6 +1244,11 @@ pub struct AppWritingStyle {
     pub style: CleanupStyle,
 }
 
+/// The Settings window as it first opens, and the smallest it is resized
+/// to: the width its narrow layout still reads at.
+pub const SETTINGS_SIZE: [u16; 2] = [1040, 820];
+pub const SETTINGS_SMALLEST: [u16; 2] = [860, 600];
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Preferences {
@@ -1265,6 +1270,9 @@ pub struct Preferences {
     /// Use the chosen accent for filled Settings icons. Previously saved outline mode takes priority.
     pub tint_settings_icons: bool,
     pub inset_sidebar: bool,
+    /// The size the Settings window was last left at, in the units of its
+    /// own layout: width, then height.
+    pub settings_size: [u16; 2],
     pub show_shortcut_hints: bool,
     pub reduce_transparency: bool,
     pub follow_windows_motion: bool,
@@ -1546,6 +1554,7 @@ impl Default for Preferences {
             settings_icons: true,
             tint_settings_icons: false,
             inset_sidebar: false,
+            settings_size: SETTINGS_SIZE,
             show_shortcut_hints: true,
             reduce_transparency: false,
             follow_windows_motion: true,

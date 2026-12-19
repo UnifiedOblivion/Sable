@@ -3,6 +3,7 @@
 use std::path::Path;
 use windows::{
     core::{w, PCWSTR},
+    Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
     Win32::System::Registry::*,
 };
 
@@ -66,6 +67,111 @@ pub fn refresh_version() {
         }
         let _ = RegCloseKey(key);
     }
+}
+
+/// Where Windows keeps what a person starts at sign-in, and where it notes
+/// the entries switched off in Task Manager. Sable Setup writes the same
+/// value when its startup box is ticked, so the two always agree.
+const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+const APPROVED: PCWSTR =
+    w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
+const NAME: PCWSTR = w!("Sable");
+
+/// This copy as the sign-in entry names it.
+fn command() -> Option<String> {
+    Some(format!("\"{}\"", std::env::current_exe().ok()?.display()))
+}
+/// Windows starts this copy of Sable at sign-in: the entry names it, and
+/// Task Manager has not switched the entry off.
+pub fn starts_at_sign_in() -> bool {
+    let Some(ours) = command() else {
+        return false;
+    };
+    unsafe {
+        let mut buf = [0u16; 520];
+        let mut len = 1040;
+        let named = RegGetValueW(
+            HKEY_CURRENT_USER,
+            RUN,
+            NAME,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+        .is_ok()
+            && String::from_utf16_lossy(
+                &buf[..buf.iter().position(|b| *b == 0).unwrap_or(buf.len())],
+            )
+            .trim()
+            .eq_ignore_ascii_case(&ours);
+        // An odd first byte is an entry switched off in Task Manager.
+        let mut state = [0u8; 12];
+        let mut len = 12;
+        let off = RegGetValueW(
+            HKEY_CURRENT_USER,
+            APPROVED,
+            NAME,
+            RRF_RT_REG_BINARY,
+            None,
+            Some(state.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+        .is_ok()
+            && state[0] & 1 == 1;
+        named && !off
+    }
+}
+/// Start this copy at sign-in, or stop any copy of Sable starting there.
+/// Turning it on also clears a switch-off left in Task Manager.
+pub fn start_at_sign_in(on: bool) -> windows::core::Result<()> {
+    unsafe {
+        let mut key = HKEY::default();
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            RUN,
+            None,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut key,
+            None,
+        )
+        .ok()?;
+        let done = if on {
+            let wide: Vec<u16> = command()
+                .ok_or_else(windows::core::Error::from_thread)?
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let bytes = std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2);
+            RegSetValueExW(key, NAME, None, REG_SZ, Some(bytes))
+        } else {
+            match RegDeleteValueW(key, NAME) {
+                ERROR_FILE_NOT_FOUND => ERROR_SUCCESS,
+                other => other,
+            }
+        };
+        let _ = RegCloseKey(key);
+        done.ok()?;
+        if on {
+            let mut approved = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                APPROVED,
+                None,
+                KEY_SET_VALUE,
+                &mut approved,
+            )
+            .is_ok()
+            {
+                let _ = RegDeleteValueW(approved, NAME);
+                let _ = RegCloseKey(approved);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Take Sable's entries out of every tool's hook file that calls this

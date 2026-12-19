@@ -909,6 +909,22 @@ mod tests {
         assert!((out[2] + 0.5).abs() < 0.001);
     }
 
+    /// Opens this PC's default output and writes silence to it: every step
+    /// a sound takes, with nothing to hear.
+    #[test]
+    #[ignore]
+    fn default_output_accepts_a_silent_sound() {
+        let pcm = tone(Cue::Listen, 60, CuePalette::Soft);
+        let silent = play_pcm_wasapi(
+            &pcm,
+            &Arc::new(LiveSpectrum::new()),
+            &Arc::new(AtomicBool::new(false)),
+            false,
+        );
+        println!("silent playback: {silent:?}");
+        silent.unwrap();
+    }
+
     #[test]
     fn speech_synthesizer_generates_pcm_and_releases() {
         let pcm = synthesize_pcm("Sable ready.").expect("SpeechSynthesizer should produce PCM");

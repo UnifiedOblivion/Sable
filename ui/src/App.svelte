@@ -104,6 +104,7 @@
     [0,'focus_desktop','Focus on desktop','dock notch search menus popups'],
     [9,'updates','Software update','github version check now install restart download sable'],
     [9,'check_updates','Automatic update checks','release github start'],
+    [9,'start_at_sign_in','Start with Windows','startup boot sign in login launch autostart open automatically'],
     [9,'settings_theme','Settings appearance','theme light dark system'],
     [9,'settings_density','List spacing','density compact spacious regular layout'],
     [9,'preview_layout','Desktop preview','show expand hide automatic'],
@@ -358,6 +359,7 @@
   const focus = $derived(prefs?.interface_style === 'Focus')
   const dither = $derived(prefs?.interface_style === 'Dither')
   let frames=$state.raw<Incoming['signal_frames']>()
+  let maximized=$state(false)
   let replay=$state(0)
   const examples=['Listening','Searching','Thinking','Writing','Coding','Uploading','Syncing','Done'] as const
   provideSignals({get prefs(){return prefs!},get calm(){return calm},get frames(){return frames}})
@@ -640,6 +642,7 @@
     system.addEventListener('change',sync)
     web.addEventListener('message', async ({ data }) => {
       if (data.signal_frames) frames=data.signal_frames
+      if (data.window) maximized=!!data.window.maximized
       if (data.assets) {
         icons = { ...icons, ...data.assets.icons }
         if (data.assets.wallpaper !== undefined) wallpaper = data.assets.wallpaper
@@ -1067,9 +1070,14 @@
   style:--cut-light={theme?.light ?? 'var(--live-pale)'} style:--cut-cold={theme?.cold ?? '#aaeeff'} style:--cut-hot={theme?.hot ?? '#ffc8db'}
   class:still={calm || !prefs.fades} style:--tint={tints[prefs.hover_tint] ?? 1}>
   <OpticalPaint/>
+  {#if !maximized}
+    {#each ['n','s','e','w','ne','nw','se','sw'] as edge}
+      <div class="edge {edge}" role="presentation" onmousedown={e => { if (e.button === 0) { e.preventDefault(); send('window_resize', {edge}) } }}></div>
+    {/each}
+  {/if}
   <header>
     <div class="brand"><span class="well"><Icon name="brand" size={24}/></span>Sable <span>Settings</span></div>
-    <div class="drag" role="presentation" onmousedown={e => { if (e.button === 0) send('window_drag') }}></div>
+    <div class="drag" role="presentation" onmousedown={e => { if (e.button === 0 && e.detail < 2) send('window_drag') }} ondblclick={() => send('window_maximize')}></div>
     <div class="history">
       <button title="Back · Alt+Left" aria-label="Back" disabled={!previousPages.length} onclick={()=>revisit(false)}><Icon name="previous"/></button>
       <button title="Forward · Alt+Right" aria-label="Forward" disabled={!nextPages.length} onclick={()=>revisit(true)}><Icon name="right"/></button>
@@ -1093,6 +1101,7 @@
       {/if}
     </div>
     <button aria-label="Minimize" onclick={() => send('window_minimize')}><Icon name="minimize"/></button>
+    <button aria-label={maximized ? 'Restore' : 'Maximize'} title={maximized ? 'Restore' : 'Maximize'} onclick={() => send('window_maximize')}><Icon name={maximized ? 'restore' : 'maximize'}/></button>
     <button aria-label="Close" onclick={() => send('window_close')}><Icon name="close"/></button>
   </header>
   <nav bind:this={rail} aria-label="Settings pages">
@@ -1130,6 +1139,13 @@
         <section id="s-updates" class:found={found==='updates'}>
           <Updates update={snapshot.update} writable={!!snapshot.writable}/>
           {@render toggle('Check for updates automatically','check_updates','Check GitHub at startup and every 12 hours. Downloads always wait for you.')}
+        </section>
+        <h2>Startup</h2>
+        <section>
+          <div class="row" id="s-start_at_sign_in" class:found={found === 'start_at_sign_in'} class:off={!snapshot.writable} inert={!snapshot.writable}>
+            <div>Start Sable when I sign in<small>Opens the Dock and Notch with Windows. This is the same entry as <b>Startup apps</b> in Windows Settings, and it follows this copy of Sable.</small></div>
+            <Switch label="Start Sable when I sign in" checked={!!snapshot.start_at_sign_in} onchange={v => send('start_at_sign_in', {on: v})}/>
+          </div>
         </section>
         <h2>Settings window</h2>
         <section>

@@ -283,6 +283,8 @@ export type Snapshot = {
   controls: Control[]; materials: Material[]; hardware: Hardware; voice: VoiceStatus; import?: ImportStatus
   glass: { active: number; available: boolean; tunable?: boolean }
   everything_running: boolean; hotkey: string; hotkey_status?: Record<string, HotkeyStatus>; writable?: boolean
+  /** Windows starts this copy of Sable at sign-in. */
+  start_at_sign_in?: boolean
   player?: {title: string; artist: string; playing: boolean}
   weather: Weather | null; dock_pins: Pin[]; system_reduced: boolean; system_opaque:boolean; clock: string
 }
@@ -295,6 +297,8 @@ export type MemoryState = {
 }
 export type Incoming = {
   signal_frames?: [string, number, string][]
+  /** From the Settings window itself: it fills the display, so its sizing edges are off. */
+  window?: {maximized: boolean}
   memory?:MemoryState
   notebook_saved?:boolean
   reader?:{rows?:Turn[];message?:string}

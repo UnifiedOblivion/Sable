@@ -92,6 +92,9 @@
   /* A recessed 30px track; one raised thumb slides to the choice. */
   .seg {
     position: relative;
+    /* Beside a long description the control keeps every option in view: the text gives way, and
+       only a row narrower than the control itself scrolls it. */
+    flex: none;
     max-width:100%;overflow-x:auto;scrollbar-width:none;
     display: inline-flex;
     padding: 2px;

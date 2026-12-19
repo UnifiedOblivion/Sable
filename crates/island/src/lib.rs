@@ -679,11 +679,21 @@ impl Island {
             _ => self.signal_time(self.icon_time),
         };
         let level = match kind {
-            Signal::Listening | Signal::Speaking if time.is_some() => self.level(),
+            Signal::Listening | Signal::Speaking if time.is_some() => {
+                Self::light_level(self.level())
+            }
             Signal::Listening | Signal::Speaking => 0.5,
             _ => 0.,
         };
         c.signal(x, y, 18., kind, time, level, self.signal);
+    }
+    /// The level a voice tile shows for a meter reading. Speech into a
+    /// headset reads between a quarter and a half of the meter, which left
+    /// the bars a row or two tall where the preview in Settings fills the
+    /// tile. So that range fills it here too, and silence keeps a low
+    /// ripple that says the microphone is open.
+    fn light_level(meter: f32) -> f32 {
+        0.16 + 0.84 * (meter * 1.9).clamp(0., 1.)
     }
     fn can_circle(&self) -> bool {
         self.circle_enabled

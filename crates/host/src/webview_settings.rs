@@ -15,7 +15,12 @@ use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::{
     core::{w, Interface, HSTRING, PCWSTR, PWSTR},
     Win32::{
-        Graphics::Gdi::CreateSolidBrush, System::LibraryLoader::GetModuleHandleW, UI::Shell::*,
+        Graphics::Gdi::{
+            CreateSolidBrush, GetMonitorInfoW, MonitorFromWindow, MONITORINFO,
+            MONITOR_DEFAULTTONEAREST,
+        },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::Shell::*,
     },
 };
 
@@ -203,6 +208,17 @@ enum Message {
     WindowClose,
     WindowDrag,
     WindowMinimize,
+    /// Fill the display's work area, or return to the size before.
+    WindowMaximize,
+    /// The pointer went down on an edge of the page: n, s, e, w or a
+    /// corner such as se. Windows takes the drag from there.
+    WindowResize {
+        edge: String,
+    },
+    /// Start this copy of Sable when the person signs in to Windows.
+    StartAtSignIn {
+        on: bool,
+    },
     Rendered {
         tab: usize,
     },
@@ -284,6 +300,57 @@ fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     }
     Some(Preferences::restore(&serde_json::to_vec(&p).ok()?))
 }
+impl Message {
+    /// A request from the page that the Settings window passes to the shell
+    /// as it came. The window answers the rest itself, or checks them first.
+    fn forwards(&self) -> bool {
+        use Message::*;
+        matches!(
+            self,
+            Memory { .. }
+                | Answer { .. }
+                | Notebook { .. }
+                | Timer { .. }
+                | WritingIcons { .. }
+                | Update { .. }
+                | Patch { .. }
+                | VoiceTryPhrase { .. }
+                | VoiceSample
+                | SoundSample { .. }
+                | StartAtSignIn { .. }
+                | PreviewNotchState { .. }
+                | Hardware { .. }
+                | Page { .. }
+                | OpenPage { .. }
+                | ReorderPin { .. }
+                | UnpinApp { .. }
+                | SyncTaskbar
+                | AddItem { .. }
+                | ImportScreenCut
+                | ImportVellum
+        )
+    }
+}
+/// The sound and voice samples in Voice & Assistant were once left out of
+/// what the window passes on, so their buttons did nothing.
+#[test]
+fn the_window_passes_sample_requests_to_the_shell() {
+    for page in [
+        r#"{"cmd":"voice_sample"}"#,
+        r#"{"cmd":"sound_sample"}"#,
+        r#"{"cmd":"sound_sample","cue":"timer"}"#,
+        r#"{"cmd":"patch","patch":{}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<Message>(page).unwrap().forwards(),
+            "{page}"
+        )
+    }
+    // The window's own controls and secrets stay with the window.
+    for own in [r#"{"cmd":"window_close"}"#, r#"{"cmd":"voice_clear_key"}"#] {
+        assert!(!serde_json::from_str::<Message>(own).unwrap().forwards())
+    }
+}
 
 struct Session {
     child: Child,
@@ -317,10 +384,15 @@ impl Settings {
         self.session.is_some()
     }
     pub fn start(&mut self, proof: Option<&Path>) -> AnyResult<()> {
+        self.open(proof, platform_win::preferences::SETTINGS_SIZE)
+    }
+    /// Open the window at `size`, the one it was last left at.
+    pub fn open(&mut self, proof: Option<&Path>, size: [u16; 2]) -> AnyResult<()> {
         let mut command = Command::new(std::env::current_exe()?);
         command
             .arg("--settings-host")
             .env("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF060607")
+            .env(WINDOW_SIZE, format!("{}x{}", size[0], size[1]))
             .creation_flags(CREATE_NO_WINDOW.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
@@ -547,7 +619,7 @@ impl App {
             if let Some(tab) = tab {
                 self.ui.send(json!({"tab":tab}))
             }
-        } else if let Err(e) = self.ui.start(None) {
+        } else if let Err(e) = self.ui.open(None, self.bar.prefs.settings_size) {
             eprintln!("Opening Settings: {e}");
             return Ok(());
         } else {
@@ -683,6 +755,7 @@ impl App {
             "preferences":b.prefs,"controls":controls,"network":b.network,
             "dock_motion_defaults":Preferences::dock_motion_defaults(),
             "update":self.updates.state(),
+            "start_at_sign_in":b.writable && installed::starts_at_sign_in(),
             "materials":materials,"ramp":b.prefs.accent.ramp(),
             "hardware":self.hardware_json(),
             "voice":{
@@ -1191,6 +1264,15 @@ impl App {
                     }
                 }
                 Patch { patch } => self.patch_settings(patch)?,
+                StartAtSignIn { on } => {
+                    if self.bar.writable {
+                        if let Err(e) = installed::start_at_sign_in(on) {
+                            eprintln!("Start at sign-in: {e}")
+                        }
+                        // The switch shows what Windows now holds.
+                        self.ui.dirty = true
+                    }
+                }
                 ReorderPin { id, to } => {
                     if let Some(from) = self.bar.pins.position(&id) {
                         if self.bar.pins.reorder(from, to) {
@@ -1285,10 +1367,77 @@ pub const PAGES: [&str; 13] = [
     "answers",
     "memory",
 ];
+/// The variable the shell names the window's size in: `1040x820`.
+const WINDOW_SIZE: &str = "SABLE_SETTINGS_SIZE";
+thread_local! {
+    /// The page's controller. Windows runs its own loop while an edge is
+    /// dragged, so the window sizes the page from its own procedure.
+    static VIEW: std::cell::RefCell<Option<ICoreWebView2Controller>> =
+        const { std::cell::RefCell::new(None) };
+}
+/// Pixels to one unit of the page's layout, as the bits of an `f32`.
+static SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The size last reported to the shell, so moving the window reports nothing.
+static REPORTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if msg == WM_CLOSE {
-        PostQuitMessage(0);
-        return LRESULT(0);
+    use std::sync::atomic::Ordering::Relaxed;
+    let sizable = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
+    match msg {
+        WM_CLOSE => {
+            PostQuitMessage(0);
+            return LRESULT(0);
+        }
+        // The sizing frame is kept and never drawn. The page reaches every
+        // edge of the window and names the edge a drag starts on.
+        WM_NCCALCSIZE if sizable => {
+            if w.0 != 0 && IsZoomed(hwnd).as_bool() {
+                // A maximized frame overhangs its display. Keep the page
+                // on the work area.
+                let area = &mut (*(l.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
+                let mut info = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
+                    .as_bool()
+                {
+                    *area = info.rcWork
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_GETMINMAXINFO if sizable => {
+            let result = DefWindowProcW(hwnd, msg, w, l);
+            let scale = f32::from_bits(SCALE.load(Relaxed));
+            let [width, height] = platform_win::preferences::SETTINGS_SMALLEST;
+            (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT {
+                x: (width as f32 * scale) as i32,
+                y: (height as f32 * scale) as i32,
+            };
+            return result;
+        }
+        WM_SIZE => VIEW.with_borrow(|view| {
+            let mut client = RECT::default();
+            if let (Some(view), Ok(())) = (view, GetClientRect(hwnd, &mut client)) {
+                let _ = view.SetBounds(client);
+            }
+        }),
+        // Remember the size a drag left, not the one maximizing gave.
+        WM_EXITSIZEMOVE if sizable && !IsZoomed(hwnd).as_bool() => {
+            let scale = f32::from_bits(SCALE.load(Relaxed));
+            let mut client = RECT::default();
+            if scale > 0. && GetClientRect(hwnd, &mut client).is_ok() {
+                let size =
+                    [client.right, client.bottom].map(|px| (px as f32 / scale).round() as u16);
+                let packed = (size[0] as u32) << 16 | size[1] as u32;
+                if REPORTED.swap(packed, Relaxed) != packed {
+                    emit(Message::Patch {
+                        patch: json!({"settings_size":size}),
+                    })
+                }
+            }
+        }
+        _ => {}
     }
     DefWindowProcW(hwnd, msg, w, l)
 }
@@ -1379,15 +1528,53 @@ pub fn host() -> AnyResult<()> {
             };
             monitor.rect(1040., height, 0.5)
         } else {
-            monitor.rect(1040., 820., 0.5)
+            // The size it was last left at, within this display.
+            use platform_win::preferences::{SETTINGS_SIZE, SETTINGS_SMALLEST};
+            let [width, height] = std::env::var(WINDOW_SIZE)
+                .ok()
+                .and_then(|size| {
+                    let (width, height) = size.split_once('x')?;
+                    Some([width.parse::<u16>().ok()?, height.parse::<u16>().ok()?])
+                })
+                .unwrap_or(SETTINGS_SIZE);
+            let fits = |size: u16, least: u16, room: i32| {
+                (size as f32).clamp(
+                    least as f32,
+                    (room as f32 / monitor.scale).max(least as f32),
+                )
+            };
+            let width = fits(
+                width,
+                SETTINGS_SMALLEST[0],
+                monitor.work.right - monitor.work.left,
+            );
+            let height = fits(
+                height,
+                SETTINGS_SMALLEST[1],
+                monitor.work.bottom - monitor.work.top,
+            );
+            REPORTED.store(
+                (width as u32) << 16 | height as u32,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            monitor.rect(width, height, 0.5)
         };
+        SCALE.store(
+            monitor.scale.to_bits(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         // Declare first so the window is destroyed before both HICONs.
         let icons = native::WindowIcons::new()?;
         let window = Window(CreateWindowExW(
             WS_EX_APPWINDOW,
             class.lpszClassName,
             w!("Sable Settings"),
-            WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
+            // A proof keeps the fixed window its pictures were taken in.
+            if proof.is_some() {
+                WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX
+            } else {
+                WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME
+            },
             rect.left,
             rect.top,
             rect.right - rect.left,
@@ -1447,6 +1634,7 @@ pub fn host() -> AnyResult<()> {
         let mut client = RECT::default();
         GetClientRect(hwnd, &mut client)?;
         ctl.0.SetBounds(client)?;
+        VIEW.set(Some(ctl.0.clone()));
         ctl.0.SetIsVisible(true)?;
         core.cast::<ICoreWebView2_19>()?
             .SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)?;
@@ -1533,6 +1721,7 @@ pub fn host() -> AnyResult<()> {
         });
         core.NavigateToString(&HSTRING::from(include_str!("../../../ui/dist/index.html")))?;
         let mut capturing = false;
+        let mut zoomed = false;
         let mut msg = MSG::default();
         'host: while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             if msg.message == WM_KEYDOWN && msg.wParam.0 == VK_ESCAPE.0 as usize {
@@ -1545,6 +1734,13 @@ pub fn host() -> AnyResult<()> {
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            // The page draws its own maximize button and sizing edges.
+            if proof.is_none() && IsZoomed(hwnd).as_bool() != zoomed {
+                zoomed = !zoomed;
+                core.PostWebMessageAsJson(&HSTRING::from(
+                    json!({"window":{"maximized":zoomed}}).to_string(),
+                ))?;
+            }
             for data in incoming.try_iter() {
                 if data.get("connector_job").is_some() {
                     if let Some(worker) = discovery.take() {
@@ -1585,6 +1781,36 @@ pub fn host() -> AnyResult<()> {
                     }
                     WindowMinimize => {
                         let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                    }
+                    WindowMaximize if proof.is_none() => {
+                        let _ = ShowWindow(
+                            hwnd,
+                            if IsZoomed(hwnd).as_bool() {
+                                SW_RESTORE
+                            } else {
+                                SW_MAXIMIZE
+                            },
+                        );
+                    }
+                    WindowResize { edge } if proof.is_none() && !IsZoomed(hwnd).as_bool() => {
+                        let hit = match edge.as_str() {
+                            "n" => HTTOP,
+                            "s" => HTBOTTOM,
+                            "e" => HTRIGHT,
+                            "w" => HTLEFT,
+                            "ne" => HTTOPRIGHT,
+                            "nw" => HTTOPLEFT,
+                            "se" => HTBOTTOMRIGHT,
+                            "sw" => HTBOTTOMLEFT,
+                            _ => continue,
+                        };
+                        let _ = ReleaseCapture();
+                        PostMessageW(
+                            Some(hwnd),
+                            WM_NCLBUTTONDOWN,
+                            WPARAM(hit as usize),
+                            LPARAM(GetMessagePos() as isize),
+                        )?;
                     }
                     PickFolder if proof.is_none() => {
                         if let Some(path) = pick(hwnd) {
@@ -1856,24 +2082,7 @@ pub fn host() -> AnyResult<()> {
                         core.PostWebMessageAsJson(&HSTRING::from(frames.to_string()))?;
                         emit(event)
                     }
-                    Memory { .. }
-                    | Answer { .. }
-                    | Notebook { .. }
-                    | Timer { .. }
-                    | WritingIcons { .. }
-                    | Update { .. }
-                    | Patch { .. }
-                    | VoiceTryPhrase { .. }
-                    | PreviewNotchState { .. }
-                    | Hardware { .. }
-                    | Page { .. }
-                    | OpenPage { .. }
-                    | ReorderPin { .. }
-                    | UnpinApp { .. }
-                    | SyncTaskbar
-                    | AddItem { .. }
-                    | ImportScreenCut
-                    | ImportVellum => emit(event),
+                    event if event.forwards() => emit(event),
                     _ => {}
                 }
             }
