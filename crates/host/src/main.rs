@@ -101,6 +101,11 @@ impl Surface {
     fn show(&mut self, on: bool) {
         if self.shown != on {
             self.shown = on;
+            if !on {
+                if let Some(cache) = &self.cache {
+                    cache.clear_overlay();
+                }
+            }
             unsafe {
                 let _ = ShowWindow(self.win.0, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
@@ -141,6 +146,7 @@ pub struct Screen {
     /// pins. The pointer on one display's Dock moves nothing on another's.
     pub dock: Option<(Surface, Dock)>,
     pub notch: Option<(Surface, Island)>,
+    dock_lights: Option<dock::BadgeLights>,
     /// Takes files dragged onto this display's Dock.
     drop: Option<drop_target::Registration>,
     /// Takes files dragged onto this display's Notch, for the Shelf.
@@ -164,6 +170,7 @@ impl Screen {
             notch_wanted: false,
             dock: None,
             notch: None,
+            dock_lights: None,
             drop: None,
             shelf_drop: None,
         }
@@ -712,10 +719,14 @@ impl App {
         };
         let engine_label = voice::local::label(prefs);
         for screen in &mut self.screens {
-            if let Some((_, dock)) = &mut screen.dock {
+            screen.dock_lights = None;
+            if let Some((surface, dock)) = &mut screen.dock {
                 dock.restyle(prefs);
                 dock.short_date.clone_from(&short_date);
-                dock.accent = hues[DOCK]
+                dock.accent = hues[DOCK];
+                if let Some(cache) = &surface.cache {
+                    cache.clear_overlay();
+                }
             }
             if let Some((_, island)) = &mut screen.notch {
                 Self::style_island_with_label(island, prefs, hues[NOTCH], engine_label);
@@ -1094,6 +1105,7 @@ impl App {
             surface.show(dock_on);
             if !dock_on {
                 surface.motion = false;
+                screen.dock_lights = None;
                 if !keep || !screen.dock_wanted {
                     surface.cache = None
                 }
@@ -1337,15 +1349,29 @@ impl App {
             return Ok(());
         };
         let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
-        self.renderer.frame(&mut surface.cache, b, scale, |c| {
-            dock.draw(c, palette, &self.clock)
-        })?;
+        let lights = if let Some(patch) = dock.badge_patch() {
+            self.renderer.frame_with_overlay(
+                &mut surface.cache,
+                b,
+                scale,
+                patch,
+                |c| dock.draw_badge_base(c, palette, &self.clock),
+                |c| dock.draw_badge_overlay(c, palette),
+            )?;
+            dock.badge_lights()
+        } else {
+            self.renderer.frame(&mut surface.cache, b, scale, |c| {
+                dock.draw(c, palette, &self.clock)
+            })?;
+            None
+        };
         native::update_dock_hit(h, b, scale, dock);
         surface
             .cache
             .as_ref()
             .unwrap()
             .submit(h, b, (255. * alpha).round() as u8)?;
+        self.screens[s].dock_lights = lights;
         self.glass_dock(s);
         Ok(())
     }
@@ -1637,6 +1663,7 @@ impl App {
                     self.screens[s].notch_surface_mut().motion = moving
                 }
             }
+            let dock_palette = self.palettes[DOCK];
             let screen = &mut self.screens[s];
             if let Some((surface, dock)) = &mut screen.dock {
                 if surface.shown && (surface.motion || surface.dirty) {
@@ -1648,9 +1675,40 @@ impl App {
                     } else {
                         dt
                     };
+                    let was_dirty = surface.dirty;
                     surface.dirty = false;
                     let moving = dock.update(elapsed, self.reduce);
-                    self.rest_dock(s)?;
+                    let mut painted = false;
+                    if !was_dirty && dock.ambient_badge_only {
+                        let lights = dock.badge_lights();
+                        if lights.is_some()
+                            && screen.dock_lights == lights
+                            && surface.cache.is_some()
+                        {
+                            painted = true;
+                        } else if dock.badge_patch().is_some() {
+                            let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
+                            let alpha = (255. * screen.edges.bottom.x).round() as u8;
+                            if let Some(dirty) =
+                                self.renderer
+                                    .patch_overlay(&mut surface.cache, b, scale, |c| {
+                                        dock.draw_badge_overlay(c, dock_palette)
+                                    })?
+                            {
+                                surface.cache.as_ref().unwrap().submit_dirty(
+                                    h,
+                                    b,
+                                    alpha,
+                                    Some(dirty),
+                                )?;
+                                screen.dock_lights = lights;
+                                painted = true;
+                            }
+                        }
+                    }
+                    if !painted {
+                        self.rest_dock(s)?;
+                    }
                     self.screens[s].dock_surface_mut().motion = moving;
                     if !moving {
                         self.publish_bin(s)

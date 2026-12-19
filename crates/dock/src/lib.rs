@@ -167,10 +167,45 @@ pub struct Drag {
     pub to: usize,
     pub x: f32,
 }
+/// Quantized 9 × 9 LED intensities for active Dock agent badges (`Working` and
+/// `Waiting`). Equal values render pixel-identical output while the Dock is settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadgeLights {
+    working: Option<[u8; 81]>,
+    waiting: Option<[u8; 81]>,
+}
+#[derive(Clone, Copy)]
+struct SlotContext {
+    left: f32,
+    right: f32,
+    top: f32,
+    h: f32,
+    clear: f32,
+    shade: f32,
+    dither: f32,
+    hue: u32,
+    tint: f32,
+}
+#[derive(Clone, Copy)]
+struct SlotParts {
+    body: bool,
+    badge: bool,
+    indicator: bool,
+}
+impl SlotParts {
+    const ALL: Self = Self {
+        body: true,
+        badge: true,
+        indicator: true,
+    };
+}
 #[derive(Default)]
 pub struct Dock {
     pub agents: Arc<[AgentSession]>,
     pub agent_now: u64,
+    /// True after [`Self::update`] when the Dock is otherwise completely settled
+    /// and only animated agent badges are driving frame updates.
+    pub ambient_badge_only: bool,
     pub prefs: Preferences,
     pub grace: f32,
     pub tooltip: String,
@@ -1032,8 +1067,9 @@ impl Dock {
                 && (self.suite_slot_at(i) == Some(0)
                     || tile.is_some_and(|a| matches!(a.id.as_str(), VOLUME | MEDIA | SYSTEM)));
         }
+        let other_pulse = pulse;
         // A still LED tile has nothing to play, so it asks for no frames.
-        pulse |= animate
+        let badge_pulse = animate
             && self.prefs.monitor_agents
             && self.prefs.dock_agent_badges
             && self.signal().is_none_or(|style| style.animated)
@@ -1043,11 +1079,12 @@ impl Dock {
                         && self.prefs.agent_attention_style != AgentAttentionStyle::Quiet))
                     && self.apps.iter().any(|tile| s.matches(&tile.name))
             });
+        pulse |= badge_pulse;
         if pulse {
             self.icon_time = (self.icon_time + dt * speed) % 628.3185;
-            moving = true
         }
-        moving |= self.highlight.update(dt, instant);
+        let mut other_moving = moving;
+        other_moving |= self.highlight.update(dt, instant);
         let m = self.metrics();
         let tip = if let Some(x) = self.drag.map(|d| d.x).or(self.drop_x) {
             let label = if self.drag.is_some() {
@@ -1096,15 +1133,29 @@ impl Dock {
             };
             self.tip_y = y;
             let jumped = (x - self.tip_x.x).abs() > m.step() * 1.8;
-            moving |= self.tip_x.step(x, 78., dt, fresh || jumped);
-            moving |= self.tip_w.step(width, 46., dt, fresh || jumped);
+            other_moving |= self.tip_x.step(x, 78., dt, fresh || jumped);
+            other_moving |= self.tip_w.step(width, 46., dt, fresh || jumped);
         }
-        moving |= self.tip_alpha.fade(has_tip, 0.15, 0.22, dt, instant);
+        other_moving |= self.tip_alpha.fade(has_tip, 0.15, 0.22, dt, instant);
         if self.tip_alpha.x == 0. {
             self.tooltip.clear();
             self.tip_source.clear()
         }
-        moving
+        self.ambient_badge_only = badge_pulse
+            && !other_moving
+            && !other_pulse
+            && self.hover.is_none()
+            && self.last_hover.is_none()
+            && self.dock_hover_alpha.x == 0.
+            && self.down.is_none()
+            && self.drag.is_none()
+            && self.drop_x.is_none()
+            && self.tip_alpha.x == 0.
+            && self.reshape.x == 0.
+            && self.departures.is_empty()
+            && self.sky_motion.x == 0.
+            && self.optics.iter().all(|s| s.x == 0.);
+        other_moving || pulse
     }
     pub fn layout(&self) -> Layout {
         // Accumulate widths, including the animated gap, instead of interpolating
@@ -1276,15 +1327,94 @@ impl Dock {
             c.inked(false, || c.rim(left + corner, top, w - 2. * corner))
         }
     }
-    pub fn draw(&self, c: &Canvas, p: Palette, time: &str) {
-        let Layout {
-            slots,
-            left,
-            divider,
-            right,
-            top,
-            marker,
-        } = self.layout();
+    fn tile_badge(&self, tile: &Tile) -> Option<AgentStatus> {
+        if !self.prefs.monitor_agents || !self.prefs.dock_agent_badges || tile.kind != ItemKind::App
+        {
+            return None;
+        }
+        self.agents
+            .iter()
+            .find(|s| s.badge(self.agent_now) && s.matches(&tile.name))
+            .map(|s| s.state)
+    }
+    fn badge_animates(&self, state: AgentStatus) -> bool {
+        matches!(state, AgentStatus::Working)
+            || (state == AgentStatus::Waiting
+                && self.prefs.agent_attention_style != AgentAttentionStyle::Quiet)
+            || (state == AgentStatus::Completed && self.signal().is_none())
+    }
+    /// Quantized LED badge grids when [`Self::ambient_badge_only`] is active in
+    /// Matrix mode. Returns `None` in Classic/Quiet mode or while other motion runs.
+    pub fn badge_lights(&self) -> Option<BadgeLights> {
+        if !self.ambient_badge_only
+            || !self.prefs.icon_micro_animations
+            || self.prefs.reduced_motion
+        {
+            return None;
+        }
+        let style = self.signal()?;
+        if !style.animated {
+            return None;
+        }
+        let (mut has_working, mut has_waiting) = (false, false);
+        for tile in &self.apps {
+            match self.tile_badge(tile) {
+                Some(AgentStatus::Working) => has_working = true,
+                Some(AgentStatus::Waiting) => has_waiting = true,
+                _ => {}
+            }
+        }
+        Some(BadgeLights {
+            working: has_working.then(|| Signal::Coding.frame_lights(Some(self.icon_time), 0.)),
+            waiting: has_waiting.then(|| Signal::Attention.frame_lights(Some(self.icon_time), 0.)),
+        })
+    }
+    fn animated_badge_bounds(&self, slots: &[Slot]) -> Option<(usize, (f32, f32, f32, f32))> {
+        let mut first = None;
+        let (mut l, mut t, mut r, mut b) = (WIDTH, HEIGHT, 0.0_f32, 0.0_f32);
+        for (pos, s) in slots.iter().enumerate() {
+            if s.size < 2. || s.index < self.suite_count() {
+                continue;
+            }
+            let tile = &self.apps[s.index - self.suite_count()];
+            let Some(state) = self.tile_badge(tile) else {
+                continue;
+            };
+            if !self.badge_animates(state) {
+                continue;
+            }
+            if first.is_none() {
+                first = Some(pos);
+            }
+            let w = s.size;
+            let badge = (w * 0.42).clamp(14., 22.);
+            let (bx, by) = (s.left() + w - badge * 0.76, s.y - badge * 0.2);
+            // Covers both Signal glow (0.83 * badge) and Classic emblem aura (0.82 * badge) + AA.
+            let pad = badge * 0.40 + 2.;
+            l = l.min((bx - pad).max(0.));
+            t = t.min((by - pad).max(0.));
+            r = r.max((bx + badge + pad).min(WIDTH));
+            b = b.max((by + badge + pad).min(HEIGHT));
+        }
+        first.filter(|_| r > l && b > t).map(|f| (f, (l, t, r, b)))
+    }
+    fn slot_overlaps_x(s: &Slot, pl: f32, pr: f32) -> bool {
+        let slot_l = (s.x - s.size * 0.7 - 12.).min(s.left() - 4.);
+        let slot_r = (s.x + s.size * 0.7 + 12.).max(s.left() + s.size + 16.);
+        slot_r >= pl && slot_l <= pr
+    }
+    /// Logical DIP patch covering all animated agent badges when settled.
+    /// Pair with [`Self::draw_badge_base`] and [`Self::draw_badge_overlay`] via
+    /// [`Renderer::frame_with_overlay`] / [`Renderer::patch_overlay`].
+    pub fn badge_patch(&self) -> Option<(f32, f32, f32, f32)> {
+        if !self.ambient_badge_only {
+            return None;
+        }
+        let layout = self.layout();
+        let (_, (l, t, r, b)) = self.animated_badge_bounds(&layout.slots)?;
+        Some((l, t, r - l, b - t))
+    }
+    fn draw_chrome(&self, c: &Canvas, p: Palette, left: f32, right: f32, top: f32) {
         // Windows passes fully transparent pixels through a layered window.
         // Carry the hit lane down to the work edge, including the float gap.
         if self.bottom_offset() > 0. {
@@ -1307,9 +1437,97 @@ impl Dock {
                 self.plate(c, p, self.was, left, right, top)
             })
         }
+    }
+    pub fn draw(&self, c: &Canvas, p: Palette, time: &str) {
+        let Layout {
+            slots,
+            left,
+            divider,
+            right,
+            top,
+            marker,
+        } = self.layout();
+        self.draw_chrome(c, p, left, right, top);
         c.inked(p.light, || {
             self.contents(c, p, time, (&slots, left, divider, right, top, marker))
         })
+    }
+    /// Base pass for settled ambient badge updates: draws everything that sits
+    /// beneath or disjoint from the animated badges, preserving exact draw order.
+    pub fn draw_badge_base(&self, c: &Canvas, p: Palette, time: &str) {
+        let Layout {
+            slots,
+            left,
+            divider,
+            right,
+            top,
+            marker,
+        } = self.layout();
+        self.draw_chrome(c, p, left, right, top);
+        let Some((first, (pl, _pt, pr, pb))) = self.animated_badge_bounds(&slots) else {
+            c.inked(p.light, || {
+                self.contents(c, p, time, (&slots, left, divider, right, top, marker))
+            });
+            return;
+        };
+        let ind_in_patch = MARK - 6. <= pb;
+        c.inked(p.light, || {
+            let ctx = self.draw_contents_head(c, p, time, (left, divider, right, top));
+            for (pos, s) in slots.iter().enumerate() {
+                if pos < first {
+                    self.draw_slot(c, p, s, ctx, SlotParts::ALL);
+                } else if pos == first {
+                    self.draw_slot(
+                        c,
+                        p,
+                        s,
+                        ctx,
+                        SlotParts {
+                            body: true,
+                            badge: false,
+                            indicator: !ind_in_patch,
+                        },
+                    );
+                } else if !Self::slot_overlaps_x(s, pl, pr) {
+                    self.draw_slot(c, p, s, ctx, SlotParts::ALL);
+                }
+            }
+        });
+    }
+    /// Overlay pass for settled ambient badge updates: draws animated badges
+    /// and any subsequent slots that overlap the badge patch in exact order.
+    pub fn draw_badge_overlay(&self, c: &Canvas, p: Palette) {
+        let Layout {
+            slots,
+            left,
+            right,
+            top,
+            ..
+        } = self.layout();
+        let Some((first, (pl, _pt, pr, pb))) = self.animated_badge_bounds(&slots) else {
+            return;
+        };
+        let ind_in_patch = MARK - 6. <= pb;
+        c.inked(p.light, || {
+            let ctx = self.slot_context(p, left, right, top);
+            for (pos, s) in slots.iter().enumerate() {
+                if pos == first {
+                    self.draw_slot(
+                        c,
+                        p,
+                        s,
+                        ctx,
+                        SlotParts {
+                            body: false,
+                            badge: true,
+                            indicator: ind_in_patch,
+                        },
+                    );
+                } else if pos > first && Self::slot_overlaps_x(s, pl, pr) {
+                    self.draw_slot(c, p, s, ctx, SlotParts::ALL);
+                }
+            }
+        });
     }
     /// The LED tile that stands in for an agent's emblem. Quiet keeps the
     /// plain emblem, and so does a signal style that is switched off.
@@ -1937,15 +2155,7 @@ impl Dock {
             }
         }
     }
-    #[allow(clippy::type_complexity)]
-    fn contents(
-        &self,
-        c: &Canvas,
-        p: Palette,
-        time: &str,
-        (slots, left, divider, right, top, marker): (&[Slot], f32, f32, f32, f32, Option<f32>),
-    ) {
-        let m = self.metrics();
+    fn slot_context(&self, p: Palette, left: f32, right: f32, top: f32) -> SlotContext {
         let hue = if self.accent == 0 {
             VIOLET
         } else {
@@ -1956,7 +2166,6 @@ impl Dock {
         let h = FLOOR - top;
         // A shadow on a pale sheet is a soft grey, not a pool of black.
         let shade = if p.light { 0.42 } else { 1. };
-        let hover = self.dock_hover_alpha.x;
         // How far in from each end the panel's corners reach.
         let inset = match shape {
             DockShape::Pill => h / 2.,
@@ -1969,6 +2178,34 @@ impl Dock {
         let clear = match shape {
             DockShape::Nook => 0.,
             _ => inset - 2. * (inset - 1.).max(0.).sqrt() + 1.,
+        };
+        SlotContext {
+            left,
+            right,
+            top,
+            h,
+            clear,
+            shade,
+            dither,
+            hue,
+            tint,
+        }
+    }
+    fn draw_contents_head(
+        &self,
+        c: &Canvas,
+        p: Palette,
+        time: &str,
+        (left, divider, right, top): (f32, f32, f32, f32),
+    ) -> SlotContext {
+        let ctx = self.slot_context(p, left, right, top);
+        let SlotContext { h, hue, tint, .. } = ctx;
+        let shape = self.prefs.dock_shape;
+        let hover = self.dock_hover_alpha.x;
+        let inset = match shape {
+            DockShape::Pill => h / 2.,
+            DockShape::Nook => 18.,
+            DockShape::Rectangular => (h * 0.245).clamp(11., 20.),
         };
         if hover > 0. {
             let (a, b) = (left + inset, right - inset);
@@ -2022,24 +2259,40 @@ impl Dock {
                 c.fade(scale.x, || self.icon(c, icon, slot.x - w / 2., BASE - w, w));
             }
         }
-        for s in slots {
-            if s.size < 2. {
-                continue;
-            }
-            let i = s.index;
-            let x = s.left();
-            let y = s.y;
-            let w = s.size;
-            let hot = self.highlight.amount(i);
-            let lifted = self.drag.is_some_and(|d| d.from + self.suite_count() == i);
-            if let Some(tile) = self
-                .apps
-                .get(i.wrapping_sub(self.suite_count()))
-                .filter(|t| t.spacer())
-            {
+        ctx
+    }
+    fn draw_slot(&self, c: &Canvas, p: Palette, s: &Slot, ctx: SlotContext, parts: SlotParts) {
+        let SlotContext {
+            left,
+            right,
+            top,
+            h,
+            clear,
+            shade,
+            dither,
+            hue,
+            tint,
+        } = ctx;
+        if s.size < 2. {
+            return;
+        }
+        let i = s.index;
+        let x = s.left();
+        let y = s.y;
+        let w = s.size;
+        let hot = self.highlight.amount(i);
+        let lifted = self.drag.is_some_and(|d| d.from + self.suite_count() == i);
+        if let Some(tile) = self
+            .apps
+            .get(i.wrapping_sub(self.suite_count()))
+            .filter(|t| t.spacer())
+        {
+            if parts.body {
                 self.spacer(c, tile, s, (top, h), hot.max(if lifted { 1. } else { 0. }));
-                continue;
             }
+            return;
+        }
+        if parts.body {
             let light = self.prefs.dock_hover_light;
             if hot > 0. && light != DockHoverLight::Off {
                 c.glow(
@@ -2125,9 +2378,13 @@ impl Dock {
                         1.,
                     )
                 }
-                continue;
+                return;
             }
-            let tile = &self.apps[i - self.suite_count()];
+        } else if self.suite_slot_at(i).is_some() {
+            return;
+        }
+        let tile = &self.apps[i - self.suite_count()];
+        if parts.body {
             if lifted {
                 c.glow(s.x, y + w - 2., w * 0.62, w * 0.19, 0, 0.91 * shade)
             } else {
@@ -2172,40 +2429,34 @@ impl Dock {
                 c.fill(x, y, w, w, w * 0.25, WHITE, 0.08);
                 c.glyph(Glyph::Grid, x + w * 0.18, y + w * 0.18, w * 0.64, LIGHT)
             }
-            if self.prefs.monitor_agents
-                && self.prefs.dock_agent_badges
-                && tile.kind == ItemKind::App
-            {
-                if let Some(s) = self
-                    .agents
-                    .iter()
-                    .find(|s| s.badge(self.agent_now) && s.matches(&tile.name))
-                {
-                    let badge = (w * 0.42).clamp(14., 22.);
-                    let motion = (self.prefs.icon_micro_animations && !self.prefs.reduced_motion)
-                        .then_some(self.icon_time);
-                    let (bx, by) = (x + w - badge * 0.76, y - badge * 0.2);
-                    // The LED tile takes the emblem's place and its clock. The
-                    // clock runs for an agent at work or waiting, so any
-                    // other state holds its still glyph.
-                    match self.signal() {
-                        Some(style) => {
-                            let live =
-                                matches!(s.state, AgentStatus::Working | AgentStatus::Waiting);
-                            let time = motion.filter(|_| live && style.animated);
-                            c.signal(bx, by, badge, Signal::agent(s.state), time, 0., style)
-                        }
-                        None => c.emblem(
-                            s.state,
-                            bx,
-                            by,
-                            badge,
-                            motion,
-                            self.prefs.agent_attention_style == AgentAttentionStyle::Quiet,
-                        ),
+        }
+        if parts.badge {
+            if let Some(state) = self.tile_badge(tile) {
+                let badge = (w * 0.42).clamp(14., 22.);
+                let motion = (self.prefs.icon_micro_animations && !self.prefs.reduced_motion)
+                    .then_some(self.icon_time);
+                let (bx, by) = (x + w - badge * 0.76, y - badge * 0.2);
+                // The LED tile takes the emblem's place and its clock. The
+                // clock runs for an agent at work or waiting, so any
+                // other state holds its still glyph.
+                match self.signal() {
+                    Some(style) => {
+                        let live = matches!(state, AgentStatus::Working | AgentStatus::Waiting);
+                        let time = motion.filter(|_| live && style.animated);
+                        c.signal(bx, by, badge, Signal::agent(state), time, 0., style)
                     }
+                    None => c.emblem(
+                        state,
+                        bx,
+                        by,
+                        badge,
+                        motion,
+                        self.prefs.agent_attention_style == AgentAttentionStyle::Quiet,
+                    ),
                 }
             }
+        }
+        if parts.indicator {
             let on = self.run[i - self.suite_count()].x;
             if on > 0. && !lifted {
                 // A second window widens the bar or splits the mark in two.
@@ -2241,6 +2492,20 @@ impl Dock {
                     }
                 })
             }
+        }
+    }
+    #[allow(clippy::type_complexity)]
+    fn contents(
+        &self,
+        c: &Canvas,
+        p: Palette,
+        time: &str,
+        (slots, left, divider, right, top, marker): (&[Slot], f32, f32, f32, f32, Option<f32>),
+    ) {
+        let m = self.metrics();
+        let ctx = self.draw_contents_head(c, p, time, (left, divider, right, top));
+        for s in slots {
+            self.draw_slot(c, p, s, ctx, SlotParts::ALL);
         }
         if let Some(x) = marker.filter(|_| self.drag.is_none() || self.lift.x >= 0.78) {
             let y = (top + BASE) / 2. + 6.;
@@ -3832,5 +4097,137 @@ fn asymmetric_return() {
             .slots
             .windows(2)
             .all(|w| w[0].right() < w[1].left()))
+    }
+}
+
+#[test]
+fn ambient_badge_overlay_and_light_skip_are_pixel_identical() {
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        let (r, bounds) = headless(
+            (WIDTH * scale).round() as i32,
+            (HEIGHT * scale).round() as i32,
+        )
+        .unwrap();
+        let icon = Arc::new(
+            r.snapshot(48., 48., scale, |c| c.brand(Brand::T3Code, 0., 0., 48.))
+                .unwrap(),
+        );
+        for (material, mode) in [
+            (Material::PitchObsidian, SignalMode::Matrix),
+            (Material::DarkLiquidGlass, SignalMode::Matrix),
+            (Material::LightLiquidGlass, SignalMode::Matrix),
+            (Material::DarkLiquidGlass, SignalMode::Classic),
+        ] {
+            let p = Palette::of(
+                Look {
+                    material,
+                    ..Default::default()
+                },
+                true,
+            );
+            let mut d = full_suite();
+            d.prefs.signal_mode = mode;
+            d.weather = Some((WeatherSky::PartlyCloudy, "72°F".into()));
+            d.set_apps(vec![
+                Tile {
+                    id: "t3".into(),
+                    name: "T3 Code".into(),
+                    icon: Some(icon.clone()),
+                    windows: 2,
+                    ..Default::default()
+                },
+                // Neighbor directly to the right of the badged tile: badge glow overlaps its left edge.
+                Tile {
+                    id: "neighbor".into(),
+                    name: "Neighbor App".into(),
+                    icon: Some(icon.clone()),
+                    windows: 1,
+                    ..Default::default()
+                },
+                Tile {
+                    id: "term".into(),
+                    name: "Terminal".into(),
+                    icon: Some(icon.clone()),
+                    windows: 1,
+                    ..Default::default()
+                },
+                Tile {
+                    id: "tail".into(),
+                    name: "After Wait".into(),
+                    icon: Some(icon.clone()),
+                    windows: 1,
+                    ..Default::default()
+                },
+            ]);
+            d.agents = Arc::from([
+                AgentSession {
+                    state: AgentStatus::Working,
+                    host: AgentHost::T3Code,
+                    ..Default::default()
+                },
+                AgentSession {
+                    state: AgentStatus::Waiting,
+                    host: AgentHost::WindowsTerminal,
+                    ..Default::default()
+                },
+            ]);
+            d.update(1., true);
+            assert!(d.update(1. / 144., false));
+            assert!(d.ambient_badge_only);
+            let patch = d.badge_patch().unwrap();
+            let mut full_cache = None;
+            let mut patch_cache = None;
+
+            r.frame(&mut full_cache, bounds, scale, |c| d.draw(c, p, "12:45 PM"))
+                .unwrap();
+            r.frame_with_overlay(
+                &mut patch_cache,
+                bounds,
+                scale,
+                patch,
+                |c| d.draw_badge_base(c, p, "12:45 PM"),
+                |c| d.draw_badge_overlay(c, p),
+            )
+            .unwrap();
+            assert_eq!(
+                patch_cache.as_ref().unwrap().pixels(),
+                full_cache.as_ref().unwrap().pixels(),
+                "initial mismatch scale={scale} material={material:?} mode={mode:?}"
+            );
+
+            let mut last_lights = d.badge_lights();
+            let mut skipped = 0usize;
+            for step in 0..48 {
+                assert!(d.update(1. / 144., false));
+                assert!(d.ambient_badge_only);
+                r.frame(&mut full_cache, bounds, scale, |c| d.draw(c, p, "12:45 PM"))
+                    .unwrap();
+                let lights = d.badge_lights();
+                if lights.is_some() && lights == last_lights {
+                    skipped += 1;
+                    assert_eq!(
+                        patch_cache.as_ref().unwrap().pixels(),
+                        full_cache.as_ref().unwrap().pixels(),
+                        "skip mismatch step={step} scale={scale} material={material:?}"
+                    );
+                } else {
+                    last_lights = lights;
+                    let dirty = r
+                        .patch_overlay(&mut patch_cache, bounds, scale, |c| {
+                            d.draw_badge_overlay(c, p)
+                        })
+                        .unwrap();
+                    assert!(dirty.is_some());
+                    assert_eq!(
+                        patch_cache.as_ref().unwrap().pixels(),
+                        full_cache.as_ref().unwrap().pixels(),
+                        "patch mismatch step={step} scale={scale} material={material:?} mode={mode:?}"
+                    );
+                }
+            }
+            if mode == SignalMode::Matrix {
+                assert!(skipped > 20, "expected quantized skips, got {skipped}");
+            }
+        }
     }
 }

@@ -95,6 +95,33 @@ fn warmed_badges_allocate_nothing() {
         for _ in 0..30 {
             frame()
         }
+        assert_eq!(CALLS.get(), 0);
+
+        // Ambient dirty-rect badge overlay patching must also allocate nothing.
+        assert!(d.ambient_badge_only);
+        let patch = d.badge_patch().unwrap();
+        let mut overlay_cache = None;
+        renderer
+            .frame_with_overlay(
+                &mut overlay_cache,
+                bounds,
+                2.,
+                patch,
+                |c| d.draw_badge_base(c, palette, "12:45 PM"),
+                |c| d.draw_badge_overlay(c, palette),
+            )
+            .unwrap();
+        CALLS.set(0);
+        for _ in 0..30 {
+            d.update(1. / 144., false);
+            let _ = d.badge_lights();
+            assert!(renderer
+                .patch_overlay(&mut overlay_cache, bounds, 2., |c| {
+                    d.draw_badge_overlay(c, palette)
+                })
+                .unwrap()
+                .is_some());
+        }
         assert_eq!(CALLS.get(), 0)
     }
 }
