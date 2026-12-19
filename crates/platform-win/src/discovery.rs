@@ -733,23 +733,105 @@ pub fn discover() -> Inventory {
     data.correlated_windows = running(&mut data.apps);
     data
 }
-pub fn running(apps: &mut [Application]) -> usize {
+/// The source of a program found only by its open window: a portable app,
+/// a build, a tool run from a folder. No shortcut, package or registry
+/// entry lists it, so it is in the list for as long as the list lives.
+pub const RUNNING: &str = "Running";
+/// Windows hosts whose windows belong to another app, or to none.
+const HOSTS: [&str; 6] = [
+    "applicationframehost",
+    "textinputhost",
+    "shellexperiencehost",
+    "searchhost",
+    "startmenuexperiencehost",
+    "lockapp",
+];
+/// The name a program gives itself in its version details.
+fn described(path: &Path) -> Option<String> {
+    let file = HSTRING::from(path.as_os_str());
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&file, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&file, None, size, data.as_mut_ptr().cast()).ok()?;
+        let (mut at, mut len) = (std::ptr::null_mut(), 0u32);
+        let block = data.as_ptr().cast();
+        if !VerQueryValueW(
+            block,
+            windows::core::w!(r"\VarFileInfo\Translation"),
+            &mut at,
+            &mut len,
+        )
+        .as_bool()
+            || len < 4
+        {
+            return None;
+        }
+        let [language, page] = *at.cast::<[u16; 2]>();
+        let key = HSTRING::from(format!(
+            r"\StringFileInfo\{language:04x}{page:04x}\FileDescription"
+        ));
+        if !VerQueryValueW(block, &key, &mut at, &mut len).as_bool() || len == 0 {
+            return None;
+        }
+        let text = std::slice::from_raw_parts(at.cast::<u16>(), len as usize);
+        let name = wide(text).trim().to_owned();
+        (!name.is_empty() && name.chars().count() <= 60).then_some(name)
+    }
+}
+/// Give a window no entry took to the program it belongs to, adding the
+/// program to the list the first time. False where it may not be listed.
+fn adopt(
+    apps: &mut Vec<Application>,
+    path: String,
+    window: (usize, u32),
+    name: impl FnOnce(&Path) -> String,
+) -> bool {
+    let key = norm(&path);
+    if let Some(app) = apps
+        .iter_mut()
+        .find(|a| a.source == RUNNING && a.executable == key)
+    {
+        app.windows.push(window);
+        return true;
+    }
+    let file = Path::new(&path);
+    if !crate::files::allowed(file)
+        || !ext(file, "exe")
+        || HOSTS.contains(&stem(file).to_lowercase().as_str())
+    {
+        return false;
+    }
+    let mut app = Application::desktop(name(file), path.clone(), String::new(), RUNNING);
+    app.windows.push(window);
+    apps.push(app);
+    true
+}
+pub fn running(apps: &mut Vec<Application>) -> usize {
     unsafe extern "system" fn enumerate(h: HWND, l: LPARAM) -> BOOL {
         let mut cloaked = 0u32;
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
+        let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
         if pid != GetCurrentProcessId()
             && IsWindowVisible(h).as_bool()
             && GetWindowTextLengthW(h) > 0
-            && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
+            && style & WS_EX_TOOLWINDOW.0 == 0
             && DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4).is_ok()
             && cloaked == 0
         {
-            (*(l.0 as *mut Vec<(HWND, u32)>)).push((h, pid))
+            // The Windows taskbar's own rule for a button: a window that
+            // asks for one, or one with no owner that can take the focus.
+            let button = style & WS_EX_APPWINDOW.0 != 0
+                || (style & WS_EX_NOACTIVATE.0 == 0 && GetWindow(h, GW_OWNER).is_err());
+            (*(l.0 as *mut Vec<(HWND, u32, bool)>)).push((h, pid, button))
         }
         BOOL(1)
     }
-    let mut windows: Vec<(HWND, u32)> = vec![];
+    let mut windows: Vec<(HWND, u32, bool)> = vec![];
+    let mut unlisted: Vec<(String, (usize, u32))> = vec![];
     let mut by_exe = HashMap::new();
     let mut by_id = HashMap::new();
     for (i, a) in apps.iter_mut().enumerate() {
@@ -764,7 +846,7 @@ pub fn running(apps: &mut [Application]) -> usize {
     let mut count = 0;
     unsafe {
         let _ = EnumWindows(Some(enumerate), LPARAM((&raw mut windows) as isize));
-        for (h, pid) in windows {
+        for (h, pid, button) in windows {
             let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(Process)
             else {
                 continue;
@@ -772,6 +854,7 @@ pub fn running(apps: &mut [Application]) -> usize {
             let mut buf = [0u16; 2048];
             let mut n = buf.len() as u32;
             let mut index = None;
+            let mut image = None;
             if GetApplicationUserModelId(p.0, &mut n, Some(PWSTR(buf.as_mut_ptr()))).is_ok() {
                 index = by_id.get(&wide(&buf).to_lowercase());
             }
@@ -785,7 +868,9 @@ pub fn running(apps: &mut [Application]) -> usize {
                 )
                 .is_ok()
             {
-                index = by_exe.get(&norm(&wide(&buf[..n as usize])));
+                let path = wide(&buf[..n as usize]);
+                index = by_exe.get(&norm(&path));
+                image = Some(path)
             }
             if index.is_none() {
                 if let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(h) {
@@ -800,7 +885,18 @@ pub fn running(apps: &mut [Application]) -> usize {
             if let Some(&i) = index {
                 apps[i].windows.push((h.0 as usize, pid));
                 count += 1
+            } else if let Some(path) = image.filter(|_| button) {
+                unlisted.push((path, (h.0 as usize, pid)))
             }
+        }
+    }
+    // A window on the taskbar whose program nothing lists still gets its
+    // place on the Dock: the program joins the list under its own name.
+    for (path, window) in unlisted {
+        if adopt(apps, path, window, |file| {
+            described(file).unwrap_or_else(|| display(file))
+        }) {
+            count += 1
         }
     }
     count
@@ -849,6 +945,50 @@ pub fn watch(thread: u32, msg: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_window_no_entry_lists_adds_its_program_once() {
+        let mut apps = vec![Application::desktop(
+            "Listed".into(),
+            r"C:\Apps\listed.exe".into(),
+            String::new(),
+            "Start Menu",
+        )];
+        let named = |p: &Path| stem(p);
+        assert!(adopt(
+            &mut apps,
+            r"C:\Tools\Portable.exe".into(),
+            (1, 7),
+            named
+        ));
+        // A second window of the same program joins it, whatever the case.
+        assert!(adopt(
+            &mut apps,
+            r"c:\tools\portable.EXE".into(),
+            (2, 7),
+            named
+        ));
+        assert_eq!(apps.len(), 2);
+        let app = &apps[1];
+        assert_eq!((app.source, app.name.as_str()), (RUNNING, "Portable"));
+        assert_eq!(app.windows, [(1, 7), (2, 7)]);
+        assert_eq!(app.id, "exe:c:\\tools\\portable.exe\0");
+        // The same id a file dropped on the Dock has, so a pin finds it.
+        assert_eq!(app.executable, r"c:\tools\portable.exe");
+        // Hosts of other apps' windows, the failing drive and what is not a
+        // program stay out.
+        for path in [
+            r"C:\Windows\System32\ApplicationFrameHost.exe",
+            r"D:\Tools\tool.exe",
+            r"C:\Tools\..\tool.exe",
+            r"C:\Tools\script.cmd",
+            r"relative.exe",
+        ] {
+            assert!(!adopt(&mut apps, path.into(), (3, 9), named), "{path}");
+        }
+        assert_eq!(apps.len(), 2);
+        // This test's own program has version details or none: never a panic.
+        let _ = described(&std::env::current_exe().unwrap());
+    }
     #[test]
     fn start_menu_link() {
         unsafe {

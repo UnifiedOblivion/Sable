@@ -180,7 +180,9 @@ impl App {
         let app = self.bar.inventory.apps.iter().find(|a| a.id == id);
         let folder = app.is_some_and(|a| a.source == "Folder");
         let path = app
-            .filter(|a| matches!(a.source, "Dock" | "Folder"))
+            // A program found only by its open window is kept by its path
+            // too, so the pin is still there after the program closes.
+            .filter(|a| matches!(a.source, "Dock" | "Folder" | discovery::RUNNING))
             .map(|a| std::path::PathBuf::from(&a.icon));
         let mut item = storage::DockItem::app(id, path);
         if folder {

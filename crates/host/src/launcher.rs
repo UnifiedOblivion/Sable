@@ -804,7 +804,13 @@ impl Launcher {
         if let Some(cache) = &mut self.icons {
             for (i, _, _) in rows {
                 let hit = &self.search.hits[i];
-                if let Some(app) = self.inventory.apps.get(hit.id as usize) {
+                // A program that joined the list after the catalog was built
+                // has no row: its place is not a row's number.
+                if let Some(app) = self.inventory.apps.get(hit.id as usize).filter(|a| {
+                    self.search
+                        .entry(hit.id)
+                        .is_some_and(|e| a.id == e.target.as_ref())
+                }) {
                     cache.request(app, true)
                 } else if let Some(e) = self
                     .search
