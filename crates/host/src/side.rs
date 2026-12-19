@@ -553,13 +553,7 @@ impl App {
     }
     /// A number that changes when a countdown starts, ends or is put away.
     fn timer_mark(&self) -> u64 {
-        self.notebook
-            .entries
-            .iter()
-            .filter(|n| !n.done && n.timer_ms > 0)
-            .fold(0, |mark, n| {
-                mark.wrapping_mul(31).wrapping_add(n.id ^ n.due)
-            })
+        self.notebook.timer_mark()
     }
     /// What the Side Notch owes this pass of the loop: its list, the hover
     /// that opens it, the wait that closes it, and its slow lights.

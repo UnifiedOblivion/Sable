@@ -114,6 +114,18 @@ impl App {
             }
             return Ok(());
         }
+        // When idle and no Dock is hovered, `dock.index()` is guaranteed None
+        // and `inside` is false, so avoid `GetCursorPos` + `WindowFromPoint`
+        // on every global raw mouse-move wakeup.
+        if !self.previews.phase.active()
+            && !self.previews.open()
+            && !self
+                .screens
+                .iter()
+                .any(|s| s.dock.as_ref().is_some_and(|(_, d)| d.hover.is_some()))
+        {
+            return Ok(());
+        }
         let delay = prefs.preview_delay_ms as f64 / 1000.;
         let mut pt = POINT::default();
         // The Dock under the pointer, on whichever display that is.

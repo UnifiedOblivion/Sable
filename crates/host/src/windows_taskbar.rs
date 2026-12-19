@@ -55,8 +55,10 @@ fn bars() -> Vec<HWND> {
 fn is_bar(hwnd: HWND) -> bool {
     let mut name = [0u16; 32];
     let len = unsafe { GetClassNameW(hwnd, &mut name) } as usize;
-    let name = String::from_utf16_lossy(&name[..len.min(name.len())]);
-    name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd"
+    let slice = &name[..len.min(name.len())];
+    let eq =
+        |s: &[u8]| slice.len() == s.len() && slice.iter().zip(s).all(|(&w, &b)| w == u16::from(b));
+    eq(b"Shell_TrayWnd") || eq(b"Shell_SecondaryTrayWnd")
 }
 unsafe extern "system" fn on_shown(
     _: HWINEVENTHOOK,

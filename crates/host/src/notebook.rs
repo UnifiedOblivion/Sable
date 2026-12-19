@@ -19,6 +19,7 @@ pub struct Notebook {
     pub entries: Vec<Entry>,
     next_deadline: Option<u64>,
     next_timer: Option<usize>,
+    timer_mark: u64,
     /// A timer reached zero on the last tick, and its sound is still owed.
     pub rang: bool,
 }
@@ -42,10 +43,22 @@ impl Notebook {
         Self {
             next_deadline: Self::deadline(&entries),
             next_timer: Self::earliest_timer(&entries),
+            timer_mark: Self::compute_timer_mark(&entries),
             path: Some(path),
             entries,
             rang: false,
         }
+    }
+    fn compute_timer_mark(entries: &[Entry]) -> u64 {
+        entries
+            .iter()
+            .filter(|n| !n.done && n.timer_ms > 0)
+            .fold(0, |mark, n| {
+                mark.wrapping_mul(31).wrapping_add(n.id ^ n.due)
+            })
+    }
+    pub fn timer_mark(&self) -> u64 {
+        self.timer_mark
     }
     fn earliest_timer(entries: &[Entry]) -> Option<usize> {
         entries
@@ -104,6 +117,7 @@ impl Notebook {
         }
         self.next_deadline = Self::deadline(&entries);
         self.next_timer = Self::earliest_timer(&entries);
+        self.timer_mark = Self::compute_timer_mark(&entries);
         self.entries = entries;
         true
     }
@@ -163,10 +177,10 @@ impl Notebook {
         self.commit(next)
     }
     pub fn tick(&mut self, tray: &mut native::Tray, dirty: &mut bool) -> f64 {
-        let now = artifacts::now_ms();
         let Some(next) = self.next_deadline else {
             return f64::INFINITY;
         };
+        let now = artifacts::now_ms();
         if now < next {
             return (next - now) as f64 / 1000.;
         }
@@ -205,6 +219,7 @@ impl Notebook {
             *dirty = true;
             self.next_deadline = Self::deadline(&self.entries);
             self.next_timer = Self::earliest_timer(&self.entries);
+            self.timer_mark = Self::compute_timer_mark(&self.entries);
             self.commit(self.entries.clone());
         }
         wait

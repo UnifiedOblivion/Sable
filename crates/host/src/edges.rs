@@ -194,6 +194,32 @@ impl App {
         if !self.bar.writable {
             return Ok(());
         }
+        // When both surfaces stay visible, no hover panel/delay is pending,
+        // Settings is closed (so visibility mode cannot flip mid-tick), and
+        // every screen's edge springs are already settled at their targets,
+        // pointer coordinates cannot affect any surface or spring.
+        let p = &self.bar.prefs;
+        if !self.ui.visible()
+            && p.dock_visibility == DockVisibility::Always
+            && p.notch_visibility == NotchVisibility::Always
+            && self.hover_panel.is_none()
+            && self.hover_open.is_none()
+            && self.screens.iter().all(|s| {
+                if !s.connected {
+                    return true;
+                }
+                let e = &s.edges;
+                let target_bottom = if s.fullscreen { 0. } else { 1. };
+                !e.moving
+                    && !e.exiting
+                    && e.bottom.v == 0.
+                    && e.bottom.x == target_bottom
+                    && e.top.v == 0.
+                    && e.top.x == 1.
+            })
+        {
+            return Ok(());
+        }
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt) }.is_err() {
             return Ok(());
