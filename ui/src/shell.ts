@@ -73,8 +73,16 @@ export type AgentTools = {
   draft: Harness | null
   watching: boolean
   t3_status?: string
-  sessions?: {id:string;harness:Harness;host:string;project:string;state:"Waiting"|"Working"|"Error"|"Completed";title:string;model:string;provider:string;observed:boolean}[]
+  /** A live session was reported by another copy of Sable, so its hooks need setting up again. */
+  outdated?: boolean
+  sessions?: {id:string;harness:Harness;host:string;project:string;state:AgentState;title:string;model:string;provider:string;observed:boolean
+    /** The worktree folder, when the session is not in the project folder itself. */
+    worktree?:string
+    /** The thread that delegated this one, when that thread is not listed. */
+    parent?:string
+    children?:{title:string;model:string;state:AgentState}[]}[]
 }
+export type AgentState = "Waiting"|"Working"|"Error"|"Completed"
 export type ConnectorConfig = {
   id: string; name: string; preset: string | null; enabled: boolean
   transport: 'StreamableHttp' | 'LocalStdio'

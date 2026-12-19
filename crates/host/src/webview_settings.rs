@@ -670,7 +670,9 @@ impl App {
         };
         let sessions=self.agents.rows.iter().map(|s|json!({
             "id":s.id,"harness":s.harness,"state":s.state,"project":s.project_name(),"host":s.host_name(),
-            "title":s.title,"provider":s.provider,"model":s.model,"observed":s.observed()
+            "title":s.title,"provider":s.provider,"model":s.model,"observed":s.observed(),
+            "worktree":s.worktree,"parent":s.parent_title,
+            "children":s.children.iter().map(|c|json!({"title":c.title,"model":c.model,"state":c.state})).collect::<Vec<_>>()
         })).collect::<Vec<_>>();
         let mut state = json!({"state":{
             "notebook":self.notebook.entries,
@@ -716,7 +718,7 @@ impl App {
             "has_token":b.prefs.connectors.iter().map(|c|(&c.id,b.writable && voice::secrets::has_connector_token(&c.id,&c.url))).collect::<std::collections::BTreeMap<_,_>>(),
             "agents":{"tools":self.agents.inventory.tools,"notice":self.agents.notice,"draft":self.agents.draft,
                 "installed":self.agents.enabled,"watching":self.agents.watch.is_some(),
-                "t3_status":self.agents.t3_status,
+                "t3_status":self.agents.t3_status,"outdated":self.agents.outdated,
                 "sessions":sessions},
             "player":{"title":self.media.player.title,"artist":self.media.player.artist,"playing":self.playing()},
             "system_reduced":b.writable && reduced_motion(),"system_opaque":b.writable && settings::reduced_transparency(),"clock":self.clock

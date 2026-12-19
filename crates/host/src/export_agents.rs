@@ -9,7 +9,7 @@ fn scene() -> Arc<[AgentSession]> {
             id: "t3:review".into(),
             harness: AgentHarness::Claude,
             host: AgentHost::T3Code,
-            project: "Sable".into(),
+            project: r"C:\Projects\sable".into(),
             title: "Review the search results".into(),
             provider: "claudeAgent".into(),
             model: "claude-fable-5-2".into(),
@@ -20,12 +20,29 @@ fn scene() -> Arc<[AgentSession]> {
             id: "t3:work".into(),
             harness: AgentHarness::Codex,
             host: AgentHost::T3Code,
-            project: "Vellum".into(),
+            project: r"C:\Projects\vellum".into(),
+            worktree: "long-edits".into(),
             title: "Improve voice editing in long documents".into(),
             model: "gpt-6.3-astra".into(),
             provider: "codex".into(),
             state: AgentStatus::Working,
             started_at: 18,
+            children: vec![
+                AgentChild {
+                    title: "Trace the caret after a paste".into(),
+                    model: "gpt-6.2-sol".into(),
+                    started_at: 41,
+                    ..Default::default()
+                },
+                AgentChild {
+                    title: "Review the undo history".into(),
+                    model: "claude-opus-5-5".into(),
+                    state: AgentStatus::Completed,
+                    started_at: 30,
+                    updated_at: 96,
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         },
         AgentSession {

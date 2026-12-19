@@ -271,14 +271,28 @@ fn merge(original: &str, cmd: &str, enable: bool) -> io::Result<String> {
     }
     let (_, hooks, _) = field(&s, root, "hooks")?.ok_or_else(invalid)?;
     let cursor = cmd.ends_with(" --agent-hook cursor");
-    let events = if cursor {
-        ["beforeSubmitPrompt", "stop", "sessionEnd"]
+    // Claude Code also reports a finished tool, which ends a wait that was
+    // answered in its own window, and the sub-agents it starts and stops.
+    // Those three run in the background and never hold the agent up.
+    let events: &[&str] = if cursor {
+        &["beforeSubmitPrompt", "stop", "sessionEnd"]
+    } else if cmd.ends_with(" --agent-hook claude") {
+        &[
+            "UserPromptSubmit",
+            "PermissionRequest",
+            "Stop",
+            "PostToolUse",
+            "SubagentStart",
+            "SubagentStop",
+        ]
     } else {
-        ["UserPromptSubmit", "PermissionRequest", "Stop"]
+        &["UserPromptSubmit", "PermissionRequest", "Stop"]
     };
-    for event in events {
+    for &event in events {
         let group = if cursor {
             json!({"command":cmd})
+        } else if matches!(event, "PostToolUse" | "SubagentStart" | "SubagentStop") {
+            json!({"hooks":[{"type":"command","command":cmd,"timeout":10,"async":true}]})
         } else {
             json!({"hooks":[{"type":"command","command":cmd,"timeout":if event=="PermissionRequest"{310}else{10}}]})
         };
@@ -402,7 +416,20 @@ fn ingest(
             }
         }
     }
-    let mut s = store.get(&id).unwrap_or_else(|_| Session {
+    let saved = store.get(&id).ok();
+    // The agent that asked or acted: a sub-agent's own id, or the main one.
+    let actor = v["agent_id"].as_str().unwrap_or("main");
+    // This arrives after every tool. It only matters to a session that waits
+    // on the same agent, where it means the request was settled in the host.
+    if event == "PostToolUse"
+        && !saved
+            .as_ref()
+            .is_some_and(|s| s.state == Status::Waiting && (s.asker.is_empty() || s.asker == actor))
+    {
+        return Ok(None);
+    }
+    let before = saved.as_ref().map(|s| s.state);
+    let mut s = saved.unwrap_or_else(|| Session {
         id,
         harness: h,
         host: if std::env::var("TERM_PROGRAM").as_deref() == Ok("vscode") {
@@ -460,8 +487,57 @@ fn ingest(
             Status::Completed
         }
         "StopFailure" | "Error" => Status::Error,
+        // A sub-agent coming or going says nothing about a pending request.
+        "SubagentStart" | "SubagentStop" => before.unwrap_or_default(),
         _ => serde_json::from_value(v["state"].clone()).unwrap_or_default(),
     };
+    let tool = v["tool_name"].as_str().unwrap_or_default();
+    match (event, v["agent_id"].as_str().filter(|id| valid_id(id))) {
+        ("SubagentStart", Some(agent)) => {
+            if s.children.len() < MAX_CHILDREN && !s.children.iter().any(|c| c.id == agent) {
+                let kind: String = v["agent_type"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(48)
+                    .collect();
+                s.children.push(Child {
+                    id: agent.into(),
+                    title: if kind.trim().is_empty() {
+                        "Sub-agent".into()
+                    } else {
+                        kind
+                    },
+                    state: Status::Working,
+                    started_at: now,
+                    updated_at: now,
+                    ..Default::default()
+                })
+            }
+        }
+        ("SubagentStop", Some(agent)) => s.children.retain(|c| c.id != agent),
+        ("SubagentStart" | "SubagentStop" | "PermissionRequest" | "PostToolUse", _) => {}
+        // A new prompt or the end of the turn: its helpers are done.
+        _ => s.children.clear(),
+    }
+    s.asker = if s.state == Status::Waiting {
+        if event == "PermissionRequest" {
+            actor
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(120)
+                .collect()
+        } else {
+            std::mem::take(&mut s.asker)
+        }
+    } else {
+        String::new()
+    };
+    s.via = stamp();
+    // A question or a plan is answered where it was asked. There is nothing
+    // to approve or deny from here.
+    let in_host = matches!(tool, "AskUserQuestion" | "ExitPlanMode");
     let prompt = v["pending_prompt"]
         .as_str()
         .or(v["tool_input"]["command"].as_str())
@@ -476,12 +552,15 @@ fn ingest(
     s.detail = match s.state {
         Status::Working if !s.model.is_empty() => s.model.clone(),
         Status::Working => "In progress".into(),
+        Status::Waiting if tool == "AskUserQuestion" => "Answer in host".into(),
+        Status::Waiting if tool == "ExitPlanMode" => "Review the plan in host".into(),
         Status::Waiting => "Review in host".into(),
         Status::Completed => "Completed".into(),
         Status::Error => "Check the host app".into(),
     };
     // Never reuse a tool-call id (or a decision from a previous approval).
     let interactive = event == "PermissionRequest"
+        && !in_host
         && s.host != AgentHost::T3Code
         && live.is_some()
         && v["interactive"] != false
@@ -622,6 +701,139 @@ mod tests {
         );
         assert!(merge("{bad", "x", true).is_err());
         assert!(merge(r#"{"hooks":false}"#, "x", true).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_wait_ends_when_the_host_settles_it_and_sub_agents_are_followed() {
+        let dir = temp();
+        let store = Store::at(dir.clone()).unwrap();
+        let stop = Process(unsafe { CreateEventW(None, true, false, None).unwrap() });
+        let live = Some(stop.0);
+        let send = |event: &str, extra: Value| {
+            let mut data = json!({"session_id":"s","hook_event_name":event,"cwd":"C:/Project"});
+            for (k, v) in extra.as_object().unwrap() {
+                data[k] = v.clone()
+            }
+            ingest(&store, AgentHarness::Claude, &data, live).unwrap()
+        };
+        let row = || store.get("claude-s").unwrap();
+        // A tool that finishes while nothing waits writes nothing at all.
+        send("PostToolUse", json!({"tool_name":"Read"}));
+        assert!(store.get("claude-s").is_err());
+        send("UserPromptSubmit", json!({}));
+        let started = fs::metadata(dir.join("sessions/claude-s.json"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        send("PostToolUse", json!({"tool_name":"Read"}));
+        assert_eq!(
+            fs::metadata(dir.join("sessions/claude-s.json"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            started
+        );
+        // A question is answered in the host: no Approve, and no hook left waiting.
+        send(
+            "PermissionRequest",
+            json!({"tool_name":"AskUserQuestion","tool_input":{"questions":[]}}),
+        );
+        let asked = row();
+        assert_eq!(
+            (asked.state, asked.detail.as_str()),
+            (Status::Waiting, "Answer in host")
+        );
+        assert!(asked.request().is_none() && asked.pending_prompt.is_none());
+        assert_eq!(
+            (asked.asker.as_str(), asked.via.as_str()),
+            ("main", stamp().as_str())
+        );
+        // Another agent's tool does not settle it. The asker's next tool does.
+        send(
+            "PostToolUse",
+            json!({"tool_name":"Read","agent_id":"helper-1"}),
+        );
+        assert_eq!(row().state, Status::Waiting);
+        send("PostToolUse", json!({"tool_name":"AskUserQuestion"}));
+        assert_eq!((row().state, row().asker.as_str()), (Status::Working, ""));
+        // Sub-agents come and go without touching a pending request.
+        send(
+            "SubagentStart",
+            json!({"agent_id":"helper-1","agent_type":"Explore"}),
+        );
+        send(
+            "SubagentStart",
+            json!({"agent_id":"helper-1","agent_type":"Explore"}),
+        );
+        send(
+            "SubagentStart",
+            json!({"agent_id":"helper-2","agent_type":""}),
+        );
+        send(
+            "SubagentStart",
+            json!({"agent_id":"../escape","agent_type":"x"}),
+        );
+        send(
+            "PermissionRequest",
+            json!({"tool_name":"AskUserQuestion","agent_id":"helper-2"}),
+        );
+        let titles = |s: &Session| {
+            s.children
+                .iter()
+                .map(|c| c.title.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles(&row()), ["Explore", "Sub-agent"]);
+        send(
+            "SubagentStop",
+            json!({"agent_id":"helper-1","agent_type":"Explore"}),
+        );
+        assert_eq!(
+            (row().state, titles(&row())),
+            (Status::Waiting, vec!["Sub-agent".to_owned()])
+        );
+        send(
+            "PostToolUse",
+            json!({"tool_name":"Read","agent_id":"helper-2"}),
+        );
+        assert_eq!(row().state, Status::Working);
+        send("Stop", json!({}));
+        assert!(row().children.is_empty() && row().state == Status::Completed);
+        // Claude Code gets the three background events. Other harnesses do not.
+        let claude = merge("{}", r#""C:/a/sable.exe" --agent-hook claude"#, true).unwrap();
+        let hooks: Value = serde_json::from_str(&claude).unwrap();
+        for (event, background) in [
+            ("UserPromptSubmit", false),
+            ("PermissionRequest", false),
+            ("Stop", false),
+            ("PostToolUse", true),
+            ("SubagentStart", true),
+            ("SubagentStop", true),
+        ] {
+            let hook = &hooks["hooks"][event][0]["hooks"][0];
+            assert_eq!(hook["async"] == true, background, "{event}");
+            assert!(hook["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("--agent-hook claude"));
+        }
+        let codex = merge("{}", r#""C:/a/sable.exe" --agent-hook codex"#, true).unwrap();
+        assert!(!codex.contains("PostToolUse") && !codex.contains("async"));
+        // An older setup with three events is completed and removed cleanly.
+        let older = claude.replace(r#","async":true"#, "");
+        let older: String = {
+            let mut v: Value = serde_json::from_str(&older).unwrap();
+            for event in ["PostToolUse", "SubagentStart", "SubagentStop"] {
+                v["hooks"].as_object_mut().unwrap().remove(event);
+            }
+            v.to_string()
+        };
+        let cmd = r#""C:/b/sable.exe" --agent-hook claude"#;
+        let repaired = merge(&older, cmd, true).unwrap();
+        assert_eq!(repaired.matches("C:/b/sable.exe").count(), 6);
+        assert!(!repaired.contains("C:/a/"));
+        assert_eq!(merge(&repaired, cmd, false).unwrap(), "{}");
+        assert_eq!(merge(&older, cmd, false).unwrap(), "{}");
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

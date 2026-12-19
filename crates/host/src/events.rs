@@ -940,7 +940,7 @@ impl App {
             Control::Dispatch => return self.open_dispatch(self.bar.prefs.default_agent_harness),
             Control::AgentPage => {
                 let a = &mut self.island_mut().agents;
-                a.page = (a.page + 1) % a.rows.len().div_ceil(3).max(1)
+                a.page = (a.page + 1) % a.pages()
             }
             Control::Decision(at, yes) => self.agent_action(at, Some(yes)),
             Control::WriteDecision(approve) => self.decide_write(approve),

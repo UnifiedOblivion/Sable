@@ -117,11 +117,11 @@ Select a region across displays, extract text with Windows OCR or pin the image 
 
 <br />
 
-Open **Agents → T3 Code → Enable activity** to follow local threads across providers. Sable reads thread titles, project names, models and activity from T3 Code’s local v2 database. It leaves conversations, configuration and approvals in T3 Code. Select a thread to open it there. If the database format changes, Settings shows that the connection is unavailable.
+Open **Agents → T3 Code → Enable activity** to follow local threads across providers. Sable reads thread and sub-agent titles, project folders, models and activity from T3 Code’s local v2 database. It leaves conversations, prompts, configuration and approvals in T3 Code. Select a thread to open it there. If the database format changes, Settings shows that the connection is unavailable.
 
-The closed Notch shows the highest-priority state and a count when several sessions are active. Expand it to page through individual threads. Amber means a request needs attention, red marks a failure and green briefly confirms completion. The optional chime plays only for requests.
+The closed Notch shows the highest-priority state and a count when several sessions are active. Expand it to page through individual threads. Each thread shows its project folder, with the worktree beside it when it has one. Sub-agents hang under the thread that started them, with their own model, status and time, and never add to the counts. Amber means a request needs attention, red marks a failure and green briefly confirms completion. The optional chime plays only for requests.
 
-For standalone Claude Code, Codex, OpenCode, Cursor and Kiro CLI v3 sessions, choose **Enable hooks** under **Apps on this PC**. Check trust in `/hooks` for Codex. Some hosts load new hooks at session start. **Refresh** checks the registrations saved by this profile. **Remove hooks** removes Sable’s entries.
+For standalone Claude Code, Codex, OpenCode, Cursor and Kiro CLI v3 sessions, choose **Enable hooks** under **Apps on this PC**. Check trust in `/hooks` for Codex. Some hosts load new hooks at session start. **Refresh** checks the registrations saved by this profile. **Remove hooks** removes Sable’s entries. Hooks call the copy of Sable that set them up. After you move Sable or switch to another copy, Settings says so: choose **Refresh**, then **Enable hooks** again. Claude Code hooks also report finished tools and sub-agents, so a request you answer in Claude Code clears in Sable.
 
 By default, approve requests in the original app. **Review requests in the Notch** lets supported Claude Code and Codex permission hooks wait up to five minutes while you review a request in Sable. Each approval needs confirmation. T3 Code handles its own requests.
 

@@ -166,6 +166,32 @@ fn agent_frames_and_all_cuts_are_allocation_free() {
         project: "Sable".into(),
         detail: "Editing live_stt.rs".into(),
         approval_id: Some("a".into()),
+        // The working row carries sub-agents, so their lines are drawn too.
+        host: if j == 1 {
+            AgentHost::T3Code
+        } else {
+            Default::default()
+        },
+        worktree: "notch-rim".into(),
+        model: "sample-model".into(),
+        children: if j == 1 {
+            [
+                AgentStatus::Working,
+                AgentStatus::Completed,
+                AgentStatus::Error,
+                AgentStatus::Waiting,
+                AgentStatus::Working,
+            ]
+            .map(|state| AgentChild {
+                title: "Read the transcript".into(),
+                model: "sample-model".into(),
+                state,
+                ..Default::default()
+            })
+            .into()
+        } else {
+            vec![]
+        },
         ..Default::default()
     })
     .collect();

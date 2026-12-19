@@ -61,6 +61,47 @@ pub struct Session {
     pub approval_id: Option<String>,
     pub pid: Option<u32>,
     pub hwnd: Option<isize>,
+    /// The worktree folder a thread runs in, when it is not the project folder.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub worktree: String,
+    /// Sub-agents this session started that are still at work or just ended.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Child>,
+    /// The thread that delegated this one, when that thread has no row of its own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub parent_title: String,
+    /// Which Sable executable wrote the record. See [`stamp`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub via: String,
+    /// The agent whose request the session waits on: "main" or a sub-agent's id.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub asker: String,
+}
+/// A sub-agent of a session: a helper the session's own agent started.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Child {
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    pub state: Status,
+    pub started_at: u64,
+    pub updated_at: u64,
+}
+/// The most sub-agents one session keeps.
+pub const MAX_CHILDREN: usize = 24;
+/// Names this executable in the records it writes. Hooks keep the path of the
+/// copy that installed them, so a record with another stamp means the hooks
+/// call a different Sable than the one showing the row.
+pub fn stamp() -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    if let Ok(exe) = std::env::current_exe() {
+        exe.to_string_lossy().to_lowercase().hash(&mut hash)
+    }
+    env!("CARGO_PKG_VERSION").hash(&mut hash);
+    format!("{:016x}", hash.finish())
 }
 impl AgentHarness {
     pub fn label(self) -> &'static str {
@@ -359,6 +400,7 @@ impl Session {
         self.detail = if yes { "Approved" } else { "Denied" }.into();
         self.pending_prompt = None;
         self.approval_id = None;
+        self.asker.clear();
     }
 }
 fn decision(bytes: &[u8]) -> Option<bool> {

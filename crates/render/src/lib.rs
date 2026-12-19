@@ -5,7 +5,9 @@ mod signals;
 pub use signals::{Signal, SignalStyle};
 pub mod icons;
 pub use icons::{clip_width, Brand, Glyph, Mark, REST_BANDS};
-pub use platform_win::agents::{Session as AgentSession, Status as AgentStatus};
+pub use platform_win::agents::{
+    Child as AgentChild, Session as AgentSession, Status as AgentStatus,
+};
 pub use platform_win::icons::Image;
 pub use platform_win::storage::{ItemKind, SpacerStyle, MAX_PINS};
 mod gpu;

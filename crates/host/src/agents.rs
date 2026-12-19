@@ -17,6 +17,8 @@ pub struct Monitor {
     pub draft: Option<AgentHarness>,
     pub notice: Option<(bool, String)>,
     pub enabled: Vec<AgentHarness>,
+    /// A live record came from another copy of Sable: its hooks need a refresh.
+    pub outdated: bool,
     pub(super) rows: Arc<[AgentSession]>,
     wake: Option<u64>,
 }
@@ -67,6 +69,20 @@ impl App {
         } else {
             vec![]
         };
+        // Hooks keep the path of the copy that set them up. A record another
+        // copy wrote means they still call it, and it may follow older rules.
+        // Only a recent record counts: one left behind before the hooks were
+        // set up again says nothing about them now.
+        let mine = transport::stamp();
+        let outdated = rows
+            .iter()
+            .any(|r| r.via != mine && now.saturating_sub(r.updated_at) < 600);
+        if self.agents.outdated != outdated {
+            self.agents.outdated = outdated;
+            if self.ui.tab == webview_settings::AGENTS_PAGE {
+                self.ui.dirty = true;
+            }
+        }
         if let Some(observer) = &self.agents.t3 {
             let snap = observer.snapshot();
             if self.agents.t3_status != snap.status {
@@ -138,11 +154,8 @@ impl App {
                     }) {
                         i.agents.time = 0.;
                     }
-                    i.agents.page = i
-                        .agents
-                        .page
-                        .min(self.agents.rows.len().saturating_sub(1) / 3);
                     i.agents.rows = self.agents.rows.clone();
+                    i.agents.page = i.agents.page.min(i.agents.pages() - 1);
                 }
                 i.agents.now = now;
                 surface.dirty = true;

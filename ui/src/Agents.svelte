@@ -99,6 +99,9 @@
   {#if tools.notice}
     <p role="status" class:error={!tools.notice[0]}>{tools.notice[1]}</p>
   {/if}
+  {#if tools.outdated}
+    <p role="status" class="error">A session is reporting through a different copy of Sable, so its status can be out of date. Under Apps on this PC, choose Refresh, then Enable hooks.</p>
+  {/if}
   <section class="t3" id="s-monitor_t3" class:found={found==='monitor_t3'}>
     <div class="row tool">
       <Optic name="T3Code" size={34}/>
@@ -109,7 +112,7 @@
       <button class:connect={!prefs.monitor_t3} aria-pressed={prefs.monitor_t3} disabled={!writable}
         onclick={() => onchange(prefs.monitor_t3 ? {monitor_t3:false} : {monitor_t3:true,monitor_agents:true})}>{prefs.monitor_t3?'Disconnect':'Enable activity'}</button>
     </div>
-    <small class="privacy">Read-only access to thread titles, models and status. Answer requests in T3 Code.</small>
+    <small class="privacy">Read-only access to thread and sub-agent titles, project folders, models and status. Answer requests in T3 Code.</small>
   </section>
   {#if prefs.monitor_agents && sessions.length}
     <h2>Recent activity<span>{sessions.length} {sessions.length===1?'session':'sessions'}</span></h2>
@@ -121,7 +124,8 @@
     <section aria-label="Recent agent activity">
       {#each filtered.slice(0,limit) as session (session.id)}
         {@const heading = session.title || session.project || labels[session.harness]}
-        {@const detail = [session.title && session.project,session.provider || (session.host==='T3 Code'?'':labels[session.harness]),session.model,session.host!==labels[session.harness] && session.host].filter(Boolean).join(' · ')}
+        {@const place = session.project && session.worktree ? session.project+' / '+session.worktree : session.project}
+        {@const detail = [session.parent && 'Sub-agent of '+session.parent,session.title && place,session.provider || (session.host==='T3 Code'?'':labels[session.harness]),session.model,session.host!==labels[session.harness] && session.host].filter(Boolean).join(' · ')}
         <button class="row tool session" title={'Open '+heading+' in '+session.host} disabled={!writable} onclick={() => send('agent_focus',{id:session.id})}>
           <Optic name={session.host==='T3 Code'?'T3Code':session.harness} size={27}/>
           <span class="name"><b>{heading}</b><small title={detail}>{detail}</small></span>
@@ -132,6 +136,13 @@
             {session.state}
           </span>
         </button>
+        {#if session.children?.length}
+          <ul class="helpers" aria-label={'Sub-agents of '+heading}>
+            {#each session.children as helper}
+              <li><span class="name"><b>{helper.title}</b>{#if helper.model}<small>{helper.model}</small>{/if}</span><span class="status" data-state={helper.state}>{helper.state==='Completed'?'Done':helper.state==='Error'?'Failed':helper.state}</span></li>
+            {/each}
+          </ul>
+        {/if}
       {:else}
         <div class="row"><small>No matching sessions</small></div>
       {/each}
@@ -207,6 +218,15 @@
   button.session {width:100%;text-align:left;white-space:normal;background:transparent;border-radius:0;border-width:0 0 1px;font-size:13px}
   button.session:disabled {opacity:1}
   button.more {display:block;margin:10px auto}
+  /* Sub-agents hang from their session on a thin rail, under its icon. */
+  .helpers {list-style:none;margin:0 16px 0 29px;padding:2px 0 8px 23px;border-left:1px solid var(--border);border-bottom:1px solid var(--border-subtle)}
+  .helpers li {display:flex;align-items:center;gap:12px;min-height:30px;font-size:12.5px}
+  .helpers .name {display:flex;align-items:baseline;gap:9px}
+  .helpers .name b {font-weight:500;flex:0 1 auto}
+  .helpers .name small {margin:0;flex:0 2 auto;color:var(--text-2)}
+  .helpers li .status[data-state=Completed]::before {background:#78d9ae}
+  .helpers li .status[data-state=Waiting]::before {background:#ecc176}
+  .helpers li .status[data-state=Error]::before {background:#f18a82}
   .status {white-space:nowrap}
   @media(max-width:720px){.pair {flex-wrap:wrap}.pair label {min-width:145px}.tool {gap:7px}.row.tool {flex-wrap:wrap}.status {white-space:normal;max-width:105px}}
   .status {display:flex;gap:7px;align-items:center;font-size:12px;color:var(--text-2)}

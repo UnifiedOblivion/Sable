@@ -1,5 +1,7 @@
-//! Optional T3 Code v2 observer. Read only the local projection, never messages,
-//! command inputs, provider credentials or approval contents. No T3 config writes.
+//! Optional T3 Code v2 observer. Read only the local projection: a thread's
+//! title, project folder, model and status, and the same for its sub-agents.
+//! Never messages, prompts, results, command inputs, provider credentials or
+//! approval contents. No T3 config writes.
 use super::*;
 use std::{
     ffi::{c_char, c_void, CStr, CString},
@@ -48,7 +50,14 @@ SELECT substr(t.thread_id,1,512),substr(t.title,1,120),substr(p.title,1,96),
  substr(CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json,'$.modelSelection.model') END,1,100),
  r.status,strftime('%s',r.requested_at),strftime('%s',r.completed_at),
  (SELECT substr(a.runtime_request_id,1,180) FROM orchestration_v2_projection_runtime_requests a
- WHERE a.thread_id=t.thread_id AND a.status='pending' ORDER BY a.created_at DESC LIMIT 1)
+ WHERE a.thread_id=t.thread_id AND a.status='pending' ORDER BY a.created_at DESC LIMIT 1),
+ substr(p.workspace_root,1,260),
+ substr(CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.worktreePath') END,1,260),
+ substr(CASE WHEN json_valid(t.payload_json)
+  AND json_extract(t.payload_json,'$.lineage.relationshipToParent')='subagent'
+  THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END,1,512),
+ (SELECT substr(o.title,1,120) FROM orchestration_v2_projection_threads o
+ WHERE o.thread_id=CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END)
 FROM candidates c JOIN orchestration_v2_projection_runs r ON r.rowid=c.k
 JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
 JOIN projection_projects p ON t.project_id=p.project_id
@@ -56,8 +65,31 @@ WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
 ORDER BY CASE WHEN r.status='queued' THEN 1 WHEN r.completed_at IS NULL THEN 0 ELSE 2 END,
  r.ordinal DESC LIMIT 256";
 
-fn session(cols: [&str; 9], now: u64) -> Option<Session> {
-    let [id, title, project, provider, model, status, start, end, request] = cols;
+// The sub-agents of every run still in progress: the ones at work, and the
+// ones that ended in the last few seconds so their result is seen. Only the
+// label, model and status are read, never a prompt, progress note or result.
+const SUBAGENTS: &CStr = c"
+SELECT substr(s.thread_id,1,512),substr(s.subagent_id,1,512),substr(coalesce(s.child_thread_id,''),1,512),
+ substr(CASE WHEN json_valid(s.payload_json) THEN json_extract(s.payload_json,'$.title') END,1,96),
+ substr(CASE WHEN json_valid(s.payload_json) THEN json_extract(s.payload_json,'$.model') END,1,100),
+ s.status,strftime('%s',s.started_at),strftime('%s',coalesce(s.completed_at,s.updated_at))
+FROM orchestration_v2_projection_runs r
+JOIN orchestration_v2_projection_subagents s ON s.thread_id=r.thread_id AND s.run_id=r.run_id
+WHERE r.status IN ('queued','preparing','starting','running','waiting')
+ AND (s.completed_at IS NULL OR s.completed_at >= strftime('%Y-%m-%dT%H:%M:%S','now','-20 seconds'))
+ORDER BY s.started_at LIMIT 512";
+
+const THREAD: usize = 13;
+const SUBAGENT: usize = 8;
+
+fn clean(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A thread's row, and the thread that delegated it when it is a sub-agent.
+fn session(cols: [&str; THREAD], now: u64) -> Option<(Session, String)> {
+    let [id, title, project, provider, model, status, start, end, request, root, worktree, parent, parent_title] =
+        cols;
     if id.is_empty() {
         return None;
     }
@@ -80,7 +112,16 @@ fn session(cols: [&str; 9], now: u64) -> Option<Session> {
         // ID for every observed thread, including arbitrary custom instances.
         _ => AgentHarness::Codex,
     };
-    let clean = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    // The folder the agent works in. A thread in a worktree keeps its
+    // project's folder and names the worktree beside it.
+    let path = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+    let leaf = |s: &str| {
+        Path::new(s.trim_end_matches(['\\', '/']))
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(String::from)
+            .unwrap_or_default()
+    };
     let row = Session {
         id: format!("t3:{id}"),
         host: AgentHost::T3Code,
@@ -89,7 +130,19 @@ fn session(cols: [&str; 9], now: u64) -> Option<Session> {
         started_at,
         updated_at,
         title: clean(title),
-        project: clean(project),
+        project: if root.trim().is_empty() {
+            clean(project)
+        } else {
+            path(root)
+        },
+        worktree: Some(leaf(&path(worktree)))
+            .filter(|w| !w.is_empty() && !leaf(root).eq_ignore_ascii_case(w))
+            .unwrap_or_default(),
+        parent_title: if parent.is_empty() {
+            String::new()
+        } else {
+            clean(parent_title)
+        },
         model: clean(model),
         provider: clean(provider),
         attention_key: request.into(),
@@ -100,7 +153,84 @@ fn session(cols: [&str; 9], now: u64) -> Option<Session> {
         },
         ..Default::default()
     };
-    (row.expires() > now).then_some(row)
+    (row.expires() > now).then(|| (row, parent.to_owned()))
+}
+
+/// A sub-agent of a run, with the thread that owns it and the thread it runs
+/// in when it has one. A sub-agent that stopped without a result is left out.
+fn child(cols: [&str; SUBAGENT]) -> Option<(String, Child, String)> {
+    let [thread, id, own, title, model, status, start, end] = cols;
+    let state = match status {
+        "completed" => Status::Completed,
+        "failed" => Status::Error,
+        "waiting" => Status::Waiting,
+        "idle" | "cancelled" | "interrupted" | "rolled_back" => return None,
+        _ => Status::Working,
+    };
+    let started_at = start.parse().ok()?;
+    let title = clean(title);
+    Some((
+        format!("t3:{thread}"),
+        Child {
+            id: format!("t3:{}", if own.is_empty() { id } else { own }),
+            title: if title.is_empty() {
+                "Sub-agent".into()
+            } else {
+                title
+            },
+            model: clean(model),
+            state,
+            started_at,
+            updated_at: end.parse().unwrap_or(started_at),
+        },
+        own.to_owned(),
+    ))
+}
+
+/// Put every sub-agent under the thread that started it. A delegated thread
+/// has a row of its own: it moves under its parent's row when that row is
+/// shown, with its own sub-agents after it. One that waits for an answer keeps
+/// its row, so the request is still counted and can be opened.
+fn nest(mut rows: Vec<(Session, String)>, kids: Vec<(String, Child, String)>) -> Vec<Session> {
+    for (owner, kid, own) in kids {
+        if !own.is_empty() && rows.iter().any(|(r, _)| r.id == format!("t3:{own}")) {
+            continue;
+        }
+        if let Some((row, _)) = rows.iter_mut().find(|(r, _)| r.id == owner) {
+            if !row.children.iter().any(|c| c.id == kid.id) {
+                row.children.push(kid)
+            }
+        }
+    }
+    let mut at = 0;
+    while at < rows.len() {
+        let (row, parent) = &rows[at];
+        let parent = format!("t3:{parent}");
+        let nested = !rows[at].1.is_empty()
+            && row.state != Status::Waiting
+            && rows.iter().any(|(r, p)| r.id == parent && p.is_empty());
+        if !nested {
+            at += 1;
+            continue;
+        }
+        let (row, _) = rows.remove(at);
+        let (owner, _) = rows.iter_mut().find(|(r, _)| r.id == parent).unwrap();
+        owner.children.push(Child {
+            id: row.id,
+            title: row.title,
+            model: row.model,
+            state: row.state,
+            started_at: row.started_at,
+            updated_at: row.updated_at,
+        });
+        owner.children.extend(row.children);
+    }
+    rows.into_iter()
+        .map(|(mut row, _)| {
+            row.children.truncate(MAX_CHILDREN);
+            row
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -150,37 +280,59 @@ pub fn open_thread(s: &Session) -> bool {
 }
 
 // sqlite3_exec borrows the column data for exactly one synchronous callback.
-// Copy only the nine bounded columns above, with no SQL strings from the user.
-unsafe extern "C" fn collect(
-    context: *mut c_void,
+// Copy only the bounded columns above, with no SQL strings from the user.
+unsafe fn columns<const N: usize>(
     count: i32,
     values: *mut *mut c_char,
-    _: *mut *mut c_char,
-) -> i32 {
-    if count != 9 || values.is_null() {
-        return 1;
+) -> Option<[&'static str; N]> {
+    if count as usize != N || values.is_null() {
+        return None;
     }
-    let rows = &mut *context.cast::<Vec<Session>>();
-    let cols = std::array::from_fn(|i| {
+    Some(std::array::from_fn(|i| {
         let p = *values.add(i);
         if p.is_null() {
             ""
         } else {
             CStr::from_ptr(p).to_str().unwrap_or_default()
         }
-    });
+    }))
+}
+unsafe extern "C" fn collect(
+    context: *mut c_void,
+    count: i32,
+    values: *mut *mut c_char,
+    _: *mut *mut c_char,
+) -> i32 {
+    let Some(cols) = columns::<THREAD>(count, values) else {
+        return 1;
+    };
+    let rows = &mut *context.cast::<Vec<(Session, String)>>();
     if let Some(row) = session(cols, seconds()) {
-        if !rows.iter().any(|s| s.id == row.id) {
+        if !rows.iter().any(|(s, _)| s.id == row.0.id) {
             rows.push(row);
         }
     }
+    0
+}
+unsafe extern "C" fn collect_children(
+    context: *mut c_void,
+    count: i32,
+    values: *mut *mut c_char,
+    _: *mut *mut c_char,
+) -> i32 {
+    let Some(cols) = columns::<SUBAGENT>(count, values) else {
+        return 1;
+    };
+    let kids = &mut *context.cast::<Vec<(String, Child, String)>>();
+    kids.extend(child(cols));
     0
 }
 
 fn read(path: &Path) -> io::Result<Vec<Session>> {
     safe(path)?;
     let name = CString::new(path.to_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
-    let mut rows = Vec::<Session>::new();
+    let mut rows = Vec::<(Session, String)>::new();
+    let mut kids = Vec::<(String, Child, String)>::new();
     let mut db = ptr::null_mut();
     // SQLITE_OPEN_READONLY. No CREATE, no busy retries, no long-lived read
     // transaction or lock across samples. Never use immutable=1 on a live WAL.
@@ -197,13 +349,26 @@ fn read(path: &Path) -> io::Result<Vec<Session>> {
         } else {
             open
         };
+        // A T3 Code build without the sub-agent table still shows its threads.
+        if rc == 0
+            && !rows.is_empty()
+            && sqlite3_exec(
+                db,
+                SUBAGENTS.as_ptr(),
+                Some(collect_children),
+                ptr::from_mut(&mut kids).cast(),
+                ptr::null_mut(),
+            ) != 0
+        {
+            kids.clear()
+        }
         if !db.is_null() {
             sqlite3_close(db);
         }
         rc
     };
     match rc {
-        0 => Ok(rows),
+        0 => Ok(nest(rows, kids)),
         5 | 6 => Err(io::ErrorKind::WouldBlock.into()),
         _ => Err(io::Error::other("T3 Code activity format unavailable")),
     }
@@ -318,7 +483,7 @@ mod tests {
             ("opencode", "failed", "", Status::Error),
             ("custom", "completed", "", Status::Completed),
         ] {
-            let row = session(
+            let (row, parent) = session(
                 [
                     "thread",
                     "A\n title",
@@ -329,10 +494,19 @@ mod tests {
                     "1",
                     "999",
                     pending,
+                    r"C:\Work\sable",
+                    r"C:\Work\trees\sable\notch-rim\",
+                    "",
+                    "",
                 ],
                 1000,
             )
             .unwrap();
+            assert!(parent.is_empty() && row.parent_title.is_empty());
+            assert_eq!(
+                (row.project_name(), row.worktree.as_str()),
+                ("sable", "notch-rim")
+            );
             assert_eq!(row.heading(), "A title");
             assert_eq!(row.provider, name);
             assert_eq!(row.model, "vendor/new-model");
@@ -362,29 +536,84 @@ mod tests {
         };
         execute(c"
             PRAGMA journal_mode=WAL;
-            CREATE TABLE projection_projects(project_id,title,deleted_at);
-            INSERT INTO projection_projects VALUES(1,'Project',NULL);
-            CREATE TABLE orchestration_v2_projection_threads(thread_id,title,project_id,archived_at,deleted_at);
-            INSERT INTO orchestration_v2_projection_threads VALUES('a','First',1,NULL,NULL),('b','Second',1,NULL,NULL),('c','Archived',1,1,NULL),('d','Deleted',1,NULL,1);
+            CREATE TABLE projection_projects(project_id,title,deleted_at,workspace_root);
+            INSERT INTO projection_projects VALUES(1,'Project',NULL,'C:\\Work\\project');
+            CREATE TABLE orchestration_v2_projection_threads(thread_id,title,project_id,archived_at,deleted_at,payload_json);
+            INSERT INTO orchestration_v2_projection_threads VALUES('a','First',1,NULL,NULL,'{\"worktreePath\":null}'),('b','Second',1,NULL,NULL,'not json'),('c','Archived',1,1,NULL,NULL),('d','Deleted',1,NULL,1,NULL),
+                ('e','Delegate',1,NULL,NULL,'{\"worktreePath\":\"C:\\\\Work\\\\trees\\\\side\",\"lineage\":{\"parentThreadId\":\"b\",\"relationshipToParent\":\"subagent\"}}'),
+                ('f','Orphan',1,NULL,NULL,'{\"lineage\":{\"parentThreadId\":\"c\",\"relationshipToParent\":\"subagent\"}}');
             CREATE TABLE orchestration_v2_projection_runtime_requests(runtime_request_id,thread_id,status,created_at);
             INSERT INTO orchestration_v2_projection_runtime_requests VALUES('question','a','pending',1);
-            CREATE TABLE orchestration_v2_projection_runs(thread_id,ordinal,status,provider,provider_instance_id,payload_json,requested_at,completed_at);
+            CREATE TABLE orchestration_v2_projection_runs(run_id,thread_id,ordinal,status,provider,provider_instance_id,payload_json,requested_at,completed_at);
             INSERT INTO orchestration_v2_projection_runs VALUES
-                ('a',1,'running','codex','codex','{\"modelSelection\":{\"model\":\"sample-1\"}}',datetime('now'),NULL),
-                ('a',2,'queued','other','other','{}',datetime('now'),NULL),
-                ('b',1,'running','custom','new-vendor','{\"modelSelection\":{\"model\":\"sample-2\"}}',datetime('now'),NULL),
-                ('c',1,'running','c','c','{}',datetime('now'),NULL),
-                ('d',1,'running','d','d','{}',datetime('now'),NULL);
+                ('a1','a',1,'running','codex','codex','{\"modelSelection\":{\"model\":\"sample-1\"}}',datetime('now'),NULL),
+                ('a2','a',2,'queued','other','other','{}',datetime('now'),NULL),
+                ('b1','b',1,'running','custom','new-vendor','{\"modelSelection\":{\"model\":\"sample-2\"}}',datetime('now'),NULL),
+                ('c1','c',1,'running','c','c','{}',datetime('now'),NULL),
+                ('d1','d',1,'running','d','d','{}',datetime('now'),NULL),
+                ('e1','e',1,'running','codex','codex','{\"modelSelection\":{\"model\":\"sample-3\"}}',datetime('now'),NULL),
+                ('f1','f',1,'running','codex','codex','{}',datetime('now'),NULL);
+            CREATE TABLE orchestration_v2_projection_subagents(subagent_id,thread_id,run_id,child_thread_id,status,started_at,completed_at,updated_at,payload_json);
+            INSERT INTO orchestration_v2_projection_subagents VALUES
+                ('n1','b','b1','sub:1','running',datetime('now','-90 seconds'),NULL,datetime('now'),'{\"title\":\"Find the\\n draw sizes\",\"model\":\"small\",\"prompt\":\"private\",\"result\":\"private\"}'),
+                ('n2','b','b1','e','running',datetime('now','-60 seconds'),NULL,datetime('now'),'{\"title\":\"Delegate\"}'),
+                ('n3','b','b1','sub:3','completed',datetime('now','-300 seconds'),strftime('%Y-%m-%dT%H:%M:%fZ','now','-120 seconds'),datetime('now'),'{\"title\":\"Long finished\"}'),
+                ('n4','b','b1','sub:4','interrupted',datetime('now'),NULL,datetime('now'),'{\"title\":\"Stopped\"}'),
+                ('n5','e','e1',NULL,'running',datetime('now','-30 seconds'),NULL,datetime('now'),'{}'),
+                ('n6','b','b0','sub:6','running',datetime('now'),NULL,datetime('now'),'{\"title\":\"From an earlier run\"}');
         ");
         let rows = read(&path).unwrap();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         let first = rows.iter().find(|r| r.title == "First").unwrap();
         assert_eq!(first.model, "sample-1");
         assert_eq!(first.state, Status::Waiting);
-        assert!(first.request().is_none());
+        assert!(first.request().is_none() && first.children.is_empty());
+        assert_eq!(
+            (first.project_name(), first.worktree.as_str()),
+            ("project", "")
+        );
         let second = rows.iter().find(|r| r.title == "Second").unwrap();
         assert_eq!(second.model, "sample-2");
         assert_eq!(second.provider, "new-vendor");
+        // A delegated thread moves under its parent with its own sub-agent
+        // after it. Only labels are read, and only for work still in progress.
+        let kids: Vec<_> = second
+            .children
+            .iter()
+            .map(|c| (c.title.as_str(), c.model.as_str(), c.state))
+            .collect();
+        assert_eq!(
+            kids,
+            [
+                ("Find the draw sizes", "small", Status::Working),
+                ("Delegate", "sample-3", Status::Working),
+                ("Sub-agent", "", Status::Working),
+            ]
+        );
+        assert!(!format!("{rows:?}").contains("private"));
+        // Its parent is archived, so this one keeps a row and names the parent.
+        let orphan = rows.iter().find(|r| r.title == "Orphan").unwrap();
+        assert_eq!(orphan.parent_title, "Archived");
+        // A delegate that waits for an answer keeps its own row.
+        execute(c"INSERT INTO orchestration_v2_projection_runtime_requests VALUES('ask','e','pending',2);");
+        let rows = read(&path).unwrap();
+        let waiting = rows.iter().find(|r| r.title == "Delegate").unwrap();
+        assert_eq!(
+            (
+                waiting.state,
+                waiting.parent_title.as_str(),
+                waiting.worktree.as_str()
+            ),
+            (Status::Waiting, "Second", "side")
+        );
+        let second = rows.iter().find(|r| r.title == "Second").unwrap();
+        assert_eq!(second.children.len(), 1);
+        // Without the sub-agent table the threads still read.
+        execute(c"UPDATE orchestration_v2_projection_runtime_requests SET status='resolved' WHERE thread_id='e';
+            ALTER TABLE orchestration_v2_projection_subagents RENAME TO moved;");
+        assert_eq!(read(&path).unwrap().len(), 3);
+        execute(c"ALTER TABLE moved RENAME TO orchestration_v2_projection_subagents;
+            UPDATE orchestration_v2_projection_runs SET status='completed',completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread_id IN ('e','f');");
         execute(c"UPDATE orchestration_v2_projection_runtime_requests SET status='resolved';
             UPDATE orchestration_v2_projection_runs SET status='completed',completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread_id='b';");
         let rows = read(&path).unwrap();

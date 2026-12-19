@@ -503,6 +503,7 @@ impl Task {
             },
             started_at: now,
             updated_at: now,
+            via: stamp(),
             ..Default::default()
         };
         if !observed {
