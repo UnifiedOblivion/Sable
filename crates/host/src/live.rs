@@ -174,10 +174,12 @@ impl App {
                             surface.dirty = true
                         }
                     }
-                    // A switch among the favourites shows its new state.
-                    self.sync_hub();
                     self.ui.dirty = true;
                 }
+                // A switch among the favourites shows its new state, and a
+                // favourite app renamed or removed since the last scan shows
+                // its new name: the Hub is rebuilt on every read.
+                self.sync_hub();
                 // Suggested rows rank by 4-hour time slot and day, so refresh
                 // Search's home list even when control states did not change.
                 self.bar.home();

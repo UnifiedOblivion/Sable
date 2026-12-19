@@ -197,9 +197,11 @@ impl App {
         // When both surfaces stay visible, no hover panel/delay is pending,
         // Settings is closed (so visibility mode cannot flip mid-tick), and
         // every screen's edge springs are already settled at their targets,
-        // pointer coordinates cannot affect any surface or spring.
+        // pointer coordinates cannot affect any surface or spring. The two
+        // pointer flags are still kept current: they carry their own latch
+        // into the first full pass after a visibility setting changes.
         let p = &self.bar.prefs;
-        if !self.ui.visible()
+        let settled = !self.ui.visible()
             && p.dock_visibility == DockVisibility::Always
             && p.notch_visibility == NotchVisibility::Always
             && self.hover_panel.is_none()
@@ -218,10 +220,7 @@ impl App {
                     && e.bottom.v == 0.
                     && e.bottom.x == target_bottom
                     && e.top.x == 1.
-            })
-        {
-            return Ok(());
-        }
+            });
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt) }.is_err() {
             return Ok(());
@@ -260,6 +259,9 @@ impl App {
                 offset,
                 p.edge_band,
             );
+            if settled {
+                continue;
+            }
             if !active
                 && p.notch_visibility == NotchVisibility::Edge
                 && screen.notch_wanted

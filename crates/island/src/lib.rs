@@ -1299,7 +1299,9 @@ impl Island {
             moving |= self.switches[i].step(on, 30., dt, instant || !open);
             moving |= self.levels[i].step(level, 30., dt, instant || !open || held);
         }
-        if !moving || self.hover.target.is_some() || self.tab != 0 {
+        // A drawn agent mark turning in the ear keeps the Hub's picture,
+        // as it did while that clock counted as movement.
+        if !(moving || agent_clock_only) || self.hover.target.is_some() || self.tab != 0 {
             *self.hub_frame.get_mut() = None;
         }
         self.reduced = reduce;
