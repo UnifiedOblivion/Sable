@@ -1195,12 +1195,202 @@ fn signal_review(app: &App, dir: &Path) -> AnyResult<()> {
     }
     Ok(())
 }
+/// The Active notch in each voice state, and the Agents tab, across the
+/// interface styles and status lights. Drawn off screen: no window opens.
+fn notch_review(app: &App, dir: &Path) -> AnyResult<()> {
+    use avatar::Mood;
+    for (style, mode, name) in [
+        (InterfaceStyle::Sable, SignalMode::Matrix, "sable-matrix"),
+        (InterfaceStyle::Dither, SignalMode::Matrix, "dither-matrix"),
+        (InterfaceStyle::Focus, SignalMode::Still, "focus-still"),
+        (InterfaceStyle::Sable, SignalMode::Classic, "sable-classic"),
+    ] {
+        let prefs = Preferences {
+            interface_style: style,
+            signal_mode: mode,
+            material: Material::DarkLiquidGlass,
+            circle_while_dictating: true,
+            ..Default::default()
+        };
+        let hue = prefs.accent.ramp().live;
+        let sheet = app.renderer.snapshot(1500., 640., 1.25, |c| {
+            c.linear(
+                0.,
+                0.,
+                1500.,
+                640.,
+                0.,
+                false,
+                &[(0., 0x343142, 1.), (1., 0x726e80, 1.)],
+            );
+            for n in 0..6 {
+                let mut panel = Island {
+                    state: if n == 5 {
+                        State::Expanded
+                    } else {
+                        State::Active
+                    },
+                    tab: 3,
+                    mood: match n {
+                        2 => Mood::Searching,
+                        3 => Mood::Thinking,
+                        4 => Mood::Idle,
+                        _ => Mood::Listening,
+                    },
+                    asking: matches!(n, 1 | 2 | 4),
+                    energy: Some(0.3),
+                    elapsed: 16.,
+                    reply_question: "What changed in the latest release?".into(),
+                    ..Default::default()
+                };
+                App::style_island(&mut panel, &prefs, hue);
+                panel.agents.rows = export_agents::scene();
+                panel.agents.now = 100;
+                panel.agents.time = 1.3;
+                let (label, text) = match n {
+                    0 => (
+                        "Live dictation",
+                        "I added a new spelling for ElevenLabs and another for OpenRouter.",
+                    ),
+                    1 => ("Voice Ask", "What changed in the latest release?"),
+                    2 => ("Web Ask", "What changed in the latest release?"),
+                    3 => ("Live dictation", "I added a new spelling for ElevenLabs."),
+                    _ => (
+                        "Assistant reply",
+                        "Version 0.3 added the Dither style and status lights.",
+                    ),
+                };
+                if n < 5 {
+                    panel.live_preview = Some(island::LivePreview {
+                        label: label.into(),
+                        text: text.into(),
+                        streaming: n < 3,
+                        ..Default::default()
+                    });
+                }
+                let p = Palette::for_preferences(
+                    Look {
+                        material: prefs.material,
+                        ..Default::default()
+                    },
+                    true,
+                    &prefs,
+                    hue,
+                );
+                panel.update(1., true);
+                panel.update(0.4, false);
+                panel.measure_preview(c);
+                c.local(
+                    500. * (n % 3) as f32,
+                    14. + 320. * (n / 3) as f32,
+                    1.,
+                    || panel.draw(c, p),
+                );
+            }
+        })?;
+        fs::write(
+            dir.join(format!("notch-{name}.png")),
+            encode_png(&sheet).ok_or("Notch review failed")?,
+        )?;
+    }
+    // One period of the working tile and of the Circle tile, frame by frame,
+    // at the size they are drawn and enlarged.
+    let prefs = Preferences::default();
+    let hue = prefs.accent.ramp().live;
+    let lights = render::SignalStyle::from_prefs(&prefs, hue);
+    let frames = app.renderer.snapshot(1000., 250., 1.5, |c| {
+        c.fill(0., 0., 1000., 250., 0., 0x0c0c10, 1.);
+        for i in 0..16 {
+            let x = 16. + 61. * i as f32;
+            let t = i as f32 * 0.1;
+            c.signal(x, 14., 48., render::Signal::Coding, Some(t), 0., lights);
+            c.signal(
+                x + 15.,
+                72.,
+                18.,
+                render::Signal::Coding,
+                Some(t),
+                0.,
+                lights,
+            );
+            c.loop_tile(x, 112., 48., Some(t * 1.5), hue, lights);
+            c.loop_tile(x + 16., 170., 16., Some(t * 1.5), hue, lights);
+        }
+        c.signal(16., 204., 32., render::Signal::Coding, None, 0., lights);
+        c.loop_tile(77., 204., 32., None, hue, lights);
+    })?;
+    fs::write(
+        dir.join("notch-tiles.png"),
+        encode_png(&frames).ok_or("Tile review failed")?,
+    )?;
+    // The Circle hint as the overlay opens, as the pointer sets off, and
+    // with the pointer low on the screen.
+    let rect = capture::Rect {
+        l: 0,
+        t: 0,
+        r: 1280,
+        b: 720,
+    };
+    let desk = app.renderer.snapshot(1280., 720., 1., |c| {
+        c.linear(
+            0.,
+            0.,
+            1280.,
+            720.,
+            0.,
+            false,
+            &[(0., 0x2a3350, 1.), (1., 0x12131c, 1.)],
+        );
+        c.fill(90., 70., 1100., 560., 14., 0xf1f1f5, 1.);
+        for i in 0..9 {
+            c.fill(130., 120. + 54. * i as f32, 1020., 1., 0., 0x16161c, 0.12);
+        }
+    })?;
+    let frame = capture::Frame::new(rect, desk.pixels).ok_or("Missing synthetic frame")?;
+    for (name, x, y, moves) in [
+        ("opened", 640, 300, 0),
+        ("setting-off", 640, 300, 12),
+        ("pointer-low", 640, 660, 0),
+    ] {
+        let mut scene = capture::overlay::Scene::new(
+            vec![capture::Monitor {
+                rect,
+                work: rect,
+                scale: 1.,
+                hmon: 0,
+            }],
+            vec![],
+            capture::Intent::Circle { cloud: true },
+            x,
+            y,
+        );
+        for i in 0..=moves {
+            scene.moved(
+                x + i * 12,
+                y - i * 3,
+                capture::overlay::Mods {
+                    shift: false,
+                    alt: false,
+                },
+            );
+        }
+        let shot = capture::overlay::still(&scene, &frame).ok_or("Overlay renderer failed")?;
+        fs::write(
+            dir.join(format!("circle-hint-{name}.png")),
+            encode_png(&shot).ok_or("Hint review failed")?,
+        )?;
+    }
+    Ok(())
+}
 pub fn run(dir: &Path) -> AnyResult<()> {
     if !files::allowed(dir) {
         return Err("Unsafe review path".into());
     }
     fs::create_dir_all(dir)?;
     let mut app = App::new(false)?;
+    if std::env::args().nth(3).as_deref() == Some("--notch") {
+        return notch_review(&app, dir);
+    }
     if std::env::args().nth(3).as_deref() == Some("--signals") {
         return signal_review(&app, dir);
     }

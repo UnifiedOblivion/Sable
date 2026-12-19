@@ -403,10 +403,9 @@ impl Island {
             )
         }
         for (slot, s) in a.visible() {
+            // No rule between rows: the tiles and the space around them keep
+            // the sessions apart.
             let (index, y) = (slot.index, slot.y);
-            if y > FIRST {
-                c.fill(44., y, 412., c.px, 0., WHITE, 0.09)
-            }
             self.agent_children(c, s, y + ROW, slot.lines);
             let state = s.state;
             if state == AgentStatus::Waiting && a.style != AgentAttentionStyle::Quiet {
@@ -415,7 +414,7 @@ impl Island {
                 });
                 if self.dither > 0. {
                     // Dither style: a still amber ridge along the base of a
-                    // row that waits, where a working row runs its track.
+                    // row that waits.
                     c.halftone(
                         89.,
                         y + 43.,
@@ -436,7 +435,7 @@ impl Island {
             let name = s.heading();
             let max = if t3 {
                 if state == AgentStatus::Working {
-                    274.
+                    292.
                 } else {
                     228.
                 }
@@ -458,37 +457,10 @@ impl Island {
                 );
             }
             let mid = y + 25.;
-            if state == AgentStatus::Working {
-                if t3 {
-                    self.agent_place(c, s, 89., y + 32., 237.)
-                } else {
-                    c.text(&s.detail, 89., y + 32., 237., 11.5, 0, DIM)
-                }
-                c.fill(89., y + 43., 226., 1.5, 0.75, WHITE, 0.10);
-                let t = if self.micro
-                    && !self.reduced
-                    && (!self.signal.enabled || self.signal.animated)
-                {
-                    (a.time * 0.55).fract()
-                } else {
-                    0.36
-                };
-                c.fill(
-                    89. + 146. * (0.5 - 0.5 * (t * TAU).cos()),
-                    y + 43.,
-                    80.,
-                    1.5,
-                    0.75,
-                    self.avatar_hue.unwrap_or(self.hue),
-                    1.,
-                );
-                c.text_right("Working", 399., y + 15., 57., 12., 1, self.hue);
-                let mut buf = [0; 40];
-                let label = elapsed(a.now.saturating_sub(s.started_at), &mut buf);
-                clock(c, label, 456., y + 33.);
-                continue;
-            }
+            // Every state reads the same way: its tile, its name, then where
+            // and with what. A working row's tile is the one thing that moves.
             let (label, color) = match state {
+                AgentStatus::Working => ("Working", self.hue),
                 // A request names what the row's two buttons answer.
                 AgentStatus::Waiting => (
                     if s.request().is_some() {
@@ -507,15 +479,27 @@ impl Island {
             c.text(label, 111., y + 34., 100., 11.5, 1, color);
             let x = 119. + c.measure(label, 11.5, 1);
             let mut buf = [0; 40];
+            // A working row has no button, so its second line runs on.
+            let end = if state == AgentStatus::Working {
+                456.
+            } else {
+                320.
+            };
             if t3 && state != AgentStatus::Error {
-                self.agent_place(c, s, x, y + 34., 320. - x)
+                self.agent_place(c, s, x, y + 34., end - x)
             } else {
                 let detail = if state == AgentStatus::Completed {
                     elapsed(s.updated_at.saturating_sub(s.started_at), &mut buf)
                 } else {
                     s.pending_prompt.as_deref().unwrap_or(&s.detail)
                 };
-                c.text(detail, x, y + 34., 320. - x, 11.5, 0, DIM)
+                c.text(detail, x, y + 34., end - x, 11.5, 0, DIM)
+            }
+            if state == AgentStatus::Working {
+                let mut buf = [0; 40];
+                let label = elapsed(a.now.saturating_sub(s.started_at), &mut buf);
+                clock(c, label, 456., y + 16.);
+                continue;
             }
             if s.request().is_some() {
                 for (yes, x, w, title) in [(false, 329., 50., "Deny"), (true, 385., 71., "Approve")]

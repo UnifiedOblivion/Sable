@@ -14,6 +14,11 @@ fn distance(a: Point, b: Point) -> f32 {
 }
 
 impl Trace {
+    /// How far the pointer has gone along the path that is kept, in pixels.
+    pub fn travel(&self) -> f32 {
+        self.points.windows(2).map(|w| distance(w[0], w[1])).sum()
+    }
+
     /// Find a loop at the *end* of the path. The user can travel to the
     /// subject first without including the approach in the screenshot.
     pub fn push(&mut self, p: Point, scale: f32) -> Option<Rect> {

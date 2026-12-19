@@ -3,7 +3,7 @@ use super::*;
 use serde_json::json;
 use std::{fs, path::Path, sync::Arc};
 
-fn scene() -> Arc<[AgentSession]> {
+pub(super) fn scene() -> Arc<[AgentSession]> {
     [
         AgentSession {
             id: "t3:review".into(),

@@ -1100,12 +1100,10 @@ impl Painter<'_> {
                 );
             }
         }
-        let (title, detail) = if !chosen {
-            (
-                "Circle a reference",
-                "Move in a loop or drag a box     ·     Esc to cancel",
-            )
-        } else if matches!(scene.intent, Intent::Circle { cloud: true }) {
+        if !chosen {
+            return self.circle_hint(scene, m, s);
+        }
+        let (title, detail) = if matches!(scene.intent, Intent::Circle { cloud: true }) {
             (
                 "Only this area",
                 "Ask sends this crop on submit via OpenRouter     ·     Dictate reads it locally",
@@ -1150,6 +1148,61 @@ impl Painter<'_> {
             450,
             0xd4d4db,
         );
+    }
+
+    /// What to do, said once and out of the way. The hint is one short line
+    /// at the foot of the screen, or at the top while the pointer is low. It
+    /// clears as the pointer sets off, and is gone before a loop can close,
+    /// so it never sits over the thing being circled.
+    unsafe fn circle_hint(&self, scene: &Scene, m: &Monitor, s: f32) {
+        let alpha = hint_alpha(scene.trace.travel() / s, scene.dragged);
+        if alpha <= 0.01 {
+            return;
+        }
+        let (size, pad, kh) = (12.5 * s, 13. * s, 20. * s);
+        let words = "Circle it or drag a box";
+        let (ww, wh) = self.measure(words, size, 500);
+        let (kw, kth) = self.measure("Esc", 11. * s, 600);
+        let cap = kw + 12. * s;
+        let (width, height) = (pad + ww + 12. * s + cap + 8. * s, 32. * s);
+        let x = m.rect.center().0 as f32 - self.ox - width / 2.;
+        let low = scene.cy > m.rect.t + m.rect.h() * 2 / 3;
+        let y = if low {
+            m.rect.t as f32 - self.oy + 24. * s
+        } else {
+            m.rect.b as f32 - self.oy - 64. * s - height
+        };
+        let room = 28. * s;
+        let layer = D2D1_LAYER_PARAMETERS {
+            contentBounds: rectf(x - room, y - room, x + width + room, y + height + room),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: gfx::identity(),
+            opacity: alpha,
+            ..Default::default()
+        };
+        self.rt.PushLayer(&layer, None);
+        self.panel(x, y, width, height, s);
+        self.text(words, x + pad, y + (height - wh) / 2., size, 500, gfx::TEXT);
+        let (kx, ky) = (x + pad + ww + 12. * s, y + (height - kh) / 2.);
+        self.b.SetColor(&hex(gfx::RAISED, 1.));
+        self.rt
+            .FillRoundedRectangle(&rrect(kx, ky, kx + cap, ky + kh, 5.5 * s), self.b);
+        self.b.SetColor(&hex(0xffffff, 0.13));
+        self.rt.DrawRoundedRectangle(
+            &rrect(kx + 0.5, ky + 0.5, kx + cap - 0.5, ky + kh - 0.5, 5.5 * s),
+            self.b,
+            1.,
+            None,
+        );
+        self.text(
+            "Esc",
+            kx + (cap - kw) / 2.,
+            ky + (kh - kth) / 2.,
+            11. * s,
+            600,
+            gfx::DIM,
+        );
+        self.rt.PopLayer();
     }
 
     unsafe fn hint(&self, scene: &Scene, m: &Monitor) {
@@ -1216,6 +1269,16 @@ impl Painter<'_> {
 
 fn norm(x0: f32, y0: f32, x1: f32, y1: f32) -> D2D_RECT_F {
     rectf(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
+}
+
+/// How much of the Circle hint shows after the pointer has gone `travel`
+/// pixels at 100% scale: all of it at first, none once a stroke is under way.
+fn hint_alpha(travel: f32, dragging: bool) -> f32 {
+    if dragging {
+        return 0.;
+    }
+    let t = ((travel - 70.) / 150.).clamp(0., 1.);
+    1. - t * t * (3. - 2. * t)
 }
 
 /// Draws the scene over the frozen desktop. The caller begins and ends the
@@ -1953,6 +2016,25 @@ mod tests {
         );
         assert!(!s.trace.closed);
         assert_eq!(s.key(VK_ESCAPE.0, NONE), Step::Cancel);
+    }
+    #[test]
+    fn the_circle_hint_leaves_once_the_pointer_sets_off() {
+        assert_eq!(hint_alpha(0., false), 1.);
+        assert_eq!(hint_alpha(70., false), 1.);
+        let mid = hint_alpha(145., false);
+        assert!((mid - 0.5).abs() < 0.01, "{mid}");
+        assert!(hint_alpha(120., false) > mid && mid > hint_alpha(180., false));
+        assert_eq!(hint_alpha(220., false), 0.);
+        assert_eq!(hint_alpha(4000., false), 0.);
+        // A dragged box is drawn under the hint, so it goes at once.
+        assert_eq!(hint_alpha(0., true), 0.);
+
+        let mut trail = crate::circle::Trace::default();
+        assert_eq!(trail.travel(), 0.);
+        for x in 0..=100 {
+            trail.push((x * 2, 40), 1.);
+        }
+        assert!((trail.travel() - 200.).abs() < 0.5, "{}", trail.travel());
     }
     #[test]
     fn circle_actions_fit_a_narrow_scaled_display() {

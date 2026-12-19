@@ -1668,29 +1668,28 @@ impl Island {
             }
         }
     }
-    /// The mark follows the words on the strip, including during a mood change
-    /// or a fade after the voice engine has already stopped.
-    fn preview_mark(&self, c: &Canvas, x: f32, y: f32, label: &str, live: bool) {
-        let live = live && self.micro;
+    /// The head's indicator when the status lights are classic icons: the
+    /// drawn mark of what the notch is doing, centred on `(x, y)`. A search
+    /// has none, since the avatar itself turns into the globe. Says whether
+    /// it drew one.
+    fn head_mark(&self, c: &Canvas, mood: Mood, x: f32, y: f32) -> bool {
+        let live = self.micro && !self.reduced;
         let t = self.icon_time;
-        let mark = match label {
-            "Voice Ask" => Mark::Ask(if live {
+        let mark = match mood {
+            Mood::Listening if self.asking => Mark::Ask(if live {
                 0.5 + 0.5 * (t * 3.1).sin()
             } else {
                 0.42
             }),
-            "Web Ask" => Mark::Web(if live { t * 78. + 9. } else { 12. }),
-            "Assistant reply" => Mark::Reply(if self.reduced || !self.micro {
-                0.47
-            } else {
-                self.reply_age / 1.27
-            }),
-            _ => {
+            Mood::Idle if self.is_reply() => {
+                Mark::Reply(if live { self.reply_age / 1.27 } else { 0.47 })
+            }
+            Mood::Listening | Mood::Speaking => {
                 for (i, band) in self.filaments.iter().enumerate() {
                     let h = if live {
-                        3. + 11. * band.x + 2. * (self.phase * 1.5 - i as f32).sin()
+                        3. + 10. * band.x + 2. * (self.phase * 1.5 - i as f32).sin()
                     } else {
-                        4. + 9. * REST_BANDS[i]
+                        4. + 8. * REST_BANDS[i]
                     };
                     c.fill(
                         x - 9. + i as f32 * 4.,
@@ -1702,10 +1701,12 @@ impl Island {
                         1.,
                     );
                 }
-                return;
+                return true;
             }
+            _ => return false,
         };
-        c.mark(mark, x - 12., y - 12., 24.)
+        c.mark(mark, x - 10., y - 10., 20.);
+        true
     }
     /// A single bevel joins the two buttons. Only the pressed half moves.
     fn voice_controls(&self, c: &Canvas, rect: VoiceTargets, style: &str, compact: bool) {
@@ -2051,12 +2052,9 @@ impl Island {
                 };
                 self.style_choices(c, jy, &lp.style);
                 c.fade((1. - self.style_reveal.x * 1.6).max(0.), || {
-                    if self.editing {
-                        c.glyph(Glyph::Pencil, card_x + 16., jy - 8., 16., self.hue);
-                    } else {
-                        self.preview_mark(c, card_x + 24., jy, label, live);
-                    }
-                    c.text(label, card_x + 42., jy, 220., 11.5, 1, LIGHT);
+                    // The head's tile is the one indicator of the state. This
+                    // row only names what the text below is.
+                    c.text(label, body_x, jy, 220., 11.5, 1, LIGHT);
                     if let Some((action, left)) = self.strip_action() {
                         let follow = action == Control::FollowUp;
                         if follow {
@@ -2102,7 +2100,7 @@ impl Island {
                     }
                     if caution {
                         // The one warning on the row keeps a colour of its own.
-                        let x = card_x + 52. + c.measure(label, 11.5, 1);
+                        let x = body_x + 10. + c.measure(label, 11.5, 1);
                         let tint = Tone::Fallback.tint(self.hue, c.is_pale());
                         c.dot(x + 2.5, jy + 0.5, 2.5, tint, 1.);
                         c.text("Check numbers", x + 11., jy, 130., 11.5, 1, tint);
@@ -2654,10 +2652,13 @@ impl Island {
                 None
             };
             c.fade(a / total.max(f32::EPSILON), || {
-                // The tile leads its label and fades with it, on the left
-                // edge the ribbon keeps.
+                // One indicator leads the label and fades with it, on the
+                // left edge the ribbon keeps: the state's tile, or its drawn
+                // mark when the lights are set to classic icons.
                 let lead = if let Some(kind) = tile {
                     self.head_tile(c, kind, 130. - offset, 7.);
+                    23.
+                } else if !self.signal.enabled && self.head_mark(c, m, 139. - offset, 16.) {
                     23.
                 } else {
                     0.
@@ -2689,9 +2690,23 @@ impl Island {
         if self.can_circle() {
             let heat = self.heat(Control::CircleReference).clamp(0., 1.);
             self.chip(c, (222., 5., 80., 21.), heat);
-            c.ring(231., 10., 12., 11., 5.5, self.hue, 1., 1.45);
-            c.dot(242., 19., 2., self.hue, 1.);
-            c.text("Circle", 250., 16., 48., 11.5, 1, LIGHT);
+            if self.signal.enabled {
+                // The same lights as the state tile: a loop being drawn. It
+                // moves under the pointer and holds still otherwise, so only
+                // the state beside it animates on its own.
+                let time = self.signal_time(self.icon_time).filter(|_| heat > 0.02);
+                c.loop_tile(225., 7.5, 16., time, self.hue, self.signal);
+            } else {
+                // Classic icons: the lasso from the same set as every glyph.
+                c.glyph(
+                    Glyph::Lasso,
+                    225.5,
+                    7.5,
+                    16.,
+                    mix(self.hue, WHITE, heat * 0.5),
+                );
+            }
+            c.text("Circle", 247., 16., 50., 11.5, 1, mix(LIGHT, WHITE, heat));
         }
         // The timer keeps its right edge. Its digits are all one width, so
         // none of them moves as it counts.
@@ -4175,9 +4190,12 @@ mod tests {
     fn preview_marks_and_lens_respect_motion() {
         let (r, _) = headless(48, 48).unwrap();
         for scale in [1., 2.] {
-            let mark = |label: &str, energy: f32, reduced: bool| {
+            // With classic icons the head draws the one mark of the state.
+            let mark = |mood: Mood, label: &str, energy: f32, reduced: bool| {
                 let mut island = Island {
                     state: State::Active,
+                    mood,
+                    asking: label != "Live dictation",
                     energy: Some(energy),
                     live_preview: Some(LivePreview {
                         label: label.into(),
@@ -4188,24 +4206,35 @@ mod tests {
                 };
                 island.update(1., true);
                 island.update(0.08, reduced);
-                // Isolate the mark, excluding the changing label and caret.
-                r.snapshot(20., 20., scale, |c| {
-                    c.local(-28., -7., 1., || island.draw_live_preview(c, POPUP, 0.))
-                })
-                .unwrap()
-                .pixels
+                let drew = std::cell::Cell::new(false);
+                let pixels = r
+                    .snapshot(20., 20., scale, |c| {
+                        drew.set(island.head_mark(c, mood, 10., 10.))
+                    })
+                    .unwrap()
+                    .pixels;
+                drew.get().then_some(pixels)
             };
-            let wave = mark("Live dictation", 0., true);
-            let ask = mark("Voice Ask", 0., true);
-            let reply = mark("Assistant reply", 0., true);
+            let wave = mark(Mood::Listening, "Live dictation", 0., true).unwrap();
+            let ask = mark(Mood::Listening, "Voice Ask", 0., true).unwrap();
+            let reply = mark(Mood::Idle, "Assistant reply", 0., true).unwrap();
             assert!(wave != ask && ask != reply && reply != wave);
-            assert_eq!(wave, mark("", 1., true));
-            let web = mark("Web Ask", 1., true);
-            assert!(web != ask && web != wave && web != reply);
-            assert_eq!(web, mark("Web Ask", 0., true));
-            assert_eq!(ask, mark("Voice Ask", 1., true));
-            assert_eq!(reply, mark("Assistant reply", 1., true));
-            assert_ne!(mark("", 0., false), mark("", 1., false));
+            // Held still under reduced motion, and moved by the voice otherwise.
+            assert_eq!(
+                Some(&wave),
+                mark(Mood::Listening, "Live dictation", 1., true).as_ref()
+            );
+            assert_eq!(
+                Some(&ask),
+                mark(Mood::Listening, "Voice Ask", 1., true).as_ref()
+            );
+            assert_ne!(
+                mark(Mood::Listening, "Live dictation", 0., false),
+                mark(Mood::Listening, "Live dictation", 1., false)
+            );
+            // A search has the globe the avatar turns into, and no second mark.
+            assert!(mark(Mood::Searching, "Web Ask", 1., true).is_none());
+            assert!(mark(Mood::Thinking, "Voice Ask", 1., true).is_none());
 
             let lens = |phase, reduced, recording_saving| {
                 let island = Island {

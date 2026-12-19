@@ -195,7 +195,7 @@
       </div>
     {:else if phase === 'Active' && mood !== 'Recording' && prefs.voice_live_preview}
       <div class="transcript">
-        <VoiceStrip {prefs} {fallback} active={live}
+        <VoiceStrip {prefs} {fallback}
           mode={mood === 'Searching Web' ? 'Web Ask' : mood === 'Thinking' ? 'Voice Ask' : mood === 'Speaking' ? 'Assistant reply' : 'Live dictation'}
           text="Review the OpenRouter changes" interim="before Friday"/>
       </div>
@@ -218,15 +218,14 @@
     {:else if tab === 'Agents'}
       {#if prefs.monitor_agents}
         {#each [['T3Code','Review the search results','Sable','Waiting'],['Codex','Codex','Vellum','Working'],['OpenCode','OpenCode','ScreenCut','Completed']] as [logo,name,project,state]}
-          <div class="session" class:waiting={state === 'Waiting'}>
+          <div class="session" class:waiting={state === 'Waiting'} class:working={state === 'Working'}>
             <Optic name={logo} size={34}/>
             <div class="info">
               <div><b>{name}</b>{#if logo!=='T3Code'}<span><Icon name="folder" size={12}/>{project}</span>{/if}</div>
-              {#if state === 'Working'}Editing live_stt.rs<i></i>
-              {:else}<div>{@render emblem(state)}<strong>{state}</strong>{state === 'Waiting' ? 'claude-fable-5-2' : 'in 1m 18s'}</div>{/if}
+              <div>{@render emblem(state)}<strong>{state}</strong>{state === 'Waiting' ? 'claude-fable-5-2' : state === 'Working' ? 'Editing live_stt.rs' : 'in 1m 18s'}</div>
             </div>
             {#if state === 'Waiting'}<em>Answer in T3</em>
-            {:else if state === 'Working'}<div class="timer"><b>Working</b>1m 22s</div>
+            {:else if state === 'Working'}<div class="timer">1m 22s</div>
             {:else}<em><Optic name="T3Code" size={18}/>Focus T3 Code</em>{/if}
           </div>
         {/each}
@@ -324,14 +323,14 @@
   .tabs [aria-pressed=true] {color:var(--ink);background:color-mix(in srgb,var(--live) 18%,transparent);box-shadow:inset 0 0 0 1px var(--live-border)}
   .utility {display:flex;align-items:center;margin-top:6px;gap:8px}
   .tabs button {border-radius:var(--p27,8.1px)}
-  .session,.summary,.session em,.summary em,.info div,.info span,.timer b {display:flex;align-items:center;gap:7px}
-  .session,.summary {height:50px;border-bottom:1px solid rgb(var(--ink-rgb)/.1);position:relative}
+  .session,.summary,.session em,.summary em,.info div,.info span {display:flex;align-items:center;gap:7px}
+  .session,.summary {height:50px;position:relative}
+  .session.working .info strong {color:var(--live)}
   .agent-count {width:24px;height:19px;display:grid;place-items:center;border-radius:10px;background:color-mix(in srgb,var(--live) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--live) 35%,transparent);font:600 12px var(--face-ui);color:var(--ink)}
   .summary {height:43px;border:none;color:var(--ink-2)}
   .info {flex:1;display:grid;gap:2px;color:var(--ink-2);margin-left:4px;position:relative}
   .info b {font-size:13px;color:var(--ink);margin-right:5px}
   .info span {font-size:11.5px;gap:4px}
-  .info i {width:90%;height:1.5px;position:absolute;bottom:-4px;background:linear-gradient(to right,var(--live) 40%,rgb(var(--ink-rgb)/.12) 40%)}
   .info strong {color:#64e2bb}
   .waiting strong {color:#ffc56b}
   .light .info strong {color:#076449}
@@ -342,8 +341,7 @@
   .summary em {margin-left:auto}
   .summary span {margin-right:18px;color:#ffc56b}
   .light .summary span {color:#87500b}
-  .session .timer {display:grid;gap:3px;justify-items:end;font:11px var(--face-mono)}
-  .timer b {color:var(--live);font:600 12px var(--face-ui)}
+  .session .timer {font:11px var(--face-mono);color:var(--ink-2)}
   .paused {height:150px;display:grid;place-items:center}
   .tabs > :global(svg) {margin-left:auto}
   .now {display:flex;min-height:112px;gap:19px;padding:7px 2px 9px;align-items:center}

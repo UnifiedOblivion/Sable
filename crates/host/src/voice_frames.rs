@@ -125,7 +125,7 @@ fn listening_pixels_move_even_between_audio_packets() -> Result<()> {
         i.energy = Some(0.48);
         i.spectrum = Some(std::array::from_fn(|k| 0.25 + (k % 8) as f32 * 0.09));
         let mut previous: Option<Vec<u8>> = None;
-        let mut changed = [0; 3];
+        let mut changed = [0; 2];
         for _ in 0..17 {
             assert!(i.update(1. / 144., false));
             let image = renderer.snapshot(500., 266., 1., |c| {
@@ -133,11 +133,11 @@ fn listening_pixels_move_even_between_audio_packets() -> Result<()> {
                 i.draw(c, p);
             })?;
             if let Some(prev) = &previous {
-                // Avatar, Studio Bars and live strip glyph. Exclude the caret
-                // and elapsed label, which can move despite a frozen meter.
-                for (k, (x, y, w, h)) in [(28, 6, 46, 50), (82, 27, 290, 30), (26, 69, 25, 24)]
-                    .into_iter()
-                    .enumerate()
+                // Avatar and Studio Bars. The state tile steps on its own
+                // clock, and the caret and elapsed label can move despite a
+                // frozen meter, so none of those is counted.
+                for (k, (x, y, w, h)) in
+                    [(28, 6, 46, 50), (82, 27, 290, 30)].into_iter().enumerate()
                 {
                     changed[k] += usize::from((y..y + h).any(|row| {
                         let offset = 4 * (row * 500 + x);
@@ -148,7 +148,7 @@ fn listening_pixels_move_even_between_audio_packets() -> Result<()> {
             }
             previous = Some(image.pixels);
         }
-        println!("ask={ask} avatar, waveform, strip changed frames out of 16: {changed:?}");
+        println!("ask={ask} avatar, waveform changed frames out of 16: {changed:?}");
         assert!(changed.iter().all(|count| *count >= 12));
     }
     Ok(())

@@ -142,15 +142,24 @@ impl Signal {
                     }
                 }
                 Self::Coding => {
-                    let side = x.abs();
-                    if side == 4. - y.abs() && y.abs() <= 2. {
-                        0.84 + 0.16 * sin * x.signum()
-                    } else if (x + y * 0.38).abs() < 0.5 && y.abs() <= 3. {
-                        if still {
+                    // The glyph holds while a band of light crosses it and
+                    // rests, with a faint wake in the dots it has just left.
+                    let bracket = x.abs() == 4. - y.abs() && y.abs() <= 2.;
+                    let slash = (x + y * 0.38).abs() < 0.5 && y.abs() <= 3.;
+                    let head = -8.5 + 17. * phase;
+                    let from = x + y * 0.38 - head;
+                    if still {
+                        if bracket {
+                            0.84
+                        } else if slash {
                             1.
                         } else {
-                            0.5 + 0.5 * cos
+                            0.
                         }
+                    } else if bracket || slash {
+                        0.6 + 0.4 * (-from * from / 3.4).exp()
+                    } else if y.abs() <= 3. && (-3.6..0.).contains(&from) {
+                        0.24 * (1. + from / 3.6)
                     } else {
                         0.
                     }
@@ -265,6 +274,64 @@ impl Canvas<'_> {
         };
         // Callers advance their own animation clocks at the chosen speed.
         let pixels = kind.lights(time.filter(|_| style.animated), level);
+        self.lights(x, y, size, &pixels, color, semantic, style)
+    }
+
+    /// The tile of the Circle control: a loop being drawn in the same lights
+    /// as a state tile, in `accent` unless the lights take one color. At rest
+    /// the loop is whole, with the pen at its upper right.
+    pub fn loop_tile(
+        &self,
+        x: f32,
+        y: f32,
+        size: f32,
+        time: Option<f32>,
+        accent: u32,
+        style: SignalStyle,
+    ) {
+        if !style.enabled || size <= 0. {
+            return;
+        }
+        let _ink = self.pale_scope(false);
+        let pen = time
+            .filter(|_| style.animated)
+            .map(|s| (s / (PERIOD * 1.5)).rem_euclid(1.) * TAU - TAU / 8.);
+        let pixels = std::array::from_fn(|i| {
+            let (x, y) = ((i % SIDE) as f32 - 4., (i / SIDE) as f32 - 4.);
+            let r = (x * x + y * y).sqrt();
+            if (r - 3.45).abs() > 0.52 {
+                return 0;
+            }
+            // How far behind the pen this light is, as a part of the loop.
+            let behind = (pen.unwrap_or(-TAU / 8.) - y.atan2(x)).rem_euclid(TAU) / TAU;
+            let power: f32 = match pen {
+                Some(_) => 0.36 + 0.64 * (1. - behind).powi(3),
+                None if behind < 0.04 => 1.,
+                None => 0.78,
+            };
+            (power.clamp(0., 1.) * 15.).round() as u8
+        });
+        self.lights(
+            x,
+            y,
+            size,
+            &pixels,
+            style.tint.unwrap_or(accent),
+            false,
+            style,
+        )
+    }
+
+    fn lights(
+        &self,
+        x: f32,
+        y: f32,
+        size: f32,
+        pixels: &[u8; PIXELS],
+        color: u32,
+        semantic: bool,
+        style: SignalStyle,
+    ) {
         let pitch = size / 11.;
         let edge = size * 0.26;
         let center = size * 0.5;
