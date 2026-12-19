@@ -122,7 +122,12 @@ fn runtime() -> Option<PathBuf> {
     for exe in ["whisper-cli.exe", "main.exe"] {
         for dir in std::env::split_paths(&dirs) {
             let p = dir.join(exe);
-            if files::allowed(&p) && files::local(&p) && p.is_file() {
+            // Check allowed() (no I/O) and non-following symlink_metadata()
+            // (1 stat syscall) before files::local()'s ancestor walk.
+            if files::allowed(&p)
+                && fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file())
+                && files::local(&p)
+            {
                 return Some(p);
             }
         }

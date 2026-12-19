@@ -345,17 +345,9 @@ fn coverage(screens: &[RECT], windows: impl IntoIterator<Item = Seen>) -> Vec<(b
     }
     found.into_iter().map(|f| f.unwrap_or_default()).collect()
 }
-fn see(h: HWND) -> Seen {
+fn window_rect(h: HWND) -> RECT {
+    let mut rect = RECT::default();
     unsafe {
-        let visible = IsWindowVisible(h).as_bool();
-        if !visible {
-            return Seen::default();
-        }
-        let mut pid = 0;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        let mut cloaked = 0u32;
-        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
-        let mut rect = RECT::default();
         if DwmGetWindowAttribute(
             h,
             DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -366,24 +358,61 @@ fn see(h: HWND) -> Seen {
         {
             let _ = GetWindowRect(h, &mut rect);
         }
+    }
+    rect
+}
+fn is_shell_class(class: &[u16]) -> bool {
+    let eq =
+        |s: &[u8]| class.len() == s.len() && class.iter().zip(s).all(|(&w, &b)| w == u16::from(b));
+    eq(b"Progman") || eq(b"WorkerW") || eq(b"Shell_TrayWnd") || eq(b"Shell_SecondaryTrayWnd")
+}
+fn see_real(h: HWND, own_pid: u32) -> Option<Seen> {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return None;
+        }
+        let ex_style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        if ex_style & (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == own_pid {
+            return None;
+        }
         let mut class = [0u16; 64];
         let n = GetClassNameW(h, &mut class).max(0) as usize;
-        Seen {
+        if is_shell_class(&class[..n]) {
+            return None;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+        if cloaked != 0 {
+            return None;
+        }
+        let rect = window_rect(h);
+        if rect.right <= rect.left || rect.bottom <= rect.top {
+            return None;
+        }
+        Some(Seen {
             rect,
             style: GetWindowLongW(h, GWL_STYLE) as u32,
-            ex_style: GetWindowLongW(h, GWL_EXSTYLE) as u32,
-            class: String::from_utf16_lossy(&class[..n]),
-            visible,
-            minimized: IsIconic(h).as_bool(),
-            cloaked: cloaked != 0,
-            own: pid == GetCurrentProcessId(),
-        }
+            ex_style,
+            class: String::new(),
+            visible: true,
+            minimized: false,
+            cloaked: false,
+            own: false,
+        })
     }
 }
 /// Whether one window fills the display it is on, edge to edge. The
 /// display is looked up for this one question and not kept.
 pub fn fills_its_display(h: HWND) -> bool {
     unsafe {
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return false;
+        }
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -391,8 +420,18 @@ pub fn fills_its_display(h: HWND) -> bool {
         if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
             return false;
         }
-        let seen = see(h);
-        seen.visible && !seen.minimized && seen.fills(info.rcMonitor)
+        let style = GetWindowLongW(h, GWL_STYLE) as u32;
+        let captioned = style & WS_CAPTION.0 == WS_CAPTION.0;
+        let maximized = style & WS_MAXIMIZE.0 != 0;
+        if captioned && maximized {
+            return false;
+        }
+        let rect = window_rect(h);
+        let screen = info.rcMonitor;
+        rect.left <= screen.left
+            && rect.top <= screen.top
+            && rect.right >= screen.right
+            && rect.bottom >= screen.bottom
     }
 }
 /// For each display, whether a full-screen app covers it now. One walk of
@@ -406,10 +445,14 @@ pub fn window_coverage(screens: &[RECT]) -> Vec<(bool, bool)> {
         true.into()
     }
     let mut all: Vec<HWND> = Vec::with_capacity(256);
-    unsafe {
+    let own_pid = unsafe {
         let _ = EnumWindows(Some(collect), LPARAM((&raw mut all) as isize));
-    }
-    coverage(screens, all.into_iter().map(see))
+        GetCurrentProcessId()
+    };
+    coverage(
+        screens,
+        all.into_iter().filter_map(|h| see_real(h, own_pid)),
+    )
 }
 
 #[cfg(test)]

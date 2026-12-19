@@ -303,15 +303,19 @@ fn session_name(display: &str, image: &str) -> String {
         None => "Unknown app".into(),
     }
 }
-fn each_session(mut f: impl FnMut(&str, u32, &IAudioSessionControl2, &ISimpleAudioVolume)) {
-    each_endpoint(eRender, |d, _| unsafe {
-        let name = device_name(d);
+fn collect_device_sessions(
+    d: &IMMDevice,
+    name: &str,
+    mut f: impl FnMut(&str, u32, &IAudioSessionControl2, &ISimpleAudioVolume),
+) {
+    unsafe {
         let Ok(manager) = d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
             return;
         };
         let Ok(list) = manager.GetSessionEnumerator() else {
             return;
         };
+        let own_pid = GetCurrentProcessId();
         for i in 0..list.GetCount().unwrap_or(0) {
             let Ok(control) = list.GetSession(i) else {
                 continue;
@@ -329,16 +333,26 @@ fn each_session(mut f: impl FnMut(&str, u32, &IAudioSessionControl2, &ISimpleAud
                 continue;
             }
             let pid = info.GetProcessId().unwrap_or(0);
-            if pid != 0 && pid != GetCurrentProcessId() {
-                f(&name, pid, &info, &volume)
+            if pid != 0 && pid != own_pid {
+                f(name, pid, &info, &volume)
             }
         }
+    }
+}
+fn each_session(mut f: impl FnMut(&str, u32, &IAudioSessionControl2, &ISimpleAudioVolume)) {
+    each_endpoint(eRender, |d, _| {
+        let name = device_name(d);
+        collect_device_sessions(d, &name, &mut f);
     });
 }
-/// Apps with sound open on any active output, one row per process.
-pub fn sessions() -> Vec<AudioSession> {
-    let mut out: Vec<AudioSession> = vec![];
-    each_session(|device, pid, info, volume| unsafe {
+fn record_session(
+    out: &mut Vec<AudioSession>,
+    device: &str,
+    pid: u32,
+    info: &IAudioSessionControl2,
+    volume: &ISimpleAudioVolume,
+) {
+    unsafe {
         let level = (volume.GetMasterVolume().unwrap_or(1.) * 100.).round() as u32;
         let muted = volume.GetMute().is_ok_and(|m| m.as_bool());
         let active = info.GetState() == Ok(AudioSessionStateActive);
@@ -363,7 +377,12 @@ pub fn sessions() -> Vec<AudioSession> {
             active,
             device: device.into(),
         })
-    });
+    }
+}
+/// Apps with sound open on any active output, one row per process.
+pub fn sessions() -> Vec<AudioSession> {
+    let mut out: Vec<AudioSession> = vec![];
+    each_session(|device, pid, info, volume| record_session(&mut out, device, pid, info, volume));
     out.sort_by(|a, b| {
         b.active
             .cmp(&a.active)
@@ -583,9 +602,6 @@ fn ipv4(alias: &str) -> Option<String> {
 pub fn read(ethernet: Option<&str>) -> Hardware {
     let (dark_apps, dark_windows) = dark();
     let mut hw = Hardware {
-        outputs: endpoints(true),
-        inputs: endpoints(false),
-        sessions: sessions(),
         monitors: monitors(),
         dark_apps,
         dark_windows,
@@ -593,15 +609,72 @@ pub fn read(ethernet: Option<&str>) -> Hardware {
         ..Default::default()
     };
     unsafe {
-        if let Ok(v) = endpoint_volume(eRender) {
-            hw.volume = v
-                .GetMasterVolumeLevelScalar()
-                .ok()
-                .map(|n| (n * 100.).round() as u32);
-            hw.muted = v.GetMute().ok().map(|m| m.as_bool())
-        }
-        if let Ok(v) = endpoint_volume(eCapture) {
-            hw.mic_muted = v.GetMute().ok().map(|m| m.as_bool())
+        if let Ok(all) = devices() {
+            let default_render = all.GetDefaultAudioEndpoint(eRender, eConsole).ok();
+            let default_render_id = default_render.as_ref().and_then(device_id);
+            if let Some(v) = default_render
+                .as_ref()
+                .and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok())
+            {
+                hw.volume = v
+                    .GetMasterVolumeLevelScalar()
+                    .ok()
+                    .map(|n| (n * 100.).round() as u32);
+                hw.muted = v.GetMute().ok().map(|m| m.as_bool());
+            }
+            if let Ok(list) = all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
+                for i in 0..list.GetCount().unwrap_or(0) {
+                    let Ok(d) = list.Item(i) else { continue };
+                    let Some(id) = device_id(&d) else { continue };
+                    let raw_name = device_name(&d);
+                    collect_device_sessions(&d, &raw_name, |dev, pid, info, vol| {
+                        record_session(&mut hw.sessions, dev, pid, info, vol)
+                    });
+                    hw.outputs.push(AudioDevice {
+                        default: Some(&id) == default_render_id.as_ref(),
+                        id,
+                        name: if raw_name.is_empty() {
+                            "Unnamed device".into()
+                        } else {
+                            raw_name
+                        },
+                    });
+                }
+            }
+            hw.outputs
+                .sort_by(|a, b| b.default.cmp(&a.default).then_with(|| a.name.cmp(&b.name)));
+            hw.sessions.sort_by(|a, b| {
+                b.active
+                    .cmp(&a.active)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+
+            let default_capture = all.GetDefaultAudioEndpoint(eCapture, eConsole).ok();
+            let default_capture_id = default_capture.as_ref().and_then(device_id);
+            if let Some(v) = default_capture
+                .as_ref()
+                .and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok())
+            {
+                hw.mic_muted = v.GetMute().ok().map(|m| m.as_bool());
+            }
+            if let Ok(list) = all.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) {
+                for i in 0..list.GetCount().unwrap_or(0) {
+                    let Ok(d) = list.Item(i) else { continue };
+                    let Some(id) = device_id(&d) else { continue };
+                    let raw_name = device_name(&d);
+                    hw.inputs.push(AudioDevice {
+                        default: Some(&id) == default_capture_id.as_ref(),
+                        id,
+                        name: if raw_name.is_empty() {
+                            "Unnamed device".into()
+                        } else {
+                            raw_name
+                        },
+                    });
+                }
+            }
+            hw.inputs
+                .sort_by(|a, b| b.default.cmp(&a.default).then_with(|| a.name.cmp(&b.name)));
         }
         let mut power = SYSTEM_POWER_STATUS::default();
         // Bit 7 of the battery flag means no system battery.

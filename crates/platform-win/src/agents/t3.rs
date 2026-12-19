@@ -372,8 +372,13 @@ unsafe extern "C" fn collect_steps(
     0
 }
 
+#[cfg(test)]
 fn read(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
     safe(path)?;
+    read_verified(path, steps)
+}
+
+fn read_verified(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
     let name = CString::new(path.to_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
     let mut rows = Vec::<(Session, String)>::new();
     let mut kids = Vec::<(String, Child, String)>::new();
@@ -444,16 +449,24 @@ struct Mark {
     head: [u8; 48],
     files: [(u64, Option<std::time::SystemTime>); 2],
 }
+fn safe_leaf(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    use std::os::windows::fs::MetadataExt;
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 => Err(invalid()),
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 fn mark(dir: &Path) -> Option<Mark> {
     use std::io::Read;
+    safe(dir).ok()?;
     let mut head = [0; 48];
     let index = dir.join("statev2.sqlite-shm");
-    safe(&index).ok()?;
+    safe_leaf(&index).ok()??;
     fs::File::open(index).ok()?.read_exact(&mut head).ok()?;
     let file = |name: &str| {
-        let path = dir.join(name);
-        safe(&path).ok()?;
-        let data = fs::metadata(path).ok()?;
+        let data = safe_leaf(&dir.join(name)).ok()??;
         Some((data.len(), data.modified().ok()))
     };
     Some(Mark {
@@ -482,20 +495,22 @@ fn sample(steps: bool) -> io::Result<Snapshot> {
     let Some(dir) = location() else {
         return Err(invalid());
     };
+    safe(&dir)?;
     // Require the existing sidecars so even SQLite's WAL bookkeeping need
     // not create these files in a closed or uninitialised installation.
     for name in ["statev2.sqlite", "statev2.sqlite-wal", "statev2.sqlite-shm"] {
-        let path = dir.join(name);
-        safe(&path)?;
-        if !path.is_file() {
-            return Ok(Snapshot {
-                status: "Waiting for T3 Code v2",
-                ..Default::default()
-            });
+        match safe_leaf(&dir.join(name))? {
+            Some(m) if m.file_type().is_file() => (),
+            _ => {
+                return Ok(Snapshot {
+                    status: "Waiting for T3 Code v2",
+                    ..Default::default()
+                });
+            }
         }
     }
     Ok(Snapshot {
-        rows: read(&dir.join("statev2.sqlite"), steps)?,
+        rows: read_verified(&dir.join("statev2.sqlite"), steps)?,
         status: "Connected · Read-only",
     })
 }

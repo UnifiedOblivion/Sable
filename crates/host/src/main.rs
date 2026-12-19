@@ -705,18 +705,20 @@ impl App {
         menu::SKIN.set(self.palettes[MENU]);
         self.bar.hue = hues[SEARCH];
         let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
+        let short_date = if self.bar.writable {
+            native::short_date()
+        } else {
+            "Mon 14".into()
+        };
+        let engine_label = voice::local::label(prefs);
         for screen in &mut self.screens {
             if let Some((_, dock)) = &mut screen.dock {
                 dock.restyle(prefs);
-                dock.short_date = if self.bar.writable {
-                    native::short_date()
-                } else {
-                    "Mon 14".into()
-                };
+                dock.short_date.clone_from(&short_date);
                 dock.accent = hues[DOCK]
             }
             if let Some((_, island)) = &mut screen.notch {
-                Self::style_island(island, prefs, hues[NOTCH]);
+                Self::style_island_with_label(island, prefs, hues[NOTCH], engine_label);
                 island.controls = controls.clone();
                 island.drawer = drawer.clone()
             }
@@ -726,6 +728,14 @@ impl App {
         self.side.dirty = true
     }
     fn style_island(island: &mut Island, prefs: &Preferences, hue: u32) {
+        Self::style_island_with_label(island, prefs, hue, voice::local::label(prefs))
+    }
+    fn style_island_with_label(
+        island: &mut Island,
+        prefs: &Preferences,
+        hue: u32,
+        engine_label: &'static str,
+    ) {
         if island.prefer_shortcuts != prefs.hub_prefer_shortcuts {
             island.alternate_hub = false;
         }
@@ -764,7 +774,7 @@ impl App {
         island.transcript_lines = prefs.transcript_lines.clamp(2, 4) as usize;
         island.fades = prefs.fades;
         island.voice = prefs.voice_visual;
-        island.engine_label = voice::local::label(prefs);
+        island.engine_label = engine_label;
         island.style_label = voice::cleanup::style_label(prefs.voice_cleanup_style);
         island.animate = prefs.animate_avatar;
         island.avatar_hue = Some(prefs.accent.ramp().live);

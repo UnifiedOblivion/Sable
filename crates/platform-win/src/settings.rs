@@ -105,9 +105,9 @@ fn endpoint(flow: EDataFlow) -> Result<IMMDevice> {
 fn volume() -> Result<IAudioEndpointVolume> {
     unsafe { endpoint(eRender)?.Activate(CLSCTX_ALL, None) }
 }
-fn friendly(flow: EDataFlow) -> Result<String> {
+fn friendly_of(device: &IMMDevice) -> Result<String> {
     unsafe {
-        let mut v = endpoint(flow)?
+        let mut v = device
             .OpenPropertyStore(STGM_READ)?
             .GetValue(&PKEY_Device_FriendlyName)?;
         let name = PropVariantToStringAlloc(&v).map(discovery::take);
@@ -153,9 +153,31 @@ fn brightness(set: Option<u32>) -> Option<u32> {
 }
 pub fn read() -> States {
     let mut s = unknown();
-    for (i, value) in s.iter_mut().take(2).enumerate() {
-        if let Some((_, enabled)) = radio(i) {
-            *value = on(enabled)
+    if let Ok(radios) = Radio::GetRadiosAsync().and_then(|op| op.join()) {
+        let mut found = [None::<Option<bool>>; 2];
+        for r in radios {
+            let slot = match r.Kind() {
+                Ok(RadioKind::WiFi) => 0,
+                Ok(RadioKind::Bluetooth) => 1,
+                _ => continue,
+            };
+            if found[slot].is_some() {
+                continue;
+            }
+            match r.State() {
+                Ok(RadioState::On) => found[slot] = Some(Some(true)),
+                Ok(RadioState::Off) => found[slot] = Some(Some(false)),
+                Ok(_) => {}
+                Err(_) => found[slot] = Some(None),
+            }
+            if found[0].is_some() && found[1].is_some() {
+                break;
+            }
+        }
+        for (i, state) in found.into_iter().enumerate() {
+            if let Some(Some(enabled)) = state {
+                s[i] = on(enabled);
+            }
         }
     }
     if let Some(value) = theme(w!("AppsUseLightTheme")) {
@@ -164,22 +186,36 @@ pub fn read() -> States {
     if let Some(value) = brightness(None) {
         s[3] = format!("{value}%")
     }
-    for (i, flow) in [(7, eRender), (8, eCapture)] {
-        if let Ok(name) = friendly(flow) {
-            s[i] = name
-        }
-    }
     unsafe {
-        if let Ok(ep) = volume() {
-            if let Ok(n) = ep.GetMasterVolumeLevelScalar() {
-                s[9] = format!("{:.0}%", n * 100.)
+        if let Ok(devices) = CoCreateInstance::<_, IMMDeviceEnumerator>(
+            &MMDeviceEnumerator,
+            None,
+            CLSCTX_INPROC_SERVER,
+        ) {
+            if let Ok(render) = devices.GetDefaultAudioEndpoint(eRender, eConsole) {
+                if let Ok(name) = friendly_of(&render) {
+                    s[7] = name;
+                }
+                if let Ok(ep) = render.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                    if let Ok(n) = ep.GetMasterVolumeLevelScalar() {
+                        s[9] = format!("{:.0}%", n * 100.);
+                    }
+                    if let Ok(m) = ep.GetMute() {
+                        s[10] = on(m.as_bool());
+                    }
+                }
             }
-            if let Ok(m) = ep.GetMute() {
-                s[10] = on(m.as_bool())
+            if let Ok(capture) = devices.GetDefaultAudioEndpoint(eCapture, eConsole) {
+                if let Ok(name) = friendly_of(&capture) {
+                    s[8] = name;
+                }
+                if let Ok(m) = capture
+                    .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+                    .and_then(|ep| ep.GetMute())
+                {
+                    s[12] = on(m.as_bool());
+                }
             }
-        }
-        if let Ok(m) = microphone().and_then(|ep| ep.GetMute()) {
-            s[12] = on(m.as_bool())
         }
     }
     s
