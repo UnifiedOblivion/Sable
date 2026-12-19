@@ -671,6 +671,8 @@ impl App {
         island.agents.priority = prefs.agent_ear_priority;
         island.agents.style = prefs.agent_attention_style;
         island.agents.paused = !prefs.monitor_agents;
+        island.agents.compact = prefs.agent_rows == AgentRows::Compact;
+        island.agents.page = island.agents.page.min(island.agents.pages() - 1);
         island.micro = prefs.icon_micro_animations;
         island.signal = render::SignalStyle::from_prefs(prefs, hue);
         island.dither = prefs.dither();

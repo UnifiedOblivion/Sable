@@ -123,7 +123,8 @@ export type Prefs = {
   dock_tracking_ms:number; dock_reveal_ms:number; dock_hide_ms:number
   notch_width: number; hover_ms: number; hover_lift: number; edge_ms: number; bounce_count: number
   speech_provider: 'Windows' | 'ElevenLabs' | 'OpenRouter'
-  cue_palette:'Soft'|'Glass'|'Wood'|'Pulse'
+  cue_palette:'Soft'|'Glass'|'Wood'|'Pulse'|'Studio'
+  cue_agent_done:boolean; cue_agent_failed:boolean; cue_answer:boolean; cue_report:boolean; cue_timer:boolean
   cue_capture:boolean; cue_success:boolean; dictation_gesture:'DoubleTap'|'SingleTap'|'Hold'
   follow_focus:boolean; reply_seconds:number; deepgram_terms:boolean; smooth_pauses:boolean
   edge_band:number; edge_hide_ms:number; notch_response:number; notch_elasticity:number
@@ -146,6 +147,7 @@ export type Prefs = {
   agent_attention_style: 'SoftTint' | 'Quiet'
   dock_agent_badges: boolean
   agent_activity: boolean
+  agent_rows: 'Comfortable' | 'Compact'
   agent_attention_chime: boolean
   default_agent_harness: Harness
   default_agent_host: Host

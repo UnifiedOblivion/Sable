@@ -415,8 +415,60 @@ pub enum Cue {
     Success,
     Capture,
     Alert,
+    /// An agent finished its turn, or stopped on an error.
+    AgentDone,
+    AgentFailed,
+    /// An answer to a spoken question, and a research report, are ready.
+    AnswerReady,
+    ReportReady,
+    /// A Notch timer reached zero.
+    TimerDone,
+}
+/// The Studio palette: recordings made for Sable with ElevenLabs Sound
+/// Effects, mono 16-bit at 32 kHz, trimmed and set to one level. A cue with
+/// no recording of its own plays the listening sound at another pitch.
+fn recorded(cue: Cue, volume: u8) -> SynthesizedPcm {
+    const RATE: f32 = 32000.;
+    macro_rules! take {
+        ($name:literal) => {
+            &include_bytes!(concat!("../assets/cues/studio/", $name, ".pcm"))[..]
+        };
+    }
+    let (bytes, pitch) = match cue {
+        Cue::Listen => (take!("listen"), 1.),
+        Cue::Ask => (take!("listen"), 1.19),
+        Cue::Edit => (take!("listen"), 0.84),
+        Cue::Locked => (take!("listen"), 1.33),
+        Cue::Submit => (take!("submit"), 1.),
+        Cue::Cancel => (take!("cancel"), 1.),
+        Cue::Success => (take!("success"), 1.),
+        Cue::Capture => (take!("capture"), 1.),
+        Cue::Alert => (take!("alert"), 1.),
+        Cue::AgentDone => (take!("agent_done"), 1.),
+        Cue::AgentFailed => (take!("agent_failed"), 1.),
+        Cue::AnswerReady => (take!("answer_ready"), 1.),
+        Cue::ReportReady => (take!("report_ready"), 1.),
+        Cue::TimerDone => (take!("timer_done"), 1.),
+    };
+    // The recordings peak near full scale. This sets them beside the
+    // synthesized palettes at the same volume setting.
+    let gain = volume as f32 * 0.009 / 32768.;
+    let samples: Vec<f32> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|s| i16::from_le_bytes(*s) as f32 * gain)
+        .collect();
+    SynthesizedPcm {
+        sample_rate: (RATE * pitch) as u32,
+        wav_bytes: samples.len() * 2,
+        samples,
+    }
 }
 fn tone(cue: Cue, volume: u8, palette: CuePalette) -> SynthesizedPcm {
+    if palette == CuePalette::Studio {
+        return recorded(cue, volume);
+    }
     let (a, b) = match cue {
         Cue::Locked => (622., 932.),
         Cue::Listen => (554., 831.),
@@ -427,8 +479,14 @@ fn tone(cue: Cue, volume: u8, palette: CuePalette) -> SynthesizedPcm {
         Cue::Success => (740., 988.),
         Cue::Capture => (1046., 784.),
         Cue::Alert => (440., 415.),
+        Cue::AgentDone => (587., 880.),
+        Cue::AgentFailed => (392., 311.),
+        Cue::AnswerReady => (880., 1175.),
+        Cue::ReportReady => (523., 784.),
+        Cue::TimerDone => (988., 988.),
     };
     let (pitch, attack, decay, gap, harm, partial) = match palette {
+        CuePalette::Studio => unreachable!(),
         CuePalette::Soft => (1., 145., 32., 0.045, 0.12, 2.01),
         CuePalette::Glass => (1.32, 230., 21., 0.036, 0.21, 2.68),
         CuePalette::Wood => (0.74, 400., 46., 0.062, 0.29, 1.51),
@@ -482,6 +540,57 @@ fn speech_format_and_cue_levels() {
         .samples
         .iter()
         .all(|s| s.abs() < 0.55));
+}
+
+#[test]
+fn every_cue_has_a_studio_recording_at_one_level() {
+    let mut levels = vec![];
+    for cue in [
+        Cue::Locked,
+        Cue::Listen,
+        Cue::Ask,
+        Cue::Edit,
+        Cue::Submit,
+        Cue::Cancel,
+        Cue::Success,
+        Cue::Capture,
+        Cue::Alert,
+        Cue::AgentDone,
+        Cue::AgentFailed,
+        Cue::AnswerReady,
+        Cue::ReportReady,
+        Cue::TimerDone,
+    ] {
+        let full = tone(cue, 100, CuePalette::Studio);
+        let seconds = full.samples.len() as f32 / full.sample_rate as f32;
+        let peak = full.samples.iter().fold(0f32, |a, s| a.max(s.abs()));
+        let loud: Vec<f32> = full
+            .samples
+            .iter()
+            .filter(|s| s.abs() > peak * 0.1)
+            .map(|s| s * s)
+            .collect();
+        let level = 10. * (loud.iter().sum::<f32>() / loud.len() as f32).log10();
+        // Short, never clipped, begun and ended in silence, and about as
+        // loud as each other: within 7 dB across the set.
+        assert!((0.1..1.3).contains(&seconds), "{seconds}");
+        assert!((0.2..0.66).contains(&peak), "{peak}");
+        levels.push(level);
+        assert!(full.samples[0].abs() < 0.02 && full.samples.last().unwrap().abs() < 0.005);
+        assert!(tone(cue, 0, CuePalette::Studio)
+            .samples
+            .iter()
+            .all(|s| *s == 0.));
+        // The synthesized palettes cover the same events.
+        assert!(tone(cue, 100, CuePalette::Soft)
+            .samples
+            .iter()
+            .any(|s| s.abs() > 0.05));
+    }
+    let (low, high) = levels
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(a, b), l| (a.min(*l), b.max(*l)));
+    assert!(high - low < 7., "{levels:?}");
 }
 
 fn play_pcm_wasapi(

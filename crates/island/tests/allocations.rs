@@ -196,8 +196,13 @@ fn agent_frames_and_all_cuts_are_allocation_free() {
     })
     .collect();
     notch.update(1., true);
-    for style in AgentAttentionStyle::ALL {
+    // Every attention style, with full rows and with one line to a session.
+    for (style, compact) in AgentAttentionStyle::ALL
+        .iter()
+        .flat_map(|style| [(style, false), (style, true)])
+    {
         notch.agents.style = *style;
+        notch.agents.compact = compact;
         let mut draw = || {
             notch.agents.now += 1;
             notch.update(1. / 60., false);
@@ -245,7 +250,7 @@ fn agent_frames_and_all_cuts_are_allocation_free() {
         for _ in 0..30 {
             draw()
         }
-        assert_eq!(COUNT.get(), 0, "{style:?}");
+        assert_eq!(COUNT.get(), 0, "{style:?} compact {compact}");
     }
 }
 

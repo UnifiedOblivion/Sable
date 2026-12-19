@@ -11,6 +11,9 @@ macro_rules! choices {
     }
 }
 choices!(AgentEarPriority: AttentionFirst, AlwaysShow, Off);
+// How many sessions a page of the Notch's Agents tab holds: three rows of
+// two lines, or five of one.
+choices!(AgentRows: Comfortable, Compact);
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum AgentAttentionStyle {
     #[default]
@@ -1002,6 +1005,8 @@ pub enum CuePalette {
     Glass,
     Wood,
     Pulse,
+    /// Recorded sounds embedded in the app. The other four are synthesized.
+    Studio,
 }
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DictationGesture {
@@ -1223,6 +1228,12 @@ pub struct Preferences {
     pub cue_palette: CuePalette,
     pub cue_capture: bool,
     pub cue_success: bool,
+    /// Sounds for work that finishes while you look elsewhere.
+    pub cue_agent_done: bool,
+    pub cue_agent_failed: bool,
+    pub cue_answer: bool,
+    pub cue_report: bool,
+    pub cue_timer: bool,
     pub dictation_gesture: DictationGesture,
     pub follow_focus: bool,
     pub reply_seconds: u8,
@@ -1278,6 +1289,8 @@ pub struct Preferences {
     /// a command or a search.
     #[serde(default = "enabled")]
     pub agent_activity: bool,
+    #[serde(default)]
+    pub agent_rows: AgentRows,
     #[serde(default)]
     pub agent_attention_chime: bool,
     #[serde(default)]
@@ -1502,6 +1515,11 @@ impl Default for Preferences {
             cue_palette: CuePalette::Soft,
             cue_capture: true,
             cue_success: true,
+            cue_agent_done: false,
+            cue_agent_failed: false,
+            cue_answer: false,
+            cue_report: true,
+            cue_timer: true,
             dictation_gesture: DictationGesture::DoubleTap,
             follow_focus: true,
             reply_seconds: 18,
@@ -1532,6 +1550,7 @@ impl Default for Preferences {
             connectors: Vec::new(),
             dock_agent_badges: true,
             agent_activity: true,
+            agent_rows: AgentRows::Comfortable,
             agent_attention_chime: false,
             default_agent_harness: AgentHarness::Claude,
             default_agent_host: AgentHost::T3Code,

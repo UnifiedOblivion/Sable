@@ -160,6 +160,10 @@
       Attention style
       <Segmented label="Attention style" value={prefs.agent_attention_style} options={[{value:'SoftTint',label:'Soft Tint'}, {value:'Quiet',label:'Quiet'}]} onchange={v => onchange({agent_attention_style:v})}/>
     </div>
+    <div class="row" class:found={found === 'agent_rows'} id="s-agent_rows">
+      <span class="name">Sessions per page<small>Compact puts each session on one line.</small></span>
+      <Segmented label="Sessions per page" value={prefs.agent_rows} options={[{value:'Comfortable',label:'Three'}, {value:'Compact',label:'Five'}]} onchange={v => onchange({agent_rows:v})}/>
+    </div>
     <div class="row" class:found={found === 'agent_activity'} id="s-agent_activity">
       <span class="name">Show what agents are doing<small>Names the current step, such as a tool or a file. Never a command, a search or a message.</small></span>
       <Switch label="Show what agents are doing" checked={prefs.agent_activity} onchange={v => onchange({agent_activity: v})}/>

@@ -11,6 +11,8 @@ pub struct Agents {
     pub priority: AgentEarPriority,
     pub style: AgentAttentionStyle,
     pub paused: bool,
+    /// One line to a session, so a page holds five of them instead of three.
+    pub compact: bool,
 }
 const FIRST: f32 = 47.;
 const ROW: f32 = 50.;
@@ -27,10 +29,11 @@ struct Slot {
     page: usize,
     y: f32,
     lines: usize,
+    height: f32,
 }
 impl Slot {
     fn height(&self) -> f32 {
-        ROW + LINE * self.lines as f32
+        self.height
     }
 }
 fn at_work(kid: &&AgentChild) -> bool {
@@ -97,11 +100,28 @@ impl Agents {
     /// Rows fill a page from the top. A row whose sub-agents do not all fit
     /// keeps the lines there is room for, when that is at least two, and
     /// otherwise starts the next page.
+    /// The height of a session's row, and of a sub-agent's line under it.
+    fn row(&self) -> f32 {
+        if self.compact {
+            30.
+        } else {
+            ROW
+        }
+    }
+    fn line(&self) -> f32 {
+        if self.compact {
+            20.
+        } else {
+            LINE
+        }
+    }
     fn layout(&self) -> impl Iterator<Item = Slot> + '_ {
         let (mut page, mut used) = (0, 0.);
+        let (row, line) = (self.row(), self.line());
         self.rows.iter().enumerate().map(move |(index, s)| {
             let mut lines = s.children.len().min(SHOWN);
-            let room = ((2. * ROW - used) / LINE).floor();
+            // The page is three full rows tall whatever the row height.
+            let room = ((3. * ROW - row - used) / line + 0.01).floor();
             if (lines as f32) > room {
                 if lines > 0 && room >= 2. {
                     lines = room as usize
@@ -110,12 +130,13 @@ impl Agents {
                     used = 0.;
                 }
             }
-            let height = ROW + LINE * lines as f32;
+            let height = row + line * lines as f32;
             let slot = Slot {
                 index,
                 page,
                 y: FIRST + used,
                 lines,
+                height,
             };
             used += height;
             slot
@@ -162,7 +183,8 @@ impl Agents {
             .visible()
             .find(|(slot, _)| (slot.y..slot.y + slot.height()).contains(&y))?;
         let at = slot.index;
-        if row.request().is_some() && (y - slot.y - 25.).abs() <= 14. {
+        let reach = if self.compact { 11. } else { 14. };
+        if row.request().is_some() && (y - slot.y - self.row() / 2.).abs() <= reach {
             if (329. ..379.).contains(&x) {
                 return Some(Control::Decision(at, false));
             }
@@ -285,8 +307,13 @@ impl Island {
             &s.parent_title
         };
         let mut x = x + 17.;
-        // The model keeps room when the names run long.
-        let reserve = if s.model.is_empty() { 0. } else { 92. };
+        // The model keeps room when the names run long. One line to a
+        // session has no such room, so there the folder comes first.
+        let reserve = if s.model.is_empty() || self.agents.compact {
+            0.
+        } else {
+            92.
+        };
         let piece = |text: &str, x: f32| {
             let w = c.measure(text, 11.5, 0).min((end - x - reserve).max(0.));
             if w >= 12. {
@@ -314,8 +341,10 @@ impl Island {
             return;
         }
         let a = &self.agents;
-        let (rail, ink) = (61., WHITE);
-        let middle = |n: usize| top + LINE * (n as f32 + 0.5) - 3.;
+        // The rail drops from the middle of the session's tile.
+        let (rail, ink) = (if a.compact { 55. } else { 61. }, WHITE);
+        let line = a.line();
+        let middle = |n: usize| top + line * (n as f32 + 0.5) - 3.;
         c.line(
             rail,
             top - 7.,
@@ -372,6 +401,86 @@ impl Island {
             )
         }
     }
+    /// A session on one line: its tile and title, where it works, then its
+    /// state with the step it is on, and the time. A request keeps its two
+    /// buttons. The whole line opens the session.
+    fn agent_line(&self, c: &Canvas, s: &AgentSession, index: usize, y: f32) {
+        let a = &self.agents;
+        let (state, mid) = (s.state, y + 15.);
+        c.wash(
+            40.,
+            y + 1.,
+            420.,
+            28.,
+            8.,
+            self.heat(Control::FocusAgent(index)),
+        );
+        let t3 = s.host == AgentHost::T3Code;
+        c.brand(
+            if t3 { Brand::T3Code } else { s.harness.into() },
+            44.,
+            y + 4.,
+            22.,
+        );
+        let name = s.heading();
+        let wide = c.measure(name, 12.5, 1).min(136.);
+        c.text(name, 74., mid, wide + 1., 12.5, 1, WHITE);
+        let x = 84. + wide;
+        if 286. - x > 44. {
+            if t3 && state != AgentStatus::Error {
+                self.agent_place(c, s, x, mid, 286. - x)
+            } else if !t3 {
+                c.glyph(Glyph::Folder, x, mid - 6.5, 12., DIM);
+                c.text(s.project_name(), x + 17., mid, 269. - x, 11.5, 0, DIM)
+            }
+        }
+        self.agent_emblem(c, state, 292., mid - 7., 14.);
+        if s.request().is_some() {
+            for (yes, x, w, title) in [(false, 329., 50., "Deny"), (true, 385., 71., "Approve")] {
+                self.button(
+                    c,
+                    Control::Decision(index, yes),
+                    (x, mid - 11., w, 22.),
+                    6.,
+                    || {
+                        let ink = if yes { self.hue } else { WHITE };
+                        c.fill(x, mid - 11., w, 22., 6., ink, if yes { 0.22 } else { 0.06 });
+                        c.ring(
+                            x,
+                            mid - 11.,
+                            w,
+                            22.,
+                            6.,
+                            ink,
+                            if yes { 0.6 } else { 0.13 },
+                            c.px,
+                        );
+                        c.text_center(title, x, mid, w, 11., 1, ink)
+                    },
+                )
+            }
+            return;
+        }
+        let (label, color) = match state {
+            AgentStatus::Working if !s.activity.is_empty() => (s.activity.as_str(), self.hue),
+            AgentStatus::Working => ("Working", self.hue),
+            AgentStatus::Waiting => ("Waiting", if c.is_pale() { 0x87500b } else { 0xffc56b }),
+            AgentStatus::Completed => ("Completed", if c.is_pale() { 0x076449 } else { 0x64e2bb }),
+            _ => ("Error", if c.is_pale() { 0x9c1b3a } else { 0xff839b }),
+        };
+        let mut buf = [0; 40];
+        if state == AgentStatus::Working {
+            c.text(label, 312., mid, 86., 11.5, 1, color);
+            clock(
+                c,
+                elapsed(a.now.saturating_sub(s.started_at), &mut buf),
+                456.,
+                mid,
+            )
+        } else {
+            c.text(label, 312., mid, 144., 11.5, 1, color)
+        }
+    }
     pub(super) fn agent_rows(&self, c: &Canvas) {
         let a = &self.agents;
         if a.rows.is_empty() {
@@ -406,7 +515,11 @@ impl Island {
             // No rule between rows: the tiles and the space around them keep
             // the sessions apart.
             let (index, y) = (slot.index, slot.y);
-            self.agent_children(c, s, y + ROW, slot.lines);
+            self.agent_children(c, s, y + a.row(), slot.lines);
+            if a.compact {
+                self.agent_line(c, s, index, y);
+                continue;
+            }
             let state = s.state;
             if state == AgentStatus::Waiting && a.style != AgentAttentionStyle::Quiet {
                 c.clip(24., y, 56., ROW, || {
@@ -740,4 +853,41 @@ fn elapsed_rollovers_and_arbitration() {
         i.agents.control(345., 74.),
         Some(Control::Decision(0, false))
     );
+}
+
+#[test]
+fn one_line_to_a_session_fits_five_on_a_page() {
+    let mut a = Agents {
+        rows: (0..7)
+            .map(|n| AgentSession {
+                state: AgentStatus::Waiting,
+                approval_id: (n == 4).then(|| "check".into()),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    assert_eq!(a.pages(), 3);
+    a.compact = true;
+    assert_eq!(a.pages(), 2);
+    let on = |a: &Agents, page| a.layout().filter(|slot| slot.page == page).count();
+    assert_eq!((on(&a, 0), on(&a, 1)), (5, 2));
+    // Each row answers the pointer over its own line, the fifth included.
+    let fifth = FIRST + 4. * 30. + 15.;
+    assert_eq!(a.control(200., fifth), Some(Control::FocusAgent(4)));
+    assert_eq!(a.control(420., fifth), Some(Control::Decision(4, true)));
+    assert_eq!(a.control(345., fifth), Some(Control::Decision(4, false)));
+    assert_eq!(a.control(200., FIRST + 15.), Some(Control::FocusAgent(0)));
+    // Sub-agents take lines from the same page, so fewer sessions fit.
+    a.rows = (0..5)
+        .map(|n| AgentSession {
+            children: if n == 0 {
+                vec![AgentChild::default(); 3]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        })
+        .collect();
+    assert_eq!((on(&a, 0), on(&a, 1)), (3, 2));
 }

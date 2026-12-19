@@ -1341,6 +1341,64 @@ fn notch_review(app: &App, dir: &Path) -> AnyResult<()> {
         dir.join("notch-tray.png"),
         encode_png(&tray).ok_or("Tray review failed")?,
     )?;
+    // The Agents tab with one line to a session, lights on and classic.
+    let compact = app.renderer.snapshot(1000., 300., 1.5, |c| {
+        c.linear(
+            0.,
+            0.,
+            1000.,
+            300.,
+            0.,
+            false,
+            &[(0., 0x343142, 1.), (1., 0x726e80, 1.)],
+        );
+        for (n, mode) in [SignalMode::Matrix, SignalMode::Classic]
+            .into_iter()
+            .enumerate()
+        {
+            let prefs = Preferences {
+                signal_mode: mode,
+                agent_rows: AgentRows::Compact,
+                ..Default::default()
+            };
+            let mut panel = Island {
+                state: State::Expanded,
+                tab: 3,
+                ..Default::default()
+            };
+            App::style_island(&mut panel, &prefs, hue);
+            let mut rows = export_agents::scene().to_vec();
+            rows.push(AgentSession {
+                id: "t3:ask".into(),
+                harness: AgentHarness::Claude,
+                host: AgentHost::T3Code,
+                project: r"C:\Projects\sable".into(),
+                title: "Sable assistant web search".into(),
+                model: "claude-fable-5-2".into(),
+                activity: "Searching the web".into(),
+                started_at: 40,
+                ..Default::default()
+            });
+            panel.agents.rows = rows.into();
+            panel.agents.now = 100;
+            panel.agents.time = 1.3;
+            let p = Palette::for_preferences(
+                Look {
+                    material: prefs.material,
+                    ..Default::default()
+                },
+                true,
+                &prefs,
+                hue,
+            );
+            panel.update(1., true);
+            c.local(500. * n as f32, 14., 1., || panel.draw(c, p));
+        }
+    })?;
+    fs::write(
+        dir.join("notch-agents-compact.png"),
+        encode_png(&compact).ok_or("Compact review failed")?,
+    )?;
     // The Dock in the Dither style with an icon under the pointer: the soft
     // pool with the dithered fade, the earlier line with the row of dots, no
     // light or marks at all, and the fade under the clock.

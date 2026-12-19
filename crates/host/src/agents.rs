@@ -160,6 +160,22 @@ impl App {
         {
             self.cue(voice::tts::Cue::Alert);
         }
+        // A session that was at work and has now finished or failed. One
+        // seen for the first time already in that state says nothing new.
+        for (state, cue) in [
+            (AgentStatus::Completed, voice::tts::Cue::AgentDone),
+            (AgentStatus::Error, voice::tts::Cue::AgentFailed),
+        ] {
+            if rows.iter().any(|s| {
+                s.state == state
+                    && self.agents.rows.iter().any(|old| {
+                        old.id == s.id
+                            && matches!(old.state, AgentStatus::Working | AgentStatus::Waiting)
+                    })
+            }) {
+                self.cue(cue)
+            }
+        }
         self.agents.wake = rows
             .iter()
             .map(|s| {

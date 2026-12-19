@@ -78,9 +78,19 @@ impl App {
     pub fn cue(&self, cue: Cue) {
         if self.bar.writable {
             let p = &self.bar.prefs;
-            if (matches!(cue, Cue::Capture) && !p.cue_capture)
-                || (matches!(cue, Cue::Success) && !p.cue_success)
-            {
+            // Each kind of event has its own switch. The shortcut cues go
+            // by the volume alone.
+            let on = match cue {
+                Cue::Capture => p.cue_capture,
+                Cue::Success => p.cue_success,
+                Cue::AgentDone => p.cue_agent_done,
+                Cue::AgentFailed => p.cue_agent_failed,
+                Cue::AnswerReady => p.cue_answer,
+                Cue::ReportReady => p.cue_report,
+                Cue::TimerDone => p.cue_timer,
+                _ => true,
+            };
+            if !on {
                 return;
             }
             voice::tts::cue(cue, p.sound_volume, p.cue_palette);
@@ -1132,6 +1142,7 @@ impl App {
                     sources,
                 } => {
                     self.reply_id = artifact.as_ref().map(|a| a.id);
+                    self.cue(Cue::AnswerReady);
                     if let (Some(a), Some(store)) = (artifact, &mut self.bar.shelf.store) {
                         store.insert(a);
                         self.shelf_changed();
@@ -1251,7 +1262,7 @@ impl App {
         self.cue(if status == "Research failed" {
             Cue::Alert
         } else {
-            Cue::Success
+            Cue::ReportReady
         });
         let speak = self.bar.prefs.voice_speak_replies && self.bar.prefs.speech_volume > 0;
         let island = self.island_mut();

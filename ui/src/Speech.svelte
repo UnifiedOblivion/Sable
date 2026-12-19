@@ -116,11 +116,24 @@
 </section>
 <h2>Sound effects</h2>
 <section id="s-sounds" class:found={found==='sounds'}>
-  <div class="row"><div>Sound palette<small>Applies to voice shortcuts, capture and agent alerts.</small></div>
-    <Segmented label="Sound palette" value={prefs.cue_palette} options={['Soft','Glass','Wood','Pulse'].map(value=>({value,label:value}))} onchange={v=>onchange({cue_palette:v as Prefs['cue_palette']})}/>
+  <div class="row"><div>Sound palette<small>{prefs.cue_palette==='Studio' ? 'Recorded sounds made for Sable.' : 'Synthesized tones. Studio is a recorded set.'} Applies to every sound below.</small></div>
+    <Segmented label="Sound palette" value={prefs.cue_palette} options={['Soft','Glass','Wood','Pulse','Studio'].map(value=>({value,label:value}))} onchange={v=>onchange({cue_palette:v as Prefs['cue_palette']})}/>
   </div>
-  <div class="row">When text is ready<Switch label="Dictation success cue" checked={prefs.cue_success} onchange={v=>onchange({cue_success:v})}/></div>
-  <div class="row">Screen capture<Switch label="Capture cue" checked={prefs.cue_capture} onchange={v=>onchange({cue_capture:v})}/></div>
+  {#each [
+    ['cue_success','When text is ready','success'],
+    ['cue_capture','Screen capture','capture'],
+    ['cue_answer','When an answer is ready','answer'],
+    ['cue_report','When a research report is ready','report'],
+    ['cue_timer','When a timer ends','timer'],
+    ['agent_attention_chime','When an agent needs you','alert'],
+    ['cue_agent_done','When an agent finishes','agent_done'],
+    ['cue_agent_failed','When an agent fails','agent_failed'],
+  ] as const as [key,label,cue]}
+    <div class="row" id={'s-'+key} class:found={found===key}>
+      <div>{label}<small><button class="listen" disabled={off || !prefs.sound_volume} onclick={()=>send('sound_sample',{cue})}>Play</button></small></div>
+      <Switch {label} checked={prefs[key]} onchange={v=>onchange({[key]:v})}/>
+    </div>
+  {/each}
   <div class="row">
     <div>Shortcut and status cues<small>Set to zero to mute. <button class="listen" disabled={off || !prefs.sound_volume} onclick={()=>send('sound_sample')}>Play cue</button></small></div>
     <div class="range"><Slider label="Cue volume" value={prefs.sound_volume} min={0} max={100} step={1} format={percent} onchange={v=>onchange({sound_volume:v})}/><output>{percent(prefs.sound_volume)}</output></div>

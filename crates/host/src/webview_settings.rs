@@ -150,7 +150,11 @@ enum Message {
         kind: String,
     },
     VoiceSample,
-    SoundSample,
+    /// Play one sound of the chosen palette: the listening cue, or the one named.
+    SoundSample {
+        #[serde(default)]
+        cue: String,
+    },
     VoiceInstall {
         asset: voice::local::Asset,
     },
@@ -1167,7 +1171,25 @@ impl App {
                     .speak_text(
                         "Hi, I'm Sable. Here's how I'll sound when I read your answers.".into(),
                     ),
-                SoundSample => self.cue(voice::tts::Cue::Listen),
+                SoundSample { cue } => {
+                    use voice::tts::Cue;
+                    // A sample plays whether or not its event is switched on.
+                    let cue = match cue.as_str() {
+                        "success" => Cue::Success,
+                        "capture" => Cue::Capture,
+                        "alert" => Cue::Alert,
+                        "agent_done" => Cue::AgentDone,
+                        "agent_failed" => Cue::AgentFailed,
+                        "answer" => Cue::AnswerReady,
+                        "report" => Cue::ReportReady,
+                        "timer" => Cue::TimerDone,
+                        _ => Cue::Listen,
+                    };
+                    if self.bar.writable {
+                        let p = &self.bar.prefs;
+                        voice::tts::cue(cue, p.sound_volume, p.cue_palette)
+                    }
+                }
                 Patch { patch } => self.patch_settings(patch)?,
                 ReorderPin { id, to } => {
                     if let Some(from) = self.bar.pins.position(&id) {

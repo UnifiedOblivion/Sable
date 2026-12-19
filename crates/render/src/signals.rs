@@ -142,26 +142,26 @@ impl Signal {
                     }
                 }
                 Self::Coding => {
-                    // The glyph holds while a band of light crosses it and
-                    // rests, with a faint wake in the dots it has just left.
-                    let bracket = x.abs() == 4. - y.abs() && y.abs() <= 2.;
-                    let slash = (x + y * 0.38).abs() < 0.5 && y.abs() <= 3.;
-                    let head = -8.5 + 17. * phase;
-                    let from = x + y * 0.38 - head;
-                    if still {
-                        if bracket {
-                            0.84
-                        } else if slash {
-                            1.
-                        } else {
-                            0.
-                        }
-                    } else if bracket || slash {
-                        0.6 + 0.4 * (-from * from / 3.4).exp()
-                    } else if y.abs() <= 3. && (-3.6..0.).contains(&from) {
-                        0.24 * (1. + from / 3.6)
+                    // Two small angle brackets about a taller slash, a clear
+                    // column apart so each reads at the smallest size. The
+                    // three light in turn, left to right, each as a whole:
+                    // no light outside the glyph and no dot on its own.
+                    let bracket = x.abs() == 4. - y.abs() && y.abs() <= 1.;
+                    let slash = y.abs() <= 2. && x == -(y * 0.5).round();
+                    let part = if bracket {
+                        Some(if x < 0. { 0.2 } else { 0.8 })
+                    } else if slash {
+                        Some(0.5)
                     } else {
-                        0.
+                        None
+                    };
+                    match part {
+                        None => 0.,
+                        Some(_) if still => 0.92,
+                        Some(at) => {
+                            let from = (phase - at + 0.5).rem_euclid(1.) - 0.5;
+                            0.5 + 0.5 * (-from * from / 0.018).exp()
+                        }
                     }
                 }
                 Self::Uploading => {

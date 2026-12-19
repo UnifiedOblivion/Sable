@@ -19,6 +19,8 @@ pub struct Notebook {
     pub entries: Vec<Entry>,
     next_deadline: Option<u64>,
     next_timer: Option<usize>,
+    /// A timer reached zero on the last tick, and its sound is still owed.
+    pub rang: bool,
 }
 impl Notebook {
     pub fn open(live: bool) -> Self {
@@ -42,6 +44,7 @@ impl Notebook {
             next_timer: Self::earliest_timer(&entries),
             path: Some(path),
             entries,
+            rang: false,
         }
     }
     fn earliest_timer(entries: &[Entry]) -> Option<usize> {
@@ -179,6 +182,7 @@ impl Notebook {
             }
             n.done = true;
             changed = true;
+            self.rang |= n.timer_ms > 0;
             tray.reminder(
                 if n.timer_ms > 0 {
                     "Timer finished"

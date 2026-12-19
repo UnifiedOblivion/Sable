@@ -2051,6 +2051,9 @@ impl App {
                     .notebook
                     .tick(&mut tray, &mut self.ui.dirty)
                     .min(self.sync_countdown());
+                if std::mem::take(&mut self.notebook.rang) {
+                    self.cue(voice::tts::Cue::TimerDone)
+                }
                 if self.ui.visible() && self.ui.ready && self.ui.dirty {
                     self.paint_settings()?
                 }
