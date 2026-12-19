@@ -1609,6 +1609,21 @@ impl Launcher {
             self.button(c, self.control_origin() + dx, *bw, *act, label)
         }
     }
+    /// Caret opacity for the current blink phase (1.0 during the solid hold
+    /// and top plateau of the cosine wave).
+    pub fn caret_alpha(&self) -> f32 {
+        if self.blink < 0.5 {
+            1.
+        } else {
+            (0.5 + 0.73 * ((self.blink - 0.5) * std::f32::consts::TAU).cos()).clamp(0., 1.)
+        }
+    }
+    fn draw_caret(&self, c: &Canvas, x: f32, hue: u32) {
+        let alpha = self.caret_alpha();
+        let at = x + c.renderer().caret_x(&self.query, self.cursor);
+        c.glow(at + 1., 31.5, 7., 16., hue, 0.3 * alpha);
+        c.fill(at, 19., 2., 25., 1., PEARL, alpha)
+    }
     pub fn draw(&self, c: &Canvas, p: Palette) {
         let p = p.reading_surface();
         let stream = self.streamlined();
@@ -1763,15 +1778,7 @@ impl Launcher {
                     c.text(&self.query, x, 31., 8192., 21., 0, WHITE)
                 }
                 if focused && self.selection().is_none() {
-                    let alpha = if self.blink < 0.5 {
-                        1.
-                    } else {
-                        (0.5 + 0.73 * ((self.blink - 0.5) * std::f32::consts::TAU).cos())
-                            .clamp(0., 1.)
-                    };
-                    let at = x + c.renderer().caret_x(&self.query, self.cursor);
-                    c.glow(at + 1., 31.5, 7., 16., hue, 0.3 * alpha);
-                    c.fill(at, 19., 2., 25., 1., PEARL, alpha)
+                    self.draw_caret(c, x, hue)
                 }
             });
             if let Some(arg) = &self.argument {

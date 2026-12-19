@@ -2130,18 +2130,25 @@ impl App {
                     self.scheduled_dictations();
                     // A taskbar Explorer brought back unseen goes away again.
                     self.keep_windows_taskbar();
-                    self.clock = native::time_formatted(self.bar.prefs.clock_format);
+                    let clock = native::time_formatted(self.bar.prefs.clock_format);
                     let date = native::short_date();
+                    let mut dock_time_changed = clock != self.clock;
+                    self.clock = clock;
                     for screen in &mut self.screens {
                         if let Some((_, dock)) = &mut screen.dock {
-                            dock.short_date.clone_from(&date)
+                            if dock.short_date != date {
+                                dock.short_date.clone_from(&date);
+                                dock_time_changed = true;
+                            }
                         }
                     }
                     self.refresh_weather(false);
                     self.ui.dirty = true;
                     self.refresh_windows();
                     self.read_settings();
-                    self.mark_docks()
+                    if self.bar.prefs.show_clock && dock_time_changed {
+                        self.mark_docks()
+                    }
                 }
                 let t = now();
                 // Work that waits for a burst of reports to end. Each of
@@ -2211,11 +2218,14 @@ impl App {
                     && self.bar.argument.is_none()
                     && !self.bar.select_all
                 {
+                    let before = self.bar.caret_alpha();
                     self.bar.blink += (t - last) as f32;
                     if self.bar.blink > 1.5 {
                         self.bar.blink = 0.5 + (self.bar.blink - 0.5) % 1.
                     }
-                    self.search.dirty |= self.bar.blink >= 0.5;
+                    if self.bar.caret_alpha() != before {
+                        self.search.dirty = true;
+                    }
                 }
                 self.side_tick(t);
                 self.tick(((t - last) as f32).min(0.05))?;
