@@ -283,7 +283,7 @@ pub fn speak_with_spectrum(
         return Ok(pcm);
     }
     // Feed spectrum and exercise WASAPI render cleanly.
-    let _ = play_pcm_wasapi(&pcm, spectrum, cancel, audible);
+    let _ = play_pcm_wasapi(&pcm, Some(spectrum), cancel, audible);
     spectrum.clear();
     Ok(pcm)
 }
@@ -398,7 +398,7 @@ pub fn speak_configured(
     for s in &mut pcm.samples {
         *s *= (p.speech_volume as f32 / 100.).powf(1.45);
     }
-    let result = play_pcm_wasapi(&pcm, spectrum, cancel, audible);
+    let result = play_pcm_wasapi(&pcm, Some(spectrum), cancel, audible);
     spectrum.clear();
     result
 }
@@ -535,7 +535,7 @@ pub fn play_recording(
         wav_bytes: samples.len() * 2,
         samples,
     };
-    play_pcm_wasapi(&pcm, &Arc::new(LiveSpectrum::new()), cancel, true)
+    play_pcm_wasapi(&pcm, None, cancel, true)
 }
 pub fn cue(cue: Cue, volume: u8, palette: CuePalette) {
     if volume == 0 || crate::simulated() {
@@ -551,12 +551,7 @@ pub fn cue(cue: Cue, volume: u8, palette: CuePalette) {
             let rest = pcm.sample_rate as usize / 5;
             pcm.samples.extend(std::iter::repeat_n(0., rest));
             pcm.wav_bytes = pcm.samples.len() * 2;
-            let _ = play_pcm_wasapi(
-                &pcm,
-                &Arc::new(LiveSpectrum::new()),
-                &Arc::new(AtomicBool::new(false)),
-                true,
-            );
+            let _ = play_pcm_wasapi(&pcm, None, &Arc::new(AtomicBool::new(false)), true);
         });
 }
 
@@ -717,7 +712,7 @@ fn every_cue_has_a_recording_in_every_palette() {
 
 fn play_pcm_wasapi(
     pcm: &SynthesizedPcm,
-    spectrum: &Arc<LiveSpectrum>,
+    spectrum: Option<&Arc<LiveSpectrum>>,
     cancel: &Arc<AtomicBool>,
     audible: bool,
 ) -> Result<(), String> {
@@ -731,7 +726,7 @@ fn play_pcm_wasapi(
 
 fn play_pcm_inner(
     pcm: &SynthesizedPcm,
-    spectrum: &Arc<LiveSpectrum>,
+    spectrum: Option<&Arc<LiveSpectrum>>,
     cancel: &Arc<AtomicBool>,
     audible: bool,
 ) -> Result<(), String> {
@@ -790,7 +785,7 @@ fn play_pcm_inner(
     } else {
         resampled.len().min((rate as usize / 16).max(1024))
     };
-    let mut analyzer = Analyzer::new(rate);
+    let mut analyzer = spectrum.map(|_| Analyzer::new(rate));
     let mut cursor = 0usize;
 
     let write_chunk = |render: &IAudioRenderClient,
@@ -847,7 +842,9 @@ fn play_pcm_inner(
     let initial = buf_frames.min(total);
     if initial > 0 {
         let slice = &resampled[..initial];
-        analyzer.push(slice, spectrum);
+        if let (Some(analyzer), Some(spec)) = (analyzer.as_mut(), spectrum) {
+            analyzer.push(slice, spec);
+        }
         write_chunk(&render, slice, channels, kind, audible)?;
         cursor += initial;
     }
@@ -871,7 +868,9 @@ fn play_pcm_inner(
         let to_write = avail.min(total - cursor);
         if to_write > 0 {
             let slice = &resampled[cursor..cursor + to_write];
-            analyzer.push(slice, spectrum);
+            if let (Some(analyzer), Some(spec)) = (analyzer.as_mut(), spectrum) {
+                analyzer.push(slice, spec);
+            }
             write_chunk(&render, slice, channels, kind, audible)?;
             cursor += to_write;
         }
@@ -922,7 +921,7 @@ mod tests {
         let pcm = tone(Cue::Listen, 60, CuePalette::Soft);
         let silent = play_pcm_wasapi(
             &pcm,
-            &Arc::new(LiveSpectrum::new()),
+            Some(&Arc::new(LiveSpectrum::new())),
             &Arc::new(AtomicBool::new(false)),
             false,
         );

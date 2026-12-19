@@ -3,7 +3,60 @@
 //! for the Notch render thread.
 
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU32, Ordering},
+    LazyLock,
+};
+
+struct Tables {
+    bit_rev: Vec<(usize, usize)>,
+    twiddles: [(f32, f32); FFT_SIZE - 1],
+    hann: [f32; FFT_SIZE],
+    bounds: [(f32, f32); BANDS],
+}
+
+static TABLES: LazyLock<Tables> = LazyLock::new(|| {
+    let mut bit_rev = Vec::new();
+    let mut j = 0usize;
+    for i in 1..FFT_SIZE {
+        let mut bit = FFT_SIZE >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            bit_rev.push((i, j));
+        }
+    }
+    let mut twiddles = [(0.0f32, 0.0f32); FFT_SIZE - 1];
+    let mut len = 2usize;
+    while len <= FFT_SIZE {
+        let half = len >> 1;
+        let base = half - 1;
+        let step = -TAU / len as f32;
+        for k in 0..half {
+            let angle = step * k as f32;
+            twiddles[base + k] = (angle.cos(), angle.sin());
+        }
+        len <<= 1;
+    }
+    let denom = (FFT_SIZE - 1) as f32;
+    let hann = std::array::from_fn(|idx| 0.5 * (1.0 - (TAU * idx as f32 / denom).cos()));
+    let ratio = MAX_HZ / MIN_HZ;
+    let bounds = std::array::from_fn(|band| {
+        (
+            MIN_HZ * ratio.powf(band as f32 / BANDS as f32),
+            MIN_HZ * ratio.powf((band + 1) as f32 / BANDS as f32),
+        )
+    });
+    Tables {
+        bit_rev,
+        twiddles,
+        hann,
+        bounds,
+    }
+});
 
 pub const FFT_SIZE: usize = 1024;
 pub const BANDS: usize = 28;
@@ -78,6 +131,9 @@ impl LiveSpectrum {
 
 /// Frequency boundaries `[lo, hi]` in Hz for band `i` in `0..28`.
 pub fn band_bounds(band: usize) -> (f32, f32) {
+    if band < BANDS {
+        return TABLES.bounds[band];
+    }
     let ratio = MAX_HZ / MIN_HZ;
     let lo = MIN_HZ * ratio.powf(band as f32 / BANDS as f32);
     let hi = MIN_HZ * ratio.powf((band + 1) as f32 / BANDS as f32);
@@ -98,29 +154,19 @@ pub fn band_for_freq(hz: f32) -> usize {
 
 /// In-place iterative radix-2 Cooley-Tukey FFT on 1024 complex samples.
 fn fft_1024(re: &mut [f32; FFT_SIZE], im: &mut [f32; FFT_SIZE]) {
+    let tables = &*TABLES;
     // Bit-reversal permutation.
-    let mut j = 0usize;
-    for i in 1..FFT_SIZE {
-        let mut bit = FFT_SIZE >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
+    for &(i, j) in &tables.bit_rev {
+        re.swap(i, j);
+        im.swap(i, j);
     }
     // Butterfly stages.
     let mut len = 2usize;
     while len <= FFT_SIZE {
         let half = len >> 1;
-        let step = -TAU / len as f32;
+        let twiddles = &tables.twiddles[half - 1..half - 1 + half];
         for start in (0..FFT_SIZE).step_by(len) {
-            for k in 0..half {
-                let angle = step * k as f32;
-                let (wr, wi) = (angle.cos(), angle.sin());
+            for (k, &(wr, wi)) in twiddles.iter().enumerate() {
                 let u = start + k;
                 let v = u + half;
                 let tr = re[v] * wr - im[v] * wi;
@@ -141,19 +187,19 @@ pub fn analyze_frame(samples: &[f32], sample_rate: u32) -> ([f32; BANDS], f32) {
     if samples.is_empty() || sample_rate == 0 {
         return ([0.0; BANDS], 0.0);
     }
+    let tables = &*TABLES;
     let mut re = [0.0f32; FFT_SIZE];
     let mut im = [0.0f32; FFT_SIZE];
     let count = samples.len().min(FFT_SIZE);
     let offset = FFT_SIZE - count;
     let mut sum_sq = 0.0f32;
-    let denom = (FFT_SIZE - 1) as f32;
+    let tail = &samples[samples.len() - count..];
     for i in 0..count {
-        let s = samples[samples.len() - count + i];
+        let s = tail[i];
         let s = if s.is_finite() { s } else { 0.0 };
         sum_sq += s * s;
         let idx = offset + i;
-        let w = 0.5 * (1.0 - (TAU * idx as f32 / denom).cos());
-        re[idx] = s * w;
+        re[idx] = s * tables.hann[idx];
     }
     let raw_rms = (sum_sq / count as f32).sqrt();
     if raw_rms < 1e-6 {
@@ -168,7 +214,7 @@ pub fn analyze_frame(samples: &[f32], sample_rate: u32) -> ([f32; BANDS], f32) {
     let mut bands = [0.0f32; BANDS];
 
     for (b, slot) in bands.iter_mut().enumerate() {
-        let (lo_hz, hi_hz) = band_bounds(b);
+        let (lo_hz, hi_hz) = tables.bounds[b];
         let k_lo = ((lo_hz / bin_hz).floor() as usize).clamp(1, nyquist_bin - 1);
         let k_hi = ((hi_hz / bin_hz).ceil() as usize).clamp(k_lo + 1, nyquist_bin);
         let mut peak = 0.0f32;
@@ -309,5 +355,73 @@ mod tests {
             .0;
         assert_eq!(peak, band_for_freq(1000.0));
         assert!(rms > 0.5);
+    }
+
+    #[test]
+    fn precomputed_tables_match_direct_formulas_bit_for_bit() {
+        let denom = (FFT_SIZE - 1) as f32;
+        for idx in 0..FFT_SIZE {
+            let expected = 0.5 * (1.0 - (TAU * idx as f32 / denom).cos());
+            assert_eq!(TABLES.hann[idx].to_bits(), expected.to_bits());
+        }
+        let ratio = MAX_HZ / MIN_HZ;
+        for band in 0..BANDS {
+            let lo = MIN_HZ * ratio.powf(band as f32 / BANDS as f32);
+            let hi = MIN_HZ * ratio.powf((band + 1) as f32 / BANDS as f32);
+            assert_eq!(band_bounds(band).0.to_bits(), lo.to_bits());
+            assert_eq!(band_bounds(band).1.to_bits(), hi.to_bits());
+        }
+        // Reference direct FFT on a multi-tone signal must match bit-for-bit.
+        let samples: Vec<f32> = (0..FFT_SIZE)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                0.4 * (TAU * 440.0 * t).sin() + 0.25 * (TAU * 2300.0 * t).cos()
+            })
+            .collect();
+        let mut re_ref = [0.0f32; FFT_SIZE];
+        let mut im_ref = [0.0f32; FFT_SIZE];
+        for i in 0..FFT_SIZE {
+            re_ref[i] = samples[i] * (0.5 * (1.0 - (TAU * i as f32 / denom).cos()));
+        }
+        let mut re_opt = re_ref;
+        let mut im_opt = im_ref;
+        let mut j = 0usize;
+        for i in 1..FFT_SIZE {
+            let mut bit = FFT_SIZE >> 1;
+            while j & bit != 0 {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j ^= bit;
+            if i < j {
+                re_ref.swap(i, j);
+                im_ref.swap(i, j);
+            }
+        }
+        let mut len = 2usize;
+        while len <= FFT_SIZE {
+            let half = len >> 1;
+            let step = -TAU / len as f32;
+            for start in (0..FFT_SIZE).step_by(len) {
+                for k in 0..half {
+                    let angle = step * k as f32;
+                    let (wr, wi) = (angle.cos(), angle.sin());
+                    let u = start + k;
+                    let v = u + half;
+                    let tr = re_ref[v] * wr - im_ref[v] * wi;
+                    let ti = re_ref[v] * wi + im_ref[v] * wr;
+                    re_ref[v] = re_ref[u] - tr;
+                    im_ref[v] = im_ref[u] - ti;
+                    re_ref[u] += tr;
+                    im_ref[u] += ti;
+                }
+            }
+            len <<= 1;
+        }
+        fft_1024(&mut re_opt, &mut im_opt);
+        for i in 0..FFT_SIZE {
+            assert_eq!(re_opt[i].to_bits(), re_ref[i].to_bits());
+            assert_eq!(im_opt[i].to_bits(), im_ref[i].to_bits());
+        }
     }
 }

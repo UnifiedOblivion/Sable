@@ -327,6 +327,7 @@ pub enum Step {
 struct Fold {
     text: String,
     found: Vec<Source>,
+    seen: std::collections::HashSet<String>,
     cost: f64,
     searches: u32,
     /// The model stopped at its output limit.
@@ -356,7 +357,7 @@ impl Fold {
             };
             results |= c["uncited"] == true;
             let key = normalize(url);
-            if !self.found.iter().any(|f| normalize(&f.url) == key) {
+            if self.seen.insert(key) {
                 self.found.push(Source {
                     url: url.to_owned(),
                     title: one_line(c["title"].as_str().unwrap_or_default()),
@@ -753,7 +754,13 @@ fn tidy_markers(s: &str) -> String {
 /// source cited, and return those sources in that order. With `found`, an
 /// address no search returned loses its link and keeps only its words.
 fn cite(report: &str, found: &[Source]) -> (String, Vec<Source>) {
+    use std::collections::HashMap;
+    let mut found_by_key: HashMap<String, &Source> = HashMap::with_capacity(found.len());
+    for f in found {
+        found_by_key.entry(normalize(&f.url)).or_insert(f);
+    }
     let mut order: Vec<Source> = vec![];
+    let mut order_by_key: HashMap<String, usize> = HashMap::new();
     let mut out = String::with_capacity(report.len());
     let mut last = 0;
     for l in links(report) {
@@ -762,7 +769,7 @@ fn cite(report: &str, found: &[Source]) -> (String, Vec<Source>) {
         // A citation closes a claim. A link used as a noun keeps its words.
         let closing = !named_in_sentence(&out, &report[l.end..]);
         let key = normalize(l.url);
-        let known = found.iter().find(|f| normalize(&f.url) == key);
+        let known = found_by_key.get(&key).copied();
         if !found.is_empty() && known.is_none() {
             if closing {
                 let kept = out.trim_end_matches(' ').len();
@@ -772,10 +779,9 @@ fn cite(report: &str, found: &[Source]) -> (String, Vec<Source>) {
             }
             continue;
         }
-        let at = order
-            .iter()
-            .position(|s| normalize(&s.url) == key)
-            .unwrap_or_else(|| {
+        let at = match order_by_key.get(&key).copied() {
+            Some(at) => at,
+            None => {
                 let title = known
                     .map(|k| k.title.clone())
                     .filter(|t| usable_title(t))
@@ -788,8 +794,11 @@ fn cite(report: &str, found: &[Source]) -> (String, Vec<Source>) {
                         title
                     },
                 });
-                order.len() - 1
-            });
+                let at = order.len() - 1;
+                order_by_key.insert(key, at);
+                at
+            }
+        };
         if !closing {
             out.push_str(l.text);
             out.push(' ');

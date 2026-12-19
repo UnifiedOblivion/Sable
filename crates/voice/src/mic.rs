@@ -470,10 +470,10 @@ fn capture_inner(
     drop(client);
 
     let duration_ms = started_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    let normalized = normalize_i16(&pcm_16k);
-    let wav = encode_wav(&normalized, TARGET_RATE);
+    normalize_i16_in_place(&mut pcm_16k);
+    let wav = encode_wav(&pcm_16k, TARGET_RATE);
     CaptureResult {
-        samples: normalized,
+        samples: pcm_16k,
         wav,
         duration_ms,
         peak,
@@ -550,21 +550,27 @@ fn f32_to_i16(s: f32) -> i16 {
     (s.clamp(-1.0, 1.0) * 32767.0) as i16
 }
 
-/// Peak-normalize quiet recordings up to ~-3 dBFS before encoding WAV.
-pub fn normalize_i16(input: &[i16]) -> Vec<i16> {
-    let peak = input.iter().fold(0i32, |m, &s| m.max((s as i32).abs())) as f32 / 32768.0;
+/// Peak-normalize quiet recordings up to ~-3 dBFS in place.
+fn normalize_i16_in_place(samples: &mut [i16]) {
+    let peak = samples.iter().fold(0i32, |m, &s| m.max((s as i32).abs())) as f32 / 32768.0;
     let gain = if peak > 0.0005 && peak < 0.5 {
         (0.7 / peak).min(12.0)
     } else {
         1.0
     };
     if (gain - 1.0).abs() < 1e-6 {
-        return input.to_vec();
+        return;
     }
-    input
-        .iter()
-        .map(|&s| (s as f32 * gain).clamp(-32768.0, 32767.0) as i16)
-        .collect()
+    for s in samples {
+        *s = (*s as f32 * gain).clamp(-32768.0, 32767.0) as i16;
+    }
+}
+
+/// Peak-normalize quiet recordings up to ~-3 dBFS before encoding WAV.
+pub fn normalize_i16(input: &[i16]) -> Vec<i16> {
+    let mut out = input.to_vec();
+    normalize_i16_in_place(&mut out);
+    out
 }
 
 /// Encode mono 16-bit PCM samples as a standard 44-byte header RIFF/WAVE blob.
@@ -583,6 +589,14 @@ pub fn encode_wav(samples: &[i16], rate: u32) -> Vec<u8> {
     out.extend_from_slice(&16u16.to_le_bytes()); // BitsPerSample
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: i16 has no padding bits and little-endian representation matches to_le_bytes().
+        let bytes =
+            unsafe { std::slice::from_raw_parts(samples.as_ptr().cast::<u8>(), samples.len() * 2) };
+        out.extend_from_slice(bytes);
+    }
+    #[cfg(not(target_endian = "little"))]
     for &s in samples {
         out.extend_from_slice(&s.to_le_bytes());
     }

@@ -1840,14 +1840,22 @@ pub(crate) fn stream_chat(
     body["stream"] = true.into();
     let mut events = Events::default();
     let mut plain = Vec::new();
+    let mut saw_sse = false;
     let mut text = String::new();
     let mut calls: Vec<Value> = Vec::new();
     let mut annotations = Vec::new();
     let mut finished = false;
     let mut refused = false;
     stream_post(url, &headers, &body, |bytes| {
-        plain.extend_from_slice(bytes);
+        if !saw_sse {
+            plain.extend_from_slice(bytes);
+        }
         events.feed(bytes, |data| {
+            if !saw_sse {
+                saw_sse = true;
+                plain.clear();
+                plain.shrink_to_fit();
+            }
             if data == b"[DONE]" {
                 return Ok(true);
             }
@@ -1882,7 +1890,11 @@ pub(crate) fn stream_chat(
                 for path in ["/id", "/function/name", "/function/arguments"] {
                     if let Some(s) = piece.pointer(path).and_then(Value::as_str) {
                         let dest = calls[index].pointer_mut(path).unwrap();
-                        *dest = format!("{}{s}", dest.as_str().unwrap_or_default()).into();
+                        if let Value::String(buf) = dest {
+                            buf.push_str(s);
+                        } else {
+                            *dest = s.into();
+                        }
                     }
                 }
             }
@@ -1890,8 +1902,10 @@ pub(crate) fn stream_chat(
         })
     })
     .map_err(VoiceError::Local)?;
-    if let Ok(json) = serde_json::from_slice::<Value>(&plain) {
-        return Ok(json);
+    if !saw_sse {
+        if let Ok(json) = serde_json::from_slice::<Value>(&plain) {
+            return Ok(json);
+        }
     }
     if !finished || refused {
         return Err(VoiceError::Local("Incomplete chat stream".into()));

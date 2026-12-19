@@ -962,6 +962,54 @@ pub fn personalize(input: &str, prefs: &Preferences) -> String {
     rewrite(input, &[], Some(prefs))
 }
 
+struct CompiledRules {
+    snippets: Vec<platform_win::preferences::Phrase>,
+    dictionary: Vec<platform_win::preferences::Phrase>,
+    built_in: Vec<platform_win::preferences::Phrase>,
+    by_first: std::collections::HashMap<char, Vec<(String, String)>>,
+}
+
+static RULES_CACHE: std::sync::Mutex<Option<std::sync::Arc<CompiledRules>>> =
+    std::sync::Mutex::new(None);
+
+fn compiled_rules(prefs: &Preferences) -> std::sync::Arc<CompiledRules> {
+    if let Ok(guard) = RULES_CACHE.lock() {
+        if let Some(cached) = guard.as_ref() {
+            if cached.snippets == prefs.snippets
+                && cached.dictionary == prefs.dictionary
+                && cached.built_in == prefs.built_in_words
+            {
+                return std::sync::Arc::clone(cached);
+            }
+        }
+    }
+    let mut rules: Vec<(String, String)> = prefs
+        .snippets
+        .iter()
+        .chain(&prefs.dictionary)
+        .chain(&prefs.built_in_words)
+        .map(|p| (p.spoken.trim().to_lowercase(), p.written.clone()))
+        .filter(|(s, _)| !s.is_empty())
+        .collect();
+    rules.sort_by_key(|(s, _)| std::cmp::Reverse(s.len()));
+    let mut by_first = std::collections::HashMap::<char, Vec<(String, String)>>::new();
+    for (key, value) in rules {
+        if let Some(first) = key.chars().next() {
+            by_first.entry(first).or_default().push((key, value));
+        }
+    }
+    let compiled = std::sync::Arc::new(CompiledRules {
+        snippets: prefs.snippets.clone(),
+        dictionary: prefs.dictionary.clone(),
+        built_in: prefs.built_in_words.clone(),
+        by_first,
+    });
+    if let Ok(mut guard) = RULES_CACHE.lock() {
+        *guard = Some(std::sync::Arc::clone(&compiled));
+    }
+    compiled
+}
+
 // Explicit entries take precedence over inferred spellings. Write each
 // replacement straight to output so it can never trigger a second expansion.
 fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String {
@@ -973,28 +1021,10 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String
             alias: numeric_alias(t),
         })
         .collect();
-    let mut rules: Vec<_> = prefs
-        .into_iter()
-        .flat_map(|p| {
-            p.snippets
-                .iter()
-                .chain(&p.dictionary)
-                .chain(&p.built_in_words)
-        })
-        .map(|p| (p.spoken.trim().to_lowercase(), p.written.as_str()))
-        .filter(|(s, _)| !s.is_empty())
-        .collect();
-    if rules.is_empty() && terms.is_empty() {
+    let rules = prefs.map(compiled_rules);
+    let has_rules = rules.as_ref().is_some_and(|r| !r.by_first.is_empty());
+    if !has_rules && terms.is_empty() {
         return input.into();
-    }
-    rules.sort_by_key(|(s, _)| std::cmp::Reverse(s.len()));
-    // Only scan phrases with the same initial. Long live drafts reuse this
-    // index for every word, preserving longest-first and personal precedence.
-    let mut by_first = std::collections::HashMap::<char, Vec<_>>::new();
-    for (key, value) in &rules {
-        if let Some(first) = key.chars().next() {
-            by_first.entry(first).or_default().push((key, *value));
-        }
     }
     let mut output = String::with_capacity(input.len());
     let mut tail = input;
@@ -1002,8 +1032,14 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String
     let word = |c: char| c.is_alphanumeric() || c == '_';
     while let Some(first) = tail.chars().next() {
         if boundary && !first.is_whitespace() {
-            if let Some((phrase, replacement)) = by_first
-                .get(&first.to_lowercase().next().unwrap_or(first))
+            let lead = if first.is_ascii() {
+                first.to_ascii_lowercase()
+            } else {
+                first.to_lowercase().next().unwrap_or(first)
+            };
+            if let Some((phrase, replacement)) = rules
+                .as_ref()
+                .and_then(|r| r.by_first.get(&lead))
                 .into_iter()
                 .flatten()
                 .find(|(s, _)| {
