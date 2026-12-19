@@ -158,7 +158,7 @@
 .window .row+.row::before,.window .own+.row::before,.window .row+.own::before {inset-inline:16px}
 .window .row:hover {background-color:var(--rail-row-hover)}
 /* The Hub's favourites are rows of the section they sit in. */
-.hub-list {display:contents}
+.hub-list,.rest-list {display:contents}
 @media(max-width:860px) {.window #s-dock_widget_style {align-items:flex-start;flex-direction:column;gap:8px}}
 .window small {font-size:12px;line-height:17px;margin-top:2px;color:var(--text-3)}
 .window output {font-size:11.5px;color:var(--text-2)}

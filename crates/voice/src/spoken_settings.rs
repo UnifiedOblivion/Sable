@@ -334,6 +334,14 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         else {
             return bad(&options.replace('|', ", "));
         };
+        // The Notch's weather is two switches now. Naming both lets
+        // "already set" and undo see the temperature standing alone.
+        if key == "notch_weather" {
+            return Some(Apply(
+                json!({"notch_weather":choice,"notch_sky":choice!="Off","notch_temp":choice=="Temperature"}),
+                format!("{name} set to {value}."),
+            ));
+        }
         return Some(apply(key, json!(choice), name, value));
     }
     let (key, lo, hi) = match name {
@@ -417,6 +425,8 @@ fn only_known_settings_are_writable() {
         "set status indicators to still",
         "set indicator color to pearl",
         "turn the live transcript off",
+        "set notch weather to symbol",
+        "set notch weather to temperature",
     ] {
         let Some(Apply(patch, _)) = parse(words, &p) else {
             panic!("{words}")
@@ -436,6 +446,25 @@ fn only_known_settings_are_writable() {
         parse("set hover lift to 99 percent", &p),
         Some(Explain(_))
     ));
+    // The older weather choice names both switches, so the temperature
+    // standing alone is neither "already set" nor lost on undo.
+    for (words, patch) in [
+        (
+            "set notch weather to off",
+            json!({"notch_weather":"Off","notch_sky":false,"notch_temp":false}),
+        ),
+        (
+            "set notch weather to temperature",
+            json!({"notch_weather":"Temperature","notch_sky":true,"notch_temp":true}),
+        ),
+        ("turn on notch temperature", json!({"notch_temp":true})),
+        ("hide notch weather icon", json!({"notch_sky":false})),
+    ] {
+        assert!(
+            matches!(parse(words, &p), Some(Apply(found, _)) if found == patch),
+            "{words}"
+        );
+    }
     for s in [
         "Should I turn off live transcript?",
         "set assistant volume to -5",

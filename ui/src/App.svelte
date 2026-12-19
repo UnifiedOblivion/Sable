@@ -1570,7 +1570,7 @@
             <div>Resting line<small>Switch on what the Notch shows at rest and set the order: top to bottom here, left to right there. The Notch widens just enough to fit, even in Hairline. Weather uses the Dock location; Auto uses GeoJS to estimate your city by IP.</small></div>
             <button class="add" disabled={restDefault} onclick={()=>change({notch_order:NOTCH_ORDER})}>Reset order</button>
           </div>
-          <div class="hub-list">
+          <div class="rest-list">
             {#each prefs.notch_order as part, i (part)}
               {@const [name, field, glyph] = NOTCH_PARTS[part]}
               <div class="row pin rest-part" class:idle={!prefs[field]} id={'s-' + field} class:found={found === field}>
