@@ -238,6 +238,24 @@ impl Agents {
             .filter(|slot| slot.page == self.page)
             .map(|slot| (slot, &self.rows[slot.index]))
     }
+    pub(super) fn visible_states(&self) -> (bool, bool, bool) {
+        let (mut working, mut waiting, mut completed) = (false, false, false);
+        let mut mark = |state: AgentStatus| match state {
+            AgentStatus::Working => working = true,
+            AgentStatus::Waiting => waiting = true,
+            AgentStatus::Completed => completed = true,
+            AgentStatus::Error => {}
+        };
+        for (slot, row) in self.visible() {
+            mark(row.state);
+            if slot.lines > 0 {
+                for kid in shown(row, slot.lines).0 {
+                    mark(kid.state);
+                }
+            }
+        }
+        (working, waiting, completed)
+    }
     pub(super) fn moving(&self, ear: bool) -> bool {
         let active = |s: &AgentSession| match s.state {
             AgentStatus::Waiting => self.style != AgentAttentionStyle::Quiet,

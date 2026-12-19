@@ -365,6 +365,15 @@ impl HubTile {
 }
 /// The most favourites the Hub shows: two rows of four.
 pub const FAVOURITES: usize = 8;
+/// Quantized 9 × 9 LED intensities for visible Notch agent tiles (`Working`,
+/// `Waiting`, `Completed`). Identical values draw pixel-identical output while
+/// the rest of the Notch is stationary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AmbientLights {
+    working: Option<[u8; 81]>,
+    waiting: Option<[u8; 81]>,
+    completed: Option<[u8; 81]>,
+}
 pub struct Island {
     pub agents: Agents,
     pub hover: Hover<Control>,
@@ -511,6 +520,9 @@ pub struct Island {
     /// The last update moved nothing but status lights, which are drawn in
     /// steps. The host may then paint every few display frames, not each.
     pub ambient: bool,
+    /// True after [`Self::update`] when the resting Notch is completely settled
+    /// and only its right-ear agent emblem (Matrix or Classic) is animating.
+    pub ambient_ear_only: bool,
     /// LED state tiles. Off, every surface keeps its own marks.
     pub signal: SignalStyle,
     /// Strength of the Dither style's halftone ridges, from 0 to 1. Zero
@@ -627,6 +639,7 @@ impl Default for Island {
             reduced: false,
             calm: false,
             ambient: false,
+            ambient_ear_only: false,
             signal: Default::default(),
             dither: 0.,
         }
@@ -1118,6 +1131,7 @@ impl Island {
             self.agents.unseat()
         }
         let mut stepped = false;
+        let mut agent_clock_only = false;
         if self.micro
             && !reduce
             && (!self.signal.enabled || self.signal.animated)
@@ -1130,7 +1144,7 @@ impl Island {
             if self.signal.enabled {
                 stepped = true
             } else {
-                moving = true
+                agent_clock_only = true
             }
         }
         moving |= self
@@ -1465,7 +1479,18 @@ impl Island {
         }
         let moving = moving | pulse | metering;
         self.ambient = stepped && !moving;
-        moving | stepped
+        self.ambient_ear_only = (stepped || agent_clock_only)
+            && !moving
+            && self.state == State::Rest
+            && self.agent_ear().is_some()
+            && self.layers.len() == 1
+            && self.layers[0].0 == State::Rest
+            && self.layers[0].3 == 1.
+            && self.ear_reveal.x == 1.
+            && self.preview_reveal.x <= 0.005
+            && self.peek_alpha.x == 0.
+            && self.drop_bloom.x == 0.;
+        moving | stepped | agent_clock_only
     }
     fn level(&self) -> f32 {
         let t = self.phase;
@@ -1684,10 +1709,107 @@ impl Island {
             ],
         )
     }
-    pub fn draw(&self, c: &Canvas, p: Palette) {
-        c.clip(0., 0., 500., 266., || self.contents(c, p));
+    fn agent_signal_lights(&self, state: AgentStatus) -> [u8; 81] {
+        let t = self.agents.time * self.speed;
+        let time = match state {
+            AgentStatus::Waiting => self.attention_time(t),
+            AgentStatus::Working => self.signal_time(t),
+            AgentStatus::Completed => self.signal_time(self.agents.time).filter(|t| *t < 0.78),
+            AgentStatus::Error => None,
+        };
+        Signal::agent(state).frame_lights(time, 0.)
     }
-    fn contents(&self, c: &Canvas, p: Palette) {
+    /// Quantized Matrix LED grids for visible agent tiles while [`Self::ambient`]
+    /// is active. Identical values produce pixel-identical Notch output.
+    pub fn ambient_lights(&self) -> Option<AmbientLights> {
+        if !self.ambient
+            || !self.signal.enabled
+            || !self.signal.animated
+            || !self.micro
+            || self.reduced
+        {
+            return None;
+        }
+        let (working, waiting, completed) = if self.state == State::Rest {
+            match self.agent_ear().map(|s| s.state) {
+                Some(AgentStatus::Working) => (true, false, false),
+                Some(AgentStatus::Waiting) => (false, true, false),
+                Some(AgentStatus::Completed) => (false, false, true),
+                _ => (false, false, false),
+            }
+        } else if self.state == State::Expanded && self.tab == 3 {
+            self.agents.visible_states()
+        } else {
+            return None;
+        };
+        Some(AmbientLights {
+            working: working.then(|| self.agent_signal_lights(AgentStatus::Working)),
+            waiting: waiting.then(|| self.agent_signal_lights(AgentStatus::Waiting)),
+            completed: completed.then(|| self.agent_signal_lights(AgentStatus::Completed)),
+        })
+    }
+    #[allow(clippy::type_complexity)]
+    fn rest_ear_geometry(&self) -> Option<((f32, f32, f32), (f32, f32, f32), AgentStatus)> {
+        if !self.ambient_ear_only {
+            return None;
+        }
+        let agent = self.agent_ear()?;
+        let f = self.float.x.clamp(0., 1.);
+        let (w, h) = self.surface_size();
+        let top = GAP * f;
+        let (mut sw, sh) = State::Rest.size();
+        let readout_w = self.readout.width();
+        if readout_w > 0. {
+            sw = readout_w + 36. + 64. * self.ear_reveal.x;
+        }
+        let scale = (w / sw).min(h / sh).min(1.);
+        let ox = 250. * (1. - scale);
+        let oy = top + (h - sh * scale) * 0.5;
+        let (ex, ey, ew) = if readout_w > 0. {
+            let point = 250. - readout_w / 2. - 22. - self.ear_reveal.x * 5.;
+            (500. - point - 10., 2., 20.)
+        } else {
+            let point = 250. - 40. - 29. * self.ear_reveal.x;
+            (500. - point - 11., 1., 22.)
+        };
+        Some(((ox, oy, scale), (ex, ey, ew), agent.state))
+    }
+    /// Logical DIP patch covering the resting Notch's animated agent ear emblem.
+    /// Pair with [`Self::draw_ear_base`] and [`Self::draw_ear_overlay`] via
+    /// [`Renderer::frame_with_overlay`] / [`Renderer::patch_overlay`].
+    pub fn ear_patch(&self) -> Option<(f32, f32, f32, f32)> {
+        let ((ox, oy, scale), (ex, ey, ew), _) = self.rest_ear_geometry()?;
+        let pad = ew * 0.40 + 2.;
+        let l = (ox + (ex - pad) * scale).max(0.);
+        let t = (oy + (ey - pad) * scale).max(0.);
+        let r = (ox + (ex + ew + pad) * scale).min(500.);
+        let b = (oy + (ey + ew + pad) * scale).min(266.);
+        (r > l && b > t).then_some((l, t, r - l, b - t))
+    }
+    pub fn draw(&self, c: &Canvas, p: Palette) {
+        c.clip(0., 0., 500., 266., || self.contents(c, p, false));
+    }
+    /// Base pass for settled resting agent-ear updates: draws everything except
+    /// the right-ear agent emblem.
+    pub fn draw_ear_base(&self, c: &Canvas, p: Palette) {
+        let skip = self.rest_ear_geometry().is_some();
+        c.clip(0., 0., 500., 266., || self.contents(c, p, skip));
+    }
+    /// Overlay pass for settled resting agent-ear updates: draws only the
+    /// right-ear agent emblem at its exact resting transform.
+    pub fn draw_ear_overlay(&self, c: &Canvas, p: Palette) {
+        let Some(((ox, oy, scale), (ex, ey, ew), state)) = self.rest_ear_geometry() else {
+            return;
+        };
+        c.clip(0., 0., 500., 266., || {
+            c.inked(p.light, || {
+                c.local(ox, oy, scale, || {
+                    self.agent_emblem(c, state, ex, ey, ew);
+                });
+            });
+        });
+    }
+    fn contents(&self, c: &Canvas, p: Palette, skip_rest_ear_emblem: bool) {
         let f = self.float.x.clamp(0., 1.);
         let peek = self.peek_alpha.x;
         let (width, h) = self.surface_size();
@@ -1801,7 +1923,9 @@ impl Island {
                 c.glow(x, top, 23., 18., 0x997bff, 0.42 * bloom)
             }
         }
-        c.inked(p.light, || self.inside(c, &body, w, self.size.1.x, top, p));
+        c.inked(p.light, || {
+            self.inside(c, &body, w, self.size.1.x, top, p, skip_rest_ear_emblem)
+        });
         if self.preview_reveal.x > 0.005 {
             if let Some(card) = &self.connector {
                 self.draw_connector(c, p, card)
@@ -2442,7 +2566,17 @@ impl Island {
         })
     }
     /// Everything drawn on the notch's surface.
-    fn inside(&self, c: &Canvas, body: &Shape, w: f32, h: f32, top: f32, skin: Palette) {
+    #[allow(clippy::too_many_arguments)]
+    fn inside(
+        &self,
+        c: &Canvas,
+        body: &Shape,
+        w: f32,
+        h: f32,
+        top: f32,
+        skin: Palette,
+        skip_rest_ear_emblem: bool,
+    ) {
         let peek = self.peek_alpha.x;
         if peek > 0. {
             let swell = 0.82 + 0.18 * self.breath.sin();
@@ -2492,7 +2626,9 @@ impl Island {
                             *frame = c
                                 .renderer()
                                 .snapshot(500., 266., 1. / c.px, |canvas| {
-                                    canvas.inked(skin.light, || self.layer(canvas, state, skin))
+                                    canvas.inked(skin.light, || {
+                                        self.layer(canvas, state, skin, false)
+                                    })
                                 })
                                 .ok()
                                 .map(std::sync::Arc::new);
@@ -2502,7 +2638,7 @@ impl Island {
                             return;
                         }
                     }
-                    self.layer(c, state, skin)
+                    self.layer(c, state, skin, skip_rest_ear_emblem)
                 })
             });
         }
@@ -2541,7 +2677,7 @@ impl Island {
         c.ring(x, y, w, 18., r, WHITE, 0.17, c.px);
         c.text_center(key, x, y + 9., w, 10., 1, LIGHT)
     }
-    fn layer(&self, c: &Canvas, state: State, skin: Palette) {
+    fn layer(&self, c: &Canvas, state: State, skin: Palette, skip_rest_ear_emblem: bool) {
         match state {
             State::Rest if self.readout.width() > 0. => {
                 self.readout.draw(c, self);
@@ -2551,7 +2687,9 @@ impl Island {
                     c.fade(a, || {
                         if let Some(agent) = self.agent_ear() {
                             self.agent_identity(c, agent, point, 22.);
-                            self.agent_emblem(c, agent.state, 500. - point - 10., 2., 20.);
+                            if !skip_rest_ear_emblem {
+                                self.agent_emblem(c, agent.state, 500. - point - 10., 2., 20.);
+                            }
                         } else {
                             c.inked(false, || self.artwork(c, point - 10., 2., 20.));
                             c.mark(
@@ -2570,7 +2708,9 @@ impl Island {
                 c.fade(a, || {
                     if let Some(s) = self.agent_ear() {
                         self.agent_identity(c, s, point, 24.);
-                        self.agent_emblem(c, s.state, 500. - point - 11., 1., 22.);
+                        if !skip_rest_ear_emblem {
+                            self.agent_emblem(c, s.state, 500. - point - 11., 1., 22.);
+                        }
                     } else {
                         c.inked(false, || self.artwork(c, point - 11., 1., 22.));
                         c.mark(
@@ -4840,5 +4980,123 @@ fn bench() {
             "{state:?} {mood:?} {voice:?}: p50 {:.3} p95 {:.3} ms",
             times[100], times[190]
         );
+    }
+}
+
+#[test]
+fn ambient_ear_overlay_and_light_skip_are_pixel_identical() {
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        let (r, bounds) =
+            headless((500. * scale).round() as i32, (266. * scale).round() as i32).unwrap();
+        for &(material, style, with_readout, mode) in &[
+            (
+                Material::PitchObsidian,
+                NotchStyle::HardwareNotch,
+                false,
+                SignalMode::Matrix,
+            ),
+            (
+                Material::DarkLiquidGlass,
+                NotchStyle::FloatingPill,
+                false,
+                SignalMode::Matrix,
+            ),
+            (
+                Material::LightLiquidGlass,
+                NotchStyle::FloatingPill,
+                true,
+                SignalMode::Matrix,
+            ),
+            (
+                Material::DarkLiquidGlass,
+                NotchStyle::HardwareNotch,
+                true,
+                SignalMode::Classic,
+            ),
+        ] {
+            let p = Palette::of(
+                Look {
+                    material,
+                    ..Default::default()
+                },
+                true,
+            );
+            let prefs = Preferences {
+                signal_mode: mode,
+                ..Default::default()
+            };
+            let mut island = Island {
+                state: State::Rest,
+                style,
+                signal: SignalStyle::from_prefs(&prefs, VIOLET),
+                readout: if with_readout {
+                    Readout {
+                        time: "12:45 PM".into(),
+                        weather: Some((WeatherSky::ClearDay, "72°".into())),
+                        ..Default::default()
+                    }
+                } else {
+                    Readout::default()
+                },
+                ..Default::default()
+            };
+            island.agents.rows = std::sync::Arc::from([AgentSession {
+                state: AgentStatus::Working,
+                host: AgentHost::T3Code,
+                ..Default::default()
+            }]);
+            island.update(1., true);
+            assert!(island.update(1. / 30., false));
+            assert!(island.ambient_ear_only);
+            let patch = island.ear_patch().unwrap();
+            let mut full_cache = None;
+            let mut patch_cache = None;
+
+            r.frame(&mut full_cache, bounds, scale, |c| island.draw(c, p))
+                .unwrap();
+            r.frame_with_overlay(
+                &mut patch_cache,
+                bounds,
+                scale,
+                patch,
+                |c| island.draw_ear_base(c, p),
+                |c| island.draw_ear_overlay(c, p),
+            )
+            .unwrap();
+            assert_eq!(
+                patch_cache.as_ref().unwrap().pixels(),
+                full_cache.as_ref().unwrap().pixels(),
+                "initial mismatch scale={scale} material={material:?} style={style:?} readout={with_readout} mode={mode:?}"
+            );
+
+            let mut last_lights = island.ambient_lights();
+            for step in 0..32 {
+                assert!(island.update(1. / 60., false));
+                assert!(island.ambient_ear_only);
+                r.frame(&mut full_cache, bounds, scale, |c| island.draw(c, p))
+                    .unwrap();
+                let lights = island.ambient_lights();
+                if lights.is_some() && lights == last_lights {
+                    assert_eq!(
+                        patch_cache.as_ref().unwrap().pixels(),
+                        full_cache.as_ref().unwrap().pixels(),
+                        "skip mismatch step={step} scale={scale}"
+                    );
+                } else {
+                    last_lights = lights;
+                    let dirty = r
+                        .patch_overlay(&mut patch_cache, bounds, scale, |c| {
+                            island.draw_ear_overlay(c, p)
+                        })
+                        .unwrap();
+                    assert!(dirty.is_some());
+                    assert_eq!(
+                        patch_cache.as_ref().unwrap().pixels(),
+                        full_cache.as_ref().unwrap().pixels(),
+                        "patch mismatch step={step} scale={scale} material={material:?} style={style:?} readout={with_readout} mode={mode:?}"
+                    );
+                }
+            }
+        }
     }
 }

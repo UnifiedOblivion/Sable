@@ -147,6 +147,7 @@ pub struct Screen {
     pub dock: Option<(Surface, Dock)>,
     pub notch: Option<(Surface, Island)>,
     dock_lights: Option<dock::BadgeLights>,
+    notch_lights: Option<island::AmbientLights>,
     /// Takes files dragged onto this display's Dock.
     drop: Option<drop_target::Registration>,
     /// Takes files dragged onto this display's Notch, for the Shelf.
@@ -171,6 +172,7 @@ impl Screen {
             dock: None,
             notch: None,
             dock_lights: None,
+            notch_lights: None,
             drop: None,
             shelf_drop: None,
         }
@@ -720,6 +722,7 @@ impl App {
         let engine_label = voice::local::label(prefs);
         for screen in &mut self.screens {
             screen.dock_lights = None;
+            screen.notch_lights = None;
             if let Some((surface, dock)) = &mut screen.dock {
                 dock.restyle(prefs);
                 dock.short_date.clone_from(&short_date);
@@ -728,10 +731,13 @@ impl App {
                     cache.clear_overlay();
                 }
             }
-            if let Some((_, island)) = &mut screen.notch {
+            if let Some((surface, island)) = &mut screen.notch {
                 Self::style_island_with_label(island, prefs, hues[NOTCH], engine_label);
                 island.controls = controls.clone();
-                island.drawer = drawer.clone()
+                island.drawer = drawer.clone();
+                if let Some(cache) = &surface.cache {
+                    cache.clear_overlay();
+                }
             }
         }
         self.sync_hub();
@@ -1120,6 +1126,7 @@ impl App {
             surface.show(notch_on);
             if !notch_on {
                 surface.motion = false;
+                screen.notch_lights = None;
                 if !keep || !screen.notch_wanted {
                     surface.cache = None
                 }
@@ -1382,16 +1389,32 @@ impl App {
             return Ok(());
         };
         let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
-        self.renderer.frame(&mut surface.cache, b, scale, |c| {
-            island.measure_preview(c);
-            island.draw(c, palette)
-        })?;
+        if let Some(patch) = (!island.needs_measure)
+            .then(|| island.ear_patch())
+            .flatten()
+        {
+            self.renderer.frame_with_overlay(
+                &mut surface.cache,
+                b,
+                scale,
+                patch,
+                |c| island.draw_ear_base(c, palette),
+                |c| island.draw_ear_overlay(c, palette),
+            )?;
+        } else {
+            self.renderer.frame(&mut surface.cache, b, scale, |c| {
+                island.measure_preview(c);
+                island.draw(c, palette)
+            })?;
+        }
+        let lights = island.ambient_lights();
         native::update_hit(h, b, scale, native::notch_region(island));
         surface
             .cache
             .as_ref()
             .unwrap()
             .submit(h, b, (255. * alpha).round() as u8)?;
+        self.screens[s].notch_lights = lights;
         self.glass_notch(s);
         Ok(())
     }
@@ -1624,8 +1647,11 @@ impl App {
                 (Some(_), Some(_)) => None,
                 _ => Some(dt),
             };
-            if let (Some(dt), Some((surface, island))) = (step, &mut self.screens[s].notch) {
+            let notch_palette = self.palettes[NOTCH];
+            let screen = &mut self.screens[s];
+            if let (Some(dt), Some((surface, island))) = (step, &mut screen.notch) {
                 if surface.shown && (surface.motion || surface.dirty) {
+                    let was_dirty = surface.dirty;
                     surface.dirty = false;
                     if listener == Some(s) {
                         if island.recording {
@@ -1659,7 +1685,37 @@ impl App {
                         island.spectrum = None;
                     }
                     let moving = island.update(dt, self.reduce);
-                    self.rest_notch(s)?;
+                    let mut painted = false;
+                    if !was_dirty && (island.ambient || island.ambient_ear_only) {
+                        let lights = island.ambient_lights();
+                        if lights.is_some()
+                            && screen.notch_lights == lights
+                            && surface.cache.is_some()
+                        {
+                            painted = true;
+                        } else if !island.needs_measure && island.ear_patch().is_some() {
+                            let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
+                            let alpha = (255. * screen.edges.top.x).round() as u8;
+                            if let Some(dirty) =
+                                self.renderer
+                                    .patch_overlay(&mut surface.cache, b, scale, |c| {
+                                        island.draw_ear_overlay(c, notch_palette)
+                                    })?
+                            {
+                                surface.cache.as_ref().unwrap().submit_dirty(
+                                    h,
+                                    b,
+                                    alpha,
+                                    Some(dirty),
+                                )?;
+                                screen.notch_lights = lights;
+                                painted = true;
+                            }
+                        }
+                    }
+                    if !painted {
+                        self.rest_notch(s)?;
+                    }
                     self.screens[s].notch_surface_mut().motion = moving
                 }
             }

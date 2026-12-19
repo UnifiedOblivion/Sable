@@ -252,6 +252,52 @@ fn agent_frames_and_all_cuts_are_allocation_free() {
         }
         assert_eq!(COUNT.get(), 0, "{style:?} compact {compact}");
     }
+
+    // Resting agent-ear dirty-rect overlay patching and ambient light checks allocate nothing.
+    let mut rest = Island {
+        state: State::Rest,
+        signal: SignalStyle::from_prefs(&Preferences::default(), VIOLET),
+        ..Default::default()
+    };
+    rest.agents.rows = std::sync::Arc::from([AgentSession {
+        state: AgentStatus::Working,
+        host: AgentHost::T3Code,
+        ..Default::default()
+    }]);
+    rest.update(1., true);
+    rest.update(1. / 30., false);
+    assert!(rest.ambient_ear_only);
+    let patch = rest.ear_patch().unwrap();
+    let palette = Palette::of(
+        Look {
+            material: Material::DarkLiquidGlass,
+            ..Default::default()
+        },
+        true,
+    );
+    let mut overlay_cache = None;
+    renderer
+        .frame_with_overlay(
+            &mut overlay_cache,
+            bounds,
+            2.,
+            patch,
+            |c| rest.draw_ear_base(c, palette),
+            |c| rest.draw_ear_overlay(c, palette),
+        )
+        .unwrap();
+    COUNT.set(0);
+    for _ in 0..30 {
+        rest.update(1. / 30., false);
+        let _ = rest.ambient_lights();
+        assert!(renderer
+            .patch_overlay(&mut overlay_cache, bounds, 2., |c| {
+                rest.draw_ear_overlay(c, palette)
+            })
+            .unwrap()
+            .is_some());
+    }
+    assert_eq!(COUNT.get(), 0);
 }
 
 #[test]
