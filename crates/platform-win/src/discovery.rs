@@ -810,85 +810,125 @@ fn adopt(
     true
 }
 pub fn running(apps: &mut Vec<Application>) -> usize {
+    struct EnumState {
+        own_pid: u32,
+        windows: Vec<(HWND, u32, bool)>,
+    }
     unsafe extern "system" fn enumerate(h: HWND, l: LPARAM) -> BOOL {
-        let mut cloaked = 0u32;
+        if !IsWindowVisible(h).as_bool() {
+            return BOOL(1);
+        }
+        let state = &mut *(l.0 as *mut EnumState);
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == state.own_pid || GetWindowTextLengthW(h) <= 0 {
+            return BOOL(1);
+        }
         let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-        if pid != GetCurrentProcessId()
-            && IsWindowVisible(h).as_bool()
-            && GetWindowTextLengthW(h) > 0
-            && style & WS_EX_TOOLWINDOW.0 == 0
-            && DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4).is_ok()
+        if style & WS_EX_TOOLWINDOW.0 != 0 {
+            return BOOL(1);
+        }
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4).is_ok()
             && cloaked == 0
         {
             // The Windows taskbar's own rule for a button: a window that
             // asks for one, or one with no owner that can take the focus.
             let button = style & WS_EX_APPWINDOW.0 != 0
                 || (style & WS_EX_NOACTIVATE.0 == 0 && GetWindow(h, GW_OWNER).is_err());
-            (*(l.0 as *mut Vec<(HWND, u32, bool)>)).push((h, pid, button))
+            state.windows.push((h, pid, button))
         }
         BOOL(1)
     }
-    let mut windows: Vec<(HWND, u32, bool)> = vec![];
-    let mut unlisted: Vec<(String, (usize, u32))> = vec![];
-    let mut by_exe = HashMap::new();
-    let mut by_id = HashMap::new();
-    for (i, a) in apps.iter_mut().enumerate() {
+    for a in apps.iter_mut() {
         a.windows.clear();
+    }
+    let mut state = EnumState {
+        own_pid: unsafe { GetCurrentProcessId() },
+        windows: Vec::with_capacity(64),
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enumerate), LPARAM((&raw mut state) as isize));
+    }
+    if state.windows.is_empty() {
+        return 0;
+    }
+    let mut by_exe: HashMap<&str, usize> = HashMap::with_capacity(apps.len());
+    let mut by_id: HashMap<&str, usize> = HashMap::new();
+    for (i, a) in apps.iter().enumerate() {
         if !a.aumid.is_empty() {
-            by_id.insert(a.aumid.clone(), i);
+            by_id.insert(a.aumid.as_str(), i);
         }
         if !a.executable.is_empty() && a.args.is_empty() {
-            by_exe.insert(a.executable.clone(), i);
+            by_exe.insert(a.executable.as_str(), i);
         }
     }
-    let mut count = 0;
+    enum PidInfo {
+        Denied,
+        Matched(usize),
+        Unmatched(Option<String>),
+    }
+    let mut pid_cache: HashMap<u32, PidInfo> = HashMap::new();
+    let mut matched: Vec<(usize, (usize, u32))> = Vec::with_capacity(state.windows.len());
+    let mut unlisted: Vec<(String, (usize, u32))> = Vec::new();
+    let mut buf = [0u16; 2048];
     unsafe {
-        let _ = EnumWindows(Some(enumerate), LPARAM((&raw mut windows) as isize));
-        for (h, pid, button) in windows {
-            let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(Process)
-            else {
-                continue;
-            };
-            let mut buf = [0u16; 2048];
-            let mut n = buf.len() as u32;
-            let mut index = None;
-            let mut image = None;
-            if GetApplicationUserModelId(p.0, &mut n, Some(PWSTR(buf.as_mut_ptr()))).is_ok() {
-                index = by_id.get(&wide(&buf).to_lowercase());
-            }
-            n = buf.len() as u32;
-            if index.is_none()
-                && QueryFullProcessImageNameW(
+        for (h, pid, button) in state.windows {
+            let entry = pid_cache.entry(pid).or_insert_with(|| {
+                let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(Process)
+                else {
+                    return PidInfo::Denied;
+                };
+                let mut n = buf.len() as u32;
+                if GetApplicationUserModelId(p.0, &mut n, Some(PWSTR(buf.as_mut_ptr()))).is_ok() {
+                    if let Some(&i) = by_id.get(wide(&buf).to_lowercase().as_str()) {
+                        return PidInfo::Matched(i);
+                    }
+                }
+                n = buf.len() as u32;
+                if QueryFullProcessImageNameW(
                     p.0,
                     PROCESS_NAME_WIN32,
                     PWSTR(buf.as_mut_ptr()),
                     &mut n,
                 )
                 .is_ok()
-            {
-                let path = wide(&buf[..n as usize]);
-                index = by_exe.get(&norm(&path));
-                image = Some(path)
-            }
+                {
+                    let path = wide(&buf[..n as usize]);
+                    if let Some(&i) = by_exe.get(norm(&path).as_str()) {
+                        return PidInfo::Matched(i);
+                    }
+                    return PidInfo::Unmatched(Some(path));
+                }
+                PidInfo::Unmatched(None)
+            });
+            let (mut index, image) = match entry {
+                PidInfo::Denied => continue,
+                PidInfo::Matched(i) => (Some(*i), None),
+                PidInfo::Unmatched(path) => (None, path.as_deref()),
+            };
             if index.is_none() {
                 if let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(h) {
                     if let Ok(mut v) = store.GetValue(&PKEY_AppUserModel_ID) {
                         if let Ok(s) = PropVariantToStringAlloc(&v) {
-                            index = by_id.get(&take(s).to_lowercase())
+                            index = by_id.get(take(s).to_lowercase().as_str()).copied()
                         }
                         let _ = PropVariantClear(&mut v);
                     }
                 }
             }
-            if let Some(&i) = index {
-                apps[i].windows.push((h.0 as usize, pid));
-                count += 1
+            if let Some(i) = index {
+                matched.push((i, (h.0 as usize, pid)));
             } else if let Some(path) = image.filter(|_| button) {
-                unlisted.push((path, (h.0 as usize, pid)))
+                unlisted.push((path.to_owned(), (h.0 as usize, pid)))
             }
         }
+    }
+    drop(by_exe);
+    drop(by_id);
+    let mut count = matched.len();
+    for (i, win) in matched {
+        apps[i].windows.push(win);
     }
     // A window on the taskbar whose program nothing lists still gets its
     // place on the Dock: the program joins the list under its own name.

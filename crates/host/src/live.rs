@@ -163,21 +163,25 @@ impl App {
     pub fn finish_settings(&mut self) {
         if let Some(task) = self.settings.take() {
             if let Ok((s, n)) = task.join() {
-                self.bar.states = s;
-                self.bar.network = n;
-                let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
-                for screen in &mut self.screens {
-                    if let Some((surface, island)) = &mut screen.notch {
-                        island.controls = controls.clone();
-                        island.drawer = drawer.clone();
-                        surface.dirty = true
+                if s != self.bar.states || n != self.bar.network {
+                    self.bar.states = s;
+                    self.bar.network = n;
+                    let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
+                    for screen in &mut self.screens {
+                        if let Some((surface, island)) = &mut screen.notch {
+                            island.controls = controls.clone();
+                            island.drawer = drawer.clone();
+                            surface.dirty = true
+                        }
                     }
+                    // A switch among the favourites shows its new state.
+                    self.sync_hub();
+                    self.ui.dirty = true;
                 }
-                // A switch among the favourites shows its new state.
-                self.sync_hub();
+                // Suggested rows rank by 4-hour time slot and day, so refresh
+                // Search's home list even when control states did not change.
                 self.bar.home();
                 self.bar.queue_icons();
-                self.ui.dirty = true;
                 self.search.dirty = true;
             }
         }

@@ -210,11 +210,13 @@ impl App {
                 }
                 let e = &s.edges;
                 let target_bottom = if s.fullscreen { 0. } else { 1. };
+                // `Spring::fade` stores normalized time in `top.v` (1.0 once shown),
+                // and resets `v = 1.0` whenever `x == 1.0`, so `top.x == 1.0` alone
+                // means the top edge is settled.
                 !e.moving
                     && !e.exiting
                     && e.bottom.v == 0.
                     && e.bottom.x == target_bottom
-                    && e.top.v == 0.
                     && e.top.x == 1.
             })
         {
@@ -378,4 +380,15 @@ fn edges_latch_across_the_taskbar_and_release_on_the_next_display() {
         e.pointer(POINT { x: -960, y }, r, 1., 164, 48, 4);
         assert_eq!((e.at_bottom, e.at_top), (b, t));
     }
+}
+#[test]
+fn top_fade_stays_settled_at_one_with_normalized_time_in_v() {
+    let mut e = Edges::default();
+    assert_eq!((e.top.x, e.top.v), (1., 0.));
+    assert!(!e.top.fade(true, 0.2, 0.2, 1. / 60., false));
+    assert_eq!((e.top.x, e.top.v), (1., 1.));
+    assert!(!e.top.fade(true, 0.2, 0.2, 1. / 60., false));
+    assert_eq!((e.top.x, e.top.v), (1., 1.));
+    assert!(e.top.fade(false, 0.2, 0.2, 0.05, false));
+    assert!(e.top.x < 1. && e.top.x > 0.);
 }
