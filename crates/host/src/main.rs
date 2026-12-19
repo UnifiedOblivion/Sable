@@ -277,6 +277,7 @@ struct App {
     side_close_at: Option<f64>,
     side_painted: f64,
     side_timers: u64,
+    side_overlay: Option<side::OverlayKey>,
     /// Displays to lay out in place of the ones Windows reports. A proof
     /// sets this to unplug and replug a display that stays connected.
     displays: Option<Vec<screens::Display>>,
@@ -426,6 +427,7 @@ impl App {
             side_close_at: None,
             side_painted: 0.,
             side_timers: 0,
+            side_overlay: None,
             displays: None,
             covers: None,
             reflow_at: None,
@@ -741,6 +743,10 @@ impl App {
             }
         }
         self.sync_hub();
+        self.side_overlay = None;
+        if let Some(cache) = &self.side.cache {
+            cache.clear_overlay();
+        }
         self.style_side();
         self.side.dirty = true
     }

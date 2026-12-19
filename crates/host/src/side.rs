@@ -75,6 +75,27 @@ pub enum Hit {
     Foot,
     Panel,
 }
+/// State that determines the collapsed Side Notch's stationary base plate.
+#[derive(Clone, Copy, PartialEq)]
+struct BaseKey {
+    bounds: RECT,
+    scale: u32,
+    skin: Palette,
+    backdrop: glass::Backdrop,
+    glass: bool,
+    right: bool,
+    count: usize,
+    corners: CornerStyle,
+}
+/// Full visual signature of a settled, collapsed pulsing Side Notch tab.
+#[derive(Clone, Copy, PartialEq)]
+pub struct OverlayKey {
+    base: BaseKey,
+    hue: u32,
+    breath: u32,
+    tones: [Option<Tone>; LIGHTS],
+    more: bool,
+}
 pub struct Side {
     pub items: Vec<Item>,
     pub right: bool,
@@ -280,6 +301,45 @@ impl Side {
                 if tone == Tone::Timer { 0.8 } else { 1. },
             )
         }
+    }
+    /// Whether the Side Notch is completely settled in its collapsed pulsing
+    /// tab state, so only the lights inside the tab change with `phase`.
+    pub fn tab_overlay_ready(&self) -> bool {
+        self.reveal.x == 1. && self.grow.x == 0. && self.lift.x == 0. && self.pulsing()
+    }
+    /// Logical DIP patch covering the visible collapsed tab lights.
+    pub fn tab_patch(&self) -> (f32, f32, f32, f32) {
+        let (x, y, w, h, _) = self.shape();
+        let l = x.max(0.);
+        let t = (y - 1.).max(0.);
+        let r = (x + w).min(W);
+        let b = (y + h + 1.).min(H);
+        (l, t, (r - l).max(0.), (b - t).max(0.))
+    }
+    /// Base pass for the settled collapsed tab: the panel plate only.
+    pub fn draw_tab_base(&self, c: &Canvas, skin: Palette) {
+        if self.reveal.x <= 0. {
+            return;
+        }
+        let (x, y, w, h, r) = self.shape();
+        c.panel(x, y, w, h, r, skin);
+    }
+    /// Overlay pass for the settled collapsed tab: the clipped tab lights only.
+    pub fn draw_tab_overlay(&self, c: &Canvas, skin: Palette, hue: u32) {
+        if self.reveal.x <= 0. {
+            return;
+        }
+        let (x, y, w, h, _) = self.shape();
+        let _ink = c.pale_scope(skin.light);
+        let _edge = c.clip_scope(x, y, w, h);
+        self.lights(c, hue);
+    }
+    fn tab_tones(&self) -> ([Option<Tone>; LIGHTS], bool) {
+        let mut tones = [None; LIGHTS];
+        for (dst, item) in tones.iter_mut().zip(self.items.iter().take(LIGHTS)) {
+            *dst = Some(item.tone);
+        }
+        (tones, self.items.len() > LIGHTS)
     }
     pub fn draw(&self, c: &Canvas, skin: Palette, hue: u32) {
         if self.reveal.x <= 0. {
@@ -617,6 +677,7 @@ impl App {
         self.side.motion = moving;
         let chrome = (self.side.hwnd(), self.side.bounds, self.side.scale);
         if self.side_notch.gone() {
+            self.side_overlay = None;
             if self.side.shown {
                 self.side.hide();
                 self.set_glass(NOTCH, chrome, None, 0.)
@@ -631,8 +692,60 @@ impl App {
         let hue = self.bar.hue;
         self.side_notch.now_ms = artifacts::now_ms();
         let side = &self.side_notch;
-        self.renderer
-            .frame(&mut self.side.cache, b, scale, |c| side.draw(c, skin, hue))?;
+        if !moving && side.tab_overlay_ready() {
+            let (tones, more) = side.tab_tones();
+            let key = OverlayKey {
+                base: BaseKey {
+                    bounds: b,
+                    scale: scale.to_bits(),
+                    skin,
+                    backdrop: self.backdrops[NOTCH],
+                    glass: self.palettes[NOTCH].glass && !self.glass_failed,
+                    right: side.right,
+                    count: side.items.len().min(LIGHTS),
+                    corners: render::corners(),
+                },
+                hue,
+                breath: side.breath().to_bits(),
+                tones,
+                more,
+            };
+            if self.side.shown
+                && self.side_overlay == Some(key)
+                && self.side.cache.as_ref().is_some_and(Cache::has_overlay)
+            {
+                return Ok(());
+            }
+            if self.side.shown && self.side_overlay.is_some_and(|prev| prev.base == key.base) {
+                if let Some(dirty) =
+                    self.renderer
+                        .patch_overlay(&mut self.side.cache, b, scale, |c| {
+                            side.draw_tab_overlay(c, skin, hue)
+                        })?
+                {
+                    self.side
+                        .cache
+                        .as_ref()
+                        .unwrap()
+                        .submit_dirty(hwnd, b, 255, Some(dirty))?;
+                    self.side_overlay = Some(key);
+                    return Ok(());
+                }
+            }
+            self.renderer.frame_with_overlay(
+                &mut self.side.cache,
+                b,
+                scale,
+                side.tab_patch(),
+                |c| side.draw_tab_base(c, skin),
+                |c| side.draw_tab_overlay(c, skin, hue),
+            )?;
+            self.side_overlay = Some(key);
+        } else {
+            self.side_overlay = None;
+            self.renderer
+                .frame(&mut self.side.cache, b, scale, |c| side.draw(c, skin, hue))?;
+        }
         let (x, y, w, h, _) = side.shape();
         native::update_hit(hwnd, b, scale, native::Region::Side { x, y, w, h });
         self.side.cache.as_ref().unwrap().submit(hwnd, b, 255)?;
@@ -839,5 +952,77 @@ mod tests {
             (remaining(59_001), remaining(3_600_000)),
             ("1:00".into(), "1:00:00".into())
         );
+    }
+
+    #[test]
+    fn tab_overlay_patch_is_pixel_identical() {
+        for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+            let (r, bounds) =
+                headless((W * scale).round() as i32, (H * scale).round() as i32).unwrap();
+            for material in [
+                Material::PitchObsidian,
+                Material::DarkLiquidGlass,
+                Material::LightLiquidGlass,
+            ] {
+                let skin = Palette::of(
+                    Look {
+                        material,
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .reading_surface();
+                for right in [false, true] {
+                    for count in [1usize, 3, 6] {
+                        let mut side = working(count);
+                        side.right = right;
+                        if count >= 3 {
+                            side.items[1].tone = Tone::Waiting;
+                            side.items[2].tone = Tone::Done;
+                        }
+                        assert!(side.tab_overlay_ready());
+                        let mut full_cache = None;
+                        let mut patch_cache = None;
+                        r.frame(&mut full_cache, bounds, scale, |c| {
+                            side.draw(c, skin, VIOLET)
+                        })
+                        .unwrap();
+                        r.frame_with_overlay(
+                            &mut patch_cache,
+                            bounds,
+                            scale,
+                            side.tab_patch(),
+                            |c| side.draw_tab_base(c, skin),
+                            |c| side.draw_tab_overlay(c, skin, VIOLET),
+                        )
+                        .unwrap();
+                        assert_eq!(
+                            patch_cache.as_ref().unwrap().pixels(),
+                            full_cache.as_ref().unwrap().pixels(),
+                            "initial mismatch scale={scale} material={material:?} right={right} count={count}"
+                        );
+
+                        for _ in 0..10 {
+                            side.breathe(1. / 30., false);
+                            r.frame(&mut full_cache, bounds, scale, |c| {
+                                side.draw(c, skin, VIOLET)
+                            })
+                            .unwrap();
+                            let dirty = r
+                                .patch_overlay(&mut patch_cache, bounds, scale, |c| {
+                                    side.draw_tab_overlay(c, skin, VIOLET)
+                                })
+                                .unwrap();
+                            assert!(dirty.is_some());
+                            assert_eq!(
+                                patch_cache.as_ref().unwrap().pixels(),
+                                full_cache.as_ref().unwrap().pixels(),
+                                "patch mismatch scale={scale} material={material:?} right={right} count={count}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
