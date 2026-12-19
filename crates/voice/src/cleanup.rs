@@ -349,6 +349,17 @@ fn remove_phrase_hedges(s: &str) -> String {
     s.to_owned()
 }
 
+/// True when `words[i]` sits inside a 1..=8-word stretch that is immediately
+/// repeated (a spoken stutter/restart where the first copy was taken back).
+fn repeated_at(words: &[String], i: usize) -> bool {
+    (1..=8usize).any(|len| {
+        (i.saturating_sub(len - 1)..=i).any(|start| {
+            start + 2 * len <= words.len()
+                && words[start..start + len] == words[start + len..start + 2 * len]
+        })
+    })
+}
+
 pub fn preserves_intent(input: &str, output: &str) -> bool {
     let words = |s: &str| {
         s.split_whitespace()
@@ -392,14 +403,7 @@ pub fn preserves_intent(input: &str, output: &str) -> bool {
     // A stretch said twice in a row says "not" twice and means it once:
     // the first of the two was taken back. A word at `i` is taken back
     // where some run of words that holds it is at once said again.
-    let taken_back = |i: usize| {
-        (1..=8usize).any(|len| {
-            (i.saturating_sub(len - 1)..=i).any(|start| {
-                start + 2 * len <= src.len()
-                    && src[start..start + len] == src[start + len..start + 2 * len]
-            })
-        })
-    };
+    let taken_back = |i: usize| repeated_at(&src, i);
     // Each word that turns or limits a meaning stays as often as it was
     // meant, never more often than it was said, and none arrives that was
     // not there. "Don't merge and don't delete" keeps both.
@@ -542,20 +546,19 @@ pub fn numbers_kept(original: &str, cleaned: &str) -> bool {
         .flat_map(|(i, w)| digits(w).into_iter().map(move |n| (i, n)))
         .collect();
     let now = digits(cleaned);
-    // In order: the cleaned numbers are the said ones with some left out.
-    let mut said = was.iter().map(|(_, n)| *n);
-    if !now.iter().all(|n| said.any(|w| w == *n)) {
-        return false;
-    }
-    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
-    // Taken back: a word that corrects follows this occurrence within two
-    // words ("3 pm, no"), and the number said in its place follows that
+    let clean: Vec<String> = words
+        .iter()
+        .map(|w| strip_edge_punct(w).to_lowercase())
+        .collect();
+    // Taken back: either the stretch holding this number is immediately
+    // repeated ("it costs 45, it costs 45"), or a word that corrects follows
+    // this occurrence within two words ("3 pm, no") with a replacement number
     // within three.
-    was.iter().all(|(i, n)| {
-        now.contains(n)
-            || (*i + 1..lower.len().min(*i + 3)).any(|at| {
+    let taken_back = |i: usize| {
+        repeated_at(&clean, i)
+            || (i + 1..clean.len().min(i + 3)).any(|at| {
                 matches!(
-                    strip_edge_punct(&lower[at]),
+                    clean[at].as_str(),
                     "no" | "sorry"
                         | "actually"
                         | "rather"
@@ -563,12 +566,26 @@ pub fn numbers_kept(original: &str, cleaned: &str) -> bool {
                         | "scratch"
                         | "correction"
                         | "mean"
-                ) && lower[at + 1..]
+                ) && words[at + 1..]
                     .iter()
                     .take(3)
                     .any(|next| !digits(next).is_empty())
             })
-    })
+    };
+    // Exact order-preserving alignment: every number in `now` matches one
+    // distinct occurrence in `was` in order, and every unmatched occurrence
+    // in `was` must have been explicitly taken back at its own position.
+    let mut dp = vec![false; now.len() + 1];
+    dp[0] = true;
+    for &(word_idx, num) in &was {
+        let skippable = taken_back(word_idx);
+        for j in (0..=now.len()).rev() {
+            let skip = skippable && dp[j];
+            let matched = j > 0 && now[j - 1] == num && dp[j - 1];
+            dp[j] = skip || matched;
+        }
+    }
+    dp[now.len()]
 }
 
 /// A Default dictation as the local rules lay it out, before the model
@@ -1389,6 +1406,13 @@ mod tests {
             "at 3, no, 4, bring 3 chairs",
             "At 4, bring 3 chairs."
         ));
+        // Repeated numbers must keep every un-corrected occurrence, while a
+        // taken-back duplicate ("at 3, no, 3") still aligns cleanly.
+        assert!(!numbers_kept(
+            "bring 3 chairs and 3 tables",
+            "Bring 3 chairs and tables."
+        ));
+        assert!(numbers_kept("at 3, no, 3", "At 3."));
         assert!(!numbers_kept("May 12 then June 3", "June 3, then May 12."));
     }
 
