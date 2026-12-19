@@ -6,6 +6,9 @@
   import Segmented from './Segmented.svelte'
   import Coast from './Coast.svelte'
   import Icon from './Icon.svelte'
+  import Sheet from './Sheet.svelte'
+  import SignalLight from './SignalLight.svelte'
+  import Optic from './Optic.svelte'
   import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
@@ -48,7 +51,11 @@
   const voiceDetail = $derived(surface === 'notch' && ['Listening','Thinking','Speaking','Searching Web'].includes(mood))
   const gallery=$derived(overview && surface==='all')
   // Beside the settings the screen takes the shape of a display, within what the column allows.
-  const height = $derived(closed ? 0 : side ? Math.round(Math.min(340, Math.max(250, width * .6))) : small ? voiceDetail ? 154 : 116 : gallery?180:216)
+  // Reserve the space before hover. Moving the Dock under the pointer
+  // when a detail opens would immediately dismiss it.
+  const instruments = $derived(surface==='dock' && (prefs.show_weather || prefs.show_clock))
+  const height = $derived(closed ? 0 : side ? Math.round(Math.min(340, Math.max(250, width * .6))) : small ? voiceDetail ? 154 : instruments ? 158 : 116 : gallery?180:216)
+  const edgeScale = $derived((small ? .72 : .9) * notchScale[prefs.side_notch_scale])
   // How large each surface is drawn, by what the switch has brought forward.
   const scale = $derived.by(() => {
     const fit = (k: number, w: number) => Math.min(k, (width - 24) / w)
@@ -91,6 +98,23 @@
         onchange={onvoice} fallback={prefs.local_stt_engine === 'Whisper' && !whisperAvailable(snapshot.voice, prefs.local_whisper_model)}
         look={skin.notch} hover={scene === 'Hover'} {calm} quick={placed('notch')} hub={prefs.hub_items.map(item => ({item, label: hubName(item, snapshot)}))}/>
     </div>
+    {#if prefs.side_notch && surface==='notch' && !onvoice && !agentPage && !connectorPage && !closed}
+      {@const right = prefs.side_notch_edge==='Right'}
+      {@const moving = !calm && prefs.icon_micro_animations}
+      <!-- Two sample sessions. Twelve units of the plate sit past the edge, as in side.rs. -->
+      <div class="edge-tab" class:right class:calm aria-hidden="true" style="{skin.notch.style};top:{(height - 55 * edgeScale) * prefs.side_notch_place}px;transform:scale({edgeScale})">
+        <Sheet d="M12 0H26Q38 0 38 12V43Q38 55 26 55H12Q0 55 0 43V12Q0 0 12 0Z" w={38} h={55} look={skin.notch}/>
+        <div class="marks">
+          {#if prefs.signal_mode==='Classic'}
+            <Optic name="AgentWaiting" size={16} active={moving && prefs.agent_attention_style!=='Quiet'}/>
+            <Optic name="AgentWorking" size={16} active={moving}/>
+          {:else}
+            <SignalLight state="Attention" size={16} active={moving && prefs.agent_attention_style!=='Quiet'} preview/>
+            <SignalLight state="Coding" size={16} active={moving} preview/>
+          {/if}
+        </div>
+      </div>
+    {/if}
     <div class="slot mid" class:away={!scale.search} style:--k={scale.search || .5} style:--w="{SW}px" style:--h="{SH}px">
       <SearchPreview {prefs} look={skin.search} {pins} {icons} {scene} quick={placed('search')} pane={surface === 'search' && (prefs.preview_pane || scene === 'Searching' || scene === 'Files')}/>
     </div>
@@ -169,6 +193,11 @@
      away slides off its edge, so a glass never fades over nothing. */
   .slot {position:absolute;left:50%;width:var(--w);margin-left:calc(var(--w) / -2);display:grid;justify-items:center;
     transition:transform var(--tempo) var(--ease-out),visibility 0s}
+  .edge-tab {position:absolute;left:-12px;width:38px;height:55px;transform-origin:12px 0;pointer-events:none}
+  .edge-tab:not(.calm) {transition:transform var(--tempo) var(--ease-out),top var(--tempo) var(--ease-out)}
+  .edge-tab.right {left:auto;right:-12px;transform-origin:26px 0}
+  .marks {position:absolute;top:9px;right:5px;display:grid;grid-auto-rows:16px;gap:5px}
+  .right .marks {right:auto;left:5px}
   .slot.away {visibility:hidden;transition:transform var(--tempo) var(--ease-out),visibility 0s var(--tempo)}
   .top {top:0;transform-origin:50% 0;transform:scale(var(--k))}
   .top.away {transform:translateY(-110%) scale(var(--k))}

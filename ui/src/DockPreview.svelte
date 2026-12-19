@@ -96,7 +96,7 @@
   const span = $derived(Math.min(4, Math.max(0, prefs.hover_reach)) + 1)
   const bounce = $derived(calm ? 0 : HOPS[prefs.launch_bounce] ?? 1)
 
-  const conditions = {ClearDay:'Clear',ClearNight:'Clear',PartlyCloudy:'Mixed',Cloudy:'Cloudy',Rain:'Rain',Storm:'Storm',Snow:'Snow',Fog:'Fog'}
+  const conditions = {ClearDay:'Clear',ClearNight:'Clear',PartlyCloudy:'Mixed',PartlyCloudyNight:'Mixed',Cloudy:'Cloudy',Rain:'Rain',Storm:'Storm',Snow:'Snow',Fog:'Fog'}
   const date = $derived.by(()=>{ void time; const d=new Date();return d.toLocaleDateString('en-US',{weekday:'short'})+' '+d.getDate() })
   // Widths the weather and the clock take from the row, as dock::Dock::cells has them. Integrated
   // sits on the panel, Separate adds a well's margins, Compact is one line scaled to the icons, and
@@ -131,7 +131,8 @@
     const m = time.match(/(\d+):(\d+)/)
     return !m || +m[1] > 23 || +m[2] > 59 ? null : { hour: +m[1] % 12 * 30 + +m[2] * .5, minute: +m[2] * 6 }
   })
-  const phrases = {ClearDay:'Clear',ClearNight:'Clear',PartlyCloudy:'Partly cloudy',Cloudy:'Cloudy',Rain:'Rain',Storm:'Thunderstorm',Snow:'Snow',Fog:'Fog'}
+  const phrases = {...conditions, PartlyCloudy:'Partly cloudy',PartlyCloudyNight:'Partly cloudy',Storm:'Thunderstorm'}
+  const light = {ClearDay:'#ffad37', PartlyCloudy:'#ffad37', ClearNight:'#9691ff', PartlyCloudyNight:'#9691ff', Storm:'#9691ff', Rain:'#49b4ff', Cloudy:'#9dcbea', Snow:'#9dcbea', Fog:'#9dcbea'}
   const week=$derived.by(()=>{
     void time
     const today=new Date(), first=prefs.measurement_system==='Metric'?1:0
@@ -440,7 +441,7 @@
               {@const text = Math.max(shown.length * 7.8 * k, split ? conditions[weather.sky].length * 5.6 : 0)}
               {@const from = layout.start + cell[0] + (dial ? DIAL_PAD : Math.max(4, (cell[1] - sky - gap - text) / 2))}
               {#if dial && !quiet}<circle class="halo" class:hot={over === 0} cx={from + sky / 2} cy={mid + .5} r={sky * .74} fill="url(#dp-halo)" style:--glow={Math.min(.34 * tint, .6)}/>{/if}
-              <g transform="translate({from} {mid + .5 - sky / 2})"><Optic name={weather.sky} size={sky} active={activeSky}/></g>
+              <g transform="translate({from} {mid + .5 - sky / 2})"><Optic name={weather.sky} size={sky} active={activeSky} {dither} paper={look.light}/></g>
               <text class="clock start" style:font-size="{13 * k}px" x={from + sky + gap} y={line}>{shown}</text>
               {#if split}<text class="clock detail start" class:lifted={over === 0} x={from + sky + gap} y={mid + 13}>{conditions[weather.sky]}</text>{/if}
             {:else}<text class="clock" style:font-size="{13 * k}px" x={layout.start + cell[0] + cell[1] / 2} y={mid + 5 * k}>—°</text>{/if}
@@ -553,8 +554,8 @@
     <!-- The short stage fits this week of the calendar. The desktop has the full month. -->
     {#if detail >= 0 && detail===instrumentIndex && plates[detail]}
       {@const [x, span] = plates[detail]!}
-      {@const w = 216}
-      {@const height=detail===1?86:90}
+      {@const w = detail===1 ? 216 : 272}
+      {@const height=detail===1?86:96}
       <div class="tip detail" style="{tip.style};width:{w}px;height:{height}px;transform:translate({Math.min(Math.max(layout.start + x + span / 2, w / 2 + 8), W - w / 2 - 8) - w / 2}px,{layout.top-height-10}px)">
         <Sheet d={round(0,0,w,height,13)} {w} h={height} look={tip}/>
         {#if detail===1}
@@ -565,9 +566,14 @@
             {/each}
           </div>
         {:else if weather}
-          <div class="sky-head"><Optic name={weather.sky} size={30}/><div><b>{weather.city}</b><span>{phrases[weather.sky]}</span></div><strong>{temperature(weather.c,prefs.temperature_unit)}</strong></div>
+          {#if !quiet && !tip.contrast}<div class="weather-light" style:--sky={light[weather.sky]}></div>{/if}
+          <div class="sky-head">
+            <strong>{temperature(weather.c,prefs.temperature_unit)}</strong>
+            <div><b>{weather.city}</b><span>{phrases[weather.sky]}</span></div>
+            <Optic name={weather.sky} size={36} active={activeSky} {dither} paper={tip.light}/>
+          </div>
           <div class="conditions">
-            {#each weather.metrics?.slice(0,3)??[] as [label,value]}<div><span>{label}</span><b>{value}</b></div>{/each}
+            {#each weather.metrics?.slice(0,4)??[] as [label,value]}<div><span>{label}</span><b>{value}</b></div>{/each}
           </div>
         {:else}<b>Weather</b><span>No reading yet</span>{/if}
       </div>
@@ -661,18 +667,20 @@
   .detail b {font-size:12px}
   .tip.detail {padding:8px 12px;font-variant-numeric:tabular-nums}
   .week,.day-head,.sky-head,.conditions{position:relative;width:100%;display:flex;align-items:center;justify-content:space-between}
-  .day-head,.sky-head{border-bottom:1px solid rgb(var(--ink-rgb) / .12);padding-bottom:6px}
-  .sky-head{gap:8px}
+  .day-head{border-bottom:1px solid rgb(var(--ink-rgb) / .12);padding-bottom:6px}
+  .weather-light{position:absolute;inset:0;border-radius:13px;background:radial-gradient(ellipse 48% 100% at 88% 12%,var(--sky),transparent);opacity:.28}
+  .sky-head{gap:10px}
   .sky-head>div{flex:1;min-width:0}
-  .sky-head strong{font-size:18px;font-weight:550}
+  .sky-head strong{font-size:23px;font-weight:550}
   .sky-head b,.sky-head span,.conditions b{display:block;text-overflow:ellipsis;overflow:hidden}
-  .week,.conditions{padding-top:5px}
+  .week{padding-top:5px}
   .week>div{text-align:center;flex:1}
   .week b{display:grid;place-items:center;width:20px;height:20px;margin:2px auto 0;font-size:11px;border-radius:50%}
   .week .today{background:#ff776b;color:#171314}
   .week .today.paper{background:#b22c20;color:white}
-  .conditions>div+div{border-left:1px solid rgb(var(--ink-rgb) / .1);padding-left:10px}
-  .conditions b{font-size:11px}
+  .conditions{padding-top:9px;gap:8px}
+  .conditions>div{min-width:0}
+  .conditions b{font-size:11.5px;margin-top:1px}
   .detail span {position:relative;font:500 10.5px var(--face-ui);opacity:.74;white-space:nowrap}
   @keyframes dp-detail {from {opacity:0}}
   .peek {grid-template:22px 1fr / minmax(0,1fr) 16px;padding:2px 6px 6px;place-items:center start}

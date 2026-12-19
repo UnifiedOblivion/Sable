@@ -240,14 +240,17 @@ pub fn run(dir: &Path) -> AnyResult<()> {
                 let p = palette(light);
                 c.panel(28., 0., w - 56., 122., 14., p);
                 for (j, sky) in WeatherSky::ALL.iter().enumerate() {
-                    let step = (w - 72.) / 8.;
+                    let step = (w - 72.) / WeatherSky::ALL.len() as f32;
                     let x = 36. + j as f32 * step;
-                    c.weather(*sky, x + step * 0.5 - 29., 16., 58., 0., 0.);
+                    c.inked(light, || {
+                        c.weather(*sky, x + step * 0.5 - 29., 16., 58., 0., 0.)
+                    });
                     c.text_center(
                         [
                             "Clear day",
                             "Clear night",
                             "Partly cloudy",
+                            "Cloudy night",
                             "Cloudy",
                             "Rain",
                             "Storm",
@@ -306,6 +309,22 @@ pub fn run(dir: &Path) -> AnyResult<()> {
 }
 
 fn settings(dir: &Path, state: serde_json::Value, assets: serde_json::Value) -> AnyResult<()> {
+    for (tab, section, name) in [
+        (2, "side_notch_scale", "notch"),
+        (1, "dock_widget_delay_ms", "dock"),
+    ] {
+        capture_settings(
+            dir,
+            state.clone(),
+            assets.clone(),
+            "--instrument-review",
+            json!({"tab":tab, "section":section, "capture":true}),
+        )?;
+        fs::copy(
+            dir.join(format!("phase15_settings_{name}.png")),
+            dir.join(format!("settings-{section}-2x.png")),
+        )?;
+    }
     capture_settings(
         dir,
         state,

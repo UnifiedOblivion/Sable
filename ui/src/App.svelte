@@ -146,6 +146,7 @@
     [2, 'notch_visibility', 'Show Top Notch', 'disable hide hover edge reveal activity only'],
     [2, 'side_notch', 'Show the Side Notch', 'side widget sidebar edge tab agents timers lights status tasks left right'],
     [2, 'side_notch_show', 'Show the Side Notch always or while something runs', 'side widget visible hide idle active'],
+    [2, 'side_notch_scale', 'Side Notch scale', 'side dock widget sidebar size width height edge tab icons panel small compact balanced expansive large wide'],
     [2, 'side_notch_edge', 'Side Notch screen edge', 'side widget left right position'],
     [2, 'side_notch_timers', 'Timers in the Side Notch', 'side widget countdown'],
     [2, 'notch_width', 'Resting width', 'notch size wider thinner'],
@@ -485,6 +486,9 @@
   }
   function navigate(i: number, history=false, destination='Models') {
     if ((i === page && (i!==4 || chapter===destination)) || !pages[i]) return
+    // Finish editing while the outgoing page and its input context still exist.
+    const active = document.activeElement
+    if (active instanceof HTMLElement && main?.contains(active) && active.matches('input,textarea,[contenteditable]')) active.blur()
     if(!history){
       previousPages=[...previousPages.slice(-29),{page,chapter,scroll:main?.scrollTop??0}]
       nextPages=[]
@@ -632,6 +636,7 @@
     flash = setTimeout(() => found = '', 1900)
   }
   function filterKey(e: KeyboardEvent) {
+    if (e.isComposing || e.keyCode === 229) return
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       if (finds.length) pick = (pick + (e.key === 'ArrowDown' ? 1 : finds.length - 1)) % finds.length
@@ -661,6 +666,7 @@
     rail?.querySelectorAll<HTMLButtonElement>('button')[to]?.focus()
   }
   function keys(e: KeyboardEvent) {
+    if (e.isComposing || e.keyCode === 229) return
     if (capture && !capture.done && !capture.cancelled) return
     const typing = e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && e.target.type !== 'range')
     if(e.defaultPrevented)return
@@ -672,6 +678,7 @@
     }else if(e.altKey&&!typing&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){
       e.preventDefault();revisit(e.key==='ArrowRight')
     }else if (e.key === 'Escape') {
+      e.preventDefault()
       if (query) { query = ''; field?.blur() } else if (typing) (e.target as HTMLElement).blur(); else send('window_close')
     } else if ((e.ctrlKey && e.key.toLowerCase() === 'f') || (e.key === '/' && !typing)) {
       e.preventDefault()
@@ -870,6 +877,34 @@
           prefs.dock_tracking_ms=before
         }
         if (data.section?.startsWith('notch_') && data.tab===2) {surface='notch';scene='Rest'}
+        if (data.section==='side_notch_scale' && data.tab===2 && field) {
+          // Offline Settings proof. A composing keystroke belongs to the
+          // text service, and changing pages must blur the old editor first.
+          navigate(1)
+          await tick()
+          const editor=main?.querySelector<HTMLInputElement>('#city')
+          if (!editor) throw new Error('Missing location editor')
+          editor.focus()
+          // An inactive proof window updates activeElement without sending
+          // a native blur event. Check it before Svelte unmounts the page.
+          if (document.activeElement!==editor) throw new Error('Location editor did not take focus')
+          editor.dispatchEvent(new KeyboardEvent('keydown',{key:'3',ctrlKey:true,isComposing:true,bubbles:true}))
+          await tick()
+          if (!editor.isConnected) throw new Error('Shortcut interrupted composition')
+          editor.dispatchEvent(new KeyboardEvent('keydown',{key:'3',ctrlKey:true,bubbles:true}))
+          if (document.activeElement===editor || !editor.isConnected) throw new Error('Editor still focused at page change')
+          await tick()
+          if (editor.isConnected) throw new Error('Shortcut did not change the page')
+          field.focus()
+          field.value='side notch scale'
+          field.dispatchEvent(new Event('input',{bubbles:true}))
+          await tick()
+          if (finds[0]?.[1]!=='side_notch_scale') throw new Error('Side Notch scale not searchable')
+          field.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',isComposing:true,bubbles:true}))
+          if (!query) throw new Error('Escape interrupted composition')
+          field.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))
+          if (query) throw new Error('Escape did not clear Settings search')
+        }
         if (data.section==='timer') notebook?.selectTimer()
         if (data.section==='dock_widget_hover') {surface='dock';scene='Clock'}
         if (data.section==='dock_widget_delay_ms') {surface='dock';scene='Weather'}
@@ -945,7 +980,7 @@
           if (!document.querySelector('#find-1[aria-selected=true]')) throw new Error('Settings search did not advance')
         }
         const controls = data.section === 'focus_tone' ? ['focus_tone', 'focus_edges', 'focus_icons']
-          : ['corner_style', 'settings_icons', 'glass','dock_widget_style'].includes(data.section ?? '') ? [data.section] : []
+          : ['corner_style', 'settings_icons', 'glass','dock_widget_style','side_notch_scale'].includes(data.section ?? '') ? [data.section] : []
         for (const control of controls) {
           const row = document.getElementById('s-' + control)
           const selected = () => row?.querySelector<HTMLButtonElement>('[role=radio][aria-checked=true]')
@@ -1641,6 +1676,7 @@
           {@render toggle('Show the Side Notch','side_notch','A slim tab at the edge of the main display with a light for each agent and timer at work. Point at it for the list, click a row to go to that agent or stop that timer, and drag the tab to move it along the edge.')}
           {@render segmented('side_notch_show','Show it',[['Always','Always'],['Active','While something runs']],'While something runs keeps the edge clear until an agent or a timer starts.')}
           {@render segmented('side_notch_edge','Screen edge',[['Left','Left'],['Right','Right']])}
+          {@render segmented('side_notch_scale', 'Side Notch scale', scales, prefs.side_notch_scale + '. Sizes the tab, status marks and open panel together.')}
           {@render toggle('Timers','side_notch_timers','Give each running countdown a light and a row.',!prefs.side_notch)}
           <div class="row" class:off={!prefs.side_notch} inert={!prefs.side_notch}><div>Position<small>{prefs.side_notch_place===.5?'Centred on the edge.':'Moved along the edge.'}</small></div>
             <button class="add" disabled={prefs.side_notch_place===.5} onclick={()=>change({side_notch_place:.5})}>Centre</button>

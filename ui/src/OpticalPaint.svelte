@@ -16,11 +16,14 @@
     <radialGradient id="cut-heat_cut" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#ffd579" stop-opacity="1"/><stop offset="0.5" stop-color="#ffb03d" stop-opacity="0.5882352941176471"/><stop offset="1" stop-color="#ff9300" stop-opacity="0"/></radialGradient>
     <radialGradient id="cut-bloom_cut" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#edfff8" stop-opacity="1"/><stop offset="0.5" stop-color="#52ffbf" stop-opacity="0.6196078431372549"/><stop offset="1" stop-color="#08e19c" stop-opacity="0"/></radialGradient>
     <g id="agent-frame"><rect x="1.4" y="1.4" width="97.2" height="97.2" rx="25.5" fill="url(#cut-graphite)" stroke="url(#cut-rim)" stroke-width="2.3"/><rect x="4" y="4" width="92" height="92" rx="23.2" fill="#090910" stroke="url(#cut-bezel)" stroke-width="2.7"/><rect x="6" y="6" width="88" height="88" rx="21.2" fill="url(#cut-tile)" stroke="url(#cut-metal)" stroke-width="1.3"/><path d="M8 29Q9 7 29 7H72Q85 7 90 19Q63 9 36 16Q14 22 8 36Z" fill-rule="evenodd" fill="url(#cut-shine)" opacity="0.28"/><path d="M11 13Q16 3 32 3H69Q87 3 93 17" fill-rule="evenodd" fill="none" stroke="url(#cut-shine)" stroke-width="2"/><path d="M13 88Q19 96 35 96H69Q85 96 91 86" fill-rule="evenodd" fill="none" stroke="url(#cut-wing)" stroke-width="1.3" opacity="0.65"/></g>
-    <radialGradient id="cut-solar" cx=".32" cy=".19" r=".87">
-      <stop stop-color="#fffee4"/><stop offset=".29" stop-color="#ffe390"/><stop offset=".65" stop-color="#ffae3e"/><stop offset="1" stop-color="#c65722"/>
+    <linearGradient id="cut-sunlit" x2=".35" y2="1">
+      <stop stop-color="#fff7b4"/><stop offset=".53" stop-color="#ffc150"/><stop offset="1" stop-color="#f88821"/>
+    </linearGradient>
+    <radialGradient id="cut-solar" cx=".38" cy=".24" r=".79">
+      <stop stop-color="#fffee0"/><stop offset=".32" stop-color="#ffdf72"/><stop offset=".62" stop-color="#ffa327"/><stop offset=".88" stop-color="#e75a12"/><stop offset="1" stop-color="#ffb74e"/>
     </radialGradient>
     <linearGradient id="cut-vapor" x2=".12" y2="1">
-      <stop stop-color="#fbfdff"/><stop offset=".31" stop-color="#cde9ff"/><stop offset=".62" stop-color="#8c9dcc"/><stop offset=".89" stop-color="#535584"/><stop offset="1" stop-color="#978ad2"/>
+      <stop stop-color="#ffffff"/><stop offset=".3" stop-color="#e2f7ff"/><stop offset=".58" stop-color="#b5d1f4"/><stop offset=".86" stop-color="#7686bb"/><stop offset="1" stop-color="var(--cut-light)"/>
     </linearGradient>
     <linearGradient id="cut-water" x2=".42" y2="1">
       <stop stop-color="#e4fbff"/><stop offset=".43" stop-color="#82e0ff"/><stop offset="1" stop-color="#4877df"/>

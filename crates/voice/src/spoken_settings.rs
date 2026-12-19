@@ -261,6 +261,10 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         "notch scale" | "notch size" => {
             ("notch_scale", "Small|Compact|Balanced|Expansive|Large|Wide")
         }
+        "side notch scale" | "side notch size" | "side dock size" => (
+            "side_notch_scale",
+            "Small|Compact|Balanced|Expansive|Large|Wide",
+        ),
         "hover open delay" | "hover delay" => (
             "hover_open_delay",
             "Instant|Quick|Natural|Deliberate|Patient",
@@ -406,6 +410,7 @@ fn only_known_settings_are_writable() {
         "set assistant volume to 15",
         "set the dock shape to nook",
         "set notch scale to expansive",
+        "set side notch size to large",
         "set the waveform to aurora",
         "set the icon style to porcelain",
         "set the search layout to classic",

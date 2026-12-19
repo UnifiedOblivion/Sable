@@ -1085,7 +1085,7 @@ impl Month {
 }
 /// A card hung above a Dock instrument. It takes no pointer or focus.
 pub struct Card {
-    pub weather: Option<(WeatherSky, &'static str, String)>,
+    pub weather: Option<crate::weather::Face>,
     calendar: Option<Month>,
     pub title: String,
     pub lines: Vec<Line>,
@@ -1151,42 +1151,6 @@ impl Card {
         });
         card
     }
-    fn draw_weather(&self, c: &Canvas, sky: WeatherSky, condition: &str, date: &str, ink: u32) {
-        use WeatherSky::*;
-        let light = match sky {
-            ClearDay | PartlyCloudy => 0xffbd56,
-            ClearNight | Storm => 0x9e9be4,
-            Rain => 0x5faee6,
-            Snow | Cloudy | Fog => 0xb3d5eb,
-        };
-        let hero = self.lines.first().map_or("—", |line| line.value.as_str());
-        c.radial(
-            0.,
-            0.,
-            WIDTH,
-            self.height(),
-            18.,
-            (31., 21.),
-            (175., 98.),
-            &[(0., light, 0.14), (1., light, 0.)],
-            1.,
-        );
-        c.weather(sky, 15., 17., 46., self.reveal.x, 0.);
-        c.text(&self.title, 70., 28., 123., 15., 1, WHITE);
-        c.text(condition, 70., 50., 124., 12., 1, LIGHT);
-        c.text_right(hero, 187., 35., 100., 26., 1, WHITE);
-        c.fill(18., c.snap(76.), WIDTH - 36., c.px, 0., WHITE, 0.13);
-        c.fill(c.snap(WIDTH / 2.), 89., c.px, 86., 0., WHITE, 0.10);
-        for (i, metric) in self.lines.iter().skip(1).take(4).enumerate() {
-            let x = if i % 2 == 0 { 21. } else { 171. };
-            let y = 95. + (i / 2) as f32 * 50.;
-            c.text(&metric.label, x, y, 112., 11., 1, ink);
-            c.text(&metric.value, x, y + 20., 112., 15., 1, WHITE);
-        }
-        c.fill(18., c.snap(190.), WIDTH - 36., c.px, 0., WHITE, 0.10);
-        c.text("Open-Meteo", 20., 207., 110., 10.5, 1, ink);
-        c.text_right(date, 132., 207., 152., 11., 1, ink);
-    }
     fn row(line: &Line) -> f32 {
         if line.bar.is_some() {
             36.
@@ -1199,7 +1163,7 @@ impl Card {
             return 100. + m.rows() as f32 * 26.;
         }
         if self.weather.is_some() {
-            return 224.;
+            return crate::weather::HEIGHT;
         }
         self.header() + self.lines.iter().map(Self::row).sum::<f32>() + 10.
     }
@@ -1245,8 +1209,8 @@ impl Card {
                     month.draw(c, &self.title, skin.secondary_ink());
                     c.opacity(1.);
                     return;
-                } else if let Some((sky, condition, date)) = &self.weather {
-                    self.draw_weather(c, *sky, condition, date, skin.secondary_ink());
+                } else if let Some(face) = &self.weather {
+                    face.draw(c, self, skin);
                     c.opacity(1.);
                     return;
                 } else {

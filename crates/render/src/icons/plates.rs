@@ -58,9 +58,14 @@ const TILE: Paint = Radial(0.35, 0.04, 0.94, &[(0., 0x343441, 1.), (0.5, 0x1a192
 const JADE: Paint = Linear(0., 1., &[(0., 0xe0fff7, 1.), (0.5, 0x69fbcc, 1.), (1., 0x159675, 1.)]);
 
 #[rustfmt::skip]
-const SOLAR: Paint = Radial(0.32,0.19,0.87,&[(0.,0xfffee4,1.),(0.29,0xffe390,1.),(0.65,0xffae3e,1.),(1.,0xc65722,1.)]);
+const SOLAR: Paint = Radial(0.38,0.24,0.79,&[(0.,0xfffee0,1.),(0.32,0xffdf72,1.),(0.62,0xffa327,1.),(0.88,0xe75a12,1.),(1.,0xffb74e,1.)]);
+const SUNLIT: Paint = Linear(
+    0.35,
+    1.,
+    &[(0., 0xfff7b4, 1.), (0.53, 0xffc150, 1.), (1., 0xf88821, 1.)],
+);
 #[rustfmt::skip]
-const VAPOR: Paint = Linear(0.12,1.,&[(0.,0xfbfdff,1.),(0.31,0xcde9ff,1.),(0.62,0x8c9dcc,1.),(0.89,0x535584,1.),(1.,0x978ad2,1.)]);
+const VAPOR: Paint = Linear(0.14,1.,&[(0.,0xffffff,1.),(0.3,0xe2f7ff,1.),(0.58,0xb5d1f4,1.),(0.86,0x7686bb,1.),(1.,0xd7cdff,1.)]);
 #[rustfmt::skip]
 const WATER: Paint = Linear(0.42,1.,&[(0.,0xe4fbff,1.),(0.43,0x82e0ff,1.),(1.,0x4877df,1.)]);
 
@@ -249,9 +254,9 @@ pub(super) const PLATES: &[Plate] = &[
     Plate(Figure(14., 62., &[Curve(40., 46.6667, 64., 45., 86., 57.), Line(86., 70.), Curve(86., 80.6667, 80.6667, 86., 70., 86.), Line(28., 86.), Curve(18.6667, 86., 14., 81., 14., 71.)], true), GRAPHITE, Clear, 1., 1.), // 180
     Plate(Rect(-3.5, -19., 7., 38., 3.5), ICE, Clear, 1., 1.), // 181
     Plate(Rect(-3.5, -19., 7., 38., 3.5), PEARL, Clear, 1., 1.), // 182
-    // Cut amber sun and eight individual rays.
-    Plate(Figure(50.,2.,&[Line(55.,13.),Line(50.,20.),Line(45.,13.)],true), SOLAR, Solid(0xffe8ad), 1.2, 1.),
-    Plate(Ellipse(50.,50.,24.,24.), SOLAR, Solid(0xffefbe), 3., 1.),
+    // Rounded gold rays, a bright rim and a recessed amber centre.
+    Plate(Rect(46.6,2.5,6.8,16.5,3.4), SUNLIT, Solid(0xffdd7b), 0.85, 1.),
+    Plate(Ellipse(50.,50.,25.5,25.5), SOLAR, SUNLIT, 2.8, 1.),
     Plate(Figure(30.,46.,&[Curve(33.,30.,51.,24.,64.,36.),Curve(47.,33.,44.,47.,30.,46.)],true), SHADE, Clear, 0., 1.),
     Plate(Ellipse(42.,36.,8.,4.), SPOT, Clear, 0., 0.82),
     // A silver crescent, its reflected edge and a cut star.

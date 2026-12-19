@@ -72,6 +72,7 @@
     return ()=>clearInterval(id)
   })
   const sky=$derived(prefs.notch_sky&&weather?weather.sky:undefined)
+  const grain=$derived(prefs.interface_style==='Dither' && !prefs.increase_contrast ? prefs.dither_strength : 0)
   const temp=$derived(prefs.notch_temp&&weather?temperature(weather.c,prefs.temperature_unit):'')
   // The resting line as the shell lays it out: the parts in their order,
   // the icon and the temperature one piece while they stand side by side.
@@ -169,7 +170,7 @@
                 {#if piece.kind==='Date'}<span class="day">{shortDate}</span>
                 {:else if piece.kind==='Clock'}<span>{time.split(' ')[0]}{#if time.includes(' ')}<em>{time.split(' ')[1]}</em>{/if}</span>
                 {:else if piece.kind==='Temp'}<span class="weather">{temp}</span>
-                {:else if sky}<span class="weather" class:turned={piece.kind==='TempSky'}>{#if piece.kind==='TempSky'}{temp}{/if}<Optic name={sky} size={20} active={live && peeking}/>{#if piece.kind==='SkyTemp'}{temp}{/if}</span>
+                {:else if sky}<span class="weather" class:turned={piece.kind==='TempSky'}>{#if piece.kind==='TempSky'}{temp}{/if}<Optic name={sky} size={20} active={live && peeking} dither={grain} paper={look.light}/>{#if piece.kind==='SkyTemp'}{temp}{/if}</span>
                 {/if}
               {/each}
             </span>

@@ -24,13 +24,37 @@ pub struct WeatherReading {
     wind: f32,
     humidity: u8,
     visibility: Option<f32>,
+    observed: Option<SYSTEMTIME>,
+}
+/// The provider returns a civil time in the requested city's time zone.
+/// Validate the fields and obtain the weekday without converting zones.
+fn observation(time: &str) -> Option<SYSTEMTIME> {
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime};
+    let (day, clock) = time.split_once('T')?;
+    let mut date = day.split('-');
+    let mut parts = clock.split(':');
+    let mut local = SYSTEMTIME {
+        wYear: date.next()?.parse().ok()?,
+        wMonth: date.next()?.parse().ok()?,
+        wDay: date.next()?.parse().ok()?,
+        wHour: parts.next()?.parse().ok()?,
+        wMinute: parts.next()?.parse().ok()?,
+        ..Default::default()
+    };
+    let mut stamp = FILETIME::default();
+    unsafe {
+        SystemTimeToFileTime(&local, &mut stamp).ok()?;
+        FileTimeToSystemTime(&stamp, &mut local).ok()?;
+    }
+    Some(local)
 }
 fn sky(code: u64, day: bool) -> WeatherSky {
     use WeatherSky::*;
     match code {
         0 if day => ClearDay,
         0 => ClearNight,
-        1 | 2 => PartlyCloudy,
+        1 | 2 if day => PartlyCloudy,
+        1 | 2 => PartlyCloudyNight,
         45 | 48 => Fog,
         51..=67 | 80..=82 => Rain,
         71..=77 | 85 | 86 => Snow,
@@ -42,7 +66,7 @@ fn condition(sky: WeatherSky) -> &'static str {
     use WeatherSky::*;
     match sky {
         ClearDay | ClearNight => "Clear",
-        PartlyCloudy => "Partly cloudy",
+        PartlyCloudy | PartlyCloudyNight => "Partly cloudy",
         Cloudy => "Cloudy",
         Rain => "Rain",
         Storm => "Thunderstorm",
@@ -82,6 +106,7 @@ impl WeatherReading {
             wind: 10.,
             humidity: 48,
             visibility: Some(16.),
+            observed: None,
         }
     }
     fn parse(city: String, data: &Value) -> Option<Self> {
@@ -109,6 +134,7 @@ impl WeatherReading {
                 current["is_day"].as_u64()? != 0,
             ),
             c: number("temperature_2m")?,
+            observed: current["time"].as_str().and_then(observation),
             feels: number("apparent_temperature")?,
             wind: number("wind_speed_10m")?,
             humidity: current["relative_humidity_2m"].as_u64()?.min(100) as u8,
@@ -121,7 +147,25 @@ pub fn card(reading: Option<&WeatherReading>, p: &Preferences, date: String, at:
     let mut lines = Vec::new();
     if let Some(r) = reading.filter(|_| p.show_weather) {
         let mut card = Card::new(&r.city, r.details(p), (at, menu::CHROME));
-        card.weather = Some((r.sky, condition(r.sky), date));
+        let stamp = r.observed.map_or(date, |t| {
+            let day = format_date(
+                t.wYear,
+                t.wMonth,
+                t.wDay,
+                t.wDayOfWeek,
+                p.measurement_system,
+            );
+            let time = native::clock_text(t.wHour, t.wMinute, p.clock_format);
+            format!("{day}  ·  {time}")
+        });
+        card.weather = Some(Face {
+            sky: r.sky,
+            stamp,
+            accent: p.accent_on(SurfaceId::Popups),
+            dither: p.dither(),
+            texture: p.dither_accent,
+            motion: p.icon_micro_animations,
+        });
         return card;
     } else if p.show_weather {
         lines.push(Line {
@@ -131,6 +175,141 @@ pub fn card(reading: Option<&WeatherReading>, p: &Preferences, date: String, at:
         });
     }
     Card::new(&date, lines, (at, menu::CHROME))
+}
+
+pub const HEIGHT: f32 = 240.;
+
+pub struct Face {
+    sky: WeatherSky,
+    stamp: String,
+    accent: u32,
+    dither: f32,
+    texture: DitherAccent,
+    motion: bool,
+}
+
+impl Face {
+    pub fn draw(&self, c: &Canvas, card: &Card, skin: Palette) {
+        use WeatherSky::*;
+        let light = match self.sky {
+            ClearDay | PartlyCloudy => 0xffad37,
+            ClearNight | PartlyCloudyNight | Storm => 0x9691ff,
+            Rain => 0x49b4ff,
+            Snow | Cloudy | Fog => 0x9dcbea,
+        };
+        let quiet = skin.contrast || skin.focus;
+        let dither = if quiet { 0. } else { self.dither };
+        let ink = skin.secondary_ink();
+        let tint = if skin.contrast { WHITE } else { self.accent };
+        let t = if self.motion {
+            card.reveal.x.clamp(0., 1.)
+        } else {
+            0.
+        };
+        // The glow and the sun rise together during the existing card fade.
+        // The finished card has no animation clock of its own.
+        if !quiet {
+            c.radial(
+                0.,
+                0.,
+                menu::WIDTH,
+                HEIGHT,
+                18.,
+                (237., 26.),
+                (197., 127.),
+                &[(0., light, 0.28), (0.54, light, 0.1), (1., light, 0.)],
+                1.,
+            );
+            match self.texture {
+                DitherAccent::Fade => c.dither_fade(135., 87., 156., 19., tint, dither * 0.75),
+                DitherAccent::Dots => c.halftone(135., 80., 156., 26., tint, dither),
+                DitherAccent::Off => {}
+            }
+        }
+        let rise = if self.motion { 6. * (1. - t) } else { 0. };
+        c.weather_mark(self.sky, 201., 16. + rise, 74., t, 0., dither);
+        let temp = card.lines.first().map_or("—", |line| line.value.as_str());
+        c.text(&card.title, 19., 21., 171., 14., 1, WHITE);
+        c.text(temp, 17., 55., 176., 36., 1, WHITE);
+        c.text(condition(self.sky), 19., 87., 166., 13., 1, ink);
+        for (i, metric) in card.lines.iter().skip(1).take(4).enumerate() {
+            let x = if i % 2 == 0 { 19. } else { 163. };
+            let y = 124. + (i / 2) as f32 * 48.;
+            c.local(x, y + 1., 1., || metric_mark(c, i, tint));
+            c.text(&metric.label, x + 28., y, 96., 11.5, 1, ink);
+            c.text(&metric.value, x + 28., y + 19., 96., 15., 1, WHITE);
+        }
+        c.text(&self.stamp, 19., HEIGHT - 19., 183., 11., 1, ink);
+        c.text_right("Open-Meteo", 204., HEIGHT - 19., 81., 10.5, 1, ink);
+    }
+}
+
+/// A thermometer, two currents, a droplet and an eye. The order matches
+/// WeatherReading::details after the headline temperature.
+fn metric_mark(c: &Canvas, i: usize, n: u32) {
+    use render::Path::{Curve, Line};
+    let stroke = |x, y, path: &[render::Path]| c.stroke(x, y, path, n, 1., 1.55);
+    match i {
+        0 => {
+            stroke(
+                6.,
+                11.,
+                &[
+                    Line(6., 4.),
+                    Curve(6., 0., 12., 0., 12., 4.),
+                    Line(12., 11.),
+                    Curve(17., 16., 11., 22., 6.5, 18.5),
+                    Curve(4., 16.5, 4., 13., 6., 11.),
+                ],
+            );
+            c.line(9., 7., 9., 15., 1.5, n, 1.);
+            c.dot(9., 15., 2., n, 1.);
+        }
+        1 => {
+            stroke(
+                1.,
+                8.,
+                &[
+                    Line(14., 8.),
+                    Curve(20., 8., 18., 0., 13.5, 2.5),
+                    Curve(12.5, 3., 12., 4., 12., 5.),
+                ],
+            );
+            stroke(
+                0.,
+                12.,
+                &[
+                    Line(12., 12.),
+                    Curve(18., 12., 16., 20., 11., 18.),
+                    Curve(10., 17.5, 10., 17., 10., 16.),
+                ],
+            );
+            c.line(4., 4., 9., 4., 1.5, n, 1.);
+        }
+        2 => {
+            stroke(
+                9.,
+                1.,
+                &[
+                    Curve(7., 4., 2.5, 9., 2.5, 12.5),
+                    Curve(2.5, 21., 15.5, 21., 15.5, 12.5),
+                    Curve(15.5, 9., 11., 4., 9., 1.),
+                ],
+            );
+            stroke(6., 12., &[Curve(6., 14., 7., 15.5, 9., 15.5)]);
+        }
+        _ => {
+            stroke(
+                0.,
+                10.,
+                &[
+                    Curve(5., 2., 14., 2., 19., 10.),
+                    Curve(14., 18., 5., 18., 0., 10.),
+                ],
+            );
+            c.circle(9.5, 10., 2.7, 2.7, n, 1., 1.5);
+        }
+    }
 }
 
 struct Handle(*mut std::ffi::c_void);
@@ -416,6 +595,85 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn weather_faces_and_instruments() {
+        let (r, _) = headless(16, 16).unwrap();
+        let old = menu::SKIN.get();
+        let image = r
+            .snapshot(1008., 3. * 354., 1., |c| {
+                for (i, sky) in WeatherSky::ALL.iter().copied().enumerate() {
+                    let col = i % 3;
+                    let pale = col == 1;
+                    let p = Preferences {
+                        interface_style: [
+                            InterfaceStyle::Dither,
+                            InterfaceStyle::Sable,
+                            InterfaceStyle::Focus,
+                        ][col],
+                        focus_desktop: true,
+                        ..Default::default()
+                    };
+                    let skin = Palette::for_preferences(
+                        Look {
+                            material: if pale {
+                                Material::LightLiquidGlass
+                            } else {
+                                Material::DarkLiquidGlass
+                            },
+                            ..Default::default()
+                        },
+                        true,
+                        &p,
+                        VIOLET,
+                    );
+                    menu::SKIN.set(skin.lifted());
+                    let mut sample = WeatherReading::sample();
+                    sample.sky = sky;
+                    sample.observed = observation("2026-12-14T20:30");
+                    if i == 4 {
+                        sample.city = "San Fernando del Valle de Catamarca".into();
+                        sample.c = -75.;
+                        sample.visibility = None;
+                    }
+                    let mut face = card(Some(&sample), &p, String::new(), 0);
+                    assert_eq!(face.height(), HEIGHT);
+                    face.x = 16.;
+                    face.y = 16.;
+                    face.reveal = Spring::new(1.);
+                    c.local(col as f32 * 336., (i / 3) as f32 * 354., 1., || {
+                        c.fill(
+                            0.,
+                            0.,
+                            336.,
+                            354.,
+                            0.,
+                            if pale { 0xd0d9ed } else { 0x20232c },
+                            1.,
+                        );
+                        face.draw(c, VIOLET);
+                        c.panel(16., 278., menu::WIDTH, 60., 16., skin);
+                        c.inked(pale, || {
+                            for (j, mark) in WeatherSky::ALL.iter().copied().enumerate() {
+                                c.weather_mark(
+                                    mark,
+                                    26. + 32. * j as f32,
+                                    297.,
+                                    22.,
+                                    0.,
+                                    0.,
+                                    p.dither(),
+                                )
+                            }
+                        });
+                    });
+                }
+            })
+            .unwrap();
+        menu::SKIN.set(old);
+        if let Some(path) = std::env::var_os("SABLE_WEATHER_SHEET") {
+            std::fs::write(path, encode_png(&image).unwrap()).unwrap();
+        }
+    }
+    #[test]
     fn conditions_hours_and_units() {
         use WeatherSky::*;
         for (code, expected) in [
@@ -430,6 +688,7 @@ mod tests {
             assert_eq!(sky(code, true), expected);
         }
         assert_eq!(sky(0, false), ClearNight);
+        assert_eq!(sky(1, false), PartlyCloudyNight);
         let data = serde_json::json!({"current":{"time":"2026-12-14T20:30","temperature_2m":22,"apparent_temperature":23.3,"wind_speed_10m":10,"relative_humidity_2m":48,"weather_code":2,"is_day":0},"hourly":{"time":["2026-12-14T00:00","2026-12-14T20:00"],"visibility":[500,16000]}});
         let r = WeatherReading::parse("New York".into(), &data).unwrap();
         assert_eq!(r.visibility, Some(16.));
@@ -437,10 +696,10 @@ mod tests {
         assert_eq!(encoded("São &"), "S%C3%A3o%20%26");
         let mut p = Preferences::default();
         let us = card(Some(&r), &p, "Mon, Dec 14".into(), 0);
-        assert_eq!(
-            us.weather,
-            Some((PartlyCloudy, "Partly cloudy", "Mon, Dec 14".into()))
-        );
+        let face = us.weather.unwrap();
+        assert_eq!(face.sky, PartlyCloudyNight);
+        assert_eq!(condition(face.sky), "Partly cloudy");
+        assert!(face.stamp.starts_with("Mon, Dec 14"));
         assert_eq!(
             us.lines
                 .iter()
@@ -450,11 +709,10 @@ mod tests {
         );
         p.measurement_system = MeasurementSystem::Metric;
         p.temperature_unit = TemperatureUnit::Celsius;
-        let metric = card(Some(&r), &p, "Mon, 14 Dec".into(), 0);
-        assert_eq!(
-            metric.weather,
-            Some((PartlyCloudy, "Partly cloudy", "Mon, 14 Dec".into()))
-        );
+        p.clock_format = ClockFormat::Hour24;
+        let metric = card(Some(&r), &p, "Tue, 15 Dec".into(), 0);
+        assert_eq!(metric.weather.unwrap().stamp, "Mon, 14 Dec  ·  20:30");
+        assert!(observation("2026-02-30T21:00").is_none());
         assert_eq!(metric.lines[0].value, "22°C");
         assert_eq!(metric.lines[4].value, "16 km");
     }

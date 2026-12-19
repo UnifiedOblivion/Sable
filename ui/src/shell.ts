@@ -60,7 +60,7 @@ export type HotkeyCapture = {
 }
 export const dockTools = ['dictate', 'capture', 'search', 'settings'] as const
 export type DockSuite = Record<typeof dockTools[number], boolean>
-export type WeatherSky = 'ClearDay' | 'ClearNight' | 'PartlyCloudy' | 'Cloudy' | 'Rain' | 'Storm' | 'Snow' | 'Fog'
+export type WeatherSky = 'ClearDay' | 'ClearNight' | 'PartlyCloudy' | 'PartlyCloudyNight' | 'Cloudy' | 'Rain' | 'Storm' | 'Snow' | 'Fog'
 export type Weather = { sky: WeatherSky; c: number; city: string; metrics?: [string,string][] }
 export const harnesses = ['Claude', 'Codex', 'OpenCode', 'Kiro', 'Cursor'] as const
 export const agentHosts = ['T3Code', 'WindowsTerminal', 'Orca', 'DesktopApp'] as const
@@ -175,7 +175,8 @@ export type Prefs = {
   now_playing_side_ears: boolean
   notch_trigger: 'HoverAndClick' | 'ClickOnly'
   hover_open_delay: 'Natural' | 'Instant' | 'Quick' | 'Patient' | 'Deliberate'
-  notch_scale: 'Balanced' | 'Compact' | 'Expansive' | 'Small' | 'Large' | 'Wide'
+  notch_scale: keyof typeof notchScale
+  side_notch_scale: keyof typeof notchScale
   default_expanded_tab: 'Controls' | 'Shelf' | 'Agents' | 'Tray' | 'Hub' | 'RememberLast'
   hub_shortcuts: HubAction[]; hub_prefer_shortcuts: boolean
   /** The Hub's favourites in order, and whether the player sits above them while something plays. */

@@ -2104,13 +2104,14 @@ impl Dock {
                         (0.34 * hot[0] * light.1).min(0.6),
                     )
                 }
-                c.weather(
+                c.weather_mark(
                     *kind,
                     start + from,
                     y + 0.5 - sky / 2.,
                     sky,
                     self.sky_motion.x,
                     self.icon_time,
+                    dither,
                 );
                 let text = start + from + sky + gap;
                 let at = if split { y - 6. } else { y };
@@ -2585,7 +2586,7 @@ fn condition(sky: WeatherSky) -> &'static str {
     use WeatherSky::*;
     match sky {
         ClearDay | ClearNight => "Clear",
-        PartlyCloudy => "Mixed",
+        PartlyCloudy | PartlyCloudyNight => "Mixed",
         Cloudy => "Cloudy",
         Rain => "Rain",
         Storm => "Storm",

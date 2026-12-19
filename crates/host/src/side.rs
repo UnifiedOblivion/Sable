@@ -791,6 +791,30 @@ pub fn items(sessions: &[AgentSession], timers: &[notebook::Entry], now_ms: u64)
     );
     items
 }
+/// Keep a single logical layout for the plate, marks, glass and hit regions.
+/// Apply the requested size before fitting the expanded window to the display.
+fn placement(mut m: Monitor, size: NotchScale, right: bool, place: f32) -> (RECT, f32) {
+    m.scale *= size.factor();
+    let m = App::fitted(m, W, H);
+    let w = (W * m.scale).round() as i32;
+    let h = (H * m.scale).round() as i32;
+    let left = if right {
+        m.screen.right - w
+    } else {
+        m.screen.left
+    };
+    let span = (m.work.bottom - m.work.top - h).max(0) as f32;
+    let top = m.work.top + (span * place).round() as i32;
+    (
+        RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        },
+        m.scale,
+    )
+}
 impl App {
     /// The display the Side Notch hangs on: the main one.
     fn side_screen(&self) -> Option<usize> {
@@ -800,23 +824,12 @@ impl App {
         let Some(s) = self.side_screen() else {
             return;
         };
-        let screen = &self.screens[s];
-        let m = Self::fitted(screen.monitor(), W, H);
-        let (w, h) = ((W * m.scale).round() as i32, (H * m.scale).round() as i32);
-        let left = if self.side_notch.right {
-            screen.rect.right - w
-        } else {
-            screen.rect.left
-        };
-        let span = (screen.work.bottom - screen.work.top - h).max(0) as f32;
-        let top = screen.work.top + (span * self.side_notch.place).round() as i32;
-        self.side.scale = m.scale;
-        self.side.bounds = RECT {
-            left,
-            top,
-            right: left + w,
-            bottom: top + h,
-        }
+        (self.side.bounds, self.side.scale) = placement(
+            self.screens[s].monitor(),
+            self.bar.prefs.side_notch_scale,
+            self.side_notch.right,
+            self.side_notch.place,
+        );
     }
     /// Take the Side Notch's settings, and its place unless it is in hand.
     pub fn style_side(&mut self) {
@@ -1150,6 +1163,42 @@ mod tests {
         side
     }
     #[test]
+    fn side_sizes_fit_both_edges_at_display_dpi() {
+        use NotchScale::*;
+        let screen = RECT {
+            left: -1440,
+            top: -50,
+            right: 0,
+            bottom: 1150,
+        };
+        let mut m = Monitor {
+            screen,
+            work: RECT { top: -10, ..screen },
+            scale: 1.5,
+        };
+        for size in [Small, Compact, Balanced, Expansive, Large, Wide] {
+            for right in [false, true] {
+                for place in [0., 0.5, 1.] {
+                    let (r, k) = placement(m, size, right, place);
+                    assert_eq!(k, m.scale * size.factor());
+                    assert_eq!(r.right - r.left, (W * k).round() as i32);
+                    assert_eq!(r.bottom - r.top, (H * k).round() as i32);
+                    assert!(if right {
+                        r.right == screen.right
+                    } else {
+                        r.left == screen.left
+                    });
+                    let travel = m.work.bottom - m.work.top - (r.bottom - r.top);
+                    assert_eq!(r.top - m.work.top, (travel as f32 * place).round() as i32);
+                }
+            }
+        }
+        m.work.bottom = m.work.top + 420;
+        let (r, k) = placement(m, Wide, true, 1.);
+        assert_eq!((r.top, r.bottom), (m.work.top, m.work.bottom));
+        assert_eq!(k, 420. / H);
+    }
+    #[test]
     fn the_tab_hugs_its_edge_and_the_panel_stands_off_it() {
         let mut n = working(2);
         let (x, y, w, h, _) = n.shape();
@@ -1237,7 +1286,7 @@ mod tests {
 
     #[test]
     fn tab_overlay_patch_is_pixel_identical() {
-        for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        for scale in [0.82_f32, 1.0, 1.25, 1.36, 1.5, 2.0] {
             let (r, bounds) =
                 headless((W * scale).round() as i32, (H * scale).round() as i32).unwrap();
             for material in [

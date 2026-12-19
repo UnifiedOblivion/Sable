@@ -1428,6 +1428,7 @@ thread_local! {
     /// dragged, so the window sizes the page from its own procedure.
     static VIEW: std::cell::RefCell<Option<ICoreWebView2Controller>> =
         const { std::cell::RefCell::new(None) };
+    static MINIMIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// Pixels to one unit of the page's layout, as the bits of an `f32`.
 static SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1471,12 +1472,30 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             };
             return result;
         }
-        WM_SIZE => VIEW.with_borrow(|view| {
-            let mut client = RECT::default();
-            if let (Some(view), Ok(())) = (view, GetClientRect(hwnd, &mut client)) {
-                let _ = view.SetBounds(client);
+        WM_MOVE | WM_MOVING => {
+            if let Some(view) = VIEW.with_borrow(Clone::clone) {
+                let _ = view.NotifyParentWindowPositionChanged();
             }
-        }),
+        }
+        WM_SIZE => {
+            // Keep the last usable input bounds while minimized. Release
+            // the thread-local borrow before a COM call can re-enter.
+            let mut client = RECT::default();
+            if let Some(view) = VIEW.with_borrow(Clone::clone) {
+                if w.0 == SIZE_MINIMIZED as usize {
+                    MINIMIZED.set(true);
+                    let _ = view.SetIsVisible(false);
+                } else if GetClientRect(hwnd, &mut client).is_ok()
+                    && client.right > 0
+                    && client.bottom > 0
+                {
+                    let _ = view.SetBounds(client);
+                    if MINIMIZED.replace(false) {
+                        let _ = view.SetIsVisible(true);
+                    }
+                }
+            }
+        }
         // Remember the size a drag left, not the one maximizing gave.
         WM_EXITSIZEMOVE if sizable && !IsZoomed(hwnd).as_bool() => {
             let scale = f32::from_bits(SCALE.load(Relaxed));
@@ -1573,7 +1592,7 @@ pub fn host() -> AnyResult<()> {
         let rect = if proof.is_some() {
             monitor.scale = 2.;
             let height = match std::env::args().nth(3).as_deref() {
-                Some("--studio-review") => 820.,
+                Some("--studio-review" | "--instrument-review") => 820.,
                 Some("--voice-local-review") => 1776.,
                 Some("--voice-cloud-review") => 1946.,
                 Some("--dock-review") => 1628.,
@@ -1581,7 +1600,19 @@ pub fn host() -> AnyResult<()> {
                 Some("--connectors-review") => 1490.,
                 _ => 920.,
             };
-            monitor.rect(1040., height, 0.5)
+            let mut rect = monitor.rect(1040., height, 0.5);
+            // Taskbar captures cycle through several Settings windows.
+            // Keep these proof-only views outside the interactive desktop.
+            if matches!(
+                std::env::args().nth(3).as_deref(),
+                Some("--instrument-review" | "--dock-review")
+            ) {
+                let width = rect.right - rect.left;
+                rect.left =
+                    GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 32;
+                rect.right = rect.left + width;
+            }
+            rect
         } else {
             // The size it was last left at, within this display.
             use platform_win::preferences::{SETTINGS_SIZE, SETTINGS_SMALLEST};
@@ -1783,13 +1814,11 @@ pub fn host() -> AnyResult<()> {
         let mut zoomed = false;
         let mut msg = MSG::default();
         'host: while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            if msg.message == WM_KEYDOWN && msg.wParam.0 == VK_ESCAPE.0 as usize {
-                if capturing {
-                    capturing = false;
-                    emit(Message::HotkeyCaptureCancel);
-                    continue;
-                }
-                break;
+            // Text composition and the page handle Escape outside shortcut capture.
+            if capturing && msg.message == WM_KEYDOWN && msg.wParam.0 == VK_ESCAPE.0 as usize {
+                capturing = false;
+                emit(Message::HotkeyCaptureCancel);
+                continue;
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -1814,7 +1843,9 @@ pub fn host() -> AnyResult<()> {
                 if data["close"] == true {
                     PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))?;
                 } else if data["focus"] == true {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    if IsIconic(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    }
                     let _ = SetForegroundWindow(hwnd);
                 } else if proof.is_some() || TO_PAGE.iter().any(|key| data.get(key).is_some()) {
                     if let Some(cap) = data.get("hotkey_capture") {
@@ -1889,8 +1920,11 @@ pub fn host() -> AnyResult<()> {
                         );
                         if proof.is_none() {
                             let _ = SetForegroundWindow(hwnd);
-                            ctl.0
-                                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+                            if GetForegroundWindow() == hwnd && !IsChild(hwnd, GetFocus()).as_bool()
+                            {
+                                ctl.0
+                                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+                            }
                         }
                         emit(Ready)
                     }
@@ -2146,6 +2180,14 @@ pub fn host() -> AnyResult<()> {
                 }
             }
         }
+        // Detach text input while the focused child, controller and parent
+        // are all alive. Never reactivate a window the user has left.
+        drop(VIEW.take());
+        if GetForegroundWindow() == hwnd && IsChild(hwnd, GetFocus()).as_bool() {
+            let _ = SetFocus(Some(hwnd));
+        }
+        let _ = ctl.0.SetIsVisible(false);
+        let _ = ShowWindow(hwnd, SW_HIDE);
         if let Some(worker) = discovery {
             let _ = worker.join();
         }
@@ -2156,8 +2198,6 @@ pub fn host() -> AnyResult<()> {
         core.remove_WebMessageReceived(token)?;
         core.remove_NavigationStarting(nav_token)?;
         drop(core);
-        // The window procedure's reference goes before the controller closes.
-        drop(VIEW.take());
         drop(ctl);
         drop(env);
         drop(window);
@@ -2519,6 +2559,10 @@ mod tests {
         let next=patched(&p,json!({"now_playing_side_ears":false,"notch_trigger":"ClickOnly","hover_open_delay":"Deliberate","default_expanded_tab":"RememberLast","notch_scale":"Expansive","icon_micro_animations":false,"animation_speed":"Fluid","launcher_density":"Compact"})).unwrap();
         assert!(!next.now_playing_side_ears && !next.icon_micro_animations);
         assert_eq!(next.notch_scale.factor(), 1.12);
+        let resized = patched(&next, json!({"side_notch_scale":"Wide"})).unwrap();
+        assert_eq!(resized.side_notch_scale, NotchScale::Wide);
+        assert_eq!(resized.notch_scale, next.notch_scale);
+        assert!(patched(&next, json!({"side_notch_scale":2})).is_none());
         assert!(patched(
             &p,
             json!({"notch_trigger":"DoubleClick","notch_scale":"Compact"})

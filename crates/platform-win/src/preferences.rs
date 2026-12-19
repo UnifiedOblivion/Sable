@@ -256,7 +256,7 @@ choices!(ClockFormat: Hour12, Hour24);
 choices!(ClockPosition: Right, Left);
 choices!(MeasurementSystem: Us, Metric);
 choices!(TemperatureUnit: Fahrenheit, Celsius);
-choices!(WeatherSky: ClearDay, ClearNight, PartlyCloudy, Cloudy, Rain, Storm, Snow, Fog);
+choices!(WeatherSky: ClearDay, ClearNight, PartlyCloudy, PartlyCloudyNight, Cloudy, Rain, Storm, Snow, Fog);
 choices!(DockShape: Nook,Rectangular,Pill);
 choices!(DockWidgetStyle: Integrated, Separate, Compact, Dial);
 choices!(DockWidgetHover: Detail, Highlight, Off);
@@ -1621,6 +1621,8 @@ pub struct Preferences {
     /// The Side Notch: a slim tab at a screen edge with a light for each
     /// agent and timer at work. The pointer opens it into a list of them.
     pub side_notch: bool,
+    /// Sizes the tab and its expanded list independently of the top Notch.
+    pub side_notch_scale: NotchScale,
     pub side_notch_edge: SideEdge,
     pub side_notch_show: SideShow,
     /// Where along the edge the tab sits: 0 at the top, 1 at the bottom.
@@ -1892,6 +1894,7 @@ impl Default for Preferences {
             hide_windows_taskbar: true,
             windows_taskbar_slid: false,
             side_notch: true,
+            side_notch_scale: NotchScale::default(),
             side_notch_edge: SideEdge::Left,
             side_notch_show: SideShow::Always,
             side_notch_place: 0.5,
@@ -2912,12 +2915,18 @@ mod tests {
         let p = Preferences::default();
         assert!(p.side_notch && p.side_notch_timers);
         assert_eq!(
+            Preferences::restore(br#"{"notch_scale":"Large"}"#).side_notch_scale,
+            NotchScale::Balanced
+        );
+        assert_eq!(
             (p.side_notch_edge, p.side_notch_show, p.side_notch_place),
             (SideEdge::Left, SideShow::Always, 0.5)
         );
         let p = Preferences::restore(
-            br#"{"side_notch_edge":"Right","side_notch_show":"Active","side_notch_place":7.5}"#,
+            br#"{"side_notch_edge":"Right","side_notch_scale":"Wide","side_notch_show":"Active","side_notch_place":7.5}"#,
         );
+        assert_eq!(p.side_notch_scale, NotchScale::Wide);
+        assert_eq!(p.notch_scale, NotchScale::Balanced);
         assert_eq!(
             (p.side_notch_edge, p.side_notch_show, p.side_notch_place),
             (SideEdge::Right, SideShow::Active, 1.)

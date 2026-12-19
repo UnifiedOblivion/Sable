@@ -163,7 +163,15 @@ impl Readout {
         let (places, n) = self.places();
         let sky = |x: f32| {
             if let Some(sky) = self.sky {
-                c.weather(sky, x, 2., 20., i.peek_alpha.x, i.breath)
+                c.weather_mark(
+                    sky,
+                    x,
+                    2.,
+                    20.,
+                    if i.micro { i.peek_alpha.x } else { 0. },
+                    i.breath,
+                    i.dither,
+                )
             }
         };
         for (at, &(cell, x, w)) in places[..n].iter().enumerate() {

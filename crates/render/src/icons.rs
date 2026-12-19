@@ -973,52 +973,143 @@ impl Canvas<'_> {
         })
     }
     pub fn weather(&self, sky: WeatherSky, x: f32, y: f32, size: f32, amp: f32, t: f32) {
+        self.weather_mark(sky, x, y, size, amp, t, 0.)
+    }
+    /// The same optics at instrument and card sizes. Keep the weather
+    /// colours fixed. The metal rim and reflected sky pick up the accent.
+    pub fn weather_mark(
+        &self,
+        sky: WeatherSky,
+        x: f32,
+        y: f32,
+        size: f32,
+        amp: f32,
+        t: f32,
+        dither: f32,
+    ) {
         use WeatherSky::*;
+        let paper = self.is_pale();
         let _scope = self.pale_scope(false);
         self.prepare_optics();
         self.local(x, y, size / 100., || {
+            let amp = amp.clamp(0., 1.);
             let drift = (t * 3.).sin() * amp;
+            let edge = |part: Range<usize>, color, width| {
+                if paper {
+                    self.solid(&self.r.optics[part.start].0, color, 0.68, width);
+                }
+            };
+            // Stagger the points inside the shaded half of the plate. The
+            // clear strip above them keeps the highlight legible at 17 px.
+            let grain = |cx: f32, bottom: f32, rows: &[i32], ink| {
+                if dither > 0. {
+                    for (row, &count) in rows.iter().enumerate() {
+                        let y = bottom - row as f32 * 7.;
+                        for col in 0..count {
+                            let x = cx + (2 * col + 1 - count) as f32 * 3.75;
+                            self.dot(x, y, 2.65 - row as f32 * 0.45, ink, dither * 0.86);
+                        }
+                    }
+                }
+            };
             let sun = || {
-                for i in 0..8 {
-                    self.rotated(45. * i as f32 + amp * 18. + drift * 5., 50., 50., || {
-                        self.cut(RAY)
+                self.glow(
+                    50.,
+                    50.,
+                    49.,
+                    49.,
+                    0xff9f26,
+                    if paper { 0.13 } else { 0.36 },
+                );
+                for i in 0..12 {
+                    self.rotated(30. * i as f32 + amp * 15. + drift * 4., 50., 50., || {
+                        let ray = || {
+                            edge(RAY, 0xae5009, 3.8);
+                            self.cut(RAY);
+                        };
+                        if i % 2 == 0 {
+                            ray()
+                        } else {
+                            self.stretch(50., 19., 0.83, 0.62, ray)
+                        }
                     });
                 }
+                edge(SUN, 0xb64b06, 6.);
                 self.cut(SUN);
+                self.circle(50., 50., 23., 23., 0xfff4bd, 0.7, 1.2);
+                grain(50., 67., &[4, 5, 6, 5], 0x913600);
+            };
+            let moon = || {
+                self.rotated(-7. * amp, 50., 50., || {
+                    edge(CRESCENT, 0x393277, 6.);
+                    self.cut(CRESCENT);
+                    grain(44., 80., &[3, 4, 5, 4], 0x202456);
+                });
+                let star = || {
+                    edge(STAR, 0x48448b, 5.);
+                    self.cut(STAR);
+                };
+                self.local(69., 25., 1. + drift * 0.13, star);
+                self.local(85., 42., 0.52, star);
             };
             match sky {
                 ClearDay => sun(),
-                ClearNight => {
-                    self.rotated(-7. * amp, 50., 50., || self.cut(CRESCENT));
-                    self.local(70., 26., 1. + drift * 0.16, || self.cut(STAR));
-                    self.local(84., 41., 0.48, || self.cut(STAR));
-                }
+                ClearNight => moon(),
                 _ => {
-                    if sky == PartlyCloudy {
-                        self.local(34., 0., 0.66, sun)
-                    }
                     let (a, b, k) = match sky {
-                        PartlyCloudy => (1., 31., 0.89),
-                        Cloudy => (0., 15., 1.),
+                        PartlyCloudy => {
+                            self.local(33., 2., 0.64, sun);
+                            (1., 33., 0.89)
+                        }
+                        PartlyCloudyNight => {
+                            self.local(30., -1., 0.69, moon);
+                            (1., 33., 0.89)
+                        }
+                        Cloudy => {
+                            self.local(27., 8., 0.71, || self.cut(CLOUD));
+                            (0., 26., 0.92)
+                        }
                         _ => (3., -1., 0.94),
                     };
-                    self.local(a + drift * 3., b, k, || self.cut(CLOUD));
+                    self.local(a + drift * 2., b, k, || {
+                        self.solid(
+                            &self.r.optics[CLOUD.start].0,
+                            0x243151,
+                            if paper { 0.7 } else { 0.46 },
+                            5.8,
+                        );
+                        self.cut(CLOUD);
+                        grain(50., 55., &[9, 10, 9, 6], 0x1c3064);
+                    });
                     match sky {
                         Rain => {
                             for (i, x) in [27., 50., 73.].into_iter().enumerate() {
                                 self.local(
                                     x,
                                     79. + (i % 2) as f32 * 6.
-                                        + amp * 4. * (5. * t + i as f32).sin(),
+                                        + amp * 2. * (5. * t + i as f32).sin(),
                                     1.,
-                                    || self.cut(DROP),
+                                    || {
+                                        edge(DROP, 0x144d93, 5.5);
+                                        self.cut(DROP);
+                                    },
                                 );
                             }
                         }
-                        Storm => self.local(0., drift * 3., 1., || self.cut(BOLT)),
+                        Storm => self.local(0., drift * 2., 1., || {
+                            self.solid(&self.r.optics[BOLT.start].0, 0x713512, 0.76, 5.5);
+                            self.cut(BOLT);
+                        }),
                         Snow => {
                             for x in [32., 68.] {
                                 self.local(x, 79. + drift * 3., 1., || {
+                                    if paper {
+                                        for i in 0..3 {
+                                            self.rotated(i as f32 * 60. + amp * 25., 0., 0., || {
+                                                edge(CRYSTAL, 0x31568f, 3.5);
+                                            })
+                                        }
+                                    }
                                     for i in 0..3 {
                                         self.rotated(i as f32 * 60. + amp * 25., 0., 0., || {
                                             self.cut(CRYSTAL)
@@ -1028,8 +1119,12 @@ impl Canvas<'_> {
                             }
                         }
                         Fog => {
-                            self.local(9. + drift * 6., 68., 1., || self.cut(MIST));
-                            self.local(26. - drift * 6., 82., 0.86, || self.cut(MIST));
+                            let mist = || {
+                                edge(MIST, 0x364665, 4.5);
+                                self.cut(MIST);
+                            };
+                            self.local(9. + drift * 6., 68., 1., mist);
+                            self.local(26. - drift * 6., 82., 0.86, mist);
                         }
                         _ => {}
                     }
