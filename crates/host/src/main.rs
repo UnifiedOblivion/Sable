@@ -39,6 +39,7 @@ mod voice_host;
 mod weather;
 mod webview_settings;
 mod window_preview;
+mod windows_taskbar;
 use dock::Dock;
 use island::{Island, State};
 use launcher::Launcher;
@@ -371,6 +372,7 @@ struct App {
     clock: String,
     weather: weather::Weather,
     updates: updates::Updates,
+    windows_taskbar: windows_taskbar::Hidden,
 }
 impl App {
     fn new(live: bool) -> Result<Self> {
@@ -475,6 +477,7 @@ impl App {
             clock: native::clock_text(20, 39, ClockFormat::Hour12),
             weather: Default::default(),
             updates: Default::default(),
+            windows_taskbar: Default::default(),
         };
         app.layout()?;
         Ok(app)
@@ -1846,7 +1849,10 @@ fn run() -> AnyResult<()> {
             app.read_settings();
             app.monitor_agents();
             app.automatic_updates();
-            app.events()
+            windows_taskbar::restore_on_panic();
+            let ran = app.events();
+            app.restore_windows_taskbar();
+            ran
         }
         _ => {
             Err("Usage: sable.exe [--proof|--proof-phase1|--proof-phase2|--phase0-proof|--phase1-proof|--phase2-proof|--export-avatar-frames <out_dir>|--export-dock-frames <out_dir>|--export-taskbar-review <out_dir>]".into())

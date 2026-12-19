@@ -1732,6 +1732,7 @@ impl App {
             edges::watch_pointer(anchor)?;
             self.cover = fullscreen::Watch::new();
             self.cover_soon();
+            self.sync_windows_taskbar();
 
             let mut last = now();
             let mut high = None;
@@ -1749,6 +1750,7 @@ impl App {
                     }
                     match msg.message {
                         native::CLOCK_CHANGED => next_clock = 0.,
+                        native::TASKBAR_CREATED => self.sync_windows_taskbar(),
                         m if m == shell && shell != 0 => {
                             let code = msg.wParam.0 as u32 & 0x7fff;
                             let window = matches!(
@@ -1993,6 +1995,8 @@ impl App {
                     next_clock = now() + native::next_minute();
                     self.scheduled_updates();
                     self.scheduled_dictations();
+                    // A taskbar Explorer brought back unseen goes away again.
+                    self.keep_windows_taskbar();
                     self.clock = native::time_formatted(self.bar.prefs.clock_format);
                     let date = native::short_date();
                     for screen in &mut self.screens {

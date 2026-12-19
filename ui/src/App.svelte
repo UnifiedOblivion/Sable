@@ -237,6 +237,7 @@
     [1, 'screen_edge', 'Align to full screen edge', 'taskbar work area'],
     [1, 'dock_screens', 'Dock display', 'monitor screen all primary focused pick multi second'],
     [1, 'hide_on_fullscreen', 'Hide behind full-screen apps', 'fullscreen game video auto hide'],
+    [1, 'hide_windows_taskbar', 'Hide the Windows taskbar', 'start menu tray system bar remove disable replace explorer'],
     [1, 'pins', 'Dock items', 'pinned apps reorder remove unpin add app shortcut widget spacer divider recycle bin this pc downloads volume media storage network'],
     [2, 'notch_screens', 'Top Notch display', 'monitor screen all primary focused pick multi second'],
     [3, 'search_screen', 'Search display', 'monitor screen primary focused pick multi second'],
@@ -1365,6 +1366,7 @@
           {#if many}
             <DisplayRow id="s-dock_screens" what="Dock" value={prefs.dock_screens} displays={snapshot.displays} found={found === 'dock_screens'} onchange={v => change({ dock_screens: v })}/>
           {/if}
+          {@render toggle('Hide the Windows taskbar', 'hide_windows_taskbar', 'Put the taskbar away on every display while Sable runs. It returns when you turn this off or quit Sable. Start and the Win key keep working.')}
           {@render toggle('Align to full screen edge', 'screen_edge')}
           {@render toggle('Hide behind full-screen apps', 'hide_on_fullscreen', 'The Dock steps aside on a display while a full-screen app or game covers it.')}
           <details class="tuning">

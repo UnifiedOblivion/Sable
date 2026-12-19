@@ -55,6 +55,14 @@ pub const RECORD_EVENT: u32 = WM_APP + 28;
 pub const EDITOR_EVENT: u32 = WM_APP + 29;
 /// The lightweight `WH_KEYBOARD_LL` chord engine posted a chord or capture event.
 pub const CHORD_EVENT: u32 = WM_APP + 30;
+/// Explorer made its taskbar anew: it restarted, or started after Sable.
+pub const TASKBAR_CREATED: u32 = WM_APP + 68;
+/// The number Windows gives the message it sends every top-level window
+/// when Explorer has made its taskbar.
+fn taskbar_created() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
 const CLASS: windows::core::PCWSTR = w!("Sable.Native");
 thread_local! {pub static STYLE_CHANGES:Cell<u32>=const{Cell::new(0)};}
 /// Where the pointer can land on one of the shell's windows. Everything
@@ -255,6 +263,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             return LRESULT(0);
         }
         WM_ERASEBKGND => return LRESULT(1),
+        m if m == taskbar_created() && m != 0 => {
+            let _ = PostThreadMessageW(
+                GetCurrentThreadId(),
+                TASKBAR_CREATED,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
         _ => {}
     }
     DefWindowProcW(hwnd, msg, w, l)

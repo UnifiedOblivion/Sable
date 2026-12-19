@@ -172,7 +172,7 @@ export type Prefs = {
   search_type_labels: boolean
   search_file_details: boolean
   search_category: typeof SEARCH_GROUPS[number][0]; search_filters: boolean
-  dock_screens: Screens; notch_screens: Screens; search_screen: Screens; hide_on_fullscreen: boolean
+  dock_screens: Screens; notch_screens: Screens; search_screen: Screens; hide_on_fullscreen: boolean; hide_windows_taskbar: boolean
   material: string; glass_intensity: number; border_sheen: number; frost: number
   surface_overrides: boolean; looks: Record<SurfaceKey, Look>; accent: Accent
   hover_tint: string; reduced_motion: boolean; fades: boolean

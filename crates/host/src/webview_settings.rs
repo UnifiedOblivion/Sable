@@ -913,6 +913,7 @@ impl App {
             || old.built_in_words != p.built_in_words;
         let safety_changed = old.connector_write_safety != p.connector_write_safety;
         let window_changed = old.dictation_audio_keep != p.dictation_audio_keep;
+        let taskbar_changed = old.hide_windows_taskbar != p.hide_windows_taskbar;
         let reference_changed = self.voice_engine.has_reference()
             && (old.voice_mode != p.voice_mode
                 || old.voice_vision_model != p.voice_vision_model
@@ -956,6 +957,9 @@ impl App {
             self.bar.refresh()
         }
         self.bar.persist();
+        if taskbar_changed {
+            self.sync_windows_taskbar()
+        }
         if hotkeys_changed && self.bar.writable {
             self.rebind_hotkeys();
         }

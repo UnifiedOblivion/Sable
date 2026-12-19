@@ -9,12 +9,13 @@
 //! Explorer shows a taskbar again when it makes one anew (it restarted, a
 //! display was added) and sometimes when another of its taskbars changes.
 //! Windows reports a window being shown as an event, so a taskbar that
-//! comes back is hidden again as it appears. Nothing is asked on a timer.
+//! comes back is hidden again as it appears. The minute's tick looks once
+//! more, for one that came back unseen, without asking Explorer anything.
 //!
 //! They come back when the setting is turned off and when Sable quits, so
 //! a PC is never left without any taskbar.
 use super::*;
-use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows::{
     core::{w, PCWSTR},
     Win32::UI::{Accessibility::*, Shell::*},
@@ -28,10 +29,9 @@ impl Drop for Hook {
         }
     }
 }
-thread_local! {
-    /// Whether a taskbar that Explorer shows is to be hidden again.
-    static HIDING: Cell<bool> = const { Cell::new(false) };
-}
+/// Whether a taskbar that Explorer shows is to be hidden again. Read by
+/// the panic hook too, on whichever thread fails.
+static HIDING: AtomicBool = AtomicBool::new(false);
 const BARS: [PCWSTR; 2] = [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")];
 
 /// The taskbar of the main display, and one for each other display that
@@ -64,8 +64,8 @@ unsafe extern "system" fn on_shown(
     _: u32,
     _: u32,
 ) {
-    if HIDING.get() && object == OBJID_WINDOW.0 && child == 0 && is_bar(hwnd) {
-        let _ = ShowWindow(hwnd, SW_HIDE);
+    if HIDING.load(Relaxed) && object == OBJID_WINDOW.0 && child == 0 && is_bar(hwnd) {
+        let _ = ShowWindowAsync(hwnd, SW_HIDE);
     }
 }
 fn state(message: u32, value: Option<u32>) -> u32 {
@@ -96,23 +96,35 @@ pub struct Hidden {
 }
 impl Hidden {
     pub fn active(&self) -> bool {
-        HIDING.get()
+        HIDING.load(Relaxed)
     }
     /// Hide every taskbar and keep them so. True when Windows had to be
     /// told to slide its taskbar away first, which the caller remembers so
     /// it can be given back.
     pub fn hide(&mut self) -> bool {
-        let Some(&main) = bars().first() else {
+        if bars().is_empty() {
             // Explorer is not running: there is nothing to hide yet.
             self.watch = None;
-            HIDING.set(true);
+            HIDING.store(true, Relaxed);
             return false;
-        };
+        }
         let changed = !slides_away();
         if changed {
             slide_away(true)
         }
-        HIDING.set(true);
+        self.keep();
+        changed
+    }
+    /// Hide any taskbar that is showing, and watch the Explorer that owns
+    /// them. Asks Explorer nothing and waits for nothing, so it is safe to
+    /// repeat while Explorer is busy.
+    pub fn keep(&mut self) {
+        HIDING.store(true, Relaxed);
+        let all = bars();
+        let Some(&main) = all.first() else {
+            self.watch = None;
+            return;
+        };
         // Watch the Explorer that owns the taskbar now. A restarted one is
         // another process, and the old watch hears nothing of it.
         let mut process = 0;
@@ -131,31 +143,47 @@ impl Hidden {
             };
             self.watch = (!hook.is_invalid()).then_some((process, Hook(hook)));
         }
-        for bar in bars() {
+        for bar in all {
             unsafe {
                 if IsWindowVisible(bar).as_bool() {
-                    let _ = ShowWindow(bar, SW_HIDE);
+                    let _ = ShowWindowAsync(bar, SW_HIDE);
                 }
             }
         }
-        changed
     }
     /// Bring every taskbar back. `stay` also tells Windows to stop sliding
     /// it away, where Sable was what turned that on.
     pub fn show(&mut self, stay: bool) {
-        if !HIDING.replace(false) {
-            return;
-        }
         self.watch = None;
-        for bar in bars() {
-            unsafe {
-                let _ = ShowWindow(bar, SW_SHOWNA);
-            }
+        if !show_all() {
+            return;
         }
         if stay {
             slide_away(false)
         }
     }
+}
+/// Bring every taskbar back, if Sable is what hid them. True when it was.
+/// Safe from any thread: a failing one calls this before it stops.
+pub fn show_all() -> bool {
+    if !HIDING.swap(false, Relaxed) {
+        return false;
+    }
+    for bar in bars() {
+        unsafe {
+            let _ = ShowWindowAsync(bar, SW_SHOWNA);
+        }
+    }
+    true
+}
+/// A failure anywhere in Sable gives the Windows taskbar back before the
+/// usual report, so a crash never leaves a PC without one.
+pub fn restore_on_panic() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        show_all();
+        usual(info)
+    }));
 }
 
 impl App {
@@ -184,6 +212,13 @@ impl App {
             if stay {
                 self.bar.persist()
             }
+        }
+    }
+    /// The minute's check: a taskbar Explorer brought back unseen goes
+    /// away again. It changes no Windows setting.
+    pub fn keep_windows_taskbar(&mut self) {
+        if self.bar.writable && self.bar.prefs.hide_windows_taskbar {
+            self.windows_taskbar.keep()
         }
     }
     /// Sable is closing: the Windows taskbar comes back for as long as it

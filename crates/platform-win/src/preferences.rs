@@ -1517,6 +1517,11 @@ pub struct Preferences {
     pub search_screen: Screens,
     /// Step out of the way of a full-screen app, display by display.
     pub hide_on_fullscreen: bool,
+    /// Put the Windows taskbar away on every display while Sable runs.
+    pub hide_windows_taskbar: bool,
+    /// Sable told Windows to slide its taskbar away, and gives that back
+    /// when the setting above is turned off.
+    pub windows_taskbar_slid: bool,
     /// OpenRouter model slug used for Voice Dictation (STT).
     pub voice_stt_model: String,
     /// OpenRouter model slug used for Voice Ask & Web Search.
@@ -1770,6 +1775,8 @@ impl Default for Preferences {
             notch_screens: Screens::Primary,
             search_screen: Screens::Active,
             hide_on_fullscreen: true,
+            hide_windows_taskbar: true,
+            windows_taskbar_slid: false,
             voice_stt_model: DEFAULT_STT_MODEL.into(),
             voice_ask_model: DEFAULT_ASK_MODEL.into(),
             voice_vision_model: DEFAULT_ASK_MODEL.into(),
