@@ -26,6 +26,7 @@ pub(super) fn scene() -> Arc<[AgentSession]> {
             model: "gpt-6.3-astra".into(),
             provider: "codex".into(),
             state: AgentStatus::Working,
+            activity: "Editing live_stt.rs".into(),
             started_at: 18,
             children: vec![
                 AgentChild {

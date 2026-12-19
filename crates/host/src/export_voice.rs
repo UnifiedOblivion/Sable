@@ -1293,10 +1293,127 @@ fn notch_review(app: &App, dir: &Path) -> AnyResult<()> {
             encode_png(&sheet).ok_or("Notch review failed")?,
         )?;
     }
-    // One period of the working tile and of the Circle tile, frame by frame,
-    // at the size they are drawn and enlarged.
+    // The Tray tab: its apps, the power choices, and one choice waiting for
+    // its second click.
     let prefs = Preferences::default();
     let hue = prefs.accent.ramp().live;
+    let tray = app.renderer.snapshot(1500., 300., 1.25, |c| {
+        c.linear(
+            0.,
+            0.,
+            1500.,
+            300.,
+            0.,
+            false,
+            &[(0., 0x343142, 1.), (1., 0x726e80, 1.)],
+        );
+        for n in 0..3 {
+            let mut panel = Island {
+                state: State::Expanded,
+                tab: 4,
+                ..Default::default()
+            };
+            App::style_island(&mut panel, &prefs, hue);
+            panel.tray.rows = ["AMD Software: Adrenalin", "Windows Security", "Steam"]
+                .into_iter()
+                .map(|name| island::TrayApp {
+                    name: name.into(),
+                    status: "System tray".into(),
+                    icon: None,
+                })
+                .collect();
+            panel.tray.power = n > 0;
+            panel.tray.armed = (n == 2).then_some(4);
+            let p = Palette::for_preferences(
+                Look {
+                    material: prefs.material,
+                    ..Default::default()
+                },
+                true,
+                &prefs,
+                hue,
+            );
+            panel.update(1., true);
+            c.local(500. * n as f32, 14., 1., || panel.draw(c, p));
+        }
+    })?;
+    fs::write(
+        dir.join("notch-tray.png"),
+        encode_png(&tray).ok_or("Tray review failed")?,
+    )?;
+    // The Dock in the Dither style with an icon under the pointer: the soft
+    // pool with the dithered fade, the earlier line with the row of dots, no
+    // light or marks at all, and the fade under the clock.
+    let dither = Preferences {
+        show_weather: true,
+        show_clock: true,
+        dock_details: true,
+        dock_suite: DockSuiteIcons::all(true),
+        interface_style: InterfaceStyle::Dither,
+        ..Default::default()
+    };
+    let skin = Palette::for_preferences(
+        Look {
+            material: dither.material,
+            ..Default::default()
+        },
+        true,
+        &dither,
+        hue,
+    );
+    // Each row is one Dock at three times its size, cut to the icons and
+    // the instruments, without the tooltip that would cover the shelf.
+    let docks = app.renderer.snapshot(1500., 1000., 1., |c| {
+        c.linear(
+            0.,
+            0.,
+            1500.,
+            1000.,
+            0.,
+            false,
+            &[(0., 0x403e54, 1.), (0.55, 0x82778c, 1.), (1., 0x283648, 1.)],
+        );
+        for (i, (light, accent)) in [
+            (DockHoverLight::Glow, DitherAccent::Fade),
+            (DockHoverLight::Line, DitherAccent::Dots),
+            (DockHoverLight::Off, DitherAccent::Off),
+            (DockHoverLight::Glow, DitherAccent::Fade),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut desk = Dock::default();
+            desk.prefs = dither.clone();
+            desk.prefs.dock_hover_light = light;
+            desk.prefs.dither_accent = accent;
+            desk.short_date = "Fri 18".into();
+            desk.weather = Some((WeatherSky::PartlyCloudy, "44°F".into()));
+            desk.update(1., true);
+            let x = if i == 3 {
+                desk.utility_anchor(dock::Utility::Clock)
+            } else {
+                dock::WIDTH / 2. - 60.
+            };
+            desk.pointer(x, dock::FLOOR - 26.);
+            desk.update(1., true);
+            desk.tip_alpha = Spring::new(0.);
+            let top = 10. + i as f32 * 248.;
+            c.clip(0., top, 1500., 240., || {
+                c.local(
+                    750. - 3. * (dock::WIDTH / 2. + 40.),
+                    top + 228. - 3. * dock::FLOOR,
+                    3.,
+                    || desk.draw(c, skin, "8:45 PM"),
+                )
+            });
+        }
+    })?;
+    fs::write(
+        dir.join("dock-dither.png"),
+        encode_png(&docks).ok_or("Dock review failed")?,
+    )?;
+    // One period of the working tile and of the Circle tile, frame by frame,
+    // at the size they are drawn and enlarged.
     let lights = render::SignalStyle::from_prefs(&prefs, hue);
     let frames = app.renderer.snapshot(1000., 250., 1.5, |c| {
         c.fill(0., 0., 1000., 250., 0., 0x0c0c10, 1.);

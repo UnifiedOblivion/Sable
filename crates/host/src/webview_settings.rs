@@ -671,7 +671,7 @@ impl App {
         let sessions=self.agents.rows.iter().map(|s|json!({
             "id":s.id,"harness":s.harness,"state":s.state,"project":s.project_name(),"host":s.host_name(),
             "title":s.title,"provider":s.provider,"model":s.model,"observed":s.observed(),
-            "worktree":s.worktree,"parent":s.parent_title,
+            "worktree":s.worktree,"parent":s.parent_title,"activity":s.activity,
             "children":s.children.iter().map(|c|json!({"title":c.title,"model":c.model,"state":c.state})).collect::<Vec<_>>()
         })).collect::<Vec<_>>();
         let mut state = json!({"state":{
@@ -787,6 +787,7 @@ impl App {
         let suite_changed = old.dock_suite != p.dock_suite;
         let monitor_changed = old.monitor_agents != p.monitor_agents
             || old.monitor_t3 != p.monitor_t3
+            || old.agent_activity != p.agent_activity
             || old.agent_approvals != p.agent_approvals;
         let open_changed = old.show_open_apps != p.show_open_apps;
         let hotkeys_changed = old.hotkeys != p.hotkeys;

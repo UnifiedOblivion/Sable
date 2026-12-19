@@ -80,6 +80,8 @@ export type AgentTools = {
     worktree?:string
     /** The thread that delegated this one, when that thread is not listed. */
     parent?:string
+    /** The step a working session is on, in a few words. Empty when unknown or switched off. */
+    activity?:string
     children?:{title:string;model:string;state:AgentState}[]}[]
 }
 export type AgentState = "Waiting"|"Working"|"Error"|"Completed"
@@ -143,6 +145,7 @@ export type Prefs = {
   agent_ear_priority: 'AttentionFirst' | 'AlwaysShow' | 'Off'
   agent_attention_style: 'SoftTint' | 'Quiet'
   dock_agent_badges: boolean
+  agent_activity: boolean
   agent_attention_chime: boolean
   default_agent_harness: Harness
   default_agent_host: Host
@@ -168,6 +171,10 @@ export type Prefs = {
   surface_overrides: boolean; looks: Record<SurfaceKey, Look>; accent: Accent
   hover_tint: string; reduced_motion: boolean; fades: boolean
   dock_shape: string; dock_icon_size: string; dock_spacing: string; icon_style: string; running_indicator: string
+  /** The light an icon throws on the Dock under the pointer. */
+  dock_hover_light: 'Glow' | 'Line' | 'Off'
+  /** The Dither style's marks on the Dock: under a lit icon and at the foot of each instrument. */
+  dither_accent: 'Fade' | 'Dots' | 'Off'
   dock_suite: DockSuite; show_open_apps: boolean
   clock_format: 'Hour12' | 'Hour24'; clock_position: 'Right' | 'Left'
   measurement_system: 'Us' | 'Metric'; temperature_unit: 'Fahrenheit' | 'Celsius'

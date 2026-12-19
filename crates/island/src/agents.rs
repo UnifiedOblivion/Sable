@@ -460,6 +460,9 @@ impl Island {
             // Every state reads the same way: its tile, its name, then where
             // and with what. A working row's tile is the one thing that moves.
             let (label, color) = match state {
+                // The step it is on, when that is known, says more than the
+                // word for the state its tile already shows.
+                AgentStatus::Working if !s.activity.is_empty() => (s.activity.as_str(), self.hue),
                 AgentStatus::Working => ("Working", self.hue),
                 // A request names what the row's two buttons answer.
                 AgentStatus::Waiting => (
@@ -476,8 +479,10 @@ impl Island {
                 _ => ("Error", if c.is_pale() { 0x9c1b3a } else { 0xff839b }),
             };
             self.agent_emblem(c, state, 89., y + 26., 16.);
-            c.text(label, 111., y + 34., 100., 11.5, 1, color);
-            let x = 119. + c.measure(label, 11.5, 1);
+            // A long step gives way to the folder and model after it.
+            let wide = c.measure(label, 11.5, 1).min(168.);
+            c.text(label, 111., y + 34., wide + 1., 11.5, 1, color);
+            let x = 119. + wide;
             let mut buf = [0; 40];
             // A working row has no button, so its second line runs on.
             let end = if state == AgentStatus::Working {

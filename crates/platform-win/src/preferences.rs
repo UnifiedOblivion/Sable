@@ -309,6 +309,12 @@ choices!(Hue: Violet,Ice,Rose,Amber,Pearl);
 choices!(DockIconSize: Standard,Compact,Large);
 choices!(DockSpacing: Balanced,Tight,Airy);
 choices!(RunningIndicator: LuminousBar,SubtleDot,MinimalLine);
+// The light an icon throws on the Dock under the pointer: a soft pool, the
+// pool with a bright line along the shelf, or none.
+choices!(DockHoverLight: Glow, Line, Off);
+// The Dither style's marks on the Dock, under a lit icon and at the foot of
+// each instrument: a dithered fade, a row of dots, or none.
+choices!(DitherAccent: Fade, Dots, Off);
 choices!(NotchStyle: HardwareNotch,FloatingPill,MinimalHairline);
 choices!(HoverTint: Balanced,Whisper,Defined);
 choices!(IconStyle: Native,SquircleGlass,Monochrome,Porcelain,Carbon);
@@ -1268,6 +1274,10 @@ pub struct Preferences {
     pub connectors: Vec<ConnectorConfig>,
     #[serde(default = "enabled")]
     pub dock_agent_badges: bool,
+    /// Name the step a working agent is on: a tool, a file's own name, never
+    /// a command or a search.
+    #[serde(default = "enabled")]
+    pub agent_activity: bool,
     #[serde(default)]
     pub agent_attention_chime: bool,
     #[serde(default)]
@@ -1329,6 +1339,8 @@ pub struct Preferences {
     pub dock_spacing: DockSpacing,
     pub icon_style: IconStyle,
     pub running_indicator: RunningIndicator,
+    pub dock_hover_light: DockHoverLight,
+    pub dither_accent: DitherAccent,
     pub show_clock: bool,
     pub dock_details: bool,
     pub dock_widget_style: DockWidgetStyle,
@@ -1519,6 +1531,7 @@ impl Default for Preferences {
             connector_write_safety: ConnectorWriteSafety::default(),
             connectors: Vec::new(),
             dock_agent_badges: true,
+            agent_activity: true,
             agent_attention_chime: false,
             default_agent_harness: AgentHarness::Claude,
             default_agent_host: AgentHost::T3Code,
@@ -1578,6 +1591,8 @@ impl Default for Preferences {
             dock_spacing: DockSpacing::default(),
             icon_style: IconStyle::default(),
             running_indicator: RunningIndicator::default(),
+            dock_hover_light: DockHoverLight::default(),
+            dither_accent: DitherAccent::default(),
             show_clock: true,
             dock_details: true,
             dock_widget_style: DockWidgetStyle::Integrated,

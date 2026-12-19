@@ -322,6 +322,58 @@ impl Canvas<'_> {
         )
     }
 
+    /// A lane of the same lights for work that has no level to show: two
+    /// staggered rows from x = 0 about y = 0, with a packet of light that
+    /// runs the lane and leaves a wake. Held still, the lane swells toward
+    /// its middle. Every light stays inside `width`.
+    pub fn led_lane(&self, width: f32, time: Option<f32>, accent: u32, style: SignalStyle) {
+        const PITCH: f32 = 4.6;
+        const WAKE: f32 = 13.;
+        if !style.enabled || width < 4. * PITCH {
+            return;
+        }
+        let color = style.tint.unwrap_or(accent);
+        // White reads as the hot centre of a light on a dark sheet only.
+        let hot = if self.is_pale() {
+            color
+        } else {
+            mix(color, 0xffffff, 0.84)
+        };
+        let count = (width / PITCH).floor() as usize;
+        let start = (width - (count - 1) as f32 * PITCH) * 0.5;
+        let head = time
+            .filter(|_| style.animated)
+            .map(|s| (s / (PERIOD * 1.7)).rem_euclid(1.) * (count as f32 + WAKE) - 1.);
+        for i in 0..count {
+            let from = head.map(|h| i as f32 - h);
+            let power = match from {
+                // The wake behind the head, and one light's lead ahead of it.
+                Some(d) if d <= 0. => (1. + d / WAKE).max(0.).powi(2),
+                Some(d) => (1. - d).max(0.) * 0.5,
+                None => {
+                    let middle = (i as f32 / (count - 1) as f32 - 0.5) * 2.;
+                    0.62 * (1. - middle * middle)
+                }
+            };
+            // The lane thins out at both ends instead of stopping.
+            let ends = (i.min(count - 1 - i) as f32 / 3.).min(1.);
+            let x = start + i as f32 * PITCH;
+            let y = if i % 2 == 0 { -2.3 } else { 2.3 };
+            let radius = 1.05 + 0.5 * power;
+            if power > 0.55 && style.glow > 0. {
+                self.disc(x, y, 3.4, 3.4, color, 0.2 * style.glow * power * ends)
+            }
+            self.disc(
+                x,
+                y,
+                radius,
+                radius,
+                mix(color, hot, power),
+                (0.34 + 0.66 * power) * (0.35 + 0.65 * ends),
+            )
+        }
+    }
+
     fn lights(
         &self,
         x: f32,
@@ -378,6 +430,44 @@ impl Canvas<'_> {
                 color
             };
             self.disc(cx, cy, radius, radius, rgb, 0.13 + power * 0.87)
+        }
+    }
+
+    /// Light dissolving into a surface, drawn the way a dithered gradient is:
+    /// square points on a fixed grid, each lit when the light there passes
+    /// its place in a 4 × 4 threshold matrix. The light is full along the
+    /// foot of the box at its middle, and thins upward and toward both ends.
+    /// Points sit on whole device pixels, so they stay crisp at every scale.
+    pub fn dither_fade(&self, x: f32, y: f32, w: f32, h: f32, color: u32, strength: f32) {
+        const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+        if strength <= 0. || w < 6. || h < 3. {
+            return;
+        }
+        let pitch = self.snap(3.).max(2. * self.px);
+        let dot = (self.snap(1.5)).clamp(self.px, pitch - self.px);
+        let (cols, rows) = ((w / pitch) as usize, ((h / pitch) as usize).clamp(1, 6));
+        let left = self.snap(x + (w - cols as f32 * pitch) * 0.5);
+        let foot = self.snap(y + h);
+        for j in 0..rows {
+            // Full at the foot, gone above the top row.
+            let rise = 1. - j as f32 / rows as f32;
+            for i in 0..cols {
+                let across = (i as f32 + 0.5) / cols as f32 * 2. - 1.;
+                let light = rise * (1. - across * across).max(0.).powf(0.7);
+                // Below this the matrix would leave lone points at the ends.
+                if light < 0.14 || light * 16. <= BAYER[(j % 4) * 4 + i % 4] as f32 + 0.5 {
+                    continue;
+                }
+                self.fill(
+                    left + i as f32 * pitch,
+                    foot - (j + 1) as f32 * pitch,
+                    dot,
+                    dot,
+                    0.,
+                    color,
+                    (strength * (0.3 + 0.7 * light)).min(1.),
+                )
+            }
         }
     }
 

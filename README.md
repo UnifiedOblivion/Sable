@@ -84,7 +84,7 @@ Choose Integrated, Separate, Compact or Dial for time and weather. Choose Detail
 
 ![Calendar and weather details above four Dock layouts and the corresponding Notch clock and timer options](docs/media/dock-instruments.png)
 
-New profiles start in **Dither**. Existing profiles keep their interface style. Switch between Sable, Focus and Dither under **Appearance → Interface style**. Focus gives Settings and desktop surfaces a quieter palette. Dither adds adjustable halftone textures to navigation, activity charts, Search, the Notch and the Dock. Use **Finish → Lens depth** to tune the reflections at the edges of glass surfaces.
+New profiles start in **Dither**. Existing profiles keep their interface style. Switch between Sable, Focus and Dither under **Appearance → Interface style**. Focus gives Settings and desktop surfaces a quieter palette. Dither adds adjustable halftone textures to navigation, activity charts, Search, the Notch and the Dock. On the Dock, **Dither marks** chooses a dithered fade, dots or none, and **Hover light** chooses the light under an icon or turns it off. Use **Finish → Lens depth** to tune the reflections at the edges of glass surfaces.
 
 **Status lights** show what voice, file search and agents are doing. Choose animated Matrix lights, still patterns or classic icons. The lights can use distinct colors, your accent or pearl. Motion and transparency can follow Windows. [See the Dock in motion](docs/media/dock-motion.webp).
 
@@ -97,7 +97,7 @@ New profiles start in **Dither**. Existing profiles keep their interface style. 
 
 ![Dark and light Hub layouts showing media, shortcuts, brightness, volume and the Shelf](docs/media/notch-hub.png)
 
-The Hub shows playback controls for active media and shortcuts when idle. Open Tray to reach background apps, or drop a file on the Shelf to bring it into another window. Hardware controls depend on the devices and drivers Windows exposes.
+The Hub shows playback controls for active media and shortcuts when idle. Open Tray to reach background apps: right-click one for its own menu, which opens beside the Notch while the Notch stays open. **Power** in the Tray offers Lock, Sleep, Sign out, Restart, Shut down and Display off; the ones that end work ask for a second click. Drop a file on the Shelf to bring it into another window. Hardware controls depend on the devices and drivers Windows exposes.
 
 </details>
 
@@ -119,9 +119,9 @@ Select a region across displays, extract text with Windows OCR or pin the image 
 
 Open **Agents → T3 Code → Enable activity** to follow local threads across providers. Sable reads thread and sub-agent titles, project folders, models and activity from T3 Code’s local v2 database. It leaves conversations, prompts, configuration and approvals in T3 Code. Select a thread to open it there. If the database format changes, Settings shows that the connection is unavailable.
 
-The closed Notch shows the highest-priority state and a count when several sessions are active. Expand it to page through individual threads. Each thread shows its project folder, with the worktree beside it when it has one. Sub-agents hang under the thread that started them, with their own model, status and time, and never add to the counts. Amber means a request needs attention, red marks a failure and green briefly confirms completion. The optional chime plays only for requests.
+The closed Notch shows the highest-priority state and a count when several sessions are active. Expand it to page through individual threads. Each thread shows its project folder, with the worktree beside it when it has one. A thread at work names the step it is on, such as “Editing lib.rs” or “Searching the web”: the tool and a file’s own name, never a command, a search or a message. Turn this off with **Agents → Show what agents are doing**. Sub-agents hang under the thread that started them, with their own model, status and time, and never add to the counts. Amber means a request needs attention, red marks a failure and green briefly confirms completion. The optional chime plays only for requests.
 
-For standalone Claude Code, Codex, OpenCode, Cursor and Kiro CLI v3 sessions, choose **Enable hooks** under **Apps on this PC**. Check trust in `/hooks` for Codex. Some hosts load new hooks at session start. **Refresh** checks the registrations saved by this profile. **Remove hooks** removes Sable’s entries. Hooks call the copy of Sable that set them up. After you move Sable or switch to another copy, Settings says so: choose **Refresh**, then **Enable hooks** again. Claude Code hooks also report finished tools and sub-agents, so a request you answer in Claude Code clears in Sable.
+For standalone Claude Code, Codex, OpenCode, Cursor and Kiro CLI v3 sessions, choose **Enable hooks** under **Apps on this PC**. Check trust in `/hooks` for Codex. Some hosts load new hooks at session start. **Refresh** checks the registrations saved by this profile. **Remove hooks** removes Sable’s entries. Hooks call the copy of Sable that set them up. After you move Sable or switch to another copy, Settings says so: choose **Refresh**, then **Enable hooks** again. Claude Code hooks also report each tool as it starts and finishes, and sub-agents, so a session names its current step and a request you answer in Claude Code clears in Sable.
 
 By default, approve requests in the original app. **Review requests in the Notch** lets supported Claude Code and Codex permission hooks wait up to five minutes while you review a request in Sable. Each approval needs confirmation. T3 Code handles its own requests.
 

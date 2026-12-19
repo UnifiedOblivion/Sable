@@ -22,6 +22,21 @@ pub struct Monitor {
     pub(super) rows: Arc<[AgentSession]>,
     wake: Option<u64>,
 }
+/// Whether a hook's record and a T3 thread name the same working folder: the
+/// project's own, or the worktree the thread runs in.
+fn same_folder(hook: &AgentSession, thread: &AgentSession) -> bool {
+    let tidy = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let (folder, project) = (tidy(&hook.project), tidy(&thread.project));
+    if folder.is_empty() {
+        return false;
+    }
+    folder == project
+        || (!thread.worktree.is_empty()
+            && folder
+                .rsplit('\\')
+                .next()
+                .is_some_and(|leaf| leaf == thread.worktree.to_lowercase()))
+}
 impl App {
     pub fn monitor_agents(&mut self) {
         let active = self.bar.writable && self.bar.prefs.monitor_agents;
@@ -52,6 +67,14 @@ impl App {
                     self.agents.notice = Some((false, e.to_string()));
                 }
             }
+        }
+        // Both sources name the step an agent is on only while this is on.
+        let steps = self.bar.prefs.agent_activity;
+        if let Some(observer) = &self.agents.t3 {
+            observer.follow_steps(steps)
+        }
+        if active {
+            let _ = Store::local().and_then(|s| s.set_quiet(!steps));
         }
         self.refresh_agents();
     }
@@ -95,8 +118,28 @@ impl App {
                 // T3 may forward a provider's own hooks. Its projection owns
                 // those threads, including when a child finishes or is cancelled.
                 rows.retain(|r| r.source_thread.is_empty());
+                // Hooks set up by another copy of Sable may not name the T3
+                // thread they ran in. Such a record in the folder of a live
+                // thread of the same provider is that thread seen twice.
+                rows.retain(|r| {
+                    r.via == mine
+                        || !snap.rows.iter().any(|t| {
+                            t.harness == r.harness
+                                && matches!(t.state, AgentStatus::Working | AgentStatus::Waiting)
+                                && same_folder(r, t)
+                        })
+                });
             }
             rows.extend(snap.rows.into_iter().filter(|s| s.expires() > now));
+        }
+        for row in &mut rows {
+            if !self.bar.prefs.agent_activity {
+                row.activity.clear()
+            }
+            // An older hook could leave a harness message as the detail.
+            if row.detail.trim_start().starts_with('<') {
+                row.detail = "In progress".into()
+            }
         }
         rows.sort_by(|a, b| {
             a.state

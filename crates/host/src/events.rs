@@ -46,6 +46,11 @@ impl App {
         if state == State::Expanded && island.state != State::Expanded {
             island.alternate_hub = false;
         }
+        if state != State::Expanded {
+            // The power choices never wait behind a closed panel.
+            island.tray.power = false;
+            island.tray.armed = None;
+        }
         island.state = state;
         self.screens[at].notch_surface_mut().dirty = true;
         // Behind a full-screen app the Notch comes out to act, and steps
@@ -928,14 +933,21 @@ impl App {
                 }
             }
             Control::Tab(i) => {
-                self.island_mut().tab = i;
+                let island = self.island_mut();
+                island.tab = i;
+                island.tray.power = false;
+                island.tray.armed = None;
                 if i == 4 {
                     self.refresh_tray();
                 }
             }
             Control::TrayItem(i, menu) => self.tray_action(Some((i, menu))),
-            Control::HiddenIcons => self.tray_action(None),
-            Control::PowerOptions => self.power_dialog(),
+            Control::HiddenIcons => {
+                self.island_mut().tray.power = false;
+                self.tray_action(None)
+            }
+            Control::PowerOptions => self.power_panel(),
+            Control::PowerChoice(i) => self.power_choice(i),
             Control::TrayPage => self.island_mut().tray.next(),
             Control::Dispatch => return self.open_dispatch(self.bar.prefs.default_agent_harness),
             Control::AgentPage => {
@@ -1224,6 +1236,16 @@ impl App {
                 }
                 dirty |= island.hover.target != hit;
                 island.hover.target = hit;
+                // A power choice waits for its second click only while the
+                // pointer stays on it.
+                if island
+                    .tray
+                    .armed
+                    .is_some_and(|i| hit != Some(Control::PowerChoice(i)))
+                {
+                    island.tray.armed = None;
+                    dirty = true
+                }
                 if hit.is_some() {
                     cursor = IDC_HAND
                 }

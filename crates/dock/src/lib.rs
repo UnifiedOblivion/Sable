@@ -1743,13 +1743,12 @@ impl Dock {
                 )
             }
             // A row scaled down until the reading fills its cell has no ridge.
-            if dither > 0. && strip >= 5. {
+            let marks = self.prefs.dither_accent;
+            if dither > 0. && strip >= 5. && marks != DitherAccent::Off {
                 // The ridge keeps to the straight run between the corners. It
                 // is ink at rest and takes the accent under the pointer, as
                 // the foot of the ground does. Nothing changes place or size.
                 let r = self.ground_corner(inset, w, tall);
-                let half = (w * 0.5 - r * 0.6).max(8.).min(w * 0.32);
-                let (rx, ry) = (start + x + w * 0.5 - half, top + inset + tall - 2. - strip);
                 let accent = if dial { 0. } else { (hot[i] * light.1).min(1.) };
                 let lit = if p.light {
                     light.0
@@ -1757,8 +1756,19 @@ impl Dock {
                     mix(light.0, WHITE, 0.35)
                 };
                 let ink = dither * (0.6 + 0.4 * hot[i]) * (1. - accent);
-                c.halftone(rx, ry, 2. * half, strip, WHITE, ink);
-                c.halftone(rx, ry, 2. * half, strip, lit, dither * accent)
+                if marks == DitherAccent::Dots {
+                    let half = (w * 0.5 - r * 0.6).max(8.).min(w * 0.32);
+                    let (rx, ry) = (start + x + w * 0.5 - half, top + inset + tall - 2. - strip);
+                    c.halftone(rx, ry, 2. * half, strip, WHITE, ink);
+                    c.halftone(rx, ry, 2. * half, strip, lit, dither * accent)
+                } else {
+                    // The fade runs wider, since it thins to nothing at its
+                    // ends, and rests quieter than the dots did.
+                    let half = (w * 0.5 - r * 0.5).max(10.).min(w * 0.42);
+                    let (rx, ry) = (start + x + w * 0.5 - half, top + inset + tall - 1. - strip);
+                    c.dither_fade(rx, ry, 2. * half, strip, WHITE, ink * 0.62);
+                    c.dither_fade(rx, ry, 2. * half, strip, lit, dither * accent)
+                }
             }
         }
         // The second line of an instrument comes up to full ink with it.
@@ -1994,7 +2004,8 @@ impl Dock {
                 self.spacer(c, tile, s, (top, h), hot.max(if lifted { 1. } else { 0. }));
                 continue;
             }
-            if hot > 0. {
+            let light = self.prefs.dock_hover_light;
+            if hot > 0. && light != DockHoverLight::Off {
                 c.glow(
                     s.x,
                     y + w * 0.49,
@@ -2006,36 +2017,62 @@ impl Dock {
                 // The pool tightens against the contact point as the icon lifts.
                 let lift = ((BASE - y - w) / w).clamp(0., 1.);
                 let radius = w * (0.60 - 0.19 * lift);
-                c.linear(
-                    s.x - radius,
-                    BASE + 1.,
-                    2. * radius,
-                    2.,
-                    1.,
-                    true,
-                    &[
-                        (0., hue, 0.),
-                        (0.5, mix(hue, WHITE, 0.56), (0.46 * hot * tint).min(0.8)),
-                        (1., hue, 0.),
-                    ],
-                );
-                // Light spilled on the shelf under the icon.
-                c.glow(
-                    s.x,
-                    BASE + 3.,
-                    w * 0.6,
-                    5.5,
-                    mix(hue, WHITE, 0.35),
-                    (0.4 * hot * tint).min(0.8),
-                );
-                // Dither sets one row of halftone at the foot of the panel,
-                // under the icon and clear of its running mark. It comes and
-                // goes with the light above it.
-                if dither > 0. {
-                    let lit = if p.light { hue } else { mix(hue, WHITE, 0.35) };
-                    let a = (s.x - w * 0.6).max(left + clear);
-                    let b = (s.x + w * 0.6).min(right - clear);
-                    c.halftone(a, FLOOR - 8., b - a, 7., lit, dither * (hot * tint).min(1.))
+                if light == DockHoverLight::Line {
+                    c.linear(
+                        s.x - radius,
+                        BASE + 1.,
+                        2. * radius,
+                        2.,
+                        1.,
+                        true,
+                        &[
+                            (0., hue, 0.),
+                            (0.5, mix(hue, WHITE, 0.56), (0.46 * hot * tint).min(0.8)),
+                            (1., hue, 0.),
+                        ],
+                    );
+                    // Light spilled on the shelf under the icon.
+                    c.glow(
+                        s.x,
+                        BASE + 3.,
+                        w * 0.6,
+                        5.5,
+                        mix(hue, WHITE, 0.35),
+                        (0.4 * hot * tint).min(0.8),
+                    );
+                } else {
+                    // No edge to it: a wide pool on the shelf with a brighter
+                    // heart under the icon, both soft all the way round.
+                    c.glow(
+                        s.x,
+                        BASE + 3.,
+                        radius * 1.25,
+                        7.,
+                        hue,
+                        (0.3 * hot * tint).min(0.6),
+                    );
+                    c.glow(
+                        s.x,
+                        BASE + 2.5,
+                        radius * 0.62,
+                        3.6,
+                        mix(hue, WHITE, 0.45),
+                        (0.42 * hot * tint).min(0.8),
+                    );
+                }
+            }
+            // Dither marks the foot of the panel under the icon, clear of its
+            // running mark. It comes and goes with the pointer.
+            let accent = self.prefs.dither_accent;
+            if hot > 0. && dither > 0. && accent != DitherAccent::Off {
+                let lit = if p.light { hue } else { mix(hue, WHITE, 0.35) };
+                let a = (s.x - w * 0.6).max(left + clear);
+                let b = (s.x + w * 0.6).min(right - clear);
+                let strength = dither * (hot * tint).min(1.);
+                if accent == DitherAccent::Dots {
+                    c.halftone(a, FLOOR - 8., b - a, 7., lit, strength)
+                } else {
+                    c.dither_fade(a, FLOOR - 11., b - a, 10., lit, strength)
                 }
             }
             if let Some(tool) = self.suite_slot_at(i) {

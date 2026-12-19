@@ -271,9 +271,10 @@ fn merge(original: &str, cmd: &str, enable: bool) -> io::Result<String> {
     }
     let (_, hooks, _) = field(&s, root, "hooks")?.ok_or_else(invalid)?;
     let cursor = cmd.ends_with(" --agent-hook cursor");
-    // Claude Code also reports a finished tool, which ends a wait that was
-    // answered in its own window, and the sub-agents it starts and stops.
-    // Those three run in the background and never hold the agent up.
+    // Claude Code also reports a tool as it starts, which names the step it
+    // is on, a finished tool, which ends a wait that was answered in its own
+    // window, and the sub-agents it starts and stops. Those four run in the
+    // background and never hold the agent up.
     let events: &[&str] = if cursor {
         &["beforeSubmitPrompt", "stop", "sessionEnd"]
     } else if cmd.ends_with(" --agent-hook claude") {
@@ -281,6 +282,7 @@ fn merge(original: &str, cmd: &str, enable: bool) -> io::Result<String> {
             "UserPromptSubmit",
             "PermissionRequest",
             "Stop",
+            "PreToolUse",
             "PostToolUse",
             "SubagentStart",
             "SubagentStop",
@@ -291,7 +293,10 @@ fn merge(original: &str, cmd: &str, enable: bool) -> io::Result<String> {
     for &event in events {
         let group = if cursor {
             json!({"command":cmd})
-        } else if matches!(event, "PostToolUse" | "SubagentStart" | "SubagentStop") {
+        } else if matches!(
+            event,
+            "PreToolUse" | "PostToolUse" | "SubagentStart" | "SubagentStop"
+        ) {
             json!({"hooks":[{"type":"command","command":cmd,"timeout":10,"async":true}]})
         } else {
             json!({"hooks":[{"type":"command","command":cmd,"timeout":if event=="PermissionRequest"{310}else{10}}]})
@@ -419,6 +424,48 @@ fn ingest(
     let saved = store.get(&id).ok();
     // The agent that asked or acted: a sub-agent's own id, or the main one.
     let actor = v["agent_id"].as_str().unwrap_or("main");
+    // A tool is about to run. Only the name of the step is kept, for a
+    // session that is at work, and never the command or the search itself.
+    // T3 Code's own projection names the step for the threads it hosts.
+    if event == "PreToolUse" {
+        let Some(mut s) = saved.filter(|s| {
+            s.harness == h
+                && s.state == Status::Working
+                && s.source_thread.is_empty()
+                && v["t3_thread"].is_null()
+                && actor == "main"
+        }) else {
+            return Ok(None);
+        };
+        let input = &v["tool_input"];
+        let tool = v["tool_name"].as_str().unwrap_or_default();
+        let step = if store.quiet() {
+            String::new()
+        } else if matches!(tool, "Bash" | "PowerShell") {
+            activity(
+                "command_execution",
+                "",
+                "",
+                input["description"].as_str().unwrap_or_default(),
+            )
+        } else {
+            activity(
+                "dynamic_tool",
+                tool,
+                input["file_path"]
+                    .as_str()
+                    .or(input["notebook_path"].as_str())
+                    .unwrap_or_default(),
+                "",
+            )
+        };
+        if s.activity != step {
+            s.activity = step;
+            s.via = stamp();
+            store.save(&s)?
+        }
+        return Ok(None);
+    }
     // This arrives after every tool. It only matters to a session that waits
     // on the same agent, where it means the request was settled in the host.
     if event == "PostToolUse"
@@ -535,6 +582,10 @@ fn ingest(
         String::new()
     };
     s.via = stamp();
+    // The step belongs to the turn it was taken in.
+    if s.state != Status::Working || matches!(event, "UserPromptSubmit" | "beforeSubmitPrompt") {
+        s.activity.clear()
+    }
     // A question or a plan is answered where it was asked. There is nothing
     // to approve or deny from here.
     let in_host = matches!(tool, "AskUserQuestion" | "ExitPlanMode");
@@ -799,13 +850,14 @@ mod tests {
         assert_eq!(row().state, Status::Working);
         send("Stop", json!({}));
         assert!(row().children.is_empty() && row().state == Status::Completed);
-        // Claude Code gets the three background events. Other harnesses do not.
+        // Claude Code gets the four background events. Other harnesses do not.
         let claude = merge("{}", r#""C:/a/sable.exe" --agent-hook claude"#, true).unwrap();
         let hooks: Value = serde_json::from_str(&claude).unwrap();
         for (event, background) in [
             ("UserPromptSubmit", false),
             ("PermissionRequest", false),
             ("Stop", false),
+            ("PreToolUse", true),
             ("PostToolUse", true),
             ("SubagentStart", true),
             ("SubagentStop", true),
@@ -823,17 +875,88 @@ mod tests {
         let older = claude.replace(r#","async":true"#, "");
         let older: String = {
             let mut v: Value = serde_json::from_str(&older).unwrap();
-            for event in ["PostToolUse", "SubagentStart", "SubagentStop"] {
+            for event in ["PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop"] {
                 v["hooks"].as_object_mut().unwrap().remove(event);
             }
             v.to_string()
         };
         let cmd = r#""C:/b/sable.exe" --agent-hook claude"#;
         let repaired = merge(&older, cmd, true).unwrap();
-        assert_eq!(repaired.matches("C:/b/sable.exe").count(), 6);
+        assert_eq!(repaired.matches("C:/b/sable.exe").count(), 7);
         assert!(!repaired.contains("C:/a/"));
         assert_eq!(merge(&repaired, cmd, false).unwrap(), "{}");
         assert_eq!(merge(&older, cmd, false).unwrap(), "{}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_working_session_names_its_step_and_nothing_more() {
+        let dir = temp();
+        let store = Store::at(dir.clone()).unwrap();
+        let send = |event: &str, extra: Value| {
+            let mut data = json!({"session_id":"s","hook_event_name":event,"cwd":"C:/Project"});
+            for (k, v) in extra.as_object().unwrap() {
+                data[k] = v.clone()
+            }
+            ingest(&store, AgentHarness::Claude, &data, None).unwrap()
+        };
+        let step = || store.get("claude-s").unwrap().activity;
+        // A tool before any prompt has no session to describe.
+        send("PreToolUse", json!({"tool_name":"Read"}));
+        assert!(store.get("claude-s").is_err());
+        send("UserPromptSubmit", json!({}));
+        send(
+            "PreToolUse",
+            json!({"tool_name":"Edit","tool_input":{"file_path":"C:/Project/private/lib.rs","old_string":"secret"}}),
+        );
+        assert_eq!(step(), "Editing lib.rs");
+        send(
+            "PreToolUse",
+            json!({"tool_name":"Bash","tool_input":{"command":"deploy --token secret","description":"Run the tests"}}),
+        );
+        assert_eq!(step(), "Run the tests");
+        send(
+            "PreToolUse",
+            json!({"tool_name":"Bash","tool_input":{"command":"deploy --token secret"}}),
+        );
+        assert_eq!(step(), "Running a command");
+        send(
+            "PreToolUse",
+            json!({"tool_name":"mcp__github__search_issues","tool_input":{"query":"secret"}}),
+        );
+        assert_eq!(step(), "Using github");
+        let saved = fs::read_to_string(dir.join("sessions/claude-s.json")).unwrap();
+        assert!(!saved.contains("secret") && !saved.contains("private"));
+        // A sub-agent's tool, and a thread T3 Code shows itself, change nothing.
+        send(
+            "PreToolUse",
+            json!({"tool_name":"Read","agent_id":"helper","tool_input":{"file_path":"a.rs"}}),
+        );
+        send(
+            "PreToolUse",
+            json!({"tool_name":"Read","t3_thread":"t","tool_input":{"file_path":"b.rs"}}),
+        );
+        assert_eq!(step(), "Using github");
+        // Switched off in Settings, the next tool clears it and none is kept.
+        store.set_quiet(true).unwrap();
+        send(
+            "PreToolUse",
+            json!({"tool_name":"Read","tool_input":{"file_path":"c.rs"}}),
+        );
+        assert_eq!(step(), "");
+        store.set_quiet(false).unwrap();
+        send(
+            "PreToolUse",
+            json!({"tool_name":"Read","tool_input":{"file_path":"c.rs"}}),
+        );
+        assert_eq!(step(), "Reading c.rs");
+        // The step ends with the turn it belongs to.
+        send("Stop", json!({}));
+        assert_eq!(step(), "");
+        send(
+            "PreToolUse",
+            json!({"tool_name":"Read","tool_input":{"file_path":"c.rs"}}),
+        );
+        assert_eq!(step(), "");
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

@@ -1,7 +1,9 @@
 //! Optional T3 Code v2 observer. Read only the local projection: a thread's
 //! title, project folder, model and status, and the same for its sub-agents.
-//! Never messages, prompts, results, command inputs, provider credentials or
-//! approval contents. No T3 config writes.
+//! When the owner asks to see what agents are doing, also the name of the
+//! step a working thread is on. Never messages, prompts, results, command
+//! inputs, searches, provider credentials or approval contents. No T3 config
+//! writes.
 use super::*;
 use std::{
     ffi::{c_char, c_void, CStr, CString},
@@ -79,8 +81,31 @@ WHERE r.status IN ('queued','preparing','starting','running','waiting')
  AND (s.completed_at IS NULL OR s.completed_at >= strftime('%Y-%m-%dT%H:%M:%S','now','-20 seconds'))
 ORDER BY s.started_at LIMIT 512";
 
+// The newest step of every run at work, when the owner has asked to see what
+// agents are doing: the kind of step, a tool's name, the file it touches, and
+// the short description an agent gave a command. Never the command, a search,
+// a message or any output. The unary plus keeps the scan on the thread's own
+// order, so it stops at the first row.
+const ACTIVITY: &CStr = c"
+SELECT substr(r.thread_id,1,512),substr(i.type,1,32),
+ substr(CASE WHEN json_valid(i.payload_json) THEN json_extract(i.payload_json,'$.toolName') END,1,96),
+ substr(CASE WHEN json_valid(i.payload_json) THEN coalesce(
+  json_extract(i.payload_json,'$.fileName'),json_extract(i.payload_json,'$.input.file_path'),
+  json_extract(i.payload_json,'$.input.path'),json_extract(i.payload_json,'$.input.Path')) END,1,260),
+ substr(CASE WHEN json_valid(i.payload_json) THEN coalesce(
+  json_extract(i.payload_json,'$.operation'),json_extract(i.payload_json,'$.description')) END,1,96)
+FROM orchestration_v2_projection_runs r
+JOIN orchestration_v2_projection_turn_items i ON i.rowid=(
+ SELECT x.rowid FROM orchestration_v2_projection_turn_items x
+ WHERE x.thread_id=r.thread_id
+ AND +x.type IN ('reasoning','assistant_message','command_execution','dynamic_tool','file_change',
+  'file_search','web_search','todo_list','compaction','subagent')
+ ORDER BY x.ordinal DESC LIMIT 1)
+WHERE r.status IN ('preparing','starting','running') LIMIT 256";
+
 const THREAD: usize = 13;
 const SUBAGENT: usize = 8;
+const STEP: usize = 5;
 
 fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -327,8 +352,27 @@ unsafe extern "C" fn collect_children(
     kids.extend(child(cols));
     0
 }
+unsafe extern "C" fn collect_steps(
+    context: *mut c_void,
+    count: i32,
+    values: *mut *mut c_char,
+    _: *mut *mut c_char,
+) -> i32 {
+    let Some([thread, kind, tool, subject, note]) = columns::<STEP>(count, values) else {
+        return 1;
+    };
+    let rows = &mut *context.cast::<Vec<(Session, String)>>();
+    let id = format!("t3:{thread}");
+    if let Some((row, _)) = rows
+        .iter_mut()
+        .find(|(r, _)| r.id == id && r.state == Status::Working)
+    {
+        row.activity = activity(kind, tool, subject, note)
+    }
+    0
+}
 
-fn read(path: &Path) -> io::Result<Vec<Session>> {
+fn read(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
     safe(path)?;
     let name = CString::new(path.to_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
     let mut rows = Vec::<(Session, String)>::new();
@@ -362,6 +406,16 @@ fn read(path: &Path) -> io::Result<Vec<Session>> {
         {
             kids.clear()
         }
+        // Nor does a build whose steps are kept another way lose anything else.
+        if steps && rc == 0 && rows.iter().any(|(r, _)| r.state == Status::Working) {
+            sqlite3_exec(
+                db,
+                ACTIVITY.as_ptr(),
+                Some(collect_steps),
+                ptr::from_mut(&mut rows).cast(),
+                ptr::null_mut(),
+            );
+        }
         if !db.is_null() {
             sqlite3_close(db);
         }
@@ -382,7 +436,7 @@ fn location() -> Option<PathBuf> {
     files::allowed(&dir).then_some(dir)
 }
 
-fn sample() -> io::Result<Snapshot> {
+fn sample(steps: bool) -> io::Result<Snapshot> {
     let Some(dir) = location() else {
         return Err(invalid());
     };
@@ -399,16 +453,21 @@ fn sample() -> io::Result<Snapshot> {
         }
     }
     Ok(Snapshot {
-        rows: read(&dir.join("statev2.sqlite"))?,
+        rows: read(&dir.join("statev2.sqlite"), steps)?,
         status: "Connected · Read-only",
     })
 }
 
 pub struct Observer {
     snapshot: Arc<Mutex<Snapshot>>,
+    steps: Arc<std::sync::atomic::AtomicBool>,
     _watch: Watch,
 }
 impl Observer {
+    /// Whether to read the step each working thread is on. Off by default.
+    pub fn follow_steps(&self, on: bool) {
+        self.steps.store(on, std::sync::atomic::Ordering::Relaxed)
+    }
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot
             .lock()
@@ -421,6 +480,8 @@ impl Observer {
             ..Default::default()
         }));
         let dest = snapshot.clone();
+        let steps = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let follow = steps.clone();
         let cancel = Process(unsafe { CreateEventW(None, true, false, None) }?);
         let raw = cancel.0 .0 as usize;
         let join = std::thread::Builder::new()
@@ -428,7 +489,8 @@ impl Observer {
             .spawn(move || {
                 let mut misses = 0;
                 loop {
-                    let sample = match sample() {
+                    let steps = follow.load(std::sync::atomic::Ordering::Relaxed);
+                    let sample = match sample(steps) {
                         Ok(s) => {
                             misses = 0;
                             Some(s)
@@ -465,6 +527,7 @@ impl Observer {
             })?;
         Ok(Self {
             snapshot,
+            steps,
             _watch: Watch(cancel, Some(join)),
         })
     }
@@ -562,7 +625,36 @@ mod tests {
                 ('n5','e','e1',NULL,'running',datetime('now','-30 seconds'),NULL,datetime('now'),'{}'),
                 ('n6','b','b0','sub:6','running',datetime('now'),NULL,datetime('now'),'{\"title\":\"From an earlier run\"}');
         ");
-        let rows = read(&path).unwrap();
+        // No step is read until asked, and a build without the table reads on.
+        assert!(read(&path, true)
+            .unwrap()
+            .iter()
+            .all(|r| r.activity.is_empty()));
+        execute(c"
+            CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,payload_json);
+            INSERT INTO orchestration_v2_projection_turn_items VALUES
+                ('i1','b','b1',1,'command_execution','completed','{\"input\":\"private --flag\"}'),
+                ('i2','b','b1',2,'dynamic_tool','running','{\"toolName\":\"Read\",\"input\":{\"file_path\":\"C:\\\\Work\\\\private\\\\notes.md\"}}'),
+                ('i3','b','b1',3,'checkpoint','completed','{}'),
+                ('i4','f','f1',1,'command_execution','running','{\"input\":\"private --flag\",\"description\":\"Run the tests\"}'),
+                ('i5','f','f1',2,'user_message','completed','{\"text\":\"private\"}'),
+                ('i6','a','a1',1,'file_change','completed','{\"fileName\":\"C:/Work/private/lib.rs\",\"operation\":\"edit\"}');
+        ");
+        assert!(read(&path, false)
+            .unwrap()
+            .iter()
+            .all(|r| r.activity.is_empty()));
+        let rows = read(&path, true).unwrap();
+        let step = |title: &str| {
+            rows.iter()
+                .find(|r| r.title == title)
+                .map(|r| r.activity.as_str())
+        };
+        // The newest step that says what the agent does, by the file's own
+        // name. A thread that waits for an answer shows none.
+        assert_eq!(step("Second"), Some("Reading notes.md"));
+        assert_eq!(step("Orphan"), Some("Run the tests"));
+        assert_eq!(step("First"), Some(""));
         assert_eq!(rows.len(), 3);
         let first = rows.iter().find(|r| r.title == "First").unwrap();
         assert_eq!(first.model, "sample-1");
@@ -596,7 +688,7 @@ mod tests {
         assert_eq!(orphan.parent_title, "Archived");
         // A delegate that waits for an answer keeps its own row.
         execute(c"INSERT INTO orchestration_v2_projection_runtime_requests VALUES('ask','e','pending',2);");
-        let rows = read(&path).unwrap();
+        let rows = read(&path, true).unwrap();
         let waiting = rows.iter().find(|r| r.title == "Delegate").unwrap();
         assert_eq!(
             (
@@ -611,12 +703,12 @@ mod tests {
         // Without the sub-agent table the threads still read.
         execute(c"UPDATE orchestration_v2_projection_runtime_requests SET status='resolved' WHERE thread_id='e';
             ALTER TABLE orchestration_v2_projection_subagents RENAME TO moved;");
-        assert_eq!(read(&path).unwrap().len(), 3);
+        assert_eq!(read(&path, true).unwrap().len(), 3);
         execute(c"ALTER TABLE moved RENAME TO orchestration_v2_projection_subagents;
             UPDATE orchestration_v2_projection_runs SET status='completed',completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread_id IN ('e','f');");
         execute(c"UPDATE orchestration_v2_projection_runtime_requests SET status='resolved';
             UPDATE orchestration_v2_projection_runs SET status='completed',completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread_id='b';");
-        let rows = read(&path).unwrap();
+        let rows = read(&path, true).unwrap();
         assert!(rows
             .iter()
             .any(|r| r.title == "First" && r.state == Status::Working));
@@ -624,7 +716,7 @@ mod tests {
             .iter()
             .any(|r| r.title == "Second" && r.state == Status::Completed));
         execute(c"DROP TABLE orchestration_v2_projection_threads;");
-        assert!(read(&path).is_err());
+        assert!(read(&path, true).is_err());
         assert_eq!(unsafe { sqlite3_close(db) }, 0);
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();
@@ -635,7 +727,7 @@ mod tests {
         let path = std::env::current_dir()
             .unwrap()
             .join(format!("{}.sqlite", unique().unwrap()));
-        assert!(read(&path).is_err());
+        assert!(read(&path, true).is_err());
         assert!(!path.exists());
     }
 
@@ -643,7 +735,7 @@ mod tests {
     #[ignore = "requires a running T3 Code v2 instance"]
     fn local_t3_metadata_only() {
         let start = std::time::Instant::now();
-        let snap = sample().unwrap();
+        let snap = sample(true).unwrap();
         assert_eq!(snap.status, "Connected · Read-only");
         assert!(snap
             .rows

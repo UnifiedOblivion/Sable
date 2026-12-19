@@ -54,7 +54,7 @@
   }
 </script>
 
-{#snippet toggle(key: 'monitor_agents' | 'dock_agent_badges' | 'agent_attention_chime' | 'agent_approvals', label: string)}
+{#snippet toggle(key: 'monitor_agents' | 'dock_agent_badges' | 'agent_activity' | 'agent_attention_chime' | 'agent_approvals', label: string)}
   <div class="row" class:found={found === key} id={'s-' + key}>
     {label}<Switch {label} checked={prefs[key]} onchange={v => onchange({[key]: v})}/>
   </div>
@@ -112,7 +112,7 @@
       <button class:connect={!prefs.monitor_t3} aria-pressed={prefs.monitor_t3} disabled={!writable}
         onclick={() => onchange(prefs.monitor_t3 ? {monitor_t3:false} : {monitor_t3:true,monitor_agents:true})}>{prefs.monitor_t3?'Disconnect':'Enable activity'}</button>
     </div>
-    <small class="privacy">Read-only access to thread and sub-agent titles, project folders, models and status. Answer requests in T3 Code.</small>
+    <small class="privacy">Read-only access to thread and sub-agent titles, project folders, models and status{prefs.agent_activity ? ', and the name of the step a thread is on' : ''}. Answer requests in T3 Code.</small>
   </section>
   {#if prefs.monitor_agents && sessions.length}
     <h2>Recent activity<span>{sessions.length} {sessions.length===1?'session':'sessions'}</span></h2>
@@ -133,7 +133,7 @@
             {#if prefs.agent_attention_style!=='Quiet' && session.state!=='Working'}
               <SignalLight state={session.state==='Completed'?'Done':session.state==='Error'?'Error':'Attention'} active={false}/>
             {/if}
-            {session.state}
+            {session.state==='Working' && session.activity ? session.activity : session.state}
           </span>
         </button>
         {#if session.children?.length}
@@ -159,6 +159,10 @@
     <div class="row" class:found={found === 'agent_attention_style'} id="s-agent_attention_style">
       Attention style
       <Segmented label="Attention style" value={prefs.agent_attention_style} options={[{value:'SoftTint',label:'Soft Tint'}, {value:'Quiet',label:'Quiet'}]} onchange={v => onchange({agent_attention_style:v})}/>
+    </div>
+    <div class="row" class:found={found === 'agent_activity'} id="s-agent_activity">
+      <span class="name">Show what agents are doing<small>Names the current step, such as a tool or a file. Never a command, a search or a message.</small></span>
+      <Switch label="Show what agents are doing" checked={prefs.agent_activity} onchange={v => onchange({agent_activity: v})}/>
     </div>
     {@render toggle('dock_agent_badges','Dock agent badges')}
     {@render toggle('agent_attention_chime','Attention chime')}

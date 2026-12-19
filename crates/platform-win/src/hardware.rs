@@ -95,11 +95,16 @@ pub enum Power {
     Restart,
     DisplayOff,
     EmptyBin,
+    ShutDown,
+    SignOut,
 }
 impl Power {
     /// Actions that end work or delete things ask twice.
     pub fn needs_confirmation(self) -> bool {
-        matches!(self, Self::Sleep | Self::Restart | Self::EmptyBin)
+        matches!(
+            self,
+            Self::Sleep | Self::Restart | Self::EmptyBin | Self::ShutDown | Self::SignOut
+        )
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -694,7 +699,12 @@ fn set_brightness(device: &str, level: u32) -> bool {
     }
     false
 }
+/// Restart or shut down, as the Start menu does: apps with unsaved work may
+/// still hold Windows back, and nothing is forced.
 fn restart() -> bool {
+    leave(EWX_REBOOT)
+}
+fn leave(how: EXIT_WINDOWS_FLAGS) -> bool {
     unsafe {
         let mut token = HANDLE::default();
         if OpenProcessToken(
@@ -722,11 +732,7 @@ fn restart() -> bool {
         {
             return false;
         }
-        ExitWindowsEx(
-            EWX_REBOOT,
-            SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED,
-        )
-        .is_ok()
+        ExitWindowsEx(how, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED).is_ok()
     }
 }
 fn power(kind: Power) -> bool {
@@ -735,6 +741,14 @@ fn power(kind: Power) -> bool {
             Power::Lock => LockWorkStation().is_ok(),
             Power::Sleep => SetSuspendState(false, false, false),
             Power::Restart => restart(),
+            // With fast startup where Windows has it on, as Start does.
+            Power::ShutDown => leave(EWX_SHUTDOWN | EWX_HYBRID_SHUTDOWN),
+            // Signing out needs no privilege.
+            Power::SignOut => ExitWindowsEx(
+                EWX_LOGOFF,
+                SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED,
+            )
+            .is_ok(),
             Power::DisplayOff => SendNotifyMessageW(
                 HWND_BROADCAST,
                 WM_SYSCOMMAND,
@@ -978,6 +992,7 @@ mod tests {
         assert_eq!(MediaKey::PlayPause.virtual_key(), 0xB3);
         assert_eq!(MediaKey::Next.virtual_key(), 0xB0);
         assert!(Power::Restart.needs_confirmation() && Power::EmptyBin.needs_confirmation());
+        assert!(Power::ShutDown.needs_confirmation() && Power::SignOut.needs_confirmation());
         assert!(!Power::Lock.needs_confirmation() && !Power::DisplayOff.needs_confirmation());
     }
     #[test]

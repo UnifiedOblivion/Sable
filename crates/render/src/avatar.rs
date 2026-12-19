@@ -365,23 +365,25 @@ impl Canvas<'_> {
             ],
         );
         if mood == Mood::Thinking {
-            // A serene comet: it crosses left to right and dissolves at the ends.
+            // A serene comet in the accent: it rises at the lane's left end,
+            // crosses to the right and dissolves there. The caller clips it
+            // to the lane, so its tail never reaches the avatar.
             let q = (t * 0.36).fract();
-            let x = -18. + 230. * q;
-            let a = smooth(0., 0.12, q) * (1. - smooth(0.86, 1., q));
+            let x = 4. + 196. * q;
+            let a = smooth(0., 0.14, q) * (1. - smooth(0.84, 1., q));
             self.fade(a, || {
-                self.glow(x, 0., 34., 7., hue, 0.5);
+                self.glow(x, 0., 30., 6., hue, 0.46);
                 self.linear(
-                    x - 44.,
+                    x - 40.,
                     -0.6,
-                    44.,
+                    40.,
                     1.2,
                     0.6,
                     true,
-                    &[(0., pale, 0.), (0.7, pale, 0.5), (1., 0xffffff, 0.95)],
+                    &[(0., hue, 0.), (0.7, pale, 0.5), (1., pale, 0.95)],
                 );
                 self.glow(x, 0., 5., 5., pale, 0.7);
-                self.disc(x, 0., 1.25, 1.25, 0xffffff, 1.)
+                self.disc(x, 0., 1.25, 1.25, mix(hue, 0xffffff, 0.8), 1.)
             })
         } else if mood == Mood::Searching {
             // A scan along a ruled horizon. The node echoes the globe and

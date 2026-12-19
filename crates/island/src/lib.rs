@@ -4,7 +4,7 @@ pub use review::ReviewMarks;
 pub use status::{Countdown, Readout};
 mod agents;
 mod tray;
-pub use tray::{TrayApp, TrayPanel};
+pub use tray::{TrayApp, TrayPanel, POWER};
 mod connectors;
 pub use agents::Agents;
 pub use connectors::ConnectorCard;
@@ -38,6 +38,8 @@ pub enum Control {
     TrayItem(usize, bool),
     HiddenIcons,
     PowerOptions,
+    /// One of the tray's power choices, by its place in `tray::POWER`.
+    PowerChoice(usize),
     TrayPage,
     History(bool),
     FollowUp,
@@ -2546,6 +2548,17 @@ impl Island {
         let t = self.phase / 6.;
         let group = self.layers.iter().filter(|l| l.0 == State::Active);
         let total: f32 = group.clone().map(|l| l.3).sum();
+        // How far the head has turned to finishing or thinking, as it fades in.
+        let thinking = if total > 0. {
+            group
+                .clone()
+                .filter(|l| l.1 == Mood::Thinking)
+                .map(|l| l.3)
+                .sum::<f32>()
+                / total
+        } else {
+            1.
+        };
         let live = self.animate && !self.reduced;
         let mut face = avatar::Expression::default();
         if live {
@@ -2726,8 +2739,25 @@ impl Island {
                         raw
                     }
                 });
-                c.visualizer(self.voice, t, energy, self.hue, &ribbon, &self.peaks);
-                if self.mood == Mood::Searching || self.mood == Mood::Thinking {
+                // With the status lights on, text being finished runs a lane
+                // of the same lights in the ribbon's place. Otherwise a comet
+                // crosses the ribbon. Both keep to the lane, clear of the
+                // avatar, however far the head has stretched it.
+                let lane = if self.mood == Mood::Thinking && self.signal.enabled {
+                    thinking
+                } else {
+                    0.
+                };
+                c.fade(1. - lane, || {
+                    c.visualizer(self.voice, t, energy, self.hue, &ribbon, &self.peaks)
+                });
+                if lane > 0. {
+                    c.fade(lane, || {
+                        c.led_lane(194., self.signal_time(t), self.hue, self.signal)
+                    })
+                } else if self.mood == Mood::Thinking {
+                    c.clip(0., -9., 194., 18., || c.horizon(t, self.mood, self.hue))
+                } else if self.mood == Mood::Searching {
                     c.horizon(t, self.mood, self.hue)
                 }
             })

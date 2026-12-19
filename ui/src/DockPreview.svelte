@@ -70,6 +70,22 @@
     }
     return dots
   }
+  // render::Canvas::dither_fade: square points on a 3 px grid, each lit when the light there
+  // passes its place in a 4 × 4 threshold matrix. Full along the foot at the middle, thinning
+  // upward and toward both ends.
+  const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+  function ditherFade(w: number, h: number) {
+    const points: [number, number, number][] = []
+    if (w < 6 || h < 3) return points
+    const pitch = 3, cols = Math.floor(w / pitch), rows = Math.min(6, Math.max(1, Math.floor(h / pitch)))
+    const left = Math.round((w - cols * pitch) / 2)
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+      const across = (i + .5) / cols * 2 - 1
+      const light = (1 - j / rows) * Math.max(0, 1 - across * across) ** .7
+      if (light >= .14 && light * 16 > bayer[j % 4 * 4 + i % 4] + .5) points.push([left + i * pitch, Math.round(h) - (j + 1) * pitch, .3 + .7 * light])
+    }
+    return points
+  }
   const tiles = $derived(previewAgents ? ['T3 Code', 'Cursor', 'Orca'].map(name =>
     ({key:name, name, windows:1, app:true, optic:0, weight:1, rule:false})) : [
     ...suite.flatMap((name, i) => prefs.dock_suite[dockTools[i]]
@@ -346,9 +362,14 @@
         <radialGradient id="dp-face-shade" cx=".5" cy=".05" r=".65"><stop stop-opacity={look.light ? .1 : .44}/><stop offset=".45" stop-opacity={look.light ? .035 : .154}/><stop offset=".8" stop-opacity="0"/></radialGradient>
         <linearGradient id="dp-face-rim" x2="0" y2="1"><stop stop-color="var(--ink)" stop-opacity={look.contrast ? .4 : quiet ? .16 : .1}/><stop offset="1" stop-color="var(--ink)" stop-opacity={look.contrast ? .52 : quiet ? .16 : .26}/></linearGradient>
       </defs>
-      <!-- Dither: one halftone field in a box w by h, dot for dot as the native Dock draws it. -->
+      <!-- Dither: one field in a box w by h, as the native Dock draws it: a dithered fade of square
+           points, the earlier row of dots, or nothing. -->
       {#snippet ridge(w: number, h: number)}
-        {#each halftone(w, h) as [cx, cy, r, a]}<circle {cx} {cy} {r} opacity={a}/>{/each}
+        {#if prefs.dither_accent === 'Dots'}
+          {#each halftone(w, h) as [cx, cy, r, a]}<circle {cx} {cy} {r} opacity={a}/>{/each}
+        {:else if prefs.dither_accent !== 'Off'}
+          {#each ditherFade(w, h) as [x, y, a]}<rect {x} {y} width="1.5" height="1.5" opacity={a}/>{/each}
+        {/if}
       {/snippet}
       <rect x={focus - 110} y={layout.top - .5} width="220" height="1" fill="url(#dp-rim)" opacity={engage * .9}/>
       {#if wing > 0}
@@ -463,7 +484,7 @@
         {@const url = icons[tile.key]}
         {@const x = slot.x - slot.w / 2}
         {#if i === hot}
-          <ellipse cx={slot.x} cy={slot.y + slot.w * .5} rx={slot.w * .9} ry={slot.w * .9} fill="url(#dp-halo)" opacity={Math.min(.34 * tint * engage, .7)}/>
+          {#if prefs.dock_hover_light !== 'Off'}<ellipse cx={slot.x} cy={slot.y + slot.w * .5} rx={slot.w * .9} ry={slot.w * .9} fill="url(#dp-halo)" opacity={Math.min(.34 * tint * engage, .7)}/>{/if}
           <!-- Dither sets one row of halftone at the foot of the panel, under the icon and clear of
                its running mark. It comes and goes with the light above it. -->
           {#if dither > 0}

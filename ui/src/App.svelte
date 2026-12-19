@@ -157,6 +157,7 @@
     [7, 'agent_approvals', 'Review requests in the Notch', 'Claude Code Codex approval permissions'],
     [7, 'agent_ear_priority', 'Agent Side Ears', 'attention first always show off media'],
     [7, 'agent_attention_style', 'Attention style', 'agents tint quiet approvals'],
+    [7, 'agent_activity', 'Show what agents are doing', 'step tool file activity working privacy'],
     [7, 'dock_agent_badges', 'Dock agent badges', 'corner status'],
     [7, 'agent_attention_chime', 'Attention chime', 'agent sound'],
     [7, 'default_agent_harness', 'Default harness', 'agents dispatch Claude Codex OpenCode Kiro Cursor'],
@@ -189,6 +190,8 @@
     [1, 'dock_icon_size', 'Icon size', 'compact standard large 40 46 54'],
     [1, 'dock_spacing', 'Icon spacing', 'tight balanced airy gap'],
     [1, 'running_indicator', 'Running indicator', 'luminous bar subtle dot minimal line open windows'],
+    [1, 'dock_hover_light', 'Hover light', 'dock icon glow line pool under pointer off'],
+    [1, 'dither_accent', 'Dither marks', 'dock dots dithered fade weather clock off'],
     [1, 'show_open_apps', 'Show open unpinned apps', 'open apps windows taskbar running'],
     [1, 'dock_suite', 'Sable Dock tools', 'sable tools show all shortcuts'],
     [1, 'tool-dictate', 'Show Dictate on Dock', 'sable tools shortcut'],
@@ -555,7 +558,7 @@
     navigate(to,false,chapterFor(id))
     if (id.startsWith('hub_')) scene='Hub'
     if (to===2 && ['notch_clock','notch_timer','notch_date','notch_weather'].includes(id)) scene='Rest'
-    if (id==='dither_strength' && !dither) id='interface_style'
+    if ((id==='dither_strength' || id==='dither_accent') && !dither) id='interface_style'
     if (id.startsWith('signal_') && prefs?.signal_mode==='Classic') id='signal_mode'
     if (to === 0 && id.startsWith('focus_')) {
       editingFocus = true
@@ -1339,6 +1342,10 @@
           {@render segmented('dock_spacing', 'Icon spacing', [['Tight', 'Tight'], ['Balanced', 'Balanced'], ['Airy', 'Airy']])}
           {@render segmented('running_indicator', 'Running indicator', [['LuminousBar', 'Luminous bar'], ['SubtleDot', 'Subtle dot'], ['MinimalLine', 'Minimal line']], 'Marks apps with open windows.')}
           {@render slider('indicator_intensity','Indicator intensity',prefs.indicator_intensity,10,160,v=>v+'%',v=>change({indicator_intensity:v}),'Above 100%, add a soft glow.',false,5)}
+          {@render segmented('dock_hover_light', 'Hover light', [['Glow', 'Soft glow'], ['Line', 'Glow and line'], ['Off', 'Off']], 'The light under an icon when you point at it.')}
+          {#if dither}
+            {@render segmented('dither_accent', 'Dither marks', [['Fade', 'Dithered fade'], ['Dots', 'Dots'], ['Off', 'Off']], 'Under a lit icon, and under the weather and the clock.')}
+          {/if}
         </section>
         <h2>Motion and scale</h2>
         <section>

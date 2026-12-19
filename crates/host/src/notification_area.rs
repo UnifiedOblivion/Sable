@@ -3,10 +3,7 @@
 use super::*;
 use windows::{
     core::{w, Interface, PCWSTR},
-    Win32::UI::{
-        Accessibility::*,
-        Shell::{IShellDispatch, Shell},
-    },
+    Win32::UI::Accessibility::*,
 };
 
 fn with_explorer<T>(read: impl FnOnce(&IUIAutomation) -> Result<T>) -> Result<T> {
@@ -440,6 +437,60 @@ fn run(job: Job) -> Result<IconList> {
         Ok(Vec::new())
     })
 }
+/// A standard menu another app has just opened, moved to the point that was
+/// clicked when it opened somewhere else. A menu an app draws itself is left
+/// alone, and so is one already at the pointer.
+fn bring_menu(at: POINT) {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    unsafe {
+        let own = GetCurrentProcessId();
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(20));
+            let mut after = None;
+            while let Ok(menu) = FindWindowExW(None, after, w!("#32768"), PCWSTR::null()) {
+                after = Some(menu);
+                let mut pid = 0;
+                GetWindowThreadProcessId(menu, Some(&mut pid));
+                let mut r = RECT::default();
+                if pid == own || !IsWindowVisible(menu).as_bool() {
+                    continue;
+                }
+                if GetWindowRect(menu, &mut r).is_err() {
+                    return;
+                }
+                let near = |v: i32, lo: i32, hi: i32| (lo - 48..=hi + 48).contains(&v);
+                if near(at.x, r.left, r.right) && near(at.y, r.top, r.bottom) {
+                    return;
+                }
+                let mut screen = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if !GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut screen)
+                    .as_bool()
+                {
+                    return;
+                }
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                let area = screen.rcWork;
+                let x = at.x.min(area.right - w).max(area.left);
+                let y = at.y.min(area.bottom - h).max(area.top);
+                let _ = SetWindowPos(
+                    menu,
+                    None,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                return;
+            }
+        }
+    }
+}
 fn label(name: &str) -> &str {
     name.trim().lines().next().unwrap_or("").trim()
 }
@@ -498,25 +549,63 @@ impl App {
                 }
                 run(Job::List)
             }));
+        } else if matches!(job, Job::Activate(_, true)) {
+            // The app's own menu opens beside the Notch, which stays as it
+            // is. Most apps open it at the pointer; one that opens it at its
+            // hidden taskbar icon is brought to where the click was.
+            let mut at = POINT::default();
+            let anchor = unsafe { GetCursorPos(&mut at) }.is_ok().then_some(at);
+            self.area.worker = Some(items::spawn(READY, move || {
+                run(job)?;
+                if let Some(at) = anchor {
+                    bring_menu(at)
+                }
+                run(Job::List)
+            }));
         } else {
             self.island_state(State::Rest);
             self.area.worker = Some(items::spawn(READY, move || run(job)));
         }
     }
-    pub fn power_dialog(&mut self) {
+    /// Show the power choices in the Tray tab, or go back to the apps.
+    pub fn power_panel(&mut self) {
         if !self.bar.writable {
             return;
         }
-        self.island_state(State::Rest);
-        // The Windows dialog owns the power choices and confirmation.
-        unsafe {
-            if CoCreateInstance::<_, IShellDispatch>(&Shell, None, CLSCTX_INPROC_SERVER)
-                .and_then(|s| s.ShutdownWindows())
-                .is_err()
-            {
-                native::launch("ms-settings:powersleep", "");
-            }
+        let tray = &mut self.island_mut().tray;
+        tray.power = !tray.power;
+        tray.armed = None;
+        self.mark_notches()
+    }
+    /// A power choice was clicked. One that ends work asks for a second
+    /// click on the same choice first.
+    pub fn power_choice(&mut self, i: usize) {
+        use platform_win::hardware::{Action, Power};
+        let Some(&(name, _, _, twice)) = island::POWER.get(i).filter(|_| self.bar.writable) else {
+            return;
+        };
+        let kind = match name {
+            "Lock" => Power::Lock,
+            "Sleep" => Power::Sleep,
+            "Sign out" => Power::SignOut,
+            "Restart" => Power::Restart,
+            "Shut down" => Power::ShutDown,
+            "Display off" => Power::DisplayOff,
+            _ => return,
+        };
+        let tray = &mut self.island_mut().tray;
+        if !tray.power {
+            return;
         }
+        if twice && tray.armed != Some(i) {
+            tray.armed = Some(i);
+            return self.mark_notches();
+        }
+        self.island_state(State::Rest);
+        self.quick_action(Action::Power {
+            kind,
+            confirmed: true,
+        })
     }
     pub fn tray_ready(&mut self) {
         let Some(task) = self.area.worker.take() else {
@@ -534,7 +623,10 @@ impl App {
         if self.island().state != State::Expanded || self.island().tab != 4 {
             return;
         }
-        self.island_mut().tray.page = 0;
+        // A list read again after an app's menu keeps the page it was on.
+        let pages = keys.len().div_ceil(6).max(1);
+        let tray = &mut self.island_mut().tray;
+        tray.page = tray.page.min(pages - 1);
         self.area.entries = keys
             .into_iter()
             .map(|(key, native)| {

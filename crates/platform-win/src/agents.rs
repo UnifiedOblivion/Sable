@@ -76,6 +76,104 @@ pub struct Session {
     /// The agent whose request the session waits on: "main" or a sub-agent's id.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub asker: String,
+    /// What a working agent is doing now, in a few words. See [`activity`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub activity: String,
+}
+/// Names a step of an agent's work in a few words: the kind of step, the
+/// tool when it is one, and the file it touches. Only the file's own name is
+/// kept from a path. A command's text, a search and a prompt are never shown;
+/// a command is named by the short description its agent gave it, if any.
+pub fn activity(kind: &str, tool: &str, subject: &str, note: &str) -> String {
+    let file = Path::new(subject.trim().trim_end_matches(['\\', '/']))
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let file: String = file.chars().filter(|c| !c.is_control()).take(40).collect();
+    let on = |verb: &str, bare: &str| {
+        if file.is_empty() {
+            bare.to_owned()
+        } else {
+            format!("{verb} {file}")
+        }
+    };
+    // Tools arrive as `Read`, `mcp__server__tool`, `server.tool` or `Run tool`.
+    let name = tool.trim().trim_start_matches("Run ");
+    let (server, leaf) = match name.strip_prefix("mcp__").and_then(|n| n.split_once("__")) {
+        Some(parts) => parts,
+        None => name.rsplit_once('.').unwrap_or(("", name)),
+    };
+    let lower = leaf.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    match kind {
+        "reasoning" => "Thinking".into(),
+        "assistant_message" => "Writing a reply".into(),
+        "todo_list" => "Planning".into(),
+        "compaction" => "Tidying its context".into(),
+        "subagent" => "Running a sub-agent".into(),
+        "web_search" => "Searching the web".into(),
+        "file_search" => "Searching files".into(),
+        "file_change" => match note {
+            "create" | "add" => on("Writing", "Writing a file"),
+            "delete" | "remove" => on("Removing", "Removing a file"),
+            _ => on("Editing", "Editing files"),
+        },
+        "command_execution" => {
+            let note: String = note
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect();
+            let note = note.trim();
+            if note.is_empty() || note.chars().count() > 44 {
+                "Running a command".into()
+            } else {
+                note.to_owned()
+            }
+        }
+        _ if leaf.is_empty() => String::new(),
+        _ if matches!(leaf, "Bash" | "PowerShell" | "shell") => "Running a command".into(),
+        _ if matches!(leaf, "Read" | "NotebookRead") => on("Reading", "Reading files"),
+        _ if matches!(leaf, "Edit" | "MultiEdit" | "NotebookEdit" | "apply_patch") => {
+            on("Editing", "Editing files")
+        }
+        _ if leaf == "Write" => on("Writing", "Writing a file"),
+        _ if matches!(leaf, "Grep" | "Glob" | "ToolSearch") => "Searching the code".into(),
+        _ if matches!(leaf, "Agent" | "Task" | "delegate_task" | "spawn_agent") => {
+            "Starting a sub-agent".into()
+        }
+        _ if matches!(leaf, "AskUserQuestion" | "ask_question") => "Asking a question".into(),
+        _ if leaf == "Skill" => "Loading a skill".into(),
+        _ if has(&["view_image", "screenshot"]) => "Looking at an image".into(),
+        _ if has(&["web_search", "websearch", "webfetch", "web_fetch", "scrape"]) => {
+            "Searching the web".into()
+        }
+        _ if !server.is_empty() => {
+            let server: String = server
+                .rsplit('.')
+                .next()
+                .unwrap_or(server)
+                .chars()
+                .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+                .take(24)
+                .collect();
+            format!("Using {server}")
+        }
+        _ => {
+            let tool: String = leaf
+                .chars()
+                .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+                .take(28)
+                .collect();
+            if tool.is_empty() {
+                String::new()
+            } else {
+                format!("Using {tool}")
+            }
+        }
+    }
 }
 /// A sub-agent of a session: a helper the session's own agent started.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -392,6 +490,22 @@ impl Store {
                 );
             })?;
         Ok(Watch(event, Some(join)))
+    }
+    /// Whether hooks leave out the step an agent is on. Sable sets this from
+    /// its own setting, so a hook needs no preferences of its own.
+    pub fn quiet(&self) -> bool {
+        self.0.join("quiet").is_file()
+    }
+    pub fn set_quiet(&self, quiet: bool) -> io::Result<()> {
+        let mark = self.0.join("quiet");
+        safe(&mark)?;
+        if quiet == mark.is_file() {
+            Ok(())
+        } else if quiet {
+            fs::write(mark, b"")
+        } else {
+            fs::remove_file(mark)
+        }
     }
 }
 impl Session {
