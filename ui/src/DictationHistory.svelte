@@ -21,6 +21,15 @@
   // The Delete sheet at the foot of the page.
   let purging=$state(false), what=$state<'Audio'|'All'>('Audio'), older=$state<Older>('All')
   let timer:ReturnType<typeof setTimeout>, typing:ReturnType<typeof setTimeout>
+  let sheet:HTMLElement, settle:ReturnType<typeof setTimeout>
+  // The sheet opens at the foot of the page, often below the window's edge:
+  // once it has its height the page follows, so Delete is never out of sight.
+  function toggleSheet(){
+    purging=!purging
+    what=counts?.All.recordings?'Audio':'All'
+    clearTimeout(settle)
+    if(purging)settle=setTimeout(()=>sheet?.scrollIntoView({block:'nearest',behavior:prefs.reduced_motion?'auto':'smooth'}),prefs.reduced_motion?0:280)
+  }
 
   const ask=()=>send('dictations',{query:query.trim(),show,limit})
   const active=$derived(rows?.find(r=>r.id===selection)??rows?.[0])
@@ -160,7 +169,7 @@
     const stop=everyMinute(()=>now=Date.now())
     web.addEventListener('message',listen)
     ask()
-    return ()=>{stop();clearTimeout(timer);clearTimeout(typing);web.removeEventListener('message',listen)}
+    return ()=>{stop();clearTimeout(timer);clearTimeout(typing);clearTimeout(settle);web.removeEventListener('message',listen)}
   })
 </script>
 <svelte:window onkeydown={keys}/>
@@ -294,9 +303,9 @@
   {/if}
   <div class="row" id="s-dictation_delete" class:found={found==='dictation_delete'}>
     <div>On this PC<small>{#if counts}{many(counts.All.entries,'dictation')}{#if counts.All.recordings} · {many(counts.All.recordings,'recording')}, {size(counts.All.bytes)}{:else} · no recordings{/if}{:else}Reading…{/if}</small></div>
-    <button class="add" aria-expanded={purging} aria-controls="dictation-purge" disabled={!counts?.All.entries} onclick={()=>{purging=!purging;what=counts?.All.recordings?'Audio':'All'}}><Icon name="trash" size={15}/>Delete…</button>
+    <button class="add" aria-expanded={purging} aria-controls="dictation-purge" disabled={!counts?.All.entries} onclick={toggleSheet}><Icon name="trash" size={15}/>Delete…</button>
   </div>
-  <div class="purge" id="dictation-purge" class:open={purging} inert={!purging}>
+  <div class="purge" id="dictation-purge" bind:this={sheet} class:open={purging} inert={!purging}>
     <div>
       <div class="row">
         <div>Delete</div>
@@ -395,7 +404,7 @@
   .blank{grid-row:1/-1;align-self:center;justify-self:center;text-align:center;padding:20px;max-width:360px;color:var(--text-2)}
   .blank h3{margin:12px 0;font-size:18px;font-weight:620;letter-spacing:-.02em;color:var(--text);text-transform:none}
   /* The Delete sheet opens in place under its row. */
-  .purge{display:grid;grid-template-rows:0fr;transition:grid-template-rows min(.26s,var(--tempo)) var(--ease-out)}
+  .purge{display:grid;grid-template-rows:0fr;scroll-margin-bottom:20px;transition:grid-template-rows min(.26s,var(--tempo)) var(--ease-out)}
   .purge.open{grid-template-rows:1fr}
   .purge>div{min-height:0;overflow:hidden;background:var(--bg-well)}
   .purge.open>div{border-top:1px solid var(--border)}
