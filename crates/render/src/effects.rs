@@ -927,27 +927,105 @@ impl Canvas<'_> {
             }
         }
     }
-    pub fn image(&self, img: &Image, x: f32, y: f32, w: f32, h: f32) {
-        if let Ok(bitmap) = self.bitmap(img) {
-            unsafe {
-                if let Some(dc) = &self.context {
-                    dc.DrawBitmap(
-                        &bitmap,
-                        Some(&rect(x, y, w, h)),
-                        self.brush.GetOpacity(),
-                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                        None,
-                        None,
-                    );
-                    return;
+    fn cached_bitmap(&self, img: &std::sync::Arc<Image>) -> Result<ID2D1Bitmap> {
+        let key = std::sync::Arc::as_ptr(img) as usize;
+        if let Some(entry) = self.res.borrow().bitmaps.get(&key) {
+            if entry.weak.strong_count() > 0 {
+                return Ok(entry.bitmap.clone());
+            }
+        }
+        let bitmap = self.bitmap(img)?;
+        let mut res = self.res.borrow_mut();
+        if res.bitmaps.len() >= 64 {
+            res.bitmaps.retain(|_, v| v.weak.strong_count() > 0);
+            if res.bitmaps.len() >= 64 {
+                res.bitmaps.clear();
+            }
+        }
+        res.bitmaps.insert(
+            key,
+            CachedBitmap {
+                weak: std::sync::Arc::downgrade(img),
+                bitmap: bitmap.clone(),
+                brush: None,
+            },
+        );
+        Ok(bitmap)
+    }
+    fn cached_bitmap_brush(&self, img: &std::sync::Arc<Image>) -> Result<ID2D1BitmapBrush> {
+        let key = std::sync::Arc::as_ptr(img) as usize;
+        if let Some(entry) = self.res.borrow().bitmaps.get(&key) {
+            if entry.weak.strong_count() > 0 {
+                if let Some(b) = &entry.brush {
+                    return Ok(b.clone());
                 }
-                self.rt.DrawBitmap(
-                    &bitmap,
+            }
+        }
+        let bitmap = self.cached_bitmap(img)?;
+        let brush = unsafe { self.rt.CreateBitmapBrush(&bitmap, None, None)? };
+        if let Some(entry) = self.res.borrow_mut().bitmaps.get_mut(&key) {
+            if entry.weak.strong_count() > 0 {
+                entry.brush = Some(brush.clone());
+            }
+        }
+        Ok(brush)
+    }
+    fn draw_bitmap(&self, bitmap: &ID2D1Bitmap, x: f32, y: f32, w: f32, h: f32) {
+        unsafe {
+            if let Some(dc) = &self.context {
+                dc.DrawBitmap(
+                    bitmap,
                     Some(&rect(x, y, w, h)),
                     self.brush.GetOpacity(),
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                     None,
-                )
+                    None,
+                );
+                return;
+            }
+            self.rt.DrawBitmap(
+                bitmap,
+                Some(&rect(x, y, w, h)),
+                self.brush.GetOpacity(),
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            )
+        }
+    }
+    pub fn image(&self, img: &Image, x: f32, y: f32, w: f32, h: f32) {
+        if let Ok(bitmap) = self.bitmap(img) {
+            self.draw_bitmap(&bitmap, x, y, w, h)
+        }
+    }
+    pub fn image_arc(&self, img: &std::sync::Arc<Image>, x: f32, y: f32, w: f32, h: f32) {
+        if let Ok(bitmap) = self.cached_bitmap(img) {
+            self.draw_bitmap(&bitmap, x, y, w, h)
+        }
+    }
+    fn draw_rounded_brush(
+        &self,
+        b: &ID2D1BitmapBrush,
+        img: &Image,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        gloss: bool,
+    ) {
+        unsafe {
+            b.SetOpacity(self.brush.GetOpacity());
+            b.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            b.SetTransform(&Matrix3x2 {
+                M11: w / img.width as f32,
+                M22: h / img.height as f32,
+                M31: x,
+                M32: y,
+                ..Default::default()
+            });
+            self.rt.FillRoundedRectangle(&rounded(x, y, w, h, r), b);
+            if gloss {
+                self.sheen(x, y, w, h, r)
             }
         }
     }
@@ -955,20 +1033,22 @@ impl Canvas<'_> {
         unsafe {
             let Ok(bitmap) = self.bitmap(img) else { return };
             if let Ok(b) = self.rt.CreateBitmapBrush(&bitmap, None, None) {
-                b.SetOpacity(self.brush.GetOpacity());
-                b.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-                b.SetTransform(&Matrix3x2 {
-                    M11: w / img.width as f32,
-                    M22: h / img.height as f32,
-                    M31: x,
-                    M32: y,
-                    ..Default::default()
-                });
-                self.rt.FillRoundedRectangle(&rounded(x, y, w, h, r), &b);
-                if gloss {
-                    self.sheen(x, y, w, h, r)
-                }
+                self.draw_rounded_brush(&b, img, x, y, w, h, r, gloss)
             }
+        }
+    }
+    pub fn rounded_image_arc(
+        &self,
+        img: &std::sync::Arc<Image>,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        gloss: bool,
+    ) {
+        if let Ok(b) = self.cached_bitmap_brush(img) {
+            self.draw_rounded_brush(&b, img, x, y, w, h, r, gloss)
         }
     }
     pub fn sheen(&self, x: f32, y: f32, w: f32, h: f32, r: f32) {
@@ -992,17 +1072,36 @@ impl Canvas<'_> {
     }
     /// A dashed hairline. `phase` slides the dashes along the outline.
     pub fn dashed(&self, x: f32, y: f32, w: f32, h: f32, r: f32, n: u32, a: f32, phase: f32) {
-        unsafe {
-            if let Ok(style) = self.r.factory.CreateStrokeStyle(
-                &D2D1_STROKE_STYLE_PROPERTIES {
-                    dashStyle: D2D1_DASH_STYLE_CUSTOM,
-                    dashCap: D2D1_CAP_STYLE_ROUND,
-                    miterLimit: 1.,
-                    dashOffset: phase,
-                    ..Default::default()
+        let bits = phase.to_bits();
+        let style = {
+            let cached = self
+                .r
+                .dashed
+                .borrow()
+                .as_ref()
+                .and_then(|(k, s)| (*k == bits).then(|| s.clone()));
+            match cached {
+                Some(s) => Some(s),
+                None => unsafe {
+                    self.r
+                        .factory
+                        .CreateStrokeStyle(
+                            &D2D1_STROKE_STYLE_PROPERTIES {
+                                dashStyle: D2D1_DASH_STYLE_CUSTOM,
+                                dashCap: D2D1_CAP_STYLE_ROUND,
+                                miterLimit: 1.,
+                                dashOffset: phase,
+                                ..Default::default()
+                            },
+                            Some(&[3.2, 3.6]),
+                        )
+                        .ok()
+                        .inspect(|s| *self.r.dashed.borrow_mut() = Some((bits, s.clone())))
                 },
-                Some(&[3.2, 3.6]),
-            ) {
+            }
+        };
+        if let Some(style) = style {
+            unsafe {
                 self.rt
                     .DrawRoundedRectangle(&rounded(x, y, w, h, r), self.ink(n, a), 1., &style)
             }

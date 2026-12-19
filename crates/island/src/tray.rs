@@ -161,7 +161,7 @@ impl Island {
                         .fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize));
                     [0x8bcbef, 0xd1b6fe, 0x85ddbb, 0xf6bb8b, 0xf09bb5][seed % 5]
                 },
-                |img| img.accent(),
+                |img| c.image_accent(img),
             );
             c.fill(x, y, 202., 45., 14., WHITE, 0.042);
             c.ring(x, y, 202., 45., 14., WHITE, 0.055, c.px);
@@ -170,7 +170,7 @@ impl Island {
             c.ring(x + 4., y + 6., 33., 33., 10., hue, 0.16 + hot * 0.13, c.px);
             if let Some(img) = &row.icon {
                 let size = 22. + 2. * hot;
-                c.image(img, x + 20.5 - size / 2., y + 22.5 - size / 2., size, size);
+                c.image_arc(img, x + 20.5 - size / 2., y + 22.5 - size / 2., size, size);
             } else {
                 let letter = row
                     .name

@@ -480,6 +480,11 @@ pub fn headless(width: i32, height: i32) -> Result<(Renderer, RECT)> {
     ))
 }
 impl Cache {
+    /// Release cached D2D bitmaps whose source images have been dropped,
+    /// and drop transient highlighted-label layouts on an idle surface.
+    pub fn trim_resources(&self) {
+        self.resources.borrow_mut().trim();
+    }
     /// Sample only the interior, excluding the rim and shadow. A blank
     /// obsidian surface has no bright content in this region.
     pub fn has_ink(&self, width: f32, height: f32) -> bool {
@@ -524,4 +529,134 @@ impl Cache {
             )
         }
     }
+}
+
+#[test]
+fn cached_render_resources_are_pixel_identical() {
+    use std::sync::Arc;
+    let (r, bounds) = headless(320, 200).unwrap();
+    let sample = |seed: u8| {
+        let mut pixels = Vec::with_capacity(48 * 48 * 4);
+        for y in 0..48u32 {
+            for x in 0..48u32 {
+                pixels.push(((x * 9 + seed as u32) & 255) as u8);
+                pixels.push(((y * 7 + seed as u32 * 5) & 255) as u8);
+                pixels.push((((x ^ y) * 11 + seed as u32 * 3) & 255) as u8);
+                pixels.push(255);
+            }
+        }
+        Arc::new(Image {
+            width: 48,
+            height: 48,
+            pixels,
+        })
+    };
+    let img = sample(11);
+    let img2 = sample(29);
+    assert_eq!(r.image_accent(&img), img.accent());
+    assert_eq!(r.image_accent(&img), img.accent());
+    assert_eq!(r.image_accent(&img2), img2.accent());
+
+    let frame_pixels = |cache: &mut Option<Cache>, draw: &dyn Fn(&Canvas)| -> Vec<u8> {
+        r.frame(cache, bounds, 1., draw).unwrap();
+        let c = cache.as_ref().unwrap();
+        unsafe {
+            std::slice::from_raw_parts(c.pixels, (c.size.cx * c.size.cy * 4) as usize).to_vec()
+        }
+    };
+
+    // Uncached image/rounded_image vs cached image_arc/rounded_image_arc across multiple frames.
+    let mut uncached = None;
+    let mut cached = None;
+    let expected = frame_pixels(&mut uncached, &|c| {
+        c.image(&img, 10., 10., 40., 40.);
+        c.fade(0.6, || c.image(&img, 60., 10., 32., 32.));
+        c.rounded_image(&img, 100., 10., 48., 48., 10., true);
+        c.fade(0.75, || {
+            c.rounded_image(&img2, 160., 10., 40., 40., 8., false)
+        });
+    });
+    for _ in 0..3 {
+        let got = frame_pixels(&mut cached, &|c| {
+            c.image_arc(&img, 10., 10., 40., 40.);
+            c.fade(0.6, || c.image_arc(&img, 60., 10., 32., 32.));
+            c.rounded_image_arc(&img, 100., 10., 48., 48., 10., true);
+            c.fade(0.75, || {
+                c.rounded_image_arc(&img2, 160., 10., 40., 40., 8., false)
+            });
+        });
+        assert_eq!(got, expected);
+    }
+
+    // Highlighted labels, glyphs, dashed strokes, and globe stay identical across cache hits.
+    let draw_scene = |c: &Canvas| {
+        c.label(
+            "Visual Studio Code",
+            10.,
+            24.,
+            260.,
+            14.5,
+            1,
+            WHITE,
+            "studio",
+            0x997bff,
+        );
+        c.inked(true, || {
+            c.fade(0.7, || {
+                c.label(
+                    "Visual Studio Code",
+                    10.,
+                    52.,
+                    260.,
+                    14.5,
+                    1,
+                    WHITE,
+                    "studio",
+                    0x997bff,
+                )
+            })
+        });
+        for (i, g) in [
+            Glyph::Wifi,
+            Glyph::Moon,
+            Glyph::Night,
+            Glyph::BellOff,
+            Glyph::Volume,
+            Glyph::VolumeLow,
+            Glyph::Mic,
+            Glyph::Power,
+            Glyph::Lock,
+            Glyph::Restart,
+            Glyph::Shield,
+            Glyph::Lasso,
+            Glyph::Play,
+            Glyph::Next,
+            Glyph::Prev,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = 10. + (i % 8) as f32 * 28.;
+            let y = 76. + (i / 8) as f32 * 28.;
+            c.fade(0.65, || c.glyph(g, x, y, 20., WHITE));
+        }
+        c.dashed(10., 140., 220., 28., 8., WHITE, 0.4, 0.);
+        c.meridian_globe(250., 130., 36., 0.6, 0x997bff);
+    };
+    let mut fresh_a = None;
+    let first = frame_pixels(&mut fresh_a, &draw_scene);
+    let second = frame_pixels(&mut fresh_a, &draw_scene);
+    assert_eq!(first, second);
+    fresh_a.as_ref().unwrap().trim_resources();
+    let after_trim = frame_pixels(&mut fresh_a, &draw_scene);
+    assert_eq!(first, after_trim);
+
+    // Cached input_layout keeps caret_x identical across repeated and changed queries.
+    let x1 = r.caret_x("visual studio code", 7);
+    let x2 = r.caret_x("visual studio code", 7);
+    let x3 = r.caret_x("terminal", 4);
+    let x4 = r.caret_x("visual studio code", 7);
+    assert_eq!(x1, x2);
+    assert_eq!(x1, x4);
+    assert!(x1 > 0. && x3 > 0.);
 }

@@ -451,7 +451,7 @@ impl Card {
                                 picture.y + (picture.h - s) / 2. - 9.,
                             );
                             match &self.icon {
-                                Some(icon) => c.image(icon, ix, iy, s, s),
+                                Some(icon) => c.image_arc(icon, ix, iy, s, s),
                                 None => c.glyph(Glyph::Grid, ix, iy, s, DIM),
                             }
                             let label = state.label();
@@ -553,7 +553,7 @@ impl Card {
                         }
                         let ty = tile.y + TOP + TITLE / 2.;
                         if let Some(icon) = &self.icon {
-                            c.image(icon, tile.x + SIDE + 1., ty - 7.5, 15., 15.)
+                            c.image_arc(icon, tile.x + SIDE + 1., ty - 7.5, 15., 15.)
                         }
                         let title = if t.facts.title.is_empty() {
                             &self.name

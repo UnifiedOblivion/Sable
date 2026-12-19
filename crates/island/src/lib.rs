@@ -415,7 +415,7 @@ pub struct Island {
     pub avatar_hue: Option<u32>,
     pub elapsed: f32,
     pub morph: Spring,
-    pub hub_frame: std::cell::RefCell<Option<Image>>,
+    pub hub_frame: std::cell::RefCell<Option<std::sync::Arc<Image>>>,
     pub bands: [f32; 28],
     pub peaks: [f32; 28],
     /// Live 28-band FFT input from the real audio engine. When `Some`, Aurora
@@ -712,7 +712,7 @@ impl Island {
     }
     fn artwork(&self, c: &Canvas, x: f32, y: f32, size: f32) {
         if let Some(img) = &self.player.art {
-            c.rounded_image(img, x, y, size, size, (size * 0.22).min(15.), true);
+            c.rounded_image_arc(img, x, y, size, size, (size * 0.22).min(15.), true);
         } else {
             c.well(x, y, size, size, (size * 0.22).min(15.));
             c.glyph(
@@ -2054,7 +2054,7 @@ impl Island {
             c.mark(Mark::Guard, x, y - 9., 18.);
             23.
         } else if let Some(icon) = &self.context_icon {
-            c.image(icon, x, y - 9., 18., 18.);
+            c.image_arc(icon, x, y - 9., 18., 18.);
             23.
         } else {
             0.
@@ -2494,10 +2494,11 @@ impl Island {
                                 .snapshot(500., 266., 1. / c.px, |canvas| {
                                     canvas.inked(skin.light, || self.layer(canvas, state, skin))
                                 })
-                                .ok();
+                                .ok()
+                                .map(std::sync::Arc::new);
                         }
                         if let Some(img) = frame.as_ref() {
-                            c.image(img, 0., 0., 500., 266.);
+                            c.image_arc(img, 0., 0., 500., 266.);
                             return;
                         }
                     }
@@ -3246,7 +3247,7 @@ impl Island {
                     // A picture keeps its own colours on any sheet, and what
                     // is written over it stays pale.
                     Some(img) => c.inked(false, || {
-                        c.rounded_image(img, x, y, w, h, 7., false);
+                        c.rounded_image_arc(img, x, y, w, h, 7., false);
                         // A deep scrim rises from the foot, so the tag has
                         // dark ground under it even on a white page.
                         c.linear(
@@ -3348,7 +3349,7 @@ impl Island {
                 Tray => Glyph::Grid,
                 _ => Glyph::Lasso,
             }),
-            HubIcon::Image(img) => c.image(img, l, top, size, size),
+            HubIcon::Image(img) => c.image_arc(img, l, top, size, size),
             HubIcon::Glyph(glyph) => plate(*glyph),
         }
     }

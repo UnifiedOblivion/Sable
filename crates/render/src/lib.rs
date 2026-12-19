@@ -701,7 +701,10 @@ pub struct Renderer {
     finish: std::cell::Cell<[u32; 5]>,
     formats: RefCell<HashMap<(u32, u8), IDWriteTextFormat>>,
     layouts: RefCell<HashMap<u64, IDWriteTextLayout>>,
+    input_layout: RefCell<Option<(String, IDWriteTextLayout)>>,
     shapes: RefCell<HashMap<u32, ID2D1Geometry>>,
+    dashed: RefCell<Option<(u32, ID2D1StrokeStyle)>>,
+    accents: RefCell<HashMap<usize, (std::sync::Weak<Image>, u32)>>,
 }
 impl Renderer {
     pub fn new() -> Result<Self> {
@@ -737,7 +740,10 @@ impl Renderer {
                 finish: std::cell::Cell::new(icons::VIOLET_FINISH),
                 formats: Default::default(),
                 layouts: Default::default(),
+                input_layout: Default::default(),
                 shapes: Default::default(),
+                dashed: Default::default(),
+                accents: Default::default(),
             };
             renderer.optics = icons::prewarm(&renderer)?;
             Ok(renderer)
@@ -788,15 +794,65 @@ impl Renderer {
             Outline::Path { x, y, path } => self.figure(*x, *y, path, closed),
         }
     }
-    fn input_layout(&self, text: &str) -> Result<IDWriteTextLayout> {
+    pub(crate) fn open_bezier(
+        &self,
+        a: f32,
+        b: f32,
+        c: f32,
+        d: f32,
+        e: f32,
+        f: f32,
+        h: f32,
+        i: f32,
+    ) -> Option<Shape> {
         unsafe {
+            let path = self.factory.CreatePathGeometry().ok()?;
+            let s = path.Open().ok()?;
+            s.BeginFigure(pt(a, b), D2D1_FIGURE_BEGIN_HOLLOW);
+            s.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: pt(c, d),
+                point2: pt(e, f),
+                point3: pt(h, i),
+            });
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+            s.Close().ok()?;
+            path.cast().ok().map(Shape)
+        }
+    }
+    pub fn image_accent(&self, img: &std::sync::Arc<Image>) -> u32 {
+        let key = std::sync::Arc::as_ptr(img) as usize;
+        if let Some((weak, colour)) = self.accents.borrow().get(&key) {
+            if weak.strong_count() > 0 {
+                return *colour;
+            }
+        }
+        let colour = img.accent();
+        let mut cache = self.accents.borrow_mut();
+        if cache.len() >= 256 {
+            cache.retain(|_, (weak, _)| weak.strong_count() > 0);
+            if cache.len() >= 256 {
+                cache.clear();
+            }
+        }
+        cache.insert(key, (std::sync::Arc::downgrade(img), colour));
+        colour
+    }
+    fn input_layout(&self, text: &str) -> Result<IDWriteTextLayout> {
+        if let Some((cached, layout)) = self.input_layout.borrow().as_ref() {
+            if cached == text {
+                return Ok(layout.clone());
+            }
+        }
+        let layout = unsafe {
             self.write.CreateTextLayout(
                 &text.encode_utf16().collect::<Vec<_>>(),
                 &self.format(21., 0)?,
                 8192.,
                 40.,
-            )
-        }
+            )?
+        };
+        *self.input_layout.borrow_mut() = Some((text.to_owned(), layout.clone()));
+        Ok(layout)
     }
     pub fn caret_x(&self, text: &str, index: usize) -> f32 {
         let Ok(layout) = self.input_layout(text) else {
@@ -917,11 +973,24 @@ impl Renderer {
         draw: impl FnOnce(&Canvas),
     ) -> Result<()> {
         unsafe {
+            let brush = {
+                let mut r = res.borrow_mut();
+                match &r.solid {
+                    Some(b) => b.clone(),
+                    None => {
+                        let b = rt.CreateSolidColorBrush(&color(0, 1.), None)?;
+                        r.solid = Some(b.clone());
+                        b
+                    }
+                }
+            };
+            brush.SetColor(&color(0, 1.));
+            brush.SetOpacity(1.);
             let c = Canvas {
                 rt,
                 context: if cubic { rt.cast().ok() } else { None },
                 r: self,
-                brush: rt.CreateSolidColorBrush(&color(0, 1.), None)?,
+                brush,
                 px: 1. / scale,
                 res,
                 pale: Default::default(),
@@ -950,9 +1019,33 @@ pub struct Canvas<'a> {
 /// distinct stop list is built once and its brush is repositioned per draw.
 #[derive(Default)]
 pub struct Resources {
+    solid: Option<ID2D1SolidColorBrush>,
     gradients: HashMap<u64, Gradient>,
+    bitmaps: HashMap<usize, CachedBitmap>,
+    labels: HashMap<u64, CachedLabel>,
     optics_ready: Option<[u32; 5]>,
     grain: Option<ID2D1BitmapBrush>,
+}
+impl Resources {
+    pub(crate) fn trim(&mut self) {
+        self.bitmaps.retain(|_, b| b.weak.strong_count() > 0);
+        self.labels.clear();
+    }
+}
+pub(crate) struct CachedBitmap {
+    pub(crate) weak: std::sync::Weak<Image>,
+    pub(crate) bitmap: ID2D1Bitmap,
+    pub(crate) brush: Option<ID2D1BitmapBrush>,
+}
+struct CachedLabel {
+    text: String,
+    query: String,
+    w: u32,
+    size: u32,
+    weight: u8,
+    colour: u32,
+    opacity: u32,
+    layout: IDWriteTextLayout,
 }
 struct Gradient {
     stops: ID2D1GradientStopCollection,
@@ -1268,6 +1361,9 @@ impl Canvas<'_> {
             }
         }
     }
+    pub fn image_accent(&self, img: &std::sync::Arc<Image>) -> u32 {
+        self.r.image_accent(img)
+    }
     pub fn label(
         &self,
         t: &str,
@@ -1284,52 +1380,93 @@ impl Canvas<'_> {
             return self.aligned(t, x, y, w, size, weight, n, 0);
         }
         unsafe {
-            let Ok(f) = self.r.format(size, weight) else {
-                return;
-            };
-            let wide: Vec<_> = t.encode_utf16().collect();
             let h = size * 1.8;
-            let Ok(layout) = self.r.write.CreateTextLayout(&wide, &f, w, h) else {
-                return;
-            };
-            if !query.is_empty() {
-                // Drawing effects bypass the normal ink brush. Resolve the
-                // surface and fade first, then introduce a little accent.
-                let colour = mix(self.tone(n), hue, 0.39);
-                if let Ok(highlight) = self
-                    .rt
-                    .CreateSolidColorBrush(&color(colour, self.brush.GetOpacity()), None)
-                {
-                    let mut q = query
-                        .chars()
-                        .filter(|c| c.is_alphanumeric())
-                        .flat_map(char::to_lowercase)
-                        .peekable();
-                    // Prefer an actual substring over an earlier scattered subsequence.
-                    let exact = if t.is_ascii() && query.is_ascii() {
-                        t.to_ascii_lowercase().find(&query.to_ascii_lowercase())
-                    } else {
-                        None
-                    };
-                    let mut pos = 0;
-                    for ch in t.chars() {
-                        let len = ch.len_utf16() as u32;
-                        if exact.is_none_or(|i| pos as usize >= i)
-                            && q.peek().copied() == ch.to_lowercase().next()
-                        {
-                            let _ = layout.SetDrawingEffect(
-                                &highlight,
-                                DWRITE_TEXT_RANGE {
-                                    startPosition: pos,
-                                    length: len,
-                                },
-                            );
-                            q.next();
-                        }
-                        pos += len;
-                    }
-                }
+            // Drawing effects bypass the normal ink brush. Resolve the
+            // surface and fade first, then introduce a little accent.
+            let colour = mix(self.tone(n), hue, 0.39);
+            let opacity = self.brush.GetOpacity();
+            let (w_bits, size_bits, opacity_bits) =
+                (w.to_bits(), size.to_bits(), opacity.to_bits());
+            let mut key = [w_bits, size_bits, weight as u32, colour, opacity_bits]
+                .into_iter()
+                .fold(0xcbf29ce484222325u64, |acc, v| {
+                    (acc ^ v as u64).wrapping_mul(0x100000001b3)
+                });
+            for b in t.bytes().chain([0xff]).chain(query.bytes()) {
+                key = (key ^ b as u64).wrapping_mul(0x100000001b3);
             }
+            let cached = self.res.borrow().labels.get(&key).and_then(|c| {
+                (c.w == w_bits
+                    && c.size == size_bits
+                    && c.weight == weight
+                    && c.colour == colour
+                    && c.opacity == opacity_bits
+                    && c.text == t
+                    && c.query == query)
+                    .then(|| c.layout.clone())
+            });
+            let layout = match cached {
+                Some(layout) => layout,
+                None => {
+                    let Ok(f) = self.r.format(size, weight) else {
+                        return;
+                    };
+                    let wide: Vec<_> = t.encode_utf16().collect();
+                    let Ok(layout) = self.r.write.CreateTextLayout(&wide, &f, w, h) else {
+                        return;
+                    };
+                    if let Ok(highlight) =
+                        self.rt.CreateSolidColorBrush(&color(colour, opacity), None)
+                    {
+                        let mut q = query
+                            .chars()
+                            .filter(|c| c.is_alphanumeric())
+                            .flat_map(char::to_lowercase)
+                            .peekable();
+                        // Prefer an actual substring over an earlier scattered subsequence.
+                        let exact = if t.is_ascii() && query.is_ascii() {
+                            t.to_ascii_lowercase().find(&query.to_ascii_lowercase())
+                        } else {
+                            None
+                        };
+                        let mut pos = 0;
+                        for ch in t.chars() {
+                            let len = ch.len_utf16() as u32;
+                            if exact.is_none_or(|i| pos as usize >= i)
+                                && q.peek().copied() == ch.to_lowercase().next()
+                            {
+                                let _ = layout.SetDrawingEffect(
+                                    &highlight,
+                                    DWRITE_TEXT_RANGE {
+                                        startPosition: pos,
+                                        length: len,
+                                    },
+                                );
+                                q.next();
+                            }
+                            pos += len;
+                        }
+                    }
+                    let mut res = self.res.borrow_mut();
+                    if res.labels.len() >= 128 {
+                        res.labels.clear();
+                    }
+                    res.labels.insert(
+                        key,
+                        CachedLabel {
+                            text: t.to_owned(),
+                            query: query.to_owned(),
+                            w: w_bits,
+                            size: size_bits,
+                            weight,
+                            colour,
+                            opacity: opacity_bits,
+                            layout: layout.clone(),
+                        },
+                    );
+                    layout
+                }
+            };
             self.rt.DrawTextLayout(
                 pt(x, y - h / 2.),
                 &layout,

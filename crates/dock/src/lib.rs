@@ -1323,7 +1323,7 @@ impl Dock {
     /// An app's picture in the chosen icon style.
     fn icon(&self, c: &Canvas, icon: &Arc<Image>, x: f32, y: f32, w: f32) {
         match self.prefs.icon_style {
-            IconStyle::Native => c.image(icon, x, y, w, w),
+            IconStyle::Native => c.image_arc(icon, x, y, w, w),
             IconStyle::Carbon | IconStyle::Porcelain => {
                 let pale = self.prefs.icon_style == IconStyle::Porcelain;
                 let (a, b) = if pale {
@@ -1342,7 +1342,7 @@ impl Dock {
                     if pale { 0.68 } else { 0.19 },
                     1.,
                 );
-                c.image(icon, x + w * 0.105, y + w * 0.105, w * 0.79, w * 0.79);
+                c.image_arc(icon, x + w * 0.105, y + w * 0.105, w * 0.79, w * 0.79);
             }
             IconStyle::SquircleGlass => {
                 // A machined well with the picture set into it.
@@ -1383,7 +1383,7 @@ impl Dock {
                     )
                 });
                 let inset = w * 0.15;
-                c.image(icon, x + inset, y + inset, w - 2. * inset, w - 2. * inset)
+                c.image_arc(icon, x + inset, y + inset, w - 2. * inset, w - 2. * inset)
             }
             IconStyle::Monochrome => {
                 let key = Arc::as_ptr(icon) as usize;
@@ -1405,7 +1405,7 @@ impl Dock {
                         grey
                     })
                 });
-                c.image(&grey, x, y, w, w)
+                c.image_arc(&grey, x, y, w, w)
             }
         }
     }
@@ -2140,7 +2140,7 @@ impl Dock {
                 // A shortcut shows the icon Windows gives it, whatever style
                 // the app icons are drawn in.
                 if tile.kind == ItemKind::Shortcut {
-                    c.image(icon, x, y, w, w)
+                    c.image_arc(icon, x, y, w, w)
                 } else {
                     self.icon(c, icon, x, y, w)
                 }

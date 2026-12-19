@@ -321,7 +321,8 @@ fn is_picture(path: &Path) -> bool {
         })
 }
 pub struct FilePreview {
-    pub thumbnail: render::Thumbnail,
+    pub image: Arc<Image>,
+    pub original: (u32, u32),
     pub size: String,
 }
 fn local_picture(path: &Path) -> Option<FilePreview> {
@@ -345,8 +346,10 @@ fn local_picture(path: &Path) -> Option<FilePreview> {
     } else {
         format!("{:.1} MB", bytes as f64 / 1_048_576.)
     };
+    let thumb = render::file_thumbnail(path)?;
     Some(FilePreview {
-        thumbnail: render::file_thumbnail(path)?,
+        image: Arc::new(thumb.image),
+        original: thumb.original,
         size,
     })
 }
@@ -1328,8 +1331,8 @@ mod tests {
         let path = dir.join("thumbnail.PNG");
         std::fs::write(&path, render::encode_png(&picture(1024, 512)).unwrap()).unwrap();
         let info = local_picture(&path).unwrap();
-        assert_eq!(info.thumbnail.original, (1024, 512));
-        let image = info.thumbnail.image;
+        assert_eq!(info.original, (1024, 512));
+        let image = info.image;
         assert_eq!((image.width, image.height), (768, 384));
         std::fs::write(&path, b"broken").unwrap();
         assert!(local_picture(&path).is_none());

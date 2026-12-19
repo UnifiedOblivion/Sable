@@ -201,10 +201,35 @@ impl App {
         // The Shelf's pictures are for a Shelf that is open, and the
         // preview pane's for a Search that is.
         if !self.visible {
-            self.bar.shelf.drop_preview()
+            self.bar.shelf.drop_preview();
+            if let Some(cache) = &self.search.cache {
+                cache.trim_resources();
+            }
+        }
+        if !self.menu.shown {
+            if let Some(cache) = &self.menu.cache {
+                cache.trim_resources();
+            }
+        }
+        if !self.side.shown {
+            if let Some(cache) = &self.side.cache {
+                cache.trim_resources();
+            }
         }
         if !self.shelf_showing() && self.bar.shelf.drop_cells() {
             self.shelf_sync()
+        }
+        for screen in &self.screens {
+            if let Some((surface, _)) = &screen.dock {
+                if let Some(cache) = &surface.cache {
+                    cache.trim_resources();
+                }
+            }
+            if let Some((surface, _)) = &screen.notch {
+                if let Some(cache) = &surface.cache {
+                    cache.trim_resources();
+                }
+            }
         }
         if !self.visible
             && !self.ui.visible()

@@ -1408,7 +1408,7 @@ impl Launcher {
             .and_then(|a| self.icons.as_ref()?.images.get(&a.id))
             .or_else(|| self.icons.as_ref()?.images.get(e.target.as_ref()))
         {
-            c.image(img, x, y, w, w);
+            c.image_arc(img, x, y, w, w);
             return;
         }
         if e.kind == Kind::Command && e.target.as_ref() != "uuid" {
@@ -1507,7 +1507,7 @@ impl Launcher {
                     0.72,
                     c.px,
                 );
-                c.rounded_image(img, px, py, pw, ph, 5., false);
+                c.rounded_image_arc(img, px, py, pw, ph, 5., false);
                 c.ring(px, py, pw, ph, 5., WHITE, 0.2, c.px);
                 if a.kind == Made::Clip {
                     let dur = Timecode::new(a.dur_ms.div_ceil(1000).max(1));
@@ -2437,7 +2437,7 @@ impl Launcher {
                 let key = self.app(e).map_or(e.target.as_ref(), |app| app.id.as_str());
                 icons.images.get(key)
             })
-            .map_or(self.hue, |img| img.accent());
+            .map_or(self.hue, |img| c.image_accent(img));
         let picture = self
             .shelf
             .file_picture
@@ -2449,13 +2449,13 @@ impl Launcher {
             })
             .map(|(_, img)| img);
         if let Some(file) = picture {
-            let img = &file.thumbnail.image;
+            let img = &file.image;
             let k = ((w - 56.) / img.width as f32).min(102. / img.height as f32);
             let (pw, ph) = (img.width as f32 * k, img.height as f32 * k);
             let (px, py) = (mid - pw / 2., 123. - ph / 2.);
             c.inked(false, || {
                 c.shadow(px, py, pw, ph, 6., 8.);
-                c.rounded_image(img, px, py, pw, ph, 6., false);
+                c.rounded_image_arc(img, px, py, pw, ph, 6., false);
                 c.ring(px, py, pw, ph, 6., WHITE, 0.16, c.px);
             });
         } else {
@@ -2561,7 +2561,7 @@ impl Launcher {
                 row += 1;
             }
             if let Some(img) = picture {
-                let (width, height) = img.thumbnail.original;
+                let (width, height) = img.original;
                 self.preview_row(c, row, "Dimensions", &format!("{width} × {height}"), false)
             }
             self.button(c, mid - 135., 112., Action::Primary, "Open");
@@ -2571,7 +2571,7 @@ impl Launcher {
                 self.preview_row(c, 0, "Opens in", "Default browser", false);
                 self.preview_row(c, 1, "Query", &short(&self.query, chars), false);
             } else if let Some(file) = picture {
-                let (width, height) = file.thumbnail.original;
+                let (width, height) = file.original;
                 self.preview_row(c, 0, "Dimensions", &format!("{width} × {height}"), false);
                 self.preview_row(c, 1, "Size", &file.size, false);
                 if self.prefs.preview_paths {

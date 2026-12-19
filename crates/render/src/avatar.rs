@@ -190,14 +190,11 @@ impl Canvas<'_> {
         };
         // The far half of the orbit and anything travelling it, behind the glass.
         self.rotated(-20., 16., 16., || {
-            self.stroke(
-                1.6,
-                16.,
-                &parallel(16., 16., 14.4, -4.4),
-                0xffffff,
-                0.24,
-                0.7,
-            )
+            if let Some(s) = self.cached(0x100, || {
+                self.outline(1.6, 16., &parallel(16., 16., 14.4, -4.4), false)
+            }) {
+                self.solid(&s, 0xffffff, 0.24, 0.7)
+            }
         });
         trail(false);
         // Obsidian glass: body, then the accent pooled low on the far side.
@@ -231,12 +228,19 @@ impl Canvas<'_> {
             1.,
         );
         // Three parallels, seen from a little above the equator.
-        for (y, rx, ry, a, w) in [
+        for (idx, (y, rx, ry, a, w)) in [
             (16., 10.4, 2.1, 0.44, 0.72),
             (10.03, 8.52, 1.7, 0.28, 0.6),
             (21.97, 8.52, 1.7, 0.28, 0.6),
-        ] {
-            self.stroke(16. - rx, y, &parallel(16., y, rx, ry), WHITE, a, w)
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(s) = self.cached(0x101 + idx as u32, || {
+                self.outline(16. - rx, y, &parallel(16., y, rx, ry), false)
+            }) {
+                self.solid(&s, WHITE, a, w)
+            }
         }
         // Three great circles a third of a half-turn apart. Each front half
         // enters at the left limb, opens across the face and leaves at the
@@ -300,19 +304,27 @@ impl Canvas<'_> {
                 1.,
             )
         });
-        self.path_gradient(
-            6.73,
-            13.52,
-            &[Curve(7.46, 10.78, 9.37, 8.5, 11.94, 7.3)],
-            (6.7, 13.5),
-            (12., 7.3),
-            &[
-                (0., 0xffffff, 0.),
-                (0.55, 0xfffaf0, 0.95),
-                (1., 0xffffff, 0.),
-            ],
-            0.68,
-        );
+        if let Some(s) = self.cached(0x104, || {
+            self.outline(
+                6.73,
+                13.52,
+                &[Curve(7.46, 10.78, 9.37, 8.5, 11.94, 7.3)],
+                false,
+            )
+        }) {
+            self.lit(
+                &s,
+                (6.7, 13.5),
+                (12., 7.3),
+                &[
+                    (0., 0xffffff, 0.),
+                    (0.55, 0xfffaf0, 0.95),
+                    (1., 0xffffff, 0.),
+                ],
+                1.,
+                0.68,
+            );
+        }
         self.circle_linear(
             16.,
             16.,
@@ -330,20 +342,23 @@ impl Canvas<'_> {
         );
         // The near half of the orbit crosses in front, then the spark again.
         self.rotated(-20., 16., 16., || {
-            self.path_gradient(
-                1.6,
-                16.,
-                &parallel(16., 16., 14.4, 4.4),
-                (1.6, 16.),
-                (30.4, 16.),
-                &[
-                    (0., mix(hue, 0xffffff, 0.36), 0.36),
-                    (0.34, tone.pale, 0.86),
-                    (0.56, cream, 1.),
-                    (1., mix(hue, 0xffffff, 0.36), 0.34),
-                ],
-                1.05,
-            )
+            if let Some(s) = self.cached(0x105, || {
+                self.outline(1.6, 16., &parallel(16., 16., 14.4, 4.4), false)
+            }) {
+                self.lit(
+                    &s,
+                    (1.6, 16.),
+                    (30.4, 16.),
+                    &[
+                        (0., mix(hue, 0xffffff, 0.36), 0.36),
+                        (0.34, tone.pale, 0.86),
+                        (0.56, cream, 1.),
+                        (1., mix(hue, 0xffffff, 0.36), 0.34),
+                    ],
+                    1.,
+                    1.05,
+                )
+            }
         });
         trail(true)
     }

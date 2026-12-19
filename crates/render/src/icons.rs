@@ -82,21 +82,10 @@ impl Canvas<'_> {
                     )
                 }
             };
-            let arc = |a, b, c, d, e, f, h, i| unsafe {
-                let Ok(path) = self.r.factory.CreatePathGeometry() else {
-                    return;
-                };
-                let Ok(s) = path.Open() else { return };
-                s.BeginFigure(pt(a, b), D2D1_FIGURE_BEGIN_HOLLOW);
-                s.AddBezier(&D2D1_BEZIER_SEGMENT {
-                    point1: pt(c, d),
-                    point2: pt(e, f),
-                    point3: pt(h, i),
-                });
-                s.EndFigure(D2D1_FIGURE_END_OPEN);
-                if s.Close().is_ok() {
-                    self.rt
-                        .DrawGeometry(&path, self.ink(n, 1.), stroke, &self.r.pen)
+            let arc = |id: u32, a, b, c, d, e, f, h, i| {
+                if let Some(shape) = self.cached(id, || self.r.open_bezier(a, b, c, d, e, f, h, i))
+                {
+                    self.solid(&shape, n, 1., stroke)
                 }
             };
             let ring = |a, b, w, h, r| self.ring(a, b, w, h, r, n, 1., stroke);
@@ -116,6 +105,7 @@ impl Canvas<'_> {
                     for i in 0..3 {
                         let d = 10. - i as f32 * 3.45;
                         arc(
+                            0x200 + i as u32,
                             12. - d,
                             18. - d,
                             12. - d * 0.45,
@@ -144,9 +134,9 @@ impl Canvas<'_> {
                     }
                 }
                 Moon | Night => {
-                    arc(10., 3., -1., 5., 1., 22., 13., 21.);
-                    arc(13., 21., 17., 21., 20., 18., 21., 15.);
-                    arc(21., 15., 13., 17., 7., 10., 10., 3.);
+                    arc(0x203, 10., 3., -1., 5., 1., 22., 13., 21.);
+                    arc(0x204, 13., 21., 17., 21., 20., 18., 21., 15.);
+                    arc(0x205, 21., 15., 13., 17., 7., 10., 10., 3.);
                     if matches!(g, Night) {
                         bar(16., 3., 1.8, 7.);
                         bar(13.5, 5.5, 7., 1.8)
@@ -154,10 +144,10 @@ impl Canvas<'_> {
                 }
                 BellOff => {
                     line(&[(3., 3.), (21., 21.)]);
-                    arc(5., 9., 5., 15., 4., 14., 3., 17.);
+                    arc(0x206, 5., 9., 5., 15., 4., 14., 3., 17.);
                     line(&[(3., 17.), (14., 17.)]);
-                    arc(9., 4., 15., 1., 19., 5., 19., 13.);
-                    arc(10., 20., 11., 22., 13., 22., 14., 20.)
+                    arc(0x207, 9., 4., 15., 1., 19., 5., 19., 13.);
+                    arc(0x208, 10., 20., 11., 22., 13., 22., 14., 20.)
                 }
                 Airplane => line(&[
                     (10., 9.),
@@ -190,9 +180,9 @@ impl Canvas<'_> {
                         line(&[(16., 9.), (22., 15.)]);
                         line(&[(22., 9.), (16., 15.)])
                     } else {
-                        arc(16., 9., 18., 11., 18., 13., 16., 15.);
+                        arc(0x209, 16., 9., 18., 11., 18., 13., 16., 15.);
                         if matches!(g, Volume) {
-                            arc(19., 6., 23., 10., 23., 14., 19., 18.)
+                            arc(0x20a, 19., 6., 23., 10., 23., 14., 19., 18.)
                         }
                     }
                 }
@@ -227,7 +217,7 @@ impl Canvas<'_> {
                 }
                 Mic => {
                     ring(9., 2., 6., 12., 3.);
-                    arc(5., 11., 5., 20., 19., 20., 19., 11.);
+                    arc(0x20b, 5., 11., 5., 20., 19., 20., 19., 11.);
                     bar(11., 17., 2., 5.)
                 }
                 Display => {
@@ -251,20 +241,20 @@ impl Canvas<'_> {
                 }
                 Power => {
                     // An open ring with a stem through the gap at the top.
-                    arc(7.2, 6.2, 1.2, 11.4, 4.6, 21., 12., 21.);
-                    arc(16.8, 6.2, 22.8, 11.4, 19.4, 21., 12., 21.);
+                    arc(0x20c, 7.2, 6.2, 1.2, 11.4, 4.6, 21., 12., 21.);
+                    arc(0x20d, 16.8, 6.2, 22.8, 11.4, 19.4, 21., 12., 21.);
                     line(&[(12., 3.), (12., 11.5)])
                 }
                 Lock => {
                     ring(5., 10.5, 14., 10.5, 3.);
-                    arc(8., 10.5, 8., 2.2, 16., 2.2, 16., 10.5);
+                    arc(0x20e, 8., 10.5, 8., 2.2, 16., 2.2, 16., 10.5);
                     dot(12., 15.7)
                 }
                 Restart => {
                     // Three quarters of a turn, ending in its arrowhead.
-                    arc(19.4, 9.2, 16.6, 2.6, 6.4, 2.4, 4.2, 10.4);
-                    arc(4.2, 10.4, 2.4, 17.6, 9., 22.4, 15.4, 19.8);
-                    arc(15.4, 19.8, 18., 18.6, 19.6, 16.6, 20., 14.4);
+                    arc(0x20f, 19.4, 9.2, 16.6, 2.6, 6.4, 2.4, 4.2, 10.4);
+                    arc(0x210, 4.2, 10.4, 2.4, 17.6, 9., 22.4, 15.4, 19.8);
+                    arc(0x211, 15.4, 19.8, 18., 18.6, 19.6, 16.6, 20., 14.4);
                     line(&[(20.4, 3.8), (19.6, 9.4), (14.2, 8.6)])
                 }
                 SignOut => {
@@ -274,8 +264,8 @@ impl Canvas<'_> {
                 }
                 Shield => {
                     line(&[(3.5, 6.), (12., 2.5), (20.5, 6.)]);
-                    arc(3.5, 6., 3.5, 15., 5., 18., 12., 22.);
-                    arc(20.5, 6., 20.5, 15., 19., 18., 12., 22.)
+                    arc(0x212, 3.5, 6., 3.5, 15., 5., 18., 12., 22.);
+                    arc(0x213, 20.5, 6., 20.5, 15., 19., 18., 12., 22.)
                 }
                 Battery => {
                     ring(2., 6., 18., 12., 3.);
@@ -341,23 +331,25 @@ impl Canvas<'_> {
                 }
                 Lasso => {
                     use Path::{Curve, Move};
-                    self.stroke(
-                        5.,
-                        17.5,
-                        &[
-                            Curve(-1., 11.5, 4., 4., 12.5, 4.),
-                            Curve(18., 4., 22., 7.4, 22., 11.5),
-                            Curve(22., 16.1, 17.3, 19., 11.8, 19.),
-                            Move(8.8, 16.1),
-                            Curve(10.7, 16.3, 11.6, 18.2, 9.9, 19.2),
-                            Curve(8.6, 20., 6.1, 19.4, 6.4, 17.8),
-                            Curve(6.7, 15.8, 9.7, 16.1, 9.7, 18.4),
-                            Curve(9.7, 19.9, 8.1, 21.4, 5.9, 21.5),
-                        ],
-                        n,
-                        1.,
-                        stroke,
-                    );
+                    if let Some(shape) = self.cached(0x214, || {
+                        self.outline(
+                            5.,
+                            17.5,
+                            &[
+                                Curve(-1., 11.5, 4., 4., 12.5, 4.),
+                                Curve(18., 4., 22., 7.4, 22., 11.5),
+                                Curve(22., 16.1, 17.3, 19., 11.8, 19.),
+                                Move(8.8, 16.1),
+                                Curve(10.7, 16.3, 11.6, 18.2, 9.9, 19.2),
+                                Curve(8.6, 20., 6.1, 19.4, 6.4, 17.8),
+                                Curve(6.7, 15.8, 9.7, 16.1, 9.7, 18.4),
+                                Curve(9.7, 19.9, 8.1, 21.4, 5.9, 21.5),
+                            ],
+                            false,
+                        )
+                    }) {
+                        self.solid(&shape, n, 1., stroke);
+                    }
                 }
                 Sparkles | Mark => {
                     line(&[
@@ -378,7 +370,11 @@ impl Canvas<'_> {
                     let rev = matches!(g, Prev);
                     let a = if rev { 19. } else { 5. };
                     let b = if rev { 6. } else { 18. };
-                    self.shape(a, 4., &[Path::Line(b, 12.), Path::Line(a, 20.)], n, 1., 0.);
+                    if let Some(shape) = self.cached(if rev { 0x216 } else { 0x215 }, || {
+                        self.outline(a, 4., &[Path::Line(b, 12.), Path::Line(a, 20.)], true)
+                    }) {
+                        self.solid(&shape, n, 1., 0.);
+                    }
                     if !matches!(g, Play) {
                         bar(if rev { 4. } else { 18. }, 4., 2.4, 16.)
                     }
