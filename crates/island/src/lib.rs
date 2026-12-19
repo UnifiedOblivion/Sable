@@ -474,6 +474,9 @@ pub struct Island {
     /// Reduced motion, as the last update was given it. What pulses on
     /// its own holds still at full strength.
     pub reduced: bool,
+    /// The last update moved nothing but status lights, which are drawn in
+    /// steps. The host may then paint every few display frames, not each.
+    pub ambient: bool,
     /// LED state tiles. Off, every surface keeps its own marks.
     pub signal: SignalStyle,
     /// Strength of the Dither style's halftone ridges, from 0 to 1. Zero
@@ -587,6 +590,7 @@ impl Default for Island {
             edit_age: 1.,
             notice_pop: Spring::default(),
             reduced: false,
+            ambient: false,
             signal: Default::default(),
             dither: 0.,
         }
@@ -984,6 +988,12 @@ impl Island {
         let agent_ear = self.agent_ear().is_some() && self.state == State::Rest;
         let ears = self.side_ears && self.playing && self.state == State::Rest && !agent_ear;
         let agent_tab = self.state == State::Expanded && self.tab == 3;
+        if agent_tab {
+            moving |= self.agents.settle(motion, instant)
+        } else {
+            self.agents.unseat()
+        }
+        let mut stepped = false;
         if self.micro
             && !reduce
             && (!self.signal.enabled || self.signal.animated)
@@ -991,7 +1001,13 @@ impl Island {
             && self.agents.moving(agent_ear)
         {
             self.agents.time = (self.agents.time + dt) % 1044.;
-            moving = true
+            // Status lights are drawn in steps. A drawn mark turns smoothly
+            // and needs every frame.
+            if self.signal.enabled {
+                stepped = true
+            } else {
+                moving = true
+            }
         }
         moving |= self
             .ear_reveal
@@ -1323,7 +1339,9 @@ impl Island {
                 band.max(self.peaks[i] - dt * 0.58)
             };
         }
-        moving | pulse | metering
+        let moving = moving | pulse | metering;
+        self.ambient = stepped && !moving;
+        moving | stepped
     }
     fn level(&self) -> f32 {
         let t = self.phase;

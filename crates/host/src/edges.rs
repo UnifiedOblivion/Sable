@@ -58,17 +58,35 @@ impl DockClock {
         self.next - now
     }
     pub fn frame(&mut self, now: f64, animating: bool) -> Option<f32> {
-        if now + 0.0001 < self.next {
+        self.frame_every(now, animating, 1.)
+    }
+    /// How many of this display's frames one step of stepped lights spans:
+    /// the whole number that comes nearest thirty steps a second, so the
+    /// steps land evenly on the display's own frames.
+    pub fn stride(&self, reduce: bool) -> f64 {
+        let slowest = if reduce { 60. } else { STEPPED };
+        (1. / (slowest * self.period.max(1e-4))).round().max(1.)
+    }
+    /// The wait for a frame that comes once in `stride` display frames.
+    pub fn wait_every(&self, now: f64, stride: f64) -> f64 {
+        self.next + self.period * (stride - 1.) - now
+    }
+    /// A frame once in `stride` display frames, for motion that is drawn in
+    /// steps and reads the same at a lower rate. A stride of one is every
+    /// frame, so a surface can ask for the next display frame at any time.
+    pub fn frame_every(&mut self, now: f64, animating: bool, stride: f64) -> Option<f32> {
+        let due = self.next + self.period * (stride - 1.);
+        if now + 0.0001 < due {
             return None;
         }
         let elapsed = self
             .last
             .replace(now)
             .map_or(self.period, |last| now - last);
-        self.next = if now - self.next > self.period {
+        self.next = if now - due > self.period {
             now + self.period
         } else {
-            self.next + self.period
+            due + self.period
         };
         // Never play a long idle interval on the first hover frame.
         Some(if !animating || elapsed > 0.080 {
@@ -76,6 +94,39 @@ impl DockClock {
         } else {
             elapsed.min(0.050)
         } as f32)
+    }
+}
+/// Stepped lights are drawn about this many times a second.
+const STEPPED: f64 = 30.;
+/// The Notch never drew faster than this, and still does not.
+pub(super) const NOTCH_FASTEST: f64 = 165.;
+#[test]
+fn stepped_lights_take_a_whole_number_of_display_frames() {
+    for (hz, steps) in [
+        (60., 30.),
+        (120., 30.),
+        (144., 28.8),
+        (165., 27.5),
+        (240., 30.),
+    ] {
+        let mut c = DockClock::default();
+        c.set_rate(hz);
+        let stride = c.stride(false);
+        assert!((hz / stride - steps).abs() < 0.01, "{hz}");
+        let count = (0..4000)
+            .filter(|n| {
+                c.frame_every(10. + *n as f64 / 4000., true, stride)
+                    .is_some()
+            })
+            .count();
+        assert!((count as f64 - steps).abs() <= 1., "{hz}: {count}");
+        // The pointer can still have the very next display frame.
+        let late = 20.;
+        c.frame_every(late, true, stride);
+        assert!(c.frame_every(late + 1.2 / hz, true, stride).is_none());
+        assert!(c.frame_every(late + 1.2 / hz, true, 1.).is_some());
+        // Reduced motion keeps a live meter at sixty steps where it can.
+        assert!((hz / c.stride(true) - 60f64.min(hz)).abs() < 12.5, "{hz}");
     }
 }
 #[test]

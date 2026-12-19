@@ -13,6 +13,32 @@ pub struct Agents {
     pub paused: bool,
     /// One line to a session, so a page holds five of them instead of three.
     pub compact: bool,
+    /// How each row on show is seated, while the tab is open. A row that
+    /// arrives eases in, and a row whose place changes glides to it.
+    seats: [Seat; SEATS],
+    /// The tab was open at the last update, on this page.
+    seated: Option<usize>,
+}
+/// More than a page can hold, so no row on show goes without a seat.
+const SEATS: usize = 8;
+/// A row's key, how far in it is from 0 to 1, where it started from as an
+/// offset, and the top it is drawn at.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Seat {
+    key: u64,
+    age: f32,
+    from: (f32, f32),
+    y: f32,
+}
+/// A row's key. Sessions are told apart by their id, and a row without one
+/// by its place.
+fn key(s: &AgentSession, index: usize) -> u64 {
+    if s.id.is_empty() {
+        return index as u64 + 1;
+    }
+    s.id.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3)
+    }) | 1 << 63
 }
 const FIRST: f32 = 47.;
 const ROW: f32 = 50.;
@@ -144,6 +170,68 @@ impl Agents {
     }
     pub fn pages(&self) -> usize {
         self.layout().last().map_or(1, |slot| slot.page + 1)
+    }
+    /// Seat the rows on show. A row that arrives while the tab is open
+    /// rises into place, a turned page slides in from the side, and a row
+    /// whose slot moved glides to it. The tab's own opening seats every row
+    /// at once, since the whole tab fades in then. Returns whether any row
+    /// is still on its way.
+    pub(super) fn settle(&mut self, dt: f32, instant: bool) -> bool {
+        let (opened, turned) = match self.seated {
+            None => (true, false),
+            Some(page) => (false, page != self.page),
+        };
+        self.seated = Some(self.page);
+        let (old, mut next, mut moving) = (self.seats, [Seat::default(); SEATS], false);
+        for (n, slot) in self
+            .layout()
+            .filter(|slot| slot.page == self.page)
+            .take(SEATS)
+            .enumerate()
+        {
+            let key = key(&self.rows[slot.index], slot.index);
+            let mut seat = match old.iter().find(|seat| seat.key == key) {
+                Some(seat) if !turned => *seat,
+                _ => Seat {
+                    key,
+                    age: if opened { 1. } else { 0. },
+                    from: if turned { (14., 0.) } else { (0., 7.) },
+                    y: slot.y,
+                },
+            };
+            if instant {
+                seat.age = 1.;
+                seat.y = slot.y
+            } else {
+                seat.age = (seat.age + dt / 0.24).min(1.);
+                seat.y += (slot.y - seat.y) * (1. - (-dt * 17.).exp());
+                if (slot.y - seat.y).abs() < 0.2 {
+                    seat.y = slot.y
+                }
+            }
+            moving |= seat.age < 1. || seat.y != slot.y;
+            next[n] = seat
+        }
+        self.seats = next;
+        moving
+    }
+    /// The tab is not on show. Its rows are seated afresh when it next is.
+    pub(super) fn unseat(&mut self) {
+        self.seated = None
+    }
+    /// How to draw a row: its opacity and its offset from its slot.
+    fn seat(&self, slot: Slot) -> (f32, f32, f32) {
+        let key = key(&self.rows[slot.index], slot.index);
+        let Some(seat) = self.seats.iter().find(|seat| seat.key == key) else {
+            return (1., 0., 0.);
+        };
+        // Fast at first, then settling.
+        let left = (1. - seat.age).powi(3);
+        (
+            1. - left,
+            seat.from.0 * left,
+            seat.from.1 * left + seat.y - slot.y,
+        )
     }
     fn visible(&self) -> impl Iterator<Item = (Slot, &AgentSession)> {
         self.layout()
@@ -470,13 +558,25 @@ impl Island {
         };
         let mut buf = [0; 40];
         if state == AgentStatus::Working {
-            c.text(label, 312., mid, 86., 11.5, 1, color);
-            clock(
-                c,
-                elapsed(a.now.saturating_sub(s.started_at), &mut buf),
-                456.,
-                mid,
-            )
+            let time = elapsed(a.now.saturating_sub(s.started_at), &mut buf);
+            // A step that fits sits beside the time. A longer one takes the
+            // time's room, and the time comes back under the pointer.
+            let timed = if c.measure(label, 11.5, 1) > 86. {
+                self.hover.amount(Control::FocusAgent(index)).clamp(0., 1.)
+            } else {
+                1.
+            };
+            if timed < 1. {
+                c.fade(1. - timed, || {
+                    c.text(label, 312., mid, 144., 11.5, 1, color)
+                })
+            }
+            if timed > 0. {
+                c.fade(timed, || {
+                    c.text(label, 312., mid, 86., 11.5, 1, color);
+                    clock(c, time, 456., mid)
+                })
+            }
         } else {
             c.text(label, 312., mid, 144., 11.5, 1, color)
         }
@@ -512,13 +612,27 @@ impl Island {
             )
         }
         for (slot, s) in a.visible() {
+            // A seated row is drawn as it stands. One on its way is drawn
+            // through its own fade and offset, sub-agents and all.
+            let (alpha, dx, dy) = a.seat(slot);
+            if alpha >= 1. && dx == 0. && dy == 0. {
+                self.agent_row(c, slot, s)
+            } else {
+                c.fade(alpha, || c.local(dx, dy, 1., || self.agent_row(c, slot, s)))
+            }
+        }
+        self.agent_foot(c)
+    }
+    fn agent_row(&self, c: &Canvas, slot: Slot, s: &AgentSession) {
+        let a = &self.agents;
+        {
             // No rule between rows: the tiles and the space around them keep
             // the sessions apart.
             let (index, y) = (slot.index, slot.y);
             self.agent_children(c, s, y + a.row(), slot.lines);
             if a.compact {
                 self.agent_line(c, s, index, y);
-                continue;
+                return;
             }
             let state = s.state;
             if state == AgentStatus::Waiting && a.style != AgentAttentionStyle::Quiet {
@@ -617,7 +731,7 @@ impl Island {
                 let mut buf = [0; 40];
                 let label = elapsed(a.now.saturating_sub(s.started_at), &mut buf);
                 clock(c, label, 456., y + 16.);
-                continue;
+                return;
             }
             if s.request().is_some() {
                 for (yes, x, w, title) in [(false, 329., 50., "Deny"), (true, 385., 71., "Approve")]
@@ -703,6 +817,9 @@ impl Island {
                 )
             }
         }
+    }
+    fn agent_foot(&self, c: &Canvas) {
+        let a = &self.agents;
         c.fill(44., FOOT, 412., c.px, 0., WHITE, 0.12);
         let mut x = 44.;
         for (state, label) in [
@@ -853,6 +970,59 @@ fn elapsed_rollovers_and_arbitration() {
         i.agents.control(345., 74.),
         Some(Control::Decision(0, false))
     );
+}
+
+#[test]
+fn rows_ease_in_glide_to_their_slots_and_slide_with_the_page() {
+    let row = |id: &str| AgentSession {
+        id: id.into(),
+        ..Default::default()
+    };
+    let slot = |a: &Agents, n: usize| a.layout().nth(n).unwrap();
+    let rest = |a: &mut Agents| {
+        for _ in 0..90 {
+            a.settle(1. / 60., false);
+        }
+        assert!(!a.settle(1. / 60., false));
+    };
+    let mut a = Agents {
+        rows: [row("a"), row("b")].into(),
+        ..Default::default()
+    };
+    // The tab's own opening seats every row at once.
+    assert!(!a.settle(1. / 60., false));
+    assert_eq!(a.seat(slot(&a, 0)), (1., 0., 0.));
+    // A row that arrives while the tab is open rises in. The others hold.
+    a.rows = [row("a"), row("b"), row("c")].into();
+    assert!(a.settle(1. / 60., false));
+    assert_eq!(a.seat(slot(&a, 1)), (1., 0., 0.));
+    let (alpha, dx, dy) = a.seat(slot(&a, 2));
+    assert!(alpha > 0. && alpha < 1. && dx == 0. && dy > 0. && dy < 7.);
+    rest(&mut a);
+    assert_eq!(a.seat(slot(&a, 2)), (1., 0., 0.));
+    // The first row leaves. Those under it glide up from where they were.
+    a.rows = [row("b"), row("c")].into();
+    assert!(a.settle(1. / 60., false));
+    let (alpha, dx, dy) = a.seat(slot(&a, 0));
+    assert!(alpha == 1. && dx == 0. && dy > 0. && dy < ROW, "{dy}");
+    rest(&mut a);
+    assert_eq!(a.seat(slot(&a, 1)), (1., 0., 0.));
+    // A turned page slides in from the side.
+    a.rows = (0..5).map(|_| AgentSession::default()).collect();
+    rest(&mut a);
+    a.page = 1;
+    assert!(a.settle(1. / 60., false));
+    let (alpha, dx, dy) = a.seat(slot(&a, 3));
+    assert!(alpha < 1. && dx > 0. && dx < 14. && dy == 0.);
+    // Reduced motion, and fades turned off, seat every row at once.
+    a.page = 0;
+    assert!(!a.settle(1. / 60., true));
+    assert_eq!(a.seat(slot(&a, 0)), (1., 0., 0.));
+    // So does coming back to the tab.
+    a.unseat();
+    a.rows = [row("z")].into();
+    assert!(!a.settle(1. / 60., false));
+    assert_eq!(a.seat(slot(&a, 0)), (1., 0., 0.));
 }
 
 #[test]

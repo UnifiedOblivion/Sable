@@ -452,7 +452,7 @@ fn recorded(cue: Cue, volume: u8) -> SynthesizedPcm {
     };
     // The recordings peak near full scale. This sets them beside the
     // synthesized palettes at the same volume setting.
-    let gain = volume as f32 * 0.009 / 32768.;
+    let gain = volume as f32 * 0.009 / 32768. * level(cue, CuePalette::Studio);
     let samples: Vec<f32> = bytes
         .as_chunks::<2>()
         .0
@@ -465,10 +465,42 @@ fn recorded(cue: Cue, volume: u8) -> SynthesizedPcm {
         samples,
     }
 }
+/// The gain that sets a sound at the level of the Soft palette, so that
+/// changing the palette, or the event, never changes how loud Sable is.
+/// Each figure is the measured difference in dB: the loudest tenth of a
+/// second, K weighted. The test below measures every sound again.
+fn level(cue: Cue, palette: CuePalette) -> f32 {
+    let db = match (palette, cue) {
+        (CuePalette::Soft, _) => 0.,
+        (CuePalette::Glass, Cue::TimerDone) => -5.1,
+        (CuePalette::Glass, _) => -3.,
+        (CuePalette::Wood, _) => 0.9,
+        (CuePalette::Pulse, Cue::Alert | Cue::TimerDone) => 0.3,
+        (CuePalette::Pulse, _) => -0.7,
+        (CuePalette::Studio, cue) => match cue {
+            Cue::Locked => 1.3,
+            Cue::Listen => 0.5,
+            Cue::Ask => 1.,
+            Cue::Edit => 0.3,
+            Cue::Submit => -1.3,
+            Cue::Cancel => 3.2,
+            Cue::Success => -2.3,
+            Cue::Capture => 1.9,
+            Cue::Alert => -0.9,
+            Cue::AgentDone => -1.8,
+            Cue::AgentFailed => -0.3,
+            Cue::AnswerReady => -1.3,
+            Cue::ReportReady => -1.7,
+            Cue::TimerDone => -6.2,
+        },
+    };
+    10f32.powf(db / 20.)
+}
 fn tone(cue: Cue, volume: u8, palette: CuePalette) -> SynthesizedPcm {
     if palette == CuePalette::Studio {
         return recorded(cue, volume);
     }
+    let level = level(cue, palette);
     let (a, b) = match cue {
         Cue::Locked => (622., 932.),
         Cue::Listen => (554., 831.),
@@ -501,7 +533,7 @@ fn tone(cue: Cue, volume: u8, palette: CuePalette) -> SynthesizedPcm {
                 let phase = std::f32::consts::TAU * t * f * pitch;
                 fade * (phase.sin() + harm * (partial * phase).sin())
             };
-            (note(t, a) + 0.68 * note(t - gap, b)) * volume as f32 * 0.003
+            (note(t, a) + 0.68 * note(t - gap, b)) * volume as f32 * 0.003 * level
         })
         .collect();
     SynthesizedPcm {
@@ -542,40 +574,129 @@ fn speech_format_and_cue_levels() {
         .all(|s| s.abs() < 0.55));
 }
 
+/// How loud a short sound is heard, in dB: the loudest tenth of a second
+/// after the K weighting of ITU-R BS.1770, which leans toward the
+/// frequencies the ear favours. A sound's onset decides how loud it seems,
+/// so its length and tail do not count against it.
+#[cfg(test)]
+fn loudness(pcm: &SynthesizedPcm) -> f32 {
+    use std::f32::consts::TAU;
+    let rate = pcm.sample_rate as f32;
+    let shelf = {
+        let (a, w) = (10f32.powf(3.999_843_8 / 40.), TAU * 1_681.974_5 / rate);
+        let (cos, alpha) = (w.cos(), w.sin() / (2. * 0.707_175_25));
+        let root = 2. * a.sqrt() * alpha;
+        let a0 = (a + 1.) - (a - 1.) * cos + root;
+        [
+            a * ((a + 1.) + (a - 1.) * cos + root) / a0,
+            -2. * a * ((a - 1.) + (a + 1.) * cos) / a0,
+            a * ((a + 1.) + (a - 1.) * cos - root) / a0,
+            2. * ((a - 1.) - (a + 1.) * cos) / a0,
+            ((a + 1.) - (a - 1.) * cos - root) / a0,
+        ]
+    };
+    let pass = {
+        let w = TAU * 38.135_47 / rate;
+        let (cos, alpha) = (w.cos(), w.sin() / (2. * 0.500_327_05));
+        let a0 = 1. + alpha;
+        [
+            (1. + cos) / 2. / a0,
+            -(1. + cos) / a0,
+            (1. + cos) / 2. / a0,
+            -2. * cos / a0,
+            (1. - alpha) / a0,
+        ]
+    };
+    let filter = |k: [f32; 5], input: &[f32]| {
+        let (mut x1, mut x2, mut y1, mut y2) = (0., 0., 0., 0.);
+        input
+            .iter()
+            .map(|&x| {
+                let y = k[0] * x + k[1] * x1 + k[2] * x2 - k[3] * y1 - k[4] * y2;
+                (x2, x1, y2, y1) = (x1, x, y1, y);
+                y * y
+            })
+            .collect::<Vec<f32>>()
+    };
+    let weighted: Vec<f32> = {
+        let (mut x1, mut x2, mut y1, mut y2) = (0., 0., 0., 0.);
+        pcm.samples
+            .iter()
+            .map(|&x| {
+                let k = shelf;
+                let y = k[0] * x + k[1] * x1 + k[2] * x2 - k[3] * y1 - k[4] * y2;
+                (x2, x1, y2, y1) = (x1, x, y1, y);
+                y
+            })
+            .collect()
+    };
+    let power = filter(pass, &weighted);
+    let window = (rate / 10.) as usize;
+    let (mut sum, mut most) = (0., 0f32);
+    for i in 0..power.len() {
+        sum += power[i];
+        if i >= window {
+            sum -= power[i - window]
+        }
+        most = most.max(sum / window as f32)
+    }
+    10. * most.max(1e-12).log10()
+}
+
 #[test]
-fn every_cue_has_a_studio_recording_at_one_level() {
-    let mut levels = vec![];
-    for cue in [
-        Cue::Locked,
-        Cue::Listen,
-        Cue::Ask,
-        Cue::Edit,
-        Cue::Submit,
-        Cue::Cancel,
-        Cue::Success,
-        Cue::Capture,
-        Cue::Alert,
-        Cue::AgentDone,
-        Cue::AgentFailed,
-        Cue::AnswerReady,
-        Cue::ReportReady,
-        Cue::TimerDone,
+fn every_sound_in_every_palette_is_as_loud_as_the_next() {
+    // Soft is the palette Sable starts with, so it sets the level.
+    let soft = loudness(&tone(Cue::Listen, 100, CuePalette::Soft));
+    for palette in [
+        CuePalette::Soft,
+        CuePalette::Glass,
+        CuePalette::Wood,
+        CuePalette::Pulse,
+        CuePalette::Studio,
     ] {
+        let levels = ALL_CUES.map(|cue| loudness(&tone(cue, 100, palette)) - soft);
+        println!("{palette:?}: {levels:.1?}");
+        for (n, (cue, level)) in ALL_CUES.iter().zip(levels).enumerate() {
+            // A decibel is about the least change in level the ear notices.
+            assert!(level.abs() <= 1., "{palette:?} sound {n}: {level:.2}");
+            // Full volume never clips, and half volume is half the level.
+            let peak = |volume| {
+                tone(*cue, volume, palette)
+                    .samples
+                    .iter()
+                    .fold(0f32, |a, s| a.max(s.abs()))
+            };
+            assert!(peak(100) < 0.9, "{palette:?} sound {n}: {}", peak(100));
+            assert!((peak(50) * 2. - peak(100)).abs() < 1e-3);
+        }
+    }
+}
+#[cfg(test)]
+const ALL_CUES: [Cue; 14] = [
+    Cue::Locked,
+    Cue::Listen,
+    Cue::Ask,
+    Cue::Edit,
+    Cue::Submit,
+    Cue::Cancel,
+    Cue::Success,
+    Cue::Capture,
+    Cue::Alert,
+    Cue::AgentDone,
+    Cue::AgentFailed,
+    Cue::AnswerReady,
+    Cue::ReportReady,
+    Cue::TimerDone,
+];
+
+#[test]
+fn every_cue_has_a_studio_recording() {
+    for cue in ALL_CUES {
         let full = tone(cue, 100, CuePalette::Studio);
         let seconds = full.samples.len() as f32 / full.sample_rate as f32;
-        let peak = full.samples.iter().fold(0f32, |a, s| a.max(s.abs()));
-        let loud: Vec<f32> = full
-            .samples
-            .iter()
-            .filter(|s| s.abs() > peak * 0.1)
-            .map(|s| s * s)
-            .collect();
-        let level = 10. * (loud.iter().sum::<f32>() / loud.len() as f32).log10();
-        // Short, never clipped, begun and ended in silence, and about as
-        // loud as each other: within 7 dB across the set.
+        // Short, and begun and ended in silence. The test above holds each
+        // to one level and keeps it from clipping.
         assert!((0.1..1.3).contains(&seconds), "{seconds}");
-        assert!((0.2..0.66).contains(&peak), "{peak}");
-        levels.push(level);
         assert!(full.samples[0].abs() < 0.02 && full.samples.last().unwrap().abs() < 0.005);
         assert!(tone(cue, 0, CuePalette::Studio)
             .samples
@@ -587,10 +708,6 @@ fn every_cue_has_a_studio_recording_at_one_level() {
             .iter()
             .any(|s| s.abs() > 0.05));
     }
-    let (low, high) = levels
-        .iter()
-        .fold((f32::MAX, f32::MIN), |(a, b), l| (a.min(*l), b.max(*l)));
-    assert!(high - low < 7., "{levels:?}");
 }
 
 fn play_pcm_wasapi(

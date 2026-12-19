@@ -436,6 +436,48 @@ fn location() -> Option<PathBuf> {
     files::allowed(&dir).then_some(dir)
 }
 
+/// What tells one state of the database from the next without opening it.
+/// Every commit rewrites the head of the write-ahead index, and moves the
+/// log's time. Nothing here is read from a thread or a run.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Mark {
+    head: [u8; 48],
+    files: [(u64, Option<std::time::SystemTime>); 2],
+}
+fn mark(dir: &Path) -> Option<Mark> {
+    use std::io::Read;
+    let mut head = [0; 48];
+    let index = dir.join("statev2.sqlite-shm");
+    safe(&index).ok()?;
+    fs::File::open(index).ok()?.read_exact(&mut head).ok()?;
+    let file = |name: &str| {
+        let path = dir.join(name);
+        safe(&path).ok()?;
+        let data = fs::metadata(path).ok()?;
+        Some((data.len(), data.modified().ok()))
+    };
+    Some(Mark {
+        head,
+        files: [file("statev2.sqlite")?, file("statev2.sqlite-wal")?],
+    })
+}
+/// The last full read: what the database looked like, whether steps were
+/// read, and when. An unchanged database is not opened again until `STALE`
+/// has passed, which is when a finished row may be due to leave the list.
+type Seen = Option<(Mark, bool, std::time::Instant)>;
+const STALE: [std::time::Duration; 2] = [
+    std::time::Duration::from_secs(5),
+    std::time::Duration::from_secs(15),
+];
+fn unchanged(seen: &Seen, now: Option<Mark>, steps: bool, idle: bool) -> bool {
+    match (seen, now) {
+        (Some((then, read, at)), Some(now)) => {
+            *then == now && *read == steps && at.elapsed() < STALE[usize::from(idle)]
+        }
+        _ => false,
+    }
+}
+
 fn sample(steps: bool) -> io::Result<Snapshot> {
     let Some(dir) = location() else {
         return Err(invalid());
@@ -488,11 +530,23 @@ impl Observer {
             .name("T3 activity".into())
             .spawn(move || {
                 let mut misses = 0;
+                let (mut seen, mut idle): (Seen, bool) = (None, false);
                 loop {
                     let steps = follow.load(std::sync::atomic::Ordering::Relaxed);
+                    // Taken before the read, so a commit during it is read next.
+                    let now = location().and_then(|dir| mark(&dir));
+                    if unchanged(&seen, now, steps, idle) {
+                        let wait = if idle { 3000 } else { 1200 };
+                        if unsafe { WaitForSingleObject(HANDLE(raw as _), wait) } != WAIT_TIMEOUT {
+                            break;
+                        }
+                        continue;
+                    }
+                    seen = None;
                     let sample = match sample(steps) {
                         Ok(s) => {
                             misses = 0;
+                            seen = now.map(|m| (m, steps, std::time::Instant::now()));
                             Some(s)
                         }
                         Err(_) if misses < 2 => {
@@ -506,7 +560,8 @@ impl Observer {
                     };
                     let mut wait = 1200;
                     if let Some(next) = sample {
-                        if next.rows.is_empty() {
+                        idle = next.rows.is_empty();
+                        if idle {
                             wait = 3000;
                         }
                         let mut current = dest.lock().unwrap_or_else(|e| e.into_inner());
@@ -576,6 +631,44 @@ mod tests {
             assert_eq!(row.state, expected);
             assert!(row.observed() && row.request().is_none());
         }
+    }
+
+    #[test]
+    fn an_unchanged_database_is_not_opened_again_until_it_may_be_stale() {
+        let root = std::env::temp_dir().join(unique().unwrap());
+        safe(&root).unwrap();
+        fs::create_dir(&root).unwrap();
+        assert!(mark(&root).is_none());
+        let shm = root.join("statev2.sqlite-shm");
+        fs::write(&shm, [7; 136]).unwrap();
+        fs::write(root.join("statev2.sqlite"), [1; 64]).unwrap();
+        // A short index is no mark at all, so the database is read in full.
+        assert!(mark(&root).is_none());
+        fs::write(root.join("statev2.sqlite-wal"), [2; 64]).unwrap();
+        let first = mark(&root).unwrap();
+        assert_eq!(mark(&root), Some(first));
+        let now = std::time::Instant::now();
+        let seen = Some((first, true, now));
+        assert!(unchanged(&seen, Some(first), true, false));
+        // Asking for steps, a missing mark and a first read all read in full.
+        assert!(!unchanged(&seen, Some(first), false, false));
+        assert!(!unchanged(&seen, None, true, false));
+        assert!(!unchanged(&None, Some(first), true, false));
+        // A commit rewrites the head of the index even when no size moves.
+        let mut bytes = [7; 136];
+        bytes[8] = 8;
+        fs::write(&shm, bytes).unwrap();
+        let next = mark(&root).unwrap();
+        assert_ne!(next.head, first.head);
+        assert!(!unchanged(&seen, Some(next), true, false));
+        // Rows on show are read again within five seconds, an empty list
+        // within fifteen.
+        let old = Some((first, true, now - std::time::Duration::from_secs(6)));
+        assert!(!unchanged(&old, Some(first), true, false));
+        assert!(unchanged(&old, Some(first), true, true));
+        let older = Some((first, true, now - std::time::Duration::from_secs(16)));
+        assert!(!unchanged(&older, Some(first), true, true));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -746,5 +839,12 @@ mod tests {
             snap.rows.len(),
             start.elapsed()
         );
+        // The check that stands in for a read while nothing has changed.
+        let dir = location().unwrap();
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            assert!(mark(&dir).is_some());
+        }
+        println!("one unchanged check takes {:?}", start.elapsed() / 100);
     }
 }

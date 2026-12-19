@@ -127,6 +127,9 @@ pub struct Screen {
     pub fullscreen: bool,
     edges: edges::Edges,
     dock_clock: edges::DockClock,
+    /// The Notch paints on this display's own frames too, never faster than
+    /// it used to, and steps its status lights more slowly still.
+    notch_clock: edges::DockClock,
     /// The settings put a Dock, a Notch, on this display.
     pub dock_wanted: bool,
     pub notch_wanted: bool,
@@ -152,6 +155,7 @@ impl Screen {
             fullscreen: false,
             edges: Default::default(),
             dock_clock: Default::default(),
+            notch_clock: Default::default(),
             dock_wanted: false,
             notch_wanted: false,
             dock: None,
@@ -575,17 +579,38 @@ impl App {
             })
     }
 
+    /// How many display frames the Notch may let pass before it paints.
+    /// Anything the pointer or an event changed has the next frame. Lights
+    /// that step on their own take every few frames, which looks the same.
+    fn notch_stride(&self, s: &Screen, surface: &Surface, island: &Island) -> f64 {
+        if surface.dirty {
+            1.
+        } else if island.ambient {
+            s.notch_clock.stride(false)
+        } else if self.reduce {
+            s.notch_clock.stride(true)
+        } else {
+            1.
+        }
+    }
+
     // A skipped Dock paint remains dirty until its own display deadline.
     // Other surfaces can wake earlier without forcing a redundant Dock frame.
     fn next_frame(&self, start: f64, now: f64) -> Option<f64> {
-        let other = self.search.motion
-            || self.menu.motion
-            || self
-                .screens
-                .iter()
-                .any(|s| s.edges.moving || s.notch.as_ref().is_some_and(|n| n.0.motion));
+        let other =
+            self.search.motion || self.menu.motion || self.screens.iter().any(|s| s.edges.moving);
         let mut delay = other.then(|| native::frame_interval(self.reduce) - (now - start));
         for s in &self.screens {
+            // The Notch waits for its own display's frame, and longer when
+            // only its stepped lights move.
+            if let Some((surface, island)) = &s.notch {
+                if surface.shown && (surface.motion || surface.dirty) {
+                    let due = s
+                        .notch_clock
+                        .wait_every(now, self.notch_stride(s, surface, island));
+                    delay = Some(delay.map_or(due, |d| d.min(due)));
+                }
+            }
             if s.dock
                 .as_ref()
                 .is_some_and(|(surface, _)| surface.shown && (surface.motion || surface.dirty))
@@ -864,8 +889,9 @@ impl App {
                     self.screens.len() - 1
                 });
             let s = &mut self.screens[at];
-            s.dock_clock
-                .set_rate(rates.iter().find(|r| r.key == d.key).map_or(120., |r| r.hz));
+            let hz = rates.iter().find(|r| r.key == d.key).map_or(120., |r| r.hz);
+            s.dock_clock.set_rate(hz);
+            s.notch_clock.set_rate(hz.min(edges::NOTCH_FASTEST));
             s.key = d.key;
             s.name = d.name;
             s.rect = d.screen;
@@ -1475,7 +1501,25 @@ impl App {
             self.meter = None
         }
         for s in 0..self.screens.len() {
-            if let Some((surface, island)) = &mut self.screens[s].notch {
+            // The Notch keeps to its display's frames as the Dock does. A
+            // paint that comes early stays owed until its frame is due.
+            let step = match (&self.screens[s].notch, clock) {
+                (Some((surface, island)), Some(t))
+                    if surface.shown && (surface.motion || surface.dirty) =>
+                {
+                    let stride = self.notch_stride(&self.screens[s], surface, island);
+                    let stepped = stride > 1.;
+                    let moving = surface.motion;
+                    self.screens[s]
+                        .notch_clock
+                        .frame_every(t, moving, stride)
+                        // Springs never take a longer step than they did.
+                        .map(|delta| if stepped { delta } else { delta.min(0.018) })
+                }
+                (Some(_), Some(_)) => None,
+                _ => Some(dt),
+            };
+            if let (Some(dt), Some((surface, island))) = (step, &mut self.screens[s].notch) {
                 if surface.shown && (surface.motion || surface.dirty) {
                     surface.dirty = false;
                     if listener == Some(s) {

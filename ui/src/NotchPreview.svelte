@@ -216,7 +216,17 @@
         <div>Hidden icons <span>Power menu</span></div>
       </div>
     {:else if tab === 'Agents'}
-      {#if prefs.monitor_agents}
+      {#if prefs.monitor_agents && prefs.agent_rows === 'Compact'}
+        <!-- One line to a session, as the Notch draws it: five to a page. A
+             long step takes the time's room and the time returns on hover. -->
+        {#each [['T3Code','Review the search results','sable','Waiting','Waiting',''],['Codex','Codex','Vellum','Working','Editing live_stt.rs','1m 22s'],['OpenCode','OpenCode','ScreenCut','Completed','Completed',''],['Claude','Claude Code','Sable','Working','Working','48s'],['Cursor','Cursor','Notes','Completed','Completed','']] as [logo,name,project,state,label,time]}
+          <div class="session line" class:waiting={state === 'Waiting'} class:working={state === 'Working'} class:long={label.length > 12}>
+            <Optic name={logo} size={22}/>
+            <b>{name}</b><span class="place"><Icon name="folder" size={12}/>{project}</span>
+            <div class="state">{@render emblem(state,14)}<strong>{label}</strong>{#if time}<span class="timer">{time}</span>{/if}</div>
+          </div>
+        {/each}
+      {:else if prefs.monitor_agents}
         {#each [['T3Code','Review the search results','Sable','Waiting'],['Codex','Codex','Vellum','Working'],['OpenCode','OpenCode','ScreenCut','Completed']] as [logo,name,project,state]}
           <div class="session" class:waiting={state === 'Waiting'} class:working={state === 'Working'}>
             <Optic name={logo} size={34}/>
@@ -231,7 +241,7 @@
         {/each}
       {:else}<div class="paused">Monitoring is paused</div>{/if}
       <div class="summary">
-        {#if prefs.monitor_agents}<span>1 waiting</span>1 working{/if}
+        {#if prefs.monitor_agents}<span>1 waiting</span>{prefs.agent_rows === 'Compact' ? 2 : 1} working{/if}
         <em><Icon name="plus" size={14}/>Dispatch</em>
       </div>
     {:else}
@@ -342,6 +352,21 @@
   .summary span {margin-right:18px;color:#ffc56b}
   .light .summary span {color:#87500b}
   .session .timer {font:11px var(--face-mono);color:var(--ink-2)}
+  /* One line to a session: the name and folder, then a fixed column for the
+     state, as the native row lays them out. */
+  .session.line {height:30px;gap:8px;color:var(--ink-2)}
+  .line b {font-size:12.5px;color:var(--ink);max-width:136px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .line .place {display:flex;align-items:center;gap:4px;font-size:11.5px;flex:1;min-width:0;overflow:hidden;white-space:nowrap}
+  .line .state {display:flex;align-items:center;gap:6px;width:164px;flex:none;font-size:11.5px}
+  .line .state strong {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#64e2bb}
+  .line.working .state strong {color:var(--live)}
+  .line.waiting .state strong {color:#ffc56b}
+  .light .line .state strong {color:#076449}
+  .light .line.waiting .state strong {color:#87500b}
+  .light .line.working .state strong {color:var(--live)}
+  .line.waiting::after {height:30px}
+  .line.long .timer {width:0;opacity:0;overflow:hidden;transition:opacity var(--dur-fast,.15s)}
+  .line.long:hover .timer {width:auto;opacity:1}
   .paused {height:150px;display:grid;place-items:center}
   .tabs > :global(svg) {margin-left:auto}
   .now {display:flex;min-height:112px;gap:19px;padding:7px 2px 9px;align-items:center}

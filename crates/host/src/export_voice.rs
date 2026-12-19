@@ -1342,12 +1342,12 @@ fn notch_review(app: &App, dir: &Path) -> AnyResult<()> {
         encode_png(&tray).ok_or("Tray review failed")?,
     )?;
     // The Agents tab with one line to a session, lights on and classic.
-    let compact = app.renderer.snapshot(1000., 300., 1.5, |c| {
+    let compact = app.renderer.snapshot(1000., 570., 1.5, |c| {
         c.linear(
             0.,
             0.,
             1000.,
-            300.,
+            570.,
             0.,
             false,
             &[(0., 0x343142, 1.), (1., 0x726e80, 1.)],
@@ -1393,6 +1393,28 @@ fn notch_review(app: &App, dir: &Path) -> AnyResult<()> {
             );
             panel.update(1., true);
             c.local(500. * n as f32, 14., 1., || panel.draw(c, p));
+            // Under each: a session arriving, a few frames in, and the page
+            // a few frames after it turned.
+            let mut rows = panel.agents.rows.to_vec();
+            if n == 0 {
+                rows.truncate(2);
+                panel.agents.rows = rows.clone().into();
+                panel.update(1., true);
+                rows.push(AgentSession {
+                    id: "new".into(),
+                    harness: AgentHarness::Codex,
+                    project: r"C:\Projects\notes".into(),
+                    started_at: 96,
+                    ..Default::default()
+                });
+                panel.agents.rows = rows.into();
+            } else {
+                panel.agents.page = 1;
+            }
+            for _ in 0..4 {
+                panel.update(1. / 60., false);
+            }
+            c.local(500. * n as f32, 284., 1., || panel.draw(c, p));
         }
     })?;
     fs::write(

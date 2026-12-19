@@ -40,6 +40,95 @@ fn panel(mood: Mood, asking: bool) -> Island {
     i
 }
 
+/// A closed Notch that shows one agent at work, and nothing else in motion.
+fn watching(mode: SignalMode) -> Island {
+    let mut i = Island::default();
+    let p = Preferences {
+        signal_mode: mode,
+        ..Default::default()
+    };
+    App::style_island(&mut i, &p, p.accent.ramp().live);
+    i.agents.rows = [AgentSession {
+        id: "one".into(),
+        project: r"C:\Projects\sable".into(),
+        started_at: 40,
+        ..Default::default()
+    }]
+    .into();
+    i.agents.now = 100;
+    i.update(1., true);
+    for _ in 0..240 {
+        i.update(1. / 120., false);
+    }
+    i
+}
+
+#[test]
+fn a_working_agent_steps_its_lights_and_turns_a_drawn_mark_smoothly() {
+    // Lights are drawn in steps, so the host may skip display frames.
+    let mut lights = watching(SignalMode::Matrix);
+    assert!(lights.agent_ear().is_some());
+    let before = lights.agents.time;
+    assert!(lights.update(1. / 30., false));
+    assert!(lights.ambient);
+    assert!((lights.agents.time - before - 1. / 30.).abs() < 1e-4);
+    // The pointer has every frame back the moment it arrives.
+    lights.hover.target = Some(island::Control::Expand);
+    assert!(lights.update(1. / 144., false));
+    assert!(!lights.ambient);
+    // The classic mark turns smoothly and keeps every frame.
+    let mut mark = watching(SignalMode::Classic);
+    assert!(mark.update(1. / 144., false));
+    assert!(!mark.ambient);
+    // Lights that hold still, and reduced motion, ask for no frames at all.
+    let mut still = watching(SignalMode::Still);
+    assert!(!still.update(1. / 144., false) && !still.ambient);
+    assert!(!lights.update(1., true) && !lights.ambient);
+}
+
+#[test]
+#[ignore = "Measures the Windows layered window path. Run alone on an interactive desktop."]
+fn timed_agent_frames() -> Result<()> {
+    let scale = NotchScale::Expansive.factor();
+    let (renderer, bounds) = headless((500. * scale) as i32, (266. * scale) as i32)?;
+    let window = native::window(false)?;
+    let p = Palette::of(
+        Look {
+            material: Material::PitchObsidian,
+            ..Default::default()
+        },
+        false,
+    );
+    for mode in [SignalMode::Matrix, SignalMode::Classic] {
+        let mut i = watching(mode);
+        let mut cache = None;
+        let mut work = Vec::new();
+        for n in 0..417 {
+            let t = now();
+            i.update(1. / 144., false);
+            renderer.frame(&mut cache, bounds, scale, |c| {
+                i.measure_preview(c);
+                i.draw(c, p)
+            })?;
+            cache.as_ref().unwrap().submit(window.0, bounds, 255)?;
+            if n >= 17 {
+                work.push((now() - t) * 1000.);
+            }
+        }
+        work.sort_by(f64::total_cmp);
+        let mean = work.iter().sum::<f64>() / work.len() as f64;
+        println!(
+            "{mode:?} frame_ms p50={:.3} p95={:.3} mean={mean:.3}; ms of work a second at 165={:.1} 144={:.1} 28.8={:.1}",
+            work[200],
+            work[380],
+            mean * 165.,
+            mean * 144.,
+            mean * 28.8
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn live_input_keeps_repainting_without_new_transcript_events() {
     for (mood, ask) in [
