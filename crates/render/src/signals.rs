@@ -331,6 +331,40 @@ impl Canvas<'_> {
         )
     }
 
+    /// A countdown as a tile of the same lights: a ring lit for the share
+    /// still to run, clockwise from the top, about a pivot. `stop` shows
+    /// the square that ends it in the ring's place. Amber, as a countdown
+    /// is everywhere.
+    pub fn countdown_tile(
+        &self,
+        x: f32,
+        y: f32,
+        size: f32,
+        share: f32,
+        stop: bool,
+        style: SignalStyle,
+    ) {
+        if !style.enabled || size <= 0. {
+            return;
+        }
+        let _ink = self.pale_scope(false);
+        let pixels = std::array::from_fn(|i| {
+            let (px, py) = ((i % SIDE) as f32 - 4., (i / SIDE) as f32 - 4.);
+            let r = (px * px + py * py).sqrt();
+            let rim = (r - 3.45).abs() <= 0.52;
+            let power: f32 = match (stop, rim) {
+                (true, _) if px.abs() <= 1. && py.abs() <= 1. => 1.,
+                (true, true) => 0.3,
+                (false, true) if px.atan2(-py).rem_euclid(TAU) / TAU < share => 1.,
+                (false, true) => 0.2,
+                (false, false) if r < 0.5 => 0.62,
+                _ => 0.,
+            };
+            (power * 15.).round() as u8
+        });
+        self.lights(x, y, size, &pixels, 0xffb448, true, style)
+    }
+
     /// A lane of the same lights for work that has no level to show: two
     /// staggered rows from x = 0 about y = 0, with a packet of light that
     /// runs the lane and leaves a wake. Held still, the lane swells toward

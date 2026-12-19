@@ -1,6 +1,10 @@
-//! The Side Notch: a slim tab at a screen edge with one light for each
-//! agent and timer at work. The pointer opens it into a list of them, and a
-//! click on a row goes to the agent's window or stops the timer.
+//! The Side Notch: a tab at a screen edge with one mark for each agent and
+//! timer at work. The pointer opens it into a list of them, and a click on
+//! a row goes to the agent's window or stops the timer.
+//!
+//! An agent's mark is the one it has in the Notch and on the Dock: the tile
+//! of lights for its state, or the drawn emblem when lights are off. A
+//! timer's mark is the ring the resting Notch counts down with.
 use super::*;
 use platform_win::agents::Status;
 
@@ -10,18 +14,20 @@ pub const H: f32 = 440.;
 const PANEL: f32 = 236.;
 /// The open panel stands this far off the edge.
 const GAP: f32 = 10.;
+/// The closed tab with nothing at work, and with marks in it.
 const TAB: f32 = 14.;
+const RAIL: f32 = 26.;
+/// A mark in the tab, and how far one stands below the last.
+const MARK: f32 = 16.;
+const PITCH: f32 = 21.;
 const HEAD: f32 = 40.;
 const ROW: f32 = 48.;
 const FOOT: f32 = 42.;
-/// The most rows the panel lists, and the most lights the tab stacks.
+/// The most rows the panel lists, and the most marks the tab stacks.
 const ROWS: usize = 6;
 const LIGHTS: usize = 5;
-const AMBER: u32 = 0xf2b45a;
-const ROSE: u32 = 0xf0708a;
-const ICE: u32 = 0x7ab8f5;
-/// Seconds one breath of a working light takes.
-const BREATH: f32 = 1.6;
+/// The steps a countdown's ring is drawn in.
+const ARC: f32 = 72.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -32,14 +38,14 @@ pub enum Tone {
     Timer,
 }
 impl Tone {
-    fn colour(self, hue: u32) -> u32 {
-        match self {
-            Self::Working => hue,
-            Self::Waiting => AMBER,
-            Self::Failed => ROSE,
-            Self::Done => ICE,
-            Self::Timer => WHITE,
-        }
+    fn status(self) -> Option<Status> {
+        Some(match self {
+            Self::Working => Status::Working,
+            Self::Waiting => Status::Waiting,
+            Self::Failed => Status::Error,
+            Self::Done => Status::Completed,
+            Self::Timer => return None,
+        })
     }
     fn word(self) -> &'static str {
         match self {
@@ -50,20 +56,49 @@ impl Tone {
             Self::Timer => "",
         }
     }
+    /// The ink a state is named in, as the Notch's Agents tab names it.
+    fn ink(self, pale: bool, dim: u32) -> u32 {
+        let (dark, light) = match self {
+            Self::Working => return dim,
+            Self::Waiting => (0xffc56b, 0x87500b),
+            Self::Failed => (0xff839b, 0x9c1b3a),
+            Self::Done => (0x64e2bb, 0x076449),
+            Self::Timer => (0xffb448, 0x994307),
+        };
+        if pale {
+            light
+        } else {
+            dark
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     /// A session, by its place among the monitor's rows.
     Agent(usize),
-    /// A countdown, by its id, and when it ends.
-    Timer(u64, u64),
+    /// A countdown: its id, when it ends and how long it runs, in
+    /// milliseconds.
+    Timer(u64, u64, u64),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub tone: Tone,
     pub title: String,
     pub detail: String,
+    /// The app an agent runs in, for its logo.
+    pub brand: Option<Brand>,
     pub target: Target,
+}
+/// What one mark in the closed tab looks like now. Two marks with the same
+/// key draw the same pixels.
+#[derive(Clone, Copy, PartialEq)]
+enum MarkKey {
+    /// A tile of lights, by the lights themselves.
+    Lights(Tone, [u8; 81]),
+    /// A drawn emblem, by its clock.
+    Drawn(Tone, Option<u32>),
+    /// A countdown's ring, by the steps left on it.
+    Ring(u32),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
@@ -85,24 +120,40 @@ struct BaseKey {
     glass: bool,
     right: bool,
     count: usize,
+    /// The plate itself, as `shape` gives it.
+    plate: [u32; 5],
     corners: CornerStyle,
 }
-/// Full visual signature of a settled, collapsed pulsing Side Notch tab.
+/// Full visual signature of a settled, collapsed Side Notch tab whose marks
+/// move.
 #[derive(Clone, Copy, PartialEq)]
 pub struct OverlayKey {
     base: BaseKey,
-    hue: u32,
-    breath: u32,
-    tones: [Option<Tone>; LIGHTS],
-    more: bool,
+    style: SignalStyle,
+    quiet: bool,
+    dither: u32,
+    tint: u32,
+    marks: [Option<MarkKey>; LIGHTS],
+    more: usize,
 }
 pub struct Side {
     pub items: Vec<Item>,
     pub right: bool,
     /// Show the tab with nothing at work, too.
     pub always: bool,
-    /// Balanced motion: the working light breathes in fewer steps.
+    /// Balanced motion: a mark moves on fifteen times a second.
     pub calm: bool,
+    /// How the status lights are set, as the Notch has them.
+    pub signal: SignalStyle,
+    /// Icon animations are on.
+    pub micro: bool,
+    /// The quiet attention style: a mark that waits holds still.
+    pub quiet: bool,
+    /// How strong the Dither style's halftone is here. Zero in any other
+    /// interface style.
+    pub dither: f32,
+    /// The accent, for what the Dither style lights.
+    pub tint: u32,
     /// A full-screen app covers the display, or the setting is off.
     pub away: bool,
     pub open: bool,
@@ -122,7 +173,13 @@ pub struct Side {
     glow: Spring,
     /// The top of the highlighted row, gliding from one to the next.
     lit: Spring,
-    phase: f32,
+    /// The tab widens from a grip to a rail when it has marks to hold, and
+    /// grows as tall as they stack.
+    wide: Spring,
+    tall: Spring,
+    /// The clock the marks move on, and whether motion is reduced.
+    time: f32,
+    still: bool,
 }
 impl Default for Side {
     fn default() -> Self {
@@ -131,6 +188,11 @@ impl Default for Side {
             right: false,
             always: true,
             calm: false,
+            signal: SignalStyle::default(),
+            micro: true,
+            quiet: false,
+            dither: 0.,
+            tint: VIOLET,
             away: true,
             open: false,
             pinned: false,
@@ -144,7 +206,10 @@ impl Default for Side {
             lift: Spring::new(0.),
             glow: Spring::new(0.),
             lit: Spring::new(0.),
-            phase: 0.,
+            wide: Spring::new(0.),
+            tall: Spring::new(48.),
+            time: 0.,
+            still: false,
         }
     }
 }
@@ -169,19 +234,43 @@ impl Side {
     pub fn gone(&self) -> bool {
         !self.wanted() && self.reveal.x <= 0.
     }
-    /// A working light breathes for as long as it shows.
-    pub fn pulsing(&self) -> bool {
-        self.reveal.x > 0. && self.items.iter().any(|i| i.tone == Tone::Working)
+    /// Whether a mark of this kind moves: an agent at work always, one
+    /// that waits unless the quiet style holds it, and nothing with icon
+    /// animations off, motion reduced or still lights.
+    fn moves(&self, tone: Tone) -> bool {
+        self.micro
+            && !self.still
+            && (!self.signal.enabled || self.signal.animated)
+            && match tone {
+                Tone::Working => true,
+                Tone::Waiting => !self.quiet,
+                _ => false,
+            }
     }
-    /// A timer counts down in the open panel.
+    /// A mark moves for as long as it shows.
+    pub fn pulsing(&self) -> bool {
+        self.reveal.x > 0. && self.items.iter().any(|i| self.moves(i.tone))
+    }
+    /// A timer counts down: on its ring in the tab, and by the second in
+    /// the open panel.
     pub fn counting(&self) -> bool {
-        self.open && self.items.iter().any(|i| i.tone == Tone::Timer)
+        self.reveal.x > 0. && self.items.iter().any(|i| i.tone == Tone::Timer)
     }
     fn rows(&self) -> usize {
         self.items.len().min(ROWS)
     }
+    /// How many more are at work than the tab has marks for.
+    fn more(&self) -> usize {
+        self.items.len().saturating_sub(LIGHTS)
+    }
     fn tab_height(&self) -> f32 {
-        (20. + 14. * self.items.len().clamp(1, LIGHTS) as f32).max(48.)
+        let marks = self.items.len().clamp(1, LIGHTS) as f32;
+        let count = if self.more() > 0 { 13. } else { 0. };
+        (MARK + PITCH * (marks - 1.) + 18. + count).max(48.)
+    }
+    /// How wide the tab stands out from its edge.
+    fn tab_width(&self) -> f32 {
+        mix(TAB, RAIL, self.wide.x) + 4. * self.lift.x
     }
     fn panel_height(&self) -> f32 {
         HEAD + ROW * self.rows().max(1) as f32 + FOOT
@@ -190,15 +279,15 @@ impl Side {
     /// off the edge it starts, its top, width, height and corner.
     fn plate(&self) -> (f32, f32, f32, f32, f32) {
         let g = self.grow.x.clamp(0., 1.1);
-        let tab = 12. + TAB + 4. * self.lift.x;
-        let away = (1. - self.reveal.x) * (TAB + 10.);
-        let h = mix(self.tab_height(), self.panel_height(), g);
+        let tab = 12. + self.tab_width();
+        let away = (1. - self.reveal.x) * (RAIL + 10.);
+        let h = mix(self.tall.x, self.panel_height(), g);
         (
             mix(-12., GAP, g) - away,
             (H - h) / 2.,
             mix(tab, PANEL, g),
             h,
-            mix(9., 18., g.min(1.)),
+            mix(mix(9., 12., self.wide.x), 18., g.min(1.)),
         )
     }
     /// The same plate in the window: on the right edge it is mirrored.
@@ -258,7 +347,13 @@ impl Side {
                 self.lit = Spring::new(top)
             }
         }
-        let mut moving = self.reveal.fade(wanted, 0.2, 0.16, dt, reduce);
+        // The tab takes its size at once while it is out of sight, and
+        // glides to a new one while it shows.
+        let unseen = reduce || self.reveal.x <= 0.;
+        let marks = if self.items.is_empty() { 0. } else { 1. };
+        let mut moving = self.wide.step(marks, 22., dt, unseen);
+        moving |= self.tall.step(self.tab_height(), 22., dt, unseen);
+        moving |= self.reveal.fade(wanted, 0.2, 0.16, dt, reduce);
         moving |= self
             .grow
             .sway(if self.open { 1. } else { 0. }, 21., 0.86, dt, reduce);
@@ -271,41 +366,100 @@ impl Side {
         }
         moving
     }
-    /// The working light breathes by the clock: a long wait between paints
-    /// is that much of a breath, and no step of a spring.
+    /// The marks move by the clock: a long wait between paints is that
+    /// much of their turn, and no step of a spring.
     pub fn breathe(&mut self, seconds: f32, reduce: bool) {
-        if self.pulsing() && !reduce {
-            self.phase = (self.phase + seconds) % BREATH
+        self.still = reduce;
+        if self.pulsing() {
+            // The same wrap as the Notch's agent clock: whole turns of
+            // every mark.
+            self.time = (self.time + seconds) % 1044.
         }
     }
-    /// How far through a breath the working light is, 0 to 1 and back.
-    fn breath(&self) -> f32 {
-        let mut t = self.phase / BREATH;
-        if self.calm {
-            t = (t * 12.).floor() / 12.
-        }
-        0.5 - 0.5 * (t * std::f32::consts::TAU).cos()
+    /// The clock a mark of this kind moves on, or none while it holds
+    /// still. Balanced motion steps it fifteen times a second.
+    fn mark_time(&self, tone: Tone) -> Option<f32> {
+        self.moves(tone).then(|| {
+            if self.calm {
+                (self.time * 15.).floor() / 15.
+            } else {
+                self.time
+            }
+        })
     }
-    fn light(&self, c: &Canvas, tone: Tone, x: f32, y: f32, hue: u32) {
-        let colour = tone.colour(hue);
-        if tone == Tone::Working {
-            let b = self.breath();
-            c.dot(x, y, 4. + 3.5 * b, colour, 0.22 * (1. - b));
-            c.dot(x, y, 3.5, colour, 0.62 + 0.38 * b)
-        } else {
-            c.dot(
+    /// How much of a countdown is left, in steps of its ring.
+    fn arc(&self, due: u64, total: u64) -> u32 {
+        let share = due.saturating_sub(self.now_ms) as f32 / total.max(1) as f32;
+        (share.clamp(0., 1.) * ARC).ceil() as u32
+    }
+    /// One mark, `size` across with its top left at (x, y): the tile of
+    /// lights or the drawn emblem an agent has everywhere else, or a
+    /// countdown's ring. `stop` puts the stop square in the ring.
+    fn mark(&self, c: &Canvas, item: &Item, x: f32, y: f32, size: f32, stop: bool) {
+        match (item.tone.status(), &item.target) {
+            (Some(status), _) => {
+                let time = self.mark_time(item.tone);
+                if self.signal.enabled {
+                    c.signal(x, y, size, Signal::agent(status), time, 0., self.signal)
+                } else {
+                    c.emblem(status, x, y, size, time, self.quiet)
+                }
+            }
+            (None, &Target::Timer(_, due, total)) if self.signal.enabled => c.countdown_tile(
                 x,
                 y,
-                3.5,
-                colour,
-                if tone == Tone::Timer { 0.8 } else { 1. },
-            )
+                size,
+                self.arc(due, total) as f32 / ARC,
+                stop,
+                self.signal,
+            ),
+            (None, &Target::Timer(_, due, total)) => {
+                let amber = Tone::Timer.ink(c.is_pale(), 0);
+                let (cx, cy) = (x + size / 2., y + size / 2.);
+                let width = (size * 0.1).max(1.5);
+                let r = size / 2. - width / 2. - 0.5;
+                c.disc(cx, cy, r, r, amber, 0.08);
+                c.circle(cx, cy, r, r, amber, 0.23, width);
+                let steps = self.arc(due, total).max(1) as usize;
+                let mut arc = [render::Path::Line(0., 0.); ARC as usize];
+                let mut last = (cx, cy - r);
+                for (i, part) in arc[..steps].iter_mut().enumerate() {
+                    let a = std::f32::consts::TAU * (i + 1) as f32 / ARC;
+                    last = (cx + r * a.sin(), cy - r * a.cos());
+                    *part = render::Path::Line(last.0, last.1)
+                }
+                c.stroke(cx, cy - r, &arc[..steps], amber, 1., width);
+                // The end of the arc burns a little: it is where time goes.
+                c.glow(last.0, last.1, width * 2.4, width * 2.4, amber, 0.5);
+                c.dot(last.0, last.1, width * 0.62, amber, 1.);
+                if stop {
+                    let side = size * 0.3;
+                    c.fill(cx - side / 2., cy - side / 2., side, side, 1.5, amber, 1.)
+                } else {
+                    c.dot(cx, cy, size * 0.07, amber, 0.7)
+                }
+            }
+            _ => {}
         }
     }
-    /// Whether the Side Notch is completely settled in its collapsed pulsing
-    /// tab state, so only the lights inside the tab change with `phase`.
+    fn mark_key(&self, item: &Item) -> MarkKey {
+        match (item.tone.status(), &item.target) {
+            (Some(status), _) if self.signal.enabled => MarkKey::Lights(
+                item.tone,
+                Signal::agent(status).frame_lights(self.mark_time(item.tone), 0.),
+            ),
+            (Some(_), _) => MarkKey::Drawn(item.tone, self.mark_time(item.tone).map(f32::to_bits)),
+            (None, &Target::Timer(_, due, total)) => MarkKey::Ring(self.arc(due, total)),
+            _ => MarkKey::Ring(0),
+        }
+    }
+    /// Whether the Side Notch is completely settled as its closed tab with
+    /// something in it that changes, so only the marks need drawing again.
     pub fn tab_overlay_ready(&self) -> bool {
-        self.reveal.x == 1. && self.grow.x == 0. && self.lift.x == 0. && self.pulsing()
+        self.reveal.x == 1.
+            && self.grow.x == 0.
+            && self.lift.x == 0.
+            && (self.pulsing() || self.counting())
     }
     /// Logical DIP patch covering the visible collapsed tab lights.
     pub fn tab_patch(&self) -> (f32, f32, f32, f32) {
@@ -324,22 +478,22 @@ impl Side {
         let (x, y, w, h, r) = self.shape();
         c.panel(x, y, w, h, r, skin);
     }
-    /// Overlay pass for the settled collapsed tab: the clipped tab lights only.
-    pub fn draw_tab_overlay(&self, c: &Canvas, skin: Palette, hue: u32) {
+    /// Overlay pass for the settled collapsed tab: the clipped marks only.
+    pub fn draw_tab_overlay(&self, c: &Canvas, skin: Palette) {
         if self.reveal.x <= 0. {
             return;
         }
         let (x, y, w, h, _) = self.shape();
         let _ink = c.pale_scope(skin.light);
         let _edge = c.clip_scope(x, y, w, h);
-        self.lights(c, hue);
+        self.lights(c);
     }
-    fn tab_tones(&self) -> ([Option<Tone>; LIGHTS], bool) {
-        let mut tones = [None; LIGHTS];
-        for (dst, item) in tones.iter_mut().zip(self.items.iter().take(LIGHTS)) {
-            *dst = Some(item.tone);
+    fn tab_marks(&self) -> [Option<MarkKey>; LIGHTS] {
+        let mut marks = [None; LIGHTS];
+        for (dst, item) in marks.iter_mut().zip(&self.items) {
+            *dst = Some(self.mark_key(item));
         }
-        (tones, self.items.len() > LIGHTS)
+        marks
     }
     pub fn draw(&self, c: &Canvas, skin: Palette, hue: u32) {
         if self.reveal.x <= 0. {
@@ -352,27 +506,46 @@ impl Side {
             let _ink = c.pale_scope(skin.light);
             let _edge = c.clip_scope(x, y, w, h);
             if g < 1. {
-                c.fade(1. - g, || self.lights(c, hue))
+                c.fade(1. - g, || self.lights(c))
             }
             if g > 0. {
                 c.fade(g * g, || self.list(c, skin, hue))
             }
         })
     }
-    /// The closed tab: one light a thing at work, or a quiet grip.
-    fn lights(&self, c: &Canvas, hue: u32) {
-        let half = (TAB + 4. * self.lift.x) / 2. - (1. - self.reveal.x) * (TAB + 10.);
+    /// The closed tab: one mark a thing at work, or a quiet grip.
+    fn lights(&self, c: &Canvas) {
+        let half = self.tab_width() / 2. - (1. - self.reveal.x) * (RAIL + 10.);
         let x = if self.right { W - half } else { half };
         let count = self.items.len().min(LIGHTS);
         if count == 0 {
             return c.fill(x - 1.5, H / 2. - 9., 3., 18., 1.5, WHITE, 0.3);
         }
-        let top = H / 2. - 7. * (count as f32 - 1.);
-        for (i, item) in self.items.iter().take(count).enumerate() {
-            self.light(c, item.tone, x, top + 14. * i as f32, hue)
+        let more = self.more();
+        let stack = MARK + PITCH * (count as f32 - 1.) + if more > 0 { 13. } else { 0. };
+        let top = (H - stack) / 2.;
+        if self.dither > 0. {
+            // Dither style: light dissolves up from the foot of the rail, in
+            // the ink of whatever leads the list. What waits comes first.
+            let lead = self.items[0].tone;
+            let ink = lead.ink(c.is_pale(), self.tint);
+            let (_, sy, _, sh, _) = self.shape();
+            let w = self.tab_width();
+            c.dither_fade(
+                x - w / 2. + 2.,
+                sy + sh - 13.,
+                w - 4.,
+                11.,
+                ink,
+                self.dither.min(1.) * 0.8,
+            )
         }
-        if self.items.len() > LIGHTS {
-            c.dot(x, top + 14. * count as f32 - 5., 1.3, WHITE, 0.5)
+        for (i, item) in self.items.iter().take(count).enumerate() {
+            self.mark(c, item, x - MARK / 2., top + PITCH * i as f32, MARK, false)
+        }
+        if more > 0 {
+            let text = format!("+{}", more.min(99));
+            c.text_center(&text, x - 13., top + stack - 4.5, 26., 9.5, 1, LIGHT)
         }
     }
     /// The open panel: a heading, a row for each thing at work, and the way
@@ -387,17 +560,27 @@ impl Side {
         };
         let top = (H - self.panel_height()) / 2.;
         let dim = skin.secondary_ink();
-        let heading = match self.items.len() {
-            0 => "Nothing running".to_owned(),
-            1 => "1 at work".to_owned(),
-            n => format!("{n} at work"),
+        let pale = c.is_pale();
+        // What needs the owner leads the heading, in the ink it has in its
+        // row.
+        let waiting = self
+            .items
+            .iter()
+            .filter(|i| i.tone == Tone::Waiting)
+            .count();
+        let (heading, ink) = match (waiting, self.items.len()) {
+            (_, 0) => ("Nothing running".to_owned(), dim),
+            (0, 1) => ("1 at work".to_owned(), dim),
+            (0, n) => (format!("{n} at work"), dim),
+            (1, _) => ("1 needs you".to_owned(), Tone::Waiting.ink(pale, dim)),
+            (n, _) => (format!("{n} need you"), Tone::Waiting.ink(pale, dim)),
         };
         let (label, pin) = if self.right {
             (46., 10.)
         } else {
             (16., PANEL - 36.)
         };
-        c.text(&heading, x + label, top + 13., PANEL - 62., 12.5, 1, dim);
+        c.text(&heading, x + label, top + 20., PANEL - 62., 12.5, 1, ink);
         let lit = self.pinned || self.over == Some(Hit::Pin);
         if self.pinned {
             c.fill(x + pin, top + 7., 26., 26., c.pill(26.), hue, 0.22)
@@ -426,44 +609,113 @@ impl Side {
             c.text_center(
                 "Agents and timers show here",
                 x,
-                top + HEAD + 9.,
+                top + HEAD + 16.,
                 PANEL,
                 12.5,
                 0,
                 WHITE,
             );
-            c.text_center("while they run.", x, top + HEAD + 26., PANEL, 12.5, 0, dim)
+            c.text_center("while they run.", x, top + HEAD + 33., PANEL, 12.5, 0, dim)
         }
         for (i, item) in self.items.iter().take(ROWS).enumerate() {
             let y = top + HEAD + ROW * i as f32;
-            self.light(c, item.tone, x + 23., y + ROW / 2., hue);
             let over = self.over == Some(Hit::Row(i));
+            let timer = item.tone == Tone::Timer;
+            let ink = item.tone.ink(pale, dim);
+            // A row that waits or has failed carries a little of its heat,
+            // as it does in the Notch. The quiet style leaves it out.
+            if matches!(item.tone, Tone::Waiting | Tone::Failed) && !self.quiet {
+                c.clip(x, y, 70., ROW, || {
+                    c.glow(x + 26., y + 24., 36., 26., ink, 0.05);
+                });
+                if self.dither > 0. && item.tone == Tone::Waiting {
+                    // Dither style: a still ridge along the base of the row.
+                    c.halftone(
+                        x + 48.,
+                        y + ROW - 6.,
+                        PANEL - 64.,
+                        5.,
+                        ink,
+                        self.dither.min(1.) * 0.55,
+                    )
+                }
+            }
+            // The state leads the row, as large as it stands in the Notch,
+            // and comes forward a little under the pointer.
+            let lift = if over { self.glow.x } else { 0. };
+            self.mark(
+                c,
+                item,
+                x + 15. - lift,
+                y + 13. - lift,
+                22. + 2. * lift,
+                timer && over,
+            );
             let (word, colour) = match item.target {
-                Target::Timer(..) if over => ("Stop".to_owned(), WHITE),
-                Target::Timer(_, due) => (remaining(due.saturating_sub(self.now_ms)), WHITE),
-                Target::Agent(_) => (
-                    item.tone.word().to_owned(),
-                    if item.tone == Tone::Working {
-                        dim
-                    } else {
-                        item.tone.colour(hue)
-                    },
-                ),
+                Target::Timer(..) if over => ("Stop".to_owned(), ink),
+                Target::Timer(_, due, _) => (remaining(due.saturating_sub(self.now_ms)), WHITE),
+                Target::Agent(_) => (item.tone.word().to_owned(), ink),
             };
-            let room = c.measure(&word, 11.5, 1) + 8.;
+            // A countdown reads beside its name. An agent's state is named
+            // under its title, which keeps the whole line.
+            let room = c.measure(&word, 11.5, 1) + 10.;
+            let (beside, under) = if timer { (room, 0.) } else { (0., room) };
+            let line = if timer { y + 16. } else { y + 32.5 };
             c.text(
                 &item.title,
-                x + 40.,
-                y + 8.,
-                PANEL - 56. - room,
+                x + 48.,
+                y + 16.,
+                PANEL - 64. - beside,
                 13.,
                 1,
                 WHITE,
             );
-            c.text(&item.detail, x + 40., y + 26., PANEL - 56., 11.5, 0, dim);
-            c.text_right(&word, x + 40., y + 9., PANEL - 56., 11.5, 1, colour)
+            c.text_right(&word, x + 48., line, PANEL - 64., 11.5, 1, colour);
+            // Under the title, the app the agent runs in and where it works.
+            let detail = match item.brand {
+                Some(brand) => {
+                    c.brand(brand, x + 48., y + 26., 13.);
+                    x + 66.
+                }
+                None => x + 48.,
+            };
+            c.text(
+                &item.detail,
+                detail,
+                y + 32.5,
+                x + PANEL - 16. - detail - under,
+                11.5,
+                0,
+                dim,
+            )
         }
         let foot = top + self.panel_height() - FOOT;
+        if self.dither > 0. {
+            // Dither style: a low ridge rests on the foot's rule, and takes
+            // the accent while the pointer is on the way to Agents.
+            let on = if self.over == Some(Hit::Foot) {
+                self.glow.x
+            } else {
+                0.
+            };
+            let strength = self.dither.min(1.);
+            c.halftone(
+                x + 16.,
+                foot - 6.,
+                PANEL - 32.,
+                6.,
+                WHITE,
+                strength * 0.3 * (1. - on),
+            );
+            c.halftone(
+                x + 16.,
+                foot - 6.,
+                PANEL - 32.,
+                6.,
+                hue,
+                strength * 0.7 * on,
+            )
+        }
         c.linear(
             x + 16.,
             c.snap(foot),
@@ -479,8 +731,8 @@ impl Side {
         } else {
             "Open Agents".to_owned()
         };
-        c.text(&label, x + 16., foot + 13., PANEL - 60., 12.5, 1, WHITE);
-        c.glyph(Glyph::External, x + PANEL - 32., foot + 13., 15., dim)
+        c.text(&label, x + 16., foot + 21., PANEL - 60., 12.5, 1, WHITE);
+        c.glyph(Glyph::External, x + PANEL - 32., foot + 13.5, 15., dim)
     }
 }
 /// The rows for the sessions and timers at work: what needs the owner
@@ -513,6 +765,11 @@ pub fn items(sessions: &[AgentSession], timers: &[notebook::Entry], now_ms: u64)
             } else {
                 format!("{} · {}", s.harness.label(), s.project_name())
             },
+            brand: Some(if s.host == AgentHost::T3Code {
+                Brand::T3Code
+            } else {
+                s.harness.into()
+            }),
             target: Target::Agent(i),
         })
         .collect();
@@ -528,7 +785,8 @@ pub fn items(sessions: &[AgentSession], timers: &[notebook::Entry], now_ms: u64)
                     n.body.clone()
                 },
                 detail: format!("{} countdown", remaining(n.timer_ms)),
-                target: Target::Timer(n.id, n.due),
+                brand: None,
+                target: Target::Timer(n.id, n.due, n.timer_ms),
             }),
     );
     items
@@ -567,6 +825,11 @@ impl App {
         n.right = p.side_notch_edge == SideEdge::Right;
         n.always = p.side_notch_show == SideShow::Always;
         n.calm = p.balanced_motion;
+        n.signal = SignalStyle::from_prefs(p, self.bar.hue);
+        n.micro = p.icon_micro_animations;
+        n.quiet = p.agent_attention_style == AgentAttentionStyle::Quiet;
+        n.dither = p.dither();
+        n.tint = self.bar.hue;
         if n.drag.is_none() {
             n.place = p.side_notch_place
         }
@@ -693,7 +956,6 @@ impl App {
         self.side_notch.now_ms = artifacts::now_ms();
         let side = &self.side_notch;
         if !moving && side.tab_overlay_ready() {
-            let (tones, more) = side.tab_tones();
             let key = OverlayKey {
                 base: BaseKey {
                     bounds: b,
@@ -703,12 +965,18 @@ impl App {
                     glass: self.palettes[NOTCH].glass && !self.glass_failed,
                     right: side.right,
                     count: side.items.len().min(LIGHTS),
+                    plate: {
+                        let (x, y, w, h, r) = side.shape();
+                        [x, y, w, h, r].map(f32::to_bits)
+                    },
                     corners: render::corners(),
                 },
-                hue,
-                breath: side.breath().to_bits(),
-                tones,
-                more,
+                style: side.signal,
+                quiet: side.quiet,
+                dither: side.dither.to_bits(),
+                tint: side.tint,
+                marks: side.tab_marks(),
+                more: side.more(),
             };
             if self.side.shown
                 && self.side_overlay == Some(key)
@@ -720,7 +988,7 @@ impl App {
                 if let Some(dirty) =
                     self.renderer
                         .patch_overlay(&mut self.side.cache, b, scale, |c| {
-                            side.draw_tab_overlay(c, skin, hue)
+                            side.draw_tab_overlay(c, skin)
                         })?
                 {
                     self.side
@@ -738,7 +1006,7 @@ impl App {
                 scale,
                 side.tab_patch(),
                 |c| side.draw_tab_base(c, skin),
-                |c| side.draw_tab_overlay(c, skin, hue),
+                |c| side.draw_tab_overlay(c, skin),
             )?;
             self.side_overlay = Some(key);
         } else {
@@ -845,7 +1113,7 @@ impl App {
                 self.side_notch.open = self.side_notch.pinned;
                 self.agent_action(k, None)
             }
-            Some(Target::Timer(id, _)) => {
+            Some(Target::Timer(id, ..)) => {
                 if self.notebook.stop_timer(id) {
                     self.ui.dirty = true;
                     self.mark_notches()
@@ -859,31 +1127,42 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A tab that has been showing this many agents at work for a while.
     fn working(count: usize) -> Side {
-        Side {
+        let mut side = Side {
             items: (0..count)
                 .map(|i| Item {
                     tone: Tone::Working,
                     title: format!("Session {i}"),
                     detail: String::new(),
+                    brand: Some(Brand::Claude),
                     target: Target::Agent(i),
                 })
                 .collect(),
             away: false,
             reveal: Spring::new(1.),
+            signal: SignalStyle::from_prefs(&Preferences::default(), VIOLET),
             ..Default::default()
-        }
+        };
+        side.wide = Spring::new(if count > 0 { 1. } else { 0. });
+        side.tall = Spring::new(side.tab_height());
+        side
     }
     #[test]
     fn the_tab_hugs_its_edge_and_the_panel_stands_off_it() {
         let mut n = working(2);
         let (x, y, w, h, _) = n.shape();
-        assert!(x < 0. && x + w == TAB && h == 48. && y == (H - 48.) / 2.);
+        let tall = MARK + PITCH + 18.;
+        assert!(x < 0. && x + w == RAIL && h == tall && y == (H - tall) / 2.);
         assert_eq!(n.hit(6., H / 2.), Some(Hit::Tab));
-        assert_eq!(n.hit(TAB + 2., H / 2.), None);
+        assert_eq!(n.hit(RAIL + 2., H / 2.), None);
+        // With nothing at work it is a slim grip.
+        let idle = working(0);
+        let (x, _, w, h, _) = idle.shape();
+        assert!(x + w == TAB && h == 48.);
         n.right = true;
         let (x, _, w, _, _) = n.shape();
-        assert!(x == W - TAB && x + w > W);
+        assert!(x == W - RAIL && x + w > W);
         assert_eq!(n.hit(W - 6., H / 2.), Some(Hit::Tab));
         n.open = true;
         while n.update(1. / 120., false) {}
@@ -945,7 +1224,8 @@ mod tests {
         let order: Vec<_> = rows.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(order, ["Review", "Deploy", "Build", "Docs", "Timer"]);
         assert_eq!(rows[0].target, Target::Agent(2));
-        assert_eq!(rows[4].target, Target::Timer(7, 90_000));
+        assert_eq!(rows[4].target, Target::Timer(7, 90_000, 60_000));
+        assert!(rows[0].brand.is_some() && rows[4].brand.is_none());
         // A countdown that has run out has no row.
         assert_eq!(items(&[], &[timer], 90_000).len(), 0);
         assert_eq!(
@@ -993,7 +1273,7 @@ mod tests {
                             scale,
                             side.tab_patch(),
                             |c| side.draw_tab_base(c, skin),
-                            |c| side.draw_tab_overlay(c, skin, VIOLET),
+                            |c| side.draw_tab_overlay(c, skin),
                         )
                         .unwrap();
                         assert_eq!(
@@ -1010,7 +1290,7 @@ mod tests {
                             .unwrap();
                             let dirty = r
                                 .patch_overlay(&mut patch_cache, bounds, scale, |c| {
-                                    side.draw_tab_overlay(c, skin, VIOLET)
+                                    side.draw_tab_overlay(c, skin)
                                 })
                                 .unwrap();
                             assert!(dirty.is_some());
@@ -1024,6 +1304,92 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A sheet of the Side Notch drawn offscreen, for looking at: the tab
+    /// and the open panel on a dark and a light sheet. Give the PNG's path
+    /// in `SABLE_SIDE_SHEET`:
+    /// `cargo test --locked -p sable --bin sable -- --ignored side_notch_sheet`
+    #[test]
+    #[ignore]
+    fn side_notch_sheet() {
+        let Some(path) = std::env::var_os("SABLE_SIDE_SHEET") else {
+            return;
+        };
+        let (r, _) = headless(16, 16).unwrap();
+        let sample = || {
+            let mut n = working(4);
+            n.items[0].tone = Tone::Waiting;
+            n.items[0].title = "Review the migration".into();
+            n.items[0].detail = "Claude · sable".into();
+            n.items[1].tone = Tone::Failed;
+            n.items[1].title = "Deploy preview".into();
+            n.items[1].detail = "Codex · storefront".into();
+            n.items[2].title = "Refactor the renderer".into();
+            n.items[2].detail = "Claude · sable".into();
+            n.items[3].tone = Tone::Done;
+            n.items[3].title = "Write release notes".into();
+            n.items[3].detail = "Cursor · docs".into();
+            n.items.push(Item {
+                tone: Tone::Timer,
+                title: "Tea".into(),
+                detail: "5:00 countdown".into(),
+                brand: None,
+                target: Target::Timer(1, 200_000, 300_000),
+            });
+            n.items[1].brand = Some(Brand::Codex);
+            n.items[3].brand = Some(Brand::Cursor);
+            n.now_ms = 20_000;
+            n.time = 0.42;
+            n.tall = Spring::new(n.tab_height());
+            n
+        };
+        let classic = Preferences {
+            signal_mode: SignalMode::Classic,
+            ..Default::default()
+        };
+        let scale = 2.;
+        let sheet = r
+            .snapshot(3. * W, 2. * H, scale, |c| {
+                for (k, (material, drawn, dither)) in [
+                    (Material::DarkLiquidGlass, false, 0.),
+                    (Material::LightLiquidGlass, false, 0.),
+                    (Material::DarkLiquidGlass, true, 0.),
+                    (Material::DarkLiquidGlass, false, 0.65),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let sample = || {
+                        let mut n = sample();
+                        if drawn {
+                            n.signal = SignalStyle::from_prefs(&classic, VIOLET)
+                        }
+                        n.dither = dither;
+                        n
+                    };
+                    let skin = Palette::of(
+                        Look {
+                            material,
+                            ..Default::default()
+                        },
+                        true,
+                    )
+                    .reading_surface();
+                    let (left, top) = (1.5 * W * (k % 2) as f32, H * (k / 2) as f32);
+                    let back = if k == 1 { 0xcfd6e0 } else { 0x20242c };
+                    c.fill(left, top, 1.5 * W, H, 0., back, 1.);
+                    let tab = sample();
+                    c.local(left + 16., top, 1., || tab.draw(c, skin, VIOLET));
+                    let mut open = sample();
+                    open.open = true;
+                    open.over = Some(Hit::Row(2));
+                    while open.update(1. / 120., false) {}
+                    c.local(left + W * 0.42, top, 1., || open.draw(c, skin, VIOLET));
+                }
+            })
+            .unwrap();
+        std::fs::write(path, encode_png(&sheet).unwrap()).unwrap();
     }
 
     /// Dual-display 144 Hz ambient-agent CPU benchmark: compares full-surface
@@ -1248,10 +1614,10 @@ mod tests {
                         1.,
                         side.tab_patch(),
                         |c| side.draw_tab_base(c, side_skin),
-                        |c| side.draw_tab_overlay(c, side_skin, VIOLET),
+                        |c| side.draw_tab_overlay(c, side_skin),
                     )
                     .unwrap();
-                    side_breath = Some(side.breath().to_bits());
+                    side_breath = Some(side.tab_marks());
                 } else {
                     r.frame(&mut side_c, side_b, 1., |c| side.draw(c, side_skin, VIOLET))
                         .unwrap();
@@ -1327,13 +1693,13 @@ mod tests {
                         side_acc = 0.;
                         side.breathe(dt, false);
                         if optimized {
-                            let b = Some(side.breath().to_bits());
+                            let b = Some(side.tab_marks());
                             if side_breath == b {
                                 skips += 1;
                             } else {
                                 let _ = r
                                     .patch_overlay(&mut side_c, side_b, 1., |c| {
-                                        side.draw_tab_overlay(c, side_skin, VIOLET)
+                                        side.draw_tab_overlay(c, side_skin)
                                     })
                                     .unwrap();
                                 side_breath = b;
