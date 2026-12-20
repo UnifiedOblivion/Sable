@@ -43,7 +43,7 @@ WITH candidates AS (
  WHERE status IN ('queued','preparing','starting','running','waiting')
  UNION
  SELECT rowid AS k FROM orchestration_v2_projection_runs
- WHERE rowid > (SELECT max(rowid)-128 FROM orchestration_v2_projection_runs)
+ WHERE rowid > coalesce((SELECT max(rowid) FROM orchestration_v2_projection_runs),0)-128
  AND status IN ('completed','failed')
  AND completed_at >= strftime('%Y-%m-%dT%H:%M:%S','now','-15 minutes')
 )
@@ -67,19 +67,90 @@ WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
 ORDER BY CASE WHEN r.status='queued' THEN 1 WHEN r.completed_at IS NULL THEN 0 ELSE 2 END,
  r.ordinal DESC LIMIT 256";
 
-// The sub-agents of every run still in progress: the ones at work, and the
-// ones that ended in the last few seconds so their result is seen. Only the
-// label, model and status are read, never a prompt, progress note or result.
+// All active sub-agents (even when their parent run already finished or
+// `run_id` is NULL for nested provider-native helpers) plus recently finished
+// ones so completion/failure status propagates to the owning session.
 const SUBAGENTS: &CStr = c"
-SELECT substr(s.thread_id,1,512),substr(s.subagent_id,1,512),substr(coalesce(s.child_thread_id,''),1,512),
+WITH sub_hits AS (
+ SELECT rowid AS k FROM orchestration_v2_projection_subagents
+ WHERE status NOT IN ('completed','failed','idle','cancelled','interrupted','rolled_back')
+ UNION
+ SELECT rowid AS k FROM orchestration_v2_projection_subagents
+ WHERE rowid > coalesce((SELECT max(rowid) FROM orchestration_v2_projection_subagents),0)-256
+ AND status IN ('completed','failed')
+ AND coalesce(completed_at,updated_at) >= strftime('%Y-%m-%dT%H:%M:%S','now','-15 minutes')
+)
+SELECT substr(s.thread_id,1,512),
+ substr(coalesce(
+  CASE WHEN json_valid(pt.payload_json)
+   AND json_extract(pt.payload_json,'$.lineage.relationshipToParent')='subagent'
+   THEN coalesce(json_extract(pt.payload_json,'$.lineage.rootThreadId'),
+                 json_extract(pt.payload_json,'$.lineage.parentThreadId')) END,
+  s.thread_id),1,512),
+ substr(s.subagent_id,1,512),substr(coalesce(s.child_thread_id,''),1,512),
  substr(CASE WHEN json_valid(s.payload_json) THEN json_extract(s.payload_json,'$.title') END,1,96),
  substr(CASE WHEN json_valid(s.payload_json) THEN json_extract(s.payload_json,'$.model') END,1,100),
- s.status,strftime('%s',s.started_at),strftime('%s',coalesce(s.completed_at,s.updated_at))
-FROM orchestration_v2_projection_runs r
-JOIN orchestration_v2_projection_subagents s ON s.thread_id=r.thread_id AND s.run_id=r.run_id
-WHERE r.status IN ('queued','preparing','starting','running','waiting')
- AND (s.completed_at IS NULL OR s.completed_at >= strftime('%Y-%m-%dT%H:%M:%S','now','-20 seconds'))
+ s.status,strftime('%s',s.started_at),strftime('%s',coalesce(s.completed_at,s.updated_at)),
+ CASE WHEN s.run_id IS NULL THEN '1'
+  WHEN EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
+   WHERE r.thread_id=s.thread_id AND r.run_id=s.run_id) THEN '1'
+  ELSE '0' END
+FROM sub_hits h
+JOIN orchestration_v2_projection_subagents s ON s.rowid=h.k
+LEFT JOIN orchestration_v2_projection_threads pt ON pt.thread_id=s.thread_id
 ORDER BY s.started_at LIMIT 512";
+
+// Owner threads whose own run finished outside the 15-minute QUERY window but
+// still have an active or recently finished sub-agent.
+const SUBAGENT_OWNERS: &CStr = c"
+WITH sub_hits AS (
+ SELECT rowid AS k FROM orchestration_v2_projection_subagents
+ WHERE status NOT IN ('completed','failed','idle','cancelled','interrupted','rolled_back')
+ UNION
+ SELECT rowid AS k FROM orchestration_v2_projection_subagents
+ WHERE rowid > coalesce((SELECT max(rowid) FROM orchestration_v2_projection_subagents),0)-256
+ AND status IN ('completed','failed')
+ AND coalesce(completed_at,updated_at) >= strftime('%Y-%m-%dT%H:%M:%S','now','-15 minutes')
+),
+owners AS (
+ SELECT DISTINCT coalesce(
+  CASE WHEN json_valid(pt.payload_json)
+   AND json_extract(pt.payload_json,'$.lineage.relationshipToParent')='subagent'
+   THEN coalesce(json_extract(pt.payload_json,'$.lineage.rootThreadId'),
+                 json_extract(pt.payload_json,'$.lineage.parentThreadId')) END,
+  s.thread_id) AS thread_id
+ FROM sub_hits h
+ JOIN orchestration_v2_projection_subagents s ON s.rowid=h.k
+ LEFT JOIN orchestration_v2_projection_threads pt ON pt.thread_id=s.thread_id
+ WHERE s.run_id IS NULL
+  OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
+   WHERE r.thread_id=s.thread_id AND r.run_id=s.run_id)
+),
+latest AS (
+ SELECT (SELECT r2.rowid FROM orchestration_v2_projection_runs r2
+  WHERE r2.thread_id=o.thread_id
+   AND r2.status IN ('queued','preparing','starting','running','waiting','completed','failed')
+  ORDER BY r2.ordinal DESC LIMIT 1) AS k
+ FROM owners o
+)
+SELECT substr(t.thread_id,1,512),substr(t.title,1,120),substr(p.title,1,96),
+ substr(coalesce(r.provider_instance_id,r.provider),1,100),
+ substr(CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json,'$.modelSelection.model') END,1,100),
+ r.status,strftime('%s',r.requested_at),strftime('%s',r.completed_at),
+ (SELECT substr(a.runtime_request_id,1,180) FROM orchestration_v2_projection_runtime_requests a
+ WHERE a.thread_id=t.thread_id AND a.status='pending' ORDER BY a.created_at DESC LIMIT 1),
+ substr(p.workspace_root,1,260),
+ substr(CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.worktreePath') END,1,260),
+ substr(CASE WHEN json_valid(t.payload_json)
+  AND json_extract(t.payload_json,'$.lineage.relationshipToParent')='subagent'
+  THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END,1,512),
+ (SELECT substr(o.title,1,120) FROM orchestration_v2_projection_threads o
+ WHERE o.thread_id=CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END)
+FROM latest l JOIN orchestration_v2_projection_runs r ON r.rowid=l.k
+JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
+JOIN projection_projects p ON t.project_id=p.project_id
+WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+LIMIT 256";
 
 // The newest step of every run at work, when the owner has asked to see what
 // agents are doing: the kind of step, a tool's name, the file it touches, and
@@ -98,13 +169,14 @@ FROM orchestration_v2_projection_runs r
 JOIN orchestration_v2_projection_turn_items i ON i.rowid=(
  SELECT x.rowid FROM orchestration_v2_projection_turn_items x
  WHERE x.thread_id=r.thread_id
+ AND (x.run_id=r.run_id OR x.run_id IS NULL)
  AND +x.type IN ('reasoning','assistant_message','command_execution','dynamic_tool','file_change',
   'file_search','web_search','todo_list','compaction','subagent')
  ORDER BY x.ordinal DESC LIMIT 1)
 WHERE r.status IN ('preparing','starting','running') LIMIT 256";
 
 const THREAD: usize = 13;
-const SUBAGENT: usize = 8;
+const SUBAGENT: usize = 10;
 const STEP: usize = 5;
 
 fn clean(s: &str) -> String {
@@ -112,7 +184,7 @@ fn clean(s: &str) -> String {
 }
 
 /// A thread's row, and the thread that delegated it when it is a sub-agent.
-fn session(cols: [&str; THREAD], now: u64) -> Option<(Session, String)> {
+fn session(cols: [&str; THREAD]) -> Option<(Session, String)> {
     let [id, title, project, provider, model, status, start, end, request, root, worktree, parent, parent_title] =
         cols;
     if id.is_empty() {
@@ -152,6 +224,7 @@ fn session(cols: [&str; THREAD], now: u64) -> Option<(Session, String)> {
         host: AgentHost::T3Code,
         harness,
         state,
+        main_state: Some(state),
         started_at,
         updated_at,
         title: clean(title),
@@ -178,25 +251,40 @@ fn session(cols: [&str; THREAD], now: u64) -> Option<(Session, String)> {
         },
         ..Default::default()
     };
-    (row.expires() > now).then(|| (row, parent.to_owned()))
+    Some((row, parent.to_owned()))
 }
 
-/// A sub-agent of a run, with the thread that owns it and the thread it runs
-/// in when it has one. A sub-agent that stopped without a result is left out.
-fn child(cols: [&str; SUBAGENT]) -> Option<(String, Child, String)> {
-    let [thread, id, own, title, model, status, start, end] = cols;
+struct KidRecord {
+    owner: String,
+    root_owner: String,
+    child: Child,
+    own_thread: String,
+}
+
+/// A sub-agent of a run, with the thread that owns it, the root thread when
+/// nested, and the thread it runs in when it has one.
+fn child(cols: [&str; SUBAGENT], now: u64) -> Option<KidRecord> {
+    let [thread, root_owner, id, own, title, model, status, start, end, valid] = cols;
+    if valid != "1" {
+        return None;
+    }
     let state = match status {
-        "completed" => Status::Completed,
-        "failed" => Status::Error,
-        "waiting" => Status::Waiting,
-        "idle" | "cancelled" | "interrupted" | "rolled_back" => return None,
-        _ => Status::Working,
+        "completed" | "succeeded" => Status::Completed,
+        "failed" | "error" => Status::Error,
+        "waiting" | "waiting_for_approval" | "waiting_for_input" => Status::Waiting,
+        "running" | "starting" | "preparing" | "queued" | "pending" | "in_progress" | "active" => {
+            Status::Working
+        }
+        _ => return None,
     };
-    let started_at = start.parse().ok()?;
+    let end_ts = end.parse().ok();
+    let started_at = start.parse().ok().or(end_ts).unwrap_or(now);
+    let updated_at = end_ts.unwrap_or(started_at);
     let title = clean(title);
-    Some((
-        format!("t3:{thread}"),
-        Child {
+    Some(KidRecord {
+        owner: format!("t3:{thread}"),
+        root_owner: format!("t3:{root_owner}"),
+        child: Child {
             id: format!("t3:{}", if own.is_empty() { id } else { own }),
             title: if title.is_empty() {
                 "Sub-agent".into()
@@ -206,54 +294,228 @@ fn child(cols: [&str; SUBAGENT]) -> Option<(String, Child, String)> {
             model: clean(model),
             state,
             started_at,
-            updated_at: end.parse().unwrap_or(started_at),
+            updated_at,
+            activity: String::new(),
         },
-        own.to_owned(),
-    ))
+        own_thread: own.to_owned(),
+    })
 }
 
-/// Put every sub-agent under the thread that started it. A delegated thread
-/// has a row of its own: it moves under its parent's row when that row is
-/// shown, with its own sub-agents after it. One that waits for an answer keeps
-/// its row, so the request is still counted and can be opened.
-fn nest(mut rows: Vec<(Session, String)>, kids: Vec<(String, Child, String)>) -> Vec<Session> {
-    for (owner, kid, own) in kids {
-        if !own.is_empty() && rows.iter().any(|(r, _)| r.id == format!("t3:{own}")) {
+fn push_child(children: &mut Vec<Child>, kid: Child) {
+    if let Some(existing) = children.iter_mut().find(|c| c.id == kid.id) {
+        let replace = match (existing.state, kid.state) {
+            (Status::Completed | Status::Error, Status::Working | Status::Waiting) => true,
+            (Status::Working, Status::Waiting) => true,
+            (a, b) if a == b => kid.updated_at > existing.updated_at,
+            _ => false,
+        };
+        if replace {
+            *existing = kid;
+        }
+    } else {
+        children.push(kid);
+    }
+}
+
+/// Put every sub-agent under the thread that started it and derive each
+/// session's effective status when sub-agents outlive the main orchestrator
+/// turn. Delegated threads waiting for an answer keep their own row so the
+/// request stays counted and directly openable.
+fn nest(
+    mut rows: Vec<(Session, String)>,
+    kids: Vec<KidRecord>,
+    now: u64,
+    steps: bool,
+) -> Vec<Session> {
+    // Track each row's own run state & timestamp before sub-agent aggregation.
+    for (row, _) in &mut rows {
+        row.main_state = Some(row.state);
+    }
+    for rec in kids {
+        if !rec.own_thread.is_empty()
+            && rows
+                .iter()
+                .any(|(r, _)| r.id == format!("t3:{}", rec.own_thread))
+        {
             continue;
         }
-        if let Some((row, _)) = rows.iter_mut().find(|(r, _)| r.id == owner) {
-            if !row.children.iter().any(|c| c.id == kid.id) {
-                row.children.push(kid)
-            }
+        let idx = rows
+            .iter()
+            .position(|(r, _)| r.id == rec.owner)
+            .or_else(|| rows.iter().position(|(r, _)| r.id == rec.root_owner));
+        let Some((row, _)) = idx.map(|i| &mut rows[i]) else {
+            continue;
+        };
+        let active = matches!(rec.child.state, Status::Working | Status::Waiting);
+        let owner_active = matches!(row.state, Status::Working | Status::Waiting);
+        let keep = active
+            || now.saturating_sub(rec.child.updated_at) <= 20
+            || (!owner_active && rec.child.updated_at > row.updated_at);
+        if keep {
+            push_child(&mut row.children, rec.child);
         }
     }
-    let mut at = 0;
-    while at < rows.len() {
-        let (row, parent) = &rows[at];
-        let parent = format!("t3:{parent}");
-        let nested = !rows[at].1.is_empty()
-            && row.state != Status::Waiting
-            && rows.iter().any(|(r, p)| r.id == parent && p.is_empty());
-        if !nested {
-            at += 1;
-            continue;
+    // Nest delegated threads beneath their parent (including grandchildren,
+    // bounded to 4 levels so cycles cannot loop).
+    for _ in 0..4 {
+        let mut moved_any = false;
+        let mut at = 0;
+        while at < rows.len() {
+            let (row, parent) = &rows[at];
+            if parent.is_empty() || row.state == Status::Waiting {
+                at += 1;
+                continue;
+            }
+            let parent_id = format!("t3:{parent}");
+            let Some(owner_idx) = rows.iter().position(|(r, _)| r.id == parent_id) else {
+                at += 1;
+                continue;
+            };
+            if owner_idx == at {
+                at += 1;
+                continue;
+            }
+            // Wait until this row's own children are settled beneath it if it
+            // has delegated children still sitting in `rows`.
+            let my_id = row.id.clone();
+            if rows.iter().any(|(r, p)| {
+                !p.is_empty() && r.state != Status::Waiting && format!("t3:{p}") == my_id
+            }) {
+                at += 1;
+                continue;
+            }
+            let (row, _) = rows.remove(at);
+            let owner_idx = if owner_idx > at {
+                owner_idx - 1
+            } else {
+                owner_idx
+            };
+            let (owner, _) = &mut rows[owner_idx];
+            let active = matches!(row.state, Status::Working | Status::Waiting);
+            let owner_active = matches!(owner.state, Status::Working | Status::Waiting);
+            let has_active_descendant = row
+                .children
+                .iter()
+                .any(|c| matches!(c.state, Status::Working | Status::Waiting));
+            let keep_self = active
+                || now.saturating_sub(row.updated_at) <= 20
+                || (!owner_active && row.updated_at > owner.updated_at);
+            // Keep each delegate's own truthful state so a completed intermediate
+            // delegate never inflates the working count alongside its active
+            // grandchild.
+            if keep_self {
+                push_child(
+                    &mut owner.children,
+                    Child {
+                        id: row.id,
+                        title: row.title,
+                        model: row.model,
+                        state: row.state,
+                        started_at: row.started_at,
+                        updated_at: row.updated_at,
+                        activity: row.activity,
+                    },
+                );
+            }
+            if keep_self || has_active_descendant {
+                for grand in row.children {
+                    push_child(&mut owner.children, grand);
+                }
+            }
+            moved_any = true;
         }
-        let (row, _) = rows.remove(at);
-        let (owner, _) = rows.iter_mut().find(|(r, _)| r.id == parent).unwrap();
-        owner.children.push(Child {
-            id: row.id,
-            title: row.title,
-            model: row.model,
-            state: row.state,
-            started_at: row.started_at,
-            updated_at: row.updated_at,
-        });
-        owner.children.extend(row.children);
+        if !moved_any {
+            break;
+        }
     }
     rows.into_iter()
-        .map(|(mut row, _)| {
+        .filter_map(|(mut row, _)| {
+            let own_state = row.main_state.unwrap_or(row.state);
+            let own_updated = row.updated_at;
+            let active_count = row
+                .children
+                .iter()
+                .filter(|c| matches!(c.state, Status::Working | Status::Waiting))
+                .count();
+            let waiting_child = row.children.iter().any(|c| c.state == Status::Waiting);
+            if own_state == Status::Waiting {
+                row.state = Status::Waiting;
+            } else if active_count > 0 {
+                if waiting_child {
+                    row.state = Status::Waiting;
+                    row.detail = "Answer in T3 Code".into();
+                    row.activity.clear();
+                } else {
+                    row.state = Status::Working;
+                    if !matches!(own_state, Status::Working | Status::Waiting) {
+                        if let Some(min_start) = row
+                            .children
+                            .iter()
+                            .filter(|c| matches!(c.state, Status::Working | Status::Waiting))
+                            .map(|c| c.started_at)
+                            .min()
+                        {
+                            row.started_at = min_start;
+                        }
+                        if steps && row.activity.is_empty() {
+                            if active_count == 1 {
+                                let step = row
+                                    .children
+                                    .iter()
+                                    .find(|c| c.state == Status::Working && !c.activity.is_empty())
+                                    .map(|c| c.activity.clone());
+                                row.activity = step.unwrap_or_else(|| "Running a sub-agent".into());
+                            } else {
+                                row.activity = format!("Running {active_count} sub-agents");
+                            }
+                        }
+                        if row.detail.is_empty() || row.detail == "Completed" {
+                            row.detail = if !row.model.is_empty() {
+                                row.model.clone()
+                            } else {
+                                "Running a sub-agent".into()
+                            };
+                        }
+                    }
+                }
+                if let Some(max_upd) = row.children.iter().map(|c| c.updated_at).max() {
+                    row.updated_at = row.updated_at.max(max_upd);
+                }
+            } else {
+                // Main turn is finished/errored and all children are terminal.
+                // Propagate the latest post-parent completion or failure time.
+                let mut latest_post: Option<u64> = None;
+                let mut post_error = false;
+                for c in &row.children {
+                    if c.updated_at > own_updated {
+                        latest_post =
+                            Some(latest_post.map_or(c.updated_at, |t| t.max(c.updated_at)));
+                        if c.state == Status::Error {
+                            post_error = true;
+                        }
+                    }
+                }
+                if let Some(ts) = latest_post {
+                    row.updated_at = ts;
+                    if own_state == Status::Completed && post_error {
+                        row.state = Status::Error;
+                    }
+                }
+                // Keep only recently finished children on completed rows so old
+                // helpers don't crowd the list.
+                row.children
+                    .retain(|c| now.saturating_sub(c.updated_at) <= 20);
+            }
+            // Prioritize active children before truncating to MAX_CHILDREN
+            // while keeping each delegated thread followed by its own sub-agents.
+            row.children.sort_by_key(|c| match c.state {
+                Status::Waiting => 0,
+                Status::Working => 1,
+                Status::Error => 2,
+                Status::Completed => 3,
+            });
             row.children.truncate(MAX_CHILDREN);
-            row
+            (row.expires() > now).then_some(row)
         })
         .collect()
 }
@@ -332,7 +594,7 @@ unsafe extern "C" fn collect(
         return 1;
     };
     let rows = &mut *context.cast::<Vec<(Session, String)>>();
-    if let Some(row) = session(cols, seconds()) {
+    if let Some(row) = session(cols) {
         if !rows.iter().any(|(s, _)| s.id == row.0.id) {
             rows.push(row);
         }
@@ -348,8 +610,8 @@ unsafe extern "C" fn collect_children(
     let Some(cols) = columns::<SUBAGENT>(count, values) else {
         return 1;
     };
-    let kids = &mut *context.cast::<Vec<(String, Child, String)>>();
-    kids.extend(child(cols));
+    let kids = &mut *context.cast::<Vec<KidRecord>>();
+    kids.extend(child(cols, seconds()));
     0
 }
 unsafe extern "C" fn collect_steps(
@@ -381,7 +643,7 @@ fn read(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
 fn read_verified(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
     let name = CString::new(path.to_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
     let mut rows = Vec::<(Session, String)>::new();
-    let mut kids = Vec::<(String, Child, String)>::new();
+    let mut kids = Vec::<KidRecord>::new();
     let mut db = ptr::null_mut();
     // SQLITE_OPEN_READONLY. No CREATE, no busy retries, no long-lived read
     // transaction or lock across samples. Never use immutable=1 on a live WAL.
@@ -399,17 +661,31 @@ fn read_verified(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
             open
         };
         // A T3 Code build without the sub-agent table still shows its threads.
-        if rc == 0
-            && !rows.is_empty()
-            && sqlite3_exec(
+        // Always query sub-agents even if `rows` is empty, because a sub-agent
+        // can outlive its parent run past the 15-minute QUERY window.
+        if rc == 0 {
+            if sqlite3_exec(
                 db,
                 SUBAGENTS.as_ptr(),
                 Some(collect_children),
                 ptr::from_mut(&mut kids).cast(),
                 ptr::null_mut(),
             ) != 0
-        {
-            kids.clear()
+            {
+                kids.clear()
+            } else if kids.iter().any(|k| {
+                !rows
+                    .iter()
+                    .any(|(r, _)| r.id == k.owner || r.id == k.root_owner)
+            }) {
+                let _ = sqlite3_exec(
+                    db,
+                    SUBAGENT_OWNERS.as_ptr(),
+                    Some(collect),
+                    ptr::from_mut(&mut rows).cast(),
+                    ptr::null_mut(),
+                );
+            }
         }
         // Nor does a build whose steps are kept another way lose anything else.
         if steps && rc == 0 && rows.iter().any(|(r, _)| r.state == Status::Working) {
@@ -427,7 +703,7 @@ fn read_verified(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
         rc
     };
     match rc {
-        0 => Ok(nest(rows, kids)),
+        0 => Ok(nest(rows, kids, seconds(), steps)),
         5 | 6 => Err(io::ErrorKind::WouldBlock.into()),
         _ => Err(io::Error::other("T3 Code activity format unavailable")),
     }
@@ -616,24 +892,21 @@ mod tests {
             ("opencode", "failed", "", Status::Error),
             ("custom", "completed", "", Status::Completed),
         ] {
-            let (row, parent) = session(
-                [
-                    "thread",
-                    "A\n title",
-                    "Sable",
-                    name,
-                    "vendor/new-model",
-                    status,
-                    "1",
-                    "999",
-                    pending,
-                    r"C:\Work\sable",
-                    r"C:\Work\trees\sable\notch-rim\",
-                    "",
-                    "",
-                ],
-                1000,
-            )
+            let (row, parent) = session([
+                "thread",
+                "A\n title",
+                "Sable",
+                name,
+                "vendor/new-model",
+                status,
+                "1",
+                "999",
+                pending,
+                r"C:\Work\sable",
+                r"C:\Work\trees\sable\notch-rim\",
+                "",
+                "",
+            ])
             .unwrap();
             assert!(parent.is_empty() && row.parent_title.is_empty());
             assert_eq!(
@@ -816,15 +1089,112 @@ mod tests {
             UPDATE orchestration_v2_projection_runs SET status='completed',completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread_id IN ('e','f');");
         execute(c"UPDATE orchestration_v2_projection_runtime_requests SET status='resolved';
             UPDATE orchestration_v2_projection_runs SET status='completed',completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread_id='b';");
+        // Thread b's own run completed, but its subagent n1 is still running:
+        // Sable must keep showing Second as Working until n1 finishes.
         let rows = read(&path, true).unwrap();
         assert!(rows
             .iter()
             .any(|r| r.title == "First" && r.state == Status::Working));
         assert!(rows
             .iter()
+            .any(|r| r.title == "Second" && r.state == Status::Working && !r.children.is_empty()));
+        // Once the remaining subagents complete, Second transitions to Completed.
+        execute(c"UPDATE orchestration_v2_projection_subagents SET status='completed',completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE subagent_id IN ('n1','n5');");
+        let rows = read(&path, true).unwrap();
+        assert!(rows
+            .iter()
             .any(|r| r.title == "Second" && r.state == Status::Completed));
         execute(c"DROP TABLE orchestration_v2_projection_threads;");
         assert!(read(&path, true).is_err());
+        assert_eq!(unsafe { sqlite3_close(db) }, 0);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn subagents_outliving_completed_parent_drive_working_error_and_completion() {
+        let root = std::env::temp_dir().join(unique().unwrap());
+        safe(&root).unwrap();
+        fs::create_dir(&root).unwrap();
+        let path = root.join("subagents.sqlite");
+        let name = CString::new(path.to_str().unwrap()).unwrap();
+        let mut db = ptr::null_mut();
+        assert_eq!(
+            unsafe { sqlite3_open_v2(name.as_ptr(), &mut db, 6, ptr::null()) },
+            0
+        );
+        let execute = |sql: &CStr| {
+            assert_eq!(
+                unsafe { sqlite3_exec(db, sql.as_ptr(), None, ptr::null_mut(), ptr::null_mut()) },
+                0
+            )
+        };
+        execute(c"
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE projection_projects(project_id,title,deleted_at,workspace_root);
+            INSERT INTO projection_projects VALUES(1,'Sable',NULL,'C:\\Work\\sable');
+            CREATE TABLE orchestration_v2_projection_threads(thread_id,title,project_id,archived_at,deleted_at,payload_json);
+            INSERT INTO orchestration_v2_projection_threads VALUES
+                ('old_parent','Old Orchestrator',1,NULL,NULL,'{}'),
+                ('nested_holder','Nested',1,NULL,NULL,'{\"lineage\":{\"rootThreadId\":\"old_parent\",\"parentThreadId\":\"old_parent\",\"relationshipToParent\":\"subagent\"}}'),
+                ('root_gc','Grandparent',1,NULL,NULL,'{}'),
+                ('mid_gc','Child',1,NULL,NULL,'{\"lineage\":{\"parentThreadId\":\"root_gc\",\"relationshipToParent\":\"subagent\"}}'),
+                ('leaf_gc','Grandchild',1,NULL,NULL,'{\"lineage\":{\"parentThreadId\":\"mid_gc\",\"relationshipToParent\":\"subagent\"}}');
+            CREATE TABLE orchestration_v2_projection_runtime_requests(runtime_request_id,thread_id,status,created_at);
+            CREATE TABLE orchestration_v2_projection_runs(run_id,thread_id,ordinal,status,provider,provider_instance_id,payload_json,requested_at,completed_at);
+            INSERT INTO orchestration_v2_projection_runs VALUES
+                ('op1','old_parent',1,'completed','antigravity_3','antigravity_3','{\"modelSelection\":{\"model\":\"gemini-4-neon\"}}',datetime('now','-45 minutes'),strftime('%Y-%m-%dT%H:%M:%fZ','now','-40 minutes')),
+                ('rg1','root_gc',1,'completed','codex','codex','{\"modelSelection\":{\"model\":\"gpt-6\"}}',datetime('now','-10 minutes'),strftime('%Y-%m-%dT%H:%M:%fZ','now','-8 minutes')),
+                ('mg1','mid_gc',1,'completed','codex','codex','{\"modelSelection\":{\"model\":\"gpt-6\"}}',datetime('now','-9 minutes'),strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 minutes')),
+                ('lg1','leaf_gc',1,'running','codex','codex','{\"modelSelection\":{\"model\":\"gpt-6\"}}',datetime('now','-30 seconds'),NULL);
+            CREATE TABLE orchestration_v2_projection_subagents(subagent_id,thread_id,run_id,child_thread_id,status,started_at,completed_at,updated_at,payload_json);
+            INSERT INTO orchestration_v2_projection_subagents VALUES
+                ('s1','old_parent','op1','sub:native1','running',datetime('now','-25 seconds'),NULL,datetime('now'),'{\"title\":\"Audit notch\",\"model\":\"claude-sonnet\"}'),
+                ('s2','nested_holder',NULL,'sub:native2','running',datetime('now','-15 seconds'),NULL,datetime('now'),'{\"title\":\"Nested helper\",\"model\":\"haiku\"}');
+        ");
+        let rows = read(&path, true).unwrap();
+        let old = rows
+            .iter()
+            .find(|r| r.title == "Old Orchestrator")
+            .expect("old parent loaded via SUBAGENT_OWNERS");
+        assert_eq!(old.state, Status::Working);
+        assert_eq!(old.main_state, Some(Status::Completed));
+        assert_eq!(old.provider_label(), "Antigravity");
+        assert_eq!(old.children.len(), 2);
+        assert_eq!(old.activity, "Running 2 sub-agents");
+        assert!(old.any_working());
+
+        let gc = rows
+            .iter()
+            .find(|r| r.title == "Grandparent")
+            .expect("grandparent promoted by grandchild");
+        assert_eq!(gc.state, Status::Working);
+        assert_eq!(gc.main_state, Some(Status::Completed));
+        assert_eq!(
+            gc.active_children(),
+            1,
+            "completed intermediate delegate must not inflate working count"
+        );
+        assert_eq!(gc.activity, "Running a sub-agent");
+        assert!(gc
+            .children
+            .iter()
+            .any(|c| c.title == "Grandchild" && c.state == Status::Working));
+
+        // When both native subagents complete cleanly, Old Orchestrator shows
+        // Completed with a fresh completion timestamp for the Notch badge.
+        execute(c"UPDATE orchestration_v2_projection_subagents SET status='completed',completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');");
+        let rows = read(&path, true).unwrap();
+        let old = rows.iter().find(|r| r.title == "Old Orchestrator").unwrap();
+        assert_eq!(old.state, Status::Completed);
+        assert!(old.badge(seconds()));
+
+        // If a post-parent subagent fails, the parent surfaces Error.
+        execute(c"UPDATE orchestration_v2_projection_subagents SET status='failed',completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE subagent_id='s2';");
+        let rows = read(&path, true).unwrap();
+        let old = rows.iter().find(|r| r.title == "Old Orchestrator").unwrap();
+        assert_eq!(old.state, Status::Error);
+
         assert_eq!(unsafe { sqlite3_close(db) }, 0);
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();

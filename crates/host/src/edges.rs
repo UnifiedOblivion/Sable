@@ -308,9 +308,9 @@ impl App {
                 || match p.notch_visibility {
                     NotchVisibility::Always => true,
                     NotchVisibility::Edge => e.at_top,
-                    NotchVisibility::Activity => {
-                        resting.is_some_and(|n| n.1.readout.countdown.is_some())
-                    }
+                    NotchVisibility::Activity => resting.is_some_and(|n| {
+                        n.1.readout.countdown.is_some() || n.1.agent_ear().is_some()
+                    }),
                 };
             let seconds = p.edge_ms as f32 / 1000.;
             let old = (e.bottom.x, e.top.x);
@@ -450,4 +450,61 @@ fn top_fade_stays_settled_at_one_with_normalized_time_in_v() {
     assert_eq!((e.top.x, e.top.v), (1., 1.));
     assert!(e.top.fade(false, 0.2, 0.2, 0.05, false));
     assert!(e.top.x < 1. && e.top.x > 0.);
+}
+
+#[test]
+fn activity_visibility_reveals_notch_for_working_and_completed_agents() {
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+    let _com = Com;
+    let mut app = App::new(false).unwrap();
+    app.bar.writable = true;
+    app.reduce = true;
+    app.bar.prefs.notch_visibility = NotchVisibility::Activity;
+    app.bar.prefs.monitor_agents = true;
+    app.bar.prefs.agent_ear_priority = AgentEarPriority::AttentionFirst;
+    app.apply_preferences();
+    let s = app.notch_at;
+    app.island_mut().state = State::Rest;
+    app.island_mut().agents.now = 500;
+    app.island_mut().agents.rows = std::sync::Arc::from([]);
+    app.edge_tick(1. / 60.).unwrap();
+    assert_eq!(app.screens[s].edges.top.x, 0., "hidden with no activity");
+
+    // Working subagent-only session reveals the Top Notch.
+    app.island_mut().agents.rows = std::sync::Arc::from([platform_win::agents::Session {
+        state: platform_win::agents::Status::Working,
+        main_state: Some(platform_win::agents::Status::Completed),
+        started_at: 495,
+        updated_at: 500,
+        ..Default::default()
+    }]);
+    app.edge_tick(1. / 60.).unwrap();
+    assert_eq!(app.screens[s].edges.top.x, 1., "shown while agent works");
+
+    // Recently completed session stays revealed for its 6-second badge window, then hides.
+    app.island_mut().agents.rows = std::sync::Arc::from([platform_win::agents::Session {
+        state: platform_win::agents::Status::Completed,
+        updated_at: 498,
+        ..Default::default()
+    }]);
+    app.edge_tick(1. / 60.).unwrap();
+    assert_eq!(app.screens[s].edges.top.x, 1., "shown for fresh completion");
+    app.island_mut().agents.now = 505;
+    app.edge_tick(1. / 60.).unwrap();
+    assert_eq!(app.screens[s].edges.top.x, 0., "hidden after badge expires");
+
+    // AgentEarPriority::Off keeps the Notch hidden even with a working agent.
+    app.island_mut().agents.priority = AgentEarPriority::Off;
+    app.island_mut().agents.rows = std::sync::Arc::from([platform_win::agents::Session {
+        state: platform_win::agents::Status::Working,
+        ..Default::default()
+    }]);
+    app.edge_tick(1. / 60.).unwrap();
+    assert_eq!(app.screens[s].edges.top.x, 0., "ear off hides notch");
 }

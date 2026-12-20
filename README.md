@@ -8,7 +8,7 @@
 
 [**Download Sable Setup (5.98 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE (9.12 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download Portable ZIP (5.11 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
 
-Windows 11 x64 · [Release notes (v0.5.0)](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Watch 1080p tour](docs/media/sable-v05-tour.mp4) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
+Windows 11 x64 · [Release notes (v0.5.1)](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Watch 1080p tour](docs/media/sable-v05-tour.mp4) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
 
 </div>
 

@@ -1590,7 +1590,7 @@
       {:else if page === 2}
         <h2>Visibility and size</h2>
         <section>
-          {@render segmented('notch_visibility', 'Show Top Notch', [['Always','Always'],['Edge','On hover'],['Activity','Activity only']], 'On hover reveals it at the top center. Activity only includes running timers.')}
+          {@render segmented('notch_visibility', 'Show Top Notch', [['Always','Always'],['Edge','On hover'],['Activity','Activity only']], 'On hover reveals it at the top center. Activity only includes active agents and running timers.')}
           {@render slider('notch_width', 'Resting width', prefs.notch_width, 92, 340, v => v + ' px', v => change({ notch_width: v }), 'The listening view expands to fit your transcript.', false, 2)}
           {@render toggle('Now playing side ears', 'now_playing_side_ears', 'Show cover art and levels while playing. Swipe sideways to skip tracks.')}
           {@render segmented('notch_trigger', 'Notch trigger', [['HoverAndClick', 'Hover & Click'], ['ClickOnly', 'Click only']])}

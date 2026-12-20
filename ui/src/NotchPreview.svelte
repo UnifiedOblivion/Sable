@@ -114,8 +114,9 @@
   function frame(now: number) {
     const dt = Math.min((now - last) / 1000, .05) * motionRate[prefs.animation_speed] * prefs.notch_response/100; last = now
     const [tw, th] = goal, grow = w < tw, to = style === 'HardwareNotch' ? 0 : 1
-    ;[w, vw] = sway(w, vw, tw, grow ? 19 : 15, .94-.0031*prefs.notch_elasticity, dt)
-    ;[h, vh] = sway(h, vh, th, grow ? 16.5 : 14, .97-.002*prefs.notch_elasticity, dt)
+    const bounce = prefs.balanced_motion ? 0 : prefs.notch_elasticity
+    ;[w, vw] = sway(w, vw, tw, grow ? 19 : 15, .94-.0031*bounce, dt)
+    ;[h, vh] = sway(h, vh, th, grow ? 16.5 : 14, .97-.002*bounce, dt)
     float = to + (float - to) * Math.exp(-15 * dt)
     const still = Math.abs(w - tw) < .05 && Math.abs(h - th) < .05 && Math.abs(vw) < .5 && Math.abs(vh) < .5 && Math.abs(float - to) < .004
     if (still) { w = tw; h = th; vw = vh = 0; float = to; raf = 0 } else raf = requestAnimationFrame(frame)
@@ -248,7 +249,7 @@
       {#if prefs.monitor_agents && prefs.agent_rows === 'Compact'}
         <!-- One line to a session, as the Notch draws it: five to a page. A
              long step takes the time's room and the time returns on hover. -->
-        {#each [['T3Code','Review the search results','sable','Waiting','Waiting',''],['Codex','Codex','Vellum','Working','Editing live_stt.rs','1m 22s'],['OpenCode','OpenCode','ScreenCut','Completed','Completed',''],['Claude','Claude Code','Sable','Working','Working','48s'],['Cursor','Cursor','Notes','Completed','Completed','']] as [logo,name,project,state,label,time]}
+        {#each [['T3Code','Review the search results','sable','Waiting','Waiting',''],['Codex','Codex','Vellum','Working',prefs.agent_activity?'Editing live_stt.rs':'Working','1m 22s'],['OpenCode','OpenCode','ScreenCut','Completed','Completed',''],['Claude','Claude Code','Sable','Working','Working','48s'],['Cursor','Cursor','Notes','Completed','Completed','']] as [logo,name,project,state,label,time]}
           <div class="session line" class:waiting={state === 'Waiting'} class:working={state === 'Working'} class:long={label.length > 12}>
             <Optic name={logo} size={22}/>
             <b>{name}</b><span class="place"><Icon name="folder" size={12}/>{project}</span>
@@ -261,7 +262,7 @@
             <Optic name={logo} size={34}/>
             <div class="info">
               <div><b>{name}</b>{#if logo!=='T3Code'}<span><Icon name="folder" size={12}/>{project}</span>{/if}</div>
-              <div>{@render emblem(state)}<strong>{state}</strong>{state === 'Waiting' ? 'claude-fable-5-2' : state === 'Working' ? 'Editing live_stt.rs' : 'in 1m 18s'}</div>
+              <div>{@render emblem(state)}<strong>{state==='Working' && prefs.agent_activity ? 'Editing live_stt.rs' : state}</strong>{state === 'Waiting' ? 'claude-fable-5-2' : state === 'Working' ? (prefs.agent_activity ? 'Vellum' : 'gpt-6.3-astra') : 'in 1m 18s'}</div>
             </div>
             {#if state === 'Waiting'}<em>Answer in T3</em>
             {:else if state === 'Working'}<div class="timer">1m 22s</div>

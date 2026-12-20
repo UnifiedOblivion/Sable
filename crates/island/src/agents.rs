@@ -256,20 +256,20 @@ impl Agents {
         }
         (working, waiting, completed)
     }
-    pub(super) fn moving(&self, ear: bool) -> bool {
-        let active = |s: &AgentSession| match s.state {
+    pub(super) fn moving(&self, ear: Option<AgentStatus>) -> bool {
+        let active = |state: AgentStatus| match state {
             AgentStatus::Waiting => self.style != AgentAttentionStyle::Quiet,
             AgentStatus::Working => true,
             AgentStatus::Completed => self.time < 0.78,
             AgentStatus::Error => false,
         };
-        if ear {
-            self.rows
-                .iter()
-                .find(|s| s.badge(self.now))
-                .is_some_and(active)
+        if let Some(state) = ear {
+            active(state)
         } else {
-            self.visible().any(|(_, s)| active(s))
+            self.visible().any(|(slot, s)| {
+                active(s.state)
+                    || (slot.lines > 0 && shown(s, slot.lines).0.any(|kid| active(kid.state)))
+            })
         }
     }
     pub(super) fn control(&self, x: f32, y: f32) -> Option<Control> {
@@ -1078,4 +1078,119 @@ fn one_line_to_a_session_fits_five_on_a_page() {
         })
         .collect();
     assert_eq!((on(&a, 0), on(&a, 1)), (3, 2));
+}
+
+#[test]
+fn top_notch_customizations_and_subagent_motion() {
+    // Subagent-only working session (main orchestrator Completed) drives ear and motion.
+    let subagent_only = AgentSession {
+        id: "t3:main".into(),
+        title: "Orchestrator".into(),
+        state: AgentStatus::Working,
+        main_state: Some(AgentStatus::Completed),
+        started_at: 100,
+        updated_at: 105,
+        children: vec![AgentChild {
+            id: "t3:sub1".into(),
+            title: "Audit helper".into(),
+            state: AgentStatus::Working,
+            started_at: 100,
+            updated_at: 105,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for style in [
+        NotchStyle::HardwareNotch,
+        NotchStyle::FloatingPill,
+        NotchStyle::MinimalHairline,
+    ] {
+        for mode in [SignalMode::Matrix, SignalMode::Still, SignalMode::Classic] {
+            for attention in [AgentAttentionStyle::SoftTint, AgentAttentionStyle::Quiet] {
+                for priority in [
+                    AgentEarPriority::AttentionFirst,
+                    AgentEarPriority::AlwaysShow,
+                    AgentEarPriority::Off,
+                ] {
+                    let prefs = Preferences {
+                        signal_mode: mode,
+                        ..Default::default()
+                    };
+                    let mut i = Island {
+                        state: State::Rest,
+                        style,
+                        animate: true,
+                        signal: SignalStyle::from_prefs(&prefs, VIOLET),
+                        ..Default::default()
+                    };
+                    i.agents.priority = priority;
+                    i.agents.style = attention;
+                    i.agents.now = 105;
+                    i.agents.rows = Arc::from([subagent_only.clone()]);
+                    let expected_ear = if priority == AgentEarPriority::Off {
+                        None
+                    } else {
+                        Some(AgentStatus::Working)
+                    };
+                    assert_eq!(
+                        i.agent_ear().map(|s| s.state),
+                        expected_ear,
+                        "{style:?} {mode:?} {attention:?} {priority:?}"
+                    );
+                    // Settle springs first so update() reports pure status-light motion.
+                    i.update(1., true);
+                    let moving = i.update(1. / 60., false);
+                    let expect_moving = expected_ear.is_some() && mode != SignalMode::Still;
+                    assert_eq!(
+                        moving, expect_moving,
+                        "rest motion {style:?} {mode:?} {attention:?} {priority:?}"
+                    );
+                    // Reduced motion or disabled icon animations hold lights still.
+                    assert!(!i.update(1. / 60., true));
+                    i.micro = false;
+                    assert!(!i.update(1. / 60., false));
+                }
+            }
+        }
+    }
+    // Completed row keeps ear for 6s badge window, flashes < 0.78s, then settles and expires.
+    let mut i = Island {
+        state: State::Rest,
+        animate: true,
+        signal: SignalStyle::from_prefs(&Preferences::default(), VIOLET),
+        ..Default::default()
+    };
+    i.agents.now = 200;
+    i.agents.time = 0.1;
+    i.agents.rows = Arc::from([AgentSession {
+        state: AgentStatus::Completed,
+        updated_at: 199,
+        ..Default::default()
+    }]);
+    assert_eq!(i.agent_ear().map(|s| s.state), Some(AgentStatus::Completed));
+    assert!(i.agents.moving(i.agent_ear().map(|s| s.state)));
+    i.agents.time = 1.0;
+    assert!(!i.agents.moving(i.agent_ear().map(|s| s.state)));
+    i.agents.now = 206;
+    assert!(i.agent_ear().is_none());
+
+    // Expanded panel with a quiet Waiting parent still animates when a visible child is Working.
+    let mut expanded = Agents {
+        style: AgentAttentionStyle::Quiet,
+        rows: Arc::from([AgentSession {
+            state: AgentStatus::Waiting,
+            children: vec![AgentChild {
+                state: AgentStatus::Working,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    assert!(expanded.moving(None));
+    expanded.rows = Arc::from([AgentSession {
+        state: AgentStatus::Waiting,
+        ..Default::default()
+    }]);
+    assert!(!expanded.moving(None));
 }

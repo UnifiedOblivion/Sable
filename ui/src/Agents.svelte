@@ -28,7 +28,7 @@
   const sessions = $derived(tools.sessions ?? [])
   let limit = $state(6)
   let mode = $state<'all'|'attention'|'active'>('all')
-  const filtered = $derived(sessions.filter(s => mode === 'all' || (mode === 'attention' ? s.state === 'Waiting' || s.state === 'Error' : s.state === 'Working')))
+  const filtered = $derived(sessions.filter(s => mode === 'all' || (mode === 'attention' ? s.state === 'Waiting' || s.state === 'Error' || s.children?.some(c => c.state === 'Waiting' || c.state === 'Error') : s.state === 'Working' || s.children?.some(c => c.state === 'Working'))))
   function open(h: Harness, where: Host) {
     harness = h
     host = where
@@ -138,8 +138,8 @@
         </button>
         {#if session.children?.length}
           <ul class="helpers" aria-label={'Sub-agents of '+heading}>
-            {#each session.children as helper}
-              <li><span class="name"><b>{helper.title}</b>{#if helper.model}<small>{helper.model}</small>{/if}</span><span class="status" data-state={helper.state}>{helper.state==='Completed'?'Done':helper.state==='Error'?'Failed':helper.state}</span></li>
+            {#each session.children as helper, i (helper.id || `${helper.title}-${i}`)}
+              <li><span class="name"><b>{helper.title}</b>{#if helper.model}<small>{helper.model}</small>{/if}</span><span class="status" data-state={helper.state}>{helper.state==='Working' && prefs.agent_activity && helper.activity ? helper.activity : helper.state==='Completed'?'Done':helper.state==='Error'?'Failed':helper.state}</span></li>
             {/each}
           </ul>
         {/if}

@@ -101,6 +101,11 @@ impl WindowIdentity {
         inspect_window(hwnd)
     }
 
+    /// Inspect a specific top-level window's current identity and process metadata.
+    pub fn inspect(hwnd: HWND) -> Option<Self> {
+        inspect_window(hwnd)
+    }
+
     /// True if `other` names the exact same live window instance and process.
     pub fn matches(&self, other: &Self) -> bool {
         self.hwnd == other.hwnd

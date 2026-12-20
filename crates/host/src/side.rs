@@ -247,14 +247,16 @@ impl Side {
                 _ => false,
             }
     }
-    /// A mark moves for as long as it shows.
+    /// A mark moves for as long as a visible item in the rail or panel moves.
     pub fn pulsing(&self) -> bool {
-        self.reveal.x > 0. && self.items.iter().any(|i| self.moves(i.tone))
+        let shown = if self.open { ROWS } else { LIGHTS };
+        self.reveal.x > 0. && self.items.iter().take(shown).any(|i| self.moves(i.tone))
     }
-    /// A timer counts down: on its ring in the tab, and by the second in
-    /// the open panel.
+    /// A visible timer counts down: on its ring in the tab, and by the second
+    /// in the open panel.
     pub fn counting(&self) -> bool {
-        self.reveal.x > 0. && self.items.iter().any(|i| i.tone == Tone::Timer)
+        let shown = if self.open { ROWS } else { LIGHTS };
+        self.reveal.x > 0. && self.items.iter().take(shown).any(|i| i.tone == Tone::Timer)
     }
     fn rows(&self) -> usize {
         self.items.len().min(ROWS)
@@ -562,18 +564,32 @@ impl Side {
         let dim = skin.secondary_ink();
         let pale = c.is_pale();
         // What needs the owner leads the heading, in the ink it has in its
-        // row.
+        // row. Only active work and timers count as "at work"; completed or
+        // failed sessions report their actual state.
         let waiting = self
             .items
             .iter()
             .filter(|i| i.tone == Tone::Waiting)
             .count();
-        let (heading, ink) = match (waiting, self.items.len()) {
-            (_, 0) => ("Nothing running".to_owned(), dim),
-            (0, 1) => ("1 at work".to_owned(), dim),
-            (0, n) => (format!("{n} at work"), dim),
-            (1, _) => ("1 needs you".to_owned(), Tone::Waiting.ink(pale, dim)),
-            (n, _) => (format!("{n} need you"), Tone::Waiting.ink(pale, dim)),
+        let working = self
+            .items
+            .iter()
+            .filter(|i| matches!(i.tone, Tone::Working | Tone::Timer))
+            .count();
+        let failed = self.items.iter().filter(|i| i.tone == Tone::Failed).count();
+        let done = self.items.iter().filter(|i| i.tone == Tone::Done).count();
+        let (heading, ink) = if waiting == 1 {
+            ("1 needs you".to_owned(), Tone::Waiting.ink(pale, dim))
+        } else if waiting > 1 {
+            (format!("{waiting} need you"), Tone::Waiting.ink(pale, dim))
+        } else if working > 0 {
+            (format!("{working} at work"), dim)
+        } else if failed > 0 {
+            (format!("{failed} failed"), Tone::Failed.ink(pale, dim))
+        } else if done > 0 {
+            (format!("{done} finished"), Tone::Done.ink(pale, dim))
+        } else {
+            ("Nothing running".to_owned(), dim)
         };
         let (label, pin) = if self.right {
             (46., 10.)
@@ -726,8 +742,16 @@ impl Side {
             &[(0., WHITE, 0.03), (0.5, WHITE, 0.16), (1., WHITE, 0.03)],
         );
         let more = self.items.len().saturating_sub(ROWS);
+        let timers_only =
+            !self.items.is_empty() && self.items.iter().all(|i| i.tone == Tone::Timer);
         let label = if more > 0 {
-            format!("{more} more in Agents")
+            if self.items.iter().skip(ROWS).all(|i| i.tone == Tone::Timer) {
+                format!("{more} more in Notes")
+            } else {
+                format!("{more} more in Agents")
+            }
+        } else if timers_only {
+            "Open Notes".to_owned()
         } else {
             "Open Agents".to_owned()
         };
@@ -748,29 +772,43 @@ pub fn items(sessions: &[AgentSession], timers: &[notebook::Entry], now_ms: u64)
     rows.sort_by_key(|(_, s)| rank(s.state));
     let mut items: Vec<Item> = rows
         .into_iter()
-        .map(|(i, s)| Item {
-            tone: match s.state {
-                Status::Waiting => Tone::Waiting,
-                Status::Error => Tone::Failed,
-                Status::Working => Tone::Working,
-                Status::Completed => Tone::Done,
-            },
-            title: if s.title.is_empty() {
-                s.project_name().to_owned()
+        .map(|(i, s)| {
+            let subagent_only = matches!(s.main_state, Some(Status::Completed | Status::Error))
+                && s.active_children() > 0;
+            let source = if subagent_only {
+                let n = s.active_children();
+                if n == 1 {
+                    "Sub-agent".to_owned()
+                } else {
+                    format!("{n} sub-agents")
+                }
             } else {
-                s.title.clone()
-            },
-            detail: if s.title.is_empty() {
-                s.harness.label().to_owned()
-            } else {
-                format!("{} · {}", s.harness.label(), s.project_name())
-            },
-            brand: Some(if s.host == AgentHost::T3Code {
-                Brand::T3Code
-            } else {
-                s.harness.into()
-            }),
-            target: Target::Agent(i),
+                s.provider_label().to_owned()
+            };
+            Item {
+                tone: match s.state {
+                    Status::Waiting => Tone::Waiting,
+                    Status::Error => Tone::Failed,
+                    Status::Working => Tone::Working,
+                    Status::Completed => Tone::Done,
+                },
+                title: if s.title.is_empty() {
+                    s.project_name().to_owned()
+                } else {
+                    s.title.clone()
+                },
+                detail: if s.title.is_empty() {
+                    source
+                } else {
+                    format!("{source} · {}", s.project_name())
+                },
+                brand: Some(if s.host == AgentHost::T3Code {
+                    Brand::T3Code
+                } else {
+                    s.harness.into()
+                }),
+                target: Target::Agent(i),
+            }
         })
         .collect();
     items.extend(
@@ -1108,8 +1146,17 @@ impl App {
                     Some(Hit::Pin) => n.pinned = !n.pinned,
                     Some(Hit::Row(i)) => self.side_row(i),
                     Some(Hit::Foot) => {
+                        let open_notes = !n.items.is_empty()
+                            && (n.items.len() > ROWS
+                                && n.items.iter().skip(ROWS).all(|i| i.tone == Tone::Timer)
+                                || n.items.iter().all(|i| i.tone == Tone::Timer));
                         n.open = n.pinned;
-                        self.show_settings_tab(Some(webview_settings::AGENTS_PAGE))?
+                        let tab = if open_notes {
+                            10
+                        } else {
+                            webview_settings::AGENTS_PAGE
+                        };
+                        self.show_settings_tab(Some(tab))?
                     }
                     _ => {}
                 }
@@ -1282,6 +1329,163 @@ mod tests {
             (remaining(59_001), remaining(3_600_000)),
             ("1:00".into(), "1:00:00".into())
         );
+    }
+
+    #[test]
+    fn side_notch_customizations_subagents_and_overflow() {
+        // Subagent-only T3 session (main Completed, active child) shows provider label and subagent detail.
+        let sub_only = AgentSession {
+            title: "Review Sable".into(),
+            host: AgentHost::T3Code,
+            provider: "antigravity_3".into(),
+            project: r"C:\Work\obsidian-shell".into(),
+            state: Status::Working,
+            main_state: Some(Status::Completed),
+            children: vec![
+                AgentChild {
+                    state: Status::Working,
+                    ..Default::default()
+                },
+                AgentChild {
+                    state: Status::Working,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let main_ag = AgentSession {
+            title: "Main session".into(),
+            host: AgentHost::T3Code,
+            provider: "antigravity_3".into(),
+            project: r"C:\Work\obsidian-shell".into(),
+            state: Status::Working,
+            main_state: Some(Status::Working),
+            ..Default::default()
+        };
+        let list = items(&[sub_only, main_ag], &[], 1_000);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].tone, Tone::Working);
+        assert_eq!(list[0].detail, "2 sub-agents · obsidian-shell");
+        assert_eq!(list[1].tone, Tone::Working);
+        assert_eq!(list[1].detail, "Antigravity · obsidian-shell");
+
+        // Overflow items beyond LIGHTS (closed) or ROWS (open) must not drive pulsing or counting.
+        let mut side = Side {
+            always: true,
+            away: false,
+            reveal: Spring::new(1.),
+            signal: SignalStyle::from_prefs(&Preferences::default(), VIOLET),
+            ..Default::default()
+        };
+        side.items = (0..LIGHTS)
+            .map(|i| Item {
+                tone: Tone::Done,
+                title: format!("Finished {i}"),
+                detail: String::new(),
+                brand: Some(Brand::T3Code),
+                target: Target::Agent(i),
+            })
+            .collect();
+        side.items.push(Item {
+            tone: Tone::Working,
+            title: "Hidden working".into(),
+            detail: String::new(),
+            brand: Some(Brand::T3Code),
+            target: Target::Agent(LIGHTS),
+        });
+        side.items.push(Item {
+            tone: Tone::Timer,
+            title: "Hidden timer".into(),
+            detail: String::new(),
+            brand: None,
+            target: Target::Timer(1, 90_000, 60_000),
+        });
+        assert!(
+            !side.pulsing(),
+            "hidden working item past LIGHTS must not pulse"
+        );
+        assert!(!side.counting(), "closed tab never counts timers");
+        side.open = true;
+        while side.update(1. / 120., false) {}
+        assert!(side.pulsing(), "visible 6th row is working in open panel");
+        assert!(
+            !side.counting(),
+            "overflow timer past ROWS must not wake the countdown clock"
+        );
+        side.items.remove(0);
+        assert!(
+            side.counting(),
+            "visible timer inside ROWS drives countdown"
+        );
+
+        // SignalMode::Still, Quiet+Waiting, and micro=false hold the side notch still.
+        for (mode, quiet, micro, tone, expect_pulse) in [
+            (SignalMode::Matrix, false, true, Tone::Working, true),
+            (SignalMode::Matrix, false, true, Tone::Waiting, true),
+            (SignalMode::Matrix, true, true, Tone::Waiting, false),
+            (SignalMode::Matrix, true, true, Tone::Working, true),
+            (SignalMode::Still, false, true, Tone::Working, false),
+            (SignalMode::Still, false, true, Tone::Waiting, false),
+            (SignalMode::Classic, false, true, Tone::Working, true),
+            (SignalMode::Matrix, false, false, Tone::Working, false),
+            (SignalMode::Matrix, false, true, Tone::Done, false),
+            (SignalMode::Matrix, false, true, Tone::Failed, false),
+        ] {
+            let prefs = Preferences {
+                signal_mode: mode,
+                ..Default::default()
+            };
+            let s = Side {
+                always: true,
+                away: false,
+                reveal: Spring::new(1.),
+                signal: SignalStyle::from_prefs(&prefs, VIOLET),
+                quiet,
+                micro,
+                items: vec![Item {
+                    tone,
+                    title: "Task".into(),
+                    detail: String::new(),
+                    brand: Some(Brand::T3Code),
+                    target: Target::Agent(0),
+                }],
+                ..Default::default()
+            };
+            assert_eq!(
+                s.pulsing(),
+                expect_pulse,
+                "{mode:?} quiet={quiet} micro={micro} tone={tone:?}"
+            );
+        }
+
+        // Open panel draws cleanly for finished-only, failed-only, and timers-only states.
+        let (r, bounds) = headless(W as i32, H as i32).unwrap();
+        let skin = Palette::of(Look::default(), true).reading_surface();
+        for tone in [Tone::Done, Tone::Failed, Tone::Timer] {
+            let mut s = Side {
+                always: true,
+                away: false,
+                open: true,
+                reveal: Spring::new(1.),
+                signal: SignalStyle::from_prefs(&Preferences::default(), VIOLET),
+                items: vec![Item {
+                    tone,
+                    title: "Item".into(),
+                    detail: "Detail".into(),
+                    brand: (tone != Tone::Timer).then_some(Brand::T3Code),
+                    target: if tone == Tone::Timer {
+                        Target::Timer(9, 120_000, 60_000)
+                    } else {
+                        Target::Agent(0)
+                    },
+                }],
+                ..Default::default()
+            };
+            while s.update(1. / 120., false) {}
+            let mut cache = None;
+            r.frame(&mut cache, bounds, 1., |c| s.draw(c, skin, VIOLET))
+                .unwrap();
+        }
     }
 
     #[test]

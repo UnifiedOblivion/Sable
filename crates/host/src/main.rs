@@ -333,6 +333,7 @@ struct App {
     research: voice::research::Desk,
     research_news: Option<voice_host::ResearchNews>,
     write_reply: Option<std::sync::mpsc::Sender<bool>>,
+    pending_desktop: Option<desktop::PendingDesktop>,
     edit_review: Option<(String, std::sync::mpsc::Sender<voice::pipeline::EditChoice>)>,
     /// Foreground window captured at voice key-down for gated text insertion.
     voice_target: Option<insert::WindowIdentity>,
@@ -461,6 +462,7 @@ impl App {
             research: voice_host::new_desk(),
             research_news: None,
             write_reply: None,
+            pending_desktop: None,
             edit_review: None,
             voice_target: None,
             session_style: None,
@@ -1071,6 +1073,8 @@ impl App {
                 dock.accent = other.1.accent;
                 dock.set_apps(other.1.apps.clone())
             }
+            dock.agents = self.agents.rows.clone();
+            dock.agent_now = platform_win::agents::seconds();
             dock.update(1., true);
             let surface = Surface::new(false)?;
             if self.drops {
@@ -1082,6 +1086,8 @@ impl App {
             let mut island = Island::default();
             let hue = hue.unwrap_or(island.hue);
             Self::style_island(&mut island, &prefs, hue);
+            island.agents.rows = self.agents.rows.clone();
+            island.agents.now = platform_win::agents::seconds();
             island.readout = self.rest_readout();
             island.set_player(self.media.player.clone());
             island.controls = self.bar.controls();

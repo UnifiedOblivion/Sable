@@ -1122,7 +1122,10 @@ impl Island {
                 .style_reveal
                 .fade(self.style_open, 0.15, 0.12, motion, instant);
         }
-        let agent_ear = self.agent_ear().is_some() && self.state == State::Rest;
+        let ear_state = (self.state == State::Rest)
+            .then(|| self.agent_ear().map(|s| s.state))
+            .flatten();
+        let agent_ear = ear_state.is_some();
         let ears = self.side_ears && self.playing && self.state == State::Rest && !agent_ear;
         let agent_tab = self.state == State::Expanded && self.tab == 3;
         if agent_tab {
@@ -1136,7 +1139,7 @@ impl Island {
             && !reduce
             && (!self.signal.enabled || self.signal.animated)
             && (agent_ear || agent_tab)
-            && self.agents.moving(agent_ear)
+            && self.agents.moving(ear_state)
         {
             self.agents.time = (self.agents.time + dt) % 1044.;
             // Status lights are drawn in steps. A drawn mark turns smoothly

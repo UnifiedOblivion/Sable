@@ -134,21 +134,14 @@ impl App {
             known_apps: if self.bar.prefs.desktop_actions
                 && matches!(self.voice_engine.mode(), Some(Mode::Ask { .. }))
             {
-                self.bar
-                    .inventory
-                    .apps
-                    .iter()
-                    .flat_map(|a| {
-                        let stem = std::path::Path::new(&a.executable)
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or_default();
-                        [
-                            voice::desktop::app_key(&a.name),
-                            voice::desktop::app_key(stem),
-                        ]
-                    })
-                    .collect()
+                let mut keys = desktop::known_app_keys(&self.bar.inventory.apps);
+                for stem in discovery::user_process_stems() {
+                    let exe_key = voice::desktop::app_key(&stem);
+                    if !exe_key.is_empty() {
+                        keys.insert(exe_key);
+                    }
+                }
+                keys
             } else {
                 Default::default()
             },
@@ -761,13 +754,23 @@ impl App {
             unsafe {
                 let _ = UnregisterHotKey(None, WRITE_ESCAPE);
             }
+            let desktop = self.pending_desktop.is_some();
+            if !approve {
+                self.pending_desktop = None;
+            }
             let island = self.island_mut();
             island.connector = None;
             island.pressed = None;
             island.live_preview = Some(island::LivePreview {
                 label: "Voice Ask".into(),
                 text: if approve {
-                    "Sending approved action…"
+                    if desktop {
+                        "Running approved action…"
+                    } else {
+                        "Sending approved action…"
+                    }
+                } else if desktop {
+                    "Action cancelled"
                 } else {
                     "Write cancelled"
                 }
@@ -787,6 +790,7 @@ impl App {
         self.reply_id = None;
         self.decide_edit(EditChoice::Cancel);
         self.decide_write(false);
+        self.pending_desktop = None;
         self.reply_until = None;
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
@@ -874,6 +878,7 @@ impl App {
                     self.clear_active_voice_notch();
                     self.remember_draft(text)
                 }
+                VoiceEvent::PrepareDesktop(cmd, reply) => self.prepare_desktop_command(cmd, reply),
                 VoiceEvent::Desktop(cmd, reply) => self.desktop_command(cmd, reply),
                 VoiceEvent::Lookup { preset, name } => {
                     let island = self.island_mut();
@@ -927,6 +932,12 @@ impl App {
                     self.mark_notches();
                 }
                 VoiceEvent::ConnectorDone => {
+                    if self.write_reply.take().is_some() {
+                        unsafe {
+                            let _ = UnregisterHotKey(None, WRITE_ESCAPE);
+                        }
+                        self.pending_desktop = None;
+                    }
                     self.island_mut().connector = None;
                     self.mark_notches();
                 }

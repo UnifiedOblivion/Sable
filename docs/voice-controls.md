@@ -39,7 +39,7 @@ Start a fresh **Ask** with **Ctrl+Win+Shift**. Direct commands run on the PC aft
 | Tune voice, Notch and Side Notch | “Set speech volume to 60 percent”, “Set Notch scale to large”, “Set Side Notch size to large”, or “Turn on notch temperature” |
 | Pick a writing style | “Set my writing style to coding” or “Set the writing style for Slack to concise” |
 | Reverse a voice change | “Undo last setting” works during the same session if the setting hasn’t changed again. |
-| Open or manage an app | “Open VS Code”, “Minimize this window” or “Close this window”. Closing requires confirmation. |
+| Open or manage an app | “Open VS Code”, “Minimize this window”, “Close this window” or “Quit Discord”. Closing a window or quitting an app requires confirmation. |
 | Search inside an app | “Search Notepad for release notes”. Sable needs an accessible Find field. |
 | Adjust one app | “Set Slack volume to 30 percent”. The app needs an active audio session. |
 | Find media | “Find photos of London” or “Make a playlist of jazz” |

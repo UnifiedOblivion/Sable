@@ -5,6 +5,7 @@ pub enum Command {
     Settings(crate::spoken_settings::Change),
     Open(String),
     Close(String),
+    Quit(String),
     Minimize(String),
     Find(String, String),
     Volume(String, i32, bool),
@@ -25,37 +26,210 @@ pub fn app_key(name: &str) -> String {
         .collect();
     match s.as_str() {
         "vscode" | "visualstudiocode" => "code".into(),
-        "microsoftedge" => "msedge".into(),
-        "googlechrome" => "chrome".into(),
-        "firefoxbrowser" => "firefox".into(),
-        "microsoftword" => "winword".into(),
-        "microsoftteams" => "msteams".into(),
+        "microsoftedge" | "edge" => "msedge".into(),
+        "googlechrome" | "chrome" => "chrome".into(),
+        "firefoxbrowser" | "mozillafirefox" | "firefox" => "firefox".into(),
+        "microsoftword" | "word" => "winword".into(),
+        "microsoftexcel" | "excel" => "excel".into(),
+        "microsoftpowerpoint" | "powerpoint" => "powerpnt".into(),
+        "microsoftoutlook" | "outlook" | "olk" => "outlook".into(),
+        "microsoftteams" | "teams" | "msteams" => "msteams".into(),
+        "windowsterminal" | "terminal" | "wt" => "windowsterminal".into(),
+        "obsstudio" | "obs" | "obs64" | "obs32" => "obs64".into(),
+        "t3code" | "t3codenightly" => "t3code".into(),
+        "fileexplorer" => "explorer".into(),
+        "taskmanager" => "taskmgr".into(),
         _ => s,
     }
 }
 pub fn current_window(name: &str) -> bool {
     matches!(
         app_key(name).as_str(),
-        "this" | "thiswindow" | "thewindow" | "currentwindow" | "thecurrentwindow" | "thisapp"
+        "this"
+            | "thiswindow"
+            | "thewindow"
+            | "currentwindow"
+            | "thecurrentwindow"
+            | "activewindow"
+            | "thisapp"
+            | "theapp"
+            | "currentapp"
+            | "thecurrentapp"
+            | "activeapp"
+            | "thisapplication"
+            | "thisprogram"
     )
+}
+/// Strip natural PC/whole-app qualifiers from a spoken app target, returning
+/// `(cleaned_name, whole_app_modifier, had_app_qualifier)`. Rejects paths,
+/// quotes, command-line flags and empty names.
+fn strip_app_target(raw: &str) -> Option<(String, bool, bool)> {
+    let mut s = raw.trim().trim_end_matches(['.', '?', '!']).trim();
+    if s.is_empty()
+        || s.len() > 160
+        || s.contains(['\\', '/', '"', '\'', ';', '\n', '\r'])
+        || s.contains("..")
+        || s.starts_with('-')
+    {
+        return None;
+    }
+    let mut whole = false;
+    let mut qualified = false;
+    let lower_init = s.to_ascii_lowercase();
+    if let Some(rest) = lower_init.strip_prefix("all ") {
+        if !rest.is_empty() {
+            s = s[4..].trim_start();
+            whole = true;
+        }
+    }
+    for _ in 0..5 {
+        let lower = s.to_ascii_lowercase();
+        let whole_suffix = [
+            " all the way",
+            " entirely",
+            " completely",
+            " fully",
+            " altogether",
+            " for good",
+            " from the tray",
+            " from system tray",
+            " from the system tray",
+            " in the background",
+            " windows",
+        ]
+        .iter()
+        .find(|p| lower.ends_with(**p));
+        if let Some(suf) = whole_suffix {
+            s = s[..s.len() - suf.len()].trim_end_matches([',', ' ']);
+            whole = true;
+            qualified = true;
+            continue;
+        }
+        let loc_suffix = [
+            " on my pc",
+            " on my computer",
+            " on this pc",
+            " on this computer",
+            " on windows",
+            " on my system",
+            " right now",
+            " now",
+            " application",
+            " program",
+            " process",
+            " app",
+        ]
+        .iter()
+        .find(|p| lower.ends_with(**p));
+        if let Some(suf) = loc_suffix {
+            let trimmed = s[..s.len() - suf.len()].trim_end_matches([',', ' ']);
+            // Keep "this app" / "the app" / "current app" intact for current_window().
+            if *suf == " app"
+                && matches!(
+                    trimmed.to_ascii_lowercase().as_str(),
+                    "this" | "the" | "current" | "the current" | "active"
+                )
+            {
+                break;
+            }
+            s = trimmed;
+            qualified = true;
+            continue;
+        }
+        break;
+    }
+    if !current_window(s) {
+        let lower = s.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("the ") {
+            if !rest.is_empty() {
+                s = s[4..].trim_start();
+            }
+        }
+    }
+    let s = s.trim();
+    if s.is_empty()
+        || s.contains(" --")
+        || matches!(
+            app_key(s).as_str(),
+            "pc" | "mypc"
+                | "thispc"
+                | "computer"
+                | "mycomputer"
+                | "thiscomputer"
+                | "windows"
+                | "system"
+                | "mysystem"
+                | "everything"
+                | "allapps"
+        )
+    {
+        return None;
+    }
+    Some((s.to_owned(), whole, qualified))
+}
+/// Strip a suffix case-insensitively.
+fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> &'a str {
+    let lower = s.to_ascii_lowercase();
+    if lower.ends_with(suffix) {
+        &s[..s.len() - suffix.len()]
+    } else {
+        s
+    }
+}
+/// Strip a prefix case-insensitively.
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> &'a str {
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with(prefix) {
+        &s[prefix.len()..]
+    } else {
+        s
+    }
 }
 impl Command {
     // An ordinary question like "Find the capital of France in Europe"
     // has the same syntax as Find. Require an actual local app for these.
     pub fn targets_installed_app(&self, known: &std::collections::HashSet<String>) -> bool {
         let name = match self {
-            Self::Find(name, _) | Self::Close(name) | Self::Minimize(name)
+            Self::Find(name, _) | Self::Close(name) | Self::Quit(name) | Self::Minimize(name)
                 if current_window(name) =>
             {
                 return true
             }
-            Self::Find(name, _) | Self::Close(name) | Self::Minimize(name) | Self::Open(name) => {
-                name
-            }
+            Self::Find(name, _)
+            | Self::Close(name)
+            | Self::Quit(name)
+            | Self::Minimize(name)
+            | Self::Open(name) => name,
             _ => return true,
         };
         let key = app_key(name);
         !key.is_empty() && known.contains(&key)
+    }
+    /// True when the spoken phrase unambiguously asked to quit a PC app
+    /// (with explicit whole-app or PC phrasing) so an unrecognized app gets a
+    /// local explanation instead of falling through to a chat model saying it
+    /// cannot control the PC.
+    pub fn explicit_local_quit(&self, raw: &str) -> bool {
+        if !matches!(self, Self::Quit(_)) {
+            return false;
+        }
+        let lower = raw.to_ascii_lowercase();
+        [
+            "force quit",
+            "force close",
+            "entirely",
+            "completely",
+            "fully",
+            "on my pc",
+            "on my computer",
+            "on this pc",
+            " app",
+            " application",
+            " program",
+            " process",
+        ]
+        .iter()
+        .any(|m| lower.contains(m))
     }
 }
 fn split(s: &str, separator: &str) -> Option<(String, String)> {
@@ -66,10 +240,20 @@ fn split(s: &str, separator: &str) -> Option<(String, String)> {
 pub fn parse(s: &str) -> Option<Command> {
     use Command::*;
     let mut s = s.trim().trim_end_matches(['.', '?', '!']).trim();
-    if s.len() > 8000 {
+    if s.len() > 8000 || s.contains([';', '\n', '\r']) {
         return None;
     }
-    for _ in 0..3 {
+    let init_lower = s.to_ascii_lowercase();
+    if [
+        "what ", "why ", "how ", "when ", "where ", "who ", "should ", "do i ", "does ", "is ",
+        "are ", "if ", "don't ", "don’t ", "dont ", "do not ", "never ",
+    ]
+    .iter()
+    .any(|q| init_lower.starts_with(q))
+    {
+        return None;
+    }
+    for _ in 0..4 {
         let lower = s.to_ascii_lowercase();
         let Some(prefix) = [
             "hey sable",
@@ -78,6 +262,7 @@ pub fn parse(s: &str) -> Option<Command> {
             "can you",
             "could you",
             "would you",
+            "go ahead and",
         ]
         .iter()
         .find(|p| {
@@ -93,6 +278,14 @@ pub fn parse(s: &str) -> Option<Command> {
         s = s[..s.len() - 7].trim_end_matches([',', ' ']);
     }
     let lower = s.to_ascii_lowercase();
+    if [
+        "don't ", "don’t ", "dont ", "do not ", "never ", "not ", "if ",
+    ]
+    .iter()
+    .any(|q| lower.starts_with(q))
+    {
+        return None;
+    }
     if matches!(
         lower.as_str(),
         "open notes" | "show reminders" | "open my notes" | "show my notes" | "show alarms"
@@ -225,12 +418,11 @@ pub fn parse(s: &str) -> Option<Command> {
     ]) {
         let (app, val) = split(body, " to ")?;
         if lower.contains("volume") {
-            let app = app
-                .strip_suffix(" volume")
-                .unwrap_or(&app)
-                .trim_end_matches("'s");
-            let level = val
-                .trim_end_matches(" percent")
+            let app = strip_suffix_ci(&app, " volume")
+                .trim_end_matches("'s")
+                .trim_end_matches("’s")
+                .trim();
+            let level = strip_suffix_ci(val.trim(), " percent")
                 .trim_end_matches('%')
                 .trim()
                 .parse::<i32>()
@@ -251,13 +443,16 @@ pub fn parse(s: &str) -> Option<Command> {
         if let Some(a) =
             arg(&[prefix]).filter(|_| lower.contains("volume") || prefix.starts_with("turn "))
         {
-            let a = a
-                .trim_start_matches("the ")
-                .trim_start_matches("volume in ")
-                .trim_start_matches("volume for ")
-                .trim_end_matches(" volume")
-                .trim_end_matches("'s");
-            return Some(Volume(a.into(), delta, true));
+            let a = strip_prefix_ci(a, "the ");
+            let a = strip_prefix_ci(a, "volume in ");
+            let a = strip_prefix_ci(a, "volume for ");
+            let a = strip_suffix_ci(a, " volume")
+                .trim_end_matches("'s")
+                .trim_end_matches("’s")
+                .trim();
+            if !a.is_empty() {
+                return Some(Volume(a.into(), delta, true));
+            }
         }
     }
     if lower.starts_with("start by ")
@@ -267,14 +462,41 @@ pub fn parse(s: &str) -> Option<Command> {
     {
         return None;
     }
+    if let Some(a) = arg(&[
+        "force quit ",
+        "force close ",
+        "fully quit ",
+        "completely quit ",
+        "entirely quit ",
+        "completely close ",
+        "entirely close ",
+        "fully close ",
+        "close out of ",
+        "close out ",
+        "close all ",
+        "quit out of ",
+        "exit out of ",
+        "quit ",
+        "exit ",
+        "shut down ",
+        "terminate ",
+        "kill ",
+        "end ",
+    ]) {
+        let (target, _, _) = strip_app_target(a)?;
+        return Some(Quit(target));
+    }
     if let Some(a) = arg(&["open ", "launch ", "start "]) {
-        return Some(Open(a.into()));
+        let (target, _, _) = strip_app_target(a)?;
+        return Some(Open(target));
     }
     if let Some(a) = arg(&["close "]) {
-        return Some(Close(a.into()));
+        let (target, whole, _) = strip_app_target(a)?;
+        return Some(if whole { Quit(target) } else { Close(target) });
     }
     if let Some(a) = arg(&["minimize ", "minimise "]) {
-        return Some(Minimize(a.into()));
+        let (target, _, _) = strip_app_target(a)?;
+        return Some(Minimize(target));
     }
     None
 }
@@ -337,4 +559,36 @@ fn command_boundaries() {
     assert_eq!(parse("Start by explaining recursion."), None);
     assert_eq!(parse("Take a notebook and summarize it."), None);
     assert_eq!(parse("open Slack and then close Word"), None);
+    // Whole-app Quit grammar, natural PC qualifiers, aliases, and safety guards.
+    assert_eq!(
+        parse("Can you quit Discord entirely on my PC?"),
+        Some(Quit("Discord".into()))
+    );
+    assert_eq!(
+        parse("Close Chrome completely"),
+        Some(Quit("Chrome".into()))
+    );
+    assert_eq!(parse("Force quit Spotify"), Some(Quit("Spotify".into())));
+    assert_eq!(parse("Exit Slack app"), Some(Quit("Slack".into())));
+    assert_eq!(parse("Close all Edge windows"), Some(Quit("Edge".into())));
+    assert_eq!(parse("Quit this app"), Some(Quit("this app".into())));
+    assert_eq!(parse("Close Notepad"), Some(Close("Notepad".into())));
+    assert_eq!(parse("Shut down my PC"), None);
+    assert_eq!(parse("Don't quit Discord"), None);
+    assert_eq!(parse("How do I quit Discord?"), None);
+    assert_eq!(parse("Should I quit Chrome?"), None);
+    assert_eq!(parse("Quit C:\\Windows\\notepad.exe"), None);
+    assert_eq!(
+        parse("Set Slack's Volume to 40 Percent"),
+        Some(Volume("Slack".into(), 40, false))
+    );
+    assert_eq!(
+        parse("Turn down Spotify’s Volume"),
+        Some(Volume("Spotify".into(), -10, true))
+    );
+    assert_eq!(app_key("Edge"), app_key("Microsoft Edge"));
+    assert_eq!(app_key("Word"), app_key("Microsoft Word"));
+    assert_eq!(app_key("Teams"), app_key("Microsoft Teams"));
+    assert_eq!(app_key("Terminal"), app_key("Windows Terminal"));
+    assert_eq!(app_key("T3 Code"), app_key("T3 Code (Nightly)"));
 }

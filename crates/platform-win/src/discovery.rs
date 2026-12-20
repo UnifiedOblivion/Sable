@@ -7,6 +7,7 @@ use std::{
 use windows::{
     core::{w, Interface, BOOL, GUID, HSTRING, PCWSTR, PWSTR},
     Win32::{
+        Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
         Storage::{
             EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_DateModified},
             FileSystem::*,
@@ -941,6 +942,458 @@ pub fn running(apps: &mut Vec<Application>) -> usize {
     }
     count
 }
+/// One user-session process inspected on demand (including tray/background apps
+/// that have no visible top-level window).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningProcess {
+    pub pid: u32,
+    pub birth: u64,
+    pub executable: String,
+    pub aumid: String,
+    pub name: String,
+    pub elevated: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QuitReport {
+    pub matched: usize,
+    pub exited: usize,
+    pub denied: usize,
+    pub still_running: usize,
+}
+
+/// Extract the launched executable filename from a standard Squirrel shortcut
+/// (`Update.exe --processStart Discord.exe`). Rejects paths, traversal and
+/// unexpected arguments so launchers are never misidentified.
+pub fn squirrel_target(target: &str, args: &str) -> Option<String> {
+    let file = Path::new(target).file_name()?.to_str()?;
+    if !file.eq_ignore_ascii_case("update.exe") {
+        return None;
+    }
+    let mut parts = args.split_whitespace();
+    let flag = parts.next()?;
+    if !flag.eq_ignore_ascii_case("--processStart")
+        && !flag.eq_ignore_ascii_case("--processStartAndWait")
+    {
+        return None;
+    }
+    let exe = parts.next()?.trim_matches('"');
+    if parts.next().is_some()
+        || !exe.to_ascii_lowercase().ends_with(".exe")
+        || exe.contains(['\\', '/', ':', '"', ';', '&', '|', '>', '<', '`'])
+        || exe.contains("..")
+        || exe.len() > 120
+    {
+        return None;
+    }
+    Some(exe.to_owned())
+}
+
+/// Executables that Sable must never terminate, even when requested by voice.
+pub fn is_protected_process(executable: &str) -> bool {
+    let trimmed = executable.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = norm(trimmed);
+    let stem = Path::new(&lower)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if stem.is_empty() {
+        return true;
+    }
+    const PROTECTED: &[&str] = &[
+        "sable",
+        "explorer",
+        "csrss",
+        "lsass",
+        "lsaiso",
+        "winlogon",
+        "wininit",
+        "services",
+        "svchost",
+        "dwm",
+        "smss",
+        "system",
+        "registry",
+        "ntoskrnl",
+        "fontdrvhost",
+        "conhost",
+        "openconsole",
+        "sihost",
+        "taskhostw",
+        "ctfmon",
+        "runtimebroker",
+        "shellexperiencehost",
+        "startmenuexperiencehost",
+        "searchhost",
+        "searchapp",
+        "textinputhost",
+        "lockapp",
+        "logonui",
+        "msmpeng",
+        "nissrv",
+        "securityhealthservice",
+        "securityhealthsystray",
+        "audiodg",
+        "spoolsv",
+        "dllhost",
+        "applicationframehost",
+        "wwahost",
+        "backgroundtaskhost",
+        "wudfhost",
+        "dashost",
+        "werfault",
+        "update",
+    ];
+    if PROTECTED.contains(&stem) {
+        return true;
+    }
+    lower.contains(r"\windows\systemapps\") || lower.contains(r"\windows\immersivecontrolpanel\")
+}
+
+fn process_session_id(pid: u32) -> Option<u32> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
+    }
+    let mut session = 0u32;
+    (unsafe { ProcessIdToSessionId(pid, &mut session) } != 0).then_some(session)
+}
+
+/// Fast, zero-disk-I/O snapshot of executable stems for non-system processes
+/// running in the current Windows user session (excludes Sable and Session 0).
+/// Used when building `known_apps` during voice capture so microphone stop is
+/// never delayed by `OpenProcess` or PE version-info file reads.
+pub fn user_process_stems() -> Vec<String> {
+    let mut out = Vec::new();
+    let own_pid = unsafe { GetCurrentProcessId() };
+    let Some(own_session) = process_session_id(own_pid).filter(|&s| s != 0) else {
+        return out;
+    };
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }).map(Process) else {
+        return out;
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut ok = unsafe { Process32FirstW(snap.0, &mut entry) }.is_ok();
+    while ok {
+        let pid = entry.th32ProcessID;
+        if pid != 0 && pid != own_pid && process_session_id(pid) == Some(own_session) {
+            let exe = wide(&entry.szExeFile);
+            let s = stem(Path::new(&exe));
+            if !s.is_empty() {
+                out.push(s);
+            }
+        }
+        ok = unsafe { Process32NextW(snap.0, &mut entry) }.is_ok();
+    }
+    out
+}
+
+/// Snapshot non-system processes running in the current Windows user session.
+/// Excludes Sable itself and Session 0 processes.
+pub fn user_processes() -> Vec<RunningProcess> {
+    let mut out = Vec::new();
+    let own_pid = unsafe { GetCurrentProcessId() };
+    let Some(own_session) = process_session_id(own_pid).filter(|&s| s != 0) else {
+        return out;
+    };
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }).map(Process) else {
+        return out;
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut buf = [0u16; 2048];
+    let mut names: HashMap<String, String> = HashMap::new();
+    let mut ok = unsafe { Process32FirstW(snap.0, &mut entry) }.is_ok();
+    while ok {
+        let pid = entry.th32ProcessID;
+        if pid != 0 && pid != own_pid && process_session_id(pid) == Some(own_session) {
+            let fallback_exe = wide(&entry.szExeFile);
+            match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+                Ok(h) => {
+                    let proc_h = Process(h);
+                    let birth = crate::times(proc_h.0).map(|t| t.0).unwrap_or(0);
+                    let mut n = buf.len() as u32;
+                    let executable = if unsafe {
+                        QueryFullProcessImageNameW(
+                            proc_h.0,
+                            PROCESS_NAME_WIN32,
+                            PWSTR(buf.as_mut_ptr()),
+                            &mut n,
+                        )
+                    }
+                    .is_ok()
+                    {
+                        wide(&buf[..n as usize])
+                    } else {
+                        String::new()
+                    };
+                    if !executable.is_empty() && crate::files::allowed(Path::new(&executable)) {
+                        let mut aumid_len = buf.len() as u32;
+                        let aumid = if unsafe {
+                            GetApplicationUserModelId(
+                                proc_h.0,
+                                &mut aumid_len,
+                                Some(PWSTR(buf.as_mut_ptr())),
+                            )
+                        }
+                        .is_ok()
+                        {
+                            wide(&buf[..aumid_len.min(buf.len() as u32) as usize]).to_lowercase()
+                        } else {
+                            String::new()
+                        };
+                        let elevated = unsafe {
+                            let mut token = HANDLE::default();
+                            match OpenProcessToken(proc_h.0, TOKEN_QUERY, &mut token) {
+                                Ok(()) => {
+                                    let mut e = TOKEN_ELEVATION::default();
+                                    let mut len = 0u32;
+                                    let res = GetTokenInformation(
+                                        token,
+                                        TokenElevation,
+                                        Some((&raw mut e).cast()),
+                                        size_of::<TOKEN_ELEVATION>() as u32,
+                                        &mut len,
+                                    )
+                                    .is_ok()
+                                        && e.TokenIsElevated != 0;
+                                    let _ = CloseHandle(token);
+                                    res
+                                }
+                                Err(e) if e.code() == E_ACCESSDENIED => true,
+                                Err(_) => false,
+                            }
+                        };
+                        let key = norm(&executable);
+                        let name = names
+                            .entry(key)
+                            .or_insert_with(|| {
+                                described(Path::new(&executable))
+                                    .unwrap_or_else(|| stem(Path::new(&executable)))
+                            })
+                            .clone();
+                        out.push(RunningProcess {
+                            pid,
+                            birth,
+                            executable,
+                            aumid,
+                            name,
+                            elevated,
+                        });
+                    }
+                }
+                Err(e) if e.code() == E_ACCESSDENIED && !fallback_exe.is_empty() => {
+                    let name = stem(Path::new(&fallback_exe));
+                    out.push(RunningProcess {
+                        pid,
+                        birth: 0,
+                        executable: fallback_exe,
+                        aumid: String::new(),
+                        name,
+                        elevated: true,
+                    });
+                }
+                Err(_) => {}
+            }
+        }
+        ok = unsafe { Process32NextW(snap.0, &mut entry) }.is_ok();
+    }
+    out
+}
+
+/// Gracefully close all top-level windows of the verified `(pid, birth, exe)`
+/// targets, wait briefly for clean exit, then terminate any remaining verified
+/// instances in the current user session. Never terminates Sable or protected
+/// Windows processes, and rechecks creation time + executable to prevent PID reuse.
+pub fn terminate_verified_processes(targets: &[(u32, u64, String)]) -> QuitReport {
+    let mut report = QuitReport::default();
+    if targets.is_empty() {
+        return report;
+    }
+    let own_pid = unsafe { GetCurrentProcessId() };
+    let Some(own_session) = process_session_id(own_pid).filter(|&s| s != 0) else {
+        return report;
+    };
+    enum VerifyState {
+        Live(Process),
+        Exited,
+        Denied,
+        Mismatch,
+    }
+    let verify = |pid: u32, birth: u64, exe: &str| -> VerifyState {
+        if pid == 0 || pid == own_pid || birth == 0 || is_protected_process(exe) {
+            return VerifyState::Denied;
+        }
+        let Some(session) = process_session_id(pid) else {
+            return VerifyState::Exited;
+        };
+        if session != own_session {
+            return VerifyState::Mismatch;
+        }
+        let h = match unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                false,
+                pid,
+            )
+        } {
+            Ok(h) => Process(h),
+            Err(e) if e.code() == E_ACCESSDENIED => return VerifyState::Denied,
+            Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+                return VerifyState::Exited
+            }
+            Err(_) => return VerifyState::Denied,
+        };
+        if unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0 {
+            return VerifyState::Exited;
+        }
+        match crate::times(h.0) {
+            Ok((actual_birth, ..)) if actual_birth == birth => {}
+            Ok(_) => return VerifyState::Mismatch,
+            Err(e) if e.code() == E_ACCESSDENIED => return VerifyState::Denied,
+            Err(_) => {
+                return if unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0 {
+                    VerifyState::Exited
+                } else {
+                    VerifyState::Denied
+                };
+            }
+        }
+        let mut buf = [0u16; 2048];
+        let mut n = buf.len() as u32;
+        match unsafe {
+            QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n)
+        } {
+            Ok(()) => {
+                if norm(&wide(&buf[..n as usize])) == norm(exe) {
+                    VerifyState::Live(h)
+                } else {
+                    VerifyState::Mismatch
+                }
+            }
+            Err(e) if e.code() == E_ACCESSDENIED => VerifyState::Denied,
+            Err(_) => {
+                if unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0 {
+                    VerifyState::Exited
+                } else {
+                    VerifyState::Denied
+                }
+            }
+        }
+    };
+
+    let mut live: Vec<(u32, u64, String, Process)> = Vec::new();
+    for (pid, birth, exe) in targets {
+        if *pid == 0 || *pid == own_pid || is_protected_process(exe) {
+            continue;
+        }
+        report.matched += 1;
+        if *birth == 0 {
+            report.denied += 1;
+            continue;
+        }
+        match verify(*pid, *birth, exe) {
+            VerifyState::Live(h) => live.push((*pid, *birth, exe.clone(), h)),
+            VerifyState::Exited | VerifyState::Mismatch => report.exited += 1,
+            VerifyState::Denied => report.denied += 1,
+        }
+    }
+    if live.is_empty() {
+        return report;
+    }
+
+    // Step 1: Post WM_CLOSE to all top-level windows owned by the verified PIDs.
+    let pids: HashSet<u32> = live.iter().map(|(p, ..)| *p).collect();
+    struct CloseState {
+        pids: HashSet<u32>,
+    }
+    unsafe extern "system" fn close_enum(h: HWND, l: LPARAM) -> BOOL {
+        let state = &*(l.0 as *const CloseState);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if state.pids.contains(&pid)
+            && IsWindow(Some(h)).as_bool()
+            && GetWindow(h, GW_OWNER).unwrap_or_default().is_invalid()
+        {
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        BOOL(1)
+    }
+    let state = CloseState { pids };
+    unsafe {
+        let _ = EnumWindows(Some(close_enum), LPARAM((&raw const state) as isize));
+    }
+
+    // Step 2: Wait up to 1500 ms for graceful shutdown.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    loop {
+        live.retain(|(_, _, _, h)| {
+            let done = unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0;
+            if done {
+                report.exited += 1;
+            }
+            !done
+        });
+        if live.is_empty() || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(75));
+    }
+
+    // Step 3: Terminate remaining verified instances (e.g. tray-resident apps).
+    for (pid, birth, exe, query_h) in live {
+        if unsafe { WaitForSingleObject(query_h.0, 0) } == WAIT_OBJECT_0 {
+            report.exited += 1;
+            continue;
+        }
+        // Re-verify creation time and image right before opening with PROCESS_TERMINATE.
+        match verify(pid, birth, &exe) {
+            VerifyState::Live(_) => {}
+            VerifyState::Exited | VerifyState::Mismatch => {
+                report.exited += 1;
+                continue;
+            }
+            VerifyState::Denied => {
+                report.denied += 1;
+                continue;
+            }
+        }
+        match unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) } {
+            Ok(term_h) => {
+                let term = Process(term_h);
+                if unsafe { TerminateProcess(term.0, 0) }.is_ok() {
+                    if unsafe { WaitForSingleObject(term.0, 1000) } == WAIT_OBJECT_0 {
+                        report.exited += 1;
+                    } else {
+                        report.still_running += 1;
+                    }
+                } else if unsafe { WaitForSingleObject(query_h.0, 0) } == WAIT_OBJECT_0 {
+                    report.exited += 1;
+                } else {
+                    report.denied += 1;
+                }
+            }
+            Err(e) if e.code() == E_ACCESSDENIED => report.denied += 1,
+            Err(_) => {
+                if unsafe { WaitForSingleObject(query_h.0, 0) } == WAIT_OBJECT_0 {
+                    report.exited += 1;
+                } else {
+                    report.still_running += 1;
+                }
+            }
+        }
+    }
+    report
+}
+
 pub fn watch(thread: u32, msg: u32) {
     for id in [FOLDERID_Programs, FOLDERID_CommonPrograms] {
         let Some(dir) = folder(&id) else { continue };
@@ -1118,6 +1571,44 @@ mod tests {
         assert!(!wanted("Uninstall Tool"));
         assert!(!wanted("Product Help"));
         assert!(wanted("Terminal"));
+    }
+    #[test]
+    fn squirrel_and_protected_process_guards() {
+        assert_eq!(
+            squirrel_target(
+                r"C:\Users\me\AppData\Local\Discord\Update.exe",
+                "--processStart Discord.exe"
+            )
+            .as_deref(),
+            Some("Discord.exe")
+        );
+        assert_eq!(
+            squirrel_target(
+                r"C:\Users\me\AppData\Local\Slack\Update.exe",
+                "--processStartAndWait \"slack.exe\""
+            )
+            .as_deref(),
+            Some("slack.exe")
+        );
+        assert!(squirrel_target(r"C:\Apps\app.exe", "--processStart Discord.exe").is_none());
+        assert!(squirrel_target(r"C:\Apps\Update.exe", "--processStart ../evil.exe").is_none());
+        assert!(squirrel_target(r"C:\Apps\Update.exe", "--processStart a;b.exe").is_none());
+        assert!(is_protected_process(r"C:\Windows\explorer.exe"));
+        assert!(is_protected_process(r"C:\Windows\System32\dwm.exe"));
+        assert!(is_protected_process(
+            r"C:\Windows\System32\ApplicationFrameHost.exe"
+        ));
+        assert!(is_protected_process(r"C:\Program Files\Sable\sable.exe"));
+        assert!(is_protected_process(
+            r"C:\Users\me\AppData\Local\Discord\Update.exe"
+        ));
+        assert!(is_protected_process(""));
+        assert!(!is_protected_process(
+            r"C:\Users\me\AppData\Local\Discord\app-1.0\Discord.exe"
+        ));
+        assert!(!is_protected_process(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+        ));
     }
     #[test]
     fn manifests() {

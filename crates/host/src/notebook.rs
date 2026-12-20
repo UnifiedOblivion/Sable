@@ -367,39 +367,53 @@ pub fn duration(spec: &str) -> Option<u64> {
     (1_000..=86_400_000).contains(&total).then_some(total)
 }
 pub fn due(spec: &str) -> Option<u64> {
-    let clean = spec.to_ascii_lowercase().replace('.', "");
-    let value = clean
-        .strip_prefix("for ")
-        .or_else(|| clean.strip_prefix("in "))
-        .or_else(|| clean.strip_prefix("at "))
-        .unwrap_or(&clean)
-        .trim();
+    let trimmed = spec.trim().trim_end_matches('.').to_ascii_lowercase();
     let now = artifacts::now_ms();
-    if let Some((n, unit)) = value.split_once(' ') {
-        let unit_ms = match unit.trim_end_matches('s') {
-            "second" => 1000,
-            "minute" => 60000,
-            "hour" => 3600000,
-            "day" => 86400000,
-            _ => 0,
-        };
-        if unit_ms > 0 {
-            let count = match n {
-                "one" | "a" | "an" => 1,
-                "two" => 2,
-                "three" => 3,
-                "four" => 4,
-                "five" => 5,
-                "ten" => 10,
-                "fifteen" => 15,
-                "twenty" => 20,
-                "thirty" => 30,
-                _ => n.parse::<u64>().ok()?,
+    if !trimmed.starts_with("at ") {
+        if let Some(delta) = duration(&trimmed) {
+            return Some(now + delta);
+        }
+        let rel = trimmed
+            .strip_prefix("for ")
+            .or_else(|| trimmed.strip_prefix("in "))
+            .unwrap_or(&trimmed)
+            .trim();
+        if let Some((n, unit)) = rel.split_once(' ') {
+            let unit_ms = match unit.trim_end_matches('s') {
+                "second" => 1000,
+                "minute" => 60000,
+                "hour" => 3600000,
+                "day" => 86400000,
+                _ => 0,
             };
-            let delta = count.checked_mul(unit_ms)?;
-            return (1..=31_536_000_000).contains(&delta).then(|| now + delta);
+            if unit_ms > 0 {
+                let count = match n {
+                    "one" | "a" | "an" => 1,
+                    "two" => 2,
+                    "three" => 3,
+                    "four" => 4,
+                    "five" => 5,
+                    "six" => 6,
+                    "seven" => 7,
+                    "eight" => 8,
+                    "nine" => 9,
+                    "ten" => 10,
+                    "fifteen" => 15,
+                    "twenty" => 20,
+                    "thirty" => 30,
+                    _ => n.parse::<u64>().ok()?,
+                };
+                let delta = count.checked_mul(unit_ms)?;
+                return (1..=31_536_000_000).contains(&delta).then(|| now + delta);
+            }
         }
     }
+    let clean = trimmed.replace("a.m", "am").replace("p.m", "pm");
+    let value = clean
+        .strip_prefix("at ")
+        .or_else(|| clean.strip_prefix("for "))
+        .unwrap_or(&clean)
+        .trim();
     use windows::Win32::System::{SystemInformation::GetLocalTime, Time::*};
     let suffix = value.ends_with("am") || value.ends_with("pm");
     let clock = if suffix {
@@ -592,14 +606,21 @@ fn timers_survive_restart_and_only_the_chosen_timer_stops() {
 #[test]
 fn deadlines_are_unambiguous() {
     assert!(due("at 9:15 PM").is_some());
+    assert!(due("at 9:15 p.m.").is_some());
+    assert!(due("for 7:30 PM").is_some());
+    assert!(due("for 8:30 a.m.").is_some());
     assert!(due("in ten minutes").unwrap() > artifacts::now_ms() + 599000);
+    assert!(due("in twenty-five minutes").unwrap() > artifacts::now_ms() + 1_499_000);
+    assert!(due("in 1 hour and 15 minutes").unwrap() > artifacts::now_ms() + 4_499_000);
+    assert!(due("in 2 days").unwrap() > artifacts::now_ms() + 172_799_000);
     for bad in [
         "at 9",
         "at 25:00",
         "in 0 minutes",
+        "in 1.5 hours",
         "in 999999999999999999 hours",
         "at 11:72 AM",
     ] {
-        assert!(due(bad).is_none())
+        assert!(due(bad).is_none(), "{bad}")
     }
 }

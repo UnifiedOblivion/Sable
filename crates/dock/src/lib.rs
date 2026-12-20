@@ -203,6 +203,8 @@ impl SlotParts {
 pub struct Dock {
     pub agents: Arc<[AgentSession]>,
     pub agent_now: u64,
+    /// Effective reduced motion from the last update (including Windows Reduced Motion).
+    pub reduced: bool,
     /// True after [`Self::update`] when the Dock is otherwise completely settled
     /// and only animated agent badges are driving frame updates.
     pub ambient_badge_only: bool,
@@ -860,6 +862,7 @@ impl Dock {
         0.
     }
     pub fn update(&mut self, dt: f32, reduce: bool) -> bool {
+        self.reduced = reduce || self.prefs.reduced_motion;
         let mut moving = false;
         let (exit, delay) = self.exit_curve();
         // Resolve this boundary in resting coordinates. Using a moving
@@ -1074,6 +1077,7 @@ impl Dock {
             && self.prefs.monitor_agents
             && self.prefs.dock_agent_badges
             && !self.agents.is_empty()
+            && self.prefs.signal_mode != SignalMode::Still
             && self.signal().is_none_or(|style| style.animated)
             && self.apps.iter().any(|tile| match self.tile_badge(tile) {
                 Some(AgentStatus::Working) => true,
@@ -1359,6 +1363,7 @@ impl Dock {
     pub fn badge_lights(&self) -> Option<BadgeLights> {
         if !self.ambient_badge_only
             || !self.prefs.icon_micro_animations
+            || self.reduced
             || self.prefs.reduced_motion
         {
             return None;
@@ -2448,7 +2453,10 @@ impl Dock {
         if parts.badge {
             if let Some(state) = self.tile_badge(tile) {
                 let badge = (w * 0.42).clamp(14., 22.);
-                let motion = (self.prefs.icon_micro_animations && !self.prefs.reduced_motion)
+                let motion = (self.prefs.icon_micro_animations
+                    && !self.reduced
+                    && !self.prefs.reduced_motion
+                    && self.prefs.signal_mode != SignalMode::Still)
                     .then_some(self.icon_time);
                 let (bx, by) = (x + w - badge * 0.76, y - badge * 0.2);
                 // The LED tile takes the emblem's place and its clock. The
@@ -2456,7 +2464,9 @@ impl Dock {
                 // other state holds its still glyph.
                 match self.signal() {
                     Some(style) => {
-                        let live = matches!(state, AgentStatus::Working | AgentStatus::Waiting);
+                        let live = state == AgentStatus::Working
+                            || (state == AgentStatus::Waiting
+                                && self.prefs.agent_attention_style != AgentAttentionStyle::Quiet);
                         let time = motion.filter(|_| live && style.animated);
                         c.signal(bx, by, badge, Signal::agent(state), time, 0., style)
                     }
@@ -4142,6 +4152,21 @@ fn only_visible_agent_badges_keep_the_dock_awake() {
         !d.update(1. / 144., false),
         "shortcuts never show agent badges"
     );
+    // SignalMode::Still + Quiet must never animate Working badges, and reduced motion holds all badges still.
+    d.apps[0].kind = ItemKind::App;
+    d.prefs.signal_mode = SignalMode::Still;
+    assert!(
+        !d.update(1. / 144., false),
+        "Still mode must hold quiet working badge still"
+    );
+    d.prefs.signal_mode = SignalMode::Matrix;
+    d.prefs.agent_attention_style = AgentAttentionStyle::SoftTint;
+    assert!(d.update(1. / 144., false));
+    assert!(
+        !d.update(1. / 144., true),
+        "reduced motion must stop badge animation"
+    );
+    assert!(d.reduced);
 }
 
 #[test]

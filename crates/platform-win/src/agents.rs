@@ -79,6 +79,9 @@ pub struct Session {
     /// What a working agent is doing now, in a few words. See [`activity`].
     #[serde(skip_serializing_if = "String::is_empty")]
     pub activity: String,
+    /// The main agent's own state when sub-agents extend the session's lifetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_state: Option<Status>,
 }
 /// Names a step of an agent's work in a few words: the kind of step, the
 /// tool when it is one, and the file it touches. Only the file's own name is
@@ -186,6 +189,8 @@ pub struct Child {
     pub state: Status,
     pub started_at: u64,
     pub updated_at: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub activity: String,
 }
 /// The most sub-agents one session keeps.
 pub const MAX_CHILDREN: usize = 24;
@@ -257,6 +262,36 @@ impl Session {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(&self.project)
+    }
+    pub fn provider_label(&self) -> &str {
+        if self.host != AgentHost::T3Code || self.provider.is_empty() {
+            return self.harness.label();
+        }
+        let lower = self.provider.to_ascii_lowercase();
+        if lower == "claudeagent" || lower == "claude" || lower.starts_with("claude") {
+            "Claude Code"
+        } else if lower == "codex" || lower.starts_with("codex") {
+            "Codex"
+        } else if lower.starts_with("antigravity") {
+            "Antigravity"
+        } else if lower == "opencode" || lower.starts_with("opencode") {
+            "OpenCode"
+        } else if lower == "cursor" || lower.starts_with("cursor") {
+            "Cursor"
+        } else if lower == "kiro" || lower.starts_with("kiro") {
+            "Kiro"
+        } else {
+            &self.provider
+        }
+    }
+    pub fn active_children(&self) -> usize {
+        self.children
+            .iter()
+            .filter(|c| matches!(c.state, Status::Working | Status::Waiting))
+            .count()
+    }
+    pub fn any_working(&self) -> bool {
+        self.state == Status::Working || self.children.iter().any(|c| c.state == Status::Working)
     }
     pub fn expires(&self) -> u64 {
         if self.observed() && matches!(self.state, Status::Working | Status::Waiting) {
@@ -396,6 +431,25 @@ impl Store {
             return Err(invalid());
         }
         Ok(s)
+    }
+    /// Serialize concurrent read-modify-write hook updates for one session.
+    pub(super) fn lock_session(&self, id: &str) -> io::Result<Process> {
+        let path = self.record("locks", id)?;
+        unsafe {
+            let h = CreateFileW(
+                &HSTRING::from(path.as_os_str()),
+                GENERIC_READ.0 | GENERIC_WRITE.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )?;
+            let guard = Process(h);
+            let mut ov = OVERLAPPED::default();
+            LockFileEx(guard.0, LOCKFILE_EXCLUSIVE_LOCK, Some(0), 1, 0, &mut ov)?;
+            Ok(guard)
+        }
     }
     pub fn snapshot(&self, now: u64) -> io::Result<Vec<Session>> {
         let mut rows = Vec::new();

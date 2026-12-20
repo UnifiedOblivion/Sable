@@ -82,7 +82,7 @@ export type AgentTools = {
     parent?:string
     /** The step a working session is on, in a few words. Empty when unknown or switched off. */
     activity?:string
-    children?:{title:string;model:string;state:AgentState}[]}[]
+    children?:{id?:string;title:string;model:string;state:AgentState;activity?:string}[]}[]
 }
 export type AgentState = "Waiting"|"Working"|"Error"|"Completed"
 export type ConnectorConfig = {

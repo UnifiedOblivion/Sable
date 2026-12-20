@@ -98,21 +98,28 @@
         onchange={onvoice} fallback={prefs.local_stt_engine === 'Whisper' && !whisperAvailable(snapshot.voice, prefs.local_whisper_model)}
         look={skin.notch} hover={scene === 'Hover'} {calm} quick={placed('notch')} hub={prefs.hub_items.map(item => ({item, label: hubName(item, snapshot)}))}/>
     </div>
-    {#if prefs.side_notch && surface==='notch' && !onvoice && !agentPage && !connectorPage && !closed}
+    {#if prefs.side_notch && surface==='notch' && !onvoice && !agentPage && !connectorPage && !closed && (prefs.side_notch_show==='Always' || prefs.monitor_agents || prefs.side_notch_timers)}
       {@const right = prefs.side_notch_edge==='Right'}
       {@const moving = !calm && prefs.icon_micro_animations}
-      <!-- Two sample sessions. Twelve units of the plate sit past the edge, as in side.rs. -->
-      <div class="edge-tab" class:right class:calm aria-hidden="true" style="{skin.notch.style};top:{(height - 55 * edgeScale) * prefs.side_notch_place}px;transform:scale({edgeScale})">
-        <Sheet d="M12 0H26Q38 0 38 12V43Q38 55 26 55H12Q0 55 0 43V12Q0 0 12 0Z" w={38} h={55} look={skin.notch}/>
-        <div class="marks">
-          {#if prefs.signal_mode==='Classic'}
-            <Optic name="AgentWaiting" size={16} active={moving && prefs.agent_attention_style!=='Quiet'}/>
-            <Optic name="AgentWorking" size={16} active={moving}/>
-          {:else}
-            <SignalLight state="Attention" size={16} active={moving && prefs.agent_attention_style!=='Quiet'} preview/>
-            <SignalLight state="Coding" size={16} active={moving} preview/>
-          {/if}
-        </div>
+      {@const showAgents = prefs.monitor_agents}
+      {@const w = showAgents ? 38 : 26}
+      {@const h = showAgents ? 55 : 48}
+      <!-- Sample sessions or idle grip. Twelve units of the plate sit past the edge, as in side.rs. -->
+      <div class="edge-tab" class:right class:calm class:idle={!showAgents} aria-hidden="true" style="{skin.notch.style};width:{w}px;height:{h}px;top:{(height - h * edgeScale) * prefs.side_notch_place}px;transform:scale({edgeScale})">
+        <Sheet d={showAgents ? "M12 0H26Q38 0 38 12V43Q38 55 26 55H12Q0 55 0 43V12Q0 0 12 0Z" : "M9 0H17Q26 0 26 9V39Q26 48 17 48H9Q0 48 0 39V9Q0 0 9 0Z"} {w} {h} look={skin.notch}/>
+        {#if showAgents}
+          <div class="marks">
+            {#if prefs.signal_mode==='Classic'}
+              <Optic name="AgentWaiting" size={16} active={moving && prefs.agent_attention_style!=='Quiet'}/>
+              <Optic name="AgentWorking" size={16} active={moving}/>
+            {:else}
+              <SignalLight state="Attention" size={16} active={moving && prefs.agent_attention_style!=='Quiet'} preview/>
+              <SignalLight state="Coding" size={16} active={moving} preview/>
+            {/if}
+          </div>
+        {:else}
+          <i class="edge-grip"></i>
+        {/if}
       </div>
     {/if}
     <div class="slot mid" class:away={!scale.search} style:--k={scale.search || .5} style:--w="{SW}px" style:--h="{SH}px">
@@ -196,6 +203,9 @@
   .edge-tab {position:absolute;left:-12px;width:38px;height:55px;transform-origin:12px 0;pointer-events:none}
   .edge-tab:not(.calm) {transition:transform var(--tempo) var(--ease-out),top var(--tempo) var(--ease-out)}
   .edge-tab.right {left:auto;right:-12px;transform-origin:26px 0}
+  .edge-tab.idle.right {transform-origin:14px 0}
+  .edge-grip {position:absolute;top:15px;right:5.5px;width:3px;height:18px;border-radius:1.5px;background:var(--ink);opacity:.3}
+  .right .edge-grip {right:auto;left:5.5px}
   .marks {position:absolute;top:9px;right:5px;display:grid;grid-auto-rows:16px;gap:5px}
   .right .marks {right:auto;left:5px}
   .slot.away {visibility:hidden;transition:transform var(--tempo) var(--ease-out),visibility 0s var(--tempo)}

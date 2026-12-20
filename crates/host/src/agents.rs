@@ -86,6 +86,9 @@ impl App {
             match Store::local().and_then(|s| s.snapshot(now)) {
                 Ok(rows) => rows,
                 Err(e) => {
+                    if self.agents.wake.is_some_and(|t| now >= t) {
+                        self.agents.wake = None;
+                    }
                     self.agents.notice = Some((false, e.to_string()));
                     self.ui.dirty = true;
                     return;
@@ -136,7 +139,10 @@ impl App {
         }
         for row in &mut rows {
             if !self.bar.prefs.agent_activity {
-                row.activity.clear()
+                row.activity.clear();
+                for child in &mut row.children {
+                    child.activity.clear();
+                }
             }
             // An older hook could leave a harness message as the detail.
             if row.detail.trim_start().starts_with('<') {
@@ -220,6 +226,7 @@ impl App {
                     }
                     if self.agents.rows.iter().any(|r| {
                         r.state == AgentStatus::Completed
+                            && r.badge(now)
                             && !i.agents.rows.iter().any(|s| {
                                 s.id == r.id && s.state == r.state && s.updated_at == r.updated_at
                             })
@@ -279,11 +286,7 @@ impl App {
             s.notch
                 .as_ref()
                 .is_some_and(|(win, i)| win.shown && i.state == State::Expanded && i.tab == 3)
-        }) && self
-            .agents
-            .rows
-            .iter()
-            .any(|r| r.state == AgentStatus::Working)
+        }) && self.agents.rows.iter().any(|r| r.any_working())
         {
             timeout.min(1.)
         } else {

@@ -459,6 +459,7 @@ fn ingest(
             }
         }
     }
+    let _lock = store.lock_session(&id)?;
     let saved = store.get(&id).ok();
     // The agent that asked or acted: a sub-agent's own id, or the main one.
     let actor = v["agent_id"].as_str().unwrap_or("main");
@@ -467,11 +468,13 @@ fn ingest(
     // T3 Code's own projection names the step for the threads it hosts.
     if event == "PreToolUse" {
         let Some(mut s) = saved.filter(|s| {
+            let subagent_only = matches!(s.main_state, Some(Status::Completed | Status::Error))
+                && s.active_children() > 0;
             s.harness == h
                 && s.state == Status::Working
                 && s.source_thread.is_empty()
                 && v["t3_thread"].is_null()
-                && actor == "main"
+                && (actor == "main" || subagent_only)
         }) else {
             return Ok(None);
         };
@@ -499,6 +502,7 @@ fn ingest(
         };
         if s.activity != step {
             s.activity = step;
+            s.updated_at = now;
             s.via = stamp();
             store.save(&s)?
         }
@@ -568,20 +572,9 @@ fn ingest(
     }
     s.pid = v["pid"].as_u64().and_then(|p| p.try_into().ok()).or(s.pid);
     s.hwnd = v["hwnd"].as_i64().map(|p| p as isize).or(s.hwnd);
-    s.state = match event {
-        "PermissionRequest" => Status::Waiting,
-        "stop" if v["status"] == "error" => Status::Error,
-        "sessionEnd" if s.state == Status::Error => Status::Error,
-        "Stop" | "SessionEnd" | "AgentStop" | "agentStop" | "stop" | "sessionEnd" => {
-            Status::Completed
-        }
-        "StopFailure" | "Error" => Status::Error,
-        // A sub-agent coming or going says nothing about a pending request.
-        "SubagentStart" | "SubagentStop" => before.unwrap_or_default(),
-        _ => serde_json::from_value(v["state"].clone()).unwrap_or_default(),
-    };
     let tool = v["tool_name"].as_str().unwrap_or_default();
-    match (event, v["agent_id"].as_str().filter(|id| valid_id(id))) {
+    let agent = v["agent_id"].as_str().filter(|id| valid_id(id));
+    match (event, agent) {
         ("SubagentStart", Some(agent)) => {
             if s.children.len() < MAX_CHILDREN && !s.children.iter().any(|c| c.id == agent) {
                 let kind: String = v["agent_type"]
@@ -606,10 +599,104 @@ fn ingest(
             }
         }
         ("SubagentStop", Some(agent)) => s.children.retain(|c| c.id != agent),
-        ("SubagentStart" | "SubagentStop" | "PermissionRequest" | "PostToolUse", _) => {}
-        // A new prompt or the end of the turn: its helpers are done.
+        (
+            "SubagentStart" | "SubagentStop" | "PermissionRequest" | "PostToolUse" | "Stop"
+            | "AgentStop" | "agentStop" | "stop" | "StopFailure" | "Error",
+            _,
+        ) => {}
+        ("UserPromptSubmit" | "beforeSubmitPrompt", _) => {
+            // Keep genuinely active background helpers from an earlier turn;
+            // drop finished or stale ones on a fresh prompt.
+            s.children.retain(|c| {
+                matches!(c.state, Status::Working | Status::Waiting)
+                    && now.saturating_sub(c.started_at) < 3600
+            });
+        }
+        // SessionEnd or any other terminal event ends the whole session.
         _ => s.children.clear(),
     }
+    let active_kids = s.active_children();
+    let child_waiting = before == Some(Status::Waiting) && active_kids > 0 && s.asker != "main";
+    let preserve_waiting = (matches!(event, "SubagentStart" | "SubagentStop")
+        && before == Some(Status::Waiting)
+        && !(event == "SubagentStop" && agent.is_some_and(|a| s.asker == a)))
+        || (matches!(
+            event,
+            "Stop" | "AgentStop" | "agentStop" | "stop" | "StopFailure" | "Error"
+        ) && child_waiting);
+    s.state = match event {
+        "PermissionRequest" => Status::Waiting,
+        "SessionEnd" | "sessionEnd" => {
+            let final_state = if s.state == Status::Error || s.main_state == Some(Status::Error) {
+                Status::Error
+            } else {
+                Status::Completed
+            };
+            s.main_state = Some(final_state);
+            final_state
+        }
+        "Stop" | "AgentStop" | "agentStop" | "stop" => {
+            let own = if event == "stop" && v["status"] == "error" {
+                Status::Error
+            } else {
+                Status::Completed
+            };
+            s.main_state = Some(own);
+            if active_kids > 0 {
+                if preserve_waiting {
+                    Status::Waiting
+                } else {
+                    Status::Working
+                }
+            } else {
+                own
+            }
+        }
+        "StopFailure" | "Error" => {
+            s.main_state = Some(Status::Error);
+            if preserve_waiting {
+                Status::Waiting
+            } else if active_kids > 0 {
+                Status::Working
+            } else {
+                Status::Error
+            }
+        }
+        "SubagentStart" => {
+            if matches!(before, None | Some(Status::Completed | Status::Error)) {
+                s.main_state = s.main_state.or(before).or(Some(Status::Completed));
+                if s.started_at == 0 || matches!(before, Some(Status::Completed | Status::Error)) {
+                    s.started_at = now;
+                }
+                Status::Working
+            } else if preserve_waiting {
+                Status::Waiting
+            } else {
+                before.unwrap_or(Status::Working)
+            }
+        }
+        "SubagentStop" => {
+            if preserve_waiting {
+                Status::Waiting
+            } else if active_kids > 0 {
+                Status::Working
+            } else if let Some(done @ (Status::Completed | Status::Error)) = s.main_state {
+                done
+            } else {
+                before.unwrap_or(Status::Working)
+            }
+        }
+        "PostToolUse" => Status::Working,
+        "UserPromptSubmit" | "beforeSubmitPrompt" => {
+            s.main_state = Some(Status::Working);
+            Status::Working
+        }
+        _ => {
+            let next = serde_json::from_value(v["state"].clone()).unwrap_or_default();
+            s.main_state = Some(next);
+            next
+        }
+    };
     s.asker = if s.state == Status::Waiting {
         if event == "PermissionRequest" {
             actor
@@ -627,6 +714,19 @@ fn ingest(
     // The step belongs to the turn it was taken in.
     if s.state != Status::Working || matches!(event, "UserPromptSubmit" | "beforeSubmitPrompt") {
         s.activity.clear()
+    } else if matches!(s.main_state, Some(Status::Completed | Status::Error)) && active_kids > 0 {
+        if store.quiet() {
+            s.activity.clear();
+        } else if s.activity.is_empty()
+            || s.activity == "Running a sub-agent"
+            || s.activity.starts_with("Running ") && s.activity.ends_with(" sub-agents")
+        {
+            s.activity = if active_kids == 1 {
+                "Running a sub-agent".into()
+            } else {
+                format!("Running {active_kids} sub-agents")
+            };
+        }
     }
     // A question or a plan is answered where it was asked. There is nothing
     // to approve or deny from here.
@@ -642,50 +742,60 @@ fn ingest(
                 v["tool_input"]
             )
         });
-    s.detail = match s.state {
-        Status::Working if !s.model.is_empty() => s.model.clone(),
-        Status::Working => "In progress".into(),
-        Status::Waiting if tool == "AskUserQuestion" => "Answer in host".into(),
-        Status::Waiting if tool == "ExitPlanMode" => "Review the plan in host".into(),
-        Status::Waiting => "Review in host".into(),
-        Status::Completed => "Completed".into(),
-        Status::Error => "Check the host app".into(),
-    };
-    // Never reuse a tool-call id (or a decision from a previous approval).
-    let interactive = event == "PermissionRequest"
-        && !in_host
-        && s.host != AgentHost::T3Code
-        && live.is_some()
-        && v["interactive"] != false
-        && matches!(h, AgentHarness::Claude | AgentHarness::Codex)
-        && !prompt.is_empty()
-        && prompt.len() <= 1000
-        && !prompt.contains('\0');
-    s.pending_prompt = interactive.then_some(prompt);
-    s.approval_id = if interactive { Some(unique()?) } else { None };
+    if !preserve_waiting {
+        s.detail = match s.state {
+            Status::Working if !s.model.is_empty() => s.model.clone(),
+            Status::Working => "In progress".into(),
+            Status::Waiting if tool == "AskUserQuestion" => "Answer in host".into(),
+            Status::Waiting if tool == "ExitPlanMode" => "Review the plan in host".into(),
+            Status::Waiting => "Review in host".into(),
+            Status::Completed => "Completed".into(),
+            Status::Error => "Check the host app".into(),
+        };
+        // Never reuse a tool-call id (or a decision from a previous approval).
+        let interactive = event == "PermissionRequest"
+            && !in_host
+            && s.host != AgentHost::T3Code
+            && live.is_some()
+            && v["interactive"] != false
+            && matches!(h, AgentHarness::Claude | AgentHarness::Codex)
+            && !prompt.is_empty()
+            && prompt.len() <= 1000
+            && !prompt.contains('\0');
+        s.pending_prompt = interactive.then_some(prompt);
+        s.approval_id = if interactive { Some(unique()?) } else { None };
+    }
     store.save(&s)?;
-    let Some(key) = s.request() else {
+    // Release the per-session lock before waiting on an approval decision so
+    // background sub-agent or tool hooks never block on this wait.
+    drop(_lock);
+    let Some(key) = (event == "PermissionRequest")
+        .then(|| s.request().map(str::to_owned))
+        .flatten()
+    else {
         return Ok(None);
     };
-    let path = store.record("decisions", key)?;
+    let path = store.record("decisions", &key)?;
     let dir = directory(path.parent().ok_or_else(invalid)?)?;
     let mut answer = None;
     changes(HANDLE(dir.as_raw_handle()), live, 300000, || {
         answer = bounded(&path).ok().and_then(|data| decision(&data));
         answer.is_some()
     })?;
-    if store.get(&s.id)?.request() != Some(key) {
+    let _lock = store.lock_session(&s.id)?;
+    let mut latest = store.get(&s.id)?;
+    if latest.request() != Some(key.as_str()) {
         return Ok(None);
     }
     if let Some(yes) = answer {
-        s.resolved(yes)
+        latest.resolved(yes)
     } else {
-        s.approval_id = None;
-        s.pending_prompt = None;
-        s.detail = "Review in host".into()
+        latest.approval_id = None;
+        latest.pending_prompt = None;
+        latest.detail = "Review in host".into()
     }
-    s.updated_at = seconds();
-    store.save(&s)?;
+    latest.updated_at = seconds();
+    store.save(&latest)?;
     if answer.is_some() {
         let _ = fs::remove_file(path);
     }
@@ -911,6 +1021,17 @@ mod tests {
         );
         assert_eq!(row().state, Status::Working);
         send("Stop", json!({}));
+        // helper-2 has not stopped yet: the session stays Working until its
+        // background sub-agent finishes.
+        assert_eq!(
+            (row().state, row().main_state, titles(&row())),
+            (
+                Status::Working,
+                Some(Status::Completed),
+                vec!["Sub-agent".to_owned()]
+            )
+        );
+        send("SubagentStop", json!({"agent_id":"helper-2"}));
         assert!(row().children.is_empty() && row().state == Status::Completed);
         // Claude Code gets the four background events. Other harnesses do not.
         let claude = merge("{}", r#""C:/a/sable.exe" --agent-hook claude"#, true).unwrap();
@@ -948,6 +1069,112 @@ mod tests {
         assert!(!repaired.contains("C:/a/"));
         assert_eq!(merge(&repaired, cmd, false).unwrap(), "{}");
         assert_eq!(merge(&older, cmd, false).unwrap(), "{}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn background_subagents_survive_stop_and_preserve_approvals() {
+        let dir = temp();
+        let store = Store::at(dir.clone()).unwrap();
+        let stop = Process(unsafe { CreateEventW(None, true, false, None).unwrap() });
+        let live = Some(stop.0);
+        let send = |event: &str, extra: Value| {
+            let mut data = json!({"session_id":"bg","hook_event_name":event,"cwd":"C:/Project"});
+            for (k, v) in extra.as_object().unwrap() {
+                data[k] = v.clone();
+            }
+            ingest(&store, AgentHarness::Claude, &data, live).unwrap()
+        };
+        let row = || store.get("claude-bg").unwrap();
+
+        // Main turn finishes, then a background sub-agent starts on the
+        // completed session and promotes it back to Working.
+        send("UserPromptSubmit", json!({}));
+        send("Stop", json!({}));
+        assert_eq!(row().state, Status::Completed);
+        send(
+            "SubagentStart",
+            json!({"agent_id":"worker-1","agent_type":"Research"}),
+        );
+        assert_eq!(
+            (row().state, row().main_state, row().children.len()),
+            (Status::Working, Some(Status::Completed), 1)
+        );
+        send(
+            "PreToolUse",
+            json!({"agent_id":"worker-1","tool_name":"Read","tool_input":{"file_path":"C:/Project/lib.rs"}}),
+        );
+        assert_eq!(row().activity, "Reading lib.rs");
+        // Stopping the last sub-agent completes the session with a fresh badge timestamp.
+        send("SubagentStop", json!({"agent_id":"worker-1"}));
+        assert_eq!(row().state, Status::Completed);
+        assert!(row().children.is_empty());
+        assert!(row().badge(seconds()));
+
+        // SubagentStart/Stop must never wipe an outstanding interactive approval.
+        let mut waiting = row();
+        waiting.state = Status::Waiting;
+        waiting.main_state = Some(Status::Waiting);
+        waiting.approval_id = Some("req-42".into());
+        waiting.pending_prompt = Some("Run cargo test".into());
+        store.save(&waiting).unwrap();
+        send(
+            "SubagentStart",
+            json!({"agent_id":"worker-2","agent_type":"Audit"}),
+        );
+        assert_eq!(
+            (
+                row().state,
+                row().approval_id.as_deref(),
+                row().pending_prompt.as_deref()
+            ),
+            (Status::Waiting, Some("req-42"), Some("Run cargo test"))
+        );
+        send("SubagentStop", json!({"agent_id":"worker-2"}));
+        assert_eq!(
+            (
+                row().state,
+                row().approval_id.as_deref(),
+                row().pending_prompt.as_deref()
+            ),
+            (Status::Waiting, Some("req-42"), Some("Run cargo test"))
+        );
+
+        // Parent Stop must not erase an active child's pending approval either.
+        send(
+            "SubagentStart",
+            json!({"agent_id":"worker-2","agent_type":"Audit"}),
+        );
+        let mut child_wait = row();
+        child_wait.state = Status::Waiting;
+        child_wait.asker = "worker-2".into();
+        child_wait.approval_id = Some("req-99".into());
+        child_wait.pending_prompt = Some("Edit file".into());
+        store.save(&child_wait).unwrap();
+        send("Stop", json!({}));
+        assert_eq!(
+            (
+                row().state,
+                row().main_state,
+                row().approval_id.as_deref(),
+                row().pending_prompt.as_deref()
+            ),
+            (
+                Status::Waiting,
+                Some(Status::Completed),
+                Some("req-99"),
+                Some("Edit file")
+            )
+        );
+
+        // SessionEnd ends the session and clears all children.
+        send(
+            "SubagentStart",
+            json!({"agent_id":"worker-3","agent_type":"Audit"}),
+        );
+        send("SessionEnd", json!({}));
+        assert_eq!(row().state, Status::Completed);
+        assert!(row().children.is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

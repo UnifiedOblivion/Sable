@@ -779,11 +779,12 @@ impl App {
                 artifacts::import::SourceProbe::default(),
             )
         };
+        let show_activity = b.prefs.agent_activity;
         let sessions=self.agents.rows.iter().map(|s|json!({
             "id":s.id,"harness":s.harness,"state":s.state,"project":s.project_name(),"host":s.host_name(),
             "title":s.title,"provider":s.provider,"model":s.model,"observed":s.observed(),
-            "worktree":s.worktree,"parent":s.parent_title,"activity":s.activity,
-            "children":s.children.iter().map(|c|json!({"title":c.title,"model":c.model,"state":c.state})).collect::<Vec<_>>()
+            "worktree":s.worktree,"parent":s.parent_title,"activity":if show_activity { s.activity.as_str() } else { "" },
+            "children":s.children.iter().map(|c|json!({"id":c.id,"title":c.title,"model":c.model,"state":c.state,"activity":if show_activity { c.activity.as_str() } else { "" }})).collect::<Vec<_>>()
         })).collect::<Vec<_>>();
         let mut state = json!({"state":{
             "notebook":self.notebook.entries,

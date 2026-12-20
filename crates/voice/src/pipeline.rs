@@ -119,11 +119,21 @@ impl Default for PipelineConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesktopPrep {
+    /// Ask the user to approve this verified desktop action before running it.
+    Confirm { summary: String, preview: String },
+    /// Resolved immediately without needing confirmation (not running,
+    /// protected, ambiguous, or disabled).
+    Immediate(String),
+}
+
 #[derive(Debug, Clone)]
 pub enum VoiceEvent {
     /// Bounds just the final transcription request, including chunked takes.
     Transcribing(Option<VoiceMode>),
     MemoryDraft(String),
+    PrepareDesktop(crate::desktop::Command, mpsc::Sender<DesktopPrep>),
     Desktop(crate::desktop::Command, mpsc::Sender<String>),
     Lookup {
         preset: Option<platform_win::preferences::ConnectorPreset>,
@@ -509,22 +519,14 @@ impl Engine {
             return;
         };
         let capture = session.stop();
-        let (mode, transport): (Mode, Arc<dyn Transport>) = if p.voice_mode == VoiceMode::Local {
-            let mode = if matches!(mode, Mode::Ask { .. }) {
-                Mode::Ask { web_search: false }
-            } else {
-                mode
-            };
-            (
-                mode,
-                Arc::new(Local {
-                    prefs: p.clone(),
-                    screen: config.screen.clone(),
-                    stop: self.cancel.clone(),
-                }),
-            )
+        let transport: Arc<dyn Transport> = if p.voice_mode == VoiceMode::Local {
+            Arc::new(Local {
+                prefs: p.clone(),
+                screen: config.screen.clone(),
+                stop: self.cancel.clone(),
+            })
         } else {
-            (mode, Arc::new(WinHttpTransport))
+            Arc::new(WinHttpTransport)
         };
         self.launch(capture, mode, config, writer, transport);
     }
@@ -1265,13 +1267,23 @@ fn run_pipeline(
                 }
             }
             let memory_question = fresh.then(|| crate::memory::from_memory(&text)).flatten();
+            let mut local_unknown_quit: Option<String> = None;
             let desktop =
                 if fresh && memory_question.is_none() && config.preferences.desktop_actions {
                     crate::spoken_settings::parse(&text, &config.preferences)
                         .map(crate::desktop::Command::Settings)
                         .or_else(|| {
-                            crate::desktop::parse(&text)
-                                .filter(|cmd| cmd.targets_installed_app(&config.known_apps))
+                            let cmd = crate::desktop::parse(&text)?;
+                            if cmd.targets_installed_app(&config.known_apps) {
+                                Some(cmd)
+                            } else {
+                                if cmd.explicit_local_quit(&text) {
+                                    if let crate::desktop::Command::Quit(name) = cmd {
+                                        local_unknown_quit = Some(name);
+                                    }
+                                }
+                                None
+                            }
                         })
                 } else {
                     None
@@ -1280,7 +1292,10 @@ fn run_pipeline(
             // a memory question or a command for this PC.
             let cloud = config.preferences.voice_mode == VoiceMode::Cloud;
             let access = config.preferences.voice_web_access;
-            let open = desktop.is_none() && memory_question.is_none() && !image;
+            let open = desktop.is_none()
+                && local_unknown_quit.is_none()
+                && memory_question.is_none()
+                && !image;
             let online = open && cloud && access != WebAccess::Off;
             let stop_research = online && fresh && crate::research::wants_stop(&text);
             let research = (online && !stop_research)
@@ -1289,7 +1304,7 @@ fn run_pipeline(
             let web_search = open
                 && !stop_research
                 && research.is_none()
-                && (web_search || (online && requests_web(&text)));
+                && ((cloud && web_search) || (online && requests_web(&text)));
             // Otherwise the Ask model may hand the question over by itself.
             let router = online
                 && access == WebAccess::Automatic
@@ -1326,6 +1341,8 @@ fn run_pipeline(
             }
             let tools = fresh
                 && memory_question.is_none()
+                && desktop.is_none()
+                && local_unknown_quit.is_none()
                 && !web_search
                 && !stop_research
                 && research.is_none()
@@ -1336,6 +1353,7 @@ fn run_pipeline(
                 && !web_search
                 && !tools
                 && desktop.is_none()
+                && local_unknown_quit.is_none()
                 && !stop_research
                 && research.is_none();
             // Sable's own line about a research run is no model answer: it is
@@ -1382,33 +1400,62 @@ fn run_pipeline(
                 web_search,
             };
             let first = if let Some(cmd) = desktop {
+                let mut immediate = None;
                 let mut approved = true;
-                if let crate::desktop::Command::Close(ref app) = cmd {
-                    let (reply, rx) = mpsc::channel();
-                    emit(
-                        tx,
-                        wake,
-                        VoiceEvent::ConfirmWrite {
-                            preset: None,
-                            name: "Windows".into(),
-                            summary: "Close one window".into(),
-                            preview: app.clone(),
-                            reply,
-                        },
-                    );
-                    approved = loop {
-                        if cancel.load(Ordering::Acquire) {
-                            return;
+                if matches!(
+                    cmd,
+                    crate::desktop::Command::Close(_) | crate::desktop::Command::Quit(_)
+                ) {
+                    let (prep_tx, prep_rx) = mpsc::channel();
+                    emit(tx, wake, VoiceEvent::PrepareDesktop(cmd.clone(), prep_tx));
+                    match prep_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                        Ok(DesktopPrep::Immediate(msg)) => {
+                            immediate = Some(msg);
                         }
-                        match rx.recv_timeout(std::time::Duration::from_millis(200)) {
-                            Ok(ok) => break ok,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break false,
-                            _ => {}
+                        Ok(DesktopPrep::Confirm { summary, preview }) => {
+                            let (reply, rx) = mpsc::channel();
+                            emit(
+                                tx,
+                                wake,
+                                VoiceEvent::ConfirmWrite {
+                                    preset: None,
+                                    name: "Windows".into(),
+                                    summary,
+                                    preview,
+                                    reply,
+                                },
+                            );
+                            let deadline =
+                                std::time::Instant::now() + std::time::Duration::from_secs(300);
+                            let mut timed_out = false;
+                            approved = loop {
+                                if cancel.load(Ordering::Acquire) {
+                                    emit(tx, wake, VoiceEvent::ConnectorDone);
+                                    return;
+                                }
+                                if std::time::Instant::now() >= deadline {
+                                    timed_out = true;
+                                    break false;
+                                }
+                                match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                                    Ok(ok) => break ok,
+                                    Err(mpsc::RecvTimeoutError::Disconnected) => break false,
+                                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                                }
+                            };
+                            emit(tx, wake, VoiceEvent::ConnectorDone);
+                            if timed_out {
+                                immediate = Some("Timed out waiting for confirmation.".into());
+                            }
                         }
-                    };
-                    emit(tx, wake, VoiceEvent::ConnectorDone);
+                        Err(_) => {
+                            immediate = Some("Windows did not report a result.".into());
+                        }
+                    }
                 }
-                let result = if approved && !cancel.load(Ordering::Acquire) {
+                let result = if let Some(msg) = immediate {
+                    msg
+                } else if approved && !cancel.load(Ordering::Acquire) {
                     let (reply, rx) = mpsc::channel();
                     emit(tx, wake, VoiceEvent::Desktop(cmd, reply));
                     rx.recv_timeout(std::time::Duration::from_secs(20))
@@ -1418,6 +1465,14 @@ fn run_pipeline(
                 };
                 Ok(Routed::Answer(AskReply {
                     text: result,
+                    sources: vec![],
+                }))
+            } else if let Some(name) = local_unknown_quit {
+                own_words = true;
+                Ok(Routed::Answer(AskReply {
+                    text: format!(
+                        "I couldn’t find an app named {name} running or installed on this PC."
+                    ),
                     sources: vec![],
                 }))
             } else if stop_research {
@@ -2695,5 +2750,232 @@ mod tests {
         assert_eq!(art.kind, artifacts::Kind::Transcript);
         assert_eq!(art.dur_ms, 300);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn quit_command_prepares_confirms_executes_and_handles_unknown_pc_apps_locally() {
+        // 1. Approved quit: PrepareDesktop -> ConfirmWrite -> Desktop(Quit) -> Answered.
+        for approve in [true, false] {
+            let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+            let transport = Arc::new(ScriptedTransport {
+                transcript: "Quit Discord entirely on my PC".into(),
+                answer: "LLM should never be called".into(),
+                log: log.clone(),
+            });
+            let mut cfg = PipelineConfig {
+                speak_replies: false,
+                ..Default::default()
+            };
+            cfg.known_apps.insert("discord".into());
+            let (tx, rx) = mpsc::channel();
+            let wake: WakeFn = Arc::new(|| {});
+            let worker = std::thread::spawn(move || {
+                run_pipeline(
+                    synthetic_capture(1000., 300),
+                    Mode::Ask { web_search: false },
+                    cfg,
+                    None,
+                    transport,
+                    Arc::new(LiveSpectrum::new()),
+                    Arc::new(AtomicBool::new(false)),
+                    &tx,
+                    &wake,
+                );
+            });
+            let mut saw_prep = false;
+            let mut saw_confirm = false;
+            let mut saw_exec = false;
+            let mut reply_text = String::new();
+            for ev in rx {
+                match ev {
+                    VoiceEvent::PrepareDesktop(cmd, reply) => {
+                        assert_eq!(cmd, crate::desktop::Command::Quit("Discord".into()));
+                        saw_prep = true;
+                        let _ = reply.send(DesktopPrep::Confirm {
+                            summary: "Quit app completely".into(),
+                            preview: "Discord (3 processes) — unsaved work may be lost".into(),
+                        });
+                    }
+                    VoiceEvent::ConfirmWrite { summary, reply, .. } => {
+                        assert_eq!(summary, "Quit app completely");
+                        saw_confirm = true;
+                        let _ = reply.send(approve);
+                    }
+                    VoiceEvent::Desktop(cmd, reply) => {
+                        assert_eq!(cmd, crate::desktop::Command::Quit("Discord".into()));
+                        saw_exec = true;
+                        let _ = reply.send("Quit Discord.".into());
+                    }
+                    VoiceEvent::Answered { answer, .. } => reply_text = answer,
+                    VoiceEvent::Done => break,
+                    _ => {}
+                }
+            }
+            worker.join().unwrap();
+            assert!(saw_prep && saw_confirm);
+            assert_eq!(saw_exec, approve);
+            assert_eq!(
+                reply_text,
+                if approve {
+                    "Quit Discord."
+                } else {
+                    "Cancelled."
+                }
+            );
+            assert!(
+                !log.lock().unwrap().contains(&"ask_start"),
+                "desktop quit must never fall back to the chat model"
+            );
+        }
+
+        // 2. Immediate resolution (e.g. not running / protected) skips ConfirmWrite and Desktop.
+        {
+            let transport = Arc::new(ScriptedTransport {
+                transcript: "Quit Discord".into(),
+                answer: "unused".into(),
+                log: Arc::new(Mutex::new(Vec::new())),
+            });
+            let mut cfg = PipelineConfig {
+                speak_replies: false,
+                ..Default::default()
+            };
+            cfg.known_apps.insert("discord".into());
+            let (tx, rx) = mpsc::channel();
+            let wake: WakeFn = Arc::new(|| {});
+            let worker = std::thread::spawn(move || {
+                run_pipeline(
+                    synthetic_capture(1000., 300),
+                    Mode::Ask { web_search: false },
+                    cfg,
+                    None,
+                    transport,
+                    Arc::new(LiveSpectrum::new()),
+                    Arc::new(AtomicBool::new(false)),
+                    &tx,
+                    &wake,
+                );
+            });
+            let mut saw_confirm = false;
+            let mut saw_exec = false;
+            let mut reply_text = String::new();
+            for ev in rx {
+                match ev {
+                    VoiceEvent::PrepareDesktop(_, reply) => {
+                        let _ = reply.send(DesktopPrep::Immediate("Discord isn’t running.".into()));
+                    }
+                    VoiceEvent::ConfirmWrite { .. } => saw_confirm = true,
+                    VoiceEvent::Desktop(_, _) => saw_exec = true,
+                    VoiceEvent::Answered { answer, .. } => reply_text = answer,
+                    VoiceEvent::Done => break,
+                    _ => {}
+                }
+            }
+            worker.join().unwrap();
+            assert!(!saw_confirm && !saw_exec);
+            assert_eq!(reply_text, "Discord isn’t running.");
+        }
+
+        // 3. Explicit PC quit for an unknown app answers locally without calling LLM.
+        {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let transport = Arc::new(ScriptedTransport {
+                transcript: "Quit FooBar entirely on my PC".into(),
+                answer: "LLM reply".into(),
+                log: log.clone(),
+            });
+            let cfg = PipelineConfig {
+                speak_replies: false,
+                ..Default::default()
+            };
+            let (tx, rx) = mpsc::channel();
+            let wake: WakeFn = Arc::new(|| {});
+            run_pipeline(
+                synthetic_capture(1000., 300),
+                Mode::Ask { web_search: false },
+                cfg,
+                None,
+                transport,
+                Arc::new(LiveSpectrum::new()),
+                Arc::new(AtomicBool::new(false)),
+                &tx,
+                &wake,
+            );
+            let events: Vec<_> = rx.try_iter().collect();
+            assert!(events.iter().any(|e| matches!(
+                e,
+                VoiceEvent::Answered { answer, .. } if answer.contains("FooBar")
+            )));
+            assert!(!log.lock().unwrap().contains(&"ask_start"));
+        }
+
+        // 4. Non-app phrase ("Quit smoking") still goes to Ask LLM normally.
+        {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let transport = Arc::new(ScriptedTransport {
+                transcript: "Quit smoking".into(),
+                answer: "Here are some tips.".into(),
+                log: log.clone(),
+            });
+            let cfg = PipelineConfig {
+                speak_replies: false,
+                ..Default::default()
+            };
+            let (tx, rx) = mpsc::channel();
+            let wake: WakeFn = Arc::new(|| {});
+            run_pipeline(
+                synthetic_capture(1000., 300),
+                Mode::Ask { web_search: false },
+                cfg,
+                None,
+                transport,
+                Arc::new(LiveSpectrum::new()),
+                Arc::new(AtomicBool::new(false)),
+                &tx,
+                &wake,
+            );
+            let events: Vec<_> = rx.try_iter().collect();
+            assert!(events.iter().any(|e| matches!(
+                e,
+                VoiceEvent::Answered { answer, .. } if answer == "Here are some tips."
+            )));
+            assert!(log.lock().unwrap().contains(&"ask_start"));
+        }
+
+        // 5. Explicit Web Ask in Local mode neither triggers desktop commands nor web search.
+        {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let transport = Arc::new(ScriptedTransport {
+                transcript: "Open Notes".into(),
+                answer: "Local answer".into(),
+                log: log.clone(),
+            });
+            let cfg = PipelineConfig {
+                speak_replies: false,
+                preferences: Preferences {
+                    voice_mode: VoiceMode::Local,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let (tx, rx) = mpsc::channel();
+            let wake: WakeFn = Arc::new(|| {});
+            run_pipeline(
+                synthetic_capture(1000., 300),
+                Mode::Ask { web_search: true },
+                cfg,
+                None,
+                transport,
+                Arc::new(LiveSpectrum::new()),
+                Arc::new(AtomicBool::new(false)),
+                &tx,
+                &wake,
+            );
+            let events: Vec<_> = rx.try_iter().collect();
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                VoiceEvent::Desktop(_, _) | VoiceEvent::Phase(Phase::Searching)
+            )));
+            assert!(log.lock().unwrap().contains(&"ask_start"));
+        }
     }
 }

@@ -64,6 +64,7 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         "open notch settings" => return Some(Show(2)),
         "open search settings" => return Some(Show(3)),
         "open voice settings" | "open dictation settings" => return Some(Show(4)),
+        "open agents settings" | "open agent settings" => return Some(Show(7)),
         "open keyboard shortcuts" => return Some(Show(3)),
         "make dock bigger" | "make dock larger" => {
             return Some(apply(
@@ -151,6 +152,14 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         ("notch weather icon", "notch_sky"),
         ("notch temperature", "notch_temp"),
         ("notch countdown", "notch_timer"),
+        ("side notch", "side_notch"),
+        ("side notch timers", "side_notch_timers"),
+        ("agent monitoring", "monitor_agents"),
+        ("monitor agents", "monitor_agents"),
+        ("dock agent badges", "dock_agent_badges"),
+        ("agent activity", "agent_activity"),
+        ("agent chime", "agent_attention_chime"),
+        ("attention chime", "agent_attention_chime"),
         ("dock weather", "show_weather"),
         ("dock details", "dock_details"),
         ("capture sounds", "cue_capture"),
@@ -265,6 +274,11 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
             "side_notch_scale",
             "Small|Compact|Balanced|Expansive|Large|Wide",
         ),
+        "side notch edge" | "side notch side" => ("side_notch_edge", "Left|Right"),
+        "side notch visibility" => ("side_notch_show", "Always|Active"),
+        "agent side ears" | "agent ears" => ("agent_ear_priority", "AttentionFirst|AlwaysShow|Off"),
+        "agent attention style" | "attention style" => ("agent_attention_style", "SoftTint|Quiet"),
+        "agent rows" | "sessions per page" => ("agent_rows", "Comfortable|Compact"),
         "hover open delay" | "hover delay" => (
             "hover_open_delay",
             "Instant|Quick|Natural|Deliberate|Patient",
@@ -295,7 +309,7 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         "dock widgets" | "dock widget style" => {
             ("dock_widget_style", "Integrated|Separate|Compact|Dial")
         }
-        "sound palette" | "sound style" => ("cue_palette", "Soft|Glass|Wood|Pulse"),
+        "sound palette" | "sound style" => ("cue_palette", "Soft|Glass|Wood|Pulse|Studio"),
         "dictation gesture" | "hands free gesture" => {
             ("dictation_gesture", "DoubleTap|SingleTap|Hold")
         }
@@ -331,6 +345,21 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         }
         if key == "icon_style" && normalized == "glass" {
             normalized = "squircleglass".into()
+        }
+        if key == "side_notch_show"
+            && matches!(
+                normalized.as_str(),
+                "whilesomethingruns" | "whenactive" | "activity"
+            )
+        {
+            normalized = "active".into()
+        }
+        if key == "agent_rows" {
+            normalized = match normalized.as_str() {
+                "three" => "comfortable".into(),
+                "five" => "compact".into(),
+                _ => normalized,
+            }
         }
         let Some(choice) = options
             .split('|')
@@ -430,6 +459,13 @@ fn only_known_settings_are_writable() {
         "set status indicators to still",
         "set indicator color to pearl",
         "turn the live transcript off",
+        "turn on side notch",
+        "set side notch edge to right",
+        "set side notch visibility to active",
+        "set agent side ears to always show",
+        "set agent attention style to quiet",
+        "set sessions per page to five",
+        "set sound palette to studio",
         "set notch weather to symbol",
         "set notch weather to temperature",
     ] {
