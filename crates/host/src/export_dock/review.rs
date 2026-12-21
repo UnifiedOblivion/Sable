@@ -126,12 +126,7 @@ fn seen(image: &Image, b: glass::Backdrop) -> Image {
         })
         .collect();
     // The compositor's own blur is broad. The frost adds to it.
-    blur(
-        &mut p,
-        w,
-        h,
-        ((7. + b.blur * 0.5) * SCALE) as usize / K + 1,
-    );
+    blur(&mut p, w, h, ((7. + b.blur * 0.5) * SCALE) as usize / K + 1);
     let pixels = p
         .iter()
         .flat_map(|&[r, g, bl]| {
@@ -166,17 +161,21 @@ impl Stage {
         if !p.glass {
             return;
         }
-        let image = seen(
-            &self.desk,
-            glass::Backdrop {
-                saturation: look.saturation(),
-                blur: look.extra_blur(),
-                tone: p.tone,
-            },
-        );
+        let face = glass::Backdrop {
+            saturation: look.saturation(),
+            blur: look.extra_blur(),
+            tone: p.tone,
+            lens: p.lens(),
+        };
         c.local(at.0, at.1, 1., || {
-            if let Some(s) = c.shape_of(o, true) {
-                c.image_in(&s, &image, -at.0, -at.1, self.w, self.h)
+            let paint = |shape: Option<render::Shape>, b| {
+                if let Some(s) = shape {
+                    c.image_in(&s, &seen(&self.desk, b), -at.0, -at.1, self.w, self.h)
+                }
+            };
+            paint(c.shape_of(o, true), face);
+            if let Some(wall) = face.wall() {
+                paint(c.wall_of(o, face.lens), wall)
             }
         })
     }
@@ -240,7 +239,9 @@ fn sample(r: &Renderer, prefs: &Preferences) -> Dock {
         name: name.into(),
         icon: Some(Arc::new(
             r.snapshot(64., 64., 2., |c| {
-                let ink = [0x5865f2, 0x24252b, 0xe8d9c9, 0x1b1b1f, 0xf6f4f7, 0xfafafa, 0x24292f][i];
+                let ink = [
+                    0x5865f2, 0x24252b, 0xe8d9c9, 0x1b1b1f, 0xf6f4f7, 0xfafafa, 0x24292f,
+                ][i];
                 c.fill(2., 2., 60., 60., 15., ink, 1.);
                 c.brand(brand, 12., 12., 40.)
             })

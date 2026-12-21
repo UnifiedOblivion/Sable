@@ -1,6 +1,7 @@
 #![allow(clippy::too_many_arguments)]
 mod bitmap;
 mod effects;
+mod shadow;
 mod signals;
 pub use signals::{Signal, SignalStyle};
 pub mod icons;
@@ -12,7 +13,7 @@ pub use platform_win::icons::Image;
 pub use platform_win::storage::{ItemKind, SpacerStyle, MAX_PINS};
 mod gpu;
 pub use bitmap::*;
-pub use effects::{mix, ClipScope};
+pub use effects::{mix, wall_depth, ClipScope};
 pub use gpu::*;
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 use windows::{
@@ -1125,6 +1126,8 @@ pub struct Resources {
     labels: HashMap<u64, CachedLabel>,
     optics_ready: Option<[u32; 5]>,
     grain: Option<ID2D1BitmapBrush>,
+    /// Blurred shadows, oldest first. See `shadow`.
+    shadows: Vec<shadow::Tile>,
 }
 impl Resources {
     pub(crate) fn trim(&mut self) {
@@ -1325,7 +1328,11 @@ impl Canvas<'_> {
     pub fn shape_of(&self, o: &Outline, closed: bool) -> Option<Shape> {
         self.r.geometry(o, closed).map(Shape)
     }
-    pub fn cached(&self, id: u32, build: impl FnOnce() -> Option<Shape>) -> Option<Shape> {
+    /// The wall of a glass sheet as a shape. See `Renderer::wall`.
+    pub fn wall_of(&self, o: &Outline, lens: f32) -> Option<Shape> {
+        self.r.wall(o, lens).map(Shape)
+    }
+    pub fn cached(&self, id: u32,build: impl FnOnce() -> Option<Shape>) -> Option<Shape> {
         if let Some(g) = self.r.shapes.borrow().get(&id) {
             return Some(Shape(g.clone()));
         }

@@ -1,9 +1,10 @@
 //! The live blur behind a glass surface. Each surface that wears a glass
 //! material gets one click-through window directly under it. The window
-//! holds a single compositor visual painted with the host backdrop, which is
-//! the desktop behind the window as the compositor sees it, and clipped to
-//! the surface's exact outline. Windows does the sampling and the blur in
-//! the compositor: this process captures nothing and draws no frames.
+//! holds a compositor visual painted with the host backdrop, which is the
+//! desktop behind the window as the compositor sees it, and clipped to the
+//! surface's exact outline. A sheet with a lens has a second, clipped to
+//! the wall just inside that outline. Windows does the sampling and the blur
+//! in the compositor: this process captures nothing and draws no frames.
 //!
 //! Nothing here exists until a glass material is chosen, and all of it is
 //! released when the last one is given up.
@@ -62,6 +63,7 @@ enum Setting {
     Float(f32),
     Enum(u32),
     Bool(bool),
+    #[cfg(test)]
     Matrix([f32; 6]),
 }
 /// What a plate does to the desktop behind it: its saturation, the blur
@@ -72,6 +74,8 @@ pub struct Backdrop {
     pub saturation: f32,
     pub blur: f32,
     pub tone: [f32; 3],
+    /// How deep the sheet's edge is, nought to one. Nought has no wall.
+    pub lens: f32,
 }
 impl Default for Backdrop {
     /// The desktop as the compositor gives it.
@@ -80,10 +84,30 @@ impl Default for Backdrop {
             saturation: 1.,
             blur: 0.,
             tone: [1., 1., 0.],
+            lens: 0.,
         }
     }
 }
 impl Backdrop {
+    /// What the wall of the sheet does to the same desktop. Glass seen edge
+    /// on gathers colour: the wall is richer than the face and brighter,
+    /// and has no frost. Windows will not move or bend a backdrop, so the
+    /// wall shows the right colours in their own places. No text sits on it.
+    pub fn wall(self) -> Option<Self> {
+        (self.lens > 0.).then(|| {
+            let [amplitude, exponent, offset] = self.tone;
+            Self {
+                saturation: (self.saturation * (1. + 0.6 * self.lens)).min(2.),
+                blur: 0.,
+                tone: [
+                    (amplitude * (1. + 0.45 * self.lens)).min(1. - offset),
+                    exponent * (1. - 0.14 * self.lens),
+                    offset,
+                ],
+                lens: 0.,
+            }
+        })
+    }
     fn plain(self) -> bool {
         let near = |a: f32, b: f32| (a - b).abs() < 0.005;
         near(self.saturation, 1.)
@@ -164,6 +188,7 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
             Setting::Float(v) => PropertyValue::CreateSingle(v),
             Setting::Enum(v) => PropertyValue::CreateUInt32(v),
             Setting::Bool(v) => PropertyValue::CreateBoolean(v),
+            #[cfg(test)]
             Setting::Matrix(v) => PropertyValue::CreateSingleArray(&v),
         }?
         .cast()
@@ -243,22 +268,134 @@ fn vivid(compositor: &Compositor, toned: bool) -> Result<CompositionEffectFactor
     compositor.CreateEffectFactoryWithProperties(&last, &animated)
 }
 
-struct Plate {
-    // Declared in the order they must go: visuals, then target, then window.
+/// One visual painted with the backdrop and clipped to an outline.
+struct Pane {
     geometry: CompositionPathGeometry,
     clip: CompositionGeometricClip,
-    /// The plate's own tuned backdrop. Absent while it shows the plain one.
+    /// The pane's own tuned backdrop. Absent while it shows the plain one.
     effect: Option<CompositionEffectBrush>,
     /// What `effect` was last given.
     tuned: Backdrop,
     visual: SpriteVisual,
+}
+impl Pane {
+    fn new(compositor: &Compositor, brush: &CompositionBackdropBrush) -> Result<Self> {
+        let visual = compositor.CreateSpriteVisual()?;
+        visual.SetBrush(brush)?;
+        let geometry = compositor.CreatePathGeometry()?;
+        let clip = compositor.CreateGeometricClipWithGeometry(&geometry)?;
+        visual.SetClip(&clip)?;
+        Ok(Self {
+            geometry,
+            clip,
+            effect: None,
+            tuned: Backdrop::default(),
+            visual,
+        })
+    }
+    fn cut(&self, geometry: ID2D1Geometry) -> Result<()> {
+        let source: IGeometrySource2D = Source(geometry).into();
+        self.geometry.SetPath(&CompositionPath::Create(&source)?)
+    }
+    /// Give the pane its saturation, added blur and tone. A pane asking for
+    /// the backdrop as it is goes back to the shared plain brush.
+    fn tune(
+        &mut self,
+        vivid: &Option<(CompositionEffectFactory, bool)>,
+        plain: &CompositionBackdropBrush,
+        backdrop: Backdrop,
+    ) -> Result<()> {
+        let toned = matches!(vivid, Some((_, true)));
+        let wanted = Backdrop {
+            saturation: backdrop.saturation.clamp(0., 2.),
+            blur: backdrop.blur.clamp(0., 40.),
+            tone: if toned {
+                [
+                    backdrop.tone[0].clamp(0., 1.),
+                    backdrop.tone[1].clamp(0.2, 1.),
+                    backdrop.tone[2].clamp(0., 1.),
+                ]
+            } else {
+                Backdrop::default().tone
+            },
+            lens: 0.,
+        };
+        if self.tuned == wanted {
+            return Ok(());
+        }
+        match vivid {
+            Some((factory, _)) if !wanted.plain() => {
+                if self.effect.is_none() {
+                    let brush = factory.CreateBrush()?;
+                    brush.SetSourceParameter(h!("backdrop"), plain)?;
+                    self.visual.SetBrush(&brush)?;
+                    self.effect = Some(brush)
+                }
+                let properties = self.effect.as_ref().unwrap().Properties()?;
+                properties.InsertScalar(h!("Saturation.Saturation"), wanted.saturation)?;
+                properties.InsertScalar(h!("Blur.BlurAmount"), wanted.blur)?;
+                if toned {
+                    for channel in TONE {
+                        for (name, value) in channel.into_iter().zip(wanted.tone) {
+                            properties.InsertScalar(name, value)?
+                        }
+                    }
+                }
+            }
+            _ => {
+                if self.effect.take().is_some() {
+                    self.visual.SetBrush(plain)?
+                }
+            }
+        }
+        self.tuned = wanted;
+        Ok(())
+    }
+}
+
+struct Plate {
+    // Declared in the order they must go: visuals, then target, then window.
+    /// The edge of a thick sheet, over the face and inside its outline.
+    /// Absent without a lens, and where Windows refuses it.
+    wall: Option<Pane>,
+    face: Pane,
     _target: DesktopWindowTarget,
     win: Window,
-    outline: Option<Outline>,
+    /// The outline both panes were last cut to, and the lens the wall was.
+    outline: Option<(Outline, f32)>,
     bounds: RECT,
     scale: f32,
     opacity: f32,
     shown: bool,
+}
+impl Plate {
+    /// Add, tune or take away the wall. Its shape is cut with the face's.
+    fn line(
+        &mut self,
+        compositor: &Compositor,
+        vivid: &Option<(CompositionEffectFactory, bool)>,
+        plain: &CompositionBackdropBrush,
+        backdrop: Option<Backdrop>,
+    ) -> Result<()> {
+        let children = self.face.visual.Children()?;
+        let Some(backdrop) = backdrop else {
+            if let Some(wall) = self.wall.take() {
+                children.Remove(&wall.visual)?
+            }
+            return Ok(());
+        };
+        if self.wall.is_none() {
+            let wall = Pane::new(compositor, plain)?;
+            wall.visual
+                .SetRelativeSizeAdjustment(Vector2 { X: 1., Y: 1. })?;
+            children.InsertAtTop(&wall.visual)?;
+            self.wall = Some(wall);
+            // Cut and scaled with the next outline, which is this one.
+            self.outline = None;
+            self.scale = 0.
+        }
+        self.wall.as_mut().unwrap().tune(vivid, plain, backdrop)
+    }
 }
 pub struct Glass {
     /// One plate for each glass surface, by the surface's window. Every
@@ -270,6 +407,8 @@ pub struct Glass {
     /// tone. Absent where the compositor refuses the effects: every plate
     /// then shows the plain backdrop.
     vivid: Option<(CompositionEffectFactory, bool)>,
+    /// Whether Windows has taken every wall it was given.
+    walls: bool,
     compositor: Compositor,
     _queue: DispatcherQueueController,
 }
@@ -327,6 +466,7 @@ impl Glass {
                 .map(|factory| (factory, true))
                 .or_else(|_| vivid(&compositor, false).map(|factory| (factory, false)))
                 .ok(),
+            walls: true,
             compositor,
             _queue: queue,
         })
@@ -372,18 +512,11 @@ impl Glass {
                 .compositor
                 .cast::<ICompositorDesktopInterop>()?
                 .CreateDesktopWindowTarget(win.0, false)?;
-            let visual = self.compositor.CreateSpriteVisual()?;
-            visual.SetBrush(&self.brush)?;
-            let geometry = self.compositor.CreatePathGeometry()?;
-            let clip = self.compositor.CreateGeometricClipWithGeometry(&geometry)?;
-            visual.SetClip(&clip)?;
-            target.SetRoot(&visual)?;
+            let face = Pane::new(&self.compositor, &self.brush)?;
+            target.SetRoot(&face.visual)?;
             Ok(Plate {
-                geometry,
-                clip,
-                effect: None,
-                tuned: Backdrop::default(),
-                visual,
+                wall: None,
+                face,
                 _target: target,
                 win,
                 outline: None,
@@ -401,55 +534,6 @@ impl Glass {
     /// Take the glass from behind a surface, if it has any.
     pub fn remove(&mut self, chrome: HWND) {
         self.plates.retain(|(win, _)| *win != chrome.0 as isize)
-    }
-    /// Give a plate its saturation, added blur and tone. A plate asking for
-    /// the backdrop as it is goes back to the shared plain brush.
-    fn tune(&mut self, at: usize, backdrop: Backdrop) -> Result<()> {
-        let p = &mut self.plates[at].1;
-        let toned = matches!(self.vivid, Some((_, true)));
-        let wanted = Backdrop {
-            saturation: backdrop.saturation.clamp(0., 2.),
-            blur: backdrop.blur.clamp(0., 40.),
-            tone: if toned {
-                [
-                    backdrop.tone[0].clamp(0., 1.),
-                    backdrop.tone[1].clamp(0.2, 1.),
-                    backdrop.tone[2].clamp(0., 1.),
-                ]
-            } else {
-                Backdrop::default().tone
-            },
-        };
-        if p.tuned == wanted {
-            return Ok(());
-        }
-        match &self.vivid {
-            Some((factory, _)) if !wanted.plain() => {
-                if p.effect.is_none() {
-                    let brush = factory.CreateBrush()?;
-                    brush.SetSourceParameter(h!("backdrop"), &self.brush)?;
-                    p.visual.SetBrush(&brush)?;
-                    p.effect = Some(brush)
-                }
-                let properties = p.effect.as_ref().unwrap().Properties()?;
-                properties.InsertScalar(h!("Saturation.Saturation"), wanted.saturation)?;
-                properties.InsertScalar(h!("Blur.BlurAmount"), wanted.blur)?;
-                if toned {
-                    for channel in TONE {
-                        for (name, value) in channel.into_iter().zip(wanted.tone) {
-                            properties.InsertScalar(name, value)?
-                        }
-                    }
-                }
-            }
-            _ => {
-                if p.effect.take().is_some() {
-                    p.visual.SetBrush(&self.brush)?
-                }
-            }
-        }
-        p.tuned = wanted;
-        Ok(())
     }
     /// Put glass behind a surface, shaped to `outline` in the surface's own
     /// units, or take it away with `None`. `chrome` is the surface's window,
@@ -476,38 +560,67 @@ impl Glass {
                 self.plates.len() - 1
             }
         };
-        if self.tune(at, backdrop).is_err() {
+        let tuned = self.plates[at]
+            .1
+            .face
+            .tune(&self.vivid, &self.brush, backdrop);
+        if tuned.is_err() {
             // The effects were lost, not the glass: keep the plates and
             // show the plain backdrop on all of them from here on.
             self.vivid = None;
             for (_, plate) in &mut self.plates {
-                plate.effect = None;
-                plate.tuned = Backdrop::default();
-                plate.visual.SetBrush(&self.brush)?
+                plate.face.effect = None;
+                plate.face.tuned = Backdrop::default();
+                plate.face.visual.SetBrush(&self.brush)?
             }
         }
         let p = &mut self.plates[at].1;
+        // Without the effects a wall would show the same backdrop as the
+        // face. One that Windows refuses leaves the face as it always was.
+        let wall = backdrop
+            .wall()
+            .filter(|_| self.vivid.is_some() && self.walls);
+        if p.line(&self.compositor, &self.vivid, &self.brush, wall)
+            .is_err()
+        {
+            self.walls = false;
+            let _ = p.line(&self.compositor, &self.vivid, &self.brush, None);
+        }
         unsafe {
-            if p.outline.as_ref() != Some(outline) {
+            if p.outline
+                .as_ref()
+                .is_none_or(|(o, lens)| o != outline || *lens != backdrop.lens)
+            {
                 let geometry = renderer
                     .geometry(outline, true)
                     .ok_or_else(|| windows::core::Error::from(E_FAIL))?;
-                let source: IGeometrySource2D = Source(geometry).into();
-                p.geometry.SetPath(&CompositionPath::Create(&source)?)?;
-                p.outline = Some(outline.clone())
+                p.face.cut(geometry)?;
+                if let Some(wall) = &p.wall {
+                    // A sheet too small for a wall shows none.
+                    match renderer.wall(outline, backdrop.lens) {
+                        Some(ring) => {
+                            wall.cut(ring)?;
+                            wall.visual.SetIsVisible(true)?
+                        }
+                        None => wall.visual.SetIsVisible(false)?,
+                    }
+                }
+                p.outline = Some((outline.clone(), backdrop.lens))
             }
             if p.scale != scale {
-                p.clip.SetScale(Vector2 { X: scale, Y: scale })?;
+                for pane in std::iter::once(&p.face).chain(&p.wall) {
+                    pane.clip.SetScale(Vector2 { X: scale, Y: scale })?
+                }
                 p.scale = scale
             }
             let opacity = opacity.clamp(0., 1.);
             if p.opacity != opacity {
-                p.visual.SetOpacity(opacity)?;
+                p.face.visual.SetOpacity(opacity)?;
                 p.opacity = opacity
             }
             let moved = p.bounds != bounds;
             if moved {
-                p.visual.SetSize(Vector2 {
+                p.face.visual.SetSize(Vector2 {
                     X: (bounds.right - bounds.left) as f32,
                     Y: (bounds.bottom - bounds.top) as f32,
                 })?;
@@ -534,74 +647,127 @@ impl Glass {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Why the rim is painted and not bent. Windows loads a transform, and
+    /// then refuses any backdrop as its source: "Backdrop brushes cannot be
+    /// transformed." Should this ever fail, real refraction has become
+    /// possible: a ring of the outline for each step, sampled from nearer
+    /// the middle the closer it lies to the rim.
     #[test]
-    #[ignore = "Prototype"]
-    fn proto_transform() {
+    #[ignore = "Requires the Windows compositor"]
+    fn compositor_will_not_bend_a_backdrop() {
         let _queue = queue().unwrap();
         let compositor = Compositor::new().unwrap();
-        for animated in [None, Some("Rim.TransformMatrix")] {
-            for blurred in [false, true] {
-                let backdrop: IGraphicsEffectSource =
-                    CompositionEffectSourceParameter::Create(h!("backdrop"))
-                        .unwrap()
-                        .cast()
-                        .unwrap();
-                let rim = Effect {
-                    id: CLSID_D2D12DAffineTransform,
-                    name: "Rim",
-                    settings: &[
-                        ("InterpolationMode", Setting::Enum(1)),
-                        ("BorderMode", Setting::Enum(1)),
-                        (
-                            "TransformMatrix",
-                            Setting::Matrix([1.2, 0., 0., 1.4, -10., -12.]),
-                        ),
-                        ("Sharpness", Setting::Float(0.)),
-                    ],
-                    source: backdrop,
-                };
-                let last: IGraphicsEffect = if blurred {
-                    Effect {
-                        id: GAUSSIAN_BLUR,
-                        name: "Blur",
-                        settings: &[
-                            ("BlurAmount", Setting::Float(3.)),
-                            ("Optimization", Setting::Enum(1)),
-                            ("BorderMode", Setting::Enum(1)),
-                        ],
-                        source: IGraphicsEffectSource::from(rim),
-                    }
-                    .into()
-                } else {
-                    rim.into()
-                };
-                let names: Vec<HSTRING> = animated.iter().map(|n| HSTRING::from(*n)).collect();
-                let names = windows_collections::IIterable::<HSTRING>::from(names);
-                match compositor.CreateEffectFactoryWithProperties(&last, &names) {
-                    Err(e) => println!("animated {animated:?} blurred {blurred}: factory {e:?}"),
-                    Ok(f) => {
-                        println!(
-                            "animated {animated:?} blurred {blurred}: load {:?} ext {:?}",
-                            f.LoadStatus(),
-                            f.ExtendedError()
-                        );
-                        let brush = f.CreateBrush().unwrap();
-                        let host = compositor.CreateHostBackdropBrush().unwrap();
-                        println!("source {:?}", brush.SetSourceParameter(h!("backdrop"), &host));
-                        if animated.is_some() {
-                            println!(
-                                "insert {:?}",
-                                brush.Properties().unwrap().InsertMatrix3x2(
-                                    h!("Rim.TransformMatrix"),
-                                    windows_numerics::Matrix3x2::identity()
-                                )
-                            );
-                        }
-                        let visual = compositor.CreateSpriteVisual().unwrap();
-                        println!("visual {:?}", visual.SetBrush(&brush));
-                    }
-                }
+        let backdrop: IGraphicsEffectSource =
+            CompositionEffectSourceParameter::Create(h!("backdrop"))
+                .unwrap()
+                .cast()
+                .unwrap();
+        let bent: IGraphicsEffect = Effect {
+            id: CLSID_D2D12DAffineTransform,
+            name: "Rim",
+            settings: &[
+                ("InterpolationMode", Setting::Enum(1)),
+                ("BorderMode", Setting::Enum(1)),
+                (
+                    "TransformMatrix",
+                    Setting::Matrix([1.2, 0., 0., 1.4, -10., -12.]),
+                ),
+                ("Sharpness", Setting::Float(0.)),
+            ],
+            source: backdrop,
+        }
+        .into();
+        let factory = compositor.CreateEffectFactory(&bent).unwrap();
+        assert_eq!(factory.ExtendedError().unwrap().0, 0);
+        let brush = factory.CreateBrush().unwrap();
+        for source in [
+            compositor.CreateHostBackdropBrush().unwrap(),
+            compositor.CreateBackdropBrush().unwrap(),
+        ] {
+            let refused = brush.SetSourceParameter(h!("backdrop"), &source);
+            assert_eq!(refused.unwrap_err().code(), E_INVALIDARG)
+        }
+    }
+    /// A window that is never shown. The plate of one stays hidden too.
+    fn unseen() -> Window {
+        unsafe {
+            Window(
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    w!("STATIC"),
+                    w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            )
+        }
+    }
+    /// A lens adds one visual over the face, no lens takes it away, and a
+    /// Dock that changes width every frame can afford to cut both.
+    #[test]
+    #[ignore = "Requires the Windows compositor"]
+    fn a_lens_adds_a_wall_and_nothing_else() {
+        let (renderer, _) = headless(8, 8).unwrap();
+        let mut glass = Glass::new().unwrap();
+        let chrome = unseen();
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 1180,
+            bottom: 240,
+        };
+        let mut put = |lens: f32, step: usize| {
+            let outline = Outline::Round {
+                x: 100. - step as f32 * 0.25,
+                y: 150.,
+                w: 900. + step as f32 * 0.5,
+                h: 66.,
+                r: 16.,
+            };
+            let backdrop = Backdrop {
+                saturation: 1.3,
+                blur: 6.,
+                tone: [0.6, 0.9, 0.],
+                lens,
+            };
+            glass
+                .set(
+                    &renderer,
+                    (chrome.0, bounds, 1.),
+                    Some(&outline),
+                    1.,
+                    backdrop,
+                )
+                .unwrap();
+            assert!(glass.walls && glass.count() == 1);
+            let plate = &glass.plates[0].1;
+            let visuals = plate.face.visual.Children().unwrap().Count().unwrap();
+            assert_eq!(
+                (visuals, plate.wall.is_some()),
+                (i32::from(lens > 0.), lens > 0.)
+            );
+            assert!(!plate.shown)
+        };
+        for lens in [0., 0.6, 1., 0.] {
+            put(lens, 0)
+        }
+        for lens in [0., 0.6] {
+            let start = std::time::Instant::now();
+            for step in 1..=400 {
+                put(lens, step)
             }
+            println!(
+                "lens {lens}: {:.1} us to cut a plate",
+                start.elapsed().as_secs_f64() * 1e6 / 400.
+            )
         }
     }
     /// Windows accepts the effect graph, makes a brush from it over the
