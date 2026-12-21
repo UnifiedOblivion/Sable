@@ -288,7 +288,10 @@ fn dock_review() {
             stage.save(&format!("dock-{name}-{tag}.png"), |c| {
                 for (i, (_, material)) in [1, 3, 4, 5].map(|i| MATERIALS[i]).into_iter().enumerate()
                 {
-                    let prefs = prefs(style);
+                    let prefs = Preferences {
+                        material,
+                        ..prefs(style)
+                    };
                     let look = look(material);
                     let mut d = sample(&stage.r, &prefs);
                     if hovering {
@@ -307,6 +310,72 @@ fn dock_review() {
             })
         }
     }
+}
+/// Ten moments of one icon: held down, let go, up, down and still again.
+#[test]
+#[ignore = "Writes review stills"]
+fn hop_review() {
+    const CELL: f32 = 96.;
+    let stage = Stage::new(CELL * 10., 170. * 3., Desk::Vivid);
+    let looks = [
+        (InterfaceStyle::Sable, Material::LiquidGlass),
+        (InterfaceStyle::Dither, Material::PureObsidian),
+        (InterfaceStyle::Sable, Material::LightLiquidGlass),
+    ];
+    stage.save("motion-hop.png", |c| {
+        for (row, (style, material)) in looks.into_iter().enumerate() {
+            let prefs = Preferences {
+                material,
+                ..prefs(style)
+            };
+            let (look, foot) = (look(material), 170. * (row + 1) as f32 - 10.);
+            let p = palette(look, &prefs);
+            let mut d = sample(&stage.r, &prefs);
+            d.apps[1].windows = 0;
+            let x = d.center(1);
+            d.start(x, 150.);
+            for frame in 0..10 {
+                d.update(1. / 60., false);
+                if frame == 1 {
+                    d.finish(x, 150.);
+                }
+                for _ in 0..4 {
+                    d.update(1. / 120., false);
+                }
+                let left = CELL * frame as f32;
+                c.clip(left, foot - 160., CELL - 4., 170., || {
+                    let at = (left + CELL / 2. - x, foot - dock::FLOOR);
+                    stage.plate(c, at, &d.outline(), look, p);
+                    stage.window(c, |c| c.local(at.0, at.1, 1., || d.draw(c, p, "9:41 AM")))
+                })
+            }
+        }
+    })
+}
+/// The light on a glass rim, as the pointer crosses the panel and leaves.
+#[test]
+#[ignore = "Writes review stills"]
+fn light_review() {
+    let stage = Stage::new(860., 130. * 5., Desk::Vivid);
+    stage.save("motion-light.png", |c| {
+        let look = look(Material::LiquidGlass);
+        let prefs = Preferences {
+            material: look.material,
+            ..prefs(InterfaceStyle::Sable)
+        };
+        let p = palette(look, &prefs);
+        let mut d = sample(&stage.r, &prefs);
+        for (row, share) in [None, Some(0.1), Some(0.5), Some(0.9), None]
+            .into_iter()
+            .enumerate()
+        {
+            d.hover = share.map(|s| dock::WIDTH * 0.5 + (s - 0.5) * 480.);
+            for _ in 0..if row == 4 { 12 } else { 90 } {
+                d.update(1. / 120., false);
+            }
+            stand(&stage, c, &d, 130. * (row + 1) as f32 - 10., look, p)
+        }
+    })
 }
 #[test]
 #[ignore = "Writes review stills"]

@@ -23,6 +23,10 @@ const GAP: f32 = 6.;
 const SIDE: f32 = 6.;
 const TITLE: f32 = 24.;
 const TOP: f32 = 5.;
+/// The middle of the title row: halfway from the tile's edge to the picture.
+const HEAD: f32 = (TOP + TITLE) / 2.;
+/// The plate under a chosen tile: its share of ink, then of the accent.
+const PLATE: (f32, f32) = (0.055, 0.1);
 const RADIUS: f32 = 14.;
 /// Muted rose of the close button.
 const ROSE: u32 = 0xe87c86;
@@ -383,13 +387,33 @@ impl Card {
         (tile, picture)
     }
     fn close(&self, i: usize) -> Rect {
+        // Its right edge is the picture's, and it is centred on the title.
         let tile = self.tile(i).0;
         Rect {
             x: tile.x + tile.w - SIDE - 20.,
-            y: tile.y + TOP + 2.,
+            y: tile.y + HEAD - 10.,
             w: 20.,
             h: 20.,
         }
+    }
+    fn chosen(&self, i: usize) -> bool {
+        matches!(self.hover, Some(Spot::Tile(k) | Spot::Close(k)) if k == i)
+    }
+    /// The card's panel at a height, as one flat colour, with the plate of a
+    /// chosen tile on it. Both layers use it: the upper one cuts a picture's
+    /// square corners back with the colour the lower one has there.
+    fn ground(&self, skin: Palette, y: f32, chosen: bool) -> u32 {
+        let panel = mix(skin.raised, skin.base, y / self.layout.h);
+        if !chosen {
+            return panel;
+        }
+        let (wash, tint) = PLATE;
+        let tint = if skin.focus { 0. } else { tint };
+        mix(
+            mix(panel, skin.widget_accent, tint),
+            flip_if(skin.light, WHITE),
+            wash,
+        )
     }
     /// What is at a point of the card, in the card's own units.
     pub fn hit(&self, x: f32, y: f32) -> Option<Spot> {
@@ -416,10 +440,12 @@ impl Card {
                 || {
                     for i in 0..self.tiles.len() {
                         let (tile, picture) = self.tile(i);
-                        let hot =
-                            matches!(self.hover, Some(Spot::Tile(k) | Spot::Close(k)) if k == i);
-                        if hot {
-                            c.fill(tile.x, tile.y, tile.w, tile.h, 10., WHITE, 0.065)
+                        if self.chosen(i) {
+                            let (x, y, w, h) = (tile.x, tile.y, tile.w, tile.h);
+                            if !skin.focus {
+                                c.fill(x, y, w, h, 10., skin.widget_accent, PLATE.1)
+                            }
+                            c.fill(x, y, w, h, 10., WHITE, PLATE.0)
                         }
                         // A well under the picture: the bars of a letterboxed
                         // window, and the whole tile of one with no surface.
@@ -467,13 +493,36 @@ impl Card {
             )
         })
     }
+    /// The edges of the chosen tile. Its plate has the rim its card has, and
+    /// the picture is framed in the accent: that is the window a click opens.
+    fn choose(c: &Canvas, skin: Palette, tile: Rect, picture: Rect) {
+        let (x, y, w, h) = (tile.x, tile.y, tile.w, tile.h);
+        if skin.contrast {
+            return c.ring(x + 0.5, y + 0.5, w - 1., h - 1., 9.5, WHITE, 0.65, 1.);
+        }
+        c.inked(false, || {
+            let k = if skin.light { 2.4 } else { 1. };
+            let rim = [
+                (0., 0xffffff, 0.3 * k),
+                (0.35, 0xffffff, 0.09 * k),
+                (1., 0xffffff, 0.14 * k),
+            ];
+            c.ring_linear(x, y, w, h, 10., &rim, 1., c.px)
+        });
+        let (ink, alpha) = if skin.focus {
+            (WHITE, 0.34)
+        } else if skin.light {
+            (skin.widget_accent, 0.9)
+        } else {
+            (mix(skin.widget_accent, WHITE, 0.25), 0.85)
+        };
+        let (x, y, w, h) = (picture.x, picture.y, picture.w, picture.h);
+        c.ring(x - 0.25, y - 0.25, w + 0.5, h + 0.5, 7.25, ink, alpha, 1.5)
+    }
     /// What goes over the pictures: rounded corners, rings, titles and the
     /// close button. `stand_in` paints a picture where a still has no
     /// compositor to do it.
     pub fn draw_over(&self, c: &Canvas, skin: Palette, x: f32, y: f32, stand_in: Option<StandIn>) {
-        // The card's panel behind a tile, as one flat colour, to cut the
-        // picture's square corners back to round ones.
-        let panel = mix(skin.raised, skin.base, 0.4);
         c.local(x, y, 1., || {
             c.clip(
                 PAD - 2.,
@@ -483,14 +532,10 @@ impl Card {
                 || {
                     for (i, t) in self.tiles.iter().enumerate() {
                         let (tile, picture) = self.tile(i);
-                        let on_tile =
-                            matches!(self.hover, Some(Spot::Tile(k) | Spot::Close(k)) if k == i);
+                        let on_tile = self.chosen(i);
                         if t.fallback() == Fallback::Live {
-                            let back = if on_tile {
-                                mix(panel, flip_if(skin.light, WHITE), 0.065)
-                            } else {
-                                panel
-                            };
+                            let (top, foot) = (picture.y, picture.y + picture.h);
+                            let back = |y| self.ground(skin, y, on_tile);
                             c.inked(false, || match stand_in {
                                 // A still has one layer and no compositor:
                                 // paint the picture where the hole would
@@ -505,15 +550,18 @@ impl Card {
                                         picture.w + 3.,
                                         picture.h + 3.,
                                         8.5,
-                                        back,
+                                        back((top + foot) / 2.),
                                         1.,
                                         3.,
                                     )
                                 }
                                 None => {
-                                    c.fill(
-                                        picture.x, picture.y, picture.w, picture.h, 0., back, 1.,
-                                    );
+                                    // Only the corners outlast the hole. The
+                                    // panel is darker at the lower two.
+                                    let half = picture.h / 2.;
+                                    let (x, w) = (picture.x, picture.w);
+                                    c.fill(x, top, w, half, 0., back(top), 1.);
+                                    c.fill(x, top + half, w, half, 0., back(foot), 1.);
                                     if let Some(hole) =
                                         c.round(picture.x, picture.y, picture.w, picture.h, 7.)
                                     {
@@ -534,24 +582,9 @@ impl Card {
                             1.,
                         );
                         if on_tile {
-                            c.ring(
-                                tile.x + 0.5,
-                                tile.y + 0.5,
-                                tile.w - 1.,
-                                tile.h - 1.,
-                                9.5,
-                                PEARL,
-                                if skin.contrast {
-                                    0.65
-                                } else if skin.focus {
-                                    0.20
-                                } else {
-                                    0.32
-                                },
-                                1.,
-                            )
+                            Self::choose(c, skin, tile, picture)
                         }
-                        let ty = tile.y + TOP + TITLE / 2.;
+                        let ty = tile.y + HEAD;
                         if let Some(icon) = &self.icon {
                             c.image_arc(icon, tile.x + SIDE + 1., ty - 7.5, 15., 15.)
                         }
@@ -560,15 +593,19 @@ impl Card {
                         } else {
                             &t.facts.title
                         };
-                        c.text(
-                            title,
-                            tile.x + SIDE + 22.,
-                            ty,
-                            tile.w - 2. * SIDE - if on_tile { 46. } else { 22. },
-                            12.,
-                            1,
-                            WHITE,
-                        );
+                        // The chosen window's title leads. The rest step back.
+                        let quiet = self.hover.is_some() && !on_tile && !skin.contrast;
+                        c.fade(if quiet { 0.74 } else { 1. }, || {
+                            c.text(
+                                title,
+                                tile.x + SIDE + 22.,
+                                ty,
+                                tile.w - 2. * SIDE - if on_tile { 46. } else { 22. },
+                                12.,
+                                1,
+                                WHITE,
+                            )
+                        });
                         // The close button shows on the tile under the pointer.
                         if on_tile {
                             let b = self.close(i);
@@ -582,18 +619,22 @@ impl Card {
                                 b.h,
                                 radius,
                                 fill,
-                                if hot { 0.24 } else { 0.07 },
+                                if hot { 0.24 } else { 0.08 },
                             );
-                            c.ring(
-                                b.x + 0.5,
-                                b.y + 0.5,
-                                b.w - 1.,
-                                b.h - 1.,
-                                radius - 0.5,
-                                fill,
-                                if hot { 0.52 } else { 0.13 },
-                                1.,
-                            );
+                            // At rest it is only a face. The edge comes with
+                            // the pointer, and with increased contrast.
+                            if hot || skin.contrast {
+                                c.ring(
+                                    b.x + 0.5,
+                                    b.y + 0.5,
+                                    b.w - 1.,
+                                    b.h - 1.,
+                                    radius - 0.5,
+                                    fill,
+                                    0.52,
+                                    1.,
+                                )
+                            }
                             c.glyph(
                                 Glyph::Close,
                                 b.x + 4.,

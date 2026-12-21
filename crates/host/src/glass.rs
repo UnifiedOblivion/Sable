@@ -100,7 +100,7 @@ impl Backdrop {
                 saturation: (self.saturation * (1. + 0.6 * self.lens)).min(2.),
                 blur: 0.,
                 tone: [
-                    (amplitude * (1. + 0.45 * self.lens)).min(1. - offset),
+                    (amplitude * (1. + 0.28 * self.lens)).min(1. - offset),
                     exponent * (1. - 0.14 * self.lens),
                     offset,
                 ],
