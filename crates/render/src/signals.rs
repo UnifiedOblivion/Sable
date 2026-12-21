@@ -115,27 +115,34 @@ impl Signal {
                     }
                 }
                 Self::Searching => {
-                    // A radar sweep with a solid head, a trailing fan and a faint rim.
-                    let along = x * sin - y * cos;
-                    let side = x * cos + y * sin;
-                    let beam = if still {
-                        (x + y).abs() < 0.6 && x >= 0.
-                    } else {
-                        along > 0. && side <= 0. && side > -along * 1.8
-                    };
-                    if beam && r < 4.4 {
-                        1. - 0.13 * side.abs()
-                    } else if (3.72 - r).abs() < 0.56 {
-                        0.55
-                    } else if r < 0.8 {
-                        1.
+                    // A magnifying glass. A glint runs round its rim, and the
+                    // light it gathers wanders over what is under the lens.
+                    let (lx, ly) = (x + 1., y + 1.);
+                    let lens = (lx * lx + ly * ly).sqrt();
+                    if x == y && (2. ..=4.).contains(&x) {
+                        0.95
+                    } else if (lens - 2.85).abs() < 0.5 {
+                        if still {
+                            0.84
+                        } else {
+                            let behind = (theta - ly.atan2(lx)).rem_euclid(TAU) / TAU;
+                            0.46 + 0.54 * (1. - behind).powi(3)
+                        }
+                    } else if lens < 2. {
+                        let (gx, gy) = if still {
+                            (-0.8, -0.8)
+                        } else {
+                            (1.05 * cos, 1.05 * (theta * 2.).sin())
+                        };
+                        0.62 * (-((lx - gx).powi(2) + (ly - gy).powi(2)) * 0.9).exp()
                     } else {
                         0.
                     }
                 }
                 Self::Thinking => {
-                    let radius = if still { 2.9 } else { 2.55 + 1.47 * sin };
-                    ((radius + 0.62 - r) * 1.25).min(1.) * (0.7 + 0.3 * (r * 1.5 - theta).cos())
+                    // It breathes and never closes to a lone point.
+                    let radius = if still { 2.9 } else { 2.85 + 0.95 * sin };
+                    ((radius + 0.62 - r) * 1.1).min(1.) * (0.82 + 0.18 * (r * 1.5 - theta).cos())
                 }
                 Self::Writing => {
                     let length = [9, 6, 8, 4][((row.saturating_sub(1)) / 2).min(3)];
@@ -144,7 +151,11 @@ impl Signal {
                         if still {
                             0.95
                         } else {
-                            0.18 + 0.82 * (phase * 40. + 1. - pen).clamp(0., 1.)
+                            // The page before sinks away under the first
+                            // line of the next, so the text never blinks.
+                            let fresh = (phase * 40. + 1. - pen).clamp(0., 1.);
+                            let last = 1. - (phase / 0.2).min(1.);
+                            0.18 + 0.82 * fresh.max(last * last)
                         }
                     } else {
                         0.
@@ -188,10 +199,22 @@ impl Signal {
                     }
                 }
                 Self::Syncing => {
-                    if (r - 3.46).abs() > 0.65 {
+                    // One arrow out and one back. The figure stands still and
+                    // a light runs down each shaft into its head.
+                    // The row between them stays dark, so they read as two.
+                    let out = y < 0.;
+                    let (along, off) = if out { (x, y + 2.) } else { (-x, y - 2.) };
+                    let shaft = off == 0.;
+                    let head = along == 4. - off.abs();
+                    if y == 0. || !shaft && !head {
                         0.
+                    } else if still {
+                        0.9
                     } else {
-                        ((x * sin - y * cos).abs() / r).powi(3)
+                        // The light has left the head before the next sets out.
+                        let behind = phase * 13. - 5. - along;
+                        let trail = if behind < 0. { 1.4 } else { 0.3 };
+                        0.5 + 0.5 * (-behind.abs() * trail).exp()
                     }
                 }
                 Self::Done => {
@@ -473,81 +496,6 @@ impl Canvas<'_> {
                 color
             };
             self.disc(cx, cy, radius, radius, rgb, 0.13 + power * 0.87)
-        }
-    }
-
-    /// Light dissolving into a surface, drawn the way a dithered gradient is:
-    /// square points on a fixed grid, each lit when the light there passes
-    /// its place in a 4 × 4 threshold matrix. The light is full along the
-    /// foot of the box at its middle, and thins upward and toward both ends.
-    /// Points sit on whole device pixels, so they stay crisp at every scale.
-    pub fn dither_fade(&self, x: f32, y: f32, w: f32, h: f32, color: u32, strength: f32) {
-        const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-        if strength <= 0. || w < 6. || h < 3. {
-            return;
-        }
-        let pitch = self.snap(3.).max(2. * self.px);
-        let dot = (self.snap(1.5)).clamp(self.px, pitch - self.px);
-        let (cols, rows) = ((w / pitch) as usize, ((h / pitch) as usize).clamp(1, 6));
-        if cols == 0 {
-            return;
-        }
-        let left = self.snap(x + (w - cols as f32 * pitch) * 0.5);
-        let foot = self.snap(y + h);
-        let resolved = self.tone(color);
-        for i in 0..cols {
-            let across = (i as f32 + 0.5) / cols as f32 * 2. - 1.;
-            let falloff = (1. - across * across).max(0.).powf(0.7);
-            // Below 0.14 on row 0 (rise = 1.0) no row in this column can pass.
-            if falloff < 0.14 {
-                continue;
-            }
-            let px_x = left + i as f32 * pitch;
-            let bayer_col = i & 3;
-            for j in 0..rows {
-                // Full at the foot, gone above the top row.
-                let rise = 1. - j as f32 / rows as f32;
-                let light = rise * falloff;
-                // Below this the matrix would leave lone points at the ends.
-                if light < 0.14 || light * 16. <= BAYER[((j & 3) << 2) | bayer_col] as f32 + 0.5 {
-                    continue;
-                }
-                let py = foot - (j + 1) as f32 * pitch;
-                let alpha = (strength * (0.3 + 0.7 * light)).min(1.);
-                unsafe {
-                    self.brush.SetColor(&super::color(resolved, alpha));
-                    self.rt
-                        .FillRectangle(&super::rect(px_x, py, dot, dot), &self.brush);
-                }
-            }
-        }
-    }
-
-    /// A bounded field of softly fading dots for unused space. Draws nothing
-    /// outside Dither or in increased contrast. No animation source of its own.
-    pub fn halftone(&self, x: f32, y: f32, w: f32, h: f32, color: u32, strength: f32) {
-        if strength <= 0. || w < 3. || h < 3. {
-            return;
-        }
-        let pitch = 4.5_f32.max(w / 86.).max(h / 10.).min(w.min(h));
-        let cols = (w / pitch) as usize;
-        for i in 0..cols {
-            let t = (i as f32 + 0.5) / cols as f32;
-            let crest = 0.49 + 0.2 * (t * TAU - 1.).sin() + 0.18 * (t * TAU * 2. + 1.).cos();
-            let count = ((h / pitch * crest).round() as usize).max(1);
-            let fade = (t.min(1. - t) * 7.).min(1.);
-            for j in 0..count {
-                let a = (j + 1) as f32 / count as f32;
-                let r = (0.46 + a * 0.76).min(pitch * 0.38);
-                self.disc(
-                    x + pitch * (i as f32 + 0.5),
-                    y + h - pitch * (j as f32 + 0.5),
-                    r,
-                    r,
-                    color,
-                    strength * a * a * fade * 0.53,
-                );
-            }
         }
     }
 }
