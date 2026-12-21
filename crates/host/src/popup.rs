@@ -389,9 +389,9 @@ impl App {
             }
             moving
         } else if let Some(c) = &mut self.card {
-            c.reveal.fade(true, 0.13, 0.10, dt, instant)
+            c.update(true, dt, instant)
         } else if let Some(c) = &mut self.exiting_card {
-            let moving = c.reveal.fade(false, 0.13, 0.10, dt, instant);
+            let moving = c.update(false, dt, instant) && c.reveal.x > 0.;
             if !moving {
                 self.exiting_card = None
             }
@@ -401,6 +401,8 @@ impl App {
             return Ok(());
         };
         self.menu.motion = moving;
+        // A frame drawn for something else takes a due step with it.
+        self.step_scene();
         let (b, scale, hwnd) = (self.menu.bounds, self.menu.scale, self.menu.hwnd());
         let hue = if self.palettes[MENU].light {
             self.bar.prefs.accent_on(SurfaceId::Popups)
@@ -416,12 +418,25 @@ impl App {
                 live: self.popup.is_some(),
             }
         } else if let Some(card) = self.card.as_ref().or(self.exiting_card.as_ref()) {
-            self.renderer
-                .frame(&mut self.menu.cache, b, scale, |c| card.draw(c, hue))?;
-            native::Region::Menu {
+            match card.scene_box().filter(|_| !moving) {
+                // At rest only the scene moves. What is around it is kept,
+                // so a step of the scene draws the well alone.
+                Some(patch) => self.renderer.frame_with_overlay(
+                    &mut self.menu.cache,
+                    b,
+                    scale,
+                    patch,
+                    |c| card.draw_base(c, hue),
+                    |c| card.draw_scene(c),
+                )?,
+                None => self
+                    .renderer
+                    .frame(&mut self.menu.cache, b, scale, |c| card.draw(c, hue))?,
+            }
+            native::Region::Card {
                 top: card.y,
                 height: card.height(),
-                live: false,
+                live: self.card.is_some() && card.reachable(),
             }
         } else {
             // The last of them has faded out.
@@ -433,6 +448,25 @@ impl App {
         self.menu.cache.as_ref().unwrap().submit(hwnd, b, 255)?;
         self.sync_glass(MENU);
         Ok(())
+    }
+    /// Draw the next step of the scene on the card, if one is due, over the
+    /// card as it was last drawn.
+    pub fn paint_scene(&mut self) -> Result<()> {
+        if !self.step_scene() {
+            return Ok(());
+        }
+        let Some(card) = &self.card else {
+            return Ok(());
+        };
+        let (b, scale) = (self.menu.bounds, self.menu.scale);
+        let drawn = self
+            .renderer
+            .patch_overlay(&mut self.menu.cache, b, scale, |c| card.draw_scene(c))?;
+        match (drawn, &self.menu.cache) {
+            (Some(patch), Some(cache)) => cache.submit_dirty(self.menu.hwnd(), b, 255, Some(patch)),
+            // Nothing is kept to draw over: the card is drawn whole again.
+            _ => self.paint_popup(0.),
+        }
     }
     pub fn popup_key(&mut self, key: VIRTUAL_KEY) -> Result<()> {
         self.menu.dirty = true;

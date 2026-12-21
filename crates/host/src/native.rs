@@ -82,8 +82,15 @@ pub enum Region {
         bottom: f32,
     },
     Search,
-    /// A menu's card. Nothing while the window shows a card to read.
+    /// A menu's card.
     Menu {
+        top: f32,
+        height: f32,
+        live: bool,
+    },
+    /// A card to read, in the menu's window. While `live` the pointer may
+    /// rest on it. A click there never brings the window to the front.
+    Card {
         top: f32,
         height: f32,
         live: bool,
@@ -198,7 +205,7 @@ fn hit(hwnd: HWND, l: LPARAM) -> Option<bool> {
                             .iter()
                             .any(|&(mid, r, cap)| y >= cap && (mid - x).abs() <= r))
             }
-            Region::Menu { top, height, live } => {
+            Region::Menu { top, height, live } | Region::Card { top, height, live } => {
                 live && (menu::PAD..menu::PAD + menu::WIDTH).contains(&x)
                     && (top..top + height).contains(&y)
             }
@@ -219,7 +226,16 @@ fn is_menu(hwnd: HWND) -> bool {
     HOLDS.with_borrow(|holds| {
         holds
             .iter()
-            .any(|h| h.win == hwnd && matches!(h.region, Region::Menu { .. }))
+            .any(|h| h.win == hwnd && matches!(h.region, Region::Menu { .. } | Region::Card { .. }))
+    })
+}
+/// Whether the menu's window shows a card. A click on one is not a reason
+/// to take the focus from the app in front.
+fn is_card(hwnd: HWND) -> bool {
+    HOLDS.with_borrow(|holds| {
+        holds
+            .iter()
+            .any(|h| h.win == hwnd && matches!(h.region, Region::Card { .. }))
     })
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -262,6 +278,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_KILLFOCUS => {
             let _ = PostMessageW(Some(hwnd), LOST, WPARAM(0), LPARAM(0));
         }
+        WM_MOUSEACTIVATE if is_card(hwnd) => return LRESULT(MA_NOACTIVATE as isize),
         WM_CLOSE if is_menu(hwnd) => {
             let _ = PostMessageW(
                 Some(hwnd),

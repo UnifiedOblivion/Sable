@@ -2,6 +2,9 @@
 
 mod agents;
 mod answers;
+mod cards;
+#[cfg(test)]
+mod cards_review;
 mod cockpit;
 mod desktop;
 mod dictation_activity;
@@ -710,6 +713,7 @@ impl App {
         capture::set_reduced(self.reduce);
         let prefs = &self.bar.prefs;
         self.renderer.set_icon_accent(prefs.accent);
+        self.renderer.set_pattern(prefs.dither_pattern);
         let live = prefs.accent.ramp().live;
         let backed = !self.glass_failed;
         // Light cast on a dark surface is the accent itself. On a pale one
@@ -1874,6 +1878,8 @@ impl App {
         }
         if self.menu.motion || self.menu.dirty {
             self.paint_popup(dt)?
+        } else {
+            self.paint_scene()?
         }
         if self.side.motion || self.side.dirty {
             self.paint_side(now())?

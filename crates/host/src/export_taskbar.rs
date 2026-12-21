@@ -197,8 +197,8 @@ pub fn run(dir: &Path) -> AnyResult<()> {
     );
     dock.set_apps(tiles.clone());
     dock.prefs = Preferences::default();
-    let still = app.renderer.snapshot(w, 888., 2., |c| {
-        backdrop(c, w, 888., false);
+    let still = app.renderer.snapshot(w, 1000., 2., |c| {
+        backdrop(c, w, 1000., false);
         for (i, all) in [false, true].into_iter().enumerate() {
             dock.prefs.dock_suite = if all {
                 DockSuiteIcons::all(true)
