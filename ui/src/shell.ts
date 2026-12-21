@@ -126,11 +126,26 @@ export const SEARCH_GROUPS = [
   ['All','search'], ['Apps','tray'], ['Files','folder'], ['Actions','command'],
   ['Settings','controls'], ['Shelf','copy']
 ] as const
+export type DitherPattern = 'Dots'|'Bayer'|'Lines'|'Weave'
+/** A whole look under a name: `SavedTheme` in the shell. */
+export type SavedTheme = {
+  name:string; interface_style:'Sable'|'Focus'|'Dither'; material:string; accent:Accent; accent_tint:number
+  glass_intensity:number; frost:number; vibrancy:number; border_sheen:number; shadow_depth:number
+  glass_lens:number; glass_dispersion:number; dither_strength:number; dither_pattern:DitherPattern
+  signal_color:'Spectrum'|'Accent'|'Pearl'; corner_style:CornerStyle
+}
+export const THEMES_MOST = 24
 export type Prefs = {
   check_updates:boolean; settings_density:'Compact'|'Regular'|'Spacious'
   preview_layout:'Automatic'|'Expanded'|'Hidden';settings_theme:'System'|'Light'|'Dark'
   interface_style:'Sable'|'Focus'|'Dither'; focus_tone:'Neutral'|'Slate'|'Sand'
   dither_strength:number; glass_lens:number
+  /** How far a glass rim splits its light into colour, and whether the highlight follows the pointer. */
+  glass_dispersion:number; glass_follow_light:boolean
+  dither_pattern:DitherPattern
+  /** Large figures as lit points: as the interface style has them, never, or always. */
+  numerals:'Theme'|'Standard'|'Matrix'
+  saved_themes:SavedTheme[]
   signal_mode:'Matrix'|'Still'|'Classic'; signal_color:'Spectrum'|'Accent'|'Pearl'; signal_glow:number
   /** How far a voice light moves for the same speech. */
   signal_response:'Calm'|'Balanced'|'Lively'
@@ -157,6 +172,7 @@ export type Prefs = {
   router_voice: string; router_speech_model: string; voice_cleanup_model: string
   dictionary: Phrase[]; snippets: Phrase[]; built_in_words: Phrase[]
   review_edits: boolean
+  cleanup_strength:'Light'|'Balanced'|'Thorough';spoken_lists:boolean
   automatic_styles:boolean;voice_polish:boolean;circle_while_dictating:boolean;desktop_actions:boolean
   indicator_intensity:number;default_style_apps:string[];style_instructions:Record<string,string>
   app_writing_styles: {app:string;style:Prefs['voice_cleanup_style']}[]
@@ -191,7 +207,7 @@ export type Prefs = {
   icon_micro_animations: boolean
   animation_speed: 'Balanced' | 'Snappy' | 'Fluid' | 'Swift' | 'Brisk' | 'Gentle' | 'Relaxed'
   launcher_density: 'Comfortable' | 'Compact'
-  search_layout: 'Streamlined' | 'Classic'
+  search_layout: 'Streamlined' | 'Classic'; search_compact: boolean
   preview_width:number; preview_icon_size:number; preview_intensity:number
   preview_light:'Icon'|'Accent'|'Neutral'|'Off'
   preview_rows:'Tinted'|'Rules'|'Plain'
@@ -214,6 +230,7 @@ export type Prefs = {
   clock_format: 'Hour12' | 'Hour24'; clock_position: 'Right' | 'Left'
   measurement_system: 'Us' | 'Metric'; temperature_unit: 'Fahrenheit' | 'Celsius'
   show_weather: boolean; weather_location: string
+  weather_art: 'Theme'|'Halftone'|'Optical'; weather_hours: boolean; dock_press: boolean
   show_clock: boolean; dock_details: boolean; launch_bounce: string; bottom_offset: number; magnification: number
   dock_widget_style: 'Integrated' | 'Separate' | 'Compact' | 'Dial'
   dock_widget_hover: 'Off' | 'Highlight' | 'Detail'
@@ -224,6 +241,7 @@ export type Prefs = {
   hover_curve: 'Dock' | 'Linear' | 'Smooth' | 'Steep'
   hover_reach: number; screen_edge: boolean; exit_smoothness: string; return_ms: number
   window_previews: boolean; preview_delay_ms: number; preview_private:boolean; preview_switch:'Brief'|'Instant'|'Full'; preview_size: string
+  edge_light: 'Off'|'Subtle'|'Vivid'
   notch_style: string; voice_visual: string; animate_avatar: boolean; notch_peek: boolean
   show_recent: boolean; show_suggested: boolean; preview_pane: boolean; search_scope: string
   max_depth: number; everything: boolean; controls: Placement[]

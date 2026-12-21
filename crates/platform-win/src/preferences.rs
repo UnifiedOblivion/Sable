@@ -375,6 +375,21 @@ choices!(SideShow: Always, Active);
 choices!(SideView: Live, Ask, Notes, Tools);
 choices!(ExitSmoothness: Gentle,Balanced,Crisp,UltraGentle,Custom);
 choices!(VoiceVisual: Aurora,Halftone,StudioBars);
+// The mark the Dither style is printed with: round dots, an ordered Bayer
+// grid of squares, scan lines, or a diagonal weave.
+choices!(DitherPattern: Dots, Bayer, Lines, Weave);
+// The picture on the weather card: whichever suits the interface style, the
+// halftone scene, or the optical mark.
+choices!(WeatherArt: Theme, Halftone, Optical);
+// How large figures are drawn on the clock, the weather card and timers: as
+// the interface style has them, in the interface face, or as lit points.
+choices!(Numerals: Theme, Standard, Matrix);
+// Light that travels the Notch's rim while Sable listens, thinks or speaks.
+choices!(EdgeLight: Subtle, Off, Vivid);
+// How much of a dictation's speech habits cleanup takes out. Light removes
+// fillers and stutters. Balanced also resolves restarts and corrections.
+// Thorough also joins repeated points.
+choices!(CleanupStrength: Balanced, Light, Thorough);
 choices!(SearchScopePreset: Quick,Standard,Deep);
 impl SearchScopePreset {
     /// Files directly in a selected folder are at level one. Zero is unlimited.
@@ -1371,6 +1386,14 @@ pub struct Preferences {
     pub interface_style: InterfaceStyle,
     pub dither_strength: f32,
     pub glass_lens: f32,
+    /// How far a glass rim splits its light into colour, nought to one.
+    pub glass_dispersion: f32,
+    /// Let the highlight on a glass sheet lean toward the pointer.
+    pub glass_follow_light: bool,
+    pub dither_pattern: DitherPattern,
+    pub numerals: Numerals,
+    /// Looks saved by name in Settings, at most `THEMES_MOST`.
+    pub saved_themes: Vec<SavedTheme>,
     pub signal_mode: SignalMode,
     pub signal_color: SignalColor,
     pub signal_glow: f32,
@@ -1522,6 +1545,8 @@ pub struct Preferences {
     pub launcher_density: LauncherDensity,
     pub search_category: SearchCategory,
     pub search_layout: SearchLayout,
+    /// Open Search as its field alone and grow once something is typed.
+    pub search_compact: bool,
     pub search_type_labels: bool,
     pub search_file_details: bool,
     pub preview_width: u16,
@@ -1555,6 +1580,7 @@ pub struct Preferences {
     /// Return time for the Custom smoothness, in milliseconds.
     pub return_ms: u16,
     pub voice_visual: VoiceVisual,
+    pub edge_light: EdgeLight,
     pub animate_avatar: bool,
     pub show_suggested: bool,
     pub show_recent: bool,
@@ -1603,6 +1629,11 @@ pub struct Preferences {
     pub show_weather: bool,
     #[serde(default)]
     pub weather_location: String,
+    pub weather_art: WeatherArt,
+    /// The next hours along the foot of the weather card.
+    pub weather_hours: bool,
+    /// A Dock icon gives a little under a click.
+    pub dock_press: bool,
     pub launch_bounce: LaunchBounce,
     pub window_previews: bool,
     pub preview_delay_ms: u16,
@@ -1661,6 +1692,9 @@ pub struct Preferences {
     /// In Cloud mode, send a Default dictation to the cleanup model to have
     /// false starts, restarts and repeated points taken out.
     pub voice_polish: bool,
+    pub cleanup_strength: CleanupStrength,
+    /// Lay out a spoken list ("first, second, third") as one.
+    pub spoken_lists: bool,
     /// Show the native live dictation preview card directly beneath the Active Notch.
     pub voice_live_preview: bool,
     #[serde(default)]
@@ -1691,6 +1725,79 @@ pub struct Preferences {
     pub hotkeys: HotkeyPrefs,
 }
 pub const DEFAULT_GLASS_LENS: f32 = 0.52;
+pub const DEFAULT_GLASS_DISPERSION: f32 = 0.4;
+/// The most looks a profile keeps under names of its own.
+pub const THEMES_MOST: usize = 24;
+/// A whole look under a name: what the theme gallery sets in one click.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SavedTheme {
+    pub name: String,
+    pub interface_style: InterfaceStyle,
+    pub material: Material,
+    pub accent: Accent,
+    pub accent_tint: f32,
+    pub glass_intensity: f32,
+    pub frost: f32,
+    pub vibrancy: f32,
+    pub border_sheen: f32,
+    pub shadow_depth: f32,
+    pub glass_lens: f32,
+    pub glass_dispersion: f32,
+    pub dither_strength: f32,
+    pub dither_pattern: DitherPattern,
+    pub signal_color: SignalColor,
+    pub corner_style: CornerStyle,
+}
+impl Default for SavedTheme {
+    fn default() -> Self {
+        let look = Look::default();
+        Self {
+            name: String::new(),
+            interface_style: InterfaceStyle::Dither,
+            material: look.material,
+            accent: Accent::default(),
+            accent_tint: look.accent_tint,
+            glass_intensity: look.glass_intensity,
+            frost: look.frost,
+            vibrancy: look.vibrancy,
+            border_sheen: look.border_sheen,
+            shadow_depth: look.shadow_depth,
+            glass_lens: DEFAULT_GLASS_LENS,
+            glass_dispersion: DEFAULT_GLASS_DISPERSION,
+            dither_strength: 0.65,
+            dither_pattern: DitherPattern::Dots,
+            signal_color: SignalColor::Spectrum,
+            corner_style: CornerStyle::Rounded,
+        }
+    }
+}
+impl SavedTheme {
+    /// Names are one line of at most 32 characters, unique whatever their
+    /// case, and every number is inside its slider.
+    fn tidy(themes: &mut Vec<Self>) {
+        let unit = |v: &mut f32, or: f32| *v = if v.is_finite() { v.clamp(0., 1.) } else { or };
+        let d = Self::default();
+        let mut names = std::collections::HashSet::new();
+        for t in themes.iter_mut() {
+            t.name.retain(|c| !c.is_control());
+            t.name = t.name.trim().chars().take(32).collect();
+            t.name = t.name.trim_end().into();
+            t.accent = t.accent.normalized();
+            unit(&mut t.accent_tint, d.accent_tint);
+            unit(&mut t.glass_intensity, d.glass_intensity);
+            unit(&mut t.frost, d.frost);
+            unit(&mut t.vibrancy, d.vibrancy);
+            unit(&mut t.border_sheen, d.border_sheen);
+            unit(&mut t.shadow_depth, d.shadow_depth);
+            unit(&mut t.glass_lens, d.glass_lens);
+            unit(&mut t.glass_dispersion, d.glass_dispersion);
+            unit(&mut t.dither_strength, d.dither_strength);
+        }
+        themes.retain(|t| !t.name.is_empty() && names.insert(t.name.to_lowercase()));
+        themes.truncate(THEMES_MOST);
+    }
+}
 pub const DEFAULT_STT_MODEL: &str = "microsoft/mai-transcribe-2.5";
 pub const DEFAULT_ASK_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 pub const DEFAULT_RESEARCH_MODEL: &str = "google/gemini-4-hydrogen";
@@ -1707,6 +1814,11 @@ impl Default for Preferences {
             interface_style: InterfaceStyle::Dither,
             dither_strength: 0.65,
             glass_lens: DEFAULT_GLASS_LENS,
+            glass_dispersion: DEFAULT_GLASS_DISPERSION,
+            glass_follow_light: true,
+            dither_pattern: DitherPattern::Dots,
+            numerals: Numerals::Theme,
+            saved_themes: vec![],
             signal_mode: SignalMode::Matrix,
             signal_color: SignalColor::Spectrum,
             signal_glow: 0.65,
@@ -1819,6 +1931,7 @@ impl Default for Preferences {
             launcher_density: LauncherDensity::default(),
             search_category: SearchCategory::All,
             search_layout: SearchLayout::Streamlined,
+            search_compact: false,
             search_type_labels: true,
             search_file_details: true,
             preview_width: 390,
@@ -1847,6 +1960,7 @@ impl Default for Preferences {
             exit_smoothness: ExitSmoothness::Crisp,
             return_ms: 300,
             voice_visual: VoiceVisual::default(),
+            edge_light: EdgeLight::default(),
             animate_avatar: true,
             show_suggested: true,
             show_recent: true,
@@ -1892,6 +2006,9 @@ impl Default for Preferences {
             temperature_unit: TemperatureUnit::Fahrenheit,
             show_weather: true,
             weather_location: String::new(),
+            weather_art: WeatherArt::default(),
+            weather_hours: true,
+            dock_press: true,
             launch_bounce: LaunchBounce::default(),
             window_previews: true,
             preview_delay_ms: 480,
@@ -1928,6 +2045,8 @@ impl Default for Preferences {
             voice_insert_mode: InsertBehavior::Paste,
             voice_cleanup_style: CleanupStyle::Clean,
             voice_polish: true,
+            cleanup_strength: CleanupStrength::default(),
+            spoken_lists: true,
             voice_live_preview: true,
             voice_mode: VoiceMode::Cloud,
             local_stt_engine: LocalSttEngine::Whisper,
@@ -2185,7 +2304,9 @@ impl Preferences {
         let unit = |v: f32, or: f32| if v.is_finite() { v.clamp(0., 1.) } else { or };
         let d = Look::default();
         p.glass_intensity = unit(p.glass_intensity, d.glass_intensity);
-        p.glass_lens = unit(p.glass_lens, 0.52);
+        p.glass_lens = unit(p.glass_lens, DEFAULT_GLASS_LENS);
+        p.glass_dispersion = unit(p.glass_dispersion, DEFAULT_GLASS_DISPERSION);
+        SavedTheme::tidy(&mut p.saved_themes);
         p.signal_glow = unit(p.signal_glow, 0.65);
         p.dither_strength = unit(p.dither_strength, 0.65);
         p.border_sheen = unit(p.border_sheen, d.border_sheen);
@@ -2455,6 +2576,22 @@ impl Preferences {
             WidgetIcons::Outline => FocusIcons::Outline,
         }
     }
+    /// Whether large figures are drawn as lit points.
+    pub fn matrix_numerals(&self) -> bool {
+        match self.numerals {
+            Numerals::Theme => self.dither() > 0.,
+            Numerals::Standard => false,
+            Numerals::Matrix => true,
+        }
+    }
+    /// Whether the weather card carries the halftone scene.
+    pub fn halftone_weather(&self) -> bool {
+        match self.weather_art {
+            WeatherArt::Theme => self.interface_style == InterfaceStyle::Dither,
+            WeatherArt::Halftone => true,
+            WeatherArt::Optical => false,
+        }
+    }
     pub fn dither(&self) -> f32 {
         if self.interface_style == InterfaceStyle::Dither && !self.increase_contrast {
             self.dither_strength
@@ -2549,6 +2686,34 @@ mod tests {
             assert_eq!(loaded.tint_settings_icons, tint);
             assert_eq!(loaded.focus_icons, FocusIcons::Accent);
         }
+    }
+    #[test]
+    fn saved_themes_stay_named_unique_and_in_range() {
+        let named = |name: &str| SavedTheme {
+            name: name.into(),
+            ..Default::default()
+        };
+        let mut p = Preferences {
+            saved_themes: vec![
+                named("  Harbour\n  "),
+                named("harbour"),
+                named(" "),
+                SavedTheme {
+                    frost: f32::NAN,
+                    glass_dispersion: 9.,
+                    ..named("Tide")
+                },
+            ],
+            ..Default::default()
+        }
+        .normalize();
+        let names: Vec<_> = p.saved_themes.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["Harbour", "Tide"]);
+        assert_eq!(p.saved_themes[1].frost, SavedTheme::default().frost);
+        assert_eq!(p.saved_themes[1].glass_dispersion, 1.);
+        assert_eq!(Preferences::restore(&p.merge(b"{}")), p);
+        p.saved_themes = (0..40).map(|i| named(&format!("Look {i}"))).collect();
+        assert_eq!(p.normalize().saved_themes.len(), THEMES_MOST);
     }
     #[test]
     fn file_depth_defaults_only_apply_when_missing() {

@@ -83,6 +83,15 @@ pub struct Palette {
     pub specular: f32,
     pub frost: f32,
     pub glass_lens: f32,
+    /// How far the rim of a glass splits its light into colour. Nought on a
+    /// solid and in increased contrast.
+    pub dispersion: f32,
+    /// Where the light on a glass leans, -1 at the left to 1 at the right.
+    /// Nought is the light at rest, upper left. A surface moves it with a
+    /// spring while the pointer is over it.
+    pub lean: f32,
+    /// The mark a dithered light is printed with.
+    pub pattern: DitherPattern,
     /// How much of the accent the sheet takes once `accented` is called.
     pub tint: f32,
     /// Strength of the cast shadow. One is the shadow as designed.
@@ -133,6 +142,9 @@ impl Palette {
             specular: 0.,
             frost: 0.,
             glass_lens: 0.,
+            dispersion: 0.,
+            lean: 0.,
+            pattern: DitherPattern::Dots,
             tint: 0.,
             shadow: 1.,
             contrast: false,
@@ -168,6 +180,12 @@ impl Palette {
         } else {
             prefs.glass_lens
         };
+        palette.dispersion = if prefs.increase_contrast || !palette.glass {
+            0.
+        } else {
+            prefs.glass_dispersion
+        };
+        palette.pattern = prefs.dither_pattern;
         palette
             .accented(live, behind)
             .contrasted(prefs.increase_contrast)
@@ -195,6 +213,9 @@ impl Palette {
             specular: spec.specular * sheen.min(1.5),
             frost: look.frost,
             glass_lens: if spec.glass { DEFAULT_GLASS_LENS } else { 0. },
+            dispersion: 0.,
+            lean: 0.,
+            pattern: DitherPattern::Dots,
             tint: look.accent_tint,
             shadow: look.shadow(),
             contrast: false,
