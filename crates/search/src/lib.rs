@@ -188,6 +188,8 @@ pub struct Search {
     position: usize,
     selected: Option<u32>,
     manual: bool,
+    /// The selected row was only put there because nothing had matched.
+    fallback: bool,
     snapshot: Arc<CatalogSnapshot>,
     /// Rank rows of these kinds only. Set while Search picks something to
     /// pin, so a setting or a command cannot crowd an app out of the results.
@@ -217,6 +219,11 @@ fn one_edit(a: &str, b: &str) -> bool {
         let l = x.next();
         let r = y.next();
         if l != r {
+            // Two neighbours typed in the wrong order are one slip too.
+            let (mut p, mut q) = (x.clone(), y.clone());
+            if l.is_some() && l == q.next() && r == p.next() && p.eq(q) {
+                return true;
+            }
             return x.clone().eq(y.clone())
                 || l.into_iter().chain(x.clone()).eq(y.clone())
                 || x.eq(r.into_iter().chain(y));
@@ -225,6 +232,15 @@ fn one_edit(a: &str, b: &str) -> bool {
             return false;
         }
     }
+}
+/// Whether each word of the query starts a word of the name, in any order:
+/// `code visual` and `vis cod` both name Visual Studio Code. Keys hold no
+/// spaces, so the words are folded one by one before this is asked.
+fn words_match(key: &str, starts: u64, words: &[Key]) -> bool {
+    words.iter().all(|word| {
+        key.match_indices(word.as_str())
+            .any(|(i, _)| i == 0 || (i < 64 && starts & (1 << i) != 0))
+    })
 }
 fn subseq(a: &str, b: &str) -> bool {
     let mut it = a.bytes();
@@ -248,6 +264,7 @@ impl Search {
             position: 0,
             selected: None,
             manual: false,
+            fallback: false,
             scope: None,
             shelf_type: None,
         }
@@ -498,11 +515,17 @@ impl Search {
         self.selected.get_or_insert(id);
     }
     /// Put a catalog row after every other result, adding it if it did not
-    /// rank. The selection stays on the row it was on, and ranking is untouched.
+    /// rank. The selection stays on the row it was on, and ranking is
+    /// untouched. The one exception is this row itself: chosen only because
+    /// nothing else had matched yet, it gives way to the first real match.
     pub fn pin_last(&mut self, id: u32) {
         self.hits.retain(|h| h.id != id);
         self.hits.push(Hit { id, score: 0 });
-        self.selected.get_or_insert(id);
+        if self.fallback && !self.manual {
+            self.selected = None
+        }
+        self.fallback = self.selected.is_none() && self.hits.len() == 1;
+        self.selected.get_or_insert(self.hits[0].id);
         self.position = self
             .hits
             .iter()
@@ -574,6 +597,13 @@ impl Search {
         let mut hits = Hits::new();
         let needle = Utf32Str::new(&q, &mut self.needle);
         let ascii = q.is_ascii();
+        // More words than this name nothing a catalog holds.
+        let words: ArrayVec<Key, 4> = text
+            .split_whitespace()
+            .take(4)
+            .map(fold)
+            .filter(|w| !w.is_empty())
+            .collect();
         let mut strong = 0;
         let scope = self.scope;
         let filter = self.shelf_type;
@@ -613,6 +643,8 @@ impl Search {
                 }
             } else if *e.initials == *q {
                 890
+            } else if words.len() > 1 && words_match(k, e.words, &words) {
+                760
             } else if hits.is_full() && hits[7].score >= 620 + 80 + 35 + 50 {
                 // Even the maximum personalization boost cannot displace the last result.
                 continue;
@@ -671,6 +703,7 @@ impl Search {
             }
         }
         self.manual = false;
+        self.fallback = false;
         self.selected = hits.first().map(|h| h.id);
         self.files.clear();
         self.position = 0;
@@ -876,7 +909,81 @@ mod tests {
     fn folding() {
         assert_eq!(fold("Été ПРИВЕТ").as_str(), "eteпривет");
         assert!(one_edit("mañana", "manana"));
-        assert!(!one_edit("abc", "ayz"))
+        assert!(!one_edit("abc", "ayz"));
+        // Two letters in the wrong order, at either end or in the middle.
+        for slip in ["dsiplay", "idsplay", "displya"] {
+            assert!(one_edit("display", slip), "{slip}")
+        }
+        assert!(!one_edit("display", "dspilay") && !one_edit("abcd", "badc"));
+        assert!(!one_edit("same", "same"))
+    }
+    /// The words of a query find a name in any order, below a name that
+    /// holds the query as typed and above scattered letters.
+    #[test]
+    fn words_match_in_any_order() {
+        let names = [
+            "Visual Studio Code",
+            "Studio One",
+            "Code Studio Visualizer",
+            "Recovered odes",
+        ];
+        let apps = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Entry::new(i as u32, name, Kind::App, "", name, ""))
+            .collect();
+        let mut s = Search::new(CatalogSnapshot::live(apps));
+        let top = |s: &mut Search, q: &str| {
+            s.query(q);
+            s.enter().map(|id| s.entry(id).unwrap().title.to_string())
+        };
+        assert_eq!(top(&mut s, "code vis").as_deref(), Some(names[0]));
+        assert_eq!(top(&mut s, "vis cod").as_deref(), Some(names[0]));
+        // As typed it is a prefix, so that name comes first.
+        assert_eq!(top(&mut s, "code stu").as_deref(), Some(names[2]));
+        assert_eq!(top(&mut s, "studio ").as_deref(), Some(names[1]));
+        // Every word must start one. "de" starts none here.
+        s.query("visual de");
+        assert!(s.hits.iter().all(|h| h.score < 760));
+        // A slip of two neighbouring letters still finds a setting.
+        s.query("dsiplay");
+        assert_eq!(
+            s.entry(s.enter().unwrap()).unwrap().title.as_ref(),
+            "Display"
+        );
+    }
+    /// Exact, then prefix, then the start of a word, then anywhere. Use
+    /// lifts a name past the next tier only when it has been learned.
+    #[test]
+    fn tiers_hold_against_frequency() {
+        let names = ["Notes", "Notebook", "Field Notes", "Keynotes"];
+        let apps = names
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, name)| Entry::new(i as u32, name, Kind::App, "", name, ""))
+            .collect();
+        let mut s = Search::new(CatalogSnapshot::live(apps));
+        let order = |s: &Search| -> Vec<String> {
+            s.hits
+                .iter()
+                .filter_map(|h| s.entry(h.id))
+                .filter(|e| e.kind == Kind::App)
+                .map(|e| e.title.to_string())
+                .collect()
+        };
+        s.query("notes");
+        assert_eq!(order(&s), ["Notes", "Field Notes", "Keynotes"]);
+        // Forty opens of the weakest match never pass the exact name.
+        for _ in 0..40 {
+            s.navigate(2);
+            while s.entry(s.enter().unwrap()).unwrap().title.as_ref() != "Keynotes" {
+                s.navigate(1)
+            }
+            s.remember("notes", 5);
+            s.personalized("notes", 5);
+        }
+        assert_eq!(order(&s)[0], "Notes");
     }
     #[test]
     fn delayed_provider_and_snapshot() {
@@ -922,7 +1029,21 @@ mod tests {
         s.query("zzqxjv");
         assert!(s.hits.is_empty() && s.enter().is_none());
         s.pin_last(extra);
-        assert_eq!((s.enter(), s.index()), (Some(extra), 0))
+        assert_eq!((s.enter(), s.index()), (Some(extra), 0));
+        // It gives way to the first file that arrives, and then stays put.
+        for (name, chosen) in [("zzqxjv.txt", 0), ("zzqxjv 2.txt", 0)] {
+            s.add_file(s.generation, name, name, "");
+            s.pin_last(extra);
+            assert_eq!(s.index(), chosen);
+            assert_ne!(s.enter(), Some(extra));
+        }
+        // Chosen by hand, it keeps the selection.
+        s.query("zzqxjv");
+        s.pin_last(extra);
+        s.navigate(0);
+        s.add_file(s.generation, "zzqxjv.txt", "zzqxjv.txt", "");
+        s.pin_last(extra);
+        assert_eq!((s.enter(), s.index()), (Some(extra), 1))
     }
     #[test]
     fn learns_query() {
