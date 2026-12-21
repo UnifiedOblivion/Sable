@@ -813,6 +813,7 @@ impl App {
         island.micro = prefs.icon_micro_animations;
         island.signal = render::SignalStyle::from_prefs(prefs, hue);
         island.dither = prefs.dither();
+        island.edge.mode = prefs.edge_light;
         island.speed = prefs.animation_speed.factor();
         island.transition_rate = prefs.notch_response as f32 / 100.;
         // Balanced motion: panels still open and close, and settle at once.

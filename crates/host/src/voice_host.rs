@@ -421,6 +421,7 @@ impl App {
                 island.clipboard_edit = matches!(mode, Mode::EditClipboard(_));
                 island.asking = matches!(mode, Mode::Ask { .. });
                 island.answer_status.clear();
+                island.sources.clear();
                 island.reply_question.clear();
                 island.hands_free = hold_vk.is_none();
                 island.style_open = false;
@@ -1193,6 +1194,7 @@ impl App {
                     self.bar.shelf.copied = Some(shelf::Copied::Text(answer));
                     self.island_mut().reply_question =
                         question.split_whitespace().collect::<Vec<_>>().join(" ");
+                    self.island_mut().sources = answers::card_sources(&sources);
                     let status = preference.and_then(|p| self.preference_heard(p));
                     self.island_mut().answer_status = match sources.len() {
                         0 => status.map(str::to_owned).unwrap_or_else(|| match memories {
@@ -1313,6 +1315,7 @@ impl App {
         island.asking = true;
         island.reply_question = title;
         island.answer_status = status;
+        island.sources.clear();
         island.mood = avatar::Mood::Idle;
         island.scroll = None;
         island.live_preview = Some(island::LivePreview {

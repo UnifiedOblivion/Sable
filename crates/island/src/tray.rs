@@ -159,7 +159,12 @@ impl Island {
                         .name
                         .bytes()
                         .fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize));
-                    [0x8bcbef, 0xd1b6fe, 0x85ddbb, 0xf6bb8b, 0xf09bb5][seed % 5]
+                    // The same five hues, deep enough to read on a pale sheet.
+                    if c.is_pale() {
+                        [0x175a86, 0x5c35a0, 0x12664a, 0x8a4410, 0x9a2450][seed % 5]
+                    } else {
+                        [0x8bcbef, 0xd1b6fe, 0x85ddbb, 0xf6bb8b, 0xf09bb5][seed % 5]
+                    }
                 },
                 |img| c.image_accent(img),
             );

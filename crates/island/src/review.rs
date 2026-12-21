@@ -4,15 +4,41 @@
 pub struct ReviewMarks {
     original: Vec<bool>,
     revision: Vec<bool>,
+    /// What each side is marked for, as the header says it.
+    removed: String,
+    added: String,
 }
 
 impl ReviewMarks {
     pub fn compare(original: &str, revision: &str) -> Self {
+        let mut marks = Self::mark(original, revision);
+        let note = |marks: &[bool], verb: &str| match marks.iter().filter(|m| **m).count() {
+            0 => format!("Nothing {verb}"),
+            1 => format!("1 word {verb}"),
+            n => format!("{n} words {verb}"),
+        };
+        if !(marks.original.is_empty() && marks.revision.is_empty()) {
+            marks.removed = note(&marks.original, "removed");
+            marks.added = note(&marks.revision, "added");
+        }
+        marks
+    }
+    /// How many words this side loses or gains. Empty where the two texts
+    /// were too far apart to compare.
+    pub(super) fn note(&self, original: bool) -> &str {
+        if original {
+            &self.removed
+        } else {
+            &self.added
+        }
+    }
+    fn mark(original: &str, revision: &str) -> Self {
         let a: Vec<_> = original.split_whitespace().collect();
         let b: Vec<_> = revision.split_whitespace().collect();
         let mut marks = Self {
             original: vec![false; a.len()],
             revision: vec![false; b.len()],
+            ..Default::default()
         };
         // Strip shared ends before finding a longest common subsequence.
         // Even an edit deep in a long selection usually needs only a few cells.
@@ -92,6 +118,10 @@ fn review_marks_follow_edits_in_both_directions() {
     let m = ReviewMarks::compare("Please ship on May 12 today", "Ship on May 14 today please");
     assert_eq!(m.original, [true, true, false, false, true, false]);
     assert_eq!(m.revision, [true, false, false, true, false, true]);
+    assert_eq!(
+        (m.note(true), m.note(false)),
+        ("3 words removed", "3 words added")
+    );
     let m = ReviewMarks::compare("hello\nthere", "hello there");
     assert_eq!(m.original, [false, false]);
     assert_eq!(m.revision, [false, false]);

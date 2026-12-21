@@ -6,8 +6,12 @@ mod agents;
 mod tray;
 pub use tray::{TrayApp, TrayPanel, POWER};
 mod connectors;
+mod edge;
+mod lane;
 pub use agents::Agents;
 pub use connectors::ConnectorCard;
+pub use edge::Edge;
+pub use lane::Lane;
 use render::avatar::Mood;
 use render::{Path::*, *};
 use std::f32::consts::TAU;
@@ -44,6 +48,8 @@ pub enum Control {
     History(bool),
     FollowUp,
     AskHistory,
+    /// One of the pages an answer came from, by its place in `sources`.
+    Source(usize),
     Dispatch,
     AgentPage,
     FocusAgent(usize),
@@ -138,7 +144,7 @@ impl Tone {
             Self::Trouble => ROSE,
         };
         if pale {
-            mix(own, 0x3a1200, 0.4)
+            mix(own, 0x3a1200, 0.62)
         } else {
             own
         }
@@ -170,7 +176,7 @@ impl Player {
 }
 const TABS: [(&str, Glyph, f32, f32); 5] = [
     ("Hub", Glyph::Hub, 43., 62.),
-    ("Shelf", Glyph::Folder, 106., 70.),
+    ("Shelf", Glyph::Shelf, 106., 70.),
     ("Controls", Glyph::Sliders, 177., 93.),
     ("Agents", Glyph::Agents, 271., 83.),
     ("Tray", Glyph::Tray, 355., 66.),
@@ -326,13 +332,22 @@ impl VoiceTargets {
     }
 }
 /// Characters a line of the live strip holds, and the lines it shows.
-const STRIP_WRAP: (usize, usize) = (64, 4);
-/// Line pitch of the live strip's text.
-const STRIP_LEAD: f32 = 19.;
+const STRIP_WRAP: (usize, usize) = (57, 4);
+/// Size and line pitch of the live strip's text.
+const STRIP_TEXT: f32 = 14.5;
+const STRIP_LEAD: f32 = 21.;
+/// The most a strip adds under the Notch: four lines and the hint.
+const STRIP_MOST: f32 = 181.;
+/// The Before and After switch of a review, by its left edge and width.
+const COMPARE: (f32, f32) = (338., 132.);
 const STRIP_FOOTER: f32 = 30.;
 /// 34 px header, 7 px above and below the text, then the passive status line.
 fn strip_height(lines: usize) -> f32 {
     48. + lines.clamp(1, STRIP_WRAP.1) as f32 * STRIP_LEAD + STRIP_FOOTER
+}
+/// The strip shows a review's text as it was before the edit.
+fn lines_before(preview: &Option<LivePreview>) -> bool {
+    preview.as_ref().is_some_and(|lp| lp.label == "Original")
 }
 /// Space between the screen edge and a floating notch.
 const GAP: f32 = 6.;
@@ -545,6 +560,31 @@ pub struct Island {
     /// Strength of the Dither style's halftone ridges, from 0 to 1. Zero
     /// draws none.
     pub dither: f32,
+    /// Seconds since the state changed, up to one.
+    pub lead: f32,
+    pub lane: Lane,
+    /// The light on the rim while Sable works.
+    pub edge: Edge,
+    /// The answer being worked on has had a web search in it.
+    pub searched: bool,
+    /// Where an answer came from: each site and its address.
+    pub sources: Vec<(String, String)>,
+    /// The first line in view, which eases as the text moves on.
+    pub feed: Spring,
+    /// How far along its line the caret is, and the line it is on.
+    pub caret: Spring,
+    pub caret_line: usize,
+    pub caret_to: Option<(usize, f32)>,
+    /// The lines of the text the strip held before this one, and how far
+    /// this one has taken over from them.
+    pub faded_lines: Vec<String>,
+    pub turn: f32,
+    /// The thumb of the Before and After switch: 0 at Before, 1 at After.
+    pub compare: Spring,
+    /// How wide the track's title is in the full player and in the compact
+    /// one, and how long one too long for its room has been running past.
+    pub title_wide: (f32, f32),
+    pub title_at: f32,
 }
 impl Default for Island {
     fn default() -> Self {
@@ -659,6 +699,20 @@ impl Default for Island {
             ambient_ear_only: false,
             signal: Default::default(),
             dither: 0.,
+            lead: 1.,
+            lane: Lane::default(),
+            edge: Edge::default(),
+            searched: false,
+            sources: Vec::new(),
+            feed: Spring::default(),
+            caret: Spring::default(),
+            caret_line: 0,
+            caret_to: None,
+            faded_lines: Vec::new(),
+            turn: 1.,
+            compare: Spring::new(1.),
+            title_wide: (0., 0.),
+            title_at: 0.,
         }
     }
 }
@@ -733,6 +787,11 @@ impl Island {
             && self.pressed == Some(Control::Scrub)
         {
             self.pressed = None;
+        }
+        if player.title != self.player.title {
+            self.needs_measure |= !player.title.is_empty();
+            self.title_wide = (0., 0.);
+            self.title_at = 0.;
         }
         self.player = player;
         if self.pressed != Some(Control::Scrub) {
@@ -838,8 +897,11 @@ impl Island {
         let y = y - GAP * self.float.x;
         let inside =
             |l: f32, t: f32, w: f32, h: f32| (l..l + w).contains(&x) && (t..t + h).contains(&y);
-        if self.can_circle() && inside(222., 4., 80., 23.) {
-            return Some(CircleReference);
+        if self.can_circle() {
+            let (l, t, w, h) = self.circle_bounds();
+            if inside(l, t - 1., w, h + 2.) {
+                return Some(CircleReference);
+            }
         }
         if self.state == State::Active && self.preview_reveal.x > 0.90 {
             if let Some((action, left)) = self.strip_action() {
@@ -863,8 +925,18 @@ impl Island {
                     return Some(key);
                 }
             }
-            if inside(325., self.size.1.x, 145., 33.) {
+            if inside(COMPARE.0, self.size.1.x, COMPARE.1, 33.) {
                 return Some(EditCompare);
+            }
+        }
+        if self.state == State::Active && self.preview_reveal.x > 0.90 {
+            let foot =
+                self.surface_size().1 - STRIP_FOOTER - if self.fallback_hint { 18. } else { 0. };
+            for i in 0..self.source_chips() {
+                let (left, w) = Self::source_cell(i);
+                if inside(left, foot, w, STRIP_FOOTER) {
+                    return Some(Source(i));
+                }
             }
         }
         let buttons = self.recording || self.mood == Mood::Listening || self.is_reply();
@@ -873,7 +945,7 @@ impl Island {
             State::Rest | State::Glance => Some(Expand),
             State::Active
                 if (buttons || self.mood == Mood::Speaking)
-                    && inside(331. + self.action_offset(), 11., 42., 42.) =>
+                    && inside(self.dismiss_x() - 4., 11., 42., 42.) =>
             {
                 Some(Close)
             }
@@ -972,7 +1044,9 @@ impl Island {
                 for i in 0..3 {
                     let cell = 44. + i as f32 * 140.;
                     if let Some((id, _, _)) = self.controls.get(i) {
-                        if matches!(id, 9 | 3) && inside(cell + 22., 158., 70., 35.) {
+                        // The icon end of the pill opens the control itself.
+                        // The rest of it is the slider.
+                        if matches!(id, 9 | 3) && inside(cell + 26., 158., 102., 35.) {
                             return Some(Level(i));
                         }
                         if inside(cell, 158., 132., 35.) {
@@ -1064,7 +1138,8 @@ impl Island {
                 let Some((_, _, value)) = self.controls.get(i) else {
                     return false;
                 };
-                let v = ((x - 73. - 140. * i as f32) / 55.).clamp(0., 1.);
+                let (left, width) = Self::level_track(i);
+                let v = ((x - left) / width).clamp(0., 1.);
                 self.level = Some((i, v, value.clone()))
             }
             _ => return false,
@@ -1088,11 +1163,14 @@ impl Island {
     }
     /// Size the notch is heading for.
     fn target(&self) -> (f32, f32) {
-        let (w, h) = self.state.size();
-        if self.state != State::Rest {
-            return (w, h);
+        if self.state == State::Rest {
+            self.rest_size()
+        } else {
+            self.state.size()
         }
-        let w = self.rest_width;
+    }
+    fn rest_size(&self) -> (f32, f32) {
+        let (w, h) = (self.rest_width, State::Rest.size().1);
         let k = self.peek_alpha.x;
         let line = self.readout.width();
         let ears = self.agent_ear().is_some() || (self.side_ears && self.playing);
@@ -1244,19 +1322,30 @@ impl Island {
             self.march = (self.march + dt * 10.) % 6.8;
             moving = true
         }
-        // Width leads and height follows, each with a little overshoot,
-        // so the shape settles like a drop instead of a resized box.
+        // Width leads and height follows as the Notch opens, and the height
+        // goes first as it closes. The one that follows is held softly to
+        // begin with, so the shape is pulled out like a gel and settles with
+        // a little overshoot instead of growing like a resized box.
         let (width, height) = self.target();
         let grow = self.size.0.x < width;
+        self.lead = if self.layers.last().is_some_and(|l| l.0 != self.state) {
+            0.
+        } else {
+            (self.lead + motion).min(1.)
+        };
+        let hold = {
+            let q = (self.lead / 0.15).min(1.);
+            0.5 + 0.5 * q * q * (3. - 2. * q)
+        };
         moving |= self.size.0.sway(
             width,
-            if grow { 19. } else { 15. },
+            if grow { 20. } else { 17. * hold },
             0.94 - 0.31 * self.elasticity,
             motion,
             reduce,
         ) | self.size.1.sway(
             height,
-            if grow { 16.5 } else { 14. },
+            if grow { 18.5 * hold } else { 17. },
             0.97 - 0.2 * self.elasticity,
             motion,
             reduce,
@@ -1326,6 +1415,11 @@ impl Island {
         }
         self.reduced = reduce;
         let active = self.state == State::Active;
+        self.searched = match self.mood {
+            Mood::Searching => true,
+            Mood::Thinking => self.searched && active,
+            _ => false,
+        };
         moving |= self.actions.fade(
             self.recording || self.mood == Mood::Listening || self.is_reply(),
             0.16,
@@ -1347,7 +1441,23 @@ impl Island {
                     self.scroll = Some(0);
                 }
                 self.preview_count = lp.count_label();
-                self.preview_lines = wrap_preview(&lp.combined(), STRIP_WRAP.0, usize::MAX);
+                let lines = wrap_preview(&lp.combined(), STRIP_WRAP.0, usize::MAX);
+                let lines = std::mem::replace(&mut self.preview_lines, lines);
+                // Another kind of text takes over: an answer after its
+                // question, or the other side of a review.
+                let other = self
+                    .preview_last
+                    .as_ref()
+                    .is_some_and(|last| last.header() != lp.header());
+                if other && !instant && self.preview_reveal.x > 0. {
+                    let first = (self.feed.x.round() as usize).min(lines.len());
+                    self.faded_lines = lines;
+                    self.faded_lines.drain(..first);
+                    self.faded_lines.truncate(self.transcript_lines);
+                    self.turn = 0.;
+                    self.caret_to = None;
+                    self.feed = Spring::new(self.first_line() as f32);
+                }
                 self.needs_measure = self.connector.is_none();
                 self.preview_last = Some(lp.clone())
             }
@@ -1366,9 +1476,31 @@ impl Island {
             };
             moving |= show_preview && self.edit_age < 0.28;
             if show_preview && self.preview_reveal.x == 0. {
-                // It arrives at its own height. Only later changes ease.
-                self.preview_height = Spring::new(tall)
+                // It arrives at its own height, with its text in place. Only
+                // later changes ease.
+                self.preview_height = Spring::new(tall);
+                self.turn = 1.;
+                self.follow_text(0., true);
             }
+            // A new text is wrapped by its letters until the painter has
+            // measured it. Following that guess would nudge the lines.
+            if instant || !self.needs_measure {
+                moving |= self.follow_text(dt, instant);
+            }
+            self.turn = if instant {
+                1.
+            } else {
+                (self.turn + dt / 0.24).min(1.)
+            };
+            if self.turn < 1. {
+                moving = true
+            } else if !self.faded_lines.is_empty() {
+                self.faded_lines = Vec::new()
+            }
+            let before = lines_before(&self.preview_last);
+            moving |= self
+                .compare
+                .step(if before { 0. } else { 1. }, 26., dt, instant);
             moving |= self
                 .preview_reveal
                 .fade(show_preview, 0.2, 0.15, dt, instant)
@@ -1384,6 +1516,8 @@ impl Island {
                 // Faded out: nothing of it is kept.
                 self.preview_last = None;
                 self.preview_lines = Vec::new();
+                self.faded_lines = Vec::new();
+                self.caret_to = None;
                 self.scroll = None;
                 self.preview_seat = Spring::default()
             }
@@ -1453,6 +1587,19 @@ impl Island {
                 }
                 moving |= self.micro || self.player.duration > 0.;
             }
+            let (wide, room) = if self.shortcuts_visible() {
+                (self.title_wide.1, Self::TITLES[1])
+            } else {
+                (self.title_wide.0, Self::TITLES[0])
+            };
+            if wide > room && !reduce && !self.calm {
+                self.title_at += dt;
+                moving = true
+            } else {
+                self.title_at = 0.
+            }
+        } else {
+            self.title_at = 0.
         }
         moving |= self.morph.fade(
             active && self.mood == Mood::Searching,
@@ -1496,12 +1643,15 @@ impl Island {
             let rate = if target > *band { 22. } else { 9. };
             *band +=
                 (target.clamp(0., 1.) - *band) * if reduce { 1. } else { 1. - (-dt * rate).exp() };
-            self.peaks[i] = if reduce {
-                *band
-            } else {
-                band.max(self.peaks[i] - dt * 0.58)
-            };
         }
+        if active {
+            let ribbon = self.ribbon();
+            self.lane
+                .update(dt, energy, &ribbon, &mut self.peaks, reduce);
+        }
+        moving |= self
+            .edge
+            .update(self.edge_mood(), energy, dt, reduce, instant, self.calm);
         let moving = moving | pulse | metering;
         self.ambient = stepped && !moving;
         self.ambient_ear_only = (stepped || agent_clock_only)
@@ -1516,6 +1666,20 @@ impl Island {
             && self.peek_alpha.x == 0.
             && self.drop_bloom.x == 0.;
         moving | stepped | agent_clock_only
+    }
+    /// The bands as the lane draws them. The measured levels stay as they
+    /// are for analysis. Quieter voices are lifted in the drawing only, with
+    /// headroom kept for consonants.
+    fn ribbon(&self) -> [f32; 28] {
+        let (energy, t) = (self.level().powf(0.72), self.phase / 6.);
+        std::array::from_fn(|i| {
+            if self.spectrum.is_some() {
+                let body = 0.38 + 0.19 * (i as f32 * 0.51 - t * 1.3).sin();
+                ribbon_level(self.bands[i], energy * body)
+            } else {
+                self.bands[i]
+            }
+        })
     }
     fn level(&self) -> f32 {
         let t = self.phase;
@@ -1555,6 +1719,45 @@ impl Island {
             50. * self.preview_reveal.x
         }
     }
+    /// Left edge of the `×`. It leaves room for the primary, and stands in
+    /// the primary's place while there is none.
+    fn dismiss_x(&self) -> f32 {
+        let alone = self.mood == Mood::Speaking && !self.is_reply() && !self.recording;
+        self.action_offset() + if alone { 386. } else { 335. }
+    }
+    /// The Active head is one row of columns: the companion, the state over
+    /// its lane, the timer, then the actions. This is the lane, by its left
+    /// edge and width. It gives way to the timer, which takes the room the
+    /// actions leave while there are none.
+    fn lane_bounds(&self) -> (f32, f32) {
+        let x = 132. - self.action_offset();
+        (x, self.timer_right() - 46. - x)
+    }
+    fn timer_right(&self) -> f32 {
+        let free = 1. - self.actions.x.clamp(0., 1.);
+        let own = 102. - 51. * self.share(Mood::Speaking);
+        323. + self.action_offset() + own * free
+    }
+    /// How far the Active head has turned to `mood`, as it fades in.
+    fn share(&self, mood: Mood) -> f32 {
+        let (mut of, mut all) = (0., 0.);
+        for &(_, m, _, a) in self.layers.iter().filter(|l| l.0 == State::Active) {
+            all += a;
+            of += if m == mood { a } else { 0. };
+        }
+        if all > 0. {
+            of / all
+        } else {
+            f32::from(u8::from(self.mood == mood))
+        }
+    }
+    /// The Circle chip ends where the lane ends, on the label's line. It has
+    /// room for its name once the head has widened over a transcript.
+    fn circle_bounds(&self) -> (f32, f32, f32, f32) {
+        let (x, w) = self.lane_bounds();
+        let wide = 26. + 50. * (self.action_offset() / 50.);
+        (x + w - wide, 5., wide, 20.)
+    }
     fn edit_actions(&self) -> impl Iterator<Item = (Control, &'static str, f32, f32)> + '_ {
         [
             // Cancel carries its key. The row ends on the right edge of the
@@ -1581,7 +1784,7 @@ impl Island {
         let w = self.size.0.x;
         (
             w + (472. - w) * reveal,
-            self.size.1.x + self.preview_height.x.min(175.) * reveal,
+            self.size.1.x + self.preview_height.x.min(STRIP_MOST) * reveal,
         )
     }
     /// The same track and thumb geometry drive drawing and pointer capture.
@@ -1654,8 +1857,17 @@ impl Island {
         if !std::mem::take(&mut self.needs_measure) {
             return;
         }
+        let title = |size: f32| c.measure(&self.player.title, size, 1);
+        self.title_wide = (title(17.), title(13.));
         let Some(lp) = &self.live_preview else { return };
-        self.preview_lines = fit_lines(&lp.combined(), 432., |word| c.measure(word, 13., 0));
+        let measure = |word: &str| c.measure(word, STRIP_TEXT, 0);
+        self.preview_lines = fit_lines(&lp.combined(), 432., measure);
+        // The caret goes where the last word ends, as the painter sets it.
+        let space = measure(" ");
+        self.caret_to = self.preview_lines.last().map(|line| {
+            let words = line.split_whitespace().map(|w| measure(w) + space);
+            (self.preview_lines.len() - 1, words.sum())
+        });
         if self.reviewing {
             self.review_marks
                 .check_wrap(lp.label == "Original", &self.preview_lines);
@@ -1671,7 +1883,28 @@ impl Island {
                 strip_height(self.preview_lines.len().min(self.transcript_lines))
                     + if self.fallback_hint { 18. } else { 0. },
             );
+            self.follow_text(0., true);
         }
+    }
+    /// The first line in view: the newest ones, unless the reader scrolled.
+    fn first_line(&self) -> usize {
+        let end = self
+            .preview_lines
+            .len()
+            .saturating_sub(self.transcript_lines);
+        self.scroll.unwrap_or(end).min(end)
+    }
+    /// Slide the lines and the caret to where the text now has them. On a
+    /// new line the caret starts at once; along one it glides.
+    fn follow_text(&mut self, dt: f32, instant: bool) -> bool {
+        let first = self.first_line() as f32;
+        let mut moving = self.feed.step(first, 21., dt, instant);
+        if let Some((line, x)) = self.caret_to {
+            let jump = instant || line != self.caret_line;
+            self.caret_line = line;
+            moving |= self.caret.step(x, 34., dt, jump);
+        }
+        moving
     }
     pub fn hit(&self, x: f32, y: f32) -> bool {
         if self.voice_targets().and_then(|t| t.control(x, y)).is_some() {
@@ -1704,7 +1937,11 @@ impl Island {
     }
     /// The notch outline, grown by `d` on every free side. Returns the
     /// lower corner radius, the start point and the closed path.
-    fn figure(&self, w: f32, h: f32, d: f32) -> (f32, (f32, f32), [Path; 8]) {
+    ///
+    /// The lower corners ease into the sides instead of meeting them at an
+    /// arc's end, and the foot is two curves that meet in the middle, so it
+    /// can hang while the Notch is still falling into its height.
+    fn figure(&self, w: f32, h: f32, d: f32) -> (f32, (f32, f32), [Path; 9]) {
         let f = self.float.x.clamp(0., 1.);
         let (l, r) = (250. - w / 2. - d, 250. + w / 2. + d);
         let (top, bottom) = (f * (GAP - d), GAP * f + h + d);
@@ -1719,20 +1956,35 @@ impl Island {
         .clamp(b - height, height - b);
         let (k, j) = if e >= 0. { (0.36, 0.27) } else { (0.4, 0.4) };
         let rise = e.abs();
+        // How far along each side a corner starts to turn. With room it
+        // starts early and turns slowly at first; the middle of the turn
+        // stays where a round corner of `b` has it.
+        let reach = (1.528 * b).min(height - rise).min((r - l) / 2.).max(b);
+        let near = reach * (2.343 * b / reach.max(0.01) - 1.) / 3.;
+        let mid = (l + r) / 2.;
+        let low = bottom + self.sag();
+        let run = (mid - l - reach) * 0.45;
         (
             b,
             (l - e, top),
             [
                 Line(r + e, top),
                 Curve(r + e * k, top, r, top + rise * j, r, top + rise),
-                Line(r, bottom - b),
-                Curve(r, bottom - b * 0.4, r - b * 0.4, bottom, r - b, bottom),
-                Line(l + b, bottom),
-                Curve(l + b * 0.4, bottom, l, bottom - b * 0.4, l, bottom - b),
+                Line(r, bottom - reach),
+                Curve(r, bottom - near, r - near, bottom, r - reach, bottom),
+                Curve(r - reach - run, bottom, mid + run, low, mid, low),
+                Curve(mid - run, low, l + reach + run, bottom, l + reach, bottom),
+                Curve(l + near, bottom, l, bottom - near, l, bottom - reach),
                 Line(l, top + rise),
                 Curve(l, top + rise * j, l - e * k, top, l - e, top),
             ],
         )
+    }
+    /// How far the middle of the foot runs ahead of its ends, as a drop's
+    /// does. It follows the speed of the height, so a settled Notch and one
+    /// without stretch have a straight foot.
+    fn sag(&self) -> f32 {
+        (self.size.1.v * 0.0075 * self.elasticity).clamp(-3.5, 5.5)
     }
     fn agent_signal_lights(&self, state: AgentStatus) -> [u8; 81] {
         let t = self.agents.time * self.speed;
@@ -1845,6 +2097,9 @@ impl Island {
         // falloff smooth against bright wallpaper. Leave active HUD costs alone.
         let steps = if self.state == State::Rest && f > 0.5 && self.readout.width() > 0. {
             14
+        } else if p.light {
+            // Five would show as bands around a pale sheet.
+            10
         } else {
             5
         };
@@ -1859,7 +2114,7 @@ impl Island {
                     (13., 0.025),
                 ][layer]
             } else {
-                (t * 14., 0.052 * (1. - t).powi(2))
+                (t * 14., 0.728 / steps as f32 * (1. - t).powi(2))
             };
             // A floating notch throws its shadow down.
             let (_, start, path) = self.figure(w, h, d);
@@ -1949,6 +2204,7 @@ impl Island {
             }
         }
         c.inked(p.light, || {
+            self.draw_edge(c, &body, &path, p);
             self.inside(c, &body, w, self.size.1.x, top, p, skip_rest_ear_emblem)
         });
         if self.preview_reveal.x > 0.005 {
@@ -2001,114 +2257,25 @@ impl Island {
         c.mark(mark, x - 10., y - 10., 20.);
         true
     }
-    /// A single bevel joins the two buttons. Only the pressed half moves.
-    fn voice_controls(&self, c: &Canvas, rect: VoiceTargets, style: &str, compact: bool) {
+    /// Where dictation runs and how it is written up: two cells of the shelf
+    /// row, in the hand of the quick controls above them.
+    fn voice_cells(&self, c: &Canvas) {
         let VoiceTargets {
-            left,
             top,
+            left,
             split,
             right,
             ..
-        } = rect;
-        let (y, w) = (top + 12., right - left);
-        let light = c.is_pale();
-        let local = self.engine_label != "Cloud";
-        let engine = if compact && self.engine_label == "Local Server" {
-            "Server"
-        } else {
-            self.engine_label
+        } = VoiceTargets::HUB;
+        let y = top + 12.;
+        let (engine, mark) = match self.engine_label {
+            "Cloud" => ("Cloud", Mark::Cloud),
+            "Local Server" => ("Server", Mark::OnDevice),
+            label => (label, Mark::OnDevice),
         };
-        let r = c.pill(22.);
-        c.inked(false, || {
-            // A fine neutral rim keeps the controls separate from the Notch.
-            c.fill(
-                left,
-                y - 10.,
-                w,
-                22.,
-                r,
-                0x000000,
-                if light { 0.09 } else { 0.45 },
-            );
-            c.linear(
-                left,
-                y - 11.,
-                w,
-                22.,
-                r,
-                false,
-                if light {
-                    &[(0., 0xffffff, 1.), (0.6, 0xb9b7d1, 1.), (1., 0x9c99b7, 1.)]
-                } else {
-                    &[
-                        (0., 0x747474, 1.),
-                        (0.4, 0x343434, 1.),
-                        (0.76, 0x191919, 1.),
-                        (1., 0x414141, 1.),
-                    ]
-                },
-            );
-            c.linear(
-                left + c.px,
-                y - 11. + c.px,
-                w - 2. * c.px,
-                22. - 2. * c.px,
-                r - c.px,
-                false,
-                if light {
-                    &[(0., 0xffffff, 1.), (0.54, 0xf1f0fa, 1.), (1., 0xe0dfef, 1.)]
-                } else {
-                    &[(0., 0x232323, 1.), (0.46, 0x141414, 1.), (1., 0x0c0c0c, 1.)]
-                },
-            );
-            c.radial(
-                left + 1.,
-                y - 10.,
-                w - 2.,
-                20.,
-                r - 1.,
-                (right - 34., y + 11.),
-                (65., 21.),
-                &[
-                    (0., self.hue, if light { 0.25 } else { 0.05 }),
-                    (1., self.hue, 0.),
-                ],
-                1.,
-            );
-            c.linear(
-                left + r,
-                y - 11.,
-                w - 2. * r,
-                c.px,
-                0.,
-                true,
-                &[
-                    (0., 0xd7cdff, 0.),
-                    (0.21, 0xf9fcff, 0.74),
-                    (0.65, 0xd7cdff, 0.),
-                    (1., 0xd7cdff, 0.35),
-                ],
-            );
-        });
-        if left < split {
-            c.linear(
-                c.snap(split),
-                y - 8.,
-                c.px,
-                16.,
-                0.,
-                false,
-                &[(0., WHITE, 0.), (0.5, WHITE, 0.37), (1., WHITE, 0.)],
-            );
-        }
+        let style = self.style_label;
         for (key, x, w, mark, text) in [
-            (
-                Control::VoiceEngine,
-                left,
-                split - left,
-                if local { Mark::OnDevice } else { Mark::Cloud },
-                engine,
-            ),
+            (Control::VoiceEngine, left, split - left, mark, engine),
             (
                 Control::VoiceStyle,
                 split,
@@ -2117,27 +2284,13 @@ impl Island {
                 style,
             ),
         ] {
-            if w <= 0. {
-                continue;
-            }
-            let font = if compact { 9.8 } else { 10.5 };
-            let size = if compact { 15. } else { 17. };
-            let hot = self.heat(key).min(1.);
-            let s = 1. - 0.045 * self.press.amount(key);
-            c.stretch(x + w * 0.5, y, s, s, || {
-                c.fill(x + 1.5, y - 9.5, w - 3., 19., r - 1.5, self.hue, hot * 0.12);
-                let span = c.measure(text, font, 1);
-                let start = x + (w - span - size - 3.) * 0.5;
-                c.glow(
-                    start + size * 0.5,
-                    y,
-                    size * 0.9,
-                    10.,
-                    self.hue,
-                    0.17 + hot * 0.3,
-                );
-                c.mark(mark, start, y - size * 0.5, size);
-                c.text(text, start + size + 3., y, span + 2., font, 1, WHITE);
+            c.fill(c.snap(x - 1.), y - 8., c.px, 16., 0., WHITE, 0.13);
+            let cell = (x + 2., y - 14.5, w - 5., 29.);
+            self.button(c, key, cell, c.pill(29.).min(11.), || {
+                let span = c.measure(text, 11., 1).min(w - 30.);
+                let start = x + (w - span - 19.) * 0.5;
+                c.mark(mark, start, y - 7.5, 15.);
+                c.text(text, start + 19., y, span + 2., 11., 1, WHITE);
             });
         }
     }
@@ -2146,7 +2299,16 @@ impl Island {
     fn preview_footer(&self, c: &Canvas, x: f32, top: f32, w: f32) {
         let y = top + STRIP_FOOTER / 2.;
         c.fill(x, c.snap(top), w, c.px, 0., WHITE, 0.075);
-        if self.show_word_count {
+        // What just happened to an answer takes the count's place where its
+        // sources have the status line's.
+        let news = !self.sources.is_empty()
+            && self.is_reply()
+            && !self.answer_status.is_empty()
+            && !self.answer_status.contains("web source");
+        if news {
+            let ink = mix(LIGHT, self.hue, 0.4);
+            c.text_right(&self.answer_status, x + w - 112., y, 112., 11., 1, ink)
+        } else if self.show_word_count {
             c.text_right(&self.preview_count, x + w - 112., y, 112., 10.5, 2, DIM);
         }
         let history = self.preview_lines.len() > self.transcript_lines;
@@ -2183,6 +2345,29 @@ impl Island {
                 });
             }
         }
+        let shown = self.source_chips();
+        if shown > 0 {
+            for (i, (site, _)) in self.sources.iter().take(shown).enumerate() {
+                let (left, w) = Self::source_cell(i);
+                let heat = self.heat(Control::Source(i)).min(1.);
+                self.chip(c, (left, y - 10., w, 20.), heat);
+                let ink = mix(LIGHT, WHITE, heat);
+                c.text_center(site, left + 7., y, w - 14., 10.5, 1, ink)
+            }
+            let more = self.sources.len() - shown;
+            if more > 0 {
+                let (left, w) = Self::source_cell(shown - 1);
+                let mut digits = *b"+00";
+                digits[1] += (more.min(99) / 10) as u8;
+                digits[2] += (more.min(99) % 10) as u8;
+                if more < 10 {
+                    digits.swap(0, 1);
+                }
+                let text = std::str::from_utf8(&digits[usize::from(more < 10)..]).unwrap();
+                c.text(text, left + w + 8., y, 30., 10.5, 1, DIM)
+            }
+            return;
+        }
         if self.is_reply() && !self.answer_status.is_empty() {
             c.text(
                 &self.answer_status,
@@ -2217,6 +2402,24 @@ impl Island {
             1,
             if protected { LIGHT } else { DIM },
         );
+    }
+    /// How many of an answer's sources the footer shows. The pager takes
+    /// their room while the answer is longer than the strip.
+    fn source_chips(&self) -> usize {
+        let room = if self.preview_lines.len() > self.transcript_lines {
+            1
+        } else {
+            3
+        };
+        if self.is_reply() {
+            self.sources.len().min(room)
+        } else {
+            0
+        }
+    }
+    /// Left edge and width of a source's chip.
+    fn source_cell(i: usize) -> (f32, f32) {
+        (30. + 112. * i as f32, 106.)
     }
     // Keep the style picker in the strip. A separate window would steal focus
     // from the insertion target, especially if the user releases the hotkey here.
@@ -2314,6 +2517,9 @@ impl Island {
         .clamp(strip_height(1) + hint, strip_height(STRIP_WRAP.1) + 18.);
         let card_y = notch_bottom - 4. * (1. - seat);
         let live = lp.streaming && !self.reduced;
+        // Its lines are as wide as the Notch will be, so they wait for it to
+        // get there instead of being read with their ends cut off.
+        let a = a * ((self.surface_size().0 - 396.) / 56.).clamp(0., 1.);
         c.fade(a, || {
             c.inked(p.light, || {
                 let jy = card_y + 17.;
@@ -2323,17 +2529,13 @@ impl Island {
                 // The row carries no fill: the mode recedes behind the words,
                 // and every control keeps to the right edge of the text.
                 let caution = self.reviewing && self.numbers_changed && lp.label == "Revision";
+                let before = lp.label == "Original";
                 let label = if self.reviewing {
-                    let title = if lp.label == "Original" {
-                        "Show revision"
-                    } else {
-                        "Show original"
-                    };
-                    let heat = self.heat(Control::EditCompare).min(1.);
-                    let w = c.measure(title, 11., 1) + 20.;
-                    self.chip(c, (edge - w, jy - 11., w, 22.), heat);
-                    c.text_center(title, edge - w, jy, w, 11., 1, mix(LIGHT, WHITE, heat));
-                    lp.header()
+                    self.compare_switch(c, jy);
+                    match self.review_marks.note(before) {
+                        "" => lp.header(),
+                        note => note,
+                    }
                 } else if self.editing {
                     if lp.label == "Edited text" {
                         "Edited text"
@@ -2347,6 +2549,13 @@ impl Island {
                 c.fade((1. - self.style_reveal.x * 1.6).max(0.), || {
                     // The head's tile is the one indicator of the state. This
                     // row only names what the text below is.
+                    let named = self.reviewing && !self.review_marks.note(before).is_empty();
+                    if named {
+                        // The colour the words below are marked in.
+                        let ink = self.review_ink(c, before);
+                        c.fill(body_x, jy - 3.5, 7., 7., 2.2, ink, 1.);
+                    }
+                    let body_x = body_x + if named { 13. } else { 0. };
                     c.text(label, body_x, jy, 220., 11.5, 1, LIGHT);
                     if let Some((action, left)) = self.strip_action() {
                         let follow = action == Control::FollowUp;
@@ -2482,119 +2691,170 @@ impl Island {
                         },
                     );
                 }
-                let marks = self.review_marks.words(lp.label == "Original");
-                let mut index = lines[..start]
+                let marks = self.review_marks.words(before);
+                // The first line may be on its way in or out, so the text
+                // slides by whole lines and one more than fit is drawn.
+                let feed = if settled { start as f32 } else { self.feed.x };
+                let first = (feed.max(0.) as usize).min(lines.len());
+                let last = (first + self.transcript_lines + 1).min(lines.len());
+                let mut index = lines[..first]
                     .iter()
                     .map(|l| l.split_whitespace().count())
                     .sum::<usize>();
-                let lines = &lines[start..(start + self.transcript_lines).min(lines.len())];
+                let shown = &lines[first..last];
                 let remaining = (1. - self.edit_age / 0.14).clamp(0., 1.).powi(3);
                 let sweep = (self.edit_age / 0.28).clamp(0., 1.);
-                c.clip(
+                let arriving = c.hot(self.hue, if p.light { 0.95 } else { 0.22 });
+                let full = if p.light { 0x18141f } else { WHITE };
+                let turn = self.turn * self.turn * (3. - 2. * self.turn);
+                let _text = c.clip_scope(
                     body_x - 4.,
                     card_y + 34.,
                     body_w + 8.,
                     (footer - card_y - 34.).max(0.),
-                    || {
-                        if lines.is_empty() {
-                            return c.text(
-                                "Words appear here as you speak",
-                                body_x,
-                                base_y,
-                                body_w,
-                                13.,
-                                0,
-                                DIM,
-                            );
+                );
+                if turn < 1. {
+                    c.fade(handover(1. - turn, false), || {
+                        for (i, line) in self.faded_lines.iter().enumerate() {
+                            let y = base_y + i as f32 * STRIP_LEAD - 7. * turn;
+                            c.text(line, body_x, y, body_w + 4., STRIP_TEXT, 0, WHITE)
                         }
-                        for (i, line) in lines.iter().enumerate() {
-                            let mut x = body_x;
-                            let y = base_y + i as f32 * STRIP_LEAD;
-                            for word in line.split_whitespace() {
-                                let w = c.measure(word, 13., 0);
-                                let tentative = index >= committed;
-                                let fresh =
-                                    !self.reduced && index >= self.preview_fresh && !tentative;
-                                let rise = if fresh { remaining } else { 0. };
-                                let edited = !tentative
-                                    && !self.reduced
-                                    && sweep < 1.
-                                    && self
-                                        .preview_edits
-                                        .iter()
-                                        .any(|&(a, b)| a <= index && index < b);
-                                if self.reviewing && marks.get(index) == Some(&true) {
-                                    let ink = if lp.label == "Original" {
-                                        Tone::Fallback.tint(self.hue, c.is_pale())
-                                    } else {
-                                        self.hue
-                                    };
-                                    c.fill(x - 1., y - 8., w + 2., 16., 3., ink, 0.13);
-                                    c.fill(
-                                        x,
-                                        y + 7.,
-                                        w,
-                                        1.25,
-                                        0.6,
-                                        if p.contrast { WHITE } else { ink },
-                                        0.9,
-                                    );
-                                } else if edited && !self.reviewing {
-                                    let opacity = (1. - sweep).sqrt();
-                                    c.clip(x - 2., y - 9., w + 4., 18., || {
-                                        c.fill(
-                                            x - 2.,
-                                            y - 8.,
-                                            w + 4.,
-                                            16.,
-                                            4.,
-                                            self.hue,
-                                            0.065 * opacity,
-                                        );
-                                        c.glow(
-                                            x + w * sweep,
-                                            y,
-                                            w * 0.59,
-                                            11.,
-                                            self.hue,
-                                            0.55 * opacity,
-                                        );
-                                        c.glow(x + w * sweep, y, 10., 12., WHITE, 0.27 * opacity);
-                                    })
+                    })
+                }
+                let space = c.measure(" ", STRIP_TEXT, 0);
+                let marked = |i: usize| self.reviewing && marks.get(i) == Some(&true);
+                c.fade(handover(turn, true), || {
+                    if lines.is_empty() {
+                        let hint = "Words appear here as you speak";
+                        return c.text(hint, body_x, base_y, body_w, STRIP_TEXT, 0, DIM);
+                    }
+                    for (i, line) in shown.iter().enumerate() {
+                        let mut x = body_x;
+                        let slide = (first + i) as f32 - feed;
+                        let y = base_y + slide * STRIP_LEAD + 7. * (1. - turn);
+                        let mut words = line.split_whitespace();
+                        while let Some(word) = words.next() {
+                            let w = c.measure(word, STRIP_TEXT, 0);
+                            let tentative = index >= committed;
+                            let fresh = !self.reduced && index >= self.preview_fresh && !tentative;
+                            let rise = if fresh { remaining } else { 0. };
+                            let edited = !tentative
+                                && !self.reduced
+                                && sweep < 1.
+                                && self
+                                    .preview_edits
+                                    .iter()
+                                    .any(|&(a, b)| a <= index && index < b);
+                            if marked(index) {
+                                // Words changed side by side share one mark,
+                                // which the first of them draws.
+                                if x == body_x || !marked(index - 1) {
+                                    let more = words.clone().zip(index + 1..);
+                                    let more = more.take_while(|(_, i)| marked(*i));
+                                    let w = more.fold(w, |w, (word, _)| {
+                                        w + space + c.measure(word, STRIP_TEXT, 0)
+                                    });
+                                    self.review_mark(c, (x, y, w), before, p.contrast)
                                 }
-                                let ink = if tentative {
-                                    if p.light {
-                                        0x25194d
-                                    } else {
-                                        mix(WHITE, self.hue, 0.34)
-                                    }
-                                } else {
-                                    WHITE
-                                };
-                                c.fade(if tentative { 0.64 } else { 1. - 0.36 * rise }, || {
-                                    c.text(word, x, y + 1.5 * rise, w + 2., 13., 0, ink)
-                                });
-                                x += w + c.measure(" ", 13., 0);
-                                if word != "…" || self.reviewing {
-                                    index += 1
-                                }
+                            } else if edited && !self.reviewing {
+                                let opacity = (1. - sweep).sqrt();
+                                c.clip(x - 2., y - 10., w + 4., 20., || {
+                                    let hue = self.hue;
+                                    c.fill(x - 2., y - 9., w + 4., 18., 4., hue, 0.065 * opacity);
+                                    let at = x + w * sweep;
+                                    c.glow(at, y, w * 0.59, 12., hue, 0.55 * opacity);
+                                    c.glow(at, y, 10., 13., WHITE, 0.27 * opacity);
+                                })
                             }
-                            if i + 1 == lines.len() && lp.streaming && start == end {
-                                let x = x.min(body_x + body_w - 3.);
-                                let pulse = if live {
-                                    0.62 + 0.16 * (self.phase * 0.6).cos() + 0.22 * rms
-                                } else {
-                                    1.
-                                };
-                                c.glow(x + 1., y, 6. + rms * 3., 11., self.hue, 0.5 * pulse);
-                                c.fill(x, y - 7.5, 2., 15., 1., self.hue, pulse);
-                                c.fill(x + 0.5, y - 6., 1., 10., 0.5, WHITE, 0.65 * pulse);
+                            // A word arrives in the accent and settles into
+                            // full ink once it is certain.
+                            let ink = if tentative {
+                                arriving
+                            } else if fresh && sweep < 1. {
+                                mix(arriving, full, sweep)
+                            } else {
+                                WHITE
+                            };
+                            c.fade(1. - 0.36 * rise, || {
+                                c.text(word, x, y + 1.5 * rise, w + 2., STRIP_TEXT, 0, ink)
+                            });
+                            x += w + space;
+                            if word != "…" || self.reviewing {
+                                index += 1
                             }
                         }
-                    },
-                )
+                        if first + i + 1 == lines.len() && lp.streaming && start == end {
+                            let x = match self.caret_to {
+                                Some((line, _)) if line == self.caret_line && !settled => {
+                                    body_x + self.caret.x
+                                }
+                                _ => x,
+                            }
+                            .min(body_x + body_w - 3.);
+                            let pulse = if live {
+                                0.62 + 0.16 * (self.phase * 0.6).cos() + 0.22 * rms
+                            } else {
+                                1.
+                            };
+                            c.glow(x + 1., y, 6. + rms * 3., 12., self.hue, 0.5 * pulse);
+                            c.fill(x, y - 8.5, 2., 17., 1., self.hue, pulse);
+                            c.fill(x + 0.5, y - 7., 1., 12., 0.5, WHITE, 0.65 * pulse);
+                        }
+                    }
+                })
             })
         })
+    }
+    /// Rose for what an edit takes away, mint for what it puts in. Both
+    /// deepen on a pale sheet.
+    fn review_ink(&self, c: &Canvas, removed: bool) -> u32 {
+        match (removed, c.is_pale()) {
+            (true, false) => 0xff8f9c,
+            (true, true) => 0xa81e3a,
+            (false, false) => 0x74e0ae,
+            (false, true) => 0x0c6b43,
+        }
+    }
+    /// The mark on changed words, `w` wide from `x` about `y`: a line through
+    /// what goes, a line under what comes. The line says which without its
+    /// colour. The Dither style prints it in points.
+    fn review_mark(&self, c: &Canvas, (x, y, w): (f32, f32, f32), removed: bool, firm: bool) {
+        let ink = self.review_ink(c, removed);
+        c.fill(x - 2., y - 9., w + 4., 18., 3.5, ink, 0.15);
+        let line = c.snap(if removed { y + 1. } else { y + 8. });
+        let ink = if firm { WHITE } else { ink };
+        if self.dither > 0. {
+            let mut points = [(0., 0.); 150];
+            let count = ((w / 3.) as usize + 1).min(points.len());
+            for (n, point) in points[..count].iter_mut().enumerate() {
+                *point = (c.snap(x + 3. * n as f32), line)
+            }
+            return c.dots(&points[..count], 0.85, ink, 1.);
+        }
+        c.fill(
+            x,
+            line - 0.6,
+            w,
+            1.3,
+            0.6,
+            ink,
+            if removed { 0.85 } else { 1. },
+        )
+    }
+    /// Both sides of a review in one switch. The thumb slides to the side
+    /// the text below shows.
+    fn compare_switch(&self, c: &Canvas, y: f32) {
+        let (x, w) = COMPARE;
+        let heat = self.heat(Control::EditCompare).min(1.);
+        self.chip(c, (x, y - 11., w, 22.), heat * 0.5);
+        let (at, half) = (self.compare.x.clamp(0., 1.), w / 2.);
+        let r = (c.pill(22.) - 2.).max(0.);
+        let left = x + 2. + half * at;
+        c.fill(left, y - 9., half - 4., 18., r, WHITE, 0.15 + 0.05 * heat);
+        c.ring(left, y - 9., half - 4., 18., r, WHITE, 0.14, c.px);
+        for (label, x, lit) in [("Before", x, 1. - at), ("After", x + half, at)] {
+            c.text_center(label, x, y, half, 11.5, 1, mix(LIGHT, WHITE, lit))
+        }
     }
     /// Everything drawn on the notch's surface.
     #[allow(clippy::too_many_arguments)]
@@ -2622,6 +2882,7 @@ impl Island {
             );
         }
         let mut drawn = [false; 4];
+        let resting = self.rest_size();
         for &(state, ..) in &self.layers {
             // One pass per state. Moods and tabs blend inside it, which keeps
             // shared buttons, the waveform and the tab bar at full contrast.
@@ -2638,10 +2899,30 @@ impl Island {
             if state == State::Rest && self.readout.width() > 0. {
                 sw = self.readout.width() + 36. + 64. * self.ear_reveal.x;
             }
-            let a = weight * weight * (3. - 2. * weight);
-            // Content arrives a touch small and low, then seats itself.
-            let scale = (w / sw).min(h / sh).min(1.) * (0.955 + 0.045 * a);
-            let y = top + (h - sh * scale) * 0.5 + 3. * (1. - a);
+            let weight = weight.min(1.);
+            // Both are on their way up: what leaves goes off the top, what
+            // arrives comes into place.
+            let arriving = state == self.state;
+            let a = handover(weight, arriving);
+            let rise = if arriving { 7. } else { -5. } * (1. - a);
+            // The Notch opens over its contents more than it scales them:
+            // they stand near their own size and its body cuts them off.
+            let fit = (w / sw).min(h / sh).min(1.);
+            let scale = if state == State::Rest {
+                fit
+            } else {
+                0.86 + 0.14 * fit
+            };
+            let room = match state {
+                State::Rest => h.min(resting.1),
+                // A sheet comes down with its head already in place.
+                State::Expanded => sh * scale,
+                _ => h,
+            };
+            let y = top + (room - sh * scale) * 0.5 + rise;
+            let foot = (self.surface_size().1 - 1.).max(0.);
+            let _body =
+                (scale < 1. || a < 1.).then(|| c.clip_scope(250. - w / 2. + 1., top, w - 2., foot));
             c.fade(a, || {
                 c.local(250. * (1. - scale), y, scale, || {
                     // Resample the stationary hub as one layer during the size
@@ -2665,7 +2946,19 @@ impl Island {
                                 .map(std::sync::Arc::new);
                         }
                         if let Some(img) = frame.as_ref() {
-                            c.image_arc(img, 0., 0., 500., 266.);
+                            // Out of focus until it lands: three faint copies
+                            // close together, which draw together as it seats.
+                            let soft = 1. - a;
+                            if soft > 0.05 && !self.calm {
+                                let (dy, ghost) = (2.6 * soft, 0.34 * soft);
+                                for (dy, share) in
+                                    [(-dy, ghost), (dy, ghost), (0., 1. - 0.4 * soft)]
+                                {
+                                    c.fade(share, || c.image_arc(img, 0., dy, 500., 266.))
+                                }
+                            } else {
+                                c.image_arc(img, 0., 0., 500., 266.);
+                            }
                             return;
                         }
                     }
@@ -2862,17 +3155,7 @@ impl Island {
         let t = self.phase / 6.;
         let group = self.layers.iter().filter(|l| l.0 == State::Active);
         let total: f32 = group.clone().map(|l| l.3).sum();
-        // How far the head has turned to finishing or thinking, as it fades in.
-        let thinking = if total > 0. {
-            group
-                .clone()
-                .filter(|l| l.1 == Mood::Thinking)
-                .map(|l| l.3)
-                .sum::<f32>()
-                / total
-        } else {
-            1.
-        };
+        let thinking = self.share(Mood::Thinking);
         let live = self.animate && !self.reduced;
         let mut face = avatar::Expression::default();
         if live {
@@ -2956,6 +3239,7 @@ impl Island {
             });
             return;
         }
+        let (left, width) = self.lane_bounds();
         for &(_, m, _, a) in group {
             let label = match m {
                 Mood::Idle if self.is_reply() => "Sable",
@@ -2978,20 +3262,24 @@ impl Island {
             } else {
                 None
             };
-            c.fade(a / total.max(f32::EPSILON), || {
-                // One indicator leads the label and fades with it, on the
-                // left edge the ribbon keeps: the state's tile, or its drawn
-                // mark when the lights are set to classic icons.
-                let lead = if let Some(kind) = tile {
-                    self.head_tile(c, kind, 130. - offset, 7.);
-                    23.
-                } else if !self.signal.enabled && self.head_mark(c, m, 139. - offset, 16.) {
-                    23.
-                } else {
-                    0.
-                };
-                c.text(label, 130. - offset + lead, 16., 137. - lead, 13., 1, WHITE)
-            });
+            c.fade(
+                handover(a / total.max(f32::EPSILON), m == self.mood),
+                || {
+                    // One indicator leads the label and fades with it, on the
+                    // left edge the ribbon keeps: the state's tile, or its drawn
+                    // mark when the lights are set to classic icons.
+                    let y = if m == Mood::Idle { 23. } else { 16. };
+                    let lead = if let Some(kind) = tile {
+                        self.head_tile(c, kind, left, y - 9.);
+                        23.
+                    } else if !self.signal.enabled && self.head_mark(c, m, left + 9., y) {
+                        23.
+                    } else {
+                        0.
+                    };
+                    c.text(label, left + lead, y, 150., 13., 1, WHITE)
+                },
+            );
         }
         if self.mood == Mood::Idle && self.is_reply() {
             let subtitle = if self.reply_question.is_empty() {
@@ -2999,114 +3287,173 @@ impl Island {
             } else {
                 self.reply_question.as_str()
             };
-            c.text(
-                subtitle,
-                130. - offset,
-                40.,
-                194. + 2. * offset,
-                12.,
-                0,
-                LIGHT,
-            );
+            // The words the question came in, on the line the lane keeps.
+            c.text(subtitle, left, 43., 323. + offset - left, 12., 0, LIGHT);
             c.local(offset, 0., 1., || {
                 self.dismiss(c);
-                self.primary(c, Glyph::Copy, self.hue, INK);
+                self.primary(c, self.copy_glyph(), self.hue, INK);
             });
             return;
         }
         if self.can_circle() {
-            let heat = self.heat(Control::CircleReference).clamp(0., 1.);
-            self.chip(c, (222., 5., 80., 21.), heat);
-            if self.signal.enabled {
-                // The same lights as the state tile: a loop being drawn. It
-                // moves under the pointer and holds still otherwise, so only
-                // the state beside it animates on its own.
-                let time = self.signal_time(self.icon_time).filter(|_| heat > 0.02);
-                c.loop_tile(225., 7.5, 16., time, self.hue, self.signal);
-            } else {
-                // Classic icons: the lasso from the same set as every glyph.
-                c.glyph(
-                    Glyph::Lasso,
-                    225.5,
-                    7.5,
-                    16.,
-                    mix(self.hue, WHITE, heat * 0.5),
-                );
-            }
-            c.text("Circle", 247., 16., 50., 11.5, 1, mix(LIGHT, WHITE, heat));
+            self.circle_chip(c)
         }
-        // The timer keeps its right edge. Its digits are all one width, so
-        // none of them moves as it counts.
+        if self.asking && !self.editing {
+            let working = thinking + self.share(Mood::Searching);
+            c.fade(working, || self.answer_steps(c, left + width))
+        }
+        // The timer keeps a column of its own, level with the actions. Its
+        // digits are all one width, so none of them moves as it counts.
         let seconds = self.elapsed as u32;
-        c.text_right(&clock(seconds), 263. + offset, 16., 64., 12., 2, LIGHT);
-        c.stretch(227., 41., 1. + offset / 97., 1., || {
-            c.local(130., 41., 1., || {
-                // Preserve unmodified meter levels for analysis. Lift quieter voices
-                // in the drawing only and keep headroom for consonants.
-                let energy = self.level().powf(0.72);
-                let ribbon = std::array::from_fn(|i| {
-                    let raw = self.bands[i];
-                    if self.spectrum.is_some() {
-                        let body = 0.38 + 0.19 * (i as f32 * 0.51 - t * 1.3).sin();
-                        ribbon_level(raw, energy * body)
-                    } else {
-                        raw
-                    }
-                });
-                // With the status lights on, text being finished runs a lane
-                // of the same lights in the ribbon's place. Otherwise a comet
-                // crosses the ribbon. Both keep to the lane, clear of the
-                // avatar, however far the head has stretched it.
-                let lane = if self.mood == Mood::Thinking && self.signal.enabled {
-                    thinking
-                } else {
-                    0.
-                };
-                c.fade(1. - lane, || {
-                    c.visualizer(self.voice, t, energy, self.hue, &ribbon, &self.peaks)
-                });
-                if lane > 0. {
-                    c.fade(lane, || {
-                        c.led_lane(194., self.signal_time(t), self.hue, self.signal)
-                    })
-                } else if self.mood == Mood::Thinking {
-                    c.clip(0., -9., 194., 18., || c.horizon(t, self.mood, self.hue))
-                } else if self.mood == Mood::Searching {
-                    c.horizon(t, self.mood, self.hue)
-                }
-            })
+        let right = self.timer_right();
+        c.text_right(&clock(seconds), right - 64., 32., 64., 12.5, 2, LIGHT);
+        c.local(left, 42., 1., || {
+            // With the status lights on, text being finished runs a lane of
+            // the same lights in the ribbon's place. Otherwise a comet
+            // crosses the ribbon. Both keep to the lane.
+            let lights = if self.mood == Mood::Thinking && self.signal.enabled {
+                thinking
+            } else {
+                0.
+            };
+            c.fade(1. - lights, || {
+                c.visualizer(
+                    self.voice,
+                    &avatar::Voice {
+                        t,
+                        level: self.level().powf(0.72),
+                        hue: self.hue,
+                        width,
+                        bands: &self.ribbon(),
+                        peaks: &self.peaks,
+                        crest: self.lane.crest,
+                        rings: &self.lane.rings,
+                    },
+                )
+            });
+            if lights > 0. {
+                c.fade(lights, || {
+                    c.led_lane(width, self.signal_time(t), self.hue, self.signal)
+                })
+            } else if self.mood == Mood::Thinking {
+                c.clip(0., -9., width, 18., || {
+                    c.horizon(t, self.mood, self.hue, width)
+                })
+            } else if self.mood == Mood::Searching {
+                c.horizon(t, self.mood, self.hue, width)
+            }
         });
         c.local(offset, 0., 1., || {
             let show = self.actions.x;
             if self.is_reply() {
                 self.dismiss(c);
-                self.primary(c, Glyph::Copy, self.hue, INK);
-            } else if self.mood == Mood::Speaking {
-                self.dismiss(c);
-            } else if show > 0. {
-                c.fade(show, || {
-                    c.stretch(378., 32., 0.75 + 0.25 * show, 0.75 + 0.25 * show, || {
-                        self.dismiss(c);
-                        self.primary(c, Glyph::Check, self.hue, INK)
-                    })
-                });
+                return self.primary(c, self.copy_glyph(), self.hue, INK);
             }
-            if show < 1. && self.mood != Mood::Speaking && !self.is_reply() {
-                let glyph = if self.editing || !self.asking {
-                    Glyph::Pencil
-                } else {
-                    Glyph::Reply
-                };
-                c.fade(1. - show, || {
-                    let dx = if self.reduced {
-                        0.
-                    } else {
-                        4. * (t * 6.).sin()
-                    };
-                    c.glyph(glyph, 370. + dx, 21., 21., self.hue);
+            // Read aloud, an answer can only be stopped. The `×` stands
+            // where the primary would.
+            c.fade(self.share(Mood::Speaking) * (1. - show), || {
+                c.local(51., 0., 1., || self.dismiss(c))
+            });
+            c.fade(show, || {
+                c.stretch(378., 32., 0.75 + 0.25 * show, 0.75 + 0.25 * show, || {
+                    self.dismiss(c);
+                    self.primary(c, Glyph::Check, self.hue, INK)
                 })
-            }
+            });
         })
+    }
+    /// The copy action says when it has been done.
+    fn copy_glyph(&self) -> Glyph {
+        if self.answer_status == "Answer copied" {
+            Glyph::Check
+        } else {
+            Glyph::Copy
+        }
+    }
+    /// Circle something on screen for Sable to look at. A chip of its icon
+    /// alone, which gains its name where the head has room.
+    fn circle_chip(&self, c: &Canvas) {
+        let heat = self.heat(Control::CircleReference).clamp(0., 1.);
+        let bounds @ (x, y, w, h) = self.circle_bounds();
+        self.chip(c, bounds, heat);
+        if self.signal.enabled {
+            // The same lights as the state tile: a loop being drawn. It
+            // moves under the pointer and holds still otherwise, so only
+            // the state beside it animates on its own.
+            let time = self.signal_time(self.icon_time).filter(|_| heat > 0.02);
+            c.loop_tile(x + 5., y + 2., 16., time, self.hue, self.signal);
+        } else {
+            // Classic icons: the lasso from the same set as every glyph.
+            let ink = mix(self.hue, WHITE, heat * 0.5);
+            c.glyph(Glyph::Lasso, x + 5., y + 2., 16., ink);
+        }
+        let named = ((w - 56.) / 20.).clamp(0., 1.);
+        c.fade(named, || {
+            let ink = mix(LIGHT, WHITE, heat);
+            c.text("Circle", x + 27., y + h / 2., 46., 11.5, 1, ink)
+        })
+    }
+    /// How far an answer has come, on the label's line and ending at `right`:
+    /// the question, a search once there is one, and the answer. Every mark
+    /// stands for something that has happened or is happening now.
+    fn answer_steps(&self, c: &Canvas, right: f32) {
+        let now = if self.mood == Mood::Searching { 1 } else { 2 };
+        let steps = [
+            ("Question", true),
+            ("Search", self.searched),
+            ("Answer", true),
+        ];
+        let steps = || steps.iter().enumerate().filter(|s| s.1 .1);
+        let wide: f32 = steps().map(|(_, s)| c.measure(s.0, 10.5, 1) + 34.).sum();
+        // In the narrow head the marks stand alone.
+        let named = wide - 20. <= right - self.lane_bounds().0 - 128.;
+        let width = if named {
+            wide - 20.
+        } else {
+            steps().count() as f32 * 24. - 14.
+        };
+        let mut x = right - width;
+        for (n, (label, _)) in steps() {
+            let (done, current) = (n < now, n == now);
+            if done {
+                c.glyph(Glyph::Check, x, 11., 10., self.hue)
+            } else {
+                let beat = if self.reduced || !current {
+                    0.5
+                } else {
+                    0.5 + 0.5 * (self.phase * 0.9).sin()
+                };
+                let ink = if current { self.hue } else { DIM };
+                c.glow(
+                    x + 5.,
+                    16.,
+                    8.,
+                    8.,
+                    ink,
+                    if current { 0.35 * beat } else { 0. },
+                );
+                c.dot(
+                    x + 5.,
+                    16.,
+                    if current { 2.4 + 0.6 * beat } else { 1.8 },
+                    ink,
+                    1.,
+                );
+            }
+            x += 10.;
+            if named {
+                let w = c.measure(label, 10.5, 1);
+                let ink = if current { WHITE } else { DIM };
+                c.text(label, x + 4., 16., w + 2., 10.5, 1, ink);
+                x += w + 4.
+            }
+            if n < 2 {
+                let (gap, ink) = if done { (0.6, self.hue) } else { (0.2, WHITE) };
+                let (l, w) = if named { (6., 8.) } else { (3., 8.) };
+                c.fill(x + l, c.snap(16.), w, c.px.max(1.), 0., ink, gap);
+                x += if named { 20. } else { 14. }
+            }
+        }
     }
     /// The quiet `×` beside the primary: its tile lifts and its rim
     /// brightens under the pointer, and it dips while held.
@@ -3177,7 +3524,7 @@ impl Island {
         c.text(title, 130., 22., 130., 13.5, 1, WHITE);
         // The clock keeps its right edge, in digits of one width.
         let seconds = self.elapsed as u32;
-        c.text_right(&clock(seconds), 263., 22., 64., 13., 2, WHITE);
+        c.text_right(&clock(seconds), 259., 32., 64., 13., 2, WHITE);
         // What it is, and the format it is written in as a tag.
         let what = if saving {
             "Finalizing"
@@ -3208,23 +3555,24 @@ impl Island {
         let stretch = (self.indicator.v.abs() * 0.95).min(8.);
         let left = from.2 + (to.2 - from.2) * t - stretch / 2.;
         let width = from.3 + (to.3 - from.3) * t + stretch;
-        let tab = c.pill(29.);
-        c.selection(left, 12., width, 29., tab, self.hue, skin);
+        // The plate is one body: the longer it is drawn out on its way, the
+        // flatter it gets.
+        let tall = 29. - stretch * 0.6;
+        let y = 26.5 - tall / 2.;
+        c.selection(left, y, width, tall, c.pill(tall), self.hue, skin);
         for (i, (title, icon, x, width)) in tabs.into_iter().enumerate() {
-            c.wash(x, 13., width, 27., c.pill(27.), self.heat(Control::Tab(i)));
-            // The label lights up as the indicator arrives under it.
-            let tint = mix(DIM, WHITE, 1. - (at - i as f32).abs().min(1.));
-            if i == 1 {
-                let heat = if self.micro && !self.reduced {
-                    self.heat(Control::Tab(i))
-                } else {
-                    0.
-                };
-                c.suite_pose(7, x + 8., 17., 19., heat, self.icon_time, 1.)
-            } else {
+            let k = Control::Tab(i);
+            // The label lights up as the plate arrives under it, and a
+            // little under the pointer.
+            let here = 1. - (at - i as f32).abs().min(1.);
+            let hot = self.hover.amount(k);
+            c.wash(x, 13., width, 27., c.pill(27.), self.heat(k) * (1. - here));
+            let tint = mix(DIM, WHITE, here.max(0.6 * hot));
+            let s = 1. - 0.05 * self.press.amount(k);
+            c.stretch(x + width / 2., 26.5, s, s, || {
                 c.glyph(icon, x + 10., 19., 15., tint);
-            }
-            c.text(title, x + 31., 26., width - 32., 12., 1, tint)
+                c.text(title, x + 31., 26., width - 32., 12., 1, tint)
+            })
         }
         let (close, inner) = (c.pill(32.), c.pill(26.));
         self.button(c, Control::Close, (425., 10., 32., 32.), close, || {
@@ -3232,21 +3580,23 @@ impl Island {
             c.ring(428., 13., 26., 26., inner, WHITE, 0.07, c.px);
             c.glyph(Glyph::Close, 433., 18., 16., DIM)
         });
-        if self.tab == 0 && !self.engine_label.is_empty() {
-            self.voice_controls(c, VoiceTargets::HUB, self.style_label, true)
-        }
         c.fill(44., 46., 412., c.px, 0., WHITE, 0.08);
         if self.tab >= 3 {
             return;
         }
 
-        let strip = c.pill(35.);
-        c.fill(44., 158., 412., 35., strip, WHITE, 0.052);
-        c.ring(44., 158., 412., 35., strip, WHITE, 0.076, c.px);
+        // Two rows of one card: the quick controls, then the shelf with the
+        // voice beside it. A hairline parts them, inset as the cells are.
+        let card = c.pill(35.).min(14.);
+        c.fill(44., 158., 412., 73., card, WHITE, 0.05);
+        c.ring(44., 158., 412., 73., card, WHITE, 0.076, c.px);
+        c.fill(56., c.snap(196.), 388., c.px, 0., WHITE, 0.08);
+        let strip = c.pill(29.).min(11.);
         if self.controls.len() < 3 {
             let x = 44. + 140. * self.controls.len() as f32;
             let w = 456. - x;
-            self.button(c, Control::CustomizeStrip, (x, 158., w, 35.), strip, || {
+            let cell = (x + 3., 161., w - 6., 32.);
+            self.button(c, Control::CustomizeStrip, cell, strip, || {
                 let label = if self.controls.is_empty() {
                     "Add quick controls"
                 } else {
@@ -3260,9 +3610,12 @@ impl Island {
         for (i, (id, label, value)) in self.controls.iter().take(3).enumerate() {
             let x = 44. + 140. * i as f32;
             let quick = Control::Quick(i);
-            c.wash(x, 158., 132., 35., strip, self.heat(quick));
+            let slider = matches!(id, 3 | 9) && self.shown(i).is_some();
+            if !slider {
+                c.wash(x + 3., 161., 126., 32., strip, self.heat(quick));
+            }
             if i > 0 {
-                c.fill(x - 4., 166., c.px, 19., 0., WHITE, 0.15)
+                c.fill(c.snap(x - 4.), 168., c.px, 16., 0., WHITE, 0.13)
             }
             match (*id, self.shown(i)) {
                 (0..=2 | 12, _) if value == "On" || value == "Off" => {
@@ -3277,40 +3630,8 @@ impl Island {
                     )
                 }
                 (9 | 3, Some(_)) => {
-                    // The track thickens and grows a knob under the pointer.
-                    let k = Control::Level(i);
-                    let hot = self.hover.amount(k).max(self.press.amount(k));
-                    let v = self.levels[i].x.clamp(0., 1.);
-                    let thick = 3. + 2. * hot;
-                    let (tx, ty) = (x + 29., 175.5 - thick / 2.);
-                    c.widget_icon(
-                        if *id == 9 { Glyph::Volume } else { Glyph::Sun },
-                        x + 4.,
-                        165.,
-                        20.,
-                        skin,
-                        false,
-                    );
-                    c.fill(tx, ty, 55., thick, thick / 2., WHITE, 0.16);
-                    c.fill(tx, ty, (55. * v).max(thick), thick, thick / 2., PEARL, 1.);
-                    c.glow(
-                        tx + 55. * v,
-                        175.5,
-                        11.,
-                        9.,
-                        self.hue,
-                        0.6 * hot * self.tint,
-                    );
-                    c.dot(tx + 55. * v, 175.5, 4.4 * hot, 0xffffff, 1.);
-                    c.text(
-                        &format!("{}%", (v * 100.).round()),
-                        x + 92.,
-                        175.,
-                        40.,
-                        11.,
-                        2,
-                        WHITE,
-                    )
+                    let glyph = if *id == 9 { Glyph::Volume } else { Glyph::Sun };
+                    self.level_pill(c, i, glyph)
                 }
                 (9 | 3, None) => {
                     c.widget_icon(
@@ -3350,32 +3671,23 @@ impl Island {
         } else {
             412.
         };
-        c.fill(44., 199., sw, 30., 8., 0x060607, 1.);
-        c.wash(44., 199., sw, 30., 8., self.heat(Control::Shelf).max(over));
-        c.dashed(
-            44.,
-            199.,
-            sw,
-            30.,
-            8.,
-            WHITE,
-            0.24 + 0.22 * shelf,
-            self.march,
-        );
-        c.suite_pose(
-            7,
-            57.,
-            204.,
-            20.,
-            if self.micro && !self.reduced {
-                shelf
-            } else {
-                0.
-            },
-            self.icon_time,
-            1.,
-        );
-        c.text("File Shelf", 83., 213.5, 130., 12., 1, WHITE);
+        let cell = (47., 199.5, sw - 6., 29.);
+        self.button(c, Control::Shelf, cell, strip, || {
+            // The dashes stand for a file on its way: they march in with it
+            // and are gone again when it is let go.
+            let near = self.drop_bloom.x.clamp(0., 1.).max(over);
+            if near > 0. {
+                c.fill(47., 199.5, sw - 6., 29., strip, self.hue, 0.12 * near);
+                let (w, ink) = (sw - 6., mix(self.hue, WHITE, 0.3));
+                c.dashed(47., 199.5, w, 29., strip, ink, 0.75 * near, self.march);
+            }
+            let ink = mix(LIGHT, WHITE, shelf);
+            c.glyph(Glyph::Shelf, 57., 206., 16., ink);
+        });
+        c.text("File Shelf", 81., 213.5, 130., 12., 1, WHITE);
+        if self.tab == 0 && !self.engine_label.is_empty() {
+            self.voice_cells(c)
+        }
         let hint = if self.dropping {
             "Drop to add"
         } else {
@@ -3391,13 +3703,72 @@ impl Island {
             mix(DIM, WHITE, over),
         )
     }
+    /// Where a quick control's level is set: a pill as tall as a finger is
+    /// wide, by its left edge. The fill ends where the pointer is.
+    fn level_track(i: usize) -> (f32, f32) {
+        (50. + 140. * i as f32, 120.)
+    }
+    /// A level as one body: its own fill carries its icon and its figure,
+    /// and each turns to dark ink where the fill lies under it.
+    fn level_pill(&self, c: &Canvas, i: usize, glyph: Glyph) {
+        let k = Control::Level(i);
+        let held = self.press.amount(k);
+        let hot = self.hover.amount(k).max(held);
+        let v = self.levels[i].x.clamp(0., 1.);
+        let (x, w) = Self::level_track(i);
+        let h = 22. + 2. * hot;
+        let y = 175.5 - h / 2.;
+        let r = c.pill(h);
+        let edge = w * v;
+        // The fill is white on every sheet, as light through a slot is.
+        let pale = c.is_pale();
+        c.fill(
+            x,
+            y,
+            w,
+            h,
+            r,
+            WHITE,
+            if pale { 0.16 } else { 0.1 } + 0.03 * hot,
+        );
+        c.clip(x, y, edge, h, || {
+            c.inked(false, || c.fill(x, y, w, h, r, PEARL, 0.9 + 0.1 * hot))
+        });
+        c.ring(x, y, w, h, r, WHITE, 0.1 + 0.1 * hot, c.px);
+        // The end of the fill lights up while it is moved.
+        c.glow(
+            x + edge,
+            175.5,
+            9.,
+            h * 0.6,
+            self.hue,
+            0.5 * hot * self.tint,
+        );
+        let mut figure = *b"  0%";
+        let n = (v * 100.).round() as u32;
+        for (at, unit) in [(0, 100), (1, 10), (2, 1)] {
+            if n >= unit {
+                figure[at] = b'0' + (n / unit % 10) as u8
+            }
+        }
+        let figure = std::str::from_utf8(&figure).unwrap().trim_start();
+        let face = |ink: u32| {
+            c.glyph(glyph, x + 6.5, 168., 15., ink);
+            c.text_right(figure, x + w - 52., 175., 43., 11., 2, ink)
+        };
+        c.clip(x + edge, y, w - edge, h, || face(WHITE));
+        c.clip(x, y, edge, h, || face(if pale { WHITE } else { INK }));
+    }
     /// The Shelf: a grid of what was captured or dropped, or with nothing
     /// on it the prompt to drop something.
     fn shelf(&self, c: &Canvas, skin: Palette) {
         if self.shelf.is_empty() {
-            c.lit_well(222., 54., 56., 14., self.hue);
-            c.widget_icon(Glyph::Shelf, 232., 64., 36., skin, false);
-            c.text_center("File Shelf", 44., 125., 412., 15., 1, WHITE);
+            let near = self.drop_bloom.x.clamp(0., 1.);
+            c.glow(250., 84., 58., 34., self.hue, 0.16 + 0.2 * near);
+            let size = 44. + 4. * near;
+            let at = (250. - size / 2., 83. - size / 2.);
+            c.widget_icon(Glyph::Shelf, at.0, at.1, size, skin, false);
+            c.text_center("File Shelf", 44., 124., 412., 15., 1, WHITE);
             let prompt = if self.dropping {
                 "Drop to add it to the Shelf"
             } else {
@@ -3520,12 +3891,59 @@ impl Island {
             (296. + 38. * i as f32, 59., 32., 32.)
         }
     }
+    /// Room for a title in the full player and in the compact one.
+    const TITLES: [f32; 2] = [251., 190.];
+    /// The cover's own colour, thrown on the Notch around it. Left out in
+    /// increased contrast, where nothing is tinted for its looks.
+    fn cover_light(&self, c: &Canvas, (x, y): (f32, f32), (rx, ry): (f32, f32)) {
+        if let Some(img) = &self.player.art {
+            let ink = c.image_accent(img);
+            let a = if c.is_pale() { 0.3 } else { 0.42 };
+            c.glow(x, y, rx, ry, ink, a);
+        }
+    }
+    /// A track's title. One that fits stands still. A longer one waits, runs
+    /// past once and comes round to its start, while the track plays.
+    fn title(&self, c: &Canvas, x: f32, y: f32, room: f32, size: f32, wide: f32) {
+        const GAP: f32 = 38.;
+        const PACE: f32 = 26.;
+        const WAIT: f32 = 2.4;
+        let title = &self.player.title;
+        if wide <= room || self.title_at == 0. {
+            return c.text(title, x, y, room, size, 1, WHITE);
+        }
+        let round = wide + GAP;
+        let run = (self.title_at % (WAIT + round / PACE) - WAIT).max(0.) * PACE;
+        // It thins out over the last few points at either end, as text that
+        // runs on does, instead of being cut through a letter.
+        let edge = [(0., 0.25), (4., 0.5), (8., 0.75)];
+        let ends = edge.map(|(d, a)| (d, 4., a)).into_iter();
+        let ends = ends.chain(edge.map(|(d, a)| (room - 4. - d, 4., a)));
+        for (left, w, a) in ends.chain([(12., room - 24., 1.)]) {
+            c.clip(x + left, y - size, w, size * 2., || {
+                c.fade(a, || {
+                    for at in [x - run, x - run + round] {
+                        if at < x + left + w && at + wide > x + left {
+                            c.text(title, at, y, wide + 6., size, 1, WHITE)
+                        }
+                    }
+                })
+            })
+        }
+    }
     /// The compact player: what plays, how far along it is, and its keys.
     fn player_strip(&self, c: &Canvas) {
         let player = &self.player;
+        let p_light = c.is_pale();
         c.fill(44., 53., 412., 44., 12., WHITE, 0.045);
+        if let Some(img) = &player.art {
+            let (ink, a) = (c.image_accent(img), if p_light { 0.26 } else { 0.4 });
+            let light = [(0., ink, 1.), (0.5, ink, 0.4), (1., ink, 0.)];
+            c.radial(44., 53., 412., 44., 12., (67., 75.), (190., 60.), &light, a);
+        }
+        c.ring(44., 53., 412., 44., 12., WHITE, 0.07, c.px);
         self.artwork(c, 49., 57., 36.);
-        c.text(&player.title, 95., 68., 190., 13., 1, WHITE);
+        self.title(c, 95., 68., Self::TITLES[1], 13., self.title_wide.1);
         c.text(&player.artist, 95., 83., 190., 11., 0, DIM);
         if player.duration > 0. {
             c.fill(95., 92., 190., 2., 1., WHITE, 0.13);
@@ -3585,6 +4003,9 @@ impl Island {
                     0.
                 };
                 let (size, dy) = if small { (26., 4.) } else { (44., 11.) };
+                // Lifted, it throws its light on the tile under it.
+                let near = self.hover.amount(k) * self.tint;
+                c.glow(mid, y + dy + size, size * 0.8, 7., self.hue, 0.3 * near);
                 self.hub_icon(
                     c,
                     tile,
@@ -3640,9 +4061,14 @@ impl Island {
                     c.glyph(Glyph::Hub, 428., 61., 18., LIGHT);
                 },
             );
+            // The cover stands off the Notch: its light behind it, a shadow
+            // under it and a lit upper edge.
+            self.cover_light(c, (94., 104.), (210., 84.));
             c.shadow(46., 53., 96., 96., 15., 8.);
             self.artwork(c, 46., 53., 96.);
-            c.text(&player.title, 161., 65., 251., 17., 1, WHITE);
+            c.ring(46., 53., 96., 96., 15., WHITE, 0.16, c.px);
+            c.rim(61., 53., 66.);
+            self.title(c, 161., 65., Self::TITLES[0], 17., self.title_wide.0);
             c.text(&player.artist, 161., 85., 227., 13., 0, DIM);
             if self.playing {
                 bars(c, 392., 84., 5, 4., 13., self.phase);
@@ -3652,7 +4078,7 @@ impl Island {
                 // again while it is held.
                 let held = self.press.amount(Control::Scrub);
                 let hot = self.hover.amount(Control::Scrub).max(held);
-                let thick = 4. + 2. * hot;
+                let thick = 4. + 4. * hot;
                 let (x, y) = (161. + 292. * self.progress.clamp(0., 1.), 106. - thick / 2.);
                 c.fill(161., y, 292., thick, thick / 2., WHITE, 0.15);
                 c.linear(
@@ -3666,7 +4092,7 @@ impl Island {
                 );
                 if player.seek {
                     c.glow(x, 106., 14. + 5. * hot, 11. + 4. * hot, LIGHT, 0.73);
-                    c.dot(x, 106., 3.4 + 2.6 * hot + 1.3 * held, WHITE, 1.);
+                    c.dot(x, 106., 3.4 + 3. * hot + 1.3 * held, WHITE, 1.);
                 }
                 c.text(
                     &clock((self.progress * player.duration) as u32),
@@ -3747,8 +4173,8 @@ impl Island {
                 let (x, y) = Self::tile(j);
                 let k = Control::Quick(3 + j);
                 self.button(c, k, (x, y, 132., 32.), 8., || {
-                    c.fill(x, y, 132., 32., 8., WHITE, 0.045);
-                    c.ring(x, y, 132., 32., 8., WHITE, 0.07, c.px);
+                    c.fill(x, y + 1., 132., 30., 8., WHITE, 0.045);
+                    c.ring(x, y + 1., 132., 30., 8., WHITE, 0.07, c.px);
                     if value.is_empty() {
                         // An action: its glyph and name, nothing to report.
                         c.widget_icon(action_glyph(*id), x + 7., y + 6., 20., skin, false);
@@ -3783,6 +4209,27 @@ fn action_glyph(id: usize) -> Glyph {
         14 => Glyph::Lock,
         15 => Glyph::DisplayOff,
         _ => Glyph::Sliders,
+    }
+}
+/// The strength of one side of a change that is `share` its own. What leaves
+/// clears the way ahead of what arrives, so two lines of text are never read
+/// through each other, and the two never fade out together.
+fn handover(share: f32, arriving: bool) -> f32 {
+    let q = if arriving {
+        (share - 0.1) / 0.72
+    } else {
+        (share - 0.5) / 0.5
+    }
+    .clamp(0., 1.);
+    q * q * (3. - 2. * q)
+}
+#[test]
+fn something_is_always_in_view_through_a_change() {
+    assert_eq!((handover(1., true), handover(1., false)), (1., 1.));
+    assert_eq!((handover(0., true), handover(0., false)), (0., 0.));
+    for n in 0..=100 {
+        let q = n as f32 / 100.;
+        assert!(handover(q, true).max(handover(1. - q, false)) > 0.25, "{q}");
     }
 }
 fn clock(seconds: u32) -> Timecode {
@@ -4550,7 +4997,7 @@ mod tests {
         assert_eq!(i.progress, 0.);
 
         i.pressed = Some(Level(0));
-        assert!(i.drag(73. + 55. * 0.8));
+        assert!(i.drag(50. + 120. * 0.8));
         i.update(0.01, false);
         // A held slider follows the pointer with no lag.
         assert!((i.levels[0].x - 0.8).abs() < 0.001);

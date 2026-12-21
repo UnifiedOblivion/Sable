@@ -60,8 +60,10 @@ impl Countdown {
         let hot = island.heat(Control::StopTimer(self.id)).clamp(0., 1.);
         let amber = if c.is_pale() { 0x994307 } else { 0xffb448 };
         let x = 250. - self.width() / 2. + 10.;
-        let r = 7.2;
-        c.circle(x, 12., r, r, amber, 0.23, 2.);
+        // A ring that empties clockwise from the top, with a point of light
+        // where the time has got to. The figures beside it say the rest.
+        let r = 7.6;
+        c.circle(x, 12., r, r, amber, 0.2, 2.4);
         let share = (self.seconds as f32 / self.total.max(1) as f32).clamp(0., 1.);
         let mut arc = [Line(0., 0.); 36];
         let steps = (share * 36.).ceil().max(1.) as usize;
@@ -69,9 +71,12 @@ impl Countdown {
             let a = share * TAU * (i + 1) as f32 / steps as f32;
             *part = Line(x + r * a.sin(), 12. - r * a.cos())
         }
-        c.stroke(x, 12. - r, &arc[..steps], amber, 1., 2.);
-        c.line(x, 12., x, 8.4, 1.6, amber, 1.);
-        c.line(x, 12., x + 3., 13.6, 1.6, amber, 1.);
+        c.stroke(x, 12. - r, &arc[..steps], amber, 1., 2.4);
+        let a = share * TAU;
+        let (hx, hy) = (x + r * a.sin(), 12. - r * a.cos());
+        c.glow(hx, hy, 5., 5., amber, 0.55);
+        c.dot(hx, hy, 1.9, if c.is_pale() { amber } else { 0xffe3b8 }, 1.);
+        c.dot(x, 12., 1.7, amber, 0.85);
         let secs = self.seconds.min(86400);
         let mut digits = *b"00:00:00";
         for (i, n) in [(0, secs / 3600), (3, secs / 60 % 60), (6, secs % 60)] {
@@ -181,8 +186,14 @@ impl Readout {
                 Cell::Date => c.text_center(&self.date, x - 2., 12., w + 4., 11.5, 1, LIGHT),
                 Cell::Clock => {
                     if let Some((digits, ap)) = self.time.split_once(' ') {
-                        c.text_right(digits, x - 2., 12., 42., 13.5, 1, WHITE);
-                        c.text(ap, x + 43., 12.8, 20., 10., 1, LIGHT)
+                        // The figures and their half of the day stand in the
+                        // middle of the cell together. The room is measured
+                        // on noughts, so no minute moves them.
+                        let noughts = if digits.len() > 4 { "00:00" } else { "0:00" };
+                        let wide = c.measure(noughts, 13.5, 1);
+                        let left = x + (w - wide - 3. - c.measure(ap, 10., 1)) / 2.;
+                        c.text_right(digits, left - 4., 12., wide + 4., 13.5, 1, WHITE);
+                        c.text(ap, left + wide + 3., 12.8, 20., 10., 1, LIGHT)
                     } else {
                         c.text_center(&self.time, x - 2., 12., w + 4., 13.5, 1, WHITE)
                     }
