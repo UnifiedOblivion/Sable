@@ -64,6 +64,13 @@ fn lights(b: (f32, f32, f32, f32), p: Palette) -> ((f32, f32), (f32, f32)) {
     let (along, down) = (w * lean.clamp(0., 1.), h * 0.6 * (-lean).clamp(0., 1.));
     ((x + along, y + down), (x + w - along, y + h - down))
 }
+/// How much longer a glint runs along the top edge than round a corner. A
+/// corner bends the light into a point. On the straight it spreads, and has
+/// to: what leaned it there is a pointer, with an icon under it.
+fn spread(p: Palette) -> f32 {
+    let along = p.lean.clamp(0., 1.);
+    1. + 7.6 * along * (1. - along)
+}
 /// The ends of a gradient that has run `far` of its length at the far end of
 /// a box's upper edge and all of it at the opposite corner. An edge lit by
 /// it changes along its length and not only from top to foot.
@@ -79,6 +86,28 @@ impl Drop for ClipScope<'_> {
     fn drop(&mut self) {
         unsafe { self.0.PopAxisAlignedClip() }
     }
+}
+/// A picture with every two by two pixels averaged into one. The pixels are
+/// premultiplied, so a clear one adds no colour. An odd size is left alone.
+fn halved(img: &Image) -> Option<Image> {
+    let (w, h) = (img.width as usize, img.height as usize);
+    if w < 2 || h < 2 || w % 2 + h % 2 > 0 || img.pixels.len() != w * h * 4 {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in (0..h).step_by(2) {
+        for x in (0..w * 4).step_by(8) {
+            for k in x..x + 4 {
+                let at = |dx: usize, dy: usize| img.pixels[(y + dy) * w * 4 + k + dx] as u32;
+                pixels.push(((at(0, 0) + at(4, 0) + at(0, 1) + at(4, 1) + 2) / 4) as u8)
+            }
+        }
+    }
+    Some(Image {
+        pixels,
+        width: img.width / 2,
+        height: img.height / 2,
+    })
 }
 /// Mix two 0xRRGGBB colors. `t` is the share of `b`.
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -677,7 +706,9 @@ impl Canvas<'_> {
         // An ellipse of light resting on the upper edge: gone one bevel
         // below it, and still two fifths there at the far end.
         let depth = (h * 0.5).min(18.);
-        let spread = (w * 1.7, depth + (near.1 - b.1));
+        // A light over the middle gathers there, or it would not seem to move.
+        let long = spread(p);
+        let spread = (w * (2.1 - 0.4 * long), depth + (near.1 - b.1));
         if let Some(line) = self.band(s, b, 1. + 0.8 * lens) {
             self.lit_radial(
                 &line,
@@ -710,7 +741,7 @@ impl Canvas<'_> {
             self.lit_radial(
                 &band,
                 far,
-                (glint * 1.9, glint * 0.9),
+                (glint * 1.9 * long, glint * 0.9),
                 &[
                     (0., 0xffffff, 0.86),
                     (0.45, 0xffffff, 0.4),
@@ -800,10 +831,11 @@ impl Canvas<'_> {
                 let k = (top / 0.75).min(1.);
                 let lens = lens_of(p);
                 let (lit, back) = lights(b, p);
-                self.split(s, lit, (near * 1.15, near * 0.72), k, 1., p);
-                self.split(s, back, (near * 0.9, near * 0.56), k * 0.6, -1., p);
-                self.lit_radial_edge(s, lit, (near * 1.7, near), &glint, k, 1.);
-                self.lit_radial_edge(s, back, (near * 1.36, near * 0.8), &glint, k * 0.58, 1.);
+                let long = near * spread(p);
+                self.split(s, lit, (long * 1.15, near * 0.72), k, 1., p);
+                self.split(s, back, (long * 0.9, near * 0.56), k * 0.6, -1., p);
+                self.lit_radial_edge(s, lit, (long * 1.7, near), &glint, k, 1.);
+                self.lit_radial_edge(s, back, (long * 1.36, near * 0.8), &glint, k * 0.58, 1.);
                 if lens > 0. && !p.light {
                     // A glint on a curved edge has a hot centre that swells
                     // and tapers. The hairline is already near white at its
@@ -819,7 +851,7 @@ impl Canvas<'_> {
                     self.lit_radial_edge(
                         s,
                         lit,
-                        (near * 0.8, near * 0.46),
+                        (long * 0.8, near * 0.46),
                         &core,
                         k * lens * 0.6,
                         width,
@@ -827,7 +859,7 @@ impl Canvas<'_> {
                     self.lit_radial_edge(
                         s,
                         back,
-                        (near * 0.62, near * 0.36),
+                        (long * 0.62, near * 0.36),
                         &core,
                         k * lens * 0.34,
                         width,
@@ -1091,7 +1123,19 @@ impl Canvas<'_> {
         } else {
             (length + 4. * t, thickness)
         };
-        if !p.contrast && !p.focus {
+        // Dither is a printed page: a mark is flat, square and on the pixels.
+        if p.dither > 0. && !p.contrast {
+            let (w, h) = (self.snap(w), self.snap(h.max(2.)));
+            let (x, y) = (self.snap(x - w / 2.), self.snap(y - h / 2.));
+            // Solid, so the printed light behind it does not show through.
+            return self.fill(x, y, w, h, 0., mix(0xc4c4ca, WHITE, t), 1.);
+        }
+        if p.glass && !p.light && !p.contrast {
+            // What shows through can be as bright as the mark. A thin shade
+            // round it keeps the two apart.
+            let r = thickness / 2. + 1.;
+            self.fill(x - w / 2. - 1., y - h / 2. - 1., w + 2., h + 2., r, 0, 0.26)
+        } else if !p.contrast && !p.focus {
             self.glow(x, y, w * 0.72 + 3., h * 0.72 + 3., PEARL, 0.32 + 0.18 * t);
         }
         self.fill(
@@ -1222,10 +1266,27 @@ impl Canvas<'_> {
             CachedBitmap {
                 weak: std::sync::Arc::downgrade(img),
                 bitmap: bitmap.clone(),
+                half: None,
                 brush: None,
             },
         );
         Ok(bitmap)
+    }
+    /// The picture at half its size, or none where there is nothing to gain.
+    /// A live surface samples four texels a pixel. Below half size that skips
+    /// some, and an icon growing under the pointer shimmers.
+    fn half_bitmap(&self, img: &std::sync::Arc<Image>, w: f32) -> Option<ID2D1Bitmap> {
+        if self.context.is_some() || (w / self.px) * 2. > img.width as f32 {
+            return None;
+        }
+        let key = std::sync::Arc::as_ptr(img) as usize;
+        self.cached_bitmap(img).ok()?;
+        if let Some(half) = &self.res.borrow().bitmaps.get(&key)?.half {
+            return Some(half.clone());
+        }
+        let half = self.bitmap(&halved(img)?).ok()?;
+        self.res.borrow_mut().bitmaps.get_mut(&key)?.half = Some(half.clone());
+        Some(half)
     }
     fn cached_bitmap_brush(&self, img: &std::sync::Arc<Image>) -> Result<ID2D1BitmapBrush> {
         let key = std::sync::Arc::as_ptr(img) as usize;
@@ -1273,7 +1334,9 @@ impl Canvas<'_> {
         }
     }
     pub fn image_arc(&self, img: &std::sync::Arc<Image>, x: f32, y: f32, w: f32, h: f32) {
-        if let Ok(bitmap) = self.cached_bitmap(img) {
+        if let Some(half) = self.half_bitmap(img, w) {
+            self.draw_bitmap(&half, x, y, w, h)
+        } else if let Ok(bitmap) = self.cached_bitmap(img) {
             self.draw_bitmap(&bitmap, x, y, w, h)
         }
     }
