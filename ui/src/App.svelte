@@ -635,8 +635,12 @@
     clearTimeout(flash)
     flash = setTimeout(() => found = '', 1900)
   }
+  // A field can handle Escape or Enter before the window's shortcut handler.
+  // Keep IME keys out of those handlers without cancelling native text input.
+  function compositionKey(e: KeyboardEvent) {
+    if (e.isComposing || e.keyCode === 229) e.stopPropagation()
+  }
   function filterKey(e: KeyboardEvent) {
-    if (e.isComposing || e.keyCode === 229) return
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       if (finds.length) pick = (pick + (e.key === 'ArrowDown' ? 1 : finds.length - 1)) % finds.length
@@ -798,6 +802,18 @@
           root()?.querySelector<HTMLButtonElement>('button[aria-label="Edit memory"]')?.click();await tick()
           if(root()?.querySelector<HTMLInputElement>('#memory-topics')?.value!=='Sable, desktop apps'||root()?.querySelector('[aria-label="Allow in cloud Ask"]')?.getAttribute('aria-checked')!=='false')throw new Error('Private memory editor did not load')
           if(data.section==='memory'){
+            const body=root()?.querySelector('textarea')
+            if(!body)throw new Error('Missing memory editor')
+            const key=(options:KeyboardEventInit)=>body.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,...options}))
+            for(const options of [{key:'Escape',isComposing:true},{key:'Enter',ctrlKey:true,keyCode:229}]){
+              const untouched=key(options)
+              await tick()
+              if(!untouched||!body.isConnected)throw new Error('Memory shortcut interrupted composition')
+            }
+            key({key:'Escape'});await tick()
+            if(root()?.querySelector('textarea'))throw new Error('Escape did not dismiss the draft')
+            root()?.querySelector<HTMLButtonElement>('button[aria-label="Edit memory"]')?.click();await tick()
+            if(!root()?.querySelector('textarea'))throw new Error('Draft did not reopen')
             root()?.querySelector<HTMLButtonElement>('.end button')?.click();await tick()
             if(root()?.querySelector('textarea'))throw new Error('Cancel draft failed')
           }
@@ -1076,7 +1092,7 @@
   })
 </script>
 
-<svelte:window onkeydown={keys}/>
+<svelte:window onkeydowncapture={compositionKey} onkeydown={keys}/>
 {#snippet toggle(label: string, field: keyof Prefs, hint = '', off = false)}
   <div class="row" id={'s-' + field} class:found={found === field} class:off inert={off}><div>{label}{#if hint}<small>{hint}</small>{/if}</div>
     <Switch {label} checked={!!prefs?.[field]} onchange={v => change({ [field]: v })}/>

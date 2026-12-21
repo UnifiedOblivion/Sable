@@ -6,9 +6,9 @@
 
 **A native Windows 11 desktop shell, launcher, and voice assistant in Rust and Direct2D.**
 
-[**Download Sable Setup (5.98 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE (9.12 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download Portable ZIP (5.11 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
+[**Download Sable Setup (6.01 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE (9.20 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download Portable ZIP (5.15 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
 
-Windows 11 x64 · [Release notes (v0.5.1)](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Watch 1080p tour](docs/media/sable-v05-tour.mp4) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
+Windows 11 x64 · [Release notes (v0.5.2)](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Watch 1080p tour](docs/media/sable-v05-tour.mp4) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
 
 </div>
 
@@ -240,13 +240,13 @@ Check or rebind shortcuts in **Settings → Search & Scope → Keyboard shortcut
 
 ## Choose a download
 
-All three Windows 11 x64 downloads ship the same **9.12 MiB** native executable (2.76 MiB of which are the five recorded sound palettes).
+All three Windows 11 x64 downloads ship the same **9.20 MiB** native executable (2.76 MiB of which are the five recorded sound palettes).
 
 | Windows 11 x64 download | Size | Profile & install behavior |
 | --- | ---: | --- |
-| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) | 5.98 MiB | Per-user installer with no admin prompt. Installs to `%LOCALAPPDATA%\Programs\Sable`, adds Start menu & **Installed apps** entries, and optionally starts at sign-in. Profile stays in `%LOCALAPPDATA%\Sable` across upgrades and uninstalls. |
-| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) | 9.12 MiB | Run `sable.exe` directly from any writable local folder outside drive `D:`. Shares the standard `%LOCALAPPDATA%\Sable` profile. |
-| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) | 5.11 MiB | Extract the whole folder and keep `sable.portable` beside `sable.exe`. First launch creates an isolated `Data` folder right beside the executable. |
+| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) | 6.01 MiB | Per-user installer with no admin prompt. Installs to `%LOCALAPPDATA%\Programs\Sable`, adds Start menu & **Installed apps** entries, and optionally starts at sign-in. Profile stays in `%LOCALAPPDATA%\Sable` across upgrades and uninstalls. |
+| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) | 9.20 MiB | Run `sable.exe` directly from any writable local folder outside drive `D:`. Shares the standard `%LOCALAPPDATA%\Sable` profile. |
+| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) | 5.15 MiB | Extract the whole folder and keep `sable.portable` beside `sable.exe`. First launch creates an isolated `Data` folder right beside the executable. |
 
 **Getting started:**
 1. Run **Sable Setup**, or quit any running copy of Sable and launch your downloaded `sable.exe` outside drive `D:`. (Downloads are unsigned, so Windows SmartScreen may prompt on first run.)

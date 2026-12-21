@@ -1382,6 +1382,7 @@ fn pick(owner: HWND) -> Option<PathBuf> {
 }
 
 const HOST_WAKE: u32 = WM_APP + 20;
+const RESTORE_WEB_FOCUS: u32 = WM_APP + 22;
 /// The Dock's page, by its place in the rail.
 pub const DOCK_PAGE: usize = 1;
 /// The Voice & Assistant page, by its place in the rail.
@@ -1473,6 +1474,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             };
             return result;
         }
+        // DefWindowProc may put focus on the frame during activation. Wait
+        // until activation and any pending resize have finished before moving it.
+        WM_ACTIVATE if w.0 as u16 != WA_INACTIVE as u16 => {
+            let _ = PostMessageW(Some(hwnd), RESTORE_WEB_FOCUS, WPARAM(0), LPARAM(0));
+        }
         WM_MOVE | WM_MOVING => {
             if let Some(view) = VIEW.with_borrow(Clone::clone) {
                 let _ = view.NotifyParentWindowPositionChanged();
@@ -1493,6 +1499,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     let _ = view.SetBounds(client);
                     if MINIMIZED.replace(false) {
                         let _ = view.SetIsVisible(true);
+                        let _ = PostMessageW(Some(hwnd), RESTORE_WEB_FOCUS, WPARAM(0), LPARAM(0));
                     }
                 }
             }
@@ -1815,6 +1822,17 @@ pub fn host() -> AnyResult<()> {
         let mut zoomed = false;
         let mut msg = MSG::default();
         'host: while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            if msg.hwnd == hwnd && msg.message == RESTORE_WEB_FOCUS {
+                // Never take focus from another app, a dialog or a WebView child.
+                if proof.is_none()
+                    && GetForegroundWindow() == hwnd
+                    && GetFocus() == hwnd
+                    && !IsIconic(hwnd).as_bool()
+                {
+                    let _ = ctl.0.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
+                continue;
+            }
             // Text composition and the page handle Escape outside shortcut capture.
             if capturing && msg.message == WM_KEYDOWN && msg.wParam.0 == VK_ESCAPE.0 as usize {
                 capturing = false;
