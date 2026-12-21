@@ -1,6 +1,8 @@
 //! Deterministic Dock motion export. No hotkeys, audio device, WebView or desktop session.
 use super::*;
 use std::{fs, path::Path, sync::Arc};
+#[cfg(test)]
+mod review;
 
 const FRAMES: usize = 90;
 const DT: f32 = 1. / 30.;

@@ -1,0 +1,403 @@
+//! Offline stills of the materials, the Dock and the window previews over a
+//! drawn desktop. The compositor's part is stood in for on the CPU: the same
+//! blur, saturation, tone and rim bands a live plate has. Run with
+//! `SABLE_REVIEW=dir cargo test -p sable -- --ignored dock_review`.
+use super::*;
+use window_preview::{Card, Spot};
+
+const SCALE: f32 = 2.;
+const MATERIALS: [(&str, Material); 6] = [
+    ("Pitch", Material::PitchObsidian),
+    ("Pure", Material::PureObsidian),
+    ("Graphite", Material::Graphite),
+    ("Liquid Glass", Material::LiquidGlass),
+    ("Dark Liquid Glass", Material::DarkLiquidGlass),
+    ("Light Liquid Glass", Material::LightLiquidGlass),
+];
+
+/// What a still stands on.
+#[derive(Clone, Copy)]
+enum Desk {
+    /// Saturated bands with hard edges, where refraction shows.
+    Vivid,
+    /// A flat middle grey, where a banded shadow shows.
+    Grey,
+    Dark,
+    Pale,
+}
+fn desk(c: &Canvas, w: f32, h: f32, kind: Desk) {
+    match kind {
+        Desk::Grey => return c.fill(0., 0., w, h, 0., 0x808080, 1.),
+        Desk::Dark => {
+            c.linear(
+                0.,
+                0.,
+                w,
+                h,
+                0.,
+                false,
+                &[(0., 0x11131c, 1.), (1., 0x07070a, 1.)],
+            );
+            return c.glow(w * 0.3, h * 0.9, w * 0.4, h * 0.7, 0x27406e, 0.6);
+        }
+        Desk::Pale => {
+            return c.linear(
+                0.,
+                0.,
+                w,
+                h,
+                0.,
+                true,
+                &[(0., 0xf4f1ea, 1.), (1., 0xdfe7f2, 1.)],
+            )
+        }
+        Desk::Vivid => {}
+    }
+    c.linear(
+        0.,
+        0.,
+        w,
+        h,
+        0.,
+        true,
+        &[
+            (0., 0x0b3a8f, 1.),
+            (0.35, 0x2f8fd6, 1.),
+            (0.6, 0xe9ddc8, 1.),
+            (0.8, 0xd8683a, 1.),
+            (1., 0x3a1d52, 1.),
+        ],
+    );
+    for i in 0..9 {
+        let x = w * (i as f32 * 0.13 - 0.08);
+        c.rotated(24., x, h * 0.5, || {
+            c.fill(
+                x,
+                -h,
+                w * 0.035,
+                h * 3.,
+                0.,
+                [0x06183f, 0xf6f2e6, 0x1f6fd0][i % 3],
+                0.55,
+            )
+        });
+    }
+}
+fn blur(p: &mut [[f32; 3]], w: usize, h: usize, r: usize) {
+    // Three box passes stand in for a Gaussian.
+    let mut line = vec![[0f32; 3]; w.max(h)];
+    let mut pass = |p: &mut [[f32; 3]], n: usize, step: usize, start: usize| {
+        let at = |i: isize| start + i.clamp(0, n as isize - 1) as usize * step;
+        let mut sum = [0f32; 3];
+        for i in -(r as isize)..=r as isize {
+            for k in 0..3 {
+                sum[k] += p[at(i)][k]
+            }
+        }
+        for (i, out) in line.iter_mut().take(n).enumerate() {
+            *out = sum.map(|v| v / (2 * r + 1) as f32);
+            for k in 0..3 {
+                sum[k] += p[at(i as isize + r as isize + 1)][k] - p[at(i as isize - r as isize)][k]
+            }
+        }
+        for (i, v) in line.iter().take(n).enumerate() {
+            p[start + i * step] = *v
+        }
+    };
+    for _ in 0..3 {
+        for y in 0..h {
+            pass(p, w, 1, y * w)
+        }
+        for x in 0..w {
+            pass(p, h, w, x)
+        }
+    }
+}
+/// The desktop as a plate leaves it: blurred, saturated, toned.
+fn seen(image: &Image, b: glass::Backdrop) -> Image {
+    // A blurred picture has no detail to lose, so a quarter of the size will do.
+    const K: usize = 4;
+    let from = image.width as usize;
+    let (w, h) = (from / K, image.height as usize / K);
+    let mut p: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| {
+            let at = ((i / w) * K * from + (i % w) * K) * 4;
+            [2, 1, 0].map(|k| image.pixels[at + k] as f32 / 255.)
+        })
+        .collect();
+    // The compositor's own blur is broad. The frost adds to it.
+    blur(
+        &mut p,
+        w,
+        h,
+        ((7. + b.blur * 0.5) * SCALE) as usize / K + 1,
+    );
+    let pixels = p
+        .iter()
+        .flat_map(|&[r, g, bl]| {
+            let grey = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+            let v = [r, g, bl].map(|c| {
+                let c = (grey + (c - grey) * b.saturation).clamp(0., 1.);
+                let c = b.tone[0] * c.powf(b.tone[1]) + b.tone[2];
+                (c.clamp(0., 1.) * 255.).round() as u8
+            });
+            [v[2], v[1], v[0], 255]
+        })
+        .collect();
+    Image {
+        pixels,
+        width: w as u32,
+        height: h as u32,
+    }
+}
+struct Stage {
+    r: Renderer,
+    w: f32,
+    h: f32,
+    desk: Image,
+}
+impl Stage {
+    fn new(w: f32, h: f32, kind: Desk) -> Self {
+        let (r, _) = headless(8, 8).unwrap();
+        let desk = r.snapshot(w, h, SCALE, |c| desk(c, w, h, kind)).unwrap();
+        Self { r, w, h, desk }
+    }
+    fn plate(&self, c: &Canvas, at: (f32, f32), o: &Outline, look: Look, p: Palette) {
+        if !p.glass {
+            return;
+        }
+        let image = seen(
+            &self.desk,
+            glass::Backdrop {
+                saturation: look.saturation(),
+                blur: look.extra_blur(),
+                tone: p.tone,
+            },
+        );
+        c.local(at.0, at.1, 1., || {
+            if let Some(s) = c.shape_of(o, true) {
+                c.image_in(&s, &image, -at.0, -at.1, self.w, self.h)
+            }
+        })
+    }
+    /// A surface has a window of its own: it clears what is under a glass
+    /// sheet there, never the plate or the desktop.
+    fn window(&self, c: &Canvas, draw: impl FnOnce(&Canvas)) {
+        let image = self.r.snapshot(self.w, self.h, SCALE, draw).unwrap();
+        c.image(&image, 0., 0., self.w, self.h)
+    }
+    fn save(&self, name: &str, draw: impl FnOnce(&Canvas)) {
+        let dir = std::path::PathBuf::from(
+            std::env::var("SABLE_REVIEW").unwrap_or_else(|_| "target/dock-review".into()),
+        );
+        fs::create_dir_all(&dir).unwrap();
+        let image = self
+            .r
+            .snapshot(self.w, self.h, SCALE, |c| {
+                c.image(&self.desk, 0., 0., self.w, self.h);
+                draw(c)
+            })
+            .unwrap();
+        fs::write(dir.join(name), encode_png(&image).unwrap()).unwrap()
+    }
+}
+fn prefs(style: InterfaceStyle) -> Preferences {
+    Preferences {
+        interface_style: style,
+        ..Default::default()
+    }
+}
+fn look(material: Material) -> Look {
+    Look {
+        material,
+        ..Default::default()
+    }
+}
+fn palette(look: Look, prefs: &Preferences) -> Palette {
+    Palette::for_preferences(look, true, prefs, prefs.accent.ramp().live)
+}
+fn sample(r: &Renderer, prefs: &Preferences) -> Dock {
+    let mut d = Dock::default();
+    d.restyle(prefs);
+    d.accent = prefs.accent.ramp().live;
+    d.prefs.show_clock = true;
+    d.prefs.show_weather = true;
+    d.weather = Some((WeatherSky::PartlyCloudy, "72°F".into()));
+    d.short_date = "Thu 17".into();
+    let mut tiles: Vec<_> = [
+        ("Discord", Brand::Discord),
+        ("Linear", Brand::Linear),
+        ("Claude", Brand::Claude),
+        ("Cursor", Brand::Cursor),
+        ("Slack", Brand::Slack),
+        ("Notion", Brand::Notion),
+        ("GitHub", Brand::GitHub),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, brand))| dock::Tile {
+        id: name.into(),
+        name: name.into(),
+        icon: Some(Arc::new(
+            r.snapshot(64., 64., 2., |c| {
+                let ink = [0x5865f2, 0x24252b, 0xe8d9c9, 0x1b1b1f, 0xf6f4f7, 0xfafafa, 0x24292f][i];
+                c.fill(2., 2., 60., 60., 15., ink, 1.);
+                c.brand(brand, 12., 12., 40.)
+            })
+            .unwrap(),
+        )),
+        windows: [1, 0, 2, 1, 0, 0, 1][i],
+        kind: ItemKind::App,
+        ..Default::default()
+    })
+    .collect();
+    tiles.insert(
+        5,
+        dock::Tile {
+            id: "spacer".into(),
+            kind: ItemKind::Spacer,
+            style: SpacerStyle::Divider,
+            ..Default::default()
+        },
+    );
+    d.set_apps(tiles);
+    d.update(1., true);
+    d
+}
+const ROW: f32 = 150.;
+/// One Dock standing at the foot of a row.
+fn stand(stage: &Stage, c: &Canvas, d: &Dock, foot: f32, look: Look, p: Palette) {
+    let at = ((stage.w - dock::WIDTH) / 2., foot - dock::FLOOR);
+    stage.plate(c, at, &d.outline(), look, p);
+    stage.window(c, |c| c.local(at.0, at.1, 1., || d.draw(c, p, "9:41 AM")))
+}
+fn styles() -> [(&'static str, InterfaceStyle); 3] {
+    [
+        ("sable", InterfaceStyle::Sable),
+        ("dither", InterfaceStyle::Dither),
+        ("focus", InterfaceStyle::Focus),
+    ]
+}
+#[test]
+#[ignore = "Writes review stills"]
+fn dock_review() {
+    for (name, style) in styles() {
+        for (tag, hovering) in [("rest", false), ("hover", true)] {
+            let stage = Stage::new(860., ROW * 4., Desk::Vivid);
+            stage.save(&format!("dock-{name}-{tag}.png"), |c| {
+                for (i, (_, material)) in [1, 3, 4, 5].map(|i| MATERIALS[i]).into_iter().enumerate()
+                {
+                    let prefs = prefs(style);
+                    let look = look(material);
+                    let mut d = sample(&stage.r, &prefs);
+                    if hovering {
+                        d.hover = Some(d.center(2));
+                        d.update(1., true);
+                    }
+                    stand(
+                        &stage,
+                        c,
+                        &d,
+                        ROW * (i + 1) as f32 - 12.,
+                        look,
+                        palette(look, &prefs),
+                    )
+                }
+            })
+        }
+    }
+}
+#[test]
+#[ignore = "Writes review stills"]
+fn material_review() {
+    for (desk, tag) in [
+        (Desk::Vivid, "vivid"),
+        (Desk::Grey, "grey"),
+        (Desk::Dark, "dark"),
+        (Desk::Pale, "pale"),
+    ] {
+        let stage = Stage::new(960., 460., desk);
+        stage.save(&format!("material-{tag}.png"), |c| {
+            for (i, (name, material)) in MATERIALS.into_iter().enumerate() {
+                let prefs = prefs(InterfaceStyle::Sable);
+                let look = look(material);
+                let p = palette(look, &prefs);
+                let (x, y) = (30. + (i % 3) as f32 * 310., 30. + (i / 3) as f32 * 215.);
+                let (w, h, r) = (280., 180., 18.);
+                let o = Outline::Round { x, y, w, h, r };
+                stage.plate(c, (0., 0.), &o, look, p);
+                stage.window(c, |c| {
+                    c.sheet(x, y, w, h, r, p, 18.);
+                    c.inked(p.light, || {
+                        c.text(name, x + 20., y + 30., 220., 14., 1, WHITE);
+                        c.text(
+                            "Text on the sheet",
+                            x + 20.,
+                            y + 52.,
+                            220.,
+                            12.,
+                            0,
+                            p.secondary_ink(),
+                        );
+                        c.selection(x + 10., y + 72., w - 20., 34., 9., VIOLET, p);
+                        c.text("Selected row", x + 20., y + 89., 220., 13., 1, WHITE)
+                    })
+                })
+            }
+        })
+    }
+}
+#[test]
+#[ignore = "Writes review stills"]
+fn preview_review() {
+    let stage = Stage::new(900., 640., Desk::Vivid);
+    let shot = stage
+        .r
+        .snapshot(320., 200., 1., |c| {
+            c.fill(0., 0., 320., 200., 0., 0x1c1f29, 1.);
+            c.fill(0., 0., 70., 200., 0., 0x14161d, 1.);
+            for i in 0..9 {
+                c.fill(
+                    86.,
+                    18. + i as f32 * 19.,
+                    200. - (i * 37 % 90) as f32,
+                    7.,
+                    3.,
+                    0x7d8cb0,
+                    0.6,
+                )
+            }
+        })
+        .unwrap();
+    stage.save("previews.png", |c| {
+        for (i, (_, material)) in [1, 3, 4, 5].map(|i| MATERIALS[i]).into_iter().enumerate() {
+            let prefs = prefs(InterfaceStyle::Sable);
+            let p = palette(look(material), &prefs).lifted();
+            let p = Palette {
+                alpha: if p.glass { p.alpha.max(0.92) } else { p.alpha },
+                ..p
+            };
+            let icon = sample(&stage.r, &prefs).apps[2].icon.clone();
+            let mut card = Card::new(
+                "Claude".into(),
+                icon,
+                vec![
+                    window_preview::Tile::sample("Release notes for the dock", (1600, 1000), false),
+                    window_preview::Tile::sample("A second window", (1600, 1000), i % 2 == 1),
+                ],
+                (240., 184., 148.),
+                860.,
+            );
+            card.hover = Some(if i < 2 { Spot::Tile(0) } else { Spot::Close(0) });
+            let (x, y) = (20. + (i % 2) as f32 * 440., 30. + (i / 2) as f32 * 300.);
+            card.draw_base(c, p, x, y);
+            card.draw_over(
+                c,
+                p,
+                x,
+                y,
+                Some(&|c, _, r| c.image(&shot, r.x, r.y, r.w, r.h)),
+            )
+        }
+    })
+}

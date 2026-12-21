@@ -62,6 +62,7 @@ enum Setting {
     Float(f32),
     Enum(u32),
     Bool(bool),
+    Matrix([f32; 6]),
 }
 /// What a plate does to the desktop behind it: its saturation, the blur
 /// added to the compositor's own, and the tone each colour channel takes,
@@ -163,6 +164,7 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
             Setting::Float(v) => PropertyValue::CreateSingle(v),
             Setting::Enum(v) => PropertyValue::CreateUInt32(v),
             Setting::Bool(v) => PropertyValue::CreateBoolean(v),
+            Setting::Matrix(v) => PropertyValue::CreateSingleArray(&v),
         }?
         .cast()
     }
@@ -532,6 +534,76 @@ impl Glass {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "Prototype"]
+    fn proto_transform() {
+        let _queue = queue().unwrap();
+        let compositor = Compositor::new().unwrap();
+        for animated in [None, Some("Rim.TransformMatrix")] {
+            for blurred in [false, true] {
+                let backdrop: IGraphicsEffectSource =
+                    CompositionEffectSourceParameter::Create(h!("backdrop"))
+                        .unwrap()
+                        .cast()
+                        .unwrap();
+                let rim = Effect {
+                    id: CLSID_D2D12DAffineTransform,
+                    name: "Rim",
+                    settings: &[
+                        ("InterpolationMode", Setting::Enum(1)),
+                        ("BorderMode", Setting::Enum(1)),
+                        (
+                            "TransformMatrix",
+                            Setting::Matrix([1.2, 0., 0., 1.4, -10., -12.]),
+                        ),
+                        ("Sharpness", Setting::Float(0.)),
+                    ],
+                    source: backdrop,
+                };
+                let last: IGraphicsEffect = if blurred {
+                    Effect {
+                        id: GAUSSIAN_BLUR,
+                        name: "Blur",
+                        settings: &[
+                            ("BlurAmount", Setting::Float(3.)),
+                            ("Optimization", Setting::Enum(1)),
+                            ("BorderMode", Setting::Enum(1)),
+                        ],
+                        source: IGraphicsEffectSource::from(rim),
+                    }
+                    .into()
+                } else {
+                    rim.into()
+                };
+                let names: Vec<HSTRING> = animated.iter().map(|n| HSTRING::from(*n)).collect();
+                let names = windows_collections::IIterable::<HSTRING>::from(names);
+                match compositor.CreateEffectFactoryWithProperties(&last, &names) {
+                    Err(e) => println!("animated {animated:?} blurred {blurred}: factory {e:?}"),
+                    Ok(f) => {
+                        println!(
+                            "animated {animated:?} blurred {blurred}: load {:?} ext {:?}",
+                            f.LoadStatus(),
+                            f.ExtendedError()
+                        );
+                        let brush = f.CreateBrush().unwrap();
+                        let host = compositor.CreateHostBackdropBrush().unwrap();
+                        println!("source {:?}", brush.SetSourceParameter(h!("backdrop"), &host));
+                        if animated.is_some() {
+                            println!(
+                                "insert {:?}",
+                                brush.Properties().unwrap().InsertMatrix3x2(
+                                    h!("Rim.TransformMatrix"),
+                                    windows_numerics::Matrix3x2::identity()
+                                )
+                            );
+                        }
+                        let visual = compositor.CreateSpriteVisual().unwrap();
+                        println!("visual {:?}", visual.SetBrush(&brush));
+                    }
+                }
+            }
+        }
+    }
     /// Windows accepts the effect graph, makes a brush from it over the
     /// host backdrop and takes both tuned properties by the names used.
     #[test]
