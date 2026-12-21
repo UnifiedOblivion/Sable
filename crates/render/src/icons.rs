@@ -76,535 +76,89 @@ pub enum Glyph {
     Window,
     Shelf,
     Identifier,
+    Cloud,
+    CloudOff,
+    Degrees,
 }
 impl Canvas<'_> {
+    /// Draw one mark of the family in `n`. Outlines are built once and kept
+    /// with the renderer, so a warmed glyph allocates nothing.
     pub fn glyph(&self, g: Glyph, x: f32, y: f32, size: f32, n: u32) {
-        use Glyph::*;
-        if matches!(g, Film) {
-            self.mark(crate::Mark::Clip(0.), x, y, size);
-            return;
-        }
+        use family::Part::*;
+        // 1.5 px at 20 px. Small marks gain a little weight and large ones
+        // lose a little, so the set keeps one colour across its sizes.
+        let stroke = (1.8 * (size.max(1.) / 20.).powf(-0.15)).clamp(1.4, 2.1);
+        let (frame, own) = family::parts(g);
+        let kept = |i: usize, build: &dyn Fn() -> ((f32, f32), Vec<Path>), closed: bool| {
+            self.cached(0x1000 + (g as u32) * 32 + i as u32, || {
+                let ((x, y), path) = build();
+                self.outline(x, y, &path, closed)
+            })
+        };
         self.local(x, y, size / 24., || {
-            let stroke = 1.85;
-            let line = |points: &[(f32, f32)]| unsafe {
-                for p in points.windows(2) {
-                    self.rt.DrawLine(
-                        pt(p[0].0, p[0].1),
-                        pt(p[1].0, p[1].1),
-                        self.ink(n, 1.),
-                        stroke,
-                        &self.r.pen,
-                    )
-                }
-            };
-            let arc = |id: u32, a, b, c, d, e, f, h, i| {
-                if let Some(shape) = self.cached(id, || self.r.open_bezier(a, b, c, d, e, f, h, i))
-                {
-                    self.solid(&shape, n, 1., stroke)
-                }
-            };
-            let ring = |a, b, w, h, r| self.ring(a, b, w, h, r, n, 1., stroke);
-            let dot = |a, b| self.dot(a, b, 1.45, n, 1.);
-            let bar = |a, b, w, h| self.fill(a, b, w, h, 0.95, n, 1.);
-            match g {
-                Film => unreachable!(),
-                Agents => {
-                    ring(2., 4., 20., 16., 3.5);
-                    line(&[(6., 9.), (9., 12.), (6., 15.)]);
-                    for (x, h) in [(12., 2.), (15., 4.5), (18., 7.)] {
-                        bar(x - 0.9, 16. - h, 1.8, h);
+            for (i, part) in frame.iter().chain(own).enumerate() {
+                let (shape, tone, solid) = match *part {
+                    Pane(x, y, w, h, r) => {
+                        self.fill(x, y, w, h, r, n, TONE);
+                        self.ring(x, y, w, h, r, n, 1., stroke);
+                        continue;
                     }
-                }
-                Tray => {
-                    line(&[(3., 13.), (6., 5.), (18., 5.), (21., 13.)]);
-                    line(&[
-                        (3., 13.),
-                        (8., 13.),
-                        (10., 16.),
-                        (14., 16.),
-                        (16., 13.),
-                        (21., 13.),
-                        (21., 20.),
-                        (3., 20.),
-                        (3., 13.),
-                    ]);
-                    bar(8., 8., 8., 2.);
-                }
-                Memo => {
-                    ring(4., 3., 16., 18., 3.);
-                    bar(7., 7., 10., 2.);
-                    bar(7., 11., 10., 2.);
-                    bar(7., 15., 6., 2.);
-                }
-                Reply => {
-                    arc(0x351, 3., 10., 3., 1.5, 21., 1.5, 21., 10.);
-                    arc(0x352, 21., 10., 21., 15., 17., 18., 11., 18.);
-                    line(&[(11., 18.), (5., 21.), (6., 16.)]);
-                    arc(0x353, 6., 16., 4., 14., 3., 13., 3., 10.);
-                    for (x, h) in [(8., 3.), (12., 8.), (16., 5.)] {
-                        bar(x - 1., 10.8 - h / 2., 2., h);
-                    }
-                }
-                Memory => {
-                    line(&[(5., 4.), (5., 21.), (12., 17.), (19., 21.), (19., 4.)]);
-                    bar(4., 2.6, 16., 2.);
-                    bar(8., 7., 8., 2.);
-                    bar(8., 11., 5., 2.);
-                }
-                Alarm | Timer => {
-                    ring(4., 6., 16., 16., 8.);
-                    if matches!(g, Alarm) {
-                        line(&[(2., 7.), (6., 3.)]);
-                        line(&[(18., 3.), (22., 7.)]);
-                        line(&[(12., 10.), (12., 14.), (15., 16.)]);
-                    } else {
-                        bar(8., 1.8, 8., 2.);
-                        bar(11., 3., 2., 3.);
-                        line(&[(18., 8.), (20., 6.)]);
-                        line(&[(12., 14.), (15., 10.)]);
-                        arc(0x354, 12., 19., 9., 19., 7., 17., 7., 14.);
-                    }
-                }
-                TextScan => {
-                    for i in 0..4 {
-                        self.rotated(i as f32 * 90., 12., 12., || {
-                            line(&[(3., 8.), (3., 3.), (8., 3.)])
-                        });
-                    }
-                    bar(7., 7., 10., 2.);
-                    bar(11., 8., 2., 9.);
-                }
-                Warning => {
-                    line(&[(12., 2.), (22., 20.), (2., 20.), (12., 2.)]);
-                    bar(10.9, 8., 2.2, 5.8);
-                    bar(10.9, 15.3, 2.2, 2.2);
-                }
-                Window => {
-                    ring(2., 4., 20., 16., 3.);
-                    line(&[(2., 9.), (22., 9.)]);
-                    line(&[(9., 9.), (9., 20.)]);
-                }
-                Shelf => {
-                    line(&[(4., 6.), (17., 3.), (20., 8.)]);
-                    line(&[(3., 11.), (20., 8.), (21., 18.), (4., 21.), (3., 11.)]);
-                    line(&[(9., 14.), (15., 13.)]);
-                }
-                Identifier => {
-                    line(&[(10., 3.), (6., 21.)]);
-                    line(&[(18., 3.), (14., 21.)]);
-                    line(&[(4., 9.), (21., 9.)]);
-                    line(&[(3., 15.), (20., 15.)]);
-                }
-                Gear => {
-                    ring(5., 5., 14., 14., 7.);
-                    ring(9., 9., 6., 6., 3.);
-                    for i in 0..8 {
-                        let (a, b) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-                        line(&[(12. + a * 7., 12. + b * 7.), (12. + a * 9.5, 12. + b * 9.5)])
-                    }
-                }
-                Wifi => {
-                    for i in 0..3 {
-                        let d = 10. - i as f32 * 3.45;
-                        arc(
-                            0x200 + i as u32,
-                            12. - d,
-                            18. - d,
-                            12. - d * 0.45,
-                            18. - d * 1.45,
-                            12. + d * 0.45,
-                            18. - d * 1.45,
-                            12. + d,
-                            18. - d,
-                        )
-                    }
-                    dot(12., 19.)
-                }
-                Bluetooth => line(&[
-                    (5., 6.),
-                    (17., 17.),
-                    (11., 22.),
-                    (11., 2.),
-                    (17., 7.),
-                    (5., 18.),
-                ]),
-                Sun => {
-                    ring(7.5, 7.5, 9., 9., 4.5);
-                    for i in 0..8 {
-                        let (u, v) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-                        line(&[(12. + u * 8., 12. + v * 8.), (12. + u * 10., 12. + v * 10.)])
-                    }
-                }
-                Moon | Night => {
-                    arc(0x203, 10., 3., -1., 5., 1., 22., 13., 21.);
-                    arc(0x204, 13., 21., 17., 21., 20., 18., 21., 15.);
-                    arc(0x205, 21., 15., 13., 17., 7., 10., 10., 3.);
-                    if matches!(g, Night) {
-                        bar(16., 3., 1.8, 7.);
-                        bar(13.5, 5.5, 7., 1.8)
-                    }
-                }
-                BellOff => {
-                    line(&[(3., 3.), (21., 21.)]);
-                    arc(0x206, 5., 9., 5., 15., 4., 14., 3., 17.);
-                    line(&[(3., 17.), (14., 17.)]);
-                    arc(0x207, 9., 4., 15., 1., 19., 5., 19., 13.);
-                    arc(0x208, 10., 20., 11., 22., 13., 22., 14., 20.)
-                }
-                Airplane => line(&[
-                    (10., 9.),
-                    (11., 3.),
-                    (13., 3.),
-                    (14., 9.),
-                    (22., 14.),
-                    (22., 16.),
-                    (14., 14.),
-                    (14., 18.),
-                    (16., 21.),
-                    (8., 21.),
-                    (10., 18.),
-                    (10., 14.),
-                    (2., 16.),
-                    (2., 14.),
-                    (10., 9.),
-                ]),
-                Volume | VolumeLow | Mute => {
-                    line(&[
-                        (3., 9.),
-                        (7., 9.),
-                        (12., 5.),
-                        (12., 19.),
-                        (7., 15.),
-                        (3., 15.),
-                        (3., 9.),
-                    ]);
-                    if matches!(g, Mute) {
-                        line(&[(16., 9.), (22., 15.)]);
-                        line(&[(22., 9.), (16., 15.)])
-                    } else {
-                        arc(0x209, 16., 9., 18., 11., 18., 13., 16., 15.);
-                        if matches!(g, Volume) {
-                            arc(0x20a, 19., 6., 23., 10., 23., 14., 19., 18.)
+                    Oval(x, y, rx, ry, tone) => {
+                        if tone {
+                            self.disc(x, y, rx, ry, n, TONE)
                         }
+                        self.circle(x, y, rx, ry, n, 1., stroke);
+                        continue;
                     }
-                }
-                Left => line(&[(15., 5.), (8., 12.), (15., 19.)]),
-                Plus => {
-                    line(&[(12., 5.), (12., 19.)]);
-                    line(&[(5., 12.), (19., 12.)])
-                }
-                Trash => {
-                    line(&[(4., 6.), (20., 6.)]);
-                    line(&[(9., 6.), (9., 3.), (15., 3.), (15., 6.)]);
-                    line(&[(6., 6.), (7., 21.), (17., 21.), (18., 6.)]);
-                    line(&[(10., 10.), (10., 17.)]);
-                    line(&[(14., 10.), (14., 17.)])
-                }
-                Drive => {
-                    ring(2., 13., 20., 7., 2.5);
-                    line(&[(2., 15.), (6., 4.), (18., 4.), (22., 15.)]);
-                    dot(17.5, 16.5)
-                }
-                Spacer => {
-                    line(&[(4., 6.), (4., 18.)]);
-                    line(&[(20., 6.), (20., 18.)]);
-                    line(&[(10., 9.), (7., 12.), (10., 15.)]);
-                    line(&[(14., 9.), (17., 12.), (14., 15.)]);
-                    line(&[(7., 12.), (17., 12.)])
-                }
-                Divider => {
-                    line(&[(12., 3.), (12., 21.)]);
-                    ring(3., 8., 5., 8., 1.5);
-                    ring(16., 8., 5., 8., 1.5)
-                }
-                Mic => {
-                    ring(9., 2., 6., 12., 3.);
-                    arc(0x20b, 5., 11., 5., 20., 19., 20., 19., 11.);
-                    bar(11., 17., 2., 5.)
-                }
-                Headphones => {
-                    arc(0x217, 3., 14., 3., -1., 21., -1., 21., 14.);
-                    ring(3., 12., 5., 8., 2.);
-                    ring(16., 12., 5., 8., 2.)
-                }
-                Ethernet => {
-                    line(&[
-                        (3., 5.),
-                        (21., 5.),
-                        (21., 17.),
-                        (16., 17.),
-                        (16., 20.),
-                        (8., 20.),
-                        (8., 17.),
-                        (3., 17.),
-                        (3., 5.),
-                    ]);
-                    for x in [7.5, 10.5, 13.5, 16.5] {
-                        line(&[(x, 5.), (x, 9.)])
+                    Dot(x, y, r) => {
+                        self.disc(x, y, r, r, n, 1.);
+                        continue;
                     }
-                }
-                Display | DisplayOff => {
-                    ring(2., 3., 20., 14., 3.);
-                    if matches!(g, DisplayOff) {
-                        line(&[(9., 7.), (15., 13.)])
+                    Block(x, y, w, h, r) => {
+                        self.fill(x, y, w, h, r, n, 1.);
+                        continue;
                     }
-                    bar(11., 17., 2., 4.);
-                    bar(7., 20., 10., 2.)
-                }
-                Keyboard => {
-                    ring(1.5, 5., 21., 14., 3.);
-                    for i in 0..5 {
-                        for j in 0..2 {
-                            bar(4. + 3.5 * i as f32, 8. + 3.2 * j as f32, 1.9, 1.9)
-                        }
+                    Body(points, r) => (
+                        kept(i, &|| family::soft(points, r, true), true),
+                        true,
+                        false,
+                    ),
+                    Run(points, r) => (
+                        kept(i, &|| family::soft(points, r, false), false),
+                        false,
+                        false,
+                    ),
+                    Arc(x, y, r, a, b) => {
+                        (kept(i, &|| family::arc(x, y, r, a, b), false), false, false)
                     }
-                    bar(7., 15., 10., 1.7)
-                }
-                Network => {
-                    ring(3., 3., 18., 18., 9.);
-                    ring(8., 3., 8., 18., 4.);
-                    bar(3., 11., 18., 2.)
-                }
-                Power => {
-                    // An open ring with a stem through the gap at the top.
-                    arc(0x20c, 7.2, 6.2, 1.2, 11.4, 4.6, 21., 12., 21.);
-                    arc(0x20d, 16.8, 6.2, 22.8, 11.4, 19.4, 21., 12., 21.);
-                    line(&[(12., 3.), (12., 11.5)])
-                }
-                Lock => {
-                    ring(5., 10.5, 14., 10.5, 3.);
-                    arc(0x20e, 8., 10.5, 8., 2.2, 16., 2.2, 16., 10.5);
-                    dot(12., 15.7)
-                }
-                Restart => {
-                    // Three quarters of a turn, ending in its arrowhead.
-                    arc(0x20f, 19.4, 9.2, 16.6, 2.6, 6.4, 2.4, 4.2, 10.4);
-                    arc(0x210, 4.2, 10.4, 2.4, 17.6, 9., 22.4, 15.4, 19.8);
-                    arc(0x211, 15.4, 19.8, 18., 18.6, 19.6, 16.6, 20., 14.4);
-                    line(&[(20.4, 3.8), (19.6, 9.4), (14.2, 8.6)])
-                }
-                SignOut => {
-                    line(&[(10., 3.5), (5., 3.5), (5., 20.5), (10., 20.5)]);
-                    line(&[(10.5, 12.), (20.5, 12.)]);
-                    line(&[(16.5, 7.8), (20.7, 12.), (16.5, 16.2)])
-                }
-                Shield => {
-                    line(&[(3.5, 6.), (12., 2.5), (20.5, 6.)]);
-                    arc(0x212, 3.5, 6., 3.5, 15., 5., 18., 12., 22.);
-                    arc(0x213, 20.5, 6., 20.5, 15., 19., 18., 12., 22.)
-                }
-                Battery => {
-                    ring(2., 6., 18., 12., 3.);
-                    bar(21., 10., 2., 4.);
-                    bar(5., 9., 9., 6.)
-                }
-                Sliders => {
-                    for (a, b) in [(7., 7.), (16., 16.)] {
-                        bar(2., b - 1., a - 4., 2.);
-                        bar(a + 2., b - 1., 20. - a, 2.);
-                        ring(a - 2.5, b - 2.5, 5., 5., 2.5)
+                    Drawn(x, y, path, closed) => {
+                        (kept(i, &|| ((x, y), path.to_vec()), closed), closed, false)
                     }
+                    Solid(points, r) => (
+                        kept(i, &|| family::soft(points, r, true), true),
+                        false,
+                        true,
+                    ),
+                    Star(x, y, r) => (kept(i, &|| family::star(x, y, r), true), false, true),
+                };
+                let Some(shape) = shape else { continue };
+                if tone {
+                    self.solid(&shape, n, TONE, 0.)
                 }
-                Grid => {
-                    for a in [3., 14.] {
-                        for b in [3., 14.] {
-                            ring(a, b, 7., 7., 2.)
-                        }
-                    }
-                }
-                Folder | FolderOpen => {
-                    line(&[
-                        (3., 19.),
-                        (3., 5.),
-                        (9., 5.),
-                        (12., 8.),
-                        (20., 8.),
-                        (20., 11.),
-                    ]);
-                    line(&[(3., 19.), (19., 19.), (22., 11.), (6., 11.), (3., 19.)])
-                }
-                File => {
-                    line(&[
-                        (5., 2.),
-                        (14., 2.),
-                        (20., 8.),
-                        (20., 22.),
-                        (5., 22.),
-                        (5., 2.),
-                    ]);
-                    line(&[(14., 2.), (14., 8.), (20., 8.)]);
-                    bar(8., 13., 9., 1.7);
-                    bar(8., 16.5, 6., 1.7)
-                }
-                Image => {
-                    ring(3., 3., 18., 18., 3.);
-                    dot(9., 9.);
-                    line(&[(4., 18.), (9., 13.), (12., 16.), (17., 11.), (21., 15.)])
-                }
-                Code => {
-                    line(&[(7., 6.), (2., 12.), (7., 18.)]);
-                    line(&[(17., 6.), (22., 12.), (17., 18.)]);
-                    line(&[(14., 4.), (10., 20.)])
-                }
-                Terminal => {
-                    ring(2., 4., 20., 16., 3.);
-                    line(&[(6., 9.), (9., 12.), (6., 15.)]);
-                    bar(12., 14., 6., 1.8)
-                }
-                Search => {
-                    ring(3., 3., 14., 14., 7.);
-                    line(&[(15., 15.), (21., 21.)])
-                }
-                Lasso => {
-                    use Path::{Curve, Move};
-                    if let Some(shape) = self.cached(0x214, || {
-                        self.outline(
-                            5.,
-                            17.5,
-                            &[
-                                Curve(-1., 11.5, 4., 4., 12.5, 4.),
-                                Curve(18., 4., 22., 7.4, 22., 11.5),
-                                Curve(22., 16.1, 17.3, 19., 11.8, 19.),
-                                Move(8.8, 16.1),
-                                Curve(10.7, 16.3, 11.6, 18.2, 9.9, 19.2),
-                                Curve(8.6, 20., 6.1, 19.4, 6.4, 17.8),
-                                Curve(6.7, 15.8, 9.7, 16.1, 9.7, 18.4),
-                                Curve(9.7, 19.9, 8.1, 21.4, 5.9, 21.5),
-                            ],
-                            false,
-                        )
-                    }) {
-                        self.solid(&shape, n, 1., stroke);
-                    }
-                }
-                Sparkles | Mark => {
-                    line(&[
-                        (10., 3.),
-                        (12.5, 10.),
-                        (19., 12.5),
-                        (12.5, 15.),
-                        (10., 22.),
-                        (7.5, 15.),
-                        (1., 12.5),
-                        (7.5, 10.),
-                        (10., 3.),
-                    ]);
-                    bar(18., 2., 2., 7.);
-                    bar(15.5, 4.5, 7., 2.)
-                }
-                Play | Next | Prev => {
-                    let rev = matches!(g, Prev);
-                    let a = if rev { 19. } else { 5. };
-                    let b = if rev { 6. } else { 18. };
-                    if let Some(shape) = self.cached(if rev { 0x216 } else { 0x215 }, || {
-                        self.outline(a, 4., &[Path::Line(b, 12.), Path::Line(a, 20.)], true)
-                    }) {
-                        self.solid(&shape, n, 1., 0.);
-                    }
-                    if !matches!(g, Play) {
-                        bar(if rev { 4. } else { 18. }, 4., 2.4, 16.)
-                    }
-                }
-                Pause => {
-                    bar(5.5, 4., 4.8, 16.);
-                    bar(14., 4., 4.8, 16.)
-                }
-                Copy => {
-                    ring(8., 8., 13., 13., 3.);
-                    line(&[(4., 15.), (3., 15.), (3., 3.), (15., 3.), (15., 4.)])
-                }
-                External => {
-                    line(&[(10., 5.), (4., 5.), (4., 20.), (19., 20.), (19., 14.)]);
-                    line(&[(11., 13.), (21., 3.), (14., 3.)]);
-                    bar(20., 2., 2., 9.)
-                }
-                Pin => {
-                    line(&[
-                        (9., 6.),
-                        (16., 2.),
-                        (22., 8.),
-                        (18., 15.),
-                        (16., 19.),
-                        (5., 8.),
-                        (9., 6.),
-                    ]);
-                    line(&[(10., 14.), (3., 21.)])
-                }
-                Check => line(&[(4., 12.), (10., 18.), (20., 6.)]),
-                Close => {
-                    line(&[(5., 5.), (19., 19.)]);
-                    line(&[(19., 5.), (5., 19.)])
-                }
-                Right => line(&[(9., 5.), (16., 12.), (9., 19.)]),
-                More => {
-                    for i in [5., 12., 19.] {
-                        dot(i, 12.)
-                    }
-                }
-                Command => {
-                    for a in [3., 15.] {
-                        for b in [3., 15.] {
-                            ring(a, b, 6., 6., 3.)
-                        }
-                    }
-                    ring(9., 9., 6., 6., 0.)
-                }
-                Clock => {
-                    ring(3., 3., 18., 18., 9.);
-                    line(&[(12., 6.), (12., 12.), (16., 14.)])
-                }
-                Return => {
-                    line(&[(20., 5.), (20., 14.), (4., 14.), (9., 9.)]);
-                    line(&[(4., 14.), (9., 19.)])
-                }
-                Hub => {
-                    ring(1., 6., 22., 12., 6.);
-                    line(&[(5., 10.), (7.5, 12.), (5., 14.)]);
-                    for (a, b) in [(12., 4.), (15., 8.), (18., 4.)] {
-                        bar(a - 0.8, 12. - b / 2., 1.6, b)
-                    }
-                }
-                Camera => {
-                    for a in [-1., 1.] {
-                        for b in [-1., 1.] {
-                            line(&[
-                                (12. + a * 4., 12. + b * 9.),
-                                (12. + a * 8., 12. + b * 9.),
-                                (12. + a * 9., 12. + b * 8.),
-                                (12. + a * 9., 12. + b * 4.),
-                            ])
-                        }
-                    }
-                    ring(7.5, 7.5, 9., 9., 4.5)
-                }
-                Wave => {
-                    for (i, h) in [5., 12., 19., 10., 16., 8., 4.].iter().enumerate() {
-                        bar(1. + i as f32 * 3.3, 12. - h / 2., 2.1, *h)
-                    }
-                }
-                Stop => {
-                    self.fill(6., 6., 12., 12., 2.4, n, 1.);
-                }
-                Pencil => {
-                    line(&[
-                        (4., 20.),
-                        (5.5, 14.5),
-                        (16.5, 3.5),
-                        (20.5, 7.5),
-                        (9.5, 18.5),
-                        (4., 20.),
-                    ]);
-                    line(&[(14., 6.), (18., 10.)]);
-                }
-                Video => {
-                    ring(2., 5., 14., 14., 3.);
-                    line(&[(16., 10.), (22., 6.5), (22., 17.5), (16., 14.)]);
-                }
+                self.solid(&shape, n, 1., if solid { 0. } else { stroke })
             }
         })
     }
 }
+/// The breath of tone inside a mark's main body.
+const TONE: f32 = 0.15;
+/// How light a colour reads, 0 to 1, close enough to choose an ink on it.
+fn luminance(n: u32) -> f32 {
+    let part = |shift: u32| ((n >> shift & 0xff) as f32 / 255.).powf(2.2);
+    0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+}
 
+mod family;
 mod plates;
 use plates::*;
 use std::ops::Range;
@@ -875,21 +429,23 @@ impl Canvas<'_> {
             let w = if size < 16. { size } else { size * 0.81 };
             return self.glyph(glyph, x + (size - w) / 2., y + (size - w) / 2., w, ink);
         }
+        // One hue for each kind of thing: connections blue, sound teal, light
+        // and time amber, the screen indigo, files sky. The rest are Sable's
+        // own and wear the accent.
         let dye = match glyph {
-            Search | Window | Display | Wifi | Bluetooth | Network | Folder | FolderOpen => {
-                0x419eff
+            Wifi | Bluetooth | Network | Ethernet | Airplane | External => 0x3d9bff,
+            Volume | VolumeLow | Mute | Headphones | Mic | Wave | Agents | TextScan | Shield => {
+                0x2fc9b5
             }
-            Reply | Pin | Memory | Hub => 0xb88aff,
-            Timer | Alarm | Clock | Sun | Memo | Night => 0xf8ab4c,
-            Mic | Wave | Video | Volume | VolumeLow | Headphones => 0xf87791,
-            Agents | TextScan | Shield | Image | Copy => 0x38cbb3,
-            Shelf | Tray | Sliders | File | Drive => 0x7b94ff,
+            Sun | Night | Clock | Timer | Alarm | Memo => 0xffb23e,
+            Moon | Display | DisplayOff | BellOff | Window | Keyboard | Sliders => 0x7d86ff,
+            Folder | FolderOpen | File | Image | Drive | Copy | Shelf | Tray | Search => 0x58b4ff,
             _ => accent,
         };
         let hue = if p.widget_icons == FocusIcons::Accent || lit {
             accent
         } else {
-            mix(dye, accent, 0.12)
+            mix(dye, accent, 0.06)
         };
         let r = self.pill(size).min(size * 0.34);
         let unit = (size / 32.).max(self.px * 0.8);
@@ -937,9 +493,28 @@ impl Canvas<'_> {
         // The opaque inlay owns its light even on pale glass. Keep the
         // reflected edge narrow so the centre reads at 18 logical pixels.
         self.inked(false, || {
-            let cap = mix(hue, 0x171629, 0.32);
-            let core = mix(hue, 0x12121c, 0.69);
+            let w = size * 0.66;
+            let l = x + (size - w) / 2.;
+            let t = y + (size - w) / 2.;
             self.fill(x, y + unit * 0.85, size, size, r, 0x05060c, 0.4);
+            if lit {
+                // On: the whole tile is the light, and the mark is cut in
+                // whichever ink reads against it.
+                self.linear(
+                    x,
+                    y,
+                    size,
+                    size,
+                    r,
+                    false,
+                    &[(0., mix(hue, WHITE, 0.14), 1.), (1., hue, 1.)],
+                );
+                self.ring(x, y, size, size, r, WHITE, 0.4, unit);
+                let bright = luminance(hue) > 0.3;
+                return self.glyph(glyph, l, t, w, if bright { INK } else { WHITE });
+            }
+            // Off: neutral graphite, so a hue never has to be darkened to mud.
+            // Colour lives in the mark and in a low pool of its own light.
             self.linear(
                 x,
                 y,
@@ -947,18 +522,20 @@ impl Canvas<'_> {
                 size,
                 r,
                 false,
-                &[(0., cap, 1.), (0.55, core, 1.), (1., 0x10101b, 1.)],
+                &[(0., 0x2e2e37, 1.), (0.5, 0x1d1d24, 1.), (1., 0x131318, 1.)],
             );
-            self.ring(
+            self.radial(
                 x,
                 y,
                 size,
                 size,
                 r,
-                mix(hue, WHITE, 0.42),
-                if lit { 1. } else { 0.58 },
-                unit,
+                (x + size * 0.5, y + size * 1.1),
+                (size * 0.85, size * 0.8),
+                &[(0., hue, 0.34), (0.6, hue, 0.1), (1., hue, 0.)],
+                1.,
             );
+            self.ring(x, y, size, size, r, mix(hue, WHITE, 0.55), 0.2, unit);
             self.linear(
                 x + r * 0.85,
                 y,
@@ -966,23 +543,9 @@ impl Canvas<'_> {
                 unit,
                 0.,
                 true,
-                &[(0., WHITE, 0.), (0.34, WHITE, 0.94), (1., WHITE, 0.)],
+                &[(0., WHITE, 0.), (0.4, WHITE, 0.5), (1., WHITE, 0.)],
             );
-            if p.dither > 0. {
-                self.dither_fade(
-                    x + size * 0.13,
-                    y + size * 0.60,
-                    size * 0.74,
-                    size * 0.30,
-                    hue,
-                    p.dither,
-                );
-            }
-            let w = size * 0.69;
-            let l = x + (size - w) / 2.;
-            let t = y + (size - w) / 2.;
-            self.glyph(glyph, l, t + unit * 0.85, w, mix(core, 0x00000a, 0.65));
-            self.glyph(glyph, l, t, w, mix(hue, 0xffffff, 0.86));
+            self.glyph(glyph, l, t, w, mix(hue, WHITE, 0.42));
         });
     }
     pub fn brand(&self, brand: Brand, x: f32, y: f32, size: f32) {
