@@ -1063,14 +1063,14 @@ impl Launcher {
             self.icon_focus = focus;
             self.icon_elapsed = 0.
         }
-        self.icon_elapsed = if reduce || !self.prefs.icon_micro_animations || focus.is_none() {
+        self.icon_elapsed = if instant || !self.prefs.icon_micro_animations || focus.is_none() {
             1.
         } else {
             (self.icon_elapsed + dt * speed).min(1.)
         };
         let lens = self.hover.target == Some(Hit::Input)
             && self.menu.is_none()
-            && !reduce
+            && !instant
             && self.prefs.icon_micro_animations;
         let mut moving = self.lens.sway(if lens {1.}else{0.},20.*speed,0.66,dt,reduce || !self.prefs.icon_micro_animations)
             | (self.icon_elapsed<1.) | self.reveal.fade(true, 0.18, 0.14, dt*speed, instant)
@@ -1109,8 +1109,7 @@ impl Launcher {
         if self.searching_files() {
             let frozen = instant
                 || self.prefs.signal_mode == SignalMode::Still
-                || (self.prefs.signal_mode == SignalMode::Matrix
-                    && !self.prefs.icon_micro_animations);
+                || !self.prefs.icon_micro_animations;
             self.file_elapsed = if frozen {
                 -1.
             } else {
@@ -1175,28 +1174,14 @@ impl Launcher {
             c.text(text, x + 27., 461., w - 27., 12., 1, ink);
             return true;
         }
-        let phase = if self.file_elapsed < 0. {
+        let phase = self.file_elapsed.max(0.) * self.prefs.animation_speed.factor();
+        let amp = if self.file_elapsed < 0. || !self.prefs.icon_micro_animations {
             0.
         } else {
-            self.file_elapsed * 1.18
+            0.65 + 0.35 * (phase * 5.).sin()
         };
-        for i in 0..10 {
-            let t = i as f32 / 10.;
-            let angle = std::f32::consts::TAU * t;
-            let alpha = if self.file_elapsed < 0. {
-                0.8
-            } else {
-                0.19 + 0.81 * (t - phase).rem_euclid(1.)
-            };
-            c.dot(
-                x + 7. + angle.cos() * 5.5,
-                461. + angle.sin() * 5.5,
-                1.22,
-                WHITE,
-                alpha,
-            );
-        }
-        c.text(text, x + 21., 461., w - 21., 12., 1, ink);
+        c.suite_pose(2, x, 451., 20., amp, phase, 1.);
+        c.text(text, x + 27., 461., w - 27., 12., 1, ink);
         true
     }
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
@@ -1395,7 +1380,7 @@ impl Launcher {
             1.
         }
     }
-    fn icon(&self, c: &Canvas, e: &Entry, x: f32, y: f32, w: f32, sheen: f32) {
+    fn icon(&self, c: &Canvas, e: &Entry, (x, y, w): (f32, f32, f32), sheen: f32, p: Palette) {
         let amp = (std::f32::consts::PI * sheen).sin().max(0.);
         if self
             .artifact(e)
@@ -1412,14 +1397,28 @@ impl Launcher {
             return;
         }
         if e.kind == Kind::Command && e.target.as_ref() != "uuid" {
+            let tool = |glyph| {
+                let lift = amp
+                    * w
+                    * if self.prefs.balanced_motion {
+                        0.018
+                    } else {
+                        0.035
+                    };
+                c.widget_icon(glyph, x - lift, y - lift * 1.4, w + lift * 2., p, false)
+            };
             match e.target.as_ref() {
                 "dispatch-claude" => return c.brand(Brand::Claude, x, y, w),
                 "dispatch-codex" => return c.brand(Brand::Codex, x, y, w),
                 "dispatch" => return c.brand(self.prefs.default_agent_harness.into(), x, y, w),
-                "answers" => return c.glyph(Glyph::Clock, x, y, w, LIGHT),
-                "memories" => return c.glyph(Glyph::Pin, x, y, w, LIGHT),
+                "answers" => return tool(Glyph::Reply),
+                "memories" => return tool(Glyph::Memory),
+                "circle" => return tool(Glyph::Lasso),
+                "ocr" => return tool(Glyph::TextScan),
+                "recordregion" => return tool(Glyph::Video),
+                "hub" => return tool(Glyph::Hub),
                 "ask" => return c.mark(Mark::Ask(0.42 + amp * 0.52), x, y, w),
-                "editclip" => return c.glyph(Glyph::Pencil, x, y, w, LIGHT),
+                "editclip" => return tool(Glyph::Pencil),
                 "voiceweb" => return c.mark(Mark::Web(12. + amp * 78.), x, y, w),
                 "record" => {
                     return c.mark(
@@ -1437,7 +1436,7 @@ impl Launcher {
             c.suite_pose(
                 match e.target.as_ref() {
                     "dictate" => 0,
-                    "hub" | "shelf" => 7,
+                    "shelf" => 7,
                     "web" => 2,
                     _ => 1,
                 },
@@ -1450,22 +1449,16 @@ impl Launcher {
             );
             return;
         }
-        let (g, tint) = match self.artifact(e) {
-            Some(a) => (crate::shelf::glyph(a.kind), LIGHT),
+        let g = match self.artifact(e) {
+            Some(a) => crate::shelf::glyph(a.kind),
             None => symbol(e),
         };
-        if w <= 40. && self.prefs.desktop_focus() {
-            // Keep original app artwork, but let common file and system
-            // glyphs share one baseline without a box around every row.
-            c.glyph(g, x + w * 0.14, y + w * 0.14, w * 0.72, tint)
-        } else {
-            tile(c, g, tint, x, y, w)
-        }
+        c.widget_icon(g, x, y, w, p, false)
     }
     /// The preview pane for something on the Shelf: its picture or the
     /// start of its text, what it is and when it was made, and what can be
     /// done with it.
-    fn artifact_detail(&self, c: &Canvas, a: &artifacts::Artifact) {
+    fn artifact_detail(&self, c: &Canvas, a: &artifacts::Artifact, p: Palette) {
         use artifacts::Kind as Made;
         let x = self.left();
         let w = self.width() - x;
@@ -1544,7 +1537,7 @@ impl Launcher {
                     t,
                 );
             } else {
-                tile(c, crate::shelf::glyph(a.kind), LIGHT, mid - 36., 91., 72.)
+                c.widget_icon(crate::shelf::glyph(a.kind), mid - 36., 91., 72., p, false)
             }
         }
         c.text_center(&short(&a.title, 38), x + 12., 226., w - 24., 15., 1, WHITE);
@@ -1895,7 +1888,7 @@ impl Launcher {
                         style,
                     );
                 } else {
-                    c.glyph(glyph, width / 2. - 16., 192., 32., secondary);
+                    c.widget_icon(glyph, width / 2. - 20., 186., 40., p, false);
                 }
                 c.halftone(40., 318., width - 80., 88., hue, self.prefs.dither());
                 c.text_center(title, 20., 252., width - 40., 17., 1, WHITE);
@@ -1979,10 +1972,10 @@ impl Launcher {
                             // The same globe the notch turns into while it searches.
                             c.meridian_globe(26., mid - size / 2., size, 0.6, hue)
                         } else {
-                            self.icon(c, e, 26., mid - size / 2., size, self.sheen(i))
+                            self.icon(c, e, (26., mid - size / 2., size), self.sheen(i), p)
                         }
                         if app.is_some_and(|a| !a.windows.is_empty()) {
-                            c.running(18., mid, 16., true, if selected { 1. } else { 0. })
+                            c.running(18., mid, 16., true, if selected { 1. } else { 0. }, p)
                         }
                         if let Some(info) = e.file_info.as_deref() {
                             let details = self.prefs.search_file_details;
@@ -2251,7 +2244,7 @@ impl Launcher {
                         let k = 0.985 + 0.015 * a;
                         c.clip(left, 65., width - left, 374., || {
                             c.fade(a, || {
-                                c.stretch((left + width) / 2., 252., k, k, || self.detail(c, e))
+                                c.stretch((left + width) / 2., 252., k, k, || self.detail(c, e, p))
                             })
                         })
                     }
@@ -2428,9 +2421,9 @@ impl Launcher {
             WHITE,
         );
     }
-    fn detail(&self, c: &Canvas, e: &Entry) {
+    fn detail(&self, c: &Canvas, e: &Entry, p: Palette) {
         if let Some(a) = self.artifact(e) {
-            return self.artifact_detail(c, a);
+            return self.artifact_detail(c, a, p);
         }
         let x = self.left();
         let w = self.width() - x;
@@ -2471,7 +2464,7 @@ impl Launcher {
             if web {
                 c.meridian_globe(ix, iy, size, 0.6, self.hue)
             } else {
-                self.icon(c, e, ix, iy, size, self.sheen(self.search.index()))
+                self.icon(c, e, (ix, iy, size), self.sheen(self.search.index()), p)
             }
         }
         let chars = ((w - 145.) / 7.5) as usize;
@@ -2906,14 +2899,14 @@ fn description(e: &Entry) -> String {
     };
     format!("{category}  ›  {}", e.title)
 }
-fn symbol(e: &Entry) -> (Glyph, u32) {
+fn symbol(e: &Entry) -> Glyph {
     use Glyph::*;
-    let g = match control(e) {
+    match control(e) {
         Some(i) => [
             Wifi, Bluetooth, Moon, Sun, Night, BellOff, Airplane, Volume, Mic, Volume, Volume,
         ][i],
         None if e.kind == Kind::File => File,
-        None if e.kind == Kind::Command => Sparkles,
+        None if e.kind == Kind::Command => Identifier,
         None => [
             ("privacy", Shield),
             ("display", Display),
@@ -2927,17 +2920,11 @@ fn symbol(e: &Entry) -> (Glyph, u32) {
         ]
         .into_iter()
         .find(|(v, _)| e.target.contains(v))
-        .map_or(if e.kind == Kind::App { Grid } else { Sliders }, |(_, g)| g),
-    };
-    (
-        g,
-        match g {
-            Wifi | Bluetooth | Network => LIGHT,
-            Sun | Night => LIGHT,
-            Volume | Mic => LIGHT,
-            _ => LIGHT,
-        },
-    )
+        .map_or(
+            if e.kind == Kind::App { Window } else { Sliders },
+            |(_, g)| g,
+        ),
+    }
 }
 fn section_title(label: &str) -> &str {
     match label {
@@ -2955,20 +2942,6 @@ fn section_title(label: &str) -> &str {
         "NOTES" => "Notes",
         other => other,
     }
-}
-/// A glyph on a tinted tile: the icon of a row that has no picture.
-fn tile(c: &Canvas, g: Glyph, tint: u32, x: f32, y: f32, w: f32) {
-    c.linear(
-        x,
-        y,
-        w,
-        w,
-        w * 0.27,
-        false,
-        &[(0., tint, 0.21), (1., tint, 0.07)],
-    );
-    c.ring(x, y, w, w, w * 0.27, tint, 0.2, c.px);
-    c.glyph(g, x + w * 0.18, y + w * 0.18, w * 0.64, tint)
 }
 /// A keycap. Lit from above, with a darker lower edge like a pressed key.
 pub fn key(c: &Canvas, x: f32, y: f32, w: f32, s: &str) {
@@ -3561,6 +3534,11 @@ fn file_progress_and_actions_follow_the_query_and_divider() {
     b.prefs.signal_mode = SignalMode::Still;
     b.update(0.1, false);
     assert_eq!(b.file_elapsed, -1.);
+    b.prefs.signal_mode = SignalMode::Classic;
+    b.prefs.icon_micro_animations = false;
+    b.update(0.1, false);
+    assert_eq!(b.file_elapsed, -1.);
+    b.prefs.icon_micro_animations = true;
     b.prefs.signal_mode = SignalMode::Matrix;
     b.update(1., true);
     assert_eq!(b.file_elapsed, -1.);

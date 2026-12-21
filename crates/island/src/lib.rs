@@ -172,8 +172,8 @@ const TABS: [(&str, Glyph, f32, f32); 5] = [
     ("Hub", Glyph::Hub, 43., 62.),
     ("Shelf", Glyph::Folder, 106., 70.),
     ("Controls", Glyph::Sliders, 177., 93.),
-    ("Agents", Glyph::Terminal, 271., 83.),
-    ("Tray", Glyph::Grid, 355., 66.),
+    ("Agents", Glyph::Agents, 271., 83.),
+    ("Tray", Glyph::Tray, 355., 66.),
 ];
 /// Live dictation / assistant preview strip tucked directly beneath the Active Notch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -354,7 +354,20 @@ pub enum HubIcon {
     Image(std::sync::Arc<Image>),
     Glyph(Glyph),
 }
+impl HubIcon {
+    pub fn same_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Tool(a), Self::Tool(b)) => a == b,
+            (Self::Image(a), Self::Image(b)) => std::sync::Arc::ptr_eq(a, b),
+            (Self::Glyph(a), Self::Glyph(b)) => a == b,
+            _ => false,
+        }
+    }
+}
 impl HubTile {
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.on == other.on && self.label == other.label && self.icon.same_as(&other.icon)
+    }
     pub fn tool(action: HubAction) -> Self {
         Self {
             label: action.label().into(),
@@ -362,6 +375,10 @@ impl HubTile {
             on: None,
         }
     }
+}
+/// True when two Hub tile lists draw identically (same labels, states and icons).
+pub fn hub_tiles_equal(a: &[HubTile], b: &[HubTile]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.same_as(y))
 }
 /// The most favourites the Hub shows: two rows of four.
 pub const FAVOURITES: usize = 8;
@@ -1446,6 +1463,10 @@ impl Island {
         );
         let energy = self.level();
         let t = self.phase;
+        let voice_c0 = 0.26 + 0.09 * t.sin();
+        let voice_c1 = 0.52 + 0.08 * (1.4 * t).cos();
+        let voice_c2 = 0.76 + 0.04 * (0.81 * t).sin();
+        let search_c = 0.5 - 0.47 * (t * 0.61).cos();
         for (i, band) in self.bands.iter_mut().enumerate() {
             let target = match (self.mood, self.spectrum) {
                 (Mood::Listening, Some(spec)) => mic_response(spec[i], self.waveform_gain),
@@ -1454,21 +1475,20 @@ impl Island {
                     let x = (i as f32 + 0.5) / 28.;
                     let taper = (x * std::f32::consts::PI).sin().max(0.).sqrt();
                     let formant = |c: f32, r: f32| (-((x - c) / r).powi(2)).exp();
-                    let voice = 0.23
-                        + 0.73 * formant(0.26 + 0.09 * t.sin(), 0.12)
-                        + 0.65 * formant(0.52 + 0.08 * (1.4 * t).cos(), 0.135)
-                        + 0.61 * formant(0.76 + 0.04 * (0.81 * t).sin(), 0.09);
-                    let ripple =
-                        0.77 + 0.16 * (37. * x - 2.3 * t).cos() + 0.07 * (81. * x + t).sin();
                     taper
                         * match self.mood {
                             Mood::Listening | Mood::Speaking => {
+                                let voice = 0.23
+                                    + 0.73 * formant(voice_c0, 0.12)
+                                    + 0.65 * formant(voice_c1, 0.135)
+                                    + 0.61 * formant(voice_c2, 0.09);
+                                let ripple = 0.77
+                                    + 0.16 * (37. * x - 2.3 * t).cos()
+                                    + 0.07 * (81. * x + t).sin();
                                 0.034 + 0.018 * (t * 0.42 + 5. * x).sin() + energy * voice * ripple
                             }
                             Mood::Thinking => 0.14 + 0.18 * (t * 0.7 - x * 9.).sin().powi(2),
-                            Mood::Searching => {
-                                0.035 + 0.64 * formant(0.5 - 0.47 * (t * 0.61).cos(), 0.07)
-                            }
+                            Mood::Searching => 0.035 + 0.64 * formant(search_c, 0.07),
                             Mood::Idle => 0.05 + 0.02 * (t * 0.35 + x * 4.).cos(),
                         }
                 }
@@ -2375,8 +2395,14 @@ impl Island {
                         // The one warning on the row keeps a colour of its own.
                         let x = body_x + 10. + c.measure(label, 11.5, 1);
                         let tint = Tone::Fallback.tint(self.hue, c.is_pale());
-                        c.dot(x + 2.5, jy + 0.5, 2.5, tint, 1.);
-                        c.text("Check numbers", x + 11., jy, 130., 11.5, 1, tint);
+                        c.glyph(
+                            Glyph::Warning,
+                            x,
+                            jy - 6.5,
+                            14.,
+                            if p.contrast { WHITE } else { tint },
+                        );
+                        c.text("Check numbers", x + 18., jy, 130., 11.5, 1, tint);
                     }
                     if self.hands_free && self.mood == Mood::Listening {
                         let lx = edge - c.measure("Hands-free", 11., 1) - 18.;
@@ -2822,7 +2848,7 @@ impl Island {
                 // Bodies first, so the cover's glow sits under the strips.
                 for (tab, share) in self.bodies() {
                     let slide = (tab as f32 - self.indicator.x) * 16.;
-                    c.fade(share, || c.local(slide, 0., 1., || self.body(c, tab)))
+                    c.fade(share, || c.local(slide, 0., 1., || self.body(c, tab, skin)))
                 }
                 self.chrome(c, skin)
             }
@@ -3069,7 +3095,7 @@ impl Island {
                 let glyph = if self.editing || !self.asking {
                     Glyph::Pencil
                 } else {
-                    Glyph::Sparkles
+                    Glyph::Reply
                 };
                 c.fade(1. - show, || {
                     let dx = if self.reduced {
@@ -3257,12 +3283,13 @@ impl Island {
                     let v = self.levels[i].x.clamp(0., 1.);
                     let thick = 3. + 2. * hot;
                     let (tx, ty) = (x + 29., 175.5 - thick / 2.);
-                    c.glyph(
+                    c.widget_icon(
                         if *id == 9 { Glyph::Volume } else { Glyph::Sun },
-                        x + 6.,
-                        167.,
-                        16.,
-                        mix(LIGHT, WHITE, hot),
+                        x + 4.,
+                        165.,
+                        20.,
+                        skin,
+                        false,
                     );
                     c.fill(tx, ty, 55., thick, thick / 2., WHITE, 0.16);
                     c.fill(tx, ty, (55. * v).max(thick), thick, thick / 2., PEARL, 1.);
@@ -3286,12 +3313,13 @@ impl Island {
                     )
                 }
                 (9 | 3, None) => {
-                    c.glyph(
+                    c.widget_icon(
                         if *id == 9 { Glyph::Volume } else { Glyph::Sun },
-                        x + 6.,
-                        167.,
-                        16.,
-                        LIGHT,
+                        x + 4.,
+                        165.,
+                        20.,
+                        skin,
+                        false,
                     );
                     c.text(value, x + 29., 175., 100., 11., 2, WHITE)
                 }
@@ -3299,12 +3327,12 @@ impl Island {
                 _ if value.is_empty() => {
                     let wide = c.measure(label, 11.5, 1).min(92.);
                     let left = x + (132. - wide - 22.) / 2.;
-                    c.glyph(action_glyph(*id), left, 167., 16., LIGHT);
+                    c.widget_icon(action_glyph(*id), left - 2., 165., 20., skin, false);
                     c.text(label, left + 22., 175., wide + 2., 11.5, 1, WHITE)
                 }
                 // A device name fills the cell on its own.
                 (7 | 8, _) => {
-                    c.glyph(Glyph::Volume, x + 8., 167., 16., LIGHT);
+                    c.widget_icon(Glyph::Headphones, x + 6., 165., 20., skin, false);
                     c.text(value, x + 30., 175., 96., 11.5, 1, WHITE)
                 }
                 _ => {
@@ -3365,10 +3393,10 @@ impl Island {
     }
     /// The Shelf: a grid of what was captured or dropped, or with nothing
     /// on it the prompt to drop something.
-    fn shelf(&self, c: &Canvas) {
+    fn shelf(&self, c: &Canvas, skin: Palette) {
         if self.shelf.is_empty() {
             c.lit_well(222., 54., 56., 14., self.hue);
-            c.glyph(Glyph::FolderOpen, 235., 67., 30., WHITE);
+            c.widget_icon(Glyph::Shelf, 232., 64., 36., skin, false);
             c.text_center("File Shelf", 44., 125., 412., 15., 1, WHITE);
             let prompt = if self.dropping {
                 "Drop to add it to the Shelf"
@@ -3414,7 +3442,7 @@ impl Island {
                     None => {
                         c.fill(x, y, w, h, 7., WHITE, 0.045 + 0.02 * hot);
                         if item.tag != "Clip" {
-                            c.glyph(item.glyph, x + 8., y + 7., 15., LIGHT);
+                            c.widget_icon(item.glyph, x + 5., y + 5., 19., skin, false);
                         }
                         c.text(&item.title, x + 28., y + 15., w - 34., 11., 0, WHITE);
                         // The title leads. Its kind is the quieter line.
@@ -3464,24 +3492,9 @@ impl Island {
         }
     }
     /// A favourite's picture, `size` wide with its corner at `l`, `top`.
-    fn hub_icon(&self, c: &Canvas, tile: &HubTile, l: f32, top: f32, size: f32) {
+    fn hub_icon(&self, c: &Canvas, tile: &HubTile, l: f32, top: f32, size: f32, skin: Palette) {
         use HubAction::*;
-        // A glyph sits on a well. A switch that is on lights its well.
-        let plate = |glyph: Glyph| {
-            let lit = tile.on == Some(true);
-            c.well(l, top, size, size, size * 0.25);
-            if lit {
-                c.fill(l, top, size, size, size * 0.25, self.hue, 0.3)
-            }
-            let (inset, mark) = (size * 10. / 44., size * 24. / 44.);
-            c.glyph(
-                glyph,
-                l + inset,
-                top + inset,
-                mark,
-                if lit { WHITE } else { LIGHT },
-            )
-        };
+        let plate = |glyph| c.widget_icon(glyph, l, top, size, skin, tile.on == Some(true));
         match &tile.icon {
             HubIcon::Tool(Search) => c.suite(2, l, top, size),
             HubIcon::Tool(Dictate) => c.suite(0, l, top, size),
@@ -3489,9 +3502,9 @@ impl Island {
             HubIcon::Tool(Settings) => c.suite(3, l, top, size),
             HubIcon::Tool(Ask) => c.mark(Mark::Ask(0.72), l, top, size),
             HubIcon::Tool(other) => plate(match other {
-                ReadText => Glyph::Copy,
-                Agents => Glyph::Terminal,
-                Tray => Glyph::Grid,
+                ReadText => Glyph::TextScan,
+                Agents => Glyph::Agents,
+                Tray => Glyph::Tray,
                 _ => Glyph::Lasso,
             }),
             HubIcon::Image(img) => c.image_arc(img, l, top, size, size),
@@ -3555,7 +3568,7 @@ impl Island {
             c.glyph(Glyph::External, x + 8., y + 8., 16., LIGHT)
         })
     }
-    fn shortcuts(&self, c: &Canvas) {
+    fn shortcuts(&self, c: &Canvas, skin: Palette) {
         if self.strip_visible() {
             self.player_strip(c)
         }
@@ -3566,11 +3579,23 @@ impl Island {
             let k = Control::HubShortcut(i);
             self.button(c, k, bounds, if small { 12. } else { c.pill(38.) }, || {
                 let mid = x + w * 0.5;
+                let lift = if self.micro && !self.reduced && self.fades {
+                    self.hover.amount(k) * if self.calm { 0.6 } else { 1.2 }
+                } else {
+                    0.
+                };
+                let (size, dy) = if small { (26., 4.) } else { (44., 11.) };
+                self.hub_icon(
+                    c,
+                    tile,
+                    mid - size / 2. - lift,
+                    y + dy - 1.4 * lift,
+                    size + lift * 2.,
+                    skin,
+                );
                 if small {
-                    self.hub_icon(c, tile, mid - 13., y + 4., 26.);
                     c.text_center(&tile.label, x + 1., y + 39., w - 2., 10.5, 1, WHITE)
                 } else {
-                    self.hub_icon(c, tile, mid - 22., y + 11., 44.);
                     c.text_center(&tile.label, x, y + 73., w, 12.5, 1, WHITE)
                 }
             })
@@ -3594,7 +3619,7 @@ impl Island {
             );
         }
     }
-    fn body(&self, c: &Canvas, tab: usize) {
+    fn body(&self, c: &Canvas, tab: usize, skin: Palette) {
         if tab == 4 {
             return self.tray_rows(c);
         }
@@ -3604,7 +3629,7 @@ impl Island {
         if tab == 0 {
             let player = &self.player;
             if self.shortcuts_visible() {
-                return self.shortcuts(c);
+                return self.shortcuts(c, skin);
             }
             self.button(
                 c,
@@ -3612,7 +3637,7 @@ impl Island {
                 (419., 52., 36., 36.),
                 c.pill(32.),
                 || {
-                    c.glyph(Glyph::Grid, 428., 61., 18., LIGHT);
+                    c.glyph(Glyph::Hub, 428., 61., 18., LIGHT);
                 },
             );
             c.shadow(46., 53., 96., 96., 15., 8.);
@@ -3679,7 +3704,7 @@ impl Island {
                 })
             }
         } else if tab == 1 {
-            self.shelf(c)
+            self.shelf(c, skin)
         } else {
             let wide = self.drawer.is_empty();
             for (i, (t, short, icon)) in [
@@ -3726,7 +3751,7 @@ impl Island {
                     c.ring(x, y, 132., 32., 8., WHITE, 0.07, c.px);
                     if value.is_empty() {
                         // An action: its glyph and name, nothing to report.
-                        c.glyph(action_glyph(*id), x + 9., y + 8., 16., LIGHT);
+                        c.widget_icon(action_glyph(*id), x + 7., y + 6., 20., skin, false);
                         return c.text(name, x + 31., y + 16., 96., 12., 1, WHITE);
                     }
                     let value = match (*id, value.as_str()) {
@@ -3755,8 +3780,8 @@ impl Island {
 fn action_glyph(id: usize) -> Glyph {
     match id {
         13 => Glyph::Play,
-        14 => Glyph::Shield,
-        15 => Glyph::Display,
+        14 => Glyph::Lock,
+        15 => Glyph::DisplayOff,
         _ => Glyph::Sliders,
     }
 }

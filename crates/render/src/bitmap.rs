@@ -617,30 +617,67 @@ fn png_round_trip() {
     assert_eq!(back.pixels[8..12], [0, 0, 0, 0]);
     assert!(decode_png(b"not a picture").is_none());
     assert!(decode_png(&[]).is_none());
+    assert_eq!(base64(b""), "");
+    assert_eq!(base64(b"f"), "Zg==");
+    assert_eq!(base64(b"fo"), "Zm8=");
+    assert_eq!(base64(b"foo"), "Zm9v");
+    assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    let url = data_url(&img).unwrap();
+    assert_eq!(
+        url,
+        format!(
+            "data:image/png;base64,{}",
+            base64(&encode_png(&img).unwrap())
+        )
+    );
+}
+fn push_base64(bytes: &[u8], out: &mut Vec<u8>) {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (chunks, rem) = bytes.as_chunks::<3>();
+    for &[a, b, c] in chunks {
+        let n = ((a as u32) << 16) | ((b as u32) << 8) | (c as u32);
+        out.extend_from_slice(&[
+            SET[(n >> 18) as usize],
+            SET[((n >> 12) & 63) as usize],
+            SET[((n >> 6) & 63) as usize],
+            SET[(n & 63) as usize],
+        ]);
+    }
+    match *rem {
+        [a] => {
+            let n = (a as u32) << 16;
+            out.extend_from_slice(&[
+                SET[(n >> 18) as usize],
+                SET[((n >> 12) & 63) as usize],
+                b'=',
+                b'=',
+            ]);
+        }
+        [a, b] => {
+            let n = ((a as u32) << 16) | ((b as u32) << 8);
+            out.extend_from_slice(&[
+                SET[(n >> 18) as usize],
+                SET[((n >> 12) & 63) as usize],
+                SET[((n >> 6) & 63) as usize],
+                b'=',
+            ]);
+        }
+        _ => {}
+    }
 }
 pub fn base64(bytes: &[u8]) -> String {
-    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = (c[0] as u32) << 16
-            | (*c.get(1).unwrap_or(&0) as u32) << 8
-            | *c.get(2).unwrap_or(&0) as u32;
-        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            out.push(if i <= c.len() {
-                SET[(n >> shift & 63) as usize] as char
-            } else {
-                '='
-            })
-        }
-    }
-    out
+    let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+    push_base64(bytes, &mut out);
+    String::from_utf8(out).expect("base64 is ASCII")
 }
 /// A picture as a `data:` address a web page can show without a request.
 pub fn data_url(img: &Image) -> Option<String> {
-    Some(format!(
-        "data:image/png;base64,{}",
-        base64(&encode_png(img)?)
-    ))
+    const PREFIX: &[u8] = b"data:image/png;base64,";
+    let png = encode_png(img)?;
+    let mut out = Vec::with_capacity(PREFIX.len() + png.len().div_ceil(3) * 4);
+    out.extend_from_slice(PREFIX);
+    push_base64(&png, &mut out);
+    String::from_utf8(out).ok()
 }
 /// The same picture in greys, a little brighter, for the monochrome dock.
 pub fn monochrome(img: &Image) -> Image {

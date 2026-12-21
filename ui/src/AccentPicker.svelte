@@ -1,9 +1,13 @@
+<script lang="ts" module>
+  import { PRESETS, hex, normalized, ramp } from './accent'
+  const READY_PRESETS = PRESETS.map(p => ({ ...p, norm: normalized(p.pick), swatch: hex(ramp(p.pick).live) }))
+</script>
 <script lang="ts">
   /** The accent picker: a tone pad for lightness and richness, a hue track round the whole wheel,
    *  starting points, a hex field, and the five tokens built from the pick with the step each
    *  surface uses as text. Every colour comes from `accent.ts`, the shell's own arithmetic, so
    *  nothing here can be picked that the shell would draw differently. */
-  import { C_CAP, L_MAX, L_MIN, PRESETS, SURFACES, cmax, contrast, fromRgb, hex, normalized, on, parseHex, ramp, rgb, type Accent } from './accent'
+  import { C_CAP, L_MAX, L_MIN, SURFACES, cmax, contrast, fillTonePad, fromRgb, on, parseHex, rgb, type Accent } from './accent'
   let { value, onchange }: { value: Accent; onchange: (a: Accent) => void } = $props()
 
   const pick = $derived(normalized(value))
@@ -16,9 +20,10 @@
     return { name, surface, step, colour, ratio: contrast(colour, surface) }
   }))
   const track = $derived(`linear-gradient(90deg,${Array.from({ length: 37 }, (_, i) => hex(rgb(pick.lightness, Math.max(pick.chroma, .05), i * 10))).join(',')})`)
-  const preset = $derived(PRESETS.find(p => { const n = normalized(p.pick); return Math.abs(n.hue - pick.hue) < .5 && Math.abs(n.chroma - pick.chroma) < .004 && Math.abs(n.lightness - pick.lightness) < .004 })?.name)
+  const preset = $derived(READY_PRESETS.find(p => Math.abs(p.norm.hue - pick.hue) < .5 && Math.abs(p.norm.chroma - pick.chroma) < .004 && Math.abs(p.norm.lightness - pick.lightness) < .004)?.name)
 
   let pad = $state<HTMLCanvasElement>()
+  let padImg: ImageData | null = null
   let typed = $state<string | null>(null)
   const set = (a: Accent) => onchange(normalized(a))
 
@@ -27,15 +32,10 @@
   $effect(() => {
     const g = pad?.getContext('2d')
     if (!g || !pad) return
-    const w = pad.width, h = pad.height, img = g.createImageData(w, h), turn = hue
-    for (let y = 0; y < h; y++) {
-      const l = L_MAX - (L_MAX - L_MIN) * y / (h - 1), top = cmax(l, turn)
-      for (let x = 0; x < w; x++) {
-        const n = rgb(l, top * x / (w - 1), turn), i = (y * w + x) * 4
-        img.data[i] = n >> 16; img.data[i + 1] = (n >> 8) & 255; img.data[i + 2] = n & 255; img.data[i + 3] = 255
-      }
-    }
-    g.putImageData(img, 0, 0)
+    const w = pad.width, h = pad.height
+    if (!padImg || padImg.width !== w || padImg.height !== h) padImg = g.createImageData(w, h)
+    fillTonePad(padImg.data, w, h, hue)
+    g.putImageData(padImg, 0, 0)
   })
   function tone(x: number, y: number) {
     const lightness = L_MAX - (L_MAX - L_MIN) * Math.min(1, Math.max(0, y))
@@ -78,8 +78,8 @@
         style:--track={track} style:--c={hex(tokens.live)} oninput={e => set({ ...pick, hue: +e.currentTarget.value % 360 })}/>
     </label>
     <div class="presets" role="radiogroup" aria-label="Starting colours">
-      {#each PRESETS as p (p.name)}
-        <button role="radio" aria-checked={preset === p.name} aria-label={p.name} title={p.name} style:--c={hex(ramp(p.pick).live)} onclick={() => set(p.pick)}></button>
+      {#each READY_PRESETS as p (p.name)}
+        <button role="radio" aria-checked={preset === p.name} aria-label={p.name} title={p.name} style:--c={p.swatch} onclick={() => set(p.pick)}></button>
       {/each}
     </div>
     <div class="tokens">

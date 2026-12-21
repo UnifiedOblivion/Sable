@@ -167,6 +167,7 @@ impl App {
         }
     }
     pub fn pin_changed(&mut self) {
+        self.ui.assets = true;
         self.ui.dirty = true;
         self.bar.persist();
         self.bar.queue_icons();
@@ -1211,7 +1212,7 @@ impl App {
                     } else {
                         format!("{minutes} min")
                     },
-                    icon: HubIcon::Glyph(Glyph::Clock),
+                    icon: HubIcon::Glyph(Glyph::Timer),
                     on: None,
                 },
             })
@@ -1223,6 +1224,9 @@ impl App {
         let tiles = self.hub_tiles();
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
+                if island::hub_tiles_equal(&island.hub, &tiles) {
+                    continue;
+                }
                 island.hub = tiles.clone();
                 *island.hub_frame.get_mut() = None;
                 surface.dirty = true
@@ -1864,6 +1868,7 @@ impl App {
             let mut last = now();
             let mut high = None;
             let mut next_clock = now() + native::next_minute();
+            let mut prepare_search = true;
             loop {
                 let mut windows_changed = false;
                 let mut msg = MSG::default();
@@ -2231,6 +2236,17 @@ impl App {
                 // A live meter is functional feedback even when the user turns
                 // off motion. Match its audio packet cadence in that mode.
                 let frame = self.next_frame(t, next);
+                // At the first idle opportunity, warm the Search drawing
+                // resources without presenting a window or delaying a frame.
+                if prepare_search {
+                    if self.visible || self.closing {
+                        prepare_search = false;
+                    } else if frame.is_none() {
+                        prepare_search = false;
+                        self.rest(SEARCH)?;
+                        continue; // Recheck input and deadlines before sleeping.
+                    }
+                }
                 if self.trim_at.is_some_and(|t| t <= next) {
                     self.trim_idle()
                 }

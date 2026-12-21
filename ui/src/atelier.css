@@ -1,7 +1,7 @@
 /* Settings sits on its own neutral surface. Only desktop previews inherit a
    surface material. One accent ties navigation, switches and focus together. */
 .window {
-  --rail:222px;
+  --rail:230px;
   /* How far the accent warms the neutral greys. General can turn it off. */
   --wt:0%;
   /* Separate the black canvas, navigation and cards with value alone. */
@@ -16,12 +16,19 @@
   --border-subtle:rgb(255 255 255 / .05); --border:rgb(255 255 255 / .075);
   --border-control:rgb(255 255 255 / .12); --border-strong:rgb(255 255 255 / .2); --border-lit:rgb(255 255 255 / .1);
   --rail-row-hover:rgb(255 255 255 / .045); --rail-row-selected:rgb(255 255 255 / .08); --rail-row-active:rgb(255 255 255 / .11);
-  --pane:linear-gradient(var(--panel),var(--panel));
+  --pane:linear-gradient(172deg,rgb(var(--text-rgb) / .022),transparent 120px),var(--panel);
+  --control-light:inset 0 1px 0 #ffffff14,inset 0 -1px 0 #0001,0 2px 4px -2px #0004;
+  --control-face:linear-gradient(180deg,#ffffff0d,transparent 80%);
+  --knob:linear-gradient(175deg,#fff 12%,#ececf2 84%,#dddde5);
+  --knob-edge:inset 0 1px 0 white,inset 0 -1px 0 #0001,0 0 0 .5px #0004,0 2px 3px #0004;
+  --switch-light:linear-gradient(170deg,#fff3,transparent 45%,#0001);
+  --switch-ink:var(--action-ink);
+  --key-height:26px;
   --selection:var(--selection-dark); --segment:#3a3a3a;
   --action:var(--action-dark-face); --action-ink:var(--action-dark-text);
   --action-hover:var(--action-dark-hover); --action-pressed:var(--action-dark-pressed);
   --track:rgb(255 255 255 / .065);
-  --focus-ring:var(--live-2); --nav-height:34px; --line-height:52px; --row-pad:10px;
+  --focus-ring:var(--live-2); --nav-height:36px; --line-height:52px; --row-pad:10px;
   --well-shadow:inset 0 1px 0 rgb(255 255 255 / .035),0 1px 2px rgb(0 0 0 / .22);
 
   /* The corner scale. One choice in Appearance rounds every control the same
@@ -76,12 +83,43 @@
 }
 .window.contrast :is(.switch,.seg .thumb,kbd,.add) {outline:1px solid var(--border-control);outline-offset:-1px}
 .window.contrast button:focus-visible,.window.contrast input:focus-visible {outline-width:3px}
-.window[data-spacing=Compact]{--line-height:43px;--row-pad:6px;--nav-height:30px}
-.window[data-spacing=Spacious]{--line-height:64px;--row-pad:15px;--nav-height:40px}
+.window[data-spacing=Compact]{--line-height:43px;--row-pad:6px;--nav-height:30px;--key-height:23px}
+.window[data-spacing=Spacious]{--line-height:64px;--row-pad:15px;--nav-height:40px;--key-height:30px}
+.window .stage {--key-height:24px}
+.window:not(.focus,.solid,.contrast) {
+  --switch-light:linear-gradient(155deg,rgb(255 255 255 / calc(.14 + .22 * var(--glass-lens))),transparent 52%,#0001);
+  --control-face:linear-gradient(175deg,rgb(255 255 255 / calc(.03 + .08 * var(--glass-lens))),transparent 72%)
+}
+.window:not(.focus) .seg:not(.cumulative) .thumb {
+  background:var(--control-face),color-mix(in oklab,var(--live) 10%,var(--segment));
+  box-shadow:inset 0 0 0 1px var(--border-lit),var(--control-light)
+}
+.window .stage.gallery .seg:not(.cumulative) .thumb {background:var(--segment)}
+.window .seg button:focus-visible {outline-offset:-2px}
+.window .seg button::before {display:inline-block;vertical-align:middle}
+.window #s-focus_tone button {display:flex;align-items:center;gap:6px}
+.window .filter input:focus-visible {outline:none}
 
 /* Title bar. */
 .window header {background:none;border:0;gap:0;padding-left:calc(var(--rail) + 14px)}
 .window .brand {position:absolute;left:8px;top:0;height:100%;font-size:14.5px;gap:10px;font-weight:640;letter-spacing:-.02em}
+.window header>.rail-toggle {height:30px;width:30px;margin:0 8px 0 0;border-radius:var(--c-md)}
+.window .rail-toggle svg {transition:transform var(--dur-panel) var(--ease-out)}
+.window:not(.collapsed) nav .destination {animation:rail-label var(--dur-panel) var(--ease-out)}
+@keyframes rail-label {from {opacity:0;transform:translateX(-5px)}}
+.window.collapsed {--rail:72px}
+.window.collapsed .brand {font-size:0;gap:0;left:5px}
+.window.collapsed .brand>span:last-child {display:none}
+.window.collapsed .rail-toggle svg {transform:rotate(180deg)}
+.window.collapsed nav button {justify-content:center;gap:0;padding:0}
+.window.collapsed nav .destination {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.window.collapsed nav h3 {font-size:0;height:1px;background:var(--border-control);margin:9px 8px}
+.window.collapsed nav h3:first-of-type {background:none;margin:5px 0}
+.window.collapsed nav em {position:absolute;right:2px;top:2px}
+.window.collapsed .plate {border-radius:var(--c-md)}
+.window.collapsed.inset {--rail:82px}
+.window.collapsed.inset .brand {left:15px}
+.window.collapsed nav .plate::after {display:none}
 .window .brand>span:last-child {font-weight:450;color:var(--text-3)}
 .brand .well {width:28px;height:28px;border-radius:8px;color:white;--w:var(--live-rgb)}
 .history {position:relative;display:flex;align-items:center;padding:2px;gap:1px;background:var(--track);border:1px solid var(--border);
@@ -89,7 +127,7 @@
 .history button {width:29px;height:26px;border-radius:calc(var(--c-md) - 2px);gap:0;color:var(--text-2)}
 .history button svg {width:15px}
 .window header h1 {font-size:16.5px;line-height:22px;margin:0 auto 0 14px;letter-spacing:-.024em;font-weight:640;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;pointer-events:none}
-.window .filter {position:relative;transform:none;left:auto;flex:none;width:clamp(172px,22vw,280px);height:30px;margin:0 14px;border-radius:var(--c-md);
+.window .filter {position:relative;transform:none;left:auto;flex:none;width:clamp(172px,22vw,280px);height:32px;margin:0 14px;border-radius:var(--c-md);
   background:var(--track);box-shadow:none;border-color:var(--border);padding:0 5px 0 9px;gap:8px}
 .window .filter input {font-size:13px}
 .window .filter:focus-within {box-shadow:0 0 0 3px var(--live-wash);border-color:var(--selection);background:var(--bg-well)}
@@ -99,7 +137,9 @@
 .window #finds {top:36px;right:0;left:auto;width:min(415px,62vw);background:color-mix(in srgb,var(--bg-menu) 94%,transparent);
   backdrop-filter:blur(30px) saturate(1.5);padding:5px;border-radius:var(--r-card);border-color:var(--border-control);
   box-shadow:var(--bevel-top),0 0 0 .5px rgb(0 0 0 / .5),0 18px 44px -12px rgb(0 0 0 / .55),0 3px 8px rgb(0 0 0 / .16);transform-origin:top right}
-.window #finds li {height:34px;border-radius:var(--c-md);padding-inline:7px 11px}
+.window #finds {max-height:calc(100vh - 72px);overflow:auto;animation-duration:var(--dur-panel)}
+.window #finds .none {height:auto;min-height:38px;overflow-wrap:anywhere}
+.window #finds li {height:38px;border-radius:var(--c-md);padding-inline:7px 11px}
 .window #finds li[aria-selected=true] {background:var(--action);color:var(--action-ink);box-shadow:none}
 .window #finds li[aria-selected=true] :is(small,mark) {color:inherit}
 
@@ -121,20 +161,31 @@
 .window:has(main.reading) header {background:var(--rail-surface);box-shadow:0 1px 0 var(--border)}
 .window nav .plate {left:10px;right:10px;border-radius:var(--c-md);height:var(--nav-height);
   background:color-mix(in srgb,var(--live) 22%,var(--rail-surface));box-shadow:inset 0 0 0 1px rgb(var(--live-rgb) / .22),inset 0 1px 0 rgb(255 255 255 / .06)}
-.window:not(.light) nav {background:var(--rail-surface)}
-.window:not(.light) nav .plate {
-  background:linear-gradient(180deg,#ffffff1e,#ffffff17);
-  box-shadow:inset 0 0 0 1px var(--border),inset 0 1px 0 #ffffff0b;
+/* The selected plate takes light from the accent. Focus replaces the plate
+   with a single neutral fill. Keep the label clear of the end grain. */
+.window:not(.focus) nav .plate {
+  background:linear-gradient(105deg,rgb(var(--live-rgb) / .14),transparent 86%),var(--rail-row-selected);
+  box-shadow:inset 0 0 0 1px rgb(var(--live-rgb) / .18),inset 0 1px 0 #fff1,0 3px 8px -6px #0007;
+  transition-duration:var(--dur-panel)
 }
-.window nav button {height:var(--nav-height);font-size:13px;border-radius:var(--c-md);letter-spacing:-.008em;gap:9px;padding:0 7px;color:var(--text);font-weight:470;margin:0 0 1px}
+.window nav button {height:var(--nav-height);font-size:13px;border-radius:var(--c-md);letter-spacing:-.008em;gap:10px;padding:0 9px;color:var(--text-2);font-weight:480;margin:0 0 2px}
+.window nav button:is(.current,:hover,:focus-visible) {color:var(--text)}
 .window nav button.current {font-weight:600}
-.window nav h3 {font-size:11px;margin:16px 8px 5px;font-weight:600;color:var(--text-3);letter-spacing:.02em}
+.window nav h3 {font-size:11.5px;margin:18px 9px 6px;font-weight:550;color:var(--text-3);letter-spacing:.01em}
 .window nav h3:first-of-type {margin-top:8px}
 .window nav em {background:var(--action);color:var(--action-ink);border-radius:var(--c-xs);min-width:18px;text-align:center;padding:1px 5px}
 .window nav kbd {border-radius:var(--c-xs)}
 
 /* Page. */
 .window main {background:none;outline:none;scroll-padding-top:185px;overflow-anchor:none}
+.window main:has(.stage.absent,.stage.closed) {scroll-padding-top:68px}
+.window main:has(.stage.absent):not(:has(.chapters)) {scroll-padding-top:16px}
+/* Keep section jumps and keyboard focus below the pinned desktop, including
+   the taller Dock widgets and the two rows of tools in a narrow preview. */
+.window main:has(.stage:where(.instruments,.voiceDetail):not(.closed)) {scroll-padding-top:228px}
+.window main:has(.stage:where(.expanded):not(.closed)) {scroll-padding-top:286px}
+.window main:has(.stage:where(.expanded.gallery):not(.closed)) {scroll-padding-top:202px}
+.window main:has(.column > .chapters) {scroll-padding-top:68px}
 .window main:focus-visible {outline:2px solid var(--selection);outline-offset:-3px;border-radius:var(--r-sheet)}
 /* A wider window gives the settings more room, up to a line that still reads across. */
 .window .column {width:min(100% - 48px,clamp(820px,58vw,960px))}
@@ -148,13 +199,32 @@
  /* Voice & Assistant keeps its section bar pinned over the settings column. */
  .window main:has(.column.beside > .chapters) {scroll-padding-top:72px}
 }
-.window article {animation-name:page-arrival;animation-duration:var(--tempo)}
+.window article {animation-name:page-arrival;animation-duration:var(--dur-panel)}
+.window.balanced article,.window.focus article {animation-name:page-fade}
+@keyframes page-fade {from {opacity:.5}}
 @keyframes page-arrival {from {opacity:.25;transform:translateX(calc(var(--dir)*11px))}}
-.window h2 {margin:22px 2px 8px;font-weight:620;font-size:13.5px;line-height:20px;letter-spacing:-.012em}
+.window h2 {margin:24px 1px 10px;font-weight:620;font-size:15px;line-height:20px;letter-spacing:-.02em}
 .window h2>span {font-size:12px;color:var(--text-3)}
 .window article>h2:first-child {margin-top:10px}
 .window section,.window .card {border-radius:var(--r-card);border-color:var(--border);border-top-color:var(--border-lit);box-shadow:var(--well-shadow)}
-.window .row {min-height:var(--line-height);padding:var(--row-pad) 16px;font-size:13.5px;gap:16px}
+.window .row {min-height:var(--line-height);padding:var(--row-pad) 16px;font-size:13.5px;gap:18px;font-weight:505;transition-duration:var(--dur-fast)}
+.window .row small {max-width:72ch;text-wrap:pretty}
+.window .row:focus-within:not(.off) {background-color:var(--rail-row-hover)}
+.window .range {flex-shrink:0}
+.window .range output {min-width:54px;font-weight:560}
+.window .range:focus-within output,.window .range:hover output {color:var(--live-2)}
+.window .row:has(>.range) {flex-wrap:wrap}
+.window .row:has(>.range)>div:first-child {flex:1 1 170px}
+.window .row:has(>.range) .range {max-width:100%}
+.window .finish .row:has(>.range)>div:first-child {flex-basis:104px}
+.window .finish .row:has(>.range) {row-gap:4px}
+.window :is(input,textarea) {caret-color:var(--live-2)}
+.window :is(input,textarea)::placeholder {color:var(--text-3)}
+.window :is(.tuning summary svg,.add,.primary,.chips button) {transition-duration:var(--dur-std)}
+.window :is(.tuning[open] section,.toast,.caption svg) {animation-duration:var(--dur-panel)}
+.window .themes+.activity {margin-top:17px}
+.window .themes b {font-weight:510;line-height:16px}
+.window .themes [aria-pressed=true] b {color:var(--live-2);font-weight:630}
 .window .row+.row::before,.window .own+.row::before,.window .row+.own::before {inset-inline:16px}
 .window .row:hover {background-color:var(--rail-row-hover)}
 /* The Hub's favourites are rows of the section they sit in. */
@@ -164,7 +234,7 @@
 .window output {font-size:11.5px;color:var(--text-2)}
 .window kbd,.window .add {border-radius:var(--c-sm);box-shadow:inset 0 .5px 0 rgb(255 255 255 / .09),0 .5px 1px rgb(0 0 0 / .3)}
 .window kbd {border-radius:var(--c-xs)}
-.window .add {padding:5px 11px;min-height:28px;font-size:12.5px}
+.window .add {padding:5px 12px;min-height:30px;font-size:12.5px;box-shadow:var(--control-light)}
 /* A push button states itself in three steps: a hairline at rest, a firmer
    line and a lighter face under the pointer, a seated face while held. */
 .window .add:hover:not(:disabled) {background-color:var(--bg-pressed);border-color:var(--border-strong)}
@@ -180,7 +250,9 @@
 .window .toast {border-radius:var(--c-md)}
 .window .themes {gap:10px}
 .window nav button {white-space:nowrap;text-align:left}
-.window nav em.available {flex:none;width:7px;min-width:0;height:7px;padding:0;border-radius:50%;background:var(--live-2)}
+.window nav em.available {display:grid;place-items:center;flex:none;min-width:18px;height:18px;padding:0;border-radius:var(--c-xs);color:var(--live-2);background:var(--live-wash)}
+.window.collapsed nav em.available {right:-2px;top:-3px;background:var(--bg-menu);box-shadow:0 0 0 1px var(--border-control)}
+.widget-finishes {display:flex;gap:7px;margin-top:10px}
 .window .swatch {position:relative;overflow:hidden}
 .window .toast{background:var(--bg-menu)}
 .window.light .error{color:var(--danger)}
@@ -212,14 +284,14 @@
 .window .stage .tools .grounds button[aria-checked=true] {outline:1px solid var(--text);outline-offset:2px}
 .window .stage .tools .grounds button:focus-visible {outline:2px solid var(--selection)}
 .window .themes button {font-size:12px;text-align:center;font-weight:500;border-radius:var(--r-card);gap:8px;padding:4px 4px 7px}
-.window .themes .vista {position:relative;isolation:isolate;overflow:hidden;height:clamp(58px,6vw,86px);border-radius:8px}
+.window .themes .vista {position:relative;isolation:isolate;overflow:hidden;height:clamp(63px,6.7vw,92px);border-radius:calc(var(--r-card) - 4px)}
 .window .themes .vista svg:first-child {visibility:visible;padding:0;background:none;border-radius:0;transition:transform var(--tempo) var(--ease-out)}
 .window .themes button:hover .vista svg:first-child {transform:scale(1.07)}
 .vista i {position:absolute;top:-2px;left:36%;right:36%;height:12%;background:#030303;border-radius:0 0 4px 4px}
-.vista::after {content:"";position:absolute;bottom:7%;left:25%;right:25%;height:13%;border-radius:3.5px;background:#ffffff36;
-  box-shadow:inset 0 .5px 0 #fff7,0 1px 2px #0003;backdrop-filter:blur(4px) saturate(1.4)}
-.window .themes .vista svg:last-child {position:absolute;right:6px;bottom:6px;padding:3px;border-radius:5px;background:var(--action);color:var(--action-ink);
-  box-shadow:0 0 0 1.5px white;animation:tick 220ms var(--ease-tactile)}
+.vista::after {content:"";position:absolute;bottom:7%;left:25%;right:25%;height:13%;border-radius:3.5px;
+  background:linear-gradient(100deg,#fff5,var(--preset),#fff5);box-shadow:inset 0 .5px 0 #fff7,0 1px 2px #0003;opacity:.8}
+.window .themes .vista svg:last-child {position:absolute;right:6px;bottom:6px;padding:3px;border-radius:50%;background:var(--action);color:var(--action-ink);
+  box-shadow:0 0 0 1px white,0 2px 4px #0005;animation:tick var(--dur-panel) var(--ease-tactile)}
 .window .themes [aria-pressed=true] .vista {outline-offset:2px}
 .window.light button:hover:not(:disabled):not(.primary):not(.close) {color:var(--text)}
 .window.light header>button:last-child:hover {color:white}
@@ -238,13 +310,18 @@
 .window.solid nav {background:var(--rail-surface)}
 .window.solid #finds,.window.solid select::picker(select) {background:var(--bg-menu);backdrop-filter:none}
 .window main select,.window main .agent-settings select,.window main :is(#s-speech,#s-voice_cleanup_style) select {
-  border-radius:var(--c-md);min-height:28px;padding:4px 8px 4px 10px;font-size:12.5px;background:var(--bg-raised);
-  box-shadow:inset 0 .5px 0 rgb(255 255 255 / .09),0 .5px 1px rgb(0 0 0 / .3)}
+  border-radius:var(--c-md);min-height:31px;padding:4px 9px 4px 11px;font-size:12.5px;
+  background:var(--control-face),var(--bg-raised);box-shadow:var(--control-light);transition-duration:var(--dur-std)}
+.window main select:is(:hover,:open) {background-color:var(--bg-pressed);border-color:var(--border-strong)}
+.window main select:is(:focus-visible,:open) {outline:2px solid var(--focus-ring);outline-offset:1px}
 .window :is(#s-speech,#s-phrases,#s-voice_models,#s-voice_cleanup_style) :is(input:not([type=range]),textarea) {border-radius:var(--c-md)}
 @supports(appearance:base-select){
   .window main select::picker(select) {border-radius:var(--r-card);padding:5px;border-color:var(--border-control);
     box-shadow:var(--bevel-top),0 0 0 .5px rgb(0 0 0 / .5),0 14px 36px -8px rgb(0 0 0 / .5),0 2px 5px rgb(0 0 0 / .16)}
-  .window main option {border-radius:var(--c-sm);padding:6px 10px;min-height:28px;gap:8px}
+  .window main select::picker-icon {transition-duration:var(--dur-std)}
+  .window main option {border-radius:var(--c-sm);padding:7px 11px;min-height:32px;gap:10px}
+  .window main option::checkmark {order:1;margin-left:auto;flex:none}
+  .window main option:checked::checkmark {animation:tick var(--dur-std) var(--ease-out)}
   .window main option:checked {background:var(--wash);color:var(--text)}
   .window main option:is(:hover,:focus-visible) {background:var(--action);color:var(--action-ink)}
   .window main option:is(:hover,:focus-visible)::checkmark {border-color:currentColor}
@@ -273,9 +350,16 @@
   .window header h1 {font-size:15px;margin-left:10px}
   .window header>button {width:38px}
   .window .row {gap:11px;padding-inline:13px}
+  .window .row:has(>.seg:not(.short)) {flex-wrap:wrap;row-gap:7px}
+  .window .row:has(>.seg,>.switch:last-child)>div:first-child {flex:1 1 180px}
   .window .finish {grid-template-columns:minmax(0,1fr)}
   .window .finish>.row:nth-child(odd)::after {display:none}
   .window .finish>.row:nth-child(2)::before {border-top:1px solid var(--border-subtle)}
+}
+@media(max-width:1024px){
+  .window main:has(.stage.overview:not(.gallery)) {scroll-padding-top:268px}
+  .window main:has(.stage.overview.expanded:not(.gallery)) {scroll-padding-top:326px}
+  .window main:has(.stage.overview.closed:not(.gallery)) {scroll-padding-top:106px}
 }
 @media(forced-colors:active) {
   .window nav .current,.window .themes button[aria-pressed=true],.window .corners button[aria-checked=true] {outline:2px solid Highlight}

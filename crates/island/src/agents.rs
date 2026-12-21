@@ -85,10 +85,7 @@ fn shown(s: &AgentSession, lines: usize) -> (impl Iterator<Item = &AgentChild>, 
 /// Seconds in a fixed-pitch face, so the digits hold still as they change.
 fn clock(c: &Canvas, label: &str, right: f32, y: f32) {
     // Reuse the same DirectWrite layouts even as seconds roll over.
-    let glyphs = "0123456789hms";
-    for i in 0..glyphs.len() {
-        c.measure(&glyphs[i..i + 1], 11., 2);
-    }
+    c.renderer().warm_clock_digits();
     let mut x = right;
     for i in (0..label.len()).rev() {
         let digit = &label[i..i + 1];
@@ -437,7 +434,7 @@ impl Island {
         if s.model.is_empty() || end - x < 30. {
             return;
         }
-        c.dot(x + 7., mid + 0.5, 1.25, DIM, 0.7);
+        c.line(x + 7., mid - 4., x + 7., mid + 4., c.px.max(1.), DIM, 0.48);
         c.text(&s.model, x + 14., mid, end - x - 14., 11.5, 0, DIM)
     }
     /// The sub-agents of a row, hung from its tile on a thin rail so they

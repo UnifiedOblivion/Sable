@@ -202,7 +202,7 @@
       {@const custom=!!prefs.style_instructions[keyOf(item.value)]}
       <button role="radio" aria-checked={selected===item} tabindex={selected===item?0:-1}
         title={item.hint+(custom?' Has your instructions.':'')} onclick={()=>onchange({voice_cleanup_style:item.value})}>
-        <Icon name={item.icon} size={16}/><span>{item.label}</span>{#if custom}<i aria-hidden="true"></i>{/if}
+        <Icon name={item.icon} size={16}/><span>{item.label}</span>{#if custom}<i title="Custom instructions"><Icon name="nib" size={12}/></i>{/if}
       </button>
     {/each}
   </div>
@@ -217,8 +217,8 @@
   {#if selected.value==='Clean'}
     <div class="row" id="s-voice_polish" class:found={found==='voice_polish'} class:off={prefs.voice_mode!=='Cloud'} inert={prefs.voice_mode!=='Cloud'}>
       <div>Polish with the cleanup model<small>{prefs.voice_mode!=='Cloud'?'Cloud mode only. A local language model already cleans Default on this PC.'
-        :prefs.voice_polish?'Takes out false starts, restarted sentences and points made twice, and keeps every fact. Short replies stay on this PC. Usage charges apply.'
-        :'Default uses on-device cleanup only: filler sounds and doubled words.'}</small></div>
+        :prefs.voice_polish?'Rephrase tangled sentences and merge repeated points. Short replies use local cleanup. Usage charges apply.'
+        :'On-device cleanup removes filler sounds, repeated phrases and common false starts.'}</small></div>
       <Switch label="Polish with the cleanup model" checked={prefs.voice_polish} onchange={v=>onchange({voice_polish:v})}/>
     </div>
   {/if}
@@ -319,7 +319,7 @@
   .styles button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .styles [aria-checked=true]{color:var(--live-pale);background:var(--live-wash);box-shadow:inset 0 0 0 1px rgb(var(--live-rgb)/.32),var(--bevel-top)}
   /* A style that carries its own instructions. */
-  .styles i{position:absolute;top:7px;right:8px;width:5px;height:5px;border-radius:50%;background:var(--live-2)}
+  .styles i{position:absolute;top:4px;right:5px;display:flex;color:var(--live-2)}
   .example{padding:14px 18px 16px;background:linear-gradient(110deg,rgb(var(--live-rgb)/.048),transparent 65%),var(--bg-well);border-top:1px solid var(--border)}
   .heading{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:530;color:var(--text-2)}
   .heading span{margin-left:auto;font-size:11.5px}

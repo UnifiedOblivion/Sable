@@ -1,5 +1,5 @@
 use super::*;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyph {
     Gear,
     Wifi,
@@ -10,8 +10,11 @@ pub enum Glyph {
     BellOff,
     Airplane,
     Volume,
+    Headphones,
+    Ethernet,
     Mic,
     Display,
+    DisplayOff,
     Keyboard,
     Network,
     Shield,
@@ -61,6 +64,18 @@ pub enum Glyph {
     Lock,
     Restart,
     SignOut,
+    Agents,
+    Tray,
+    Memo,
+    Reply,
+    Memory,
+    Alarm,
+    Timer,
+    TextScan,
+    Warning,
+    Window,
+    Shelf,
+    Identifier,
 }
 impl Canvas<'_> {
     pub fn glyph(&self, g: Glyph, x: f32, y: f32, size: f32, n: u32) {
@@ -93,6 +108,93 @@ impl Canvas<'_> {
             let bar = |a, b, w, h| self.fill(a, b, w, h, 0.95, n, 1.);
             match g {
                 Film => unreachable!(),
+                Agents => {
+                    ring(2., 4., 20., 16., 3.5);
+                    line(&[(6., 9.), (9., 12.), (6., 15.)]);
+                    for (x, h) in [(12., 2.), (15., 4.5), (18., 7.)] {
+                        bar(x - 0.9, 16. - h, 1.8, h);
+                    }
+                }
+                Tray => {
+                    line(&[(3., 13.), (6., 5.), (18., 5.), (21., 13.)]);
+                    line(&[
+                        (3., 13.),
+                        (8., 13.),
+                        (10., 16.),
+                        (14., 16.),
+                        (16., 13.),
+                        (21., 13.),
+                        (21., 20.),
+                        (3., 20.),
+                        (3., 13.),
+                    ]);
+                    bar(8., 8., 8., 2.);
+                }
+                Memo => {
+                    ring(4., 3., 16., 18., 3.);
+                    bar(7., 7., 10., 2.);
+                    bar(7., 11., 10., 2.);
+                    bar(7., 15., 6., 2.);
+                }
+                Reply => {
+                    arc(0x351, 3., 10., 3., 1.5, 21., 1.5, 21., 10.);
+                    arc(0x352, 21., 10., 21., 15., 17., 18., 11., 18.);
+                    line(&[(11., 18.), (5., 21.), (6., 16.)]);
+                    arc(0x353, 6., 16., 4., 14., 3., 13., 3., 10.);
+                    for (x, h) in [(8., 3.), (12., 8.), (16., 5.)] {
+                        bar(x - 1., 10.8 - h / 2., 2., h);
+                    }
+                }
+                Memory => {
+                    line(&[(5., 4.), (5., 21.), (12., 17.), (19., 21.), (19., 4.)]);
+                    bar(4., 2.6, 16., 2.);
+                    bar(8., 7., 8., 2.);
+                    bar(8., 11., 5., 2.);
+                }
+                Alarm | Timer => {
+                    ring(4., 6., 16., 16., 8.);
+                    if matches!(g, Alarm) {
+                        line(&[(2., 7.), (6., 3.)]);
+                        line(&[(18., 3.), (22., 7.)]);
+                        line(&[(12., 10.), (12., 14.), (15., 16.)]);
+                    } else {
+                        bar(8., 1.8, 8., 2.);
+                        bar(11., 3., 2., 3.);
+                        line(&[(18., 8.), (20., 6.)]);
+                        line(&[(12., 14.), (15., 10.)]);
+                        arc(0x354, 12., 19., 9., 19., 7., 17., 7., 14.);
+                    }
+                }
+                TextScan => {
+                    for i in 0..4 {
+                        self.rotated(i as f32 * 90., 12., 12., || {
+                            line(&[(3., 8.), (3., 3.), (8., 3.)])
+                        });
+                    }
+                    bar(7., 7., 10., 2.);
+                    bar(11., 8., 2., 9.);
+                }
+                Warning => {
+                    line(&[(12., 2.), (22., 20.), (2., 20.), (12., 2.)]);
+                    bar(10.9, 8., 2.2, 5.8);
+                    bar(10.9, 15.3, 2.2, 2.2);
+                }
+                Window => {
+                    ring(2., 4., 20., 16., 3.);
+                    line(&[(2., 9.), (22., 9.)]);
+                    line(&[(9., 9.), (9., 20.)]);
+                }
+                Shelf => {
+                    line(&[(4., 6.), (17., 3.), (20., 8.)]);
+                    line(&[(3., 11.), (20., 8.), (21., 18.), (4., 21.), (3., 11.)]);
+                    line(&[(9., 14.), (15., 13.)]);
+                }
+                Identifier => {
+                    line(&[(10., 3.), (6., 21.)]);
+                    line(&[(18., 3.), (14., 21.)]);
+                    line(&[(4., 9.), (21., 9.)]);
+                    line(&[(3., 15.), (20., 15.)]);
+                }
                 Gear => {
                     ring(5., 5., 14., 14., 7.);
                     ring(9., 9., 6., 6., 3.);
@@ -220,8 +322,32 @@ impl Canvas<'_> {
                     arc(0x20b, 5., 11., 5., 20., 19., 20., 19., 11.);
                     bar(11., 17., 2., 5.)
                 }
-                Display => {
+                Headphones => {
+                    arc(0x217, 3., 14., 3., -1., 21., -1., 21., 14.);
+                    ring(3., 12., 5., 8., 2.);
+                    ring(16., 12., 5., 8., 2.)
+                }
+                Ethernet => {
+                    line(&[
+                        (3., 5.),
+                        (21., 5.),
+                        (21., 17.),
+                        (16., 17.),
+                        (16., 20.),
+                        (8., 20.),
+                        (8., 17.),
+                        (3., 17.),
+                        (3., 5.),
+                    ]);
+                    for x in [7.5, 10.5, 13.5, 16.5] {
+                        line(&[(x, 5.), (x, 9.)])
+                    }
+                }
+                Display | DisplayOff => {
                     ring(2., 3., 20., 14., 3.);
+                    if matches!(g, DisplayOff) {
+                        line(&[(9., 7.), (15., 13.)])
+                    }
                     bar(11., 17., 2., 4.);
                     bar(7., 20., 10., 2.)
                 }
@@ -433,7 +559,7 @@ impl Canvas<'_> {
                 }
                 Hub => {
                     ring(1., 6., 22., 12., 6.);
-                    dot(7., 12.);
+                    line(&[(5., 10.), (7.5, 12.), (5., 14.)]);
                     for (a, b) in [(12., 4.), (15., 8.), (18., 4.)] {
                         bar(a - 0.8, 12. - b / 2., 1.6, b)
                     }
@@ -729,6 +855,135 @@ impl Canvas<'_> {
         self.local(x, y, 1., || {
             self.stretch(0., 0., 1., sy.max(0.12), || self.cut(range))
         })
+    }
+    /// Sable's small tool icons. App artwork and provider marks retain their
+    /// own silhouettes. The symbol stays the same when the finish changes.
+    pub fn widget_icon(&self, glyph: Glyph, x: f32, y: f32, size: f32, p: Palette, lit: bool) {
+        use Glyph::*;
+        let accent = p.widget_accent;
+        let ink = if p.contrast || !lit || p.light {
+            WHITE
+        } else {
+            accent
+        };
+        let outline = p.widget_icons == FocusIcons::Outline;
+        if outline || size < 16. {
+            if lit {
+                self.fill(x, y, size, size, self.pill(size), ink, 0.15);
+                self.ring(x, y, size, size, self.pill(size), ink, 0.8, self.px);
+            }
+            let w = if size < 16. { size } else { size * 0.81 };
+            return self.glyph(glyph, x + (size - w) / 2., y + (size - w) / 2., w, ink);
+        }
+        let dye = match glyph {
+            Search | Window | Display | Wifi | Bluetooth | Network | Folder | FolderOpen => {
+                0x419eff
+            }
+            Reply | Pin | Memory | Hub => 0xb88aff,
+            Timer | Alarm | Clock | Sun | Memo | Night => 0xf8ab4c,
+            Mic | Wave | Video | Volume | VolumeLow | Headphones => 0xf87791,
+            Agents | TextScan | Shield | Image | Copy => 0x38cbb3,
+            Shelf | Tray | Sliders | File | Drive => 0x7b94ff,
+            _ => accent,
+        };
+        let hue = if p.widget_icons == FocusIcons::Accent || lit {
+            accent
+        } else {
+            mix(dye, accent, 0.12)
+        };
+        let r = self.pill(size).min(size * 0.34);
+        let unit = (size / 32.).max(self.px * 0.8);
+        if p.contrast {
+            if lit {
+                self.fill(x, y, size, size, r, WHITE, 1.);
+                self.glyph(glyph, x + size * 0.16, y + size * 0.16, size * 0.68, INK);
+                return;
+            }
+            self.ring(
+                x + unit,
+                y + unit,
+                size - 2. * unit,
+                size - 2. * unit,
+                r,
+                WHITE,
+                1.,
+                unit * 1.6,
+            );
+            self.glyph(glyph, x + size * 0.16, y + size * 0.16, size * 0.68, WHITE);
+            return;
+        }
+        if p.focus {
+            self.fill(x, y, size, size, r, hue, if lit { 0.34 } else { 0.14 });
+            self.ring(
+                x,
+                y,
+                size,
+                size,
+                r,
+                hue,
+                if lit { 0.95 } else { 0.32 },
+                unit,
+            );
+            let tone = if p.light {
+                mix(hue, INK, 0.48)
+            } else {
+                mix(hue, WHITE, 0.36)
+            };
+            self.inked(false, || {
+                self.glyph(glyph, x + size * 0.15, y + size * 0.15, size * 0.7, tone)
+            });
+            return;
+        }
+        // The opaque inlay owns its light even on pale glass. Keep the
+        // reflected edge narrow so the centre reads at 18 logical pixels.
+        self.inked(false, || {
+            let cap = mix(hue, 0x171629, 0.32);
+            let core = mix(hue, 0x12121c, 0.69);
+            self.fill(x, y + unit * 0.85, size, size, r, 0x05060c, 0.4);
+            self.linear(
+                x,
+                y,
+                size,
+                size,
+                r,
+                false,
+                &[(0., cap, 1.), (0.55, core, 1.), (1., 0x10101b, 1.)],
+            );
+            self.ring(
+                x,
+                y,
+                size,
+                size,
+                r,
+                mix(hue, WHITE, 0.42),
+                if lit { 1. } else { 0.58 },
+                unit,
+            );
+            self.linear(
+                x + r * 0.85,
+                y,
+                size - 1.7 * r,
+                unit,
+                0.,
+                true,
+                &[(0., WHITE, 0.), (0.34, WHITE, 0.94), (1., WHITE, 0.)],
+            );
+            if p.dither > 0. {
+                self.dither_fade(
+                    x + size * 0.13,
+                    y + size * 0.60,
+                    size * 0.74,
+                    size * 0.30,
+                    hue,
+                    p.dither,
+                );
+            }
+            let w = size * 0.69;
+            let l = x + (size - w) / 2.;
+            let t = y + (size - w) / 2.;
+            self.glyph(glyph, l, t + unit * 0.85, w, mix(core, 0x00000a, 0.65));
+            self.glyph(glyph, l, t, w, mix(hue, 0xffffff, 0.86));
+        });
     }
     pub fn brand(&self, brand: Brand, x: f32, y: f32, size: f32) {
         let _scope = self.pale_scope(false);

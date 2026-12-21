@@ -9,7 +9,7 @@
    *  chip is playing, or a setting is easing to a new value. */
   import {untrack} from 'svelte'
   import Sheet from './Sheet.svelte'
-  import { paths } from './Icon.svelte'
+  import WidgetIcon from './WidgetIcon.svelte'
   import Optic from './Optic.svelte'
   import SignalLight, { type State } from './SignalLight.svelte'
   import { dockTools, temperature, type Weather } from './shell'
@@ -40,7 +40,8 @@
   }
   const EDGE: Record<string, number> = { Compact: 100, Standard: 120, Large: 144 }
   const HOP = [.34, .56, .31]
-  const hopTime = $derived(HOP[0] * (1 - HOP[1] ** prefs.bounce_count) / (1 - HOP[1]))
+  const hops = $derived(prefs.balanced_motion ? 1 : prefs.bounce_count)
+  const hopTime = $derived(HOP[0] * (1 - HOP[1] ** hops) / (1 - HOP[1]))
   const suite = ['Dictate', 'Capture', 'Search', 'Settings']
   const widgets: Record<string,number> = { 'widget:system':4, 'widget:volume':5, 'widget:media':6 }
   const previewAgents = $derived(scene === 'Agents' || scene === 'Ears')
@@ -94,7 +95,7 @@
       optic: widgets[p.id], weight: p.kind === 'Spacer' ? p.style === 'Divider' ? .36 : .5 : 1, rule: p.style === 'Divider' })),
   ])
   const span = $derived(Math.min(4, Math.max(0, prefs.hover_reach)) + 1)
-  const bounce = $derived(calm ? 0 : HOPS[prefs.launch_bounce] ?? 1)
+  const bounce = $derived(calm ? 0 : Math.min(prefs.balanced_motion ? .5 : 1, HOPS[prefs.launch_bounce] ?? 1))
 
   const conditions = {ClearDay:'Clear',ClearNight:'Clear',PartlyCloudy:'Mixed',PartlyCloudyNight:'Mixed',Cloudy:'Cloudy',Rain:'Rain',Storm:'Storm',Snow:'Snow',Fog:'Fog'}
   const date = $derived.by(()=>{ void time; const d=new Date();return d.toLocaleDateString('en-US',{weekday:'short'})+' '+d.getDate() })
@@ -223,7 +224,7 @@
 
   function hop(t: number) {
     let stretch = HOP[0], height = 1
-    for (let i = 0; i < prefs.bounce_count; i++) {
+    for (let i = 0; i < hops; i++) {
       if (t < stretch) { const u = t / stretch; return 4 * u * (1 - u) * height }
       t -= stretch; stretch *= HOP[1]; height *= HOP[2]
     }
@@ -508,13 +509,15 @@
             <Optic name={['T3Code','Cursor','Orca'][i]} size={slot.w}/>
             {#if prefs.monitor_agents && prefs.dock_agent_badges && !lights}
               <g transform="translate({slot.w * .68} {-slot.w * .08})">
-                <Optic name={AGENTS[i][0]} size={slot.w * .42} active={prefs.icon_micro_animations && !calm}/>
+                <Optic name={AGENTS[i][0]} size={slot.w * .42} active={prefs.icon_micro_animations && !calm && prefs.signal_mode!=='Still' && AGENTS[i][2] && (i!==2 || prefs.agent_attention_style!=='Quiet')}/>
               </g>
             {/if}
           </g>
         {:else if !url}
-          <rect {x} y={slot.y} width={slot.w} height={slot.w} rx={slot.w * .25} fill="url(#dp-well)" stroke="#fff" stroke-opacity=".16"/>
-          <path d={paths.app} transform="translate({slot.x - slot.w * .26} {slot.y + slot.w * .24}) scale({slot.w * .52 / 24})" fill="none" stroke="#dcdce2" stroke-width="1.7" stroke-linejoin="round"/>
+          {@const kind=pins.find(p=>p.id===tile.key)?.kind}
+          <foreignObject {x} y={slot.y} width={slot.w} height={slot.w} overflow="visible">
+            <WidgetIcon name={kind==='Folder'?'folder':kind==='Shortcut'?'external':'app'} size={slot.w}/>
+          </foreignObject>
         {:else if prefs.icon_style === 'Porcelain' || prefs.icon_style === 'Carbon'}
           <rect {x} y={slot.y} width={slot.w} height={slot.w} rx={slot.w*.24} fill={prefs.icon_style==='Carbon'?'#222327':'#dde1e7'} stroke="#ffffff40"/>
           <image href={url} x={x+slot.w*.105} y={slot.y+slot.w*.105} width={slot.w*.79} height={slot.w*.79}/>
@@ -527,13 +530,16 @@
         {/if}
         {#if tile.windows > 0 || (scene === 'Launch' && i === actor)}
           {@const twin = tile.windows > 1}
-          <g opacity={Math.min(1,prefs.indicator_intensity/100)} style:filter={prefs.indicator_intensity>100?'drop-shadow(0 0 '+(prefs.indicator_intensity-100)/18+'px white)':'none'}>
+          <g opacity={Math.min(1,prefs.indicator_intensity/100)} style:filter={!quiet&&!prefs.increase_contrast&&prefs.indicator_intensity>100?'drop-shadow(0 0 '+(prefs.indicator_intensity-100)/18+'px white)':'none'}>
           {#if prefs.running_indicator === 'LuminousBar'}
             {@const strength=i===hot?engage:0}
             {@const length=(twin?18:14)+4*strength}
-            <rect class="mark glow" x={slot.x-length/2} y={FLOOR-11.25-.35*strength} width={length} height={2.5+.7*strength} rx="1.6"/>
+            <rect class="mark" class:glow={!quiet&&!prefs.increase_contrast} x={slot.x-length/2} y={FLOOR-11.25-.35*strength} width={length} height={2.5+.7*strength} rx="1.6"/>
           {:else if prefs.running_indicator === 'SubtleDot'}
-            {#each twin ? [-3.6, 3.6] : [0] as dx}<circle class="mark" cx={slot.x + dx} cy={FLOOR - 10} r="1.7"/>{/each}
+            <g class="window-tabs" transform="translate({slot.x-(twin?5.5:4)} {FLOOR-(twin?11.5:12.5)})" fill="none" stroke="var(--ink)" stroke-width={prefs.increase_contrast?1.55:1.18} stroke-linejoin="round">
+              {#if twin}<path d="M3-2h7v4"/>{/if}
+              <rect width="7.6" height="4.8" rx="1.25"/><path d="M.4.6h6.8"/>
+            </g>
           {:else}
             {#each twin ? [[-8, 6.4], [1.6, 6.4]] : [[-6, 12]] as [dx, w]}<rect class="mark" x={slot.x + dx} y={FLOOR - 10} width={w} height="1"/>{/each}
           {/if}

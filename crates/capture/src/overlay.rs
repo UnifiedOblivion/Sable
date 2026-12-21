@@ -17,7 +17,7 @@ use super::frame::{bounds, monitor_at, short_title, Frame, Monitor, Rect, Win};
 use super::gfx::{self, hex, pt, rectf, rrect, Gfx};
 use super::wgc::{Gpu, Grab};
 use super::{emit, Event, Image, Via};
-use platform_win::preferences::CornerStyle;
+use platform_win::preferences::{AnimationSpeed, CornerStyle};
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use windows::core::{w, Interface, BOOL};
@@ -180,6 +180,9 @@ pub struct Scene {
     /// Reduced motion: the highlight and the bar take their places at once.
     pub reduce: bool,
     pub corners: CornerStyle,
+    speed: AnimationSpeed,
+    highlight: u32,
+    contrast: bool,
     /// When the action bar began to rise.
     bar_t0: Option<Instant>,
     mode: Mode,
@@ -205,6 +208,9 @@ impl Scene {
             intent,
             reduce: false,
             corners: CornerStyle::Rounded,
+            speed: AnimationSpeed::default(),
+            highlight: 0xffffff,
+            contrast: false,
             bar_t0: None,
             mode: Mode::Hover,
             cx: x,
@@ -288,9 +294,9 @@ impl Scene {
     /// The highlight now. `None` is the settled place.
     pub fn highlight(&self, now: Option<Instant>) -> Rect {
         let t = match (now, self.hl_t0) {
-            (Some(now), Some(t0)) => {
-                (now.saturating_duration_since(t0).as_secs_f64() / GLIDE.as_secs_f64()).min(1.0)
-            }
+            (Some(now), Some(t0)) => (now.saturating_duration_since(t0).as_secs_f64()
+                / GLIDE.div_f32(self.speed.factor()).as_secs_f64())
+            .min(1.0),
             _ => 1.0,
         };
         let e = 1.0 - (1.0 - t).powi(3);
@@ -304,9 +310,9 @@ impl Scene {
     }
     pub fn gliding(&self, now: Instant) -> bool {
         matches!(self.mode, Mode::Hover | Mode::Pressed { .. })
-            && self
-                .hl_t0
-                .is_some_and(|t| now.saturating_duration_since(t) < GLIDE)
+            && self.hl_t0.is_some_and(|t| {
+                now.saturating_duration_since(t) < GLIDE.div_f32(self.speed.factor())
+            })
     }
     /// How far the action bar has come in: 0 as the region is chosen, 1 in
     /// place. `None` is the settled bar. Only its drawing eases; where a
@@ -314,7 +320,8 @@ impl Scene {
     pub fn bar_in(&self, now: Option<Instant>) -> f32 {
         match (now, self.bar_t0, self.mode) {
             (Some(now), Some(t0), Mode::Chosen(_)) => {
-                let t = now.saturating_duration_since(t0).as_secs_f32() / RISE.as_secs_f32();
+                let t = now.saturating_duration_since(t0).as_secs_f32()
+                    / RISE.div_f32(self.speed.factor()).as_secs_f32();
                 1.0 - (1.0 - t.min(1.0)).powi(3)
             }
             _ => 1.0,
@@ -322,9 +329,9 @@ impl Scene {
     }
     pub fn rising(&self, now: Instant) -> bool {
         matches!(self.mode, Mode::Chosen(_))
-            && self
-                .bar_t0
-                .is_some_and(|t| now.saturating_duration_since(t) < RISE)
+            && self.bar_t0.is_some_and(|t| {
+                now.saturating_duration_since(t) < RISE.div_f32(self.speed.factor())
+            })
     }
     /// The region being drawn or already chosen.
     pub fn selection(&self) -> Option<Rect> {
@@ -925,8 +932,8 @@ impl Painter<'_> {
                 (true, true, _) => (0xd9d9de, 1.0),
                 (true, _, true) => (0xffffff, 1.0),
                 (true, ..) => (gfx::PEARL, 1.0),
-                (false, true, _) => (0xffffff, 0.17),
-                (false, _, true) => (0xffffff, 0.09),
+                (false, true, _) => (scene.highlight, 0.21),
+                (false, _, true) => (scene.highlight, 0.13),
                 (false, ..) => (0xffffff, 0.0),
             };
             if primary && !armed {
@@ -941,8 +948,16 @@ impl Painter<'_> {
                     .FillRoundedRectangle(&rrect(l, t, r, b, round), self.b);
             }
             if !primary && (hot || armed) {
-                self.b
-                    .SetColor(&hex(0xffffff, if armed { 0.16 } else { 0.11 }));
+                self.b.SetColor(&hex(
+                    scene.highlight,
+                    if scene.contrast {
+                        0.9
+                    } else if armed {
+                        0.56
+                    } else {
+                        0.34
+                    },
+                ));
                 self.rt.DrawRoundedRectangle(
                     &rrect(l + 0.5, t + 0.5, r - 0.5, b - 0.5, round),
                     self.b,
@@ -1572,6 +1587,10 @@ pub fn bar() -> Option<Bar> {
 pub struct Opts {
     pub intent: Intent,
     pub corners: CornerStyle,
+    pub speed: AnimationSpeed,
+    pub fades: bool,
+    pub highlight: u32,
+    pub contrast: bool,
     /// Take the keyboard. Off, the overlay shows without activating and
     /// answers only what is sent to its window.
     pub activate: bool,
@@ -1740,7 +1759,10 @@ unsafe fn build(
     let _ = GetCursorPos(&mut p);
     let warp = gpu.warp;
     let mut scene = Scene::new(mons, wins, o.intent, p.x, p.y);
-    scene.reduce = crate::reduced();
+    scene.reduce = crate::reduced() || !o.fades;
+    scene.speed = o.speed;
+    scene.highlight = o.highlight;
+    scene.contrast = o.contrast;
     scene.corners = o.corners;
     Ok((
         Parts {
@@ -2404,6 +2426,14 @@ mod tests {
         assert_eq!(s.bar_in(Some(t0)), 0.0);
         assert_eq!(s.bar_in(Some(t0 + RISE)), 1.0);
         assert_eq!(s.bar_in(None), 1.0);
+        s.speed = AnimationSpeed::Swift;
+        let early = t0 + RISE * 3 / 4;
+        assert!(!s.rising(early));
+        assert_eq!(s.bar_in(Some(early)), 1.0);
+        s.speed = AnimationSpeed::Relaxed;
+        assert!(s.rising(t0 + RISE));
+        assert!(s.bar_in(Some(t0 + RISE)) < 1.0);
+        s.speed = AnimationSpeed::default();
         // Clicks land on the settled bar while it is still rising.
         let copy = s.bar().unwrap().buttons[0].1;
         let (x, y) = (copy.l as usize + 4, copy.center().1 as usize);

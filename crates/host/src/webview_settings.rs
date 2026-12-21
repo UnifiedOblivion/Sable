@@ -251,9 +251,14 @@ enum Message {
     Closed,
 }
 
-fn windows_voices() -> &'static [String] {
-    static VOICES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    VOICES.get_or_init(voice::tts::windows_voices)
+fn connector_catalog() -> &'static Value {
+    static CATALOG: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        json!(ConnectorPreset::ALL
+            .iter()
+            .map(|p| p.info())
+            .collect::<Vec<_>>())
+    })
 }
 
 pub(super) fn phrase_result(
@@ -330,7 +335,7 @@ fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     {
         return None;
     }
-    Some(Preferences::restore(&serde_json::to_vec(&p).ok()?))
+    Some(p.normalize())
 }
 impl Message {
     /// A request from the page that the Settings window passes to the shell
@@ -387,13 +392,49 @@ fn the_window_passes_sample_requests_to_the_shell() {
     }
 }
 
+#[derive(Default)]
+struct CredentialsCache {
+    voice_status: voice::secrets::KeyStatus,
+    has_eleven_key: bool,
+    has_token: std::collections::BTreeMap<String, bool>,
+}
+
+/// Cached OS/disk/SQLite/CredMan state for an open Settings window, invalidated
+/// on page switches, explicit actions, and external mutations so rapid slider
+/// drags never stall the UI thread with blocking I/O.
+#[derive(Default)]
+struct SettingsCache {
+    credentials: Option<CredentialsCache>,
+    library: Option<Vec<voice::local::Entry>>,
+    start_at_sign_in: Option<bool>,
+    imports: Option<(
+        artifacts::import::SourceProbe,
+        artifacts::import::SourceProbe,
+    )>,
+    search_env: Option<(Vec<PathBuf>, Vec<PathBuf>, bool)>,
+    writing: Option<(
+        std::collections::BTreeMap<String, String>,
+        std::collections::BTreeMap<String, CleanupStyle>,
+    )>,
+}
+
+impl SettingsCache {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 struct Session {
     child: Child,
+    outbox: mpsc::Sender<Vec<u8>>,
     inbox: mpsc::Receiver<Message>,
 }
 #[derive(Default)]
 pub struct Settings {
     session: Option<Session>,
+    // Installed voices can change while Sable stays open. Start each window
+    // with a fresh list, and share that list across its preference changes.
+    voices: std::sync::Arc<std::sync::OnceLock<Vec<String>>>,
     pub dirty: bool,
     pub ready: bool,
     pub browser: u32,
@@ -407,16 +448,28 @@ pub struct Settings {
     pub turns: Vec<answers::Turn>,
     /// The page asked for its pictures again.
     pub assets: bool,
+    /// Initial state and assets were proactively pushed while WebView2 started.
+    prepushed: bool,
     /// The page to turn to once Settings has loaded.
-    pub goto: Option<usize>,
+    pub goto: Option<(usize, Option<u64>)>,
     /// Short non-secret status message after a Settings > Voice key action.
     pub voice_notice: Option<(bool, String)>,
     /// Short non-secret status message after a read-only standalone history import.
     pub import_notice: Option<(bool, String)>,
+    cache: SettingsCache,
 }
 impl Settings {
     pub fn visible(&self) -> bool {
         self.session.is_some()
+    }
+    pub fn invalidate_imports(&mut self) {
+        self.cache.imports = None;
+    }
+    pub fn invalidate_writing(&mut self) {
+        self.cache.writing = None;
+    }
+    fn invalidate_all(&mut self) {
+        self.cache.clear();
     }
     pub fn start(&mut self, proof: Option<&Path>) -> AnyResult<()> {
         self.open(proof, platform_win::preferences::SETTINGS_SIZE)
@@ -435,7 +488,22 @@ impl Settings {
             command.arg(out);
         }
         let mut child = command.spawn()?;
+        let voices = std::sync::Arc::new(std::sync::OnceLock::new());
+        let pending = voices.clone();
+        std::thread::spawn(move || {
+            pending.get_or_init(voice::tts::windows_voices);
+        });
         let id = unsafe { GetCurrentThreadId() };
+        let mut pipe_in = child.stdin.take().unwrap();
+        let (outbox, out_rx) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            for buf in out_rx {
+                if let Err(e) = pipe_in.write_all(&buf) {
+                    eprintln!("Settings pipe: {e}");
+                    break;
+                }
+            }
+        });
         let stream = child.stdout.take().unwrap();
         let (tx, inbox) = mpsc::channel();
         std::thread::spawn(move || {
@@ -457,15 +525,22 @@ impl Settings {
             notify();
         });
         *self = Self {
-            session: Some(Session { child, inbox }),
+            voices,
+            session: Some(Session {
+                child,
+                outbox,
+                inbox,
+            }),
             ..Default::default()
         };
         Ok(())
     }
     pub fn send(&mut self, msg: Value) {
-        if let Some(stdin) = self.session.as_mut().and_then(|s| s.child.stdin.as_mut()) {
-            if let Err(e) = writeln!(stdin, "{msg}") {
-                eprintln!("Settings pipe: {e}")
+        if let Some(outbox) = self.session.as_ref().map(|s| &s.outbox) {
+            let mut buf = Vec::with_capacity(4096);
+            if serde_json::to_writer(&mut buf, &msg).is_ok() {
+                buf.push(b'\n');
+                let _ = outbox.send(buf);
             }
         }
     }
@@ -639,29 +714,48 @@ impl App {
     }
     /// Open Settings, on one of its pages where one is asked for.
     pub fn show_settings_tab(&mut self, tab: Option<usize>) -> Result<()> {
+        self.show_settings_item(tab, None)
+    }
+    pub fn show_settings_item(&mut self, tab: Option<usize>, item: Option<u64>) -> Result<()> {
+        if self.visible {
+            self.close(false, false)?;
+        }
+        self.dismiss_popup();
+        let opening = !self.ui.visible();
+        if opening {
+            if let Err(e) = self.ui.open(None, self.bar.prefs.settings_size) {
+                eprintln!("Opening Settings: {e}");
+                return Ok(());
+            }
+            if let Some(tab) = tab {
+                self.ui.tab = tab;
+            }
+        }
+        // Run inventory and status probes while the newly spawned WebView2
+        // child starts up in parallel instead of delaying its launch.
         self.automatic_updates();
         self.agents.inventory = platform_win::agents::launch::Inventory::detect();
         if self.bar.writable {
             self.agents.enabled = platform_win::agents::hooks::installed();
         }
+        self.ui.invalidate_all();
         self.ui.dirty = true;
-        if self.visible {
-            self.close(false, false)?;
-        }
-        self.dismiss_popup();
-        if self.ui.visible() {
+        self.read_settings();
+        if opening {
+            self.assets_sent.clear();
+            self.ui.assets = true;
+            self.read_hardware();
+            self.paint_settings()?;
+            if let Some(tab) = tab {
+                self.ui.send(json!({"tab":tab,"item":item}));
+            }
+            self.ui.prepushed = true;
+        } else {
             self.ui.send(json!({"focus":true}));
             if let Some(tab) = tab {
-                self.ui.send(json!({"tab":tab}))
+                self.ui.send(json!({"tab":tab,"item":item}))
             }
-        } else if let Err(e) = self.ui.open(None, self.bar.prefs.settings_size) {
-            eprintln!("Opening Settings: {e}");
-            return Ok(());
-        } else {
-            // Sent when the page says it has loaded.
-            self.ui.goto = tab
         }
-        self.read_settings();
         Ok(())
     }
     /// The connected displays as the page draws them: each with its name,
@@ -693,15 +787,74 @@ impl App {
             })
             .collect()
     }
+    fn refresh_settings_cache(&mut self) {
+        let b = &self.bar;
+        if self.ui.cache.credentials.is_none() {
+            let voice_status = voice::secrets::status();
+            let has_eleven_key = b.writable && voice::secrets::has_eleven_key();
+            let has_token = b
+                .prefs
+                .connectors
+                .iter()
+                .map(|c| {
+                    (
+                        c.id.clone(),
+                        b.writable && voice::secrets::has_connector_token(&c.id, &c.url),
+                    )
+                })
+                .collect();
+            self.ui.cache.credentials = Some(CredentialsCache {
+                voice_status,
+                has_eleven_key,
+                has_token,
+            });
+        }
+        if self.ui.cache.library.is_none() {
+            self.ui.cache.library = Some(if b.writable {
+                voice::local::library()
+            } else {
+                Vec::new()
+            });
+        }
+        if self.ui.cache.start_at_sign_in.is_none() {
+            self.ui.cache.start_at_sign_in = Some(b.writable && installed::starts_at_sign_in());
+        }
+        if b.writable && self.ui.tab == VOICE_PAGE && self.ui.cache.imports.is_none() {
+            let store_ref = b.shelf.store.as_ref();
+            let sc = artifacts::import::default_screencut_dir()
+                .map(|d| artifacts::import::probe_screencut(&d, store_ref))
+                .unwrap_or_default();
+            let ve = artifacts::import::default_vellum_db()
+                .map(|p| artifacts::import::probe_vellum(&p, store_ref))
+                .unwrap_or_default();
+            self.ui.cache.imports = Some((sc, ve));
+        }
+        if self.ui.cache.search_env.is_none() {
+            self.ui.cache.search_env = Some((files::drives(), files::folders(), files::running()));
+        }
+        if self.ui.cache.writing.is_none() {
+            let apps = writing_apps(&b.inventory.apps, &self.agents.inventory.tools);
+            let suggestions = apps
+                .keys()
+                .filter_map(|stem| Some((stem.clone(), Preferences::suggested_style(stem)?)))
+                .collect();
+            let owned_apps = apps.into_iter().map(|(k, v)| (k, v.to_owned())).collect();
+            self.ui.cache.writing = Some((owned_apps, suggestions));
+        }
+    }
     pub fn paint_settings(&mut self) -> Result<()> {
         self.ui.dirty = false;
-        self.send_assets();
+        if self.ui.assets {
+            self.send_assets();
+        }
+        self.refresh_settings_cache();
         self.ui.send(self.settings_state());
         Ok(())
     }
     /// Everything the Settings page shows, as one message.
     pub fn settings_state(&self) -> Value {
         let b = &self.bar;
+        let cache = &self.ui.cache;
         // Each control with what it reports here, or null where this PC
         // has no such hardware and the control is hidden.
         let controls: Vec<_> = b
@@ -723,7 +876,17 @@ impl App {
             })
             .collect();
         // Only executable stems and display names, never paths or window titles.
-        let writing_apps = writing_apps(&b.inventory.apps, &self.agents.inventory.tools);
+        let (writing_apps_json, suggestions_json) = match &cache.writing {
+            Some((apps, suggestions)) => (json!(apps), json!(suggestions)),
+            None => {
+                let apps = writing_apps(&b.inventory.apps, &self.agents.inventory.tools);
+                let suggestions: std::collections::BTreeMap<_, _> = apps
+                    .keys()
+                    .filter_map(|stem| Some((stem, Preferences::suggested_style(stem)?)))
+                    .collect();
+                (json!(apps), json!(suggestions))
+            }
+        };
         let pinned = |id: &str| b.pins.position(id).is_some();
         let shortcuts: Vec<_> = shortcuts::ALL
             .iter()
@@ -734,7 +897,50 @@ impl App {
             .map(|w| json!({"id":w.0,"name":w.1,"present":pinned(w.0)}))
             .collect();
         let materials = material_samples(&b.prefs);
-        let voice_status = voice::secrets::status();
+        let (voice_status, has_eleven_key, has_token_json) = match &cache.credentials {
+            Some(c) => (c.voice_status, c.has_eleven_key, json!(c.has_token)),
+            None => {
+                let st = voice::secrets::status();
+                let eleven = b.writable && voice::secrets::has_eleven_key();
+                let tokens: std::collections::BTreeMap<_, _> = b
+                    .prefs
+                    .connectors
+                    .iter()
+                    .map(|c| {
+                        (
+                            &c.id,
+                            b.writable && voice::secrets::has_connector_token(&c.id, &c.url),
+                        )
+                    })
+                    .collect();
+                (st, eleven, json!(tokens))
+            }
+        };
+        let library_json = match &cache.library {
+            Some(lib) => json!(lib),
+            None => {
+                if b.writable {
+                    json!(voice::local::library())
+                } else {
+                    json!(Vec::<voice::local::Entry>::new())
+                }
+            }
+        };
+        let start_at_sign_in = cache
+            .start_at_sign_in
+            .unwrap_or_else(|| b.writable && installed::starts_at_sign_in());
+        let (fixed_drives, folders, everything_running) = match &cache.search_env {
+            Some((d, f, r)) => (json!(d), json!(f), *r),
+            None => (
+                json!(files::drives()),
+                json!(files::folders()),
+                files::running(),
+            ),
+        };
+        let (system_reduced, system_opaque) = (
+            b.writable && reduced_motion(),
+            b.writable && settings::reduced_transparency(),
+        );
         let dictate_hotkey = if self.voice_keys[0].is_empty() {
             b.prefs.hotkeys.dictate.as_str()
         } else {
@@ -765,14 +971,18 @@ impl App {
             self.hotkey.as_str()
         };
         let (sc_probe, vellum_probe) = if b.writable && self.ui.tab == VOICE_PAGE {
-            let store_ref = b.shelf.store.as_ref();
-            let sc = artifacts::import::default_screencut_dir()
-                .map(|d| artifacts::import::probe_screencut(&d, store_ref))
-                .unwrap_or_default();
-            let ve = artifacts::import::default_vellum_db()
-                .map(|p| artifacts::import::probe_vellum(&p, store_ref))
-                .unwrap_or_default();
-            (sc, ve)
+            if let Some((sc, ve)) = &cache.imports {
+                (sc.clone(), ve.clone())
+            } else {
+                let store_ref = b.shelf.store.as_ref();
+                let sc = artifacts::import::default_screencut_dir()
+                    .map(|d| artifacts::import::probe_screencut(&d, store_ref))
+                    .unwrap_or_default();
+                let ve = artifacts::import::default_vellum_db()
+                    .map(|p| artifacts::import::probe_vellum(&p, store_ref))
+                    .unwrap_or_default();
+                (sc, ve)
+            }
         } else {
             (
                 artifacts::import::SourceProbe::default(),
@@ -791,17 +1001,17 @@ impl App {
             "preferences":b.prefs,"controls":controls,"network":b.network,
             "dock_motion_defaults":Preferences::dock_motion_defaults(),
             "update":self.updates.state(),
-            "start_at_sign_in":b.writable && installed::starts_at_sign_in(),
+            "start_at_sign_in":start_at_sign_in,
             "materials":materials,"ramp":b.prefs.accent.ramp(),
             "hardware":self.hardware_json(),
             "voice":{
-                "writing_apps":writing_apps,
-                "suggestions":writing_apps.keys().filter_map(|stem|Some((stem,Preferences::suggested_style(stem)?))).collect::<std::collections::BTreeMap<_,_>>(),
-                "library": if b.writable {voice::local::library()} else {Vec::new()},
+                "writing_apps":writing_apps_json,
+                "suggestions":suggestions_json,
+                "library":library_json,
                 "word_groups":platform_win::preferences::WORD_GROUPS,
                 "has_key":voice_status.has_key,
-                "has_eleven_key":b.writable && voice::secrets::has_eleven_key(),
-                "windows_voices":windows_voices(),
+                "has_eleven_key":has_eleven_key,
+                "windows_voices":self.ui.voices.get_or_init(voice::tts::windows_voices),
                 "vellum_key_available":voice_status.vellum_key_available,
                 "has_deepgram_key":voice_status.has_deepgram_key,
                 "vellum_deepgram_key_available":voice_status.vellum_deepgram_key_available,
@@ -819,22 +1029,22 @@ impl App {
             "glass":{"active":self.glass.as_ref().map_or(0, glass::Glass::count),
                 "available":!self.glass_failed,
                 "tunable":self.glass.as_ref().is_none_or(glass::Glass::tunable)},
-            "fixed_drives":files::drives(),
-            "folders":files::folders(),"roots":files::roots(&b.prefs),"custom":b.prefs.search_roots,
-            "everything_running":files::running(),"hotkey":search_hotkey,
+            "fixed_drives":fixed_drives,
+            "folders":folders,"roots":files::roots(&b.prefs),"custom":b.prefs.search_roots,
+            "everything_running":everything_running,"hotkey":search_hotkey,
             "hotkey_status":hotkey_status,"writable":b.writable,"dock_pins":pins,
             "dock_shortcuts":shortcuts,"dock_widgets":widgets,"max_pins":storage::MAX_PINS,
             "displays":self.displays_json(),
             "weather":self.weather.reading.as_ref().map(|r|json!({"sky":r.sky,"c":r.c,"city":r.city,
                 "metrics":r.details(&b.prefs).into_iter().skip(1).map(|l|(l.label,l.value)).collect::<Vec<_>>()})),
-            "catalog":ConnectorPreset::ALL.iter().map(|p|p.info()).collect::<Vec<_>>(),
-            "has_token":b.prefs.connectors.iter().map(|c|(&c.id,b.writable && voice::secrets::has_connector_token(&c.id,&c.url))).collect::<std::collections::BTreeMap<_,_>>(),
+            "catalog":connector_catalog(),
+            "has_token":has_token_json,
             "agents":{"tools":self.agents.inventory.tools,"notice":self.agents.notice,"draft":self.agents.draft,
                 "installed":self.agents.enabled,"watching":self.agents.watch.is_some(),
                 "t3_status":self.agents.t3_status,"outdated":self.agents.outdated,
                 "sessions":sessions},
             "player":{"title":self.media.player.title,"artist":self.media.player.artist,"playing":self.playing()},
-            "system_reduced":b.writable && reduced_motion(),"system_opaque":b.writable && settings::reduced_transparency(),"clock":self.clock
+            "system_reduced":system_reduced,"system_opaque":system_opaque,"clock":self.clock
         }});
         state["state"]["activity"] = self.activity.snapshot();
         state["state"]["search_depths"] = json!({
@@ -870,6 +1080,7 @@ impl App {
             || old.everything != p.everything
         {
             self.bar.files = Some(live::FileWorker::new(p.clone()));
+            self.ui.cache.search_env = None;
         }
         // A material, a glass slider or the accent only repaints. The
         // windows stay where they are, so dragging a slider is smooth.
@@ -1011,9 +1222,12 @@ impl App {
                     self.ui.turns.clear();
                     self.ui.reader_generation = self.ui.reader_generation.wrapping_add(1);
                     self.ui.tab = 0;
+                    self.ui.prepushed = false;
+                    self.ui.invalidate_all();
                     self.close_dictations();
                     self.memory.forget_draft();
                     let mut s = self.ui.session.take().unwrap();
+                    drop(s.outbox);
                     if let Ok(status) = s.child.wait() {
                         if !status.success() {
                             eprintln!("WebView2 host exited with {status}")
@@ -1089,12 +1303,22 @@ impl App {
                 Update { action } => self.update_action(&action),
                 Browser { pid } => self.ui.browser = pid,
                 Hydrate => {
-                    self.assets_sent.clear();
-                    self.ui.assets = true;
-                    self.read_hardware();
-                    self.paint_settings()?;
-                    if let Some(tab) = self.ui.goto.take() {
-                        self.ui.send(json!({"tab":tab}))
+                    if std::mem::take(&mut self.ui.prepushed) {
+                        if self.ui.dirty || self.ui.assets {
+                            self.paint_settings()?;
+                        }
+                        if let Some((tab, item)) = self.ui.goto.take() {
+                            self.ui.send(json!({"tab":tab,"item":item}))
+                        }
+                    } else {
+                        self.assets_sent.clear();
+                        self.ui.assets = true;
+                        self.ui.invalidate_all();
+                        self.read_hardware();
+                        self.paint_settings()?;
+                        if let Some((tab, item)) = self.ui.goto.take() {
+                            self.ui.send(json!({"tab":tab,"item":item}))
+                        }
                     }
                 }
                 VoiceTryPhrase { text, id, style } => {
@@ -1120,11 +1344,13 @@ impl App {
                         None
                     };
                     self.monitor_agents();
+                    self.ui.invalidate_writing();
                     self.ui.dirty = true;
                 }
                 ConnectorChanged { .. } | ConnectorRemove { .. } | ConnectorPolicy { .. }
                     if self.bar.writable =>
                 {
+                    self.ui.cache.credentials = None;
                     let items = &mut self.bar.prefs.connectors;
                     match msg {
                         ConnectorChanged { config }
@@ -1182,6 +1408,8 @@ impl App {
                 Hardware { action } => self.hardware_action(action),
                 VoiceKeyChanged { ok, message } => {
                     self.ui.voice_notice = Some((ok, message));
+                    self.ui.cache.credentials = None;
+                    self.ui.cache.library = None;
                     self.ui.dirty = true;
                     let label = voice::local::label(&self.bar.prefs);
                     for screen in &mut self.screens {
@@ -1218,6 +1446,7 @@ impl App {
                             _ => (false, "No standalone ScreenCut folder found".into()),
                         };
                         self.ui.import_notice = Some(msg);
+                        self.ui.invalidate_imports();
                         self.ui.dirty = true;
                     }
                 }
@@ -1247,6 +1476,7 @@ impl App {
                             _ => (false, "No standalone Vellum history.db found".into()),
                         };
                         self.ui.import_notice = Some(msg);
+                        self.ui.invalidate_imports();
                         self.ui.dirty = true;
                     }
                 }
@@ -1275,6 +1505,17 @@ impl App {
                 Page { tab } => {
                     self.ui.tab = tab;
                     self.ui.turns.clear();
+                    match tab {
+                        3 => self.ui.cache.search_env = None,
+                        VOICE_PAGE => {
+                            self.ui.cache.imports = None;
+                            self.ui.cache.credentials = None;
+                            self.ui.cache.library = None;
+                        }
+                        8 => self.ui.cache.credentials = None,
+                        9 => self.ui.cache.start_at_sign_in = None,
+                        _ => {}
+                    }
                     self.request_answers();
                     // Dictation history asks for its own list when it opens.
                     if tab != dictations::PAGE {
@@ -1285,7 +1526,7 @@ impl App {
                     }
                     if tab == cockpit::HARDWARE_PAGE {
                         self.read_hardware()
-                    } else if tab == VOICE_PAGE {
+                    } else if matches!(tab, 3 | VOICE_PAGE | 8 | 9) {
                         self.ui.dirty = true;
                     }
                 }
@@ -1323,6 +1564,7 @@ impl App {
                             eprintln!("Start at sign-in: {e}")
                         }
                         // The switch shows what Windows now holds.
+                        self.ui.cache.start_at_sign_in = None;
                         self.ui.dirty = true
                     }
                 }
@@ -1564,6 +1806,152 @@ impl Drop for Controller {
     }
 }
 
+#[derive(Default, Debug, PartialEq, Eq)]
+struct IncomingMeta {
+    close: bool,
+    focus: bool,
+    hotkey_ended: bool,
+    to_page: bool,
+}
+
+#[derive(Deserialize)]
+struct BoolOnly(#[serde(deserialize_with = "de_bool_only")] bool);
+
+fn de_bool_only<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    struct BoolVisitor;
+    impl<'de> serde::de::Visitor<'de> for BoolVisitor {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_bool<E>(self, v: bool) -> std::result::Result<bool, E> {
+            Ok(v)
+        }
+        fn visit_i64<E>(self, _: i64) -> std::result::Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E>(self, _: u64) -> std::result::Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E>(self, _: f64) -> std::result::Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_str<E>(self, _: &str) -> std::result::Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E>(self) -> std::result::Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_none<E>(self) -> std::result::Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> std::result::Result<bool, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<bool, A::Error> {
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(false)
+        }
+    }
+    d.deserialize_any(BoolVisitor)
+}
+
+#[derive(Default, Deserialize)]
+struct HotkeyEnded {
+    #[serde(default, deserialize_with = "de_bool_only")]
+    done: bool,
+    #[serde(default, deserialize_with = "de_bool_only")]
+    cancelled: bool,
+}
+
+impl<'de> Deserialize<'de> for IncomingMeta {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct MetaVisitor;
+        impl<'de> serde::de::Visitor<'de> for MetaVisitor {
+            type Value = IncomingMeta;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON message")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<IncomingMeta, A::Error> {
+                let mut meta = IncomingMeta::default();
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "close" => meta.close = map.next_value::<BoolOnly>()?.0,
+                        "focus" => meta.focus = map.next_value::<BoolOnly>()?.0,
+                        "hotkey_capture" => {
+                            meta.to_page = true;
+                            let end = map.next_value::<HotkeyEnded>()?;
+                            meta.hotkey_ended = end.done || end.cancelled;
+                        }
+                        other => {
+                            if TO_PAGE.contains(&other) {
+                                meta.to_page = true;
+                            }
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(meta)
+            }
+            fn visit_bool<E>(self, _: bool) -> std::result::Result<IncomingMeta, E> {
+                Ok(IncomingMeta::default())
+            }
+            fn visit_i64<E>(self, _: i64) -> std::result::Result<IncomingMeta, E> {
+                Ok(IncomingMeta::default())
+            }
+            fn visit_u64<E>(self, _: u64) -> std::result::Result<IncomingMeta, E> {
+                Ok(IncomingMeta::default())
+            }
+            fn visit_f64<E>(self, _: f64) -> std::result::Result<IncomingMeta, E> {
+                Ok(IncomingMeta::default())
+            }
+            fn visit_str<E>(self, _: &str) -> std::result::Result<IncomingMeta, E> {
+                Ok(IncomingMeta::default())
+            }
+            fn visit_unit<E>(self) -> std::result::Result<IncomingMeta, E> {
+                Ok(IncomingMeta::default())
+            }
+            fn visit_none<E>(self) -> std::result::Result<IncomingMeta, E> {
+                Ok(IncomingMeta::default())
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<IncomingMeta, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(IncomingMeta::default())
+            }
+        }
+        d.deserialize_any(MetaVisitor)
+    }
+}
+
+enum HostCommand {
+    Shell {
+        meta: IncomingMeta,
+        payload: Option<HSTRING>,
+    },
+    Worker {
+        connector_job: bool,
+        voice_job_done: bool,
+        payload: HSTRING,
+    },
+    Eof,
+}
+
 pub fn host() -> AnyResult<()> {
     let proof = std::env::args_os()
         .nth(2)
@@ -1578,7 +1966,54 @@ pub fn host() -> AnyResult<()> {
         return Err("Invalid WebView profile path".into());
     }
     let profile = HSTRING::from(profile.as_os_str());
+    let tid = unsafe { GetCurrentThreadId() };
+    // Start draining stdin immediately so parent prepushes (`assets` + `state`)
+    // never block on the 4 KB Windows pipe buffer while WebView2 initializes.
+    let (commands, incoming) = mpsc::channel::<HostCommand>();
+    let jobs = commands.clone();
+    let proof_mode = proof.is_some();
+    std::thread::spawn(move || {
+        for line in std::io::stdin()
+            .lock()
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            if let Ok(meta) = serde_json::from_str::<IncomingMeta>(&line) {
+                let payload = (!meta.close && !meta.focus && (proof_mode || meta.to_page))
+                    .then(|| HSTRING::from(line.as_str()));
+                if commands.send(HostCommand::Shell { meta, payload }).is_err() {
+                    return;
+                }
+                unsafe {
+                    let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+        let _ = commands.send(HostCommand::Eof);
+        unsafe {
+            let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
+        }
+    });
+    // Encode the embedded document and compute the status-light preview strip
+    // off-thread while WebView2 starts its browser broker and renderer.
+    let prep = std::thread::spawn(|| {
+        let html = HSTRING::from(include_str!("../../../ui/dist/index.html"));
+        let frames = HSTRING::from(json!({"signal_frames":render::Signal::previews()}).to_string());
+        (html, frames)
+    });
     unsafe {
+        let options: ICoreWebView2EnvironmentOptions =
+            wv::CoreWebView2EnvironmentOptions::default().into();
+        options.SetAdditionalBrowserArguments(w!("--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,HardwareMediaKeyHandling,GlobalMediaControls,AutofillServerCommunication,msEdgeCollections,msEdgeSidebarV2 --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-gpu --disable-software-rasterizer --in-process-gpu --num-raster-threads=1 --renderer-process-limit=1 --disk-cache-size=1 --media-cache-size=1 --js-flags=--optimize-for-size"))?;
+        let (env_tx, env_rx) = mpsc::channel();
+        let env_handler =
+            wv::CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |hr, env| {
+                let _ = env_tx.send(hr.map(|()| env));
+                let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
+                Ok(())
+            }));
+        CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &profile, &options, &env_handler)?;
+
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let background = Brush(CreateSolidBrush(COLORREF(0x070606)));
         let class = WNDCLASSW {
@@ -1685,22 +2120,22 @@ pub fn host() -> AnyResult<()> {
         let hwnd = window.0;
         icons.install(hwnd);
 
-        let options: ICoreWebView2EnvironmentOptions =
-            wv::CoreWebView2EnvironmentOptions::default().into();
-        options.SetAdditionalBrowserArguments(w!("--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,HardwareMediaKeyHandling,GlobalMediaControls,AutofillServerCommunication,msEdgeCollections,msEdgeSidebarV2 --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-gpu --disable-software-rasterizer --in-process-gpu --num-raster-threads=1 --renderer-process-limit=1 --disk-cache-size=1 --media-cache-size=1 --js-flags=--optimize-for-size"))?;
-        let (tx, rx) = mpsc::channel();
-        wv::CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
-            Box::new(move |cb| {
-                CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &profile, &options, &cb)
-                    .map_err(Into::into)
-            }),
-            Box::new(move |hr, env| {
-                hr?;
-                let _ = tx.send(env);
-                Ok(())
-            }),
-        )?;
-        let env = rx.recv()?.ok_or("WebView2 environment missing")?;
+        let env = loop {
+            match env_rx.try_recv() {
+                Ok(res) => break res?.ok_or("WebView2 environment missing")?,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err("WebView2 environment channel closed".into())
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    let mut msg = MSG::default();
+                    if GetMessageW(&mut msg, None, 0, 0).0 <= 0 {
+                        return Err("WebView2 environment wait interrupted".into());
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        };
         let create = env.clone();
         let (tx, rx) = mpsc::channel();
         wv::CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
@@ -1759,7 +2194,6 @@ pub fn host() -> AnyResult<()> {
         let mut pid = 0;
         core.BrowserProcessId(&mut pid)?;
         emit(Message::Browser { pid });
-        let tid = GetCurrentThreadId();
         let (tx, events) = mpsc::channel();
         let mut token = 0;
         let mut nav_token = 0;
@@ -1777,12 +2211,19 @@ pub fn host() -> AnyResult<()> {
             })),
             &mut nav_token,
         )?;
+        let (html, mut signal_frames) = prep
+            .join()
+            .map_err(|_| "Settings document preparation failed")?;
+        let document = crate::embedded::Document::new(html);
         core.add_WebMessageReceived(
-            &wv::WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            &wv::WebMessageReceivedEventHandler::create(Box::new(move |from, args| {
                 if let Some(args) = args {
                     let mut data = PWSTR::null();
                     args.WebMessageAsJson(&mut data)?;
                     let raw = WriteOnlySecret(wv::take_pwstr(data));
+                    if document.deliver(&raw.0, from.as_ref()) {
+                        return Ok(());
+                    }
                     if raw.0.contains("\"cmd\":\"startup_error\"") {
                         eprintln!("Settings startup failed");
                     }
@@ -1795,33 +2236,88 @@ pub fn host() -> AnyResult<()> {
             })),
             &mut token,
         )?;
-        let (commands, incoming) = mpsc::channel();
-        let jobs = commands.clone();
         let mut discovery: Option<std::thread::JoinHandle<()>> = None;
         let mut job: Option<(
             std::sync::Arc<std::sync::atomic::AtomicBool>,
             std::thread::JoinHandle<()>,
         )> = None;
-        std::thread::spawn(move || {
-            for line in std::io::stdin()
-                .lock()
-                .lines()
-                .map_while(std::result::Result::ok)
-            {
-                if let Ok(data) = serde_json::from_str::<Value>(&line) {
-                    if commands.send(data).is_err() {
-                        break;
-                    }
-                    let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
-                }
-            }
-            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
-        });
-        core.NavigateToString(&HSTRING::from(include_str!("../../../ui/dist/index.html")))?;
+        let mut hydrated = false;
+        let mut pre_hydrate: Vec<HSTRING> = Vec::new();
         let mut capturing = false;
         let mut zoomed = false;
+        let mut quit = false;
+        let drain_incoming = |hydrated: bool,
+                              pre_hydrate: &mut Vec<HSTRING>,
+                              capturing: &mut bool,
+                              discovery: &mut Option<std::thread::JoinHandle<()>>,
+                              job: &mut Option<(
+            std::sync::Arc<std::sync::atomic::AtomicBool>,
+            std::thread::JoinHandle<()>,
+        )>|
+         -> AnyResult<bool> {
+            for cmd in incoming.try_iter() {
+                match cmd {
+                    HostCommand::Eof => return Ok(true),
+                    HostCommand::Worker {
+                        connector_job,
+                        voice_job_done,
+                        payload,
+                    } => {
+                        if connector_job {
+                            if let Some(worker) = discovery.take() {
+                                let _ = worker.join();
+                            }
+                        }
+                        if voice_job_done {
+                            if let Some((_, worker)) = job.take() {
+                                let _ = worker.join();
+                            }
+                        }
+                        if hydrated {
+                            core.PostWebMessageAsJson(&payload)?;
+                        } else {
+                            pre_hydrate.push(payload);
+                        }
+                    }
+                    HostCommand::Shell { meta, payload } => {
+                        if meta.close {
+                            return Ok(true);
+                        } else if meta.focus {
+                            if IsIconic(hwnd).as_bool() {
+                                let _ = ShowWindow(hwnd, SW_RESTORE);
+                            }
+                            let _ = SetForegroundWindow(hwnd);
+                        } else if let Some(payload) = payload {
+                            if meta.hotkey_ended {
+                                *capturing = false;
+                            }
+                            if hydrated {
+                                core.PostWebMessageAsJson(&payload)?;
+                            } else {
+                                pre_hydrate.push(payload);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(false)
+        };
+        // Drain anything already received during WebView2 init (whose HOST_WAKE
+        // may have been consumed by the initial environment/controller pump).
+        if drain_incoming(
+            hydrated,
+            &mut pre_hydrate,
+            &mut capturing,
+            &mut discovery,
+            &mut job,
+        )? {
+            quit = true;
+        }
+        if !quit {
+            core.NavigateToString(crate::embedded::LOADER)?;
+        }
         let mut msg = MSG::default();
-        'host: while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+        'host: while !quit && GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             if msg.hwnd == hwnd && msg.message == RESTORE_WEB_FOCUS {
                 // Never take focus from another app, a dialog or a WebView child.
                 if proof.is_none()
@@ -1844,36 +2340,21 @@ pub fn host() -> AnyResult<()> {
             // The page draws its own maximize button and sizing edges.
             if proof.is_none() && IsZoomed(hwnd).as_bool() != zoomed {
                 zoomed = !zoomed;
-                core.PostWebMessageAsJson(&HSTRING::from(
-                    json!({"window":{"maximized":zoomed}}).to_string(),
-                ))?;
+                let msg = HSTRING::from(json!({"window":{"maximized":zoomed}}).to_string());
+                if hydrated {
+                    core.PostWebMessageAsJson(&msg)?;
+                } else {
+                    pre_hydrate.push(msg);
+                }
             }
-            for data in incoming.try_iter() {
-                if data.get("connector_job").is_some() {
-                    if let Some(worker) = discovery.take() {
-                        let _ = worker.join();
-                    }
-                }
-                if data.get("voice_job").is_some_and(|j| j["done"] == true) {
-                    if let Some((_, worker)) = job.take() {
-                        let _ = worker.join();
-                    }
-                }
-                if data["close"] == true {
-                    PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))?;
-                } else if data["focus"] == true {
-                    if IsIconic(hwnd).as_bool() {
-                        let _ = ShowWindow(hwnd, SW_RESTORE);
-                    }
-                    let _ = SetForegroundWindow(hwnd);
-                } else if proof.is_some() || TO_PAGE.iter().any(|key| data.get(key).is_some()) {
-                    if let Some(cap) = data.get("hotkey_capture") {
-                        if cap["done"] == true || cap["cancelled"] == true {
-                            capturing = false;
-                        }
-                    }
-                    core.PostWebMessageAsJson(&HSTRING::from(data.to_string()))?;
-                }
+            if drain_incoming(
+                hydrated,
+                &mut pre_hydrate,
+                &mut capturing,
+                &mut discovery,
+                &mut job,
+            )? {
+                break 'host;
             }
             for event in events.try_iter() {
                 use Message::*;
@@ -1979,7 +2460,14 @@ pub fn host() -> AnyResult<()> {
                         let queue = jobs.clone();
                         let worker = std::thread::spawn(move || {
                             let report = |payload: Value| {
-                                let _ = queue.send(json!({"voice_job":payload}));
+                                let done = payload["done"] == true;
+                                let _ = queue.send(HostCommand::Worker {
+                                    connector_job: false,
+                                    voice_job_done: done,
+                                    payload: HSTRING::from(
+                                        json!({"voice_job":payload}).to_string(),
+                                    ),
+                                });
                                 let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
                             };
                             let result = match event {
@@ -2049,7 +2537,13 @@ pub fn host() -> AnyResult<()> {
                                 }
                                 Err(message) => json!({"id":id,"error":true,"message":message}),
                             };
-                            let _ = queue.send(json!({"connector_job":payload}));
+                            let _ = queue.send(HostCommand::Worker {
+                                connector_job: true,
+                                voice_job_done: false,
+                                payload: HSTRING::from(
+                                    json!({"connector_job":payload}).to_string(),
+                                ),
+                            });
                             let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
                         }));
                     }
@@ -2189,9 +2683,24 @@ pub fn host() -> AnyResult<()> {
                         emit(event)
                     }
                     Hydrate => {
-                        // Computed once per Settings window, never sent with preference updates.
-                        let frames = json!({"signal_frames":render::Signal::previews()});
-                        core.PostWebMessageAsJson(&HSTRING::from(frames.to_string()))?;
+                        if drain_incoming(
+                            false,
+                            &mut pre_hydrate,
+                            &mut capturing,
+                            &mut discovery,
+                            &mut job,
+                        )? {
+                            break 'host;
+                        }
+                        hydrated = true;
+                        // Pre-computed in parallel with WebView2 startup, sent once per window.
+                        if !signal_frames.is_empty() {
+                            core.PostWebMessageAsJson(&signal_frames)?;
+                            signal_frames = HSTRING::new();
+                        }
+                        for msg in pre_hydrate.drain(..) {
+                            core.PostWebMessageAsJson(&msg)?;
+                        }
                         emit(event)
                     }
                     event if event.forwards() => emit(event),
@@ -2414,6 +2923,23 @@ mod tests {
         .unwrap();
         assert!(focus.desktop_focus());
         assert_eq!(focus.focus_icons, FocusIcons::Accent);
+        assert_eq!(focus.widget_finish(), FocusIcons::Accent);
+        assert_eq!(
+            patched(&focus, json!({"focus_desktop":false}))
+                .unwrap()
+                .widget_finish(),
+            FocusIcons::Color
+        );
+        for finish in [FocusIcons::Outline, FocusIcons::Accent, FocusIcons::Color] {
+            let changed = patched(&focus, json!({"widget_icons":finish})).unwrap();
+            let saved = Preferences::restore(&changed.merge(b"{}"));
+            assert_eq!(saved.widget_finish(), finish);
+            assert_eq!(saved.focus_icons, focus.focus_icons);
+            assert_eq!(
+                patched(&saved, json!({"widget_icons":"Theme"})).unwrap(),
+                focus
+            );
+        }
         assert!(!focus.settings_icons);
         assert_eq!(focus.looks, classic.looks);
         let saved = Preferences::restore(&focus.merge(b"{}"));
@@ -2441,6 +2967,7 @@ mod tests {
             json!({"interface_style":"unknown"}),
             json!({"focus_tone":"red"}),
             json!({"focus_icons":"None"}),
+            json!({"widget_icons":"Unknown"}),
             json!({"focus_edges":"none"}),
             json!({"focus_desktop":1}),
         ] {
@@ -2581,6 +3108,15 @@ mod tests {
         let resized = patched(&next, json!({"side_notch_scale":"Wide"})).unwrap();
         assert_eq!(resized.side_notch_scale, NotchScale::Wide);
         assert_eq!(resized.notch_scale, next.notch_scale);
+        let custom=patched(&resized,json!({"side_notch_view":"Ask","side_notch_width":396,"side_notch_scale":"Max","side_notch_rows":3,"side_notch_hover":false,"side_notch_agents":false,"side_notch_excerpts":false})).unwrap();
+        assert_eq!(custom.side_notch_view, SideView::Ask);
+        assert_eq!(custom.side_notch_scale.factor(), 1.90);
+        assert_eq!(custom.notch_scale, next.notch_scale);
+        assert_eq!((custom.side_notch_width, custom.side_notch_rows), (396, 3));
+        assert!(
+            !custom.side_notch_hover && !custom.side_notch_agents && !custom.side_notch_excerpts
+        );
+        assert!(patched(&custom, json!({"side_notch_view":"Missing"})).is_none());
         assert!(patched(&next, json!({"side_notch_scale":2})).is_none());
         assert!(patched(
             &p,
@@ -3094,5 +3630,54 @@ mod tests {
             serde_json::from_str::<Message>(r#"{"cmd":"hotkey_capture_start","extra":1}"#).is_err()
         );
         assert!(TO_PAGE.contains(&"hotkey_capture"));
+    }
+    #[test]
+    fn patched_normalize_matches_restore_roundtrip() {
+        let base = Preferences::default();
+        for patch in [
+            json!({"magnification": 9.9, "hover_ms": 1, "bottom_offset": 999}),
+            json!({"notch_width": 10, "edge_band": 250, "signal_glow": -5.0}),
+            json!({"glass_intensity": 2.5, "frost": -1.0, "dither_strength": 3.0}),
+            json!({"settings_size": [100, 100], "side_notch_rows": 99}),
+            json!({"voice_cleanup_style": "Code", "fades": false}),
+        ] {
+            let direct = patched(&base, patch.clone()).unwrap_or_else(|| panic!("{patch}"));
+            let roundtripped = Preferences::restore(&serde_json::to_vec(&direct).unwrap());
+            assert_eq!(direct, roundtripped, "{patch}");
+        }
+    }
+    #[test]
+    fn incoming_meta_matches_value_routing() {
+        let cases = [
+            (r#"{"close":true}"#, (true, false, false, false)),
+            (r#"{"focus":true}"#, (false, true, false, false)),
+            (
+                r#"{"close":"yes","state":{"a":1}}"#,
+                (false, false, false, true),
+            ),
+            (r#"{"assets":{"icons":{}}}"#, (false, false, false, true)),
+            (
+                r#"{"hotkey_capture":{"done":true,"cancelled":false}}"#,
+                (false, false, true, true),
+            ),
+            (
+                r#"{"hotkey_capture":{"done":false,"cancelled":true}}"#,
+                (false, false, true, true),
+            ),
+            (
+                r#"{"hotkey_capture":{"done":false,"cancelled":false}}"#,
+                (false, false, false, true),
+            ),
+            (r#"{"unknown_key":[1,2,3]}"#, (false, false, false, false)),
+            (r#"null"#, (false, false, false, false)),
+        ];
+        for (line, (close, focus, hotkey_ended, to_page)) in cases {
+            let meta: IncomingMeta = serde_json::from_str(line).unwrap();
+            assert_eq!(
+                (meta.close, meta.focus, meta.hotkey_ended, meta.to_page),
+                (close, focus, hotkey_ended, to_page),
+                "{line}"
+            );
+        }
     }
 }

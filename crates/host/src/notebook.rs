@@ -20,6 +20,8 @@ pub struct Notebook {
     next_deadline: Option<u64>,
     next_timer: Option<usize>,
     timer_mark: u64,
+    /// Lets an open Side Notch refresh after edits without polling the file.
+    pub revision: u64,
     /// A timer reached zero on the last tick, and its sound is still owed.
     pub rang: bool,
 }
@@ -44,6 +46,7 @@ impl Notebook {
             next_deadline: Self::deadline(&entries),
             next_timer: Self::earliest_timer(&entries),
             timer_mark: Self::compute_timer_mark(&entries),
+            revision: 0,
             path: Some(path),
             entries,
             rang: false,
@@ -118,6 +121,7 @@ impl Notebook {
         self.next_deadline = Self::deadline(&entries);
         self.next_timer = Self::earliest_timer(&entries);
         self.timer_mark = Self::compute_timer_mark(&entries);
+        self.revision = self.revision.wrapping_add(1);
         self.entries = entries;
         true
     }

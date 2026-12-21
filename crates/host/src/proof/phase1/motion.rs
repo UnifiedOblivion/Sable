@@ -224,8 +224,10 @@ pub(super) fn webview(app: &mut App, out: &Path) -> AnyResult<(Value, Value)> {
     // First visit exercises real Svelte controls and IPC in the non-writable
     // session. Compare subsequent visits to this initialized process and
     // report the first-use delta separately.
+    let first_start = counter();
     app.ui.start(Some(out))?;
     until(app, |app| app.ui.ready)?;
+    let first_hydrate_ms = elapsed_ms(first_start);
     app.ui.send(json!({"exercise":true}));
     until(app, |app| {
         app.island().state == State::Active && app.island().mood == avatar::Mood::Searching
@@ -390,7 +392,7 @@ pub(super) fn webview(app: &mut App, out: &Path) -> AnyResult<(Value, Value)> {
             && leaks[2] <= ALLOWED
             && immediate["cpu_100ns"] == 0,
     );
-    let result = json!({"at_close":at_close,"first_open_baseline":cold,"first_close":first_close,"baseline_settle_seconds":32,"bridge_exercised":true,"gate":gate,"hydrated":ready,"hydrate_ms":hydrate_ms,"teardown_ms":teardown_ms,
+    let result = json!({"at_close":at_close,"first_open_baseline":cold,"first_close":first_close,"baseline_settle_seconds":32,"bridge_exercised":true,"gate":gate,"hydrated":ready,"first_hydrate_ms":first_hydrate_ms,"hydrate_ms":hydrate_ms,"teardown_ms":teardown_ms,
         "closed":closed,"browser_pid":pid,"webview_processes_open":open,"webview_children":remaining,
         "cpu_percent":immediate["cpu_percent"],"before":before,"after":after,
         "settled":settled,"settled_seconds":32,"handles_after_close":trail,

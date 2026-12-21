@@ -11,6 +11,7 @@
   import Slider from './Slider.svelte'
   import Segmented from './Segmented.svelte'
   import Icon from './Icon.svelte'
+  import WidgetIcon from './WidgetIcon.svelte'
   import SettingIcon from './SettingIcon.svelte'
   import { HUB_TOOLS, HUB_DEFAULTS, HUB_MOST, HUB_TIMERS, NOTCH_PARTS, NOTCH_ORDER, SEARCH_GROUPS, hubKey, hubName as nameHub, temperature, type HubAction, type HubItem, type NotchPart } from './shell'
   import HubFavourite from './HubFavourite.svelte'
@@ -43,13 +44,19 @@
     { name: 'Daylight Glass', material: 'LightLiquidGlass', tint: .25, violet: '#7862e3', light: '#ded8ff', cold: '#b8faff', deep: '#373286', hot: '#fdb2cf' },
     { name: 'Aurora Rose', material: 'DarkLiquidGlass', tint: .45, violet: '#ed85b5', light: '#ffd6e6', cold: '#adf3ff', deep: '#903773', hot: '#d099ff' },
     { name: 'Eclipse', material: 'DarkLiquidGlass', tint: .12, violet: '#7884eb', light: '#c8ceff', cold: '#dfedff', deep: '#394274', hot: '#e0d7ff' },
-  ].map(t => ({ ...t, accent: fromRgb(parseInt(t.violet.slice(1), 16)) }))
+  ].map(t => {
+    const accent = fromRgb(parseInt(t.violet.slice(1), 16))
+    return { ...t, accent, live: ramp(accent).live }
+  })
   import Notebook from './Notebook.svelte'
   import DictationActivity from './DictationActivity.svelte'
   import Memory from './Memory.svelte'
   import AskHistory from './AskHistory.svelte'
   import DictationHistory from './DictationHistory.svelte'
-  const tempo = { Swift:175,Snappy: 215,Brisk:275,Balanced: 340,Gentle:410,Fluid: 505,Relaxed:590 }
+  import { tempo } from './shell'
+  import StylePicker from './StylePicker.svelte'
+  import SectionMenu from './SectionMenu.svelte'
+  import SideViews from './SideViews.svelte'
   let trial = $state<number | null>(null)
   function useTheme(theme: typeof themes[number]) {
     const {material,accent,tint}=theme
@@ -102,7 +109,8 @@
     [0,'dictation_activity','Dictation activity','metrics statistics stats days dictated daily weekly words lifetime count history totals'],
     [0,'interface_style','Interface style','focus sable dither linear minimal quiet navigation appearance layout halftone'],
     [0,'dither_strength','Dither intensity','halftone strength dot texture'],
-    [0,'signal_mode','Status lights','matrix indicators animated still classic dots voice agents'],
+    [0,'signal_mode','Status lights','matrix indicators animated still classic voice agents'],
+    [0,'widget_icons','Widget icons','theme color accent outline symbols tools side notch search hub shelf'],
     [0,'signal_color','Light color','signal spectrum accent pearl status indicator'],
     [0,'signal_glow','Light glow','signal status brightness bloom'],
     [0,'signal_response','Light response','signal status listening meter voice calm lively sensitivity movement'],
@@ -146,7 +154,13 @@
     [2, 'notch_visibility', 'Show Top Notch', 'disable hide hover edge reveal activity only'],
     [2, 'side_notch', 'Show the Side Notch', 'side widget sidebar edge tab agents timers lights status tasks left right'],
     [2, 'side_notch_show', 'Show the Side Notch always or while something runs', 'side widget visible hide idle active'],
-    [2, 'side_notch_scale', 'Side Notch scale', 'side dock widget sidebar size width height edge tab icons panel small compact balanced expansive large wide'],
+    [2, 'side_notch_scale', 'Side Notch scale', 'side dock widget sidebar size height edge tab icons panel small compact balanced expansive large wide max 160 190'],
+    [2, 'side_notch_view', 'Side Notch opening view', 'side widget live agents ask assistant answers questions replies history notes reminders quick tools shortcuts'],
+    [2, 'side_notch_width', 'Side Notch panel width', 'side widget wider panel size'],
+    [2, 'side_notch_rows', 'Side Notch rows per page', 'side widget list density count length height'],
+    [2, 'side_notch_hover', 'Open Side Notch on hover', 'side widget click privacy'],
+    [2, 'side_notch_agents', 'Agents in the Side Notch', 'side widget sessions live'],
+    [2, 'side_notch_excerpts', 'Side Notch answer previews', 'side widget ask assistant questions responses privacy'],
     [2, 'side_notch_edge', 'Side Notch screen edge', 'side widget left right position'],
     [2, 'side_notch_timers', 'Timers in the Side Notch', 'side widget countdown'],
     [2, 'notch_width', 'Resting width', 'notch size wider thinner'],
@@ -209,7 +223,7 @@
     [1, 'icon_style', 'Icon style', 'native squircle glass monochrome'],
     [1, 'dock_icon_size', 'Icon size', 'compact standard large 40 46 54'],
     [1, 'dock_spacing', 'Icon spacing', 'tight balanced airy gap'],
-    [1, 'running_indicator', 'Running indicator', 'luminous bar subtle dot minimal line open windows'],
+    [1, 'running_indicator', 'Running indicator', 'luminous bar window tabs subtle dot minimal line open windows'],
     [1, 'dock_hover_light', 'Hover light', 'dock icon glow line pool under pointer off'],
     [1, 'dither_accent', 'Dither marks', 'dock dots dithered fade weather clock off'],
     [1, 'show_open_apps', 'Show open unpinned apps', 'open apps windows taskbar running'],
@@ -362,6 +376,8 @@
   let wide = $state(false)
   let main = $state<HTMLElement>()
   let notebook=$state<ReturnType<typeof Notebook>>()
+  let reader=$state<ReturnType<typeof AskHistory>>()
+  const sideSettings=()=>jump([2,'side_notch','Side Notch',''])
   async function newTimer(){
     navigate(10)
     await tick()
@@ -369,6 +385,8 @@
   }
   let field = $state<HTMLInputElement>()
   let rail = $state<HTMLElement>()
+  let collapsed = $state(false)
+  let article = $state<HTMLElement>()
   let plate = $state(0)
   let capture = $state<HotkeyCapture | null>(null)
   let flash = 0, toast = 0, captureErrTimer = 0
@@ -382,7 +400,7 @@
   let maximized=$state(false)
   let replay=$state(0)
   const examples=['Listening','Searching','Thinking','Writing','Coding','Uploading','Syncing','Done'] as const
-  provideSignals({get prefs(){return prefs!},get calm(){return calm},get frames(){return frames}})
+  provideSignals({get prefs(){return prefs!},get calm(){return still},get frames(){return frames}})
   let editingFocus = $state(false)
   // What Focus is set to, in words, while its options are folded away.
   const focusSummary = $derived(prefs ? prefs.focus_tone + ' tone, ' + (prefs.increase_contrast ? 'high-contrast' : prefs.focus_edges.toLowerCase())
@@ -402,10 +420,12 @@
     city = null
   }
   const calm = $derived(!!prefs?.reduced_motion || !!(prefs?.follow_windows_motion && snapshot?.system_reduced))
+  const still = $derived(calm || !prefs?.fades)
   const opaque = $derived(!!prefs?.reduce_transparency || !!(prefs?.follow_windows_transparency && snapshot?.system_opaque))
   const effective = $derived(snapshot && (calm!==prefs?.reduced_motion || opaque!==prefs?.reduce_transparency)
     ? {...snapshot,preferences:{...snapshot.preferences,reduced_motion:calm,reduce_transparency:opaque}} : snapshot)
-  const theme = $derived(prefs && themes.find(t => t.material === prefs?.material && ramp(t.accent).live === ramp(prefs.accent).live))
+  const prefsLive = $derived(prefs ? ramp(prefs.accent).live : 0)
+  const theme = $derived(prefs && themes.find(t => t.material === prefs.material && t.live === prefsLive))
   const previewTheme=$derived(page===0 && trial!==null?themes[trial]:undefined)
   const shownSnapshot=$derived(effective && previewTheme ? {...effective,preferences:{
     ...effective.preferences, material:previewTheme.material, accent:previewTheme.accent,
@@ -438,7 +458,10 @@
       const label = item[2].toLowerCase()
       const hints = item[3].toLowerCase()
       if (!words.every(w => label.includes(w) || hints.includes(w))) continue
-      const rank = label === phrase ? 0 : label.startsWith(phrase) ? 1
+      // A style name is a visible choice. Show the picker before settings
+      // belonging to that style, even when a different style is active.
+      const style = item[1] === 'interface_style' && ['sable','dither','focus'].includes(phrase)
+      const rank = label === phrase || style ? 0 : label.startsWith(phrase) ? 1
         : words.every(w => label.includes(w)) ? 2 : hints.includes(phrase) ? 3 : 4
       matches.push({item, rank})
     }
@@ -446,12 +469,16 @@
   })
   const counts = $derived(pages.map((_, i) => finds.filter(f => f[0] === i).length))
   const paths = $derived(snapshot ? [...new Set([...snapshot.folders, ...snapshot.fixed_drives, ...snapshot.custom])] : [])
-  $effect(() => { document.documentElement.classList.toggle('calm', calm) })
+  $effect(() => { document.documentElement.classList.toggle('calm', still) })
   $effect(() => { if (prefs) apply(prefs.accent) })
   $effect(() => { void query; pick = 0 })
   $effect(() => {
-    void [page, snapshot && 1, prefs?.settings_density, focus]
-    plate = rail?.querySelectorAll<HTMLButtonElement>('button')[groups.flatMap(g=>g.pages).indexOf(page)]?.offsetTop ?? 0
+    void [page, prefs?.settings_density, focus, collapsed]
+    const current = rail?.querySelector<HTMLElement>('button.current')
+    if (!rail || !current) return
+    plate = current.offsetTop
+    if (plate < rail.scrollTop || plate + current.offsetHeight > rail.scrollTop + rail.clientHeight)
+      current.scrollIntoView({block:'nearest'})
   })
 
   function startHotkeyCapture(action: HotkeyKey) {
@@ -619,7 +646,7 @@
     if ((id==='dither_strength' || id==='dither_accent') && !dither) id='interface_style'
     if (id.startsWith('signal_') && prefs?.signal_mode==='Classic') id='signal_mode'
     // Light response shows with animated lights only.
-    if (id==='signal_response' && (calm || !prefs?.icon_micro_animations || prefs?.signal_mode!=='Matrix')) id='signal_mode'
+    if (id==='signal_response' && (still || !prefs?.icon_micro_animations || prefs?.signal_mode!=='Matrix')) id='signal_mode'
     if (to === 0 && id.startsWith('focus_')) {
       editingFocus = true
       if (!focus) id = 'interface_style'
@@ -630,7 +657,7 @@
     }
     const details=document.getElementById('s-'+id)?.closest('details')
     if(details) details.open=true
-    document.getElementById('s-' + id)?.scrollIntoView({ block: ['hotkey','app_styles','voice_shortcuts'].includes(id)?'start':'center', behavior: calm ? 'auto' : 'smooth' })
+    document.getElementById('s-' + id)?.scrollIntoView({ block: ['hotkey','app_styles','voice_shortcuts'].includes(id)?'start':'center', behavior: still ? 'auto' : 'smooth' })
     found = id
     clearTimeout(flash)
     flash = setTimeout(() => found = '', 1900)
@@ -673,7 +700,10 @@
     if (e.isComposing || e.keyCode === 229) return
     if (capture && !capture.done && !capture.cancelled) return
     const typing = e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && e.target.type !== 'range')
-    if(e.defaultPrevented)return
+    // A customizable select delivers keys to the focused option. Leave
+    // navigation, typeahead and dismissal to the browser while it is open.
+    if(e.defaultPrevented || e.target instanceof HTMLOptionElement ||
+      (e.target instanceof HTMLSelectElement && e.target.matches(':is(:open)')))return
     if(e.key==='F6'){
       e.preventDefault()
       const regions=[field,rail?.querySelector<HTMLElement>('button.current'),main]
@@ -682,6 +712,7 @@
     }else if(e.altKey&&!typing&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){
       e.preventDefault();revisit(e.key==='ArrowRight')
     }else if (e.key === 'Escape') {
+      if (document.querySelector(':is(:popover-open)')) return
       e.preventDefault()
       if (query) { query = ''; field?.blur() } else if (typing) (e.target as HTMLElement).blur(); else send('window_close')
     } else if ((e.ctrlKey && e.key.toLowerCase() === 'f') || (e.key === '/' && !typing)) {
@@ -707,7 +738,7 @@
     const fit=()=>wide=roomy.matches
     fit()
     roomy.addEventListener('change',fit)
-    web.addEventListener('message', async ({ data }) => {
+    const handle = async (data: Incoming) => {
       if (data.signal_frames) frames=data.signal_frames
       if (data.window) maximized=!!data.window.maximized
       if (data.assets) {
@@ -757,6 +788,15 @@
       }
       // The Dock's own menu opens Settings on a page.
       if (data.tab !== undefined) navigate(data.tab,false,chapterFor(data.section??''))
+      if (data.item!=null) {
+        await tick()
+        if(data.tab===11) reader?.openTurn(data.item)
+        if(data.tab===10) {
+          if(data.item===0)notebook?.selectTimer()
+          else await notebook?.revealNote(data.item)
+        }
+        if(data.tab===2)await sideSettings()
+      }
       if (data.tab !== undefined && data.capture) {
         // Only the proof asks for a capture. Its window opens on the real desktop, so a
         // pointer resting there would paint a hover into the picture.
@@ -984,7 +1024,7 @@
         }
         if (data.section === 'settings_search' && field) {
           field.focus()
-          for (const [term, first] of [['focus','interface_style'], ['Eclipse','presets'], ['glass','glass_character']]) {
+          for (const [term, first] of [['focus','interface_style'], ['Dither','interface_style'], ['Focus borders','focus_edges'], ['Eclipse','presets'], ['glass','glass_character']]) {
             field.value = term
             field.dispatchEvent(new Event('input', { bubbles: true }))
             await tick()
@@ -1072,6 +1112,7 @@
           await tick()
         }
         if(data.section==='signal_color')row?.closest('.signals')?.scrollIntoView({block:'center'})
+        else if (data.section==='activity_week' || data.section==='dictation_activity') document.getElementById('s-dictation_activity')?.scrollIntoView({block:'center'})
         else if (data.section && !data.overview) row?.scrollIntoView({block:['hotkey','app_styles','voice_shortcuts'].includes(data.section)?'start':'center'})
         else if(!data.overview) (row?.previousElementSibling || head?.tagName !== 'H2' ? row : head)?.scrollIntoView({ block: 'start' })
         // Only the offline review host asks for this. These harmless
@@ -1085,10 +1126,19 @@
         await document.fonts.ready
         setTimeout(() => send('rendered', { tab: data.tab }), 900)
       }
-    })
-    send('hydrate')
+    }
+    const bootHost = window as unknown as { __sableBoot?: { take: () => Incoming[] } }
+    const boot = bootHost.__sableBoot
+    const queued = boot?.take() ?? []
+    delete bootHost.__sableBoot
+    let chain = Promise.resolve()
+    const enqueue = (data: Incoming) => { chain = chain.then(() => handle(data)) }
+    const onMessage = (e: MessageEvent<Incoming>) => enqueue(e.data)
+    web.addEventListener('message', onMessage)
+    for (const data of queued) enqueue(data)
+    if (!boot) send('hydrate')
     const stop=everyMinute(() => minute = new Date())
-    return ()=>{system.removeEventListener('change',sync);stop()}
+    return ()=>{system.removeEventListener('change',sync);roomy.removeEventListener('change',fit);web.removeEventListener('message',onMessage);stop()}
   })
 </script>
 
@@ -1170,13 +1220,15 @@
 {#if snapshot && prefs}
 <div class="window" class:focus class:inset={prefs.inset_sidebar} class:light class:mono={iconStyle==='Outline'} class:tint-icons={iconStyle==='Accent'} class:solid={opaque} class:tinted={prefs.window_tinting} class:contrast={prefs.increase_contrast}
   class:desktop-focus={focus && prefs.focus_desktop}
+  data-widget-icons={!prefs.widget_icons || prefs.widget_icons==='Theme' ? (focus && prefs.focus_desktop ? prefs.focus_icons : 'Color') : prefs.widget_icons}
   class:dither style:--dither-strength={dither && !prefs.increase_contrast ? prefs.dither_strength : 0}
   style:--glass-lens={prefs.increase_contrast || opaque ? 0 : prefs.glass_lens}
   data-tone={focus ? prefs.focus_tone : undefined} data-edges={focus ? prefs.focus_edges : undefined}
   data-spacing={prefs.settings_density} data-corners={prefs.corner_style} style:--tempo="{tempo[prefs.animation_speed]}ms"
   style:--cut-violet={theme?.violet ?? 'var(--live)'} style:--cut-deep={theme?.deep ?? 'var(--live-deep)'}
   style:--cut-light={theme?.light ?? 'var(--live-pale)'} style:--cut-cold={theme?.cold ?? '#aaeeff'} style:--cut-hot={theme?.hot ?? '#ffc8db'}
-  class:still={calm || !prefs.fades} style:--tint={tints[prefs.hover_tint] ?? 1}>
+  class:collapsed class:still class:balanced={prefs.balanced_motion} class:animated-icons={prefs.icon_micro_animations && !still}
+  style:--tint={tints[prefs.hover_tint] ?? 1}>
   <OpticalPaint/>
   {#if !maximized}
     {#each ['n','s','e','w','ne','nw','se','sw'] as edge}
@@ -1186,11 +1238,13 @@
   <header>
     <div class="brand"><span class="well"><Icon name="brand" size={24}/></span>Sable <span>Settings</span></div>
     <div class="drag" role="presentation" onmousedown={e => { if (e.button === 0 && e.detail < 2) send('window_drag') }} ondblclick={() => send('window_maximize')}></div>
+    <button class="rail-toggle" title={collapsed?'Expand sidebar':'Collapse sidebar'} aria-label={collapsed?'Expand sidebar':'Collapse sidebar'}
+      aria-controls="settings-pages" aria-expanded={!collapsed} onclick={()=>collapsed=!collapsed}><Icon name="sidebar" size={18}/></button>
     <div class="history">
       <button title="Back · Alt+Left" aria-label="Back" disabled={!previousPages.length} onclick={()=>revisit(false)}><Icon name="previous"/></button>
       <button title="Forward · Alt+Right" aria-label="Forward" disabled={!nextPages.length} onclick={()=>revisit(true)}><Icon name="right"/></button>
     </div>
-    <h1>{#if focus}<span class="context">{groups.find(group=>group.pages.includes(page))?.name}<Icon name="right" size={13}/></span>{/if}{pages[page].title}</h1>
+    <SectionMenu {article} title={pages[page].title} context={groups.find(group=>group.pages.includes(page))?.name} {still}/>
     <div class="filter">
       <Icon name="search"/>
       <input bind:this={field} type="search" role="combobox" aria-expanded={!!query.trim()} aria-controls="finds" aria-autocomplete="list"
@@ -1212,14 +1266,14 @@
     <button aria-label={maximized ? 'Restore' : 'Maximize'} title={maximized ? 'Restore' : 'Maximize'} onclick={() => send('window_maximize')}><Icon name={maximized ? 'restore' : 'maximize'}/></button>
     <button aria-label="Close" onclick={() => send('window_close')}><Icon name="close"/></button>
   </header>
-  <nav bind:this={rail} aria-label="Settings pages">
+  <nav id="settings-pages" bind:this={rail} aria-label="Settings pages">
     <i class="plate" aria-hidden="true" style:transform="translateY({plate}px)"></i>
     {#each groups as group}
       <h3>{group.name}</h3>
       {#each group.pages as i}
         <button title={pages[i].title + (prefs.show_shortcut_hints && i<10 ? '  ·  Ctrl+' + ((i+1)%10) : '')} class:current={page === i} aria-current={page === i ? 'page' : undefined} tabindex={page === i ? 0 : -1} onclick={() => navigate(i)} onkeydown={railKey}>
-          <SettingIcon name={pages[i].icon}/>{pages[i].title}
-          {#if counts[i]}<em>{counts[i]}</em>{:else if i===9 && snapshot.update?.available}<em class="available" aria-label="Update available" title="Update available"></em>{/if}
+          <SettingIcon name={pages[i].icon}/><span class="destination">{pages[i].title}</span>
+          {#if counts[i]}<em>{counts[i]}</em>{:else if i===9 && snapshot.update?.available}<em class="available" aria-label="Update available" title="Update available"><Icon name="updates" size={14}/></em>{/if}
         </button>
       {/each}
     {/each}
@@ -1233,16 +1287,16 @@
       </div>
     {/if}
     {#if showPreview && shownSnapshot}
-    <Stage overview={page===0} tone={trial ?? (theme ? themes.indexOf(theme) : focus ? 5 : 0)} trying={!!previewTheme} agentPage={page === 7} connectorPage={page === 8} snapshot={shownSnapshot} {icons} {wallpaper} {time} {shortDate} bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout==='Automatic'} compact={!wide && prefs.preview_layout==='Automatic' && page===4} side={wide} {calm} onscene={play} onvoice={page === 4 ? change : undefined}/>
+    <Stage overview={page===0} tone={trial ?? (theme ? themes.indexOf(theme) : focus ? 5 : 0)} trying={!!previewTheme} agentPage={page === 7} connectorPage={page === 8} snapshot={shownSnapshot} {icons} {wallpaper} {time} {shortDate} bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout==='Automatic'} compact={!wide && prefs.preview_layout==='Automatic' && page===4} side={wide} calm={still} onscene={play} onvoice={page === 4 ? change : undefined}/>
     {:else}<div class="stage absent"></div>{/if}
     {#key page}
-    <article style:--dir={page >= from ? 1 : -1}>
+    <article bind:this={article} style:--dir={page >= from ? 1 : -1}>
       {#if page===12}
         <Memory {found} cloudAsk={prefs.voice_mode==='Cloud'} hasTools={prefs.connectors.some(c=>c.enabled&&c.access!=='Disabled')}/>
       {:else if page===13}
-        <DictationHistory {prefs} {found} onchange={change}/>
+        <DictationHistory {prefs} {found} {still} onchange={change}/>
       {:else if page===11}
-        <AskHistory {prefs} {found} onchange={change}/>
+        <AskHistory bind:this={reader} {prefs} {found} onchange={change}/>
       {:else if page===10}
         <Notebook bind:this={notebook} entries={snapshot.notebook??[]} enabled={prefs.desktop_actions} {found} onchange={v=>change({desktop_actions:v})}/>
       {:else if page===9}
@@ -1302,26 +1356,25 @@
           </div>
         </section>
       {:else if page === 0}
-        <DictationActivity activity={snapshot.activity} monday={prefs.measurement_system==='Metric'}
-          calm={calm || !prefs.fades} found={found==='dictation_activity'}/>
-        <section class="style-picker" id="s-interface_style" class:found={found==='interface_style'}>
-          <div class="row">
-            <div>Interface style<small>{dither ? 'Halftone textures and a dotted activity chart.' : !focus ? 'Original Sable controls and navigation.' : editingFocus ? 'Quieter navigation and flatter controls.' : focusSummary}</small></div>
-            <div class="style-actions">
-              <Segmented label="Interface style" value={prefs.interface_style}
-                options={options([['Sable','Sable'],['Dither','Dither'],['Focus','Focus']])}
-                onchange={v=>change({interface_style:v as Prefs['interface_style']})}/>
-              {#if focus}
-                <button class="add" aria-expanded={editingFocus} aria-controls="focus-options" onclick={()=>editingFocus=!editingFocus}>
-                  <Icon name="controls" size={15}/>Customize<Icon name={editingFocus?'up':'down'} size={13}/>
-                </button>
-              {/if}
-            </div>
-          </div>
+        <h2 class="style-heading">Interface style
+          <Segmented label="Settings appearance" value={prefs.settings_theme}
+            options={options([['System','System'],['Light','Light'],['Dark','Dark']])}
+            onchange={v=>change({settings_theme:v as Prefs['settings_theme']})}/>
+        </h2>
+        <div class="style-picker" id="s-interface_style" class:found={found==='interface_style'}>
+          <StylePicker value={prefs.interface_style} animate={!still && prefs.icon_micro_animations}
+            balanced={prefs.balanced_motion} duration={tempo[prefs.animation_speed]}
+            onchange={interface_style=>change({interface_style})}/>
           {#if dither}
             {@render slider('dither_strength','Dither intensity',percent(prefs.dither_strength),0,100,v=>v+'%',v=>change({dither_strength:v/100}),
               prefs.increase_contrast?'Increased contrast hides background textures.':'Adjust the texture in Settings and on the desktop.',prefs.increase_contrast)}
           {:else if focus}
+            <div class="row">
+              <div>Focus settings<small>{focusSummary}</small></div>
+              <button class="add" aria-expanded={editingFocus} aria-controls="focus-options" onclick={()=>editingFocus=!editingFocus}>
+                <Icon name="controls" size={15}/>Customize<Icon name={editingFocus?'up':'down'} size={13}/>
+              </button>
+            </div>
             <div id="focus-options" hidden={!editingFocus}>
               <div class="row" id="s-focus_tone" class:found={found==='focus_tone'}>
                 <div>Surface tone<small>Adjust the base color without changing your accent.</small></div>
@@ -1334,43 +1387,19 @@
               {@render toggle('Use Focus on the desktop','focus_desktop','Apply the tone and borders to the Dock, Notch, Search and menus.')}
             </div>
           {/if}
-        </section>
-        <section class="signals">
-          {@render segmented('signal_mode','Status lights',[['Matrix','Matrix'],['Still','Still'],['Classic','Classic']],
-            prefs.signal_mode==='Classic'?'Original icons for voice, Search and agents.':prefs.signal_mode==='Still' || calm || !prefs.icon_micro_animations?'Static dot patterns for voice, Search and agents.':'Animated dots for voice, Search and agents.')}
-          {#if prefs.signal_mode!=='Classic'}
-            <details class="tuning">
-              <summary><Icon name="down" size={14}/>Customize status lights<span>{prefs.signal_color} · {percent(prefs.signal_glow)}% glow</span></summary>
-              {#key replay}
-                <div class="samples" aria-label="Status light examples" role="group">
-                  {#each examples as state}
-                    <div><SignalLight {state} size={34} preview/>{state}</div>
-                  {/each}
-                </div>
-              {/key}
-              {#if !calm && prefs.icon_micro_animations && prefs.signal_mode==='Matrix'}
-                <div class="replay"><button onclick={()=>replay++}><Icon name="undo" size={13}/>Replay animations</button></div>
-              {/if}
-              {@render segmented('signal_color','Light color',[['Spectrum','Spectrum'],['Accent','Accent'],['Pearl','Pearl']],'Spectrum assigns a color to each activity.')}
-              {@render slider('signal_glow','Light glow',percent(prefs.signal_glow),0,100,v=>v+'%',v=>change({signal_glow:v/100}),
-                prefs.increase_contrast?'Increased contrast turns off the glow.':'Adjust the light around each dot.',prefs.increase_contrast)}
-              {#if !calm && prefs.icon_micro_animations && prefs.signal_mode==='Matrix'}
-                {@render segmented('signal_response','Light response',[['Calm','Calm'],['Balanced','Balanced'],['Lively','Lively']],
-                  'The listening and speaking lights fill for '+(prefs.signal_response==='Calm'?'a raised voice':prefs.signal_response==='Lively'?'quiet speech':'speech at a normal level')+'.')}
-              {/if}
-            </details>
-          {/if}
-        </section>
+        </div>
         <h2>Themes<span>{previewTheme && showPreview ? 'Previewing '+previewTheme.name+' · Click to apply' : prefs.surface_overrides ? 'Applying a theme pauses custom finishes' : 'Applies the accent and material to every surface'}</span></h2>
         <div class="themes" id="s-presets" class:found={found === 'presets'}>
           {#each themes as preset,i}
             <button title={"Apply "+preset.name+" to all surfaces"} onpointerenter={()=>trial=i} onpointerleave={()=>trial=null}
               onfocus={()=>trial=i} onblur={()=>trial=null} aria-pressed={theme === preset && (!prefs.surface_overrides || SURFACE_NAMES.every(([k]) => prefs.looks[k].inherit))} onclick={() => useTheme(preset)}>
-              <span class="vista"><Coast tone={i}/><i></i><Icon name="check" size={15}/></span>
-              {preset.name}
+              <span class="vista" style:--preset={preset.violet}><Coast tone={i}/><i></i><Icon name="check" size={15}/></span>
+              <b>{preset.name}</b>
             </button>
           {/each}
         </div>
+        <DictationActivity activity={snapshot.activity} monday={prefs.measurement_system==='Metric'}
+          calm={still} found={found==='dictation_activity'}/>
         <h2>Material<span>{opaque?'Reduce transparency is on':'Choose a finish or customize each surface below'}</span></h2>
         {@render choices('material', snapshot.materials.map(m => [m.id, m.label, blurbs[m.id] ?? '']))}
         <h2>Finish<span>{glassy ? 'Shared by every surface without a look of its own' : 'Transparency, frost and vibrancy apply to glass finishes'}</span></h2>
@@ -1445,7 +1474,47 @@
             </div>
           </div>
         </section>
-        <h2>Motion &amp; Interface</h2>
+        <h2>Widget icons</h2>
+        <section id="s-widget_icons" class:found={found==='widget_icons'}>
+          <div class="row">
+            <div>Tool artwork<small>Theme follows your desktop style. Choose a finish for Sable tools without changing app logos.</small>
+              <div class="widget-finishes" aria-hidden="true">
+                {#each ['reply','memo','agents','shelf','mic','timer'] as name}<WidgetIcon {name} size={28}/>{/each}
+              </div>
+            </div>
+            <Segmented label="Widget icons" value={prefs.widget_icons??'Theme'}
+              options={['Theme','Color','Accent','Outline'].map(value=>({value,label:value}))}
+              onchange={v=>change({widget_icons:v as Prefs['widget_icons']})}/>
+          </div>
+        </section>
+        <h2>Status lights</h2>
+        <section class="signals">
+          {@render segmented('signal_mode','Light style',[['Matrix','Matrix'],['Still','Still'],['Classic','Classic']],
+            prefs.signal_mode==='Classic'?'Original icons for voice, Search and agents.':prefs.signal_mode==='Still' || still || !prefs.icon_micro_animations?'Still matrix symbols for voice, Search and agents.':'Animated matrix symbols for voice, Search and agents.')}
+          {#if prefs.signal_mode!=='Classic'}
+            <details class="tuning">
+              <summary><Icon name="down" size={14}/>Customize status lights<span>{prefs.signal_color} · {percent(prefs.signal_glow)}% glow</span></summary>
+              {#key replay}
+                <div class="samples" aria-label="Status light examples" role="group">
+                  {#each examples as state}
+                    <div><SignalLight {state} size={34} preview/>{state}</div>
+                  {/each}
+                </div>
+              {/key}
+              {#if !still && prefs.icon_micro_animations && prefs.signal_mode==='Matrix'}
+                <div class="replay"><button onclick={()=>replay++}><Icon name="undo" size={13}/>Replay animations</button></div>
+              {/if}
+              {@render segmented('signal_color','Light color',[['Spectrum','Spectrum'],['Accent','Accent'],['Pearl','Pearl']],'Spectrum assigns a color to each activity.')}
+              {@render slider('signal_glow','Light glow',percent(prefs.signal_glow),0,100,v=>v+'%',v=>change({signal_glow:v/100}),
+                prefs.increase_contrast?'Increased contrast turns off the glow.':'Adjust the light around each dot.',prefs.increase_contrast)}
+              {#if !still && prefs.icon_micro_animations && prefs.signal_mode==='Matrix'}
+                {@render segmented('signal_response','Light response',[['Calm','Calm'],['Balanced','Balanced'],['Lively','Lively']],
+                  'The listening and speaking lights fill for '+(prefs.signal_response==='Calm'?'a raised voice':prefs.signal_response==='Lively'?'quiet speech':'speech at a normal level')+'.')}
+              {/if}
+            </details>
+          {/if}
+        </section>
+        <h2>Motion &amp; interface</h2>
         <section>
           {@render toggle('Icon animations', 'icon_micro_animations', 'Animate icons on hover, during playback and while listening.')}
           {@render segmented('animation_speed', 'Animation speed', speeds, prefs.animation_speed + (prefs.animation_speed === 'Balanced' ? '. The pace Sable was designed at.' : tempo[prefs.animation_speed] > tempo.Balanced ? '. Slower than the designed pace.' : '. Faster than the designed pace.'))}
@@ -1476,7 +1545,7 @@
           {@render segmented('icon_style', 'Icon style', [['Native', 'Native'], ['SquircleGlass', 'Glass'],['Porcelain','Porcelain'],['Carbon','Carbon'], ['Monochrome', 'Mono']], 'Keep original artwork or frame each icon in a light or dark finish.')}
           {@render segmented('dock_icon_size', 'Icon size', [['Compact', 'Compact 40 px'], ['Standard', 'Standard 46 px'], ['Large', 'Large 54 px']])}
           {@render segmented('dock_spacing', 'Icon spacing', [['Tight', 'Tight'], ['Balanced', 'Balanced'], ['Airy', 'Airy']])}
-          {@render segmented('running_indicator', 'Running indicator', [['LuminousBar', 'Luminous bar'], ['SubtleDot', 'Subtle dot'], ['MinimalLine', 'Minimal line']], 'Marks apps with open windows.')}
+          {@render segmented('running_indicator', 'Running indicator', [['LuminousBar', 'Luminous bar'], ['SubtleDot', 'Window tabs'], ['MinimalLine', 'Minimal line']], prefs.running_indicator==='SubtleDot'?'Overlapping tabs mean the app has more than one window.':'Marks apps with open windows.')}
           {@render slider('indicator_intensity','Indicator intensity',prefs.indicator_intensity,10,160,v=>v+'%',v=>change({indicator_intensity:v}),'Above 100%, add a soft glow.',false,5)}
           {@render segmented('dock_hover_light', 'Hover light', [['Glow', 'Soft glow'], ['Line', 'Glow and line'], ['Off', 'Off']], 'The light under an icon when you point at it.')}
           {#if dither}
@@ -1689,11 +1758,17 @@
         </section>
         <h2>Side Notch</h2>
         <section>
-          {@render toggle('Show the Side Notch','side_notch','A slim tab at the edge of the main display with a light for each agent and timer at work. Point at it for the list, click a row to go to that agent or stop that timer, and drag the tab to move it along the edge.')}
-          {@render segmented('side_notch_show','Show it',[['Always','Always'],['Active','While something runs']],'While something runs keeps the edge clear until an agent or a timer starts.')}
+          {@render toggle('Show the Side Notch','side_notch','Click the tab on your main display to open it. Drag it along the edge to reposition it, or pin the panel to keep it open.')}
+          <SideViews {prefs} {found} onchange={change}/>
+          {@render segmented('side_notch_show','Show it',[['Always','Always'],['Active','While something runs']],prefs.side_notch_show==='Active' && !(prefs.monitor_agents&&prefs.side_notch_agents||prefs.side_notch_timers)?'Both activity sources are off. The tab stays visible for Ask, Notes and Tools.':'Choose Always to reach saved answers and tools while nothing is running.')}
+          {@render toggle('Open on hover','side_notch_hover','Turn off to require a click before showing saved questions or notes.')}
           {@render segmented('side_notch_edge','Screen edge',[['Left','Left'],['Right','Right']])}
-          {@render segmented('side_notch_scale', 'Side Notch scale', scales, prefs.side_notch_scale + '. Sizes the tab, status marks and open panel together.')}
-          {@render toggle('Timers','side_notch_timers','Give each running countdown a light and a row.',!prefs.side_notch)}
+          {@render segmented('side_notch_scale','Side Notch scale',[...scales,['ExtraLarge','160%','Extra large'],['Max','190%','Maximum']],'Scales the tab, text and panel together. Sable fits the panel to your display.')}
+          {@render slider('side_notch_width','Panel width',prefs.side_notch_width,236,396,v=>v+' px',v=>change({side_notch_width:v}),'Width before scaling. A wider panel shows more of each reply.',false,4)}
+          {@render slider('side_notch_rows','Rows per page',prefs.side_notch_rows,2,6,String,v=>change({side_notch_rows:v}),'Fewer rows leave more room for replies. Use the arrows at the bottom to see more.')}
+          {@render toggle('Agent sessions','side_notch_agents',prefs.monitor_agents?'Show active sessions and their status lights in Live.':'Enable monitoring in Agents to see sessions here.')}
+          {@render toggle('Timers','side_notch_timers','Click a countdown in Live to stop it.')}
+          {@render toggle('Answer previews','side_notch_excerpts','Show up to four lines of the saved reply under each question in Ask.')}
           <div class="row" class:off={!prefs.side_notch} inert={!prefs.side_notch}><div>Position<small>{prefs.side_notch_place===.5?'Centred on the edge.':'Moved along the edge.'}</small></div>
             <button class="add" disabled={prefs.side_notch_place===.5} onclick={()=>change({side_notch_place:.5})}>Centre</button>
           </div>
@@ -1822,7 +1897,7 @@
           importVellumHistory={() => send('import_vellum')}
         />
       {:else if page === 7}
-        <Agents {prefs} tools={snapshot.agents} writable={!!snapshot.writable} {found} onchange={change}/>
+        <Agents {prefs} tools={snapshot.agents} writable={!!snapshot.writable} {found} onchange={change} {sideSettings}/>
       {:else if page === 8}
         <Connectors {snapshot} {found} onchange={change} bind:job={connectorJob}/>
       {:else if page === 5}

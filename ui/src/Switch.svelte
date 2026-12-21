@@ -17,30 +17,39 @@
 </button>
 
 <style>
-  /* A rounded track and a thumb concentric with it: the thumb's radius is the
-     track's less the 2px between them, so the two corners share a centre. */
-  /* The track is a shallow well with a hairline of its own, so an off switch
-     keeps its outline on any panel. Hover firms the line, a press seats it. */
+  /* Use the same edge light on the thumb and the slider. A checked switch
+     also carries a mark so its state never depends on the fill colour. */
   .switch {
-    position:relative;flex:none;width:36px;height:21px;border:0;border-radius:var(--c-sm,6.5px);
-    background:rgb(var(--text-rgb) / .17);box-shadow:inset 0 0 0 1px var(--border-control,rgb(var(--text-rgb) / .12)),inset 0 1px 2px #0003;
-    transition:background-color .19s var(--ease-out),box-shadow .19s,filter .16s;
+    position:relative;flex:none;width:39px;height:22px;border:0;border-radius:var(--c-sm,7px);
+    background:linear-gradient(180deg,#0001,transparent 70%),rgb(var(--text-rgb) / .17);
+    box-shadow:inset 0 0 0 1px var(--border-control),var(--recess);
+    transition:background-color var(--dur-std),box-shadow var(--dur-std),filter var(--dur-fast)
   }
-  .switch::before {content:"";position:absolute;inset:-6px -4px}
-  .switch:hover:not(:disabled){background-color:rgb(var(--text-rgb) / .26);box-shadow:inset 0 0 0 1px var(--border-strong,rgb(var(--text-rgb) / .2)),inset 0 1px 2px #0003}
-  .switch.on,.switch.on:hover:not(:disabled){background-color:var(--selection);box-shadow:inset 0 0 0 1px #ffffff26,inset 0 1px 2px #0003}
-  .switch.on:hover:not(:disabled){filter:brightness(1.08)}
-  .switch:active:not(:disabled),.switch.on:active:not(:disabled){transform:none;filter:brightness(.9)}
-  .thumb{position:absolute;inset:2px auto 2px 2px;width:18px;border-radius:var(--c-knob,4.5px);background:linear-gradient(#fff,#ececf0);
-    box-shadow:inset 0 .5px 0 #fff,inset 0 -.5px 0 #0000001f,0 0 0 .5px #00000052,0 1px 2px #0006;transform-origin:left;
-    transition:translate .24s cubic-bezier(.2,1.18,.35,1),scale .14s var(--ease-out)}
-  .switch:active .thumb {scale:1.16 .97}
-  .on .thumb {translate:14px;transform-origin:right}
+  .switch::before {content:"";position:absolute;inset:-5px -3px}
+  .switch:hover:not(:disabled) {background-color:rgb(var(--text-rgb) / .25)}
+  .switch.on,.switch.on:hover:not(:disabled) {
+    background:var(--switch-light),var(--selection);
+    box-shadow:inset 0 0 0 1px #ffffff26,inset 0 1px 2px #0002,0 1px 2px #0002
+  }
+  .switch.on:hover:not(:disabled) {filter:brightness(1.08)}
+  .switch:active:not(:disabled) {transform:none;filter:brightness(.94)}
+  .thumb {
+    position:absolute;inset:3px auto 3px 3px;width:16px;border-radius:var(--c-knob,4px);
+    background:var(--knob);box-shadow:var(--knob-edge);transform-origin:left;
+    transition:translate var(--dur-panel) var(--ease-snap),scale var(--dur-fast) var(--ease-out)
+  }
+  .switch:active:not(:disabled) .thumb {scale:1.17 .97}
+  .on .thumb {translate:17px;transform-origin:right}
+  .switch::after {content:"";position:absolute;left:8px;top:6px;width:3px;height:7px;
+    border:solid var(--switch-ink);border-width:0 1.6px 1.6px 0;rotate:45deg;opacity:0;
+    transition:opacity var(--dur-fast)}
+  .on::after {opacity:1;transition-delay:calc(var(--dur-fast) * .54)}
+  :global(.focus) .switch::after {display:none}
   .switch:focus-visible {outline-offset:3px}
-  .switch:disabled {opacity:.42}
+  .switch:disabled {opacity:.45}
   @media (forced-colors: active) {
     .switch {
-      border-color: CanvasText;
+      outline:1px solid CanvasText;
     }
     .thumb {
       background: CanvasText;

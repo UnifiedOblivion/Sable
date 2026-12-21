@@ -228,7 +228,7 @@
   .paused .body{color:var(--text-3)}
   .context,.tail,.write span,.feedback,small,p{font-size:12px;line-height:1.45;color:var(--text-2)}
   .entry .context{justify-content:flex-start;margin-top:5px;gap:6px;overflow-wrap:anywhere;flex-wrap:wrap;color:var(--text-3)}
-  .context i{width:3px;height:3px;border-radius:50%;background:currentColor;opacity:.65;margin:0 2px}
+  .context i{width:1px;height:10px;background:currentColor;opacity:.4;margin:0 2px}
   .quiet{color:var(--text-2);min-height:28px;padding:0 7px;border-radius:var(--c-sm);font-size:12.5px}
   .quiet:hover:enabled{background:var(--rail-row-selected);color:var(--text)}
   .empty{padding:26px 18px;text-align:center}

@@ -6,6 +6,143 @@ use displays::*;
 use motion::*;
 pub(super) use motion::{browsers, handle_types};
 use surfaces::*;
+
+#[test]
+fn first_layout_restores_the_profile_before_creating_surfaces() {
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+    let mut profile = Preferences {
+        surface_overrides: false,
+        material: Material::LightLiquidGlass,
+        interface_style: InterfaceStyle::Focus,
+        notch_width: 261,
+        dock_shape: DockShape::Rectangular,
+        ..Default::default()
+    };
+    profile.accent.hue = 166.;
+    let saved = serde_json::to_vec(&profile).unwrap();
+    for state in [Some(saved.as_slice()), Some(b"{".as_slice()), None] {
+        let mut app = App::create(false).unwrap();
+        assert!(app.screens.is_empty());
+        app.first_layout(state).unwrap();
+        let expected = state.map(Preferences::restore).unwrap_or_default();
+        assert_eq!(app.layouts, 1);
+        assert!(app.bar.writable);
+        assert_eq!(app.bar.prefs, expected);
+        assert_eq!(app.dock().prefs, expected);
+        assert_eq!(app.island().rest_width, expected.notch_width as f32);
+        let initial = (app.dock().accent, app.island().hue);
+        // A later layout used to correct the initial default accent.
+        app.layout().unwrap();
+        assert_eq!(initial, (app.dock().accent, app.island().hue));
+        assert!(app
+            .search
+            .cache
+            .as_ref()
+            .unwrap()
+            .pixels()
+            .iter()
+            .all(|&v| v == 0));
+        app.reduce = state.is_none();
+        app.bar.prefs.fades = state.is_some();
+        app.open(true).unwrap();
+        if state.is_some() {
+            assert_eq!(app.bar.reveal.x, 0.);
+            app.tick(1. / 60.).unwrap();
+        }
+        assert!(app.bar.reveal.x > 0.);
+        assert!(app
+            .search
+            .cache
+            .as_ref()
+            .unwrap()
+            .pixels()
+            .iter()
+            .any(|&v| v != 0));
+        app.finish_close();
+    }
+    unsafe { CoUninitialize() };
+}
+
+/// Use an isolated profile, no hotkey registrations and no hardware changes.
+/// Run once per release-test process to include renderer and window creation.
+#[test]
+#[ignore = "creates the native desktop surfaces"]
+fn profile_first_frame() {
+    assert!(
+        storage::portable(),
+        "run from an isolated portable directory"
+    );
+    dpi_aware().unwrap();
+    unsafe { windows::Win32::System::Ole::OleInitialize(None).unwrap() };
+    let profile = Preferences {
+        surface_overrides: false,
+        material: Material::Graphite,
+        show_clock: false,
+        show_weather: false,
+        notch_clock: false,
+        notch_width: 261,
+        dock_shape: DockShape::Rectangular,
+        ..Default::default()
+    };
+    let saved = serde_json::to_vec(&profile).unwrap();
+    let start = counter();
+    let mut app = App::create(true).unwrap();
+    app.first_layout(Some(&saved)).unwrap();
+    let first = elapsed_ms(start);
+    assert_eq!(app.layouts, 1);
+    println!("saved_frame_ms={first:.3} layouts={}", app.layouts);
+    assert!(!hardware::armed());
+    assert_eq!(app.dock().prefs, app.bar.prefs);
+    assert_eq!(app.island().rest_width, app.bar.prefs.notch_width as f32);
+    assert_eq!(app.island().hue, app.bar.prefs.accent.ramp().live);
+    assert_eq!(app.dock().accent, app.bar.prefs.accent.ramp().live);
+    assert!(app.surface(DOCK).cache.is_some());
+    assert!(app.surface(NOTCH).cache.is_some());
+    // Match the first idle pass. No fade isolates the cost of drawing
+    // the first visible frame once the user invokes the shortcut.
+    let start = counter();
+    app.rest(SEARCH).unwrap();
+    println!("prepare_search_ms={:.3}", elapsed_ms(start));
+    assert!(!app.search.shown);
+    app.reduce = true;
+    let start = counter();
+    app.open(true).unwrap();
+    println!("first_search_ms={:.3}", elapsed_ms(start));
+    assert_eq!(app.bar.reveal.x, 1.);
+    app.finish_close();
+    drop(app);
+    unsafe { windows::Win32::System::Ole::OleUninitialize() };
+}
+
+/// Isolate work done by the shell from the separate WebView2 process.
+/// Only timings are printed. No profile is opened for writing.
+#[test]
+#[ignore = "reads installed applications and Settings capabilities"]
+fn profile_settings_snapshot() {
+    assert!(
+        storage::portable(),
+        "run from an isolated portable directory"
+    );
+    dpi_aware().unwrap();
+    unsafe { windows::Win32::System::Ole::OleInitialize(None).unwrap() };
+    let mut app = App::new(false).unwrap();
+    let start = counter();
+    app.agents.inventory = platform_win::agents::launch::Inventory::detect();
+    let inventory = elapsed_ms(start);
+    let start = counter();
+    app.paint_settings().unwrap();
+    let first = elapsed_ms(start);
+    let start = counter();
+    for _ in 0..20 {
+        app.paint_settings().unwrap();
+    }
+    let steady = elapsed_ms(start) / 20.;
+    println!("inventory_ms={inventory:.3} first_state_ms={first:.3} update_ms={steady:.3}");
+    assert!(!app.bar.writable && !hardware::armed());
+    drop(app);
+    unsafe { windows::Win32::System::Ole::OleUninitialize() };
+}
+
 fn tier(s: &mut search::Search) -> Value {
     let data = s.catalog.load_full();
     let terms = [
@@ -350,7 +487,7 @@ fn images(app: &mut App, out: &Path) -> AnyResult<()> {
             c.text(
                 [
                     "Standard Nook with luminous bar",
-                    "Compact rectangle with tight spacing, subtle dot and no clock",
+                    "Compact rectangle with tight spacing, window tabs and no clock",
                     "Large pill with airy spacing and minimal line",
                 ][i],
                 64.,

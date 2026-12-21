@@ -240,19 +240,10 @@ impl App {
             } else {
                 screen.rect.bottom - screen.work.bottom
             };
-            let active = screen
-                .notch
-                .as_ref()
-                .is_some_and(|n| n.1.state != State::Rest || n.1.dropping);
             let resting = screen.notch.as_ref().filter(|n| n.1.state == State::Rest);
             let width = resting
                 .map_or(0., |n| n.1.surface_size().0)
                 .max(p.notch_width as f32);
-            let held = screen
-                .dock
-                .as_ref()
-                .is_some_and(|d| d.1.drag.is_some() || d.1.drop_on.is_some())
-                || (self.dock_at == s && (self.previews.open() || self.menu.shown));
             let e = &mut screen.edges;
             let was_top = e.at_top;
             e.pointer(
@@ -266,6 +257,16 @@ impl App {
             if settled {
                 continue;
             }
+            let active = screen
+                .notch
+                .as_ref()
+                .is_some_and(|n| n.1.state != State::Rest || n.1.dropping);
+            let held = screen
+                .dock
+                .as_ref()
+                .is_some_and(|d| d.1.drag.is_some() || d.1.drop_on.is_some())
+                || (self.dock_at == s && (self.previews.open() || self.menu.shown));
+            let e = &mut screen.edges;
             if !active
                 && p.notch_visibility == NotchVisibility::Edge
                 && screen.notch_wanted

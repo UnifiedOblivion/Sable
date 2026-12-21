@@ -452,7 +452,7 @@ impl Card {
                             );
                             match &self.icon {
                                 Some(icon) => c.image_arc(icon, ix, iy, s, s),
-                                None => c.glyph(Glyph::Grid, ix, iy, s, DIM),
+                                None => c.widget_icon(Glyph::Window, ix, iy, s, skin, false),
                             }
                             let label = state.label();
                             let w = c.measure(label, 10.5, 1) + 16.;

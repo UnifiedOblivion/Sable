@@ -138,19 +138,45 @@ pub fn windows() -> Vec<Win> {
         if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
             return true.into();
         }
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+        if ex.contains(WS_EX_TRANSPARENT) && ex.contains(WS_EX_LAYERED) {
+            return true.into();
+        }
         let mut class = [0u16; 64];
-        let n = GetClassNameW(h, &mut class);
-        let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
-        if class == "Progman" || class == "WorkerW" || class.starts_with("Sable.") {
+        let n = GetClassNameW(h, &mut class).max(0) as usize;
+        let class = &class[..n];
+        const PROGMAN: [u16; 7] = [
+            b'P' as u16,
+            b'r' as u16,
+            b'o' as u16,
+            b'g' as u16,
+            b'm' as u16,
+            b'a' as u16,
+            b'n' as u16,
+        ];
+        const WORKERW: [u16; 7] = [
+            b'W' as u16,
+            b'o' as u16,
+            b'r' as u16,
+            b'k' as u16,
+            b'e' as u16,
+            b'r' as u16,
+            b'W' as u16,
+        ];
+        const SABLE: [u16; 6] = [
+            b'S' as u16,
+            b'a' as u16,
+            b'b' as u16,
+            b'l' as u16,
+            b'e' as u16,
+            b'.' as u16,
+        ];
+        if class == PROGMAN || class == WORKERW || class.starts_with(&SABLE) {
             return true.into();
         }
         let mut cloaked = 0u32;
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
         if cloaked != 0 {
-            return true.into();
-        }
-        let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
-        if ex.contains(WS_EX_TRANSPARENT) && ex.contains(WS_EX_LAYERED) {
             return true.into();
         }
         let mut r = RECT::default();
@@ -422,7 +448,6 @@ pub fn downscale(img: &Image, max_w: u32, max_h: u32) -> Image {
 pub fn upscale2(img: &Image) -> Image {
     let (w, h) = (img.width as usize, img.height as usize);
     let (ow, oh) = (w * 2, h * 2);
-    let mut pixels = vec![0u8; ow * oh * 4];
     if w == 0 || h == 0 || img.pixels.len() < w * h * 4 {
         return Image {
             width: 0,
@@ -430,22 +455,63 @@ pub fn upscale2(img: &Image) -> Image {
             pixels: vec![],
         };
     }
-    let at =
-        |x: usize, y: usize, c: usize| img.pixels[(y.min(h - 1) * w + x.min(w - 1)) * 4 + c] as f32;
-    for oy in 0..oh {
-        // Output pixel oy samples (oy + 0.5) / 2 - 0.5 in the source.
-        let sy = ((oy as f32 + 0.5) / 2.0 - 0.5).max(0.0);
-        let (y0, fy) = (sy as usize, sy.fract());
-        for ox in 0..ow {
-            let sx = ((ox as f32 + 0.5) / 2.0 - 0.5).max(0.0);
-            let (x0, fx) = (sx as usize, sx.fract());
+    let src = &img.pixels;
+    let mut pixels = vec![0u8; ow * oh * 4];
+    let row_bytes = w * 4;
+    let out_row_bytes = ow * 4;
+    // Exact fixed-point weights for `(o + 0.5) / 2 - 0.5`:
+    // edge pixels repeat the border (`w0=4, w1=0`), interior pairs use `(3, 1)` and `(1, 3)`.
+    // Because 0.25 and 0.75 are exact in IEEE-754 f32 and `sum <= 255 * 16`, `(sum + 8) >> 4`
+    // is bit-for-bit identical to `(top * (1 - fy) + bot * fy).round() as u8`.
+    let blend_row = |dst: &mut [u8], r0: &[u8], r1: &[u8], wy0: u32, wy1: u32| {
+        // Left border pixel (`ox = 0`): x0 = 0, fx = 0.0 -> wx0 = 4, wx1 = 0.
+        for c in 0..4 {
+            let sum = (r0[c] as u32 * wy0 + r1[c] as u32 * wy1) * 4;
+            dst[c] = ((sum + 8) >> 4) as u8;
+        }
+        // Interior pixel pairs: `ox = 2*x + 1` (3:1) and `ox = 2*x + 2` (1:3).
+        for x in 0..w - 1 {
+            let s0 = x * 4;
+            let s1 = s0 + 4;
+            let d0 = (2 * x + 1) * 4;
+            let d1 = d0 + 4;
             for c in 0..4 {
-                let top = at(x0, y0, c) * (1.0 - fx) + at(x0 + 1, y0, c) * fx;
-                let bot = at(x0, y0 + 1, c) * (1.0 - fx) + at(x0 + 1, y0 + 1, c) * fx;
-                pixels[(oy * ow + ox) * 4 + c] = (top * (1.0 - fy) + bot * fy).round() as u8;
+                let a = r0[s0 + c] as u32 * wy0 + r1[s0 + c] as u32 * wy1;
+                let b = r0[s1 + c] as u32 * wy0 + r1[s1 + c] as u32 * wy1;
+                dst[d0 + c] = ((a * 3 + b + 8) >> 4) as u8;
+                dst[d1 + c] = ((a + b * 3 + 8) >> 4) as u8;
             }
         }
+        // Right border pixel (`ox = 2*w - 1`): x0 = w - 1, clamped x1 = w - 1 -> wx0 + wx1 = 4.
+        let s_last = (w - 1) * 4;
+        let d_last = (ow - 1) * 4;
+        for c in 0..4 {
+            let sum = (r0[s_last + c] as u32 * wy0 + r1[s_last + c] as u32 * wy1) * 4;
+            dst[d_last + c] = ((sum + 8) >> 4) as u8;
+        }
+    };
+    let row = |y: usize| &src[y * row_bytes..(y + 1) * row_bytes];
+    // Top row (`oy = 0`): y0 = 0, fy = 0.0.
+    blend_row(&mut pixels[..out_row_bytes], row(0), row(0), 4, 0);
+    // Interior row pairs: `oy = 2*y + 1` (3:1) and `oy = 2*y + 2` (1:3).
+    for y in 0..h - 1 {
+        let r0 = row(y);
+        let r1 = row(y + 1);
+        let o0 = (2 * y + 1) * out_row_bytes;
+        let o1 = o0 + out_row_bytes;
+        blend_row(&mut pixels[o0..o0 + out_row_bytes], r0, r1, 3, 1);
+        blend_row(&mut pixels[o1..o1 + out_row_bytes], r0, r1, 1, 3);
     }
+    // Bottom row (`oy = 2*h - 1`): y0 = h - 1, clamped y1 = h - 1.
+    let last_row = row(h - 1);
+    let o_last = (oh - 1) * out_row_bytes;
+    blend_row(
+        &mut pixels[o_last..o_last + out_row_bytes],
+        last_row,
+        last_row,
+        4,
+        0,
+    );
     Image {
         width: ow as u32,
         height: oh as u32,
@@ -609,6 +675,65 @@ mod tests {
         });
         assert_eq!((u.width, u.height), (4, 2));
         assert!(u.pixels[3] == 255 && u.pixels[4] < u.pixels[8]);
+    }
+
+    #[test]
+    fn upscale2_matches_float_bilinear_reference_bit_for_bit() {
+        let reference = |img: &Image| -> Image {
+            let (w, h) = (img.width as usize, img.height as usize);
+            let (ow, oh) = (w * 2, h * 2);
+            let mut pixels = vec![0u8; ow * oh * 4];
+            let at = |x: usize, y: usize, c: usize| {
+                img.pixels[(y.min(h - 1) * w + x.min(w - 1)) * 4 + c] as f32
+            };
+            for oy in 0..oh {
+                let sy = ((oy as f32 + 0.5) / 2.0 - 0.5).max(0.0);
+                let (y0, fy) = (sy as usize, sy.fract());
+                for ox in 0..ow {
+                    let sx = ((ox as f32 + 0.5) / 2.0 - 0.5).max(0.0);
+                    let (x0, fx) = (sx as usize, sx.fract());
+                    for c in 0..4 {
+                        let top = at(x0, y0, c) * (1.0 - fx) + at(x0 + 1, y0, c) * fx;
+                        let bot = at(x0, y0 + 1, c) * (1.0 - fx) + at(x0 + 1, y0 + 1, c) * fx;
+                        pixels[(oy * ow + ox) * 4 + c] =
+                            (top * (1.0 - fy) + bot * fy).round() as u8;
+                    }
+                }
+            }
+            Image {
+                width: ow as u32,
+                height: oh as u32,
+                pixels,
+            }
+        };
+        for (w, h) in [(1, 1), (1, 5), (5, 1), (2, 2), (7, 9), (33, 29)] {
+            let pixels: Vec<u8> = (0..w * h * 4)
+                .map(|i| ((i * 73 + (i / 4) * 19 + 11) & 255) as u8)
+                .collect();
+            let img = Image {
+                width: w as u32,
+                height: h as u32,
+                pixels,
+            };
+            let fast = upscale2(&img);
+            let ref_out = reference(&img);
+            assert_eq!((fast.width, fast.height), (ref_out.width, ref_out.height));
+            assert_eq!(fast.pixels, ref_out.pixels, "mismatch at {w}x{h}");
+        }
+        // Exhaustive rounding-boundary check on 2x2 combinations covering 0..=255.
+        let mut pixels = Vec::with_capacity(16 * 16 * 4);
+        for y in 0..16usize {
+            for x in 0..16usize {
+                let v = (y * 16 + x) as u8;
+                pixels.extend_from_slice(&[v, 255 - v, v.wrapping_mul(3), 255]);
+            }
+        }
+        let img = Image {
+            width: 16,
+            height: 16,
+            pixels,
+        };
+        assert_eq!(upscale2(&img).pixels, reference(&img).pixels);
     }
 
     /// The fallback grab answers in the desktop's own coordinates.

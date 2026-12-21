@@ -4,9 +4,9 @@ use search::ShelfType;
 const TYPES: [(ShelfType, &str, Glyph); 5] = [
     (ShelfType::Image, "Screenshots", Glyph::Image),
     (ShelfType::Recording, "Recordings", Glyph::Video),
-    (ShelfType::Text, "Recognized text", Glyph::Copy),
+    (ShelfType::Text, "Recognized text", Glyph::TextScan),
     (ShelfType::Transcript, "Transcripts", Glyph::Wave),
-    (ShelfType::Note, "Assistant notes", Glyph::Sparkles),
+    (ShelfType::Note, "Assistant notes", Glyph::Reply),
 ];
 
 fn category_name(group: SearchCategory) -> &'static str {

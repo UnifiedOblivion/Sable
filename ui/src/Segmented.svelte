@@ -110,7 +110,7 @@
     position: absolute;
     top: 2px;
     left: 2px;
-    height: 24px;
+    height: var(--key-height,24px);
     border-radius: var(--r-sm);
     background: var(--sheen), var(--segment,var(--bg-raised));
     box-shadow:
@@ -126,8 +126,8 @@
   }
   .thumb.ready {
     transition:
-      transform 255ms cubic-bezier(.18,.9,.23,1.04),
-      width 220ms var(--ease-out);
+      transform var(--dur-panel) var(--ease-snap),
+      width var(--dur-panel) var(--ease-out);
   }
   button {
     position: relative;
@@ -137,7 +137,7 @@
     color: var(--text-2);
     font: 500 12.5px / 1 var(--face-ui);
     letter-spacing: -0.005em;
-    height: 24px;
+    height: var(--key-height,24px);
     padding: 0 10px;
     border-radius: var(--r-sm);
     cursor: pointer;

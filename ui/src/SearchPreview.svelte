@@ -7,6 +7,7 @@
    *  line of sight, then the quick controls placed in Search. */
   import Sheet from './Sheet.svelte'
   import SignalLight from './SignalLight.svelte'
+  import WidgetIcon from './WidgetIcon.svelte'
   import Icon, { glyphFor } from './Icon.svelte'
   import { SEARCH_GROUPS, type Pin, type Prefs } from './shell'
   import Optic from './Optic.svelte'
@@ -37,7 +38,7 @@
     }
   })
   const visible = $derived(rows.slice(0, compact ? 3 : 2))
-  const live = $derived(!prefs.reduced_motion && prefs.icon_micro_animations)
+  const live = $derived(!prefs.reduced_motion && prefs.fades && prefs.icon_micro_animations)
   const hot = $derived(scene === 'Hover' && visible.length > 1 ? 1 : 0)
   const detail = $derived(visible[hot])
   const glow=$derived(prefs.preview_light==='Off'?0:prefs.preview_intensity/100)
@@ -70,7 +71,7 @@
       <i class="rail" style:transform="translateY({hot * (compact ? 34 : 46)}px)"></i>
       {#each visible as row, i (row.id)}
         <div class="hit" class:on={i === hot}>
-          {#if icons[row.id]}<img src={icons[row.id]} alt=""/>{:else}<Icon name={row.glyph??'app'} size={compact?19:23}/>{/if}
+          {#if icons[row.id]}<img src={icons[row.id]} alt=""/>{:else}<WidgetIcon name={row.glyph??'app'} size={compact?22:28}/>{/if}
           <b>{row.name}</b>
           {#if row.ext && prefs.search_file_details}
             <span class="metadata">{row.ext}<span>{row.size}</span></span>
@@ -85,7 +86,7 @@
             {#if icons[detail.id]}
               {#if prefs.preview_light==='Icon'}<img class="aura" src={icons[detail.id]} alt=""/>{/if}
               <img src={icons[detail.id]} alt=""/>
-            {:else}<Icon name={detail.glyph??'app'} size={size}/>{/if}
+            {:else}<WidgetIcon name={detail.glyph??'app'} {size}/>{/if}
           </div>
         {/key}
         <b>{detail.name}</b>
@@ -128,7 +129,7 @@
 </div>
 
 {#snippet scanning()}
-  <small class="busy" class:classic={prefs.signal_mode==='Classic'} class:still={prefs.reduced_motion || !prefs.fades}>
+  <small class="busy">
     <SignalLight state="Searching" size={20} preview/>Searching files…
   </small>
 {/snippet}
@@ -177,9 +178,6 @@
   .hit.on .metadata:last-child,.hit.on .metadata span:last-child {color:var(--ink-2)}
   .metadata {display:grid;flex:none;grid-template-columns:auto 62px;align-items:center;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
   .busy {display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-2)}
-  .busy.classic::before {content:"";width:10px;height:10px;border-radius:50%;background:conic-gradient(transparent,currentColor);mask:radial-gradient(transparent 44%,#000 48%);animation:scan 850ms linear infinite}
-  .busy.still::before {animation:none}
-  @keyframes scan {to {transform:rotate(360deg)}}
   .detail {display:grid;justify-items:center;align-content:center;gap:3px;border-left:1px solid rgb(var(--ink-rgb) / .1);font-size:12px}
   .detail {overflow:hidden;isolation:isolate;padding:0 12px}
   .art {position:relative;display:grid;place-items:center;height:52px;isolation:isolate}

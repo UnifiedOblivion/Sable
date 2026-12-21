@@ -319,6 +319,7 @@ impl App {
             if let Ok(hw) = task.join() {
                 if hw != self.hw {
                     self.hw = hw;
+                    self.ui.assets = true;
                     self.ui.dirty = true
                 }
                 self.queue_session_icons()
@@ -460,12 +461,17 @@ impl App {
                 return Some(url.clone());
             }
         }
-        // The page shows icons at up to 64 px on a 2x screen.
-        let small = self
-            .renderer
-            .snapshot(128., 128., 1., |c| c.image(img, 0., 0., 128., 128.))
-            .ok()?;
-        let url = data_url(&small)?;
+        // The page shows icons at up to 64 px on a 2x screen. Already-128×128
+        // icons skip the intermediate WIC/Direct2D copy cleanly.
+        let url = if img.width == 128 && img.height == 128 && img.pixels.len() == 128 * 128 * 4 {
+            data_url(img)?
+        } else {
+            let small = self
+                .renderer
+                .snapshot(128., 128., 1., |c| c.image(img, 0., 0., 128., 128.))
+                .ok()?;
+            data_url(&small)?
+        };
         self.icon_urls.insert(key.into(), (at, url.clone()));
         Some(url)
     }

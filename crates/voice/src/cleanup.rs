@@ -1,6 +1,7 @@
 //! Dictation styles, local formatting and word corrections shared by live and final text.
 
 use crate::context::{AppStyle, ScreenContext};
+mod speech;
 use platform_win::preferences::{CleanupStyle, Preferences};
 
 /// Human-readable label shown in the Active Notch live dictation chip and Settings.
@@ -27,7 +28,7 @@ pub fn needs_llm_cleanup(style: CleanupStyle) -> bool {
 /// that was meant goes with them.
 macro_rules! spoken {
     () => {
-        " The text is speech. Drop filler sounds and verbal tics. Where the speaker starts a sentence, stops and starts it again, keep only the finished version, also when the restart repeats the same opening words. Where they correct themselves, keep only the correction. Where the same point is made twice with the same information, keep it once; when the second telling adds a detail, merge the detail in. Keep every fact, name, number, date, condition, negation, question and degree of certainty, and add nothing that was not said."
+        " The text is speech. Drop filler sounds and verbal tics. A pause may appear as a false sentence break. Reconnect an unfinished thought to its continuation. On a restart, keep the finished wording and carry over any context, reason or constraint stated only before the pause. Replace only the part the speaker explicitly corrects. Merge repeated points once, retaining details from both tellings. Keep every fact, name, number, date, condition, negation, question and degree of certainty, and add nothing that was not said."
     };
 }
 
@@ -142,28 +143,34 @@ fn strip_edge_punct(tok: &str) -> &str {
 }
 
 fn is_filler(tok: &str) -> bool {
-    let core = strip_edge_punct(tok).to_ascii_lowercase();
-    !core.is_empty()
-        && !(core.len() <= 3
-            && strip_edge_punct(tok)
-                .chars()
-                .all(|c| c.is_ascii_uppercase()))
-        && (FILLERS.contains(&core.as_str())
-            || (core.len() > 2
-                && core.len() <= 10
-                && core.starts_with('u')
-                && (core[1..].chars().all(|c| c == 'h') || core[1..].chars().all(|c| c == 'm'))))
+    let core = strip_edge_punct(tok);
+    if core.is_empty() {
+        return false;
+    }
+    if core.len() <= 3 && core.bytes().all(|b| b.is_ascii_uppercase()) {
+        return false;
+    }
+    if FILLERS.iter().any(|f| core.eq_ignore_ascii_case(f)) {
+        return true;
+    }
+    let b = core.as_bytes();
+    b.len() > 2
+        && b.len() <= 10
+        && b[0].eq_ignore_ascii_case(&b'u')
+        && (b[1..].iter().all(|c| c.eq_ignore_ascii_case(&b'h'))
+            || b[1..].iter().all(|c| c.eq_ignore_ascii_case(&b'm')))
 }
 
 fn is_hedge(tok: &str) -> bool {
-    let core = strip_edge_punct(tok).to_ascii_lowercase();
-    !core.is_empty() && CONCISE_HEDGES.contains(&core.as_str())
+    let core = strip_edge_punct(tok);
+    !core.is_empty() && CONCISE_HEDGES.iter().any(|h| core.eq_ignore_ascii_case(h))
 }
 
 fn collapse_whitespace(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let trimmed = raw.trim();
+    let mut out = String::with_capacity(trimmed.len());
     let mut prev_space = false;
-    for ch in raw.trim().chars() {
+    for ch in trimmed.chars() {
         if ch == '\r' {
             continue;
         }
@@ -185,19 +192,21 @@ fn collapse_whitespace(raw: &str) -> String {
             prev_space = false;
         }
     }
-    out.trim().to_owned()
+    let end = out.trim_end().len();
+    out.truncate(end);
+    out
 }
 
 fn fix_punctuation_spacing(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let chars: Vec<char> = s.chars().collect();
-    for (i, &ch) in chars.iter().enumerate() {
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
         if matches!(ch, ',' | '.' | '?' | '!' | ';' | ':') && out.ends_with(' ') {
             out.pop();
         }
         if matches!(ch, ',' | ';' | ':' | '.' | '?' | '!')
             && out.ends_with(ch)
-            && !(ch == '.' && i + 1 < chars.len() && chars[i + 1] == '.')
+            && !(ch == '.' && chars.peek() == Some(&'.'))
         {
             continue;
         }
@@ -227,10 +236,25 @@ fn capitalize_sentences(s: &str) -> String {
     out
 }
 
+fn dup_word_key(core: &str) -> Option<&'static str> {
+    if !(1..=6).contains(&core.len()) || !core.is_ascii() {
+        return None;
+    }
+    const WORDS: &[&str] = &[
+        "i", "we", "you", "he", "she", "they", "it", "the", "a", "an", "my", "our", "and", "but",
+        "please", "can", "could", "would", "should", "to",
+    ];
+    WORDS
+        .iter()
+        .copied()
+        .find(|&w| core.eq_ignore_ascii_case(w))
+}
+
 fn tidy_words(input: &str, drop_hedges: bool, preserve_case: bool) -> String {
+    use std::borrow::Cow;
     let collapsed = collapse_whitespace(input);
-    let mut kept: Vec<String> = Vec::new();
-    let mut last_core = String::new();
+    let mut kept: Vec<Cow<'_, str>> = Vec::new();
+    let mut last_core: Option<&'static str> = None;
 
     for raw_tok in collapsed.split(' ') {
         if raw_tok.is_empty() {
@@ -243,61 +267,38 @@ fn tidy_words(input: &str, drop_hedges: bool, preserve_case: bool) -> String {
             && is_hedge(raw_tok)
             && (kept.is_empty()
                 || raw_tok.ends_with(',')
-                || matches!(last_core.as_str(), "should" | "could" | "would"))
+                || matches!(last_core, Some("should" | "could" | "would")))
         {
             continue;
         }
-        let mut tok = raw_tok.to_owned();
+        let mut tok: Cow<'_, str> = Cow::Borrowed(raw_tok);
         // Only repair marked fragments that restart the same word.
         while kept.last().is_some_and(|word| {
             word.strip_suffix('-').is_some_and(|frag| {
                 !frag.is_empty()
                     && frag.len() <= 3
-                    && frag.chars().all(|c| c.is_ascii_alphabetic())
+                    && frag.bytes().all(|b| b.is_ascii_alphabetic())
                     && tok
-                        .to_ascii_lowercase()
-                        .starts_with(&frag.to_ascii_lowercase())
+                        .get(..frag.len())
+                        .is_some_and(|head| head.eq_ignore_ascii_case(frag))
             })
         }) {
             kept.pop();
-            last_core.clear();
+            last_core = None;
         }
         // Standalone lowercase "i" -> "I" (except in Code style).
         if !preserve_case {
             if tok == "i" {
-                tok = "I".into();
+                tok = Cow::Borrowed("I");
             } else if let Some(rest) = tok.strip_prefix("i'") {
-                tok = format!("I'{rest}");
+                tok = Cow::Owned(format!("I'{rest}"));
             }
         }
         // Collapse immediate consecutive duplicate words ("we we" -> "we").
-        let core = strip_edge_punct(&tok).to_ascii_lowercase();
-        if !core.is_empty()
+        let core = dup_word_key(strip_edge_punct(&tok));
+        if core.is_some()
             && core == last_core
-            && matches!(
-                core.as_str(),
-                "i" | "we"
-                    | "you"
-                    | "he"
-                    | "she"
-                    | "they"
-                    | "it"
-                    | "the"
-                    | "a"
-                    | "an"
-                    | "my"
-                    | "our"
-                    | "and"
-                    | "but"
-                    | "please"
-                    | "can"
-                    | "could"
-                    | "would"
-                    | "should"
-                    | "to"
-            )
             && !tok.ends_with(['.', ',', '!', '?', ';', ':'])
-            && core.chars().all(|c| c.is_ascii_alphabetic())
             && kept
                 .last()
                 .is_some_and(|prev| !prev.ends_with(['.', '!', '?', ',', ';', ':']))
@@ -310,18 +311,28 @@ fn tidy_words(input: &str, drop_hedges: bool, preserve_case: bool) -> String {
 
     if drop_hedges
         && kept.len() >= 4
-        && kept[kept.len() - 3..kept.len() - 1] == ["kind", "of"]
+        && kept[kept.len() - 3] == "kind"
+        && kept[kept.len() - 2] == "of"
         && strip_edge_punct(kept.last().unwrap()).eq_ignore_ascii_case("now")
     {
         kept.drain(kept.len() - 3..kept.len() - 1);
     }
-    let joined = fix_punctuation_spacing(&kept.join(" "));
+    let mut joined_raw = String::with_capacity(collapsed.len());
+    for (idx, word) in kept.iter().enumerate() {
+        if idx > 0 {
+            joined_raw.push(' ');
+        }
+        joined_raw.push_str(word);
+    }
+    let joined = fix_punctuation_spacing(&joined_raw);
     let cleaned = if drop_hedges {
-        remove_phrase_hedges(&joined)
+        let hedged = remove_phrase_hedges(&joined);
+        fix_punctuation_spacing(&collapse_whitespace(&hedged))
+    } else if joined.contains("..") {
+        fix_punctuation_spacing(&joined)
     } else {
         joined
     };
-    let cleaned = fix_punctuation_spacing(&collapse_whitespace(&cleaned));
     if preserve_case {
         cleaned
     } else {
@@ -428,7 +439,43 @@ pub fn keeps_what_was_said(input: &str, output: &str) -> bool {
             .map(|t| strip_edge_punct(t).to_ascii_lowercase())
             .collect::<Vec<_>>()
     };
-    preserves_intent(input, output) && keeps_content(&words(input), &words(output))
+    let target = words(output);
+    // Even a short name or acronym may carry the point of a sentence. The
+    // content ratio alone overlooks "Pat", "QA" and one name in a long take.
+    let mut initial = true;
+    for token in input.split_whitespace() {
+        let word = strip_edge_punct(token);
+        let lower = word.to_ascii_lowercase();
+        let named = word.starts_with(char::is_uppercase)
+            && (!initial || lower.len() <= 3 || word.chars().skip(1).any(char::is_uppercase))
+            && word.len() >= 2
+            && !PLAIN.contains(&lower.as_str())
+            && !matches!(
+                lower.as_str(),
+                "so" | "and"
+                    | "but"
+                    | "the"
+                    | "an"
+                    | "it"
+                    | "we"
+                    | "you"
+                    | "she"
+                    | "he"
+                    | "i'm"
+                    | "i’m"
+                    | "i'll"
+                    | "i’ll"
+                    | "i've"
+                    | "i’ve"
+                    | "i'd"
+                    | "i’d"
+            );
+        if named && !target.contains(&lower) {
+            return false;
+        }
+        initial = token.ends_with(['.', '!', '?']);
+    }
+    preserves_intent(input, output) && keeps_content(&words(input), &target)
 }
 
 /// Words that carry no content of their own: a cleanup may drop or change
@@ -523,9 +570,6 @@ fn keeps_content(src: &[String], dst: &[String]) -> bool {
             .collect::<std::collections::BTreeSet<_>>()
     };
     let (was, now) = (content(src), content(dst));
-    if was.len() < 6 {
-        return true;
-    }
     let kept = was.iter().filter(|w| now.contains(*w)).count();
     kept * 10 >= was.len() * 9
 }
@@ -669,6 +713,10 @@ fn format_email_layout(s: &str) -> String {
 /// Apply deterministic local cleanup for `style`.
 /// Runs without network access and preserves clean input.
 pub fn apply_local(raw: &str, style: CleanupStyle) -> String {
+    style_words(&repaired(raw, style, false), style)
+}
+
+fn style_words(raw: &str, style: CleanupStyle) -> String {
     match style {
         CleanupStyle::Raw => raw.trim().to_owned(),
         CleanupStyle::Clean => tidy_words(raw, false, false),
@@ -706,11 +754,26 @@ pub fn apply_local(raw: &str, style: CleanupStyle) -> String {
     }
 }
 
+fn push_normalized(out: &mut String, word: &str) {
+    if word.is_ascii() {
+        for &b in word.as_bytes() {
+            if b.is_ascii_alphanumeric() {
+                out.push(b.to_ascii_lowercase() as char);
+            }
+        }
+    } else {
+        for ch in word.chars().filter(|c| c.is_alphanumeric()) {
+            for low in ch.to_lowercase() {
+                out.push(low);
+            }
+        }
+    }
+}
+
 fn normalized(word: &str) -> String {
-    word.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let mut out = String::with_capacity(word.len());
+    push_normalized(&mut out, word);
+    out
 }
 
 // A single substitution or adjacent transposition in a long identifier is safe
@@ -762,11 +825,11 @@ struct Term<'a> {
     alias: Option<String>,
 }
 
-fn screen_match<'a>(tail: &str, terms: &[Term<'a>]) -> Option<(usize, &'a str)> {
+fn screen_match<'a>(tail: &str, terms: &[Term<'a>], key: &mut String) -> Option<(usize, &'a str)> {
     if terms.is_empty() {
         return None;
     }
-    let mut key = String::new();
+    key.clear();
     let mut found = None;
     let mut end = 0;
     for token in tail.split_inclusive(char::is_whitespace).take(5) {
@@ -780,14 +843,14 @@ fn screen_match<'a>(tail: &str, terms: &[Term<'a>]) -> Option<(usize, &'a str)> 
         if base.is_empty() || base.contains(['@', '=', '#']) || base.len() > 96 {
             break;
         }
-        key.push_str(&normalized(base));
+        push_normalized(key, base);
         let exact = terms
             .iter()
-            .find(|t| t.key == key || t.alias.as_ref() == Some(&key));
+            .find(|t| t.key == *key || t.alias.as_deref() == Some(key.as_str()));
         let candidate = exact.or_else(|| {
             let mut near = terms
                 .iter()
-                .filter(|t| close(&t.key, &key) && t.text.chars().skip(1).any(char::is_uppercase));
+                .filter(|t| close(&t.key, key) && t.text.chars().skip(1).any(char::is_uppercase));
             let first = near.next()?;
             near.next().is_none().then_some(first)
         });
@@ -810,47 +873,31 @@ fn screen_match<'a>(tail: &str, terms: &[Term<'a>]) -> Option<(usize, &'a str)> 
     found
 }
 
-/// Join a recognizer's false stop after a dangling function word. Preserve
-/// explicit line breaks, questions, abbreviations and technical identifiers.
+/// Join only interrupted thoughts, without crossing an explicit line break.
 pub fn join_pauses(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut join = false;
-    for token in raw.split_inclusive(char::is_whitespace) {
-        let word = token.trim_end();
-        let suffix = &token[word.len()..];
-        if join
-            && word.starts_with(|c: char| c.is_ascii_uppercase())
-            && !word.chars().skip(1).any(char::is_uppercase)
-            && word != "I"
-        {
-            out.push((word.as_bytes()[0] as char).to_ascii_lowercase());
-            out.push_str(&word[1..]);
-        } else {
-            out.push_str(word);
-        }
-        join = !suffix.is_empty()
-            && !suffix.contains(['\r', '\n'])
-            && matches!(
-                word,
-                "the."
-                    | "and."
-                    | "or."
-                    | "with."
-                    | "to."
-                    | "of."
-                    | "for."
-                    | "from."
-                    | "because."
-                    | "into."
-                    | "a."
-            );
-        if join {
-            out.pop();
-        }
-        out.push_str(suffix);
-    }
-    out
+    speech::repair(raw, true)
 }
+
+pub(crate) fn prepare(raw: &str, style: CleanupStyle, prefs: &Preferences) -> String {
+    repaired(raw, style, prefs.smooth_pauses)
+}
+
+pub(crate) fn finish_resumed(text: &mut String, screen: &ScreenContext) {
+    if screen.style == AppStyle::Neutral
+        && (screen.before_caret.trim().is_empty()
+            || screen.before_caret.trim_end().ends_with(['.', '!', '?'])
+            || screen.before_caret.ends_with('\n'))
+    {
+        speech::finish(text);
+    }
+}
+fn repaired(raw: &str, style: CleanupStyle, smooth: bool) -> String {
+    if matches!(style, CleanupStyle::Raw | CleanupStyle::Code) {
+        return raw.into();
+    }
+    speech::repair(raw, smooth)
+}
+
 #[test]
 fn repairs_incomplete_phrases() {
     assert_eq!(
@@ -864,35 +911,30 @@ fn repairs_incomplete_phrases() {
     assert_eq!(join_pauses("Let it go.\nDone."), "Let it go.\nDone.");
 }
 fn punctuation(raw: &str) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(raw.len());
     let mut words = raw.split_whitespace().peekable();
     while let Some(w) = words.next() {
-        let next = words
-            .peek()
-            .copied()
-            .map(strip_edge_punct)
-            .unwrap_or_default();
-        let symbol = match strip_edge_punct(w).to_ascii_lowercase().as_str() {
-            "comma" => ",",
-            "period" => ".",
-            "question" if next.eq_ignore_ascii_case("mark") => {
-                words.next();
-                "?"
-            }
-            "new" if next.eq_ignore_ascii_case("line") => {
-                words.next();
-                "\n"
-            }
-            "like"
-                if w.ends_with(',')
-                    || out.is_empty()
-                    || out.ends_with(',')
-                    || out.ends_with(" um")
-                    || out.ends_with(" uh") =>
-            {
-                continue
-            }
-            _ => "",
+        let core = strip_edge_punct(w);
+        let symbol = if core.eq_ignore_ascii_case("comma") {
+            ","
+        } else if core.eq_ignore_ascii_case("period") {
+            "."
+        } else if core.eq_ignore_ascii_case("question")
+            && words
+                .peek()
+                .is_some_and(|n| strip_edge_punct(n).eq_ignore_ascii_case("mark"))
+        {
+            words.next();
+            "?"
+        } else if core.eq_ignore_ascii_case("new")
+            && words
+                .peek()
+                .is_some_and(|n| strip_edge_punct(n).eq_ignore_ascii_case("line"))
+        {
+            words.next();
+            "\n"
+        } else {
+            ""
         };
         if symbol.is_empty() {
             if !out.is_empty() && !out.ends_with('\n') {
@@ -911,7 +953,10 @@ pub fn format(raw: &str, style: CleanupStyle, screen: &ScreenContext) -> String 
     if style == CleanupStyle::Raw {
         return apply_local(raw, style);
     }
-    correct_terms(&layout(raw, style, screen), &screen.terms)
+    correct_terms(
+        &layout(&repaired(raw, style, false), style, screen),
+        &screen.terms,
+    )
 }
 
 pub fn dictation(
@@ -923,11 +968,44 @@ pub fn dictation(
     if style == CleanupStyle::Raw {
         return apply_local(raw, style);
     }
-    rewrite_dictation(&layout(raw, style, screen), screen, prefs)
+    let input = prepare(raw, style, prefs);
+    rewrite_dictation(&layout(&input, style, screen), screen, prefs)
 }
 
 pub fn rewrite_dictation(raw: &str, screen: &ScreenContext, prefs: &Preferences) -> String {
     rewrite(raw, &screen.terms, Some(prefs))
+}
+
+fn layout_line(
+    line: &str,
+    i: usize,
+    continued: bool,
+    style: CleanupStyle,
+    screen: &ScreenContext,
+) -> String {
+    if style == CleanupStyle::Clean && (screen.style == AppStyle::Technical || i == 0 && continued)
+    {
+        let raw = tidy_words(line, false, true);
+        raw.split_inclusive(' ')
+            .scan(i != 0 || !continued, |cap, tok| {
+                let technical = tok.contains(['_', '/', '\\', ':'])
+                    || tok.trim_end().trim_end_matches('.').contains('.')
+                    || tok.chars().skip(1).any(char::is_uppercase);
+                let word = if *cap && !technical {
+                    capitalize_sentences(tok)
+                } else {
+                    tok.into()
+                };
+                *cap = tok.trim_end().ends_with(['.', '?', '!']);
+                Some(word)
+            })
+            .collect()
+    } else if style == CleanupStyle::Clean && screen.style == AppStyle::Chat {
+        let chat = tidy_words(line, false, false);
+        capitalize_sentences(chat.trim_start_matches("You know, "))
+    } else {
+        style_words(line, style)
+    }
 }
 
 fn layout(raw: &str, style: CleanupStyle, screen: &ScreenContext) -> String {
@@ -942,36 +1020,26 @@ fn layout(raw: &str, style: CleanupStyle, screen: &ScreenContext) -> String {
     } else {
         style
     };
-    let spoken = punctuation(&raw.replace('\n', " new line "));
-    let mut lines = Vec::new();
-    for (i, line) in spoken.lines().enumerate() {
-        let line = if style == CleanupStyle::Clean
-            && (screen.style == AppStyle::Technical || i == 0 && continued)
-        {
-            let raw = tidy_words(line, false, true);
-            raw.split_inclusive(' ')
-                .scan(i != 0 || !continued, |cap, tok| {
-                    let technical = tok.contains(['_', '/', '\\', ':'])
-                        || tok.trim_end().trim_end_matches('.').contains('.')
-                        || tok.chars().skip(1).any(char::is_uppercase);
-                    let word = if *cap && !technical {
-                        capitalize_sentences(tok)
-                    } else {
-                        tok.into()
-                    };
-                    *cap = tok.trim_end().ends_with(['.', '?', '!']);
-                    Some(word)
-                })
-                .collect()
-        } else if style == CleanupStyle::Clean && screen.style == AppStyle::Chat {
-            let chat = tidy_words(line, false, false);
-            capitalize_sentences(chat.trim_start_matches("You know, "))
+    let spoken = if raw.contains('\n') {
+        punctuation(&raw.replace('\n', " new line "))
+    } else {
+        punctuation(raw)
+    };
+    if !spoken.contains('\n') {
+        return if spoken.is_empty() {
+            String::new()
         } else {
-            apply_local(line, style)
+            layout_line(&spoken, 0, continued, style, screen)
         };
-        lines.push(line);
     }
-    lines.join("\n")
+    let mut out = String::with_capacity(spoken.len());
+    for (i, line) in spoken.lines().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(&layout_line(line, i, continued, style, screen));
+    }
+    out
 }
 
 /// Apply the longest complete phrase once. Replacements are literal and
@@ -981,10 +1049,72 @@ pub fn personalize(input: &str, prefs: &Preferences) -> String {
 }
 
 struct CompiledRules {
-    snippets: Vec<platform_win::preferences::Phrase>,
-    dictionary: Vec<platform_win::preferences::Phrase>,
-    built_in: Vec<platform_win::preferences::Phrase>,
-    by_first: std::collections::HashMap<char, Vec<(String, String)>>,
+    /// Length-prefixed exact bytes of `snippets`, `dictionary`, and `built_in_words`
+    /// stored contiguously for fast cache validation without pointer chasing.
+    signature: Vec<u8>,
+    ascii: Box<[Vec<(String, String)>; 128]>,
+    non_ascii: std::collections::HashMap<char, Vec<(String, String)>>,
+    has_rules: bool,
+}
+
+impl CompiledRules {
+    fn encode_phrases(out: &mut Vec<u8>, list: &[platform_win::preferences::Phrase]) {
+        out.extend_from_slice(&(list.len() as u32).to_le_bytes());
+        for p in list {
+            out.extend_from_slice(&(p.spoken.len() as u32).to_le_bytes());
+            out.extend_from_slice(p.spoken.as_bytes());
+            out.extend_from_slice(&(p.written.len() as u32).to_le_bytes());
+            out.extend_from_slice(p.written.as_bytes());
+        }
+    }
+
+    fn matches(&self, prefs: &Preferences) -> bool {
+        let mut cursor = self.signature.as_slice();
+        let mut check = |list: &[platform_win::preferences::Phrase]| -> bool {
+            let Some((len_bytes, rest)) = cursor.split_at_checked(4) else {
+                return false;
+            };
+            if u32::from_le_bytes(len_bytes.try_into().unwrap()) as usize != list.len() {
+                return false;
+            }
+            cursor = rest;
+            for p in list {
+                let s = p.spoken.as_bytes();
+                let w = p.written.as_bytes();
+                let need = 4 + s.len() + 4 + w.len();
+                if cursor.len() < need {
+                    return false;
+                }
+                if u32::from_le_bytes(cursor[..4].try_into().unwrap()) as usize != s.len()
+                    || &cursor[4..4 + s.len()] != s
+                {
+                    return false;
+                }
+                let off = 4 + s.len();
+                if u32::from_le_bytes(cursor[off..off + 4].try_into().unwrap()) as usize != w.len()
+                    || &cursor[off + 4..need] != w
+                {
+                    return false;
+                }
+                cursor = &cursor[need..];
+            }
+            true
+        };
+        check(&prefs.snippets)
+            && check(&prefs.dictionary)
+            && check(&prefs.built_in_words)
+            && cursor.is_empty()
+    }
+
+    #[inline]
+    fn bucket(&self, lead: char) -> Option<&[(String, String)]> {
+        if lead.is_ascii() {
+            let v = &self.ascii[lead as usize];
+            (!v.is_empty()).then_some(v.as_slice())
+        } else {
+            self.non_ascii.get(&lead).map(Vec::as_slice)
+        }
+    }
 }
 
 static RULES_CACHE: std::sync::Mutex<Option<std::sync::Arc<CompiledRules>>> =
@@ -993,10 +1123,7 @@ static RULES_CACHE: std::sync::Mutex<Option<std::sync::Arc<CompiledRules>>> =
 fn compiled_rules(prefs: &Preferences) -> std::sync::Arc<CompiledRules> {
     if let Ok(guard) = RULES_CACHE.lock() {
         if let Some(cached) = guard.as_ref() {
-            if cached.snippets == prefs.snippets
-                && cached.dictionary == prefs.dictionary
-                && cached.built_in == prefs.built_in_words
-            {
+            if cached.matches(prefs) {
                 return std::sync::Arc::clone(cached);
             }
         }
@@ -1010,17 +1137,28 @@ fn compiled_rules(prefs: &Preferences) -> std::sync::Arc<CompiledRules> {
         .filter(|(s, _)| !s.is_empty())
         .collect();
     rules.sort_by_key(|(s, _)| std::cmp::Reverse(s.len()));
-    let mut by_first = std::collections::HashMap::<char, Vec<(String, String)>>::new();
+    let mut ascii: Box<[Vec<(String, String)>; 128]> =
+        Box::new(std::array::from_fn(|_| Vec::new()));
+    let mut non_ascii = std::collections::HashMap::<char, Vec<(String, String)>>::new();
+    let has_rules = !rules.is_empty();
     for (key, value) in rules {
         if let Some(first) = key.chars().next() {
-            by_first.entry(first).or_default().push((key, value));
+            if first.is_ascii() {
+                ascii[first as usize].push((key, value));
+            } else {
+                non_ascii.entry(first).or_default().push((key, value));
+            }
         }
     }
+    let mut signature = Vec::new();
+    CompiledRules::encode_phrases(&mut signature, &prefs.snippets);
+    CompiledRules::encode_phrases(&mut signature, &prefs.dictionary);
+    CompiledRules::encode_phrases(&mut signature, &prefs.built_in_words);
     let compiled = std::sync::Arc::new(CompiledRules {
-        snippets: prefs.snippets.clone(),
-        dictionary: prefs.dictionary.clone(),
-        built_in: prefs.built_in_words.clone(),
-        by_first,
+        signature,
+        ascii,
+        non_ascii,
+        has_rules,
     });
     if let Ok(mut guard) = RULES_CACHE.lock() {
         *guard = Some(std::sync::Arc::clone(&compiled));
@@ -1031,20 +1169,36 @@ fn compiled_rules(prefs: &Preferences) -> std::sync::Arc<CompiledRules> {
 // Explicit entries take precedence over inferred spellings. Write each
 // replacement straight to output so it can never trigger a second expansion.
 fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String {
+    let mut term_ascii_mask = 0u128;
+    let mut term_non_ascii = false;
     let terms: Vec<_> = terms
         .iter()
-        .map(|t| Term {
-            text: t,
-            key: normalized(t),
-            alias: numeric_alias(t),
+        .map(|t| {
+            let key = normalized(t);
+            let alias = numeric_alias(t);
+            for s in std::iter::once(key.as_str()).chain(alias.as_deref()) {
+                if let Some(c) = s.chars().next() {
+                    if c.is_ascii() {
+                        term_ascii_mask |= 1u128 << (c as u32);
+                    } else {
+                        term_non_ascii = true;
+                    }
+                }
+            }
+            Term {
+                text: t,
+                key,
+                alias,
+            }
         })
         .collect();
     let rules = prefs.map(compiled_rules);
-    let has_rules = rules.as_ref().is_some_and(|r| !r.by_first.is_empty());
+    let has_rules = rules.as_ref().is_some_and(|r| r.has_rules);
     if !has_rules && terms.is_empty() {
         return input.into();
     }
     let mut output = String::with_capacity(input.len());
+    let mut screen_key = String::new();
     let mut tail = input;
     let mut boundary = true;
     let word = |c: char| c.is_alphanumeric() || c == '_';
@@ -1057,10 +1211,18 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String
             };
             if let Some((phrase, replacement)) = rules
                 .as_ref()
-                .and_then(|r| r.by_first.get(&lead))
+                .and_then(|r| r.bucket(lead))
                 .into_iter()
                 .flatten()
                 .find(|(s, _)| {
+                    if tail.len() < s.len() {
+                        return false;
+                    }
+                    let sb = s.as_bytes();
+                    let tb = tail.as_bytes();
+                    if sb.len() >= 2 && sb[1].is_ascii() && tb[1].to_ascii_lowercase() != sb[1] {
+                        return false;
+                    }
                     tail.get(..s.len()).is_some_and(|v| {
                         v.eq_ignore_ascii_case(s)
                             || (!v.is_ascii() && v.to_lowercase() == s.as_str())
@@ -1085,8 +1247,15 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String
                 boundary = false;
                 continue;
             }
-            if word(first) {
-                if let Some((n, replacement)) = screen_match(tail, &terms) {
+            if word(first)
+                && !terms.is_empty()
+                && (if lead.is_ascii() {
+                    (term_ascii_mask & (1u128 << (lead as u32))) != 0 || first == '_'
+                } else {
+                    term_non_ascii
+                })
+            {
+                if let Some((n, replacement)) = screen_match(tail, &terms, &mut screen_key) {
                     output.push_str(replacement);
                     tail = &tail[n..];
                     boundary = false;
@@ -1255,6 +1424,94 @@ mod tests {
     }
 
     #[test]
+    fn resumed_dictation_repairs_speech_without_losing_context() {
+        let clean = |s| {
+            dictation(
+                s,
+                CleanupStyle::Clean,
+                &ScreenContext::default(),
+                &Preferences::default(),
+            )
+        };
+        for (spoken, expected) in [
+            ("Um, I was going to. I was going to send the draft to. Maya on Friday.", "I was going to send the draft to Maya on Friday."),
+            ("We should, you know, we should keep the 12 files until Friday.", "We should keep the 12 files until Friday."),
+            ("Please send the please send the final report to Alex.", "Please send the final report to Alex."),
+            ("Please review the draft. Please review the draft before noon.", "Please review the draft before noon."),
+            ("I think we should. Um. Move the review because. The build isn't ready.", "I think we should move the review because the build isn't ready."),
+            ("Can you, uh, can you check with. Alex and. I can call Pat?", "Can you check with Alex and I can call Pat?"),
+            ("For the beta, I need to… I need to add retries, but only for the API.", "For the beta, I need to add retries, but only for the API."),
+            ("We need to — we need to keep the original. We need to keep the copy.", "We need to keep the original. We need to keep the copy."),
+            ("I want to. Actually, I would like to send it to Sam.", "I would like to send it to Sam."),
+            ("We cannot ship yet. We cannot ship yet.", "We cannot ship yet."),
+            ("I, um, I just wanted to. Check the price.", "I just wanted to check the price."),
+            ("For the beta, I was going to… actually, I would like to delay the review until Monday.", "For the beta, I would like to delay the review until Monday."),
+            ("On Friday we need to send the send the signed draft to Maya.", "On Friday we need to send the signed draft to Maya."),
+            ("It is, you know, a test. We should keep it.", "It is a test. We should keep it."),
+            ("I need to, um, send this to Alex.", "I need to send this to Alex."),
+            ("Call Pat at 3, no, 4 on Friday.", "Call Pat at 4 on Friday."),
+            ("Can we. Can we make it work?", "Can we make it work?"),
+            ("I was trying to. Figure out if we can. Use the second draft.", "I was trying to figure out if we can use the second draft."),
+            ("For this build, we want to — we would like to add captions.", "For this build, we would like to add captions."),
+        ] {
+            assert_eq!(clean(spoken),expected,"{spoken}");
+        }
+    }
+
+    #[test]
+    fn repairs_respect_intentional_repetition_boundaries_and_modes() {
+        let mut p = Preferences::default();
+        let screen = ScreenContext::default();
+        for spoken in [
+            "I think that that ER had had very very few cases.",
+            "Do you know, for certain, who approved it?",
+            "Like the last one, keep this quiet.",
+            "Do not ship the build. Do not ship the installer.",
+            "We need 3 chairs and 3 tables. We might need 4 tomorrow.",
+            "Send it to Mia, not Maya. Is that clear?",
+            "Who should I talk to? Alex or Sam?",
+            "I can. We should leave.",
+            "I had to. They insisted.",
+            "Send it to.\nAlex will review it.",
+            "Bring 12 12-inch rulers.",
+            "Please wait! Please wait!",
+            "I have 3 kids, no pets.",
+            "Can you do that? Can you do that again?",
+            "For Maya, I was going to call. Actually, I would like to visit.",
+            "I know what you mean. I mean it.",
+            "We need the old copy and the new copy.",
+            "I think so. We should leave.",
+            "We need 3. We need 3 more.",
+            "I told her to. She agreed.",
+        ] {
+            assert_eq!(
+                dictation(spoken, CleanupStyle::Clean, &screen, &p),
+                spoken,
+                "{spoken}"
+            );
+        }
+        p.smooth_pauses = false;
+        assert_eq!(
+            dictation("Work with. The API.", CleanupStyle::Clean, &screen, &p),
+            "Work with. The API."
+        );
+        p.smooth_pauses = true;
+        assert_eq!(
+            dictation("um we need to. We need to", CleanupStyle::Raw, &screen, &p),
+            "um we need to. We need to"
+        );
+        assert_eq!(
+            dictation(
+                "foo foo bar bar src/lib.rs",
+                CleanupStyle::Code,
+                &screen,
+                &p
+            ),
+            "foo foo bar bar src/lib.rs"
+        );
+    }
+
+    #[test]
     fn meaningful_repetition_and_negation_survive() {
         assert_eq!(
             apply_local(
@@ -1331,6 +1588,14 @@ mod tests {
 
     #[test]
     fn a_polish_keeps_what_was_said_and_drops_what_was_not_meant() {
+        assert!(!keeps_what_was_said(
+            "Please send the signed draft to Pat on Friday.",
+            "Please send the draft to Pat on Friday."
+        ));
+        assert!(!keeps_what_was_said(
+            "Pat will check the signed draft before we ship.",
+            "Joe will check the signed draft before we ship."
+        ));
         // A false start that repeats the opening, a filler and a point made twice.
         let said = "So I think we should, I think we should probably move the review to Friday because, um, the build is not ready. The build is not ready yet, so Friday works better for the review.";
         let clean = "I think we should probably move the review to Friday because the build is not ready yet, so Friday works better.";

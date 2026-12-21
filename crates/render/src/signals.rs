@@ -489,27 +489,36 @@ impl Canvas<'_> {
         let pitch = self.snap(3.).max(2. * self.px);
         let dot = (self.snap(1.5)).clamp(self.px, pitch - self.px);
         let (cols, rows) = ((w / pitch) as usize, ((h / pitch) as usize).clamp(1, 6));
+        if cols == 0 {
+            return;
+        }
         let left = self.snap(x + (w - cols as f32 * pitch) * 0.5);
         let foot = self.snap(y + h);
-        for j in 0..rows {
-            // Full at the foot, gone above the top row.
-            let rise = 1. - j as f32 / rows as f32;
-            for i in 0..cols {
-                let across = (i as f32 + 0.5) / cols as f32 * 2. - 1.;
-                let light = rise * (1. - across * across).max(0.).powf(0.7);
+        let resolved = self.tone(color);
+        for i in 0..cols {
+            let across = (i as f32 + 0.5) / cols as f32 * 2. - 1.;
+            let falloff = (1. - across * across).max(0.).powf(0.7);
+            // Below 0.14 on row 0 (rise = 1.0) no row in this column can pass.
+            if falloff < 0.14 {
+                continue;
+            }
+            let px_x = left + i as f32 * pitch;
+            let bayer_col = i & 3;
+            for j in 0..rows {
+                // Full at the foot, gone above the top row.
+                let rise = 1. - j as f32 / rows as f32;
+                let light = rise * falloff;
                 // Below this the matrix would leave lone points at the ends.
-                if light < 0.14 || light * 16. <= BAYER[(j % 4) * 4 + i % 4] as f32 + 0.5 {
+                if light < 0.14 || light * 16. <= BAYER[((j & 3) << 2) | bayer_col] as f32 + 0.5 {
                     continue;
                 }
-                self.fill(
-                    left + i as f32 * pitch,
-                    foot - (j + 1) as f32 * pitch,
-                    dot,
-                    dot,
-                    0.,
-                    color,
-                    (strength * (0.3 + 0.7 * light)).min(1.),
-                )
+                let py = foot - (j + 1) as f32 * pitch;
+                let alpha = (strength * (0.3 + 0.7 * light)).min(1.);
+                unsafe {
+                    self.brush.SetColor(&super::color(resolved, alpha));
+                    self.rt
+                        .FillRectangle(&super::rect(px_x, py, dot, dot), &self.brush);
+                }
             }
         }
     }

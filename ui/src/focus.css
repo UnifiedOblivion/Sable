@@ -1,7 +1,7 @@
 /* Interface style is independent of the selected accent and the material presets. */
-.style-actions {display:flex;align-items:center;flex-wrap:wrap;gap:9px}
-.style-picker .style-actions .add {min-height:30px}
-.style-picker .style-actions [aria-expanded=true] {background-color:var(--bg-pressed)}
+.window .style-picker>.row, #focus-options {background:var(--panel);border:1px solid var(--border);border-radius:var(--r-card);margin-top:9px;overflow:hidden}
+.window .style-picker>.row {padding-block:9px}
+.window .style-picker .add[aria-expanded=true] {background-color:var(--bg-pressed)}
 #focus-options {border-top:1px solid var(--border)}
 #s-focus_tone button::before {content:"";width:11px;height:11px;flex:none;border-radius:50%;background:#a3a3a3;
   box-shadow:inset 0 0 0 1px rgb(0 0 0 / .12),0 0 0 .5px var(--border-strong)}
@@ -17,6 +17,8 @@
 /* Focus keeps neutral surfaces near black. Each tone has independent light
    and dark steps so the sidebar can recede and menus remain distinct. */
 .window.focus {
+  --pane:var(--panel); --control-face:linear-gradient(transparent,transparent);
+  --switch-light:var(--control-face); --knob:#fff; --knob-edge:0 1px 3px #0003,0 0 0 .5px #0002;
   --n-canvas:#101010; --n-rail:#0a0a0a; --n-panel:#181818; --n-raised:#242424; --n-pressed:#303030;
   --bg-well:#101010; --segment:#343434; --track:rgb(0 0 0 / .28);
   --bg-dialog:var(--panel); --bg-surface:var(--panel); --bg-menu:var(--bg-raised); --bg-overlay:var(--bg-canvas);
@@ -117,7 +119,7 @@
 .window.focus.contrast :is(.card[aria-pressed=true],.corners button[aria-checked=true]) {box-shadow:0 0 0 1px var(--selection)}
 .window.focus.contrast .themes [aria-pressed=true] .vista {outline-width:2px}
 .window.focus .card .model.swatch {border-radius:var(--c-sm)}
-.window.focus .style-actions button.add {border-radius:var(--c-md)}
+.window.focus .style-picker button.add {border-radius:var(--c-md)}
 
 /* Match Canvas::selection in the Search and Notch previews. The ink
    follows the material even when the Settings window is the other tone. */

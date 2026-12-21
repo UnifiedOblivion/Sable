@@ -33,38 +33,62 @@ export const PRESETS: { name: string; pick: Accent }[] = [
   { name: 'Pearl', pick: { hue: 287, chroma: 0.006, lightness: 0.86 } },
 ]
 
-function linear(l: number, c: number, h: number): [number, number, number] {
-  const a = c * Math.cos((h * Math.PI) / 180)
-  const b = c * Math.sin((h * Math.PI) / 180)
-  const l_ = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3
-  const m_ = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3
-  const s_ = (l - 0.0894841775 * a - 1.291485548 * b) ** 3
-  return [
-    4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_,
-    -1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_,
-    -0.0041960863 * l_ - 0.7034186147 * m_ + 1.707614701 * s_,
-  ]
-}
-const displayable = (v: number[]) => v.every((c) => c >= -0.0005 && c <= 1.0005)
 function encode(c: number) {
   c = Math.min(1, Math.max(0, c))
   return Math.round((c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055) * 255)
 }
-/** Richest chroma a screen can show at this lightness and hue, up to the cap. */
-export function cmax(l: number, h: number) {
+function cmaxCosSin(l: number, cosH: number, sinH: number) {
   let lo = 0, hi = 0.34
   for (let i = 0; i < 14; i++) {
     const mid = (lo + hi) / 2
-    if (displayable(linear(l, mid, h))) lo = mid
+    const a = mid * cosH, b = mid * sinH
+    const l_ = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3
+    const m_ = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3
+    const s_ = (l - 0.0894841775 * a - 1.291485548 * b) ** 3
+    const r = 4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_
+    const g = -1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_
+    const bl = -0.0041960863 * l_ - 0.7034186147 * m_ + 1.707614701 * s_
+    if (r >= -0.0005 && r <= 1.0005 && g >= -0.0005 && g <= 1.0005 && bl >= -0.0005 && bl <= 1.0005) lo = mid
     else hi = mid
   }
   return Math.min(lo, C_CAP)
 }
+function rgbCosSin(l: number, c: number, cosH: number, sinH: number) {
+  let r = 0, g = 0, bl = 0
+  for (let i = 0; ; i++) {
+    const a = c * cosH, b = c * sinH
+    const l_ = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3
+    const m_ = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3
+    const s_ = (l - 0.0894841775 * a - 1.291485548 * b) ** 3
+    r = 4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_
+    g = -1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_
+    bl = -0.0041960863 * l_ - 0.7034186147 * m_ + 1.707614701 * s_
+    if (i === 40 || (r >= -0.0005 && r <= 1.0005 && g >= -0.0005 && g <= 1.0005 && bl >= -0.0005 && bl <= 1.0005)) break
+    c *= 0.94
+  }
+  return (encode(r) << 16) | (encode(g) << 8) | encode(bl)
+}
+/** Richest chroma a screen can show at this lightness and hue, up to the cap. */
+export function cmax(l: number, h: number) {
+  const rad = (h * Math.PI) / 180
+  return cmaxCosSin(l, Math.cos(rad), Math.sin(rad))
+}
 /** OKLCH to 0xRRGGBB, giving up chroma until the colour is displayable. */
 export function rgb(l: number, c: number, h: number) {
-  for (let i = 0; i < 40 && !displayable(linear(l, c, h)); i++) c *= 0.94
-  const [r, g, b] = linear(l, c, h).map(encode)
-  return (r << 16) | (g << 8) | b
+  const rad = (h * Math.PI) / 180
+  return rgbCosSin(l, c, Math.cos(rad), Math.sin(rad))
+}
+/** Paint the accent tone pad for one hue directly into an RGBA ImageData buffer. */
+export function fillTonePad(data: Uint8ClampedArray, w: number, h: number, hue: number) {
+  const rad = (hue * Math.PI) / 180
+  const cosH = Math.cos(rad), sinH = Math.sin(rad)
+  for (let y = 0; y < h; y++) {
+    const l = L_MAX - (L_MAX - L_MIN) * y / (h - 1), top = cmaxCosSin(l, cosH, sinH)
+    for (let x = 0; x < w; x++) {
+      const n = rgbCosSin(l, top * x / (w - 1), cosH, sinH), i = (y * w + x) * 4
+      data[i] = n >> 16; data[i + 1] = (n >> 8) & 255; data[i + 2] = n & 255; data[i + 3] = 255
+    }
+  }
 }
 /** WCAG relative luminance of 0xRRGGBB. */
 export function luminance(n: number) {

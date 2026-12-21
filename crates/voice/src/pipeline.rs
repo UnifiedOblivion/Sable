@@ -846,24 +846,31 @@ fn clean_dictation(
     instructions: &str,
     ai: bool,
 ) -> String {
-    let local = || {
-        cleanup::dictation(
-            text,
-            config.cleanup_style,
-            &config.screen,
-            &config.preferences,
-        )
+    let prepared = cleanup::prepare(text, config.cleanup_style, &config.preferences);
+    let laid = || {
+        let mut result = cleanup::laid_out(&prepared, config.cleanup_style, &config.screen);
+        if config.cleanup_style == CleanupStyle::Clean
+            && config.preferences.smooth_pauses
+            && text != prepared
+            && (text.contains(['…', '—', '–'])
+                || text.matches('.').count() > prepared.matches('.').count()
+                || text.split_whitespace().count() >= prepared.split_whitespace().count() + 2)
+        {
+            cleanup::finish_resumed(&mut result, &config.screen);
+        }
+        result
     };
+    let local = || cleanup::rewrite_dictation(&laid(), &config.screen, &config.preferences);
     if config.cleanup_style == CleanupStyle::Raw {
         cleanup::apply_local(text, CleanupStyle::Raw)
-    } else if ai && polishes(config) && instructions.is_empty() && !config.local_ai {
+    } else if ai && config.cleanup_style == CleanupStyle::Clean && instructions.is_empty() {
         // The Default style: the local rules lay the take out, the model
         // takes out what was never meant to be written, and the result is
         // used only if everything that was said is still in it.
         if too_short(text, config, instructions) {
             return local();
         }
-        let laid = cleanup::laid_out(text, config.cleanup_style, &config.screen);
+        let laid = laid();
         transport
             .cleanup(&CleanupRequest {
                 instructions,
@@ -892,14 +899,14 @@ fn clean_dictation(
                 instructions,
                 screen: &config.screen,
                 model,
-                raw: text,
+                raw: &prepared,
                 style: config.cleanup_style,
             })
             .ok()
             .filter(|s| {
                 !s.trim().is_empty()
-                    && !numbers_changed(text, s)
-                    && cleanup::preserves_intent(text, s)
+                    && !numbers_changed(&prepared, s)
+                    && cleanup::preserves_intent(&prepared, s)
             })
             .map(|t| cleanup::rewrite_dictation(&t, &config.screen, &config.preferences))
             .unwrap_or_else(local)
@@ -963,13 +970,8 @@ fn retranscribe_with(
     if heard.is_empty() {
         return Err("Nothing was heard in this recording.".into());
     }
-    let joined = if config.preferences.smooth_pauses && config.cleanup_style != CleanupStyle::Raw {
-        cleanup::join_pauses(&heard)
-    } else {
-        heard.clone()
-    };
     let (model, instructions, ai) = cleanup_plan(config);
-    let cleaned = clean_dictation(&joined, config, transport, model, instructions, ai);
+    let cleaned = clean_dictation(&heard, config, transport, model, instructions, ai);
     Ok((heard, cleaned))
 }
 
@@ -1066,14 +1068,6 @@ fn run_pipeline(
     } else {
         String::new()
     };
-    let text = if mode == Mode::Dictate
-        && config.preferences.smooth_pauses
-        && config.cleanup_style != CleanupStyle::Raw
-    {
-        cleanup::join_pauses(&text)
-    } else {
-        text
-    };
     let style_chip = cleanup::style_label(config.cleanup_style).to_owned();
     match mode {
         Mode::Dictate | Mode::Edit | Mode::EditClipboard(_) => {
@@ -1090,7 +1084,16 @@ fn run_pipeline(
                             "Live dictation"
                         }
                         .into(),
-                        text: text.clone(),
+                        text: if mode.editing() {
+                            text.clone()
+                        } else {
+                            cleanup::dictation(
+                                &text,
+                                config.cleanup_style,
+                                &config.screen,
+                                &config.preferences,
+                            )
+                        },
                         interim: String::new(),
                         style: style_chip.clone(),
                         streaming: true,
@@ -1878,6 +1881,31 @@ mod tests {
         // the switch off or in Local mode without a language model.
         assert_eq!(run("sounds good thanks", "x", &|_| {}).1, 0);
         assert_eq!(
+            run("Please send. Please send the draft.", "x", &|_| {}),
+            ("Please send the draft.".into(), 0)
+        );
+        let restart = "Um, send the draft. Send the draft to Maya by Friday only if Pat approves.";
+        let expected = "Send the draft to Maya by Friday only if Pat approves.";
+        for reply in [
+            "Send the draft to Maya.",
+            "Send the draft to Maya by Friday only if Tom approves.",
+            "",
+        ] {
+            assert_eq!(run(restart, reply, &|_| {}), (expected.into(), 1));
+        }
+        assert_eq!(
+            run(restart, "", &|c| c.preferences.voice_polish = false),
+            (expected.into(), 0)
+        );
+        assert_eq!(
+            run(
+                restart,
+                "Send the draft to Maya by Friday only if Tom approves.",
+                &|c| c.local_ai = true
+            ),
+            (expected.into(), 1)
+        );
+        assert_eq!(
             run(said, clean, &|c| c.preferences.voice_polish = false).1,
             0
         );
@@ -1986,6 +2014,25 @@ mod tests {
         let (heard, cleaned) =
             retranscribe_with(&take, &config, &Says(Ok(" hello again ")), &stop).unwrap();
         assert!(heard == "hello again" && !cleaned.is_empty());
+        let mut offline = config.clone();
+        offline.preferences.voice_polish = false;
+        offline.local_ai = false;
+        for (spoken, expected) in [
+            (
+                "Could we. Could we review the new draft with Pat on Friday",
+                "Could we review the new draft with Pat on Friday?",
+            ),
+            (
+                "I wanted to. Check with Sam about the budget",
+                "I wanted to check with Sam about the budget.",
+            ),
+            ("I want to. I want to check with", "I want to check with"),
+        ] {
+            let (original, result) =
+                retranscribe_with(&take, &offline, &Says(Ok(spoken)), &stop).unwrap();
+            assert_eq!(original, spoken);
+            assert_eq!(result, expected);
+        }
         assert!(retranscribe_with(&take, &config, &Says(Ok(" ")), &stop)
             .unwrap_err()
             .contains("Nothing was heard"));

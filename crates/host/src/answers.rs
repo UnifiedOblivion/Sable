@@ -32,7 +32,7 @@ fn read(path: &Path, limit: u64) -> Option<String> {
     (s.len() <= limit as usize).then_some(s)
 }
 
-fn native(a: &Artifact) -> bool {
+pub(super) fn native(a: &Artifact) -> bool {
     a.kind == Kind::Note && a.source_key.is_none()
 }
 

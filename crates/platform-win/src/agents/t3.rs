@@ -335,7 +335,7 @@ fn nest(
         if !rec.own_thread.is_empty()
             && rows
                 .iter()
-                .any(|(r, _)| r.id == format!("t3:{}", rec.own_thread))
+                .any(|(r, _)| r.id.strip_prefix("t3:") == Some(rec.own_thread.as_str()))
         {
             continue;
         }
@@ -366,8 +366,10 @@ fn nest(
                 at += 1;
                 continue;
             }
-            let parent_id = format!("t3:{parent}");
-            let Some(owner_idx) = rows.iter().position(|(r, _)| r.id == parent_id) else {
+            let Some(owner_idx) = rows
+                .iter()
+                .position(|(r, _)| r.id.strip_prefix("t3:") == Some(parent.as_str()))
+            else {
                 at += 1;
                 continue;
             };
@@ -377,12 +379,15 @@ fn nest(
             }
             // Wait until this row's own children are settled beneath it if it
             // has delegated children still sitting in `rows`.
-            let my_id = row.id.clone();
-            if rows.iter().any(|(r, p)| {
-                !p.is_empty() && r.state != Status::Waiting && format!("t3:{p}") == my_id
-            }) {
-                at += 1;
-                continue;
+            let my_thread = row.id.strip_prefix("t3:").map(str::to_owned);
+            if let Some(my_thread) = my_thread {
+                if rows
+                    .iter()
+                    .any(|(r, p)| !p.is_empty() && r.state != Status::Waiting && *p == my_thread)
+                {
+                    at += 1;
+                    continue;
+                }
             }
             let (row, _) = rows.remove(at);
             let owner_idx = if owner_idx > at {

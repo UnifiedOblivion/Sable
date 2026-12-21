@@ -9,6 +9,7 @@ mod dictations;
 mod drop_target;
 mod edges;
 mod editor_host;
+mod embedded;
 mod events;
 mod export_agents;
 mod export_avatar;
@@ -239,6 +240,16 @@ pub enum Role {
     Side,
 }
 
+/// Per-layout choices shared by existing and newly connected displays.
+/// Resolve the date, shortcuts and installed voice engine only once.
+struct DesktopStyle {
+    hues: [u32; 4],
+    short_date: String,
+    engine_label: &'static str,
+    controls: Vec<(usize, String, String)>,
+    drawer: Vec<(usize, String, String)>,
+}
+
 struct App {
     agents: agents::Monitor,
     media: media::Monitor,
@@ -398,7 +409,14 @@ struct App {
 }
 impl App {
     fn new(live: bool) -> Result<Self> {
-        let mut app = Self {
+        let mut app = Self::create(live)?;
+        app.layout()?;
+        Ok(app)
+    }
+    // Keep the desktop hidden until the shell knows which displays, style
+    // and accessibility settings to use. Proofs start with the sample layout.
+    fn create(live: bool) -> Result<Self> {
+        Ok(Self {
             agents: Default::default(),
             media: Default::default(),
             area: Default::default(),
@@ -508,9 +526,14 @@ impl App {
             weather: Default::default(),
             updates: Default::default(),
             windows_taskbar: Default::default(),
-        };
-        app.layout()?;
-        Ok(app)
+        })
+    }
+    fn first_layout(&mut self, state: Option<&[u8]>) -> Result<()> {
+        self.bar.writable = true;
+        if let Some(bytes) = state {
+            self.bar.prefs = Preferences::restore(bytes);
+        }
+        self.layout()
     }
 
     // ---- The surfaces, by display ----
@@ -668,7 +691,7 @@ impl App {
         delay
     }
 
-    fn apply_preferences(&mut self) {
+    fn apply_preferences(&mut self) -> DesktopStyle {
         // Resolve accessibility choices on startup and WM_SETTINGCHANGE.
         // Keep saved materials and explicit reductions intact.
         self.clock = if self.bar.writable {
@@ -749,7 +772,14 @@ impl App {
             cache.clear_overlay();
         }
         self.style_side();
-        self.side.dirty = true
+        self.side.dirty = true;
+        DesktopStyle {
+            hues,
+            short_date,
+            engine_label,
+            controls,
+            drawer,
+        }
     }
     fn style_island(island: &mut Island, prefs: &Preferences, hue: u32) {
         Self::style_island_with_label(island, prefs, hue, voice::local::label(prefs))
@@ -915,9 +945,8 @@ impl App {
     /// on its own display: nothing follows the pointer.
     fn layout(&mut self) -> Result<()> {
         self.dismiss_popup();
-        self.apply_preferences();
-
-        self.sync_screens()?;
+        let style = self.apply_preferences();
+        self.sync_screens(&style)?;
         self.layouts += 1;
         for s in 0..self.screens.len() {
             if self.screens[s].dock.is_some() && self.screens[s].dock_visible() {
@@ -937,13 +966,31 @@ impl App {
         self.place_search(self.search_monitor());
         if !self.visible && !self.closing {
             self.bar.reveal = Spring::new(if self.reduce { 1. } else { 0. });
+            // Keep the correctly sized buffer ready for the first transparent
+            // frame. Opening without a fade draws the current results in open().
+            self.renderer.frame(
+                &mut self.search.cache,
+                self.search.bounds,
+                self.search.scale,
+                |_| {},
+            )?;
+            self.sync_glass(SEARCH);
+            return Ok(());
         }
         self.rest(SEARCH)
     }
     /// Match the displays Windows reports to the ones seen before, make
     /// the windows a new display needs, and hide what an unplugged one had.
-    fn sync_screens(&mut self) -> Result<()> {
-        let mut found = self.displays.clone().unwrap_or_else(screens::displays);
+    fn sync_screens(&mut self, style: &DesktopStyle) -> Result<()> {
+        let targets = if self.displays.is_none() || self.bar.writable {
+            screens::targets()
+        } else {
+            vec![]
+        };
+        let mut found = self
+            .displays
+            .clone()
+            .unwrap_or_else(|| screens::displays_for(&targets));
         if found.is_empty() {
             // No display configuration to read. Lay out on whatever
             // Windows calls the display in use.
@@ -961,9 +1008,9 @@ impl App {
             s.connected = false
         }
         let rates = if self.bar.writable {
-            screens::targets()
+            targets.as_slice()
         } else {
-            vec![]
+            &[]
         };
         for d in found {
             // A display already matched in this pass is not matched again.
@@ -1028,7 +1075,7 @@ impl App {
             self.screens[*s].notch_wanted = notches[n]
         }
         for s in 0..self.screens.len() {
-            self.arrange(s)?
+            self.arrange(s, style)?
         }
         // The handlers speak of a display that has the surface: the one
         // they spoke of before while it still shows one, else the main one.
@@ -1048,29 +1095,21 @@ impl App {
         Ok(())
     }
     /// Make, place, show or hide what one display carries.
-    fn arrange(&mut self, s: usize) -> Result<()> {
+    fn arrange(&mut self, s: usize, style: &DesktopStyle) -> Result<()> {
         let prefs = self.bar.prefs.clone();
-        let hue = self
-            .screens
-            .iter()
-            .find_map(|x| x.notch.as_ref().map(|n| n.1.hue));
         if self.screens[s].dock_wanted && self.screens[s].dock.is_none() {
             // A display's first Dock starts in the saved style, settled,
             // with the pins every other Dock shows.
             let mut dock = Dock::default();
             dock.prefs = prefs.clone();
-            dock.short_date = if self.bar.writable {
-                native::short_date()
-            } else {
-                "Mon 14".into()
-            };
+            dock.accent = style.hues[DOCK];
+            dock.short_date.clone_from(&style.short_date);
             dock.weather = self
                 .weather
                 .reading
                 .as_ref()
                 .map(|r| (r.sky, format_temp(r.c, prefs.temperature_unit)));
             if let Some(other) = self.screens.iter().find_map(|x| x.dock.as_ref()) {
-                dock.accent = other.1.accent;
                 dock.set_apps(other.1.apps.clone())
             }
             dock.agents = self.agents.rows.clone();
@@ -1084,14 +1123,18 @@ impl App {
         }
         if self.screens[s].notch_wanted && self.screens[s].notch.is_none() {
             let mut island = Island::default();
-            let hue = hue.unwrap_or(island.hue);
-            Self::style_island(&mut island, &prefs, hue);
+            Self::style_island_with_label(
+                &mut island,
+                &prefs,
+                style.hues[NOTCH],
+                style.engine_label,
+            );
             island.agents.rows = self.agents.rows.clone();
             island.agents.now = platform_win::agents::seconds();
             island.readout = self.rest_readout();
             island.set_player(self.media.player.clone());
-            island.controls = self.bar.controls();
-            island.drawer = self.bar.placed(|c| c.drawer);
+            island.controls.clone_from(&style.controls);
+            island.drawer.clone_from(&style.drawer);
             island.hub = self.hub_tiles();
             island.shelf = self.bar.shelf.items();
             island.update(1., true);
@@ -1483,7 +1526,7 @@ impl App {
             self.bar.reveal = Spring::new(if animate { 0. } else { 1. });
         }
         self.closing = false;
-        // The first fully transparent frame can reuse the last submitted DIB.
+        // The first fully transparent frame can reuse the prepared DIB.
         // Never show stale content when reopening partway through a fade.
         if let Some(cache) = self.search.cache.as_ref().filter(|_| {
             self.bar.reveal.x == 0.
@@ -1983,7 +2026,11 @@ fn run() -> AnyResult<()> {
             }
         }
     }
-    let mut app = App::new(flag.as_deref() != Some(std::ffi::OsStr::new("--phase0-proof")))?;
+    let mut app = if flag.is_none() {
+        App::create(true)?
+    } else {
+        App::new(flag.as_deref() != Some(std::ffi::OsStr::new("--phase0-proof")))?
+    };
     app.hotkeys = keys;
     app.sync_hotkeys();
     match flag {
@@ -2000,41 +2047,21 @@ fn run() -> AnyResult<()> {
             proof::run(&mut app, std::path::Path::new(&dir))
         }
         None => {
-            app.bar.writable = true;
             app.items.live = true;
             // Only the interactive shell may change a Windows setting. A
             // proof never reaches this line.
             hardware::arm();
-            if let Some(bytes) = storage::read_state() {
-                let saved_prefs = Preferences::restore(&bytes);
-                let custom_hotkeys = saved_prefs.hotkeys != app.bar.prefs.hotkeys;
-                app.bar.prefs = saved_prefs;
-                // Start in the saved style. Easing into it is for changes
-                // the user makes while watching.
-                for screen in &mut app.screens {
-                    if let Some((_, dock)) = &mut screen.dock {
-                        dock.prefs = app.bar.prefs.clone()
-                    }
-                }
-                app.apply_preferences();
-                for screen in &mut app.screens {
-                    if let Some((_, island)) = &mut screen.notch {
-                        island.update(1., true);
-                    }
-                    if let Some((_, dock)) = &mut screen.dock {
-                        dock.update(1., true);
-                    }
-                }
-                app.layout()?;
-                if custom_hotkeys {
-                    app.rebind_hotkeys();
-                } else {
-                    app.sync_chord_hook();
-                }
+            // Start the same background work while the main thread loads
+            // the saved layout. Results arrive via the window message queue.
+            app.watch(None);
+            app.scan();
+            app.read_settings();
+            app.first_layout(storage::read_state().as_deref())?;
+            if app.bar.prefs.hotkeys != HotkeyPrefs::default() {
+                app.rebind_hotkeys();
             } else {
                 app.sync_chord_hook();
             }
-            app.apply_preferences();
             app.bar.files = Some(live::FileWorker::new(app.bar.prefs.clone()));
             // The Shelf's store lives beside the settings, never elsewhere.
             if let Some(dir) = storage::data_dir() {
@@ -2043,9 +2070,6 @@ fn run() -> AnyResult<()> {
                 app.open_dictations(&dir.join("dictations"))
             }
             app.take_drops();
-            app.watch(None);
-            app.scan();
-            app.read_settings();
             if let Err(err) = platform_win::agents::hooks::upgrade_opencode() {
                 app.agents.notice = Some((false, format!("OpenCode plugin upgrade failed. {err}")));
             }

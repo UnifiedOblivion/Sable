@@ -66,16 +66,15 @@
     appearance: none;
     display: block;
     width: 100%;
-    height: 20px;
+    height: 24px;
     margin: 0;
     background: none;
     cursor: pointer;
   }
   input::-webkit-slider-runnable-track {
-    height: 4px;
+    height: 5px;
     border-radius: var(--r-soft-sm);
-    background: linear-gradient(to right, var(--selection,var(--primary-bg)) var(--p), rgb(var(--text-rgb) / 0.15) var(--p));
-    /* A fine channel: the same hairline and shade as the switch's track. */
+    background: var(--switch-light),linear-gradient(to right, var(--selection,var(--primary-bg)) var(--p), rgb(var(--text-rgb) / 0.15) var(--p));
     box-shadow: inset 0 0 0 0.5px rgb(var(--text-rgb) / 0.1), inset 0 0.5px 1px rgb(0 0 0 / 0.24);
   }
   /* The thumb is the switch's thumb: the same corner, the same light. */
@@ -83,17 +82,18 @@
     -webkit-appearance: none;
     width: 20px;
     height: 16px;
-    margin-top: -6px;
+    margin-top: -5.5px;
     border-radius: var(--c-knob, 4.5px);
-    background: linear-gradient(#fff, #ececf0);
-    box-shadow: inset 0 0.5px 0 #fff, inset 0 -0.5px 0 #0000001f, 0 0 0 0.5px #00000052, 0 1px 3px #0005;
-    transition: transform var(--dur-std) var(--ease-snap);
+    background: var(--knob);
+    box-shadow: var(--knob-edge);
+    transition: transform var(--dur-std) var(--ease-snap),box-shadow var(--dur-fast);
   }
   input:hover::-webkit-slider-thumb {
     transform: scale(1.12);
   }
   input:active::-webkit-slider-thumb {
-    transform: scale(1.2);
+    transform: scale(1.13,.97);
+    box-shadow:var(--knob-edge),0 0 0 5px var(--live-wash);
   }
   input:focus-visible {
     outline: none;

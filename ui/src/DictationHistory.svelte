@@ -7,7 +7,7 @@
   import Icon from './Icon.svelte'
   import Switch from './Switch.svelte'
   import Segmented from './Segmented.svelte'
-  let {prefs,found,onchange}:{prefs:Prefs;found:string;onchange:(v:Partial<Prefs>)=>void}=$props()
+  let {prefs,found,still,onchange}:{prefs:Prefs;found:string;still:boolean;onchange:(v:Partial<Prefs>)=>void}=$props()
 
   type Show='All'|'Failed'|'Recorded'
   type Older=keyof TakeCounts
@@ -29,7 +29,7 @@
     purging=!purging
     what=counts?.All.recordings?'Audio':'All'
     clearTimeout(settle)
-    if(purging)settle=setTimeout(()=>sheet?.scrollIntoView({block:'nearest',behavior:prefs.reduced_motion?'auto':'smooth'}),prefs.reduced_motion?0:280)
+    if(purging)settle=setTimeout(()=>sheet?.scrollIntoView({block:'nearest',behavior:still?'auto':'smooth'}),still?0:280)
   }
 
   const ask=()=>send('dictations',{query:query.trim(),show,limit})
@@ -205,7 +205,9 @@
   <div class="inbox">
     <div class="tools">
       <label><Icon name="search" size={15}/><input type="search" maxlength="128" aria-label="Search dictations" placeholder="Search dictations" bind:this={field} bind:value={query} oninput={search}/></label>
-      <button class="tool" class:bad={show==='Failed'} aria-pressed={show==='Failed'} aria-label="Failed only" title={show==='Failed'?'Show every dictation':'Show failed dictations'} onclick={()=>filter('Failed')}><Icon name="alert" size={17}/>{#if failed&&show!=='Failed'}<i aria-hidden="true"></i>{/if}</button>
+      <button class="tool" class:bad={show==='Failed'} aria-pressed={show==='Failed'} aria-label={'Failed only, '+failed} title={show==='Failed'?'Show every dictation':failed+' failed dictations'} onclick={()=>filter('Failed')}>
+        <Icon name="alert" size={17}/>{#if failed&&show!=='Failed'}<span class="failures" aria-hidden="true">{failed>99?'99+':failed}</span>{/if}
+      </button>
       <button class="tool" class:on={show==='Recorded'} aria-pressed={show==='Recorded'} aria-label="With a recording only" title={show==='Recorded'?'Show every dictation':'Show dictations that have a recording'} onclick={()=>filter('Recorded')}><Icon name="wave" size={17}/></button>
     </div>
     <div class="results">
@@ -361,8 +363,8 @@
   .tool.on{color:var(--text);background:var(--rail-row-selected)}
   .tool.bad{color:var(--danger);background:color-mix(in srgb,var(--danger) 13%,transparent)}
   .tool.remove:hover:not(:disabled),.danger{color:var(--danger)}
-  /* A dot on the filter says there are failed takes to look at. */
-  .tool i{position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;background:var(--danger);box-shadow:0 0 0 2px var(--bg-well)}
+  .failures{position:absolute;top:-3px;right:-2px;padding:0 3px;min-width:13px;border-radius:4px;
+    font:700 10px/14px var(--face-mono);color:var(--danger);background:var(--bg-well);box-shadow:inset 0 0 0 1px var(--border-control)}
   .results,.paper{min-height:0;overflow:auto;overscroll-behavior:contain}
   .results{padding:0 7px 8px}
   div.none,.date,.count{padding:13px 10px 6px}

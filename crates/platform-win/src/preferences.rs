@@ -372,6 +372,7 @@ impl HubItem {
 // or only while an agent or a timer is at work.
 choices!(SideEdge: Left, Right);
 choices!(SideShow: Always, Active);
+choices!(SideView: Live, Ask, Notes, Tools);
 choices!(ExitSmoothness: Gentle,Balanced,Crisp,UltraGentle,Custom);
 choices!(VoiceVisual: Aurora,Halftone,StudioBars);
 choices!(SearchScopePreset: Quick,Standard,Deep);
@@ -450,6 +451,7 @@ impl SignalResponse {
 choices!(FocusTone: Neutral, Slate, Sand);
 choices!(FocusEdges: Balanced, Soft, Crisp);
 choices!(FocusIcons: Outline, Accent, Color);
+choices!(WidgetIcons: Theme, Color, Accent, Outline);
 choices!(CornerStyle: Rounded, Subtle, Capsule);
 impl CornerStyle {
     /// Corner radius of a control `h` tall: a tab, a button, a chip, a
@@ -590,6 +592,8 @@ pub enum NotchScale {
     Large,
     Wide,
     Expansive,
+    ExtraLarge,
+    Max,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DefaultNotchTab {
@@ -738,6 +742,8 @@ impl NotchScale {
             Self::Small => 0.82,
             Self::Large => 1.24,
             Self::Wide => 1.36,
+            Self::ExtraLarge => 1.60,
+            Self::Max => 1.90,
         }
     }
 }
@@ -1372,6 +1378,7 @@ pub struct Preferences {
     pub focus_tone: FocusTone,
     pub focus_edges: FocusEdges,
     pub focus_icons: FocusIcons,
+    pub widget_icons: WidgetIcons,
     pub focus_desktop: bool,
     pub settings_icons: bool,
     /// Use the chosen accent for filled Settings icons. Previously saved outline mode takes priority.
@@ -1625,6 +1632,12 @@ pub struct Preferences {
     pub side_notch_scale: NotchScale,
     pub side_notch_edge: SideEdge,
     pub side_notch_show: SideShow,
+    pub side_notch_view: SideView,
+    pub side_notch_width: u16,
+    pub side_notch_rows: u8,
+    pub side_notch_hover: bool,
+    pub side_notch_agents: bool,
+    pub side_notch_excerpts: bool,
     /// Where along the edge the tab sits: 0 at the top, 1 at the bottom.
     pub side_notch_place: f32,
     /// Running timers have a light and a row of their own.
@@ -1701,8 +1714,9 @@ impl Default for Preferences {
             focus_tone: FocusTone::Neutral,
             focus_edges: FocusEdges::Balanced,
             focus_icons: FocusIcons::Outline,
+            widget_icons: WidgetIcons::Theme,
             focus_desktop: true,
-            settings_icons: true,
+            settings_icons: false,
             tint_settings_icons: false,
             inset_sidebar: false,
             settings_size: SETTINGS_SIZE,
@@ -1897,6 +1911,12 @@ impl Default for Preferences {
             side_notch_scale: NotchScale::default(),
             side_notch_edge: SideEdge::Left,
             side_notch_show: SideShow::Always,
+            side_notch_view: SideView::Live,
+            side_notch_width: 280,
+            side_notch_rows: 6,
+            side_notch_hover: true,
+            side_notch_agents: true,
+            side_notch_excerpts: true,
             side_notch_place: 0.5,
             side_notch_timers: true,
             voice_stt_model: DEFAULT_STT_MODEL.into(),
@@ -2108,7 +2128,21 @@ impl Preferences {
         let has_depth = state.get("max_depth").is_some();
         let has_favourites = state.get("hub_items").is_some();
         let has_parts = state.get("notch_sky").is_some() || state.get("notch_temp").is_some();
-        let mut p: Self = serde_json::from_value(state).unwrap_or_default();
+        let p: Self = serde_json::from_value(state).unwrap_or_default();
+        p.normalize_with(has_parts, has_depth, has_favourites)
+    }
+
+    /// Normalize and clamp all fields in-place, matching `Preferences::restore`
+    /// on a fully-populated struct without a JSON round-trip.
+    pub fn normalize(mut self) -> Self {
+        if self.built_in_words.len() == 22 && self.built_in_words == old_words() {
+            self.built_in_words = built_in_words();
+        }
+        self.normalize_with(true, true, true)
+    }
+
+    fn normalize_with(mut self, has_parts: bool, has_depth: bool, has_favourites: bool) -> Self {
+        let p = &mut self;
         // A file from before the two weather switches holds one choice.
         // An older build that kept the switches changes only that choice,
         // and then the two disagree: its change is the newer one.
@@ -2203,6 +2237,12 @@ impl Preferences {
         p.notch_elasticity = p.notch_elasticity.min(100);
         // One motion level at a time. Reduced and Windows come first.
         p.balanced_motion &= !p.reduced_motion && !p.follow_windows_motion;
+        // The two largest scales are for the Side Notch only.
+        if matches!(p.notch_scale, NotchScale::ExtraLarge | NotchScale::Max) {
+            p.notch_scale = NotchScale::Wide;
+        }
+        p.side_notch_rows = p.side_notch_rows.clamp(2, 6);
+        p.side_notch_width = p.side_notch_width.clamp(236, 396);
         p.side_notch_place = if p.side_notch_place.is_finite() {
             p.side_notch_place.clamp(0., 1.)
         } else {
@@ -2347,7 +2387,7 @@ impl Preferences {
             }
         }
         p.hotkeys = p.hotkeys.sanitized();
-        p
+        self
     }
     pub fn merge(&self, bytes: &[u8]) -> Vec<u8> {
         let mut state: serde_json::Value =
@@ -2405,6 +2445,15 @@ impl Preferences {
     }
     pub fn desktop_focus(&self) -> bool {
         self.interface_style == InterfaceStyle::Focus && self.focus_desktop
+    }
+    /// Desktop tool artwork is independent of app icons and Settings navigation.
+    pub fn widget_finish(&self) -> FocusIcons {
+        match self.widget_icons {
+            WidgetIcons::Theme if self.desktop_focus() => self.focus_icons,
+            WidgetIcons::Theme | WidgetIcons::Color => FocusIcons::Color,
+            WidgetIcons::Accent => FocusIcons::Accent,
+            WidgetIcons::Outline => FocusIcons::Outline,
+        }
     }
     pub fn dither(&self) -> f32 {
         if self.interface_style == InterfaceStyle::Dither && !self.increase_contrast {
@@ -2477,6 +2526,30 @@ impl Preferences {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sidebar_defaults_to_outline_and_keeps_saved_finishes() {
+        for p in [
+            Preferences::default(),
+            Preferences::restore(b"{}"),
+            Preferences::restore(br#"{"interface_style":"Sable"}"#),
+        ] {
+            assert!(!p.settings_icons);
+            assert_eq!(p.focus_icons, FocusIcons::Outline);
+            assert_eq!(p.widget_icons, WidgetIcons::Theme);
+        }
+        for tint in [false, true] {
+            let saved = Preferences {
+                settings_icons: true,
+                tint_settings_icons: tint,
+                focus_icons: FocusIcons::Accent,
+                ..Default::default()
+            };
+            let loaded = Preferences::restore(&saved.merge(b"{}"));
+            assert!(loaded.settings_icons);
+            assert_eq!(loaded.tint_settings_icons, tint);
+            assert_eq!(loaded.focus_icons, FocusIcons::Accent);
+        }
+    }
     #[test]
     fn file_depth_defaults_only_apply_when_missing() {
         let fresh = Preferences::restore(b"{}");
@@ -2912,6 +2985,15 @@ mod tests {
 
     #[test]
     fn side_notch_starts_on_the_left_and_keeps_its_place_on_the_edge() {
+        let restored=Preferences::restore(br#"{"side_notch_rows":0,"side_notch_width":900,"side_notch_scale":"Max","notch_scale":"Max"}"#);
+        assert_eq!(
+            (restored.side_notch_rows, restored.side_notch_width),
+            (2, 396)
+        );
+        assert_eq!(restored.side_notch_scale, NotchScale::Max);
+        assert_eq!(restored.notch_scale, NotchScale::Wide);
+        assert!(restored.side_notch_hover && restored.side_notch_agents);
+        assert_eq!(restored.side_notch_view, SideView::Live);
         let p = Preferences::default();
         assert!(p.side_notch && p.side_notch_timers);
         assert_eq!(

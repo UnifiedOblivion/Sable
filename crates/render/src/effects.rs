@@ -135,26 +135,49 @@ impl Canvas<'_> {
             } else {
                 0
             };
-        if let std::collections::hash_map::Entry::Vacant(slot) = res.gradients.entry(k) {
-            let stops: Vec<_> = values
-                .iter()
-                .map(|&(position, n, a)| D2D1_GRADIENT_STOP {
-                    position,
-                    color: color(self.tone(n), a),
-                })
-                .collect();
-            let stops = unsafe {
-                self.rt
-                    .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+        match res.gradients.entry(k) {
+            std::collections::hash_map::Entry::Occupied(mut slot) => f(slot.get_mut()),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let stops = if values.len() <= 8 {
+                    let mut buf = [D2D1_GRADIENT_STOP::default(); 8];
+                    for (dst, &(position, n, a)) in buf.iter_mut().zip(values) {
+                        *dst = D2D1_GRADIENT_STOP {
+                            position,
+                            color: color(self.tone(n), a),
+                        };
+                    }
+                    unsafe {
+                        self.rt.CreateGradientStopCollection(
+                            &buf[..values.len()],
+                            D2D1_GAMMA_2_2,
+                            D2D1_EXTEND_MODE_CLAMP,
+                        )
+                    }
+                    .ok()?
+                } else {
+                    let stops: Vec<_> = values
+                        .iter()
+                        .map(|&(position, n, a)| D2D1_GRADIENT_STOP {
+                            position,
+                            color: color(self.tone(n), a),
+                        })
+                        .collect();
+                    unsafe {
+                        self.rt.CreateGradientStopCollection(
+                            &stops,
+                            D2D1_GAMMA_2_2,
+                            D2D1_EXTEND_MODE_CLAMP,
+                        )
+                    }
+                    .ok()?
+                };
+                f(slot.insert(Gradient {
+                    stops,
+                    linear: None,
+                    radial: None,
+                }))
             }
-            .ok()?;
-            slot.insert(Gradient {
-                stops,
-                linear: None,
-                radial: None,
-            });
         }
-        f(res.gradients.get_mut(&k)?)
     }
     pub(crate) fn linear_brush(
         &self,
@@ -745,7 +768,27 @@ impl Canvas<'_> {
             true,
             &[(0., hue, 0.22), (0.65, hue, 0.14), (1., hue, 0.10)],
         );
-        self.ring(x, y, w, h, r, hue, 0.22, self.px)
+        // A narrow reflection rolls across the same plate in Search,
+        // menus and both Notches. Keep the centre clear for labels.
+        if !skin.contrast && skin.glass_lens > 0. {
+            self.radial(
+                x,
+                y,
+                w,
+                h,
+                r,
+                (x + w * 0.28, y),
+                (w * 0.46, h * 0.45),
+                &[(0., WHITE, 0.15), (1., WHITE, 0.)],
+                skin.glass_lens,
+            );
+        }
+        let (edge, alpha) = if skin.contrast {
+            (WHITE, 0.48)
+        } else {
+            (hue, 0.29)
+        };
+        self.ring(x, y, w, h, r, edge, alpha, self.px)
     }
     /// The raised key-switch plate under a chosen row.
     pub fn plate(&self, x: f32, y: f32, w: f32, h: f32, r: f32) {
@@ -810,7 +853,32 @@ impl Canvas<'_> {
         self.fill(x + r, y, s - 2. * r, self.px, 0., 0xffffff, 0.26);
         self.fill(x + r, y + s - self.px, s - 2. * r, self.px, 0., 0, 0.5)
     }
-    pub fn running(&self, x: f32, y: f32, length: f32, vertical: bool, t: f32) {
+    pub fn window_tabs(&self, x: f32, y: f32, twin: f32, hot: f32, p: Palette) {
+        let edge = if p.contrast { 1.55 } else { 1.18 };
+        let left = x - 4. - 1.5 * twin;
+        let top = y - 2.5 + twin;
+        let alpha = if p.contrast {
+            1.
+        } else {
+            0.85 + 0.15 * hot.clamp(0., 1.)
+        };
+        if twin > 0. {
+            self.stroke(
+                left + 3.,
+                top - 2.,
+                &[
+                    Path::Line(left + 10., top - 2.),
+                    Path::Line(left + 10., top + 2.),
+                ],
+                WHITE,
+                twin * alpha,
+                edge,
+            );
+        }
+        self.ring(left, top, 7.6, 4.8, 1.25, WHITE, alpha, edge);
+        self.fill(left + 0.4, top, 6.8, 1.1, 0.5, WHITE, alpha);
+    }
+    pub fn running(&self, x: f32, y: f32, length: f32, vertical: bool, t: f32, p: Palette) {
         let t = t.clamp(0., 1.);
         let thickness = 2.5 + 0.7 * t;
         let (w, h) = if vertical {
@@ -818,7 +886,9 @@ impl Canvas<'_> {
         } else {
             (length + 4. * t, thickness)
         };
-        self.glow(x, y, w * 0.72 + 3., h * 0.72 + 3., PEARL, 0.32 + 0.18 * t);
+        if !p.contrast && !p.focus {
+            self.glow(x, y, w * 0.72 + 3., h * 0.72 + 3., PEARL, 0.32 + 0.18 * t);
+        }
         self.fill(
             x - w / 2.,
             y - h / 2.,

@@ -6,9 +6,9 @@
 
 **A native Windows 11 desktop shell, launcher, and voice assistant in Rust and Direct2D.**
 
-[**Download Sable Setup (6.01 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE (9.19 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download Portable ZIP (5.15 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
+[**Download Sable Setup (5.98 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE (9.24 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download Portable ZIP (5.13 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
 
-Windows 11 x64 · [Release notes (v0.5.3)](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Watch 1080p tour](docs/media/sable-v05-tour.mp4) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
+Windows 11 x64 · [Release notes (v0.6.0)](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Watch 1080p tour](docs/media/sable-v05-tour.mp4) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
 
 </div>
 
@@ -16,7 +16,7 @@ Windows 11 x64 · [Release notes (v0.5.3)](https://github.com/UnifiedOblivion/Sa
   <img src="docs/media/hero.png" width="100%" alt="Sable v0.5.0 desktop showing the Top Notch Hub with compact media player and five favourites, the expanded Side Notch tracking live coding agents and a countdown timer, the divider-free weather hover card, and the multi-app Dock." />
 </p>
 
-Sable brings together a multi-monitor Dock, a customizable Top Notch, an edge-mounted Side Notch for live agents and timers, an instant Command Bar (**Alt+Space**), system-wide dictation (**Ctrl+Win**), Ask with web search and cited research, and screen capture — all drawn natively in Rust, Win32, Direct2D, and Windows Composition. Settings and the Annotation Editor start WebView2 only while open and release every browser process on close.
+Sable brings together a multi-monitor Dock, a customizable Top Notch, an edge-mounted Side Notch for live activity and saved answers, an instant Command Bar (**Alt+Space**), system-wide dictation (**Ctrl+Win**), Ask with web search and cited research, and screen capture — all drawn natively in Rust, Win32, Direct2D, and Windows Composition. Settings and the Annotation Editor start WebView2 only while open and release every browser process on close.
 
 <p align="center">
   <img src="docs/media/sable-live-motion.gif" width="100%" alt="Sable v0.5.0 live desktop motion loop: the Top Notch moves from resting clock and weather through listening, Celestial Meridian Globe web search, and speaking; the Side Notch expands live coding agents and a ticking timer; the Dock sweeps a spring hover wave and reveals the divider-free weather hover card." />
@@ -32,17 +32,17 @@ Sable brings together a multi-monitor Dock, a customizable Top Notch, an edge-mo
 
 ---
 
-## Side Notch for live agents and timers
+## Side Notch for live activity, saved answers, notes and tools
 
-A slim rail hangs on the left or right edge of your main display with one status mark for each active coding agent and running countdown timer. Point at the rail — or click it — to open a priority-ordered list with requests needing your attention at the top, followed by errors, running sessions, completed turns, and countdowns.
+Open **Settings → Top Notch → Side Notch** to choose what appears when you open the panel. **Live** puts agent requests and errors first and shows running timers. **Ask** lets you revisit saved questions and open the full replies. **Notes** shows upcoming reminders and recent notes. **Tools** opens Search, the Shelf, timers and other shortcuts.
 
 <p align="center">
   <img src="docs/media/side-notch.png" width="100%" alt="Side Notch in Dark Liquid Glass with Dither and Light Liquid Glass showing the collapsed rail, expanded priority-ordered panel, Compact/Balanced/Large independent scale options, and Matrix vs Classic status marks." />
 </p>
 
-- **Independent scaling:** Tune **Settings → Top Notch → Side Notch → Side Notch scale** from **Small (82%)** to **Wide (136%)** — or say *"Set side notch size to large"* in Ask — to resize the rail, status marks, and open panel together without changing the Top Notch scale.
-- **Direct control:** Click an agent row to jump to its window, click a countdown row to stop it, click the pin icon to keep the panel open, or drag the rail vertically along either screen edge and click **Centre** in Settings to reset its position.
-- **Stays out of the way:** Choose **Always** or **While something runs**, toggle **Timers** independently, and rely on automatic hiding whenever a full-screen app or game covers the display.
+- **Size and layout.** Scale the Side Notch from **82% to 190%** independently of the Top Notch. Choose a panel width of 236–396 px before scaling and two to six rows per page.
+- **Controls.** Click an agent to jump to its window or a countdown to stop it. Pin the panel to keep it open. Drag the tab along either screen edge or choose **Centre** in Settings to reset its position.
+- **Visibility and privacy.** Choose **Always** to reach saved answers and tools while nothing is running. Turn off **Open on hover** to require a click or disable **Answer previews** to show just the questions in Ask.
 
 <details>
 <summary><strong>Preview Side Notch settings</strong> · edge, visibility, scale and live preview</summary>
@@ -199,7 +199,9 @@ Select regions across multi-monitor seams, extract text instantly with Windows O
 
 <br />
 
-Drag any edge of Settings to resize it (or double-click its title bar to maximize); Sable remembers your size. At **1,500 px** wide or more, the desktop preview docks beside the settings column and stays whole while you scroll. Closing Settings releases WebView2 completely (5 → 0 browser processes).
+New profiles use monochrome sidebar icons. Sable keeps your saved icon choices when you upgrade. Choose a different finish in **Appearance** independently of the desktop widgets.
+
+Drag any edge of Settings to resize it or double-click its title bar to maximize it. Sable remembers your size. At **1,500 px** wide or more, the desktop preview docks beside the settings column and stays whole while you scroll. Closing Settings releases WebView2 completely.
 
 In v0.5.0, minimizing Settings hides WebView2 cleanly while preserving valid input bounds for restore, window moves notify WebView2 of position changes, keyboard shortcuts respect active IME text composition (`isComposing`), and changing Settings pages blurs active text inputs cleanly before unmounting the previous view.
 
@@ -246,9 +248,9 @@ All three Windows 11 x64 downloads ship the same **9.19 MiB** native executable 
 
 | Windows 11 x64 download | Size | Profile & install behavior |
 | --- | ---: | --- |
-| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) | 6.01 MiB | Per-user installer with no admin prompt. Installs to `%LOCALAPPDATA%\Programs\Sable`, adds Start menu & **Installed apps** entries, and optionally starts at sign-in. Profile stays in `%LOCALAPPDATA%\Sable` across upgrades and uninstalls. |
-| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) | 9.19 MiB | Run `sable.exe` directly from any writable local folder outside drive `D:`. Shares the standard `%LOCALAPPDATA%\Sable` profile. |
-| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) | 5.15 MiB | Extract the whole folder and keep `sable.portable` beside `sable.exe`. First launch creates an isolated `Data` folder right beside the executable. |
+| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) | 5.98 MiB | Per-user installer with no admin prompt. Installs to `%LOCALAPPDATA%\Programs\Sable`, adds Start menu & **Installed apps** entries, and optionally starts at sign-in. Profile stays in `%LOCALAPPDATA%\Sable` across upgrades and uninstalls. |
+| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) | 9.24 MiB | Run `sable.exe` directly from any writable local folder outside drive `D:`. Shares the standard `%LOCALAPPDATA%\Sable` profile. |
+| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) | 5.13 MiB | Extract the whole folder and keep `sable.portable` beside `sable.exe`. First launch creates an isolated `Data` folder right beside the executable. |
 
 **Getting started:**
 1. Run **Sable Setup**, or quit any running copy of Sable and launch your downloaded `sable.exe` outside drive `D:`. (Downloads are unsigned, so Windows SmartScreen may prompt on first run.)

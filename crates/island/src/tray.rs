@@ -24,7 +24,7 @@ pub const POWER: [(&str, &str, Glyph, bool); 6] = [
     ("Sign out", "Closes your apps", Glyph::SignOut, true),
     ("Restart", "Closes your apps", Glyph::Restart, true),
     ("Shut down", "Closes your apps", Glyph::Power, true),
-    ("Display off", "Screens only", Glyph::Display, false),
+    ("Display off", "Screens only", Glyph::DisplayOff, false),
 ];
 /// The corner of a cell in the panel's grid of two columns.
 fn cell(i: usize) -> (f32, f32) {
@@ -125,7 +125,7 @@ impl Island {
         if self.tray.power {
             self.power_choices(c)
         } else if self.tray.rows.is_empty() {
-            c.glyph(Glyph::Grid, 231., 74., 38., self.hue);
+            c.glyph(Glyph::Tray, 231., 74., 38., self.hue);
             c.text_center(
                 if self.tray.status.is_empty() {
                     "No pinned tray apps"

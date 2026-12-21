@@ -98,7 +98,7 @@ export type WordGroup = [category: string, terms: [written: string, forms: strin
 export type CatalogModel = { id: string; name: string; pricing?: { prompt?: string; completion?: string }; voices?: string[] }
 export const HUB_TOOLS = {
   Search: ['Search','suite2'], Dictate: ['Dictate','suite0'], Capture: ['Capture','suite1'],
-  Ask: ['Ask','ask'], Circle: ['Circle','lasso'], ReadText: ['Copy text','copy'],
+  Ask: ['Ask','ask'], Circle: ['Circle','lasso'], ReadText: ['Copy text','textScan'],
   Settings: ['Settings','suite3'], Tray: ['Tray','tray'], Agents: ['Agents','agents']
 } as const
 /** The parts of the resting Notch line: name, its switch and its glyph. `notch_order` is the line from left to right. */
@@ -135,6 +135,7 @@ export type Prefs = {
   /** How far a voice light moves for the same speech. */
   signal_response:'Calm'|'Balanced'|'Lively'
   focus_edges:'Soft'|'Balanced'|'Crisp'; focus_icons:'Outline'|'Accent'|'Color'; focus_desktop:boolean
+  widget_icons:'Theme'|'Color'|'Accent'|'Outline'
   inset_sidebar:boolean;settings_icons:boolean;tint_settings_icons:boolean;show_shortcut_hints:boolean;reduce_transparency:boolean
   follow_windows_motion:boolean;follow_windows_transparency:boolean
   increase_contrast: boolean; corner_style: CornerStyle; window_tinting: boolean
@@ -176,7 +177,10 @@ export type Prefs = {
   notch_trigger: 'HoverAndClick' | 'ClickOnly'
   hover_open_delay: 'Natural' | 'Instant' | 'Quick' | 'Patient' | 'Deliberate'
   notch_scale: keyof typeof notchScale
-  side_notch_scale: keyof typeof notchScale
+  side_notch_scale: keyof typeof sideScale
+  side_notch_view: 'Live'|'Ask'|'Notes'|'Tools'
+  side_notch_width: number; side_notch_rows: number
+  side_notch_hover: boolean; side_notch_agents: boolean; side_notch_excerpts: boolean
   default_expanded_tab: 'Controls' | 'Shelf' | 'Agents' | 'Tray' | 'Hub' | 'RememberLast'
   hub_shortcuts: HubAction[]; hub_prefer_shortcuts: boolean
   /** The Hub's favourites in order, and whether the player sits above them while something plays. */
@@ -243,7 +247,9 @@ export type Prefs = {
   hotkeys: HotkeyPrefs
 }
 export const motionRate = { Swift:1.7,Snappy: 1.4, Brisk:1.18,Balanced: 1,Gentle:.86, Fluid: .72,Relaxed:.58 }
+export const tempo = { Swift:175, Snappy:215, Brisk:275, Balanced:340, Gentle:410, Fluid:505, Relaxed:590 }
 export const notchScale = { Small:.82,Compact: .9, Balanced: 1, Expansive: 1.12,Large:1.24,Wide:1.36 }
+export const sideScale = {...notchScale,ExtraLarge:1.6,Max:1.9}
 export const hoverDelay = { Instant: 60, Quick:130,Natural: 220, Deliberate: 420,Patient:700 }
 
 export type WhisperModel = 'TinyEn' | 'BaseEn' | 'SmallEn' | 'LargeV3Turbo'
@@ -353,7 +359,7 @@ export type Incoming = {
   connector_job?: ConnectorJob
   voice_job?: VoiceJob
   state?: Snapshot; assets?: Assets; meter?: number; hardware_result?: { ok: boolean }
-  tab?: number; capture?: boolean; overview?: boolean; section?: string; exercise?: boolean; hotkey_capture?: HotkeyCapture
+  tab?: number; item?: number|null; capture?: boolean; overview?: boolean; section?: string; exercise?: boolean; hotkey_capture?: HotkeyCapture
 }
 type Bridge = {
   postMessage: (m: object) => void

@@ -8,6 +8,13 @@
   let rows=$state<Turn[]|undefined>(), query=$state(''), stars=$state(false)
   let selection=$state(0), notice=$state(''), now=$state(Date.now()), field:HTMLInputElement
   let pending=$state<{action:'continue'|'delete';id:number;route:string}>()
+  let requested:number|undefined
+  export function openTurn(id:number){
+    if(!rows){requested=id;return}
+    requested=undefined
+    if(rows.some(row=>row.id===id))choose(id,true,true)
+    else notice='This answer is no longer in Ask history.'
+  }
   let timer:ReturnType<typeof setTimeout>
   const terms=$derived(query.trim().toLowerCase().split(/\s+/).filter(Boolean))
   const searchable=$derived((rows??[]).map(row=>({row,body:(row.question+' '+row.answer).toLowerCase()})))
@@ -87,6 +94,7 @@
         const before=selection
         rows=value.rows
         if(!rows.some(r=>r.id===before))selection=0
+        if(requested!==undefined)openTurn(requested)
         if(pending?.id!==active?.id)pending=undefined
       }
       if(value.message!==undefined){

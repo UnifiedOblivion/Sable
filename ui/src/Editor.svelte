@@ -4,7 +4,7 @@
    *  tools, real pixelate redaction, crop, undo/redo, and zero-residue IPC. */
   import { onMount, tick } from 'svelte'
   import Icon from './Icon.svelte'
-  import { cornerRadius, type CornerStyle } from './shell'
+  import { cornerRadius, tempo, type CornerStyle, type Prefs } from './shell'
   import { apply, type Accent } from './accent'
   import {
     SWATCHES,
@@ -27,6 +27,12 @@
     title: string
     accent?: Accent
     cornerStyle?: CornerStyle
+    speed?: Prefs['animation_speed']
+    balanced?: boolean
+    focus?: boolean
+    contrast?: boolean
+    dither?: number
+    animateIcons?: boolean
     /** Sable's Reduced motion, or fades turned off: every state shows at once. */
     calm?: boolean
   }
@@ -39,6 +45,7 @@
   type Bridge = {
     postMessage: (m: object) => void
     addEventListener: (type: string, cb: (e: MessageEvent<EditorIncoming>) => void) => void
+    removeEventListener: (type: string, cb: (e: MessageEvent<EditorIncoming>) => void) => void
   }
   const web = (window as unknown as { chrome: { webview: Bridge } }).chrome.webview
   const send = (cmd: string, data: object = {}) => web.postMessage({ cmd, ...data })
@@ -63,6 +70,9 @@
   let busy = $state(false)
   let status = $state('')
   let calm = $state(false)
+  let speed = $state<Prefs['animation_speed']>('Balanced')
+  let balanced = $state(false), focus = $state(false), contrast = $state(false)
+  let dither = $state(0), animateIcons = $state(true)
   let corners = $state<CornerStyle>('Rounded')
 
   let tool = $state<Tool>('arrow')
@@ -361,6 +371,12 @@
   function loadImage(payload: InitPayload) {
     title = payload.title || 'Screenshot'
     calm = !!payload.calm
+    speed = payload.speed ?? 'Balanced'
+    balanced = !!payload.balanced
+    focus = !!payload.focus
+    contrast = !!payload.contrast
+    dither = payload.dither ?? 0
+    animateIcons = payload.animateIcons ?? true
     corners = payload.cornerStyle ?? 'Rounded'
     if (payload.accent) apply(payload.accent)
     const img = new Image()
@@ -464,7 +480,7 @@
   }
 
   onMount(() => {
-    web.addEventListener('message', async ({ data }) => {
+    const handle = async (data: EditorIncoming) => {
       if (data.init) {
         loadImage(data.init)
       }
@@ -491,14 +507,26 @@
           doSave()
         }
       }
-    })
-    send('hydrate')
+    }
+    const bootHost = window as unknown as { __sableBoot?: { take: () => EditorIncoming[] } }
+    const boot = bootHost.__sableBoot
+    const queued = boot?.take() ?? []
+    delete bootHost.__sableBoot
+    let chain = Promise.resolve()
+    const enqueue = (data: EditorIncoming) => { chain = chain.then(() => handle(data)) }
+    const onMessage = (e: MessageEvent<EditorIncoming>) => enqueue(e.data)
+    web.addEventListener('message', onMessage)
+    for (const data of queued) enqueue(data)
+    if (!boot) send('hydrate')
+    return () => web.removeEventListener('message', onMessage)
   })
 </script>
 
 <svelte:window onkeydown={onKeyDown}/>
 
-<div class="editor" class:still={calm} style:--button="{cornerRadius(corners,32)}px" style:--tool="{cornerRadius(corners,40)}px" style:--chip="{cornerRadius(corners,28)}px">
+<div class="editor" class:still={calm} class:balanced class:focus class:contrast
+  class:animated-icons={!calm && animateIcons} style:--tempo="{tempo[speed]}ms" style:--dots={dither}
+  style:--button="{cornerRadius(corners,32)}px" style:--tool="{cornerRadius(corners,40)}px" style:--chip="{cornerRadius(corners,28)}px">
   <header>
     <div class="brand">
       <span class="well"><Icon name="brand" size={24}/></span>
@@ -527,6 +555,7 @@
           class="tool"
           class:active={tool === t.id}
           aria-pressed={tool === t.id}
+          aria-label={t.label}
           title={`${t.label} (${t.key})`}
           onclick={() => (tool = t.id)}
         >
@@ -776,9 +805,9 @@
     height: 30px;
     border-radius: var(--button);
     transition:
-      color 200ms,
-      box-shadow 240ms var(--ease-out),
-      transform 200ms var(--ease-out);
+      color var(--dur-std),
+      box-shadow var(--dur-panel) var(--ease-out),
+      transform var(--dur-std) var(--ease-out);
   }
   .tool .well::before {
     content: "";
@@ -791,13 +820,13 @@
       #0c0c0f;
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3), inset 0 0 0 1px rgb(var(--live-rgb) / 0.38);
     opacity: 0;
-    transition: opacity 240ms var(--ease-out);
+    transition: opacity var(--dur-panel) var(--ease-out);
   }
   .tool .well :global(svg) {
     position: relative;
-    transition: filter 240ms var(--ease-out);
+    transition: filter var(--dur-panel) var(--ease-out);
   }
-  .tool:hover:not(.active) .well {
+  .animated-icons:not(.balanced) .tool:hover:not(.active) .well {
     color: #fff;
     transform: translateY(-1px);
   }
@@ -820,6 +849,25 @@
   .tool.active .well :global(svg) {
     filter: drop-shadow(0 0 3px rgb(var(--live-2-rgb) / 0.65));
   }
+  .editor.focus .tool .well,.editor.focus .tool.active .well {background:none;box-shadow:none}
+  .editor.focus .tool .well::before {display:none}
+  .editor.focus .tool.active {background:var(--rail-row-active);border-color:var(--border-strong)}
+  .editor.focus .tool.active .well :global(svg) {filter:none;color:var(--live-2)}
+  .editor.contrast {--border:#ffffff66;--text-2:#ddd;--live-border:#ffffffa3}
+  .editor.contrast .tool.active {outline:2px solid var(--text);outline-offset:-2px}
+  .editor .tool.active .well::after {
+    content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+    background:radial-gradient(circle,var(--live-2) .85px,transparent 1.15px) center / 4px 4px;
+    mask-image:radial-gradient(circle,transparent 34%,black 84%);opacity:var(--dots)
+  }
+  .animated-icons:not(.balanced,.focus) .tool.active .well :global(svg) {
+    animation:pick-tool var(--tempo) var(--ease-out)
+  }
+  @keyframes pick-tool {from {transform:translateY(2px) scale(.88)} 55% {transform:translateY(-1px) scale(1.08)}}
+  @media(max-width:1120px) {
+    .bar {justify-content:safe center;overflow-x:auto;scrollbar-width:thin;gap:8px}
+    .bar .group,.sep {flex:none}
+  }
   .swatches {
     gap: 2px;
   }
@@ -839,7 +887,7 @@
       inset 0 1px 0 rgb(255 255 255 / 0.4),
       inset 0 -1px 0 rgb(0 0 0 / 0.22),
       0 1px 2px rgb(0 0 0 / 0.5);
-    transition: transform 220ms var(--ease-tactile);
+    transition: transform var(--dur-panel) var(--ease-tactile);
   }
   .color-dot:hover:not([aria-checked=true]) span {
     transform: scale(1.14);

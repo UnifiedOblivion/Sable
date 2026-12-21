@@ -184,7 +184,11 @@ impl Display {
 }
 /// The connected displays, the primary first and the rest left to right.
 pub fn displays() -> Vec<Display> {
-    let targets = targets();
+    displays_for(&targets())
+}
+/// Resolve the desktop geometry against the same active paths used to set
+/// frame rates. This also avoids two driver queries during sign-in.
+pub fn displays_for(targets: &[Target]) -> Vec<Display> {
     let mut list = handles();
     list.sort_by_key(|(_, info)| {
         (

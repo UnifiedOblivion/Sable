@@ -6,7 +6,8 @@
   import { agentHosts, harnesses, send, type AgentTools, type Harness, type Host, type Prefs } from './shell'
   import SignalLight from './SignalLight.svelte'
 
-  let { prefs, tools, writable, found, onchange }: {
+  let { prefs, tools, writable, found, onchange, sideSettings }: {
+    sideSettings:()=>void
     prefs: Prefs; tools: AgentTools; writable: boolean; found: string
     onchange: (patch: Partial<Prefs>) => void
   } = $props()
@@ -54,6 +55,13 @@
   }
 </script>
 
+{#snippet mark(status:string,size:number)}
+  <span data-attention={prefs.agent_attention_style}>
+    <SignalLight state={status==='Working'?'Coding':status==='Completed'?'Done':status==='Error'?'Error':'Attention'}
+      {size} active={status==='Working' || (status==='Waiting' && prefs.agent_attention_style!=='Quiet')} preview/>
+  </span>
+{/snippet}
+
 {#snippet toggle(key: 'monitor_agents' | 'dock_agent_badges' | 'agent_activity' | 'agent_attention_chime' | 'agent_approvals', label: string)}
   <div class="row" class:found={found === key} id={'s-' + key}>
     {label}<Switch {label} checked={prefs[key]} onchange={v => onchange({[key]: v})}/>
@@ -72,6 +80,7 @@
 <div class="agent-settings">
   <div class="lead">
     <small>{!prefs.monitor_agents ? 'Monitoring paused' : tools.watching ? 'Watching for local session updates' : writable ? 'Session monitoring unavailable' : 'Session preview'}</small>
+    <button onclick={sideSettings} title="Customize the Side Notch"><Icon name="sidebar" size={15}/>Side Notch</button>
     <button onclick={() => drawer ? drawer = false : open(prefs.default_agent_harness, prefs.default_agent_host)} aria-expanded={drawer}>
       <Icon name={drawer ? 'close' : 'plus'} size={14}/>{drawer ? 'Close' : 'Dispatch'}
     </button>
@@ -130,16 +139,19 @@
           <Optic name={session.host==='T3 Code'?'T3Code':session.harness} size={27}/>
           <span class="name"><b>{heading}</b><small title={detail}>{detail}</small></span>
           <span class="status" data-state={session.state}>
-            {#if prefs.agent_attention_style!=='Quiet' && session.state!=='Working'}
-              <SignalLight state={session.state==='Completed'?'Done':session.state==='Error'?'Error':'Attention'} active={false}/>
-            {/if}
+            {@render mark(session.state,21)}
             {session.state==='Working' && session.activity ? session.activity : session.state}
           </span>
         </button>
         {#if session.children?.length}
           <ul class="helpers" aria-label={'Sub-agents of '+heading}>
             {#each session.children as helper, i (helper.id || `${helper.title}-${i}`)}
-              <li><span class="name"><b>{helper.title}</b>{#if helper.model}<small>{helper.model}</small>{/if}</span><span class="status" data-state={helper.state}>{helper.state==='Working' && prefs.agent_activity && helper.activity ? helper.activity : helper.state==='Completed'?'Done':helper.state==='Error'?'Failed':helper.state}</span></li>
+              <li><span class="name"><b>{helper.title}</b>{#if helper.model}<small>{helper.model}</small>{/if}</span>
+                <span class="status" data-state={helper.state}>
+                  {@render mark(helper.state,16)}
+                  {helper.state==='Working' && prefs.agent_activity && helper.activity ? helper.activity : helper.state==='Completed'?'Done':helper.state==='Error'?'Failed':helper.state}
+                </span>
+              </li>
             {/each}
           </ul>
         {/if}
@@ -214,6 +226,7 @@
   .agent-settings {margin-top:-8px}
   .lead,.choice,.actions,.pair,button {display:flex;align-items:center;gap:8px}
   .lead,h2 {justify-content:space-between}
+  .lead>small {flex:1}
   .tool {gap:12px;min-height:62px}
   .name,.pair label {flex:1;min-width:0}
   b {font-weight:580}
@@ -232,20 +245,14 @@
   .helpers .name {display:flex;align-items:baseline;gap:9px}
   .helpers .name b {font-weight:500;flex:0 1 auto}
   .helpers .name small {margin:0;flex:0 2 auto;color:var(--text-2)}
-  .helpers li .status[data-state=Completed]::before {background:#78d9ae}
-  .helpers li .status[data-state=Waiting]::before {background:#ecc176}
-  .helpers li .status[data-state=Error]::before {background:#f18a82}
+  .status [data-attention] {display:flex;flex:none}
   .status {white-space:nowrap}
   @media(max-width:720px){.pair {flex-wrap:wrap}.pair label {min-width:145px}.tool {gap:7px}.row.tool {flex-wrap:wrap}.status {white-space:normal;max-width:105px}}
   .status {display:flex;gap:7px;align-items:center;font-size:12px;color:var(--text-2)}
-  .status:not([data-state=Working]):not(:has(:global(canvas)))::before {content:'';width:6px;height:6px;border-radius:50%;background:var(--live)}
   .status[data-state=Waiting] {color:#ffc56b}
   .status[data-state=Error] {color:#ff839b}
   :global(.window.light) .status[data-state=Waiting] {color:#87500b}
   :global(.window.light) .status[data-state=Error] {color:#9c1b3a}
-  .status[data-state=Waiting]::before {background:#ecc176}
-  .status[data-state=Error]::before {background:#f18a82}
-  .status[data-state=Completed]::before {background:#78d9ae}
   button.connect {color:var(--live);background:var(--live-wash)}
   button:hover:enabled {background:var(--rail-row-active);border-color:var(--border-strong)}
   button {transition:background .18s,border-color .18s}

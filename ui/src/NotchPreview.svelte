@@ -8,6 +8,7 @@
    *  state, and the content of two states cross-fades while the shape travels. */
   import VoiceOrb from './VoiceOrb.svelte'
   import SignalLight from './SignalLight.svelte'
+  import WidgetIcon from './WidgetIcon.svelte'
   import VoiceControls from './VoiceControls.svelte'
   import VoiceStrip from './VoiceStrip.svelte'
   import Optic from './Optic.svelte'
@@ -138,6 +139,12 @@
   // Content keeps its native size and scales down while the shape is still smaller than it.
   const fit = (sw: number, sh: number) => Math.min(w / sw, h / sh, 1)
   const orb = $derived(mood === 'Searching Web' ? 'searching' : mood === 'Thinking' ? 'thinking' : mood === 'Speaking' ? 'speaking' : 'listening')
+  let seenActive = $state(false)
+  let seenHub = $state(false)
+  $effect(() => {
+    if (phase === 'Active') seenActive = true
+    else if (phase === 'Expanded') seenHub = true
+  })
 </script>
 
 {#snippet emblem(status:string,size=18)}
@@ -161,6 +168,7 @@
               <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
                 <circle cx="10" cy="10" r="7.2" opacity=".23"/>
                 <circle cx="10" cy="10" r="7.2" pathLength="100" stroke-dasharray="{Math.max(0,Math.min(100,100*(countdown.due-now)/(countdown.timer_ms||1)))} 100"/>
+                <path d="M13.6 10H10l-1.6 3" stroke-width="1.6"/>
               </svg>
               {countdownText(countdown,now)}
               <i></i>
@@ -188,6 +196,7 @@
     <span class="bars" class:live={phase === 'Glance' && !calm && player.playing}>{#each Array(9) as _, i}<i style:--i={i} style:height="{4 + 12 * Math.abs(Math.sin(i * .9 + .6))}px"></i>{/each}</span>{/if}
   </div>
   <div class="layer active" class:joined class:on={phase === 'Active'} style:transform="translateY({GAP * float + (joined ? 0 : (h - 64 * fit(372, 64)) / 2)}px) scale({fit(372, 64)})" style:height="64px">
+    {#if phase === 'Active' || seenActive}
     {#if mood === 'Recording'}
       <span class="orb"><Optic name="record" size={44} active={live}/></span>
       <div class="voice"><b>Recording</b><time>0:14</time><span>Screen capture <kbd>H.264 MP4</kbd></span></div>
@@ -230,8 +239,10 @@
           text="Review the OpenRouter changes" interim="before Friday"/>
       </div>
     {/if}
+    {/if}
   </div>
   <div class="layer hub" class:on={phase === 'Expanded'} style:transform="translateY({GAP * float + (h - 244 * fit(452, 244)) / 2}px) scale({fit(452, 244)})" style:height="244px">
+    {#if phase === 'Expanded' || seenHub}
     <div class="tabs">
       {#each ['Hub','Shelf','Controls','Agents','Tray'] as title, i}
         <button aria-pressed={tab === title} onclick={() => {tab = title; remembered = title}}><Icon name={['dock','suite7','control','agents','tray'][i]} size={16}/>{title}</button>
@@ -278,7 +289,7 @@
     {#if tab === 'Shelf'}
       <div class="grid">
         {#each ['Clip','Marten','Notes','Launch','Palette','Take 01','Outline','Mix'] as title,i}
-          <div><Icon name={i % 5 ? 'folder' : 'film'} size={16}/>{title}
+          <div><WidgetIcon name={['film','camera','reply','folder','camera','film','note','mic'][i]} size={19}/>{title}
             {#if i % 5 === 0}<Optic name="badge" size={44}/>{/if}
           </div>
         {/each}
@@ -322,13 +333,14 @@
     <div class="strip">
       {#each quick.slice(0, 3) as [name, status]}
         <!-- The device cell names the device, as the Notch does. -->
-        <span><Icon name={glyphFor(name)} size={14}/>{#if name === 'Output device'}<b>{status}</b>{:else}{name}<em>{status}</em>{/if}</span>
+        <span><WidgetIcon name={glyphFor(name)} size={20}/>{#if name === 'Output device'}<b>{status}</b>{:else}{name}<em>{status}</em>{/if}</span>
       {:else}<span class="none"><Icon name="plus" size={15}/>Add quick controls</span>{/each}
     </div>
     <div class="utility">
       <div class="shelf"><Icon name="suite7" size={20}/><b>File Shelf</b><span>Drop files here</span></div>
       {#if tab === 'Hub'}<VoiceControls {prefs} {fallback} {onchange} light={look.light} compact/>{/if}
     </div>
+    {/if}
     {/if}
   </div>
 </div>
@@ -339,6 +351,7 @@
   svg {position:absolute;inset:0;overflow:visible}
   .peek {fill:var(--live);fill-opacity:.1;stroke:var(--ink);stroke-opacity:.34;opacity:0;transition:opacity 240ms var(--ease-out)}
   .peek.on {opacity:1;animation:breathe 2.4s ease-in-out infinite}
+  :global(.balanced) .peek.on {animation:none}
   @keyframes breathe {50% {fill-opacity:.17}}
   .layer {position:absolute;left:0;top:0;width:500px;transform-origin:250px 0;display:flex;align-items:center;opacity:0;visibility:hidden;transition:opacity 235ms var(--ease-std),visibility 0s 235ms}
   .layer.on {opacity:1;visibility:visible;transition:opacity 235ms var(--ease-std)}

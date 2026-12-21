@@ -275,7 +275,7 @@ pub fn shortcut_items(present: impl Fn(&str) -> bool) -> Vec<Item> {
         let icon = match s.id {
             platform_win::shortcuts::RECYCLE_BIN => Glyph::Trash,
             platform_win::shortcuts::THIS_PC => Glyph::Display,
-            platform_win::shortcuts::SHOW_DESKTOP => Glyph::Grid,
+            platform_win::shortcuts::SHOW_DESKTOP => Glyph::Display,
             "shortcut:control-panel" => Glyph::Sliders,
             "shortcut:settings" => Glyph::Gear,
             _ => Glyph::Folder,
@@ -373,13 +373,13 @@ pub fn hub_shortcut_items(slots: &[HubItem], at: usize) -> Vec<Item> {
         let glyph = match action {
             HubAction::Search => Glyph::Search,
             HubAction::Dictate => Glyph::Wave,
-            HubAction::Ask => Glyph::Sparkles,
+            HubAction::Ask => Glyph::Reply,
             HubAction::Capture => Glyph::Camera,
-            HubAction::ReadText => Glyph::Copy,
+            HubAction::ReadText => Glyph::TextScan,
             HubAction::Circle => Glyph::Lasso,
             HubAction::Settings => Glyph::Gear,
-            HubAction::Tray => Glyph::Grid,
-            HubAction::Agents => Glyph::Terminal,
+            HubAction::Tray => Glyph::Tray,
+            HubAction::Agents => Glyph::Agents,
         };
         let active = slots.get(at) == Some(&Some(action));
         let label = if !active && slots.contains(&Some(action)) {
@@ -407,16 +407,17 @@ pub fn hub_shortcut_items(slots: &[HubItem], at: usize) -> Vec<Item> {
 pub fn control_glyph(id: ControlId) -> Glyph {
     use ControlId::*;
     match id {
-        Volume | OutputDevice => Glyph::Volume,
+        Volume => Glyph::Volume,
+        OutputDevice => Glyph::Headphones,
         MicMute => Glyph::Mic,
         Brightness => Glyph::Sun,
         DarkMode => Glyph::Moon,
-        Ethernet => Glyph::Network,
+        Ethernet => Glyph::Ethernet,
         Media => Glyph::Play,
         WiFi => Glyph::Wifi,
         Bluetooth => Glyph::Bluetooth,
-        Lock => Glyph::Shield,
-        DisplayOff => Glyph::Display,
+        Lock => Glyph::Lock,
+        DisplayOff => Glyph::DisplayOff,
     }
 }
 pub fn strip_items(choices: &[ControlId], shown: &[ControlId]) -> Vec<Item> {
@@ -472,7 +473,7 @@ pub fn app_items(a: &Application, dock: bool, pinned: bool) -> Vec<Item> {
             Glyph::External,
             "Enter",
         ),
-        Item::new(New, "New Window", Glyph::Grid, "Ctrl Enter"),
+        Item::new(New, "New Window", Glyph::Window, "Ctrl Enter"),
     ];
     if a.can_elevate() {
         rows.push(Item::new(Admin, "Run as Administrator", Glyph::Shield, ""))
@@ -575,12 +576,7 @@ pub fn voice_items(keys: [&str; 2]) -> Vec<Item> {
     };
     vec![
         Item::new(Suite(0), label("Dictate", keys[0]), Glyph::Wave, ""),
-        Item::new(
-            VoiceAsk,
-            label("Ask Assistant", keys[1]),
-            Glyph::Sparkles,
-            "",
-        ),
+        Item::new(VoiceAsk, label("Ask Assistant", keys[1]), Glyph::Reply, ""),
         Item::new(VoiceWebSearch, "Ask with Web Search", Glyph::Search, ""),
         Item::new(VoiceSettings, "Voice Settings…", Glyph::Gear, "").group(),
     ]
@@ -617,7 +613,7 @@ pub fn capture_items(keys: [&str; 5]) -> Vec<Item> {
         ),
         Item::new(Record(0), label("Record Region", keys[3]), Glyph::Video, "").group(),
         Item::new(Record(1), label("Record Screen", keys[4]), Glyph::Video, ""),
-        Item::new(OpenShelf, "Open File Shelf", Glyph::FolderOpen, "").group(),
+        Item::new(OpenShelf, "Open File Shelf", Glyph::Shelf, "").group(),
     ]
 }
 /// What a Shelf item offers. A picture can be copied, annotated, read and
@@ -662,7 +658,7 @@ pub fn pin_items() -> Vec<Item> {
         Item::new(CopyItem, "Copy", Glyph::Copy, ""),
         Item::new(Annotate, "Annotate…", Glyph::Pencil, ""),
         Item::new(CopyText, "OCR Text", Glyph::File, ""),
-        Item::new(ToShelf, "Save to Shelf", Glyph::FolderOpen, ""),
+        Item::new(ToShelf, "Save to Shelf", Glyph::Shelf, ""),
         Item::new(ClosePin, "Close", Glyph::Close, "").group(),
     ]
 }
@@ -897,9 +893,10 @@ impl Menu {
                 // While the card's edge is still on its way, nothing is
                 // drawn past it.
                 let _edge = c.clip_scope(0., -rise, WIDTH, h + rise);
+                let radius = c.pill(pitch - 2.);
                 c.fade(turn, || {
-                    let radius = if skin.focus { c.pill(24.) } else { 11. };
                     c.selection(x, y, WIDTH - 14., pitch - 2., radius, hue, skin);
+                    c.halftone(WIDTH - 112., y + pitch - 12., 86., 9., hue, skin.dither);
                     c.wash(x, y, WIDTH - 14., pitch - 2., radius, self.tint.x)
                 });
                 for (i, item) in self.rows.iter().enumerate() {
@@ -920,8 +917,18 @@ impl Menu {
                         // The plate takes a rose tint as it glides onto a
                         // row that closes something.
                         let near = 1. - ((self.highlight.x - top).abs() / 34.).min(1.);
-                        c.fill(x, top + 1., WIDTH - 14., 32., 11., ROSE, 0.14 * near);
-                        c.ring(x, top + 1., WIDTH - 14., 32., 11., ROSE, 0.3 * near, c.px)
+                        let height = pitch - 2.;
+                        c.fill(x, top + 1., WIDTH - 14., height, radius, ROSE, 0.14 * near);
+                        c.ring(
+                            x,
+                            top + 1.,
+                            WIDTH - 14.,
+                            height,
+                            radius,
+                            ROSE,
+                            0.3 * near,
+                            c.px,
+                        )
                     }
                     // Rows arrive one after another, each a few pixels low.
                     // On a new page they come in from the side it leads to.
@@ -954,6 +961,9 @@ impl Menu {
                                 SetShortcut(HubAction::Dictate) => c.suite(0, 18., y, 20.),
                                 SetShortcut(HubAction::Settings) => c.suite(3, 18., y, 20.),
                                 SetShortcut(HubAction::Ask) => c.mark(Mark::Ask(0.72), 18., y, 20.),
+                                SetShortcut(_) | OpenShelf | ToShelf | New | VoiceAsk => {
+                                    c.widget_icon(item.icon, 18., y, 20., skin, false)
+                                }
                                 SyncTaskbar => c.taskbar_sync(18., y, 20.),
                                 ToggleTemp => c.weather(WeatherSky::ClearDay, 18., y, 20., 0., 0.),
                                 RefreshWeather => {
@@ -1006,7 +1016,19 @@ impl Menu {
                                     skin.secondary_ink(),
                                 ),
                                 Trail::On => {
-                                    c.glyph(Glyph::Check, WIDTH - 36., top + 9., 16., LIGHT)
+                                    let ink = if skin.contrast { WHITE } else { hue };
+                                    if !skin.focus {
+                                        c.fill(
+                                            WIDTH - 38.,
+                                            top + 7.,
+                                            20.,
+                                            20.,
+                                            c.pill(20.),
+                                            ink,
+                                            0.14,
+                                        );
+                                    }
+                                    c.glyph(Glyph::Check, WIDTH - 36., top + 9., 16., ink)
                                 }
                                 Trail::None => {}
                             }

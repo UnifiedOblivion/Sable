@@ -205,7 +205,16 @@ impl Inventory {
                 paths.extend(dirs.iter().map(|d| root.join(d)))
             }
         }
-        paths.retain(|dir| files::local(dir));
+        // `PATH` already merges HKLM and HKCU Path entries; deduplicate
+        // case-insensitively before walking each directory for reparse points.
+        let mut seen = std::collections::HashSet::with_capacity(paths.len());
+        paths.retain(|dir| {
+            let key = dir
+                .to_string_lossy()
+                .trim_end_matches(['\\', '/'])
+                .to_ascii_lowercase();
+            !key.is_empty() && seen.insert(key) && files::local(dir)
+        });
         let find = |names: &[&str]| {
             names.iter().find_map(|name| {
                 let registered = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
@@ -221,6 +230,9 @@ impl Inventory {
                 paths
                     .iter()
                     .map(|p| p.join(name))
+                    // These PATH directories already passed the full ancestor
+                    // check. Registry paths still need that check before I/O.
+                    .filter(|p| std::fs::symlink_metadata(p).is_ok())
                     .chain(registered)
                     .find(|p| executable(p))
             })

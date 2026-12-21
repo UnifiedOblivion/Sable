@@ -23,11 +23,22 @@ pub const VIOLET: u32 = 0x8b7af0;
 pub const VIOLET_2: u32 = 0xb4a7ff;
 pub const VIOLET_PALE: u32 = 0xddd6ff;
 
+struct CachedLayout {
+    text: String,
+    size: u32,
+    weight: i32,
+    mono: bool,
+    layout: IDWriteTextLayout,
+    w: f32,
+    h: f32,
+}
+
 pub struct Gfx {
     pub d2d: ID2D1Factory1,
     dw: IDWriteFactory,
     geist: bool,
     formats: RefCell<HashMap<(u32, i32, bool), IDWriteTextFormat>>,
+    layouts: RefCell<HashMap<u64, CachedLayout>>,
 }
 impl Gfx {
     pub fn new() -> Result<Gfx> {
@@ -47,6 +58,7 @@ impl Gfx {
                 dw,
                 geist: found.as_bool(),
                 formats: Default::default(),
+                layouts: Default::default(),
             })
         }
     }
@@ -108,14 +120,64 @@ impl Gfx {
         weight: i32,
         mono: bool,
     ) -> Option<(IDWriteTextLayout, f32, f32)> {
+        let size_bits = size.to_bits();
+        let mut key = [size_bits, weight as u32, mono as u32]
+            .into_iter()
+            .fold(0xcbf29ce484222325u64, |acc, v| {
+                (acc ^ v as u64).wrapping_mul(0x100000001b3)
+            });
+        for b in s.bytes() {
+            key = (key ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        if let Some(hit) = self.layouts.borrow().get(&key) {
+            if hit.size == size_bits && hit.weight == weight && hit.mono == mono && hit.text == s {
+                return Some((hit.layout.clone(), hit.w, hit.h));
+            }
+        }
         let fmt = self.format(size, weight, mono)?;
-        unsafe {
-            let wide: Vec<u16> = s.encode_utf16().collect();
-            let l = self.dw.CreateTextLayout(&wide, &fmt, 4096.0, 512.0).ok()?;
+        let (l, w, h) = unsafe {
+            let mut stack = [0u16; 128];
+            let mut len = 0;
+            let mut heap = Vec::new();
+            for u in s.encode_utf16() {
+                if !heap.is_empty() {
+                    heap.push(u);
+                } else if len == stack.len() {
+                    heap.reserve(s.len());
+                    heap.extend_from_slice(&stack);
+                    heap.push(u);
+                } else {
+                    stack[len] = u;
+                    len += 1;
+                }
+            }
+            let wide = if heap.is_empty() {
+                &stack[..len]
+            } else {
+                &heap
+            };
+            let l = self.dw.CreateTextLayout(wide, &fmt, 4096.0, 512.0).ok()?;
             let mut m = DWRITE_TEXT_METRICS::default();
             l.GetMetrics(&mut m).ok()?;
-            Some((l, m.width, m.height))
+            (l, m.width, m.height)
+        };
+        let mut cache = self.layouts.borrow_mut();
+        if cache.len() >= 128 {
+            cache.clear();
         }
+        cache.insert(
+            key,
+            CachedLayout {
+                text: s.to_owned(),
+                size: size_bits,
+                weight,
+                mono,
+                layout: l.clone(),
+                w,
+                h,
+            },
+        );
+        Some((l, w, h))
     }
 
     /// A CPU render target for a memory DC: what draws a still.

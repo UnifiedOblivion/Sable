@@ -91,6 +91,11 @@ pub struct Palette {
     pub contrast: bool,
     /// Focus uses quieter controls and the material's own edge on solids.
     pub focus: bool,
+    /// How to draw Sable tools when no application or provider artwork is used.
+    pub widget_icons: FocusIcons,
+    pub widget_accent: u32,
+    /// Dot intensity after interface style and contrast have been applied.
+    pub dither: f32,
     /// What the compositor does to the brightness of the desktop under a
     /// glass before the tint: amplitude, exponent, offset. See
     /// `Material::tone`. Left alone on a solid.
@@ -132,6 +137,9 @@ impl Palette {
             shadow: 1.,
             contrast: false,
             focus: false,
+            widget_icons: FocusIcons::Color,
+            widget_accent: VIOLET,
+            dither: 0.,
             tone: UNTONED,
         }
     }
@@ -152,6 +160,9 @@ impl Palette {
     fn behind(look: Look, behind: Behind, prefs: &Preferences, live: u32) -> Self {
         let mut palette = Self::from_spec(look, behind, prefs.material_spec(look.material));
         palette.focus = prefs.desktop_focus();
+        palette.widget_icons = prefs.widget_finish();
+        palette.widget_accent = live;
+        palette.dither = prefs.dither();
         palette.glass_lens = if prefs.increase_contrast || !palette.glass {
             0.
         } else {
@@ -188,6 +199,9 @@ impl Palette {
             shadow: look.shadow(),
             contrast: false,
             focus: false,
+            widget_icons: FocusIcons::Color,
+            widget_accent: VIOLET,
+            dither: 0.,
         };
         // A Focus tone recolours the tint. The glass still keeps the
         // promise its material makes in its own colour.
@@ -531,6 +545,26 @@ pub fn flip(n: u32) -> u32 {
     v(ch[0]) << 16 | v(ch[1]) << 8 | v(ch[2])
 }
 #[test]
+fn menu_texture_follows_style_and_contrast() {
+    let mut prefs = Preferences {
+        interface_style: InterfaceStyle::Dither,
+        dither_strength: 0.65,
+        ..Default::default()
+    };
+    let dots = |p: &Preferences| {
+        Palette::for_preferences(p.look(SurfaceId::Popups), true, p, VIOLET)
+            .lifted()
+            .reading_surface()
+            .dither
+    };
+    assert_eq!(dots(&prefs), 0.65);
+    prefs.increase_contrast = true;
+    assert_eq!(dots(&prefs), 0.);
+    prefs.increase_contrast = false;
+    prefs.interface_style = InterfaceStyle::Focus;
+    assert_eq!(dots(&prefs), 0.);
+}
+#[test]
 fn lens_depth_is_limited_to_glass_without_increased_contrast() {
     let mut prefs = Preferences {
         glass_lens: 0.91,
@@ -576,7 +610,10 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
                 };
                 let palette =
                     |prefs: &Preferences| Palette::for_preferences(look, true, prefs, VIOLET);
-                assert_eq!(palette(&prefs), Palette::of(look, true));
+                // Dither adds texture without changing the underlying finish.
+                let mut expected = Palette::of(look, true);
+                expected.dither = prefs.dither();
+                assert_eq!(palette(&prefs), expected);
                 prefs.interface_style = InterfaceStyle::Focus;
                 let p = palette(&prefs);
                 if matches!(
@@ -701,6 +738,8 @@ pub struct Renderer {
     finish: std::cell::Cell<[u32; 5]>,
     formats: RefCell<HashMap<(u32, u8), IDWriteTextFormat>>,
     layouts: RefCell<HashMap<u64, IDWriteTextLayout>>,
+    layouts_epoch: std::cell::Cell<u32>,
+    clock_warmed: std::cell::Cell<u32>,
     input_layout: RefCell<Option<(String, IDWriteTextLayout)>>,
     shapes: RefCell<HashMap<u32, ID2D1Geometry>>,
     dashed: RefCell<Option<(u32, ID2D1StrokeStyle)>>,
@@ -740,6 +779,8 @@ impl Renderer {
                 finish: std::cell::Cell::new(icons::VIOLET_FINISH),
                 formats: Default::default(),
                 layouts: Default::default(),
+                layouts_epoch: std::cell::Cell::new(1),
+                clock_warmed: std::cell::Cell::new(0),
                 input_layout: Default::default(),
                 shapes: Default::default(),
                 dashed: Default::default(),
@@ -843,14 +884,10 @@ impl Renderer {
                 return Ok(layout.clone());
             }
         }
-        let layout = unsafe {
-            self.write.CreateTextLayout(
-                &text.encode_utf16().collect::<Vec<_>>(),
-                &self.format(21., 0)?,
-                8192.,
-                40.,
-            )?
-        };
+        let format = self.format(21., 0)?;
+        let layout = with_utf16(text, |wide| unsafe {
+            self.write.CreateTextLayout(wide, &format, 8192., 40.)
+        })?;
         *self.input_layout.borrow_mut() = Some((text.to_owned(), layout.clone()));
         Ok(layout)
     }
@@ -892,35 +929,66 @@ impl Renderer {
         size: f32,
         weight: u8,
         align: u8,
+        lines: u8,
     ) -> Option<IDWriteTextLayout> {
         let key = t.bytes().fold(
-            [w.to_bits(), size.to_bits(), weight as u32, align as u32]
-                .into_iter()
-                .fold(0xcbf29ce484222325u64, |h, v| {
-                    (h ^ v as u64).wrapping_mul(0x100000001b3)
-                }),
+            [
+                w.to_bits(),
+                size.to_bits(),
+                weight as u32,
+                align as u32 | (lines as u32) << 8,
+            ]
+            .into_iter()
+            .fold(0xcbf29ce484222325u64, |h, v| {
+                (h ^ v as u64).wrapping_mul(0x100000001b3)
+            }),
             |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3),
         );
         if let Some(l) = self.layouts.borrow().get(&key) {
             return Some(l.clone());
         }
         let f = self.format(size, weight).ok()?;
-        let wide: Vec<_> = t.encode_utf16().collect();
-        let layout = unsafe {
-            let l = self.write.CreateTextLayout(&wide, &f, w, size * 1.8).ok()?;
+        let layout = with_utf16(t, |wide| unsafe {
+            let height = if lines > 1 {
+                size * 1.4 * lines as f32
+            } else {
+                size * 1.8
+            };
+            let l = self.write.CreateTextLayout(wide, &f, w, height).ok()?;
+            if lines > 1 {
+                l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).ok()?;
+                l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)
+                    .ok()?;
+                l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, size * 1.4, size * 1.08)
+                    .ok()?;
+            }
             let _ = l.SetTextAlignment(match align {
                 1 => DWRITE_TEXT_ALIGNMENT_CENTER,
                 2 => DWRITE_TEXT_ALIGNMENT_TRAILING,
                 _ => DWRITE_TEXT_ALIGNMENT_LEADING,
             });
-            l
-        };
+            Some(l)
+        })?;
         let mut cache = self.layouts.borrow_mut();
         if cache.len() >= 384 {
-            cache.clear()
+            cache.clear();
+            self.layouts_epoch
+                .set(self.layouts_epoch.get().wrapping_add(1).max(1));
         }
         cache.insert(key, layout.clone());
         Some(layout)
+    }
+    /// Prewarm the 13 fixed-pitch clock glyph layouts once per layout-cache epoch.
+    pub fn warm_clock_digits(&self) {
+        let epoch = self.layouts_epoch.get();
+        if self.clock_warmed.get() == epoch {
+            return;
+        }
+        let glyphs = "0123456789hms";
+        for i in 0..glyphs.len() {
+            let _ = self.layout(&glyphs[i..i + 1], 4096., 11., 2, 0, 1);
+        }
+        self.clock_warmed.set(self.layouts_epoch.get());
     }
     fn format(&self, size: f32, weight: u8) -> Result<IDWriteTextFormat> {
         unsafe {
@@ -1147,14 +1215,18 @@ impl Canvas<'_> {
     }
     pub fn fill(&self, x: f32, y: f32, w: f32, h: f32, r: f32, n: u32, a: f32) {
         unsafe {
-            self.rt.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: rect(x, y, w, h),
-                    radiusX: r,
-                    radiusY: r,
-                },
-                self.ink(n, a),
-            )
+            if r <= 0. {
+                self.rt.FillRectangle(&rect(x, y, w, h), self.ink(n, a))
+            } else {
+                self.rt.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: rect(x, y, w, h),
+                        radiusX: r,
+                        radiusY: r,
+                    },
+                    self.ink(n, a),
+                )
+            }
         }
     }
     pub fn ring(&self, x: f32, y: f32, w: f32, h: f32, r: f32, n: u32, a: f32, width: f32) {
@@ -1353,7 +1425,7 @@ impl Canvas<'_> {
     /// Rendered width of a single line, for chips and tooltips sized to their label.
     pub fn measure(&self, t: &str, size: f32, weight: u8) -> f32 {
         let mut m = DWRITE_TEXT_METRICS::default();
-        if let Some(layout) = self.r.layout(t, 4096., size, weight, 0) {
+        if let Some(layout) = self.r.layout(t, 4096., size, weight, 0, 1) {
             unsafe {
                 let _ = layout.GetMetrics(&mut m);
             }
@@ -1361,10 +1433,27 @@ impl Canvas<'_> {
         m.widthIncludingTrailingWhitespace
     }
     fn aligned(&self, t: &str, x: f32, y: f32, w: f32, size: f32, weight: u8, n: u32, align: u8) {
-        if let Some(layout) = self.r.layout(t, w, size, weight, align) {
+        if let Some(layout) = self.r.layout(t, w, size, weight, align, 1) {
             unsafe {
                 self.rt.DrawTextLayout(
                     pt(x, y - size * 0.9),
+                    &layout,
+                    self.ink(n, 1.),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                )
+            }
+        }
+    }
+    /// A bounded paragraph. DirectWrite wraps at word boundaries and trims
+    /// the last line with the same ellipsis as a single line of text.
+    pub fn excerpt(&self, t: &str, x: f32, y: f32, w: f32, size: f32, lines: u8, n: u32) {
+        if lines <= 1 {
+            return self.text(t, x, y, w, size, 0, n);
+        }
+        if let Some(layout) = self.r.layout(t, w, size, 0, 0, lines) {
+            unsafe {
+                self.rt.DrawTextLayout(
+                    pt(x, y - size * 0.75),
                     &layout,
                     self.ink(n, 1.),
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -1422,8 +1511,9 @@ impl Canvas<'_> {
                     let Ok(f) = self.r.format(size, weight) else {
                         return;
                     };
-                    let wide: Vec<_> = t.encode_utf16().collect();
-                    let Ok(layout) = self.r.write.CreateTextLayout(&wide, &f, w, h) else {
+                    let Some(layout) =
+                        with_utf16(t, |wide| self.r.write.CreateTextLayout(wide, &f, w, h).ok())
+                    else {
                         return;
                     };
                     if let Ok(highlight) =
@@ -1436,7 +1526,9 @@ impl Canvas<'_> {
                             .peekable();
                         // Prefer an actual substring over an earlier scattered subsequence.
                         let exact = if t.is_ascii() && query.is_ascii() {
-                            t.to_ascii_lowercase().find(&query.to_ascii_lowercase())
+                            t.as_bytes()
+                                .windows(query.len())
+                                .position(|win| win.eq_ignore_ascii_case(query.as_bytes()))
                         } else {
                             None
                         };
@@ -1507,6 +1599,82 @@ impl Canvas<'_> {
         corners().radius(h)
     }
 }
+fn with_utf16<T>(text: &str, f: impl FnOnce(&[u16]) -> T) -> T {
+    let mut stack = [0u16; 128];
+    let mut len = 0;
+    for unit in text.encode_utf16() {
+        if len == stack.len() {
+            let mut heap = Vec::with_capacity(text.len());
+            heap.extend_from_slice(&stack);
+            heap.extend(text.encode_utf16().skip(len));
+            return f(&heap);
+        }
+        stack[len] = unit;
+        len += 1;
+    }
+    f(&stack[..len])
+}
+
+#[test]
+fn zero_radius_fill_and_dither_fade_match_rounded_rect_pixels() {
+    let (r, _) = headless(160, 48).unwrap();
+    let fast_fill = r
+        .snapshot(160., 48., 1.5, |c| {
+            c.fill(10., 8., 44., 19., 0., VIOLET, 0.72);
+            c.dither_fade(4., 6., 150., 36., WHITE, 0.85);
+        })
+        .unwrap();
+    let ref_fill = r
+        .snapshot(160., 48., 1.5, |c| {
+            unsafe {
+                c.rt.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: rect(10., 8., 44., 19.),
+                        radiusX: 0.,
+                        radiusY: 0.,
+                    },
+                    c.ink(VIOLET, 0.72),
+                );
+            }
+            const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+            let pitch = c.snap(3.).max(2. * c.px);
+            let dot = (c.snap(1.5)).clamp(c.px, pitch - c.px);
+            let (cols, rows) = (
+                (150. / pitch) as usize,
+                ((36. / pitch) as usize).clamp(1, 6),
+            );
+            let left = c.snap(4. + (150. - cols as f32 * pitch) * 0.5);
+            let foot = c.snap(6. + 36.);
+            for j in 0..rows {
+                let rise = 1. - j as f32 / rows as f32;
+                for i in 0..cols {
+                    let across = (i as f32 + 0.5) / cols as f32 * 2. - 1.;
+                    let light = rise * (1. - across * across).max(0.).powf(0.7);
+                    if light < 0.14 || light * 16. <= BAYER[(j % 4) * 4 + i % 4] as f32 + 0.5 {
+                        continue;
+                    }
+                    unsafe {
+                        c.rt.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: rect(
+                                    left + i as f32 * pitch,
+                                    foot - (j + 1) as f32 * pitch,
+                                    dot,
+                                    dot,
+                                ),
+                                radiusX: 0.,
+                                radiusY: 0.,
+                            },
+                            c.ink(WHITE, (0.85 * (0.3 + 0.7 * light)).min(1.)),
+                        );
+                    }
+                }
+            }
+        })
+        .unwrap();
+    assert_eq!(fast_fill.pixels, ref_fill.pixels);
+}
+
 pub struct Hover<T> {
     pub target: Option<T>,
     levels: Vec<(T, Spring)>,

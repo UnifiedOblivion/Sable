@@ -376,6 +376,7 @@ impl App {
     }
     pub fn paint_popup(&mut self, dt: f32) -> Result<()> {
         self.menu.dirty = false;
+        let dt = dt * self.bar.prefs.animation_speed.factor();
         let instant = self.reduce || !self.bar.prefs.fades;
         // A menu comes before a card, and what is arriving before what is
         // leaving. One window shows one of them.
@@ -401,7 +402,11 @@ impl App {
         };
         self.menu.motion = moving;
         let (b, scale, hwnd) = (self.menu.bounds, self.menu.scale, self.menu.hwnd());
-        let hue = self.bar.hue;
+        let hue = if self.palettes[MENU].light {
+            self.bar.prefs.accent_on(SurfaceId::Popups)
+        } else {
+            self.bar.prefs.accent.ramp().live
+        };
         let region = if let Some(m) = self.popup.as_ref().or(self.exiting_popup.as_ref()) {
             self.renderer
                 .frame(&mut self.menu.cache, b, scale, |c| m.draw_accent(c, hue))?;

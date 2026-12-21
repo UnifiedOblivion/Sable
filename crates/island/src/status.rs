@@ -65,14 +65,13 @@ impl Countdown {
         let share = (self.seconds as f32 / self.total.max(1) as f32).clamp(0., 1.);
         let mut arc = [Line(0., 0.); 36];
         let steps = (share * 36.).ceil().max(1.) as usize;
-        let mut last = (x, 12. - r);
         for (i, part) in arc[..steps].iter_mut().enumerate() {
             let a = share * TAU * (i + 1) as f32 / steps as f32;
-            last = (x + r * a.sin(), 12. - r * a.cos());
-            *part = Line(last.0, last.1)
+            *part = Line(x + r * a.sin(), 12. - r * a.cos())
         }
         c.stroke(x, 12. - r, &arc[..steps], amber, 1., 2.);
-        c.dot(last.0, last.1, 1., amber, 1.);
+        c.line(x, 12., x, 8.4, 1.6, amber, 1.);
+        c.line(x, 12., x + 3., 13.6, 1.6, amber, 1.);
         let secs = self.seconds.min(86400);
         let mut digits = *b"00:00:00";
         for (i, n) in [(0, secs / 3600), (3, secs / 60 % 60), (6, secs % 60)] {

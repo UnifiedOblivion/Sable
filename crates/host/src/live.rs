@@ -46,6 +46,10 @@ impl App {
             if let Ok(data) = task.join() {
                 self.dismiss_popup();
                 self.bar.install(data);
+                self.ui.invalidate_writing();
+                if self.ui.visible() {
+                    self.ui.dirty = true;
+                }
                 self.sync_items();
                 self.sync_icons(false)
             }
@@ -63,7 +67,7 @@ impl App {
         cache.drain(wait);
         let drained = (cache.counts.hits, cache.counts.extracted) != before;
         self.refresh_context_icon(false);
-        if self.ui.ready && drained {
+        if self.ui.visible() && drained {
             self.ui.assets = true;
         }
         // Every display's Dock shows the same pins. The list is built once
@@ -104,7 +108,7 @@ impl App {
                 }
             }
         }
-        if self.ui.ready && (drained || any_dock_changed || wait) {
+        if self.ui.visible() && (drained || any_dock_changed || wait) {
             self.ui.dirty = true;
         }
         if drained || any_dock_changed || wait || self.visible {

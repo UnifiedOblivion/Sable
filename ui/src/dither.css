@@ -40,16 +40,16 @@
 }
 .window.dither .activity .today .plot span {background:var(--live-2)}
 .window.dither:not(.contrast) .style-picker::after {
-  content:"";display:block;height:27px;margin-top:-5px;pointer-events:none;
+  content:"";display:block;height:16px;margin-top:-16px;position:relative;pointer-events:none;
   background:linear-gradient(110deg,var(--live-2),var(--live) 66%,var(--live-pale));
-  opacity:var(--dither-strength);
+  opacity:calc(.68 * var(--dither-strength));border-radius:0 0 var(--r-card) var(--r-card);
   mask:radial-gradient(circle,#000 1.22px,transparent 1.46px) bottom / 4px 4px,
        radial-gradient(ellipse 47% 125% at 11% 118%,#000 20%,transparent 86%),
        radial-gradient(ellipse 30% 122% at 68% 131%,#000 6%,transparent 76%),
        radial-gradient(ellipse 35% 166% at 101% 133%,#000 12%,transparent 84%);
   mask-composite:intersect,add,add;
 }
-.window.dither:not(.still) .style-picker::after {animation:develop calc(2 * var(--tempo)) var(--ease-out)}
+.window.dither:not(.still,.balanced) .style-picker::after {animation:develop calc(2 * var(--tempo)) var(--ease-out)}
 @keyframes develop {from {clip-path:inset(0 100% 0 0)}to {clip-path:inset(0)}}
 .window.dither .stage .sky::after {
   content:"";position:absolute;inset:0;background:var(--screen-dots);pointer-events:none;

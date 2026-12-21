@@ -1324,10 +1324,15 @@ impl Dock {
         };
         let b = (left, top, w, h);
         // The Nook leaves its foot open. A hairline along the screen edge
-        // would read as a seam.
-        let edge = geometry(!nook);
+        // would read as a seam. Rectangular and Pill share `body` as `edge`.
+        let nook_edge = if nook { geometry(false) } else { None };
+        let edge = if nook {
+            nook_edge.as_ref()
+        } else {
+            Some(&body)
+        };
         c.cast_shadow(&body, b, corner, if nook { 12. } else { 18. }, p);
-        if let Some(edge) = &edge {
+        if let Some(edge) = edge {
             c.keyline(edge, p)
         }
         c.material(&body, b, p);
@@ -1335,7 +1340,7 @@ impl Dock {
         if !p.light && !p.focus {
             c.inked(false, || c.lit_radial(&body, source, spread, &light, 1.))
         }
-        if let Some(edge) = &edge {
+        if let Some(edge) = edge {
             c.material_edge(edge, b, p)
         }
         if !p.glass && !p.focus {
@@ -2446,8 +2451,12 @@ impl Dock {
                     self.icon(c, icon, x, y, w)
                 }
             } else {
-                c.fill(x, y, w, w, w * 0.25, WHITE, 0.08);
-                c.glyph(Glyph::Grid, x + w * 0.18, y + w * 0.18, w * 0.64, LIGHT)
+                let fallback = match tile.kind {
+                    ItemKind::Folder => Glyph::Folder,
+                    ItemKind::Shortcut => Glyph::External,
+                    _ => Glyph::Window,
+                };
+                c.widget_icon(fallback, x, y, w, p, false)
             }
         }
         if parts.badge {
@@ -2488,7 +2497,7 @@ impl Dock {
                 let twin = self.multi[i - self.suite_count()].x.clamp(0., 1.);
                 let intensity = self.prefs.indicator_intensity as f32 / 100.;
                 c.fade(on * intensity.min(1.), || {
-                    if intensity > 1. {
+                    if intensity > 1. && !p.contrast && !p.focus {
                         c.glow(s.x, MARK, 11., 3., PEARL, (intensity - 1.) * 0.75);
                     }
                     match self.prefs.running_indicator {
@@ -2498,14 +2507,12 @@ impl Dock {
                             (14. + 4. * twin) * (0.45 + 0.55 * on),
                             false,
                             hot,
+                            p,
                         ),
                         RunningIndicator::SubtleDot => {
-                            // One window is one dot, drawn once, so it is no
-                            // brighter than either dot of a pair.
-                            let sides: &[f32] = if twin > 0. { &[-1., 1.] } else { &[1.] };
-                            for side in sides {
-                                c.dot(s.x + side * 3.6 * twin, MARK, 1.7, PEARL, 0.88 + 0.12 * hot)
-                            }
+                            // The saved SubtleDot option now draws the window's
+                            // outline. A second window slides up behind it.
+                            c.window_tabs(s.x, MARK, twin, hot, p);
                         }
                         RunningIndicator::MinimalLine => {
                             let (half, gap) = (6. + 2. * twin, 1.6 * twin);
@@ -2534,8 +2541,10 @@ impl Dock {
         }
         if let Some(x) = marker.filter(|_| self.drag.is_none() || self.lift.x >= 0.78) {
             let y = (top + BASE) / 2. + 6.;
-            c.glow(x, y, 12., 31., 0xa8b2ff, 0.32);
-            c.running(x, y, m.icon - 4., true, 1.);
+            if !p.contrast && !p.focus {
+                c.glow(x, y, 12., 31., 0xa8b2ff, 0.32);
+            }
+            c.running(x, y, m.icon - 4., true, 1., p);
         }
         self.draw_tip(c);
     }

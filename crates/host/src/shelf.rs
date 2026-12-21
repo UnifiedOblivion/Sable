@@ -183,7 +183,9 @@ pub fn glyph(kind: Made) -> Glyph {
         Made::Shot => Glyph::Image,
         Made::Clip => Glyph::Film,
         Made::Transcript => Glyph::Wave,
-        Made::Text | Made::Note | Made::File => Glyph::File,
+        Made::Text => Glyph::TextScan,
+        Made::Note => Glyph::Reply,
+        Made::File => Glyph::File,
     }
 }
 /// The kind of Search row an artifact makes. A file on the Shelf makes
@@ -464,6 +466,10 @@ impl App {
     }
     /// The store changed: the Notches and Search follow it.
     pub fn shelf_changed(&mut self) {
+        self.ui.invalidate_imports();
+        if self.side_notch.open && self.side_notch.view == SideView::Ask {
+            self.refresh_side_page();
+        }
         if self.ui.tab == answers::PAGE {
             self.request_answers()
         }
@@ -858,6 +864,14 @@ impl App {
         }
         let opened = capture::overlay::open(capture::overlay::Opts {
             corners: self.bar.prefs.corner_style,
+            speed: self.bar.prefs.animation_speed,
+            fades: self.bar.prefs.fades,
+            contrast: self.bar.prefs.increase_contrast,
+            highlight: if self.bar.prefs.desktop_focus() || self.bar.prefs.increase_contrast {
+                0xffffff
+            } else {
+                self.bar.prefs.accent.ramp().live
+            },
             intent: match mode {
                 2 => Intent::Text,
                 3 => Intent::Record,

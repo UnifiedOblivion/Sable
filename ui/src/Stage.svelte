@@ -8,11 +8,10 @@
   import Icon from './Icon.svelte'
   import Sheet from './Sheet.svelte'
   import SignalLight from './SignalLight.svelte'
-  import Optic from './Optic.svelte'
   import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
-  import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, whisperAvailable, hubName, type Snapshot } from './shell'
+  import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, sideScale, whisperAvailable, hubName, type Snapshot } from './shell'
 
   let { overview=false, tone=0, trying=false, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, onscene, onvoice }: {
     overview?:boolean; tone?:number; trying?:boolean; connectorPage?: boolean
@@ -33,6 +32,8 @@
   let ground = $state('')
   let closed = $state(false)
   let width = $state(800)
+  let seenSearch = $state(false)
+  $effect(() => { if (scale.search > 0) seenSearch = true })
   const grounds = $derived([...(wallpaper ? [['Yours', 'Yours']] : []), ['Dark', 'Dark'], ['Bright', 'Bright'], ['Busy', 'Busy']] as [string, string][])
   const back = $derived(trying ? 'Dark' : grounds.some(([g]) => g === ground) ? ground : grounds[0][0])
   const skin = $derived({
@@ -55,7 +56,16 @@
   // when a detail opens would immediately dismiss it.
   const instruments = $derived(surface==='dock' && (prefs.show_weather || prefs.show_clock))
   const height = $derived(closed ? 0 : side ? Math.round(Math.min(340, Math.max(250, width * .6))) : small ? voiceDetail ? 154 : instruments ? 158 : 116 : gallery?180:216)
-  const edgeScale = $derived((small ? .72 : .9) * notchScale[prefs.side_notch_scale])
+  const edgeScale = $derived((small ? .72 : .9) * sideScale[prefs.side_notch_scale])
+  const agentMarks=$derived(prefs.monitor_agents && prefs.side_notch_agents)
+  let edgeTime=$state(Date.now())
+  const timer=$derived(prefs.side_notch_timers ? snapshot.notebook?.filter(n=>!n.done && n.timer_ms && n.due>edgeTime).sort((a,b)=>a.due-b.due)[0] : undefined)
+  $effect(()=>{
+    if(!prefs.side_notch || closed || surface!=='notch' || agentPage || connectorPage || onvoice || !timer)return
+    edgeTime=Date.now()
+    const id=window.setInterval(()=>edgeTime=Date.now(),1000)
+    return ()=>clearInterval(id)
+  })
   // How large each surface is drawn, by what the switch has brought forward.
   const scale = $derived.by(() => {
     const fit = (k: number, w: number) => Math.min(k, (width - 24) / w)
@@ -83,7 +93,8 @@
   }
 </script>
 
-<div class="stage" class:overview class:gallery class:closed class:small class:compact class:side class:voiceDetail style={pills} role="region" aria-label="Live desktop preview">
+<div class="stage" class:overview class:gallery class:closed class:small class:compact class:side class:voiceDetail
+  class:instruments class:expanded={prefs.preview_layout==='Expanded'} style={pills} role="region" aria-label="Live desktop preview">
   <div class="body">
   <div class="screen {back}" bind:clientWidth={width} style:height="{height}px" style:background-image={back === 'Yours' ? `url(${wallpaper})` : undefined} inert={closed}>
     {#if back==='Dark'||back==='Bright'}
@@ -98,24 +109,23 @@
         onchange={onvoice} fallback={prefs.local_stt_engine === 'Whisper' && !whisperAvailable(snapshot.voice, prefs.local_whisper_model)}
         look={skin.notch} hover={scene === 'Hover'} {calm} quick={placed('notch')} hub={prefs.hub_items.map(item => ({item, label: hubName(item, snapshot)}))}/>
     </div>
-    {#if prefs.side_notch && surface==='notch' && !onvoice && !agentPage && !connectorPage && !closed && (prefs.side_notch_show==='Always' || prefs.monitor_agents || prefs.side_notch_timers)}
+    {#if prefs.side_notch && surface==='notch' && !onvoice && !agentPage && !connectorPage && !closed}
       {@const right = prefs.side_notch_edge==='Right'}
       {@const moving = !calm && prefs.icon_micro_animations}
-      {@const showAgents = prefs.monitor_agents}
-      {@const w = showAgents ? 38 : 26}
-      {@const h = showAgents ? 55 : 48}
+      {@const showAgents = agentMarks}
+      {@const marked = showAgents || !!timer}
+      {@const w = marked ? 38 : 26}
+      {@const h = showAgents ? timer ? 76 : 55 : 48}
       <!-- Sample sessions or idle grip. Twelve units of the plate sit past the edge, as in side.rs. -->
-      <div class="edge-tab" class:right class:calm class:idle={!showAgents} aria-hidden="true" style="{skin.notch.style};width:{w}px;height:{h}px;top:{(height - h * edgeScale) * prefs.side_notch_place}px;transform:scale({edgeScale})">
-        <Sheet d={showAgents ? "M12 0H26Q38 0 38 12V43Q38 55 26 55H12Q0 55 0 43V12Q0 0 12 0Z" : "M9 0H17Q26 0 26 9V39Q26 48 17 48H9Q0 48 0 39V9Q0 0 9 0Z"} {w} {h} look={skin.notch}/>
-        {#if showAgents}
-          <div class="marks">
-            {#if prefs.signal_mode==='Classic'}
-              <Optic name="AgentWaiting" size={16} active={moving && prefs.agent_attention_style!=='Quiet'}/>
-              <Optic name="AgentWorking" size={16} active={moving}/>
-            {:else}
+      <div class="edge-tab" class:right class:calm class:idle={!marked} aria-hidden="true" style="{skin.notch.style};width:{w}px;height:{h}px;top:{(height - h * edgeScale) * prefs.side_notch_place}px;transform:scale({edgeScale})">
+        <Sheet d={marked ? `M12 0H26Q38 0 38 12V${h-12}Q38 ${h} 26 ${h}H12Q0 ${h} 0 ${h-12}V12Q0 0 12 0Z` : "M9 0H17Q26 0 26 9V39Q26 48 17 48H9Q0 48 0 39V9Q0 0 9 0Z"} {w} {h} look={skin.notch}/>
+        {#if marked}
+          <div class="marks" class:single={!showAgents} data-attention={prefs.agent_attention_style}>
+            {#if showAgents}
               <SignalLight state="Attention" size={16} active={moving && prefs.agent_attention_style!=='Quiet'} preview/>
               <SignalLight state="Coding" size={16} active={moving} preview/>
             {/if}
+            {#if timer}<SignalLight state="Timer" size={16} share={Math.min(1,(timer.due-edgeTime)/(timer.timer_ms||1))}/>{/if}
           </div>
         {:else}
           <i class="edge-grip"></i>
@@ -123,7 +133,9 @@
       </div>
     {/if}
     <div class="slot mid" class:away={!scale.search} style:--k={scale.search || .5} style:--w="{SW}px" style:--h="{SH}px">
-      <SearchPreview {prefs} look={skin.search} {pins} {icons} {scene} quick={placed('search')} pane={surface === 'search' && (prefs.preview_pane || scene === 'Searching' || scene === 'Files')}/>
+      {#if scale.search > 0 || seenSearch}
+        <SearchPreview {prefs} look={skin.search} {pins} {icons} {scene} quick={placed('search')} pane={surface === 'search' && (prefs.preview_pane || scene === 'Searching' || scene === 'Files')}/>
+      {/if}
     </div>
     <div class="slot foot" class:away={!scale.dock} style:--k={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">
       <DockPreview {prefs} pins={dockPins} weather={snapshot.weather} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm}/>
@@ -208,6 +220,7 @@
   .right .edge-grip {right:auto;left:5.5px}
   .marks {position:absolute;top:9px;right:5px;display:grid;grid-auto-rows:16px;gap:5px}
   .right .marks {right:auto;left:5px}
+  .marks.single {top:16px}
   .slot.away {visibility:hidden;transition:transform var(--tempo) var(--ease-out),visibility 0s var(--tempo)}
   .top {top:0;transform-origin:50% 0;transform:scale(var(--k))}
   .top.away {transform:translateY(-110%) scale(var(--k))}

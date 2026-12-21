@@ -3,6 +3,6 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:">
 <script>window.addEventListener('error', e => window.chrome.webview.postMessage({startup_error:e.message}));</script>
-<link rel="icon" type="image/png" href="../docs/media/sable-icon-256.png?inline">
-<title>Sable Settings</title></head>
+<title>Sable Settings</title>
+<script>(()=>{const w=window.chrome?.webview;if(!w)return;const q=[];const h=e=>q.push(e.data);w.addEventListener('message',h);window.__sableBoot={take:()=>{w.removeEventListener('message',h);return q}};w.postMessage({cmd:'hydrate'})})()</script></head>
 <body><div id="app"></div><script type="module" src="/src/main.ts"></script></body></html>

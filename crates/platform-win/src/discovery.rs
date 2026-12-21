@@ -337,18 +337,34 @@ fn ext(p: &Path, e: &str) -> bool {
 fn shortcut(path: &Path, dropped: bool) -> Option<Application> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        link.cast::<IPersistFile>()
-            .ok()?
-            .Load(&HSTRING::from(path.as_os_str()), STGM_READ)
-            .ok()?;
-        parse_link(&link, path, dropped)
+        let file = link.cast::<IPersistFile>().ok()?;
+        let mut buf = vec![0u16; 32768];
+        load_link(&link, &file, &mut buf, path, dropped)
     }
 }
-fn parse_link(link: &IShellLinkW, path: &Path, dropped: bool) -> Option<Application> {
+fn load_link(
+    link: &IShellLinkW,
+    file: &IPersistFile,
+    buf: &mut [u16],
+    path: &Path,
+    dropped: bool,
+) -> Option<Application> {
     unsafe {
-        let mut buf = vec![0; 32768];
-        link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
-        let target = wide(&buf);
+        file.Load(&HSTRING::from(path.as_os_str()), STGM_READ)
+            .ok()?;
+        parse_link(link, buf, path, dropped)
+    }
+}
+fn parse_link(
+    link: &IShellLinkW,
+    buf: &mut [u16],
+    path: &Path,
+    dropped: bool,
+) -> Option<Application> {
+    unsafe {
+        buf[0] = 0;
+        link.GetPath(buf, std::ptr::null_mut(), 0).ok()?;
+        let target = wide(buf);
         let file = Path::new(&target);
         if !crate::files::allowed(file) {
             return None;
@@ -362,9 +378,10 @@ fn parse_link(link: &IShellLinkW, path: &Path, dropped: bool) -> Option<Applicat
         if !dropped && !wanted(&name) {
             return None;
         }
+        buf[0] = 0;
         let args = link
-            .GetArguments(&mut buf)
-            .map(|_| wide(&buf))
+            .GetArguments(buf)
+            .map(|_| wide(buf))
             .unwrap_or_default();
         let source = if file.is_dir() {
             "Folder"
@@ -374,13 +391,15 @@ fn parse_link(link: &IShellLinkW, path: &Path, dropped: bool) -> Option<Applicat
             "Start Menu"
         };
         let mut app = Application::desktop(name, target, args, source);
+        buf[0] = 0;
         app.cwd = link
-            .GetWorkingDirectory(&mut buf)
-            .map(|_| wide(&buf))
+            .GetWorkingDirectory(buf)
+            .map(|_| wide(buf))
             .unwrap_or_default();
         let mut idx = 0;
-        if link.GetIconLocation(&mut buf, &mut idx).is_ok() && buf[0] != 0 {
-            app.icon_location = Some((wide(&buf), idx))
+        buf[0] = 0;
+        if link.GetIconLocation(buf, &mut idx).is_ok() && buf[0] != 0 {
+            app.icon_location = Some((wide(buf), idx))
         }
         app.icon = path.to_string_lossy().into_owned();
         Some(app)
@@ -403,54 +422,88 @@ pub fn dropped(path: &Path) -> Option<Application> {
     }
     shortcut(path, true)
 }
-fn start(root: &Path, out: &mut Vec<Application>) {
-    for p in entries(root) {
-        if p.is_symlink() {
+fn start_dir(
+    root: &Path,
+    link: &IShellLinkW,
+    file: &IPersistFile,
+    buf: &mut [u16],
+    out: &mut Vec<Application>,
+) {
+    if !crate::files::local(root) {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
             continue;
         }
-        if p.is_dir() {
-            start(&p, out)
+        let p = entry.path();
+        if ft.is_dir() {
+            start_dir(&p, link, file, buf, out)
         } else if ext(&p, "lnk") {
-            out.extend(shortcut(&p, false))
+            out.extend(load_link(link, file, buf, &p, false))
         }
     }
+}
+fn start(root: &Path, out: &mut Vec<Application>) {
+    let Ok(link): Result<IShellLinkW> =
+        (unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) })
+    else {
+        return;
+    };
+    let Ok(file) = link.cast::<IPersistFile>() else {
+        return;
+    };
+    let mut buf = vec![0u16; 32768];
+    start_dir(root, &link, &file, &mut buf, out);
 }
 fn packages(out: &mut Vec<Application>) -> Result<()> {
     unsafe {
         let root: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
         let iter: IEnumShellItems = root.BindToHandler(None, &BHID_EnumItems)?;
+        let mut batch: [Option<IShellItem>; 32] = std::array::from_fn(|_| None);
         loop {
-            let mut item = [None];
-            iter.Next(&mut item, None)?;
-            let Some(shell) = item[0].take() else { break };
-            let Ok(info) = shell.cast::<IShellItem2>() else {
-                continue;
-            };
-            let Ok(id) = info.GetString(&PKEY_AppUserModel_ID).map(take) else {
-                continue;
-            };
-            if !id.contains('!') {
-                continue;
+            let mut fetched = 0u32;
+            iter.Next(&mut batch, Some(&mut fetched))?;
+            if fetched == 0 {
+                break;
             }
-            let Ok(name) = info.GetDisplayName(SIGDN_NORMALDISPLAY).map(take) else {
-                continue;
-            };
-            if !wanted(&name) {
-                continue;
+            for slot in &mut batch[..fetched as usize] {
+                let Some(shell) = slot.take() else { continue };
+                let Ok(info) = shell.cast::<IShellItem2>() else {
+                    continue;
+                };
+                let Ok(id) = info.GetString(&PKEY_AppUserModel_ID).map(take) else {
+                    continue;
+                };
+                if !id.contains('!') {
+                    continue;
+                }
+                let Ok(name) = info.GetDisplayName(SIGDN_NORMALDISPLAY).map(take) else {
+                    continue;
+                };
+                if !wanted(&name) {
+                    continue;
+                }
+                out.push(Application {
+                    name,
+                    id: format!("msix:{}", id.to_lowercase()),
+                    icon: format!(r"shell:AppsFolder\{id}"),
+                    aumid: id.to_lowercase(),
+                    target: id,
+                    package_modified: info
+                        .GetFileTime(&PKEY_DateModified)
+                        .map(ticks)
+                        .unwrap_or_default(),
+                    source: "MSIX",
+                    ..Default::default()
+                })
             }
-            out.push(Application {
-                name,
-                id: format!("msix:{}", id.to_lowercase()),
-                icon: format!(r"shell:AppsFolder\{id}"),
-                aumid: id.to_lowercase(),
-                target: id,
-                package_modified: info
-                    .GetFileTime(&PKEY_DateModified)
-                    .map(ticks)
-                    .unwrap_or_default(),
-                source: "MSIX",
-                ..Default::default()
-            })
         }
     }
     Ok(())
@@ -1494,18 +1547,21 @@ mod tests {
             assert!(direct.can_elevate());
             assert_eq!(dropped(path.parent().unwrap()).unwrap().source, "Folder");
             assert!(dropped(Path::new("Cargo.toml")).is_none());
+            let mut buf = vec![0u16; 32768];
             link.SetPath(&target).unwrap();
             assert_eq!(
-                parse_link(&link, Path::new("Test.lnk"), true).unwrap().id,
+                parse_link(&link, &mut buf, Path::new("Test.lnk"), true)
+                    .unwrap()
+                    .id,
                 direct.id
             );
             link.SetArguments(w!("--profile Work")).unwrap();
             link.SetIconLocation(&target, 7).unwrap();
-            let app = parse_link(&link, Path::new("Demo.lnk"), false).unwrap();
+            let app = parse_link(&link, &mut buf, Path::new("Demo.lnk"), false).unwrap();
             assert_eq!(app.args, "--profile Work");
             assert_eq!(app.icon_location.unwrap().1, 7);
             link.SetPath(w!("C:\\Missing\\Unavailable.exe")).unwrap();
-            assert!(parse_link(&link, Path::new("Broken.lnk"), false).is_none());
+            assert!(parse_link(&link, &mut buf, Path::new("Broken.lnk"), false).is_none());
             drop(link);
             CoUninitialize()
         }

@@ -53,6 +53,7 @@ enum EditorMessage {
 
 struct EditorSession {
     child: Child,
+    outbox: mpsc::Sender<Vec<u8>>,
     inbox: mpsc::Receiver<EditorMessage>,
     parent_id: Option<u64>,
     title: String,
@@ -76,11 +77,12 @@ impl Editor {
     }
 
     pub fn send(&mut self, msg: Value) {
-        if let Some(stdin) = self.session.as_mut().and_then(|s| s.child.stdin.as_mut()) {
-            if let Err(e) = writeln!(stdin, "{msg}") {
-                eprintln!("Editor pipe: {e}");
+        if let Some(outbox) = self.session.as_ref().map(|s| &s.outbox) {
+            let mut buf = Vec::with_capacity(4096);
+            if serde_json::to_writer(&mut buf, &msg).is_ok() {
+                buf.push(b'\n');
+                let _ = outbox.send(buf);
             }
-            let _ = stdin.flush();
         }
     }
 
@@ -139,16 +141,31 @@ impl Editor {
             let _ = child.wait();
             return Err("Could not spawn editor IPC thread".into());
         }
+        let mut pipe_in = child.stdin.take().ok_or("Missing editor stdin")?;
+        let (outbox, out_rx) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            for buf in out_rx {
+                if let Err(e) = pipe_in.write_all(&buf) {
+                    eprintln!("Editor pipe: {e}");
+                    break;
+                }
+                let _ = pipe_in.flush();
+            }
+        });
         *self = Self {
             session: Some(EditorSession {
                 child,
+                outbox,
                 inbox,
                 parent_id,
                 title,
-                init_payload: Some(init_payload),
+                init_payload: None,
             }),
             ..Default::default()
         };
+        // Proactively send the screenshot payload so `--editor-host` can
+        // UTF-16 encode it while WebView2 initializes and deliver it on Hydrate.
+        self.send(init_payload);
         Ok(())
     }
 }
@@ -156,26 +173,39 @@ impl Editor {
 /// Pure-Rust standard Base64 encoder (zero extra crates).
 pub(crate) fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((triple >> 6) & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(triple & 0x3f) as usize] as char
-        } else {
-            '='
-        });
+    let mut out = Vec::with_capacity(input.len().div_ceil(3) * 4);
+    let (chunks, rem) = input.as_chunks::<3>();
+    for &[b0, b1, b2] in chunks {
+        let triple = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
+        out.extend_from_slice(&[
+            TABLE[((triple >> 18) & 0x3f) as usize],
+            TABLE[((triple >> 12) & 0x3f) as usize],
+            TABLE[((triple >> 6) & 0x3f) as usize],
+            TABLE[(triple & 0x3f) as usize],
+        ]);
     }
-    out
+    match *rem {
+        [b0] => {
+            let triple = (b0 as u32) << 16;
+            out.extend_from_slice(&[
+                TABLE[((triple >> 18) & 0x3f) as usize],
+                TABLE[((triple >> 12) & 0x3f) as usize],
+                b'=',
+                b'=',
+            ]);
+        }
+        [b0, b1] => {
+            let triple = ((b0 as u32) << 16) | ((b1 as u32) << 8);
+            out.extend_from_slice(&[
+                TABLE[((triple >> 18) & 0x3f) as usize],
+                TABLE[((triple >> 12) & 0x3f) as usize],
+                TABLE[((triple >> 6) & 0x3f) as usize],
+                b'=',
+            ]);
+        }
+        _ => {}
+    }
+    String::from_utf8(out).expect("base64 is ASCII")
 }
 
 /// Pure-Rust standard Base64 decoder accepting optional `data:image/png;base64,` prefix.
@@ -237,6 +267,12 @@ impl App {
                 "title": title,
                 "accent": self.bar.prefs.accent,
                 "cornerStyle": self.bar.prefs.corner_style,
+                "speed": self.bar.prefs.animation_speed,
+                "balanced": self.bar.prefs.balanced_motion,
+                "focus": self.bar.prefs.desktop_focus(),
+                "dither": self.bar.prefs.dither(),
+                "contrast": self.bar.prefs.increase_contrast,
+                "animateIcons": self.bar.prefs.icon_micro_animations,
                 // The editor's own eases follow the same two switches the
                 // settings window does.
                 "calm": self.reduce || !self.bar.prefs.fades,
@@ -280,6 +316,7 @@ impl App {
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     let mut s = self.editor.session.take().unwrap();
+                    drop(s.outbox);
                     if let Ok(status) = s.child.wait() {
                         if !status.success() {
                             eprintln!("Editor WebView2 host exited with {status}");
@@ -427,6 +464,85 @@ fn editor_html() -> String {
     }
 }
 
+#[derive(Default)]
+struct EditorIncomingMeta {
+    close: bool,
+    focus: bool,
+    to_editor: bool,
+}
+
+impl<'de> Deserialize<'de> for EditorIncomingMeta {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = EditorIncomingMeta;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON message")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<EditorIncomingMeta, A::Error> {
+                let mut meta = EditorIncomingMeta::default();
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "close" => {
+                            meta.close = matches!(map.next_value::<Value>()?, Value::Bool(true))
+                        }
+                        "focus" => {
+                            meta.focus = matches!(map.next_value::<Value>()?, Value::Bool(true))
+                        }
+                        other => {
+                            if TO_EDITOR.contains(&other) {
+                                meta.to_editor = true;
+                            }
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(meta)
+            }
+            fn visit_bool<E>(self, _: bool) -> std::result::Result<EditorIncomingMeta, E> {
+                Ok(EditorIncomingMeta::default())
+            }
+            fn visit_i64<E>(self, _: i64) -> std::result::Result<EditorIncomingMeta, E> {
+                Ok(EditorIncomingMeta::default())
+            }
+            fn visit_u64<E>(self, _: u64) -> std::result::Result<EditorIncomingMeta, E> {
+                Ok(EditorIncomingMeta::default())
+            }
+            fn visit_f64<E>(self, _: f64) -> std::result::Result<EditorIncomingMeta, E> {
+                Ok(EditorIncomingMeta::default())
+            }
+            fn visit_str<E>(self, _: &str) -> std::result::Result<EditorIncomingMeta, E> {
+                Ok(EditorIncomingMeta::default())
+            }
+            fn visit_unit<E>(self) -> std::result::Result<EditorIncomingMeta, E> {
+                Ok(EditorIncomingMeta::default())
+            }
+            fn visit_none<E>(self) -> std::result::Result<EditorIncomingMeta, E> {
+                Ok(EditorIncomingMeta::default())
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<EditorIncomingMeta, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(EditorIncomingMeta::default())
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
+}
+
+enum EditorCommand {
+    Shell {
+        meta: EditorIncomingMeta,
+        payload: Option<HSTRING>,
+    },
+    Eof,
+}
+
 pub fn host() -> AnyResult<()> {
     let proof: Option<PathBuf> = std::env::args_os()
         .nth(2)
@@ -441,7 +557,55 @@ pub fn host() -> AnyResult<()> {
         return Err("Invalid Editor WebView profile path".into());
     }
     let profile_h = HSTRING::from(profile.as_os_str());
+    let tid = unsafe { GetCurrentThreadId() };
+    // Start draining stdin immediately so parent prepush (`init` PNG payload)
+    // never blocks on the 4 KB pipe buffer while WebView2 starts up.
+    let (commands, incoming) = mpsc::channel::<EditorCommand>();
+    let proof_mode = proof.is_some();
+    std::thread::spawn(move || {
+        for line in std::io::stdin()
+            .lock()
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            if let Ok(meta) = serde_json::from_str::<EditorIncomingMeta>(&line) {
+                let payload = (!meta.close && !meta.focus && (proof_mode || meta.to_editor))
+                    .then(|| HSTRING::from(line.as_str()));
+                if commands
+                    .send(EditorCommand::Shell { meta, payload })
+                    .is_err()
+                {
+                    return;
+                }
+                unsafe {
+                    let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+        let _ = commands.send(EditorCommand::Eof);
+        unsafe {
+            let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
+        }
+    });
+    let prep = std::thread::spawn(|| HSTRING::from(editor_html()));
     unsafe {
+        let options: ICoreWebView2EnvironmentOptions =
+            wv::CoreWebView2EnvironmentOptions::default().into();
+        options.SetAdditionalBrowserArguments(w!("--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,HardwareMediaKeyHandling,GlobalMediaControls,AutofillServerCommunication,msEdgeCollections,msEdgeSidebarV2 --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-gpu --disable-software-rasterizer --in-process-gpu --num-raster-threads=1 --renderer-process-limit=1 --disk-cache-size=1 --media-cache-size=1 --js-flags=--optimize-for-size"))?;
+        let (env_tx, env_rx) = mpsc::channel();
+        let env_handler =
+            wv::CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |hr, env| {
+                let _ = env_tx.send(hr.map(|()| env));
+                let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
+                Ok(())
+            }));
+        CreateCoreWebView2EnvironmentWithOptions(
+            PCWSTR::null(),
+            &profile_h,
+            &options,
+            &env_handler,
+        )?;
+
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let background = Brush(CreateSolidBrush(COLORREF(0x070606)));
         let class = WNDCLASSW {
@@ -484,22 +648,22 @@ pub fn host() -> AnyResult<()> {
         let hwnd = window.0;
         icons.install(hwnd);
 
-        let options: ICoreWebView2EnvironmentOptions =
-            wv::CoreWebView2EnvironmentOptions::default().into();
-        options.SetAdditionalBrowserArguments(w!("--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,HardwareMediaKeyHandling,GlobalMediaControls,AutofillServerCommunication,msEdgeCollections,msEdgeSidebarV2 --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-gpu --disable-software-rasterizer --in-process-gpu --num-raster-threads=1 --renderer-process-limit=1 --disk-cache-size=1 --media-cache-size=1 --js-flags=--optimize-for-size"))?;
-        let (tx, rx) = mpsc::channel();
-        wv::CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
-            Box::new(move |cb| {
-                CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &profile_h, &options, &cb)
-                    .map_err(Into::into)
-            }),
-            Box::new(move |hr, env| {
-                hr?;
-                let _ = tx.send(env);
-                Ok(())
-            }),
-        )?;
-        let env = rx.recv()?.ok_or("Editor WebView2 environment missing")?;
+        let env = loop {
+            match env_rx.try_recv() {
+                Ok(res) => break res?.ok_or("Editor WebView2 environment missing")?,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err("Editor WebView2 environment channel closed".into())
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    let mut msg = MSG::default();
+                    if GetMessageW(&mut msg, None, 0, 0).0 <= 0 {
+                        return Err("Editor WebView2 environment wait interrupted".into());
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        };
         let create = env.clone();
         let (tx, rx) = mpsc::channel();
         wv::CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
@@ -559,7 +723,6 @@ pub fn host() -> AnyResult<()> {
         core.BrowserProcessId(&mut pid)?;
         emit(EditorMessage::Browser { pid });
 
-        let tid = GetCurrentThreadId();
         let (tx, events) = mpsc::channel();
         let mut token = 0;
         let mut nav_token = 0;
@@ -575,12 +738,19 @@ pub fn host() -> AnyResult<()> {
             })),
             &mut nav_token,
         )?;
+        let html = prep
+            .join()
+            .map_err(|_| "Editor document preparation failed")?;
+        let document = crate::embedded::Document::new(html);
         core.add_WebMessageReceived(
-            &wv::WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            &wv::WebMessageReceivedEventHandler::create(Box::new(move |from, args| {
                 if let Some(args) = args {
                     let mut data = PWSTR::null();
                     args.WebMessageAsJson(&mut data)?;
                     let raw = wv::take_pwstr(data);
+                    if document.deliver(&raw, from.as_ref()) {
+                        return Ok(());
+                    }
                     if raw.contains("startup_error") {
                         eprintln!("Editor startup: {raw}");
                     }
@@ -594,40 +764,47 @@ pub fn host() -> AnyResult<()> {
             &mut token,
         )?;
 
-        let (commands, incoming) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in std::io::stdin()
-                .lock()
-                .lines()
-                .map_while(std::result::Result::ok)
-            {
-                if let Ok(data) = serde_json::from_str::<Value>(&line) {
-                    if commands.send(data).is_err() {
-                        break;
+        let mut hydrated = false;
+        let mut pre_hydrate: Vec<HSTRING> = Vec::new();
+        let mut quit = false;
+        let drain_incoming = |hydrated: bool, pre_hydrate: &mut Vec<HSTRING>| -> AnyResult<bool> {
+            for cmd in incoming.try_iter() {
+                match cmd {
+                    EditorCommand::Eof => return Ok(true),
+                    EditorCommand::Shell { meta, payload } => {
+                        if meta.close {
+                            return Ok(true);
+                        } else if meta.focus {
+                            let _ = ShowWindow(hwnd, SW_RESTORE);
+                            let _ = SetForegroundWindow(hwnd);
+                        } else if let Some(payload) = payload {
+                            if hydrated {
+                                core.PostWebMessageAsJson(&payload)?;
+                            } else {
+                                pre_hydrate.push(payload);
+                            }
+                        }
                     }
-                    let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
                 }
             }
-            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
-        });
+            Ok(false)
+        };
+        if drain_incoming(hydrated, &mut pre_hydrate)? {
+            quit = true;
+        }
 
-        core.NavigateToString(&HSTRING::from(editor_html()))?;
+        if !quit {
+            core.NavigateToString(crate::embedded::LOADER)?;
+        }
         let mut msg = MSG::default();
-        'host: while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+        'host: while !quit && GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             if msg.message == WM_KEYDOWN && msg.wParam.0 == VK_ESCAPE.0 as usize {
                 break;
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
-            for data in incoming.try_iter() {
-                if data["close"] == true {
-                    PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))?;
-                } else if data["focus"] == true {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
-                    let _ = SetForegroundWindow(hwnd);
-                } else if proof.is_some() || TO_EDITOR.iter().any(|k| data.get(k).is_some()) {
-                    core.PostWebMessageAsJson(&HSTRING::from(data.to_string()))?;
-                }
+            if drain_incoming(hydrated, &mut pre_hydrate)? {
+                break 'host;
             }
             for event in events.try_iter() {
                 use EditorMessage::*;
@@ -667,7 +844,17 @@ pub fn host() -> AnyResult<()> {
                             emit(Captured);
                         }
                     }
-                    Hydrate | SavePng { .. } | CopyPng { .. } => emit(event),
+                    Hydrate => {
+                        if drain_incoming(false, &mut pre_hydrate)? {
+                            break 'host;
+                        }
+                        hydrated = true;
+                        for msg in pre_hydrate.drain(..) {
+                            core.PostWebMessageAsJson(&msg)?;
+                        }
+                        emit(Hydrate);
+                    }
+                    SavePng { .. } | CopyPng { .. } => emit(event),
                     _ => {}
                 }
             }

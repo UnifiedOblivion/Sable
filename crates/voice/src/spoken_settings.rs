@@ -272,8 +272,9 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         }
         "side notch scale" | "side notch size" | "side dock size" => (
             "side_notch_scale",
-            "Small|Compact|Balanced|Expansive|Large|Wide",
+            "Small|Compact|Balanced|Expansive|Large|Wide|ExtraLarge|Max",
         ),
+        "side notch view" => ("side_notch_view", "Live|Ask|Notes|Tools"),
         "side notch edge" | "side notch side" => ("side_notch_edge", "Left|Right"),
         "side notch visibility" => ("side_notch_show", "Always|Active"),
         "agent side ears" | "agent ears" => ("agent_ear_priority", "AttentionFirst|AlwaysShow|Off"),
@@ -289,6 +290,7 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
             "Native|SquircleGlass|Porcelain|Carbon|Monochrome",
         ),
         "running indicator" => ("running_indicator", "LuminousBar|SubtleDot|MinimalLine"),
+        "widget icons" | "widget icon style" => ("widget_icons", "Theme|Color|Accent|Outline"),
         "dock shape" => ("dock_shape", "Pill|Nook|Rectangular"),
         "dock size" | "dock icon size" => ("dock_icon_size", "Compact|Standard|Large"),
         "dock spacing" => ("dock_spacing", "Tight|Balanced|Airy"),
@@ -345,6 +347,9 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         }
         if key == "icon_style" && normalized == "glass" {
             normalized = "squircleglass".into()
+        }
+        if key == "running_indicator" && matches!(normalized.as_str(), "windowtabs" | "tabs") {
+            normalized = "subtledot".into()
         }
         if key == "side_notch_show"
             && matches!(
@@ -440,6 +445,8 @@ fn only_known_settings_are_writable() {
         "set the dock shape to nook",
         "set notch scale to expansive",
         "set side notch size to large",
+        "set side notch size to max",
+        "set side notch view to ask",
         "set the waveform to aurora",
         "set the icon style to porcelain",
         "set the search layout to classic",
@@ -455,6 +462,8 @@ fn only_known_settings_are_writable() {
         "Please change the control corners to subtle",
         "Set hover lift to 80%",
         "set the running indicator to luminous bar",
+        "set the running indicator to window tabs",
+        "set widget icons to outline",
         "set the interface style to dither",
         "set status indicators to still",
         "set indicator color to pearl",

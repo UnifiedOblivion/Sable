@@ -126,3 +126,15 @@
   --dur-std: 160ms;
   --dur-panel: 220ms;
 }
+
+/* The seven animation speeds set one clock for both embedded windows.
+   Balanced motion takes the overshoot out of the same transitions. */
+:is(.window,.editor) {
+  --dur-fast:clamp(65ms,calc(var(--tempo) * .36),205ms);
+  --dur-std:calc(var(--tempo) * .54);
+  --dur-panel:calc(var(--tempo) * .76);
+}
+:is(.window,.editor).balanced {
+  --ease-snap:var(--ease-out);
+  --ease-tactile:var(--ease-out);
+}

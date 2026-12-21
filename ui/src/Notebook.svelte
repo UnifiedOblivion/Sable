@@ -4,7 +4,7 @@
   let stash=blank
 </script>
 <script lang="ts">
-  import {onMount,untrack} from 'svelte'
+  import {onMount,untrack,tick} from 'svelte'
   import Icon from './Icon.svelte'
   import Segmented from './Segmented.svelte'
   import Switch from './Switch.svelte'
@@ -98,6 +98,13 @@
       if(saving)stash=blank
     }
   })
+  export async function revealNote(id:number){
+    query=''
+    await tick()
+    const item=document.getElementById('memo-'+id)
+    item?.focus({preventScroll:true})
+    item?.scrollIntoView({block:'center'})
+  }
   export function selectTimer(){
     if(!editing&&!pending&&!body.trim())kind='Timer'
     area?.focus()
@@ -208,7 +215,7 @@
       <h2>{group.name}<span>{group.rows.length}</span></h2>
       <section>
         {#each group.rows as n (n.id)}
-          <div class="row memo" class:past={n.done}>
+          <div class="row memo" id={'memo-'+n.id} tabindex="-1" class:past={n.done}>
             <Icon name={n.timer_ms?'timer':n.due?(n.alarm?'alarm':'bell'):'note'} size={16}/>
             {#if n.timer_ms}
               <div class="content">
@@ -284,6 +291,7 @@
   .find :global(svg){position:absolute;left:10px;pointer-events:none}
   .find input{width:100%;padding:6px 10px 6px 32px}
   .row.memo{justify-content:flex-start;align-items:flex-start;gap:10px}
+  .row.memo:focus {outline:2px solid var(--focus-ring);outline-offset:-3px;border-radius:var(--c-md);background:var(--live-wash)}
   .memo>:global(svg){flex:none;margin-top:8px;color:var(--text-3)}
   .content{display:block;flex:1;min-width:0;padding:5px 7px;margin:0 -7px;text-align:left;line-height:1.45;overflow-wrap:anywhere;border-radius:var(--c-sm)}
   .content span{white-space:pre-wrap;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;line-clamp:4;overflow:hidden}

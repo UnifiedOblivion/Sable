@@ -1,7 +1,7 @@
 * {box-sizing:border-box}
 body {margin:0; color:var(--text); background:var(--bg-canvas); font:450 14px/1.45 var(--face-ui); user-select:none; font-variant-numeric:tabular-nums}
 button,input {font:inherit;color:inherit;background:none;border:none;padding:0}
-button {display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;border-radius:var(--r-sm);transition:background-color 150ms,color 150ms,border-color 150ms,transform 180ms var(--ease-out)}
+button {display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;border-radius:var(--r-sm);transition:background-color var(--dur-fast),color var(--dur-fast),border-color var(--dur-fast),transform var(--dur-std) var(--ease-out)}
 button:hover:not(:disabled) {background-color:var(--rail-row-selected);color:white}
 button:active:not(:disabled) {transform:scale(.97)}
 button:disabled {opacity:.32;cursor:default}
@@ -76,6 +76,9 @@ main {position:relative;background:var(--ground-light);overflow:auto;scrollbar-g
 /* The host resolves Windows, Full and Reduced. A second media query here
    would override Full on desktops with system animations turned off. */
 .still *, .still *::before, .still *::after {animation:none!important;transition:none!important}
+.still input::-webkit-slider-thumb {transition:none!important}
+.still .found {outline:2px solid var(--focus-ring);outline-offset:-3px}
+.window article h2:focus-visible {outline:2px solid var(--focus-ring);outline-offset:3px;border-radius:var(--c-xs)}
 h1 {font-size:25px;letter-spacing:-.032em;font-weight:610;line-height:32px;margin:6px 0 16px}
 h2 {font-size:14px;letter-spacing:-.012em;line-height:22px;justify-content:space-between;font-weight:560;margin:26px 0 9px}
 h2>span {font-size:12.5px;font-weight:400;color:var(--text-2);letter-spacing:0;padding-left:16px;text-align:right}
@@ -109,15 +112,17 @@ main select, main .agent-settings select, main :is(#s-speech,#s-voice_cleanup_st
     box-shadow:var(--bevel-top),0 16px 44px -6px #000a,0 3px 8px #0004;
     color:var(--text);min-width:max(174px,anchor-size(width));max-height:min(320px,48vh);margin-block:5px;
     font:480 13px/1.45 var(--face-ui);scrollbar-width:thin;overscroll-behavior:contain}
-  select:open::picker(select) {animation:picker-in .15s cubic-bezier(.2,.75,.25,1)}
+  select:open::picker(select) {animation:picker-in var(--dur-panel) var(--ease-out)}
   select option {padding:7px 12px 7px 8px;border-radius:8px;gap:10px;align-items:center;
     background:transparent;color:var(--text);min-height:32px;cursor:pointer}
-  select option::checkmark {content:"";width:6px;height:10px;margin:0 5px 3px;border:solid var(--live);
+  select option::checkmark {content:"";width:6px;height:10px;margin:0 5px 3px;border:solid var(--live-2);
     border-width:0 1.75px 1.75px 0;rotate:45deg}
   select option:checked {color:var(--live);background:var(--live-wash);font-weight:560}
   select option:is(:focus-visible,:hover) {outline:none;background:var(--rail-row-active)}
   @keyframes picker-in {from{opacity:0;transform:translateY(-3px) scale(.99)}}
   .still select:open::picker(select) {animation:none}
+  .still select::picker-icon {transition:none!important}
+  .still select option::checkmark {animation:none!important}
 }
 section,.card {background:var(--pane);border:1px solid var(--border);border-top-color:var(--border-lit);border-radius:var(--r-lg);overflow:hidden}
 section+section,.cards+section {margin-top:12px}

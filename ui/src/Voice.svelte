@@ -409,7 +409,7 @@
   </div>
   <div class="row">Show word count<Switch label="Show word count" checked={prefs.show_word_count} onchange={v=>onchange({show_word_count:v})}/></div>
   <div class="row" id="s-smooth_pauses" class:found={found==='smooth_pauses'}>
-    <div>Allow longer pauses<small>Give Deepgram more time between phrases and join incomplete sentences during cleanup.</small></div>
+    <div>Allow longer pauses<small>Give Deepgram more time between phrases. During cleanup, reconnect unfinished thoughts across pauses and keep explicit line breaks.</small></div>
     <Switch label="Allow longer pauses" checked={prefs.smooth_pauses} onchange={v=>onchange({smooth_pauses:v})}/>
   </div>
   {#if prefs.voice_mode==='Cloud'}
