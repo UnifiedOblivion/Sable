@@ -146,24 +146,22 @@ fn warmed_dock_and_weather_allocate_nothing() {
     d.prefs.dock_suite = DockSuiteIcons::all(true);
     d.weather = Some((WeatherSky::PartlyCloudy, "72°F".into()));
     d.prefs.dock_details = true;
+    // The printed light on the shelf and the light on a glass rim both run.
+    d.prefs.interface_style = InterfaceStyle::Dither;
     for style in DockWidgetStyle::ALL {
         d.prefs.dock_widget_style = *style;
         for shape in DockShape::ALL {
             d.prefs.dock_shape = *shape;
             for position in ClockPosition::ALL {
                 d.prefs.clock_position = *position;
+                d.prefs.material = if *position == ClockPosition::Left {
+                    Material::LightLiquidGlass
+                } else {
+                    Material::PitchObsidian
+                };
                 d.update(1., true);
-                let palette = Palette::of(
-                    Look {
-                        material: if *position == ClockPosition::Left {
-                            Material::LightLiquidGlass
-                        } else {
-                            Material::PitchObsidian
-                        },
-                        ..Default::default()
-                    },
-                    false,
-                );
+                let look = d.prefs.look(SurfaceId::Dock);
+                let palette = Palette::for_preferences(look, false, &d.prefs, VIOLET);
                 // An icon, then each instrument lit under the pointer: the
                 // weather's moving sky, and the Dial's arc round its face.
                 for x in [

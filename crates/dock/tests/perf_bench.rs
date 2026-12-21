@@ -23,7 +23,6 @@ fn sample_icon(seed: u8) -> Arc<Image> {
 #[ignore]
 fn perf_bench_dock() {
     let (r, bounds) = headless(1180, 202).unwrap();
-    let mut cache = None;
     let mut d = Dock::default();
     let apps: Vec<Tile> = (0..12)
         .map(|i| Tile {
@@ -39,24 +38,37 @@ fn perf_bench_dock() {
     d.weather = Some((WeatherSky::PartlyCloudy, "72°F".into()));
     d.hover = Some(d.center(6));
     d.update(1., true);
-    let palette = Palette::of(Look::default(), false);
-    for _ in 0..10 {
-        d.update(1. / 120., false);
-        r.frame(&mut cache, bounds, 1., |c| d.draw(c, palette, "12:45 PM"))
-            .unwrap();
+    // The first is the one recorded in docs/performance.md.
+    let glass = Material::LiquidGlass;
+    for (name, style, material) in [
+        ("", InterfaceStyle::Sable, Material::PureObsidian),
+        ("_glass", InterfaceStyle::Sable, glass),
+        ("_dither", InterfaceStyle::Dither, Material::PureObsidian),
+        ("_dither_glass", InterfaceStyle::Dither, glass),
+    ] {
+        d.prefs.interface_style = style;
+        d.prefs.material = material;
+        let look = d.prefs.look(SurfaceId::Dock);
+        let palette = Palette::for_preferences(look, true, &d.prefs, VIOLET);
+        let mut cache = None;
+        for _ in 0..10 {
+            d.update(1. / 120., false);
+            r.frame(&mut cache, bounds, 1., |c| d.draw(c, palette, "12:45 PM"))
+                .unwrap();
+        }
+        let mut times = Vec::with_capacity(200);
+        for i in 0..200 {
+            d.hover = Some(d.center(4 + (i % 8)));
+            d.update(1. / 120., false);
+            let t = Instant::now();
+            r.frame(&mut cache, bounds, 1., |c| d.draw(c, palette, "12:45 PM"))
+                .unwrap();
+            times.push(t.elapsed().as_secs_f64() * 1000.);
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "dock_12_apps_hover_wave{name}: p50 {:.3} p95 {:.3} ms",
+            times[100], times[190]
+        );
     }
-    let mut times = Vec::with_capacity(200);
-    for i in 0..200 {
-        d.hover = Some(d.center(4 + (i % 8)));
-        d.update(1. / 120., false);
-        let t = Instant::now();
-        r.frame(&mut cache, bounds, 1., |c| d.draw(c, palette, "12:45 PM"))
-            .unwrap();
-        times.push(t.elapsed().as_secs_f64() * 1000.);
-    }
-    times.sort_by(f64::total_cmp);
-    println!(
-        "dock_12_apps_hover_wave: p50 {:.3} p95 {:.3} ms",
-        times[100], times[190]
-    );
 }
