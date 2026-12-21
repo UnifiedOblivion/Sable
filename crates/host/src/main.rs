@@ -2046,6 +2046,9 @@ fn run() -> AnyResult<()> {
             app.watch(None);
             app.scan();
             app.read_settings();
+            if let Err(err) = platform_win::agents::hooks::upgrade_opencode() {
+                app.agents.notice = Some((false, format!("OpenCode plugin upgrade failed. {err}")));
+            }
             app.monitor_agents();
             app.automatic_updates();
             windows_taskbar::restore_on_panic();

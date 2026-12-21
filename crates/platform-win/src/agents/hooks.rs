@@ -1,4 +1,5 @@
-//! Explicit Settings actions only. No config file is opened by detection or monitoring.
+//! Settings actions and a startup upgrade for Sable's own OpenCode plugin.
+//! Detection and monitoring never open an agent's configuration.
 use super::*;
 use serde_json::json;
 use std::os::windows::io::AsRawHandle;
@@ -68,13 +69,39 @@ pub fn verified() -> Vec<AgentHarness> {
     };
     installed()
         .into_iter()
-        .filter(|&h| target(h).is_some_and(|p| setup(&p, h, &exe, true, true).is_ok()))
+        .filter(|&h| target(h).is_some_and(|p| setup(&p, h, &exe, Action::Verify).is_ok()))
         .collect()
 }
-fn change(path: &Path, h: AgentHarness, exe: &Path, enable: bool) -> io::Result<()> {
-    setup(path, h, exe, enable, false)
+
+// Only the interactive shell upgrades a plugin this profile opted into. Never
+// recreate a removed plugin, adopt another executable or overwrite user edits.
+pub fn upgrade_opencode() -> io::Result<()> {
+    let h = AgentHarness::OpenCode;
+    if installed().contains(&h) {
+        let path = target(h).ok_or_else(invalid)?;
+        setup(&path, h, &std::env::current_exe()?, Action::UpgradeOpenCode)?;
+    }
+    Ok(())
 }
-fn setup(path: &Path, h: AgentHarness, exe: &Path, enable: bool, check: bool) -> io::Result<()> {
+
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Enable,
+    Remove,
+    Verify,
+    UpgradeOpenCode,
+}
+
+fn change(path: &Path, h: AgentHarness, exe: &Path, enable: bool) -> io::Result<()> {
+    let action = if enable {
+        Action::Enable
+    } else {
+        Action::Remove
+    };
+    setup(path, h, exe, action)
+}
+fn setup(path: &Path, h: AgentHarness, exe: &Path, action: Action) -> io::Result<()> {
+    let enable = action != Action::Remove;
     safe(path)?;
     if !files::allowed(exe)
         || !exe
@@ -89,6 +116,11 @@ fn setup(path: &Path, h: AgentHarness, exe: &Path, enable: bool, check: bool) ->
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
+    if action == Action::UpgradeOpenCode
+        && (h != AgentHarness::OpenCode || old.as_deref() != Some(&legacy_opencode(exe)?))
+    {
+        return Ok(());
+    }
     if !enable && old.is_none() {
         return Ok(());
     }
@@ -136,7 +168,7 @@ fn setup(path: &Path, h: AgentHarness, exe: &Path, enable: bool, check: bool) ->
         }
     };
     if old.as_ref() != Some(&new) {
-        if check {
+        if action == Action::Verify {
             return Err(invalid());
         }
         unchanged()?;
@@ -176,7 +208,8 @@ fn written_by(h: AgentHarness, text: &str) -> Option<PathBuf> {
         && exe
             .file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("sable.exe"))
-        && written(h, &exe).is_ok_and(|ours| ours == text))
+        && (written(h, &exe).is_ok_and(|ours| ours == text)
+            || h == AgentHarness::OpenCode && legacy_opencode(&exe).is_ok_and(|old| old == text)))
     .then_some(exe)
 }
 /// The whole file Sable keeps for Kiro's hooks or OpenCode's plugin.
@@ -187,25 +220,14 @@ fn written(h: AgentHarness, exe: &Path) -> io::Result<String> {
             let hooks=["UserPromptSubmit","Stop"].map(|event|json!({"name":format!("Sable-{event}"),"trigger":event,"action":{"type":"command","command":command},"timeout":10,"enabled":true}));
             serde_json::to_string_pretty(&json!({"version":"v1","hooks":hooks}))?
         } else {
-            r#"// Sable live sessions
-import { spawn } from 'node:child_process'
-export const Sable = async ({ directory }) => ({
-  async event({ event }) {
-    const p = event.properties
-    const id = p.sessionID ?? p.info?.id
-    if (!id || !['session.status','session.idle','session.error','permission.asked'].includes(event.type)) return
-    const state = event.type === 'session.error' ? 'Error' : event.type === 'permission.asked' ? 'Waiting' :
-      event.type === 'session.idle' || p.status?.type === 'idle' ? 'Completed' : 'Working'
-    await new Promise(resolve => {
-      const child = spawn(EXE, ['--agent-hook','opencode'], {windowsHide:true, stdio:['pipe','ignore','ignore']})
-      child.on('error',resolve).on('close',resolve)
-      child.stdin.on('error',resolve).end(JSON.stringify({session_id:id,cwd:directory,state,detail:event.type}))
-    })
-  }
-})
-"#.replace("EXE",&serde_json::to_string(exe)?)
+            include_str!("opencode.mjs").replace("EXE", &serde_json::to_string(exe)?)
         }
     })
+}
+
+// Frozen template through 0.5.2. Only a byte-for-byte match is ours.
+fn legacy_opencode(exe: &Path) -> io::Result<String> {
+    Ok(include_str!("opencode-v1.txt").replace("EXE", &serde_json::to_string(exe)?))
 }
 
 // Splice only our entries. Re-encoding the full user document would change other
@@ -815,6 +837,39 @@ mod tests {
             .join(unique().unwrap());
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+    #[test]
+    fn opencode_upgrades_only_an_unchanged_install_for_this_copy() {
+        let dir = temp();
+        let file = dir.join("sable.js");
+        let h = AgentHarness::OpenCode;
+        let exe = dir.join("Folder with spaces").join("sable.exe");
+        let upgrade = || setup(&file, h, &exe, Action::UpgradeOpenCode).unwrap();
+        upgrade();
+        assert!(!file.exists());
+        let legacy = legacy_opencode(&exe).unwrap();
+        let other = legacy_opencode(&dir.join("sable.exe")).unwrap();
+        let custom = format!("{legacy}// custom\n");
+        for original in [&other, &custom] {
+            fs::write(&file, original).unwrap();
+            upgrade();
+            assert_eq!(&fs::read_to_string(&file).unwrap(), original);
+        }
+        assert!(change(&file, h, &exe, true).is_err());
+        assert!(change(&file, h, &exe, false).is_err());
+        fs::write(&file, &legacy).unwrap();
+        assert!(setup(&file, h, &exe, Action::Verify).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), legacy);
+        upgrade();
+        let plugin = fs::read_to_string(&file).unwrap();
+        assert!(plugin.contains("async server(") && plugin.contains("event.subscribe("));
+        assert_eq!(written_by(h, &plugin).unwrap(), exe);
+        setup(&file, h, &exe, Action::Verify).unwrap();
+        upgrade();
+        assert_eq!(fs::read_to_string(&file).unwrap(), plugin);
+        change(&file, h, &exe, false).unwrap();
+        assert!(!file.exists());
+        fs::remove_dir(&dir).unwrap();
     }
     #[test]
     fn cursor_hooks_roundtrip_and_live_events() {

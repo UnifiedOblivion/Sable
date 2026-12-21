@@ -6,9 +6,9 @@
 
 **A native Windows 11 desktop shell, launcher, and voice assistant in Rust and Direct2D.**
 
-[**Download Sable Setup (6.01 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE (9.20 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download Portable ZIP (5.15 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
+[**Download Sable Setup (6.01 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE (9.19 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download Portable ZIP (5.15 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
 
-Windows 11 x64 · [Release notes (v0.5.2)](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Watch 1080p tour](docs/media/sable-v05-tour.mp4) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
+Windows 11 x64 · [Release notes (v0.5.3)](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Watch 1080p tour](docs/media/sable-v05-tour.mp4) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md)
 
 </div>
 
@@ -177,6 +177,8 @@ Open **Settings → Agents → T3 Code → Enable activity** to monitor local T3
 
 For standalone **Claude Code**, **Codex**, **OpenCode**, **Cursor**, and **Kiro CLI v3** sessions, choose **Enable hooks** under **Apps on this PC**. Expand the Notch **Agents** tab (three or five sessions per page) or use the **Side Notch** to track every session at a glance. Opt into **Review requests in the Notch** to approve or deny supported Claude Code and Codex permission hooks right from Sable (with up to a five-minute wait and confirmation). Use **Settings → Connectors** to connect local or remote Model Context Protocol (MCP) tools to Ask with read-only defaults and explicit write approvals.
 
+OpenCode 1.x and 2.x share one plugin. When Sable starts, it upgrades an unchanged OpenCode plugin previously enabled by this installation. It leaves custom edits and removed files alone. Restart an open OpenCode session to load the updated plugin.
+
 [Agent monitor in Notch & Dock](docs/media/agents-notch-dock.png) · [Connector approval card](docs/media/connectors-notch.png)
 
 </details>
@@ -240,12 +242,12 @@ Check or rebind shortcuts in **Settings → Search & Scope → Keyboard shortcut
 
 ## Choose a download
 
-All three Windows 11 x64 downloads ship the same **9.20 MiB** native executable (2.76 MiB of which are the five recorded sound palettes).
+All three Windows 11 x64 downloads ship the same **9.19 MiB** native executable (2.76 MiB of which are the five recorded sound palettes).
 
 | Windows 11 x64 download | Size | Profile & install behavior |
 | --- | ---: | --- |
 | [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) | 6.01 MiB | Per-user installer with no admin prompt. Installs to `%LOCALAPPDATA%\Programs\Sable`, adds Start menu & **Installed apps** entries, and optionally starts at sign-in. Profile stays in `%LOCALAPPDATA%\Sable` across upgrades and uninstalls. |
-| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) | 9.20 MiB | Run `sable.exe` directly from any writable local folder outside drive `D:`. Shares the standard `%LOCALAPPDATA%\Sable` profile. |
+| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) | 9.19 MiB | Run `sable.exe` directly from any writable local folder outside drive `D:`. Shares the standard `%LOCALAPPDATA%\Sable` profile. |
 | [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) | 5.15 MiB | Extract the whole folder and keep `sable.portable` beside `sable.exe`. First launch creates an isolated `Data` folder right beside the executable. |
 
 **Getting started:**

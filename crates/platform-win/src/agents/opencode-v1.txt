@@ -1,0 +1,16 @@
+// Sable live sessions
+import { spawn } from 'node:child_process'
+export const Sable = async ({ directory }) => ({
+  async event({ event }) {
+    const p = event.properties
+    const id = p.sessionID ?? p.info?.id
+    if (!id || !['session.status','session.idle','session.error','permission.asked'].includes(event.type)) return
+    const state = event.type === 'session.error' ? 'Error' : event.type === 'permission.asked' ? 'Waiting' :
+      event.type === 'session.idle' || p.status?.type === 'idle' ? 'Completed' : 'Working'
+    await new Promise(resolve => {
+      const child = spawn(EXE, ['--agent-hook','opencode'], {windowsHide:true, stdio:['pipe','ignore','ignore']})
+      child.on('error',resolve).on('close',resolve)
+      child.stdin.on('error',resolve).end(JSON.stringify({session_id:id,cwd:directory,state,detail:event.type}))
+    })
+  }
+})
