@@ -1,11 +1,29 @@
 //! Repair a single speaker's hesitations before layout. Work one line at
 //! a time, on original spellings. Comparisons never replace the user's text.
-use super::{is_filler, strip_edge_punct};
+//!
+//! A rule fires only where its pattern settles what was meant. Whatever
+//! could be read two ways stays as it was said.
+use super::{abbreviated, is_filler, strip_edge_punct};
+use platform_win::preferences::CleanupStrength;
 use std::borrow::Cow;
 
 type KeySpan = (u32, u32);
 
-fn key_slice(word: &str) -> &str {
+/// How far the repairs go.
+#[derive(Clone, Copy)]
+pub(super) struct Rules {
+    /// Join a thought the recognizer broke at a pause.
+    pub smooth: bool,
+    pub strength: CleanupStrength,
+}
+
+impl Rules {
+    fn light(self) -> bool {
+        self.strength == CleanupStrength::Light
+    }
+}
+
+pub(super) fn key_slice(word: &str) -> &str {
     strip_edge_punct(word.trim_end_matches(['…', '—', '–']))
 }
 
@@ -18,7 +36,11 @@ fn push_key(buf: &mut String, word: &str) -> KeySpan {
         }
     } else {
         for ch in slice.chars() {
-            buf.push(ch.to_ascii_lowercase());
+            buf.push(if ch == '’' {
+                '\''
+            } else {
+                ch.to_ascii_lowercase()
+            });
         }
     }
     (start, buf.len() as u32)
@@ -29,20 +51,14 @@ fn key_at(buf: &str, span: KeySpan) -> &str {
     &buf[span.0 as usize..span.1 as usize]
 }
 
-fn eq_key(word: &str, expected: &str) -> bool {
-    key_slice(word).eq_ignore_ascii_case(expected)
-}
-
-fn is_integer_word(word: &str) -> bool {
-    integer(key_slice(word))
-}
-
-fn dangling(word: &str) -> bool {
+pub(super) fn dangling(word: &str) -> bool {
     matches!(
         word,
         "the"
             | "and"
             | "or"
+            | "but"
+            | "than"
             | "with"
             | "to"
             | "of"
@@ -152,46 +168,837 @@ fn continuation(word: &str) -> bool {
         )
 }
 
-fn splice(words: &mut [Cow<'_, str>], keys: &[KeySpan], buf: &str) {
-    for i in 1..words.len() {
-        let prev = words[i - 1].as_ref();
-        let last = key_at(buf, keys[i - 1]);
-        let next = key_at(buf, keys[i]);
-        if !(prev.ends_with('.') || prev.ends_with('…'))
-            || next.is_empty()
-            || prev.chars().all(|c| !c.is_ascii_lowercase())
-            || prev.trim_end_matches('.').contains('.')
-        {
-            continue;
+/// A word that places what follows in time or space.
+fn placing(word: &str) -> bool {
+    matches!(
+        word,
+        "at" | "on"
+            | "in"
+            | "by"
+            | "to"
+            | "for"
+            | "from"
+            | "with"
+            | "before"
+            | "after"
+            | "until"
+            | "about"
+            | "around"
+            | "during"
+            | "near"
+            | "between"
+    )
+}
+
+/// A word that can follow a corrected value without making it the subject
+/// of a new sentence.
+fn linking(word: &str) -> bool {
+    placing(word)
+        || matches!(
+            word,
+            "and"
+                | "or"
+                | "but"
+                | "so"
+                | "if"
+                | "because"
+                | "then"
+                | "instead"
+                | "today"
+                | "tomorrow"
+                | "tonight"
+        )
+}
+
+/// A verb whose subject would be the value just before it: "actually
+/// Tuesday works better" is a new sentence and corrects nothing by itself.
+fn predicate(word: &str) -> bool {
+    matches!(
+        word,
+        "is" | "are"
+            | "was"
+            | "were"
+            | "isn't"
+            | "wasn't"
+            | "aren't"
+            | "works"
+            | "work"
+            | "worked"
+            | "doesn't"
+            | "don't"
+            | "didn't"
+            | "does"
+            | "did"
+            | "do"
+            | "will"
+            | "won't"
+            | "would"
+            | "could"
+            | "can"
+            | "can't"
+            | "should"
+            | "might"
+            | "may"
+            | "must"
+            | "has"
+            | "had"
+            | "have"
+            | "seems"
+            | "sounds"
+            | "looks"
+            | "makes"
+            | "suits"
+            | "came"
+            | "comes"
+            | "went"
+            | "goes"
+            | "needs"
+            | "said"
+            | "says"
+            | "wants"
+            | "wanted"
+            | "i"
+            | "we"
+            | "they"
+            | "he"
+            | "she"
+            | "it"
+            | "you"
+    )
+}
+
+fn determiner(word: &str) -> bool {
+    matches!(
+        word,
+        "the"
+            | "a"
+            | "an"
+            | "my"
+            | "our"
+            | "your"
+            | "his"
+            | "her"
+            | "its"
+            | "their"
+            | "this"
+            | "that"
+            | "these"
+            | "those"
+    )
+}
+
+/// A word that turns or limits what is said. A withdrawn stretch that holds
+/// one may take back more than its value, so it is left alone.
+fn limiting(word: &str) -> bool {
+    word.ends_with("n't")
+        || matches!(
+            word,
+            "no" | "not"
+                | "never"
+                | "cannot"
+                | "without"
+                | "if"
+                | "unless"
+                | "until"
+                | "except"
+                | "only"
+                | "because"
+        )
+}
+
+/// A verb that asks for an object, or a word that asks for a verb: a clause
+/// that ends on one was given up before it said anything.
+fn unfinished(word: &str) -> bool {
+    dangling(word)
+        || matches!(
+            word,
+            "send"
+                | "forward"
+                | "make"
+                | "get"
+                | "give"
+                | "take"
+                | "put"
+                | "bring"
+                | "show"
+                | "tell"
+                | "add"
+                | "update"
+                | "write"
+                | "create"
+                | "build"
+                | "find"
+                | "set"
+                | "need"
+                | "want"
+                | "have"
+                | "order"
+                | "book"
+                | "grab"
+                | "use"
+                | "is"
+                | "are"
+                | "was"
+                | "were"
+                | "does"
+                | "do"
+                | "did"
+                | "should"
+                | "would"
+                | "could"
+                | "can"
+                | "will"
+        )
+}
+
+pub(super) fn number_word(word: &str) -> bool {
+    matches!(
+        word,
+        "zero"
+            | "one"
+            | "two"
+            | "three"
+            | "four"
+            | "five"
+            | "six"
+            | "seven"
+            | "eight"
+            | "nine"
+            | "ten"
+            | "eleven"
+            | "twelve"
+            | "thirteen"
+            | "fourteen"
+            | "fifteen"
+            | "sixteen"
+            | "seventeen"
+            | "eighteen"
+            | "nineteen"
+            | "twenty"
+            | "thirty"
+            | "forty"
+            | "fifty"
+            | "sixty"
+            | "seventy"
+            | "eighty"
+            | "ninety"
+            | "hundred"
+            | "thousand"
+            | "million"
+    )
+}
+
+/// "3", "$1,250", "6:45", "8%", "4pm", "14th" and "2.4.1", never "12-inch".
+fn numeral(word: &str) -> bool {
+    let s = word.trim_start_matches(['$', '£', '€']);
+    let s = s.strip_suffix('%').unwrap_or(s);
+    let digits = s
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',' | ':')))
+        .unwrap_or(s.len());
+    s.starts_with(|c: char| c.is_ascii_digit())
+        && matches!(
+            &s[digits..],
+            "" | "am" | "pm" | "k" | "m" | "st" | "nd" | "rd" | "th"
+        )
+}
+
+/// Kinds of value that can stand in for each other. A correction is certain
+/// where the word taken back and the word given are of one kind.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Slot {
+    Number,
+    Day,
+    Month,
+    Part,
+    Side,
+    Color,
+    Size,
+    Name,
+}
+
+/// The words that take something back, from a single "sorry" to "no wait".
+struct Cue {
+    len: usize,
+    /// Two of them together, or one that means nothing else.
+    strong: bool,
+    scratch: bool,
+    make: bool,
+    word: &'static str,
+}
+
+#[derive(Default)]
+struct Line<'a> {
+    buf: String,
+    words: Vec<Cow<'a, str>>,
+    keys: Vec<KeySpan>,
+}
+
+impl<'a> Line<'a> {
+    fn push(&mut self, word: &'a str) {
+        let key = push_key(&mut self.buf, word);
+        self.words.push(Cow::Borrowed(word));
+        self.keys.push(key);
+    }
+
+    fn len(&self) -> usize {
+        self.words.len()
+    }
+
+    /// The word at `i` in lower case without its marks, or nothing.
+    fn k(&self, i: usize) -> &str {
+        self.keys.get(i).map_or("", |&s| key_at(&self.buf, s))
+    }
+
+    fn ends(&self, i: usize, marks: &[char]) -> bool {
+        self.words.get(i).is_some_and(|w| w.ends_with(marks))
+    }
+
+    fn cut(&mut self, from: usize, to: usize) {
+        self.words.drain(from..to);
+        self.keys.drain(from..to);
+    }
+
+    fn bare(&mut self, i: usize, marks: &[char]) {
+        if let Some(w) = self.words.get_mut(i) {
+            let len = w.trim_end_matches(marks).len();
+            match w {
+                Cow::Borrowed(s) => *s = &s[..len],
+                Cow::Owned(s) => s.truncate(len),
+            }
         }
-        let before = i.checked_sub(2).map(|j| key_at(buf, keys[j])).unwrap_or("");
+    }
+
+    fn lower(&mut self, i: usize) {
+        let w = &self.words[i];
+        if w.starts_with(|c: char| c.is_ascii_uppercase())
+            && !w.chars().skip(1).any(char::is_uppercase)
+            && !matches!(self.k(i), "i" | "i'm" | "i'll" | "i've" | "i'd")
+        {
+            self.words[i].to_mut()[..1].make_ascii_lowercase();
+        }
+    }
+
+    /// Where the sentence that holds the word before `end` begins.
+    fn sentence(&self, end: usize) -> usize {
+        (1..end)
+            .rev()
+            .find(|&i| self.ends(i - 1, &['.', '?', '!', ':', ';']))
+            .unwrap_or(0)
+    }
+
+    fn slot(&self, i: usize) -> Option<Slot> {
+        let w = self.k(i);
+        if w.is_empty() {
+            return None;
+        }
+        if numeral(w) {
+            return Some(Slot::Number);
+        }
+        // "The red one" and "this one" count nothing.
+        if number_word(w)
+            && (w != "one"
+                || i == 0
+                || !(determiner(self.k(i - 1))
+                    || matches!(
+                        self.k(i - 1),
+                        "no" | "any" | "every" | "each" | "which" | "another"
+                    )
+                    || self.slot(i - 1).is_some()))
+        {
+            return Some(Slot::Number);
+        }
+        match w {
+            "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday"
+            | "today" | "tomorrow" | "tonight" | "yesterday" => Some(Slot::Day),
+            "january" | "february" | "april" | "june" | "july" | "august" | "september"
+            | "october" | "november" | "december" => Some(Slot::Month),
+            "may" | "march" if numeral(self.k(i + 1)) => Some(Slot::Month),
+            "morning" | "afternoon" | "evening" | "night" => Some(Slot::Part),
+            "left" => Some(Slot::Side),
+            "right"
+                if !matches!(
+                    self.k(i + 1),
+                    "now" | "away" | "after" | "before" | "there" | "here" | "then"
+                ) =>
+            {
+                Some(Slot::Side)
+            }
+            "red" | "blue" | "green" | "yellow" | "black" | "white" | "orange" | "purple"
+            | "pink" | "brown" | "grey" | "gray" => Some(Slot::Color),
+            "small" | "medium" | "large" => Some(Slot::Size),
+            _ => None,
+        }
+    }
+
+    fn named(&self, i: usize) -> bool {
+        let w = &self.words[i];
+        w.starts_with(char::is_uppercase)
+            && self.k(i).len() >= 2
+            && !continuation(self.k(i))
+            && !linking(self.k(i))
+            && !determiner(self.k(i))
+            && !self.k(i).starts_with("i'")
+            && !predicate(self.k(i))
+    }
+
+    /// One past the last word of the value that starts at `i`.
+    fn slot_end(&self, i: usize, slot: Slot) -> usize {
+        let mut end = i + 1;
+        let open = |at: usize| !self.ends(at - 1, &[',', '.', '?', '!', ';', ':']);
+        match slot {
+            Slot::Number if number_word(self.k(i)) => {
+                while end < self.len() && open(end) && number_word(self.k(end)) {
+                    end += 1;
+                }
+            }
+            // "4 4 1 7" is one code.
+            Slot::Number => {
+                while end < self.len() && open(end) && numeral(self.k(end)) {
+                    end += 1;
+                }
+            }
+            Slot::Month if end < self.len() && open(end) && numeral(self.k(end)) => end += 1,
+            _ => {}
+        }
+        end
+    }
+
+    fn cue(&self, i: usize) -> Option<Cue> {
+        let mut cue = Cue {
+            len: 0,
+            strong: false,
+            scratch: false,
+            make: false,
+            word: "",
+        };
+        let mut atoms = 0;
+        loop {
+            let j = i + cue.len;
+            let (word, len) = match (self.k(j), self.k(j + 1)) {
+                ("no", _) => ("no", 1),
+                ("wait", _) => ("wait", 1),
+                ("sorry", _) => ("sorry", 1),
+                ("actually", _) => ("actually", 1),
+                ("correction", _) => ("correction", 1),
+                ("oh", "no" | "wait" | "sorry" | "actually") if cue.word != "oh" => ("oh", 1),
+                ("hold" | "hang", "on") => ("wait", 2),
+                ("scratch" | "strike", "that") => ("scratch", 2),
+                ("make", "that") => ("make", 2),
+                ("i", "mean") => ("mean", 2),
+                ("i", "meant") => ("meant", 2),
+                ("or", "rather") => ("rather", 2),
+                _ => break,
+            };
+            // "No, no, no" is said for its weight.
+            if word == cue.word {
+                break;
+            }
+            if self.ends(j + len - 1, &['?', '!']) {
+                return None;
+            }
+            atoms += usize::from(word != "oh");
+            cue.strong |= matches!(word, "scratch" | "make" | "meant" | "rather");
+            cue.scratch |= word == "scratch";
+            cue.make |= word == "make";
+            cue.word = word;
+            cue.len += len;
+        }
+        cue.strong |= atoms >= 2;
+        (atoms > 0).then_some(cue)
+    }
+
+    /// Take back what a spoken correction took back, and no more than that.
+    fn correct(&mut self) {
+        let mut i = 1;
+        while i < self.len() {
+            i = match self.cue(i) {
+                Some(cue) => self.resolve(i, &cue).map_or(i + cue.len, |at| at.max(1)),
+                None => i + 1,
+            };
+        }
+    }
+
+    fn resolve(&mut self, i: usize, cue: &Cue) -> Option<usize> {
+        let dash = matches!(self.words[i - 1].as_ref(), "—" | "–" | "-" | "..." | "…");
+        let end = i - usize::from(dash);
+        if end == 0 || self.ends(end - 1, &['?', '!', ':', ';']) {
+            return None;
+        }
+        let stopped = !dash && self.ends(end - 1, &['.']);
+        if stopped && !cue.strong && cue.word != "actually" {
+            return None;
+        }
+        let pause = dash || stopped || self.ends(end - 1, &[',', '…', '—', '–']);
+        let next = i + cue.len;
+        // "There is no wait" and "she said no" answer nothing here.
+        if cue.word == "no" && !(pause && self.ends(i, &[','])) {
+            return None;
+        }
+        // "I need to scratch that off the list."
+        if cue.scratch
+            && !pause
+            && (limiting(self.k(end - 1))
+                || matches!(
+                    self.k(end - 1),
+                    "to" | "can"
+                        | "could"
+                        | "should"
+                        | "you"
+                        | "i"
+                        | "we"
+                        | "please"
+                        | "just"
+                        | "and"
+                        | "me"
+                        | "will"
+                ))
+        {
+            return None;
+        }
+        let from = self.sentence(end);
+        // "The small, actually the large one."
+        if end >= from + 2
+            && determiner(self.k(next))
+            && self.k(end - 2) == self.k(next)
+            && self.slot(next + 1).is_some()
+            && self.slot(next + 1) == self.slot(end - 1)
+            && (next + 2 >= self.len()
+                || self.ends(next + 1, &[',', '.', ';'])
+                || linking(self.k(next + 2))
+                || matches!(self.k(next + 2), "one" | "ones"))
+        {
+            self.cut(end - 2, next);
+            return Some(end);
+        }
+        if next < self.len() {
+            if let Some(at) = self.swap(from, end, next, cue, pause) {
+                return Some(at);
+            }
+            if !cue.make && pause | cue.scratch {
+                if let Some(at) = self.restate(from, end, next, cue) {
+                    return Some(at);
+                }
+            }
+        }
+        // Nothing says how far back "scratch that" reaches, so it takes a
+        // sentence only where the sentence is one short thought.
+        let whole = !(from..end - 1).any(|j| self.ends(j, &[',', '—', '–', '…']));
+        (cue.scratch && whole && end - from <= 14 && (pause || self.ends(next - 1, &[',', '.'])))
+            .then(|| {
+                self.cut(from, next);
+                from
+            })
+    }
+
+    /// "Tuesday, no wait, Wednesday": one value for another of its kind.
+    /// Words said between the two stay with the new one.
+    fn swap(
+        &mut self,
+        from: usize,
+        end: usize,
+        next: usize,
+        cue: &Cue,
+        pause: bool,
+    ) -> Option<usize> {
+        let slot = self.slot(next).or_else(|| {
+            (end > from + 1 && self.named(next) && self.named(end - 1)).then_some(Slot::Name)
+        })?;
+        let mut old = if slot == Slot::Name {
+            end - 1
+        } else {
+            (from.max(end.saturating_sub(6))..end)
+                .rev()
+                .find(|&j| self.slot(j) == Some(slot))?
+        };
+        let old_end = self.slot_end(old, slot);
+        let new_end = self.slot_end(next, slot);
+        if slot == Slot::Number {
+            // "Twenty five" goes as one. Of "4 4 7 1", as many digits go as
+            // came back.
+            let worded = number_word(self.k(old));
+            let same = |w: &str| if worded { number_word(w) } else { numeral(w) };
+            while old > from
+                && same(self.k(old - 1))
+                && !self.ends(old - 1, &[',', '.', ';', ':'])
+                && (worded || old_end - old < new_end - next)
+            {
+                old -= 1;
+            }
+            if !worded && numeral(self.k(next)) && old_end - old != new_end - next {
+                return None;
+            }
+        }
+        let after = self.k(new_end);
+        let closed =
+            new_end == self.len() || self.ends(new_end - 1, &[',', '.', '?', '!', ';', ':']);
+        let mild = slot == Slot::Name || matches!(cue.word, "actually") && !cue.strong;
+        let was_lower = self.words[old].starts_with(char::is_lowercase);
+        let common = !matches!(slot, Slot::Name | Slot::Month)
+            && !(slot == Slot::Day && self.k(next).ends_with("day") && self.k(next) != "today");
+        if old_end >= end {
+            if !(closed || linking(after) || !mild && !predicate(after)) {
+                return None;
+            }
+        } else {
+            if !pause || end - old_end > 3 {
+                return None;
+            }
+            if after.is_empty() || after != self.k(old_end) {
+                if !(closed || linking(after) && !mild) {
+                    return None;
+                }
+                // The new value takes the old one's place.
+                let mark = self.words[new_end - 1]
+                    .chars()
+                    .last()
+                    .filter(|c| matches!(c, '.' | '?' | '!'));
+                self.bare(new_end - 1, &[',', '.', '?', '!', ';', ':']);
+                if was_lower && common {
+                    self.lower(next);
+                }
+                let words: Vec<_> = self.words[next..new_end].to_vec();
+                let keys: Vec<_> = self.keys[next..new_end].to_vec();
+                let tail = end - old_end;
+                self.bare(end - 1, &[',', '.', '…', '—', '–']);
+                self.cut(end, new_end);
+                let last = old + words.len() + tail - 1;
+                self.words.splice(old..old_end, words);
+                self.keys.splice(old..old_end, keys);
+                if let Some(mark) = mark {
+                    self.words[last].to_mut().push(mark);
+                }
+                return Some(last + 1);
+            }
+        }
+        if was_lower && common {
+            self.lower(next);
+        }
+        let last = old + (new_end - next) - 1;
+        self.cut(old, next);
+        // The comma that closed the aside goes with it.
+        if pause && placing(self.k(last + 1)) {
+            self.bare(last, &[',']);
+        }
+        Some(last + 1)
+    }
+
+    /// "To Boston, no wait, to Denver": said again from a word that was
+    /// already there. What came before that word stays.
+    fn restate(&mut self, from: usize, end: usize, next: usize, cue: &Cue) -> Option<usize> {
+        let mut best = (0, 0, 0);
+        for at in from.max(end.saturating_sub(12))..end {
+            let run = (0..end - at)
+                .take_while(|&n| next + n < self.len() && self.k(at + n) == self.k(next + n))
+                .take_while(|&n| !self.k(at + n).is_empty())
+                .count();
+            if run > 0 && run >= best.0 {
+                best = (run, at, if run == best.0 { best.2 + 1 } else { 1 });
+            }
+        }
+        let (run, at, times) = best;
+        if run == 0
+            || next + run >= self.len()
+            || at > from && limiting(self.k(at - 1))
+            || (at + 1..end).any(|j| limiting(self.k(j)) && j >= at + run)
+        {
+            return None;
+        }
+        let stop = (next..self.len())
+            .find(|&j| self.ends(j, &[',', '.', '?', '!', ';', ':']))
+            .map_or(self.len(), |j| j + 1);
+        let clause = at == from || self.ends(at - 1, &[',']);
+        let certain = if cue.strong {
+            run >= 2
+                || times == 1
+                    && (!determiner(self.k(at))
+                        || end - at <= 3
+                            && (from..end).filter(|&j| determiner(self.k(j))).count() == 1)
+        } else {
+            // One word asks for more: the whole clause again, a phrase of the
+            // same shape ("the red one, I mean the blue one"), or a place for
+            // a place ("to Leeds, hang on, to York").
+            end - at == 2
+                && placing(self.k(at))
+                && self.named(end - 1)
+                && self.named(next + 1)
+                && (next + 2 >= self.len()
+                    || self.ends(next + 1, &[',', '.', ';'])
+                    || linking(self.k(next + 2)))
+                || clause && run >= 2 && matches!(cue.word, "actually" | "sorry" | "wait")
+                || end - at >= 2
+                    && end - at == stop - next
+                    && self.k(end - 1) == self.k(stop - 1)
+                    && matches!(cue.word, "mean" | "sorry" | "actually")
+        };
+        if !certain {
+            return None;
+        }
+        // The same word keeps the capital it had where it stood.
+        if at + 1 < end {
+            self.words[next] = std::mem::replace(&mut self.words[at], Cow::Borrowed(""));
+        }
+        self.cut(at, next);
+        Some(at + 1)
+    }
+
+    /// Asides that say nothing, only where commas or a word that cannot stand
+    /// before them mark them as asides. "Do you know", "I mean it" and "like
+    /// the previous version" are not filler.
+    fn drop_tics(&mut self) {
+        let mut i = 0;
+        while i < self.len() {
+            let pair = matches!((self.k(i), self.k(i + 1)), ("you", "know") | ("i", "mean"));
+            let single = matches!(self.k(i), "like" | "basically");
+            if !(pair || single) {
+                i += 1;
+                continue;
+            }
+            let boundary = i == 0 || self.ends(i - 1, &[',', '.', '?', '!', '…', '—', '–']);
+            let aside = i > 0 && self.ends(i - 1, &[',']);
+            let len = 1 + usize::from(pair);
+            let last = i + len - 1;
+            let next = self.k(i + len);
+            let drop = if single {
+                self.ends(i, &[','])
+                    && i + 1 < self.len()
+                    && (aside || boundary && self.k(i) == "like")
+            } else if boundary && self.ends(last, &[',']) && i + len < self.len() {
+                // "Call someone, I mean, a roofer" says it better the second
+                // time, and which words it replaces is not settled.
+                !(aside && self.k(i) == "i" && determiner(next))
+            } else if aside && i >= 3 && self.k(i) == "you" && i + len >= self.len() {
+                // "It's hard to park there, you know."
+                !self.ends(last, &['?', '!'])
+            } else if aside && i >= 3 && self.k(i) == "you" && self.ends(last, &['.']) {
+                true
+            } else {
+                // "We need to you know move it."
+                self.k(i) == "you"
+                    && !self.ends(last, &['.', '?', '!', ','])
+                    && i > 0
+                    && matches!(self.k(i - 1), "to" | "the" | "a" | "an" | "my" | "our")
+                    && !next.is_empty()
+                    && !(determiner(next)
+                        || predicate(next)
+                        || matches!(
+                            next,
+                            "what"
+                                | "how"
+                                | "who"
+                                | "if"
+                                | "where"
+                                | "when"
+                                | "why"
+                                | "him"
+                                | "them"
+                                | "me"
+                                | "us"
+                                | "about"
+                                | "and"
+                                | "or"
+                        ))
+            };
+            if !drop {
+                i += 1;
+                continue;
+            }
+            let stop = self.ends(last, &['.']);
+            // The comma stays where a new clause follows it.
+            let clause = matches!(next, "so" | "but" | "and" | "or" | "because")
+                || speaker(next.split('\'').next().unwrap_or(""));
+            if (stop || !clause) && i > 0 {
+                self.bare(i - 1, &[',']);
+            }
+            if stop && i > 0 {
+                self.words[i - 1].to_mut().push('.');
+            }
+            self.cut(i, i + len);
+        }
+    }
+
+    /// Join a sentence the recognizer ended at a pause to the rest of its
+    /// thought.
+    fn join_stops(&mut self) {
+        for i in 1..self.len() {
+            let prev = self.words[i - 1].as_ref();
+            let last = self.k(i - 1);
+            let next = self.k(i);
+            if !(prev.ends_with('.') || prev.ends_with('…')) || next.is_empty() {
+                continue;
+            }
+            let worded = prev.chars().any(|c| c.is_ascii_lowercase());
+            if !worded && !numeral(last) || prev.trim_end_matches('.').contains('.') {
+                continue;
+            }
+            let from = self.sentence(i);
+            let fragment = self.fragment(from, i);
+            if !fragment && !(worded && self.runs_on(i)) {
+                continue;
+            }
+            self.bare(i - 1, &['.', '…']);
+            if fragment || continuation(self.k(i)) {
+                self.lower(i);
+            }
+        }
+    }
+
+    fn runs_on(&self, i: usize) -> bool {
+        let last = self.k(i - 1);
+        let next = self.k(i);
+        let before = i.checked_sub(2).map(|j| self.k(j)).unwrap_or("");
         let subject = matches!(
             next,
             "i" | "we" | "she" | "he" | "you" | "they" | "it" | "there" | "this" | "that"
         );
-        // "I had to. They insisted." and "I can. We should go." are complete.
-        let dependent = dangling(last)
-            && !(last == "to"
-                && subject
-                && matches!(
-                    before,
-                    "had"
-                        | "have"
-                        | "need"
-                        | "want"
-                        | "used"
-                        | "supposed"
-                        | "able"
-                        | "going"
-                        | "her"
-                        | "him"
-                        | "them"
-                        | "me"
-                        | "us"
-                        | "you"
-                        | "asked"
-                        | "told"
-                ));
+        let wanting = matches!(
+            before,
+            "had"
+                | "have"
+                | "need"
+                | "want"
+                | "wanted"
+                | "trying"
+                | "used"
+                | "supposed"
+                | "able"
+                | "going"
+                | "her"
+                | "him"
+                | "them"
+                | "me"
+                | "us"
+                | "you"
+                | "asked"
+                | "told"
+        );
+        // "I had to. They insisted.", "it was taken care of. As long as" and
+        // "someone to listen to. Kim had news" are complete: a preposition
+        // can close a sentence, and what follows has a clause of its own.
+        let stranded = matches!(
+            last,
+            "to" | "of" | "for" | "with" | "from" | "into" | "without"
+        ) && (matches!(
+            next,
+            "but"
+                | "and"
+                | "so"
+                | "then"
+                | "if"
+                | "when"
+                | "whenever"
+                | "as"
+                | "because"
+                | "or"
+                | "now"
+                | "however"
+        ) || matches!(
+            next.split('\'').next(),
+            Some("i" | "we" | "she" | "he" | "they")
+        ) || subject && (predicate(self.k(i + 1)) || last == "to" && wanting)
+            || !subject
+                && (determiner(next) || !continuation(next))
+                && self.whole(i, last == "to" && wanting));
+        let dependent = dangling(last) && !stranded;
         let modal = matches!(
             last,
             "should"
@@ -203,22 +1010,85 @@ fn splice(words: &mut [Cow<'_, str>], keys: &[KeySpan], buf: &str) {
                 | "might"
                 | "please"
                 | "let's"
-                | "let’s"
         ) && !subject
+            // "I would if I can. If I can" and "we can. The door" are whole.
+            && !dangling(next)
             && continuation(next);
-        if !dependent && !modal {
-            continue;
+        // "Stop by." is whole. "I need it by. Friday." is not.
+        let placed = matches!(last, "by" | "at" | "on" | "in" | "before" | "after")
+            && matches!(
+                self.slot(i),
+                Some(Slot::Number | Slot::Day | Slot::Month | Slot::Part)
+            )
+            // "Before. One came from her books" starts again.
+            && !predicate(self.k(i + 1));
+        dependent || modal || placed
+    }
+
+    /// Whether the sentence at `i` stands without the words before it. One
+    /// that only names something is the end of the last: "Maya on Friday".
+    /// After "trying to" any length can follow, since a verb is due.
+    fn whole(&self, i: usize, verb_due: bool) -> bool {
+        let end = (i..self.len())
+            .find(|&j| self.ends(j, &['.', '?', '!', ',']) && !abbreviated(&self.words[j]))
+            .unwrap_or(self.len() - 1);
+        self.ends(end, &[',']) && (end == i || !verb_due)
+            || predicate(self.k(i)) && !verb_due
+            || end - i >= 6 && !verb_due
+            || (i + 1..=end).any(|j| {
+                let word = self.k(j);
+                predicate(word) && !speaker(word)
+                    || !verb_due
+                        && (word.len() > 4 && word.ends_with("ed")
+                            || matches!(
+                                word,
+                                "began"
+                                    | "took"
+                                    | "got"
+                                    | "left"
+                                    | "told"
+                                    | "gave"
+                                    | "made"
+                                    | "found"
+                                    | "knew"
+                                    | "thought"
+                                    | "saw"
+                                    | "called"
+                                    | "wrote"
+                                    | "sent"
+                            ))
+            })
+    }
+
+    /// Whether the sentence at `i` is a piece of the one before it: a reason
+    /// or a condition with no clause of its own, or a bare time.
+    fn fragment(&self, from: usize, i: usize) -> bool {
+        if i - from < 3 || i + 1 >= self.len() {
+            return false;
         }
-        let len = prev.trim_end_matches(['.', '…']).len();
-        match &mut words[i - 1] {
-            Cow::Borrowed(s) => *s = &s[..len],
-            Cow::Owned(s) => s.truncate(len),
+        let Some(stop) = (i..self.len().min(i + 13)).find(|&j| {
+            self.ends(j, &[',', '.', '?', '!', ';', ':']) && !abbreviated(&self.words[j])
+        }) else {
+            return false;
+        };
+        if !self.ends(stop, &['.']) {
+            return false;
         }
-        if continuation(next)
-            && words[i].starts_with(|c: char| c.is_ascii_uppercase())
-            && !words[i].chars().skip(1).any(char::is_uppercase)
-        {
-            words[i].to_mut()[..1].make_ascii_lowercase();
+        let len = stop + 1 - i;
+        match self.k(i) {
+            "because" | "unless" | "until" | "including" => len >= 2,
+            "if" => (2..=5).contains(&len),
+            "on" | "at" | "by" | "before" | "after" => {
+                (2..=3).contains(&len)
+                    && matches!(
+                        self.slot(i + 1),
+                        Some(Slot::Number | Slot::Day | Slot::Month)
+                    )
+                    && (len == 2
+                        || matches!(self.slot(i + 2), Some(Slot::Part | Slot::Number))
+                        || matches!(self.k(i + 2), "am" | "pm"))
+            }
+            _ => false,
         }
     }
 }
@@ -254,69 +1124,253 @@ fn spans_equal(a: &[KeySpan], b: &[KeySpan], buf: &str) -> bool {
             .all(|(&x, &y)| key_at(buf, x) == key_at(buf, y))
 }
 
-fn line(raw: &str, smooth: bool) -> String {
-    let tokens: Vec<_> = raw.split_whitespace().collect();
-    if tokens.is_empty() {
+/// Where a clause that was given up began: "Can you send, can you forward
+/// the lease". Both start alike, the first stops before its object, and the
+/// second goes on past the same place.
+fn given_up(
+    out: &[Cow<'_, str>],
+    norm: &[KeySpan],
+    end: usize,
+    cut_off: bool,
+    ahead: &[KeySpan],
+    ahead_words: &[Cow<'_, str>],
+    buf: &str,
+) -> Option<usize> {
+    let marks = [',', '.', '?', '!', ':', ';', '…', '—', '–'];
+    let from = (1..end)
+        .rev()
+        .find(|&j| out[j - 1].ends_with(marks))
+        .unwrap_or(0);
+    let clause = &norm[from..end];
+    if !(2..=8).contains(&clause.len()) || !unfinished(key_at(buf, clause[clause.len() - 1])) {
+        return None;
+    }
+    let shared = clause
+        .iter()
+        .zip(ahead)
+        .take_while(|(&a, &b)| key_at(buf, a) == key_at(buf, b))
+        .count();
+    if shared == clause.len() || clause[shared..].iter().any(|&w| limiting(key_at(buf, w))) {
+        return None;
+    }
+    // "I'll" is a subject and a verb.
+    let weight = clause[..shared]
+        .iter()
+        .map(|&w| 1 + usize::from(key_at(buf, w).contains('\'')))
+        .sum::<usize>();
+    let root = |w: KeySpan| key_at(buf, w).split('\'').next().unwrap_or("");
+    let first = root(clause[0]);
+    let same_speaker = speaker(first) && first == root(ahead[0]);
+    // "The more common a crime is, the more ..." opens alike on purpose.
+    if !(speaker(first)
+        || matches!(
+            first,
+            "can"
+                | "could"
+                | "would"
+                | "will"
+                | "should"
+                | "do"
+                | "does"
+                | "did"
+                | "is"
+                | "are"
+                | "what"
+                | "when"
+                | "where"
+                | "how"
+                | "why"
+                | "who"
+                | "let"
+                | "please"
+                | "there"
+                | "that"
+        ))
+    {
+        return None;
+    }
+    let goes_on = ahead_words
+        .iter()
+        .position(|w| w.ends_with(marks))
+        .map_or(ahead_words.len(), |j| j + 1);
+    ((weight >= 2 || cut_off && same_speaker) && goes_on >= shared + 2).then_some(from)
+}
+
+/// Words of German, Portuguese and Dutch that English does not share.
+/// "Um" and "er" carry meaning there and are never sounds to drop.
+fn foreign(raw: &str) -> bool {
+    raw.split_whitespace()
+        .filter(|w| {
+            matches!(
+                key_slice(w).to_lowercase().as_str(),
+                "ich"
+                    | "und"
+                    | "der"
+                    | "das"
+                    | "nicht"
+                    | "wir"
+                    | "ist"
+                    | "uns"
+                    | "eine"
+                    | "einen"
+                    | "mit"
+                    | "auf"
+                    | "für"
+                    | "zu"
+                    | "wenn"
+                    | "weil"
+                    | "heute"
+                    | "sie"
+                    | "uhr"
+                    | "não"
+                    | "uma"
+                    | "para"
+                    | "você"
+                    | "eu"
+                    | "com"
+                    | "está"
+                    | "isso"
+                    | "por"
+                    | "que"
+                    | "é"
+                    | "het"
+                    | "een"
+                    | "niet"
+                    | "ik"
+                    | "wij"
+            )
+        })
+        .take(2)
+        .count()
+        == 2
+}
+
+fn line(raw: &str, rules: Rules) -> String {
+    let count = raw.split_whitespace().count();
+    if count == 0 {
         return String::new();
     }
-    let mut key_buf = String::with_capacity(raw.len());
-    let mut words: Vec<Cow<'_, str>> = Vec::with_capacity(tokens.len());
-    let mut keys: Vec<KeySpan> = Vec::with_capacity(tokens.len());
-    let mut i = 0;
-    while i < tokens.len() {
-        let word = tokens[i];
-        if is_filler(word.trim_end_matches(['…', '—', '–'])) {
-            if smooth
-                && tokens.get(i + 1).is_some()
-                && keys.last().is_some_and(|&w| dangling(key_at(&key_buf, w)))
+    let mut said = Line {
+        buf: String::with_capacity(raw.len()),
+        words: Vec::with_capacity(count),
+        keys: Vec::with_capacity(count),
+    };
+    let mut other_language = None;
+    let (mut hinted, mut chatty) = (false, false);
+    let mut tokens = raw.split_whitespace().peekable();
+    while let Some(word) = tokens.next() {
+        if is_filler(word.trim_end_matches(['…', '—', '–']))
+            // "Uh huh" and "uh oh" are words.
+            && !tokens
+                .peek()
+                .is_some_and(|n| ["huh", "oh"].iter().any(|w| key_slice(n).eq_ignore_ascii_case(w)))
+            && !*other_language.get_or_insert_with(|| foreign(raw))
+        {
+            // Commas around the sound were its own where the words on either
+            // side need each other.
+            let last = said.len().wrapping_sub(1);
+            if tokens.peek().is_some()
+                && (unfinished(said.k(last))
+                    || placing(said.k(last))
+                    || matches!(said.k(last), "be" | "it's" | "that's" | "very"))
             {
-                remove_comma(&mut words);
+                said.bare(last, &[',']);
             }
-            i += 1;
             continue;
         }
-        let k = push_key(&mut key_buf, word);
-        let ks = key_at(&key_buf, k);
-        let boundary = words
-            .last()
-            .is_none_or(|w| w.ends_with([',', '.', '…', '—', '–']));
-        // Require an aside. "Do you know", "I mean it" and "like the
-        // previous version" are not filler.
-        if boundary
-            && i + 2 < tokens.len()
-            && tokens[i + 1].ends_with(',')
-            && ((ks == "you" && eq_key(tokens[i + 1], "know"))
-                || (ks == "i" && eq_key(tokens[i + 1], "mean")))
-        {
-            remove_comma(&mut words);
-            i += 2;
-            continue;
-        }
-        if boundary && ks == "like" && word.ends_with(',') && i + 1 < tokens.len() {
-            remove_comma(&mut words);
-            i += 1;
-            continue;
-        }
-        // Treat only adjacent, explicitly withdrawn numeric values as a
-        // correction. "3 kids, no pets" and "3, no more than 4" stay intact.
-        if matches!(ks, "no" | "sorry" | "correction")
-            && word.ends_with(',')
-            && words.last().is_some_and(|w| w.ends_with(','))
-            && keys.last().is_some_and(|&s| integer(key_at(&key_buf, s)))
-            && tokens.get(i + 1).is_some_and(|&s| is_integer_word(s))
-        {
-            words.pop();
-            keys.pop();
-            i += 1;
-            continue;
-        }
-        words.push(Cow::Borrowed(word));
-        keys.push(k);
-        i += 1;
+        said.push(word);
+        let key = said.k(said.len() - 1);
+        hinted |= matches!(
+            key,
+            "no" | "wait"
+                | "sorry"
+                | "actually"
+                | "correction"
+                | "that"
+                | "mean"
+                | "meant"
+                | "rather"
+                | "on"
+        );
+        chatty |= matches!(key, "know" | "mean" | "like" | "basically");
     }
+    if said.len() == 0 {
+        // "Hmm." can be the whole answer. "Um." never is.
+        let answer = raw.split_whitespace().any(|w| {
+            matches!(
+                key_slice(w).to_ascii_lowercase().as_str(),
+                "hmm" | "hm" | "ah" | "ahh"
+            )
+        });
+        return if answer {
+            raw.trim().into()
+        } else {
+            String::new()
+        };
+    }
+    if !rules.light() {
+        if hinted {
+            said.correct();
+        }
+        if chatty {
+            said.drop_tics();
+        }
+    }
+    let mut said = without_restarts(said, rules);
+    if rules.smooth && !rules.light() {
+        said.join_stops();
+    }
+    let mut joined = String::with_capacity(raw.len());
+    for (idx, word) in said.words.iter().enumerate() {
+        if idx > 0 {
+            joined.push(' ');
+        }
+        joined.push_str(word);
+    }
+    joined
+}
 
-    // Work backwards from each possible join. Only discard an exact first
-    // copy. Keep the final copy's punctuation and any newly supplied detail.
+fn speaker(word: &str) -> bool {
+    matches!(word, "i" | "we" | "they" | "it" | "you" | "he" | "she")
+}
+
+/// Whether the word at `at` begins a clause. "It, it works" is a stutter.
+/// "If you like it, it stays" and "people like you, you know" are not.
+fn opens_clause(out: &[Cow<'_, str>], norm: &[KeySpan], at: usize, buf: &str) -> bool {
+    at == 0
+        || out[at - 1].ends_with([',', '.', '?', '!', ':', ';', '…', '—', '–'])
+        || matches!(
+            key_at(buf, norm[at - 1]),
+            "and"
+                | "but"
+                | "so"
+                | "that"
+                | "because"
+                | "if"
+                | "when"
+                | "then"
+                | "think"
+                | "or"
+                | "while"
+                | "where"
+                | "how"
+                | "why"
+                | "what"
+                | "said"
+                | "hope"
+                | "guess"
+        )
+}
+
+/// Work backwards from each possible join. Only discard an exact first
+/// copy, or a clause that stopped before it said anything. Keep the final
+/// copy's punctuation and any newly supplied detail.
+fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
+    let Line {
+        buf: key_buf,
+        mut words,
+        keys,
+    } = said;
     let mut out: Vec<Cow<'_, str>> = Vec::with_capacity(words.len());
     let mut norm: Vec<KeySpan> = Vec::with_capacity(words.len());
     for i in 0..words.len() {
@@ -327,57 +1381,85 @@ fn line(raw: &str, smooth: bool) -> String {
         let last = end.checked_sub(1).map(|j| out[j].as_ref()).unwrap_or("");
         let pause = stop || last.ends_with([',', '.', '…', '—', '–']);
         let ki = key_at(&key_buf, keys[i]);
-        // An abandoned opening with no object can be restated in a different
-        // tense. Require the same speaker and a correction or cut-off.
-        // Never carry this across a name, negation or condition.
-        let correction = matches!(ki, "actually" | "sorry" | "rather") && words[i].ends_with(',');
-        let start = i + usize::from(correction);
-        let restart = pause
-            && (correction || stop || last.ends_with(['…', '—', '–']))
-            && [3, 4]
-                .iter()
-                .any(|&n| start + n < keys.len() && opening(&keys[start..start + n], &key_buf));
-        if let Some(cut) = [3, 4]
-            .into_iter()
-            .filter_map(|n| end.checked_sub(n))
-            .find(|&a| {
-                restart
-                    && keys
-                        .get(start)
-                        .zip(norm.get(a))
-                        .is_some_and(|(&x, &y)| key_at(&key_buf, x) == key_at(&key_buf, y))
-                    && opening(&norm[a..end], &key_buf)
-            })
-        {
-            out.truncate(cut);
-            norm.truncate(cut);
-            if correction {
+        if !rules.light() && pause {
+            // An abandoned opening with no object can be restated in a
+            // different tense. Require the same speaker and a correction or
+            // cut-off. Never carry this across a name, negation or condition.
+            let correction =
+                matches!(ki, "actually" | "sorry" | "rather") && words[i].ends_with(',');
+            let start = i + usize::from(correction);
+            let restart = (correction || stop || last.ends_with(['…', '—', '–']))
+                && [3, 4]
+                    .iter()
+                    .any(|&n| start + n < keys.len() && opening(&keys[start..start + n], &key_buf));
+            if let Some(cut) = [3, 4]
+                .into_iter()
+                .filter_map(|n| end.checked_sub(n))
+                .find(|&a| {
+                    restart
+                        && keys
+                            .get(start)
+                            .zip(norm.get(a))
+                            .is_some_and(|(&x, &y)| key_at(&key_buf, x) == key_at(&key_buf, y))
+                        && opening(&norm[a..end], &key_buf)
+                })
+            {
+                out.truncate(cut);
+                norm.truncate(cut);
+                if correction {
+                    continue;
+                }
+                out.push(std::mem::replace(&mut words[i], Cow::Borrowed("")));
+                norm.push(keys[i]);
                 continue;
             }
-            out.push(std::mem::replace(&mut words[i], Cow::Borrowed("")));
-            norm.push(keys[i]);
-            continue;
+            let cut_off = stop || last.ends_with(['…', '—', '–']) || last.ends_with("..");
+            if let Some(cut) =
+                given_up(&out, &norm, end, cut_off, &keys[i..], &words[i..], &key_buf)
+            {
+                if out[cut].starts_with(char::is_lowercase)
+                    && !words[i].chars().skip(1).any(char::is_uppercase)
+                    && !matches!(ki, "i")
+                    && !ki.starts_with("i'")
+                {
+                    words[i].to_mut()[..1].make_ascii_lowercase();
+                }
+                out.truncate(cut);
+                norm.truncate(cut);
+                out.push(std::mem::replace(&mut words[i], Cow::Borrowed("")));
+                norm.push(keys[i]);
+                continue;
+            }
         }
         if end != 0
             && key_at(&key_buf, norm[end - 1]) == ki
             && i + 1 < keys.len()
             && (stop || last.ends_with([',', '…', '—', '–']))
-            && matches!(
-                ki,
-                "i" | "we"
-                    | "they"
-                    | "it"
-                    | "you"
-                    | "he"
-                    | "she"
-                    | "the"
-                    | "a"
-                    | "an"
-                    | "our"
-                    | "to"
-                    | "and"
-                    | "please"
-            )
+            && super::dup_word_key(ki).is_some()
+            && (!speaker(ki) || opens_clause(&out, &norm, end - 1, &key_buf))
+            // "The place they come to, to rest."
+            && (ki != "to"
+                || end >= 2
+                    && matches!(
+                        key_at(&key_buf, norm[end - 2]),
+                        "want"
+                            | "wants"
+                            | "wanted"
+                            | "need"
+                            | "needs"
+                            | "needed"
+                            | "have"
+                            | "has"
+                            | "had"
+                            | "going"
+                            | "like"
+                            | "trying"
+                            | "try"
+                            | "able"
+                            | "used"
+                            | "supposed"
+                            | "got"
+                    ))
         {
             out.truncate(end - 1);
             norm.truncate(end - 1);
@@ -385,7 +1467,11 @@ fn line(raw: &str, smooth: bool) -> String {
             norm.push(keys[i]);
             continue;
         }
-        let limit = end.min(keys.len() - i).min(24);
+        let limit = if rules.light() {
+            0
+        } else {
+            end.min(keys.len() - i).min(24)
+        };
         if !last.ends_with(['?', '!', ':', ';']) {
             for n in (2..=limit).rev() {
                 let phrase = &keys[i..i + n];
@@ -409,6 +1495,37 @@ fn line(raw: &str, smooth: bool) -> String {
                 {
                     continue;
                 }
+                let at = end - n;
+                let tail = key_at(&key_buf, phrase[n - 1]);
+                let hangs = unfinished(tail) || speaker(tail);
+                let closed = words[i + n - 1].ends_with([',', '.', '?', '!', ';', ':']);
+                let opens =
+                    at == 0 || out[at - 1].ends_with([',', '.', '?', '!', ':', ';', '…', '—', '–']);
+                if last.ends_with('.') && !last.ends_with("..") {
+                    // "Stay where you are. You are welcome." and "I don't
+                    // know if I can. If I can, I will." The stop was meant,
+                    // and what follows is a sentence of its own.
+                    if words[i + n - 1].ends_with(',') || !opens && !hangs {
+                        continue;
+                    }
+                } else if pause && !hangs {
+                    // "Let it go, let it go" and "on, and on, and on" are
+                    // said for their weight. A restart goes on after the
+                    // second telling. "Such as they are, they are set out"
+                    // tells two things.
+                    if closed && last.ends_with(',')
+                        || matches!(key_at(&key_buf, phrase[0]), "and" | "or" | "nor")
+                        || n <= 3
+                            && speaker(key_at(&key_buf, phrase[0]))
+                            && !(opens
+                                || matches!(
+                                    key_at(&key_buf, norm[at - 1]),
+                                    "and" | "but" | "so" | "that" | "because" | "think" | "said"
+                                ))
+                    {
+                        continue;
+                    }
+                }
                 // Without a break, a short repeated refrain is ambiguous.
                 let starter = matches!(
                     key_at(&key_buf, phrase[0]),
@@ -424,7 +1541,6 @@ fn line(raw: &str, smooth: bool) -> String {
                         | "would"
                         | "should"
                         | "let's"
-                        | "let’s"
                         | "the"
                         | "to"
                         | "and"
@@ -432,7 +1548,18 @@ fn line(raw: &str, smooth: bool) -> String {
                         | "if"
                         | "for"
                 );
-                let unfinished = dangling(key_at(&key_buf, phrase[n - 1])) && i + n < keys.len();
+                // "Tomorrow and tomorrow and tomorrow" builds.
+                let joins = |w: KeySpan| matches!(key_at(&key_buf, w), "and" | "or");
+                if !pause && (joins(phrase[0]) || n <= 3 && joins(phrase[n - 1])) {
+                    continue;
+                }
+                // "Send the send the draft", but "from time to time to see".
+                let unfinished = i + n < keys.len()
+                    && if pause {
+                        dangling(tail)
+                    } else {
+                        determiner(tail)
+                    };
                 if !starter && !unfinished && ((!pause && n < 4) || (n == 2 && i + n == keys.len()))
                 {
                     continue;
@@ -453,91 +1580,32 @@ fn line(raw: &str, smooth: bool) -> String {
         out.push(std::mem::replace(&mut words[i], Cow::Borrowed("")));
         norm.push(keys[i]);
     }
-    if smooth {
-        splice(&mut out, &norm, &key_buf);
+    Line {
+        buf: key_buf,
+        words: out,
+        keys: norm,
     }
-    let mut joined = String::with_capacity(raw.len());
-    for (idx, word) in out.iter().enumerate() {
-        if idx > 0 {
-            joined.push(' ');
+}
+
+pub(super) fn repair(raw: &str, rules: Rules) -> String {
+    let thorough = rules.strength == CleanupStrength::Thorough;
+    let one = |raw: &str| {
+        let text = line(raw, rules);
+        if thorough {
+            super::points::merge(text)
+        } else {
+            text
         }
-        joined.push_str(word);
-    }
-    joined
-}
-
-fn integer(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
-}
-
-fn remove_comma(words: &mut [Cow<'_, str>]) {
-    if let Some(w) = words.last_mut().filter(|w| w.ends_with(',')) {
-        match w {
-            Cow::Borrowed(s) => *s = &s[..s.len() - 1],
-            Cow::Owned(s) => {
-                s.pop();
-            }
-        }
-    }
-}
-
-pub(super) fn repair(raw: &str, smooth: bool) -> String {
+    };
     if !raw.contains('\n') {
-        return line(raw, smooth);
+        return one(raw);
     }
     let mut out = String::with_capacity(raw.len());
     for (idx, part) in raw.split('\n').enumerate() {
         if idx > 0 {
             out.push('\n');
         }
-        out.push_str(&line(part, smooth));
+        out.push_str(&one(part));
     }
     out
-}
-
-/// Finish only a recognizably resumed sentence in a completed take.
-/// Leave fragments, identifiers and explicit punctuation as the speaker left them.
-pub(super) fn finish(text: &mut String) {
-    let sentence = text
-        .rsplit(['.', '?', '!', '\n'])
-        .next()
-        .unwrap_or_default()
-        .trim();
-    if !sentence.ends_with(char::is_alphanumeric) || sentence.contains(['/', '\\', '_', '@', ':']) {
-        return;
-    }
-    let mut words = sentence.split_whitespace();
-    let first = key_slice(words.next().unwrap_or_default()).to_ascii_lowercase();
-    let second = key_slice(words.next().unwrap_or_default()).to_ascii_lowercase();
-    if words.clone().take(3).count() < 3
-        || dangling(&key_slice(words.next_back().unwrap_or_default()).to_ascii_lowercase())
-    {
-        return;
-    }
-    let subject = |s: &str| {
-        matches!(
-            s,
-            "i" | "you" | "we" | "they" | "she" | "he" | "it" | "this" | "that"
-        )
-    };
-    if matches!(
-        first.as_str(),
-        "can"
-            | "could"
-            | "should"
-            | "would"
-            | "will"
-            | "are"
-            | "is"
-            | "did"
-            | "do"
-            | "does"
-            | "have"
-            | "has"
-    ) && subject(&second)
-    {
-        text.push('?');
-    } else if subject(&first) || matches!(first.as_str(), "please" | "let's" | "let’s") {
-        text.push('.');
-    }
 }

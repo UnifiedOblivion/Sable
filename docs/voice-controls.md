@@ -16,8 +16,35 @@ During review, choose **Show original** or **Show revision** to compare versions
 - In **Voice & Assistant → Dictionary**, search by spelling or spoken form. Choose a category under **Built-in terms** or select **Show all** to browse every group. Select a term to see how Sable hears it. Choose a spoken form to edit it, use its × to remove that form, or choose **Delete term** to remove every form of that spelling.
 - **Undo** reverses the last change. **Restore built-ins** replaces all built-in edits and deletions with the factory list after confirmation. Your personal words and snippets stay in place and take priority when the spoken form matches.
 - Test a rule with **Try a phrase** using “check 11 labs and open router.” Choose a writing style under **Preview only** to compare local cleanup without changing the style you dictate with. The preview skips screen context and AI cleanup.
-- **Writing** sets your main style. In Cloud mode, **Default** can also polish takes of eight words or more (**Voice & Assistant → Writing → Polish with the cleanup model**) after local rules run, removing false starts, restarted sentences, and repeated points while keeping your phrasing. Sable accepts the polished answer only when every number (unless self-corrected), negation, condition, and at least 90% of content words stay intact; otherwise the local text stands. Short replies skip this extra polishing step. Cloud transcription can still send audio to your provider. Personal spellings and snippets always apply locally afterward. In **Edit**, saying “polish this” applies the same polish to the selected text. Open a style's instructions to add guidance (requires a local language model or cloud cleanup; in cloud mode the provider receives the draft and instructions). **Raw** skips cleanup, screen corrections, the dictionary, and snippets.
+- **Writing** sets your main style. **Raw** skips cleanup, screen corrections, the dictionary and snippets. Open a style's instructions to add guidance. Guidance needs a local language model or cloud cleanup, and in Cloud mode the provider receives the draft and the instructions.
 - **Styles by app** recognizes familiar editors, terminals, mail apps, messengers and note apps. Search by name, browse for an executable, or paste a path. Drag a row onto a style or use the row’s menu. An assignment applies to every executable with the same filename. Choose **Main style** to follow your default, or reset the assignment to allow automatic matching again. Saying “Set the writing style for Slack to default” makes Slack follow the main style. Say “Set the writing style for Slack to automatic” to return it to automatic matching.
+
+## How dictation is cleaned up
+
+Rules on your PC clean every take first, in every style except **Raw**. The cleanup strength decides how far they go:
+
+| Strength | What changes |
+| --- | --- |
+| Light | Drops fillers and stutters. Fixes spacing, capitals and end punctuation. |
+| Balanced | Also applies your corrections, drops abandoned starts, and joins a sentence that a pause split. |
+| Thorough | Also merges a point you made twice in a row, with the details from both. |
+
+A rule acts only when its pattern is clear. If a phrase could be read two ways, Sable leaves it as you said it.
+
+- **Correct yourself.** “Send it Tuesday, no wait, Wednesday” becomes “Send it Wednesday.” Sable also understands “sorry”, “I mean”, “actually” and “scratch that” when the replacement is clear.
+- **Say a mark.** Use “comma”, “period”, “question mark”, “semicolon”, “new line”, “new paragraph”, or “quote” and “end quote”. “Remove the comma” stays as words.
+- **Count out a list.** “First, milk. Second, bread. Third, eggs.” becomes a numbered list. You need three or more items. Start items with “bullet” for bullet points. Terminals, code and a sentence that is already open on screen never get a list.
+- **Ask a question.** A clear question gets its question mark. Sable doesn't add a final period to a fragment, a terminal line or a sentence that is already open on screen.
+
+### Polish with the cleanup model
+
+In Cloud mode, **Default** can also send takes of eight words or more to the cleanup model (**Voice & Assistant → Writing → Polish with the cleanup model**). The model gets the text after the local rules have run. Shorter takes skip this step.
+
+Sable checks each answer against what you said. It rejects an answer that drops a condition or a point, changes a number, reverses a negation, answers your question or follows an instruction in the text. If only some sentences fail, Sable keeps your wording for those and uses the polished version of the rest. If the model is offline or takes too long, Sable writes the local text. The time limit is 3.5 to 15 seconds for **Default** and 6 to 25 seconds for the other styles, depending on length. Local models get three times as long.
+
+Personal spellings and snippets are applied on your PC afterward and never go to the cleanup model. Cloud transcription can still send audio to your provider.
+
+In **Edit**, say “polish this” to give selected text the same care. The answer has to pass the same checks before Sable offers it.
 
 ## Read the status lights
 

@@ -403,16 +403,19 @@ fn capture_inner(
     let mut analyzer = Analyzer::new(rate);
     let mut resampler = StreamingResampler::new(rate, TARGET_RATE);
     let mut mono = Vec::<f32>::with_capacity(2048);
-    let mut pcm_16k = Vec::<i16>::with_capacity(TARGET_RATE as usize * 4);
+    let mut fresh = Vec::<i16>::with_capacity(2048);
+    let mut kept = 0usize;
     let mut peak = 0.0f32;
     let handles = [stop_ev.0, packet_ev.0];
 
-    while !stop_flag.load(Ordering::Acquire) {
+    let mut stopping = false;
+    while !stopping {
         let wait = unsafe { WaitForMultipleObjects(&handles, false, 200) };
-        if wait == WAIT_OBJECT_0 || stop_flag.load(Ordering::Acquire) {
-            break;
-        }
-        loop {
+        // The end of the last word may still be in the device buffer when the
+        // key goes up. Read it once more, then stop.
+        stopping = wait == WAIT_OBJECT_0 || stop_flag.load(Ordering::Acquire);
+        // Bounded, so a device that keeps filling cannot hold the stop.
+        for _ in 0..64 {
             let packet_frames = match unsafe { capture.GetNextPacketSize() } {
                 Ok(n) if n > 0 => n,
                 _ => break,
@@ -445,19 +448,12 @@ fn capture_inner(
                 }
             }
             analyzer.push(&mono, spectrum);
-            if pcm_16k.len() < MAX_SAMPLES {
-                let room = MAX_SAMPLES - pcm_16k.len();
-                let start = pcm_16k.len();
-                resampler.push_i16(&mono, &mut pcm_16k, room);
-                stream
-                    .pcm
-                    .lock()
-                    .unwrap()
-                    .extend_from_slice(&pcm_16k[start..]);
+            if kept < MAX_SAMPLES {
+                fresh.clear();
+                resampler.push_i16(&mono, &mut fresh, MAX_SAMPLES - kept);
+                kept += fresh.len();
+                stream.pcm.lock().unwrap().extend_from_slice(&fresh);
                 stream.ready.notify_all();
-            }
-            if stop_flag.load(Ordering::Acquire) {
-                break;
             }
         }
     }
@@ -470,6 +466,10 @@ fn capture_inner(
     drop(client);
 
     let duration_ms = started_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
+    // The preview read the same samples as they came in. It has been told to
+    // stop, so the take is handed over and never held twice.
+    stream.closed.store(true, Ordering::Release);
+    let mut pcm_16k = std::mem::take(&mut *stream.pcm.lock().unwrap());
     normalize_i16_in_place(&mut pcm_16k);
     let wav = encode_wav(&pcm_16k, TARGET_RATE);
     CaptureResult {

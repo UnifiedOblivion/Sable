@@ -52,6 +52,11 @@ pub struct KeyStatus {
 pub struct SecretKey(String);
 
 impl SecretKey {
+    /// A made-up key for a server on this PC in tests.
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self("fixture".into())
+    }
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
