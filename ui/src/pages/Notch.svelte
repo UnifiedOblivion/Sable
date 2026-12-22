@@ -25,6 +25,8 @@
   const shapes = [['HardwareNotch', 'Hardware notch', 'Hangs from the screen edge.'], ['FloatingPill', 'Floating pill', 'Sits just below the edge.'], ['MinimalHairline', 'Minimal hairline', 'A thin line until you reach for it.']]
   const visuals = [['Aurora', 'Aurora Silk', 'Ribbons that swell with your voice.'], ['Halftone', 'Halftone Matrix', 'Dots stacked by loudness.'], ['StudioBars', 'Studio Bars', 'A meter with falling peaks.'],
     ['Horizon', 'Horizon', 'Light rising over a dark edge.'], ['Ripple', 'Ripple', 'Rings that leave the voice.']]
+  // The visualizer under the pointer plays. The others hold still.
+  let over = $state('')
 
   // The resting line: each part shows what it would read right now.
   const restDefault = $derived(prefs.notch_order.every((part, i) => part === NOTCH_ORDER[i]))
@@ -154,8 +156,9 @@
   <div class="cards visuals" id="s-voice_visual" class:found={s.found === 'voice_visual'}>
     {#each visuals as [key, title, detail]}
       {@const chosen = prefs.voice_visual === key}
-      <button aria-pressed={chosen} class="card" data-set={'voice_visual:' + key} onclick={() => { s.change({ voice_visual: key }); play('Listening') }}>
-        <div class="model ink"><Preview kind={key}/></div>
+      <button aria-pressed={chosen} class="card" data-set={'voice_visual:' + key} onclick={() => { s.change({ voice_visual: key }); play('Listening') }}
+        onpointerenter={() => over = key} onpointerleave={() => over = ''} onfocus={() => over = key} onblur={() => over = ''}>
+        <div class="model"><Preview kind={key} zoom={.72} height={26} live={over === key && !s.still} tint={JSON.stringify(prefs.accent)}/></div>
         <div class="caption">{title}{#if chosen}<Icon name="check" size={16}/>{/if}</div>
         <small>{detail}</small>
       </button>
@@ -200,5 +203,4 @@
   .fav {display:grid;justify-items:center;gap:7px;padding:8px 4px 5px}
   .fav b {max-width:100%;font:500 12px/15px var(--face-ui);color:var(--text-2);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
   h2 .count {margin:0 auto 0 0;padding-left:8px}
-  .visuals .ink {color:var(--text)}
 </style>

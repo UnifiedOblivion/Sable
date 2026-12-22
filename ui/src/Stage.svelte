@@ -208,6 +208,9 @@
     box-shadow:inset 0 0 0 1px rgb(255 255 255 / .1),0 9px 18px -13px #0007;transition:height var(--tempo) var(--ease-out)}
   .screen::after {content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .12);pointer-events:none}
   .sky {position:absolute;inset:0;animation:light-change var(--tempo) var(--ease-out)}
+  /* Contour lines are a ground, so they stay behind what stands on them. */
+  :global(.window.focus) .sky {opacity:.55}
+  :global(.window.focus.light) .sky {opacity:.8}
   @keyframes light-change {from {opacity:.48;transform:scale(1.016)}}
   .Theme {background-color:#050507}
   .Bright {background-image:radial-gradient(80% 120% at 20% 110%,#ffd9b8 0,transparent 60%),radial-gradient(70% 110% at 88% -10%,#bfe0ff 0,transparent 64%),linear-gradient(160deg,#f6f3ee,#e9eef6)}

@@ -1648,8 +1648,10 @@ const TO_PAGE: [&str; 14] = [
     "hotkey_capture",
 ];
 pub const AGENTS_PAGE: usize = 7;
+/// The Side Notch's own page.
+pub const SIDE_PAGE: usize = 14;
 /// Settings pages in stable capture order.
-pub const PAGES: [&str; 14] = [
+pub const PAGES: [&str; 15] = [
     "appearance",
     "dock",
     "notch",
@@ -1664,6 +1666,7 @@ pub const PAGES: [&str; 14] = [
     "answers",
     "memory",
     "dictations",
+    "side",
 ];
 /// The variable the shell names the window's size in: `1040x820`.
 const WINDOW_SIZE: &str = "SABLE_SETTINGS_SIZE";
@@ -2044,12 +2047,9 @@ pub fn host() -> AnyResult<()> {
                 _ => 920.,
             };
             let mut rect = monitor.rect(1040., height, 0.5);
-            // Taskbar captures cycle through several Settings windows.
-            // Keep these proof-only views outside the interactive desktop.
-            if matches!(
-                std::env::args().nth(3).as_deref(),
-                Some("--instrument-review" | "--dock-review")
-            ) {
+            // The offline reviews open dozens of Settings windows in turn.
+            // Keep them outside the interactive desktop.
+            if std::env::args().nth(3).is_some() {
                 let width = rect.right - rect.left;
                 rect.left =
                     GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 32;
@@ -3337,7 +3337,8 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Message>(bad).is_err(), "{bad}")
         }
-        assert_eq!(PAGES.len(), 14);
+        assert_eq!(PAGES.len(), 15);
+        assert_eq!(PAGES[SIDE_PAGE], "side");
         assert_eq!(PAGES[dictations::PAGE], "dictations");
         // The history's requests reach the shell, and nothing else of that shape does.
         for (text, ok) in [

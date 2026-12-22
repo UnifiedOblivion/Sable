@@ -3,9 +3,11 @@
    *  above the page come with it. Each choice can carry a glyph and a line that says what it does,
    *  and the closed control repeats the chosen one. */
   import Icon from './Icon.svelte'
+  import Optic from './Optic.svelte'
   let { value, options, label, id, onchange, disabled = false, wide = false }: {
     value: T
-    options: { value: T; label: string; desc?: string; icon?: string; keys?: string; disabled?: boolean }[]
+    /** `mark` is a logo or drawn sign, in place of a glyph. */
+    options: { value: T; label: string; desc?: string; icon?: string; mark?: string; keys?: string; disabled?: boolean }[]
     /** Leave out when a <label for> names it. */
     label?: string
     id?: string
@@ -20,7 +22,7 @@
   <button type="button"><selectedcontent></selectedcontent></button>
   {#each options as o (o.value)}
     <option value={o.value} disabled={o.disabled} aria-label={o.label}>
-      {#if o.icon}<span class="glyph"><Icon name={o.icon} size={16}/></span>{/if}<span class="copy"><b>{o.label}</b>{#if o.desc}<small>{o.desc}</small>{/if}</span>{#if o.keys}<kbd>{o.keys}</kbd>{/if}
+      {#if o.mark}<span class="glyph"><Optic name={o.mark} size={20}/></span>{:else if o.icon}<span class="glyph"><Icon name={o.icon} size={16}/></span>{/if}<span class="copy"><b>{o.label}</b>{#if o.desc}<small>{o.desc}</small>{/if}</span>{#if o.keys}<kbd>{o.keys}</kbd>{/if}
     </option>
   {/each}
 </select>

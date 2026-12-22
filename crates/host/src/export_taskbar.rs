@@ -310,7 +310,7 @@ pub fn run(dir: &Path) -> AnyResult<()> {
 
 fn settings(dir: &Path, state: serde_json::Value, assets: serde_json::Value) -> AnyResult<()> {
     for (tab, section, name) in [
-        (2, "side_notch_scale", "notch"),
+        (webview_settings::SIDE_PAGE, "side_notch_scale", "side"),
         (1, "dock_widget_delay_ms", "dock"),
     ] {
         capture_settings(

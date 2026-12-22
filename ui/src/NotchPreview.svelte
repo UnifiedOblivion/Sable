@@ -205,7 +205,7 @@
     <div class="voice"><b>{#if phase==='Active'}
       <SignalLight state={mood==='Searching Web'?'Searching':mood==='Speaking'?'Speaking':mood==='Listening'?'Listening':'Thinking'} size={18} active={live} preview/>
     {/if}{mood==='Speaking'?'Sable speaking':label}</b><time>0:18</time>
-      <Preview kind={visual} live={phase === 'Active' && animate} {calm} box="0 11 192 30"/>
+      <div class="visual"><Preview kind={visual} live={phase === 'Active' && animate && !calm} light={look.light} tint={look.style}/></div>
     </div>
     {/if}
     {#if ['Listening','Recording','Lookup','Write'].includes(mood)}
@@ -370,13 +370,13 @@
   @keyframes bar {to {transform:scaleY(.3)}}
   .active {padding:0 80px 0 74px;gap:4px}
   .joined {padding:0 34px;gap:9px}
-  .joined .voice :global(svg) {width:100%!important}
   .joined .transcript {top:64px;background:none;box-shadow:none;border-radius:0}
   .orb {flex:none;width:52px;height:52px;display:grid;place-items:center}
-  .voice {flex:1;min-width:0;display:grid;grid-template-columns:1fr auto;align-items:center;font-size:13px;font-weight:600;line-height:20px;margin-top:-2px}
-  .voice time {font:500 11.5px var(--face-mono);color:var(--ink-2)}
+  /* The companion, the state over its lane, the timer, then the actions. */
+  .voice {flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:13px;align-items:center;font-size:13px;font-weight:600;line-height:20px;margin:-2px 0 0 3px}
+  .voice time {font:500 12px var(--face-mono);color:var(--ink-2);grid-area:1/2/3/3}
   .voice b {display:flex;gap:5px;align-items:center}
-  .voice :global(svg) {grid-column:1/-1;width:194px!important;height:30px!important;margin-top:-2px;overflow:visible}
+  .voice .visual {grid-area:2/1;margin-top:-4px}
   .ghost,.accept {flex:none;width:34px;height:34px;border-radius:var(--p34,10.2px);display:grid;place-items:center}
   .ghost {background:rgb(var(--ink-rgb) / .08);box-shadow:inset 0 0 0 1px rgb(var(--ink-rgb) / .07);margin-left:6px}
   .accept {background:var(--ink);color:var(--paper);margin-left:17px}
@@ -455,7 +455,7 @@
   .timer i:after{content:"";width:8px;height:8px;border-radius:2px;background:var(--timer)}
   .camera {width:9px;height:9px;border-radius:50%;background:radial-gradient(circle at 38% 32%,#53516d,#221f35 21%,#06060b 50%);box-shadow:0 0 0 1px #8888ac27}
   .stop {width:12px;height:12px;border-radius:2px;background:var(--paper)}
-  .voice span {grid-column:1/-1;font-size:11px;color:var(--ink-2)}
+  .voice > span {grid-area:2/1;font-size:11px;color:var(--ink-2)}
   .transcript {position:absolute;top:71px;left:14px;width:472px;border-radius:14px;background:radial-gradient(290px 58px at 50% 0,rgb(var(--ink-rgb) / .06),transparent),var(--paper);box-shadow:inset 0 0 0 1px rgb(var(--ink-rgb) / .2)}
   .connector {padding:12px 19px;display:grid;gap:8px;font-size:12.5px;line-height:16px}
   .connector small {margin:1px 0 0;color:var(--ink-2)}

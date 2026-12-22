@@ -61,7 +61,9 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
             return Some(Show(12))
         }
         "open dock settings" => return Some(Show(1)),
-        "open notch settings" => return Some(Show(2)),
+        "open notch settings" | "open top notch settings" => return Some(Show(2)),
+        "open side notch settings" => return Some(Show(14)),
+        "open dictation history" | "show dictation history" => return Some(Show(13)),
         "open search settings" => return Some(Show(3)),
         "open voice settings" | "open dictation settings" => return Some(Show(4)),
         "open agents settings" | "open agent settings" => return Some(Show(7)),

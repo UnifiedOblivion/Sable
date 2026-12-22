@@ -1,5 +1,6 @@
 <script lang="ts">
   import Segmented from './Segmented.svelte'
+  import Select from './Select.svelte'
   import Slider from './Slider.svelte'
   import Switch from './Switch.svelte'
   import ModelPicker from './ModelPicker.svelte'
@@ -77,17 +78,15 @@
       {#if voice.has_eleven_key}<button type="button" class="add" disabled={off || verifying} onclick={()=>send('voice_clear_eleven_key')}>Remove</button>{/if}
     </form>
     {#if voice.notice && !verifying}<div role="status" class="row">{voice.notice.message}</div>{/if}
-    <label class="row">Speech model
-      <select value={prefs.eleven_model} onchange={e=>onchange({eleven_model:e.currentTarget.value})}>
-        <option value="eleven_flash_v2_5">Flash v2.5</option>
-        <option value="eleven_multilingual_v2">Multilingual v2</option>
-      </select>
-    </label>
+    <div class="row">Speech model
+      <Select label="Speech model" value={prefs.eleven_model} onchange={v=>onchange({eleven_model:v})} options={[
+        {value:'eleven_flash_v2_5',label:'Flash v2.5',desc:'Starts speaking soonest'},
+        {value:'eleven_multilingual_v2',label:'Multilingual v2',desc:'Fuller delivery, starts later'}]}/>
+    </div>
     <div class="row"><div>Character<small>Choose a voice or enter its ID.</small></div>
-      <select aria-label="Character" value={prefs.eleven_voice} onchange={e=>onchange({eleven_voice:e.currentTarget.value})}>
-        {#each voices as [id,name]}<option value={id}>{name}</option>{/each}
-        {#if !voices.some(v=>v[0]===prefs.eleven_voice)}<option value={prefs.eleven_voice}>Custom</option>{/if}
-      </select>
+      <Select label="Character" value={prefs.eleven_voice} onchange={v=>onchange({eleven_voice:v})} options={[
+        ...voices.map(([value,name])=>({value,label:name.split(' · ')[0],desc:name.split(' · ')[1],icon:'wave'})),
+        ...(voices.some(v=>v[0]===prefs.eleven_voice)?[]:[{value:prefs.eleven_voice,label:'Custom',desc:'The voice ID beside this menu',icon:'nib'}])]}/>
       <input aria-label="ElevenLabs voice ID" maxlength="128" value={prefs.eleven_voice} onchange={e=>setId('eleven_voice',e.currentTarget)}/>
     </div>
   {:else}

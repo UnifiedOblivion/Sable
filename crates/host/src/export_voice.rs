@@ -764,12 +764,12 @@ fn activity_review(app: &App, dir: &Path) -> AnyResult<()> {
             state,
             json!({"assets":{"icons":{}}}),
             "--studio-review",
-            json!({"tab":0,"capture":true,"overview":true,"section":if expanded {"activity_week"} else {"dictation_activity"}}),
+            json!({"tab":dictations::PAGE,"capture":true,"overview":true,"section":if expanded {"activity_week"} else {"dictation_activity"}}),
         )?;
         fs::copy(
             dir.join(format!(
                 "phase15_settings_{}.png",
-                webview_settings::PAGES[0]
+                webview_settings::PAGES[dictations::PAGE]
             )),
             dir.join(format!("activity-{name}.png")),
         )?;

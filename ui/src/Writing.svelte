@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onDestroy,untrack} from 'svelte'
+  import Cleanup from './Cleanup.svelte'
   import Icon from './Icon.svelte'
   import Optic from './Optic.svelte'
   import {send,type Prefs} from './shell'
@@ -242,6 +243,7 @@
     </details>
   {/if}
 </section>
+<Cleanup raw={selected.value==='Raw'}/>
 <h2>Styles by app<span>{count}</span></h2>
 <section class="byapp" id="s-app_styles" class:found={found==='app_styles'}>
   <div class="row" id="s-automatic_styles" class:found={found==='automatic_styles'}>

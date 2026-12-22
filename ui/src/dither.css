@@ -73,7 +73,7 @@
 .window.dither .row {font-size:13.5px;font-weight:470;letter-spacing:-.004em}
 .window.dither .card {background:var(--panel)}
 .window.dither .card .caption {font-weight:530}
-.window.dither :is(.card,.corners button)[aria-pressed=true],.window.dither .corners button[aria-checked=true] {box-shadow:0 0 0 1px var(--live-2);border-color:transparent}
+.window.dither .card[aria-pressed=true],.window.dither .corners button[aria-checked=true] {border-color:var(--live-2);box-shadow:none}
 .window.dither .card .model:not(.swatch) {background:var(--instrument)}
 .window.dither .add {background:none}
 .window.dither .add:hover:not(:disabled) {background-color:var(--rail-row-hover)}

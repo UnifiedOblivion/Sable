@@ -208,7 +208,7 @@
  .window main:has(.column.beside) {scroll-padding-top:24px}
  .window.chaptered:has(.column.beside) .chapters {width:min(100% - 64px,1500px)}
 }
-.window article {margin:0 0 44px;animation:page-arrival var(--dur-panel) var(--ease-out)}
+.window article {isolation:isolate;margin:0 0 44px;animation:page-arrival var(--dur-panel) var(--ease-out)}
 .window:is(.balanced,.focus) article {animation-name:page-fade}
 @keyframes page-fade {from {opacity:.5}}
 @keyframes page-arrival {from {opacity:.25;transform:translateY(calc(var(--dir)*9px))}}
@@ -264,11 +264,13 @@
 /* Cards that show what they set. */
 .window .card {padding:12px 14px}
 .window .card:hover:not(:disabled) {background-color:var(--panel);border-color:var(--border-strong)}
-.window .card[aria-pressed=true] {border-color:transparent;box-shadow:0 0 0 1.5px var(--selection)}
+/* The ring stays inside the card, so none of it shows past the stage while the page scrolls. */
+.window .card[aria-pressed=true] {border-color:var(--selection);box-shadow:inset 0 0 0 .5px var(--selection)}
 .window .card .swatch {height:96px;border-radius:calc(var(--r-card) - 5px)}
 .window .materials .card small {min-height:0}
-.window .visuals {grid-template-columns:repeat(4,minmax(0,1fr))}
-.window .visuals .model {height:74px;border-radius:calc(var(--r-card) - 5px)}
+.window .visuals {grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.window .visuals .card {padding:11px 12px;font-size:13px}
+.window .visuals .model {height:74px;margin:-4px -5px 9px;border-radius:calc(var(--r-card) - 5px);background:#060608;color:#f1f2f7;box-shadow:inset 0 0 0 1px #ffffff14}
 .window .pairs {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
 .window .pairs>.row:nth-child(2)::before {border-top:0}
 .window .pairs>.row:nth-child(odd)::after {content:"";position:absolute;inset:12px 0 12px auto;border-right:1px solid var(--border-subtle)}
@@ -296,10 +298,11 @@
 .window .finish>.row {min-width:0}
 .window .finish>.row:nth-child(odd)::after {content:"";position:absolute;inset:12px 0 12px auto;border-right:1px solid var(--border-subtle)}
 .window .finish>.row:nth-child(2)::before {border-top:0}
-.window .finish .row:has(>.range)>div:first-child {flex-basis:104px}
-.window .finish .row:has(>.range) {row-gap:4px}
-.window .finish .range .slider {max-width:128px}
-.window .finish output {min-width:40px}
+/* In a pair the slider takes a line of its own, under the name and the value. */
+.window :is(.finish,.pairs)>.row:has(>.range) {display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:start;gap:5px 12px;padding-block:calc(var(--row-pad) + 2px)}
+.window :is(.finish,.pairs)>.row>.range {display:contents}
+.window :is(.finish,.pairs)>.row output {grid-area:1/2;align-self:start;min-width:40px;line-height:20px}
+.window :is(.finish,.pairs)>.row .slider {grid-area:2/1/3/3;width:100%;max-width:none}
 .window .corners {display:flex;gap:8px}
 .window .corners button {display:grid;justify-items:center;gap:7px;padding:9px 12px 8px;min-width:92px;font-size:12px;font-weight:500;color:var(--text-2);
   border:1px solid var(--border);border-radius:var(--r-card);background:var(--track)}

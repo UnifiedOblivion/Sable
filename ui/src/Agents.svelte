@@ -3,6 +3,7 @@
   import Icon from './Icon.svelte'
   import Switch from './Switch.svelte'
   import Segmented from './Segmented.svelte'
+  import Select from './Select.svelte'
   import { agentHosts, harnesses, send, type AgentTools, type Harness, type Host, type Prefs } from './shell'
   import SignalLight from './SignalLight.svelte'
 
@@ -14,6 +15,10 @@
   const labels: Record<Harness | Host, string> = {
     Claude: 'Claude Code', Codex: 'Codex', OpenCode: 'OpenCode', Kiro: 'Kiro', Cursor: 'Cursor',
     T3Code: 'T3 Code', WindowsTerminal: 'Windows Terminal', Orca: 'Orca', DesktopApp: 'Desktop app',
+  }
+  const HOSTS: Record<Host, { mark?: string; icon?: string; desc: string }> = {
+    T3Code: { mark: 'T3Code', desc: 'In a project already open there' }, WindowsTerminal: { icon: 'command', desc: 'The agent’s command line' },
+    Orca: { mark: 'Orca', desc: 'In the project’s worktree' }, DesktopApp: { icon: 'app', desc: 'A draft in the agent’s own app' },
   }
   let drawer = $state(false)
   let harness = $state<Harness>('Claude')
@@ -68,14 +73,10 @@
   </div>
 {/snippet}
 {#snippet harnessSelect(value: Harness, change: (val: Harness) => void)}
-  <select aria-label="Harness" {value} onchange={e => change(e.currentTarget.value as Harness)}>
-    {#each harnesses as h}<option value={h}>{labels[h]}</option>{/each}
-  </select>
+  <Select label="Harness" {value} onchange={change} options={harnesses.map(h => ({ value: h, label: labels[h], mark: h }))}/>
 {/snippet}
 {#snippet hostSelect(value: Host, change: (val: Host) => void)}
-  <select aria-label="Launch host" {value} onchange={e => change(e.currentTarget.value as Host)}>
-    {#each agentHosts as h}<option value={h}>{labels[h]}</option>{/each}
-  </select>
+  <Select label="Launch host" {value} onchange={change} options={agentHosts.map(h => ({ value: h, label: labels[h], ...HOSTS[h] }))}/>
 {/snippet}
 <div class="agent-settings">
   <div class="lead">
@@ -189,14 +190,11 @@
   <section>
     <div class="row" id="s-default_agent_harness" class:found={found === 'default_agent_harness'}>
       Default harness
-      <div class="choice"><Optic name={prefs.default_agent_harness} size={26}/>{@render harnessSelect(prefs.default_agent_harness, v => onchange({default_agent_harness:v}))}</div>
+      {@render harnessSelect(prefs.default_agent_harness, v => onchange({default_agent_harness:v}))}
     </div>
     <div class="row" id="s-default_agent_host" class:found={found === 'default_agent_host'}>
       Default launch host
-      <div class="choice">
-        {#if ['T3Code','Orca'].includes(prefs.default_agent_host)}<Optic name={prefs.default_agent_host} size={26}/>{/if}
-        {@render hostSelect(prefs.default_agent_host, v => onchange({default_agent_host:v}))}
-      </div>
+      {@render hostSelect(prefs.default_agent_host, v => onchange({default_agent_host:v}))}
     </div>
   </section>
   <h2>Apps on this PC<button onclick={() => send('agent_refresh')}>Refresh</button></h2>
@@ -224,7 +222,7 @@
 
 <style>
   .agent-settings {margin-top:-8px}
-  .lead,.choice,.actions,.pair,button {display:flex;align-items:center;gap:8px}
+  .lead,.actions,.pair,button {display:flex;align-items:center;gap:8px}
   .lead,h2 {justify-content:space-between}
   .lead>small {flex:1}
   .tool {gap:12px;min-height:62px}
@@ -257,10 +255,9 @@
   button:hover:enabled {background:var(--rail-row-active);border-color:var(--border-strong)}
   button {transition:background .18s,border-color .18s}
   .terminal {width:34px;display:grid;place-items:center}
-  button,select,input,textarea {font:inherit;color:inherit;background:var(--ground-light);border:1px solid var(--border-control);border-radius:var(--r-soft);padding:7px 10px}
+  button,input,textarea {font:inherit;color:inherit;background:var(--ground-light);border:1px solid var(--border-control);border-radius:var(--r-soft);padding:7px 10px}
   button {font:550 12px var(--face-ui);white-space:nowrap}
   button:disabled {opacity:.48}
-  select {width:172px;max-width:100%;font-size:13px;color-scheme:inherit}
   input,textarea {min-width:0;width:100%;box-sizing:border-box}
   .primary {justify-self:end;color:var(--live);border-color:var(--live)}
   form,label {display:grid;gap:8px;font-size:13px}
