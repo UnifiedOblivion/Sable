@@ -2192,12 +2192,13 @@ impl Dock {
             let Some((x, w)) = plate else { continue };
             if separate || hot[i] > 0. {
                 let press = self.utility_press[i].x.clamp(0., 1.);
-                // Dial carries the accent on its instruments instead.
+                // Dial carries the accent on its instruments instead, and
+                // Dither in the light printed along the shelf.
                 self.ground(
                     c,
                     p,
                     (start + x, top + inset, w, tall),
-                    (inset, separate, !dial),
+                    (inset, separate, !dial && !self.prints(p)),
                     (hot[i], press),
                     light,
                 )
@@ -2424,7 +2425,17 @@ impl Dock {
             // The rim catches a light that follows the pointer.
             let x = self.focus.x.clamp(a.min(b), b.max(a));
             c.clip(a, top - 26., b - a, 52., || {
-                c.glow(x, top + 1., 126., 22., hue, (0.15 * hover * tint).min(0.6));
+                // Near an end it draws in, so the clip never cuts it.
+                let reach = (x - a).min(b - x).clamp(48., 126.);
+                let at = x.clamp((a + reach).min(b - reach), (b - reach).max(a + reach));
+                c.glow(
+                    at,
+                    top + 1.,
+                    reach,
+                    22.,
+                    hue,
+                    (0.15 * hover * tint).min(0.6),
+                );
                 // Where the rim's own highlight comes along, a second one
                 // over it would be a second lamp.
                 if !(p.glass && self.follows_light()) {
@@ -2783,7 +2794,10 @@ impl Dock {
             let at = self.tip_x.x.clamp(x + 17., x + w - 17.);
             let mut p = p.lifted();
             if p.glass {
-                p.alpha = p.alpha.max(0.93)
+                p.alpha = p.alpha.max(0.93);
+                // Its walls would be a pixel deep, for five more shapes a
+                // frame. The rim alone says it is glass.
+                p.glass_lens = 0.
             }
             // It grows out of the point that touches the icon.
             let grown = 0.9 + 0.1 * alpha;

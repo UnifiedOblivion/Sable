@@ -311,6 +311,44 @@ fn dock_review() {
         }
     }
 }
+/// Every shape, widget style and print pattern in Dither, with a pointer on
+/// an instrument or on the first icon.
+#[test]
+#[ignore = "Writes review stills"]
+fn shape_review() {
+    use DockWidgetStyle::*;
+    let stage = Stage::new(860., ROW * 5., Desk::Dark);
+    let rows = [
+        (DockShape::Rectangular, Separate, DitherPattern::Bayer, 0),
+        (DockShape::Pill, Compact, DitherPattern::Lines, 1),
+        (DockShape::Nook, Dial, DitherPattern::Weave, 2),
+        (DockShape::Rectangular, Dial, DitherPattern::Dots, 0),
+        (DockShape::Pill, Separate, DitherPattern::Dots, 1),
+    ];
+    stage.save("dock-shapes.png", |c| {
+        for (row, (shape, widgets, pattern, over)) in rows.into_iter().enumerate() {
+            let material = [Material::PitchObsidian, Material::LightLiquidGlass][row / 3 % 2];
+            let prefs = Preferences {
+                material,
+                dock_shape: shape,
+                dock_widget_style: widgets,
+                dither_pattern: pattern,
+                dock_icon_size: DockIconSize::ALL[row % 3],
+                ..prefs(InterfaceStyle::Dither)
+            };
+            let look = look(material);
+            let mut d = sample(&stage.r, &prefs);
+            d.hover = Some(match over {
+                0 => d.utility_anchor(dock::Utility::Clock),
+                1 => d.center(0),
+                _ => d.utility_anchor(dock::Utility::Weather),
+            });
+            d.update(1., true);
+            let p = palette(look, &prefs);
+            stand(&stage, c, &d, ROW * (row + 1) as f32 - 12., look, p)
+        }
+    })
+}
 /// Ten moments of one icon: held down, let go, up, down and still again.
 #[test]
 #[ignore = "Writes review stills"]

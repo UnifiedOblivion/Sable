@@ -304,13 +304,9 @@ mod tests {
             let long = print(pattern, 1., 210., 0.4);
             let bright = print(pattern, 1., 180., 0.8);
             let width = short.width as usize;
-            for (i, ((a, b), c)) in short
-                .pixels
-                .chunks_exact(4)
-                .zip(long.pixels.chunks_exact(4))
-                .zip(bright.pixels.chunks_exact(4))
-                .enumerate()
-            {
+            let marks = |image: &Image| image.pixels.as_chunks::<4>().0.to_vec();
+            let (short, long, bright) = (marks(&short), marks(&long), marks(&bright));
+            for (i, ((a, b), c)) in short.iter().zip(&long).zip(&bright).enumerate() {
                 if i % width < 170 {
                     assert_eq!(a, b, "{pattern:?} {i}")
                 }
