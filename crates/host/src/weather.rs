@@ -966,6 +966,7 @@ impl App {
                 .unwrap_or_default(),
             order: NotchPart::order(&p.notch_order),
             countdown: None,
+            matrix: p.matrix_numerals(),
         }
     }
     fn update_weather(&mut self) {

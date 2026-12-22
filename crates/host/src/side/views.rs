@@ -259,7 +259,7 @@ impl Side {
         match self.view {
             SideView::Ask => ("Open Ask history", answers::PAGE),
             SideView::Notes => ("Open Notes & Alerts", 10),
-            SideView::Tools => ("Side Notch settings", 2),
+            SideView::Tools => ("Side Notch settings", webview_settings::SIDE_PAGE),
             SideView::Live
                 if !self.items.is_empty() && self.items.iter().all(|i| i.tone == Tone::Timer) =>
             {

@@ -12,6 +12,8 @@ pub struct Readout {
     /// The parts from left to right. An empty part takes no room.
     pub order: [NotchPart; 4],
     pub countdown: Option<Countdown>,
+    /// Set the clock and the countdown in lit points.
+    pub matrix: bool,
 }
 impl Default for Readout {
     fn default() -> Self {
@@ -22,6 +24,7 @@ impl Default for Readout {
             temp: String::new(),
             order: NotchPart::DEFAULTS,
             countdown: None,
+            matrix: false,
         }
     }
 }
@@ -88,7 +91,8 @@ impl Countdown {
         // they count.
         let noughts = if self.wide() { "00:00:00" } else { "00:00" };
         let middle = x + 11. + (self.width() - 47.) / 2.;
-        figures(c, text, middle + figures_width(c, noughts) / 2.);
+        let set = Figures::new(c, island.readout.matrix);
+        set.draw(c, text, middle + set.width(c, noughts) / 2.);
         let stop = self.stop_x();
         c.fill(
             stop - 10.,
@@ -113,13 +117,40 @@ impl Countdown {
         c.fill(stop - side / 2., 12. - side / 2., side, side, 2., amber, 1.);
     }
 }
-/// The figures of the resting line: the clock and the countdown. They are
-/// drawn only here, so a face made of points has one place to go in.
-fn figures(c: &Canvas, text: &str, right: f32) {
-    c.text_right(text, right - 80., 12., 80., 13.5, 1, WHITE)
+/// The face of the clock and the countdown. A point is a whole number of
+/// device pixels, so on a display at 100% the line is too low for points
+/// that can be read and the interface face stands in.
+#[derive(Clone, Copy)]
+enum Figures {
+    Text,
+    Points,
 }
-fn figures_width(c: &Canvas, text: &str) -> f32 {
-    c.measure(text, 13.5, 1)
+impl Figures {
+    const TALL: f32 = 10.;
+    fn new(c: &Canvas, matrix: bool) -> Self {
+        if matrix && c.matrix_height(Self::TALL) >= 9. {
+            Self::Points
+        } else {
+            Self::Text
+        }
+    }
+    fn width(self, c: &Canvas, text: &str) -> f32 {
+        match self {
+            Self::Text => c.measure(text, 13.5, 1),
+            Self::Points => c.matrix_width(text, Self::TALL),
+        }
+    }
+    /// `text`, ending at `right` in the middle of the line.
+    fn draw(self, c: &Canvas, text: &str, right: f32) {
+        match self {
+            Self::Text => c.text_right(text, right - 80., 12., 80., 13.5, 1, WHITE),
+            Self::Points => {
+                let x = c.snap(right - self.width(c, text));
+                let y = c.snap(12. - c.matrix_height(Self::TALL) / 2.);
+                c.matrix_text(text, x, y, Self::TALL, WHITE, None)
+            }
+        }
+    }
 }
 impl Readout {
     pub(super) fn stop(&self, x: f32) -> Option<Control> {
@@ -177,6 +208,7 @@ impl Readout {
             return t.draw(c, i);
         }
         let (places, n) = self.places();
+        let set = Figures::new(c, self.matrix);
         let sky = |x: f32| {
             if let Some(sky) = self.sky {
                 c.weather_mark(
@@ -202,13 +234,13 @@ impl Readout {
                         // middle of the cell together. The room is measured
                         // on noughts, so no minute moves them.
                         let noughts = if digits.len() > 4 { "00:00" } else { "0:00" };
-                        let wide = figures_width(c, noughts);
+                        let wide = set.width(c, noughts);
                         let left = x + (w - wide - 3. - c.measure(ap, 10., 1)) / 2.;
-                        figures(c, digits, left + wide);
+                        set.draw(c, digits, left + wide);
                         c.text(ap, left + wide + 3., 12.8, 20., 10., 1, LIGHT)
                     } else {
-                        let wide = figures_width(c, &self.time);
-                        figures(c, &self.time, x + (w + wide) / 2.)
+                        let wide = set.width(c, &self.time);
+                        set.draw(c, &self.time, x + (w + wide) / 2.)
                     }
                 }
                 Cell::Sky => sky(x),
@@ -310,7 +342,7 @@ fn parts_stand_in_any_order_and_the_weather_joins_side_by_side() {
         sky: sky.then_some(WeatherSky::ClearDay),
         temp: temp.into(),
         order,
-        countdown: None,
+        ..Default::default()
     };
     let kinds = |r: &Readout| {
         let (cells, n) = r.cells();

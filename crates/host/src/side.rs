@@ -1487,7 +1487,7 @@ impl App {
                     }
                     Some(Hit::Foot) => {
                         let (_, tab) = n.footer();
-                        self.follow_side_link(Destination::Page(tab, (tab == 2).then_some(0)))?
+                        self.follow_side_link(Destination::Page(tab, None))?
                     }
                     _ => {}
                 }

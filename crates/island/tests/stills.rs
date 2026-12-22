@@ -398,6 +398,7 @@ fn rest(n: usize, s: &Skin) -> Island {
             i.set_player(track("Evening Walk"))
         }
     }
+    i.readout.matrix = s.prefs.matrix_numerals();
     i.update(1., true);
     i.update(FRAME, false);
     i

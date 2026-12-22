@@ -660,6 +660,7 @@ fn instruments_review(app: &App, dir: &Path) -> AnyResult<()> {
                         } else {
                             None
                         },
+                        matrix: false,
                     },
                     ..Default::default()
                 };
