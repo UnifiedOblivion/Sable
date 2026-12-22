@@ -2440,10 +2440,10 @@ impl Dock {
                 // over it would be a second lamp.
                 if !(p.glass && self.follows_light()) {
                     c.bars(
-                        &[(x - 116., top, 232., c.px)],
+                        &[(at - reach, top, 2. * reach, c.px)],
                         0.,
-                        (x - 116., top),
-                        (x + 116., top),
+                        (at - reach, top),
+                        (at + reach, top),
                         &[(0., WHITE, 0.), (0.5, 0xffffff, 0.62), (1., WHITE, 0.)],
                         hover,
                     )
