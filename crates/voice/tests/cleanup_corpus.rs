@@ -183,6 +183,21 @@ fn light_leaves_corrections_restarts_and_asides() {
     }
 }
 
+/// The take Settings works through beside the strength: `ui/src/Cleanup.svelte`
+/// shows these words, so they have to be the ones Sable would write.
+#[test]
+fn the_example_in_settings_is_what_cleanup_writes() {
+    let page = include_str!("../../../ui/src/Cleanup.svelte");
+    let said = "Um, send it Tuesday, no wait, Wednesday. We, we need the samples. We need the print samples first.";
+    for &strength in CleanupStrength::ALL {
+        let wrote = clean(said, strength);
+        assert!(
+            page.contains(&format!("{strength:?}: '{wrote}'")),
+            "{strength:?}: {wrote}"
+        );
+    }
+}
+
 #[test]
 fn thorough_joins_a_point_made_twice_in_a_row() {
     for set in [SEEN, UNSEEN, FRESH] {

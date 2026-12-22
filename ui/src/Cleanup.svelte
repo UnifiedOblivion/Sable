@@ -13,12 +13,12 @@
   const level = $derived(LEVELS.indexOf(s.prefs.cleanup_strength))
   /** Runs of the take, each with the first strength that drops it. */
   const HEARD: [text: string, from?: number][] = [
-    ['Um,', 0], ['send it'], ['Tuesday, no wait,', 1], ['Wednesday.'], ['We,', 0], ['we need the'], ['samples. Yeah, we need the', 2], ['print samples first.'],
+    ['Um,', 0], ['send it'], ['Tuesday, no wait,', 1], ['Wednesday.'], ['We,', 0], ['we need the samples.', 2], ['We need the print samples first.'],
   ]
   // The words as `voice::cleanup` writes them, which `cleanup_corpus.rs` checks.
   const WRITTEN: Record<Strength, string> = {
-    Light: 'Send it Tuesday, no wait, Wednesday. We need the samples. Yeah, we need the print samples first.',
-    Balanced: 'Send it Wednesday. We need the samples. Yeah, we need the print samples first.',
+    Light: 'Send it Tuesday, no wait, Wednesday. We need the samples. We need the print samples first.',
+    Balanced: 'Send it Wednesday. We need the samples. We need the print samples first.',
     Thorough: 'Send it Wednesday. We need the print samples first.',
   }
   const count = (text: string) => text.split(' ').length

@@ -88,7 +88,7 @@
             <path d="M13.5 17h10m-10 5h6.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
           </svg>
         </span>
-        <div class="lead"><strong>{book.paused?'Memory paused':'Use memory in Ask'}</strong>
+        <div class="use"><strong>{book.paused?'Memory paused':'Use memory in Ask'}</strong>
           <small>{book.paused?'Ask won’t use saved details or learn new preferences.':hasTools?'Start with “Using my memories…” to ask without connected tools or screen context.':cloudAsk?
             (permitted?`Cloud Ask can use ${permitted} of ${active.length} active memories when relevant.`:'Memories stay on this PC until you allow one in cloud Ask.'):
             'Local Ask uses matching details from this PC.'}</small>
@@ -182,12 +182,14 @@
         <div>Allow cloud Ask for new entries<small>Preselect cloud access when you add a memory. Existing entries and learned preferences stay as they are.</small></div>
         <Switch label="Allow cloud Ask for new entries" checked={book.cloud_default} disabled={!!busy} onchange={value=>request('cloud_default',{value})}/>
       </div>
-      <details>
-        <summary>What can Sable learn?</summary>
+      <details class="tuning">
+        <summary>What can Sable learn?<span></span><Icon name="down" size={15}/></summary>
+        <div class="about">
         <p>Only clear statements about answer length, bullet points, units or time format. For example, “I prefer metric units.” Sable stores the preference itself. Names and project details need your approval.</p>
         <p>Start with “Using my memories…” to skip screen context and connected tools. New voice questions can use up to six matching memories. Topic matches come first, then the newest general entries. Dictation, Edit, web, image, follow-up and connected tool requests skip memory.</p>
         <p>Personalized replies use your Windows voice. Windows encrypts memories for your account. A reply may repeat details in Ask history. Forgetting a memory leaves those earlier replies intact.</p>
         {#if book.dismissed}<button class="add" onclick={()=>request('reset_dismissed')}>Allow dismissed suggestions again</button>{/if}
+        </div>
       </details>
     </section>
     <div class="tail">
@@ -205,7 +207,7 @@
   .memories{font-size:13.5px;container-type:inline-size}
   .summary .row{padding-block:14px;gap:12px}
   .emblem{line-height:0;color:color-mix(in oklab,var(--live-2) 65%,var(--text))}
-  .lead,.suggestion>div:first-of-type,.consent>div{flex:1}
+  .use,.suggestion>div:first-of-type,.consent>div{flex:1}
   strong{font-size:14px;font-weight:610;letter-spacing:-.015em}
   .heading,.tools,.entry,.context,.tail,.tail span,.search,.write,.consent,.quiet{display:flex;align-items:center;gap:8px}
   .heading,.tail,.write{justify-content:space-between}
@@ -219,7 +221,7 @@
   .search input{min-width:0;padding:0;font-size:12.5px;background:none;border:none}
   .search:focus-within,textarea:focus,form input:focus{border-color:var(--focus-ring);box-shadow:0 0 0 2px color-mix(in srgb,var(--focus-ring) 20%,transparent)}
   .entry{padding:0 16px;gap:14px}
-  .entry+.entry,details{border-top:1px solid var(--border)}
+  .entry+.entry{border-top:1px solid var(--border)}
   .entry:hover{background:var(--rail-row-hover)}
   .entry .tools{gap:4px}
   .entry :global(.switch){margin-left:9px}
@@ -241,9 +243,8 @@
   .consent{margin:14px 0;gap:11px}
   small{display:block;margin-top:3px;font-weight:410}
   .end{justify-content:flex-end}
-  details{padding:12px 16px}
-  summary{font-size:12.5px;cursor:pointer;color:var(--text-2);width:fit-content}
-  details p{max-width:78ch;margin-top:10px}
+  .about{padding:0 16px 14px}
+  .about p{max-width:78ch;margin:0 0 10px}
   .tail{margin:9px 7px;flex-wrap:wrap}
   .tail span{gap:5px}
   .feedback:not(:empty){padding:6px 2px 10px}
