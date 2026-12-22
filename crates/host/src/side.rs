@@ -6,6 +6,7 @@
 //! timer's mark is the ring the resting Notch counts down with.
 use super::*;
 use platform_win::agents::Status;
+mod figure;
 mod views;
 use views::{Destination, Link};
 
@@ -13,8 +14,11 @@ use views::{Destination, Link};
 pub const W: f32 = 268.;
 pub const H: f32 = 440.;
 const PANEL: f32 = 236.;
-/// The open panel stands this far off the edge.
-const GAP: f32 = 10.;
+/// Every view stands on one grid: the margin of its text and rules, the
+/// middle of a row's icon and the line its words start on.
+const INSET: f32 = 16.;
+const ICON: f32 = 28.;
+const TEXT: f32 = 52.;
 /// The closed tab with nothing at work, and with marks in it.
 const TAB: f32 = 14.;
 const RAIL: f32 = 26.;
@@ -24,6 +28,10 @@ const PITCH: f32 = 21.;
 const HEAD: f32 = 74.;
 const ROW: f32 = 48.;
 const FOOT: f32 = 42.;
+/// What a view without rows takes: its mark, two lines and an action.
+const EMPTY: f32 = 146.;
+/// The action's left inset is worked out from its width.
+const ACT: (f32, f32, f32) = (106., 132., 28.);
 /// The most rows the panel lists, and the most marks the tab stacks.
 const ROWS: usize = 6;
 const LIGHTS: usize = 5;
@@ -61,10 +69,10 @@ impl Tone {
     fn ink(self, pale: bool, dim: u32) -> u32 {
         let (dark, light) = match self {
             Self::Working => return dim,
-            Self::Waiting => (0xffc56b, 0x87500b),
+            Self::Waiting => (0xffc56b, 0x7a460a),
             Self::Failed => (0xff839b, 0x9c1b3a),
-            Self::Done => (0x64e2bb, 0x076449),
-            Self::Timer => (0xffb448, 0x994307),
+            Self::Done => (0x64e2bb, 0x065a42),
+            Self::Timer => (0xffb448, 0x8a3c06),
         };
         if pale {
             light
@@ -80,6 +88,8 @@ pub enum Target {
     /// A countdown: its id, when it ends and how long it runs, in
     /// milliseconds.
     Timer(u64, u64, u64),
+    /// The web research running in the background.
+    Research,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -110,6 +120,8 @@ pub enum Hit {
     Row(usize),
     /// Keep the panel open after the pointer leaves.
     Pin,
+    /// The one action a view offers while it has nothing to list.
+    Act,
     /// The Agents page of Settings.
     Foot,
     Panel,
@@ -182,7 +194,18 @@ pub struct Side {
     /// The time rows count their timers down to, in milliseconds.
     pub now_ms: u64,
     pub reveal: Spring,
+    /// How far the research in the background has come, once it says.
+    pub step: Option<voice::research::Step>,
+    /// The width leads and the height follows, so the panel is pulled out
+    /// of its tab. `lead` is the seconds since it was opened or closed.
     grow: Spring,
+    rise: Spring,
+    lead: f32,
+    was_open: bool,
+    /// The plate behind the chosen view, by its place among the four.
+    seat: Spring,
+    /// The tab is in hand and being moved.
+    grab: Spring,
     lift: Spring,
     glow: Spring,
     /// The top of the highlighted row, gliding from one to the next.
@@ -225,7 +248,13 @@ impl Default for Side {
             place: 0.5,
             now_ms: 0,
             reveal: Spring::new(0.),
+            step: None,
             grow: Spring::new(0.),
+            rise: Spring::new(0.),
+            lead: 1.,
+            was_open: false,
+            seat: Spring::new(0.),
+            grab: Spring::new(0.),
             lift: Spring::new(0.),
             glow: Spring::new(0.),
             lit: Spring::new(0.),
@@ -318,33 +347,47 @@ impl Side {
     fn tab_height(&self) -> f32 {
         let marks = self.items.len().clamp(1, LIGHTS) as f32;
         let count = if self.more() > 0 { 13. } else { 0. };
-        (MARK + PITCH * (marks - 1.) + 18. + count).max(48.)
+        // In hand it makes room for a caret at either end.
+        (MARK + PITCH * (marks - 1.) + 18. + count).max(48.) + 18. * self.grab.x
     }
     /// How wide the tab stands out from its edge.
     fn tab_width(&self) -> f32 {
         mix(TAB, RAIL, self.wide.x) + 4. * self.lift.x
     }
     fn panel_height(&self) -> f32 {
-        HEAD + self.row_offset(self.count().clamp(1, self.limit)) + FOOT
+        let rows = match self.count() {
+            0 => EMPTY,
+            n => self.row_offset(n.min(self.limit)),
+        };
+        HEAD + rows + FOOT
     }
     fn panel_top(&self) -> f32 {
         let room = H - self.panel_height();
-        self.top.unwrap_or(room / 2.).min(room - 12.)
+        self.top.unwrap_or(room / 2.).min(room - 15.).max(15.)
     }
-    /// The plate as it stands now, measured from the docking edge: how far
-    /// off the edge it starts, its top, width, height and corner.
+    /// The body as it stands now, measured from the docking edge: how far
+    /// it has slid past that edge, its top, width, height and corner.
     fn plate(&self) -> (f32, f32, f32, f32, f32) {
         let g = self.grow.x.clamp(0., 1.1);
-        let tab = 12. + self.tab_width();
+        let up = self.rise.x.clamp(0., 1.06);
         let away = (1. - self.reveal.x) * (RAIL + 10.);
-        let h = mix(self.tall.x, self.panel_height(), g);
         (
-            mix(-12., GAP, g) - away,
-            mix((H - self.tall.x) / 2., self.panel_top(), g),
-            mix(tab, self.panel, g),
-            h,
-            mix(mix(9., 12., self.wide.x), 18., g.min(1.)),
+            -away,
+            mix((H - self.tall.x) / 2., self.panel_top(), up),
+            mix(self.tab_width(), self.panel, g),
+            mix(self.tall.x, self.panel_height(), up),
+            mix(mix(8., 11., self.wide.x), 20., g.min(1.)),
         )
+    }
+    /// The action of an empty view, in the open panel: left, top, width and
+    /// height from the panel's own corner.
+    fn act_bounds(&self) -> (f32, f32, f32, f32) {
+        let (top, w, h) = ACT;
+        ((self.panel - w) / 2., HEAD + top, w, h)
+    }
+    /// The panel is open and still, or near enough to take a click.
+    fn settled(&self) -> bool {
+        self.grow.x >= 0.98 && self.rise.x >= 0.98
     }
     /// The same plate in the window: on the right edge it is mirrored.
     pub fn shape(&self) -> (f32, f32, f32, f32, f32) {
@@ -357,10 +400,6 @@ impl Side {
             r,
         )
     }
-    pub fn outline(&self) -> Outline {
-        let (x, y, w, h, r) = self.shape();
-        Outline::Round { x, y, w, h, r }
-    }
     fn row_top(&self, i: usize) -> f32 {
         self.panel_top() + HEAD + self.row_offset(i)
     }
@@ -372,7 +411,7 @@ impl Side {
         if self.grow.x < 0.5 {
             return Some(Hit::Tab);
         }
-        if self.grow.x < 0.98 {
+        if !self.settled() {
             return Some(Hit::Panel);
         }
         let y = y - sy;
@@ -380,6 +419,12 @@ impl Side {
         if (38. ..HEAD - 4.).contains(&y) && (8. ..w - 8.).contains(&local) {
             let i = ((local - 8.) / ((w - 16.) / 4.)) as usize;
             return SideView::ALL.get(i).copied().map(Hit::View);
+        }
+        if self.count() == 0 {
+            let (l, t, aw, ah) = self.act_bounds();
+            if (l..l + aw).contains(&local) && (t..t + ah).contains(&y) {
+                return Some(Hit::Act);
+            }
         }
         if y < HEAD {
             let pin = if self.right { sx + 10. } else { sx + w - 36. };
@@ -434,16 +479,38 @@ impl Side {
         moving |= self.page_in.fade(true, 0.16, 0.12, dt, reduce);
         moving |= self.tall.step(self.tab_height(), 22., dt, unseen);
         moving |= self.reveal.fade(wanted, 0.2, 0.16, dt, reduce);
-        moving |= self.grow.sway(
-            if self.open { 1. } else { 0. },
-            21.,
-            if self.calm { 1. } else { 0.86 },
-            dt,
-            reduce,
-        );
+        // Pulled out sideways first and let down after, and gathered up
+        // before it goes back in.
+        if self.was_open != self.open {
+            self.was_open = self.open;
+            self.lead = 0.
+        }
+        self.lead = (self.lead + dt).min(1.);
+        let q = (self.lead / 0.14).min(1.);
+        let hold = 0.5 + 0.5 * q * q * (3. - 2. * q);
+        let target = if self.open { 1. } else { 0. };
+        let (across, down) = if self.open {
+            (23., 20. * hold)
+        } else {
+            (20. * hold, 24.)
+        };
+        let zeta = if self.calm { 1. } else { 0.84 };
+        moving |= self.grow.sway(target, across, zeta, dt, reduce)
+            | self.rise.sway(target, down, zeta, dt, reduce);
+        let seat = self.view as usize as f32;
         moving |= self
-            .lift
-            .step(if over && !self.open { 1. } else { 0. }, 26., dt, reduce);
+            .seat
+            .sway(seat, 25., if self.calm { 1. } else { 0.82 }, dt, unseen);
+        let dragged = self.drag.is_some_and(|d| d.2);
+        moving |= self.grab.fade(dragged, 0.14, 0.18, dt, reduce);
+        // The tab comes out to meet the pointer and gives a little under it.
+        let held = self.pressed == Some(Hit::Tab) && !dragged;
+        let out = match (over && !self.open, held) {
+            (true, false) => 1.,
+            (true, true) => 0.3,
+            _ => 0.,
+        };
+        moving |= self.lift.step(out, 26., dt, reduce);
         moving |= self.glow.fade(row.is_some(), 0.1, 0.16, dt, reduce);
         if let Some(top) = row {
             moving |= self.lit.step(top, 30., dt, reduce)
@@ -538,6 +605,8 @@ impl Side {
     pub fn tab_overlay_ready(&self) -> bool {
         self.reveal.x == 1.
             && self.grow.x == 0.
+            && self.rise.x == 0.
+            && self.grab.x == 0.
             && self.lift.x == 0.
             && (self.pulsing() || self.counting())
     }
@@ -555,8 +624,7 @@ impl Side {
         if self.reveal.x <= 0. {
             return;
         }
-        let (x, y, w, h, r) = self.shape();
-        c.panel(x, y, w, h, r, skin);
+        self.draw_body(c, skin)
     }
     /// Overlay pass for the settled collapsed tab: the clipped marks only.
     pub fn draw_tab_overlay(&self, c: &Canvas, skin: Palette) {
@@ -579,35 +647,81 @@ impl Side {
         if self.reveal.x <= 0. {
             return;
         }
-        let (x, y, w, h, r) = self.shape();
+        let (x, y, w, h, _) = self.shape();
         let g = self.grow.x.clamp(0., 1.);
+        // The tab hands over to the panel, and one of the two is always in
+        // view.
+        let ease = |q: f32| {
+            let q = q.clamp(0., 1.);
+            q * q * (3. - 2. * q)
+        };
+        let (marks, list) = (ease(1. - g / 0.45), ease(g / 0.6));
         c.fade(self.reveal.x, || {
-            c.panel(x, y, w, h, r, skin);
+            self.draw_body(c, skin);
             let _ink = c.pale_scope(skin.light);
+            self.draw_grab(c);
             let _edge = c.clip_scope(x, y, w, h);
-            if g < 1. {
-                c.fade(1. - g, || self.lights(c))
-            }
-            if g > 0. {
-                c.fade(g * g, || self.list(c, skin, hue))
-            }
+            c.fade(marks, || self.lights(c));
+            c.fade(list, || self.list(c, skin, hue));
+            self.carry(c)
         })
     }
-    /// The closed tab: one mark a thing at work, or a quiet grip.
-    fn lights(&self, c: &Canvas) {
+    /// How many marks travel between the tab and their own rows, while the
+    /// panel is on its way. The rest fade with what they stand in.
+    fn carried(&self) -> usize {
+        let on_the_way = self.grow.x > 0. && self.grow.x < 1.;
+        if !on_the_way || self.view != SideView::Live || self.offset > 0 {
+            return 0;
+        }
+        self.items.len().min(LIGHTS).min(self.limit)
+    }
+    /// The travelling marks: each leaves its place in the tab for its row,
+    /// and grows to the size it has there.
+    fn carry(&self, c: &Canvas) {
+        let count = self.carried();
+        if count == 0 {
+            return;
+        }
+        let g = self.grow.x.clamp(0., 1.);
+        let t = g * g * (3. - 2. * g);
+        let (from, top) = self.stack();
+        let row = if self.right {
+            self.width() - self.panel + ICON
+        } else {
+            ICON
+        };
+        let size = mix(MARK, 24., t);
+        for (i, item) in self.items.iter().take(count).enumerate() {
+            let x = mix(from, row, t) - size / 2.;
+            let start = top + PITCH * i as f32 + MARK / 2.;
+            let y = mix(start, self.row_top(i) + 24., t) - size / 2.;
+            self.mark(c, item, x, y, size, false)
+        }
+    }
+    /// Where the marks stand in the closed tab: the middle of their column,
+    /// and the top of the first.
+    fn stack(&self) -> (f32, f32) {
         let half = self.tab_width() / 2. - (1. - self.reveal.x) * (RAIL + 10.);
         let x = if self.right {
             self.width() - half
         } else {
             half
         };
+        (x, (H - self.stack_height()) / 2.)
+    }
+    fn stack_height(&self) -> f32 {
+        let count = self.items.len().clamp(1, LIGHTS) as f32;
+        let more = if self.more() > 0 { 13. } else { 0. };
+        MARK + PITCH * (count - 1.) + more
+    }
+    /// The closed tab: one mark a thing at work, or a quiet grip.
+    fn lights(&self, c: &Canvas) {
+        let (x, top) = self.stack();
         let count = self.items.len().min(LIGHTS);
         if count == 0 {
             return c.fill(x - 1.5, H / 2. - 9., 3., 18., 1.5, WHITE, 0.3);
         }
-        let more = self.more();
-        let stack = MARK + PITCH * (count as f32 - 1.) + if more > 0 { 13. } else { 0. };
-        let top = (H - stack) / 2.;
+        let (more, stack) = (self.more(), self.stack_height());
         if self.dither > 0. {
             // Dither style: light dissolves up from the foot of the rail, in
             // the ink of whatever leads the list. What waits comes first.
@@ -624,7 +738,8 @@ impl Side {
                 self.dither.min(1.) * 0.8,
             )
         }
-        for (i, item) in self.items.iter().take(count).enumerate() {
+        let rows = self.items.iter().take(count).enumerate();
+        for (i, item) in rows.skip(self.carried()) {
             self.mark(c, item, x - MARK / 2., top + PITCH * i as f32, MARK, false)
         }
         if more > 0 {
@@ -643,12 +758,13 @@ impl Side {
     }
     /// Expanded panel with its view selector, current page and footer.
     fn list(&self, c: &Canvas, skin: Palette, hue: u32) {
-        let (x, _, _, _, _) = self.shape();
-        // Rows keep their place in the full panel while the plate grows to it.
+        // Rows keep their size while the body opens over them, and come the
+        // last few points out of the edge with it.
+        let short = 14. * (1. - self.grow.x.clamp(0., 1.));
         let x = if self.right {
-            x.min(self.width() - GAP - self.panel)
+            self.width() - self.panel + short
         } else {
-            x.max(GAP)
+            -short
         };
         let top = self.panel_top();
         let dim = skin.secondary_ink();
@@ -698,75 +814,52 @@ impl Side {
                 Tone::Done.ink(pale, dim),
             )
         } else {
-            ("Nothing running", dim)
+            (self.page_heading(), WHITE)
         };
         let (label, pin) = if self.right {
-            (46., 10.)
+            (42., 10.)
         } else {
-            (16., self.panel - 36.)
+            (INSET, self.panel - 36.)
         };
-        c.text(
-            heading,
-            x + label,
-            top + 20.,
-            self.panel - 62.,
-            12.5,
-            1,
-            ink,
-        );
-        let lit = self.pinned || self.over == Some(Hit::Pin);
-        if self.pinned {
-            c.fill(x + pin, top + 7., 26., 26., c.pill(26.), hue, 0.22)
-        } else if self.over == Some(Hit::Pin) {
-            c.fill(x + pin, top + 7., 26., 26., c.pill(26.), WHITE, 0.09)
-        }
-        c.glyph(
-            Glyph::Pin,
-            x + pin + 6.,
-            top + 13.,
-            14.,
-            if lit { WHITE } else { dim },
-        );
+        let room = self.panel - 42. - INSET;
+        c.text(heading, x + label, top + 20.5, room, 13., 1, ink);
+        // Pinned, the pin stands lit in the accent. It dips as it is pressed.
+        let over = self.over == Some(Hit::Pin);
+        let s = self.give(Hit::Pin);
+        c.stretch(x + pin + 13., top + 20., s, s, || {
+            let (l, t, r) = (x + pin, top + 7., c.pill(26.));
+            if self.pinned {
+                c.fill(l, t, 26., 26., r, hue, if over { 0.34 } else { 0.24 });
+                c.ring(l, t, 26., 26., r, hue, 0.45, c.px)
+            } else if over {
+                c.fill(l, t, 26., 26., r, WHITE, 0.09)
+            }
+            let ink = if self.pinned || over { WHITE } else { dim };
+            c.glyph(Glyph::Pin, l + 6., t + 6., 14., ink)
+        });
         self.draw_tabs(c, skin, hue, x, top);
         c.fade(self.glow.x, || {
-            c.selection(
-                x + 6.,
-                self.lit.x + 1.,
-                self.panel - 12.,
-                match self.over {
-                    Some(Hit::Foot) => FOOT - 2.,
-                    Some(Hit::Row(i)) => self.row_height(i.saturating_sub(self.offset)) - 2.,
-                    _ => ROW - 2.,
-                },
-                c.pill(ROW - 2.),
-                hue,
-                skin,
-            )
+            let h = match self.over {
+                Some(Hit::Foot) => FOOT - 5.,
+                Some(Hit::Row(i)) => self.row_height(i.saturating_sub(self.offset)) - 2.,
+                _ => ROW - 2.,
+            };
+            let (w, y) = (self.panel - 12., self.lit.x + 1.);
+            let r = c.pill(ROW - 2.).min(12.);
+            let s = self.over.map_or(1., |k| self.give(k));
+            c.stretch(x + 6. + w / 2., y + h / 2., s, s, || {
+                c.selection(x + 6., y, w, h, r, hue, skin);
+                if s < 1. && !pale {
+                    c.fill(x + 6., y, w, h, r, WHITE, 0.05)
+                }
+            })
         });
         c.fade(self.page_in.x, || {
-            if self.view != SideView::Live {
-                self.draw_links(c, skin, x, top);
-                return;
+            if self.count() == 0 {
+                return self.draw_empty(c, skin, hue, x, top);
             }
-            if self.items.is_empty() {
-                c.text_center(
-                    "Agents and timers show here",
-                    x,
-                    top + HEAD + 16.,
-                    self.panel,
-                    12.5,
-                    0,
-                    WHITE,
-                );
-                c.text_center(
-                    "while they run.",
-                    x,
-                    top + HEAD + 33.,
-                    self.panel,
-                    12.5,
-                    0,
-                    dim,
-                )
+            if self.view != SideView::Live {
+                return self.draw_links(c, skin, x, top);
             }
             for (i, item) in self
                 .items
@@ -788,9 +881,9 @@ impl Side {
                     if self.dither > 0. && item.tone == Tone::Waiting {
                         // Dither style: a still ridge along the base of the row.
                         c.halftone(
-                            x + 48.,
+                            x + TEXT,
                             y + ROW - 6.,
-                            self.panel - 64.,
+                            self.panel - TEXT - INSET,
                             5.,
                             ink,
                             self.dither.min(1.) * 0.55,
@@ -800,14 +893,14 @@ impl Side {
                 // The state leads the row, as large as it stands in the Notch,
                 // and comes forward a little under the pointer.
                 let lift = if over { self.glow.x } else { 0. };
-                self.mark(
-                    c,
-                    item,
-                    x + 15. - lift,
-                    y + 13. - lift,
-                    22. + 2. * lift,
-                    timer && over,
-                );
+                let size = 24. + 2. * lift;
+                let (l, t) = (x + ICON - size / 2., y + 24. - size / 2.);
+                if i >= self.carried() {
+                    self.mark(c, item, l, t, size, timer && over)
+                }
+                // On the light sheet a lit row is too deep for a coloured
+                // word. Its mark still carries the colour.
+                let ink = if over && pale { WHITE } else { ink };
                 let mut rem_buf = [0u8; 16];
                 let (word, colour) = match item.target {
                     Target::Timer(..) if over => ("Stop", ink),
@@ -816,35 +909,32 @@ impl Side {
                         WHITE,
                     ),
                     Target::Agent(_) => (item.tone.word(), ink),
+                    Target::Research => ("", ink),
                 };
                 // A countdown reads beside its name. An agent's state is named
                 // under its title, which keeps the whole line.
                 let room = c.measure(word, 11.5, 1) + 10.;
                 let (beside, under) = if timer { (room, 0.) } else { (0., room) };
                 let line = if timer { y + 16. } else { y + 32.5 };
-                c.text(
-                    &item.title,
-                    x + 48.,
-                    y + 16.,
-                    self.panel - 64. - beside,
-                    13.,
-                    1,
-                    WHITE,
-                );
-                c.text_right(word, x + 48., line, self.panel - 64., 11.5, 1, colour);
+                let (left, wide) = (x + TEXT, self.panel - TEXT - INSET);
+                c.text(&item.title, left, y + 16., wide - beside, 13., 1, WHITE);
+                c.text_right(word, left, line, wide, 11.5, 1, colour);
                 // Under the title, the app the agent runs in and where it works.
                 let detail = match item.brand {
                     Some(brand) => {
-                        c.brand(brand, x + 48., y + 26., 13.);
-                        x + 66.
+                        c.brand(brand, left, y + 26., 13.);
+                        left + 18.
                     }
-                    None => x + 48.,
+                    None => left,
                 };
+                if item.target == Target::Research {
+                    self.draw_progress(c, left, y + 41.5, wide, hue)
+                }
                 c.text(
                     &item.detail,
                     detail,
                     y + 32.5,
-                    x + self.panel - 16. - detail - under,
+                    left + wide - detail - under,
                     11.5,
                     0,
                     dim,
@@ -862,9 +952,9 @@ impl Side {
             };
             let strength = self.dither.min(1.);
             c.halftone(
-                x + 16.,
+                x + INSET,
                 foot - 6.,
-                self.panel - 32.,
+                self.panel - 2. * INSET,
                 6.,
                 WHITE,
                 strength * 0.3 * (1. - on),
@@ -888,6 +978,52 @@ impl Side {
             &[(0., WHITE, 0.03), (0.5, WHITE, 0.16), (1., WHITE, 0.03)],
         );
         self.draw_footer(c, skin, hue, x, foot);
+    }
+    /// How much of its size a control keeps while it is pressed.
+    fn give(&self, k: Hit) -> f32 {
+        if self.pressed == Some(k) && self.over == Some(k) && !self.still {
+            0.965
+        } else {
+            1.
+        }
+    }
+    /// The research's own steps: the pages it has found, then the report. A
+    /// part is lit once it is real, and the one in hand is half lit.
+    fn draw_progress(&self, c: &Canvas, x: f32, y: f32, w: f32, hue: u32) {
+        use voice::research::Step;
+        let parts = match self.step {
+            None => [0.35, 0., 0.],
+            Some(Step::Found(_)) => [1., 0.35, 0.],
+            Some(Step::Writing) => [1., 1., 0.35],
+        };
+        let part = (w - 8.) / 3.;
+        for (i, lit) in parts.into_iter().enumerate() {
+            let left = x + (part + 4.) * i as f32;
+            c.fill(left, y, part, 2., 1., WHITE, 0.14);
+            c.fill(left, y, part, 2., 1., hue, lit)
+        }
+    }
+}
+/// The Notch's material, thick enough for the small words here over any
+/// desktop.
+fn reading(notch: Palette) -> Palette {
+    island::paper::reading(notch.reading_surface(), DIM)
+}
+/// The row of a research running in the background: its question, and what
+/// it is doing now.
+fn research_item(question: &str, step: Option<voice::research::Step>) -> Item {
+    use voice::research::Step;
+    Item {
+        tone: Tone::Working,
+        title: question.split_whitespace().collect::<Vec<_>>().join(" "),
+        detail: match step {
+            None => "Research · Searching".into(),
+            Some(Step::Found(1)) => "Research · 1 page found".into(),
+            Some(Step::Found(n)) => format!("Research · {n} pages found"),
+            Some(Step::Writing) => "Research · Writing the report".into(),
+        },
+        brand: None,
+        target: Target::Research,
     }
 }
 /// The rows for the sessions and timers at work: what needs the owner
@@ -1050,7 +1186,12 @@ impl App {
                 .side_screen()
                 .is_none_or(|s| self.screens[s].fullscreen);
         let now_ms = artifacts::now_ms();
-        let items = if on {
+        let research = self.research.running().map(|(question, _)| question);
+        if research.is_none() {
+            self.side_notch.step = None
+        }
+        let research = research.map(|q| research_item(q, self.side_notch.step));
+        let mut items = if on {
             items(
                 if p.monitor_agents && p.side_notch_agents {
                     &self.agents.rows
@@ -1067,6 +1208,12 @@ impl App {
         } else {
             Vec::new()
         };
+        if let Some(row) = research.filter(|_| on) {
+            // Among the work in hand, after what needs the owner.
+            let urgent = |i: &Item| matches!(i.tone, Tone::Waiting | Tone::Failed);
+            let at = items.iter().take_while(|i| urgent(i)).count();
+            items.insert(at, row)
+        }
         let n = &mut self.side_notch;
         if n.away != away || n.items != items {
             n.away = away;
@@ -1154,7 +1301,8 @@ impl App {
             dt.min(step) * self.bar.prefs.animation_speed.factor(),
             still,
         );
-        if !self.side_notch.open && self.side_notch.grow.x == 0. {
+        let shut = self.side_notch.grow.x == 0. && self.side_notch.rise.x == 0.;
+        if !self.side_notch.open && shut {
             self.side_notch.links.clear();
             self.side_notch.top = None;
         }
@@ -1172,7 +1320,7 @@ impl App {
             self.place_side()
         }
         let (hwnd, b, scale) = (self.side.hwnd(), self.side.bounds, self.side.scale);
-        let skin = self.palettes[NOTCH].reading_surface();
+        let skin = reading(self.palettes[NOTCH]);
         let hue = self.side_notch.tint;
         self.side_notch.now_ms = artifacts::now_ms();
         let side = &self.side_notch;
@@ -1325,6 +1473,11 @@ impl App {
                     Some(Hit::View(view)) => self.open_side_page(view),
                     Some(Hit::Previous | Hit::Next) => n.page_by(pressed == Some(Hit::Next)),
                     Some(Hit::Pin) => n.pinned = !n.pinned,
+                    Some(Hit::Act) => {
+                        let view = n.view;
+                        n.open = n.pinned;
+                        self.side_action(view)?
+                    }
                     Some(Hit::Row(i)) if n.view == SideView::Live => self.side_row(i),
                     Some(Hit::Row(i)) => {
                         if let Some(link) = n.links.get(i) {
@@ -1356,7 +1509,23 @@ impl App {
                 }
                 self.sync_side()
             }
+            // The report lands in Ask history, beside the ones before it.
+            Some(Target::Research) => {
+                let _ = self.follow_side_link(Destination::Page(answers::PAGE, None));
+            }
             None => {}
+        }
+    }
+    /// The one thing an empty view offers to do.
+    fn side_action(&mut self, view: SideView) -> Result<()> {
+        match view {
+            SideView::Live => self.open_dispatch(self.bar.prefs.default_agent_harness),
+            SideView::Ask => {
+                self.toggle_voice_click(voice::pipeline::Mode::Ask { web_search: false });
+                Ok(())
+            }
+            SideView::Notes => self.follow_side_link(Destination::Page(10, None)),
+            SideView::Tools => self.open(false),
         }
     }
 }
@@ -1462,7 +1631,15 @@ mod tests {
             n.links.clear();
             n.clamp_page();
             assert_eq!(n.offset, 0);
+            // An empty view offers its one action, where it is drawn.
             assert_eq!(n.hit(x + 55., n.row_top(0) + 20.), Some(Hit::Panel));
+            n.top = None;
+            let (_, y, _, _, _) = n.shape();
+            let (l, t, w, h) = n.act_bounds();
+            for (dx, dy) in [(1., 1.), (w - 1., h - 1.)] {
+                assert_eq!(n.hit(x + l + dx, y + t + dy), Some(Hit::Act))
+            }
+            assert_eq!(n.hit(x + l - 2., y + t + 2.), Some(Hit::Panel));
         }
     }
     #[test]
@@ -1483,11 +1660,11 @@ mod tests {
         }
     }
     #[test]
-    fn the_tab_hugs_its_edge_and_the_panel_stands_off_it() {
+    fn the_tab_and_the_panel_both_grow_out_of_the_edge() {
         let mut n = working(2);
         let (x, y, w, h, _) = n.shape();
         let tall = MARK + PITCH + 18.;
-        assert!(x < 0. && x + w == RAIL && h == tall && y == (H - tall) / 2.);
+        assert!(x == 0. && w == RAIL && h == tall && y == (H - tall) / 2.);
         assert_eq!(n.hit(6., H / 2.), Some(Hit::Tab));
         assert_eq!(n.hit(RAIL + 2., H / 2.), None);
         // With nothing at work it is a slim grip.
@@ -1496,21 +1673,98 @@ mod tests {
         assert!(x + w == TAB && h == 48.);
         n.right = true;
         let (x, _, w, _, _) = n.shape();
-        assert!(x == W - RAIL && x + w > W);
+        assert!(x == W - RAIL && x + w == W);
         assert_eq!(n.hit(W - 6., H / 2.), Some(Hit::Tab));
         n.open = true;
         while n.update(1. / 120., false) {}
         let (x, y, w, h, _) = n.shape();
-        assert_eq!((x, w, h), (W - GAP - PANEL, PANEL, HEAD + 2. * ROW + FOOT));
+        assert_eq!((x, w, h), (W - PANEL, PANEL, HEAD + 2. * ROW + FOOT));
         assert_eq!(n.hit(x + 60., y + HEAD + 10.), Some(Hit::Row(0)));
         assert_eq!(n.hit(x + 60., y + HEAD + ROW + 10.), Some(Hit::Row(1)));
         assert_eq!(n.hit(x + 20., y + 20.), Some(Hit::Pin));
         assert_eq!(n.hit(x + 60., y + h - 10.), Some(Hit::Foot));
         n.right = false;
         let (x, y, _, _, _) = n.shape();
-        assert_eq!(x, GAP);
+        assert_eq!(x, 0.);
         assert_eq!(n.hit(x + PANEL - 20., y + 20.), Some(Hit::Pin));
         assert_eq!(n.hit(x + 60., y + 20.), Some(Hit::Panel));
+    }
+    #[test]
+    fn it_is_pulled_out_of_its_tab_with_something_always_in_it() {
+        let (r, _) = headless(16, 16).unwrap();
+        let skin = Palette::of(Look::default(), true).reading_surface();
+        for right in [false, true] {
+            let mut n = working(3);
+            n.right = right;
+            for open in [true, false] {
+                n.open = open;
+                let mut led = false;
+                loop {
+                    let on = n.update(1. / 60., false);
+                    // The width leads out, and the height leads back in.
+                    led |= if open {
+                        n.grow.x > n.rise.x + 0.05
+                    } else {
+                        n.rise.x < n.grow.x - 0.05
+                    };
+                    let image = r.snapshot(W, H, 1., |c| n.draw(c, skin, VIOLET)).unwrap();
+                    let lit = image.pixels.as_chunks::<4>().0;
+                    // Marks or words are far brighter than the body.
+                    assert!(
+                        lit.iter().any(|p| p[..3].iter().any(|&v| v > 120)),
+                        "blank at {} right={right} open={open}",
+                        n.grow.x
+                    );
+                    if !on {
+                        break;
+                    }
+                }
+                assert!(led, "right={right} open={open}");
+            }
+            // Reduced motion seats it at once.
+            n.open = true;
+            n.update(1. / 60., true);
+            assert!(n.settled() && n.grow.x == 1. && n.rise.x == 1.);
+        }
+    }
+    #[test]
+    fn every_state_reads_on_every_material() {
+        use render::accent::contrast;
+        for &material in Material::ALL {
+            let look = Look {
+                material,
+                ..Default::default()
+            };
+            for behind in [true, false] {
+                let skin = reading(Palette::of(look, behind));
+                let under = island::paper::ground(skin);
+                for tone in [
+                    Tone::Working,
+                    Tone::Waiting,
+                    Tone::Failed,
+                    Tone::Done,
+                    Tone::Timer,
+                ] {
+                    let ink = tone.ink(skin.light, skin.secondary_ink());
+                    let ink = if skin.light { render::flip(ink) } else { ink };
+                    let ratio = contrast(ink, under);
+                    assert!(ratio >= 4.5, "{material:?} {tone:?} {ratio:.2}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_research_has_a_row_with_its_own_steps() {
+        use voice::research::Step;
+        let row = |step| research_item("  Which paper\nfolds best? ", step);
+        assert_eq!(row(None).title, "Which paper folds best?");
+        assert_eq!(row(None).detail, "Research · Searching");
+        assert_eq!(row(Some(Step::Found(1))).detail, "Research · 1 page found");
+        assert_eq!(row(Some(Step::Found(6))).detail, "Research · 6 pages found");
+        assert_eq!(
+            row(Some(Step::Writing)).detail,
+            "Research · Writing the report"
+        );
     }
     #[test]
     fn it_shows_while_something_runs_and_lists_what_needs_the_owner_first() {
@@ -1959,7 +2213,9 @@ mod tests {
                     let back = if k == 1 { 0xcfd6e0 } else { 0x20242c };
                     c.fill(left, top, 1.5 * W, H, 0., back, 1.);
                     let tab = sample();
-                    c.local(left + 16., top, 1., || tab.draw(c, skin, VIOLET));
+                    c.local(left + 16., top, 1., || {
+                        c.clip(0., 0., 60., H, || tab.draw(c, skin, VIOLET))
+                    });
                     let mut open = sample();
                     open.open = true;
                     open.panel = 280.;
@@ -1970,11 +2226,100 @@ mod tests {
                     }
                     open.over = Some(Hit::Row(2));
                     while open.update(1. / 120., false) {}
-                    c.local(left + W * 0.31, top, 1., || open.draw(c, skin, VIOLET));
+                    c.local(left + W * 0.31, top, 1., || {
+                        c.clip(0., 0., 1.19 * W, H, || open.draw(c, skin, VIOLET))
+                    });
                 }
             })
             .unwrap();
-        std::fs::write(path, encode_png(&sheet).unwrap()).unwrap();
+        std::fs::write(&path, encode_png(&sheet).unwrap()).unwrap();
+        // A second sheet: every state on both edges, and the way open.
+        let states = r
+            .snapshot(6. * W, 3. * H, 1.5, |c| {
+                for (row, material) in [
+                    Material::PitchObsidian,
+                    Material::DarkLiquidGlass,
+                    Material::LightLiquidGlass,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let look = Look {
+                        material,
+                        ..Default::default()
+                    };
+                    let skin = reading(Palette::of(look, true));
+                    let hue = if skin.light { 0x5b3fc4 } else { VIOLET };
+                    // The light sheet stands over a dark desktop.
+                    let back = [0x30343c, 0x4a5a70, 0x20242c][row];
+                    c.fill(0., H * row as f32, 6. * W, H, 0., back, 1.);
+                    for col in 0..6 {
+                        let mut n = sample();
+                        n.right = col % 2 == 1;
+                        n.open = true;
+                        match col {
+                            0..=2 => {
+                                n.view = [SideView::Live, SideView::Ask, SideView::Notes][col];
+                                n.items.clear();
+                                n.over = [Some(Hit::Act), None, Some(Hit::Pin)][col];
+                                n.pinned = col == 1;
+                            }
+                            3 => {
+                                n.step = Some(voice::research::Step::Found(6));
+                                n.items.truncate(2);
+                                n.items
+                                    .push(research_item("Which paper folds best?", n.step));
+                                n.over = Some(Hit::Row(1));
+                                n.pressed = n.over;
+                            }
+                            _ => n.open = false,
+                        }
+                        if col == 5 {
+                            n.over = Some(Hit::Tab);
+                            n.drag = Some((0, 0.5, true));
+                        }
+                        n.tint = hue;
+                        while n.update(1. / 120., false) {}
+                        if col == 4 {
+                            // Two frames on the way open, over the settled tab.
+                            n.open = true;
+                            for _ in 0..7 {
+                                n.update(1. / 60., false);
+                            }
+                        }
+                        c.local(W * col as f32, H * row as f32, 1., || {
+                            c.clip(0., 0., W, H, || n.draw(c, skin, hue))
+                        });
+                    }
+                }
+            })
+            .unwrap();
+        let mut name = std::path::PathBuf::from(&path);
+        name.set_extension("states.png");
+        std::fs::write(name, encode_png(&states).unwrap()).unwrap();
+        // The way open and shut, a frame at sixty hertz each.
+        let film = r
+            .snapshot(8. * W, 3. * H, 1., |c| {
+                c.fill(0., 0., 8. * W, 3. * H, 0., 0x3a4048, 1.);
+                let skin = Palette::of(Look::default(), true).reading_surface();
+                let mut n = sample();
+                n.update(0.1, true);
+                for i in 0..24 {
+                    n.open = i < 14;
+                    let at = (W * (i % 8) as f32, H * (i / 8) as f32);
+                    c.local(at.0, at.1, 1., || {
+                        c.clip(0., 0., W, H, || n.draw(c, skin, VIOLET))
+                    });
+                    n.update(1. / 60., false);
+                    if i == 13 {
+                        while n.update(1. / 60., false) {}
+                    }
+                }
+            })
+            .unwrap();
+        let mut name = std::path::PathBuf::from(&path);
+        name.set_extension("film.png");
+        std::fs::write(name, encode_png(&film).unwrap()).unwrap();
     }
 
     /// Dual-display 144 Hz ambient-agent CPU benchmark: compares full-surface

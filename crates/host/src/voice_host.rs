@@ -953,11 +953,13 @@ impl App {
                         self.research_news = None;
                         self.research
                             .start(job, Arc::new(voice::http::WinHttpTransport), writer);
+                        self.sync_side()
                     }
                 }
                 VoiceEvent::StopResearch => {
                     self.research.stop();
                     self.research_news = None;
+                    self.sync_side()
                 }
                 VoiceEvent::Transcribing(route) => {
                     self.island_mut().transcribing = route;
@@ -1240,15 +1242,21 @@ impl App {
                 }
             }
         }
-        for update in self.research.drain() {
+        let heard = self.research.drain();
+        let news = !heard.is_empty();
+        for update in heard {
             use voice::research::Update;
             match update {
-                Update::Step(_) => {}
+                Update::Step(step) => self.side_notch.step = Some(step),
                 Update::Ready(done) => self.research_news = Some(ResearchNews::Ready(done)),
                 Update::Failed { question, message } => {
                     self.research_news = Some(ResearchNews::Failed { question, message })
                 }
             }
+        }
+        if news {
+            // Its row in the Side Notch follows, or goes.
+            self.sync_side()
         }
         self.tell_research(t);
     }
