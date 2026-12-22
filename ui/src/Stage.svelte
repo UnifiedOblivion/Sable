@@ -11,7 +11,7 @@
   import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
-  import SidePreview, { VIEWS } from './SidePreview.svelte'
+  import SidePreview, { VIEWS, edgeFigure } from './SidePreview.svelte'
   import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, sideScale, whisperAvailable, hubName, type Snapshot } from './shell'
 
   let { overview=false, tone=0, trying=false, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, light = false, onscene, onvoice }: {
@@ -124,13 +124,13 @@
       {@const moving = !calm && prefs.icon_micro_animations}
       {@const showAgents = agentMarks}
       {@const marked = showAgents || !!timer}
-      {@const w = marked ? 38 : 26}
-      {@const h = showAgents ? timer ? 76 : 55 : 48}
-      <!-- Sample sessions or idle grip. Twelve units of the plate sit past the edge, as in side.rs. -->
-      <div class="edge-tab" class:right class:calm class:idle={!marked} aria-hidden="true" style="{skin.notch.style};width:{w}px;height:{h}px;top:{(height - h * edgeScale) * prefs.side_notch_place}px;transform:scale({edgeScale})">
-        <Sheet d={marked ? `M12 0H26Q38 0 38 12V${h-12}Q38 ${h} 26 ${h}H12Q0 ${h} 0 ${h-12}V12Q0 0 12 0Z` : "M9 0H17Q26 0 26 9V39Q26 48 17 48H9Q0 48 0 39V9Q0 0 9 0Z"} {w} {h} look={skin.notch}/>
+      {@const w = marked ? 26 : 14}
+      {@const h = showAgents ? timer ? 81 : 60 : timer ? 39 : 48}
+      <!-- Sample sessions or idle grip, on the shape side/figure.rs grows out of the edge. -->
+      <div class="edge-tab" class:right class:calm aria-hidden="true" style="{skin.notch.style};width:{w}px;height:{h}px;top:{8 + (height - 16 - h * edgeScale) * prefs.side_notch_place}px;transform:scale({edgeScale})">
+        <Sheet d={edgeFigure(0, w, h, marked ? 11 : 8, 8, 0, right ? w : undefined)} {w} {h} look={skin.notch}/>
         {#if marked}
-          <div class="marks" class:single={!showAgents} data-attention={prefs.agent_attention_style}>
+          <div class="marks" data-attention={prefs.agent_attention_style}>
             {#if showAgents}
               <SignalLight state="Attention" size={16} active={moving && prefs.agent_attention_style!=='Quiet'} preview/>
               <SignalLight state="Coding" size={16} active={moving} preview/>
@@ -211,6 +211,7 @@
   /* Contour lines are a ground, so they stay behind what stands on them. */
   :global(.window.focus) .sky {opacity:.55}
   :global(.window.focus.light) .sky {opacity:.8}
+  :global(.window.focus.light) .screen.Theme {background-color:#fbfbfc}
   @keyframes light-change {from {opacity:.48;transform:scale(1.016)}}
   .Theme {background-color:#050507}
   .Bright {background-image:radial-gradient(80% 120% at 20% 110%,#ffd9b8 0,transparent 60%),radial-gradient(70% 110% at 88% -10%,#bfe0ff 0,transparent 64%),linear-gradient(160deg,#f6f3ee,#e9eef6)}
@@ -225,15 +226,11 @@
      away slides off its edge, so a glass never fades over nothing. */
   .slot {position:absolute;left:50%;width:var(--w);margin-left:calc(var(--w) / -2);display:grid;justify-items:center;
     transition:transform var(--tempo) var(--ease-out),visibility 0s}
-  .edge-tab {position:absolute;left:-12px;width:38px;height:55px;transform-origin:12px 0;pointer-events:none}
+  .edge-tab {position:absolute;left:0;transform-origin:0 0;pointer-events:none}
   .edge-tab:not(.calm) {transition:transform var(--tempo) var(--ease-out),top var(--tempo) var(--ease-out)}
-  .edge-tab.right {left:auto;right:-12px;transform-origin:26px 0}
-  .edge-tab.idle.right {transform-origin:14px 0}
-  .edge-grip {position:absolute;top:15px;right:5.5px;width:3px;height:18px;border-radius:1.5px;background:var(--ink);opacity:.3}
-  .right .edge-grip {right:auto;left:5.5px}
-  .marks {position:absolute;top:9px;right:5px;display:grid;grid-auto-rows:16px;gap:5px}
-  .right .marks {right:auto;left:5px}
-  .marks.single {top:16px}
+  .edge-tab.right {left:auto;right:0;transform-origin:100% 0}
+  .edge-grip {position:absolute;top:15px;left:5.5px;width:3px;height:18px;border-radius:1.5px;background:var(--ink);opacity:.3}
+  .marks {position:absolute;top:10px;left:5px;display:grid;grid-auto-rows:16px;gap:5px}
   .slot.away {visibility:hidden;transition:transform var(--tempo) var(--ease-out),visibility 0s var(--tempo)}
   .top {top:0;transform-origin:50% 0;transform:scale(var(--k))}
   .top.away {transform:translateY(-110%) scale(var(--k))}

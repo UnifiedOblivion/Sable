@@ -98,10 +98,10 @@
 .brand .well {width:28px;height:28px;border-radius:8px;color:white;--w:var(--live-rgb)}
 .window .rail-toggle {position:relative;margin-left:auto;height:30px;width:30px;border-radius:var(--c-md);color:var(--text-2)}
 .window .rail-toggle svg {transition:transform var(--dur-panel) var(--ease-out)}
-.window .filter {position:relative;display:flex;align-items:center;gap:8px;height:32px;margin:2px 10px 8px;padding:0 6px 0 9px;color:var(--text-2);
+.window .filter {position:relative;z-index:2;display:flex;align-items:center;gap:8px;height:32px;margin:2px 10px 8px;padding:0 6px 0 9px;color:var(--text-2);
   background:var(--track);border:1px solid var(--border);border-radius:var(--c-md);transition:border-color var(--dur-std),box-shadow var(--dur-std),background-color var(--dur-std)}
 .window .filter:focus-within {box-shadow:0 0 0 3px var(--live-wash);border-color:var(--selection);background:var(--bg-well)}
-.window .filter>svg {flex:none}
+.window .filter>:is(svg,kbd) {flex:none;pointer-events:none}
 .window .filter input {outline:none;flex:1;min-width:0;font-size:13px;color:var(--text);caret-color:var(--live-2);user-select:text}
 .window .filter>button {width:20px;height:20px;border-radius:var(--c-xs);background:var(--rail-row-selected)}
 .window .filter>kbd {padding:1px 5px;font-size:10.5px;color:var(--text-3);min-width:0}

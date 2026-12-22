@@ -12,7 +12,9 @@
   import WidgetIcon from './WidgetIcon.svelte'
   import Optic from './Optic.svelte'
   import SignalLight, { type State } from './SignalLight.svelte'
-  import { dockTools, temperature, type Weather } from './shell'
+  import Points from './Points.svelte'
+  import Sky from './Sky.svelte'
+  import { dockTools, halftoneWeather, matrixNumerals, temperature, type Weather } from './shell'
   import type { Pin, Prefs } from './shell'
   type Skin = { style: string; light: boolean; glass: boolean; contrast?: boolean }
   let { prefs, pins, weather, icons, look, tip, time, scene = 'Rest', calm = false }: {
@@ -147,6 +149,7 @@
   // Focus keeps one quiet edge on a well, as the native Dock does.
   const quiet = $derived(prefs.interface_style === 'Focus' && prefs.focus_desktop)
   const leading = $derived(prefs.clock_position === 'Left')
+  const points = $derived(matrixNumerals(prefs)), printed = $derived(halftoneWeather(prefs))
   let box = $state<HTMLDivElement>()
   let icon = $state(46), gap = $state(12), engage = $state(0), focus = $state(W / 2), wingWidth = $state(171), lead = $state(0)
   let hopAt = $state(-1), hopT = $state(0)
@@ -565,18 +568,18 @@
       <div class="tip detail" style="{tip.style};width:{w}px;height:{height}px;transform:translate({Math.min(Math.max(layout.start + x + span / 2, w / 2 + 8), W - w / 2 - 8) - w / 2}px,{layout.top-height-10}px)">
         <Sheet d={round(0,0,w,height,13)} {w} h={height} look={tip}/>
         {#if detail===1}
-          <div class="day-head"><b>{week.title}</b><b>{time}</b></div>
+          <div class="day-head"><b>{week.title}</b>{#if points}<b class="set"><Points text={time.split(' ')[0]} height={11}/>{time.split(' ')[1] ?? ''}</b>{:else}<b>{time}</b>{/if}</div>
           <div class="week">
             {#each week.days as day}
-              <div><span>{day.day}</span><b class:today={day.today} class:paper={tip.light}>{day.date}</b></div>
+              <div><span>{day.day}</span><b class:today={day.today} class:square={points}>{day.date}</b></div>
             {/each}
           </div>
         {:else if weather}
-          {#if !quiet && !tip.contrast}<div class="weather-light" style:--sky={light[weather.sky]}></div>{/if}
+          {#if !quiet && !tip.contrast && !printed}<div class="weather-light" style:--sky={light[weather.sky]}></div>{/if}
           <div class="sky-head">
-            <strong>{temperature(weather.c,prefs.temperature_unit)}</strong>
+            {#if points}<Points text={temperature(weather.c,prefs.temperature_unit).slice(0,-1)} height={20}/>{:else}<strong>{temperature(weather.c,prefs.temperature_unit)}</strong>{/if}
             <div><b>{weather.city}</b><span>{phrases[weather.sky]}</span></div>
-            <Optic name={weather.sky} size={36} active={activeSky} {dither} paper={tip.light}/>
+            {#if printed}<Sky sky={weather.sky} width={82} height={40}/>{:else}<Optic name={weather.sky} size={36} active={activeSky} {dither} paper={tip.light}/>{/if}
           </div>
           <div class="conditions">
             {#each weather.metrics?.slice(0,4)??[] as [label,value]}<div><span>{label}</span><b>{value}</b></div>{/each}
@@ -682,8 +685,9 @@
   .week{padding-top:5px}
   .week>div{text-align:center;flex:1}
   .week b{display:grid;place-items:center;width:20px;height:20px;margin:2px auto 0;font-size:11px;border-radius:50%}
-  .week .today{background:#ff776b;color:#171314}
-  .week .today.paper{background:#b22c20;color:white}
+  .day-head .set{display:flex;align-items:center;gap:4px;font-size:9.5px}
+  .week .today{background:var(--live);color:var(--live-ink,#fff)}
+  .week .today.square{border-radius:5px}
   .conditions{padding-top:9px;gap:8px}
   .conditions>div{min-width:0}
   .conditions b{font-size:11.5px;margin-top:1px}

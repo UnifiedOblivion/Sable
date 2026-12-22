@@ -13,7 +13,8 @@
   import VoiceStrip from './VoiceStrip.svelte'
   import Optic from './Optic.svelte'
   import HubFavourite from './HubFavourite.svelte'
-  import { hoverDelay, motionRate, HUB_MOST, temperature, countdownText, type HubItem, type NotebookEntry, type Weather, type Prefs } from './shell'
+  import Points from './Points.svelte'
+  import { hoverDelay, matrixNumerals, motionRate, HUB_MOST, temperature, countdownText, type HubItem, type NotebookEntry, type Weather, type Prefs } from './shell'
   import Preview from './Preview.svelte'
   import Sheet from './Sheet.svelte'
   import Icon, { glyphFor } from './Icon.svelte'
@@ -74,6 +75,7 @@
   })
   const sky=$derived(prefs.notch_sky&&weather?weather.sky:undefined)
   const grain=$derived(prefs.interface_style==='Dither' && !prefs.increase_contrast ? prefs.dither_strength : 0)
+  const points=$derived(matrixNumerals(prefs))
   const temp=$derived(prefs.notch_temp&&weather?temperature(weather.c,prefs.temperature_unit):'')
   // The resting line as the shell lays it out: the parts in their order,
   // the icon and the temperature one piece while they stand side by side.
@@ -170,14 +172,14 @@
                 <circle cx="10" cy="10" r="7.2" pathLength="100" stroke-dasharray="{Math.max(0,Math.min(100,100*(countdown.due-now)/(countdown.timer_ms||1)))} 100"/>
                 <path d="M13.6 10H10l-1.6 3" stroke-width="1.6"/>
               </svg>
-              {countdownText(countdown,now)}
+              {#if points}<Points text={countdownText(countdown,now)}/>{:else}{countdownText(countdown,now)}{/if}
               <i></i>
             </span>
           {:else}
             <span class="instruments">
               {#each pieces as piece (piece.kind)}
                 {#if piece.kind==='Date'}<span class="day">{shortDate}</span>
-                {:else if piece.kind==='Clock'}<span>{time.split(' ')[0]}{#if time.includes(' ')}<em>{time.split(' ')[1]}</em>{/if}</span>
+                {:else if piece.kind==='Clock'}<span>{#if points}<Points text={time.split(' ')[0]}/>{:else}{time.split(' ')[0]}{/if}{#if time.includes(' ')}<em>{time.split(' ')[1]}</em>{/if}</span>
                 {:else if piece.kind==='Temp'}<span class="weather">{temp}</span>
                 {:else if sky}<span class="weather" class:turned={piece.kind==='TempSky'}>{#if piece.kind==='TempSky'}{temp}{/if}<Optic name={sky} size={20} active={live && peeking} dither={grain} paper={look.light}/>{#if piece.kind==='SkyTemp'}{temp}{/if}</span>
                 {/if}

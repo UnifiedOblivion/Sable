@@ -533,6 +533,10 @@ export function temperature(c: number, unit: Prefs['temperature_unit']) {
   const value = us ? c * 1.8 + 32 : c
   return Math.sign(value) * Math.round(Math.abs(value)) + (us ? '°F' : '°C')
 }
+/** Whether clocks and temperatures are set in lit points: `Preferences::matrix_numerals`. */
+export const matrixNumerals = (p: Prefs) => p.numerals === 'Matrix' || (p.numerals === 'Theme' && p.interface_style === 'Dither' && !p.increase_contrast && p.dither_strength > 0)
+/** Whether the weather card carries the printed sky: `Preferences::halftone_weather`. */
+export const halftoneWeather = (p: Prefs) => p.weather_art === 'Halftone' || (p.weather_art === 'Theme' && p.interface_style === 'Dither')
 /** Call `tick` now and again at the top of every minute. Returns the stop function. */
 export function everyMinute(tick: () => void) {
   let id = 0

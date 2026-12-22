@@ -75,7 +75,10 @@ select {
   select::picker(select) {padding:5px;border-radius:var(--r-card,13px);border:1px solid var(--border-control);
     background:var(--bg-menu);box-shadow:var(--menu-light,var(--shadow-menu));
     color:var(--text);min-width:max(174px,anchor-size(width));max-height:min(380px,56vh);margin-block:6px;
-    font:480 13px/1.45 var(--face-ui);scrollbar-width:thin;overscroll-behavior:contain;transform-origin:top}
+    font:480 13px/1.45 var(--face-ui);scrollbar-width:thin;overscroll-behavior:contain;transform-origin:top;
+    position-area:block-end span-inline-start;position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline}
+  /* Choices that say what they do get room for the sentence. */
+  select.rich::picker(select) {min-width:max(296px,anchor-size(width))}
   select:open::picker(select) {animation:picker-in var(--dur-panel) var(--ease-out)}
   select option {padding:7px 11px;border-radius:var(--c-sm,8px);gap:10px;align-items:center;
     background:transparent;color:var(--text);min-height:32px;cursor:pointer}
