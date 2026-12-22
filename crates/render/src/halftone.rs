@@ -186,6 +186,18 @@ fn body(nib: Nib) -> f32 {
     }
 }
 
+/// A byte as a share of 256, so that full stays full.
+fn whole(c: u8) -> u32 {
+    c as u32 + (c as u32 >> 7)
+}
+/// A pixel at `share` of 256 of its strength. Two channels go in each
+/// multiply, since a field sets every one of its pixels on the CPU.
+fn shade(pixel: u32, share: u32) -> u32 {
+    const PAIR: u32 = 0x00ff_00ff;
+    let (low, high) = ((pixel & PAIR) * share, ((pixel >> 8) & PAIR) * share);
+    ((low >> 8) & PAIR) | (high & !PAIR)
+}
+
 /// The stamps and the buffer a field is set in. Kept by the renderer, so a
 /// warm frame allocates nothing.
 #[derive(Default)]
@@ -239,8 +251,7 @@ impl Press {
                 let level = ((light * LEVELS as f32 + turn).round() as usize).clamp(1, LEVELS);
                 let alpha = ((base + (1. - base) * light) * 256.) as u32;
                 any = true;
-                let ink = [color & 255, (color >> 8) & 255, (color >> 16) & 255, 255]
-                    .map(|v| (v * alpha) >> 8);
+                let ink = shade(color | 0xff00_0000, alpha);
                 for (line, cover) in band
                     .chunks_exact_mut(stride)
                     .zip(stamps.stamp(i, j, level).chunks_exact(pitch))
@@ -248,13 +259,14 @@ impl Press {
                     let line = &mut line[i * pitch * bytes..][..pitch * bytes];
                     if colour {
                         for (pixel, &c) in line.as_chunks_mut::<4>().0.iter_mut().zip(cover) {
-                            // 257/65536 is 1/255 to within a rounding.
-                            let c = c as u32 * 257;
-                            *pixel = ink.map(|v| ((v * c + 0x8000) >> 16) as u8)
+                            // Most of a cell is bare, or covered whole.
+                            if c != 0 {
+                                *pixel = shade(ink, whole(c)).to_le_bytes()
+                            }
                         }
                     } else {
                         for (pixel, &c) in line.iter_mut().zip(cover) {
-                            *pixel = ((ink[3] * (c as u32 * 257) + 0x8000) >> 16) as u8
+                            *pixel = (((ink >> 24) * whole(c)) >> 8) as u8
                         }
                     }
                 }
