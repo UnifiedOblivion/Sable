@@ -1,6 +1,8 @@
 #![allow(clippy::too_many_arguments)]
 mod bitmap;
 mod effects;
+mod print;
+mod shadow;
 mod signals;
 pub use signals::{Signal, SignalStyle};
 pub mod icons;
@@ -12,8 +14,9 @@ pub use platform_win::icons::Image;
 pub use platform_win::storage::{ItemKind, SpacerStyle, MAX_PINS};
 mod gpu;
 pub use bitmap::*;
-pub use effects::{mix, ClipScope};
+pub use effects::{mix, wall_depth, ClipScope};
 pub use gpu::*;
+pub use print::{Strip, Tone};
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 use windows::{
     core::{w, Interface, Result, BOOL, PCWSTR},
@@ -634,6 +637,10 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
                 // Dither adds texture without changing the underlying finish.
                 let mut expected = Palette::of(look, true);
                 expected.dither = prefs.dither();
+                // The colour in a glass rim is a preference of its own.
+                if expected.glass {
+                    expected.dispersion = prefs.glass_dispersion
+                }
                 assert_eq!(palette(&prefs), expected);
                 prefs.interface_style = InterfaceStyle::Focus;
                 let p = palette(&prefs);
@@ -662,7 +669,8 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
                     }
                 }
                 prefs.focus_desktop = false;
-                assert_eq!(palette(&prefs), Palette::of(look, true));
+                expected.dither = 0.;
+                assert_eq!(palette(&prefs), expected);
             }
         }
     }
@@ -1125,6 +1133,10 @@ pub struct Resources {
     labels: HashMap<u64, CachedLabel>,
     optics_ready: Option<[u32; 5]>,
     grain: Option<ID2D1BitmapBrush>,
+    /// Blurred shadows, oldest first. See `shadow`.
+    shadows: Vec<shadow::Tile>,
+    /// The halftone light last printed on this surface. See `print`.
+    print: print::Print,
 }
 impl Resources {
     pub(crate) fn trim(&mut self) {
@@ -1135,6 +1147,8 @@ impl Resources {
 pub(crate) struct CachedBitmap {
     pub(crate) weak: std::sync::Weak<Image>,
     pub(crate) bitmap: ID2D1Bitmap,
+    /// The same picture at half its size, once it has been drawn that small.
+    pub(crate) half: Option<ID2D1Bitmap>,
     pub(crate) brush: Option<ID2D1BitmapBrush>,
 }
 struct CachedLabel {
@@ -1324,6 +1338,10 @@ impl Canvas<'_> {
     }
     pub fn shape_of(&self, o: &Outline, closed: bool) -> Option<Shape> {
         self.r.geometry(o, closed).map(Shape)
+    }
+    /// The wall of a glass sheet as a shape. See `Renderer::wall`.
+    pub fn wall_of(&self, o: &Outline, lens: f32) -> Option<Shape> {
+        self.r.wall(o, lens).map(Shape)
     }
     pub fn cached(&self, id: u32, build: impl FnOnce() -> Option<Shape>) -> Option<Shape> {
         if let Some(g) = self.r.shapes.borrow().get(&id) {

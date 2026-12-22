@@ -36,17 +36,78 @@ fn lens_of(p: Palette) -> f32 {
 fn lens_band(lens: f32, h: f32) -> f32 {
     (3. + 7. * lens).min(h * 0.22)
 }
-/// A band's fall from the rim inwards, as strokes of the outline: how much
+/// A band's fall from the rim inwards, as rings inside the outline: how much
 /// of the band's width each covers, and its share of the light. Together
-/// they step from all of the light at the rim to an eighth at the inner
-/// edge, each step too small to see as a line.
-const LENS_FALLOFF: [(f32, f32); 4] = [(1., 0.13), (0.72, 0.2), (0.46, 0.29), (0.22, 0.38)];
+/// they step from all of the light at the rim to a fifth at the inner edge,
+/// each step too small to see as a line.
+const LENS_FALLOFF: [(f32, f32); 3] = [(1., 0.2), (0.62, 0.32), (0.3, 0.48)];
+/// The two colours a rim's light splits into. White lies between them, so
+/// where all three meet the rim is still white.
+const SPLIT: (u32, u32) = (0x4fdcff, 0xe07cf0);
+/// The same two in a depth that shows on a pale sheet.
+const SPLIT_PALE: (u32, u32) = (0x12a9d6, 0xc24fd6);
+/// The colour split at a rim, nought to one, by the same rules as `lens_of`.
+fn dispersion_of(p: Palette) -> f32 {
+    if p.glass && !p.contrast && p.dispersion > 0.004 {
+        p.dispersion.min(1.) * if p.focus { 0.4 } else { 1. }
+    } else {
+        0.
+    }
+}
+/// Where the light meets a sheet and where it leaves. At rest it falls on
+/// the upper left corner. To the right it runs along the top edge, to the
+/// left it slides a little way down the near side, and what returns is
+/// always at the point opposite.
+fn lights(b: (f32, f32, f32, f32), p: Palette) -> ((f32, f32), (f32, f32)) {
+    let (x, y, w, h) = b;
+    let lean = if p.lean.is_finite() { p.lean } else { 0. };
+    let (along, down) = (w * lean.clamp(0., 1.), h * 0.6 * (-lean).clamp(0., 1.));
+    ((x + along, y + down), (x + w - along, y + h - down))
+}
+/// How much longer a glint runs along the top edge than round a corner. A
+/// corner bends the light into a point. On the straight it spreads, and has
+/// to: what leaned it there is a pointer, with an icon under it.
+fn spread(p: Palette) -> f32 {
+    let along = p.lean.clamp(0., 1.);
+    1. + 7.6 * along * (1. - along)
+}
+/// The ends of a gradient that has run `far` of its length at the far end of
+/// a box's upper edge and all of it at the opposite corner. An edge lit by
+/// it changes along its length and not only from top to foot.
+fn slant(b: (f32, f32, f32, f32), far: f32) -> ((f32, f32), (f32, f32)) {
+    let (x, y, w, h) = (b.0, b.1, b.2.max(1.), b.3.max(1.));
+    let (gx, gy) = (far / w, (1. - far) / h);
+    let k = 1. / (gx * gx + gy * gy);
+    ((x, y), (x + gx * k, y + gy * k))
+}
 /// A clip that lasts until it is dropped. See `Canvas::clip_scope`.
 pub struct ClipScope<'a>(&'a ID2D1RenderTarget);
 impl Drop for ClipScope<'_> {
     fn drop(&mut self) {
         unsafe { self.0.PopAxisAlignedClip() }
     }
+}
+/// A picture with every two by two pixels averaged into one. The pixels are
+/// premultiplied, so a clear one adds no colour. An odd size is left alone.
+fn halved(img: &Image) -> Option<Image> {
+    let (w, h) = (img.width as usize, img.height as usize);
+    if w < 2 || h < 2 || w % 2 + h % 2 > 0 || img.pixels.len() != w * h * 4 {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in (0..h).step_by(2) {
+        for x in (0..w * 4).step_by(8) {
+            for k in x..x + 4 {
+                let at = |dx: usize, dy: usize| img.pixels[(y + dy) * w * 4 + k + dx] as u32;
+                pixels.push(((at(0, 0) + at(4, 0) + at(0, 1) + at(4, 1) + 2) / 4) as u8)
+            }
+        }
+    }
+    Some(Image {
+        pixels,
+        width: img.width / 2,
+        height: img.height / 2,
+    })
 }
 /// Mix two 0xRRGGBB colors. `t` is the share of `b`.
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -56,6 +117,64 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
         ((x + (y - x) * t).round() as u32) << s
     };
     ch(16) | ch(8) | ch(0)
+}
+impl Palette {
+    /// How deep the sheet's edge is drawn, nought to one. See `lens_of`.
+    pub fn lens(self) -> f32 {
+        lens_of(self)
+    }
+}
+/// How wide the wall of a glass sheet `h` tall is, from its rim to where the
+/// flat face begins.
+pub fn wall_depth(lens: f32, h: f32) -> f32 {
+    lens_band(lens, h) * 0.62
+}
+impl Renderer {
+    /// An outline less a copy of itself drawn in by `depth` at the sides and
+    /// the foot and by `top` above. It follows every corner, never touches
+    /// what is beside the sheet and needs no layer to draw.
+    fn band(
+        &self,
+        outline: &ID2D1Geometry,
+        (x, y, w, h): (f32, f32, f32, f32),
+        depth: f32,
+        top: f32,
+    ) -> Option<ID2D1Geometry> {
+        if depth <= 0. || w <= 2. * depth || h <= 2. * depth {
+            return None;
+        }
+        let (sx, sy) = ((w - 2. * depth) / w, (h - top - depth) / h);
+        unsafe {
+            let inner = self
+                .factory
+                .CreateTransformedGeometry(
+                    outline,
+                    &Matrix3x2 {
+                        M11: sx,
+                        M22: sy,
+                        M31: x + depth - x * sx,
+                        M32: y + top - y * sy,
+                        ..Default::default()
+                    },
+                )
+                .ok()?;
+            let pair = [Some(outline.clone()), Some(inner.cast().ok()?)];
+            self.factory
+                .CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &pair)
+                .ok()?
+                .cast()
+                .ok()
+        }
+    }
+    /// The wall of a glass sheet, for the compositor. A sheet that starts at
+    /// the top of its window hangs from the screen's edge, and has none
+    /// there.
+    pub fn wall(&self, o: &Outline, lens: f32) -> Option<ID2D1Geometry> {
+        let b = o.bounds();
+        let depth = wall_depth(lens, b.3);
+        let top = if b.1 <= 0.5 { 0. } else { depth };
+        self.band(&self.geometry(o, true)?, b, depth, top)
+    }
 }
 impl Canvas<'_> {
     pub fn fade(&self, alpha: f32, draw: impl FnOnce()) {
@@ -283,7 +402,15 @@ impl Canvas<'_> {
         if rx <= 0. || ry <= 0. {
             return;
         }
-        let stops = [(0., n, 1.), (0.46, n, 0.46), (0.82, n, 0.09), (1., n, 0.)];
+        // Close to a bell curve, so no ring shows where two stops meet.
+        let stops = [
+            (0., n, 1.),
+            (0.2, n, 0.84),
+            (0.42, n, 0.5),
+            (0.64, n, 0.21),
+            (0.84, n, 0.05),
+            (1., n, 0.),
+        ];
         if let Some(b) = self.radial_brush((x, y), (rx, ry), &stops, a) {
             unsafe {
                 self.rt
@@ -377,31 +504,12 @@ impl Canvas<'_> {
             true,
             &[
                 (0., WHITE, 0.),
-                (0.24, WHITE, 0.24),
-                (0.53, 0xffffff, 0.63),
-                (0.87, LIGHT, 0.17),
+                (0.1, WHITE, 0.26),
+                (0.3, 0xffffff, 0.56),
+                (0.66, LIGHT, 0.15),
                 (1., WHITE, 0.),
             ],
         )
-    }
-    pub fn shadow(&self, x: f32, y: f32, w: f32, h: f32, r: f32, d: f32) {
-        // Distributed falloff avoids visible bands behind floating menus.
-        // Twenty thin layers reach the same depth as twelve heavier ones,
-        // with each step under one pixel beside a glass rim.
-        for i in (1..=20).rev() {
-            let t = i as f32 / 20.;
-            let v = t * d;
-            self.fill(
-                x - v,
-                y - v * 0.62 + d * 0.22,
-                w + 2. * v,
-                h + v * 1.53,
-                r + v,
-                0x010107,
-                0.0675 * (1. - t).powi(2) + 0.0018,
-            )
-        }
-        self.fill(x - 1., y + 2., w + 2., h + 1., r + 1., 0x010106, 0.19)
     }
     pub fn surface(&self, x: f32, y: f32, w: f32, h: f32, r: f32, p: Palette) {
         if p.glass {
@@ -428,7 +536,7 @@ impl Canvas<'_> {
         let (x, y, w, h) = b;
         self.inked(false, || {
             if !p.glass {
-                return self.lit(
+                self.lit(
                     s,
                     (x, y),
                     (x, y + h),
@@ -436,14 +544,20 @@ impl Canvas<'_> {
                     1.,
                     0.,
                 );
+                return self.bevel(s, b, p);
             }
+            let ((light, _), _) = lights(b, p);
+            let across = ((light - x) / w.max(1.)).clamp(0., 1.);
             self.solid(s, p.raised, p.alpha, 0.);
+            if p.light {
+                self.porcelain(s, b, p)
+            }
             // The sheet is one even tint. Light arrives from the upper left
             // as a single broad, faint wash. The centre stays clear for the
             // live desktop behind it.
             self.lit_radial(
                 s,
-                (x + w * 0.22, y - h * 0.35),
+                (x + w * (0.22 + 0.56 * across), y - h * 0.35),
                 (w * 0.78, h * 1.25),
                 &[
                     (0., 0xffffff, p.specular * 0.46),
@@ -474,93 +588,168 @@ impl Canvas<'_> {
                 (p.rim.0 * 0.22 + p.specular * 0.4) * (1. - 0.3 * lens),
                 0.,
             );
-            let reach = (h * 0.6).min(40.);
-            self.lit(
-                s,
-                (x, y + h - reach),
-                (x, y + h),
-                &[(0., 0, 0.), (1., 0, 1.)],
-                if p.light { 0.04 } else { 0.11 },
-                0.,
-            );
-            self.lens_shoulder(s, b, p, lens);
+            if !p.light {
+                let reach = (h * 0.6).min(40.);
+                self.lit(
+                    s,
+                    (x, y + h - reach),
+                    (x, y + h),
+                    &[(0., 0, 0.), (1., 0, 1.)],
+                    0.11,
+                    0.,
+                )
+            }
+            self.thickness(s, b, p, lens);
             if let Some(grain) = self.grain_brush(0.003 + 0.014 * p.frost) {
                 self.paint_shape(s, &grain, 0.)
             }
         })
     }
-    /// Draw inside an outline only, and only within the box `b`. A stroke
-    /// along the outline then shows its inner half, which is how the lens
-    /// bands follow a corner without lighting the desktop beside it. The
-    /// box keeps the layer to the strip that is painted, not the sheet.
-    fn within(&self, s: &Shape, b: (f32, f32, f32, f32), draw: impl FnOnce()) {
-        if b.2 <= 0. || b.3 <= 0. || unsafe { self.brush.GetOpacity() } <= 0. {
+    /// The band just inside an outline, `depth` wide. See `Renderer::band`.
+    /// `b` may start above the outline, as a docked Notch's does. The part
+    /// of the outline it hides has no band.
+    fn band(&self, s: &Shape, b: (f32, f32, f32, f32), depth: f32) -> Option<Shape> {
+        let own = unsafe { s.0.GetBounds(None) }.ok()?;
+        let top = depth * (1. - (own.top - b.1) / 18.).clamp(0., 1.);
+        self.r.band(&s.0, b, depth, top).map(Shape)
+    }
+    /// The machined edge of a solid: a line of light just inside its upper
+    /// rim that thins down the sides and leaves the foot dark.
+    fn bevel(&self, s: &Shape, b: (f32, f32, f32, f32), p: Palette) {
+        if p.contrast || p.focus {
             return;
         }
-        let mut layer = D2D1_LAYER_PARAMETERS {
-            contentBounds: rect(b.0, b.1, b.2, b.3),
-            geometricMask: std::mem::ManuallyDrop::new(Some(s.0.clone())),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: Matrix3x2::identity(),
-            opacity: 1.,
-            opacityBrush: std::mem::ManuallyDrop::new(None),
-            layerOptions: D2D1_LAYER_OPTIONS_NONE,
-        };
-        unsafe {
-            self.rt.PushLayer(&layer, None);
-            draw();
-            self.rt.PopLayer();
-            // The parameters hold the outline without a destructor.
-            std::mem::ManuallyDrop::drop(&mut layer.geometricMask)
+        if let Some(band) = self.band(s, b, 1.75) {
+            let (from, to) = slant(b, 0.3);
+            self.lit(
+                &band,
+                from,
+                to,
+                &[
+                    (0., 0xffffff, 1.),
+                    (0.35, 0xffffff, 0.36),
+                    (0.7, 0xffffff, 0.),
+                    (1., 0xffffff, 0.16),
+                ],
+                p.rim.0 * 0.34,
+                0.,
+            )
         }
     }
-    /// The rolled upper edge of a glass sheet. A thick sheet ends in a
-    /// curve, and the curve bends what is behind it: a dark line where the
-    /// desktop is squeezed against the rim, then a band of gathered light
-    /// that follows the outline round its corners and thins into the sheet.
-    /// The light is the same one as the rim's, upper left, so the band is
-    /// full at the near shoulder, falls to under half at the far end of the
-    /// top and is gone a bevel's depth down each side. It is measured from
-    /// the top of the box, like the bevel, so a docked Notch keeps it off
-    /// screen. Painted with the sheet, never on a timer.
-    fn lens_shoulder(&self, s: &Shape, b: (f32, f32, f32, f32), p: Palette, lens: f32) {
+    /// The body of a pale sheet. Over a dark desktop the tone alone leaves
+    /// a flat middle grey, so the sheet carries light of its own: full under
+    /// the upper edge, thinnest through the middle, and pooled again at the
+    /// foot, where light that entered above leaves the glass. It only ever
+    /// brightens, so dark ink reads better on it than without.
+    fn porcelain(&self, s: &Shape, b: (f32, f32, f32, f32), p: Palette) {
         let (x, y, w, h) = b;
+        // A clearer sheet carries less of it.
+        let k = (p.alpha / 0.333).clamp(0., 1.);
+        self.lit(
+            s,
+            (x, y),
+            (x, y + h),
+            &[
+                (0., 0xffffff, 0.56),
+                (0.3, 0xfcfcff, 0.44),
+                (0.72, 0xfafaff, 0.42),
+                (1., 0xffffff, 0.5),
+            ],
+            k,
+            0.,
+        );
+        self.lit_radial(
+            s,
+            (x + w * 0.5, y + h * 1.06),
+            (w * 0.62, (h * 0.62).min(90.)),
+            &[
+                (0., 0xffffff, 0.44),
+                (0.5, 0xffffff, 0.17),
+                (1., 0xffffff, 0.),
+            ],
+            k,
+        )
+    }
+    /// The thickness of a glass sheet, painted where the rim would bend what
+    /// is behind it. A thick sheet ends in a curve. The curve shows as a
+    /// faint wall all the way round, with a firm inner edge where the flat
+    /// face begins, a dark line where the desktop is squeezed against the
+    /// rim, and a band of gathered light under the near shoulder that thins
+    /// into the sheet. The light is the rim's own, so the band goes where
+    /// `lean` takes it. It is measured from the top of the box, like the
+    /// bevel, so a docked Notch keeps it off screen. Painted with the sheet,
+    /// never on a timer.
+    fn thickness(&self, s: &Shape, b: (f32, f32, f32, f32), p: Palette, lens: f32) {
+        let (_, _, w, h) = b;
         if lens <= 0. || w <= 0. || h <= 0. {
             return;
         }
-        let depth = (h * 0.5).min(18.);
-        // One slanted ramp: spent `depth` below the top at the near side,
-        // and `FAR` of the way spent at the far end of the top edge.
-        const FAR: f32 = 0.42;
-        let k = 1. / (FAR * FAR / (w * w) + 1. / (depth * depth));
-        let to = (x + FAR * k / w, y + k / depth);
-        let near = (p.rim.0 / 0.75).min(1.);
-        self.within(s, (x, y, w, depth), || {
+        let (near, far) = lights(b, p);
+        let k = (p.rim.0 / 0.75).min(1.);
+        let deep = lens_band(lens, h);
+        if let Some(wall) = self.band(s, b, wall_depth(lens, h)) {
+            let (from, to) = slant(b, 0.36);
             self.lit(
-                s,
-                (x, y),
+                &wall,
+                from,
                 to,
+                &[
+                    (0., 0xffffff, 1.),
+                    (0.4, 0xffffff, 0.42),
+                    (0.7, 0xffffff, 0.34),
+                    (1., 0xffffff, 0.8),
+                ],
+                lens * k * if p.light { 0.34 } else { 0.095 },
+                0.,
+            )
+        }
+        // An ellipse of light resting on the upper edge: gone one bevel
+        // below it, and still two fifths there at the far end.
+        let depth = (h * 0.5).min(18.);
+        // A light over the middle gathers there, or it would not seem to move.
+        let long = spread(p);
+        let spread = (w * (2.1 - 0.4 * long), depth + (near.1 - b.1));
+        if let Some(line) = self.band(s, b, 1. + 0.8 * lens) {
+            self.lit_radial(
+                &line,
+                near,
+                spread,
                 &[(0., 0, 1.), (0.5, 0, 0.45), (1., 0, 0.)],
-                lens * near * if p.light { 0.13 } else { 0.2 },
-                2. * (1. + 0.8 * lens),
+                lens * k * if p.light { 0.05 } else { 0.2 },
+            )
+        }
+        let light = (p.rim.0 * 0.22 + p.specular * 0.4) * 1.45 * lens;
+        for (reach, share) in LENS_FALLOFF {
+            let Some(band) = self.band(s, b, deep * reach) else {
+                continue;
+            };
+            self.lit_radial(
+                &band,
+                near,
+                spread,
+                &[
+                    (0., 0xffffff, 1.),
+                    (0.28, 0xffffff, 0.6),
+                    (0.62, 0xffffff, 0.22),
+                    (1., 0xffffff, 0.),
+                ],
+                light * share,
             );
-            let light = (p.rim.0 * 0.22 + p.specular * 0.4) * 1.3 * lens;
-            for (reach, share) in LENS_FALLOFF {
-                self.lit(
-                    s,
-                    (x, y),
-                    to,
-                    &[
-                        (0., 0xffffff, 1.),
-                        (0.28, 0xffffff, 0.56),
-                        (0.62, 0xffffff, 0.2),
-                        (1., 0xffffff, 0.),
-                    ],
-                    light * share,
-                    2. * lens_band(lens, h) * reach,
-                )
-            }
-        })
+            // What entered at the near shoulder leaves opposite it: softer,
+            // held to its corner, and wider along the foot than up the side.
+            let glint = (h * 0.6).clamp(14., 150.);
+            self.lit_radial(
+                &band,
+                far,
+                (glint * 1.9 * long, glint * 0.9),
+                &[
+                    (0., 0xffffff, 0.86),
+                    (0.45, 0xffffff, 0.4),
+                    (1., 0xffffff, 0.),
+                ],
+                k * lens * 0.26 * share,
+            )
+        }
     }
     /// The keyline that keeps a pale sheet's edge on a desktop of its own
     /// tone. Draw it before `material`: the sheet then covers the half that
@@ -568,13 +757,54 @@ impl Canvas<'_> {
     /// is left. Pass an open outline to leave a side clear, as with the rim.
     pub fn keyline(&self, s: &Shape, p: Palette) {
         if p.light && !p.contrast {
-            self.inked(false, || self.solid(s, 0, 0.17, 2.))
+            let Ok(b) = (unsafe { s.0.GetBounds(None) }) else {
+                return;
+            };
+            // Firmer at the foot, where the sheet turns away from the light.
+            self.inked(false, || {
+                self.lit(
+                    s,
+                    (b.left, b.top),
+                    (b.left, b.bottom),
+                    &[(0., 0x05070f, 0.2), (1., 0x05070f, 0.4)],
+                    1.,
+                    1.7,
+                )
+            })
+        }
+    }
+    /// A glint with its light split. The two colours are the same glint
+    /// moved a fraction of a pixel out and in along the light's own
+    /// direction, under the white one, so colour shows only where the white
+    /// is bright and only on its two sides.
+    fn split(&self, s: &Shape, at: (f32, f32), radius: (f32, f32), k: f32, side: f32, p: Palette) {
+        let amount = dispersion_of(p);
+        if amount <= 0. {
+            return;
+        }
+        // A pale sheet shows a colour sooner, and has no dark to lose it in.
+        let ((outer, inner), off, strength) = if p.light {
+            (SPLIT_PALE, 0.25 + 0.45 * amount, 0.42)
+        } else {
+            (SPLIT, 0.35 + 0.65 * amount, 0.8)
+        };
+        let off = off * side;
+        for (hue, off) in [(outer, -off), (inner, off)] {
+            let stops = [
+                (0., hue, 1.),
+                (0.4, hue, 0.55),
+                (0.8, hue, 0.08),
+                (1., hue, 0.),
+            ];
+            self.local(off, off, 1., || {
+                self.lit_radial_edge(s, at, radius, &stops, k * amount * strength, 1.25)
+            })
         }
     }
     /// Light the edge of an outline. Pass an open outline to leave a side
     /// unlit, as the Nook does along the screen edge.
     pub fn material_edge(&self, s: &Shape, b: (f32, f32, f32, f32), p: Palette) {
-        let (x, y, w, h) = b;
+        let h = b.3;
         let (top, foot) = p.rim;
         self.inked(false, || {
             if p.contrast {
@@ -584,8 +814,8 @@ impl Canvas<'_> {
                 return self.solid(s, ink, a, 2.);
             }
             if p.glass {
-                // One light, upper left. It catches the near shoulder and
-                // returns, fainter, at the far lower corner, and leaves the
+                // One light, upper left at rest. It catches the near shoulder
+                // and returns, fainter, at the point opposite, and leaves the
                 // middle of every side still. Each glint is held to its
                 // corner and sized by the sheet's height, so a wide panel
                 // is not outlined end to end and a long dock keeps a short
@@ -600,34 +830,12 @@ impl Canvas<'_> {
                 ];
                 let k = (top / 0.75).min(1.);
                 let lens = lens_of(p);
-                if lens > 0. {
-                    // The light that entered at the near shoulder leaves at
-                    // the far lower corner: a soft band inside the outline
-                    // there, under the glint and fainter than the shoulder.
-                    // An open outline keeps it off the side left clear.
-                    let (rx, ry) = (near * 1.36, near * 0.8);
-                    self.within(s, (x + w - rx, y + h - ry, rx, ry), || {
-                        for (reach, share) in LENS_FALLOFF {
-                            self.lit_radial_edge(
-                                s,
-                                (x + w, y + h),
-                                (rx, ry),
-                                &glint,
-                                k * lens * 0.2 * share,
-                                1.6 * lens_band(lens, h) * reach,
-                            )
-                        }
-                    })
-                }
-                self.lit_radial_edge(s, (x, y), (near * 1.7, near), &glint, k, 1.);
-                self.lit_radial_edge(
-                    s,
-                    (x + w, y + h),
-                    (near * 1.36, near * 0.8),
-                    &glint,
-                    k * 0.58,
-                    1.,
-                );
+                let (lit, back) = lights(b, p);
+                let long = near * spread(p);
+                self.split(s, lit, (long * 1.15, near * 0.72), k, 1., p);
+                self.split(s, back, (long * 0.9, near * 0.56), k * 0.6, -1., p);
+                self.lit_radial_edge(s, lit, (long * 1.7, near), &glint, k, 1.);
+                self.lit_radial_edge(s, back, (long * 1.36, near * 0.8), &glint, k * 0.58, 1.);
                 if lens > 0. && !p.light {
                     // A glint on a curved edge has a hot centre that swells
                     // and tapers. The hairline is already near white at its
@@ -642,31 +850,40 @@ impl Canvas<'_> {
                     let width = 1. + 1.2 * lens;
                     self.lit_radial_edge(
                         s,
-                        (x, y),
-                        (near * 0.8, near * 0.46),
+                        lit,
+                        (long * 0.8, near * 0.46),
                         &core,
                         k * lens * 0.6,
                         width,
                     );
                     self.lit_radial_edge(
                         s,
-                        (x + w, y + h),
-                        (near * 0.62, near * 0.36),
+                        back,
+                        (long * 0.62, near * 0.36),
                         &core,
                         k * lens * 0.34,
                         width,
                     )
                 }
             }
+            // The hairline itself is never even: it opens bright, goes quiet
+            // along the far end of the top, and lifts a little where the
+            // light leaves. Focus keeps the plain fall from top to foot.
             let even = if p.glass { 0.62 } else { 1. };
+            let (from, to) = slant(b, if p.focus { 0. } else { 0.34 });
+            let (open, rest, close) = if p.focus {
+                (top, (top + foot) / 2.4, foot)
+            } else {
+                (top * 1.12, (top + foot) / 2.6, foot.max(top * 0.42))
+            };
             self.lit(
                 s,
-                (x, y),
-                (x, y + h),
+                from,
+                to,
                 &[
-                    (0., 0xffffff, top * even),
-                    (0.55, 0xffffff, (top + foot) / 2.4 * even),
-                    (1., 0xffffff, foot * even),
+                    (0., 0xffffff, (open * even).min(1.)),
+                    (0.55, 0xffffff, rest * even),
+                    (1., 0xffffff, close * even),
                 ],
                 1.,
                 if p.glass { 1. } else { self.px },
@@ -770,25 +987,45 @@ impl Canvas<'_> {
         );
         // A narrow reflection rolls across the same plate in Search,
         // menus and both Notches. Keep the centre clear for labels.
+        // Light stays light on a pale sheet: turned to ink it was a smudge.
         if !skin.contrast && skin.glass_lens > 0. {
-            self.radial(
-                x,
-                y,
-                w,
-                h,
-                r,
-                (x + w * 0.28, y),
-                (w * 0.46, h * 0.45),
-                &[(0., WHITE, 0.15), (1., WHITE, 0.)],
-                skin.glass_lens,
-            );
+            self.inked(false, || {
+                self.radial(
+                    x,
+                    y,
+                    w,
+                    h,
+                    r,
+                    (x + w * 0.28, y),
+                    (w * 0.46, h * 0.45),
+                    &[(0., WHITE, 0.15), (1., WHITE, 0.)],
+                    skin.glass_lens * if skin.light { 2. } else { 1. },
+                )
+            });
         }
-        let (edge, alpha) = if skin.contrast {
-            (WHITE, 0.48)
-        } else {
-            (hue, 0.29)
-        };
-        self.ring(x, y, w, h, r, edge, alpha, self.px)
+        if skin.contrast {
+            return self.ring(x, y, w, h, r, WHITE, 0.48, self.px);
+        }
+        self.ring(x, y, w, h, r, hue, 0.24, self.px);
+        // A raised plate of glass has the rim its sheet has, in small.
+        if skin.glass_lens > 0. {
+            self.inked(false, || {
+                self.ring_linear(
+                    x,
+                    y,
+                    w,
+                    h,
+                    r,
+                    &[
+                        (0., 0xffffff, 0.34),
+                        (0.4, 0xffffff, 0.07),
+                        (1., 0xffffff, 0.13),
+                    ],
+                    (0.5 + 0.5 * skin.glass_lens) * if skin.light { 1.8 } else { 1. },
+                    self.px,
+                )
+            })
+        }
     }
     /// The raised key-switch plate under a chosen row.
     pub fn plate(&self, x: f32, y: f32, w: f32, h: f32, r: f32) {
@@ -886,7 +1123,19 @@ impl Canvas<'_> {
         } else {
             (length + 4. * t, thickness)
         };
-        if !p.contrast && !p.focus {
+        // Dither is a printed page: a mark is flat, square and on the pixels.
+        if p.dither > 0. && !p.contrast {
+            let (w, h) = (self.snap(w), self.snap(h.max(2.)));
+            let (x, y) = (self.snap(x - w / 2.), self.snap(y - h / 2.));
+            // Solid, so the printed light behind it does not show through.
+            return self.fill(x, y, w, h, 0., mix(0xc4c4ca, WHITE, t), 1.);
+        }
+        if p.glass && !p.light && !p.contrast {
+            // What shows through can be as bright as the mark. A thin shade
+            // round it keeps the two apart.
+            let r = thickness / 2. + 1.;
+            self.fill(x - w / 2. - 1., y - h / 2. - 1., w + 2., h + 2., r, 0, 0.26)
+        } else if !p.contrast && !p.focus {
             self.glow(x, y, w * 0.72 + 3., h * 0.72 + 3., PEARL, 0.32 + 0.18 * t);
         }
         self.fill(
@@ -1017,10 +1266,27 @@ impl Canvas<'_> {
             CachedBitmap {
                 weak: std::sync::Arc::downgrade(img),
                 bitmap: bitmap.clone(),
+                half: None,
                 brush: None,
             },
         );
         Ok(bitmap)
+    }
+    /// The picture at half its size, or none where there is nothing to gain.
+    /// A live surface samples four texels a pixel. Below half size that skips
+    /// some, and an icon growing under the pointer shimmers.
+    fn half_bitmap(&self, img: &std::sync::Arc<Image>, w: f32) -> Option<ID2D1Bitmap> {
+        if self.context.is_some() || (w / self.px) * 2. > img.width as f32 {
+            return None;
+        }
+        let key = std::sync::Arc::as_ptr(img) as usize;
+        self.cached_bitmap(img).ok()?;
+        if let Some(half) = &self.res.borrow().bitmaps.get(&key)?.half {
+            return Some(half.clone());
+        }
+        let half = self.bitmap(&halved(img)?).ok()?;
+        self.res.borrow_mut().bitmaps.get_mut(&key)?.half = Some(half.clone());
+        Some(half)
     }
     fn cached_bitmap_brush(&self, img: &std::sync::Arc<Image>) -> Result<ID2D1BitmapBrush> {
         let key = std::sync::Arc::as_ptr(img) as usize;
@@ -1068,7 +1334,9 @@ impl Canvas<'_> {
         }
     }
     pub fn image_arc(&self, img: &std::sync::Arc<Image>, x: f32, y: f32, w: f32, h: f32) {
-        if let Ok(bitmap) = self.cached_bitmap(img) {
+        if let Some(half) = self.half_bitmap(img, w) {
+            self.draw_bitmap(&half, x, y, w, h)
+        } else if let Ok(bitmap) = self.cached_bitmap(img) {
             self.draw_bitmap(&bitmap, x, y, w, h)
         }
     }

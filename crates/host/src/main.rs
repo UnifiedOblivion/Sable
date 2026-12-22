@@ -731,6 +731,7 @@ impl App {
                 saturation: look.saturation(),
                 blur: look.extra_blur(),
                 tone: self.palettes[i].tone,
+                lens: self.palettes[i].lens(),
             };
             if self.palettes[i].light {
                 hues[i] = prefs.accent_on(surface)

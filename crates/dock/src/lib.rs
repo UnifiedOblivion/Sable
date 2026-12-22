@@ -34,6 +34,8 @@ pub const FLOOR: f32 = BASE + 20.;
 /// Line the running marks sit on, between the icons and the panel edge.
 const MARK: f32 = BASE + 10.;
 
+/// How far the label's pointer reaches below its body.
+const POINTER: f32 = 5.5;
 /// The colour of a destructive target: the Recycle Bin taking a file.
 const ROSE: u32 = 0xe87c86;
 /// A launch hop is three arcs. Each lasts 56% as long as the one before
@@ -46,6 +48,19 @@ fn hop_time(count: u8) -> f32 {
             2 => 1. + HOP.1,
             _ => 1. + HOP.1 + HOP.1 * HOP.1,
         }
+}
+/// How hard a hop lands between two times, as a share of the first landing.
+/// Nought while it is in the air.
+fn landing(from: f32, to: f32) -> f32 {
+    (1..=3)
+        .rev()
+        .find(|n| from < hop_time(*n) && to >= hop_time(*n))
+        .map_or(0., |n| HOP.2.powi(n as i32 - 1))
+}
+/// A light with no edge to it: one in the middle, nought at `reach`.
+fn bump(d: f32, reach: f32) -> f32 {
+    let t = (d / reach.max(1.)).clamp(-1., 1.);
+    (1. - t * t) * (1. - t * t)
 }
 /// Initial space for every persistent tile. Temporary apps grow the rows
 /// only when the window list changes, never inside a frame.
@@ -176,8 +191,6 @@ pub struct BadgeLights {
 }
 #[derive(Clone, Copy)]
 struct SlotContext {
-    left: f32,
-    right: f32,
     top: f32,
     h: f32,
     clear: f32,
@@ -185,6 +198,8 @@ struct SlotContext {
     dither: f32,
     hue: u32,
     tint: f32,
+    /// How still the row is, nought to one. See `Dock::seat`.
+    still: f32,
 }
 #[derive(Clone, Copy)]
 struct SlotParts {
@@ -231,7 +246,19 @@ pub struct Dock {
     pub amounts: Row<Spring, TILES>,
     optics: Row<Spring, TILES>,
     icon_time: f32,
+    /// How far each icon is squashed: one while it is held down, a little
+    /// under nought as it springs back. Paint only. Hit tests never see it.
     pub press: Row<Spring, TILES>,
+    /// Where the light on a glass rim has gone after the pointer, as a share
+    /// of the panel's width. Nought is its resting place, the upper left.
+    light: Spring,
+    /// Time the light still owes. Balanced motion moves it every other frame.
+    light_wait: f32,
+    /// How far the wave still has to travel to a pointer that left and came
+    /// back somewhere else while the row was up.
+    catch: Spring,
+    /// The pointer was over the Dock at the last update.
+    tracked: bool,
     pub gaps: [Spring; MAX_PINS + 1],
     pub appear: Row<Spring, MAX_PINS>,
     pub span: Spring,
@@ -703,6 +730,7 @@ impl Dock {
         if self.prefs.hover_curve == HoverCurve::Dock
             && self.prefs.dock_tracking_ms == 0
             && self.focus.x != x
+            && self.catch.x == 0.
             && self.drag.is_none()
             && self.drop_x.is_none()
             && self
@@ -756,10 +784,7 @@ impl Dock {
         } else {
             None
         };
-        self.down = index.map(|i| {
-            self.press[i].v = 6.;
-            (i, x, y)
-        });
+        self.down = index.map(|i| (i, x, y));
     }
     pub fn pointer(&mut self, x: f32, y: f32) {
         self.hover = Some(x);
@@ -807,8 +832,10 @@ impl Dock {
         if dragged || (x - sx).hypot(y - sy) > 6. {
             return None;
         }
-        self.press[i].x = 0.115;
-        self.press[i].v = -8.;
+        // A quick click is over before the icon has gone in. It still gives.
+        if self.prefs.dock_press {
+            self.press[i] = Spring::new(self.press[i].x.max(0.7))
+        }
         if let Some(tile) = self.apps.get(i.wrapping_sub(self.suite_count())) {
             let strength = self.hop_style().0;
             if strength > 0. && tile.hops() {
@@ -931,13 +958,25 @@ impl Dock {
         if let Some(x) = hover {
             // The optional filter damps lateral jitter only.
             let follow = self.prefs.dock_tracking_ms;
+            let came_from = self.focus.x;
             moving |= self.focus.step(
                 x,
                 3890. / follow.max(1) as f32,
                 dt,
                 reduce || follow == 0 || self.engage.x == 0.,
             );
+            // Come back while the row is still up and the wave travels to
+            // the pointer. It used to vanish and rise again under it.
+            if follow == 0 && self.hover.is_some() && !self.tracked && self.engage.x > 0. {
+                self.catch = Spring::new(came_from - x)
+            }
+            moving |= self.catch.step(0., 26., dt, reduce);
+            self.focus.x += self.catch.x;
+        } else {
+            self.catch = Spring::default()
         }
+        self.tracked = self.hover.is_some();
+        moving |= self.follow_light(dt, reduce);
         if mag == 0. {
             self.engage = Spring::default()
         } else if target.is_some() || instrument {
@@ -1006,18 +1045,22 @@ impl Dock {
             x = next;
             self.amounts[i] = Spring::new(mag * self.engage.x * amount);
 
-            moving |= self.press[i].step(
-                if self.down.is_some_and(|d| d.0 == i) {
-                    0.09
-                } else {
-                    0.
-                },
-                48.,
-                dt,
-                reduce,
-            );
+            let held =
+                self.prefs.dock_press && self.drag.is_none() && self.down.is_some_and(|d| d.0 == i);
+            let press = &mut self.press[i];
+            moving |= if held {
+                press.step(1., 52., dt, reduce)
+            } else if self.prefs.balanced_motion {
+                press.step(0., 30., dt, reduce)
+            } else {
+                press.sway(0., 27., 0.45, dt, reduce)
+            };
             let hop = &mut self.hops[i];
             if hop.0 > 0. {
+                // Each landing goes into the icon the way a press does.
+                if self.prefs.dock_press && !self.prefs.balanced_motion && !reduce {
+                    press.v += 22. * hop.1 * landing(hop.0, hop.0 + dt)
+                }
                 hop.0 += dt;
                 if reduce || hop.0 >= hop_time(hops) {
                     *hop = (0., 0.)
@@ -1107,8 +1150,11 @@ impl Dock {
                         self.layout().slots[i].x,
                         // Above the icon at full magnification, so the label
                         // does not bob while the icon rises under it.
-                        BASE - m.icon * (1. + mag * (1. + self.prefs.hover_lift as f32 / 100.))
-                            - 36.
+                        // On a whole unit, so its edges are sharp at rest.
+                        (BASE
+                            - m.icon * (1. + mag * (1. + self.prefs.hover_lift as f32 / 100.))
+                            - 36.)
+                            .floor()
                             - self.hop_lift(i, m.icon),
                         if let Some(tool) = self.suite_slot_at(i) {
                             NAMES[tool]
@@ -1172,6 +1218,32 @@ impl Dock {
             && self.sky_motion.x == 0.;
         other_moving || pulse
     }
+    /// The highlight on a glass rim leans after the pointer.
+    fn follows_light(&self) -> bool {
+        self.prefs.glass_follow_light && self.prefs.look(SurfaceId::Dock).material.is_glass()
+    }
+    /// Move the light one frame. It is decoration in motion, so reduced
+    /// motion leaves it where it rests.
+    fn follow_light(&mut self, dt: f32, reduce: bool) -> bool {
+        let over = self.hover.filter(|_| !reduce && self.follows_light());
+        if over.is_none() && self.light.x == 0. && self.light.v == 0. {
+            self.light_wait = 0.;
+            return false;
+        }
+        // Measured on the resting panel, so the wave does not move it.
+        let row = (self.suite_count() as f32 + self.pins_weight()) * self.metrics().step();
+        let width = row + 20. + self.utility_width();
+        let target = over.map_or(0., |x| ((x - WIDTH * 0.5) / width + 0.5).clamp(0., 1.));
+        if self.light.x == target && self.light.v == 0. {
+            return false;
+        }
+        self.light_wait += dt;
+        if self.prefs.balanced_motion && self.light_wait == dt {
+            return true;
+        }
+        let dt = std::mem::take(&mut self.light_wait);
+        self.light.step(target, 13., dt, reduce)
+    }
     pub fn layout(&self) -> Layout {
         // Accumulate widths, including the animated gap, instead of interpolating
         // absolute centers. Neighbors keep their clearance on direction changes.
@@ -1213,9 +1285,8 @@ impl Dock {
             // the wave with its neighbours, so the row keeps its rhythm.
             let share = self.weight(i);
             let zoom = if dragging { 0. } else { self.amounts[i].x };
-            let w = m.icon * share * (1. + zoom) * scale;
-            let size = w * (1. - self.press[i].x.clamp(-0.07, 0.14));
-            let advance = w + m.gap * share * scale;
+            let size = m.icon * share * (1. + zoom) * scale;
+            let advance = size + m.gap * share * scale;
             slots.push(Slot {
                 index: i,
                 x: cursor + advance / 2.,
@@ -1435,7 +1506,8 @@ impl Dock {
         let (_, (l, t, r, b)) = self.animated_badge_bounds(&layout.slots)?;
         Some((l, t, r - l, b - t))
     }
-    fn draw_chrome(&self, c: &Canvas, p: Palette, left: f32, right: f32, top: f32) {
+    fn draw_chrome(&self, c: &Canvas, mut p: Palette, left: f32, right: f32, top: f32) {
+        p.lean = self.light.x;
         // Windows passes fully transparent pixels through a layered window.
         // Carry the hit lane down to the work edge, including the float gap.
         if self.bottom_offset() > 0. {
@@ -1493,7 +1565,7 @@ impl Dock {
         };
         let ind_in_patch = MARK - 6. <= pb;
         c.inked(p.light, || {
-            let ctx = self.draw_contents_head(c, p, time, (left, divider, right, top));
+            let ctx = self.draw_contents_head(c, p, time, &slots, (left, divider, right, top));
             for (pos, s) in slots.iter().enumerate() {
                 if pos < first {
                     self.draw_slot(c, p, s, ctx, SlotParts::ALL);
@@ -1518,19 +1590,13 @@ impl Dock {
     /// Overlay pass for settled ambient badge updates: draws animated badges
     /// and any subsequent slots that overlap the badge patch in exact order.
     pub fn draw_badge_overlay(&self, c: &Canvas, p: Palette) {
-        let Layout {
-            slots,
-            left,
-            right,
-            top,
-            ..
-        } = self.layout();
+        let Layout { slots, top, .. } = self.layout();
         let Some((first, (pl, _pt, pr, pb))) = self.animated_badge_bounds(&slots) else {
             return;
         };
         let ind_in_patch = MARK - 6. <= pb;
         c.inked(p.light, || {
-            let ctx = self.slot_context(p, left, right, top);
+            let ctx = self.slot_context(p, top);
             for (pos, s) in slots.iter().enumerate() {
                 if pos == first {
                     self.draw_slot(
@@ -1550,7 +1616,7 @@ impl Dock {
             }
             // Keep the tooltip above the badge, including where its
             // shadow overlaps the top edge of the patch.
-            self.draw_tip(c);
+            self.draw_tip(c, p);
         });
     }
     /// The LED tile that stands in for an agent's emblem. Quiet keeps the
@@ -1675,24 +1741,60 @@ impl Dock {
             }
         }
     }
-    /// A spacer: nothing at rest for a gap, a hairline for a divider, and
+    /// The line between two parts of the row. In glass it is a cut: a shade
+    /// and, beside it, the light its far wall catches. Dither rules one
+    /// exact hairline. A solid keeps a line that fades out at both ends.
+    fn separator(c: &Canvas, p: Palette, x: f32, (y, h): (f32, f32), strength: f32) {
+        let x = c.snap(x);
+        if p.dither > 0. || p.contrast {
+            let alpha = if p.contrast { 0.42 } else { 0.17 };
+            let (y, h) = (c.snap(y), c.snap(h));
+            return c.fill(x, y, c.px, h, 0., WHITE, (alpha * strength).min(1.));
+        }
+        if !p.glass || p.focus {
+            let stops = [(0., WHITE, 0.), (0.5, WHITE, 0.24), (1., WHITE, 0.)];
+            return c.fade(strength / 1.6, || {
+                c.linear(
+                    x,
+                    y,
+                    c.px,
+                    h,
+                    0.,
+                    false,
+                    &stops.map(|s| (s.0, s.1, s.2 * 1.6)),
+                )
+            });
+        }
+        let (shade, lit) = if p.light { (0.2, 0.85) } else { (0.5, 0.26) };
+        c.inked(false, || {
+            c.fade(strength / 1.6, || {
+                for (x, ink, alpha) in [(x, 0, shade), (x + c.px, 0xffffff, lit)] {
+                    let stops = [
+                        (0., ink, 0.),
+                        (0.22, ink, alpha),
+                        (0.78, ink, alpha),
+                        (1., ink, 0.),
+                    ];
+                    c.linear(x, y, c.px, h, 0., false, &stops)
+                }
+            })
+        })
+    }
+    /// A spacer: nothing at rest for a gap, a line for a divider, and
     /// an outline while the pointer is on it or it is being moved.
-    fn spacer(&self, c: &Canvas, tile: &Tile, s: &Slot, (top, h): (f32, f32), hot: f32) {
+    fn spacer(
+        &self,
+        c: &Canvas,
+        p: Palette,
+        tile: &Tile,
+        s: &Slot,
+        (top, h): (f32, f32),
+        hot: f32,
+    ) {
         if tile.style == SpacerStyle::Divider {
-            // The same hairline that sets the clock apart.
-            c.linear(
-                c.snap(s.x),
-                top + 17.,
-                c.px,
-                h - 34.,
-                0.,
-                false,
-                &[
-                    (0., WHITE, 0.),
-                    (0.5, WHITE, if tile.open_only { 0.38 } else { 0.22 }),
-                    (1., WHITE, 0.),
-                ],
-            )
+            // The same line that sets the clock apart.
+            let strength = if tile.open_only { 1.6 } else { 1. };
+            Self::separator(c, p, s.x, (top + 17., h - 34.), strength)
         }
         if hot > 0. && !tile.open_only {
             let w = s.size.max(8.);
@@ -1726,7 +1828,11 @@ impl Dock {
             MEDIA => 6,
             _ => 4,
         };
-        c.shadow(x + 1., y + 1., w - 2., w - 2., r, w * 0.1);
+        // In quarter steps of its resting size. A shadow for every size the
+        // wave passes through would be blurred anew each frame.
+        let rest = self.metrics().icon;
+        let k = rest * (w / rest.max(1.) * 4.).round() * 0.25;
+        c.shadow(x + 1., y + 1., w - 2., w - 2., k * 0.27, k * 0.1);
         c.suite_pose(
             icon,
             x,
@@ -1965,6 +2071,95 @@ impl Dock {
             c.stroke(cx, cy - r, &arc[..count], ink, alpha, 1.75)
         }
     }
+    /// How much of the panel's foot the readings on the wing leave clear.
+    fn clear_foot(&self, h: f32) -> f32 {
+        let split = self.detailed(h);
+        let reach = match self.prefs.dock_widget_style {
+            DockWidgetStyle::Dial => {
+                let round = Self::dial_size(&self.prefs).min(h - 24.).max(12.);
+                (round * 0.5 + 1.5).max(if split { 16. } else { 8. })
+            }
+            _ if split => 16.,
+            DockWidgetStyle::Compact => 9.5 * Self::compact_scale(&self.prefs),
+            _ => 13.5,
+        };
+        h * 0.5 - reach - 1.
+    }
+    /// Whether the shelf light is printed on this sheet.
+    fn prints(&self, p: Palette) -> bool {
+        self.dither(p) > 0. && self.prefs.dither_accent != DitherAccent::Off
+    }
+    /// Dither's light: one halftone along the whole foot of the panel. It is
+    /// faint everywhere, stands a little higher under what is running, and
+    /// is highest and in the accent under what the pointer is on.
+    fn shelf_light(
+        &self,
+        c: &Canvas,
+        p: Palette,
+        slots: &[Slot],
+        (left, divider, right): (f32, f32, f32),
+        ctx: &SlotContext,
+    ) {
+        let width = self.utility_width();
+        let wing = if self.leading() { left } else { divider };
+        let foot = self.clear_foot(ctx.h);
+        let readings = width > 1. && Self::wing(&self.prefs) > 0.;
+        // One height for all of it, or it would step where the wing starts.
+        let height = match self.prefs.dither_accent {
+            DitherAccent::Dots => 1.,
+            _ if readings && foot >= 4. => foot.min(15.),
+            _ => 15.,
+        };
+        let plates = Self::plates(&self.prefs);
+        let tint = ctx.tint.min(1.);
+        let (a, b) = (left + ctx.clear, right - ctx.clear);
+        let tone = |x: f32| {
+            let (mut dark, mut lit) = (0.84, 0.);
+            for s in slots {
+                let (d, reach) = (x - s.x, s.size * 0.95);
+                let j = s.index.wrapping_sub(self.suite_count());
+                if d.abs() >= reach || self.drag.is_some_and(|drag| drag.from == j) {
+                    continue;
+                }
+                if !self.apps.get(j).is_some_and(Tile::spacer) {
+                    lit = f32::max(lit, self.highlight.amount(s.index) * bump(d, reach));
+                }
+                if let Some(run) = self.run.get(j) {
+                    dark *= 1. - 0.3 * run.x * bump(d, s.size * 0.62)
+                }
+            }
+            if readings && (wing..wing + width).contains(&x) {
+                if foot < 4. {
+                    return Tone::default();
+                }
+                for (i, plate) in plates.iter().enumerate() {
+                    let Some((from, w)) = plate else { continue };
+                    let near = bump(x - wing - from - w * 0.5, w * 0.68);
+                    lit = f32::max(lit, self.utility_hot[i].x * near)
+                }
+            }
+            // The ends of the panel are round. The light runs out before them.
+            let end = ((x - a).min(b - x) / 18.).clamp(0., 1.);
+            let level = 1. - dark * (1. - 0.86 * lit);
+            Tone {
+                level: level * end * (2. - end),
+                accent: (lit * 2.2).min(1.) * tint,
+            }
+        };
+        let (ink, accent) = if p.light {
+            (p.ink(), ctx.hue)
+        } else {
+            (WHITE, mix(ctx.hue, WHITE, 0.3))
+        };
+        let strip = Strip {
+            left: a,
+            right: b,
+            foot: FLOOR - 2.,
+            height,
+        };
+        let strength = (ctx.dither * 1.4).min(1.);
+        c.shelf_light(strip, p.pattern, (ink, accent), strength, tone)
+    }
     /// The clock and the weather in the chosen style, from the wing's start.
     fn utilities(
         &self,
@@ -1993,60 +2188,20 @@ impl Dock {
         let round = Self::dial_size(prefs).min(h - 24.).max(12.);
         let split = self.detailed(h);
         let tall = h - 2. * inset;
-        // Dither sets a halftone ridge at the foot of each instrument, in
-        // the room left under its reading: this far below the middle line.
-        let dither = self.dither(p);
-        let reach = if dial {
-            (round * 0.5 + 1.5).max(if split { 16. } else { 8. })
-        } else if split {
-            16.
-        } else if style == DockWidgetStyle::Compact {
-            9.5 * k
-        } else {
-            13.5
-        };
-        let strip = (tall * 0.5 - reach - 2.).min(10.);
         for (i, plate) in Self::plates(prefs).into_iter().enumerate() {
             let Some((x, w)) = plate else { continue };
             if separate || hot[i] > 0. {
                 let press = self.utility_press[i].x.clamp(0., 1.);
-                // Dial carries the accent on its instruments instead.
+                // Dial carries the accent on its instruments instead, and
+                // Dither in the light printed along the shelf.
                 self.ground(
                     c,
                     p,
                     (start + x, top + inset, w, tall),
-                    (inset, separate, !dial),
+                    (inset, separate, !dial && !self.prints(p)),
                     (hot[i], press),
                     light,
                 )
-            }
-            // A row scaled down until the reading fills its cell has no ridge.
-            let marks = self.prefs.dither_accent;
-            if dither > 0. && strip >= 5. && marks != DitherAccent::Off {
-                // The ridge keeps to the straight run between the corners. It
-                // is ink at rest and takes the accent under the pointer, as
-                // the foot of the ground does. Nothing changes place or size.
-                let r = self.ground_corner(inset, w, tall);
-                let accent = if dial { 0. } else { (hot[i] * light.1).min(1.) };
-                let lit = if p.light {
-                    light.0
-                } else {
-                    mix(light.0, WHITE, 0.35)
-                };
-                let ink = dither * (0.6 + 0.4 * hot[i]) * (1. - accent);
-                if marks == DitherAccent::Dots {
-                    let half = (w * 0.5 - r * 0.6).max(8.).min(w * 0.32);
-                    let (rx, ry) = (start + x + w * 0.5 - half, top + inset + tall - 2. - strip);
-                    c.halftone(rx, ry, 2. * half, strip, WHITE, ink);
-                    c.halftone(rx, ry, 2. * half, strip, lit, dither * accent)
-                } else {
-                    // The fade runs wider, since it thins to nothing at its
-                    // ends, and rests quieter than the dots did.
-                    let half = (w * 0.5 - r * 0.5).max(10.).min(w * 0.42);
-                    let (rx, ry) = (start + x + w * 0.5 - half, top + inset + tall - 1. - strip);
-                    c.dither_fade(rx, ry, 2. * half, strip, WHITE, ink * 0.62);
-                    c.dither_fade(rx, ry, 2. * half, strip, lit, dither * accent)
-                }
             }
         }
         // The second line of an instrument comes up to full ink with it.
@@ -2121,7 +2276,7 @@ impl Dock {
                     sky,
                     self.sky_motion.x,
                     self.icon_time,
-                    dither,
+                    self.dither(p),
                 );
                 let text = start + from + sky + gap;
                 let at = if split { y - 6. } else { y };
@@ -2180,7 +2335,7 @@ impl Dock {
             }
         }
     }
-    fn slot_context(&self, p: Palette, left: f32, right: f32, top: f32) -> SlotContext {
+    fn slot_context(&self, p: Palette, top: f32) -> SlotContext {
         let hue = if self.accent == 0 {
             VIOLET
         } else {
@@ -2205,8 +2360,6 @@ impl Dock {
             _ => inset - 2. * (inset - 1.).max(0.).sqrt() + 1.,
         };
         SlotContext {
-            left,
-            right,
             top,
             h,
             clear,
@@ -2214,16 +2367,43 @@ impl Dock {
             dither,
             hue,
             tint,
+            still: self.stillness(),
         }
+    }
+    /// How far from any change of size or place the row is: one at rest,
+    /// nought as soon as something moves it by more than a little.
+    fn stillness(&self) -> f32 {
+        if self.drag.is_some() || self.drop_x.is_some() {
+            return 0.;
+        }
+        [
+            self.engage.x,
+            self.resize.0.x,
+            self.resize.1.x,
+            self.wing_delta.x * 0.25,
+            (self.span.x - self.pins_weight()) * 4.,
+        ]
+        .iter()
+        .fold(1., |still, moved| still * (1. - moved.abs()).max(0.))
+    }
+    /// Where a tile is painted. At rest its edges fall on whole pixels, so
+    /// its picture is sharp. In motion it moves by fractions, and passes from
+    /// one to the other without a step.
+    fn seat(c: &Canvas, s: &Slot, still: f32) -> (f32, f32, f32) {
+        let to = |v: f32| v + (c.snap(v) - v) * still;
+        let w = to(s.size);
+        let foot = to(BASE) - (BASE - s.y - s.size);
+        (to(s.x - w * 0.5), foot - w, w)
     }
     fn draw_contents_head(
         &self,
         c: &Canvas,
         p: Palette,
         time: &str,
+        slots: &[Slot],
         (left, divider, right, top): (f32, f32, f32, f32),
     ) -> SlotContext {
-        let ctx = self.slot_context(p, left, right, top);
+        let ctx = self.slot_context(p, top);
         let SlotContext { h, hue, tint, .. } = ctx;
         let shape = self.prefs.dock_shape;
         let hover = self.dock_hover_alpha.x;
@@ -2245,16 +2425,33 @@ impl Dock {
             // The rim catches a light that follows the pointer.
             let x = self.focus.x.clamp(a.min(b), b.max(a));
             c.clip(a, top - 26., b - a, 52., || {
-                c.glow(x, top + 1., 126., 22., hue, (0.15 * hover * tint).min(0.6));
-                c.bars(
-                    &[(x - 116., top, 232., c.px)],
-                    0.,
-                    (x - 116., top),
-                    (x + 116., top),
-                    &[(0., WHITE, 0.), (0.5, 0xffffff, 0.62), (1., WHITE, 0.)],
-                    hover,
-                )
+                // Near an end it draws in, so the clip never cuts it.
+                let reach = (x - a).min(b - x).clamp(48., 126.);
+                let at = x.clamp((a + reach).min(b - reach), (b - reach).max(a + reach));
+                c.glow(
+                    at,
+                    top + 1.,
+                    reach,
+                    22.,
+                    hue,
+                    (0.15 * hover * tint).min(0.6),
+                );
+                // Where the rim's own highlight comes along, a second one
+                // over it would be a second lamp.
+                if !(p.glass && self.follows_light()) {
+                    c.bars(
+                        &[(at - reach, top, 2. * reach, c.px)],
+                        0.,
+                        (at - reach, top),
+                        (at + reach, top),
+                        &[(0., WHITE, 0.), (0.5, 0xffffff, 0.62), (1., WHITE, 0.)],
+                        hover,
+                    )
+                }
             })
+        }
+        if self.prints(p) {
+            self.shelf_light(c, p, slots, (left, divider, right), &ctx)
         }
         let width = self.utility_width();
         if width > 1. {
@@ -2262,15 +2459,7 @@ impl Dock {
             // Wells set the instruments apart on their own. The other two
             // styles share the panel with the icons, across a hairline.
             if self.prefs.dock_widget_style != DockWidgetStyle::Separate {
-                c.linear(
-                    c.snap(divider),
-                    top + 14.,
-                    c.px,
-                    h - 28.,
-                    0.,
-                    false,
-                    &[(0., WHITE, 0.), (0.5, WHITE, 0.3), (1., WHITE, 0.)],
-                )
+                Self::separator(c, p, divider, (top + 14., h - 28.), 1.25)
             }
             // The clip keeps a wing that is easing shut from spilling over
             // the icons.
@@ -2286,25 +2475,30 @@ impl Dock {
         }
         ctx
     }
+    /// Draw a tile as its press leaves it: lower and a little wider about the
+    /// point it stands on, so its foot never leaves the shelf.
+    fn squashed(&self, c: &Canvas, i: usize, (x, foot): (f32, f32), draw: impl FnOnce()) {
+        let press = self.press[i].x.clamp(-0.6, 1.2);
+        if press == 0. {
+            return draw();
+        }
+        c.stretch(x, foot, 1. + 0.045 * press, 1. - 0.1 * press, draw)
+    }
     fn draw_slot(&self, c: &Canvas, p: Palette, s: &Slot, ctx: SlotContext, parts: SlotParts) {
         let SlotContext {
-            left,
-            right,
             top,
             h,
-            clear,
             shade,
-            dither,
             hue,
             tint,
+            still,
+            ..
         } = ctx;
         if s.size < 2. {
             return;
         }
         let i = s.index;
-        let x = s.left();
-        let y = s.y;
-        let w = s.size;
+        let (x, y, w) = Self::seat(c, s, still);
         let hot = self.highlight.amount(i);
         let lifted = self.drag.is_some_and(|d| d.from + self.suite_count() == i);
         if let Some(tile) = self
@@ -2313,7 +2507,14 @@ impl Dock {
             .filter(|t| t.spacer())
         {
             if parts.body {
-                self.spacer(c, tile, s, (top, h), hot.max(if lifted { 1. } else { 0. }));
+                self.spacer(
+                    c,
+                    p,
+                    tile,
+                    s,
+                    (top, h),
+                    hot.max(if lifted { 1. } else { 0. }),
+                );
             }
             return;
         }
@@ -2331,7 +2532,9 @@ impl Dock {
                 // The pool tightens against the contact point as the icon lifts.
                 let lift = ((BASE - y - w) / w).clamp(0., 1.);
                 let radius = w * (0.60 - 0.19 * lift);
-                if light == DockHoverLight::Line {
+                if self.prints(p) {
+                    // The printed light on the shelf is the pool.
+                } else if light == DockHoverLight::Line {
                     c.linear(
                         s.x - radius,
                         BASE + 1.,
@@ -2375,34 +2578,22 @@ impl Dock {
                     );
                 }
             }
-            // Dither marks the foot of the panel under the icon, clear of its
-            // running mark. It comes and goes with the pointer.
-            let accent = self.prefs.dither_accent;
-            if hot > 0. && dither > 0. && accent != DitherAccent::Off {
-                let lit = if p.light { hue } else { mix(hue, WHITE, 0.35) };
-                let a = (s.x - w * 0.6).max(left + clear);
-                let b = (s.x + w * 0.6).min(right - clear);
-                let strength = dither * (hot * tint).min(1.);
-                if accent == DitherAccent::Dots {
-                    c.halftone(a, FLOOR - 8., b - a, 7., lit, strength)
-                } else {
-                    c.dither_fade(a, FLOOR - 11., b - a, 10., lit, strength)
-                }
-            }
             if let Some(tool) = self.suite_slot_at(i) {
-                c.suite_pose(tool, x, y, w, self.optics[i].x, self.icon_time, 1.);
-                if hot > 0. {
-                    c.ring(
-                        x - 0.5,
-                        y - 0.5,
-                        w + 1.,
-                        w + 1.,
-                        w * 0.27 + 0.5,
-                        mix(hue, WHITE, 0.45),
-                        (0.46 * hot * tint).min(0.85),
-                        1.,
-                    )
-                }
+                self.squashed(c, i, (s.x, y + w), || {
+                    c.suite_pose(tool, x, y, w, self.optics[i].x, self.icon_time, 1.);
+                    if hot > 0. {
+                        c.ring(
+                            x - 0.5,
+                            y - 0.5,
+                            w + 1.,
+                            w + 1.,
+                            w * 0.27 + 0.5,
+                            mix(hue, WHITE, 0.45),
+                            (0.46 * hot * tint).min(0.85),
+                            1.,
+                        )
+                    }
+                });
                 return;
             }
         } else if self.suite_slot_at(i).is_some() {
@@ -2413,14 +2604,16 @@ impl Dock {
             if lifted {
                 c.glow(s.x, y + w - 2., w * 0.62, w * 0.19, 0, 0.91 * shade)
             } else {
-                // The contact shadow stays on the shelf and thins out as
-                // the icon rises above it.
-                let near = 1. / (1. + (BASE - y - w).max(0.) * 0.05);
+                // The contact shadow stays on the shelf. As the icon rises it
+                // draws in and thins out, and is all but gone at the top of
+                // a full hop.
+                let rise = (BASE - s.y - s.size).max(0.) / w;
+                let near = 1. / (1. + 14. * rise * rise + 1.6 * rise);
                 c.glow(
                     s.x,
                     BASE - 2.,
-                    w * (0.44 + 0.18 * near),
-                    w * 0.19 * (0.6 + 0.4 * near),
+                    w * (0.3 + 0.32 * near),
+                    w * 0.19 * (0.45 + 0.55 * near),
                     0,
                     0.91 * near * shade,
                 )
@@ -2440,24 +2633,26 @@ impl Dock {
                     1.5,
                 )
             }
-            if tile.kind == ItemKind::Widget {
-                self.widget(c, tile, i - self.suite_count(), (x, y, w), hot, (hue, tint))
-            } else if let Some(icon) = &tile.icon {
-                // A shortcut shows the icon Windows gives it, whatever style
-                // the app icons are drawn in.
-                if tile.kind == ItemKind::Shortcut {
-                    c.image_arc(icon, x, y, w, w)
+            self.squashed(c, i, (s.x, y + w), || {
+                if tile.kind == ItemKind::Widget {
+                    self.widget(c, tile, i - self.suite_count(), (x, y, w), hot, (hue, tint))
+                } else if let Some(icon) = &tile.icon {
+                    // A shortcut shows the icon Windows gives it, whatever
+                    // style the app icons are drawn in.
+                    if tile.kind == ItemKind::Shortcut {
+                        c.image_arc(icon, x, y, w, w)
+                    } else {
+                        self.icon(c, icon, x, y, w)
+                    }
                 } else {
-                    self.icon(c, icon, x, y, w)
+                    let fallback = match tile.kind {
+                        ItemKind::Folder => Glyph::Folder,
+                        ItemKind::Shortcut => Glyph::External,
+                        _ => Glyph::Window,
+                    };
+                    c.widget_icon(fallback, x, y, w, p, false)
                 }
-            } else {
-                let fallback = match tile.kind {
-                    ItemKind::Folder => Glyph::Folder,
-                    ItemKind::Shortcut => Glyph::External,
-                    _ => Glyph::Window,
-                };
-                c.widget_icon(fallback, x, y, w, p, false)
-            }
+            })
         }
         if parts.badge {
             if let Some(state) = self.tile_badge(tile) {
@@ -2535,7 +2730,7 @@ impl Dock {
         (slots, left, divider, right, top, marker): (&[Slot], f32, f32, f32, f32, Option<f32>),
     ) {
         let m = self.metrics();
-        let ctx = self.draw_contents_head(c, p, time, (left, divider, right, top));
+        let ctx = self.draw_contents_head(c, p, time, slots, (left, divider, right, top));
         for s in slots {
             self.draw_slot(c, p, s, ctx, SlotParts::ALL);
         }
@@ -2546,9 +2741,38 @@ impl Dock {
             }
             c.running(x, y, m.icon - 4., true, 1., p);
         }
-        self.draw_tip(c);
+        self.draw_tip(c, p);
     }
-    fn draw_tip(&self, c: &Canvas) {
+    /// The outline of the label: a rounded body with a pointer under it.
+    fn bubble(c: &Canvas, (x, y, w, h): (f32, f32, f32, f32), at: f32) -> Option<Shape> {
+        use Path::*;
+        const R: f32 = 9.;
+        const K: f32 = R * 0.42;
+        let (r, b) = (x + w, y + h);
+        c.path_shape(
+            x + R,
+            y,
+            &[
+                Line(r - R, y),
+                Curve(r - K, y, r, y + K, r, y + R),
+                Line(r, b - R),
+                Curve(r, b - K, r - K, b, r - R, b),
+                Line(at + 7.5, b),
+                Curve(at + 4., b, at + 2., b + POINTER, at, b + POINTER),
+                Curve(at - 2., b + POINTER, at - 4., b, at - 7.5, b),
+                Line(x + R, b),
+                Curve(x + K, b, x, b - K, x, b - R),
+                Line(x, y + R),
+                Curve(x, y + K, x + K, y, x + R, y),
+            ],
+            true,
+        )
+    }
+    /// The name of the tile under the pointer, in a bubble of the Dock's own
+    /// material. Near an end of the window the body stops and the pointer
+    /// stays on its icon. Nothing blurs the desktop behind it, so a glass one
+    /// is nearly solid.
+    fn draw_tip(&self, c: &Canvas, p: Palette) {
         let alpha = self.tip_alpha.x;
         if alpha > 0. {
             let label = &self.tooltip;
@@ -2561,23 +2785,38 @@ impl Dock {
             // A longer title needs its full width on the first frame.
             // Shorter titles can contract with the width spring.
             let w = self.tip_w.x.max(self.tip_fit.borrow().1).max(44.);
-            let x = self.tip_x.x.clamp(18. + w / 2., WIDTH - 18. - w / 2.) - w / 2.;
-            let y = self.tip_y + 7. * (1. - alpha);
-            c.fade(alpha, || {
-                c.shadow(x, y, w, 28., 8., 8.);
-                c.linear(
-                    x,
-                    y,
-                    w,
-                    28.,
-                    8.,
-                    false,
-                    &[(0., 0x171717, 1.), (1., 0x090909, 1.)],
-                );
-                c.lip(x, y, w, 28., 8.);
-                let mid = x + w / 2.;
-                c.clip(x + 5., y, w - 10., 28., || {
-                    c.text_center(label, mid - 150., y + 13.5, 300., 13., 1, WHITE)
+            let mut x = self.tip_x.x.clamp(18. + w / 2., WIDTH - 18. - w / 2.) - w / 2.;
+            // Sharp once it has stopped. On its way it moves by fractions.
+            if self.tip_x.v == 0. {
+                x = c.snap(x)
+            }
+            let (y, h) = (self.tip_y, 28.);
+            let at = self.tip_x.x.clamp(x + 17., x + w - 17.);
+            let mut p = p.lifted();
+            if p.glass {
+                p.alpha = p.alpha.max(0.93);
+                // Its walls would be a pixel deep, for five more shapes a
+                // frame. The rim alone says it is glass.
+                p.glass_lens = 0.
+            }
+            // It grows out of the point that touches the icon.
+            let grown = 0.9 + 0.1 * alpha;
+            c.stretch(at, y + h + POINTER, grown, grown, || {
+                c.fade(alpha, || {
+                    let Some(body) = Self::bubble(c, (x, y, w, h), at) else {
+                        return;
+                    };
+                    let b = (x, y, w, h + POINTER);
+                    c.inked(false, || {
+                        c.shadow(x, y, w, h, 9., 9.);
+                        c.keyline(&body, p);
+                        c.material(&body, b, p);
+                        c.material_edge(&body, b, p)
+                    });
+                    let mid = x + w / 2.;
+                    c.clip(x + 5., y, w - 10., h, || {
+                        c.text_center(label, mid - 150., y + 13.5, 300., 13., 1, WHITE)
+                    })
                 })
             })
         }
@@ -4069,6 +4308,105 @@ fn dock_tracks_the_pointer_and_keeps_a_fixed_baseline() {
             assert_eq!(d.engage.x, 0.);
         }
     }
+}
+
+/// Run a Dock at 120 frames a second until it stops, and say how long it took.
+#[cfg(test)]
+fn settle(d: &mut Dock) -> usize {
+    (0..600)
+        .find(|_| !d.update(1. / 120., false))
+        .expect("the Dock never stopped")
+}
+#[test]
+fn the_light_on_a_glass_rim_follows_the_pointer_and_rests() {
+    for (material, follow, balanced, reduced, moves) in [
+        (Material::LiquidGlass, true, false, false, true),
+        (Material::LightLiquidGlass, true, true, false, true),
+        (Material::LiquidGlass, false, false, false, false),
+        (Material::LiquidGlass, true, false, true, false),
+        (Material::PureObsidian, true, false, false, false),
+    ] {
+        let mut d = full_suite();
+        d.prefs.material = material;
+        d.prefs.glass_follow_light = follow;
+        d.prefs.balanced_motion = balanced;
+        d.set_apps(vec![Tile::default(); 6]);
+        d.update(1., true);
+        d.hover = Some(d.center(8));
+        for _ in 0..200 {
+            d.update(1. / 120., reduced);
+        }
+        assert_eq!(d.light.x > 0.7, moves, "{material:?} {}", d.light.x);
+        assert!(
+            !d.update(1. / 120., reduced),
+            "a still pointer costs nothing"
+        );
+        d.hover = None;
+        settle(&mut d);
+        assert_eq!((d.light.x, d.light.v), (0., 0.));
+    }
+}
+#[test]
+fn a_press_gives_and_never_moves_what_it_hits() {
+    for (on, balanced) in [(true, false), (true, true), (false, false)] {
+        let mut d = full_suite();
+        d.prefs.dock_press = on;
+        d.prefs.balanced_motion = balanced;
+        d.prefs.launch_bounce = LaunchBounce::Off;
+        let x = d.center(1);
+        d.hover = Some(x);
+        d.update(1., true);
+        let rest: Vec<_> = d
+            .layout()
+            .slots
+            .iter()
+            .map(|s| (s.x, s.y, s.size))
+            .collect();
+        d.start(x, 150.);
+        for _ in 0..30 {
+            d.update(1. / 120., false);
+        }
+        assert_eq!(d.press[1].x > 0.95, on);
+        let held: Vec<_> = d
+            .layout()
+            .slots
+            .iter()
+            .map(|s| (s.x, s.y, s.size))
+            .collect();
+        assert_eq!(rest, held);
+        assert_eq!(d.finish(x, 150.), Some(1));
+        let mut low = 0f32;
+        while d.update(1. / 120., false) {
+            low = low.min(d.press[1].x)
+        }
+        // It springs past its size on Full and stops at it on Balanced.
+        assert_eq!(low < -0.05, on && !balanced, "{on} {balanced} {low}");
+        assert_eq!(d.press[1].x, 0.);
+    }
+}
+#[test]
+fn the_wave_travels_to_a_pointer_that_came_back_elsewhere() {
+    let mut d = full_suite();
+    d.set_apps(vec![Tile::default(); 9]);
+    d.update(1., true);
+    let (from, to) = (d.center(2), d.center(9));
+    d.hover = Some(from);
+    settle(&mut d);
+    d.hover = None;
+    d.update(0.05, false);
+    d.hover = Some(to);
+    let mut sizes: Vec<_> = d.layout().slots.iter().map(|s| s.size).collect();
+    let icon = d.metrics().icon;
+    for _ in 0..120 {
+        d.update(1. / 120., false);
+        for (s, was) in d.layout().slots.iter().zip(&mut sizes) {
+            // It used to change by the whole of its growth in one frame.
+            let most = icon * d.prefs.magnification * 0.4;
+            assert!((s.size - *was).abs() < most, "{} {was}", s.size);
+            *was = s.size
+        }
+    }
+    assert_eq!((d.focus.x, d.index()), (to, Some(9)));
 }
 
 #[test]
