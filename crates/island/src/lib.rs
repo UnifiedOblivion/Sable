@@ -8,6 +8,7 @@ pub use tray::{TrayApp, TrayPanel, POWER};
 mod connectors;
 mod edge;
 mod lane;
+pub mod paper;
 pub use agents::Agents;
 pub use connectors::ConnectorCard;
 pub use edge::Edge;
@@ -457,6 +458,8 @@ pub struct Island {
     pub elapsed: f32,
     pub morph: Spring,
     pub hub_frame: std::cell::RefCell<Option<std::sync::Arc<Image>>>,
+    /// The hardest colour the words being drawn may stand on. See `paper`.
+    pub ground: std::cell::Cell<u32>,
     pub bands: [f32; 28],
     pub peaks: [f32; 28],
     /// Live 28-band FFT input from the real audio engine. When `Some`, Aurora
@@ -633,6 +636,7 @@ impl Default for Island {
             elapsed: 0.,
             morph: Spring::default(),
             hub_frame: Default::default(),
+            ground: Default::default(),
             bands: [0.; 28],
             peaks: [0.; 28],
             spectrum: None,
@@ -2090,6 +2094,7 @@ impl Island {
         let f = self.float.x.clamp(0., 1.);
         let peek = self.peek_alpha.x;
         let (width, h) = self.surface_size();
+        let p = self.sheet(p, h);
         let w = width + 1.6 * peek * self.breath.sin();
         let l = 250. - w / 2.;
         let top = GAP * f;
@@ -2604,6 +2609,7 @@ impl Island {
                         // The one warning on the row keeps a colour of its own.
                         let x = body_x + 10. + c.measure(label, 11.5, 1);
                         let tint = Tone::Fallback.tint(self.hue, c.is_pale());
+                        let tint = self.word(c, tint);
                         c.glyph(
                             Glyph::Warning,
                             x,
@@ -2705,6 +2711,7 @@ impl Island {
                 let remaining = (1. - self.edit_age / 0.14).clamp(0., 1.).powi(3);
                 let sweep = (self.edit_age / 0.28).clamp(0., 1.);
                 let arriving = c.hot(self.hue, if p.light { 0.95 } else { 0.22 });
+                let arriving = self.word(c, arriving);
                 let full = if p.light { 0x18141f } else { WHITE };
                 let turn = self.turn * self.turn * (3. - 2. * self.turn);
                 let _text = c.clip_scope(
@@ -2921,8 +2928,15 @@ impl Island {
             };
             let y = top + (room - sh * scale) * 0.5 + rise;
             let foot = (self.surface_size().1 - 1.).max(0.);
-            let _body =
-                (scale < 1. || a < 1.).then(|| c.clip_scope(250. - w / 2. + 1., top, w - 2., foot));
+            // The resting line comes in where the Hub has its tabs, so on the
+            // way there the tabs go first.
+            let head = if state == State::Expanded && self.state == State::Rest {
+                46. * (5. * (1. - a)).min(1.)
+            } else {
+                0.
+            };
+            let _body = (scale < 1. || a < 1.)
+                .then(|| c.clip_scope(250. - w / 2. + 1., top + head, w - 2., foot - head));
             c.fade(a, || {
                 c.local(250. * (1. - scale), y, scale, || {
                     // Resample the stationary hub as one layer during the size
@@ -4195,7 +4209,7 @@ impl Island {
                         width + 2.,
                         11.5,
                         1,
-                        if lit { self.hue } else { LIGHT },
+                        if lit { self.word(c, self.hue) } else { LIGHT },
                     )
                 })
             }
@@ -5426,6 +5440,8 @@ fn bench() {
         (State::Active, Mood::Listening, VoiceVisual::Aurora),
         (State::Active, Mood::Speaking, VoiceVisual::Halftone),
         (State::Active, Mood::Listening, VoiceVisual::StudioBars),
+        (State::Active, Mood::Listening, VoiceVisual::Horizon),
+        (State::Active, Mood::Listening, VoiceVisual::Ripple),
         (State::Active, Mood::Thinking, VoiceVisual::Aurora),
         (State::Active, Mood::Searching, VoiceVisual::Aurora),
         (State::Expanded, Mood::Idle, VoiceVisual::Aurora),
@@ -5456,6 +5472,55 @@ fn bench() {
         println!(
             "{state:?} {mood:?} {voice:?}: p50 {:.3} p95 {:.3} ms",
             times[100], times[190]
+        );
+    }
+}
+/// The same second of opening, listening, answering, searching and the Hub
+/// that `docs/performance.md` times on the desktop, on each material.
+#[test]
+#[ignore]
+fn bench_morph() {
+    let (r, bounds) = headless(500, 266).unwrap();
+    for material in [
+        Material::PitchObsidian,
+        Material::DarkLiquidGlass,
+        Material::LightLiquidGlass,
+    ] {
+        let look = Look {
+            material,
+            ..Default::default()
+        };
+        let p = Palette::of(look, true);
+        let (mut times, mut cache) = (vec![], None);
+        for _ in 0..5 {
+            let mut island = Island {
+                state: State::Glance,
+                ..Default::default()
+            };
+            island.update(1., true);
+            island.energy = Some(0.82);
+            for frame in 0..60 {
+                island.state = if frame < 42 {
+                    State::Active
+                } else {
+                    State::Expanded
+                };
+                island.mood = match frame {
+                    0..=12 => Mood::Listening,
+                    13..=25 => Mood::Speaking,
+                    _ => Mood::Searching,
+                };
+                let t = std::time::Instant::now();
+                island.update(1. / 60., false);
+                r.frame(&mut cache, bounds, 1., |c| island.draw(c, p))
+                    .unwrap();
+                times.push(t.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "morph {material:?}: p50 {:.3} p95 {:.3} ms",
+            times[150], times[285]
         );
     }
 }

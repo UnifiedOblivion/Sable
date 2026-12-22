@@ -84,7 +84,11 @@ impl Countdown {
             digits[i + 1] += (n % 10) as u8
         }
         let text = std::str::from_utf8(&digits[if self.wide() { 0 } else { 3 }..]).unwrap();
-        c.text_center(text, x + 11., 12., self.width() - 47., 13.5, 1, WHITE);
+        // Set on the room noughts take, so the figures keep their place as
+        // they count.
+        let noughts = if self.wide() { "00:00:00" } else { "00:00" };
+        let middle = x + 11. + (self.width() - 47.) / 2.;
+        figures(c, text, middle + figures_width(c, noughts) / 2.);
         let stop = self.stop_x();
         c.fill(
             stop - 10.,
@@ -108,6 +112,14 @@ impl Countdown {
         let side = 8. + hot;
         c.fill(stop - side / 2., 12. - side / 2., side, side, 2., amber, 1.);
     }
+}
+/// The figures of the resting line: the clock and the countdown. They are
+/// drawn only here, so a face made of points has one place to go in.
+fn figures(c: &Canvas, text: &str, right: f32) {
+    c.text_right(text, right - 80., 12., 80., 13.5, 1, WHITE)
+}
+fn figures_width(c: &Canvas, text: &str) -> f32 {
+    c.measure(text, 13.5, 1)
 }
 impl Readout {
     pub(super) fn stop(&self, x: f32) -> Option<Control> {
@@ -190,12 +202,13 @@ impl Readout {
                         // middle of the cell together. The room is measured
                         // on noughts, so no minute moves them.
                         let noughts = if digits.len() > 4 { "00:00" } else { "0:00" };
-                        let wide = c.measure(noughts, 13.5, 1);
+                        let wide = figures_width(c, noughts);
                         let left = x + (w - wide - 3. - c.measure(ap, 10., 1)) / 2.;
-                        c.text_right(digits, left - 4., 12., wide + 4., 13.5, 1, WHITE);
+                        figures(c, digits, left + wide);
                         c.text(ap, left + wide + 3., 12.8, 20., 10., 1, LIGHT)
                     } else {
-                        c.text_center(&self.time, x - 2., 12., w + 4., 13.5, 1, WHITE)
+                        let wide = figures_width(c, &self.time);
+                        figures(c, &self.time, x + (w + wide) / 2.)
                     }
                 }
                 Cell::Sky => sky(x),

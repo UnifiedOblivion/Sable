@@ -416,6 +416,17 @@ fn sheet(
     light: bool,
     draw: impl Fn(&Canvas, usize),
 ) {
+    let desk = |c: &Canvas, w: f32, h: f32| desktop(c, w, h, light);
+    sheet_over(path, (columns, count), (w, h), scale, desk, draw)
+}
+fn sheet_over(
+    path: &std::path::Path,
+    (columns, count): (usize, usize),
+    (w, h): (f32, f32),
+    scale: f32,
+    desk: impl Fn(&Canvas, f32, f32),
+    draw: impl Fn(&Canvas, usize),
+) {
     let (r, _) = headless(16, 16).unwrap();
     let rows = count.div_ceil(columns);
     let (tw, th) = (w * columns as f32, h * rows as f32);
@@ -430,7 +441,7 @@ fn sheet(
         .unwrap();
     let image = r
         .snapshot(tw, th, scale, |c| {
-            desktop(c, tw, th, light);
+            desk(c, tw, th);
             c.image(&top, 0., 0., tw, th);
         })
         .unwrap();
@@ -469,6 +480,25 @@ fn states() {
             |c, n| rest(n, &s).draw(c, s.palette),
         );
     }
+    // The hardest pair for words: the light sheet over a black desktop, as
+    // the live plate behind the glass tones it.
+    let (_, style, material) = SKINS[2];
+    let s = skin(style, material);
+    let floor = (s.palette.tone[2].clamp(0., 1.) * 255.) as u32 * 0x010101;
+    sheet_over(
+        &dir.join("light-over-dark.png"),
+        (2, 8),
+        (500., 262.),
+        1.5,
+        |c, w, h| c.fill(0., 0., w, h, 0., floor, 1.),
+        |c, n| {
+            if n % 2 == 0 {
+                hub([0, 2, 6, 7][n / 2], &s).draw(c, s.palette)
+            } else {
+                voice([1, 3, 4, 5][n / 2], &s, c).draw(c, s.palette)
+            }
+        },
+    );
 }
 
 #[test]

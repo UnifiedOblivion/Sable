@@ -80,7 +80,7 @@ impl Island {
     /// The power choices, in the cells the tray apps use. One that ends work
     /// turns amber on the first click and says what the second will do.
     fn power_choices(&self, c: &Canvas) {
-        let amber = if c.is_pale() { 0x87500b } else { 0xffc56b };
+        let amber = self.word(c, if c.is_pale() { 0x87500b } else { 0xffc56b });
         for (i, (name, effect, glyph, _)) in POWER.into_iter().enumerate() {
             let (x, y) = cell(i);
             let hot = self.heat(Control::PowerChoice(i));
@@ -184,7 +184,8 @@ impl Island {
                     .unwrap_or('•')
                     .to_uppercase()
                     .to_string();
-                c.text_center(&letter, x + 4., y + 22., 33., 16., 1, hue);
+                let ink = self.word(c, hue);
+                c.text_center(&letter, x + 4., y + 22., 33., 16., 1, ink);
             }
             c.text(&row.name, x + 46., y + 14.5, 121., 13., 1, WHITE);
             c.text(
