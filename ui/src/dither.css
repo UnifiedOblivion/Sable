@@ -1,31 +1,96 @@
-/* The status examples share the dark face of the desktop lights. */
-.window .signals .samples {
-  display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:9px;
-  padding:10px 16px 14px;max-width:660px;margin:auto
-}
-.signals .samples>div {
-  display:flex;gap:10px;align-items:center;padding:7px 9px;
-  font-size:13px;letter-spacing:-.008em;font-weight:540;color:#f1f2f7;
-  border-radius:var(--c-lg);background:linear-gradient(175deg,#22232a,#101115 85%);
-  box-shadow:inset 0 1px #ffffff1c,inset 0 0 0 1px #ffffff0c,0 1px 2px #0003;
-}
-.focus .signals .samples>div {border:1px solid var(--border);box-shadow:none;background:var(--ground-light);color:var(--text)}
-.signals .replay {display:flex;justify-content:center;padding:0 16px 12px}
-.signals .replay button {display:flex;align-items:center;gap:6px;font-size:12px;padding:5px 8px;color:var(--text-2);border-radius:var(--c-sm)}
-.signals .replay button:hover {color:var(--text);background:var(--rail-row-hover)}
-.window .software h2,.window .actions [role=status] {display:flex;align-items:center;gap:7px}
-
-/* Keep texture outside of the reading path. The same dot pitch carries
-   through the navigation, chart and quiet end of the live preview. */
+/* Dither: near-black, one-pixel lines, and light that arrives as ink. Pictures are printed in the
+   pattern chosen under the style; print.ts makes them once. Texture stays out of the reading
+   path: it sits at the foot of the sidebar, inside controls, and at the quiet end of a chart. */
 .window.dither {
+  --n-canvas:#060607; --n-rail:#060607; --n-panel:#0c0c0e; --n-raised:#17171a; --n-pressed:#222226;
+  --bg-well:#040405; --bg-menu:#0f0f11; --segment:#232327;
+  --text:#f4f4f5; --text-2:#a9a9b0; --text-3:#92929b; --text-4:#85858e; --text-rgb:244 244 245;
+  --border-subtle:rgb(255 255 255 / .055); --border:rgb(255 255 255 / .085); --border-control:rgb(255 255 255 / .125); --border-strong:rgb(255 255 255 / .23); --border-lit:var(--border);
+  --rail-row-hover:rgb(255 255 255 / .04); --rail-row-selected:rgb(255 255 255 / .075); --rail-row-active:rgb(255 255 255 / .1);
+  --track:transparent; --control-face:linear-gradient(transparent,transparent); --control-light:none; --recess:none;
+  --menu-light:0 0 0 .5px #000,0 24px 60px -16px #000,0 4px 14px rgb(0 0 0 / .5);
   --screen-dots:radial-gradient(circle,var(--live) 1.05px,transparent 1.32px) 0 0 / 4px 4px;
-  --dot-ink:rgb(var(--live-rgb) / var(--dither-strength))
+  --dot-ink:rgb(var(--live-rgb) / var(--dither-strength));
+  /* The ground of an instrument: a faint measuring grid of points. */
+  --instrument:radial-gradient(circle,rgb(var(--text-rgb) / calc(.05 + .07 * var(--dither-strength))) .7px,transparent 1px) 50% 0 / 10px 10px;
+  --r-card:10px; --r-sheet:12px;
 }
-.dither nav .plate::after {
-  content:"";position:absolute;inset:1px;pointer-events:none;border-radius:inherit;
-  background:var(--screen-dots);mask:linear-gradient(100deg,transparent 49%,#000);
-  opacity:calc(.68 * var(--dither-strength))
+.window.dither[data-corners=Subtle] {--r-card:6px;--r-sheet:7px}
+.window.dither[data-corners=Capsule] {--r-card:15px;--r-sheet:17px}
+.window.dither.light {
+  --n-canvas:#fbfbfb; --n-rail:#fbfbfb; --n-panel:#fff; --n-raised:#fff; --n-pressed:#f0f0f2;
+  --bg-well:#f3f3f5; --bg-menu:#fff; --segment:#fff;
+  --text:#121215; --text-2:#54545d; --text-3:#63636d; --text-4:#6e6e78; --text-rgb:18 18 21;
+  --border-subtle:rgb(0 0 0 / .065); --border:rgb(0 0 0 / .1); --border-control:rgb(0 0 0 / .145); --border-strong:rgb(0 0 0 / .28);
+  --rail-row-hover:rgb(0 0 0 / .032); --rail-row-selected:rgb(0 0 0 / .06); --rail-row-active:rgb(0 0 0 / .08);
+  --menu-light:0 20px 44px -16px rgb(0 0 0 / .3),0 3px 10px rgb(0 0 0 / .07);
 }
+.window.dither.contrast {
+  --text-2:#dadadf; --text-3:#c4c4cb; --text-4:#b0b0b8; --border-subtle:rgb(255 255 255 / .18); --border:rgb(255 255 255 / .28);
+  --border-control:rgb(255 255 255 / .44); --border-strong:rgb(255 255 255 / .62)
+}
+.window.dither.light.contrast {--text-2:#2d2d34;--text-3:#3a3a42;--text-4:#47474f;--border-subtle:#0003;--border:#0005;--border-control:#0008;--border-strong:#000b}
+
+/* Frame. One line runs the height of the window and one runs across it. */
+.window.dither header {border-bottom:1px solid transparent}
+.window.dither.reading:not(.chaptered) header,.window.dither.chaptered .chapters::after {border-color:var(--border)}
+.window.dither header h1 {font-size:15px;font-weight:570;letter-spacing:-.014em}
+.window.dither .context {display:inline-flex;align-items:center;gap:8px;margin-right:8px;color:var(--text-3);font-size:14px;font-weight:450}
+.window.dither .brand {font-weight:590;font-size:14.5px}
+.window.dither .brand .well {background:none;box-shadow:none}
+.window.dither .filter {background:none;border-color:var(--border-control)}
+.window.dither .filter:focus-within {border-color:var(--border-strong);box-shadow:none;background:var(--bg-well)}
+.window.dither nav button {font-weight:450;letter-spacing:-.004em}
+.window.dither nav button.current {font-weight:520}
+.window.dither nav h3 {font-weight:480}
+.window.dither nav .plate {overflow:hidden;box-shadow:inset 0 0 0 1px var(--border)}
+.window.dither nav .plate::after {content:"";position:absolute;inset:1px;pointer-events:none;border-radius:inherit;
+  background:var(--screen-dots);mask:linear-gradient(100deg,transparent 52%,#000);opacity:calc(.62 * var(--dither-strength))}
+.window.dither.collapsed nav .plate::after {display:none}
+
+/* The foot of the sidebar is a print of the theme's own place. */
+.window.dither:not(.contrast) .wearing {margin:0;padding:52px 14px 12px;border:0;border-radius:0;align-items:flex-end}
+.window.dither:not(.contrast) .wearing:hover {background:none}
+.window.dither:not(.contrast) .wearing .scene {position:absolute;z-index:-1;inset:0;width:auto;height:auto;border-radius:0;box-shadow:none;
+  mask:linear-gradient(0deg,rgb(0 0 0 / .5),#000 26%,rgb(0 0 0 / .7) 55%,transparent);transition:opacity var(--dur-panel)}
+.window.dither:not(.contrast) .wearing::before {content:"";position:absolute;z-index:-1;inset:0;background:linear-gradient(0deg,var(--rail-surface) 6%,transparent 66%);z-index:0}
+.window.dither:not(.contrast) .wearing .what {position:relative;z-index:1;width:100%;display:flex;align-items:baseline;gap:8px}
+.window.dither:not(.contrast) .wearing small {margin-left:auto;color:var(--text-2)}
+.window.dither.inset .wearing {border-radius:0 0 var(--r-sheet) var(--r-sheet)}
+.window.dither.collapsed:not(.contrast) .wearing {padding:30px 0}
+
+/* Chapters are plain tabs. The one in use is a key with a printed foot. */
+.window.dither .chapters {padding-bottom:12px;--key-height:28px}
+.window.dither .chapters .seg {border:0;gap:4px;padding:0;background:none}
+.window.dither .chapters .thumb {top:0}
+.window.dither .chapters .seg button[role=radio] {flex:0 0 auto;padding-inline:11px;box-shadow:inset 0 0 0 1px var(--border)}
+.window.dither .chapters .seg button.on {box-shadow:none}
+.window.dither .chapters .thumb i {margin-left:2px;margin-right:-2px}
+.window.dither.chaptered .chapters::after {content:"";position:absolute;left:-60px;right:-60px;bottom:0;border-bottom:1px solid var(--border);opacity:0;transition:opacity var(--dur-std)}
+.window.dither.chaptered.reading .chapters::after {opacity:1}
+
+.window.dither h2 {font-size:14px;font-weight:560;letter-spacing:-.01em}
+.window.dither .row {font-size:13.5px;font-weight:470;letter-spacing:-.004em}
+.window.dither .card {background:var(--panel)}
+.window.dither .card .caption {font-weight:530}
+.window.dither :is(.card,.corners button)[aria-pressed=true],.window.dither .corners button[aria-checked=true] {box-shadow:0 0 0 1px var(--live-2);border-color:transparent}
+.window.dither .card .model:not(.swatch) {background:var(--instrument)}
+.window.dither .add {background:none}
+.window.dither .add:hover:not(:disabled) {background-color:var(--rail-row-hover)}
+.window.dither select {background:none}
+.window.dither select:is(:hover,:open) {background-color:var(--rail-row-hover)}
+.window.dither select::picker(select) {background:var(--bg-menu)}
+.window.dither select:focus-visible {outline-offset:0}
+.window.dither kbd {box-shadow:none;background:none}
+.window.dither :is(.filter,.finds,.tools) kbd {border-color:var(--border-control)}
+.window.dither .seg {border-color:var(--border)}
+/* The primary button is the one solid thing on the page. */
+.window.dither button.primary:not(:disabled) {background:var(--text);color:var(--bg-canvas);box-shadow:none}
+.window.dither button.primary:hover:not(:disabled) {background:color-mix(in srgb,var(--text) 86%,var(--bg-canvas));color:var(--bg-canvas)}
+.window.dither button.primary:active:not(:disabled) {background:color-mix(in srgb,var(--text) 74%,var(--bg-canvas));box-shadow:none}
+.window.dither .chips [aria-pressed=true],.window.dither .chips [aria-checked=true] {border-color:var(--live-border);background:rgb(var(--live-rgb) / .1)}
+
+/* Charts and empty places. */
 .window.dither .activity .overview,.window.dither .empty {position:relative;isolation:isolate}
 .window.dither :is(.activity .overview,.empty)::before {
   content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;border-radius:inherit;
@@ -39,20 +104,4 @@
   mask:radial-gradient(circle,#000 1.45px,rgba(0,0,0,calc(1 - var(--dither-strength))) 1.8px) bottom / 4px 4px;
 }
 .window.dither .activity .today .plot span {background:var(--live-2)}
-.window.dither:not(.contrast) .style-picker::after {
-  content:"";display:block;height:16px;margin-top:-16px;position:relative;pointer-events:none;
-  background:linear-gradient(110deg,var(--live-2),var(--live) 66%,var(--live-pale));
-  opacity:calc(.68 * var(--dither-strength));border-radius:0 0 var(--r-card) var(--r-card);
-  mask:radial-gradient(circle,#000 1.22px,transparent 1.46px) bottom / 4px 4px,
-       radial-gradient(ellipse 47% 125% at 11% 118%,#000 20%,transparent 86%),
-       radial-gradient(ellipse 30% 122% at 68% 131%,#000 6%,transparent 76%),
-       radial-gradient(ellipse 35% 166% at 101% 133%,#000 12%,transparent 84%);
-  mask-composite:intersect,add,add;
-}
-.window.dither:not(.still,.balanced) .style-picker::after {animation:develop calc(2 * var(--tempo)) var(--ease-out)}
-@keyframes develop {from {clip-path:inset(0 100% 0 0)}to {clip-path:inset(0)}}
-.window.dither .stage .sky::after {
-  content:"";position:absolute;inset:0;background:var(--screen-dots);pointer-events:none;
-  mask:linear-gradient(115deg,black,transparent 23%,transparent 84%,black);opacity:calc(.6 * var(--dither-strength))
-}
 .window.dither.contrast .activity .plot span {mask:none;background:var(--selection)}

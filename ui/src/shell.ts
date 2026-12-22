@@ -498,6 +498,20 @@ export const seen = (m: Material, look: Look, backdrop: number) => {
   return over(m.top, toned(backdrop, tone(m, alpha)), alpha)
 }
 
+/** Put text on the clipboard. The page has no web address, so the browser's clipboard interface
+ *  is closed to it and the older command does the work. */
+export function copyText(text: string) {
+  const area = document.createElement('textarea'), back = document.activeElement
+  area.value = text
+  area.style.cssText = 'position:fixed;opacity:0;pointer-events:none'
+  document.body.append(area)
+  area.select()
+  const done = document.execCommand('copy')
+  area.remove()
+  if (back instanceof HTMLElement) back.focus({ preventScroll: true })
+  return done
+}
+
 /** A device as people call it: `Speakers (Realtek USB Audio)` is `Speakers`. */
 export const brief = (name: string) => name.replace(/\s*\([^)]*\)\s*$/, '') || name
 /** The adapter a device belongs to: the part `brief` leaves out. */

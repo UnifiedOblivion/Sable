@@ -4,21 +4,24 @@
    *  brings one surface forward, the chips play its states, and the background chips put it over
    *  a dark, a bright and a busy desktop to check the material holds up. */
   import Segmented from './Segmented.svelte'
-  import Coast from './Coast.svelte'
+  import Vista from './Vista.svelte'
   import Icon from './Icon.svelte'
   import Sheet from './Sheet.svelte'
   import SignalLight from './SignalLight.svelte'
   import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
+  import SidePreview, { VIEWS } from './SidePreview.svelte'
   import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, sideScale, whisperAvailable, hubName, type Snapshot } from './shell'
 
-  let { overview=false, tone=0, trying=false, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, onscene, onvoice }: {
+  let { overview=false, tone=0, trying=false, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, light = false, onscene, onvoice }: {
     overview?:boolean; tone?:number; trying?:boolean; connectorPage?: boolean
     agentPage?: boolean; snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string; shortDate: string
     scene?: string; surface?: string; scrolled?: boolean; compact?: boolean; calm?: boolean; onscene?: (scene: string) => void
     /** Set beside the settings in a wide window: a taller screen that never shrinks. */
     side?: boolean
+    /** Settings is on a pale page, so a print is ink on paper. */
+    light?: boolean
     onvoice?: (patch: Partial<Snapshot['preferences']>) => void
   } = $props()
   // The screen is small once the page has scrolled, and from the start on a page that only
@@ -34,8 +37,11 @@
   let width = $state(800)
   let seenSearch = $state(false)
   $effect(() => { if (scale.search > 0) seenSearch = true })
-  const grounds = $derived([...(wallpaper ? [['Yours', 'Yours']] : []), ['Dark', 'Dark'], ['Bright', 'Bright'], ['Busy', 'Busy']] as [string, string][])
-  const back = $derived(trying ? 'Dark' : grounds.some(([g]) => g === ground) ? ground : grounds[0][0])
+  const grounds = $derived([['Theme', 'The theme’s'], ...(wallpaper ? [['Yours', 'Your']] : []), ['Bright', 'Bright'], ['Busy', 'Busy']] as [string, string][])
+  const back = $derived(trying ? 'Theme' : grounds.some(([g]) => g === ground) ? ground : 'Theme')
+  // The desktop is drawn the way the interface style draws.
+  const drawn = $derived({ as: prefs.interface_style, pattern: prefs.dither_pattern, strength: prefs.increase_contrast ? 0 : prefs.dither_strength, paper: light })
+  const BRIGHT = 3
   const skin = $derived({
     dock: sheet(snapshot.materials, lookOf(prefs, 'dock'), prefs.accent, prefs.increase_contrast),
     notch: sheet(snapshot.materials, lookOf(prefs, 'notch'), prefs.accent, prefs.increase_contrast),
@@ -55,7 +61,7 @@
   // Reserve the space before hover. Moving the Dock under the pointer
   // when a detail opens would immediately dismiss it.
   const instruments = $derived(surface==='dock' && (prefs.show_weather || prefs.show_clock))
-  const height = $derived(closed ? 0 : side ? Math.round(Math.min(340, Math.max(250, width * .6))) : small ? voiceDetail ? 154 : instruments ? 158 : 116 : gallery?180:216)
+  const height = $derived(closed ? 0 : side ? Math.round(Math.min(340, Math.max(250, width * .6))) : small ? voiceDetail ? 154 : instruments || surface==='side' ? 158 : 116 : gallery?180:216)
   const edgeScale = $derived((small ? .72 : .9) * sideScale[prefs.side_notch_scale])
   const agentMarks=$derived(prefs.monitor_agents && prefs.side_notch_agents)
   let edgeTime=$state(Date.now())
@@ -71,12 +77,14 @@
     const fit = (k: number, w: number) => Math.min(k, (width - 24) / w)
     if (connectorPage) return { dock: 0, notch: fit(small ? .48 : .89, NW), search: 0 }
     if (agentPage) return { dock: fit(small ? .42 : .68, DW), notch: fit(small ? .34 : .68, NW), search: 0 }
+    if (surface === 'side') return { dock: 0, notch: 0, search: 0 }
     if (surface === 'dock') return { dock: fit(small ? .72 : 1, DW), notch: 0, search: 0 }
     if (surface === 'notch') return { dock: 0, notch: fit(voiceDetail && small ? Math.min(.74, .68 * notchScale[prefs.notch_scale]) : Math.min(small ? .49 : .91,(small ? .45 : .84) * notchScale[prefs.notch_scale]), NW), search: 0 }
     if (surface === 'search') return { dock: 0, notch: 0, search: fit(small ? .44 : .84, SW) }
     return { dock: fit(small ? .5 : .64, DW), notch: fit((small ? .42 : .59) * notchScale[prefs.notch_scale], NW), search: !small && scene === 'Searching' ? fit(.45, SW) : 0 }
   })
   const states = $derived(
+    surface === 'side' ? ['Rest',...VIEWS.map(([view]) => view)] :
     surface === 'search' ? ['Rest','Hover','Searching','Files','Actions'] :
     surface === 'dock' ? ['Rest','Hover','Launch',...(!overview && prefs.show_clock?['Clock']:[]),...(!overview && prefs.show_weather?['Weather']:[])] :
     surface === 'notch' ? onvoice ? ['Rest','Listening','Thinking','Speaking','Searching'] :
@@ -97,13 +105,15 @@
   class:instruments class:expanded={prefs.preview_layout==='Expanded'} style={pills} role="region" aria-label="Live desktop preview">
   <div class="body">
   <div class="screen {back}" bind:clientWidth={width} style:height="{height}px" style:background-image={back === 'Yours' ? `url(${wallpaper})` : undefined} inert={closed}>
-    {#if back==='Dark'||back==='Bright'}
-      {#key back==='Bright'?3:tone}
-        <div class="sky"><Coast tone={back==='Bright'?3:tone}/></div>
+    {#if back==='Theme'||back==='Bright'}
+      {@const place = back==='Bright' ? BRIGHT : tone}
+      {#key place}
+        <div class="sky"><Vista tone={place} {...drawn} calm={calm || prefs.balanced_motion} follow/></div>
       {/key}
     {:else if back === 'Busy'}
       <div class="clutter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     {/if}
+    {#if surface==='side'}<SidePreview {prefs} look={skin.popups} {scene} {width} {height} {calm}/>{/if}
     <div class="slot top" class:away={!scale.notch} style:--k={scale.notch || .62} style:--w="{NW}px">
       <NotchPreview {mood} {prefs} {icons} {time} {shortDate} weather={snapshot.weather} entries={snapshot.notebook} player={snapshot.player} visible={!closed && scale.notch > 0} style={prefs.notch_style} visual={prefs.voice_visual} animate={prefs.animate_avatar && !calm && !closed && scale.notch > 0} peek={prefs.notch_peek}
         onchange={onvoice} fallback={prefs.local_stt_engine === 'Whisper' && !whisperAvailable(snapshot.voice, prefs.local_whisper_model)}
@@ -154,14 +164,14 @@
     {#if !gallery}
     <span data-moods>
       <Segmented label="State on stage" value={scene==='Hub'?'Expanded':scene} onchange={play}
-        options={states.map(value => ({ value, label: value==='Searching' && surface==='notch'?'Web':value }))}/>
+        options={states.map(value => ({ value, label: value==='Searching' && surface==='notch'?'Web':value==='Rest' && surface==='side'?'Tab':value }))}/>
     </span>
     {/if}
     {/if}
     <div class="grounds" role="radiogroup" aria-label="Desktop behind the surfaces">
       {#each grounds as [id, name]}
         <button role="radio" aria-checked={back === id} title="{name} desktop" aria-label="{name} desktop" class={id}
-          style:background-image={id === 'Yours' ? `url(${wallpaper})` : undefined} onclick={() => ground = id}>{#if id==='Dark'||id==='Bright'}<Coast tone={id==='Bright'?3:tone}/>{/if}</button>
+          style:background-image={id === 'Yours' ? `url(${wallpaper})` : undefined} onclick={() => ground = id}>{#if id==='Theme'||id==='Bright'}<Vista tone={id==='Bright'?BRIGHT:tone} calm/>{/if}</button>
       {/each}
     </div>
     <button class="fold" aria-expanded={!closed} aria-label={closed ? 'Show the desktop preview' : 'Hide the desktop preview'} title={closed ? 'Show preview' : 'Hide preview'} onclick={() => closed = !closed}>
@@ -199,7 +209,7 @@
   .screen::after {content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .12);pointer-events:none}
   .sky {position:absolute;inset:0;animation:light-change var(--tempo) var(--ease-out)}
   @keyframes light-change {from {opacity:.48;transform:scale(1.016)}}
-  .Dark {background-image:radial-gradient(90% 120% at 78% 108%,#3a2d78 0,transparent 58%),radial-gradient(70% 110% at 12% -12%,#1d3b5c 0,transparent 62%),linear-gradient(160deg,#10111c,#07070c)}
+  .Theme {background-color:#050507}
   .Bright {background-image:radial-gradient(80% 120% at 20% 110%,#ffd9b8 0,transparent 60%),radial-gradient(70% 110% at 88% -10%,#bfe0ff 0,transparent 64%),linear-gradient(160deg,#f6f3ee,#e9eef6)}
   .Busy {background-image:linear-gradient(135deg,#19324d,#4a2a59 46%,#7a3b33)}
   .clutter i {position:absolute;border-radius:6px;box-shadow:0 8px 18px -6px rgb(0 0 0 / .6)}

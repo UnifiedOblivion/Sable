@@ -1,63 +1,49 @@
-/* Interface style is independent of the selected accent and the material presets. */
-.window .style-picker>.row, #focus-options {background:var(--panel);border:1px solid var(--border);border-radius:var(--r-card);margin-top:9px;overflow:hidden}
-.window .style-picker>.row {padding-block:9px}
-.window .style-picker .add[aria-expanded=true] {background-color:var(--bg-pressed)}
-#focus-options {border-top:1px solid var(--border)}
-#s-focus_tone button::before {content:"";width:11px;height:11px;flex:none;border-radius:50%;background:#a3a3a3;
-  box-shadow:inset 0 0 0 1px rgb(0 0 0 / .12),0 0 0 .5px var(--border-strong)}
-#s-focus_tone button:nth-of-type(2)::before {background:#8493ad}
-#s-focus_tone button:nth-of-type(3)::before {background:#b59e82}
-.window .themes {grid-template-columns:repeat(6,minmax(0,1fr));gap:7px}
-.window .themes button {font-size:11.75px}
-@media(max-width:985px) {
-  .window .themes {grid-template-columns:repeat(3,minmax(0,1fr))}
-  .window .style-picker .row {flex-wrap:wrap}
-}
-
-/* Focus keeps neutral surfaces near black. Each tone has independent light
-   and dark steps so the sidebar can recede and menus remain distinct. */
+/* Focus: a page of lists. No boxes, no texture, no light. Lines separate, type leads, and the
+   accent marks only what is on or chosen. Each tone has its own light and dark steps so the
+   sidebar can recede and menus stay distinct. */
 .window.focus {
-  --pane:var(--panel); --control-face:linear-gradient(transparent,transparent);
+  --pane:transparent; --row-ground:var(--bg-canvas); --control-face:linear-gradient(transparent,transparent);
   --switch-light:var(--control-face); --knob:#fff; --knob-edge:0 1px 3px #0003,0 0 0 .5px #0002;
-  --n-canvas:#101010; --n-rail:#0a0a0a; --n-panel:#181818; --n-raised:#242424; --n-pressed:#303030;
-  --bg-well:#101010; --segment:#343434; --track:rgb(0 0 0 / .28);
+  --n-canvas:#121212; --n-rail:#0c0c0c; --n-panel:#181818; --n-raised:#222; --n-pressed:#2e2e2e;
+  --bg-well:#0d0d0d; --segment:#343434; --track:rgb(255 255 255 / .05); --control-light:none;
   --bg-dialog:var(--panel); --bg-surface:var(--panel); --bg-menu:var(--bg-raised); --bg-overlay:var(--bg-canvas);
   --text:#f3f3f3; --text-2:#b5b5b5; --text-3:#a0a0a0; --text-4:#969696;
   --line-rgb:255 255 255; --edge:.085;
   --sheen:linear-gradient(transparent,transparent);
-  --well-shadow:none; --bevel-top:inset 0 .5px 0 rgb(255 255 255 / .035); --recess:none;
+  --well-shadow:none; --bevel-top:inset 0 0 0 0 transparent; --recess:none;
+  --menu-light:0 16px 40px -18px #000,0 2px 6px #0004;
   font-size:13px; letter-spacing:-.004em;
 }
 .window.focus[data-tone=Slate] {
-  --n-canvas:#0e0f12; --n-rail:#090a0c; --n-panel:#17181c; --n-raised:#23252b; --n-pressed:#2e3038;
-  --bg-well:#101115; --segment:#32343c; --text:#f3f4f7; --text-2:#b3b6c0; --text-3:#9c9faa;
+  --n-canvas:#101115; --n-rail:#0a0b0e; --n-panel:#17181c; --n-raised:#212329; --n-pressed:#2d2f37;
+  --bg-well:#0b0c0f; --segment:#32343c; --text:#f3f4f7; --text-2:#b3b6c0; --text-3:#9c9faa;
 }
 .window.focus[data-tone=Sand] {
-  --n-canvas:#12110f; --n-rail:#0c0b09; --n-panel:#1b1916; --n-raised:#292621; --n-pressed:#35312b;
-  --bg-well:#14120f; --segment:#3a352f; --text:#f8f6f2; --text-2:#bfb8b0; --text-3:#ada499;
+  --n-canvas:#141210; --n-rail:#0d0c0a; --n-panel:#1b1916; --n-raised:#27241f; --n-pressed:#34302a;
+  --bg-well:#0f0d0b; --segment:#3a352f; --text:#f8f6f2; --text-2:#bfb8b0; --text-3:#ada499;
 }
 .window.focus.light {
-  --n-canvas:#fafafa; --n-rail:#f0f0f0; --n-panel:#fff; --n-raised:#f6f6f6; --n-pressed:#eaeaea;
+  --n-canvas:#fff; --n-rail:#f6f6f6; --n-panel:#fff; --n-raised:#fff; --n-pressed:#efefef;
   --bg-well:#f6f6f6; --text:#1c1c1c; --text-2:#545454; --text-3:#646464; --text-4:#696969;
-  --segment:white; --track:rgb(0 0 0 / .055); --line-rgb:0 0 0;
+  --segment:white; --track:rgb(0 0 0 / .05); --line-rgb:0 0 0;
   /* On a light page a menu is the brightest sheet, lifted by a soft shadow. */
   --bg-menu:var(--panel);
-  --shadow-menu:0 0 0 .5px rgb(0 0 0 / .08),0 14px 36px -14px rgb(0 0 0 / .24),0 2px 6px rgb(0 0 0 / .07);
+  --menu-light:0 0 0 .5px rgb(0 0 0 / .08),0 14px 36px -14px rgb(0 0 0 / .24),0 2px 6px rgb(0 0 0 / .07);
 }
 .window.focus.light[data-tone=Slate] {
-  --n-canvas:#f8f9fc; --n-rail:#eff0f5; --n-panel:#fff; --n-raised:#f4f5f9; --n-pressed:#e7e9ef;
-  --bg-well:#f5f6fa; --text:#181a23; --text-2:#505364; --text-3:#616577;
+  --n-canvas:#fdfdff; --n-rail:#f2f3f8; --n-panel:#fff; --n-raised:#fff; --n-pressed:#eceef4;
+  --bg-well:#f3f4f9; --text:#181a23; --text-2:#505364; --text-3:#616577;
 }
 .window.focus.light[data-tone=Sand] {
-  --n-canvas:#faf9f6; --n-rail:#f1efe9; --n-panel:#fffefa; --n-raised:#f6f4ee; --n-pressed:#eeeae2;
-  --bg-well:#f8f6f1; --text:#241f1a; --text-2:#575148; --text-3:#696157;
+  --n-canvas:#fdfcf8; --n-rail:#f5f2ea; --n-panel:#fffefa; --n-raised:#fffefa; --n-pressed:#f0ece3;
+  --bg-well:#f6f3ec; --text:#241f1a; --text-2:#575148; --text-3:#696157;
 }
-.window.focus[data-edges=Soft] {--edge:.05}
-/* White cards on a near-white page have less value to separate them. */
-.window.focus.light[data-edges=Soft] {--edge:.065}
+.window.focus[data-edges=Soft] {--edge:.055}
+/* White on a near-white page has less value to separate it. */
+.window.focus.light[data-edges=Soft] {--edge:.07}
 .window.focus[data-edges=Crisp] {--edge:.16}
 .window.focus:not(.contrast) {
-  --border-subtle:rgb(var(--line-rgb) / calc(var(--edge) * .68));
+  --border-subtle:rgb(var(--line-rgb) / calc(var(--edge) * .8));
   --border:rgb(var(--line-rgb) / var(--edge)); --border-lit:var(--border);
   --border-control:rgb(var(--line-rgb) / calc(var(--edge) + .045));
   --border-strong:rgb(var(--line-rgb) / calc(var(--edge) + .14));
@@ -65,61 +51,66 @@
 .window.focus.contrast {--text-2:#dedede;--text-3:#c7c7c7;--text-4:#b3b3b3;--segment:#494949}
 .window.focus.light.contrast {--text-2:#2c2c2c;--text-3:#404040;--text-4:#494949;--segment:white}
 
-/* Keep the navigation strip visually behind the working area. */
-.window.focus .brand {font-size:14px;gap:8px}
+/* Frame. */
+.window.focus .sidebar {border-right-color:transparent}
+.window.focus:is([data-edges=Crisp],.contrast) .sidebar,.window.focus.inset .sidebar {border-color:var(--border)}
+.window.focus .brand {font-size:14px;gap:8px;font-weight:590}
 .window.focus .brand .well {background:none;box-shadow:none}
 .window.focus header h1 {font-size:14px;letter-spacing:-.012em;font-weight:570}
 .window.focus .context {display:inline-flex;align-items:center;gap:9px;color:var(--text-3);font-size:13px;
   font-weight:450;vertical-align:middle;margin:-2px 10px 0 0}
-.window.focus .history {gap:1px;border:0;background:none;padding:0}
-.window.focus .history button {width:26px;color:var(--text-2)}
-.window.focus .filter {background:var(--panel);border-color:var(--border-control)}
-.window.focus nav {background:var(--rail-surface)}
-.window.focus nav button {font-weight:440;gap:8px;color:var(--text-2)}
+.window.focus .filter {background:none;border-color:var(--border-control)}
+.window.focus .filter:focus-within {box-shadow:none;border-color:var(--border-strong)}
+.window.focus nav button {font-weight:440;gap:9px;color:var(--text-2)}
 /* Hover and focus brighten a row. Only the open page takes the heavier
    weight, so labels hold their width under the pointer. */
 .window.focus nav button:is(.current,:hover,:focus-visible) {color:var(--text)}
 .window.focus nav button.current {font-weight:510}
-.window.focus nav .plate {background:var(--rail-row-selected);box-shadow:none}
 .window.focus.contrast nav .plate {box-shadow:inset 0 0 0 1px var(--border-control)}
-.window.focus nav h3 {color:var(--text-3);font-size:11.5px;letter-spacing:0;font-weight:480}
+.window.focus nav h3 {letter-spacing:0;font-weight:480}
 .window.focus nav .setting-symbol {width:20px;height:20px}
 .window.focus.mono nav .setting-symbol .outline {color:inherit}
 .window.focus.mono nav button.current .outline {color:var(--live-2)}
 .window.focus.mono #finds li[aria-selected=true] .outline {color:inherit}
-.window.focus #finds {background:var(--bg-menu)}
-/* A menu row is chosen the way a sidebar row is: a neutral plate. The accent
-   stays on the matched letters. */
-.window.focus #finds li[aria-selected=true] {background:var(--rail-row-active);color:var(--text)}
-.window.focus #finds li[aria-selected=true] small {color:var(--text-2)}
-.window.focus #finds li[aria-selected=true] mark {color:var(--live-2)}
-.window.focus.contrast #finds li[aria-selected=true] {box-shadow:inset 0 0 0 1px var(--border-strong)}
-.window.focus.light #finds {box-shadow:var(--shadow-menu)}
-@supports(appearance:base-select) {
-  .window.focus main option:is(:hover,:focus-visible) {background:var(--rail-row-active);color:var(--text)}
-  .window.focus.contrast main option:is(:hover,:focus-visible) {box-shadow:inset 0 0 0 1px var(--border-strong)}
-  .window.focus.light main select::picker(select) {box-shadow:var(--shadow-menu)}
-}
-.window.focus h2 {font-size:13.5px;font-weight:560;letter-spacing:-.008em}
+.window.focus .wearing {border-color:transparent}
+.window.focus .wearing .scene {box-shadow:none;border-radius:var(--c-sm)}
+.window.focus.contrast #finds li[aria-selected=true],.window.focus.contrast select option:is(:hover,:focus-visible) {box-shadow:inset 0 0 0 1px var(--border-strong)}
+
+/* Chapters are words in a row, with a line under the one in use. */
+.window.focus .chapters {padding-bottom:9px;--key-height:27px}
+.window.focus .chapters .seg {border:0;border-radius:0;background:none;gap:14px;padding:0}
+.window.focus .chapters .seg button[role=radio] {flex:0 0 auto;padding-inline:0;margin-inline:2px}
+.window.focus .chapters .seg button:hover {background:none}
+.window.focus .chapters svg {display:none}
+.window.focus .chapters .thumb {top:auto;bottom:0;height:1.5px}
+.window.focus .chapters .thumb i {margin-left:2px;margin-right:-2px;border-radius:0;background:var(--selection);box-shadow:none}
+.window.focus .chapters .trip {animation:none}
+
+/* A list runs a little wider than its heading, so its text lines up with it and a hovered row
+   has room at both ends. */
+.window.focus h2 {font-size:14px;font-weight:580;letter-spacing:-.01em;margin-inline:0;margin-top:34px}
+.window.focus article>h2:first-child {margin-top:14px}
 .window.focus .row {font-size:13px;font-weight:460}
 .window.focus .row small {font-weight:410}
-.window.focus .seg:not(.cumulative) .thumb {box-shadow:inset 0 0 0 1px var(--border),0 1px 2px #0002}
-.window.focus .chapters .seg {width:fit-content;border:0;background:none;gap:4px}
-.window.focus .chapters .seg button[role=radio] {padding-inline:9px;flex:0 0 auto}
-.window.focus .chapters .seg .thumb {background:var(--bg-raised)}
-.window.focus main .add,.window.focus kbd,.window.focus main select {box-shadow:none;border-color:var(--border-control)}
-.window.focus main .add:hover:not(:disabled) {border-color:var(--border-strong)}
-.window.focus button.primary:not(:disabled) {box-shadow:inset 0 0 0 1px #ffffff20}
+.window.focus article :is(section,.tray) {border:0;border-radius:var(--r-card);background:none}
+.window.focus article :is(section,.tray):not(section *,.tuning *) {position:relative;margin-inline:calc(-1 * var(--row-x));overflow:visible}
+.window.focus article :is(h2,section)+section:not(section *,.tuning *)::before {content:"";position:absolute;inset:0 var(--row-x) auto;border-top:1px solid var(--border)}
+.window.focus .row:is(:hover,:focus-within) {border-radius:var(--c-md)}
+.window.focus article>.tuning {margin-inline:calc(-1 * var(--row-x));border:0;border-radius:var(--r-card);background:none}
+.window.focus .card {background:none}
+.window.focus .card:hover:not(:disabled) {background-color:var(--rail-row-hover)}
 .window.focus .card .caption {font-weight:540}
+.window.focus .signals .samples>div {box-shadow:inset 0 0 0 1px var(--border);background:var(--bg-well);color:var(--text)}
+.window.focus.light .signals .samples>div {background:#0e0e10;color:#f1f2f7}
+.window.focus :is(.add,kbd,select) {box-shadow:none;background:none;border-color:var(--border-control)}
+.window.focus .add:hover:not(:disabled),.window.focus select:is(:hover,:open) {background-color:var(--rail-row-hover);border-color:var(--border-strong)}
+.window.focus select::picker(select) {background:var(--bg-menu)}
+.window.focus button.primary:not(:disabled) {background:var(--action);border-color:transparent}
+.window.focus button.primary:not(:disabled) {box-shadow:inset 0 0 0 1px #ffffff20}
 /* A chosen card or tile draws its line where its border already is, so it
    keeps the size and corner of its neighbours. */
 .window.focus .card[aria-pressed=true],.window.focus .corners button[aria-checked=true] {border-color:var(--selection);box-shadow:none}
-.window.focus .themes [aria-pressed=true] .vista {outline:1.5px solid var(--selection)}
-.window.focus .themes .vista svg:last-child {box-shadow:0 0 0 1px rgb(255 255 255 / .82)}
 .window.focus.contrast :is(.card[aria-pressed=true],.corners button[aria-checked=true]) {box-shadow:0 0 0 1px var(--selection)}
-.window.focus.contrast .themes [aria-pressed=true] .vista {outline-width:2px}
-.window.focus .card .model.swatch {border-radius:var(--c-sm)}
-.window.focus .style-picker button.add {border-radius:var(--c-md)}
 
 /* Match Canvas::selection in the Search and Notch previews. The ink
    follows the material even when the Settings window is the other tone. */
@@ -137,7 +128,6 @@
   border-color:transparent;background:none;border-radius:0;border-bottom-color:rgb(var(--ink-rgb) / .09)
 }
 @media(max-width:1000px) {
-  .window.focus header .context {display:none}
-  .window.focus .chapters .seg {gap:1px}
-  .window.focus .chapters .seg button[role=radio] {padding-inline:6px}
+  .window:is(.focus,.dither) header .context {display:none}
+  .window.focus .chapters .seg {gap:10px}
 }

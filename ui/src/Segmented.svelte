@@ -1,43 +1,43 @@
 <script lang="ts" generics="T extends string">
+  import Icon from './Icon.svelte'
   let {
     value = $bindable(),
     options,
     label,
     onchange,
-    cumulative = false,
+    icons = false,
   }: {
     value: T;
-    /** `hint` is a plain tooltip (e.g. why an option is off); `desc` gives the option a rich
-     *  tooltip headed by its label. */
-    options: { value: T; label: string; hint?: string; desc?: string; disabled?: boolean }[];
+    /** `hint` is a plain tooltip, such as why an option is off. `desc` says what the option does. */
+    options: { value: T; label: string; hint?: string; desc?: string; icon?: string; disabled?: boolean }[];
     label: string;
     onchange?: (v: T) => void;
-    /** Each option includes the ones before it (after the first, which means "none"): the thumb
-     *  spans every included step and each carries a check, so "both on" reads at a glance. */
-    cumulative?: boolean;
+    /** Draw each option's glyph before its name. */
+    icons?: boolean;
   } = $props();
 
   let el = $state<HTMLDivElement>();
   let x = $state(0);
   let w = $state(0);
   let ready = $state(false);
+  // Counts the thumb's journeys, so each one plays its stretch once.
+  let trips = $state(0);
 
   const index = $derived(options.findIndex((o) => o.value === value));
   const tabStop = $derived(index>=0 && !options[index].disabled ? index : options.findIndex(o=>!o.disabled));
-  /** Options lit by the current value. */
-  const lit = (i: number) => (cumulative && index > 0 ? i >= 1 && i <= index : i === index);
 
-  // One thumb slides to the chosen option (or, cumulative, stretches over every included one),
-  // measured from the buttons themselves so labels of any length line up. The first placement
-  // is instant; only changes animate.
+  // One thumb slides to the chosen option, measured from the buttons themselves so labels of any
+  // length line up. The first placement is instant; only changes animate.
   function measure(i: number) {
-    const bs = el?.querySelectorAll<HTMLButtonElement>("button");
-    const end = bs?.[i];
-    if (!bs || !end) return;
-    const start = cumulative && i > 0 ? bs[1] : end;
-    x = start.offsetLeft;
-    w = end.offsetLeft + end.offsetWidth - start.offsetLeft;
+    const end = el?.querySelectorAll<HTMLButtonElement>("button")[i];
+    if (!end) return;
+    if (ready && end.offsetLeft !== x) trips++;
+    x = end.offsetLeft;
+    w = end.offsetWidth;
     if (!ready && w > 0) requestAnimationFrame(() => (ready = true));
+    // A row of tabs too narrow for all of them keeps the chosen one in view.
+    if (el && el.scrollWidth > el.clientWidth + 1 && (x < el.scrollLeft || x + w > el.scrollLeft + el.clientWidth))
+      el.scrollTo({ left: x - (el.clientWidth - w) / 2, behavior: el.closest('.still') || !ready ? 'instant' : 'smooth' });
   }
   $effect(() => measure(index));
   // A control that mounts hidden (inside a closed dialog or a collapsed section) measures zero;
@@ -68,8 +68,10 @@
 </script>
 
 <!-- "short" (two options) lets a narrow settings row keep the control beside its label. -->
-<div class="seg" class:cumulative class:short={options.length <= 2} role="radiogroup" aria-label={label} tabindex="-1" onkeydown={key} bind:this={el}>
-  <span class="thumb" class:ready class:shown={w > 0 && index >= 0} class:neutral={cumulative && index === 0} style:transform="translateX({x - 2}px)" style:width="{w}px" aria-hidden="true"></span>
+<div class="seg" class:short={options.length <= 2} role="radiogroup" aria-label={label} tabindex="-1" onkeydown={key} bind:this={el}>
+  <span class="thumb" class:ready class:shown={w > 0 && index >= 0} style:transform="translateX({x - 2}px)" style:width="{w}px" aria-hidden="true">
+    {#key trips}<i class:trip={trips > 0}></i>{/key}
+  </span>
   {#each options as o, i (o.value)}
     <button
       type="button"
@@ -77,19 +79,17 @@
       aria-checked={o.value === value}
       disabled={o.disabled}
       tabindex={i === tabStop ? 0 : -1}
-      class:on={lit(i)}
-      class:joined={cumulative && lit(i) && i > 1}
+      class:on={i === index}
       class:muted={o.disabled}
-      title={o.hint ?? (o.desc ? o.label : undefined)}
-      data-tip-desc={o.hint ? undefined : o.desc}
+      title={o.hint ?? o.desc}
       onclick={() => pick(o.value)}
-      >{#if cumulative && i > 0}<svg class="tick" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.4 4.9 8.7 9.5 3.6" /></svg>{/if}{o.label}</button
+      >{#if icons && o.icon}<Icon name={o.icon} size={15}/>{/if}{o.label}</button
     >
   {/each}
 </div>
 
 <style>
-  /* A recessed 30px track; one raised thumb slides to the choice. */
+  /* A recessed track; one raised thumb slides to the choice. */
   .seg {
     position: relative;
     /* Beside a long description the control keeps every option in view: the text gives way, and
@@ -104,31 +104,24 @@
     border: 1px solid var(--border);
     box-shadow: var(--recess);
   }
+  .thumb {position:absolute;top:2px;left:2px;height:var(--key-height,24px);opacity:0;pointer-events:none}
+  .thumb.shown {opacity:1}
+  .thumb.ready {transition:transform var(--dur-panel) var(--ease-snap),width var(--dur-panel) var(--ease-out)}
   /* The chosen segment is a raised key: lit along its top edge, a hairline
      all round, and a short shadow that seats it in the track. */
-  .thumb {
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    height: var(--key-height,24px);
-    border-radius: var(--r-sm);
+  i {
+    position:absolute;inset:0;border-radius:var(--r-sm);
     background: var(--sheen), var(--segment,var(--bg-raised));
     box-shadow:
       inset 0 0 0 1px var(--border-lit),
       inset 0 1px 0 rgb(255 255 255 / 0.1),
       0 1px 2px rgb(0 0 0 / 0.36),
-      0 0 0 0.5px rgb(0 0 0 / 0.3); /* the key caps' shadow, so the two share one kind of paint */
-    opacity: 0;
-    pointer-events: none;
+      0 0 0 0.5px rgb(0 0 0 / 0.3);
   }
-  .thumb.shown {
-    opacity: 1;
-  }
-  .thumb.ready {
-    transition:
-      transform var(--dur-panel) var(--ease-snap),
-      width var(--dur-panel) var(--ease-out);
-  }
+  /* The key stretches along its way and settles, as something with weight does. */
+  .trip {animation:stretch var(--dur-panel) var(--ease-out)}
+  @keyframes stretch {30% {transform:scale(1.1,.82)} 68% {transform:scale(.985,1.03)}}
+  :global(.balanced) .trip {animation:none}
   button {
     position: relative;
     appearance: none;
@@ -139,6 +132,7 @@
     letter-spacing: -0.005em;
     height: var(--key-height,24px);
     padding: 0 10px;
+    gap: 7px;
     border-radius: var(--r-sm);
     cursor: pointer;
     transition:
@@ -146,89 +140,36 @@
       color var(--dur-std) var(--ease-std);
     white-space: nowrap;
   }
-  button:hover:not(.on) {
-    color: var(--text);
-    background: rgb(var(--text-rgb) / 0.055);
-  }
-  button:active:not(.on):not(:disabled) {
-    background: rgb(var(--text-rgb) / 0.1);
-  }
-  button.on {
-    color: var(--text);
-    font-weight: 550;
-  }
-  button.muted:not(.on) {
-    opacity: 0.45;
-  }
-  button:focus-visible {
-    outline-offset: 0;
-  }
+  button:hover:not(.on) {color:var(--text);background:rgb(var(--text-rgb) / 0.055)}
+  button:active:not(.on):not(:disabled) {background:rgb(var(--text-rgb) / 0.1)}
+  button.on {color:var(--text);font-weight:550}
+  button.on :global(svg) {color:var(--live-2)}
+  button.muted:not(.on) {opacity:0.45}
+  button:focus-visible {outline-offset:0}
 
-  /* ---- cumulative: one capsule over every included step ---- */
-  .thumb.neutral {
-    background: var(--bg-surface);
-    box-shadow: inset 0 0 0 1px var(--border);
-  }
-  .cumulative button {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-  }
-  .cumulative button:hover:not(.on) {
-    background: transparent;
-  }
-  /* The check keeps its slot when off, so labels never shift as the capsule grows. */
-  .tick {
-    width: 11px;
-    height: 11px;
-    flex: none;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.6;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    color: var(--text-4);
-    opacity: 0.55;
-    transition:
-      color var(--dur-panel),
-      opacity var(--dur-panel);
-  }
-  .on .tick {
-    color: var(--accent);
-    opacity: 1;
-  }
-  .joined .tick {
-    color: var(--accent);
-  }
-  /* a hairline between steps that share the capsule */
-  .joined::before {
-    content: "";
-    position: absolute;
-    left: -1.5px;
-    top: 6px;
-    bottom: 6px;
-    width: 1px;
-    background: rgb(255 255 255 / 0.1);
-  }
+  /* Sable: a lens slides over the names. Its rim splits a little light, and it swells as it goes. */
+  :global(.sable) .seg {border-color:transparent;background:rgb(var(--text-rgb) / .085);box-shadow:inset 0 1px 2px rgb(0 0 0 / .26),inset 0 0 0 .5px rgb(255 255 255 / .09),0 .5px 0 rgb(255 255 255 / .07)}
+  :global(.sable) i {
+    background:linear-gradient(180deg,rgb(255 255 255 / calc(.2 + .1 * var(--glass-lens))),rgb(255 255 255 / .09) 48%,rgb(255 255 255 / calc(.13 + .08 * var(--glass-lens))));
+    box-shadow:inset 0 1px .5px rgb(255 255 255 / calc(.26 + .4 * var(--glass-lens))),inset 0 -.5px .5px rgb(255 255 255 / calc(.1 + .26 * var(--glass-lens))),inset 0 0 0 .5px rgb(255 255 255 / .16),
+      inset 4px 0 5px -4.5px rgb(from var(--fringe-a,#9ae8ff) r g b / var(--split,.4)),inset -4px 0 5px -4.5px rgb(from var(--fringe-b,#ffb3e6) r g b / var(--split,.4)),0 3px 8px -2px rgb(0 0 0 / .42)}
+  :global(.sable:not(.balanced)) .trip {animation-name:swell}
+  @keyframes swell {32% {transform:scale(1.13,1.12)} 70% {transform:scale(.98,.985)}}
+  :global(.sable.light) i {background:linear-gradient(180deg,#fff,#ffffffd9);box-shadow:inset 0 0 0 .5px #ffffff,0 0 0 .5px #1b1c3a1a,0 3px 8px -2px #1b1c3a33}
+
+  /* Dither: a flat key with a printed edge on the side it is lit from. */
+  :global(.dither) .seg {background:var(--bg-well);box-shadow:none}
+  :global(.dither) i {overflow:hidden;background:var(--segment);box-shadow:inset 0 0 0 1px var(--border-control)}
+  :global(.dither) i::after {content:"";position:absolute;inset:1px;border-radius:inherit;opacity:var(--dither-strength);
+    background:radial-gradient(circle,var(--live-2) .95px,transparent 1.25px) 0 0 / 3px 3px;-webkit-mask:linear-gradient(0deg,#000,transparent 44%);mask:linear-gradient(0deg,#000,transparent 44%)}
+
+  :global(.focus) .seg {box-shadow:none}
+  :global(.focus) i {background:var(--segment);box-shadow:inset 0 0 0 1px var(--border),0 1px 2px #0002}
   /* Windows high contrast: the system's selection colours draw the choice, since the thumb's
      own fill is forced to the page's background there. */
   @media (forced-colors: active) {
-    .seg {
-      border-color: CanvasText;
-    }
-    .thumb,
-    .thumb.neutral {
-      forced-color-adjust: none;
-      background: Highlight;
-      box-shadow: none;
-    }
-    button.on {
-      forced-color-adjust: none;
-      color: HighlightText;
-    }
-    .on .tick,
-    .joined .tick {
-      color: HighlightText;
-    }
+    .seg {border-color:CanvasText}
+    i {forced-color-adjust:none;background:Highlight;box-shadow:none}
+    button.on {forced-color-adjust:none;color:HighlightText}
   }
 </style>

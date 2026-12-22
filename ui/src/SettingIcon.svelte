@@ -8,7 +8,7 @@
     sound:'#4992fa', headphones:'#5778f3', mic:'#dd5987', sun:'#ee9524',
     moon:'#8054dd', ethernet:'#29aca4', play:'#dc4d76', wifi:'#219cfa',
     bluetooth:'#3d7bfd', lock:'#838ba8', displayoff:'#6572a9', monitor:'#5384f0',
-    app:'#8885bc', folder:'#25a6de', drive:'#8592ac', dictation:'#d9578f'
+    app:'#8885bc', folder:'#25a6de', drive:'#8592ac', dictation:'#d9578f', side:'#3f8df0'
   }
 </script>
 
@@ -55,6 +55,14 @@
       <path d="M4 23C8 17 13 14 18 17S25 15 28 13V22Q28 26 24 26H8Q4 26 4 23Z" fill="var(--ice)" opacity=".76"/>
       <path d="M10 6H22V9Q22 12 19 12H13Q10 12 10 9Z" fill="#101022"/>
       <circle class="spark" cx="18.6" cy="8.8" r="1.1" fill="var(--ice)"/>
+      <rect x="3.7" y="6" width="24.6" height="20" rx="4.4" fill="none" stroke={face} stroke-width="1.9"/>
+    {:else if name==='side'}
+      <!-- The same screen as the Notch, with the tab on its side edge. -->
+      <rect x="3.7" y="6" width="24.6" height="20" rx="4.4" fill={gem}/>
+      <path d="M4 22C9 15 14 20 18 15.5S24 9 28 9.5V22Q28 26 24 26H8Q4 26 4 22Z" fill="var(--ice)" opacity=".6"/>
+      <path d="M28 9.5H24Q20.5 9.5 20.5 13v6Q20.5 22.5 24 22.5h4Z" fill="#101022"/>
+      <rect class="spark" x="23" y="12.6" width="2.7" height="2.7" rx="1.35" fill="var(--ice)"/>
+      <rect x="23" y="16.8" width="2.7" height="2.7" rx="1.35" fill="var(--dye)"/>
       <rect x="3.7" y="6" width="24.6" height="20" rx="4.4" fill="none" stroke={face} stroke-width="1.9"/>
     {:else if name==='search'}
       <path d="M19.5 19.5L26.4 26.4" stroke={face} stroke-width="4.4"/>
