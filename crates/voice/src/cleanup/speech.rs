@@ -351,6 +351,88 @@ fn unfinished(word: &str) -> bool {
         )
 }
 
+/// A word no sentence ends on. A clause that stops there was given up,
+/// whatever mark the recognizer put after it.
+fn hanging(word: &str) -> bool {
+    matches!(
+        word,
+        "the"
+            | "a"
+            | "an"
+            | "my"
+            | "our"
+            | "your"
+            | "their"
+            | "and"
+            | "or"
+            | "but"
+            | "than"
+            | "because"
+            | "if"
+            | "unless"
+            | "whether"
+            | "including"
+    )
+}
+
+fn helper(word: &str) -> bool {
+    matches!(
+        word,
+        "is" | "are"
+            | "was"
+            | "were"
+            | "does"
+            | "do"
+            | "did"
+            | "should"
+            | "would"
+            | "could"
+            | "can"
+            | "will"
+    )
+}
+
+/// Words that can stand before a "to" whose verb is left out: "I had to".
+fn asks_for_to(word: &str) -> bool {
+    matches!(
+        word,
+        "want"
+            | "wants"
+            | "wanted"
+            | "need"
+            | "needs"
+            | "needed"
+            | "have"
+            | "has"
+            | "had"
+            | "going"
+            | "like"
+            | "trying"
+            | "try"
+            | "able"
+            | "used"
+            | "supposed"
+            | "got"
+    )
+}
+
+/// A word that makes what follows a further thing and not a second try.
+fn adding(word: &str) -> bool {
+    matches!(
+        word,
+        "too"
+            | "also"
+            | "another"
+            | "more"
+            | "again"
+            | "both"
+            | "plus"
+            | "extra"
+            | "additional"
+            | "else"
+    )
+}
+
 pub(super) fn number_word(word: &str) -> bool {
     matches!(
         word,
@@ -630,6 +712,10 @@ impl<'a> Line<'a> {
         }
         let pause = dash || stopped || self.ends(end - 1, &[',', '…', '—', '–']);
         let next = i + cue.len;
+        // "I can't do Monday, sorry. Thursday instead?" is an apology.
+        if !cue.strong && matches!(cue.word, "sorry" | "actually") && self.ends(next - 1, &['.']) {
+            return None;
+        }
         // "There is no wait" and "she said no" answer nothing here.
         if cue.word == "no" && !(pause && self.ends(i, &[','])) {
             return None;
@@ -729,6 +815,24 @@ impl<'a> Line<'a> {
             }
         }
         let after = self.k(new_end);
+        // "Monday, sorry, Tuesday too" wants both days. "Four more" is a count.
+        if !cue.scratch
+            && (adding(after) && (slot != Slot::Number || matches!(after, "too" | "also"))
+                || after == "as" && self.k(new_end + 1) == "well")
+        {
+            return None;
+        }
+        // "I can't do Monday, sorry, Tuesday" turns down one day and offers
+        // the other.
+        if !cue.strong
+            && matches!(cue.word, "sorry" | "actually")
+            && (from..end).any(|j| {
+                let w = self.k(j);
+                w.ends_with("n't") || matches!(w, "no" | "not" | "never" | "cannot")
+            })
+        {
+            return None;
+        }
         let closed =
             new_end == self.len() || self.ends(new_end - 1, &[',', '.', '?', '!', ';', ':']);
         let mild = slot == Slot::Name || matches!(cue.word, "actually") && !cue.strong;
@@ -806,7 +910,20 @@ impl<'a> Line<'a> {
         let stop = (next..self.len())
             .find(|&j| self.ends(j, &[',', '.', '?', '!', ';', ':']))
             .map_or(self.len(), |j| j + 1);
+        // "Actually, we should invite Kim too" leaves Pat invited.
+        if !cue.scratch
+            && (next..stop).any(|j| {
+                adding(self.k(j))
+                    || self.k(j) == "first"
+                    || self.k(j) == "as" && self.k(j + 1) == "well"
+            })
+        {
+            return None;
+        }
         let clause = at == from || self.ends(at - 1, &[',']);
+        // "We need milk. Actually, we need to talk." After a full stop only
+        // a sentence of the same shape takes the first one's place.
+        let shaped = !self.ends(end - 1, &['.']) || end - at == stop - next;
         let certain = if cue.strong {
             run >= 2
                 || times == 1
@@ -824,7 +941,7 @@ impl<'a> Line<'a> {
                 && (next + 2 >= self.len()
                     || self.ends(next + 1, &[',', '.', ';'])
                     || linking(self.k(next + 2)))
-                || clause && run >= 2 && matches!(cue.word, "actually" | "sorry" | "wait")
+                || clause && shaped && run >= 2 && matches!(cue.word, "actually" | "sorry" | "wait")
                 || end - at >= 2
                     && end - at == stop - next
                     && self.k(end - 1) == self.k(stop - 1)
@@ -998,6 +1115,11 @@ impl<'a> Line<'a> {
             || !subject
                 && (determiner(next) || !continuation(next))
                 && self.whole(i, last == "to" && wanting));
+        // "It was anything but. It was a disaster."
+        let stranded = stranded
+            || last == "but"
+                && i >= 2
+                && matches!(self.k(i - 2), "anything" | "everything" | "nothing");
         let dependent = dangling(last) && !stranded;
         let modal = matches!(
             last,
@@ -1124,6 +1246,72 @@ fn spans_equal(a: &[KeySpan], b: &[KeySpan], buf: &str) -> bool {
             .all(|(&x, &y)| key_at(buf, x) == key_at(buf, y))
 }
 
+/// Whether a clause stopped before it was done. "I'll do what I can", "the
+/// one I want" and "I had to" are finished, though they end on a word that
+/// often asks for more.
+fn broken_off(clause: &[KeySpan], end: &str, ahead: &[KeySpan], buf: &str) -> bool {
+    let last = clause.len() - 1;
+    let k = |i: usize| key_at(buf, clause[i]);
+    let subject = |i: usize| speaker(k(i).split('\'').next().unwrap_or(""));
+    let (word, before) = (k(last), k(last - 1));
+    if hanging(word) {
+        // "I got an A", "anything but", "as if", "just because".
+        return !(end.starts_with('A')
+            || matches!(
+                before,
+                "anything" | "everything" | "nothing" | "as" | "just" | "what"
+            ));
+    }
+    if end.ends_with('.') && !end.ends_with("..") {
+        return false;
+    }
+    let asks = matches!(
+        k(0),
+        "what" | "when" | "where" | "how" | "why" | "who" | "which"
+    );
+    let nested = (1..last).any(|i| {
+        matches!(
+            k(i),
+            "what"
+                | "when"
+                | "where"
+                | "how"
+                | "why"
+                | "who"
+                | "which"
+                | "that"
+                | "as"
+                | "than"
+                | "if"
+        ) || subject(i)
+            && !helper(k(i - 1))
+            && !matches!(
+                k(i - 1),
+                "think" | "guess" | "hope" | "believe" | "said" | "say" | "and" | "but" | "so"
+            )
+    });
+    if nested {
+        return false;
+    }
+    if helper(word) {
+        return (asks || end.ends_with(['…', '—', '–', '.']))
+            && !subject(last - 1)
+            && !matches!(before, "this" | "that" | "there" | "here" | "to");
+    }
+    if word == "to" && asks_for_to(before) {
+        return ahead.iter().take(6).any(|&w| key_at(buf, w) == "to");
+    }
+    if dangling(word) {
+        return !asks;
+    }
+    unfinished(word)
+        && !asks
+        && (subject(last - 1)
+            || helper(before)
+            || matches!(before, "please" | "just" | "me" | "us" | "let's")
+            || before == "to" && last >= 2 && asks_for_to(k(last - 2)))
+}
+
 /// Where a clause that was given up began: "Can you send, can you forward
 /// the lease". Both start alike, the first stops before its object, and the
 /// second goes on past the same place.
@@ -1142,7 +1330,7 @@ fn given_up(
         .find(|&j| out[j - 1].ends_with(marks))
         .unwrap_or(0);
     let clause = &norm[from..end];
-    if !(2..=8).contains(&clause.len()) || !unfinished(key_at(buf, clause[clause.len() - 1])) {
+    if !(2..=8).contains(&clause.len()) || !broken_off(clause, &out[end - 1], ahead, buf) {
         return None;
     }
     let shared = clause
@@ -1151,6 +1339,19 @@ fn given_up(
         .take_while(|(&a, &b)| key_at(buf, a) == key_at(buf, b))
         .count();
     if shared == clause.len() || clause[shared..].iter().any(|&w| limiting(key_at(buf, w))) {
+        return None;
+    }
+    // "I can write, I can build, I can do anything" is a list of three.
+    let earlier = (1..from)
+        .rev()
+        .find(|&j| out[j - 1].ends_with(marks))
+        .unwrap_or(0);
+    if from > 0
+        && out[from - 1].ends_with(',')
+        && shared > 0
+        && norm[earlier..from].len() >= shared
+        && spans_equal(&norm[earlier..earlier + shared], &clause[..shared], buf)
+    {
         return None;
     }
     // "I'll" is a subject and a verb.
@@ -1196,53 +1397,26 @@ fn given_up(
     ((weight >= 2 || cut_off && same_speaker) && goes_on >= shared + 2).then_some(from)
 }
 
-/// Words of German, Portuguese and Dutch that English does not share.
-/// "Um" and "er" carry meaning there and are never sounds to drop.
-fn foreign(raw: &str) -> bool {
-    raw.split_whitespace()
-        .filter(|w| {
-            matches!(
-                key_slice(w).to_lowercase().as_str(),
-                "ich"
-                    | "und"
-                    | "der"
-                    | "das"
-                    | "nicht"
-                    | "wir"
-                    | "ist"
-                    | "uns"
-                    | "eine"
-                    | "einen"
-                    | "mit"
-                    | "auf"
-                    | "für"
-                    | "zu"
-                    | "wenn"
-                    | "weil"
-                    | "heute"
-                    | "sie"
-                    | "uhr"
-                    | "não"
-                    | "uma"
-                    | "para"
-                    | "você"
-                    | "eu"
-                    | "com"
-                    | "está"
-                    | "isso"
-                    | "por"
-                    | "que"
-                    | "é"
-                    | "het"
-                    | "een"
-                    | "niet"
-                    | "ik"
-                    | "wij"
-            )
-        })
-        .take(2)
-        .count()
-        == 2
+/// Whether a line is German, Portuguese or Dutch. "Um" and "er" carry
+/// meaning there and are never sounds to drop. One word that English never
+/// uses settles it, or two that an English line could hold one of.
+pub(super) fn foreign(raw: &str) -> bool {
+    let mut maybe = 0;
+    raw.split_whitespace().any(|w| {
+        match key_slice(w).to_lowercase().as_str() {
+            "ich" | "und" | "nicht" | "wir" | "uns" | "eine" | "einen" | "einem" | "einer"
+            | "für" | "wenn" | "weil" | "heute" | "morgen" | "uhr" | "kommt" | "kommen"
+            | "haben" | "sind" | "kann" | "auch" | "aber" | "noch" | "geht" | "ihn" | "ihm"
+            | "não" | "uma" | "você" | "eu" | "está" | "isso" | "quero" | "é" | "muito"
+            | "hoje" | "também" | "preciso" | "tenho" | "amanhã" | "obrigado" | "obrigada"
+            | "niet" | "ik" | "wij" | "nog" | "voor" | "ons" | "ook" | "maar" | "naar"
+            | "morgenochtend" | "vandaag" => maybe += 2,
+            "der" | "das" | "ist" | "mit" | "auf" | "zu" | "sie" | "para" | "com" | "por"
+            | "que" | "het" | "een" | "tem" | "bitte" | "wo" => maybe += 1,
+            _ => {}
+        }
+        maybe >= 2
+    })
 }
 
 fn line(raw: &str, rules: Rules) -> String {
@@ -1437,29 +1611,13 @@ fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
             && (stop || last.ends_with([',', '…', '—', '–']))
             && super::dup_word_key(ki).is_some()
             && (!speaker(ki) || opens_clause(&out, &norm, end - 1, &key_buf))
+            // "You don't, don't you?"
+            && (speaker(ki)
+                || !speaker(key_at(&key_buf, keys[i + 1]))
+                || !words[i + 1].ends_with('?'))
             // "The place they come to, to rest."
             && (ki != "to"
-                || end >= 2
-                    && matches!(
-                        key_at(&key_buf, norm[end - 2]),
-                        "want"
-                            | "wants"
-                            | "wanted"
-                            | "need"
-                            | "needs"
-                            | "needed"
-                            | "have"
-                            | "has"
-                            | "had"
-                            | "going"
-                            | "like"
-                            | "trying"
-                            | "try"
-                            | "able"
-                            | "used"
-                            | "supposed"
-                            | "got"
-                    ))
+                || end >= 2 && asks_for_to(key_at(&key_buf, norm[end - 2])))
         {
             out.truncate(end - 1);
             norm.truncate(end - 1);
@@ -1497,7 +1655,7 @@ fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
                 }
                 let at = end - n;
                 let tail = key_at(&key_buf, phrase[n - 1]);
-                let hangs = unfinished(tail) || speaker(tail);
+                let hangs = hanging(tail) || matches!(tail, "i" | "we" | "they" | "he" | "she");
                 let closed = words[i + n - 1].ends_with([',', '.', '?', '!', ';', ':']);
                 let opens =
                     at == 0 || out[at - 1].ends_with([',', '.', '?', '!', ':', ';', '…', '—', '–']);
@@ -1515,13 +1673,26 @@ fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
                     // tells two things.
                     if closed && last.ends_with(',')
                         || matches!(key_at(&key_buf, phrase[0]), "and" | "or" | "nor")
+                        // "Ask her what she wants to do, she wants to do a lot."
+                        || at > 0
+                            && !opens
+                            && speaker(key_at(&key_buf, phrase[0]))
+                            && matches!(
+                                key_at(&key_buf, norm[at - 1]),
+                                "what" | "where" | "when" | "who" | "how" | "why" | "if" | "than"
+                            )
                         || n <= 3
                             && speaker(key_at(&key_buf, phrase[0]))
                             && !(opens
                                 || matches!(
                                     key_at(&key_buf, norm[at - 1]),
                                     "and" | "but" | "so" | "that" | "because" | "think" | "said"
-                                ))
+                                )
+                                || unfinished(tail)
+                                    && matches!(
+                                        key_at(&key_buf, norm[at - 1]),
+                                        "maybe" | "then" | "now" | "perhaps" | "or" | "well"
+                                    ))
                     {
                         continue;
                     }

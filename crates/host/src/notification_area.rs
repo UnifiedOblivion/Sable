@@ -598,8 +598,12 @@ impl App {
             return;
         }
         if twice && tray.armed != Some(i) {
-            tray.armed = Some(i);
+            (tray.armed, tray.armed_at) = (Some(i), now());
             return self.mark_notches();
+        }
+        // The second half of a double click ends nobody's work.
+        if twice && now() - tray.armed_at < crate::menu::ONE_PRESS {
+            return;
         }
         self.island_state(State::Rest);
         self.quick_action(Action::Power {

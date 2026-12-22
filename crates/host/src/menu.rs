@@ -101,6 +101,9 @@ pub const PAD: f32 = 20.;
 /// The tile index a Dock menu carries when it was opened on the Dock
 /// itself and not on one of its tiles.
 pub const CHROME: usize = usize::MAX;
+/// Two clicks closer together than this are one double click, and answer a
+/// question that has not been read yet.
+pub const ONE_PRESS: f64 = 0.45;
 thread_local! {
     /// What menus and cards are drawn with: the Popups surface's look.
     pub static SKIN: std::cell::Cell<Palette> = const { std::cell::Cell::new(POPUP) };
@@ -763,6 +766,8 @@ pub struct Menu {
     past: Vec<Item>,
     /// The row that has been pressed once and waits for the second press.
     armed: Option<usize>,
+    /// When it was pressed.
+    armed_at: f64,
     /// Height of the tallest page. The window is made for it once, and the
     /// card of a shorter page sits on the same lower edge.
     pub room: f32,
@@ -792,6 +797,7 @@ impl Menu {
             root: None,
             past: Vec::new(),
             armed: None,
+            armed_at: 0.,
             room: 0.,
             turn: Spring::new(1.),
             way: 1.,
@@ -820,14 +826,18 @@ impl Menu {
         }
         self.settle(bottom, was, 1.)
     }
-    /// Press row `i`. True when it only asks to be pressed again: what it
-    /// destroys cannot be had back, and this was the first press.
-    pub fn arm(&mut self, i: usize) -> bool {
-        if !self.rows.get(i).is_some_and(|r| r.twice) || self.armed == Some(i) {
+    /// Press row `i` at the time `at`. True when it only asks to be pressed
+    /// again: what it destroys cannot be had back, and this was the first
+    /// press, or the second half of a double click.
+    pub fn arm(&mut self, i: usize, at: f64) -> bool {
+        if !self.rows.get(i).is_some_and(|r| r.twice) {
             return false;
         }
+        if self.armed == Some(i) {
+            return at - self.armed_at < ONE_PRESS;
+        }
         self.selected = i;
-        self.armed = Some(i);
+        (self.armed, self.armed_at) = (Some(i), at);
         true
     }
     /// The rows of the page that is sliding out.
@@ -1422,16 +1432,18 @@ mod tests {
     fn deleting_asks_for_a_second_press() {
         let mut m = Menu::new(shelf_items(artifacts::Kind::Shot), Some(CHROME), 0);
         let last = m.rows.len() - 1;
-        assert!(!m.arm(0));
-        assert!(m.arm(last));
+        assert!(!m.arm(0, 1.));
+        assert!(m.arm(last, 1.));
         assert_eq!(m.selected, last);
         m.update(1., true);
-        assert!(!m.arm(last));
+        // The second half of a double click is no second press.
+        assert!(m.arm(last, 1.2));
+        assert!(!m.arm(last, 2.));
         m.navigate(-1);
         m.update(1., true);
-        assert!(m.arm(last));
+        assert!(m.arm(last, 3.));
         let mut m = Menu::new(shelf_items(artifacts::Kind::File), Some(CHROME), 0);
-        assert!(!m.arm(m.rows.len() - 1));
+        assert!(!m.arm(m.rows.len() - 1, 1.));
     }
     /// A shortcut in brackets is drawn as caps, and a plain word is not.
     #[test]

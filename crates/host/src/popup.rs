@@ -494,7 +494,7 @@ impl App {
         };
         let Some(i) = m.dock else { return Ok(()) };
         // What cannot be undone asks to be pressed twice.
-        if m.arm(m.selected) {
+        if m.arm(m.selected, now()) {
             self.menu.dirty = true;
             return Ok(());
         }

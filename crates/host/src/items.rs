@@ -601,8 +601,13 @@ impl App {
         self.exiting_popup = None;
         self.exiting_card = None;
         self.card = Some(card);
-        self.items.shown = Some((s, id.to_owned()));
-        self.items.touched = now();
+        // Fresh numbers on a card that is up are no reason to start its
+        // scene again: only the pointer is.
+        let shown = Some((s, id.to_owned()));
+        if self.items.shown != shown {
+            self.items.shown = shown;
+            self.items.touched = now()
+        }
         self.paint_popup(1. / 165.)?;
         self.menu.show_quiet();
         Ok(())

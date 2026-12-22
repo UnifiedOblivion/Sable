@@ -572,13 +572,16 @@ fn style_words(raw: &str, style: CleanupStyle) -> String {
             .map(|s| format!("• {s}"))
             .collect::<Vec<_>>()
             .join("\n"),
-        CleanupStyle::Code => format_code_spoken_tokens(
-            &collapse_whitespace(raw)
-                .split_whitespace()
-                .filter(|w| !is_filler(w))
-                .collect::<Vec<_>>()
-                .join(" "),
-        ),
+        CleanupStyle::Code => {
+            let foreign = speech::foreign(raw);
+            format_code_spoken_tokens(
+                &collapse_whitespace(raw)
+                    .split_whitespace()
+                    .filter(|w| foreign || !is_filler(w))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        }
     }
 }
 

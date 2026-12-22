@@ -15,6 +15,8 @@ pub struct TrayPanel {
     pub power: bool,
     /// A choice that ends work was clicked once and waits for the second.
     pub armed: Option<usize>,
+    /// When it was clicked.
+    pub armed_at: f64,
 }
 /// What the power panel offers, in the order it is laid out: the name, what
 /// it does to open work, its glyph, and whether it asks for a second click.

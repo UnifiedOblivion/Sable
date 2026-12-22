@@ -692,6 +692,8 @@ impl App {
                         self.bar.shelf.cards.insert(id, Arc::new(image));
                         self.search.dirty = true
                     } else {
+                        // Nothing holds it, so the next opening asks again.
+                        self.bar.shelf.cards_asked.retain(|x| *x != id);
                         self.trim_at = Some(now() + 3.)
                     }
                 }

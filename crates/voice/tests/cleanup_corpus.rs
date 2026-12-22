@@ -143,6 +143,73 @@ fn prose_comes_back_whole() {
     println!("{cut} of {all} paragraphs lost a word");
 }
 
+/// Two finished sentences that open alike, an apology, and a further point
+/// are not a false start, a correction and a second try. Taking one of them
+/// out would lose or turn around what was said.
+#[test]
+fn what_was_finished_is_never_taken_back() {
+    let whole = [
+        // Finished before the next one opened alike.
+        "I'll do what I can. I'll call you tomorrow.",
+        "I'll do what I can, I'll call you tomorrow.",
+        "It is what it is. It is too late to change it.",
+        "I think we can. I think we should start.",
+        "I know they are. I know it for sure.",
+        "I had to, I had no choice.",
+        "That's all I need, that's all I want from you.",
+        "It's the one I want, it's the one I need for work.",
+        "What do you need, what do you want for dinner?",
+        "I like the book, I like the film too.",
+        "I got an A, I got a B in maths.",
+        "It was anything but. It was a disaster.",
+        "I have a lot to give, I have a lot of love.",
+        "I can write, I can build, I can do anything you need.",
+        "He's the man I work with, he's the man I told you about.",
+        // The first ends on the words the second opens with.
+        "Stay where you are. You are welcome to wait.",
+        "You should do what you can. You can ask Sam for help.",
+        "Do what you can, you can always ask Sam.",
+        "That's how it is. It is fine.",
+        "I know what we need, we need more chairs.",
+        "I gave it to you. To you it means nothing.",
+        "So you don't, don't you?",
+        "It was, was it?",
+        "Ask her what she wants to do, she wants to do something fun.",
+        "Tell me what it is. It is important.",
+        "I told him I will. I will do it tonight.",
+        "I'd like to. I'd like that very much.",
+        // An apology, or one more.
+        "I can't do Monday, sorry. Thursday instead?",
+        "I can't do Monday, sorry, Tuesday.",
+        "I'll take Monday, sorry, Tuesday too.",
+        "We should invite Pat. Actually, we should invite Kim too.",
+        "We should call Pat. Actually, we should call Kim first.",
+        "We need milk. Actually, we need to talk.",
+        // "Um" and "er" are words in these.
+        "Eu quero um café.",
+        "Er kommt morgen um acht Uhr.",
+        "Ich komme um acht.",
+        "Um acht Uhr.",
+        "Hoje tem um jogo.",
+        "Is er nog koffie voor ons?",
+    ];
+    let mut wrong = Vec::new();
+    for said in whole {
+        for strength in [CleanupStrength::Balanced, CleanupStrength::Thorough] {
+            let got = clean(said, strength);
+            if got != said {
+                wrong.push(format!("{strength:?}\n  said {said}\n  got  {got}"));
+            }
+        }
+    }
+    let prefs = Preferences::default();
+    let code =
+        |said| cleanup::dictation(said, CleanupStyle::Code, &ScreenContext::default(), &prefs);
+    assert!(code("Eu quero um café").contains("um"));
+    assert!(!code("um rename the file").contains("um"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Light takes out sounds and stutters and leaves every other word.
 #[test]
 fn light_leaves_corrections_restarts_and_asides() {

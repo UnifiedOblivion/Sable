@@ -47,6 +47,8 @@
   /** Do one thing from a look's menu, and close it. */
   const act = (e: MouseEvent, run: () => void) => { (e.currentTarget as HTMLElement).closest<HTMLElement>('[popover]')?.hidePopover(); run() }
   function rename(t: SavedTheme, to: string) {
+    // Escape has already closed the field, and leaving it saves nothing.
+    if (renaming !== t.name) return
     renaming = null
     if (!to.trim() || to.trim() === t.name) return
     const name = freeName(to, saved.filter(x => x !== t))

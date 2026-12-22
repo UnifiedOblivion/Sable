@@ -831,7 +831,12 @@ impl App {
                     }
                 } else {
                     // What cannot be undone asks for a second Enter.
-                    if self.bar.menu.as_mut().is_some_and(|m| m.arm(m.selected)) {
+                    if self
+                        .bar
+                        .menu
+                        .as_mut()
+                        .is_some_and(|m| m.arm(m.selected, now()))
+                    {
                         return Ok(());
                     }
                     self.bar.action()
@@ -889,7 +894,7 @@ impl App {
             Hit::Enter | Hit::Answer | Hit::PreviewToggle => return self.invoke(self.bar.action()),
             Hit::Menu(i) => {
                 if let Some(m) = &mut self.bar.menu {
-                    if m.arm(i) {
+                    if m.arm(i, now()) {
                         return Ok(());
                     }
                     let action = m.rows[i].action;
@@ -2123,6 +2128,15 @@ impl App {
                         {
                             self.mouse(role.unwrap(), &msg)?
                         }
+                        // Enter held down is one press. What a menu asks to
+                        // confirm waits for the key to come up first.
+                        WM_KEYDOWN
+                            if msg.wParam.0 == VK_RETURN.0 as usize
+                                && msg.lParam.0 & (1 << 30) != 0
+                                && (role == Some(Role::Menu)
+                                    || self.visible
+                                        && self.bar.menu.is_some()
+                                        && (role.is_some() || msg.hwnd.is_invalid())) => {}
                         WM_KEYDOWN if role == Some(Role::Menu) => {
                             self.popup_key(VIRTUAL_KEY(msg.wParam.0 as u16))?
                         }
