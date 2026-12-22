@@ -212,7 +212,7 @@
     if (has('notch_order', 'notch_sky', 'notch_temp', 'notch_clock', 'notch_date', 'notch_timer', 'notch_width', 'notch_visibility', 'now_playing_side_ears', 'notch_trigger', 'hover_open_delay')) on('notch', 'Rest')
     if (has('dock_widget_style', 'show_clock', 'show_weather')) on('dock', 'Rest')
     if (patch.dock_widget_hover && prefs) on('dock', prefs.show_clock ? 'Clock' : prefs.show_weather ? 'Weather' : 'Rest')
-    if (has('voice_visual')) on('notch', 'Listening')
+    if (has('visualizer')) on('notch', 'Listening')
     if (has('default_expanded_tab', 'hub_prefer_shortcuts', 'hub_player_beside')) on('notch', 'Expanded')
     if (has('hub_items')) on('notch', 'Hub')
     if (patch.side_notch_view) scene = patch.side_notch_view

@@ -304,6 +304,9 @@ fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     if patch.get("hub_shortcuts").is_some() && patch.get("hub_items").is_none() {
         p.hub_items = p.hub_shortcuts.map(HubItem::Action).into()
     }
+    if patch.get("visualizer").is_some() {
+        p.voice_visual = p.visualizer.older()
+    }
     // The two weather switches and the one older choice say the same
     // thing. Whichever the caller sent decides the other.
     if patch.get("notch_sky").is_some() || patch.get("notch_temp").is_some() {

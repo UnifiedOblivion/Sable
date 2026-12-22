@@ -833,7 +833,7 @@ impl App {
         island.show_word_count = prefs.show_word_count;
         island.transcript_lines = prefs.transcript_lines.clamp(2, 4) as usize;
         island.fades = prefs.fades;
-        island.voice = prefs.voice_visual;
+        island.voice = prefs.visualizer;
         island.engine_label = engine_label;
         island.style_label = voice::cleanup::style_label(prefs.voice_cleanup_style);
         island.animate = prefs.animate_avatar;

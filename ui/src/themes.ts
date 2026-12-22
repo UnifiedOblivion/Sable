@@ -68,12 +68,15 @@ export const capture = (p: Prefs, name: string): SavedTheme =>
 export function wear({ name: _, ...look }: SavedTheme): Partial<Prefs> { return { ...look, accent: { ...look.accent }, surface_overrides: false } }
 export const worn = (t: SavedTheme, p: Prefs, live: number) => !p.surface_overrides && ramp(t.accent).live === live && FIELDS.every(key => near(t[key], p[key]))
 
-/** A name no other saved look has: `Studio`, `Studio 2`, `Studio 3`. */
+/** A name no other saved look has: `Studio`, `Studio 2`, `Studio 3`. The number comes out of the 32
+ *  characters a name may have. The shell cuts a longer one, and then two looks would share it. */
 export function freeName(name: string, taken: SavedTheme[]) {
-  const base = [...name.trim().replace(/\s+/g, ' ')].slice(0, 32).join('') || 'My look'
+  const letters = [...name.replace(/\s+/g, ' ').replace(/\p{Cc}/gu, '').trim()]
+  const fit = (end: string) => letters.slice(0, 32 - end.length).join('').trimEnd() + end
+  if (!letters.length) letters.push(...'My look')
   const used = new Set(taken.map(t => t.name.toLowerCase()))
-  let out = base
-  for (let n = 2; used.has(out.toLowerCase()) && n <= THEMES_MOST + 1; n++) out = base + ' ' + n
+  let out = fit('')
+  for (let n = 2; used.has(out.toLowerCase()) && n <= THEMES_MOST + 1; n++) out = fit(' ' + n)
   return out
 }
 

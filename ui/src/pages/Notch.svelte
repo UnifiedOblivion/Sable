@@ -153,10 +153,10 @@
   </section>
 {:else if chapter === 'Voice'}
   <h2>Vocal visualizer</h2>
-  <div class="cards visuals" id="s-voice_visual" class:found={s.found === 'voice_visual'}>
+  <div class="cards visuals" id="s-visualizer" class:found={s.found === 'visualizer'}>
     {#each visuals as [key, title, detail]}
-      {@const chosen = prefs.voice_visual === key}
-      <button aria-pressed={chosen} class="card" data-set={'voice_visual:' + key} onclick={() => { s.change({ voice_visual: key }); play('Listening') }}
+      {@const chosen = prefs.visualizer === key}
+      <button aria-pressed={chosen} class="card" data-set={'visualizer:' + key} onclick={() => { s.change({ visualizer: key }); play('Listening') }}
         onpointerenter={() => over = key} onpointerleave={() => over = ''} onfocus={() => over = key} onblur={() => over = ''}>
         <div class="model"><Preview kind={key} zoom={.72} height={26} live={over === key && !s.still} tint={JSON.stringify(prefs.accent)}/></div>
         <div class="caption">{title}{#if chosen}<Icon name="check" size={16}/>{/if}</div>

@@ -242,7 +242,7 @@ export type Prefs = {
   hover_reach: number; screen_edge: boolean; exit_smoothness: string; return_ms: number
   window_previews: boolean; preview_delay_ms: number; preview_private:boolean; preview_switch:'Brief'|'Instant'|'Full'; preview_size: string
   edge_light: 'Off'|'Subtle'|'Vivid'
-  notch_style: string; voice_visual: string; animate_avatar: boolean; notch_peek: boolean
+  notch_style: string; visualizer: string; animate_avatar: boolean; notch_peek: boolean
   show_recent: boolean; show_suggested: boolean; preview_pane: boolean; search_scope: string
   max_depth: number; everything: boolean; controls: Placement[]
   voice_stt_model: string; voice_ask_model: string; voice_vision_model: string

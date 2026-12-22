@@ -84,7 +84,7 @@ export const CHAPTERS: Record<number, Chapter[]> = {
     { name: 'Layout', icon: 'notch', ids: [] },
     { name: 'Resting line', icon: 'clock', ids: ['notch_order', 'notch_clock', 'notch_date', 'notch_sky', 'notch_temp', 'notch_timer', 'notch_weather', 'now_playing_side_ears'] },
     { name: 'Hub', icon: 'grid', ids: ['default_expanded_tab', 'hub_shortcuts', 'hub_player_beside', 'hub_prefer_shortcuts'] },
-    { name: 'Voice', icon: 'wave', ids: ['voice_visual', 'edge_light', 'states', 'animate_avatar', 'avatar_tempo'] },
+    { name: 'Voice', icon: 'wave', ids: ['visualizer', 'edge_light', 'states', 'animate_avatar', 'avatar_tempo'] },
     { name: 'Motion', icon: 'motion', ids: ['notch_response', 'notch_elasticity', 'edge_ms', 'edge_hide_ms', 'hover_close_ms', 'notch_peek'] },
   ],
   3: [
@@ -313,7 +313,7 @@ export const INDEX: Find[] = [
   [3, 'search_screen', 'Search display', 'monitor screen primary focused pick multi second'],
   [2, 'notch_style', 'Notch resting style', 'hardware notch floating pill minimal hairline'],
   [2, 'states', 'More Notch states', 'glance thinking speaking expanded preview'],
-  [2, 'voice_visual', 'Vocal visualizer', 'aurora silk halftone matrix studio bars waveform horizon ripple'],
+  [2, 'visualizer','Vocal visualizer', 'aurora silk halftone matrix studio bars waveform horizon ripple'],
   [2, 'animate_avatar', 'Animate companion and globe', 'avatar marten motion'],
   [2, 'notch_peek', 'Notch hover peek', 'hover widen breathe'],
   [3, 'show_suggested', 'Show suggested apps', 'home results'],

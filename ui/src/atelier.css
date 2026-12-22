@@ -376,5 +376,10 @@
   .window main:has(.stage.overview.closed:not(.gallery)) {scroll-padding-top:106px}
 }
 @media(forced-colors:active) {
-  .window nav .current,.window .corners button[aria-checked=true] {outline:2px solid Highlight}
+  .window nav .current,.window article [role=radio][aria-checked=true]:not(.seg *),.window .card[aria-pressed=true] {outline:2px solid Highlight}
+  .window.sable.lit,.window.sable.lit .stage .body {background:Canvas!important}
+  /* Focus underlines its chapter, so the name stands on the page and not on a selection. */
+  .window.focus .chapters .seg button.on {color:Highlight}
+  /* Pictures of a look keep its colors: they are what is being chosen. */
+  .window :is(.stage .screen,.stage .grounds button,.gallery .view,.pace .tile,.wearing .scene) {forced-color-adjust:none}
 }

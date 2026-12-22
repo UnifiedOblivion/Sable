@@ -118,7 +118,10 @@
   }
   .ticks button:hover,.ticks button.on {color:var(--text-2)}
   @media (forced-colors: active) {
-    input::-webkit-slider-runnable-track {background:CanvasText}
-    input::-webkit-slider-thumb {background:Highlight}
+    /* Every style draws its own track in theme colours, so all of them give way here. */
+    input {forced-color-adjust:none}
+    input:focus-visible {outline:2px solid Highlight;outline-offset:3px}
+    input::-webkit-slider-runnable-track {background:linear-gradient(CanvasText,CanvasText) 0 50% / 100% 3px no-repeat!important;box-shadow:none!important;-webkit-mask:none!important;mask:none!important}
+    input::-webkit-slider-thumb {background:Highlight!important;box-shadow:none!important}
   }
 </style>

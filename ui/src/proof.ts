@@ -29,8 +29,8 @@ const type = (field: HTMLInputElement, value: string, event = 'input') => { fiel
 export async function exercise(b: Bench) {
   await b.go(1, 'dock_shape')
   b.main?.querySelector<HTMLButtonElement>('[data-set="dock_shape:Rectangular"]')?.click()
-  await b.go(2, 'voice_visual')
-  b.main?.querySelector<HTMLButtonElement>('[data-set="voice_visual:Halftone"]')?.click()
+  await b.go(2, 'visualizer')
+  b.main?.querySelector<HTMLButtonElement>('[data-set="visualizer:Halftone"]')?.click()
   b.main?.querySelectorAll<HTMLButtonElement>('[data-moods] [role=radio]')[4]?.click()
 }
 

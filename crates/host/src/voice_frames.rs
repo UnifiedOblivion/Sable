@@ -29,7 +29,7 @@ fn panel(mood: Mood, asking: bool) -> Island {
         ..Default::default()
     };
     let p = Preferences {
-        voice_visual: VoiceVisual::StudioBars,
+        visualizer: VoiceVisual::StudioBars,
         transcript_lines: 4,
         waveform_gain: 115,
         avatar_tempo: 110,

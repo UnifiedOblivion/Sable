@@ -279,9 +279,13 @@ impl NotchPart {
         out
     }
 }
-/// A part this build does not know is left out. Refusing the list would
-/// put every preference back to its default.
-fn known_parts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<NotchPart>, D::Error> {
+/// The entries of a list this build can read. One it does not know is left
+/// out, and the rest of the list stands.
+fn known<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
     let list = serde_json::Value::deserialize(d)?;
     Ok(list
         .as_array()
@@ -375,6 +379,17 @@ choices!(SideShow: Always, Active);
 choices!(SideView: Live, Ask, Notes, Tools);
 choices!(ExitSmoothness: Gentle,Balanced,Crisp,UltraGentle,Custom);
 choices!(VoiceVisual: Aurora,Halftone,StudioBars,Horizon,Ripple);
+impl VoiceVisual {
+    /// The nearest one that 0.6.0 and earlier can draw. Those builds put
+    /// every preference back to its default at a name they do not know.
+    pub fn older(self) -> Self {
+        match self {
+            Self::Horizon => Self::Aurora,
+            Self::Ripple => Self::Halftone,
+            known => known,
+        }
+    }
+}
 // The mark the Dither style is printed with: round dots, an ordered Bayer
 // grid of squares, scan lines, or a diagonal weave.
 choices!(DitherPattern: Dots, Bayer, Lines, Weave);
@@ -1393,6 +1408,7 @@ pub struct Preferences {
     pub dither_pattern: DitherPattern,
     pub numerals: Numerals,
     /// Looks saved by name in Settings, at most `THEMES_MOST`.
+    #[serde(deserialize_with = "known")]
     pub saved_themes: Vec<SavedTheme>,
     pub signal_mode: SignalMode,
     pub signal_color: SignalColor,
@@ -1579,7 +1595,10 @@ pub struct Preferences {
     pub exit_smoothness: ExitSmoothness,
     /// Return time for the Custom smoothness, in milliseconds.
     pub return_ms: u16,
+    /// The visualizer as older builds read it: `visualizer`, or the nearest
+    /// one they know.
     pub voice_visual: VoiceVisual,
+    pub visualizer: VoiceVisual,
     pub edge_light: EdgeLight,
     pub animate_avatar: bool,
     pub show_suggested: bool,
@@ -1610,7 +1629,7 @@ pub struct Preferences {
     pub notch_sky: bool,
     pub notch_temp: bool,
     /// The resting line from left to right.
-    #[serde(deserialize_with = "known_parts")]
+    #[serde(deserialize_with = "known")]
     pub notch_order: Vec<NotchPart>,
     pub notch_timer: bool,
     #[serde(default)]
@@ -1960,6 +1979,7 @@ impl Default for Preferences {
             exit_smoothness: ExitSmoothness::Crisp,
             return_ms: 300,
             voice_visual: VoiceVisual::default(),
+            visualizer: VoiceVisual::default(),
             edge_light: EdgeLight::default(),
             animate_avatar: true,
             show_suggested: true,
@@ -2066,6 +2086,13 @@ impl Default for Preferences {
 }
 /// Bring a state file written by an earlier build up to this one's names.
 /// Values it already holds are kept.
+/// Which of the settings that replaced an older one a file has.
+struct Held {
+    parts: bool,
+    depth: bool,
+    favourites: bool,
+    visualizer: bool,
+}
 fn migrate(state: &mut serde_json::Value) {
     use serde_json::{json, Value};
     let Some(map) = state.as_object_mut() else {
@@ -2244,11 +2271,29 @@ impl Preferences {
         {
             state["interface_style"] = "Sable".into();
         }
-        let has_depth = state.get("max_depth").is_some();
-        let has_favourites = state.get("hub_items").is_some();
-        let has_parts = state.get("notch_sky").is_some() || state.get("notch_temp").is_some();
-        let p: Self = serde_json::from_value(state).unwrap_or_default();
-        p.normalize_with(has_parts, has_depth, has_favourites)
+        let p = Self::deserialize(&state).unwrap_or_else(|_| {
+            Self::keep_readable(&mut state);
+            Self::deserialize(&state).unwrap_or_default()
+        });
+        let has = |key| state.get(key).is_some();
+        p.normalize_with(Held {
+            parts: has("notch_sky") || has("notch_temp"),
+            depth: has("max_depth"),
+            favourites: has("hub_items"),
+            visualizer: has("visualizer"),
+        })
+    }
+
+    /// Drop each setting that cannot be read, such as a choice from a newer
+    /// build, so that it alone returns to its default.
+    fn keep_readable(state: &mut serde_json::Value) {
+        match state.as_object_mut() {
+            Some(map) => map.retain(|key, value| {
+                let one = serde_json::Map::from_iter([(key.clone(), value.clone())]);
+                Self::deserialize(serde_json::Value::Object(one)).is_ok()
+            }),
+            None => *state = serde_json::json!({}),
+        }
     }
 
     /// Normalize and clamp all fields in-place, matching `Preferences::restore`
@@ -2257,21 +2302,32 @@ impl Preferences {
         if self.built_in_words.len() == 22 && self.built_in_words == old_words() {
             self.built_in_words = built_in_words();
         }
-        self.normalize_with(true, true, true)
+        self.normalize_with(Held {
+            parts: true,
+            depth: true,
+            favourites: true,
+            visualizer: true,
+        })
     }
 
-    fn normalize_with(mut self, has_parts: bool, has_depth: bool, has_favourites: bool) -> Self {
+    fn normalize_with(mut self, held: Held) -> Self {
         let p = &mut self;
+        // An older build changes the one choice it knows. When the two
+        // disagree, its change is the newer one.
+        if !held.visualizer || p.voice_visual != p.visualizer.older() {
+            p.visualizer = p.voice_visual
+        }
+        p.voice_visual = p.visualizer.older();
         // A file from before the two weather switches holds one choice.
         // An older build that kept the switches changes only that choice,
         // and then the two disagree: its change is the newer one.
-        if !has_parts || p.notch_weather != p.weather_choice() {
+        if !held.parts || p.notch_weather != p.weather_choice() {
             p.weather_parts()
         }
         p.notch_weather = p.weather_choice();
         p.notch_order = NotchPart::order(&p.notch_order).into();
         // Older profiles may only contain the scope. Preserve explicit limits, including zero.
-        if !has_depth {
+        if !held.depth {
             p.max_depth = p.search_scope.default_depth();
         }
         for i in 0..p.hub_shortcuts.len() {
@@ -2285,7 +2341,7 @@ impl Preferences {
             }
         }
         // A file from before favourites holds only the four shortcuts.
-        if !has_favourites || p.hub_items.is_empty() {
+        if !held.favourites || p.hub_items.is_empty() {
             p.hub_items = p.hub_shortcuts.map(HubItem::Action).into()
         }
         HubItem::tidy(&mut p.hub_items);
@@ -2862,6 +2918,7 @@ mod tests {
             exit_smoothness: ExitSmoothness::Custom,
             return_ms: 640,
             voice_visual: VoiceVisual::Halftone,
+            visualizer: VoiceVisual::Ripple,
             animate_avatar: false,
             show_suggested: false,
             show_recent: false,
@@ -3301,15 +3358,59 @@ mod tests {
         let untouched = Preferences::restore(br#"{"dock_shape":"Pill","magnification":0.3}"#);
         assert_eq!(untouched.accent, Accent::default());
         assert_eq!(untouched.controls, default_controls());
-        // An unknown choice resets the file.
-        for bad in [
-            r#"{"notch_style":"Square"}"#,
-            r#"{"material":"Chrome"}"#,
-            r#"{"launch_bounce":"Wild"}"#,
-            r#"{"icon_style":7}"#,
-        ] {
+        // Bytes that are no settings at all are a new profile.
+        for bad in ["", "{", "[1]", "null", r#""text""#] {
             assert_eq!(Preferences::restore(bad.as_bytes()), d)
         }
+    }
+    #[test]
+    fn a_choice_that_cannot_be_read_resets_alone() {
+        let kept = r#""dock_shape":"Pill","hover_ms":420,"screen_context_excluded_apps":["notes"],"voice_mode":"Local""#;
+        let whole = Preferences::restore(format!("{{{kept}}}").as_bytes());
+        assert_eq!(whole.voice_mode, VoiceMode::Local);
+        for bad in [
+            r#""notch_style":"Square""#,
+            r#""material":"Chrome""#,
+            r#""launch_bounce":"Wild""#,
+            r#""icon_style":7"#,
+            r#""voice_visual":"Tide""#,
+            r#""hub_items":[{"Action":"Fly"}]"#,
+            r#""accent":{"hue":"red"}"#,
+        ] {
+            let read = Preferences::restore(format!("{{{kept},{bad}}}").as_bytes());
+            assert_eq!(read, whole, "{bad}");
+        }
+        // A saved look that cannot be read leaves the others in place.
+        let looks = Preferences::restore(
+            br#"{"saved_themes":[{"name":"A","dither_pattern":"Waves"},{"name":"B"},7]}"#,
+        );
+        assert_eq!(looks.saved_themes.len(), 1);
+        assert_eq!(looks.saved_themes[0].name, "B");
+        assert!(Preferences::restore(br#"{"saved_themes":null}"#)
+            .saved_themes
+            .is_empty());
+    }
+    #[test]
+    fn a_new_visualizer_leaves_a_name_older_builds_can_read() {
+        use VoiceVisual::*;
+        for &v in VoiceVisual::ALL {
+            // What Settings posts reaches the file through `normalize`.
+            let p = Preferences {
+                visualizer: v,
+                voice_visual: v.older(),
+                ..Default::default()
+            }
+            .normalize();
+            assert_eq!(p.visualizer, v);
+            assert!([Aurora, Halftone, StudioBars].contains(&p.voice_visual));
+            assert_eq!(Preferences::restore(&p.merge(b"{}")), p);
+        }
+        // A file from 0.6.0 has only the older name.
+        let old = Preferences::restore(br#"{"voice_visual":"StudioBars"}"#);
+        assert_eq!(old.visualizer, StudioBars);
+        // That build kept the newer name and changed the one it knows.
+        let back = Preferences::restore(br#"{"visualizer":"Ripple","voice_visual":"Aurora"}"#);
+        assert_eq!(back.visualizer, Aurora);
     }
     #[test]
     fn numbers_are_clamped_and_controls_stay_whole() {

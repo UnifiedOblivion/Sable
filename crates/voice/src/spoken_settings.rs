@@ -301,7 +301,7 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         "notch weather" => ("notch_weather", "Off|Symbol|Temperature"),
         "notch visibility" => ("notch_visibility", "Always|Edge|Activity"),
         "notch style" => ("notch_style", "HardwareNotch|FloatingPill|MinimalHairline"),
-        "waveform" | "visualizer" => ("voice_visual", "StudioBars|Aurora|Halftone"),
+        "waveform" | "visualizer" => ("visualizer", "StudioBars|Aurora|Halftone|Horizon|Ripple"),
         "dictation style"
         | "default writing style"
         | "writing style"
@@ -450,6 +450,7 @@ fn only_known_settings_are_writable() {
         "set side notch size to max",
         "set side notch view to ask",
         "set the waveform to aurora",
+        "set the visualizer to horizon",
         "set the icon style to porcelain",
         "set the search layout to classic",
         "set preview lighting to icon color",

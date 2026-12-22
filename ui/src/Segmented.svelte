@@ -169,7 +169,8 @@
      own fill is forced to the page's background there. */
   @media (forced-colors: active) {
     .seg {border-color:CanvasText}
-    i {forced-color-adjust:none;background:Highlight;box-shadow:none}
+    i {forced-color-adjust:none;background:Highlight!important;box-shadow:none!important}
+    i::after {display:none}
     button.on {forced-color-adjust:none;color:HighlightText}
   }
 </style>
