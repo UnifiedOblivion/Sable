@@ -2130,7 +2130,7 @@ impl Dock {
             }
             if readings && (wing..wing + width).contains(&x) {
                 if foot < 4. {
-                    return Tone::default();
+                    return Shine::default();
                 }
                 for (i, plate) in plates.iter().enumerate() {
                     let Some((from, w)) = plate else { continue };
@@ -2141,7 +2141,7 @@ impl Dock {
             // The ends of the panel are round. The light runs out before them.
             let end = ((x - a).min(b - x) / 18.).clamp(0., 1.);
             let level = 1. - dark * (1. - 0.86 * lit);
-            Tone {
+            Shine {
                 level: level * end * (2. - end),
                 accent: (lit * 2.2).min(1.) * tint,
             }

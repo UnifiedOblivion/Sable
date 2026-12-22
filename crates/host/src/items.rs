@@ -81,7 +81,20 @@ pub struct Items {
     /// The item the pointer is on: its display and its id.
     pub over: Option<(usize, String)>,
     pub detail_at: Option<f64>,
+    /// The item the card on show is for. The pointer may have left it for
+    /// the card itself.
+    pub shown: Option<(usize, String)>,
+    /// When a card the pointer has left goes away.
+    pub leave_at: Option<f64>,
+    /// When the pointer last moved over the card or its instrument, and
+    /// when the card's scene last took a step.
+    pub touched: f64,
+    pub stepped: f64,
 }
+/// Seconds the pointer has to cross from an instrument to its card.
+const REACH: f64 = 0.3;
+/// Seconds a scene goes on under a pointer that has stopped moving.
+const WATCH: f64 = 12.;
 impl Items {
     pub fn append_open(
         &mut self,
@@ -440,6 +453,9 @@ impl App {
     // ---- The pointer ----
 
     pub fn show_due_detail(&mut self, t: f64) -> Result<()> {
+        if self.items.leave_at.is_some_and(|deadline| deadline <= t) {
+            self.hide_card()
+        }
         if self.items.detail_at.is_some_and(|deadline| deadline <= t) {
             self.items.detail_at = None;
             if self.bar.prefs.dock_widget_hover == DockWidgetHover::Detail {
@@ -456,11 +472,26 @@ impl App {
     /// The pointer came onto an item, or left the one it was on.
     pub fn hover_item(&mut self, s: usize, id: Option<String>) -> Result<()> {
         let over = id.map(|id| (s, id));
+        if over.is_some() {
+            self.items.touched = now()
+        }
         if self.items.over == over {
             return Ok(());
         }
         self.items.over = over;
         self.items.detail_at = None;
+        if self.card.as_ref().is_some_and(Card::reachable) {
+            if self.items.over.is_none() {
+                // It may be on its way up to the card.
+                self.items.leave_at = Some(now() + REACH);
+                return Ok(());
+            }
+            if self.items.over == self.items.shown {
+                // Back from the card to the instrument it hangs from.
+                self.items.leave_at = None;
+                return Ok(());
+            }
+        }
         self.hide_card();
         let Some((s, id)) = self.items.over.clone() else {
             return Ok(());
@@ -509,12 +540,15 @@ impl App {
         if id == CLOCK && self.bar.prefs.show_clock {
             let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
             let p = &self.bar.prefs;
-            return Some(Card::calendar(
-                t,
-                &native::clock_text(t.wHour, t.wMinute, p.clock_format),
-                p.measurement_system,
-                s,
-            ));
+            return Some(
+                Card::calendar(
+                    t,
+                    &native::clock_text(t.wHour, t.wMinute, p.clock_format),
+                    p.measurement_system,
+                    s,
+                )
+                .in_points(p.matrix_numerals()),
+            );
         }
         if id == dock::UTILITY {
             let p = &self.bar.prefs;
@@ -548,7 +582,7 @@ impl App {
         if let Some(old) = &self.card {
             // The same card with fresh numbers: no second entrance.
             if old.at == card.at {
-                card.reveal = old.reveal
+                card.carry(old)
             }
         }
         let h = card.height();
@@ -567,11 +601,51 @@ impl App {
         self.exiting_popup = None;
         self.exiting_card = None;
         self.card = Some(card);
+        self.items.shown = Some((s, id.to_owned()));
+        self.items.touched = now();
         self.paint_popup(1. / 165.)?;
         self.menu.show_quiet();
         Ok(())
     }
+    /// The pointer is at (x, y) of the menu's window while a card is in it,
+    /// or has left the window.
+    pub fn card_pointer(&mut self, at: Option<(f32, f32)>) {
+        let Some(card) = self.card.as_mut().filter(|c| c.reachable()) else {
+            return;
+        };
+        self.items.touched = now();
+        self.items.leave_at = at.is_none().then_some(self.items.touched + REACH);
+        self.menu.dirty |= card.point(at);
+    }
+    /// When the scene of the card on show takes its next step. None while
+    /// nothing on it moves by itself, and once the pointer has rested for a
+    /// while: the scene then stands as it is.
+    pub fn scene_at(&self) -> Option<f64> {
+        let card = self.card.as_ref().filter(|_| self.menu.shown)?;
+        let alive = card.weather.as_ref().is_some_and(|face| face.alive());
+        (alive && !self.reduce && self.items.stepped - self.items.touched < WATCH)
+            .then(|| self.items.stepped + 1. / self.bar.prefs.light_steps())
+    }
+    /// Move the scene on if its step is due. True when it moved.
+    pub fn step_scene(&mut self) -> bool {
+        let t = now();
+        if self.scene_at().is_none_or(|at| at > t + 0.001) {
+            return false;
+        }
+        // A card just opened has no last step to count from.
+        let dt = (t - self.items.stepped).clamp(0., 0.1);
+        self.items.stepped = t;
+        // It slows to a stop where the pointer rests, and never halts dead.
+        let left = WATCH - (t - self.items.touched);
+        let dt = (dt * (left / 1.6).clamp(0., 1.)) as f32;
+        if let Some(face) = self.card.as_mut().and_then(|c| c.weather.as_mut()) {
+            face.advance(dt)
+        }
+        true
+    }
     pub fn hide_card(&mut self) {
+        self.items.leave_at = None;
+        self.items.shown = None;
         if let Some(card) = self.card.take() {
             self.exiting_card = Some(card);
             self.menu.dirty = true

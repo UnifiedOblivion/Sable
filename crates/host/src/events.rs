@@ -1613,6 +1613,7 @@ impl App {
             }
             Role::Menu => {
                 let Some(m) = &mut self.popup else {
+                    self.card_pointer((!leave).then_some((x, y)));
                     return Ok(());
                 };
                 let previous = m.hover;
@@ -2306,6 +2307,8 @@ impl App {
                     self.reflow_at,
                     self.items.bin_at,
                     self.items.detail_at,
+                    self.items.leave_at,
+                    self.scene_at(),
                     self.bar.shelf.notice_until,
                     self.side_open_at,
                     self.side_close_at,

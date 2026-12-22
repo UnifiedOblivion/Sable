@@ -1356,8 +1356,11 @@ impl Canvas<'_> {
                             self.cut(BOLT);
                         }),
                         Snow => {
-                            for x in [32., 68.] {
-                                self.local(x, 79. + drift * 3., 1., || {
+                            // Three flakes at three distances. Each sinks and
+                            // turns by its own size.
+                            for (x, y, near) in [(26., 75., 0.84), (53., 85., 1.), (78., 74., 0.7)]
+                            {
+                                self.local(x, y + drift * 3. * near, near, || {
                                     if paper {
                                         for i in 0..3 {
                                             self.rotated(i as f32 * 60. + amp * 25., 0., 0., || {
@@ -1378,8 +1381,10 @@ impl Canvas<'_> {
                                 edge(MIST, 0x364665, 4.5);
                                 self.cut(MIST);
                             };
-                            self.local(9. + drift * 6., 68., 1., mist);
-                            self.local(26. - drift * 6., 82., 0.86, mist);
+                            // Sheets that thin as they fall away below.
+                            self.local(7. + drift * 6., 67., 1., mist);
+                            self.fade(0.86, || self.local(27. - drift * 6., 80., 0.86, mist));
+                            self.fade(0.66, || self.local(17. + drift * 4., 92., 0.6, mist));
                         }
                         _ => {}
                     }

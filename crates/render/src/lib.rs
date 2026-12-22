@@ -1,10 +1,16 @@
 #![allow(clippy::too_many_arguments)]
 mod bitmap;
 mod effects;
+mod halftone;
+mod matrix;
 mod print;
 mod shadow;
 mod signals;
+mod skies;
+pub use halftone::{PatternScope, Tone};
+pub use matrix::Scatter;
 pub use signals::{Signal, SignalStyle};
+pub use skies::STILL;
 pub mod icons;
 pub use icons::{clip_width, Brand, Glyph, Mark, REST_BANDS};
 pub use platform_win::agents::{
@@ -16,7 +22,7 @@ mod gpu;
 pub use bitmap::*;
 pub use effects::{mix, wall_depth, ClipScope};
 pub use gpu::*;
-pub use print::{Strip, Tone};
+pub use print::{Shine, Strip};
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 use windows::{
     core::{w, Interface, Result, BOOL, PCWSTR},
@@ -773,6 +779,10 @@ pub struct Renderer {
     shapes: RefCell<HashMap<u32, ID2D1Geometry>>,
     dashed: RefCell<Option<(u32, ID2D1StrokeStyle)>>,
     accents: RefCell<HashMap<usize, (std::sync::Weak<Image>, u32)>>,
+    /// The mark dithered light is printed with, on every surface. Set from
+    /// the preferences, so no drawing call has to carry it.
+    pattern: std::cell::Cell<DitherPattern>,
+    press: RefCell<halftone::Press>,
 }
 impl Renderer {
     pub fn new() -> Result<Self> {
@@ -814,6 +824,8 @@ impl Renderer {
                 shapes: Default::default(),
                 dashed: Default::default(),
                 accents: Default::default(),
+                pattern: Default::default(),
+                press: Default::default(),
             };
             renderer.optics = icons::prewarm(&renderer)?;
             Ok(renderer)
@@ -1137,11 +1149,14 @@ pub struct Resources {
     shadows: Vec<shadow::Tile>,
     /// The halftone light last printed on this surface. See `print`.
     print: print::Print,
+    /// The marks and masks of printed fields. See `halftone`.
+    prints: halftone::Prints,
 }
 impl Resources {
     pub(crate) fn trim(&mut self) {
         self.bitmaps.retain(|_, b| b.weak.strong_count() > 0);
         self.labels.clear();
+        self.prints.clear();
     }
 }
 pub(crate) struct CachedBitmap {
@@ -1655,60 +1670,23 @@ fn with_utf16<T>(text: &str, f: impl FnOnce(&[u16]) -> T) -> T {
 }
 
 #[test]
-fn zero_radius_fill_and_dither_fade_match_rounded_rect_pixels() {
+fn zero_radius_fill_matches_rounded_rect_pixels() {
     let (r, _) = headless(160, 48).unwrap();
     let fast_fill = r
         .snapshot(160., 48., 1.5, |c| {
-            c.fill(10., 8., 44., 19., 0., VIOLET, 0.72);
-            c.dither_fade(4., 6., 150., 36., WHITE, 0.85);
+            c.fill(10., 8., 44., 19., 0., VIOLET, 0.72)
         })
         .unwrap();
     let ref_fill = r
-        .snapshot(160., 48., 1.5, |c| {
-            unsafe {
-                c.rt.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: rect(10., 8., 44., 19.),
-                        radiusX: 0.,
-                        radiusY: 0.,
-                    },
-                    c.ink(VIOLET, 0.72),
-                );
-            }
-            const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-            let pitch = c.snap(3.).max(2. * c.px);
-            let dot = (c.snap(1.5)).clamp(c.px, pitch - c.px);
-            let (cols, rows) = (
-                (150. / pitch) as usize,
-                ((36. / pitch) as usize).clamp(1, 6),
-            );
-            let left = c.snap(4. + (150. - cols as f32 * pitch) * 0.5);
-            let foot = c.snap(6. + 36.);
-            for j in 0..rows {
-                let rise = 1. - j as f32 / rows as f32;
-                for i in 0..cols {
-                    let across = (i as f32 + 0.5) / cols as f32 * 2. - 1.;
-                    let light = rise * (1. - across * across).max(0.).powf(0.7);
-                    if light < 0.14 || light * 16. <= BAYER[(j % 4) * 4 + i % 4] as f32 + 0.5 {
-                        continue;
-                    }
-                    unsafe {
-                        c.rt.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: rect(
-                                    left + i as f32 * pitch,
-                                    foot - (j + 1) as f32 * pitch,
-                                    dot,
-                                    dot,
-                                ),
-                                radiusX: 0.,
-                                radiusY: 0.,
-                            },
-                            c.ink(WHITE, (0.85 * (0.3 + 0.7 * light)).min(1.)),
-                        );
-                    }
-                }
-            }
+        .snapshot(160., 48., 1.5, |c| unsafe {
+            c.rt.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: rect(10., 8., 44., 19.),
+                    radiusX: 0.,
+                    radiusY: 0.,
+                },
+                c.ink(VIOLET, 0.72),
+            )
         })
         .unwrap();
     assert_eq!(fast_fill.pixels, ref_fill.pixels);

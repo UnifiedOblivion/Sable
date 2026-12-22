@@ -12,7 +12,7 @@ const LEVELS: usize = 16;
 
 /// What the light is at one place along the strip.
 #[derive(Clone, Copy, Default)]
-pub struct Tone {
+pub struct Shine {
     /// Nought to one: how high the light stands and how large its marks are.
     pub level: f32,
     /// The share of the second colour in it.
@@ -103,7 +103,7 @@ impl Canvas<'_> {
         pattern: DitherPattern,
         (ink, accent): (u32, u32),
         strength: f32,
-        tone: impl Fn(f32) -> Tone,
+        tone: impl Fn(f32) -> Shine,
     ) {
         let opacity = (strength * unsafe { self.brush.GetOpacity() }).min(1.);
         // Three and a half units is four pixels at 100% and seven at 200%.
@@ -260,7 +260,7 @@ mod tests {
                 pattern,
                 (0xffffff, VIOLET),
                 1.,
-                |x| Tone {
+                |x| Shine {
                     level: 0.2 + peak * (1. - ((x - 100.) / 40.).powi(2)).max(0.),
                     accent: 0.,
                 },
