@@ -867,6 +867,7 @@ impl App {
             speed: self.bar.prefs.animation_speed,
             fades: self.bar.prefs.fades,
             contrast: self.bar.prefs.increase_contrast,
+            dither: self.bar.prefs.dither() > 0.,
             highlight: if self.bar.prefs.desktop_focus() || self.bar.prefs.increase_contrast {
                 0xffffff
             } else {

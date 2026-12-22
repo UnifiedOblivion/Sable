@@ -181,8 +181,10 @@ pub struct Scene {
     pub reduce: bool,
     pub corners: CornerStyle,
     speed: AnimationSpeed,
-    highlight: u32,
+    /// The user's accent, or white where the look keeps to neutrals.
+    pub highlight: u32,
     contrast: bool,
+    pub dither: bool,
     /// When the action bar began to rise.
     bar_t0: Option<Instant>,
     mode: Mode,
@@ -209,8 +211,9 @@ impl Scene {
             reduce: false,
             corners: CornerStyle::Rounded,
             speed: AnimationSpeed::default(),
-            highlight: 0xffffff,
+            highlight: gfx::VIOLET,
             contrast: false,
+            dither: false,
             bar_t0: None,
             mode: Mode::Hover,
             cx: x,
@@ -653,13 +656,69 @@ impl Scene {
         };
         Some(places.iter().copied().find(fits).unwrap_or(inside))
     }
+    /// Where the loupe of `w` by `h` pixels goes while a corner is being
+    /// placed: beside the pointer and outside the region, else on another
+    /// side of it, whole on the monitor and off the size pill.
+    fn loupe(&self, w: i32, h: i32, pill: Option<Rect>) -> Option<(i32, i32)> {
+        let from = match self.mode {
+            _ if self.circle() => return None,
+            Mode::Chosen(_) => return None,
+            Mode::Drag { ax, ay } => (ax, ay),
+            _ => (self.cx, self.cy),
+        };
+        let mon = self.mon()?;
+        let (m, off) = (mon.rect, (22.0 * mon.scale).round() as i32);
+        let (left, up) = (self.cx < from.0, self.cy < from.1);
+        let place = |left: bool, up: bool| {
+            (
+                if left {
+                    self.cx - off - w
+                } else {
+                    self.cx + off
+                },
+                if up { self.cy - off - h } else { self.cy + off },
+            )
+        };
+        let places = [
+            place(left, up),
+            place(!left, up),
+            place(left, !up),
+            place(!left, !up),
+        ];
+        // On a short display it slides along the pointer's side instead, and
+        // in a corner it makes way for the size.
+        let along = |(x, y): (i32, i32)| (x, y.clamp(m.t, (m.b - h).max(m.t)));
+        let under = |(x, y): (i32, i32)| (x, pill.map_or(y, |p| p.b + off));
+        let over = |(x, y): (i32, i32)| (x, pill.map_or(y, |p| p.t - off - h));
+        let places = places
+            .into_iter()
+            .chain(places.map(along))
+            .chain(places.map(under))
+            .chain(places.map(over));
+        let fits = |p: &(i32, i32)| {
+            let r = Rect {
+                l: p.0,
+                t: p.1,
+                r: p.0 + w,
+                b: p.1 + h,
+            };
+            r.intersect(&m) == Some(r) && pill.is_none_or(|b| r.intersect(&b).is_none())
+        };
+        places.into_iter().find(fits)
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Drawing
 
+/// Screen pixels across the loupe: odd, so one of them is the pointer's.
+const LOUPE: i32 = 17;
+
 struct Painter<'a> {
     corners: CornerStyle,
+    /// The user's accent, which marks what is live.
+    hue: u32,
+    dither: bool,
     g: &'a Gfx,
     rt: &'a ID2D1RenderTarget,
     b: &'a ID2D1SolidColorBrush,
@@ -711,7 +770,10 @@ impl Painter<'_> {
     /// A floating panel: shadow, opaque body and a light rim, so it reads on
     /// dark title bars and white pages alike.
     unsafe fn panel(&self, x: f32, y: f32, w: f32, h: f32, s: f32) {
-        let r = self.corners.radius(h / s) * s;
+        self.sheet(x, y, w, h, self.corners.radius(h / s) * s, s)
+    }
+    /// The panel with corners of its own.
+    unsafe fn sheet(&self, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32) {
         gfx::soft_shadow(
             self.rt,
             self.b,
@@ -721,20 +783,256 @@ impl Painter<'_> {
             4.0 * s,
             0.7,
         );
+        // Obsidian, a little lighter where the light falls on it.
+        let down =
+            |stops: &[(f32, u32, f32)]| gfx::gradient(self.rt, pt(0.0, y), pt(0.0, y + h), stops);
+        let body = rrect(x, y, x + w, y + h, r);
         self.b.SetColor(&hex(gfx::MENU, 1.0));
-        self.rt
-            .FillRoundedRectangle(&rrect(x, y, x + w, y + h, r), self.b);
+        match down(&[
+            (0.0, 0x212127, 1.0),
+            (0.55, 0x141417, 1.0),
+            (1.0, 0x0f0f11, 1.0),
+        ]) {
+            Some(shade) => self.rt.FillRoundedRectangle(&body, &shade),
+            None => self.rt.FillRoundedRectangle(&body, self.b),
+        }
+        let edge = rrect(x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5, r);
         self.b.SetColor(&hex(0xffffff, 0.16));
+        match down(&[
+            (0.0, 0xffffff, 0.27),
+            (0.5, 0xffffff, 0.12),
+            (1.0, 0xffffff, 0.15),
+        ]) {
+            Some(rim) => self.rt.DrawRoundedRectangle(&edge, &rim, 1.0, None),
+            None => self.rt.DrawRoundedRectangle(&edge, self.b, 1.0, None),
+        }
+        // The lip: light caught along the top edge, brightest in the middle
+        // and gone before the corners. In Dither it is a run of points.
+        let (from, to) = ((x + r).round(), (x + w - r).round());
+        let thick = s.round().max(1.0);
+        if let Some(lip) = gfx::gradient(
+            self.rt,
+            pt(from, 0.0),
+            pt(to, 0.0),
+            &[
+                (0.0, 0xffffff, 0.0),
+                (0.5, 0xffffff, 0.5),
+                (1.0, 0xffffff, 0.0),
+            ],
+        ) {
+            let mid = y.round() + thick / 2.0;
+            let style = self.dither.then_some(&self.g.points);
+            self.rt
+                .DrawLine(pt(from, mid), pt(to, mid), &lip, thick, style.map(|p| &**p));
+        }
+    }
+    /// A key cap, lit along its foot like the key it stands for.
+    unsafe fn cap(&self, r: D2D_RECT_F, round: f32, body: (u32, f32), rim: (u32, f32)) {
+        self.b.SetColor(&hex(body.0, body.1));
+        self.rt
+            .FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, round), self.b);
+        self.b.SetColor(&hex(rim.0, rim.1));
+        self.rt.DrawRoundedRectangle(
+            &rrect(
+                r.left + 0.5,
+                r.top + 0.5,
+                r.right - 0.5,
+                r.bottom - 0.5,
+                round,
+            ),
+            self.b,
+            1.0,
+            None,
+        );
+        self.b.SetColor(&hex(rim.0, rim.1 * 0.8));
+        self.rt.DrawLine(
+            pt(r.left + round, r.bottom - 1.5),
+            pt(r.right - round, r.bottom - 1.5),
+            self.b,
+            1.0,
+            None,
+        );
+    }
+    /// Shades all of `all` but `hole`, as four bands with no geometry work.
+    unsafe fn veil(&self, all: D2D_RECT_F, hole: D2D_RECT_F, a: f32) {
+        self.b.SetColor(&hex(gfx::INK, a));
+        let (l, t) = (hole.left.max(all.left), hole.top.max(all.top));
+        let (r, b) = (hole.right.min(all.right), hole.bottom.min(all.bottom));
+        for band in [
+            rectf(all.left, all.top, all.right, t),
+            rectf(all.left, b, all.right, all.bottom),
+            rectf(all.left, t, l, b),
+            rectf(r, t, all.right, b),
+        ] {
+            if band.right > band.left && band.bottom > band.top {
+                self.rt.FillRectangle(&band, self.b)
+            }
+        }
+    }
+    /// The crosshair: two hairlines across the pointer's monitor, light over
+    /// dark so they read on white pages and black terminals. They are clear
+    /// at the pointer, bright beside it and quiet toward the bezel.
+    unsafe fn crosshair(&self, scene: &Scene, m: &Monitor, quiet: bool) {
+        let (px, py) = (
+            scene.cx as f32 - self.ox + 0.5,
+            scene.cy as f32 - self.oy + 0.5,
+        );
+        let (l, t) = (m.rect.l as f32 - self.ox, m.rect.t as f32 - self.oy);
+        let (r, b) = (m.rect.r as f32 - self.ox, m.rect.b as f32 - self.oy);
+        let (near, far) = if quiet { (0.46, 0.13) } else { (0.62, 0.24) };
+        let (gap, reach) = (9.0 * m.scale, 200.0 * m.scale);
+        for (rgb, k, off) in [(0x000000, 0.7, 1.0), (0xffffff, 1.0, 0.0)] {
+            for (from, to, at) in [
+                (pt(l, py + off), pt(r, py + off), (px - l, r - l)),
+                (pt(px + off, t), pt(px + off, b), (py - t, b - t)),
+            ] {
+                let stop = |d: f32, a: f32| (((at.0 + d) / at.1).clamp(0.0, 1.0), rgb, a * k);
+                let stops = [
+                    stop(-reach, far),
+                    stop(-gap, near),
+                    stop(-gap, 0.0),
+                    stop(gap, 0.0),
+                    stop(gap, near),
+                    stop(reach, far),
+                ];
+                if let Some(ink) = gfx::gradient(self.rt, from, to, &stops) {
+                    self.rt.DrawLine(from, to, &ink, 1.0, None)
+                }
+            }
+        }
+    }
+    /// The loupe: the frozen pixels round the pointer, each one a whole
+    /// number of screen pixels wide, with the pointer's own in the middle
+    /// and its place on the desktop underneath. What a drag leaves out is
+    /// veiled here too, so an edge can be set on the exact pixel.
+    unsafe fn loupe(&self, scene: &Scene, bmp: &ID2D1Bitmap, pill: Option<Rect>, s: f32) {
+        let cell = (7.0 * s).round().max(4.0) as i32;
+        let (side, foot) = (LOUPE * cell, (25.0 * s).round() as i32);
+        let Some((x, y)) = scene.loupe(side, side + foot, pill) else {
+            return;
+        };
+        let (x, y) = (x as f32 - self.ox, y as f32 - self.oy);
+        let (w, h) = (side as f32, (side + foot) as f32);
+        let r = self.corners.radius(40.0) * s;
+        self.sheet(x, y, w, h, r, s);
+        let round = rrect(x, y, x + w, y + h, r);
+        let Ok(shape) = self.g.d2d.CreateRoundedRectangleGeometry(&round) else {
+            return;
+        };
+        let mut layer = D2D1_LAYER_PARAMETERS {
+            contentBounds: round.rect,
+            geometricMask: std::mem::ManuallyDrop::new(shape.cast().ok()),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: gfx::identity(),
+            opacity: 1.0,
+            ..Default::default()
+        };
+        self.rt.PushLayer(&layer, None);
+        let glass = rectf(x, y, x + w, y + w);
+        self.magnified(scene, bmp, glass, cell);
+        self.rt.PopLayer();
+        std::mem::ManuallyDrop::drop(&mut layer.geometricMask);
+        // The rim again, over the picture, and the line under it.
+        self.b.SetColor(&hex(0xffffff, 0.24));
         self.rt.DrawRoundedRectangle(
             &rrect(x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5, r),
             self.b,
             1.0,
             None,
         );
-        // The lip: light caught along the top edge, between the corners.
         self.b.SetColor(&hex(0xffffff, 0.13));
         self.rt
-            .FillRectangle(&rectf(x + r, y + 1.0, x + w - r, y + 2.0), self.b);
+            .FillRectangle(&rectf(x + 1.0, y + w, x + w - 1.0, y + w + 1.0), self.b);
+        let place = format!("{}, {}", scene.cx, scene.cy);
+        let size = 11.5 * s;
+        let (tw, th) = self.measure_mono(&place, size, 600);
+        let ty = y + w + (foot as f32 - th) / 2.0;
+        self.mono(&place, x + (w - tw) / 2.0, ty, size, 600, gfx::TEXT);
+    }
+    /// The loupe's picture in `glass`, `cell` screen pixels to a pixel.
+    unsafe fn magnified(&self, scene: &Scene, bmp: &ID2D1Bitmap, glass: D2D_RECT_F, cell: i32) {
+        let (from_x, from_y) = (scene.cx - LOUPE / 2, scene.cy - LOUPE / 2);
+        let cell = cell as f32;
+        // Where the edge of a desktop pixel falls in the loupe.
+        let at = |r: &Rect| {
+            rectf(
+                glass.left + (r.l - from_x) as f32 * cell,
+                glass.top + (r.t - from_y) as f32 * cell,
+                glass.left + (r.r - from_x) as f32 * cell,
+                glass.top + (r.b - from_y) as f32 * cell,
+            )
+        };
+        self.b.SetColor(&hex(gfx::INK, 1.0));
+        self.rt.FillRectangle(&glass, self.b);
+        let seen = Rect {
+            l: from_x,
+            t: from_y,
+            r: from_x + LOUPE,
+            b: from_y + LOUPE,
+        };
+        // Past the edge of the desktop there is nothing to show.
+        if let Some(seen) = seen.intersect(&scene.area) {
+            let source = rectf(
+                seen.l as f32 - self.ox,
+                seen.t as f32 - self.oy,
+                seen.r as f32 - self.ox,
+                seen.b as f32 - self.oy,
+            );
+            self.rt.DrawBitmap(
+                bmp,
+                Some(&at(&seen)),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                Some(&source),
+            );
+        }
+        self.b.SetColor(&hex(gfx::INK, 0.13));
+        for i in 1..LOUPE {
+            let d = i as f32 * cell;
+            let (x, y) = (glass.left + d, glass.top + d);
+            self.rt
+                .FillRectangle(&rectf(x, glass.top, x + 1.0, glass.bottom), self.b);
+            self.rt
+                .FillRectangle(&rectf(glass.left, y, glass.right, y + 1.0), self.b);
+        }
+        if let Some(sel) = scene.selection() {
+            let hole = at(&sel);
+            self.veil(glass, hole, 0.5);
+            self.b
+                .SetColor(&hex(gfx::mix(self.hue, 0xffffff, 0.35), 1.0));
+            self.rt.DrawRectangle(
+                &rectf(
+                    hole.left - 0.5,
+                    hole.top - 0.5,
+                    hole.right + 0.5,
+                    hole.bottom + 0.5,
+                ),
+                self.b,
+                1.0,
+                None,
+            );
+        }
+        // The pointer's own pixel, ringed light inside dark.
+        let own = at(&Rect {
+            l: scene.cx,
+            t: scene.cy,
+            r: scene.cx + 1,
+            b: scene.cy + 1,
+        });
+        for (grow, rgb, a) in [(1.5, gfx::INK, 0.75), (0.5, 0xffffff, 1.0)] {
+            self.b.SetColor(&hex(rgb, a));
+            self.rt.DrawRectangle(
+                &rectf(
+                    own.left - grow,
+                    own.top - grow,
+                    own.right + 1.0 + grow,
+                    own.bottom + 1.0 + grow,
+                ),
+                self.b,
+                1.0,
+                None,
+            );
+        }
     }
     /// A chip of text runs at (x, y), left out when it would not fit in
     /// `fit`. A run marked so is set in figures.
@@ -781,18 +1079,19 @@ impl Painter<'_> {
         }
         let (l, t) = (r.l as f32 - self.ox, r.t as f32 - self.oy);
         let (rr, b) = (r.r as f32 - self.ox, r.b as f32 - self.oy);
-        // Targeting is live, so it takes violet: a faint wash, a rim inside
-        // the edge and a ring outside it.
-        self.b.SetColor(&hex(gfx::VIOLET, 0.07));
+        // Targeting is live, so it takes the accent: a faint wash, a rim
+        // inside the edge and a ring outside it.
+        self.b.SetColor(&hex(self.hue, 0.07));
         self.rt.FillRectangle(&rectf(l, t, rr, b), self.b);
-        self.b.SetColor(&hex(gfx::VIOLET, 0.28));
+        self.b.SetColor(&hex(self.hue, 0.28));
         self.rt.DrawRectangle(
             &rectf(l - 2.0, t - 2.0, rr + 2.0, b + 2.0),
             self.b,
             2.0,
             None,
         );
-        self.b.SetColor(&hex(gfx::VIOLET_2, 1.0));
+        self.b
+            .SetColor(&hex(gfx::mix(self.hue, 0xffffff, 0.35), 1.0));
         self.rt.DrawRectangle(
             &rectf(l + 1.0, t + 1.0, rr - 1.0, b - 1.0),
             self.b,
@@ -816,23 +1115,45 @@ impl Painter<'_> {
             s,
         );
     }
-    unsafe fn selection(&self, scene: &Scene, r: Rect, s: f32) {
+    /// The region's frame, corners and size. Answers where the size went.
+    unsafe fn selection(&self, scene: &Scene, r: Rect, s: f32) -> Option<Rect> {
         let (l, t) = (r.l as f32 - self.ox, r.t as f32 - self.oy);
         let (rr, b) = (r.r as f32 - self.ox, r.b as f32 - self.oy);
-        // A violet bloom falls away from the frame, over the veil only.
-        for (from, to, a) in [(1.0, 3.0, 0.24), (3.0, 6.0, 0.12), (6.0, 10.0, 0.05)] {
-            let (mid, wide) = ((from + to) / 2.0 * s, (to - from) * s);
-            self.b.SetColor(&hex(gfx::VIOLET, a));
+        // The accent falls away from the frame, over the veil only: rings of
+        // points in Dither, a bloom elsewhere.
+        let side = (2.0 * s).round();
+        let (rings, style) = if self.dither {
+            let at = |i: f32| (i * side * 2.0 - side, i * side * 2.0);
+            let ring = |i: f32, a: f32| (at(i).0, at(i).1, a);
+            (
+                [ring(1.0, 0.72), ring(2.0, 0.36), ring(3.0, 0.15)],
+                Some(&self.g.points),
+            )
+        } else {
+            let ring = |from: f32, to: f32, a: f32| (from * s, to * s, a);
+            (
+                [
+                    ring(1.0, 3.0, 0.24),
+                    ring(3.0, 6.0, 0.12),
+                    ring(6.0, 10.0, 0.05),
+                ],
+                None,
+            )
+        };
+        for (from, to, a) in rings {
+            let mid = (from + to) / 2.0;
+            self.b.SetColor(&hex(self.hue, a));
             self.rt.DrawRectangle(
                 &rectf(l - mid, t - mid, rr + mid, b + mid),
                 self.b,
-                wide,
-                None,
+                to - from,
+                style.map(|p| &**p),
             );
         }
         // The frame sits just outside the region so it never covers a pixel
         // that will be taken.
-        self.b.SetColor(&hex(gfx::VIOLET_PALE, 0.9));
+        self.b
+            .SetColor(&hex(gfx::mix(self.hue, 0xffffff, 0.7), 0.9));
         self.rt.DrawRectangle(
             &rectf(l - 0.5, t - 0.5, rr + 0.5, b + 0.5),
             self.b,
@@ -841,7 +1162,8 @@ impl Painter<'_> {
         );
         // Snapped edges light up for as long as they hold.
         if let Mode::Drag { .. } = scene.mode {
-            self.b.SetColor(&hex(gfx::VIOLET_2, 1.0));
+            self.b
+                .SetColor(&hex(gfx::mix(self.hue, 0xffffff, 0.35), 1.0));
             let (sx, sy) = (scene.cx as f32 - self.ox, scene.cy as f32 - self.oy);
             if scene.snapped.0 {
                 self.rt.DrawLine(
@@ -885,17 +1207,22 @@ impl Painter<'_> {
         let size = 12.0 * s;
         let (lw, lh) = self.dims(r.w(), r.h(), None, size, s);
         let (bw, bh) = ((lw + 20.0 * s).ceil(), (lh + 9.0 * s).ceil());
-        if let Some((x, y)) = scene.pill(bw as i32, bh as i32) {
-            let (x, y) = (x as f32 - self.ox, y as f32 - self.oy);
-            self.panel(x, y, bw, bh, s);
-            self.dims(
-                r.w(),
-                r.h(),
-                Some((x + 10.0 * s, y + (bh - lh) / 2.0)),
-                size,
-                s,
-            );
-        }
+        let (px, py) = scene.pill(bw as i32, bh as i32)?;
+        let (x, y) = (px as f32 - self.ox, py as f32 - self.oy);
+        self.panel(x, y, bw, bh, s);
+        self.dims(
+            r.w(),
+            r.h(),
+            Some((x + 10.0 * s, y + (bh - lh) / 2.0)),
+            size,
+            s,
+        );
+        Some(Rect {
+            l: px,
+            t: py,
+            r: px + bw as i32,
+            b: py + bh as i32,
+        })
     }
     unsafe fn bar(&self, scene: &Scene, bar: &Bar, s: f32) {
         let f = |r: &Rect| {
@@ -990,16 +1317,7 @@ impl Painter<'_> {
             let (cw, ch) = ((kw + 9.0 * s).max(18.0 * s).round(), (16.0 * s).round());
             let cx = (r - 7.0 * s - cw).round();
             let cy = (t + (b - t - ch) / 2.0).round();
-            self.b.SetColor(&hex(cap.0, cap.1));
-            self.rt
-                .FillRoundedRectangle(&rrect(cx, cy, cx + cw, cy + ch, 4.5 * s), self.b);
-            self.b.SetColor(&hex(rim.0, rim.1));
-            self.rt.DrawRoundedRectangle(
-                &rrect(cx + 0.5, cy + 0.5, cx + cw - 0.5, cy + ch - 0.5, 4.5 * s),
-                self.b,
-                1.0,
-                None,
-            );
+            self.cap(rectf(cx, cy, cx + cw, cy + ch), 4.5 * s, cap, rim);
             self.text(
                 act.key(),
                 cx + (cw - kw) / 2.0,
@@ -1199,15 +1517,11 @@ impl Painter<'_> {
         self.panel(x, y, width, height, s);
         self.text(words, x + pad, y + (height - wh) / 2., size, 500, gfx::TEXT);
         let (kx, ky) = (x + pad + ww + 12. * s, y + (height - kh) / 2.);
-        self.b.SetColor(&hex(gfx::RAISED, 1.));
-        self.rt
-            .FillRoundedRectangle(&rrect(kx, ky, kx + cap, ky + kh, 5.5 * s), self.b);
-        self.b.SetColor(&hex(0xffffff, 0.13));
-        self.rt.DrawRoundedRectangle(
-            &rrect(kx + 0.5, ky + 0.5, kx + cap - 0.5, ky + kh - 0.5, 5.5 * s),
-            self.b,
-            1.,
-            None,
+        self.cap(
+            rectf(kx, ky, kx + cap, ky + kh),
+            5.5 * s,
+            (gfx::RAISED, 1.),
+            (0xffffff, 0.13),
         );
         self.text(
             "Esc",
@@ -1263,15 +1577,11 @@ impl Painter<'_> {
         let top = y + (h - kh) / 2.0;
         for ((k, t), (km, tm)) in items.iter().zip(&parts) {
             let kw = km.0 + keyp * 2.0;
-            self.b.SetColor(&hex(gfx::RAISED, 1.0));
-            self.rt
-                .FillRoundedRectangle(&rrect(at, top, at + kw, top + kh, 6.0 * s), self.b);
-            self.b.SetColor(&hex(0xffffff, 0.13));
-            self.rt.DrawRoundedRectangle(
-                &rrect(at + 0.5, top + 0.5, at + kw - 0.5, top + kh - 0.5, 6.0 * s),
-                self.b,
-                1.0,
-                None,
+            self.cap(
+                rectf(at.round(), top, (at + kw).round(), top + kh),
+                6.0 * s,
+                (gfx::RAISED, 1.0),
+                (0xffffff, 0.13),
             );
             let ky = top + (kh - km.1) / 2.0;
             self.text(k, at + keyp, ky, size, 600, gfx::TEXT);
@@ -1309,6 +1619,8 @@ unsafe fn paint(
     let a = scene.area;
     let p = Painter {
         corners: scene.corners,
+        hue: scene.highlight,
+        dither: scene.dither,
         g,
         rt,
         b,
@@ -1342,39 +1654,23 @@ unsafe fn paint(
         };
         let (fl, ft) = (focus.l as f32 - p.ox, focus.t as f32 - p.oy);
         let (fr, fb) = (focus.r as f32 - p.ox, focus.b as f32 - p.oy);
-        // The veil: four bands around what is in focus, no geometry work.
-        b.SetColor(&hex(gfx::INK, 0.5));
-        rt.FillRectangle(&rectf(0.0, 0.0, w, ft.max(0.0)), b);
-        rt.FillRectangle(&rectf(0.0, fb.min(h), w, h), b);
-        rt.FillRectangle(&rectf(0.0, ft, fl.max(0.0), fb), b);
-        rt.FillRectangle(&rectf(fr.min(w), ft, w, fb), b);
+        p.veil(rectf(0.0, 0.0, w, h), rectf(fl, ft, fr, fb), 0.5);
 
         let scale = |r: &Rect| scene.mon_of(r).map_or(1.0, |m| m.scale);
-        match sel {
+        let pill = match sel {
             Some(r) => p.selection(scene, r, scale(&r)),
-            None if dragging => {}
-            None => p.highlight(
-                scene,
-                focus,
-                now.is_none_or(|n| !scene.gliding(n)),
-                scale(&focus),
-            ),
-        }
+            None if dragging => None,
+            None => {
+                let settled = now.is_none_or(|n| !scene.gliding(n));
+                p.highlight(scene, focus, settled, scale(&focus));
+                None
+            }
+        };
         let chosen = matches!(scene.mode, Mode::Chosen(_));
         if let (Some(m), false) = (scene.mon(), chosen) {
-            // The crosshair: a hairline pair, light over dark, across the
-            // pointer's monitor, so it reads on white pages and black terminals.
-            let (px, py) = (scene.cx as f32 - p.ox, scene.cy as f32 - p.oy);
             let (ml, mt) = (m.rect.l as f32 - p.ox, m.rect.t as f32 - p.oy);
             let (mr, mb) = (m.rect.r as f32 - p.ox, m.rect.b as f32 - p.oy);
-            let alpha = if sel.is_some() { 0.16 } else { 0.30 };
-            let (gx, gy) = (px.floor() + 0.5, py.floor() + 0.5);
-            b.SetColor(&hex(0xffffff, alpha));
-            rt.DrawLine(pt(gx, mt), pt(gx, mb), b, 1.0, None);
-            rt.DrawLine(pt(ml, gy), pt(mr, gy), b, 1.0, None);
-            b.SetColor(&hex(0x000000, alpha * 0.7));
-            rt.DrawLine(pt(gx + 1.0, mt), pt(gx + 1.0, mb), b, 1.0, None);
-            rt.DrawLine(pt(ml, gy + 1.0), pt(mr, gy + 1.0), b, 1.0, None);
+            p.crosshair(scene, m, sel.is_some());
             if !scene.dragged && !dragging {
                 p.hint(scene, m)
             }
@@ -1397,6 +1693,7 @@ unsafe fn paint(
                     s,
                 );
             }
+            p.loupe(scene, bmp, pill, m.scale)
         }
     }
     if let Some(bar) = scene.bar() {
@@ -1591,6 +1888,8 @@ pub struct Opts {
     pub fades: bool,
     pub highlight: u32,
     pub contrast: bool,
+    /// Light is set in points, as the rest of the Dither style sets it.
+    pub dither: bool,
     /// Take the keyboard. Off, the overlay shows without activating and
     /// answers only what is sent to its window.
     pub activate: bool,
@@ -1763,6 +2062,7 @@ unsafe fn build(
     scene.speed = o.speed;
     scene.highlight = o.highlight;
     scene.contrast = o.contrast;
+    scene.dither = o.dither;
     scene.corners = o.corners;
     Ok((
         Parts {
@@ -2391,6 +2691,119 @@ mod tests {
         )
         .unwrap();
         assert!(still(&s, &other).is_none());
+    }
+
+    /// A desktop on which every pixel has a shade of its own.
+    fn speckled(area: Rect) -> Frame {
+        let pixels = (0..area.w() * area.h())
+            .flat_map(|i| {
+                let (x, y) = (i % area.w(), i / area.w());
+                [
+                    (x * 7 % 256) as u8,
+                    (y * 11 % 256) as u8,
+                    ((x + y) * 5 % 256) as u8,
+                    255,
+                ]
+            })
+            .collect();
+        Frame::new(area, pixels).unwrap()
+    }
+    /// The loupe holds the pixels round the pointer, each a whole block of
+    /// screen pixels in the pixel's exact shade, and is gone with the drag.
+    #[test]
+    fn the_loupe_is_exact() {
+        let _gui = crate::GUI.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = mon(0, 640, 1.0);
+        m.rect.b = 400;
+        let area = m.rect;
+        let frame = speckled(area);
+        for scale in [1.0, 1.5] {
+            m.scale = scale;
+            let cell = (7.0 * scale).round() as i32;
+            let (side, foot) = (LOUPE * cell, (25.0 * scale).round() as i32);
+            let mut s = Scene::new(vec![m.clone()], vec![], Intent::Capture, 120, 90);
+            let (x, y) = s.loupe(side, side + foot, None).unwrap();
+            let img = still(&s, &frame).unwrap();
+            let shade = |x: i32, y: i32| {
+                let i = ((y * 640 + x) * 4) as usize;
+                [img.pixels[i + 2], img.pixels[i + 1], img.pixels[i]]
+            };
+            for (i, j) in [(2, 2), (4, 13), (8, 8), (12, 5), (15, 15)] {
+                let want = frame.pixel(120 - LOUPE / 2 + i, 90 - LOUPE / 2 + j);
+                for (dx, dy) in [(1, 1), (cell - 1, 1), (1, cell - 1), (cell / 2, cell / 2)] {
+                    let at = (x + i * cell + dx, y + j * cell + dy);
+                    assert_eq!(Some(shade(at.0, at.1)), want, "{i} {j} at {scale}");
+                }
+            }
+            s.down(100, 60);
+            s.moved(
+                400,
+                220,
+                Mods {
+                    shift: false,
+                    alt: true,
+                },
+            );
+            assert!(s.loupe(side, side + foot, None).is_some());
+            s.up(400, 220);
+            assert!(s.loupe(side, side + foot, None).is_none());
+        }
+    }
+    /// Wherever the pointer is, the loupe is whole on its display, clear of
+    /// the size pill and never under the pointer.
+    #[test]
+    fn the_loupe_keeps_out_of_the_way() {
+        for scale in [1.0, 1.5] {
+            let mut s = Scene::new(
+                vec![mon(0, 2560, scale)],
+                vec![],
+                Intent::Capture,
+                1200,
+                700,
+            );
+            let m = s.mons[0].rect;
+            let (w, h) = ((119.0 * scale) as i32, (144.0 * scale) as i32);
+            for from in [(1200, 700), (30, 30), (2530, 1400)] {
+                for (x, y) in [
+                    (0, 0),
+                    (2559, 0),
+                    (0, 1439),
+                    (2559, 1439),
+                    (1230, 720),
+                    (1100, 690),
+                    (1300, 640),
+                ] {
+                    s.right();
+                    s.down(from.0, from.1);
+                    s.moved(
+                        x,
+                        y,
+                        Mods {
+                            shift: false,
+                            alt: true,
+                        },
+                    );
+                    let pill = s
+                        .pill((90.0 * scale) as i32, (26.0 * scale) as i32)
+                        .map(|p| Rect {
+                            l: p.0,
+                            t: p.1,
+                            r: p.0 + (90.0 * scale) as i32,
+                            b: p.1 + (26.0 * scale) as i32,
+                        });
+                    let (l, t) = s.loupe(w, h, pill).expect("there is always a side free");
+                    let r = Rect {
+                        l,
+                        t,
+                        r: l + w,
+                        b: t + h,
+                    };
+                    assert_eq!(r.intersect(&m), Some(r), "{from:?} to {x} {y}");
+                    assert!(!r.contains(x, y));
+                    assert!(pill.is_none_or(|p| p.intersect(&r).is_none()));
+                }
+            }
+        }
     }
 
     /// The bar rises as one clearing sheet: part-way it is see-through,

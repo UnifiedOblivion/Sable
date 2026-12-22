@@ -37,6 +37,8 @@ pub struct Gfx {
     pub d2d: ID2D1Factory1,
     dw: IDWriteFactory,
     geist: bool,
+    /// Square points as wide as the line they stand on, for Dither.
+    pub points: ID2D1StrokeStyle1,
     formats: RefCell<HashMap<(u32, i32, bool), IDWriteTextFormat>>,
     layouts: RefCell<HashMap<u64, CachedLayout>>,
 }
@@ -53,7 +55,16 @@ impl Gfx {
                     let _ = f.FindFamilyName(w!("Geist"), &mut 0, &mut found);
                 }
             }
+            let points = d2d.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES1 {
+                    dashStyle: D2D1_DASH_STYLE_CUSTOM,
+                    miterLimit: 1.0,
+                    ..Default::default()
+                },
+                Some(&[1.0, 1.0]),
+            )?;
             Ok(Gfx {
+                points,
                 d2d,
                 dw,
                 geist: found.as_bool(),
@@ -204,6 +215,47 @@ pub fn hex(rgb: u32, a: f32) -> D2D1_COLOR_F {
         g: ((rgb >> 8) & 0xff) as f32 / 255.0,
         b: (rgb & 0xff) as f32 / 255.0,
         a,
+    }
+}
+/// `a` moved toward `b` by `t`, channel by channel.
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |out, shift| {
+        let (x, y) = ((a >> shift & 0xff) as f32, (b >> shift & 0xff) as f32);
+        out | ((x + (y - x) * t).round() as u32) << shift
+    })
+}
+/// A brush that runs from one point to another through `stops`, each a
+/// place from 0 to 1, a colour and its alpha.
+pub fn gradient(
+    rt: &ID2D1RenderTarget,
+    from: Vector2,
+    to: Vector2,
+    stops: &[(f32, u32, f32)],
+) -> Option<ID2D1LinearGradientBrush> {
+    let mut run = [D2D1_GRADIENT_STOP::default(); 8];
+    for (slot, (position, rgb, a)) in run.iter_mut().zip(stops) {
+        *slot = D2D1_GRADIENT_STOP {
+            position: *position,
+            color: hex(*rgb, *a),
+        }
+    }
+    unsafe {
+        let stops = rt
+            .CreateGradientStopCollection(
+                &run[..stops.len().min(8)],
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )
+            .ok()?;
+        rt.CreateLinearGradientBrush(
+            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: from,
+                endPoint: to,
+            },
+            None,
+            &stops,
+        )
+        .ok()
     }
 }
 pub fn rectf(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
