@@ -11,19 +11,43 @@ Sable uses a tactile obsidian-press system across six native Windows 11 surfaces
 
 ## Interface styles
 
-**Sable** remains the default. **Focus** is available in Appearance under Interface style. It uses quieter navigation, sentence-case search headings, neutral selection fills and a single edge on desktop materials. App artwork, Sable’s marten, keyboard hints and motion keep their existing roles.
+Three styles share one layout and one set of controls. Each has its own source and its own way of drawing a choice.
+
+| Style | Takes after | A choice is drawn as | Pictures are drawn as |
+| --- | --- | --- | --- |
+| **Dither** (default) | Linear and Raycast | a flat key with a printed edge | halftone prints |
+| **Sable** | Apple's Liquid Glass | a raised glass thumb | smooth light and glass |
+| **Focus** | Linear's quiet lists | a line or a plain fill | contour lines |
+
+A new profile starts in Dither. A profile from before the styles keeps Sable.
+
+**Dither** prints with one of four patterns: `Dots`, `Bayer` (squares), `Lines` or `Weave`. The pattern and its strength are shared by Settings and the desktop. Large figures on the clock, the weather card and timers can be set in lit points (`Numerals`), but only where a point is at least one whole pixel; a 100% display keeps the interface face.
+
+**Focus** uses quieter navigation, sentence-case search headings, neutral selection fills and a single edge on desktop materials. App artwork, Sable’s marten, keyboard hints and motion keep their existing roles.
 
 Focus takes cues from [Linear’s navigation redesign](https://linear.app/now/behind-the-latest-design-refresh) and its [approach to themes](https://linear.app/now/how-we-redesigned-the-linear-ui). Surface tone, border strength and accent are independent. Neutral keeps the dark surfaces gray, Slate cools them and Sand warms them. Soft, Balanced and Crisp adjust edge contrast. Increased contrast takes priority.
 
 Settings remembers its Focus icon choice separately. Turn off **Use Focus on the desktop** to keep the Dock, Notch, Search and menus in their original style. Switching styles preserves each surface’s material, glass adjustments and accent. The native renderer and the Settings previews share the material values from `Preferences::material_spec`.
 
-**Eclipse** is a separate theme preset. It pairs Dark Liquid Glass with a periwinkle accent. Its horizon artwork appears only in the Settings previews.
+A **color theme** sets a material and an accent and leaves the style alone. **Eclipse** is one: Dark Liquid Glass with a periwinkle accent. A **look** sets the style, glass, print, corners and color together. People can save up to 24 looks of their own and share one as a line of text. Theme artwork appears only in Settings.
+
+## Settings window
+
+- **Structure:** Fifteen pages in four groups. A long page is split into chapters across the top, so no page is one long scroll. Page numbers are part of the bridge with the shell and never change; a new page takes the next number.
+- **Stage:** The desktop preview is drawn with the shell's own springs, sizes and materials. It answers the setting being changed. It plays for 12 seconds after the last change, then holds its frame until the pointer returns (`ui/src/rest.ts`). Nothing in the window runs at rest.
+- **Choices:** Two to five short options sit side by side. Longer lists use a drop-down whose rows carry a glyph and a line that says what the choice does. A choice about looks is a picture of the result.
+- **Drawing without a GPU:** WebView2 runs in software here. Pictures are made once on the CPU and kept. Do not use WebGL, large CSS blurs or animated filters.
+- **High contrast:** Under Windows high contrast the system colors draw every choice, slider and focus ring. Only pictures of a look keep their own colors.
+
+## Saved settings
+
+An older build must be able to read a newer file. 0.6.0 and earlier reset the whole file at a choice they do not know, so a new value for an old setting gets its own key, and the old key holds the nearest value those builds have (`visualizer` and `voice_visual`). From this version on, a setting that cannot be read returns to its default alone.
 
 ## Desktop shortcuts
 
 The Hub opens first on a fresh profile and holds one to eight favourites across Sable tools, pinned Dock items, quick controls, and one-click countdown timers (up to five in one row, six to eight in two rows). Right-click any tile to swap or remove it. While media plays, a compact player sits above one row of favourites unless **Player with favourites** is turned off, in which case playback and shortcuts alternate. Keep media titles and timelines out of the idle Hub.
 
-The resting Top Notch exposes four independent parts — **Day and date**, **Clock**, **Weather icon**, and **Temperature** — in any left-to-right order under **Top Notch → At rest**. Adjacent weather icon and temperature render as one unit; separated parts get a subtle hairline divider.
+The resting Top Notch exposes four independent parts — **Day and date**, **Clock**, **Weather icon**, and **Temperature** — in any left-to-right order under **Top Notch → Resting line**. Adjacent weather icon and temperature render as one unit; separated parts get a subtle hairline divider.
 
 Clock and weather on the Dock share one layout choice (**Integrated**, **Separate**, **Compact**, or **Dial**) and use a divider-free hover pane with nine optical weather marks (including Partly Cloudy Night), metric glyphs, and local observation time. Right-clicking Dock weather offers **Hide Weather**; right-clicking empty Dock space or the clock restores it with **Show Weather** without affecting the Top Notch.
 

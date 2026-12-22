@@ -34,7 +34,7 @@ Sable brings together a multi-monitor Dock, a customizable Top Notch, an edge-mo
 
 ## Side Notch for live activity, saved answers, notes and tools
 
-Open **Settings → Top Notch → Side Notch** to choose what appears when you open the panel. **Live** puts agent requests and errors first and shows running timers. **Ask** lets you revisit saved questions and open the full replies. **Notes** shows upcoming reminders and recent notes. **Tools** opens Search, the Shelf, timers and other shortcuts.
+Open **Settings → Side Notch** to choose what appears when you open the panel. **Live** puts agent requests and errors first and shows running timers. **Ask** lets you revisit saved questions and open the full replies. **Notes** shows upcoming reminders and recent notes. **Tools** opens Search, the Shelf, timers and other shortcuts.
 
 <p align="center">
   <img src="docs/media/side-notch.png" width="100%" alt="Side Notch in Dark Liquid Glass with Dither and Light Liquid Glass showing the collapsed rail, expanded priority-ordered panel, Compact/Balanced/Large independent scale options, and Matrix vs Classic status marks." />
@@ -63,9 +63,9 @@ The Top Notch stays unobtrusive at rest, expands on hover, click, or <kbd>Alt</k
   <img src="docs/media/notch-hub.png" width="100%" alt="Top Notch Hub showing the compact media player sitting above five favourites in Pitch Obsidian and Light Liquid Glass, a two-row grid of eight favourites, and four custom Resting Top Notch layouts." />
 </p>
 
-- **Up to eight Hub favourites:** Under **Settings → Top Notch → Hub and tabs**, choose one to eight favourites from four kinds — **Sable tools**, **pinned Dock apps**, **quick controls**, and **one-click countdown timers**. Up to five sit in one row; six to eight form two rows. Right-click any tile in the Notch to swap or remove it.
+- **Up to eight Hub favourites:** Under **Settings → Top Notch → Hub**, choose one to eight favourites from four kinds — **Sable tools**, **pinned Dock apps**, **quick controls**, and **one-click countdown timers**. Up to five sit in one row; six to eight form two rows. Right-click any tile in the Notch to swap or remove it.
 - **Player with favourites:** On by default. While media plays, a compact player (artwork, title, artist, progress, transport controls) sits directly above one row of favourites so playback and shortcuts remain on screen together. Turn it off if you prefer them to alternate.
-- **Custom resting line:** Open **Settings → Top Notch → At rest** to switch **Day and date**, **Clock**, **Weather icon**, and **Temperature** on or off independently — including showing temperature without an icon — and arrange them in any left-to-right order. Adjacent weather icon and temperature render as one piece; separated parts get a hairline divider. Active timers show a live countdown ring and Stop button directly on the resting line.
+- **Custom resting line:** Open **Settings → Top Notch → Resting line** to switch **Day and date**, **Clock**, **Weather icon**, and **Temperature** on or off independently — including showing temperature without an icon — and arrange them in any left-to-right order. Adjacent weather icon and temperature render as one piece; separated parts get a hairline divider. Active timers show a live countdown ring and Stop button directly on the resting line.
 - **Tray & Power:** Open the **Tray** tab to reach background tray icons (right-clicking opens an app's own menu beside the Notch without closing it) and **Power** actions (Lock, Sleep, Sign out, Restart, Shut down, Display off — destructive actions require a second click).
 
 ---
@@ -122,7 +122,8 @@ Hold **Ctrl+Win** to dictate into any focused app, or double-tap for hands-free 
   <img src="docs/media/dictation-activity-dark.png" width="100%" alt="Appearance in Dither style showing today's dictation word count, weekly and lifetime totals, active days, and the dotted seven-day chart." />
 </picture>
 
-- **Default dictation polish:** In Cloud mode, Default style takes of eight words or more can now run through the cleanup model (**Voice & Assistant → Writing → Polish with the cleanup model**) after local rules run — removing false starts, restarted sentences, and repeated points while preserving your phrasing. Sable accepts the revision only when every number (unless self-corrected), negation, condition, and at least 90% of content words stay intact; otherwise local cleanup stands. Short replies skip this extra polishing step. Cloud transcription can still send audio to your provider. Personal dictionary terms and snippets apply locally afterward. In **Edit**, saying *"polish this"* applies the same polish to selected text.
+- **Dictation cleanup on your PC:** Rules on your PC clean every take first, in every style except **Raw**. Choose a strength in **Voice & Assistant → Writing**: **Light** drops fillers and stutters, **Balanced** also applies your corrections (*"send it Tuesday, no wait, Wednesday"* becomes *"Send it Wednesday"*) and drops abandoned starts, and **Thorough** also merges a point you made twice in a row. Count out three or more items and they become a list. When a phrase could be read two ways, Sable leaves it as you said it.
+- **Polish with the cleanup model:** In Cloud mode, Default takes of eight words or more can also go to the cleanup model after the local rules. Sable rejects an answer that drops a condition or a point, changes a number, reverses a negation, or answers you instead of writing. It then keeps your own wording for the sentences that failed. If the model is offline or slow, the local text is used. Cloud transcription can still send audio to your provider. Personal dictionary terms and snippets apply locally afterward. In **Edit**, saying *"polish this"* gives selected text the same care. [How cleanup works](docs/voice-controls.md#how-dictation-is-cleaned-up)
 - **Edit & Circle:** Select editable text and press **Ctrl+Alt+E** to revise it with underlined diff review before applying (**Edit clipboard** works in apps without accessible text fields). Press **Ctrl+Shift+1** (or click **Circle** while dictating) to loop any screen area for local OCR or **Ask about image**.
 - **Ask, Web Search & Cited Research:** Press **Ctrl+Win+Shift** to adjust Sable settings by voice, create notes or timers, control app volume, or answer questions. With a cloud provider, Ask searches the web automatically via Exa on OpenRouter when a question needs current facts, and writes background cited research reports (say *"Research…"* or *"Do a deep dive on…"* and *"Stop the research"* to cancel). Browse, star, copy, save as notes, or follow up in [Ask history](docs/media/ask-history.png).
 - **237-term Built-in Dictionary & Dictation history:** Search, edit, or customize 237 built-in technical terms across seven categories in [Voice & Assistant → Dictionary](docs/media/built-in-dictionary.png). **Dictation history** logs raw vs. cleaned text with inline diffs, delivery status, and optional local recordings (**None**, **Failed only**, or **Every take**) so failed dictations can be retried with auto-expiry rules.
@@ -152,7 +153,15 @@ Press **Alt+Space** to rank apps, Windows settings, calculator math (`18% of 249
 
 ## Materials, styles, status lights and motion levels
 
-Customize every surface globally or independently under **Settings → Appearance**: six finishes (**Pitch Obsidian**, **Pure Obsidian**, **Graphite**, **Liquid Glass**, **Light Liquid Glass**, **Dark Liquid Glass**), live **Lens depth**, **Transparency**, **Frost**, and **Vibrancy** controls, a 360° OKLCH accent wheel enforcing 4.5:1 AA contrast, three interface styles (**Dither** default, **Sable**, **Focus** + **Eclipse** preset), and three explicit motion levels:
+Customize every surface globally or independently under **Settings → Appearance**: six finishes (**Pitch Obsidian**, **Pure Obsidian**, **Graphite**, **Liquid Glass**, **Light Liquid Glass**, **Dark Liquid Glass**), live **Lens depth**, **Split light**, **Transparency**, **Frost**, and **Vibrancy** controls, a 360° OKLCH accent wheel enforcing 4.5:1 AA contrast, and three interface styles:
+
+- **Dither** (default) prints light as halftone in one of four patterns: dots, pixels, lines, or weave.
+- **Sable** is polished glass with split-light rims and a highlight that follows the pointer.
+- **Focus** is quiet lists and single edges.
+
+Start from six finished looks (**Halide**, **Cumulus**, **Ember**, **Tidewater**, **Boreal**, **Porcelain**) or six color themes. Save up to 24 looks of your own and share one as a line of text. Pick one of five voice visualizers under **Top Notch → Voice**, and one of seven animation speeds under **Appearance → Motion**.
+
+Three motion levels decide how much moves:
 
 - **Full:** Complete spring choreography and 30 Hz animated Matrix status lights.
 - **Balanced:** Keeps motion alive while calming excess movement — Matrix lights step at 15 Hz, the Notch opens and closes without bounce, hover peek stays still, and Dock launches use a single short hop. Spoken command: *"Set motion to balanced"*.
@@ -223,7 +232,7 @@ In v0.5.0, minimizing Settings hides WebView2 cleanly while preserving valid inp
 | Search category filters · Clear filter | `Ctrl+1`–`5` · `Ctrl+0` |
 | Result actions · Toggle preview pane | `Ctrl+K` · `Ctrl+P` |
 
-Check or rebind shortcuts in **Settings → Search & Scope → Keyboard shortcuts**.
+Check or rebind shortcuts in **Settings → Search & Scope → Shortcuts**.
 
 </details>
 

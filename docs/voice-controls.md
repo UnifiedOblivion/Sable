@@ -1,6 +1,6 @@
 # Voice controls in Sable
 
-Use **Ask** for commands. **Dictate** writes what you say, even when the words sound like a command. **Edit** revises a selection. The default shortcuts are listed below. If you’ve changed them, check **Search & Scope → Keyboard shortcuts**.
+Use **Ask** for commands. **Dictate** writes what you say, even when the words sound like a command. **Edit** revises a selection. The default shortcuts are listed below. If you’ve changed them, check **Search & Scope → Shortcuts**.
 
 ## Dictate and edit
 
@@ -48,7 +48,7 @@ In **Edit**, say “polish this” to give selected text the same care. The answ
 
 ## Read the status lights
 
-Open **Appearance → Status lights**. Choose **Matrix** for motion, **Still** for fixed patterns or **Classic** for the original icons. Open **Customize status lights** to replay the patterns, choose a color scheme or adjust the glow. Reduced motion and turning off icon animations both keep the lights still.
+Open **Appearance → Details** and find **Status lights**. Choose **Matrix** for motion, **Still** for fixed patterns or **Classic** for the original icons. Open **Customize status lights** to replay the patterns, choose a color scheme or adjust the glow. Reduced motion and turning off icon animations both keep the lights still.
 
 During final transcription, the up arrow indicates a cloud request and the rotating ring indicates local transcription. Writing appears when Sable finishes dictation or revises a selection. Ask shows the search, thinking and speaking states separately. An amber exclamation mark calls for attention, including edit review and agent approval. A red cross indicates an error. These two colors stay consistent when you switch to Accent or Pearl.
 
@@ -63,7 +63,7 @@ Start a fresh **Ask** with **Ctrl+Win+Shift**. Direct commands run on the PC aft
 | Change Sable’s appearance | “Set control corners to subtle” or “Set icon style to Carbon” |
 | Change motion | “Set animation speed to Brisk” or “Set motion to balanced” (Full, Balanced, Reduced, or Windows) |
 | Adjust the Dock | “Set hover lift to 75 percent” or “Set indicator intensity to 130 percent” |
-| Tune voice, Notch and Side Notch | “Set speech volume to 60 percent”, “Set Notch scale to large”, “Set Side Notch size to large”, or “Turn on notch temperature” |
+| Tune voice, Notch and Side Notch | “Set speech volume to 60 percent”, “Set Notch scale to large”, “Set Side Notch size to large”, “Set the visualizer to Horizon”, or “Turn on notch temperature” |
 | Pick a writing style | “Set my writing style to coding” or “Set the writing style for Slack to concise” |
 | Reverse a voice change | “Undo last setting” works during the same session if the setting hasn’t changed again. |
 | Open or manage an app | “Open VS Code”, “Minimize this window”, “Close this window” or “Quit Discord”. Closing a window or quitting an app requires confirmation. |
@@ -102,7 +102,7 @@ A search or research request carries your spoken question and, for a follow-up, 
 
 ## Give Ask a memory
 
-1. Go to **Settings → Search & voice → Memory → Add memory** or say “Remember that I use Rust for desktop projects” in Ask. The spoken shortcut opens an unsaved draft. With cloud transcription, the speech still goes to your speech provider. Type private information directly in Settings.
+1. Go to **Settings → Memory → Add memory** or say “Remember that I use Rust for desktop projects” in Ask. The spoken shortcut opens an unsaved draft. With cloud transcription, the speech still goes to your speech provider. Type private information directly in Settings.
 2. Leave the topic field empty for a general preference. To limit it to certain questions, enter up to five topics separated by commas. “Sable, desktop apps” matches either phrase. Sable prioritizes topic matches, then the newest general entries, up to six per question.
 3. Choose **Allow in cloud Ask** only for details your configured provider may receive. This starts off. You can preselect it for new drafts without changing existing entries. Learned preferences always start local. Personalized replies use the Windows voice.
 
@@ -121,7 +121,7 @@ Sable reads the saved responses in the most recent 256 Shelf items on this PC. O
 
 ## Adjust Search previews
 
-In **Search & Scope → Preview pane**, choose **Off** under **Icon lighting** to remove the glow. **Neutral**, **Icon color** and **Accent** let you choose its source. Adjust intensity, icon size, row style and whether the right pane shows paths or local images. Reset appearance leaves both visibility choices alone.
+In **Search & Scope → Preview**, choose **Off** under **Icon lighting** to remove the glow. **Neutral**, **Icon color** and **Accent** let you choose its source. Adjust intensity, icon size, row style and whether the right pane shows paths or local images. Reset appearance leaves both visibility choices alone.
 
 While searching, drag the divider to change the width or press **Ctrl+P** to toggle the pane. Images up to 32 MB can show a thumbnail, dimensions and size. The file icon stays in place if Windows can’t decode the picture or it’s a cloud placeholder.
 
@@ -129,7 +129,7 @@ You can also say “Set preview lighting to neutral”, “Set glow intensity to
 
 ## Adjust Dock previews
 
-In **Dock → Window previews**, the first delay controls how long you rest on a running app. **Brief pause** waits half that time on each neighboring app, between 90 and 180 ms. **Full delay** repeats the first wait and **Instant** switches immediately. Moving back to the original app or into its preview cancels the switch.
+In **Dock → Previews**, the first delay controls how long you rest on a running app. **Brief pause** waits half that time on each neighboring app, between 90 and 180 ms. **Full delay** repeats the first wait and **Instant** switches immediately. Moving back to the original app or into its preview cancels the switch.
 
 **Private previews** replaces window titles and live thumbnails with app icons and window numbers. It affects Sable’s Dock only.
 
