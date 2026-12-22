@@ -58,7 +58,44 @@ fn source_address(answer: &str, number: &str) -> Option<String> {
     let n: usize = number.parse().ok()?;
     let listed = voice::research::listed_sources(answer);
     let url = &listed.get(n.checked_sub(1)?)?.url;
-    (url.starts_with("https://") && !url.contains(['"', '\'', '`', '<', '>'])).then(|| url.clone())
+    safe_address(url).then(|| url.clone())
+}
+pub(super) fn safe_address(url: &str) -> bool {
+    url.starts_with("https://") && !url.contains(['"', '\'', '`', '<', '>'])
+}
+/// The sources of an answer as its card names them: each site once, with the
+/// first of its pages. A page that is not safe to open is left out.
+pub(super) fn card_sources(pages: &[(String, String)]) -> Vec<(String, String)> {
+    let mut sites: Vec<(String, String)> = Vec::new();
+    for (url, _) in pages.iter().filter(|p| safe_address(&p.0)) {
+        let site = voice::research::domain(url);
+        if !site.is_empty() && !sites.iter().any(|s| s.0 == site) {
+            sites.push((site, url.clone()))
+        }
+    }
+    sites
+}
+
+#[test]
+fn a_card_names_each_safe_site_once() {
+    let page = |url: &str| (url.to_owned(), "Title".to_owned());
+    let sites = card_sources(&[
+        page("https://www.example.com/a"),
+        page("https://example.com/b"),
+        page("http://plain.example/"),
+        page("https://x.example/\"calc"),
+        page("https://docs.example.org/c"),
+    ]);
+    assert_eq!(
+        sites,
+        [
+            ("example.com".into(), "https://www.example.com/a".into()),
+            (
+                "docs.example.org".into(),
+                "https://docs.example.org/c".into()
+            ),
+        ]
+    );
 }
 
 #[test]

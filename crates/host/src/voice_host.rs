@@ -421,6 +421,7 @@ impl App {
                 island.clipboard_edit = matches!(mode, Mode::EditClipboard(_));
                 island.asking = matches!(mode, Mode::Ask { .. });
                 island.answer_status.clear();
+                island.sources.clear();
                 island.reply_question.clear();
                 island.hands_free = hold_vk.is_none();
                 island.style_open = false;
@@ -952,11 +953,13 @@ impl App {
                         self.research_news = None;
                         self.research
                             .start(job, Arc::new(voice::http::WinHttpTransport), writer);
+                        self.sync_side()
                     }
                 }
                 VoiceEvent::StopResearch => {
                     self.research.stop();
                     self.research_news = None;
+                    self.sync_side()
                 }
                 VoiceEvent::Transcribing(route) => {
                     self.island_mut().transcribing = route;
@@ -1193,6 +1196,7 @@ impl App {
                     self.bar.shelf.copied = Some(shelf::Copied::Text(answer));
                     self.island_mut().reply_question =
                         question.split_whitespace().collect::<Vec<_>>().join(" ");
+                    self.island_mut().sources = answers::card_sources(&sources);
                     let status = preference.and_then(|p| self.preference_heard(p));
                     self.island_mut().answer_status = match sources.len() {
                         0 => status.map(str::to_owned).unwrap_or_else(|| match memories {
@@ -1238,15 +1242,21 @@ impl App {
                 }
             }
         }
-        for update in self.research.drain() {
+        let heard = self.research.drain();
+        let news = !heard.is_empty();
+        for update in heard {
             use voice::research::Update;
             match update {
-                Update::Step(_) => {}
+                Update::Step(step) => self.side_notch.step = Some(step),
                 Update::Ready(done) => self.research_news = Some(ResearchNews::Ready(done)),
                 Update::Failed { question, message } => {
                     self.research_news = Some(ResearchNews::Failed { question, message })
                 }
             }
+        }
+        if news {
+            // Its row in the Side Notch follows, or goes.
+            self.sync_side()
         }
         self.tell_research(t);
     }
@@ -1313,6 +1323,7 @@ impl App {
         island.asking = true;
         island.reply_question = title;
         island.answer_status = status;
+        island.sources.clear();
         island.mood = avatar::Mood::Idle;
         island.scroll = None;
         island.live_preview = Some(island::LivePreview {

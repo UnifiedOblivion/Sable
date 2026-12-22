@@ -13,6 +13,7 @@ pub use signals::{Signal, SignalStyle};
 pub use skies::STILL;
 pub mod icons;
 pub use icons::{clip_width, Brand, Glyph, Mark, REST_BANDS};
+pub use platform_win::accent;
 pub use platform_win::agents::{
     Child as AgentChild, Session as AgentSession, Status as AgentStatus,
 };

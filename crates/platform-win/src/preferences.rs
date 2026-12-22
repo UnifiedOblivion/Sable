@@ -374,7 +374,7 @@ choices!(SideEdge: Left, Right);
 choices!(SideShow: Always, Active);
 choices!(SideView: Live, Ask, Notes, Tools);
 choices!(ExitSmoothness: Gentle,Balanced,Crisp,UltraGentle,Custom);
-choices!(VoiceVisual: Aurora,Halftone,StudioBars);
+choices!(VoiceVisual: Aurora,Halftone,StudioBars,Horizon,Ripple);
 // The mark the Dither style is printed with: round dots, an ordered Bayer
 // grid of squares, scan lines, or a diagonal weave.
 choices!(DitherPattern: Dots, Bayer, Lines, Weave);

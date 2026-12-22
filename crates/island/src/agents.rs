@@ -473,6 +473,7 @@ impl Island {
                 AgentStatus::Completed => ("Done", if c.is_pale() { 0x076449 } else { 0x64e2bb }),
                 AgentStatus::Error => ("Failed", if c.is_pale() { 0x9c1b3a } else { 0xff839b }),
             };
+            let color = self.word(c, color);
             if kid.state == AgentStatus::Working {
                 clock(c, label, 456., mid)
             } else {
@@ -571,6 +572,7 @@ impl Island {
             AgentStatus::Completed => ("Completed", if c.is_pale() { 0x076449 } else { 0x64e2bb }),
             _ => ("Error", if c.is_pale() { 0x9c1b3a } else { 0xff839b }),
         };
+        let color = self.word(c, color);
         let mut buf = [0; 40];
         if state == AgentStatus::Working {
             let time = elapsed(a.now.saturating_sub(s.started_at), &mut buf);
@@ -720,6 +722,7 @@ impl Island {
                 }
                 _ => ("Error", if c.is_pale() { 0x9c1b3a } else { 0xff839b }),
             };
+            let color = self.word(c, color);
             self.agent_emblem(c, state, 89., y + 26., 16.);
             // A long step gives way to the folder and model after it.
             let wide = c.measure(label, 11.5, 1).min(168.);
@@ -783,7 +786,7 @@ impl Island {
                                 w,
                                 11.5,
                                 1,
-                                if yes { self.hue } else { WHITE },
+                                if yes { self.word(c, self.hue) } else { WHITE },
                             )
                         },
                     )
@@ -851,11 +854,7 @@ impl Island {
                     12.,
                     0,
                     if state == AgentStatus::Waiting {
-                        if c.is_pale() {
-                            0x87500b
-                        } else {
-                            0xffc56b
-                        }
+                        self.word(c, if c.is_pale() { 0x87500b } else { 0xffc56b })
                     } else {
                         DIM
                     },
@@ -877,7 +876,7 @@ impl Island {
                 77.,
                 12.,
                 1,
-                self.hue,
+                self.word(c, self.hue),
             )
         }
         self.button(c, Control::Dispatch, (356., 205., 100., 28.), 6., || {

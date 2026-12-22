@@ -879,6 +879,14 @@ impl App {
         match k {
             Control::FollowUp => self.follow_up(),
             Control::AskHistory => return self.show_settings_tab(Some(answers::PAGE)),
+            Control::Source(i) => {
+                let address = self.island().sources.get(i).map(|s| s.1.clone());
+                if let Some(url) = address.filter(|url| answers::safe_address(url)) {
+                    if !launch(&url, "") {
+                        self.notice("Couldn’t open your browser")
+                    }
+                }
+            }
             Control::EditApply => self.decide_edit(voice::pipeline::EditChoice::Apply),
             Control::EditCopy => self.decide_edit(voice::pipeline::EditChoice::Copy),
             Control::EditCancel => self.decide_edit(voice::pipeline::EditChoice::Cancel),

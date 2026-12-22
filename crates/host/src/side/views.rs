@@ -274,6 +274,21 @@ impl Side {
         let dim = skin.secondary_ink();
         c.fill(l, y, w, 31., c.pill(31.), WHITE, 0.045);
         c.ring(l, y, w, 31., c.pill(31.), WHITE, 0.08, c.px);
+        // One plate slides between the views. The further it is drawn out on
+        // the way, the flatter it gets, as in the Hub.
+        let out = (self.seat.v.abs() * 0.9).min(7.);
+        let (tall, wide) = (27. - out * 0.6, step - 4. + out);
+        let left = l + 2. + step * self.seat.x - out / 2.;
+        let left = left.clamp(l + 2., l + w - 2. - wide);
+        c.selection(
+            left,
+            y + 15.5 - tall / 2.,
+            wide,
+            tall,
+            c.pill(tall),
+            hue,
+            skin,
+        );
         for (i, (&view, label)) in SideView::ALL
             .iter()
             .zip(["Live", "Ask", "Notes", "Tools"])
@@ -282,9 +297,7 @@ impl Side {
             let left = l + i as f32 * step;
             let selected = view == self.view;
             let hovered = self.over == Some(Hit::View(view));
-            if selected {
-                c.selection(left + 2., y + 2., step - 4., 27., c.pill(27.), hue, skin);
-            } else if hovered {
+            if hovered && !selected {
                 c.fill(left + 2., y + 2., step - 4., 27., c.pill(27.), WHITE, 0.08);
             }
             let waiting = view == SideView::Live
@@ -306,17 +319,60 @@ impl Side {
             }
         }
     }
+    /// A view with nothing in it: what will show here, and the one thing to
+    /// do about it.
+    pub(super) fn draw_empty(&self, c: &Canvas, skin: Palette, hue: u32, x: f32, top: f32) {
+        let (icon, title, line, glyph, action) = match self.view {
+            SideView::Live => (
+                Glyph::Agents,
+                "Nothing at work",
+                "Agents and timers show here",
+                Glyph::Plus,
+                "Start a task",
+            ),
+            SideView::Ask => (
+                Glyph::Reply,
+                "No saved answers",
+                "What you ask is kept here",
+                Glyph::Mic,
+                "Ask Sable",
+            ),
+            SideView::Notes => (
+                Glyph::Memo,
+                "No notes or alerts",
+                "Notes, alarms and reminders",
+                Glyph::Pencil,
+                "Add a note",
+            ),
+            SideView::Tools => (
+                Glyph::Search,
+                "No tools",
+                "Find anything in Search",
+                Glyph::Search,
+                "Open Search",
+            ),
+        };
+        let (mid, y) = (x + self.panel / 2., top + HEAD);
+        c.glow(mid, y + 27., 46., 28., hue, 0.12);
+        c.widget_icon(icon, mid - 18., y + 8., 36., skin, false);
+        c.text_center(title, x, y + 63., self.panel, 13.5, 1, WHITE);
+        let dim = skin.secondary_ink();
+        c.text_center(line, x, y + 82., self.panel, 11.5, 0, dim);
+        let (l, t, w, h) = self.act_bounds();
+        let (l, t, r) = (x + l, top + t, c.pill(h));
+        let hot = self.over == Some(Hit::Act);
+        let s = self.give(Hit::Act);
+        c.stretch(l + w / 2., t + h / 2., s, s, || {
+            c.fill(l, t, w, h, r, hue, if hot { 0.34 } else { 0.2 });
+            c.ring(l, t, w, h, r, hue, if hot { 0.6 } else { 0.38 }, c.px);
+            let span = c.measure(action, 12., 1);
+            let start = l + (w - span - 20.) / 2.;
+            c.glyph(glyph, start, t + h / 2. - 7.5, 15., WHITE);
+            c.text(action, start + 20., t + h / 2., span + 4., 12., 1, WHITE)
+        })
+    }
     pub(super) fn draw_links(&self, c: &Canvas, skin: Palette, x: f32, top: f32) {
         let dim = skin.secondary_ink();
-        if self.links.is_empty() {
-            let (title, line) = if self.view == SideView::Ask {
-                ("No saved replies", "Open history to check saving.")
-            } else {
-                ("No notes or alerts", "Open Notes to add one.")
-            };
-            c.text_center(title, x, top + HEAD + 16., self.panel, 12.5, 1, WHITE);
-            c.text_center(line, x, top + HEAD + 33., self.panel, 11.5, 0, dim);
-        }
         for (i, link) in self
             .links
             .iter()
@@ -331,19 +387,14 @@ impl Side {
             } else {
                 0.
             };
-            c.widget_icon(
-                link.icon,
-                x + 13. - lift,
-                y + 10. - lift,
-                28. + 2. * lift,
-                skin,
-                false,
-            );
-            let width = self.panel - 68. - if hot { 18. } else { 0. };
-            c.text(&link.title, x + 50., y + 15.5, width, 13., 1, WHITE);
+            let size = 28. + 2. * lift;
+            let (l, t) = (x + ICON - size / 2., y + 24. - size / 2.);
+            c.widget_icon(link.icon, l, t, size, skin, false);
+            let width = self.panel - TEXT - INSET - if hot { 18. } else { 0. };
+            c.text(&link.title, x + TEXT, y + 16., width, 13., 1, WHITE);
             c.excerpt(
                 &link.detail,
-                x + 50.,
+                x + TEXT,
                 y + 32.5,
                 width,
                 11.5,
@@ -351,7 +402,9 @@ impl Side {
                 dim,
             );
             if hot {
-                c.glyph(Glyph::Right, x + self.panel - 28., y + 17., 14., dim);
+                // It comes in from the left as the row lights up.
+                let at = x + self.panel - INSET - 14. - 3. * (1. - self.glow.x);
+                c.glyph(Glyph::Right, at, y + 17., 14., dim);
             }
         }
     }
@@ -362,7 +415,7 @@ impl Side {
         let end = x + width;
         c.text(
             self.footer().0,
-            x + 15.,
+            x + INSET,
             y + 21.,
             width - if pages > 1 { 127. } else { 54. },
             12.,
@@ -370,7 +423,7 @@ impl Side {
             WHITE,
         );
         if pages <= 1 {
-            c.glyph(Glyph::External, end - 32., y + 13.5, 15., dim);
+            c.glyph(Glyph::External, end - INSET - 15., y + 13.5, 15., dim);
             return;
         }
         let page = self.offset / self.limit + 1;
