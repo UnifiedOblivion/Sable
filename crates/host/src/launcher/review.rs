@@ -320,7 +320,19 @@ fn review_capture() {
         s.dither = dither;
         s
     };
-    let picture = |name: &str, s: &Scene| save(name, &still(s, &frame).unwrap());
+    // Each is also timed, on the CPU target a still is drawn to.
+    let picture = |name: &str, s: &Scene| {
+        let mut all: Vec<f64> = (0..40)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                std::hint::black_box(still(s, &frame).unwrap());
+                t.elapsed().as_secs_f64() * 1000.
+            })
+            .collect();
+        all.sort_by(f64::total_cmp);
+        println!("FRAME {name} {:.3}", all[0]);
+        save(name, &still(s, &frame).unwrap())
+    };
     let accent = Preferences::default().accent.ramp().live;
     for (look, hue, dither) in [
         ("sable", accent, false),
@@ -338,7 +350,7 @@ fn review_capture() {
         picture(&format!("capture-chosen-{look}"), &s);
     }
 }
-/// Median milliseconds to draw one Search frame, less an empty one.
+/// Milliseconds to draw one Search frame, less an empty one.
 #[test]
 #[ignore]
 fn bench_frames() {
@@ -352,7 +364,8 @@ fn bench_frames() {
             })
             .collect();
         all.sort_by(f64::total_cmp);
-        all[120]
+        // The quietest frame: other work on the machine only ever adds.
+        all[0]
     };
     let empty = time(&|_| {});
     let mut b = Launcher::new(true);
@@ -541,7 +554,7 @@ fn review_icons() {
         FolderOpen, Pin, Check, Close, Right, More, Command, Clock, Return, Hub, Camera, Wave,
         Left, Plus, Trash, Mute, VolumeLow, Drive, Spacer, Divider, Stop, Pencil, Video, Film,
         Power, Lock, Restart, SignOut, Agents, Tray, Memo, Reply, Memory, Alarm, Timer, TextScan,
-        Warning, Window, Shelf, Identifier,
+        Warning, Window, Shelf, Identifier, Cloud, CloudOff, Degrees,
     ];
     let cols = 13;
     let rows = all.len().div_ceil(cols);
