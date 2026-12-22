@@ -442,6 +442,7 @@ impl Transport for Local {
         if let Some(map) = body.as_object_mut() {
             map.remove("plugins");
             map.remove("provider");
+            map.remove("reasoning");
         }
         http::stream_chat(
             &format!("{}/chat/completions", p.local_llm_url.trim_end_matches('/')),
@@ -488,13 +489,14 @@ impl Transport for Local {
         if p.local_llm_mode == LocalLlmMode::Off {
             return Ok(crate::cleanup::format(r.raw, r.style, r.screen));
         }
-        Ok(http::local_chat(
-            &p.local_llm_url,
-            r.payload(&p.local_llm_model),
-            r.screen,
-            r.style == platform_win::preferences::CleanupStyle::Clean,
-        )?
-        .text)
+        // A model on this PC answers slower than a cloud one, and may still
+        // have to load. Past this the local text is used.
+        let (url, body) = (p.local_llm_url.clone(), r.payload(&p.local_llm_model));
+        let screen = r.screen.clone();
+        let clean = r.style == platform_win::preferences::CleanupStyle::Clean;
+        http::within(r.patience() * 3, move || {
+            http::local_chat(&url, body, &screen, clean).map(|reply| reply.text)
+        })
     }
 }
 

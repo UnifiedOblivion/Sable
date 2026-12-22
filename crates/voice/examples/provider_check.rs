@@ -113,7 +113,7 @@ fn run(test: &str) -> Result<(), String> {
             ] {
                 let started = Instant::now();
                 let reply=WinHttpTransport.cleanup(&http::CleanupRequest{
-                    model,screen:&Default::default(),style:CleanupStyle::Email,instructions:"",
+                    model,screen:&Default::default(),style:CleanupStyle::Email,strength:Default::default(),instructions:"",
                     raw:"hi jo um please don't change the 45 dollar cap unless Ari agrees in writing by May 12 thanks Sam"
                 }).map_err(http_error);
                 println!(

@@ -116,6 +116,13 @@ impl ScreenContext {
         }
         v.to_string()
     }
+    /// Whether the text before the caret stops in the middle of a sentence
+    /// that a take carries on.
+    pub fn continues(&self) -> bool {
+        !self.before_caret.trim().is_empty()
+            && !self.before_caret.ends_with('\n')
+            && !self.before_caret.trim_end().ends_with(['.', '?', '!'])
+    }
     pub fn vocabulary(&self) -> String {
         self.terms
             .iter()

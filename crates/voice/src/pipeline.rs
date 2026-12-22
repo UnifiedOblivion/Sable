@@ -756,9 +756,6 @@ fn transcribe_take(
     let mut tail = capture.samples.as_slice();
     let mut parts = vec![];
     while !tail.is_empty() {
-        if cancel.load(Ordering::Acquire) {
-            return Err(crate::http::VoiceError::Local("Cancelled".into()));
-        }
         let end = if tail.len() <= 100 * SEC {
             tail.len()
         } else {
@@ -773,14 +770,55 @@ fn transcribe_take(
                 .unwrap()
                 + 160
         };
-        let wav = mic::encode_wav(&tail[..end], mic::TARGET_RATE);
-        let text = transport.transcribe(&SttRequest { model, wav: &wav })?;
-        if !text.trim().is_empty() {
-            parts.push(text.trim().to_owned());
-        }
+        parts.push(&tail[..end]);
         tail = &tail[end..];
     }
-    Ok(parts.join(" "))
+    // A cloud provider takes several parts at once, so a ten-minute take
+    // waits for its slowest part and not for the sum of them.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let work = || {
+        let mut heard = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(part) = parts.get(i).filter(|_| !failed.load(Ordering::Acquire)) else {
+                return Ok(heard);
+            };
+            if cancel.load(Ordering::Acquire) {
+                return Err(crate::http::VoiceError::Local("Cancelled".into()));
+            }
+            let wav = mic::encode_wav(part, mic::TARGET_RATE);
+            match transport.transcribe(&SttRequest { model, wav: &wav }) {
+                Ok(text) => heard.push((i, text.trim().to_owned())),
+                Err(e) => {
+                    failed.store(true, Ordering::Release);
+                    return Err(e);
+                }
+            }
+        }
+    };
+    let lanes = transport.lanes().clamp(1, parts.len());
+    let mut heard = Vec::with_capacity(parts.len());
+    if lanes == 1 {
+        heard = work()?;
+    } else {
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let lanes: Vec<_> = (0..lanes).map(|_| scope.spawn(work)).collect();
+            lanes.into_iter().map(|l| l.join()).collect()
+        });
+        for result in results {
+            heard.extend(result.map_err(|_| {
+                crate::http::VoiceError::Local("Transcription stopped unexpectedly".into())
+            })??);
+        }
+        heard.sort_unstable_by_key(|(i, _)| *i);
+    }
+    let heard: Vec<_> = heard
+        .into_iter()
+        .map(|(_, text)| text)
+        .filter(|text| !text.is_empty())
+        .collect();
+    Ok(heard.join(" "))
 }
 
 fn same_selection(original: &ScreenContext, current: &ScreenContext) -> bool {
@@ -846,72 +884,65 @@ fn clean_dictation(
     instructions: &str,
     ai: bool,
 ) -> String {
-    let prepared = cleanup::prepare(text, config.cleanup_style, &config.preferences);
-    let laid = || {
-        let mut result = cleanup::laid_out(&prepared, config.cleanup_style, &config.screen);
-        if config.cleanup_style == CleanupStyle::Clean
-            && config.preferences.smooth_pauses
-            && text != prepared
-            && (text.contains(['…', '—', '–'])
-                || text.matches('.').count() > prepared.matches('.').count()
-                || text.split_whitespace().count() >= prepared.split_whitespace().count() + 2)
-        {
-            cleanup::finish_resumed(&mut result, &config.screen);
-        }
-        result
+    let style = config.cleanup_style;
+    if style == CleanupStyle::Raw {
+        return cleanup::apply_local(text, style);
+    }
+    let (screen, prefs) = (&config.screen, &config.preferences);
+    let written = |text: &str| cleanup::rewrite_dictation(text, screen, prefs);
+    let ask = |raw: &str| {
+        transport
+            .cleanup(&CleanupRequest {
+                instructions,
+                screen,
+                model,
+                raw,
+                style,
+                strength: prefs.cleanup_strength,
+            })
+            .ok()
     };
-    let local = || cleanup::rewrite_dictation(&laid(), &config.screen, &config.preferences);
-    if config.cleanup_style == CleanupStyle::Raw {
-        cleanup::apply_local(text, CleanupStyle::Raw)
-    } else if ai && config.cleanup_style == CleanupStyle::Clean && instructions.is_empty() {
+    let laid = cleanup::laid_out(text, style, screen, prefs);
+    if !ai || too_short(text, config, instructions) {
+        return written(&laid);
+    }
+    if style == CleanupStyle::Clean && instructions.is_empty() {
         // The Default style: the local rules lay the take out, the model
-        // takes out what was never meant to be written, and the result is
-        // used only if everything that was said is still in it.
-        if too_short(text, config, instructions) {
-            return local();
-        }
-        let laid = laid();
-        transport
-            .cleanup(&CleanupRequest {
-                instructions,
-                screen: &config.screen,
-                model,
-                raw: &laid,
-                style: config.cleanup_style,
-            })
-            .ok()
-            .filter(|s| {
-                !s.trim().is_empty()
-                    && cleanup::numbers_kept(&laid, s)
-                    && cleanup::keeps_what_was_said(&laid, s)
-            })
-            .map(|t| {
-                cleanup::rewrite_dictation(
-                    &cleanup::keep_opening(&laid, &t),
-                    &config.screen,
-                    &config.preferences,
-                )
-            })
-            .unwrap_or_else(local)
-    } else if ai {
-        transport
-            .cleanup(&CleanupRequest {
-                instructions,
-                screen: &config.screen,
-                model,
-                raw: &prepared,
-                style: config.cleanup_style,
-            })
-            .ok()
-            .filter(|s| {
-                !s.trim().is_empty()
-                    && !numbers_changed(&prepared, s)
-                    && cleanup::preserves_intent(&prepared, s)
-            })
-            .map(|t| cleanup::rewrite_dictation(&t, &config.screen, &config.preferences))
-            .unwrap_or_else(local)
+        // takes out what was never meant to be written, and each sentence
+        // of the result is used only if what was said is still in it.
+        return match ask(&laid).and_then(|s| cleanup::accepted(&laid, &s, prefs.cleanup_strength)) {
+            Some(better) => written(&cleanup::keep_opening(&laid, &better)),
+            None => written(&laid),
+        };
+    }
+    let prepared = cleanup::prepare(text, style, prefs);
+    ask(&prepared)
+        .as_deref()
+        .map(|s| cleanup::unwrapped(&prepared, s))
+        .filter(|s| {
+            !s.is_empty()
+                && cleanup::numbers_kept(&prepared, s)
+                && cleanup::preserves_intent(&prepared, s)
+        })
+        .map_or_else(|| written(&laid), written)
+}
+
+/// The space a take needs before it, so it does not run into the word or
+/// the mark the caret sits behind. Code and terminals get none after a mark:
+/// "self." goes on without one.
+fn space_before(cleaned: &str, config: &PipelineConfig) -> &'static str {
+    let before = &config.screen.before_caret;
+    let prose = config.cleanup_style != CleanupStyle::Code
+        && config.screen.style != crate::context::AppStyle::Technical;
+    let meets = before.ends_with(char::is_alphanumeric)
+        || prose && before.ends_with(['.', ',', ';', ':', '?', '!', ')', '”']);
+    if config.cleanup_style != CleanupStyle::Raw
+        && meets
+        && cleaned.starts_with(|c: char| c.is_alphanumeric() || c == '“')
+    {
+        " "
     } else {
-        local()
+        ""
     }
 }
 
@@ -1102,14 +1133,28 @@ fn run_pipeline(
             }
             let cleaned = if mode.editing() {
                 // "Polish this" stands for the full polish a dictation gets.
-                let instruction = cleanup::polish_request(&text).unwrap_or(&text);
+                // Any other instruction goes out without its own stumbles, so
+                // "make it shorter, no wait, longer" asks for one thing.
+                let selection = &config.screen.selection;
+                let polish = cleanup::polish_request(&text);
+                let asked = cleanup::prepare(&text, CleanupStyle::Clean, &config.preferences);
+                let asked = if asked.trim().is_empty() {
+                    text.as_str()
+                } else {
+                    asked.as_str()
+                };
                 let body =
-                    crate::http::build_edit_payload(model, instruction, &config.screen.selection);
+                    crate::http::build_edit_payload(model, polish.unwrap_or(asked), selection);
                 match transport
                     .complete(body, &mut |_| {})
                     .ok()
-                    .and_then(|r| crate::http::edit_response(&r, &config.screen.selection))
-                {
+                    .and_then(|r| crate::http::edit_response(&r, selection))
+                    .and_then(|new| match polish {
+                        // A polish changes nothing that was meant, so it is
+                        // held to what a dictation is.
+                        Some(_) => cleanup::polished(selection, &new),
+                        None => Some(new),
+                    }) {
                     Some(result) => result,
                     _ => {
                         emit(
@@ -1229,14 +1274,10 @@ fn run_pipeline(
                     }
                 }
             }
-            let cleaned = if mode != Mode::Edit
-                && config.cleanup_style != CleanupStyle::Raw
-                && config.screen.before_caret.ends_with(char::is_alphanumeric)
-                && cleaned.starts_with(char::is_alphanumeric)
-            {
-                format!(" {cleaned}")
-            } else {
-                cleaned
+            let cleaned = match space_before(&cleaned, &config) {
+                "" => cleaned,
+                _ if mode == Mode::Edit => cleaned,
+                space => format!("{space}{cleaned}"),
             };
             let artifact = writer
                 .as_ref()
@@ -1840,6 +1881,101 @@ mod tests {
                 sources: vec![("https://example.com".into(), "Example".into())],
             })
         }
+    }
+
+    /// Hears each part as its own length in samples and answers the first
+    /// part last. A part of the length in `bad` fails.
+    struct Parts {
+        lanes: usize,
+        bad: Option<usize>,
+        busy: AtomicUsize,
+        most: AtomicUsize,
+    }
+
+    impl Transport for Parts {
+        fn lanes(&self) -> usize {
+            self.lanes
+        }
+        fn transcribe(&self, req: &SttRequest<'_>) -> Result<String, VoiceError> {
+            let busy = self.busy.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most.fetch_max(busy, Ordering::SeqCst);
+            let heard = mic::decode_wav(req.wav).unwrap();
+            std::thread::sleep(Duration::from_millis(if heard[0] == 0 { 60 } else { 15 }));
+            self.busy.fetch_sub(1, Ordering::SeqCst);
+            if self.bad == Some(heard[0] as usize) {
+                return Err(VoiceError::Network("offline".into()));
+            }
+            Ok(format!(" part{} ", heard[0]))
+        }
+        fn ask(&self, _: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+            panic!()
+        }
+    }
+
+    #[test]
+    fn parts_of_a_long_take_overlap_stay_in_order_and_fail_as_one() {
+        // Each second carries its own number, so a part names where it began.
+        const SEC: usize = mic::TARGET_RATE as usize;
+        let take = CaptureResult {
+            samples: (0..400 * SEC).map(|i| (i / SEC) as i16).collect(),
+            wav: vec![],
+            duration_ms: 400_000,
+            peak: 1.,
+            open_ms: 0.,
+        };
+        let run = |lanes, bad, stop: bool| {
+            let parts = Parts {
+                lanes,
+                bad,
+                busy: AtomicUsize::new(0),
+                most: AtomicUsize::new(0),
+            };
+            let heard = transcribe_take(&take, &parts, "fixture", &AtomicBool::new(stop));
+            (heard, parts.most.into_inner())
+        };
+        let (one, most) = run(1, None, false);
+        let one = one.unwrap();
+        assert_eq!(most, 1);
+        assert_eq!(one, "part0 part88 part176 part264 part352");
+        let (many, most) = run(4, None, false);
+        assert_eq!(many.unwrap(), one);
+        assert!((2..=4).contains(&most), "{most} at once");
+        assert!(run(4, Some(176), false).0.is_err());
+        assert!(run(1, Some(352), false).0.is_err());
+        assert!(run(4, None, true).0.is_err());
+    }
+
+    #[test]
+    fn a_take_does_not_run_into_the_text_before_the_caret() {
+        let mut config = PipelineConfig {
+            cleanup_style: CleanupStyle::Clean,
+            ..Default::default()
+        };
+        for (before, space) in [
+            ("I saw", " "),
+            ("I saw it.", " "),
+            ("First,", " "),
+            ("(see above)", " "),
+            ("I saw ", ""),
+            ("I saw it.\n", ""),
+            ("(", ""),
+            ("", ""),
+        ] {
+            config.screen.before_caret = before.into();
+            assert_eq!(space_before("and more", &config), space, "{before:?}");
+        }
+        config.screen.before_caret = "I saw it".into();
+        assert_eq!(space_before(", then left", &config), "");
+        // "self." goes on without a space, and Raw is only what was said.
+        config.screen.before_caret = "self.".into();
+        config.cleanup_style = CleanupStyle::Code;
+        assert_eq!(space_before("store", &config), "");
+        config.cleanup_style = CleanupStyle::Clean;
+        config.screen.style = crate::context::AppStyle::Technical;
+        assert_eq!(space_before("store", &config), "");
+        config.screen.before_caret = "I saw".into();
+        config.cleanup_style = CleanupStyle::Raw;
+        assert_eq!(space_before("store", &config), "");
     }
 
     #[test]

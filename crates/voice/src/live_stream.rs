@@ -85,11 +85,11 @@ impl Stabilizer {
         if style == CleanupStyle::Raw {
             return self.restyle(style, screen);
         }
-        let full = cleanup::dictation(&self.previous.join(" "), style, screen, prefs);
+        let full = cleanup::dictation_so_far(&self.previous.join(" "), style, screen, prefs);
         if self.previous.len() == self.stable.len() {
             return self.present(full, String::new());
         }
-        let partial = cleanup::dictation(&self.stable.join(" "), style, screen, prefs);
+        let partial = cleanup::dictation_so_far(&self.stable.join(" "), style, screen, prefs);
         let mut split = 0;
         for (a, b) in full.split_whitespace().zip(partial.split_whitespace()) {
             if a != b {
