@@ -877,31 +877,6 @@ impl Renderer {
             Outline::Path { x, y, path } => self.figure(*x, *y, path, closed),
         }
     }
-    pub(crate) fn open_bezier(
-        &self,
-        a: f32,
-        b: f32,
-        c: f32,
-        d: f32,
-        e: f32,
-        f: f32,
-        h: f32,
-        i: f32,
-    ) -> Option<Shape> {
-        unsafe {
-            let path = self.factory.CreatePathGeometry().ok()?;
-            let s = path.Open().ok()?;
-            s.BeginFigure(pt(a, b), D2D1_FIGURE_BEGIN_HOLLOW);
-            s.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: pt(c, d),
-                point2: pt(e, f),
-                point3: pt(h, i),
-            });
-            s.EndFigure(D2D1_FIGURE_END_OPEN);
-            s.Close().ok()?;
-            path.cast().ok().map(Shape)
-        }
-    }
     pub fn image_accent(&self, img: &std::sync::Arc<Image>) -> u32 {
         let key = std::sync::Arc::as_ptr(img) as usize;
         if let Some((weak, colour)) = self.accents.borrow().get(&key) {

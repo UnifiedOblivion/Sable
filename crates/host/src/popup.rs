@@ -493,6 +493,11 @@ impl App {
             return Ok(());
         };
         let Some(i) = m.dock else { return Ok(()) };
+        // What cannot be undone asks to be pressed twice.
+        if m.arm(m.selected) {
+            self.menu.dirty = true;
+            return Ok(());
+        }
         let (action, slot) = (m.rows[m.selected].action, m.slot);
         // A page takes the place of the one showing. The menu stays open.
         match action {

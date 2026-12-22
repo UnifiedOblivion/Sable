@@ -1,0 +1,617 @@
+//! Offline pictures of Search, its menus and the icon family, for a person
+//! to look at. Run with `SABLE_REVIEW=<folder> cargo test -p sable --bin
+//! sable -- --ignored review_`. No window, hotkey or saved state is touched.
+use super::*;
+use platform_win::preferences::InterfaceStyle;
+
+pub(super) type Look = (&'static str, InterfaceStyle, Material);
+pub(super) const LOOKS: [Look; 5] = [
+    (
+        "sable-obsidian",
+        InterfaceStyle::Sable,
+        Material::PureObsidian,
+    ),
+    ("sable-glass", InterfaceStyle::Sable, Material::LiquidGlass),
+    (
+        "sable-light",
+        InterfaceStyle::Sable,
+        Material::LightLiquidGlass,
+    ),
+    ("dither", InterfaceStyle::Dither, Material::PureObsidian),
+    ("focus", InterfaceStyle::Focus, Material::PureObsidian),
+];
+pub(super) fn out() -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(
+        std::env::var("SABLE_REVIEW").expect("SABLE_REVIEW names the folder"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+pub(super) fn save(name: &str, img: &Image) {
+    std::fs::write(out().join(format!("{name}.png")), encode_png(img).unwrap()).unwrap()
+}
+pub(super) fn styled(bar: &mut Launcher, (_, style, material): Look) -> Palette {
+    bar.prefs.interface_style = style;
+    bar.prefs.focus_desktop = true;
+    let live = bar.prefs.accent.ramp().live;
+    let p = Palette::for_preferences(
+        render::Look {
+            material,
+            ..Default::default()
+        },
+        true,
+        &bar.prefs,
+        live,
+    );
+    bar.hue = if p.light {
+        bar.prefs.accent.on(material.accent_surface()).1
+    } else {
+        live
+    };
+    menu::SKIN.set(p.lifted());
+    p
+}
+/// A dusk behind the glass: bright low on the right, deep at the top.
+pub(super) fn desktop(c: &Canvas, w: f32, h: f32) {
+    c.linear(
+        0.,
+        0.,
+        w,
+        h,
+        0.,
+        false,
+        &[(0., 0x353064, 1.), (0.6, 0x8a6797, 1.), (1., 0x3c3a68, 1.)],
+    );
+    c.glow(w * 0.9, h * 0.62, w * 0.4, h * 0.4, 0xe0a08c, 0.8);
+}
+fn app_icon(hue: u32) -> Arc<Image> {
+    let (r, _) = headless(96, 96).unwrap();
+    let img = r
+        .snapshot(96., 96., 1., |c| {
+            c.linear(
+                4.,
+                4.,
+                88.,
+                88.,
+                22.,
+                false,
+                &[
+                    (0., mix(hue, WHITE, 0.3), 1.),
+                    (1., mix(hue, INK, 0.25), 1.),
+                ],
+            );
+            c.dot(48., 48., 20., WHITE, 0.95);
+            c.dot(48., 48., 9., hue, 1.)
+        })
+        .unwrap();
+    Arc::new(img)
+}
+pub(super) fn catalogue() -> Launcher {
+    let mut bar = Launcher::new(true);
+    let names = [
+        ("Vivaldi", 0xef4444),
+        ("Discord", 0x5865f2),
+        ("Display Studio", 0x22a6b3),
+        ("Figma", 0xa259ff),
+        ("Linear", 0x5e6ad2),
+        ("Spotify", 0x1db954),
+        ("Visual Studio Code", 0x2f80ed),
+    ];
+    bar.install(Inventory {
+        apps: names
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| Application {
+                id: format!("app-{i}"),
+                name: name.to_string(),
+                target: format!("C:/Program Files/{name}/{name}.exe"),
+                source: "Start menu",
+                windows: if i < 2 { vec![(1, 1)] } else { vec![] },
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let mut cache = icons::Cache::new(0, 0, false, None);
+    for (i, (_, hue)) in names.iter().enumerate() {
+        cache.images.insert(format!("app-{i}"), app_icon(*hue));
+    }
+    bar.icons = Some(cache);
+    for (i, state) in [
+        "On",
+        "On",
+        "On",
+        "72%",
+        "Off",
+        "Off",
+        "Off",
+        "Speakers",
+        "Studio mic",
+        "64%",
+        "Off",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        bar.states[i] = state.into()
+    }
+    bar
+}
+pub(super) fn files(bar: &mut Launcher, names: &[(&str, u64)]) {
+    let now = artifacts::now_ms();
+    for (i, (name, bytes)) in names.iter().enumerate() {
+        bar.search.add_file_with_info(
+            bar.search.generation,
+            name,
+            &format!("C:/Studio/Coast/{name}"),
+            "Studio  ›  Coast",
+            Some(search::FileInfo {
+                bytes: *bytes,
+                modified_ms: Some(now - 720_000 * (i + 1) as u64),
+            }),
+        )
+    }
+    bar.place_web_row()
+}
+const FILES: [(&str, u64); 5] = [
+    ("Display calibration 2026.pdf", 2516582),
+    ("Display panel notes.txt", 3276),
+    ("display-mockup.png", 849920),
+    (
+        "Atlas display measurements and early sketches.flac",
+        49299238,
+    ),
+    ("displays.toml", 812),
+];
+pub(super) fn shoot(bar: &Launcher, p: Palette, scale: f32) -> Image {
+    let (r, _) = headless(1, 1).unwrap();
+    let w = bar.width() + 40.;
+    r.snapshot(w, 524., scale, |c| {
+        desktop(c, w, 524.);
+        bar.draw(c, p)
+    })
+    .unwrap()
+}
+#[test]
+#[ignore]
+fn review_search() {
+    for look in LOOKS {
+        let mut b = catalogue();
+        b.preview = false;
+        let p = styled(&mut b, look);
+        b.set("");
+        b.update(1., true);
+        save(&format!("home-{}", look.0), &shoot(&b, p, 1.));
+        b.set("display");
+        files(&mut b, &FILES);
+        b.update(1., true);
+        b.file_elapsed = 0.31;
+        save(&format!("files-{}", look.0), &shoot(&b, p, 1.));
+        b.file_elapsed = 0.;
+        b.preview = true;
+        b.update(1., true);
+        save(&format!("pane-{}", look.0), &shoot(&b, p, 1.));
+        b.show_menu(None);
+        b.update(1., true);
+        save(&format!("actions-{}", look.0), &shoot(&b, p, 1.));
+        b.menu = None;
+        b.prefs.search_layout = platform_win::preferences::SearchLayout::Classic;
+        b.update(1., true);
+        save(&format!("classic-{}", look.0), &shoot(&b, p, 1.));
+    }
+}
+#[test]
+#[ignore]
+fn review_answers() {
+    for look in LOOKS {
+        let mut b = catalogue();
+        let p = styled(&mut b, look);
+        for (name, query, pane) in [
+            ("sum", "(1280 * 720) / 1024", false),
+            ("unit", "12 km to mi", false),
+            ("time", "9:30 am new york to tokyo", true),
+            ("color", "#8B5CF6", true),
+        ] {
+            b.preview = pane;
+            b.set(query);
+            b.update(1., true);
+            save(&format!("answer-{name}-{}", look.0), &shoot(&b, p, 1.));
+        }
+    }
+}
+#[test]
+#[ignore]
+fn review_menus() {
+    let prefs = Preferences {
+        show_clock: true,
+        show_weather: true,
+        ..Default::default()
+    };
+    for look in LOOKS {
+        let mut b = catalogue();
+        styled(&mut b, look);
+        let app = b.inventory.apps[0].clone();
+        let (r, _) = headless(1, 1).unwrap();
+        let img = r
+            .snapshot(1360., 460., 1., |c| {
+                desktop(c, 1360., 460.);
+                for (n, rows) in [
+                    menu::surface_items(&prefs),
+                    menu::utility_items(&prefs),
+                    menu::app_items(&app, true, true),
+                    menu::shelf_items(artifacts::Kind::Shot),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let last = rows.len() - 1;
+                    let mut m = Menu::new(rows, Some(0), if n == 2 { 3 } else { 0 });
+                    m.x = 24. + n as f32 * 332.;
+                    m.y = 24.;
+                    if n == 3 {
+                        m.navigate(last as isize)
+                    }
+                    m.update(1., true);
+                    m.draw_accent(c, b.hue)
+                }
+            })
+            .unwrap();
+        save(&format!("menus-{}", look.0), &img);
+    }
+}
+/// The capture overlay over a stand-in desktop: aiming, drawing a region
+/// and choosing what to do with it, then a pin at rest and lifted.
+#[test]
+#[ignore]
+fn review_capture() {
+    use capture::overlay::{still, Mods, Scene};
+    let (w, h) = (1180, 720);
+    let rect = capture::Rect {
+        l: 0,
+        t: 0,
+        r: w,
+        b: h,
+    };
+    let window = capture::Rect {
+        l: 120,
+        t: 90,
+        r: 900,
+        b: 560,
+    };
+    let (r, _) = headless(1, 1).unwrap();
+    let desk = r
+        .snapshot(w as f32, h as f32, 1., |c| {
+            desktop(c, w as f32, h as f32);
+            c.fill(120., 90., 780., 470., 0., 0xfafafb, 1.);
+            c.fill(120., 90., 780., 40., 0., 0xe7e7ec, 1.);
+            c.text("Field notes", 140., 110., 300., 14., 1, 0x1a1a20);
+            for i in 0..11 {
+                let w = [620., 580., 640., 420., 0., 600., 630., 560., 0., 610., 380.][i];
+                c.fill(170., 170. + i as f32 * 32., w, 9., 4., 0xb4b4bf, 1.)
+            }
+            c.fill(930., 140., 210., 300., 0., 0x101014, 1.);
+            c.text("cargo test", 950., 170., 180., 13., 2, 0x7ddfa0)
+        })
+        .unwrap()
+        .pixels;
+    let frame = capture::Frame::new(rect, desk).unwrap();
+    let free = Mods {
+        shift: false,
+        alt: true,
+    };
+    let scene = |hue, dither| {
+        let mut s = Scene::new(
+            vec![capture::Monitor {
+                rect,
+                work: rect,
+                scale: 1.,
+                hmon: 0,
+            }],
+            vec![capture::Win {
+                rect: window,
+                title: "Field notes".into(),
+            }],
+            capture::Intent::Capture,
+            420,
+            300,
+        );
+        s.reduce = true;
+        s.highlight = hue;
+        s.dither = dither;
+        s
+    };
+    // Each is also timed, on the CPU target a still is drawn to.
+    let picture = |name: &str, s: &Scene| {
+        let mut all: Vec<f64> = (0..40)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                std::hint::black_box(still(s, &frame).unwrap());
+                t.elapsed().as_secs_f64() * 1000.
+            })
+            .collect();
+        all.sort_by(f64::total_cmp);
+        println!("FRAME {name} {:.3}", all[0]);
+        save(name, &still(s, &frame).unwrap())
+    };
+    let accent = Preferences::default().accent.ramp().live;
+    for (look, hue, dither) in [
+        ("sable", accent, false),
+        ("dither", accent, true),
+        ("focus", 0xffffff, false),
+    ] {
+        let mut s = scene(hue, dither);
+        picture(&format!("capture-aim-{look}"), &s);
+        s.down(240, 160);
+        s.moved(744, 418, free);
+        picture(&format!("capture-draw-{look}"), &s);
+        s.up(744, 418);
+        let (x, y) = s.bar().unwrap().buttons[2].1.center();
+        s.moved(x, y, free);
+        picture(&format!("capture-chosen-{look}"), &s);
+    }
+}
+/// Milliseconds to draw one Search frame, less an empty one.
+#[test]
+#[ignore]
+fn bench_frames() {
+    let (r, _) = headless(1, 1).unwrap();
+    let time = |f: &dyn Fn(&Canvas)| {
+        let mut all: Vec<f64> = (0..240)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                std::hint::black_box(r.snapshot(1000., 524., 1., f).unwrap());
+                t.elapsed().as_secs_f64() * 1000.
+            })
+            .collect();
+        all.sort_by(f64::total_cmp);
+        // The quietest frame: other work on the machine only ever adds.
+        all[0]
+    };
+    let empty = time(&|_| {});
+    let mut b = Launcher::new(true);
+    let p = Palette::for_preferences(
+        render::Look::default(),
+        true,
+        &b.prefs,
+        b.prefs.accent.ramp().live,
+    );
+    menu::SKIN.set(p.lifted());
+    for (name, query, pane, open) in [
+        ("home", "", false, false),
+        ("results", "display", false, false),
+        ("preview", "display", true, false),
+        ("actions", "display", true, true),
+        ("answer", "9:30 am new york to tokyo", false, false),
+    ] {
+        b.menu = None;
+        b.preview = pane;
+        b.set(query);
+        if open {
+            b.show_menu(None)
+        }
+        b.update(1., true);
+        println!("FRAME {name} {:.3}", time(&|c| b.draw(c, p)) - empty);
+    }
+}
+/// A stand-in for a capture: a page, a poster or a palette.
+fn capture(n: usize) -> Arc<Image> {
+    let (r, _) = headless(1, 1).unwrap();
+    let img = r
+        .snapshot(384., 192., 1., |c| match n % 3 {
+            0 => {
+                let sky = [(0., 0x21304f, 1.), (0.6, 0xd98a6a, 1.), (1., 0xf3c98f, 1.)];
+                c.linear(0., 0., 384., 192., 0., false, &sky);
+                c.dot(262., 112., 26., 0xfff0d2, 1.);
+                c.fill(0., 138., 384., 54., 0., 0x1c2a3f, 1.);
+                c.text("After the last light", 26., 40., 300., 24., 1, 0xffffff)
+            }
+            1 => {
+                c.fill(0., 0., 384., 192., 0., 0xfafafa, 1.);
+                c.fill(26., 24., 120., 12., 3., 0x222222, 1.);
+                for i in 0..6 {
+                    let w = [300., 260., 310., 210., 290., 150.][i];
+                    c.fill(26., 58. + i as f32 * 20., w, 7., 3., 0xb9b9c2, 1.)
+                }
+            }
+            _ => {
+                for (i, hue) in [0x2b2d42, 0x6d597a, 0xb56576, 0xe56b6f, 0xeaac8b]
+                    .into_iter()
+                    .enumerate()
+                {
+                    c.fill(i as f32 * 76.8, 0., 77., 192., 0., hue, 1.)
+                }
+            }
+        })
+        .unwrap();
+    Arc::new(img)
+}
+#[test]
+#[ignore]
+fn review_shelf() {
+    for look in LOOKS {
+        let root = std::env::temp_dir().join(format!("sable-shelf-review-{}", look.0));
+        let mut b = cards::stocked(&root);
+        let pictured = b.card_wants();
+        for (n, id) in pictured.into_iter().enumerate() {
+            b.shelf.cards.insert(id, capture(n));
+        }
+        b.preview = false;
+        let p = styled(&mut b, look);
+        b.select(1);
+        b.hover.target = Some(Hit::Row(2));
+        b.update(1., true);
+        save(&format!("shelf-{}", look.0), &shoot(&b, p, 1.));
+        drop(b);
+        let _ = std::fs::remove_dir_all(root);
+        let mut b = catalogue();
+        b.preview = false;
+        let p = styled(&mut b, look);
+        b.choose_category(SearchCategory::Shelf);
+        b.update(1., true);
+        save(&format!("shelf-empty-{}", look.0), &shoot(&b, p, 1.));
+        b.clear_session();
+        b.prefs.search_compact = true;
+        b.apply_preview();
+        b.preview = false;
+        b.update(1., true);
+        save(&format!("compact-{}", look.0), &shoot(&b, p, 1.));
+    }
+}
+/// Frames of one motion side by side: `cols` to a row, each cut to `view`.
+fn film(
+    name: &str,
+    (cols, rows): (usize, usize),
+    view: (f32, f32, f32, f32),
+    mut frame: impl FnMut(usize) -> Image,
+) {
+    let (x, y, w, h) = view;
+    let frames: Vec<Arc<Image>> = (0..cols * rows).map(|i| Arc::new(frame(i))).collect();
+    let (r, _) = headless(1, 1).unwrap();
+    let img = r
+        .snapshot(cols as f32 * (w + 6.), rows as f32 * (h + 6.), 1., |c| {
+            for (i, img) in frames.iter().enumerate() {
+                let (l, t) = ((i % cols) as f32 * (w + 6.), (i / cols) as f32 * (h + 6.));
+                c.clip(l, t, w, h, || {
+                    c.image_arc(img, l - x, t - y, img.width as f32, img.height as f32)
+                })
+            }
+        })
+        .unwrap();
+    save(name, &img)
+}
+#[test]
+#[ignore]
+fn review_motion() {
+    let look = LOOKS[3];
+    let step = 1. / 60.;
+    // Compact opening as the first letter is typed.
+    let mut b = catalogue();
+    b.prefs.search_compact = true;
+    b.apply_preview();
+    b.preview = false;
+    let p = styled(&mut b, look);
+    b.update(1., true);
+    film("film-compact", (5, 2), (0., 0., 740., 524.), |i| {
+        if i == 1 {
+            b.set("display")
+        }
+        b.update(if i == 0 { 0. } else { step * 1.5 }, false);
+        shoot(&b, p, 1.)
+    });
+    // The plate going from one row to the next, then five quick repeats.
+    let mut b = catalogue();
+    b.preview = false;
+    let p = styled(&mut b, look);
+    b.update(1., true);
+    film("film-select", (6, 2), (20., 80., 330., 380.), |i| {
+        match i {
+            1 => b.select(1),
+            8.. => b.select(b.search.index() + 1),
+            _ => (),
+        }
+        b.update(step, false);
+        shoot(&b, p, 1.)
+    });
+    // Files arriving under what is already there.
+    b.set("display");
+    b.update(1., true);
+    film("film-stream", (6, 2), (20., 40., 420., 420.), |i| {
+        if i % 4 == 1 {
+            files(&mut b, &FILES[i / 4..i / 4 + 1])
+        }
+        b.update(step, false);
+        b.file_elapsed = 0.1 + i as f32 * 0.08;
+        shoot(&b, p, 1.)
+    });
+    // A page of a Dock menu pushing the last one out.
+    let (r, _) = headless(1, 1).unwrap();
+    let mut m = Menu::new(menu::surface_items(&Preferences::default()), Some(0), 0);
+    (m.x, m.y) = (20., 20.);
+    m.navigate(2);
+    m.update(1., true);
+    film("film-menu", (6, 2), (0., 0., 344., 390.), |i| {
+        match i {
+            1 => m.page(menu::widget_items(|id| id == dock::MEDIA)),
+            7 => m.hover = Some(2),
+            _ => (),
+        }
+        m.update(step * 1.5, false);
+        r.snapshot(344., 390., 1., |c| {
+            desktop(c, 344., 390.);
+            m.draw_accent(c, VIOLET)
+        })
+        .unwrap()
+    });
+}
+#[test]
+#[ignore]
+fn review_icons() {
+    use Glyph::*;
+    let all = [
+        Gear, Wifi, Bluetooth, Sun, Moon, Night, BellOff, Airplane, Volume, Headphones, Ethernet,
+        Mic, Display, DisplayOff, Keyboard, Network, Shield, Battery, Sliders, Grid, Folder, File,
+        Image, Code, Terminal, Search, Lasso, Sparkles, Play, Pause, Prev, Next, Copy, External,
+        FolderOpen, Pin, Check, Close, Right, More, Command, Clock, Return, Hub, Camera, Wave,
+        Left, Plus, Trash, Mute, VolumeLow, Drive, Spacer, Divider, Stop, Pencil, Video, Film,
+        Power, Lock, Restart, SignOut, Agents, Tray, Memo, Reply, Memory, Alarm, Timer, TextScan,
+        Warning, Window, Shelf, Identifier, Cloud, CloudOff, Degrees,
+    ];
+    let cols = 13;
+    let rows = all.len().div_ceil(cols);
+    let (cw, ch) = (152., 84.);
+    let (w, h) = (cols as f32 * cw, rows as f32 * ch);
+    let (r, _) = headless(1, 1).unwrap();
+    let img = r
+        .snapshot(w, h * 2., 1., |c| {
+            for (half, (paper, ink)) in [(0x0c0c0e, WHITE), (0xededf1, 0x16161a)]
+                .into_iter()
+                .enumerate()
+            {
+                let top = half as f32 * h;
+                c.fill(0., top, w, h, 0., paper, 1.);
+                for (i, g) in all.into_iter().enumerate() {
+                    let x = (i % cols) as f32 * cw + 8.;
+                    let y = top + (i / cols) as f32 * ch + 10.;
+                    c.glyph(g, x, y + 24., 16., ink);
+                    c.glyph(g, x + 22., y + 22., 20., ink);
+                    c.glyph(g, x + 47., y + 16., 32., ink);
+                    c.glyph(g, x + 84., y, 64., ink);
+                }
+            }
+        })
+        .unwrap();
+    save("icons-sheet", &img);
+    // The filled tiles, as Search and the Hub draw them.
+    let img = r
+        .snapshot(900., 560., 2., |c| {
+            for (n, look) in LOOKS.into_iter().enumerate() {
+                let mut b = Launcher::new(false);
+                let p = styled(&mut b, look);
+                let y = n as f32 * 112.;
+                c.fill(
+                    0.,
+                    y,
+                    900.,
+                    112.,
+                    0.,
+                    if p.light { 0xe9e9ee } else { 0x0b0b0d },
+                    1.,
+                );
+                let _ink = c.pale_scope(p.light);
+                for (i, g) in [
+                    Volume, Mic, Sun, Moon, Wifi, Bluetooth, BellOff, Airplane, Folder, File,
+                    Image, Clock, Reply, Memory, TextScan, Lasso, Shelf, Agents, Gear, Window,
+                    Display, Keyboard, Shield, Drive,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    c.widget_icon(g, 12. + i as f32 * 37., y + 12., 28., p, false);
+                    c.widget_icon(g, 12. + i as f32 * 37., y + 54., 28., p, true);
+                    c.widget_icon(g, 16. + i as f32 * 37., y + 90., 20., p, false);
+                }
+            }
+        })
+        .unwrap();
+    save("icon-tiles", &img);
+}

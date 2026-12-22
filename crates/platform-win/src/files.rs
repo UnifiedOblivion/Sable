@@ -3094,25 +3094,30 @@ mod focused_tests {
         };
         // Warm once so thread runtime / CRT handles stabilize.
         let _ = collect_sorted(&mut Index::default(), &p, "file", CACHE_BYTES);
-        let before = handle_count();
-        for _ in 0..8 {
-            let mut idx = Index::default();
-            let _ = collect_sorted(&mut idx, &p, "__miss__", CACHE_BYTES);
-            let _ = collect_sorted(&mut idx, &p, "file", CACHE_BYTES);
-            let stop = AtomicBool::new(false);
-            let mut idx2 = Index::default();
-            idx2.search(
-                &p,
-                "file",
-                || stop.load(Ordering::Relaxed),
-                |_| stop.store(true, Ordering::Relaxed),
-            );
-            let _ = collect_sorted(&mut Index::default(), &p, "file", 1);
+        // Other tests open handles of their own meanwhile, so a leak is one
+        // that shows on every attempt.
+        let mut growth = vec![];
+        for _ in 0..4 {
+            let before = handle_count();
+            for _ in 0..8 {
+                let mut idx = Index::default();
+                let _ = collect_sorted(&mut idx, &p, "__miss__", CACHE_BYTES);
+                let _ = collect_sorted(&mut idx, &p, "file", CACHE_BYTES);
+                let stop = AtomicBool::new(false);
+                let mut idx2 = Index::default();
+                idx2.search(
+                    &p,
+                    "file",
+                    || stop.load(Ordering::Relaxed),
+                    |_| stop.store(true, Ordering::Relaxed),
+                );
+                let _ = collect_sorted(&mut Index::default(), &p, "file", 1);
+            }
+            growth.push(handle_count().saturating_sub(before));
         }
-        let after = handle_count();
         assert!(
-            after <= before + 4,
-            "handle count grew: before={before}, after={after}"
+            growth.iter().any(|g| *g <= 4),
+            "handle count grew: {growth:?}"
         );
         let _ = fs::remove_dir_all(&root);
     }

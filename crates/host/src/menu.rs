@@ -88,8 +88,15 @@ pub enum Page {
 use std::borrow::Cow;
 use Action::*;
 pub const WIDTH: f32 = 304.;
-/// Tint of an action that closes or quits.
-const ROSE: u32 = 0xe87c86;
+/// Tint of an action that closes or quits: pale on a dark card and deep on
+/// a pale one, so its name reads on both.
+fn rose(skin: Palette) -> u32 {
+    if skin.light {
+        0x9c1730
+    } else {
+        0xf08a94
+    }
+}
 pub const PAD: f32 = 20.;
 /// The tile index a Dock menu carries when it was opened on the Dock
 /// itself and not on one of its tiles.
@@ -117,6 +124,8 @@ pub struct Item {
     trail: Trail,
     /// The row destroys something: it is drawn in rose.
     danger: bool,
+    /// What it destroys cannot be had back, so it asks to be pressed twice.
+    twice: bool,
 }
 impl Item {
     pub(super) fn new(
@@ -133,6 +142,20 @@ impl Item {
             divider: false,
             trail: Trail::None,
             danger: action == Quit,
+            twice: false,
+        }
+    }
+    /// The name to draw, and the shortcut named in brackets at its end.
+    /// The label itself keeps both, for a screen reader.
+    fn split(&self) -> (&str, &str) {
+        let shortcut = matches!(self.action, Suite(_) | Capture(_) | Record(_) | VoiceAsk);
+        match self
+            .label
+            .strip_suffix(')')
+            .and_then(|l| l.rsplit_once(" ("))
+        {
+            Some((name, keys)) if shortcut => (name, keys),
+            _ => (&self.label, self.key),
         }
     }
     pub(super) fn group(mut self) -> Self {
@@ -151,6 +174,10 @@ impl Item {
     }
     fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+    fn twice(mut self, twice: bool) -> Self {
+        self.twice = twice;
         self
     }
     pub fn label(&self) -> &str {
@@ -183,7 +210,11 @@ fn weather_visibility(visible: bool) -> Item {
         } else {
             "Show Weather"
         },
-        Glyph::Sun,
+        if visible {
+            Glyph::CloudOff
+        } else {
+            Glyph::Cloud
+        },
         "",
     )
 }
@@ -198,13 +229,13 @@ pub fn utility_items(p: &render::Preferences) -> Vec<Item> {
             } else {
                 "Switch to °F"
             },
-            Glyph::Sun,
+            Glyph::Degrees,
             "",
         ));
         rows.push(Item::new(
             RefreshWeather,
             "Refresh Weather",
-            Glyph::External,
+            Glyph::Restart,
             "",
         ));
     }
@@ -608,7 +639,7 @@ pub fn capture_items(keys: [&str; 5]) -> Vec<Item> {
         Item::new(
             Capture(2),
             label("Capture Text / OCR", keys[2]),
-            Glyph::File,
+            Glyph::TextScan,
             "",
         ),
         Item::new(Record(0), label("Record Region", keys[3]), Glyph::Video, "").group(),
@@ -631,7 +662,7 @@ pub fn shelf_items(kind: artifacts::Kind) -> Vec<Item> {
     if kind == Shot {
         rows.extend([
             Item::new(Annotate, "Annotate…", Glyph::Pencil, ""),
-            Item::new(CopyText, "Copy Text (OCR)", Glyph::File, ""),
+            Item::new(CopyText, "Copy Text (OCR)", Glyph::TextScan, ""),
             Item::new(PinScreen, "Pin to Screen", Glyph::Pin, ""),
         ])
     }
@@ -648,6 +679,7 @@ pub fn shelf_items(kind: artifacts::Kind) -> Vec<Item> {
             "",
         )
         .danger()
+        .twice(kind != File)
         .group(),
     );
     rows
@@ -657,7 +689,7 @@ pub fn pin_items() -> Vec<Item> {
     vec![
         Item::new(CopyItem, "Copy", Glyph::Copy, ""),
         Item::new(Annotate, "Annotate…", Glyph::Pencil, ""),
-        Item::new(CopyText, "OCR Text", Glyph::File, ""),
+        Item::new(CopyText, "OCR Text", Glyph::TextScan, ""),
         Item::new(ToShelf, "Save to Shelf", Glyph::Shelf, ""),
         Item::new(ClosePin, "Close", Glyph::Close, "").group(),
     ]
@@ -727,6 +759,10 @@ pub struct Menu {
     pub slot: usize,
     /// The first page's rows, kept while another page shows.
     root: Option<Vec<Item>>,
+    /// A page on its way out that is not the first, until it has gone.
+    past: Vec<Item>,
+    /// The row that has been pressed once and waits for the second press.
+    armed: Option<usize>,
     /// Height of the tallest page. The window is made for it once, and the
     /// card of a shorter page sits on the same lower edge.
     pub room: f32,
@@ -754,6 +790,8 @@ impl Menu {
             count,
             slot: usize::MAX,
             root: None,
+            past: Vec::new(),
+            armed: None,
             room: 0.,
             turn: Spring::new(1.),
             way: 1.,
@@ -775,9 +813,30 @@ impl Menu {
         let (bottom, was) = (self.y + self.height(), self.height());
         let old = std::mem::replace(&mut self.rows, rows);
         if self.root.is_none() {
-            self.root = Some(old)
+            self.root = Some(old);
+            self.past.clear()
+        } else {
+            self.past = old
         }
         self.settle(bottom, was, 1.)
+    }
+    /// Press row `i`. True when it only asks to be pressed again: what it
+    /// destroys cannot be had back, and this was the first press.
+    pub fn arm(&mut self, i: usize) -> bool {
+        if !self.rows.get(i).is_some_and(|r| r.twice) || self.armed == Some(i) {
+            return false;
+        }
+        self.selected = i;
+        self.armed = Some(i);
+        true
+    }
+    /// The rows of the page that is sliding out.
+    fn leaving(&self) -> &[Item] {
+        match &self.root {
+            _ if !self.past.is_empty() => &self.past,
+            Some(root) if self.way > 0. => root,
+            _ => &[],
+        }
     }
     /// Go back to the first page. False when this is the first page.
     pub fn back(&mut self) -> bool {
@@ -785,7 +844,7 @@ impl Menu {
             return false;
         };
         let (bottom, was) = (self.y + self.height(), self.height());
-        self.rows = rows;
+        self.past = std::mem::replace(&mut self.rows, rows);
         self.settle(bottom, was, -1.);
         true
     }
@@ -796,6 +855,7 @@ impl Menu {
         self.selected = 0;
         self.hover = None;
         self.pressed = None;
+        self.armed = None;
         self.highlight = Spring::new(self.top(0));
         self.turn = Spring::default();
         self.way = way;
@@ -814,9 +874,12 @@ impl Menu {
         }
     }
     fn top(&self, i: usize) -> f32 {
+        self.top_in(&self.rows, i)
+    }
+    fn top_in(&self, rows: &[Item], i: usize) -> f32 {
         (if self.dock.is_some() { 8. } else { 34. })
-            + i as f32 * Self::pitch(&self.rows)
-            + self.rows.iter().take(i + 1).filter(|r| r.divider).count() as f32 * 9.
+            + i as f32 * Self::pitch(rows)
+            + rows.iter().take(i + 1).filter(|r| r.divider).count() as f32 * 9.
     }
     pub fn height(&self) -> f32 {
         self.top(self.rows.len()) + 8.
@@ -833,14 +896,23 @@ impl Menu {
         self.hover = None
     }
     pub fn update(&mut self, dt: f32, reduce: bool) -> bool {
-        let target = self.top(self.hover.unwrap_or(self.selected));
-        self.reveal.fade(true, 0.13, 0.10, dt, reduce)
-            | self.highlight.step(target, 59., dt, reduce)
+        let at = self.hover.unwrap_or(self.selected);
+        // Leaving a row that waits for its second press lets it go.
+        if self.armed.is_some_and(|i| i != at) {
+            self.armed = None
+        }
+        let target = self.top(at);
+        let moving = self.reveal.fade(true, 0.13, 0.10, dt, reduce)
+            | self.highlight.step(target, 52., dt, reduce)
             | self
                 .tint
                 .step(if self.hover.is_some() { 1. } else { 0. }, 30., dt, reduce)
-            | self.turn.fade(true, 0.17, 0.17, dt, reduce)
-            | self.rise.step(0., 27., dt, reduce)
+            | self.turn.fade(true, 0.21, 0.21, dt, reduce)
+            | self.rise.step(0., 27., dt, reduce);
+        if self.turn.x >= 1. && !self.past.is_empty() {
+            self.past = Vec::new()
+        }
+        moving
     }
     /// The card's outline as drawn this frame, for the glass behind it.
     pub fn outline(&self) -> Outline {
@@ -888,185 +960,171 @@ impl Menu {
                 if self.dock.is_none() {
                     c.text("Actions", 19., 18., 120., 11.5, 1, skin.secondary_ink())
                 }
-                let (x, y) = (7., self.highlight.x + 1.);
-                let pitch = Self::pitch(&self.rows);
                 // While the card's edge is still on its way, nothing is
                 // drawn past it.
                 let _edge = c.clip_scope(0., -rise, WIDTH, h + rise);
-                let radius = c.pill(pitch - 2.);
-                c.fade(turn, || {
-                    c.selection(x, y, WIDTH - 14., pitch - 2., radius, hue, skin);
-                    c.halftone(WIDTH - 112., y + pitch - 12., 86., 9., hue, skin.dither);
-                    c.wash(x, y, WIDTH - 14., pitch - 2., radius, self.tint.x)
-                });
-                for (i, item) in self.rows.iter().enumerate() {
-                    let top = self.top(i);
-                    if item.divider {
-                        c.linear(
-                            16.,
-                            c.snap(top - 5.),
-                            WIDTH - 32.,
-                            c.px,
-                            0.,
-                            true,
-                            &[(0., WHITE, 0.03), (0.5, WHITE, 0.17), (1., WHITE, 0.03)],
-                        )
-                    }
-                    let danger = item.danger;
-                    if danger {
-                        // The plate takes a rose tint as it glides onto a
-                        // row that closes something.
-                        let near = 1. - ((self.highlight.x - top).abs() / 34.).min(1.);
-                        let height = pitch - 2.;
-                        c.fill(x, top + 1., WIDTH - 14., height, radius, ROSE, 0.14 * near);
-                        c.ring(
-                            x,
-                            top + 1.,
-                            WIDTH - 14.,
-                            height,
-                            radius,
-                            ROSE,
-                            0.3 * near,
-                            c.px,
-                        )
-                    }
-                    // Rows arrive one after another, each a few pixels low.
-                    // On a new page they come in from the side it leads to.
-                    let a = (t * (1. + 0.07 * count) - 0.07 * i as f32).clamp(0., 1.);
-                    let across = (turn * (1. + 0.05 * count) - 0.05 * i as f32).clamp(0., 1.);
-                    let color = if danger { ROSE } else { WHITE };
-                    c.fade(a * across, || {
-                        c.local(self.way * 12. * (1. - across), 5. * (1. - a), 1., || {
-                            let top = top + (pitch - 34.) / 2.;
-                            let y = top + 7.;
-                            match item.action {
-                                WidgetLayout(layout) => {
-                                    use DockWidgetStyle::*;
-                                    let h = if layout == Compact { 7. } else { 13. };
-                                    let top = y + 10. - h * 0.5;
-                                    if layout == Dial {
-                                        c.timepiece(18., y, 20., None);
-                                    } else if layout == Separate {
-                                        for x in [18.5, 29.5] {
-                                            c.fill(x, top, 8., h, 2.5, LIGHT, 0.12);
-                                            c.ring(x, top, 8., h, 2.5, LIGHT, 0.94, 1.45);
-                                        }
-                                    } else {
-                                        c.ring(18.5, top, 19., h, 3., LIGHT, 0.94, 1.45);
-                                        c.line(28., top + 2., 28., top + h - 2., 1.3, LIGHT, 0.88);
-                                    }
-                                }
-                                SetShortcut(HubAction::Search) => c.suite(2, 18., y, 20.),
-                                SetShortcut(HubAction::Capture) => c.suite(1, 18., y, 20.),
-                                SetShortcut(HubAction::Dictate) => c.suite(0, 18., y, 20.),
-                                SetShortcut(HubAction::Settings) => c.suite(3, 18., y, 20.),
-                                SetShortcut(HubAction::Ask) => c.mark(Mark::Ask(0.72), 18., y, 20.),
-                                SetShortcut(_) | OpenShelf | ToShelf | New | VoiceAsk => {
-                                    c.widget_icon(item.icon, 18., y, 20., skin, false)
-                                }
-                                SyncTaskbar => c.taskbar_sync(18., y, 20.),
-                                ToggleTemp => c.weather(WeatherSky::ClearDay, 18., y, 20., 0., 0.),
-                                RefreshWeather => {
-                                    c.weather(WeatherSky::PartlyCloudy, 18., y, 20., 0., 0.)
-                                }
-                                SetDockWeather(show) => {
-                                    c.weather(WeatherSky::Cloudy, 18., y, 20., 0., 0.);
-                                    if !show {
-                                        c.line(20., y + 2., 36., y + 18., 3.5, INK, 0.8);
-                                        c.line(20., y + 2., 36., y + 18., 1.5, WHITE, 1.);
-                                    }
-                                }
-                                ToggleFormat | ToggleClock => c.timepiece(18., y, 20., None),
-                                MoveClock => {
-                                    c.timepiece(18., y, 20., Some(matches!(item.icon, Glyph::Left)))
-                                }
-                                DockSettings => c.suite(3, 18., y, 20.),
-                                _ => c.glyph(
-                                    item.icon,
-                                    19.,
-                                    top + 8.,
-                                    18.,
-                                    if danger { color } else { LIGHT },
-                                ),
-                            }
-                            // A row with nothing at its end has the
-                            // whole width for its name.
-                            let counted = i == 0 && self.count > 0;
-                            c.text(
-                                &item.label,
-                                48.,
-                                top + 16.5,
-                                if self.dock.is_none() {
-                                    162.
-                                } else if item.trail == Trail::None && !counted {
-                                    WIDTH - 68.
-                                } else {
-                                    200.
-                                },
-                                13.,
-                                1,
-                                color,
-                            );
-                            match item.trail {
-                                Trail::More => c.glyph(
-                                    Glyph::Right,
-                                    WIDTH - 36.,
-                                    top + 9.,
-                                    16.,
-                                    skin.secondary_ink(),
-                                ),
-                                Trail::On => {
-                                    let ink = if skin.contrast { WHITE } else { hue };
-                                    if !skin.focus {
-                                        c.fill(
-                                            WIDTH - 38.,
-                                            top + 7.,
-                                            20.,
-                                            20.,
-                                            c.pill(20.),
-                                            ink,
-                                            0.14,
-                                        );
-                                    }
-                                    c.glyph(Glyph::Check, WIDTH - 36., top + 9., 16., ink)
-                                }
-                                Trail::None => {}
-                            }
-                            if matches!(item.action, Category(..)) && !item.key.is_empty() {
-                                c.text_right(
-                                    item.key,
-                                    WIDTH - 113.,
-                                    top + 16.5,
-                                    67.,
-                                    11.5,
-                                    0,
-                                    skin.secondary_ink(),
-                                );
-                            } else if self.dock.is_some() {
-                                if i == 0 && self.count > 0 {
-                                    super::launcher::key(
+                // The last page leaves as the new one pushes it out. The two
+                // stand on one lower edge and never lie over each other.
+                let leaving = self.leaving();
+                if turn < 1. && !leaving.is_empty() {
+                    c.fade(1. - turn, || {
+                        c.local(
+                            -self.way * WIDTH * turn,
+                            h - self.height_of(leaving),
+                            1.,
+                            || {
+                                for (i, item) in leaving.iter().enumerate() {
+                                    let top = self.top_in(leaving, i);
+                                    self.row(
                                         c,
-                                        WIDTH - 49.,
-                                        top + 6.,
-                                        31.,
-                                        &self.count.to_string(),
+                                        item,
+                                        top,
+                                        Self::pitch(leaving),
+                                        hue,
+                                        skin,
+                                        i,
+                                        false,
                                     )
                                 }
-                            } else if !item.key.is_empty() {
-                                let mut right = WIDTH - 14.;
-                                for label in item.key.split_ascii_whitespace().rev() {
-                                    let w = (c.measure(label, 10.5, 2) + 10.).max(18.);
-                                    right -= w;
-                                    super::launcher::key(c, right, top + 6., w, label);
-                                    right -= 3.;
-                                }
-                            }
-                        })
+                            },
+                        )
                     })
                 }
+                c.local(self.way * WIDTH * (1. - turn), 0., 1., || {
+                    self.plate(c, hue, skin);
+                    let pitch = Self::pitch(&self.rows);
+                    for (i, item) in self.rows.iter().enumerate() {
+                        // Rows arrive one after another, each a few pixels low.
+                        let a = (t * (1. + 0.07 * count) - 0.07 * i as f32).clamp(0., 1.);
+                        c.fade(a, || {
+                            c.local(0., 5. * (1. - a), 1., || {
+                                let armed = self.armed == Some(i);
+                                self.row(c, item, self.top(i), pitch, hue, skin, i, armed)
+                            })
+                        })
+                    }
+                });
                 c.opacity(1.)
             },
         )
+    }
+    /// The plate under the chosen row. It leans the way it travels, so a
+    /// long move reads as one piece gliding and not as rows lighting up.
+    fn plate(&self, c: &Canvas, hue: u32, skin: Palette) {
+        let pitch = Self::pitch(&self.rows);
+        let lean = (self.highlight.v * 0.006).clamp(-7., 7.);
+        let (x, y) = (7., self.highlight.x + 1. - lean.max(0.));
+        let (w, h) = (WIDTH - 14., pitch - 2. + lean.abs());
+        let radius = c.pill(pitch - 2.);
+        // Over a row that destroys something the plate turns rose, and
+        // fills once that row waits for its second press.
+        let danger = self.rows.iter().enumerate().find_map(|(i, item)| {
+            let near = 1. - ((self.highlight.x - self.top(i)).abs() / pitch).min(1.);
+            (item.danger && near > 0.).then_some((self.armed == Some(i), near))
+        });
+        let (armed, near) = danger.unwrap_or_default();
+        c.fade(1. - near, || c.selection(x, y, w, h, radius, hue, skin));
+        c.wash(x, y, w, h, radius, self.tint.x * (1. - near));
+        if near > 0. {
+            let ink = rose(skin);
+            c.fill(
+                x,
+                y,
+                w,
+                h,
+                radius,
+                ink,
+                if armed { 0.3 } else { 0.15 } * near,
+            );
+            let edge = if armed || skin.contrast { 0.9 } else { 0.32 };
+            c.ring(x, y, w, h, radius, ink, edge * near, c.px)
+        }
+    }
+    /// One row: its mark, its name, and what stands at its end. Marks share
+    /// one column 18 wide and everything at the end shares one right edge.
+    #[allow(clippy::too_many_arguments)]
+    fn row(
+        &self,
+        c: &Canvas,
+        item: &Item,
+        top: f32,
+        pitch: f32,
+        hue: u32,
+        skin: Palette,
+        i: usize,
+        armed: bool,
+    ) {
+        if item.divider {
+            c.linear(
+                16.,
+                c.snap(top - 5.),
+                WIDTH - 32.,
+                c.px,
+                0.,
+                true,
+                &[(0., WHITE, 0.03), (0.5, WHITE, 0.17), (1., WHITE, 0.03)],
+            )
+        }
+        let mid = top + pitch / 2.;
+        let color = if item.danger && !armed {
+            rose(skin)
+        } else {
+            WHITE
+        };
+        match item.action {
+            WidgetLayout(layout) if layout != DockWidgetStyle::Dial => layout_mark(c, layout, mid),
+            WidgetLayout(_) => c.glyph(Glyph::Clock, 19., mid - 9., 18., LIGHT),
+            _ => {
+                let ink = if item.danger { color } else { LIGHT };
+                c.glyph(item.icon, 19., mid - 9., 18., ink)
+            }
+        }
+        let (name, keys) = item.split();
+        let name = if armed { "Press again to delete" } else { name };
+        let mut right = WIDTH - 17.;
+        match item.trail {
+            Trail::More => {
+                right -= 14.;
+                c.glyph(Glyph::Right, right, mid - 8., 16., skin.secondary_ink())
+            }
+            Trail::On => {
+                right -= 18.;
+                let ink = if skin.contrast { WHITE } else { hue };
+                if !skin.focus {
+                    c.fill(right, mid - 9., 18., 18., c.pill(18.), ink, 0.14)
+                }
+                c.glyph(Glyph::Check, right + 2., mid - 7., 14., ink)
+            }
+            Trail::None => {}
+        }
+        if matches!(item.action, Category(..)) {
+            // The caps keep their column whether or not a check follows.
+            right = super::launcher::keycaps(c, WIDTH - 43., mid - 10., keys)
+        } else if i == 0 && self.count > 0 {
+            right = super::launcher::keycaps(c, right, mid - 10., &self.count.to_string())
+        } else if !keys.is_empty() {
+            right = super::launcher::keycaps(c, right, mid - 10., keys)
+        }
+        c.text(name, 48., mid - 0.5, right - 56., 13., 1, color)
+    }
+}
+/// A small plan of how the clock and weather stand on the Dock.
+fn layout_mark(c: &Canvas, layout: DockWidgetStyle, mid: f32) {
+    let h = if layout == DockWidgetStyle::Compact {
+        7.
+    } else {
+        13.
+    };
+    let top = mid - h * 0.5;
+    if layout == DockWidgetStyle::Separate {
+        for x in [19., 29.] {
+            c.fill(x, top, 8., h, 2.5, LIGHT, 0.15);
+            c.ring(x, top, 8., h, 2.5, LIGHT, 1., 1.45)
+        }
+    } else {
+        c.fill(19., top, 18., h, 3., LIGHT, 0.15);
+        c.ring(19., top, 18., h, 3., LIGHT, 1., 1.45);
+        c.line(28., top + 2.5, 28., top + h - 2.5, 1.3, LIGHT, 1.)
     }
 }
 // What the menu's window shows when it shows no menu.
@@ -1357,6 +1415,46 @@ mod tests {
             actions(pin),
             [CopyItem, Annotate, CopyText, ToShelf, ClosePin]
         )
+    }
+    /// What cannot be had back is pressed twice, and moving away forgets
+    /// the first press. A file only leaves the Shelf, so it asks once.
+    #[test]
+    fn deleting_asks_for_a_second_press() {
+        let mut m = Menu::new(shelf_items(artifacts::Kind::Shot), Some(CHROME), 0);
+        let last = m.rows.len() - 1;
+        assert!(!m.arm(0));
+        assert!(m.arm(last));
+        assert_eq!(m.selected, last);
+        m.update(1., true);
+        assert!(!m.arm(last));
+        m.navigate(-1);
+        m.update(1., true);
+        assert!(m.arm(last));
+        let mut m = Menu::new(shelf_items(artifacts::Kind::File), Some(CHROME), 0);
+        assert!(!m.arm(m.rows.len() - 1));
+    }
+    /// A shortcut in brackets is drawn as caps, and a plain word is not.
+    #[test]
+    fn labels_part_into_a_name_and_its_keys() {
+        let rows = capture_items(["Ctrl+Alt+4", "", "", "", ""]);
+        assert_eq!(rows[0].split(), ("Capture Region", "Ctrl+Alt+4"));
+        assert_eq!(rows[1].split(), ("Capture Screen", ""));
+        let shot = shelf_items(artifacts::Kind::Shot);
+        assert_eq!(shot[3].split(), ("Copy Text (OCR)", ""));
+    }
+    /// The page that leaves is kept only while it can still be seen.
+    #[test]
+    fn pages_slide_and_then_let_go_of_the_last() {
+        let prefs = render::Preferences::default();
+        let mut m = Menu::new(surface_items(&prefs), Some(CHROME), 0);
+        let rows = m.rows.len();
+        m.page(widget_items(|_| false));
+        assert_eq!(m.leaving().len(), rows);
+        while m.update(1. / 60., false) {}
+        assert!(m.back());
+        assert_eq!(m.leaving().len(), WIDGETS.len() + 1);
+        while m.update(1. / 60., false) {}
+        assert!(m.leaving().is_empty() && m.past.capacity() == 0);
     }
     #[test]
     fn action_sets() {

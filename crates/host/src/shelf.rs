@@ -24,6 +24,9 @@ use std::{
 const NOTICE: f64 = 2.4;
 /// The largest a Shelf cell is drawn, in pixels: its size at twice scale.
 const CELL: (u32, u32) = (197, 96);
+/// A card's picture in Search: the widest the kept one can fill at the
+/// card's two-to-one shape.
+const CARD: (u32, u32) = (384, 192);
 /// The small picture kept beside each capture, for the Shelf and Search.
 pub const THUMB: (u32, u32) = (384, 240);
 
@@ -78,6 +81,11 @@ pub enum Ready {
         id: u64,
         image: Option<Image>,
     },
+    /// The picture of a card in Search, cut to the card.
+    Card {
+        id: u64,
+        image: Image,
+    },
     FilePicture(String, Option<FilePreview>),
     /// The picture for Search's preview pane.
     Preview {
@@ -115,6 +123,10 @@ pub struct Shelf {
     pub store: Option<Store>,
     /// The pictures of the cells a Notch shows, by artifact.
     pub cells: HashMap<u64, Arc<Image>>,
+    /// The pictures of the cards Search shows, larger than a Notch's cells,
+    /// and those a worker was asked for.
+    pub cards: HashMap<u64, Arc<Image>>,
+    cards_asked: Vec<u64>,
     /// Cells a worker was asked for. One that could not be read stays here,
     /// so it is not asked for again until the pictures are next dropped.
     asked: Vec<u64>,
@@ -149,6 +161,8 @@ impl Default for Shelf {
             store: None,
             cells: HashMap::new(),
             asked: vec![],
+            cards: HashMap::new(),
+            cards_asked: vec![],
             preview: None,
             preview_text: None,
             preview_asked: None,
@@ -427,6 +441,11 @@ impl Shelf {
         self.cells = HashMap::new();
         had
     }
+    /// Drop the pictures of Search's cards.
+    pub fn drop_cards(&mut self) {
+        self.cards = HashMap::new();
+        self.cards_asked.clear()
+    }
     pub fn drop_preview(&mut self) {
         self.preview = None;
         self.preview_text = None;
@@ -514,9 +533,37 @@ impl App {
             }
         })
     }
+    /// Ask for the pictures of the cards Search shows, each once.
+    fn shelf_cards(&mut self) {
+        let mut wanted = self.bar.card_wants();
+        let shelf = &mut self.bar.shelf;
+        wanted.retain(|id| !shelf.cards_asked.contains(id));
+        let Some(store) = shelf.store.as_ref().filter(|_| !wanted.is_empty()) else {
+            return;
+        };
+        let jobs: Vec<(u64, PathBuf)> = wanted
+            .iter()
+            .map(|id| (*id, store.root().join(id.to_string()).join("thumb.png")))
+            .collect();
+        shelf.cards_asked.extend(wanted);
+        shelf.spawn(move |tx| {
+            for (id, path) in jobs {
+                let image = std::fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| render::decode_png(&bytes))
+                    .map(|image| cover(&image, CARD.0, CARD.1));
+                if let Some(image) = image {
+                    let _ = tx.send(Ready::Card { id, image });
+                }
+            }
+        })
+    }
     /// Ask for the picture of the capture selected in Search, while its
     /// preview pane is open.
     pub fn shelf_preview(&mut self) {
+        if self.visible {
+            self.shelf_cards()
+        }
         if !self.visible || !self.bar.preview {
             self.bar.shelf.drop_preview();
             return;
@@ -636,6 +683,15 @@ impl App {
                     }
                     if !self.shelf_showing() {
                         // The Shelf closed while its pictures were read.
+                        self.trim_at = Some(now() + 3.)
+                    }
+                }
+                Ready::Card { id, image } => {
+                    // Search may have closed while its pictures were read.
+                    if self.visible {
+                        self.bar.shelf.cards.insert(id, Arc::new(image));
+                        self.search.dirty = true
+                    } else {
                         self.trim_at = Some(now() + 3.)
                     }
                 }
@@ -867,6 +923,7 @@ impl App {
             speed: self.bar.prefs.animation_speed,
             fades: self.bar.prefs.fades,
             contrast: self.bar.prefs.increase_contrast,
+            dither: self.bar.prefs.dither() > 0.,
             highlight: if self.bar.prefs.desktop_focus() || self.bar.prefs.increase_contrast {
                 0xffffff
             } else {
@@ -1181,6 +1238,32 @@ impl App {
         surface.dirty = true;
         let hwnd = surface.hwnd();
         let card = self.bar.shelf.cells.get(&id).cloned();
+        self.carry(hwnd, id, file, card)
+    }
+    /// Drag card `i` out of Search, the same way as a cell of a Notch.
+    pub fn drag_card(&mut self, i: usize) -> Result<()> {
+        self.bar.pressed = None;
+        self.bar.hover.target = None;
+        self.search.dirty = true;
+        let hit = self.bar.search.hits.get(i).map(|h| h.id);
+        let Some((id, file)) = hit
+            .and_then(|id| self.bar.artifact(self.bar.search.entry(id)?))
+            .and_then(|a| Some((a.id, a.file.clone()?)))
+            .filter(|(_, f)| files::allowed(f))
+        else {
+            return Ok(());
+        };
+        let card = self.bar.shelf.cards.get(&id).cloned();
+        self.carry(self.search.hwnd(), id, file, card)
+    }
+    /// Hand `file` to the drag, with `card` under the pointer.
+    fn carry(
+        &mut self,
+        hwnd: HWND,
+        id: u64,
+        file: PathBuf,
+        card: Option<Arc<Image>>,
+    ) -> Result<()> {
         unsafe {
             let _ = ReleaseCapture();
         }

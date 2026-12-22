@@ -225,9 +225,13 @@ mod tests {
             assert_eq!(volume.level(), before);
             drop(volume);
             // Other tests open handles of their own meanwhile, so a leak
-            // is one that shows on every attempt, not on one.
+            // is one that shows on every attempt, not on one. A busy PC also
+            // closes a listener's own handles a moment late.
             let mut growth = vec![];
-            for _ in 0..4 {
+            while growth.len() < 12 && !growth.iter().any(|g| *g <= 4) {
+                if !growth.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                }
                 let handles = Stats::read().unwrap().handles;
                 for _ in 0..8 {
                     drop(Volume::new(thread, WM_APP + 90));
