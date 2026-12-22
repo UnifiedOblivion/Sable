@@ -4,9 +4,10 @@
   import Row from '../Row.svelte'
   import Toggle from '../Toggle.svelte'
   import Choice from '../Choice.svelte'
+  import MotionAmount from '../MotionAmount.svelte'
   import { settings } from '../settings'
   import { send, type Prefs } from '../shell'
-  let { chapter, calm, opaque }: { chapter: string; calm: boolean; opaque: boolean } = $props()
+  let { chapter, opaque }: { chapter: string; opaque: boolean } = $props()
   const s = settings()
   const prefs = $derived(s.prefs), snapshot = $derived(s.snapshot)
   const focus = $derived(prefs.interface_style === 'Focus')
@@ -41,18 +42,7 @@
 {:else}
   <h2>Accessibility</h2>
   <section>
-    <Choice field="reduced_motion" label="Motion" items={[['Windows', 'Windows'], ['Full', 'Full'], ['Balanced', 'Balanced'], ['Reduced', 'Reduced']]}
-      value={prefs.reduced_motion ? 'Reduced' : prefs.follow_windows_motion ? 'Windows' : prefs.balanced_motion ? 'Balanced' : 'Full'}
-      set={v => s.change({ follow_windows_motion: v === 'Windows', reduced_motion: v === 'Reduced', balanced_motion: v === 'Balanced' })}
-      hint={calm
-        ? prefs.follow_windows_motion && !prefs.reduced_motion
-          ? 'Windows animations are off. Choose Full to animate Sable independently.'
-          : 'Live audio levels stay visible. Other animations are reduced.'
-        : prefs.follow_windows_motion
-          ? 'Sable follows the Windows animation setting.'
-          : prefs.balanced_motion
-            ? 'Lights step half as often, panels settle without a bounce and nothing moves while idle.'
-            : 'Sable animates independently of Windows, including the voice panel.'}/>
+    <MotionAmount/>
     <Choice field="reduce_transparency" label="Transparency" items={[['Windows', 'Windows'], ['Full', 'Full'], ['Reduced', 'Reduced']]}
       value={prefs.reduce_transparency ? 'Reduced' : prefs.follow_windows_transparency ? 'Windows' : 'Full'}
       set={v => s.change({ follow_windows_transparency: v === 'Windows', reduce_transparency: v === 'Reduced' })}

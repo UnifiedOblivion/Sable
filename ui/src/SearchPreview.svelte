@@ -196,5 +196,5 @@
   .foot span {display:flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:var(--p24,7.2px);font-size:11.5px;font-weight:560;background:rgb(var(--ink-rgb) / .07)}
   .foot em {font:500 10.5px var(--face-mono);font-style:normal;color:var(--ink-2)}
   .foot .none {background:none;color:var(--ink-2);font-weight:450;padding:0 6px}
-  :global(.calm) .caret {animation:none}
+  :global(:is(.calm,.rested)) .caret {animation:none!important}
 </style>

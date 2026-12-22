@@ -15,8 +15,10 @@
   import Toggle from '../Toggle.svelte'
   import Range from '../Range.svelte'
   import Choice from '../Choice.svelte'
+  import MotionAmount from '../MotionAmount.svelte'
+  import Pace from '../Pace.svelte'
   import Picture from '../Picture.svelte'
-  import { options, percent, settings, type Item } from '../settings'
+  import { options, percent, settings } from '../settings'
   import type { Accent } from '../accent'
   import { GLASS_CHARACTERS, SURFACE_NAMES, characterOf, cornerRadius, lookOf, sharedLook, sheet, tempo, tiles, dockTools, type CornerStyle, type DitherPattern, type GlassCharacter, type Look, type Prefs, type SurfaceKey } from '../shell'
   let { chapter, tone, opaque, trial = $bindable(null), editingFocus = $bindable(false) }: {
@@ -57,7 +59,6 @@
   const mini = $derived([...dockTools.filter(key => prefs.dock_suite[key]).map(key => 'suite:' + dockTools.indexOf(key)), ...tiles(snapshot.dock_pins).map(a => a.id)].slice(0, 3))
   const firm = $derived(opaque || prefs.increase_contrast)
   const corners: [CornerStyle, string][] = [['Subtle', 'Subtle'], ['Rounded', 'Rounded'], ['Capsule', 'Capsule']]
-  const speeds: Item[] = [['Swift', '1.7×', 'Swift'], ['Snappy', '1.4×', 'Snappy'], ['Brisk', '1.18×', 'Brisk'], ['Balanced', '1×', 'Balanced'], ['Gentle', '0.86×', 'Gentle'], ['Fluid', '0.72×', 'Fluid'], ['Relaxed', '0.58×', 'Relaxed']]
   const examples = ['Listening', 'Searching', 'Thinking', 'Writing', 'Coding', 'Uploading', 'Syncing', 'Done'] as const
   let replay = $state(0)
   function setCharacter(name: string) {
@@ -249,13 +250,12 @@
     {/if}
   </section>
 {:else}
-  <h2>Motion<span>Shared by the desktop and this window</span></h2>
+  <h2>Animation speed<span>Shared by the desktop and this window</span></h2>
+  <section><Pace/></section>
+  <h2>What moves</h2>
   <section>
+    <MotionAmount label="How much moves"/>
     <Toggle field="icon_micro_animations" label="Icon animations" hint="Animate icons on hover, during playback and while listening."/>
-    <Choice field="animation_speed" label="Animation speed" items={speeds} hint={prefs.animation_speed + (prefs.animation_speed === 'Balanced' ? '. The pace Sable was designed at.' : tempo[prefs.animation_speed] > tempo.Balanced ? '. Slower than the designed pace.' : '. Faster than the designed pace.')}/>
     <Toggle field="fades" label="Subtle hover and fade animations"/>
-    <Row label="How much moves" hint={still ? 'Motion is reduced. Live audio levels stay visible.' : prefs.balanced_motion ? 'Balanced: panels settle without a bounce.' : 'Full motion.'}>
-      <button class="add" onclick={() => s.jump(9, 'reduced_motion')}>Accessibility…</button>
-    </Row>
   </section>
 {/if}

@@ -12,6 +12,7 @@
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
   import SidePreview, { VIEWS, edgeFigure } from './SidePreview.svelte'
+  import { REST_AFTER, provideRest } from './rest'
   import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, sideScale, whisperAvailable, hubName, type Snapshot } from './shell'
 
   let { overview=false, tone=0, trying=false, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, light = false, onscene, onvoice }: {
@@ -72,6 +73,18 @@
     const id=window.setInterval(()=>edgeTime=Date.now(),1000)
     return ()=>clearInterval(id)
   })
+  // A state plays for as long as someone is likely to be watching it. After that the screen holds
+  // its last frame, and the pointer or any change sets it going again.
+  let over = $state(false), rested = $state(false)
+  provideRest({ get on() { return rested } })
+  const shown = $derived(JSON.stringify(prefs))
+  $effect(() => {
+    void [scene, surface, shown, connectorPage, agentPage, back, closed]
+    rested = false
+    if (over || calm) return
+    const id = window.setTimeout(() => rested = true, REST_AFTER)
+    return () => clearTimeout(id)
+  })
   // How large each surface is drawn, by what the switch has brought forward.
   const scale = $derived.by(() => {
     const fit = (k: number, w: number) => Math.min(k, (width - 24) / w)
@@ -101,8 +114,9 @@
   }
 </script>
 
-<div class="stage" class:overview class:gallery class:closed class:small class:compact class:side class:voiceDetail
-  class:instruments class:expanded={prefs.preview_layout==='Expanded'} style={pills} role="region" aria-label="Live desktop preview">
+<div class="stage" class:overview class:gallery class:closed class:small class:compact class:side class:voiceDetail class:rested
+  class:instruments class:expanded={prefs.preview_layout==='Expanded'} style={pills} role="region" aria-label="Live desktop preview"
+  onpointerenter={() => over = true} onpointerleave={() => over = false}>
   <div class="body">
   <div class="screen {back}" bind:clientWidth={width} style:height="{height}px" style:background-image={back === 'Yours' ? `url(${wallpaper})` : undefined} inert={closed}>
     {#if back==='Theme'||back==='Bright'}
@@ -185,6 +199,7 @@
   /* The stage holds its full height in the page while the screen inside it shrinks, so scrolling
      never moves the content it is pinned over. */
   .stage {position:sticky;top:0;z-index:1;height:279px;pointer-events:none}
+  .rested :global(:is(*,::before,::after)) {animation-play-state:paused!important}
   .stage.gallery:not(.closed){height:196px}
   .stage.gallery:not(.closed) .body{padding-bottom:9px}
   .gallery:not(.closed) .tools {position:absolute;left:12px;right:12px;top:17px;padding:0;pointer-events:none}

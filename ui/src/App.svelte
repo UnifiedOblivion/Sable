@@ -559,7 +559,7 @@
           {:else if page === 3}
             <Search {chapter} {capture} {startCapture} {cancelCapture} {resetKeys} {resetKey}/>
           {:else if page === 9}
-            <General {chapter} {calm} {opaque}/>
+            <General {chapter} {opaque}/>
           {:else if page === 4}
             <Voice {icons} {chapter} {prefs} {capture} {found} jump={id => jump(4, id)} job={voiceJob}
               startJob={(cmd, data) => { voiceJob = { ...data, done: false }; send(cmd, data) }}

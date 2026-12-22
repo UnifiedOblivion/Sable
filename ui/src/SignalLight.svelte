@@ -21,6 +21,7 @@
 <script lang="ts">
   import Optic from './Optic.svelte'
   import Icon from './Icon.svelte'
+  import {restOf} from './rest'
   let {state:kind,size=22,active=true,preview=false,share=1}: {state:State;size?:number;active?:boolean;preview?:boolean;share?:number}=$props()
   const settings=getContext<Settings>(channel)
   const prefs=$derived(settings.prefs)
@@ -30,7 +31,8 @@
   const semantic=$derived(kind==='Attention'||kind==='Error'||kind==='Timer')
   const color=$derived(semantic && sheet ? sheet[1] : prefs.signal_color==='Pearl'?0xdce6f4:prefs.signal_color==='Accent'?ramp(prefs.accent).live:sheet?.[1]??0xffffff)
   const glow=$derived(prefs.increase_contrast?0:prefs.signal_glow)
-  const animate=$derived(kind!=='Timer' && active && !settings.calm && prefs.icon_micro_animations && prefs.signal_mode==='Matrix')
+  const rest=restOf()
+  const animate=$derived(kind!=='Timer' && active && !settings.calm && !rest.on && prefs.icon_micro_animations && prefs.signal_mode==='Matrix')
   const rate=$derived(motionRate[prefs.animation_speed])
   let canvas=$state<HTMLCanvasElement>()
   let visible=$state(false)

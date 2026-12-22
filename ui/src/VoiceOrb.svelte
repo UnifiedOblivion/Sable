@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import { restOf } from './rest'
   let { tempo = 1, size = 24, state: mode = 'idle', animate = false, light = false, level = .6 }: {
     size?: number
     state?: 'idle' | 'listening' | 'thinking' | 'speaking' | 'searching'
@@ -17,6 +18,7 @@
     level?: number
   } = $props()
 
+  const rest = restOf()
   const id = `marten${uid++}-`
   const small = $derived(size <= 26)
   const width = $derived(Math.max(2.4, Math.min(8, 144 / size)))
@@ -26,6 +28,8 @@
   // user changes the stage again. Headers and hidden previews have no clock.
   $effect(() => {
     const target = search ? 1 : 0
+    // At rest it keeps the pose it was in.
+    if (animate && rest.on) return
     if (!animate) {
       t = small ? 0 : .7
       turn = target
