@@ -1496,7 +1496,8 @@ impl App {
                 self.renderer.frame(&mut self.search.cache, b, scale, |c| {
                     self.bar.draw(c, palette)
                 })?;
-                native::update_hit(h, b, scale, native::Region::Search);
+                let height = self.bar.height();
+                native::update_hit(h, b, scale, native::Region::Search { height });
                 let alpha = (255. * self.bar.reveal.x).round() as u8;
                 self.search.cache.as_ref().unwrap().submit(h, b, alpha)?;
                 self.sync_glass(SEARCH);
@@ -1538,7 +1539,9 @@ impl App {
                 h,
                 self.search.bounds,
                 self.search.scale,
-                native::Region::Search,
+                native::Region::Search {
+                    height: self.bar.height(),
+                },
             );
             cache.submit(h, self.search.bounds, 0)?;
         } else {

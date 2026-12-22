@@ -81,20 +81,12 @@ pub enum Region {
         top: f32,
         bottom: f32,
     },
-    Search,
+    /// Search's panel, which is only its field while it opens compact.
+    Search { height: f32 },
     /// A menu's card. Nothing while the window shows a card to read.
-    Menu {
-        top: f32,
-        height: f32,
-        live: bool,
-    },
+    Menu { top: f32, height: f32, live: bool },
     /// The Side Notch's plate: its tab, or its open panel.
-    Side {
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-    },
+    Side { x: f32, y: f32, w: f32, h: f32 },
 }
 struct Hold {
     win: HWND,
@@ -151,7 +143,9 @@ pub fn update_hit(win: HWND, bounds: RECT, scale: f32, region: Region) {
                 win,
                 bounds,
                 scale,
-                region: Region::Search,
+                region: Region::Search {
+                    height: launcher::HEIGHT,
+                },
                 caps: vec![],
                 island: None,
             });
@@ -208,9 +202,9 @@ fn hit(hwnd: HWND, l: LPARAM) -> Option<bool> {
                 w,
                 h,
             } => (left..left + w).contains(&x) && (top..top + h).contains(&y),
-            Region::Search => {
+            Region::Search { height } => {
                 (20.0..((b.right - b.left) as f32 / s - 20.)).contains(&x)
-                    && (20.0..504.).contains(&y)
+                    && (20.0..20. + height).contains(&y)
             }
         })
     })

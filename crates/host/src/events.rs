@@ -637,6 +637,7 @@ impl App {
         self.close(!matches!(action, Primary | Location | Annotate), false)
     }
     fn preview(&mut self) -> Result<()> {
+        self.bar.expand();
         self.bar.dismiss_menu();
         self.bar.preview = !self.bar.preview;
         self.place_search(self.search_home());
@@ -713,6 +714,15 @@ impl App {
         {
             return Ok(());
         }
+        // A compact Search shows its field alone. A key that acts on the
+        // list uncovers it first, so nothing unseen is ever opened.
+        if self.bar.collapsed()
+            && (matches!(key, VK_UP | VK_DOWN | VK_RETURN | VK_TAB)
+                || (ctrl && (key == VK_K || key == VK_C || (key == VK_A && shift))))
+        {
+            self.bar.expand();
+            return Ok(());
+        }
         match key {
             _ if ctrl
                 && !shift
@@ -733,6 +743,10 @@ impl App {
                 self.bar.move_cursor(usize::MAX);
                 self.bar.select_all = true;
                 self.bar.reset_blink()
+            }
+            // The Shelf's cards stand side by side.
+            VK_LEFT | VK_RIGHT if self.bar.cards() && self.bar.menu.is_none() => {
+                self.bar.step(if key == VK_LEFT { -1 } else { 1 })
             }
             VK_LEFT | VK_RIGHT | VK_HOME | VK_END if self.bar.argument.is_none() => {
                 let b = &mut self.bar;
@@ -795,6 +809,8 @@ impl App {
                 let dir = if key == VK_UP { -1 } else { 1 };
                 if let Some(m) = &mut self.bar.menu {
                     m.navigate(dir)
+                } else if self.bar.cards() {
+                    self.bar.step(dir * self.bar.columns() as isize)
                 } else if self.bar.argument.is_none()
                     && self.bar.answer.is_none()
                     && !self.bar.search.hits.is_empty()
@@ -814,6 +830,10 @@ impl App {
                         Action::Settings
                     }
                 } else {
+                    // What cannot be undone asks for a second Enter.
+                    if self.bar.menu.as_mut().is_some_and(|m| m.arm(m.selected)) {
+                        return Ok(());
+                    }
                     self.bar.action()
                 };
                 return self.invoke(a);
@@ -868,8 +888,12 @@ impl App {
             Hit::Preview => return self.preview(),
             Hit::Enter | Hit::Answer | Hit::PreviewToggle => return self.invoke(self.bar.action()),
             Hit::Menu(i) => {
-                if let Some(m) = &self.bar.menu {
-                    return self.invoke(m.rows[i].action);
+                if let Some(m) = &mut self.bar.menu {
+                    if m.arm(i) {
+                        return Ok(());
+                    }
+                    let action = m.rows[i].action;
+                    return self.invoke(action);
                 }
             }
         }
@@ -1582,6 +1606,7 @@ impl App {
                     }
                 }
                 if down {
+                    self.bar.press_at = (x, y);
                     self.bar.pressed = hit;
                     if hit == Some(Hit::Input) {
                         self.bar.click_input(
@@ -1593,6 +1618,12 @@ impl App {
                 } else if id == WM_MOUSEMOVE && self.bar.pressed == Some(Hit::Input) {
                     self.bar.click_input(&self.renderer, x, true);
                     self.search.dirty = true;
+                } else if id == WM_MOUSEMOVE {
+                    // Past a few pixels a held card is a drag, and the click
+                    // is off.
+                    if let Some(i) = self.bar.lifted(x, y) {
+                        return self.drag_card(i);
+                    }
                 }
                 if right
                     && self.bar.pinning.is_none()

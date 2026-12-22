@@ -220,6 +220,7 @@ impl App {
         // preview pane's for a Search that is.
         if !self.visible {
             self.bar.shelf.drop_preview();
+            self.bar.shelf.drop_cards();
             if let Some(cache) = &self.search.cache {
                 cache.trim_resources();
             }
