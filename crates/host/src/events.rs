@@ -28,6 +28,44 @@ impl Trouble {
         (self.0 <= 30).then(|| (self.0 as f64 * 0.1).min(1.))
     }
 }
+/// One of the Hub's favourites as a Notch draws it. `state` says how a
+/// control stands, and `pin` gives the name and the icon of a Dock item.
+pub fn hub_tile(
+    item: &HubItem,
+    state: impl Fn(ControlId) -> Option<String>,
+    pin: impl Fn(&str) -> (Option<String>, island::HubIcon),
+) -> island::HubTile {
+    use island::{HubIcon, HubTile};
+    match item {
+        HubItem::Action(action) => HubTile::tool(*action),
+        HubItem::Pin(id) => {
+            let (name, icon) = pin(id);
+            HubTile {
+                label: name.unwrap_or_else(|| "Unavailable".into()),
+                icon,
+                on: None,
+            }
+        }
+        HubItem::Control(id) => HubTile {
+            label: id.label().into(),
+            icon: HubIcon::Glyph(menu::control_glyph(*id)),
+            on: match state(*id).as_deref() {
+                Some("On") => Some(true),
+                Some("Off") => Some(false),
+                _ => None,
+            },
+        },
+        HubItem::Timer(minutes) => HubTile {
+            label: if minutes % 60 == 0 {
+                format!("{} h timer", minutes / 60)
+            } else {
+                format!("{minutes} min")
+            },
+            icon: HubIcon::Glyph(Glyph::Timer),
+            on: None,
+        },
+    }
+}
 impl App {
     fn hold_answer(&mut self) {
         if self.reply_until.is_some() {
@@ -1231,63 +1269,34 @@ impl App {
     /// The Hub's favourites as each Notch draws them: a name, a picture
     /// and, for a switch, whether it is on.
     pub fn hub_tiles(&self) -> Vec<island::HubTile> {
-        use island::{HubIcon, HubTile};
+        use island::HubIcon;
         let images = self.bar.icons.as_ref().map(|c| &c.images);
-        self.bar
-            .prefs
-            .hub_items
-            .iter()
-            .map(|item| match item {
-                HubItem::Action(action) => HubTile::tool(*action),
-                HubItem::Pin(id) => {
-                    let kind = self.bar.pins.0.iter().find(|p| p.id == *id).map(|p| p.kind);
-                    let name = match kind {
-                        Some(ItemKind::App | ItemKind::Folder) => self
-                            .bar
-                            .inventory
-                            .apps
-                            .iter()
-                            .find(|a| a.id == *id)
-                            .map(|a| a.name.clone()),
-                        Some(_) => shortcuts::find(id).map(|s| s.name.to_owned()),
-                        None => None,
-                    };
-                    HubTile {
-                        label: name.unwrap_or_else(|| "Unavailable".into()),
-                        icon: images.and_then(|i| i.get(id.as_str()).cloned()).map_or(
-                            HubIcon::Glyph(if kind == Some(ItemKind::Folder) {
-                                Glyph::Folder
-                            } else {
-                                Glyph::External
-                            }),
-                            HubIcon::Image,
-                        ),
-                        on: None,
-                    }
-                }
-                HubItem::Control(id) => {
-                    let state = self.bar.network.available(&self.bar.states, *id);
-                    HubTile {
-                        label: id.label().into(),
-                        icon: HubIcon::Glyph(menu::control_glyph(*id)),
-                        on: match state.as_deref() {
-                            Some("On") => Some(true),
-                            Some("Off") => Some(false),
-                            _ => None,
-                        },
-                    }
-                }
-                HubItem::Timer(minutes) => HubTile {
-                    label: if minutes % 60 == 0 {
-                        format!("{} h timer", minutes / 60)
-                    } else {
-                        format!("{minutes} min")
-                    },
-                    icon: HubIcon::Glyph(Glyph::Timer),
-                    on: None,
-                },
-            })
-            .collect()
+        let state = |id| self.bar.network.available(&self.bar.states, id);
+        let pin = |id: &str| {
+            let kind = self.bar.pins.0.iter().find(|p| p.id == id).map(|p| p.kind);
+            let name = match kind {
+                Some(ItemKind::App | ItemKind::Folder) => self
+                    .bar
+                    .inventory
+                    .apps
+                    .iter()
+                    .find(|a| a.id == id)
+                    .map(|a| a.name.clone()),
+                Some(_) => shortcuts::find(id).map(|s| s.name.to_owned()),
+                None => None,
+            };
+            let icon = images.and_then(|i| i.get(id).cloned()).map_or(
+                HubIcon::Glyph(if kind == Some(ItemKind::Folder) {
+                    Glyph::Folder
+                } else {
+                    Glyph::External
+                }),
+                HubIcon::Image,
+            );
+            (name, icon)
+        };
+        let items = self.bar.prefs.hub_items.iter();
+        items.map(|item| hub_tile(item, state, pin)).collect()
     }
     /// Hand every Notch the favourites as they stand: after a setting, an
     /// icon, a switch or the Dock's items changed.

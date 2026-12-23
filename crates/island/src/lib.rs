@@ -1352,6 +1352,10 @@ impl Island {
                 p,
             )
         }
+        self.under_head(c, p, (w, h), top)
+    }
+    /// The words, or the card of a connector, that hang under the head.
+    fn under_head(&self, c: &Canvas, p: Palette, (w, h): (f32, f32), top: f32) {
         if self.preview_reveal.x > 0.005 {
             let _body = c.clip_scope(MIDDLE - w / 2. + 2., top, w - 4., h);
             c.local(0., top, 1., || match &self.connector {
@@ -1359,6 +1363,20 @@ impl Island {
                 None => self.draw_text(c, p),
             })
         }
+    }
+    /// All that stands on the body once it is still, and the light on its
+    /// rim, without the body itself. Settings lays it on a body of its own.
+    pub fn draw_content(&self, c: &Canvas, p: Palette) {
+        let top = GAP * self.float.x.clamp(0., 1.);
+        let (w, h) = self.surface_size();
+        let p = self.sheet(p, h);
+        let (_, start, path) = self.figure(w, h);
+        if let Some(body) = c.outline(start.0, start.1, &path, true) {
+            let _own = c.pale_scope(p.light && self.preview_reveal.x > 0.5);
+            self.draw_edge(c, &body, &path, p)
+        }
+        self.state_view(c, p, self.state, (w, top), false);
+        self.under_head(c, p, (w, h), top)
     }
     /// One state's content on a body `w` wide that starts at `top`.
     fn state_view(

@@ -15,6 +15,10 @@ export type Settings = {
   readonly still: boolean
   /** This window is on a pale page. */
   readonly light: boolean
+  /** Glass is drawn solid, by choice or because Windows says so. */
+  readonly opaque: boolean
+  /** What the pictures of widgets depend on, as one text: `describe` in Worn.svelte. */
+  readonly look: string
   readonly icons: Record<string, string>
   readonly time: string
   readonly shortDate: string
@@ -158,7 +162,13 @@ export const INDEX: Find[] = [
   [0, 'companion', 'Companion', 'marten sphere sign character face avatar voice assistant mascot'],
   [0, 'icon_motion', 'How icons move', 'lively subtle animation bounce wave glyph'],
   [0, 'view_change', 'Change between views', 'transition morph points fade notch search panel crossfade'],
-  [WIDGETS, 'widget_faces', 'Widget faces', 'clock weather calendar timer media system battery storage agents notes dial digits rings layout desktop dock hub'],
+  [WIDGETS, 'desk_widgets', 'Widgets on the desktop', 'add remove move arrange place size small medium large display monitor corner clock weather calendar timer media system battery storage agents notes'],
+  [WIDGETS, 'widget_faces', 'Widget faces', 'gallery clock weather calendar timer media system battery storage agents notes dial digits flip points rings bars ticks layout desktop dock hub'],
+  [WIDGETS, 'desk_widgets_locked', 'Lock all widgets', 'desktop pin hold drag move accidental'],
+  [WIDGETS, 'desk_widgets_hidden', 'Hide all widgets', 'desktop show clear presentation screen sharing'],
+  [WIDGETS, 'dock_widgets', 'Widgets in the Dock', 'instruments clock weather timer media system battery order arrange'],
+  [WIDGETS, 'hub_widgets', 'Widgets in the Hub', 'notch tiles clock weather calendar timer system battery storage notes order arrange'],
+  [WIDGETS, 'focus_goal_hours', 'Weekly focus goal', 'timer hours week session pomodoro deep work'],
   [0, 'signal_mode', 'Status lights','matrix indicators animated still classic voice agents'],
   [0, 'widget_icons', 'Widget icons', 'theme color accent outline symbols tools side notch search hub shelf'],
   [0, 'signal_color', 'Light color', 'signal spectrum accent pearl status indicator'],
@@ -208,7 +218,7 @@ export const INDEX: Find[] = [
   [1, 'hover_lift', 'Hover lift', 'rise height animation'],
   [1, 'bounce_count', 'Launch bounces', 'hop animation count'],
   [1, 'dock_press', 'Icons give when pressed', 'click press squash feedback dock'],
-  [2, 'notch_visibility', 'Show Top Notch', 'disable hide hover edge reveal activity only'],
+  [2, 'notch_visibility', 'Show Top Notch', 'disable hide hover edge reveal activity only agent timer recording update low battery'],
   [2, 'edge_light', 'Edge light while listening', 'glow screen top siri voice activity off subtle vivid horizon'],
   [SIDE, 'side_notch', 'Show the Side Notch', 'side widget sidebar edge tab agents timers lights status tasks left right'],
   [SIDE, 'side_notch_show', 'Show the Side Notch always or while something runs', 'side widget visible hide idle active'],
@@ -269,8 +279,8 @@ export const INDEX: Find[] = [
   [2, 'hover_open_delay', 'Hover open delay', 'instant natural deliberate'],
   [2, 'notch_scale', 'Notch scale', 'size compact balanced expansive'],
   [2, 'default_expanded_tab', 'Open Notch to', 'default expanded tab controls shelf agents remember last hub media player tray background apps hidden icons power menu'],
-  [2, 'hub_shortcuts', 'Hub favourites', 'nook notch widgets customize rearrange shortcuts favorites apps controls timers most used menu search capture dictate circle copy text tray agents ask'],
-  [2, 'hub_player_beside', 'Player with favourites', 'hub music video player playback notch automatic beside shortcuts now playing'],
+  [2, 'hub_shortcuts', 'Hub favorites', 'nook notch widgets customize rearrange shortcuts favourites apps controls timers most used menu search capture dictate circle copy text tray agents ask'],
+  [2, 'hub_player_beside', 'Player with favorites', 'hub music video player playback notch automatic beside shortcuts now playing'],
   [2, 'hub_prefer_shortcuts', 'Keep shortcuts in front', 'hub music video player playback notch'],
   [0, 'material', 'Material', 'pitch pure obsidian graphite liquid glass light dark surface theme'],
   [0, 'glass', 'Glass finish', 'transparency frost edge highlight intensity blur border sheen rim sliders'],
@@ -323,6 +333,7 @@ export const INDEX: Find[] = [
   [1, 'pins', 'Dock items', 'pinned apps reorder remove unpin add app shortcut widget spacer divider recycle bin this pc downloads volume media storage network'],
   [2, 'notch_screens', 'Top Notch display', 'monitor screen all primary focused pick multi second'],
   [3, 'search_screen', 'Search display', 'monitor screen primary focused pick multi second'],
+  [2, 'notch_shoulder', 'Notch shoulders', 'curve corner edge flare concave tight natural broad shape'],
   [2, 'notch_style', 'Notch resting style', 'hardware notch floating pill minimal hairline'],
   [2, 'states', 'More Notch states', 'glance thinking speaking expanded preview'],
   [2, 'visualizer','Vocal visualizer', 'aurora silk halftone matrix studio bars waveform horizon ripple'],

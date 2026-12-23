@@ -34,10 +34,10 @@ pub(super) struct Link {
     pub title: String,
     pub detail: String,
     /// A tool's glyph, or what a note rings with.
-    icon: Option<Glyph>,
-    starred: bool,
+    pub icon: Option<Glyph>,
+    pub starred: bool,
     /// When an answer was given, in milliseconds.
-    at: u64,
+    pub at: u64,
 }
 /// What keeps a view from having anything to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,7 +152,7 @@ fn when(ms: u64, format: ClockFormat) -> Option<String> {
         native::clock_text(t.wHour, t.wMinute, format)
     ))
 }
-fn notes(entries: &[notebook::Entry], format: ClockFormat) -> Vec<Link> {
+pub(super) fn notes(entries: &[notebook::Entry], format: ClockFormat) -> Vec<Link> {
     let mut rows: Vec<_> = entries
         .iter()
         .filter(|n| !n.done && n.timer_ms == 0)
@@ -180,7 +180,7 @@ fn notes(entries: &[notebook::Entry], format: ClockFormat) -> Vec<Link> {
         })
         .collect()
 }
-fn tools() -> Vec<Link> {
+pub(super) fn tools() -> Vec<Link> {
     use Destination::*;
     [
         (

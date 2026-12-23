@@ -294,6 +294,21 @@ fn the_shoulders_follow_the_setting_and_stay_in_the_window() {
     assert!(tall(NotchShoulder::Tight) < tall(NotchShoulder::Natural));
     assert!(tall(NotchShoulder::Natural) < tall(NotchShoulder::Broad));
 }
+/// The page draws the body of its preview itself, with these numbers.
+#[test]
+fn settings_draws_the_same_body() {
+    let page = include_str!("../../../../ui/src/SidePreview.svelte");
+    for curve in [
+        NotchShoulder::Tight,
+        NotchShoulder::Natural,
+        NotchShoulder::Broad,
+    ] {
+        let (shut, open) = figure::shoulders(curve);
+        let pair = format!("{curve:?}: [{shut}, {open}]");
+        assert!(page.contains(&pair), "{pair}")
+    }
+    assert!(page.contains(&format!("HEAD = {HEAD}\n")))
+}
 #[test]
 fn it_is_pulled_out_of_its_tab_with_something_always_in_it() {
     let (r, _) = headless(16, 16).unwrap();

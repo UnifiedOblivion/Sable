@@ -15,7 +15,7 @@
 <h2>Side Notch</h2>
 <section>
   <Toggle field="side_notch" label="Show the Side Notch" hint="Click the tab on your main display to open it. Drag it along the edge to reposition it, or pin the panel to keep it open."/>
-  <Row id="side_notch_view" label="Opening view" hint={VIEWS.find(([v]) => v === prefs.side_notch_view)?.[3]} off={!prefs.side_notch}>
+  <Row id="side_notch_view" label="Opening view" hint={VIEWS.find(([v]) => v === prefs.side_notch_view)?.[2]} off={!prefs.side_notch}>
     <Segmented icons label="Side Notch opening view" value={prefs.side_notch_view} options={VIEWS.map(([value, icon]) => ({ value, label: value, icon }))} onchange={side_notch_view => s.change({ side_notch_view })}/>
   </Row>
 </section>
@@ -23,8 +23,8 @@
 <section>
   <Choice field="side_notch_show" label="Show it" items={[['Always', 'Always'], ['Active', 'While something runs']]} hint={quiet ? 'Both activity sources are off. The tab stays visible for Ask, Notes and Tools.' : 'Choose Always to reach saved answers and tools while nothing is running.'}/>
   <Choice field="side_notch_edge" label="Screen edge" items={[['Left', 'Left'], ['Right', 'Right']]}/>
-  <Row label="Position" hint={prefs.side_notch_place === .5 ? 'Centred on the edge.' : 'Moved along the edge.'} off={!prefs.side_notch}>
-    <button class="add" disabled={prefs.side_notch_place === .5} onclick={() => s.change({ side_notch_place: .5 })}>Centre</button>
+  <Row label="Position" hint={prefs.side_notch_place === .5 ? 'Centered on the edge.' : 'Moved along the edge.'} off={!prefs.side_notch}>
+    <button class="add" disabled={prefs.side_notch_place === .5} onclick={() => s.change({ side_notch_place: .5 })}>Center</button>
   </Row>
   <Choice field="side_notch_scale" label="Side Notch scale" items={scales} hint="Scales the tab, text and panel together. Sable fits the panel to your display."/>
 </section>

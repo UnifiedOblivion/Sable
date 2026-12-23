@@ -3,8 +3,16 @@
  *  is drawn in Focus. Everything runs once and ends. Reduced motion plays none of it, and Balanced
  *  drops the overshoot and steps cells at half rate. */
 import { turn } from './print'
+import type { Prefs } from './shell'
 
 const OUT = 'cubic-bezier(.16,1,.3,1)'
+
+/** `render::Spring::sway`: one step of `dt` seconds from `x`, moving at `v`, to `to`. */
+export function sway(x: number, v: number, to: number, rate: number, zeta: number, dt: number): [number, number] {
+  const d = x - to, wd = rate * Math.sqrt(1 - zeta * zeta), b = (v + zeta * rate * d) / wd
+  const e = Math.exp(-zeta * rate * dt), s = Math.sin(wd * dt), c = Math.cos(wd * dt)
+  return [to + e * (d * c + b * s), e * ((b * wd - zeta * rate * d) * c - (d * wd + zeta * rate * b) * s)]
+}
 type Frame = { world: 'sable' | 'dither' | 'focus'; ms: number; soft: boolean; root: HTMLElement }
 /** The window a node stands in, or nothing when it should hold still. */
 function frameOf(node: Element): Frame | undefined {
@@ -110,6 +118,65 @@ export function arrive(article: HTMLElement, way: number, turned: boolean) {
   }
   const shift = turned ? `translateX(${way * 18}px)` : `translateY(${way * 14}px)`
   article.animate([{ opacity: .1, transform: shift + ' scale(.988)' }, ...(soft ? [] : [{ opacity: 1, transform: 'scale(1.002)', offset: .72 }]), { opacity: 1, transform: 'none' }], { duration: ms * .85, easing: OUT })
+}
+
+/** A picture gives way to another in the same place: it melts into it in Sable, comes through in
+ *  growing points in Dither, and is wiped over in Focus. `was` is a copy of the old one. */
+export function change(now: HTMLElement, was: HTMLElement) {
+  const frame = frameOf(now)
+  if (!frame) return
+  now.parentElement!.querySelector(':scope > .gone')?.remove()
+  const { world, soft } = frame, ms = frame.ms * 1.1
+  was.classList.add('gone')
+  now.before(was)
+  let leave: Keyframe[], come: Keyframe[], easing = OUT
+  if (world === 'dither') {
+    const steps = soft ? 5 : 9
+    come = Array.from({ length: steps + 1 }, (_, i) => {
+      const r = i === steps ? 9 : .5 + 2.6 * i / (steps - 1), dot = `radial-gradient(circle,#000 ${r}px,transparent ${r + .5}px) 0 0/4px 4px`
+      return { mask: dot, easing: 'steps(1)' }
+    })
+    leave = [{ opacity: 1 }, { opacity: 1, offset: .5 }, { opacity: 0 }]
+    easing = 'linear'
+  } else if (world === 'focus') {
+    come = [{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }]
+    leave = [{ clipPath: 'inset(0 0 0 0)' }, { clipPath: 'inset(0 0 0 100%)' }]
+  } else {
+    const small = soft ? '' : ' scale(.985)'
+    come = [{ opacity: 0, filter: 'blur(9px)', transform: small || 'none' }, { opacity: 1, filter: 'blur(0)', transform: 'none' }]
+    leave = [{ opacity: 1, filter: 'blur(0)' }, { opacity: 0, filter: 'blur(9px)' }]
+  }
+  now.animate(come, { duration: ms, easing })
+  was.animate(leave, { duration: ms, easing, fill: 'forwards' }).onfinish = () => was.remove()
+}
+
+/** `render/src/views.rs`: how one view of a surface becomes the next, and how long that takes. */
+export type Way = 'Morph' | 'Points' | 'Fade'
+const TAKES = { Morph: 360, Points: 420, Fade: 200 }
+export const wayOf = (p: Prefs): Way => p.increase_contrast ? 'Fade' : p.view_change !== 'Theme' ? p.view_change
+  : p.interface_style === 'Dither' ? 'Points' : p.interface_style === 'Focus' && p.focus_desktop ? 'Fade' : 'Morph'
+const dots = (r: number) => `radial-gradient(circle,#000 ${r}px,transparent ${r + .5}px) 0 0/4px 4px`
+/** When a view begins to come. The one before it goes the same way back, so past a half the two
+ *  never meet, and a little before it they meet too faint to read. */
+const FROM = { Morph: .4, Points: .46, Fade: .5 }
+/** What is on a surface `q` of the way to being there. */
+export function coming(way: Way, q: number): Keyframe {
+  const u = Math.max(0, Math.min(1, (q - FROM[way]) / (1 - FROM[way])))
+  if (way === 'Points') return { opacity: u > 0 ? 1 : 0, mask: u < 1 ? dots(.3 + 2.8 * u) : 'none' }
+  return way === 'Fade' ? { opacity: u } : { opacity: u, filter: `blur(${(8 * (1 - u)).toFixed(2)}px)`, transform: `scale(${(.982 + .018 * u).toFixed(4)})` }
+}
+/** One view on a surface gives way to another. `was` is a copy of the old one. */
+export function turnView(now: HTMLElement, was: HTMLElement, way: Way) {
+  const frame = frameOf(now)
+  if (!frame) return
+  now.parentElement!.querySelector(':scope > .gone')?.remove()
+  was.classList.add('gone')
+  now.before(was)
+  const duration = TAKES[way] * frame.ms / 340, steps = way === 'Points' ? frame.soft ? 8 : 16 : 2
+  const come: Keyframe[] = Array.from({ length: steps + 1 }, (_, i) => ({ ...coming(way, i / steps), ...(way === 'Points' ? { easing: 'steps(1)' } : {}) }))
+  now.animate(come, { duration })
+  // What leaves goes the way the other comes, backwards.
+  was.animate([...come].reverse().map(k => way === 'Morph' ? { ...k, transform: `scale(${+(k.opacity ?? 1) ? 1 : 1.02})` } : k), { duration, fill: 'forwards' }).onfinish = () => was.remove()
 }
 
 /** A row answers where its setting was changed: one short run of light along its foot. */
