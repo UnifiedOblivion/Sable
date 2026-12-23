@@ -190,7 +190,7 @@ pub(super) fn tools() -> Vec<Link> {
             Search,
         ),
         (
-            "File Shelf",
+            "Shelf",
             "Open recent captures and files",
             Glyph::Shelf,
             Shelf,
@@ -439,20 +439,20 @@ impl Side {
         match (self.view, self.lack) {
             (SideView::Live, Some(Lack::Hidden)) => blank(
                 Art::Tile(Glyph::Hide),
-                "Agents are not shown",
+                "Agents are off",
                 "Turn them on in Settings",
-                Some((Glyph::Gear, "Open settings")),
+                Some((Glyph::Gear, "Open Settings")),
             ),
             (SideView::Live, Some(Lack::First)) => blank(
                 Art::Tile(Glyph::Agents),
                 "No agents connected",
-                "Connect an app once and its agents show here",
+                "Connect an app to see its agents here",
                 Some((Glyph::Plus, "Connect an app")),
             ),
             (SideView::Live, Some(Lack::Cut)) => blank(
                 Art::Tile(Glyph::Warning),
-                "T3 Code is not answering",
-                "Its agents show here when it does",
+                "T3 Code isn’t responding",
+                "Agents show here once it reconnects",
                 Some((Glyph::Restart, "Try again")),
             ),
             (SideView::Live, _) => blank(
@@ -471,7 +471,7 @@ impl Side {
                 Art::Tile(Glyph::Chip),
                 "Ask needs a model",
                 "Turn on the local server in Voice & Assistant",
-                Some((Glyph::Gear, "Open settings")),
+                Some((Glyph::Gear, "Open Settings")),
             ),
             (SideView::Ask, _) => blank(
                 Art::Sphere,
@@ -481,8 +481,8 @@ impl Side {
             ),
             _ => blank(
                 Art::Paper,
-                "Nothing noted",
-                "What you write below stays here",
+                "No notes yet",
+                "Write a note below to save it here",
                 None,
             ),
         }
@@ -1069,7 +1069,7 @@ impl Side {
         }
         let field = self.field().filter(|_| shown.current);
         if field.is_some_and(|f| f.failed) {
-            word = "The note was not saved";
+            word = "Couldn’t save the note";
             ink = Tone::Failed.ink(skin.light, 0)
         }
         let taken = if pages { 78. } else { 30. };

@@ -2390,7 +2390,7 @@ impl App {
                         let file = file.display();
                         tray.reminder(
                             "Sable",
-                            &format!("{what} were damaged. The old file: {file}"),
+                            &format!("{what} couldn’t be read. Your old file is kept at {file}"),
                         )
                     }
                 }

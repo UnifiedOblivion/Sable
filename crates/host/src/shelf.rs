@@ -1117,7 +1117,9 @@ impl App {
                 // A proof opens nothing.
                 Some(f) if self.bar.writable => {
                     if !launch(&f.to_string_lossy(), "") {
-                        self.notice("Couldn’t open the file. Choose an app for it in Explorer.")
+                        self.notice(
+                            "Couldn’t open the file. Choose an app for it in File Explorer.",
+                        )
                     }
                 }
                 Some(_) => {}

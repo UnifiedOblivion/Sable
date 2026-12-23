@@ -380,7 +380,7 @@ impl App {
             || !self.voice_engine.is_recording()
             || self.voice_engine.mode() != Some(Mode::Dictate)
         {
-            self.notice("Voice is already in use. Finish that session first.");
+            self.notice("Voice is already in use. Finish or cancel it first.");
             return false;
         }
         self.voice_hold = None;
@@ -399,7 +399,7 @@ impl App {
                 && self.bar.prefs.voice_mode == VoiceMode::Local
                 && self.bar.prefs.local_llm_mode == LocalLlmMode::Off
             {
-                self.notice("Still dictating. To ask, turn on Local Server in Voice Settings.");
+                self.notice("Still dictating. Turn on Local Server in Settings to ask.");
                 return;
             }
             self.voice_engine.reference_mode(ask);
@@ -422,7 +422,7 @@ impl App {
             return;
         }
         if self.voice_engine.is_active() {
-            self.notice("Voice is already in use. Finish that session first.");
+            self.notice("Voice is already in use. Finish or cancel it first.");
             return;
         }
         let mode = if ask {
@@ -442,14 +442,14 @@ impl App {
         previous: Option<(String, String)>,
     ) {
         if mode == Mode::Edit && self.bar.prefs.screen_context_mode == ScreenContextMode::Off {
-            self.notice("Edit needs screen context. Turn it on in Voice Settings.");
+            self.notice("Edit needs screen context. Turn it on in Voice & Assistant.");
             return;
         }
         if self.bar.writable
             && self.bar.prefs.voice_mode == VoiceMode::Cloud
             && !voice::secrets::has_key()
         {
-            self.notice("No OpenRouter key yet. Add one in Voice Settings.");
+            self.notice("No OpenRouter key yet. Add one in Voice & Assistant.");
             return;
         }
         if self.bar.prefs.voice_mode == VoiceMode::Local
@@ -459,7 +459,7 @@ impl App {
                 && reference.is_none())
             && self.bar.prefs.local_llm_mode == LocalLlmMode::Off
         {
-            self.notice("Ask and Edit need Local Server. Turn it on in Voice Settings.");
+            self.notice("Local Server is off. Turn it on in Voice & Assistant.");
             return;
         }
         if self.write_reply.is_some() || self.edit_review.is_some() {
