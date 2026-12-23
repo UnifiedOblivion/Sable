@@ -9,7 +9,7 @@
    *  and a shaded foot, one light from the upper left that catches the near corner and returns at
    *  the far lower one, a fine rim, and for a pale glass the dark keyline that keeps its edge on
    *  any wallpaper. */
-  let { d, w, h, look, cast = true, box, lift = 0 }: {
+  let { d, w, h, look, cast = true, box, lift = 0, lean = 0 }: {
     d: string; w: number; h: number
     look: { style: string; light: boolean; glass: boolean; contrast?: boolean; back: Behind }
     cast?: boolean
@@ -17,6 +17,8 @@
     box?: [number, number, number, number]
     /** How far above the outline the polished edge sits: a docked Notch keeps it off screen. */
     lift?: number
+    /** How far along the upper edge the light stands, nought to one: a pointer draws it there. */
+    lean?: number
   } = $props()
   const id = 'sheet' + uid++
   // The fill is cut to the outline with a mask. A clip-path would only cut a live blur to the
@@ -29,6 +31,9 @@
   // Each glint is held to its corner and sized by the sheet's height: a wide panel is not
   // outlined end to end, and a long dock keeps a short one.
   const near = $derived(Math.min(150, Math.max(14, bh * .6)))
+  // Where the light meets the sheet and where it leaves, and how much further it runs along the
+  // straight than round a corner: `lights` and `spread` in the renderer.
+  const enters = $derived(bx + bw * lean), leaves = $derived(bx + bw * (1 - lean)), long = $derived(1 + 7.6 * lean * (1 - lean))
   // The thickness of the sheet is measured in pixels, so a tall panel and a low dock show the
   // same depth of glass.
   const lit = $derived.by(() => {
@@ -36,7 +41,7 @@
     const bevel = Math.min(18, tall * .5), reach = Math.min(40, tall * .6), foot = by + bh
     const n = (v: number) => v.toFixed(2)
     return [
-      `--glare:${n(bw * .78)}px ${n(tall * 1.25)}px at ${n(bx + bw * .22)}px ${n(top - tall * .35)}px`,
+      `--glare:${n(bw * .78)}px ${n(tall * 1.25)}px at ${n(bx + bw * (.22 + .56 * lean))}px ${n(top - tall * .35)}px`,
       `--b0:${n(top)}px`, `--b1:${n(top + bevel * .22)}px`, `--b2:${n(top + bevel)}px`,
       `--f0:${n(foot - reach)}px`, `--f1:${n(foot)}px`, `--shade:${look.light ? .04 : .11}`,
       // The furthest a lens band may reach into the sheet, and its light all the way round.
@@ -50,16 +55,11 @@
     return `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ${w} ${h}'><clipPath id='c'><path d='${d}'/></clipPath><filter id='b' x='-20%' y='-20%' width='140%' height='140%'><feGaussianBlur stdDeviation='${deep * .3}'/></filter><linearGradient id='g' gradientUnits='userSpaceOnUse' x1='0' x2='0' y1='${by + deep * .6}' y2='${by + deep * 2}'><stop stop-opacity='${1 - clear}'/><stop offset='1'/></linearGradient><g clip-path='url(#c)'><path d='${d}' fill='none' stroke='url(#g)' stroke-width='${deep * 1.3}' filter='url(#b)'/></g></svg>`)}")`
   })
   const LUMA = '.2126 .7152 .0722 0 0 .2126 .7152 .0722 0 0 .2126 .7152 .0722 0 0 0 0 0 1 0'
-  // The lens edge, as `Canvas::lens_shoulder` paints it: a band of gathered light that follows the
-  // outline round the upper corners. One slanted ramp spends it a bevel's depth below the top at
-  // the near side, and has it under half by the far end of the top edge. It is measured from the
-  // lifted top, so a docked Notch keeps it off screen with the polished edge.
-  const FAR = .42
-  const ramp = $derived.by(() => {
-    const top = by - lift, depth = Math.max(1, Math.min(18, (bh + lift) * .5)), wide = Math.max(1, bw)
-    const k = 1 / (FAR * FAR / (wide * wide) + 1 / (depth * depth))
-    return { x1: bx, y1: top, x2: bx + FAR * k / wide, y2: top + k / depth }
-  })
+  // The lens edge, as `Canvas::thickness` paints it: a band of gathered light that follows the
+  // outline round the upper corners. An ellipse of light rests on the upper edge, gone a bevel's
+  // depth below it. It is measured from the lifted top, so a docked Notch keeps it off screen with
+  // the polished edge.
+  const depth = $derived(Math.max(1, Math.min(18, (bh + lift) * .5)))
   // A band's fall from the rim inwards: how much of its width each stroke covers, its share of the
   // light that is there all the way round, and of the light at the two shoulders. `LENS_FALLOFF`
   // in the renderer.
@@ -115,12 +115,12 @@
         <stop offset=".55" stop-color="#fff" style="stop-opacity:calc((var(--rim-top) + var(--rim-foot)) / 2.4)"/>
         <stop offset="1" stop-color="#fff" style="stop-opacity:var(--rim-foot)"/>
       </linearGradient>
-      <radialGradient id="{id}g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({bx} {by}) scale({near * 1.7} {near})">
+      <radialGradient id="{id}g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({enters} {by}) scale({near * long * 1.7} {near})">
         <stop stop-color="#fff" stop-opacity=".86"/>
         <stop offset=".45" stop-color="#fff" stop-opacity=".4"/>
         <stop offset="1" stop-color="#fff" stop-opacity="0"/>
       </radialGradient>
-      <radialGradient id="{id}f" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({bx + bw} {by + bh}) scale({near * 1.36} {near * .8})">
+      <radialGradient id="{id}f" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({leaves} {by + bh}) scale({near * long * 1.36} {near * .8})">
         <stop stop-color="#fff" stop-opacity=".86"/>
         <stop offset=".45" stop-color="#fff" stop-opacity=".4"/>
         <stop offset="1" stop-color="#fff" stop-opacity="0"/>
@@ -129,24 +129,24 @@
         <!-- Strokes inside this clip show their inner half only, so a band follows the outline
              round a corner without lighting the desktop beside it. -->
         <clipPath id="{id}c"><path {d}/></clipPath>
-        <linearGradient id="{id}s" gradientUnits="userSpaceOnUse" {...ramp}>
+        <radialGradient id="{id}s" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({enters} {by - lift}) scale({Math.max(1, bw) * (2.1 - .4 * long)} {depth})">
           <stop stop-color="#fff"/>
-          <stop offset=".28" stop-color="#fff" stop-opacity=".56"/>
-          <stop offset=".62" stop-color="#fff" stop-opacity=".2"/>
+          <stop offset=".28" stop-color="#fff" stop-opacity=".6"/>
+          <stop offset=".62" stop-color="#fff" stop-opacity=".22"/>
           <stop offset="1" stop-color="#fff" stop-opacity="0"/>
-        </linearGradient>
+        </radialGradient>
         <linearGradient id="{id}q" gradientUnits="userSpaceOnUse" x1={bx} y1={by - lift} x2={bx + bw * .36} y2={by + bh}>
           <stop stop-color="#fff"/>
           <stop offset=".4" stop-color="#fff" stop-opacity=".42"/>
           <stop offset=".7" stop-color="#fff" stop-opacity=".34"/>
           <stop offset="1" stop-color="#fff" stop-opacity=".8"/>
         </linearGradient>
-        <radialGradient id="{id}h" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({bx} {by}) scale({near * .8} {near * .46})">
+        <radialGradient id="{id}h" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({enters} {by}) scale({near * long * .8} {near * .46})">
           <stop stop-color="#fff" stop-opacity=".9"/>
           <stop offset=".5" stop-color="#fff" stop-opacity=".3"/>
           <stop offset="1" stop-color="#fff" stop-opacity="0"/>
         </radialGradient>
-        <radialGradient id="{id}k" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({bx + bw} {by + bh}) scale({near * .62} {near * .36})">
+        <radialGradient id="{id}k" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({leaves} {by + bh}) scale({near * long * .62} {near * .36})">
           <stop stop-color="#fff" stop-opacity=".9"/>
           <stop offset=".5" stop-color="#fff" stop-opacity=".3"/>
           <stop offset="1" stop-color="#fff" stop-opacity="0"/>

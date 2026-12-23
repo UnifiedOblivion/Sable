@@ -108,7 +108,7 @@
   // ---- How it moves: `Dock::update` ----
   const EXIT: Record<string, [number, number]> = { Gentle: [.11, 6.2 * 1.56], Balanced: [.07, 10.5 * 1.56], Crisp: [.035, 18 * 1.56] }
   const spring = (x = 0): Spring => ({ x, v: 0 })
-  const focus = spring(W / 2), engage = spring(), caught = spring(), over = spring(), morph = spring()
+  const focus = spring(W / 2), engage = spring(), caught = spring(), over = spring(), morph = spring(), light = spring()
   const hot = new Map<string, Spring>(), press = new Map<number, Spring>()
   const label = { x: spring(), w: spring(), alpha: spring(), pass: spring(1), now: -1, was: -1, way: 1 }
   /** The tile that was clicked, how long ago, and whether it was launched by that. */
@@ -118,11 +118,18 @@
   /** Where everything stands now. */
   let at = $state.raw<number[]>([0, 0, 0])
   let bubble = $state.raw({ x: 0, w: 60, alpha: 0 })
+  /** Where the light on its glass stands, and how long it has waited to move. */
+  let lean = $state(0), waited = 0
 
   function advance(dt: number) {
     const x = pointer, r = row!, onWing = x !== null && wing > 0 && (r.leading ? x <= r.rest[1] : x >= r.rest[1])
     let moving = step(morph, 0, 20, dt)
     moving = fade(over, x !== null, .19, .38, dt) || moving
+    // `Dock::follow_light`: measured on the row at rest, so the wave does not move it. Balanced takes every other frame.
+    const lit = x === null || calm || !look.glass || !prefs.glass_follow_light ? 0 : clamp((x - r.rest[0]) / (r.rest[2] - r.rest[0]), 0, 1)
+    waited += dt
+    if (prefs.balanced_motion && waited === dt) moving ||= light.x !== lit || !!light.v
+    else { moving = step(light, lit, 13, waited) || moving; lean = light.x; waited = 0 }
     if (x !== null) {
       const from = focus.x, smooth = prefs.dock_tracking_ms
       if (!smooth || !engage.x) { focus.x = x; focus.v = 0 } else moving = step(focus, x, 3890 / smooth, dt) || moving
@@ -396,7 +403,7 @@
   onpointerdown={hold} onpointerup={release} onpointercancel={let_go}>
   {#if row}
     <div class="floating">
-      <Sheet d={panel(prefs.dock_shape, at[0], at[2], row.top, FLOOR)} w={W} h={H} {look} box={[at[0], row.top, at[2] - at[0], FLOOR - row.top]}/>
+      <Sheet d={panel(prefs.dock_shape, at[0], at[2], row.top, FLOOR)} w={W} h={H} {look} {lean} box={[at[0], row.top, at[2] - at[0], FLOOR - row.top]}/>
       <canvas bind:this={canvas} aria-hidden="true"></canvas>
       <!-- The card the shell hangs there, drawn by the shell. Where the stage is too short for it the
            same face stands in at the size it has on the desktop. -->
