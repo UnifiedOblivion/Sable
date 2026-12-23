@@ -118,9 +118,9 @@
   // ---- What the map shows before it is done ----
   let ghosts = $state.raw<DeskWidget[]>([])
   const sets: { name: string; about: string; stand: [WidgetKind, Size][] }[] = [
-    { name: 'Every day', about: 'Time, weather, the month and your music', stand: [['Clock', 'Small'], ['Weather', 'Small'], ['Calendar', 'Large'], ['Media', 'Medium']] },
+    { name: 'Everyday', about: 'Time, weather, the month and your music', stand: [['Clock', 'Small'], ['Weather', 'Small'], ['Calendar', 'Large'], ['Media', 'Medium']] },
     { name: 'Focus', about: 'A timer, your notes and the time', stand: [['Timer', 'Large'], ['Notes', 'Medium'], ['Clock', 'Medium']] },
-    { name: 'This PC', about: 'Load, drives and charge', stand: [['System', 'Large'], ['Storage', 'Medium'], ['Battery', 'Small'], ['Clock', 'Small']] },
+    { name: 'This PC', about: 'System, drives and battery', stand: [['System', 'Large'], ['Storage', 'Medium'], ['Battery', 'Small'], ['Clock', 'Small']] },
   ]
   /** A set as it stands in one column, with small ones in pairs. */
   function column(stand: [WidgetKind, Size][]): Box[] {
@@ -184,15 +184,15 @@
 
 <h2 class="dock-items" id="s-desk_widgets">On your desktop<span class="count">{widgets.length} of {DESK_WIDGETS_MOST}</span>
   <span class="acts">{#if gone}<button class="add" onclick={restore} disabled={full}><Icon name="undo" size={15}/>Undo</button>{/if}
-  <button class="add" id="s-desk_widgets_locked" class:found={s.found === 'desk_widgets_locked'} aria-pressed={locked} disabled={!widgets.length && !locked} data-tip="Hold every widget where it is" onclick={() => s.change({ desk_widgets_locked: !locked })}><Icon name={locked ? 'lock' : 'unlock'} size={15}/>Lock all</button>
-  <button class="add" id="s-desk_widgets_hidden" class:found={s.found === 'desk_widgets_hidden'} aria-pressed={hidden} disabled={!widgets.length && !hidden} data-tip="Clear the desktop and keep the widgets" onclick={() => s.change({ desk_widgets_hidden: !hidden })}><Icon name={hidden ? 'hide' : 'eye'} size={15}/>Hide all</button></span>
+  <button class="add" id="s-desk_widgets_locked" class:found={s.found === 'desk_widgets_locked'} aria-pressed={locked} disabled={!widgets.length && !locked} data-tip="Keep every widget in place" onclick={() => s.change({ desk_widgets_locked: !locked })}><Icon name={locked ? 'lock' : 'unlock'} size={15}/>Lock all</button>
+  <button class="add" id="s-desk_widgets_hidden" class:found={s.found === 'desk_widgets_hidden'} aria-pressed={hidden} disabled={!widgets.length && !hidden} data-tip="Hide widgets without removing them" onclick={() => s.change({ desk_widgets_hidden: !hidden })}><Icon name={hidden ? 'hide' : 'eye'} size={15}/>Hide all</button></span>
 </h2>
 <section class="desk" class:beside bind:this={section} bind:clientWidth={across} class:found={s.found === 'desk_widgets'}>
   <DeskMap {widgets} {ghosts} bind:picked={() => chosen?.id ?? 0, id => picked = id} bind:target={() => on, at => target = at} {wallpaper} {tone} {high} {locked} {hidden} onland={land} onremove={remove}/>
   {#if chosen}
     {@const w = chosen}
     {@const at = standsOn(w, displays)}
-    <div class="about" role="group" aria-label="The chosen widget">
+    <div class="about" role="group" aria-label="Selected widget">
       <div class="who-size"><div class="title">
         <Icon name={glyphs[w.kind]} size={20}/><div><b>{WIDGET_NAMES[w.kind]}</b><small>{at < 0 ? `${w.screen.name || 'Its display'} is unplugged` : hidden ? 'Hidden with the others' : locked ? 'Locked in place' : displays[at].name}</small></div>
         <button class="out" aria-label="Remove {WIDGET_NAMES[w.kind]}" data-tip="Remove" data-keys="Delete" onclick={() => remove(w.id)}><Icon name="trash" size={16}/></button>
@@ -258,10 +258,10 @@
     <h2>In the Dock<span><button class="link" onclick={() => s.jump(1, 'dock_widget_style')}>Dock settings</button></span></h2>
     <section id="s-dock_widgets" class:found={s.found === 'dock_widgets'}>
       {#if dock.length}
-        <Arrange items={dock} key={k => k} name={k => WIDGET_NAMES[k]} label="Instruments in the Dock" still={s.still} onmove={dockMove} onremove={k => dockSet(k, false)}>
+        <Arrange items={dock} key={k => k} name={k => WIDGET_NAMES[k]} label="Widgets in the Dock" still={s.still} onmove={dockMove} onremove={k => dockSet(k, false)}>
           {#snippet tile(kind)}<span class="instrument"><Icon name={glyphs[kind]} size={20}/>{WIDGET_NAMES[kind]}</span>{/snippet}
         </Arrange>
-      {:else}<p class="none">Nothing yet. Choose what stands beside your apps.</p>{/if}
+      {:else}<p class="none">Nothing yet. Choose widgets to show beside your apps.</p>{/if}
       <div class="more">{@render chips(DOCK_WIDGETS, inDock, false, dockSet)}</div>
     </section>
   </div>
@@ -272,7 +272,7 @@
         <Arrange items={hub} key={k => k} name={k => WIDGET_NAMES[k]} label="Widgets in the Hub" still={s.still} wrap={3} onmove={(from, to) => s.change({ hub_widgets: moved(hub, from, to) })} onremove={k => s.change({ hub_widgets: hub.filter(h => h !== k) })}>
           {#snippet tile(kind)}<span class="hub-tile"><Worn {kind} tile clocked/></span>{/snippet}
         </Arrange>
-      {:else}<p class="none">Nothing yet. The Notch's Hub has room for three.</p>{/if}
+      {:else}<p class="none">Nothing yet. The Notch’s Hub has room for three.</p>{/if}
       <div class="more">{@render chips(HUB_WIDGETS, k => hub.includes(k), hub.length >= HUB_WIDGETS_MOST, (k, show) => s.change({ hub_widgets: show ? [...hub, k] : hub.filter(h => h !== k) }))}</div>
     </section>
   </div>

@@ -14,7 +14,7 @@
 
   const ALL_ROWS: RowDef[] = [
     { key: 'search', label: 'Search / Command Bar', hint: 'Open the unified command bar from anywhere.' },
-    { key: 'shelf', label: 'Notch Hub / File Shelf', hint: 'One-hand toggle straight to the Expanded Notch Shelf.' },
+    { key: 'shelf', label: 'Notch Hub / Shelf', hint: 'Open the Shelf in the Notch.' },
     { key: 'reach', label: 'Dock and Notch', hint: 'Go to the Dock with the keyboard. Press it again for the Notch, then the Side Notch. Esc goes back.' },
     { key: 'dictate', label: 'Voice Dictate', hint: 'Hold while speaking. Choose a hands-free gesture under Voice, Transcript.' },
     { key: 'edit', label: 'Edit selection', hint: 'Select text, then speak a change. Edit uses the cleanup model and skips web search.' },
@@ -23,7 +23,7 @@
     { key: 'capture_ocr', label: 'Capture Text (OCR)', hint: 'Extract text from any screen region to clipboard & Shelf.' },
     { key: 'capture_screen', label: 'Capture Screen', hint: 'Capture the active display straight to clipboard & Shelf.' },
     { key: 'capture_region', label: 'Capture Region', hint: 'Freeze screen to select a window or custom region.' },
-    { key: 'record_region', label: 'Record Region', hint: 'Start or stop an out-of-process MP4 region recording.' },
+    { key: 'record_region', label: 'Record Region', hint: 'Start or stop recording a region as MP4.' },
     { key: 'record_screen', label: 'Record Screen', hint: 'Start or stop full-screen H.264 MP4 recording.' },
   ]
 

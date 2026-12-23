@@ -95,7 +95,8 @@
     if (!way || e.altKey || e.metaKey || !place) return
     e.preventDefault()
     picked = w.id
-    if (locked || hidden) return s.say('The widgets are locked')
+    if (hidden) return s.say('Widgets are hidden. Show them to move.')
+    if (locked) return s.say('Widgets are locked. Unlock them to move.')
     step(w, place, way, e.ctrlKey ? Infinity : e.shiftKey ? 4 : 16)
   }
   /** One step this way: past whatever stands there, to the edge, and then onto the next display. */

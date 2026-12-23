@@ -66,8 +66,8 @@
     ['Marten', 'Marten', 'The marten that lives in the Notch.'], ['Sphere', 'Sphere', 'A ball of points that turns with your voice.'], ['Sign', 'Sign', 'Only the status light, for a quiet Notch.'],
   ]
   const changes: [Prefs['view_change'], string, string][] = [
-    ['Theme', 'The style’s own', 'Sable changes shape, Dither comes apart into points and Focus fades.'], ['Morph', 'Changing shape', 'One shape grows into the other.'],
-    ['Points', 'Points', 'The view comes apart into points and gathers again.'], ['Fade', 'Fading', 'One view fades as the next appears.'],
+    ['Theme', 'Match style', 'Sable morphs, Dither breaks into points and Focus fades.'], ['Morph', 'Morph', 'One view reshapes into the next.'],
+    ['Points', 'Points', 'The view breaks into points and gathers again.'], ['Fade', 'Fade', 'One view fades as the next appears.'],
   ]
   const examples = ['Listening', 'Searching', 'Thinking', 'Writing', 'Coding', 'Uploading', 'Syncing', 'Done'] as const
   let replay = $state(0)
@@ -132,7 +132,7 @@
   </div>
   <ThemeGallery bind:trial/>
 {:else if chapter === 'Material'}
-  <h2>Material<span>{opaque ? 'Reduce transparency is on' : 'Choose a finish or customize each surface below'}</span></h2>
+  <h2>Material<span>{opaque ? 'Reduce transparency is on' : 'Choose a finish or customize each area below'}</span></h2>
   <div class="cards materials" id="s-material" class:found={s.found === 'material'}>
     {#each snapshot.materials as m}
       {@const chosen = prefs.material === m.id}
@@ -150,30 +150,30 @@
       </button>
     {/each}
   </div>
-  <h2>Finish<span>{glassy ? 'Shared by every surface without a look of its own' : 'Transparency, frost and vibrancy apply to glass finishes'}</span></h2>
+  <h2>Finish<span>{glassy ? 'Shared by every area without its own look' : 'Transparency, frost and vibrancy apply to glass finishes'}</span></h2>
   <section id="s-glass" class:found={s.found === 'glass'}>
     <Row id="glass_character" label="Glass character" hint={character === 'Custom' ? 'Choose a preset to reset the three glass sliders.' : 'Sets transparency, frost and vibrancy.'}>
       <Segmented label="Glass character" value={character as string} options={options(character === 'Custom' ? [...characters, ['Custom', 'Custom']] : characters).map(o => ({ ...o, disabled: o.value === 'Custom' }))} onchange={setCharacter}/>
     </Row>
     <div class="finish">
-      <Range field="glass_lens" label="Lens depth" share off={firm} hint={prefs.increase_contrast ? 'Increased contrast keeps glass edges plain.' : 'Shape the inner reflections on all glass surfaces.'}/>
+      <Range field="glass_lens" label="Lens depth" share off={firm} hint={prefs.increase_contrast ? 'Increased contrast keeps glass edges plain.' : 'Shape the inner reflections on glass.'}/>
       <Range field="glass_dispersion" label="Split light" share off={firm} hint="Let the rim break light into color."/>
       {#each parts as [part, label, hint]}<Range field={part} {label} {hint} share/>{/each}
     </div>
     <Toggle field="glass_follow_light" label="Highlight follows the pointer" off={firm} hint="The bright edge of the glass leans toward your cursor and stays there."/>
     <div class="row status"><Icon name="layers" size={15}/>
       {#if opaque}Reduce transparency is on, so glass finishes are drawn in Graphite.
-      {:else if !snapshot.glass.available}Windows backdrop effects are unavailable. Sable uses a tinted surface instead.
+      {:else if !snapshot.glass.available}Windows backdrop effects are unavailable. Sable uses a tinted background instead.
       {:else if snapshot.glass.tunable === false}Windows is using standard blur. Frost and vibrancy change only the preview.
-      {:else if snapshot.glass.active}Live glass is active on {snapshot.glass.active} surface{snapshot.glass.active > 1 ? 's' : ''}.
-      {:else if glassy}Glass is ready. The backdrop appears when you open a surface that uses it.
+      {:else if snapshot.glass.active}Live glass is active in {snapshot.glass.active} {snapshot.glass.active > 1 ? 'places' : 'place'}.
+      {:else if glassy}Glass is ready. It appears when you open anything that uses it.
       {:else}Choose a glass material to use transparency, frost and vibrancy.{/if}
     </div>
   </section>
-  <h2>Per-surface looks</h2>
+  <h2>Individual looks</h2>
   <section id="s-overrides" class:found={s.found === 'overrides'}>
-    <Row label="Customize individual surfaces" hint="Set a different finish for the Dock, Top Notch, Search or popups. Turn this off to use the shared finish.">
-      <Switch label="Per-surface looks" checked={prefs.surface_overrides} onchange={v => s.change({ surface_overrides: v })}/>
+    <Row label="Customize each area" hint="Set a different finish for the Dock, Notch, Search or popups. Turn this off to use the shared finish.">
+      <Switch label="Individual looks" checked={prefs.surface_overrides} onchange={v => s.change({ surface_overrides: v })}/>
     </Row>
     {#if prefs.surface_overrides}
       {#each SURFACE_NAMES as [key, name]}
@@ -232,13 +232,13 @@
       </Pictures>
     </Row>
   </section>
-  <h2>Widget icons</h2>
+  <h2>Sable tools</h2>
   <section id="s-widget_icons" class:found={s.found === 'widget_icons'}>
     <div class="row">
-      <div>Tool artwork<small>Theme follows your desktop style. Choose a finish for Sable tools without changing app logos.</small>
+      <div>Tool icons<small>Theme follows your desktop style. Choose a finish for Sable’s own tools without changing app icons.</small>
         <div class="widget-finishes" aria-hidden="true">{#each ['reply', 'memo', 'agents', 'shelf', 'mic', 'timer'] as name}<WidgetIcon {name} size={28}/>{/each}</div>
       </div>
-      <Segmented label="Widget icons" value={prefs.widget_icons ?? 'Theme'} options={['Theme', 'Color', 'Accent', 'Outline'].map(value => ({ value, label: value }))}
+      <Segmented label="Tool icons" value={prefs.widget_icons ?? 'Theme'} options={['Theme', 'Color', 'Accent', 'Outline'].map(value => ({ value, label: value }))}
         onchange={v => s.change({ widget_icons: v as Prefs['widget_icons'] })}/>
     </div>
   </section>
@@ -277,9 +277,9 @@
       hint={prefs.icon_motion === 'Lively' ? 'Each icon acts out what it stands for.' : 'Icons only shift a little.'}/>
     <Toggle field="fades" label="Subtle hover and fade animations"/>
   </section>
-  <h2>Change between views<span>When the Notch, Search or a panel turns to something else</span></h2>
+  <h2>Change between views<span>When the Notch, Search or a panel switches views</span></h2>
   <section>
-    <Row id="view_change" label="One view becomes the next by" hint={changes.find(c => c[0] === prefs.view_change)?.[2] ?? ''} stack off={still}>
+    <Row id="view_change" label="View transition" hint={changes.find(c => c[0] === prefs.view_change)?.[2] ?? ''} stack off={still}>
       <Pictures label="Change between views" value={prefs.view_change} options={changes.map(([value, label]) => ({ value, label }))} width={112} height={72} onchange={view_change => s.change({ view_change })}>
         {#snippet art(value, active)}<ViewArt kind={value} style={prefs.interface_style} {active} {still}/>{/snippet}
       </Pictures>

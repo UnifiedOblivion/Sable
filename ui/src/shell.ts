@@ -432,7 +432,7 @@ type Bridge = {
 export const web = (window as unknown as { chrome: { webview: Bridge } }).chrome.webview
 export const send = (cmd: string, data: object = {}) => web.postMessage({ cmd, ...data })
 
-export const SURFACE_NAMES: [SurfaceKey, string][] = [['dock', 'Dock'], ['notch', 'Top Notch'], ['search', 'Search'], ['popups', 'Popups']]
+export const SURFACE_NAMES: [SurfaceKey, string][] = [['dock', 'Dock'], ['notch', 'Notch'], ['search', 'Search'], ['popups', 'Popups']]
 
 /** What a surface is drawn with: its own look when overrides are on and it has left the shared
  *  one, the shared look otherwise. */

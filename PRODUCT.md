@@ -1,6 +1,6 @@
 # Sable for Windows 11
 
-The Dock, Top Notch and Side Notch stay on the desktop. Search opens on demand. Voice sessions, screen captures, recording and editing share shortcuts, preferences and a local Shelf. [Performance measurements](docs/performance.md) cover desktop memory use, ambient agent CPU, search and rendering.
+The Dock, Notch and Side Notch stay on the desktop. Search opens on demand. Voice sessions, screen captures, recording and editing share shortcuts, preferences and a local Shelf. [Performance measurements](docs/performance.md) cover desktop memory use, ambient agent CPU, search and rendering.
 
 ## Where the work runs
 
@@ -9,7 +9,7 @@ The Dock, Top Notch and Side Notch stay on the desktop. Search opens on demand. 
 | [Host](crates/host) | Runs the Win32 event loop, coordinates displays, draws glass with Windows Composition, hosts the Side Notch, hides/restores the Windows taskbar and manages previews, weather, activity counts, timers, notes and updates. |
 | [Render](crates/render) | Draws text, icons and avatars with Direct2D and DirectWrite. Uses Windows Imaging Component for image encoding. |
 | [Dock](crates/dock) | Positions apps, animates hover and launch, and draws running indicators, agent badges, clocks and weather. |
-| [Island](crates/island) | Controls the Notch and its transitions between the resting view, live voice and recording controls, media, tray and File Shelf. |
+| [Island](crates/island) | Controls the Notch and its transitions between the resting view, live voice and recording controls, media, tray and Shelf. |
 | [Search](crates/search) | Ranks apps, commands and settings using prefix and fuzzy matches, evaluates math and keeps the active catalog available during updates. |
 | [Capture](crates/capture) | Captures across displays, selects regions, extracts text using Windows OCR, pins images and records H.264 video with Media Foundation. |
 | [Voice](crates/voice) | Captures microphone input with WASAPI, measures audio levels, and handles transcription, cleanup, references, speech and connected tools. |
