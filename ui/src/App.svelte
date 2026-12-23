@@ -200,7 +200,7 @@
   function opening(to: number, part: string) {
     if (to === SIDE) return prefs?.side_notch_view ?? 'Live'
     if (to === 1 && part === 'Clock & weather' && prefs?.dock_widget_hover) return prefs?.show_weather ? 'Weather' : prefs?.show_clock ? 'Clock' : 'Rest'
-    return ({ '1Motion': 'Hover', '1Previews': 'Hover', '2Hub': 'Hub', '2Voice': 'Listening', '3Results': 'Searching', '3Preview': 'Searching', '3Files': 'Files' } as Record<string, string>)[to + part]
+    return ({ '1Motion': 'Hover', '1Previews': 'Hover', '2Hub': 'Hub', '2Voice': 'Listening', '3Results': 'Searching', '3Preview': 'Preview', '3Files': 'Files' } as Record<string, string>)[to + part]
       ?? ({ 4: 'Listening', 6: 'Expanded', 7: 'Agents', 8: 'Lookup' } as Record<number, string>)[to] ?? 'Rest'
   }
   function navigate(to: number, destination = chapterFor(to), history = false) {
@@ -250,8 +250,9 @@
     if (page === 1 && (has('window_previews') || previews)) on('dock', 'Hover')
     if (has('hover_curve', 'dock_tracking_ms', 'hover_reach', 'hover_lift', 'hover_ms', 'magnification')) on('dock', 'Hover')
     if (has('bounce_count', 'launch_bounce')) on('dock', 'Launch')
-    if (page === 3 && previews) on('search', 'Searching')
-    if (has('launcher_density', 'search_layout', 'search_category', 'search_filters', 'search_type_labels')) on('search', 'Rest')
+    if (page === 3 && previews) on('search', 'Preview')
+    if (has('search_category', 'search_filters', 'search_compact', 'show_suggested', 'show_recent')) on('search', 'Rest')
+    if (has('launcher_density', 'search_layout', 'search_type_labels')) on('search', 'Searching')
     if (has('search_file_details')) on('search', 'Files')
     if (has('notch_order', 'notch_sky', 'notch_temp', 'notch_clock', 'notch_date', 'notch_timer', 'notch_width', 'notch_visibility', 'now_playing_side_ears', 'notch_trigger', 'hover_open_delay', 'notch_style', 'notch_shoulder')) on('notch', 'Rest')
     if (has('dock_widget_style', 'show_clock', 'show_weather')) on('dock', 'Rest')

@@ -4,7 +4,7 @@
   import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import Vista from './Vista.svelte'
-  import { cornerRadius, lookOf, sheet, tempo, tiles, type Snapshot } from './shell'
+  import { lookOf, sheet, tempo, tiles, type Snapshot } from './shell'
   let { snapshot, tone, icons, time, dock, notch, floor, calm }: {
     snapshot: Snapshot; tone: number; icons: Record<string, string>; time: string
     /** How large the Dock and the Notch are drawn, and how much of the Dock's box stands on the screen. */
@@ -14,10 +14,9 @@
   const prefs = $derived(snapshot.preferences)
   const paper = $derived(prefs.settings_theme === 'Light')
   const skin = (key: 'dock' | 'notch' | 'popups') => sheet(snapshot.materials, lookOf(prefs, key), prefs.accent, prefs.increase_contrast)
-  const pills = $derived([19, 22, 24, 26, 27, 29, 30, 32, 34, 35].map(h => `--p${h}:${cornerRadius(prefs.corner_style, h)}px`).join(';'))
 </script>
 
-<div class="desk" style={pills} aria-hidden="true" inert>
+<div class="desk" aria-hidden="true" inert>
   <div class="sky" class:lines={prefs.interface_style === 'Focus'} class:paper>
     <Vista {tone} as={prefs.interface_style} pattern={prefs.print_pattern} strength={prefs.increase_contrast ? 0 : prefs.dither_strength} {paper} {calm} turns speed={tempo[prefs.animation_speed]}/>
   </div>

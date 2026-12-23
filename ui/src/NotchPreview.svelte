@@ -16,7 +16,7 @@
   import { sway, wayOf } from './motion'
   import { describe, drawn, type Drawn } from './drawn.svelte'
   import { settings } from './settings'
-  import { hoverDelay, hubName, motionRate, type Prefs, type Snapshot } from './shell'
+  import { cornerRadius, hoverDelay, hubName, motionRate, type Prefs, type Snapshot } from './shell'
   let { mood, snapshot, icons, visible, look, hover = false, calm = false, beside = false, onchange }: {
     mood: string; snapshot: Snapshot; icons: Record<string, string>; visible: boolean
     look: { style: string; light: boolean; glass: boolean; contrast?: boolean }
@@ -129,7 +129,7 @@
   const local = $derived(prefs.voice_mode === 'Local'), next = $derived(STYLES[(STYLES.indexOf(prefs.voice_cleanup_style) + 1) % STYLES.length])
 </script>
 
-<div class="native" class:light={look.light} style="{look.style};width:{W}px;height:{H}px" role="group" aria-label="Notch preview, {mood}" onpointerleave={leave}>
+<div class="native" class:light={look.light} style="{look.style};width:{W}px;height:{H}px;--tab:{cornerRadius(prefs.corner_style, 27)}px" role="group" aria-label="Notch preview, {mood}" onpointerleave={leave}>
   {#if out}<Sheet d={outline} w={W} h={H} {look} box={[250 - w / 2, top, w, h]} lift={18 * (1 - float)}/>{/if}
   <svg viewBox="0 0 {W} {H}" aria-hidden="true">
     <linearGradient id="{uid}fall" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1={top + bar * .62} y2={top + bar + 34}>
@@ -159,7 +159,7 @@
   .loose {filter:drop-shadow(0 4px 7px #0007)}
   .frame {fill:none;stroke:#ffffffa6}
   .light .frame {stroke:#000000b3}
-  button {position:absolute;padding:0;border-radius:var(--p27,8.1px)}
+  button {position:absolute;padding:0;border-radius:var(--tab)}
   button:hover:not(:disabled) {background:#ffffff14}
   .rest:hover:not(:disabled) {background:none}
 </style>
