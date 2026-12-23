@@ -23,6 +23,10 @@ export type Screens = 'All' | 'Primary' | 'Active' | { Monitor: { key: MonitorKe
 export type Display = {
   name: string; key: MonitorKey; primary: boolean; active: boolean
   x: number; y: number; w: number; h: number; aspect: number
+  /** In the display's own units: all of it, its work area, and where that begins. */
+  size: [number, number]; room: [number, number]; at: [number, number]
+  /** Whether it carries the Dock and the Notch now. */
+  dock?: boolean; notch?: boolean
 }
 /** The connected display a saved key names, by connector, then model, then name. An empty
  *  field never matches. -1 while that display is unplugged. */
@@ -398,6 +402,8 @@ export type MemoryState = {
 }
 export type Incoming = {
   signal_frames?: [string, number, string][]
+  /** A picture of a widget the page asked for, or null where it could not be drawn. */
+  widget_picture?: {key: string; url: string|null}
   /** From the Settings window itself: it fills the display, so its sizing edges are off. */
   window?: {maximized: boolean}
   memory?:MemoryState

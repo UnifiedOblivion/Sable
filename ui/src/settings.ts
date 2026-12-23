@@ -15,6 +15,8 @@ export type Settings = {
   readonly still: boolean
   /** This window is on a pale page. */
   readonly light: boolean
+  /** Glass is drawn solid, by choice or because Windows says so. */
+  readonly opaque: boolean
   readonly icons: Record<string, string>
   readonly time: string
   readonly shortDate: string

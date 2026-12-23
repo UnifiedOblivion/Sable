@@ -112,6 +112,40 @@ export function arrive(article: HTMLElement, way: number, turned: boolean) {
   article.animate([{ opacity: .1, transform: shift + ' scale(.988)' }, ...(soft ? [] : [{ opacity: 1, transform: 'scale(1.002)', offset: .72 }]), { opacity: 1, transform: 'none' }], { duration: ms * .85, easing: OUT })
 }
 
+/** A picture gives way to another in the same place: it melts into it in Sable, comes through in
+ *  growing points in Dither, and is wiped over in Focus. `gone` is the address of the old one. */
+export function change(host: HTMLElement, gone: string) {
+  const frame = frameOf(host), now = host.querySelector('img')
+  if (!frame || !now) return
+  host.querySelector('.gone')?.remove()
+  const { world, soft } = frame, ms = frame.ms * 1.1
+  const was = document.createElement('img')
+  was.className = 'gone'
+  was.alt = ''
+  was.src = gone
+  was.style.cssText = now.style.cssText
+  now.before(was)
+  let leave: Keyframe[], come: Keyframe[], easing = OUT
+  if (world === 'dither') {
+    const steps = soft ? 5 : 9
+    come = Array.from({ length: steps + 1 }, (_, i) => {
+      const r = i === steps ? 9 : .5 + 2.6 * i / (steps - 1), dot = `radial-gradient(circle,#000 ${r}px,transparent ${r + .5}px) 0 0/4px 4px`
+      return { mask: dot, easing: 'steps(1)' }
+    })
+    leave = [{ opacity: 1 }, { opacity: 1, offset: .5 }, { opacity: 0 }]
+    easing = 'linear'
+  } else if (world === 'focus') {
+    come = [{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }]
+    leave = [{ clipPath: 'inset(0 0 0 0)' }, { clipPath: 'inset(0 0 0 100%)' }]
+  } else {
+    const small = soft ? '' : ' scale(.985)'
+    come = [{ opacity: 0, filter: 'blur(9px)', transform: small || 'none' }, { opacity: 1, filter: 'blur(0)', transform: 'none' }]
+    leave = [{ opacity: 1, filter: 'blur(0)' }, { opacity: 0, filter: 'blur(9px)' }]
+  }
+  now.animate(come, { duration: ms, easing })
+  was.animate(leave, { duration: ms, easing, fill: 'forwards' }).onfinish = () => was.remove()
+}
+
 /** A row answers where its setting was changed: one short run of light along its foot. */
 export function answer(row: HTMLElement) {
   const frame = frameOf(row)

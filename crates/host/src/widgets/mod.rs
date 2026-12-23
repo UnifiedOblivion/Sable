@@ -22,9 +22,11 @@ pub mod focus;
 mod kit;
 mod media;
 mod notes;
+pub mod pictures;
 pub mod place;
 #[cfg(test)]
 mod review;
+mod sample;
 mod storage;
 mod system;
 #[cfg(test)]

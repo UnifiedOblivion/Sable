@@ -138,7 +138,7 @@
 
   provideSignals({ get prefs() { return prefs! }, get calm() { return still }, get frames() { return frames } })
   provideSettings({
-    get prefs() { return prefs! }, get snapshot() { return snapshot! }, get found() { return found }, get still() { return still }, get light() { return light },
+    get prefs() { return prefs! }, get snapshot() { return snapshot! }, get found() { return found }, get still() { return still }, get light() { return light }, get opaque() { return opaque },
     get icons() { return icons }, get time() { return time }, get shortDate() { return shortDate },
     change, jump, say, show(on, state) { surface = on; scene = state },
   })

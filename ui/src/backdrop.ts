@@ -20,6 +20,30 @@ function blur(px: Float32Array, r: number) {
 const linear = (v: number) => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4
 const lightness = (r: number, g: number, b: number) => .2126 * linear(r) + .7152 * linear(g) + .0722 * linear(b)
 
+/** The desktop's picture as a glass shows it: the middle of it in this shape, blurred and small
+ *  enough to be scaled up for nothing. */
+export function veil(source: string, aspect: number): Promise<string> {
+  return new Promise(done => {
+    const image = new Image()
+    image.onerror = () => done('')
+    image.onload = () => {
+      const canvas = document.createElement('canvas')
+      canvas.width = W; canvas.height = H
+      const pen = canvas.getContext('2d', { willReadFrequently: true })
+      if (!pen) return done('')
+      const w = Math.min(image.width, image.height * aspect), h = Math.min(image.height, image.width / aspect)
+      pen.imageSmoothingQuality = 'high'
+      pen.drawImage(image, (image.width - w) / 2, (image.height - h) / 2, w, h, 0, 0, W, H)
+      const data = pen.getImageData(0, 0, W, H), px = Float32Array.from(data.data)
+      blur(px, 1)
+      data.data.set(px)
+      pen.putImageData(data, 0, 0)
+      done(canvas.toDataURL('image/png'))
+    }
+    image.src = source
+  })
+}
+
 export type Backdrop = { url: string; ground: string }
 /** `vivid` keeps the picture's colour; otherwise it is held back. Either way every patch is kept
  *  dark enough for light text, or light enough for dark text, whatever the picture. */
