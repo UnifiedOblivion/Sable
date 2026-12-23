@@ -70,15 +70,29 @@ impl DockClock {
     pub fn stride_at(&self, steps: f64) -> f64 {
         (1. / (steps * self.period.max(1e-4))).round().max(1.)
     }
+    /// When a frame that comes once in `stride` display frames is due. Steps
+    /// are counted from one moment for every surface, not from its own last
+    /// paint, so the lights of all displays with the same rate fall due
+    /// together and one wake of the loop draws them all.
+    fn due(&self, stride: f64) -> f64 {
+        match self.last {
+            Some(last) if stride > 1. => {
+                let beat = self.period * stride;
+                // Painted a moment before a step is painted on it.
+                (((last + self.period * 0.5) / beat).floor() + 1.) * beat
+            }
+            _ => self.next,
+        }
+    }
     /// The wait for a frame that comes once in `stride` display frames.
     pub fn wait_every(&self, now: f64, stride: f64) -> f64 {
-        self.next + self.period * (stride - 1.) - now
+        self.due(stride) - now
     }
     /// A frame once in `stride` display frames, for motion that is drawn in
     /// steps and reads the same at a lower rate. A stride of one is every
     /// frame, so a surface can ask for the next display frame at any time.
     pub fn frame_every(&mut self, now: f64, animating: bool, stride: f64) -> Option<f32> {
-        let due = self.next + self.period * (stride - 1.);
+        let due = self.due(stride);
         if now + 0.0001 < due {
             return None;
         }
@@ -91,12 +105,22 @@ impl DockClock {
         } else {
             due + self.period
         };
+        // Stepped lights turn by the clock, whatever the time between two
+        // steps. Fifteen steps a second are 67 ms apart: held to the limit
+        // below, they ran slow beside the same lights elsewhere.
+        if stride > 1. && animating {
+            return Some(elapsed.min(self.period * stride * 2.) as f32);
+        }
         // Never play a long idle interval on the first hover frame.
         Some(if !animating || elapsed > 0.080 {
             self.period
         } else {
             elapsed.min(0.050)
         } as f32)
+    }
+    /// The step of a spring that starts now, after lights that stepped.
+    pub fn first(&self, elapsed: f32) -> f32 {
+        elapsed.min(self.period as f32)
     }
 }
 /// Stepped lights are drawn about this many times a second.

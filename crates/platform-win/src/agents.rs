@@ -394,6 +394,30 @@ fn write_atomic(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
     result
 }
 
+/// The hook records as last read, by session. Every record is replaced whole
+/// by a new file, so one whose stamp has not moved says what it said before.
+#[derive(Default)]
+pub struct Records(
+    std::collections::HashMap<String, (Stamp, Option<std::sync::Arc<Session>>)>,
+);
+/// What the folder's list says of a file: written, created and its length.
+#[derive(Clone, Copy, PartialEq)]
+struct Stamp(u64, u64, u64);
+impl Stamp {
+    /// None for a link, which is never followed.
+    fn of(m: &fs::Metadata) -> Option<Self> {
+        use std::os::windows::fs::MetadataExt;
+        (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0)
+            .then(|| Self(m.last_write_time(), m.creation_time(), m.file_size()))
+    }
+    /// Old enough to be trusted. Windows writes file times by its clock's
+    /// ticks, so two records in one tick could carry the same stamp.
+    fn settled(self) -> bool {
+        const EPOCH: u64 = 11_644_473_600;
+        self.0 / 10_000_000 + 2 < seconds() + EPOCH
+    }
+}
+
 #[derive(Clone)]
 pub struct Store(PathBuf);
 impl Store {
@@ -452,7 +476,14 @@ impl Store {
         }
     }
     pub fn snapshot(&self, now: u64) -> io::Result<Vec<Session>> {
+        self.snapshot_with(&mut Records::default(), now)
+    }
+    /// The same rows, reading only the files that changed since `records`
+    /// was last used. A profile gathers a file for every session it has
+    /// seen, and opening each one took tens of milliseconds.
+    pub fn snapshot_with(&self, records: &mut Records, now: u64) -> io::Result<Vec<Session>> {
         let mut rows = Vec::new();
+        let last = std::mem::take(&mut records.0);
         for file in fs::read_dir(self.folder("sessions")?)?.flatten() {
             let path = file.path();
             if path.extension().is_none_or(|ext| ext != "json") {
@@ -465,13 +496,26 @@ impl Store {
             else {
                 continue;
             };
-            let Ok(bytes) = bounded(&path) else { continue };
-            let Ok(mut s) = serde_json::from_slice::<Session>(&bytes) else {
+            // The folder's own list carries this. No file is opened for it.
+            let Some(stamp) = file.metadata().ok().and_then(|m| Stamp::of(&m)) else {
                 continue;
             };
-            if s.id != id || s.updated_at > now + 60 || s.expires() <= now {
+            let seen = match last.get(id) {
+                Some(seen) if seen.0 == stamp => seen.clone(),
+                _ => {
+                    let Ok(bytes) = bounded(&path) else { continue };
+                    let read = serde_json::from_slice::<Session>(&bytes).ok();
+                    (stamp, read.filter(|s| s.id == id).map(std::sync::Arc::new))
+                }
+            };
+            if stamp.settled() {
+                records.0.insert(id.to_owned(), seen.clone());
+            }
+            let Some(s) = seen.1 else { continue };
+            if s.updated_at > now + 60 || s.expires() <= now {
                 continue;
             }
+            let mut s = Session::clone(&s);
             if let Some(key) = s.request() {
                 if let Ok(bytes) = bounded(&self.record("decisions", key)?) {
                     if let Some(yes) = decision(&bytes) {

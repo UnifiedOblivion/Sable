@@ -4,6 +4,8 @@ use launcher::Hit;
 use menu::Action;
 use native::*;
 use search::Kind;
+/// Steps of lights this near each other, in seconds, are drawn as one.
+const TOGETHER: f64 = 0.012;
 impl App {
     fn hold_answer(&mut self) {
         if self.reply_until.is_some() {
@@ -2314,8 +2316,20 @@ impl App {
             self.search.dirty |= self.bar.blink >= 0.5;
         }
         self.side_tick(t);
+        // The Side Notch counts its own steps. When the other lights take
+        // one, it takes its next with them rather than wake the loop again.
+        if self.next_step(t).is_some_and(|wait| wait < 0.0001)
+            && self.side_light(t).is_some_and(|wait| wait < TOGETHER)
+        {
+            self.side.dirty = true
+        }
         self.tick(((t - last) as f32).min(0.05))?;
         Ok(cockpit)
+    }
+    /// The wait for the Side Notch's next step, while its lights move.
+    fn side_light(&self, now: f64) -> Option<f64> {
+        (self.side.shown && !self.reduce && self.side_notch.pulsing())
+            .then(|| self.side_painted + 1. / self.bar.prefs.light_steps() - now)
     }
     /// How long the loop may sleep when no frame is due, at most `longest`.
     pub fn patience(&mut self, next: f64, longest: f64, cockpit: Option<f64>) -> f64 {
@@ -2363,7 +2377,15 @@ impl App {
             timeout
         };
         let timeout = cockpit.map_or(timeout, |s| timeout.min(s));
-        let timeout = self.side_timeout(timeout, next);
+        let joined = self
+            .next_step(next)
+            .zip(self.side_light(next))
+            .is_some_and(|(step, side)| step - side < TOGETHER);
+        let timeout = if joined {
+            timeout
+        } else {
+            self.side_timeout(timeout, next)
+        };
         // The waits set above, each for as long as it has left.
         [
             self.hover_open.map(|(_, deadline)| deadline),

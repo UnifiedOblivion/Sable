@@ -1382,4 +1382,59 @@ mod tests {
         assert!(store.snapshot(seconds() + 86401).unwrap().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn only_records_that_changed_are_read_again() {
+        let dir = temp();
+        let store = Store::at(dir.clone()).unwrap();
+        let now = seconds();
+        let row = |id: &str, detail: &str| Session {
+            id: id.into(),
+            detail: detail.into(),
+            updated_at: now,
+            ..Default::default()
+        };
+        let file = |id: &str| store.record("sessions", id).unwrap();
+        let age = |id: &str, by: u64| {
+            let at = SystemTime::now() - std::time::Duration::from_secs(by);
+            let f = fs::OpenOptions::new().write(true).open(file(id)).unwrap();
+            f.set_modified(at).unwrap();
+            at
+        };
+        let mut records = Records::default();
+        for id in ["one", "two", "three"] {
+            store.save(&row(id, "first")).unwrap();
+        }
+        fs::write(file("broken"), b"{").unwrap();
+        // The rows are the same ones a full read gives, at every step.
+        let mut same = |at: u64| {
+            let rows = store.snapshot_with(&mut records, at).unwrap();
+            assert_eq!(rows, store.snapshot(at).unwrap());
+            (rows, records.0.len())
+        };
+        // Written this very second: read, and not yet trusted.
+        assert_eq!((same(now).0.len(), same(now).1), (3, 0));
+        for id in ["one", "two", "three", "broken"] {
+            age(id, 60);
+        }
+        assert_eq!((same(now).0.len(), same(now).1), (3, 4));
+        // A new record, a removed one and one that has expired.
+        store.save(&row("one", "after")).unwrap();
+        fs::remove_file(file("two")).unwrap();
+        let (rows, kept) = same(now);
+        assert!(rows.len() == 2 && rows.iter().any(|r| r.detail == "after"));
+        assert_eq!(kept, 2, "only the settled files that are left");
+        assert!(same(now + 86_401).0.is_empty());
+        assert_eq!(same(now).0.len(), 2);
+        // Proof that nothing is opened: the words change and the stamp does
+        // not, which no writer of records can do.
+        let stamp = age("one", 60);
+        same(now);
+        let words = fs::read_to_string(file("one")).unwrap();
+        fs::write(file("one"), words.replace("after", "never")).unwrap();
+        let f = fs::OpenOptions::new().write(true).open(file("one"));
+        f.unwrap().set_modified(stamp).unwrap();
+        let kept = store.snapshot_with(&mut records, now).unwrap();
+        assert!(kept.iter().any(|r| r.detail == "after"));
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

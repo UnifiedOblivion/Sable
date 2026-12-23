@@ -269,7 +269,9 @@ fn run(app: &mut App, records: &Store, seconds: f64, timer: HANDLE) -> usize {
         let mut msg = MSG::default();
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
             if msg.message == agents::CHANGED {
-                std::hint::black_box(records.snapshot(platform_win::agents::seconds()).unwrap());
+                let moment = platform_win::agents::seconds();
+                let rows = records.snapshot_with(&mut app.agents.records, moment);
+                std::hint::black_box(rows.unwrap());
                 app.refresh_agents()
             } else {
                 unsafe { DispatchMessageW(&msg) };
@@ -394,8 +396,9 @@ fn bench_working_desktop() {
         println!("  one {name}: {ms:.3} ms")
     };
     let moment = platform_win::agents::seconds();
+    let seen = &mut app.agents.records;
     part("look at the hook records", &mut || {
-        std::hint::black_box(records.snapshot(moment).unwrap());
+        std::hint::black_box(records.snapshot_with(seen, moment).unwrap());
     });
     part("Dock drawn whole", &mut || app.rest_dock(0).unwrap());
     part("Notch drawn whole", &mut || app.rest_notch(0).unwrap());

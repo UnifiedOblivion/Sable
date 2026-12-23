@@ -667,6 +667,37 @@ impl App {
         }
     }
 
+    /// The same for the Dock. Once all that moves on it is the lights of an
+    /// agent's badge, they step with the Notch's, at the rate the motion
+    /// setting names. A drawn emblem turns smoothly and keeps every frame.
+    fn dock_stride(&self, s: &Screen, surface: &Surface) -> f64 {
+        if surface.dirty || s.edges.dock_moved || s.dock_lights.is_none() {
+            1.
+        } else {
+            s.dock_clock.stride_at(self.bar.prefs.light_steps())
+        }
+    }
+    /// The wait for the next step of lights that move with nothing else.
+    fn next_step(&self, now: f64) -> Option<f64> {
+        self.screens
+            .iter()
+            .flat_map(|s| {
+                let notch = s.notch.as_ref().and_then(|(surface, island)| {
+                    let stride = self.notch_stride(s, surface, island);
+                    (surface.shown && surface.motion && stride > 1.)
+                        .then(|| s.notch_clock.wait_every(now, stride))
+                });
+                let dock = s.dock.as_ref().and_then(|(surface, _)| {
+                    let stride = self.dock_stride(s, surface);
+                    (surface.shown && surface.motion && stride > 1.)
+                        .then(|| s.dock_clock.wait_every(now, stride))
+                });
+                [notch, dock]
+            })
+            .flatten()
+            .reduce(f64::min)
+    }
+
     // A skipped Dock paint remains dirty until its own display deadline.
     // Other surfaces can wake earlier without forcing a redundant Dock frame.
     fn next_frame(&self, start: f64, now: f64) -> Option<f64> {
@@ -686,10 +717,12 @@ impl App {
                     delay = Some(delay.map_or(due, |d| d.min(due)));
                 }
             }
-            if s.dock.as_ref().is_some_and(|(surface, _)| {
+            if let Some((surface, _)) = s.dock.as_ref().filter(|(surface, _)| {
                 surface.shown && (surface.motion || surface.dirty || s.edges.dock_moved)
             }) {
-                let due = s.dock_clock.wait(now);
+                let due = s
+                    .dock_clock
+                    .wait_every(now, self.dock_stride(s, surface));
                 delay = Some(delay.map_or(due, |d| d.min(due)));
             }
         }
@@ -1798,14 +1831,26 @@ impl App {
                 }
             }
             let dock_palette = self.palettes[DOCK];
+            let stride = self.screens[s]
+                .dock
+                .as_ref()
+                .map_or(1., |(surface, _)| self.dock_stride(&self.screens[s], surface));
             let screen = &mut self.screens[s];
             if let Some((surface, dock)) = &mut screen.dock {
                 if surface.shown && (surface.motion || surface.dirty || screen.edges.dock_moved) {
                     let elapsed = if let Some(t) = clock {
-                        let Some(delta) = screen.dock_clock.frame(t, surface.motion) else {
+                        let Some(delta) =
+                            screen.dock_clock.frame_every(t, surface.motion, stride)
+                        else {
                             continue;
                         };
-                        delta
+                        if stride == 1. && screen.dock_lights.is_some() {
+                            // The wait was for the lights. The pointer has
+                            // only just come.
+                            screen.dock_clock.first(delta)
+                        } else {
+                            delta
+                        }
                     } else {
                         dt
                     };

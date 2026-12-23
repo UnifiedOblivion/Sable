@@ -29,7 +29,30 @@ extern "C" {
         context: *mut c_void,
         error: *mut *mut c_char,
     ) -> i32;
+    fn sqlite3_prepare_v2(
+        db: *mut c_void,
+        sql: *const c_char,
+        length: i32,
+        statement: *mut *mut c_void,
+        tail: *mut *const c_char,
+    ) -> i32;
+    fn sqlite3_bind_text(
+        statement: *mut c_void,
+        at: i32,
+        text: *const c_char,
+        length: i32,
+        free: *const c_void,
+    ) -> i32;
+    fn sqlite3_step(statement: *mut c_void) -> i32;
+    fn sqlite3_column_text(statement: *mut c_void, column: i32) -> *mut c_char;
+    fn sqlite3_finalize(statement: *mut c_void) -> i32;
 }
+
+// Every statement here is asked about once a second for as long as agents
+// work, against a file that can hold many gigabytes, so each must reach its
+// rows by an index T3 keeps. `the_sample_is_read_by_index` holds them to it.
+// The two halves of a union never share a row, as their states differ, and
+// UNION ALL says so: a plain UNION sorts both by row and reads whole tables.
 
 // The active branch uses T3's partial recovery index. Bound the history branch
 // by rowid even when a profile holds years of runs. A queued follow-up must
@@ -41,7 +64,7 @@ PRAGMA temp_store=MEMORY;
 WITH candidates AS (
  SELECT rowid AS k FROM orchestration_v2_projection_runs
  WHERE status IN ('queued','preparing','starting','running','waiting')
- UNION
+ UNION ALL
  SELECT rowid AS k FROM orchestration_v2_projection_runs
  WHERE rowid > coalesce((SELECT max(rowid) FROM orchestration_v2_projection_runs),0)-128
  AND status IN ('completed','failed')
@@ -65,16 +88,17 @@ JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
 JOIN projection_projects p ON t.project_id=p.project_id
 WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
 ORDER BY CASE WHEN r.status='queued' THEN 1 WHEN r.completed_at IS NULL THEN 0 ELSE 2 END,
- r.ordinal DESC LIMIT 256";
+ r.ordinal DESC,r.rowid LIMIT 256";
 
 // All active sub-agents (even when their parent run already finished or
 // `run_id` is NULL for nested provider-native helpers) plus recently finished
-// ones so completion/failure status propagates to the owning session.
+// ones so completion/failure status propagates to the owning session. The last
+// column only keeps the owners in the order their sub-agents were made.
 const SUBAGENTS: &CStr = c"
 WITH sub_hits AS (
  SELECT rowid AS k FROM orchestration_v2_projection_subagents
  WHERE status NOT IN ('completed','failed','idle','cancelled','interrupted','rolled_back')
- UNION
+ UNION ALL
  SELECT rowid AS k FROM orchestration_v2_projection_subagents
  WHERE rowid > coalesce((SELECT max(rowid) FROM orchestration_v2_projection_subagents),0)-256
  AND status IN ('completed','failed')
@@ -94,44 +118,22 @@ SELECT substr(s.thread_id,1,512),
  CASE WHEN s.run_id IS NULL THEN '1'
   WHEN EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
    WHERE r.thread_id=s.thread_id AND r.run_id=s.run_id) THEN '1'
-  ELSE '0' END
+  ELSE '0' END,s.rowid
 FROM sub_hits h
 JOIN orchestration_v2_projection_subagents s ON s.rowid=h.k
 LEFT JOIN orchestration_v2_projection_threads pt ON pt.thread_id=s.thread_id
-ORDER BY s.started_at LIMIT 512";
+ORDER BY s.started_at,s.rowid LIMIT 512";
 
 // Owner threads whose own run finished outside the 15-minute QUERY window but
-// still have an active or recently finished sub-agent.
+// still have an active or recently finished sub-agent. Asked with the owners
+// SUBAGENTS has just named, as a JSON list.
 const SUBAGENT_OWNERS: &CStr = c"
-WITH sub_hits AS (
- SELECT rowid AS k FROM orchestration_v2_projection_subagents
- WHERE status NOT IN ('completed','failed','idle','cancelled','interrupted','rolled_back')
- UNION
- SELECT rowid AS k FROM orchestration_v2_projection_subagents
- WHERE rowid > coalesce((SELECT max(rowid) FROM orchestration_v2_projection_subagents),0)-256
- AND status IN ('completed','failed')
- AND coalesce(completed_at,updated_at) >= strftime('%Y-%m-%dT%H:%M:%S','now','-15 minutes')
-),
-owners AS (
- SELECT DISTINCT coalesce(
-  CASE WHEN json_valid(pt.payload_json)
-   AND json_extract(pt.payload_json,'$.lineage.relationshipToParent')='subagent'
-   THEN coalesce(json_extract(pt.payload_json,'$.lineage.rootThreadId'),
-                 json_extract(pt.payload_json,'$.lineage.parentThreadId')) END,
-  s.thread_id) AS thread_id
- FROM sub_hits h
- JOIN orchestration_v2_projection_subagents s ON s.rowid=h.k
- LEFT JOIN orchestration_v2_projection_threads pt ON pt.thread_id=s.thread_id
- WHERE s.run_id IS NULL
-  OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
-   WHERE r.thread_id=s.thread_id AND r.run_id=s.run_id)
-),
-latest AS (
+WITH latest AS (
  SELECT (SELECT r2.rowid FROM orchestration_v2_projection_runs r2
-  WHERE r2.thread_id=o.thread_id
+  WHERE r2.thread_id=o.value
    AND r2.status IN ('queued','preparing','starting','running','waiting','completed','failed')
   ORDER BY r2.ordinal DESC LIMIT 1) AS k
- FROM owners o
+ FROM json_each(?1) o
 )
 SELECT substr(t.thread_id,1,512),substr(t.title,1,120),substr(p.title,1,96),
  substr(coalesce(r.provider_instance_id,r.provider),1,100),
@@ -156,7 +158,8 @@ LIMIT 256";
 // agents are doing: the kind of step, a tool's name, the file it touches, and
 // the short description an agent gave a command. Never the command, a search,
 // a message or any output. The unary plus keeps the scan on the thread's own
-// order, so it stops at the first row.
+// order, so it stops at the first row. The states are named twice because
+// SQLite takes T3's partial index only for the very list it was made with.
 const ACTIVITY: &CStr = c"
 SELECT substr(r.thread_id,1,512),substr(i.type,1,32),
  substr(CASE WHEN json_valid(i.payload_json) THEN json_extract(i.payload_json,'$.toolName') END,1,96),
@@ -173,10 +176,11 @@ JOIN orchestration_v2_projection_turn_items i ON i.rowid=(
  AND +x.type IN ('reasoning','assistant_message','command_execution','dynamic_tool','file_change',
   'file_search','web_search','todo_list','compaction','subagent')
  ORDER BY x.ordinal DESC LIMIT 1)
-WHERE r.status IN ('preparing','starting','running') LIMIT 256";
+WHERE r.status IN ('queued','preparing','starting','running','waiting')
+ AND r.status NOT IN ('queued','waiting') ORDER BY r.rowid LIMIT 256";
 
 const THREAD: usize = 13;
-const SUBAGENT: usize = 10;
+const SUBAGENT: usize = 11;
 const STEP: usize = 5;
 
 fn clean(s: &str) -> String {
@@ -260,11 +264,31 @@ struct KidRecord {
     child: Child,
     own_thread: String,
 }
+/// The sub-agents read, and the threads that own them, each with the row its
+/// sub-agent stands in.
+#[derive(Default)]
+struct Kids {
+    list: Vec<KidRecord>,
+    owners: Vec<(i64, String)>,
+}
+impl Kids {
+    /// Every owner once, as the JSON list SUBAGENT_OWNERS takes.
+    fn owners(&mut self) -> String {
+        self.owners.sort_unstable();
+        let mut names = Vec::<&str>::new();
+        for (_, name) in &self.owners {
+            if !names.contains(&name.as_str()) {
+                names.push(name)
+            }
+        }
+        serde_json::to_string(&names).unwrap_or_default()
+    }
+}
 
 /// A sub-agent of a run, with the thread that owns it, the root thread when
 /// nested, and the thread it runs in when it has one.
 fn child(cols: [&str; SUBAGENT], now: u64) -> Option<KidRecord> {
-    let [thread, root_owner, id, own, title, model, status, start, end, valid] = cols;
+    let [thread, root_owner, id, own, title, model, status, start, end, valid, _] = cols;
     if valid != "1" {
         return None;
     }
@@ -615,9 +639,32 @@ unsafe extern "C" fn collect_children(
     let Some(cols) = columns::<SUBAGENT>(count, values) else {
         return 1;
     };
-    let kids = &mut *context.cast::<Vec<KidRecord>>();
-    kids.extend(child(cols, seconds()));
+    let kids = &mut *context.cast::<Kids>();
+    if cols[9] == "1" {
+        kids.owners
+            .push((cols[10].parse().unwrap_or(0), cols[1].to_owned()))
+    }
+    kids.list.extend(child(cols, seconds()));
     0
+}
+/// Ask SUBAGENT_OWNERS about `owners` and hand its rows to `collect`.
+unsafe fn read_owners(db: *mut c_void, owners: &str, rows: &mut Vec<(Session, String)>) {
+    const ROW: i32 = 100;
+    let mut ask = ptr::null_mut();
+    if sqlite3_prepare_v2(db, SUBAGENT_OWNERS.as_ptr(), -1, &mut ask, ptr::null_mut()) != 0 {
+        return;
+    }
+    // `owners` outlives the statement, so SQLite may read it in place.
+    let text = owners.as_ptr().cast();
+    if sqlite3_bind_text(ask, 1, text, owners.len() as i32, ptr::null()) == 0 {
+        while sqlite3_step(ask) == ROW {
+            let mut values: [_; THREAD] =
+                std::array::from_fn(|i| sqlite3_column_text(ask, i as i32));
+            let to = ptr::from_mut(rows).cast();
+            collect(to, THREAD as i32, values.as_mut_ptr(), ptr::null_mut());
+        }
+    }
+    sqlite3_finalize(ask);
 }
 unsafe extern "C" fn collect_steps(
     context: *mut c_void,
@@ -648,10 +695,19 @@ fn read(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
 fn read_verified(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
     let name = CString::new(path.to_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
     let mut rows = Vec::<(Session, String)>::new();
-    let mut kids = Vec::<KidRecord>::new();
+    let mut kids = Kids::default();
     let mut db = ptr::null_mut();
     // SQLITE_OPEN_READONLY. No CREATE, no busy retries, no long-lived read
     // transaction or lock across samples. Never use immutable=1 on a live WAL.
+    //
+    // The connection is opened for each look and closed after it, a few
+    // milliseconds in all, half of them spent reading T3's list of tables.
+    // Kept open it would save that half, and for as long as agents work it
+    // would stop T3 from moving or replacing the file and from emptying its
+    // log on the way out: SQLite does that only for the last to leave. For
+    // the same reason the file is never mapped, which would stop T3 from
+    // making it shorter. A larger page cache would not help: a commit by
+    // anyone else empties it.
     let rc = unsafe {
         let open = sqlite3_open_v2(name.as_ptr(), &mut db, 1, ptr::null());
         let rc = if open == 0 {
@@ -677,19 +733,13 @@ fn read_verified(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
                 ptr::null_mut(),
             ) != 0
             {
-                kids.clear()
-            } else if kids.iter().any(|k| {
+                kids.list.clear()
+            } else if kids.list.iter().any(|k| {
                 !rows
                     .iter()
                     .any(|(r, _)| r.id == k.owner || r.id == k.root_owner)
             }) {
-                let _ = sqlite3_exec(
-                    db,
-                    SUBAGENT_OWNERS.as_ptr(),
-                    Some(collect),
-                    ptr::from_mut(&mut rows).cast(),
-                    ptr::null_mut(),
-                );
+                read_owners(db, &kids.owners(), &mut rows)
             }
         }
         // Nor does a build whose steps are kept another way lose anything else.
@@ -708,7 +758,7 @@ fn read_verified(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
         rc
     };
     match rc {
-        0 => Ok(nest(rows, kids, seconds(), steps)),
+        0 => Ok(nest(rows, kids.list, seconds(), steps)),
         5 | 6 => Err(io::ErrorKind::WouldBlock.into()),
         _ => Err(io::Error::other("T3 Code activity format unavailable")),
     }
@@ -743,11 +793,12 @@ fn mark(dir: &Path) -> Option<Mark> {
     use std::io::Read;
     safe(dir).ok()?;
     let mut head = [0; 48];
+    let leaf = |path: &Path| safe_leaf(path).ok()?.filter(|m| m.is_file());
     let index = dir.join("statev2.sqlite-shm");
-    safe_leaf(&index).ok()??;
+    leaf(&index)?;
     fs::File::open(index).ok()?.read_exact(&mut head).ok()?;
     let file = |name: &str| {
-        let data = safe_leaf(&dir.join(name)).ok()??;
+        let data = leaf(&dir.join(name))?;
         Some((data.len(), data.modified().ok()))
     };
     Some(Mark {
@@ -772,21 +823,25 @@ fn unchanged(seen: &Seen, now: Option<Mark>, steps: bool, idle: bool) -> bool {
     }
 }
 
-fn sample(steps: bool) -> io::Result<Snapshot> {
+/// Read the database in full. `marked` says that `mark` has just looked at
+/// the folder and all three files, and found each a plain one in its place.
+fn sample(steps: bool, marked: bool) -> io::Result<Snapshot> {
     let Some(dir) = location() else {
         return Err(invalid());
     };
-    safe(&dir)?;
-    // Require the existing sidecars so even SQLite's WAL bookkeeping need
-    // not create these files in a closed or uninitialised installation.
-    for name in ["statev2.sqlite", "statev2.sqlite-wal", "statev2.sqlite-shm"] {
-        match safe_leaf(&dir.join(name))? {
-            Some(m) if m.file_type().is_file() => (),
-            _ => {
-                return Ok(Snapshot {
-                    status: "Waiting for T3 Code v2",
-                    ..Default::default()
-                });
+    if !marked {
+        safe(&dir)?;
+        // Require the existing sidecars so even SQLite's WAL bookkeeping need
+        // not create these files in a closed or uninitialised installation.
+        for name in ["statev2.sqlite", "statev2.sqlite-wal", "statev2.sqlite-shm"] {
+            match safe_leaf(&dir.join(name))? {
+                Some(m) if m.file_type().is_file() => (),
+                _ => {
+                    return Ok(Snapshot {
+                        status: "Waiting for T3 Code v2",
+                        ..Default::default()
+                    });
+                }
             }
         }
     }
@@ -839,7 +894,7 @@ impl Observer {
                         continue;
                     }
                     seen = None;
-                    let sample = match sample(steps) {
+                    let sample = match sample(steps, now.is_some()) {
                         Ok(s) => {
                             misses = 0;
                             seen = now.map(|m| (m, steps, std::time::Instant::now()));
@@ -1205,6 +1260,74 @@ mod tests {
         fs::remove_dir(root).unwrap();
     }
 
+    /// A look must cost the same in a profile years old as in a new one. A
+    /// table read from end to end once a second was most of what the observer
+    /// cost: nine thousand small reads a second beside a 15 GB file.
+    #[test]
+    fn the_sample_is_read_by_index() {
+        use windows::Win32::System::Threading::{GetProcessIoCounters, IO_COUNTERS};
+        unsafe extern "C" fn plan(
+            context: *mut c_void,
+            count: i32,
+            values: *mut *mut c_char,
+            _: *mut *mut c_char,
+        ) -> i32 {
+            let step = CStr::from_ptr(*values.add(count as usize - 1));
+            (*context.cast::<Vec<String>>()).push(step.to_string_lossy().into_owned());
+            0
+        }
+        let root = std::env::temp_dir().join(unique().unwrap());
+        fs::create_dir(&root).unwrap();
+        let path = root.join("sample.sqlite");
+        let name = CString::new(path.to_str().unwrap()).unwrap();
+        let mut db = ptr::null_mut();
+        let run = |db, sql: &CStr| unsafe {
+            sqlite3_exec(db, sql.as_ptr(), None, ptr::null_mut(), ptr::null_mut())
+        };
+        unsafe {
+            assert_eq!(
+                sqlite3_open_v2(name.as_ptr(), &mut db, 6, ptr::null()),
+                0
+            );
+            let sample = CString::new(include_str!("t3-sample.sql")).unwrap();
+            assert_eq!(run(db, &sample), 0);
+            for sql in [QUERY, SUBAGENTS, SUBAGENT_OWNERS, ACTIVITY] {
+                let sql = sql.to_str().unwrap();
+                let sql = &sql[sql.find("WITH").or(sql.find("SELECT")).unwrap()..];
+                let ask = CString::new(format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+                let mut steps = Vec::<String>::new();
+                let to = ptr::from_mut(&mut steps).cast();
+                assert_eq!(
+                    sqlite3_exec(db, ask.as_ptr(), Some(plan), to, ptr::null_mut()),
+                    0
+                );
+                assert!(steps.len() > 3);
+                // `c`, `h`, `l` and `o` are the short lists made on the way.
+                for step in steps.iter().filter(|s| s.starts_with("SCAN")) {
+                    assert!(
+                        step.contains("USING COVERING INDEX")
+                            || matches!(step.split(' ').nth(1), Some("c" | "h" | "l" | "o")),
+                        "{step} in {sql}"
+                    );
+                }
+            }
+            let reads = || {
+                let mut io = IO_COUNTERS::default();
+                GetProcessIoCounters(GetCurrentProcess(), &mut io).unwrap();
+                io.ReadOperationCount
+            };
+            let before = reads();
+            let rows = read(&path, true).unwrap();
+            let took = reads() - before;
+            assert_eq!(rows.len(), 5);
+            assert!(rows.iter().all(|r| r.activity == "Run the sample"));
+            assert_eq!(rows.iter().map(|r| r.children.len()).sum::<usize>(), 5);
+            assert!(took < 900, "{took} reads for one look");
+            assert_eq!(sqlite3_close(db), 0);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn missing_database_is_never_created() {
         let path = std::env::current_dir()
@@ -1218,7 +1341,7 @@ mod tests {
     #[ignore = "requires a running T3 Code v2 instance"]
     fn local_t3_metadata_only() {
         let start = std::time::Instant::now();
-        let snap = sample(true).unwrap();
+        let snap = sample(true, false).unwrap();
         assert_eq!(snap.status, "Connected · Read-only");
         assert!(snap
             .rows
