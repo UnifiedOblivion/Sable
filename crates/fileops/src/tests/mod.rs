@@ -4,4 +4,5 @@ mod changes;
 mod kinds;
 mod measure;
 mod stops;
+mod worker;
 mod world;

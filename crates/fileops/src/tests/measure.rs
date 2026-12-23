@@ -57,6 +57,40 @@ fn our_names_through_windows() {
     }
 }
 
+/// Windows' engine on several threads at once, each new and soon gone again,
+/// as the worker never does it and the tests do.
+#[test]
+#[ignore = "takes minutes"]
+fn windows_engine_again_and_again() {
+    // A lab tells of a crash.
+    drop(Lab::new(Room::new("tells").path(), Rules::default()));
+    let until = Instant::now() + std::time::Duration::from_secs(150);
+    let count = std::sync::atomic::AtomicU64::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                let room = Room::new("again");
+                while Instant::now() < until {
+                    let sys = real(&room);
+                    let home = sys.folder(room.path(), Will::Change).unwrap();
+                    fs::write(room.at("1"), b"x").unwrap();
+                    for (from, to) in [("1", "2"), ("2", "3")] {
+                        let r = sys.shell(&[Order::Rename { from: (&home, &name(from)), to: (&home, &name(to)) }], false, GO);
+                        assert_eq!(r, [Ok(Arrived::Named(name(to)))]);
+                    }
+                    let r = sys.shell(&[Order::Copy { from: (&home, &name("3")), to: (&home, &name("4")) }], false, GO);
+                    assert_eq!(r, [Ok(Arrived::Named(name("4")))]);
+                    for n in ["3", "4"] {
+                        fs::remove_file(room.at(n)).unwrap()
+                    }
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    println!("{count:?} rounds");
+}
+
 /// Does "take another name when it is taken" hold for more than a copy?
 #[test]
 fn another_name_when_the_first_is_taken() {

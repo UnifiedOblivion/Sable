@@ -24,7 +24,9 @@ pub fn parts() -> Vec<(&'static Case, Kind)> {
 /// How many calls the job makes that is cut.
 pub fn calls(case: &Case, part: Kind) -> u64 {
     let set = set(case, part);
-    go(case, part, &set, (case.rules)(&set.room)).unwrap().lab.count()
+    // Gone before its room is, or the journal is still open there.
+    let world = go(case, part, &set, (case.rules)(&set.room)).unwrap();
+    world.lab.count()
 }
 /// A case at the point where the job that is cut comes next.
 pub struct Set {

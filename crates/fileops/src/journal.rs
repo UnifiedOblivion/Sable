@@ -77,6 +77,7 @@ struct Read {
     /// Jobs with a record this version does not know. Left alone.
     foreign: Vec<JobId>,
     lost: Vec<PathBuf>,
+    never: Vec<VolumeId>,
     /// Which bytes belong to which job, in order.
     bytes: Vec<(JobId, Vec<u8>)>,
     /// Where the next record goes.
@@ -135,13 +136,14 @@ fn read(all: &[u8]) -> Read {
 }
 impl Read {
     fn take(&mut self, r: &Raw) {
-        self.bytes.push((r.job, r.whole.to_vec()));
         let record = (r.version == VERSION).then(|| wire::whole::<Record>(r.body)).flatten();
+        // These two are not about a job, and are written anew each time.
+        match record {
+            Some(Record::Lost(files)) => return self.lost = files,
+            Some(Record::Never(drives)) => return self.never = drives,
+            _ => self.bytes.push((r.job, r.whole.to_vec())),
+        }
         let known = match record {
-            Some(Record::Lost(files)) => {
-                self.lost = files;
-                true
-            }
             Some(Record::Plan(plan)) => {
                 let new = self.jobs.iter().all(|j| j.id != r.job);
                 self.jobs.push(Job::new(r.job, *plan));
@@ -168,7 +170,8 @@ impl Read {
                     out.extend(item.from.as_ref().and_then(|f| path(f, parked(job.id, n))))
                 }
                 if s.aside && !job.cleared {
-                    out.extend(path(to, aside(job.id)).map(|p| p.join(to.name.os())))
+                    let name = job.old_name(n).unwrap_or(to.name.clone());
+                    out.extend(path(to, aside(job.id)).map(|p| p.join(name.os())))
                 }
                 if s.safe.is_some() && s.placed.is_none() && job.settled.is_none() {
                     out.extend(path(to, temporary(job.id, n)))
@@ -206,6 +209,9 @@ pub struct Journal {
     bytes: Vec<(JobId, Vec<u8>)>,
     /// What a damaged journal still named. Kept until the user has seen it.
     pub lost: Vec<PathBuf>,
+    /// "Never change this drive." Here because whoever changes files reads
+    /// this file first, and because it is flushed and swapped in whole.
+    pub never: Vec<VolumeId>,
 }
 impl Journal {
     /// Only for whoever holds the lock.
@@ -222,6 +228,7 @@ impl Journal {
             foreign: vec![],
             bytes: vec![],
             lost: vec![],
+            never: vec![],
         };
         // Half a new journal is nothing: the old one is still in its place.
         if let Ok(half) = journal.sys.open(&journal.home, &fresh(), How::Remove) {
@@ -244,7 +251,7 @@ impl Journal {
             }
         }
         let read = read(&all[..at]);
-        journal.lost = read.lost.clone();
+        (journal.lost, journal.never) = (read.lost.clone(), read.never.clone());
         if read.damage == Damage::Middle {
             // Kept beside the new one, whole, before anything replaces it.
             journal.lost = read.waiting();
@@ -334,6 +341,11 @@ impl Journal {
         self.lost.clear();
         self.rewrite()
     }
+    /// The whole list, in place of the last one.
+    pub fn set_never(&mut self, drives: Vec<VolumeId>) -> Res<()> {
+        self.never = drives;
+        self.rewrite()
+    }
     /// Smaller, when it has grown: open jobs, jobs of a newer Sable, and the
     /// last settled ones stay. Between jobs only.
     pub fn tidy(&mut self) -> Res<()> {
@@ -358,7 +370,9 @@ impl Journal {
         if !self.lost.is_empty() {
             all.extend(framed(0, VERSION, &wire::bytes(&Record::Lost(self.lost.clone()))))
         }
-        self.bytes.retain(|b| b.0 != 0);
+        if !self.never.is_empty() {
+            all.extend(framed(0, VERSION, &wire::bytes(&Record::Never(self.never.clone()))))
+        }
         self.bytes.iter().for_each(|b| all.extend(&b.1));
         if let Ok(half) = self.sys.open(&self.home, &fresh(), How::Remove) {
             self.sys.remove(half)?;

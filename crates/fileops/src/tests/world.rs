@@ -40,6 +40,10 @@ pub fn tree(at: &Path) -> BTreeMap<String, String> {
         for e in list.flatten() {
             let path = e.path();
             let key = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            // The journal, and a lock that nobody else may even read.
+            if key == "home" {
+                continue;
+            }
             let meta = fs::symlink_metadata(&path).unwrap();
             if meta.file_type().is_symlink() {
                 out.insert(key, format!("-> {}", fs::read_link(&path).unwrap().display()));
@@ -63,10 +67,9 @@ pub fn tree(at: &Path) -> BTreeMap<String, String> {
     walk(&base, &base, &mut out);
     out
 }
-/// The user's part of a room: not the journal and not the pretended bins.
+/// The user's part of a room: not the pretended bins.
 pub fn seen(room: &Room) -> BTreeMap<String, String> {
-    let ours = |k: &String| k.starts_with("home/") || k.contains("$Recycle.Bin");
-    tree(room.path()).into_iter().filter(|(k, _)| !ours(k)).collect()
+    tree(room.path()).into_iter().filter(|(k, _)| !k.contains("$Recycle.Bin")).collect()
 }
 pub fn shown(tree: &BTreeMap<String, String>) -> Vec<String> {
     tree.iter().map(|(k, v)| if v.is_empty() { k.clone() } else { format!("{k}={v}") }).collect()
@@ -80,13 +83,13 @@ pub struct World {
     pub agreed: Mutex<BTreeSet<String>>,
 }
 /// What this answer allows to go.
-fn agrees(q: &Question, answer: Answer) -> Option<String> {
+fn agrees(q: &Question, answer: Answer) -> BTreeSet<String> {
     let at = match (answer, &q.clash) {
-        (Answer::Replace, Clash::Taken(_, _, _, false)) => q.to.as_ref()?,
+        (Answer::Replace, Clash::Taken(_, _, _, false)) => q.to.as_ref().unwrap(),
         (Answer::Yes, Clash::NoBin | Clash::Forever) => &q.from,
-        _ => return None,
+        _ => return BTreeSet::new(),
     };
-    fs::read_to_string(at).ok()
+    contents(&tree(at)).into_iter().chain(fs::read_to_string(at)).collect()
 }
 impl World {
     pub fn new(room: &Room, rules: Rules) -> Res<Self> {
@@ -473,10 +476,10 @@ pub fn nothing_lost(gone: &[&str], room: &Room, before: &BTreeSet<String>) -> Re
     let now = tree(room.path());
     let mut found = BTreeSet::new();
     for (path, content) in &now {
-        // The journal, notes of the bin, and what is being written.
+        // Notes of the bin, and what is being written.
         let last = path.rsplit('/').next().unwrap();
         let stream = path.ends_with(SIDE);
-        if path.contains("home/") || last.starts_with("$I") || last.contains(".tmp") || content.is_empty() {
+        if last.starts_with("$I") || last.contains(".tmp") || content.is_empty() {
             continue;
         }
         if !before.contains(content) {

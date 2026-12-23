@@ -441,6 +441,8 @@ pub trait Sys: Send + Sync {
     /// Free bytes for this user.
     fn space(&self, at: &Folder) -> Res<u64>;
     fn bin(&self, at: &Folder) -> Res<BinRoom>;
+    /// Drives that are never changed from now on, whatever is asked.
+    fn never(&self, drives: Vec<VolumeId>);
     /// Who has it open. Empty when Windows cannot say.
     fn holders(&self, at: &Folder, name: &Name) -> Vec<Holder>;
     fn wait(&self, ms: u32);

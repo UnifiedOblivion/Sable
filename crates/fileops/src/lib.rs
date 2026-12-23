@@ -10,6 +10,7 @@
 //! 4. A file of the user's own never carries a temporary name.
 //! 5. What is checked and what is removed are the same open handle.
 pub mod bin;
+pub mod client;
 pub mod engine;
 pub mod guard;
 pub mod job;
@@ -18,6 +19,7 @@ pub mod journal;
 mod lab;
 mod links;
 pub mod names;
+mod pipe;
 pub mod plan;
 mod prove;
 mod real;
@@ -25,10 +27,12 @@ mod recover;
 pub mod run;
 mod shell;
 pub mod sys;
+pub mod talk;
 #[cfg(test)]
 mod tests;
 mod undo;
 pub mod wire;
+pub mod work;
 pub use real::Real;
 
 /// Measured on this PC and checked by `tests::measure`: `CopyFile2` can read

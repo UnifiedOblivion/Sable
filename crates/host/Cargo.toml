@@ -10,6 +10,7 @@ windows-numerics = "0.3"
 windows-collections = "0.3"
 serde_json = "1"
 platform-win = {path="../platform-win"}
+fileops = {path="../fileops"}
 render = {path="../render"}
 search = {path="../search"}
 island = {path="../island"}

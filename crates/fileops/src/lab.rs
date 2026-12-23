@@ -18,9 +18,9 @@ pub struct Room(PathBuf);
 const MARK: &str = "sable-fileops-";
 impl Room {
     pub fn new(what: &str) -> Self {
-        static N: AtomicU64 = AtomicU64::new(0);
-        let n = N.fetch_add(1, Relaxed);
-        let name = format!("{MARK}{what}-{}-{n}", std::process::id());
+        // One of a process that was killed may still be there.
+        let n = windows::core::GUID::new().unwrap().to_u128() as u32;
+        let name = format!("{MARK}{what}-{}-{n:08x}", std::process::id());
         let path = std::env::temp_dir().join(name);
         std::fs::create_dir(&path).unwrap();
         Self(path)
@@ -146,6 +146,49 @@ pub struct Lab {
     dead: AtomicBool,
     log: Mutex<Vec<Line>>,
     pub waited: AtomicU64,
+    never: Mutex<Vec<VolumeId>>,
+}
+/// Say where a crash was, which ends a process without a word otherwise.
+fn tell_of_crashes() {
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            Foundation::HMODULE,
+            System::{Diagnostics::Debug::*, LibraryLoader::*},
+        },
+    };
+    type Tell = unsafe extern "system" fn(*const *const Record) -> i32;
+    windows_core::link!("kernel32.dll" "system" fn SetUnhandledExceptionFilter(tell: Tell) -> *const core::ffi::c_void);
+    #[repr(C)]
+    struct Record {
+        code: u32,
+        flags: u32,
+        next: *const Record,
+        at: *const core::ffi::c_void,
+    }
+    unsafe extern "system" fn tell(what: *const *const Record) -> i32 {
+        let record = &**what;
+        let place = |at: *const core::ffi::c_void| {
+            let mut module = HMODULE::default();
+            let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+            if GetModuleHandleExW(flags, PCWSTR(at.cast()), &mut module).is_err() {
+                return format!("{at:p}, where nothing is loaded");
+            }
+            let mut name = [0u16; 260];
+            let n = GetModuleFileNameW(Some(module), &mut name) as usize;
+            let name = String::from_utf16_lossy(&name[..n]);
+            format!("{} + {:#x}", name.rsplit('\\').next().unwrap_or_default(), at as usize - module.0 as usize)
+        };
+        let mut frames = [std::ptr::null_mut(); 40];
+        let n = RtlCaptureStackBackTrace(0, &mut frames, None) as usize;
+        eprintln!("crashed with {:#x} ({}, {:p}) at {}", record.code, record.flags, record.next, place(record.at));
+        frames[..n].iter().for_each(|f| eprintln!("  {}", place(*f)));
+        0
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        SetUnhandledExceptionFilter(tell);
+    })
 }
 /// Another drive for a folder of the room, of this kind.
 pub fn drive(n: u8, fs: Fs) -> Volume {
@@ -160,6 +203,7 @@ pub fn drive(n: u8, fs: Fs) -> Volume {
 }
 impl Lab {
     pub fn new(room: &Path, rules: Rules) -> Arc<Self> {
+        tell_of_crashes();
         Arc::new(Self {
             real: Real::new(Guard::only(room).unwrap()),
             room: room.to_owned(),
@@ -168,6 +212,7 @@ impl Lab {
             dead: AtomicBool::new(false),
             log: Mutex::default(),
             waited: AtomicU64::new(0),
+            never: Mutex::default(),
         })
     }
     /// How many calls were made so far.
@@ -338,7 +383,7 @@ impl Sys for Lab {
         self.go(Self::line(Call::Folder, at, 0), || (), || {
             let mut folder = self.real.folder(at, will)?;
             self.pretend(&mut folder);
-            let never = will != Will::Read && self.rules.never.iter().any(|v| v.either(&folder.volume.id));
+            let never = will != Will::Read && self.rules.never.iter().chain(&*self.never.lock().unwrap()).any(|v| v.either(&folder.volume.id));
             if never {
                 return Err(Fault::new(Call::Folder, REFUSED));
             }
@@ -445,6 +490,9 @@ impl Sys for Lab {
             }
             Ok(found)
         })
+    }
+    fn never(&self, drives: Vec<VolumeId>) {
+        *self.never.lock().unwrap() = drives
     }
     fn may_link(&self) -> bool {
         self.rules.links

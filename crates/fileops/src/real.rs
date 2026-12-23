@@ -574,6 +574,9 @@ impl Sys for Real {
         let at = Binned { stamp: look.stamp, place };
         Ok(seen.is_ok().then_some(Found { at, bin }))
     }
+    fn never(&self, drives: Vec<VolumeId>) {
+        self.guard.set_never(drives)
+    }
     fn may_link(&self) -> bool {
         use windows::Win32::System::Registry::*;
         let (mut on, mut size) = (0u32, 4u32);

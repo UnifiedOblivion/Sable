@@ -242,7 +242,11 @@ impl<'a> Run<'a> {
         self.tell(items, false)
     }
     fn fail(&mut self, n: usize, why: impl Into<Trouble>) {
-        self.end(n, End::Failed(why.into()))
+        let why = why.into();
+        // The user said stop, here or to Windows' question for an
+        // administrator.
+        let by_user = matches!(why, Trouble::Other(code) if Fault::new(Call::Shell, code).why() == Why::Cancelled);
+        self.end(n, if by_user { End::Cancelled } else { End::Failed(why) })
     }
     fn note(&mut self, n: usize, note: Note) {
         if !self.sofar.notes[n].contains(&note) {
@@ -998,8 +1002,7 @@ impl<'a> Run<'a> {
                 },
                 Err(why) => {
                     self.drop_temp(n, &targets[&n]);
-                    let cancelled = self.job.cancelled && matches!(why, Trouble::Other(1235));
-                    self.end(n, if cancelled { End::Cancelled } else { End::Failed(why) })
+                    self.fail(n, why)
                 }
             }
         }
@@ -1036,8 +1039,7 @@ impl<'a> Run<'a> {
             if !gone && !self.forward(n) {
                 self.drop_temp(n, &targets[&n]);
             }
-            let cancelled = why == Trouble::Other(1235) && self.stopping()?;
-            self.end(n, if cancelled { End::Cancelled } else { End::Failed(why) })
+            self.fail(n, why)
         }
         self.put(vec![Record::Proven(proven)])?;
         // 4. What stands at the name gives way, if the user said so.
@@ -1460,6 +1462,12 @@ impl<'a> Run<'a> {
                     }
                     self.sys.rename(&f, &homes[&to.folder], &to.name)?;
                     self.sys.flush_folder(&at)?;
+                    // Somebody wrote to it at the last moment. That is not
+                    // what the user said yes to.
+                    if !self.sys.look(&f)?.stamp.unchanged(&old.stamp) {
+                        self.sys.rename(&f, &at, &to.name)?;
+                        return Ok(false);
+                    }
                     Ok(true)
                 });
                 match r {
@@ -1489,8 +1497,8 @@ impl<'a> Run<'a> {
             let s = &self.job.state[n];
             let failed = matches!(self.sofar.ends[n], Some(End::Failed(_) | End::Cancelled | End::Skipped)) && s.placed.is_none();
             // The new file has another name, so this one keeps its own.
-            let ended = self.sofar.ends[n].is_some();
-            if !s.aside || !(failed || (s.first.is_some() && ended)) {
+            let stays = failed || s.first.is_some();
+            if !s.aside || self.sofar.ends[n].is_none() {
                 continue;
             }
             let (to, old) = (self.to(n), self.item(n).old.expect("only an old file is set aside"));
@@ -1507,20 +1515,15 @@ impl<'a> Run<'a> {
                     continue;
                 }
             };
-            if !file.stamp().same_file(&old.stamp) && !file.stamp().unchanged(&old.stamp) {
+            // Only what the user has given up may go. Something else that was
+            // written there comes back as well.
+            if !stays && file.stamp().unchanged(&old.stamp) {
                 continue;
             }
-            let mut new = first.clone();
-            let r = loop {
-                match self.sys.rename(&file, &at, &new) {
-                    Err(f) if f.why() == Why::Taken => new = self.free(&at, &first),
-                    r => break r,
-                }
-            };
-            back |= r.is_ok();
-            match r {
-                Ok(()) if new != first => self.note(n, Note::OldNamed(new)),
-                Ok(()) => {}
+            back = true;
+            match self.out_of_aside(&file, &at, &first) {
+                Ok(new) if new != first => self.note(n, Note::OldNamed(new)),
+                Ok(_) => {}
                 Err(_) => self.note(n, Note::OldAside(name)),
             }
         }
@@ -1528,6 +1531,16 @@ impl<'a> Run<'a> {
             self.flush_all()?
         }
         Ok(())
+    }
+    /// Back to its name, or to `name (2)` when that is taken.
+    fn out_of_aside(&self, file: &File, at: &Folder, first: &Name) -> Res<Name> {
+        let mut new = first.clone();
+        loop {
+            match self.sys.rename(file, at, &new) {
+                Err(f) if f.why() == Why::Taken => new = self.free(at, first),
+                r => return r.map(|()| new),
+            }
+        }
     }
     /// The name of an item's old file, wherever that is now.
     fn first(&self, n: usize) -> Name {
@@ -1568,7 +1581,9 @@ impl<'a> Run<'a> {
                 if f.stamp().unchanged(&old.stamp) {
                     return self.sys.remove(f);
                 }
-                Ok(())
+                // Written to since the job was settled.
+                let at = self.sys.folder(&self.job.plan.folders[to.folder as usize].place, Will::Change)?;
+                self.out_of_aside(&f, &at, &self.first(n)).map(|_| ())
             });
             left |= r.is_err_and(|f| f.why() != Why::Missing)
         }
@@ -2069,6 +2084,8 @@ impl<'a> Run<'a> {
                         self.end(n, End::Done)
                     }
                 }
+                // A folder that was stopped half way. Its source is whole.
+                Ok(false) if self.stopping()? => self.end(n, End::Cancelled),
                 Ok(false) => self.fail(n, Trouble::Differs),
                 Err(why) => self.fail(n, why),
             }

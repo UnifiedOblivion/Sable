@@ -8,6 +8,7 @@ use crate::{names::*, sys::VolumeId};
 use std::{
     os::windows::fs::MetadataExt,
     path::{Component, Path, PathBuf},
+    sync::RwLock,
 };
 use windows::{
     core::{HSTRING, PCWSTR},
@@ -44,7 +45,7 @@ enum Kind {
     /// One folder a test has just made, in both of its forms.
     Only { dos: PathBuf, guid: PathBuf },
     /// The user's files, but for the drives that may never be changed.
-    Owner { never: Vec<VolumeId> },
+    Owner { never: RwLock<Vec<VolumeId>> },
 }
 
 /// Folder and drive of an open handle, by letter and by volume.
@@ -132,7 +133,13 @@ impl Guard {
     /// The user's own files. Changes nothing in a process that was not armed,
     /// so a test that took this one by mistake could only read.
     pub fn owner(never: Vec<VolumeId>) -> Self {
-        Self(Kind::Owner { never })
+        Self(Kind::Owner { never: RwLock::new(never) })
+    }
+    /// The user has changed the list of drives that are never changed.
+    pub fn set_never(&self, drives: Vec<VolumeId>) {
+        if let Kind::Owner { never } = &self.0 {
+            *never.write().unwrap() = drives
+        }
     }
     /// By the text, before anything is opened.
     pub fn before(&self, path: &Path, will: Will) -> Result<(), No> {
@@ -158,7 +165,7 @@ impl Guard {
             Kind::Only { dos: d, guid } => (below(place, guid).is_some() || below(dos, d).is_some())
                 .then_some(())
                 .ok_or(No::Outside),
-            Kind::Owner { never } if will != Will::Read && never.iter().any(|v| v.either(volume)) => Err(No::Never),
+            Kind::Owner { never } if will != Will::Read && never.read().unwrap().iter().any(|v| v.either(volume)) => Err(No::Never),
             Kind::Owner { .. } => Ok(()),
         }
     }

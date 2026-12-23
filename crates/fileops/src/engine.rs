@@ -1,6 +1,17 @@
 //! Planning, the journal and carrying out, together. One for each worker, and
 //! one worker at a time: whoever makes an `Engine` holds the lock.
-use crate::{guard::Will, job::*, journal::Journal, names::*, plan::*, run::*, sys::*, undo, wire::wire};
+use crate::{
+    guard::Will,
+    job::*,
+    journal::{Journal, KEPT},
+    names::*,
+    plan::*,
+    run::*,
+    sys::*,
+    talk::Report,
+    undo,
+    wire::wire,
+};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -34,8 +45,19 @@ pub struct Engine {
 }
 impl Engine {
     pub fn open(sys: Arc<dyn Sys>, home: &Path) -> Res<Self> {
-        let journal = Mutex::new(Journal::open(sys.clone(), home)?);
-        Ok(Self { sys, journal, waiting: Mutex::default() })
+        let journal = Journal::open(sys.clone(), home)?;
+        sys.never(journal.never.clone());
+        Ok(Self { sys, journal: Mutex::new(journal), waiting: Mutex::default() })
+    }
+    /// Drives that the user has said must never be changed.
+    pub fn never(&self) -> Vec<VolumeId> {
+        self.journal.lock().unwrap().never.clone()
+    }
+    /// The whole list. It holds from the next folder that is opened, and on
+    /// the disk when this returns.
+    pub fn set_never(&self, drives: Vec<VolumeId>) -> Res<()> {
+        self.sys.never(drives.clone());
+        self.journal.lock().unwrap().set_never(drives)
     }
     /// Look at everything. Changes nothing, and may take a while.
     pub fn plan(&self, number: u128, ask: &Ask) -> Draft {
@@ -125,6 +147,24 @@ impl Engine {
     pub fn numbered(&self, number: u128) -> Option<JobId> {
         self.journal.lock().unwrap().jobs.iter().find(|j| j.plan.number == number).map(|j| j.id)
     }
+    /// A settled job, with what went well only counted.
+    pub fn report(&self, id: JobId) -> Option<Report> {
+        let journal = self.journal.lock().unwrap();
+        let job = journal.job(id)?;
+        let ends = job.settled.as_ref()?;
+        let shown = |i: &Item| i.from.as_ref().or(i.to.as_ref()).map(|a| job.plan.folders[a.folder as usize].shown.join(a.name.os()));
+        let plain = |e: &Ended| e.end == End::Done && e.notes.is_empty();
+        let rest = job.plan.items.iter().zip(ends).filter(|(_, e)| !plain(e)).map(|(i, e)| (shown(i).unwrap_or_default(), e.clone())).collect();
+        Some(Report { id, kind: job.plan.kind, done: ends.iter().filter(|e| plain(e)).count() as u32, rest })
+    }
+    /// Numbers of the open jobs that use the drive this path is on.
+    pub fn on_drive(&self, path: &Path) -> Res<Vec<u128>> {
+        let volume = self.sys.folder(path, Will::Read)?.volume.id;
+        let journal = self.journal.lock().unwrap();
+        let open = journal.open_jobs();
+        let uses = |j: &&Job| open.contains(&j.id) && j.plan.folders.iter().any(|f| f.volume == volume);
+        Ok(journal.jobs.iter().filter(uses).map(|j| j.plan.number).collect())
+    }
     #[cfg(test)]
     pub fn jobs(&self) -> Vec<Job> {
         self.journal.lock().unwrap().jobs.clone()
@@ -156,7 +196,7 @@ impl Engine {
                 can: (0..j.plan.items.len()).any(done) && j.plan.items.iter().all(back),
             }
         };
-        journal.jobs.iter().rev().filter(known).map(past).collect()
+        journal.jobs.iter().rev().filter(known).map(past).take(KEPT).collect()
     }
     /// The plan that takes a settled job back, or why nothing was changed.
     pub fn undo(&self, number: u128, id: JobId) -> Result<Draft, Vec<(PathBuf, Trouble)>> {

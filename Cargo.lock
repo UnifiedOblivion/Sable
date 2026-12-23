@@ -284,6 +284,7 @@ dependencies = [
  "artifacts",
  "capture",
  "dock",
+ "fileops",
  "island",
  "platform-win",
  "render",

@@ -356,6 +356,8 @@ pub enum Record {
     Lost = 18 (files: Vec<PathBuf>),
     /// The source of a move that could not be proven lies here.
     SourceBinned = 19 (items: Vec<(u32, Binned)>),
+    /// Drives the user has said must never be changed. Not about a job.
+    Never = 20 (drives: Vec<VolumeId>),
 }
 }
 
@@ -418,7 +420,7 @@ impl Job {
         }
         let alone = |items: Vec<u32>| items.into_iter().map(|n| (n, ()));
         match record {
-            Record::Plan(_) | Record::Lost(_) => return false,
+            Record::Plan(_) | Record::Lost(_) | Record::Never(_) => return false,
             Record::Safe(i) => each!(i, |s, stamp| s.safe = Some(stamp)),
             Record::Proven(i) => each!(alone(i), |s, ()| s.proven = true),
             Record::ToBin(i) => each!(alone(i), |s, ()| s.to_bin = true),

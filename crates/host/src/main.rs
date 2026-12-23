@@ -21,6 +21,7 @@ mod export_dock;
 mod export_taskbar;
 mod export_voice;
 mod file_manager;
+mod files_work;
 mod fullscreen;
 mod glass;
 mod installed;
@@ -2036,6 +2037,12 @@ fn main() -> AnyResult<()> {
         platform_win::agents::hooks::run(&std::env::args().nth(2).ok_or("Missing harness")?)?;
         return Ok(());
     }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--files-work")
+    {
+        return files_work::run();
+    }
     attach_parent_console_if_cli();
     dpi_aware()?;
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? }
@@ -2200,6 +2207,7 @@ fn run() -> AnyResult<()> {
             // Only the interactive shell may change a Windows setting. A
             // proof never reaches this line.
             hardware::arm();
+            files_work::repair();
             // Start the same background work while the main thread loads
             // the saved layout. Results arrive via the window message queue.
             app.watch(None);
