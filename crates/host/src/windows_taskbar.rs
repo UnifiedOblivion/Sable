@@ -12,8 +12,11 @@
 //! comes back is hidden again as it appears. The minute's tick looks once
 //! more, for one that came back unseen, without asking Explorer anything.
 //!
-//! They come back when the setting is turned off and when Sable quits, so
-//! a PC is never left without any taskbar.
+//! They come back when the setting is turned off, when Sable quits, when it
+//! fails and when the user signs out. They stay away where nothing of Sable
+//! runs any more: it was ended from Task Manager, or Windows stopped it on
+//! the spot, as it does for a damaged stack or heap (`0xc0000409`). The next
+//! Sable takes them over, and gives them back when it ends.
 use super::*;
 use std::sync::atomic::{
     AtomicBool,
@@ -38,12 +41,20 @@ static HIDING: AtomicBool = AtomicBool::new(false);
 /// Whether Sable was what told Windows to slide its taskbar away, so a
 /// failing thread can give that back as well.
 static SLID: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Windows is signing the user out. Read and set by the shell's thread.
+    static ENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 const BARS: [PCWSTR; 2] = [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")];
 
 /// The taskbar of the main display, and one for each other display that
 /// has its own.
 fn bars() -> Vec<HWND> {
     let mut all = vec![];
+    // A test never touches the taskbar of the PC it runs on.
+    if cfg!(test) {
+        return all;
+    }
     unsafe {
         for class in BARS {
             let mut after = None;
@@ -91,6 +102,9 @@ fn slides_away() -> bool {
     state(ABM_GETSTATE, None) & ABS_AUTOHIDE != 0
 }
 fn slide_away(on: bool) {
+    if cfg!(test) {
+        return;
+    }
     state(
         ABM_SETSTATE,
         Some(if on { ABS_AUTOHIDE } else { ABS_ALWAYSONTOP }),
@@ -199,8 +213,15 @@ pub fn give_back() {
         slide_away(false)
     }
 }
-/// A failure anywhere in Sable gives the Windows taskbar back before the
-/// usual report, so a crash never leaves a PC without one.
+/// The user is signing out. Nothing hides a taskbar again after this: giving
+/// it back can take the loop long enough to look for what it missed.
+pub fn session_ends() {
+    ENDING.set(true);
+    give_back()
+}
+/// A failure in Sable gives the Windows taskbar back before the usual
+/// report. One that Windows ends the process for on the spot does not get
+/// here.
 pub fn restore_on_panic() {
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -225,7 +246,7 @@ impl App {
     /// at start, when the setting changes and when Explorer says it made
     /// its taskbar anew.
     pub fn sync_windows_taskbar(&mut self) {
-        if !self.bar.writable {
+        if !self.bar.writable || ENDING.get() {
             return;
         }
         if self.bar.prefs.hide_windows_taskbar {
@@ -260,7 +281,7 @@ impl App {
     /// The minute's check: a taskbar Explorer brought back unseen goes
     /// away again. It changes no Windows setting.
     pub fn keep_windows_taskbar(&mut self) {
-        if self.bar.writable && self.bar.prefs.hide_windows_taskbar {
+        if self.bar.writable && self.bar.prefs.hide_windows_taskbar && !ENDING.get() {
             self.windows_taskbar.keep()
         }
     }
@@ -278,4 +299,23 @@ impl App {
             self.bar.persist()
         }
     }
+}
+
+/// Signing out gives the taskbar back for good. The pass after it finds
+/// that it took long, looks at everything again, and leaves the taskbar be.
+#[test]
+fn nothing_hides_the_taskbar_again_at_sign_out() {
+    let _com = events::Apartment::enter();
+    let mut app = App::new(false).unwrap();
+    app.bar.writable = true;
+    app.bar.prefs.hide_windows_taskbar = true;
+    app.sync_windows_taskbar();
+    assert!(app.windows_taskbar.active());
+    unsafe {
+        SendMessageW(app.search.hwnd(), WM_ENDSESSION, Some(WPARAM(1)), None);
+    }
+    assert!(!app.windows_taskbar.active());
+    app.sync_windows_taskbar();
+    app.keep_windows_taskbar();
+    assert!(!app.windows_taskbar.active());
 }

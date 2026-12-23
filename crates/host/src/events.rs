@@ -2008,7 +2008,7 @@ impl App {
                             next_clock = 0.;
                             self.desk.clock_changed()
                         }
-                        native::TASKBAR_CREATED => {
+                        native::TASKBAR_CREATED if native::explorer_restarted() => {
                             tray.renew();
                             self.sync_windows_taskbar();
                             self.desk_restarted()
@@ -2043,9 +2043,6 @@ impl App {
                         agents::CHANGED => self.refresh_agents(),
                         EDITOR_EVENT => self.editor_messages()?,
                         RECORD_EVENT => self.record_messages(),
-                        SETTINGS_READY => self.finish_settings(),
-                        CONTROL_READY => self.finish_control(),
-                        CATALOG_READY => self.finish_scan(),
                         RESCAN => self.scan(),
                         ICON_READY => {
                             self.sync_icons(false);
@@ -2053,15 +2050,9 @@ impl App {
                             self.sync_hub()
                         }
                         FILES_READY => self.receive_files(),
-                        HARDWARE_READY => self.finish_hardware(),
-                        HARDWARE_DONE => self.finish_hardware_action(),
                         BIN_CHANGED => self.bin_changed(),
-                        BIN_READY => self.finish_bin(),
-                        WEATHER_READY => self.weather_ready(),
                         UPDATE_READY => self.update_ready(),
                         media::READY => self.media_ready(),
-                        notification_area::READY => self.tray_ready(),
-                        SYSTEM_READY => self.finish_system(),
                         VOLUME_CHANGED => self.volume_changed(),
                         COVER_CHANGED if msg.wParam.0 == widgets::desk::MOVED => self.desk_covers(),
                         COVER_CHANGED => {
@@ -2120,6 +2111,16 @@ impl App {
                         // These wake the loop. What they announce is taken
                         // below, once a pass, so none is lost to a drag.
                         ARTIFACT_READY | CAPTURE_EVENT | VOICE_EVENT => {}
+                        // The same for a worker that is done: see `collect`.
+                        SETTINGS_READY
+                        | CONTROL_READY
+                        | CATALOG_READY
+                        | HARDWARE_READY
+                        | HARDWARE_DONE
+                        | BIN_READY
+                        | SYSTEM_READY
+                        | WEATHER_READY
+                        | notification_area::READY => {}
                         SHELF_OVER => {
                             if let Some(Role::Notch(s)) = role {
                                 self.shelf_over(s, msg.wParam.0 == 1)
@@ -2315,6 +2316,7 @@ impl App {
                 if now() >= next_clock {
                     next_clock = now() + native::next_minute();
                     tray.keep();
+                    self.check_state();
                     self.scheduled_updates();
                     self.scheduled_dictations();
                     // A taskbar Explorer brought back unseen goes away again.
@@ -2400,6 +2402,9 @@ impl App {
     /// time to wake at, set by an event and cleared when it runs: nothing
     /// here repeats.
     pub fn due(&mut self, t: f64) -> AnyResult<()> {
+        if self.unread_at.is_some_and(|at| at <= t) {
+            self.ask_again(t)?
+        }
         self.collect();
         // Asked for, and the message is gone: see `native::say_again`.
         if self.reflow_at.is_none() && native::reflow_owed() {
@@ -2600,6 +2605,7 @@ impl App {
             self.side_open_at,
             self.side_close_at,
             self.access.look_at,
+            self.unread_at,
         ]
         .into_iter()
         .chain(self.cover_at)
@@ -2608,6 +2614,74 @@ impl App {
     }
 }
 
+/// The apartment a test makes its windows in.
+#[cfg(test)]
+pub struct Apartment;
+#[cfg(test)]
+impl Apartment {
+    pub fn enter() -> Self {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+        Self
+    }
+}
+#[cfg(test)]
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() }
+    }
+}
+/// Hand the loop these messages of the shell's own, and then its end. How
+/// long it took over them, in seconds.
+#[cfg(test)]
+pub fn hand_over(app: &mut App, messages: &[u32]) -> f64 {
+    // A tray with no window has no icon.
+    let mut tray = Tray::new(HWND::default(), "Alt+Space").unwrap();
+    let began = now();
+    unsafe {
+        for &msg in messages {
+            PostThreadMessageW(GetCurrentThreadId(), msg, WPARAM(0), LPARAM(0)).unwrap();
+        }
+        PostQuitMessage(0);
+    }
+    app.pump(0, &mut tray, HANDLE::default()).unwrap();
+    now() - began
+}
+/// The message that a worker is done can come after its work was taken. The
+/// next worker runs by then, and the loop does not stand still for it.
+#[test]
+fn a_late_message_waits_for_no_worker() {
+    let _com = Apartment::enter();
+    fn slow<T: Default + Send + 'static>() -> Option<live::Worker<T>> {
+        Some(items::spawn(WM_NULL, || {
+            std::thread::sleep(Duration::from_secs(2));
+            T::default()
+        }))
+    }
+    let mut app = App::new(false).unwrap();
+    (app.settings, app.control, app.scan) = (slow(), slow(), slow());
+    (app.hw_read, app.hw_act) = (slow(), slow());
+    let took = hand_over(
+        &mut app,
+        &[
+            SETTINGS_READY,
+            CONTROL_READY,
+            CATALOG_READY,
+            HARDWARE_READY,
+            HARDWARE_DONE,
+        ],
+    );
+    assert!(took < 1., "{took}");
+    assert!(app.settings.is_some() && app.control.is_some() && app.scan.is_some());
+    assert!(app.hw_read.is_some() && app.hw_act.is_some());
+    // Nor does a switch that has turned wait for a reading from before.
+    app.control = Some(items::spawn(WM_NULL, || true));
+    while !app.control.as_ref().unwrap().is_finished() {
+        std::thread::sleep(Duration::from_millis(1))
+    }
+    let began = now();
+    app.collect();
+    assert!(now() - began < 1. && app.control.is_none());
+}
 /// One refused picture is no reason to close. The loop rests a moment and
 /// draws everything again, and only trouble that stays ends it.
 #[test]
