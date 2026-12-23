@@ -440,36 +440,9 @@ pub(super) fn stocked(root: &std::path::Path) -> Launcher {
     let _ = std::fs::remove_dir_all(root);
     let store = artifacts::Store::open(root, |path, bytes| std::fs::write(path, bytes)).unwrap();
     let writer = store.writer();
-    let now = artifacts::now_ms();
-    for (i, (kind, title, text)) in [
-        (Made::Shot, "Coast poster, second proof", ""),
-        (Made::Note, "What changed in the brief", "The client wants the horizon lower and the type set in one weight. Keep the warm light, lose the gull."),
-        (Made::Clip, "Scroll study", ""),
-        (Made::Transcript, "Walk home, Tuesday", "Start with the quiet version. If the first page works without the picture, the picture has earned its place."),
-        (Made::Shot, "Invoice 1042", ""),
-        (Made::Text, "Text from Coast poster", "AFTER THE LAST LIGHT\nA season of films by the sea\n14 March to 2 May"),
-        (Made::Shot, "Palette, evening", ""),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for made in sample::shelf() {
         let (id, _) = writer.reserve().unwrap();
-        writer
-            .commit(&artifacts::Artifact {
-                id,
-                kind,
-                at: now - ((6 - i as u64) * 47 + 3) * 60_000,
-                title: title.into(),
-                text: text.into(),
-                file: None,
-                w: 1920,
-                h: 1080,
-                dur_ms: if kind == Made::Clip { 42_000 } else { 0 },
-                parent: None,
-                pinned: false,
-                source_key: None,
-            })
-            .unwrap();
+        writer.commit(&artifacts::Artifact { id, ..made }).unwrap();
     }
     b.shelf.store =
         Some(artifacts::Store::open(root, |path, bytes| std::fs::write(path, bytes)).unwrap());

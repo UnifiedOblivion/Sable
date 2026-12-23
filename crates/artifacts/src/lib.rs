@@ -394,6 +394,19 @@ impl Store {
             source_keys,
         })
     }
+    /// A store of these records alone, kept nowhere, to draw a picture with.
+    pub fn sample(rows: impl IntoIterator<Item = Artifact>) -> Self {
+        let mut store = Self {
+            writer: Writer {
+                root: PathBuf::new(),
+            },
+            rows: VecDeque::new(),
+            total: 0,
+            source_keys: HashSet::new(),
+        };
+        rows.into_iter().for_each(|a| store.insert(a));
+        store
+    }
     /// Whether an external import key is already recorded in this store.
     pub fn has_source_key(&self, key: &str) -> bool {
         self.source_keys.contains(key)

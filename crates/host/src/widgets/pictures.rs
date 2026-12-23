@@ -1,6 +1,6 @@
-//! Pictures of widgets and of the two Notches for the Settings page: the
-//! things themselves, drawn in the user's own style, material and faces, so
-//! the page never shows a copy that has gone its own way.
+//! Pictures of widgets, of the two Notches and of Search for the Settings
+//! page: the things themselves, drawn in the user's own style, material and
+//! faces, so the page never shows a copy that has gone its own way.
 //!
 //! The Settings window draws them on a thread of its own. The shell takes no
 //! part in it. The thread ends once nothing has been asked for a while.
@@ -30,6 +30,7 @@ pub struct Order {
 pub enum What {
     Notch { notch: Box<notch::sample::Shot> },
     Side { side: side::sample::Shot },
+    Search { search: launcher::sample::Shot },
     Widget(Shot),
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -110,9 +111,9 @@ impl Ask {
 struct Easel {
     look: u32,
     set: Set,
-    /// What the popups wear, as the desktop's widgets do, and the Notch, as
-    /// the Side Notch does.
-    skins: [(Palette, u32); 2],
+    /// What the popups wear, as the desktop's widgets do, the Notch, as the
+    /// Side Notch does, and Search.
+    skins: [(Palette, u32); 3],
 }
 impl Easel {
     fn new(ask: &Ask, r: &Renderer) -> Self {
@@ -125,7 +126,8 @@ impl Easel {
         r.set_pattern(prefs.print_pattern);
         r.set_theme(theme);
         set_corners(prefs.corner_style);
-        let skins = [SurfaceId::Popups, SurfaceId::Notch].map(|surface| {
+        let surfaces = [SurfaceId::Popups, SurfaceId::Notch, SurfaceId::Search];
+        let skins = surfaces.map(|surface| {
             let mut look = prefs.look(surface);
             if prefs.reduce_transparency && look.material.is_glass() {
                 look.material = Material::Graphite
@@ -163,18 +165,25 @@ impl Easel {
         } else {
             1.
         };
+        let told = |still: notch::sample::Still| {
+            let more = json!({
+                "size":still.size,"spots":still.spots,
+                "frames":still.frames,"strips":still.strips
+            });
+            (still.image, more)
+        };
+        let [menus, notches, search_skin] = self.skins;
         match &order.what {
             What::Notch { notch } => {
-                let still = notch::sample::picture(r, &self.set, self.skins[1], notch, scale)?;
-                let more = json!({
-                    "size":still.size,"spots":still.spots,
-                    "frames":still.frames,"strips":still.strips
-                });
-                Some((still.image, more))
+                notch::sample::picture(r, &self.set, notches, notch, scale).map(told)
+            }
+            What::Search { search } => {
+                let skins = [search_skin, menus];
+                launcher::sample::picture(r, &self.set, skins, search, scale).map(told)
             }
             What::Side { side } => {
                 let (prefs, now) = (&self.set.prefs, self.set.ms);
-                let drawn = side::sample::picture(r, prefs, self.skins[1], (side, now), scale);
+                let drawn = side::sample::picture(r, prefs, notches, (side, now), scale);
                 drawn.map(|(image, size)| (image, json!({"size":size})))
             }
             What::Widget(shot) => Some((self.widget(r, shot, scale)?, json!({}))),
@@ -182,7 +191,7 @@ impl Easel {
     }
     fn widget(&mut self, r: &Renderer, order: &Shot, scale: f32) -> Option<Image> {
         let scale = if order.half { scale / 2. } else { scale };
-        let [(sheet, hue), (tile, tile_hue)] = self.skins;
+        let [(sheet, hue), (tile, tile_hue), _] = self.skins;
         let sheet = sheet.reading_surface();
         menu::SKIN.set(sheet);
         if order.card {
@@ -361,9 +370,9 @@ mod tests {
         menu::SKIN.set(old)
     }
     /// The page lays its own buttons and frames over the pictures of the two
-    /// Notches, by the places that come with them.
+    /// Notches and of Search, by the places that come with them.
     #[test]
-    fn a_picture_of_a_notch_says_where_things_are() {
+    fn a_picture_of_a_surface_says_where_things_are() {
         let (r, _) = headless(16, 16).unwrap();
         let ask = ask(
             1,
@@ -374,7 +383,9 @@ mod tests {
                 {"key":"lane","notch":{"scene":"Listening","lane":"Ripple","film":true}},
                 {"key":"tab","side":{"view":null,"few":true}},
                 {"key":"live","side":{"view":"Live","few":false}},
-                {"key":"few","side":{"view":"Live","few":true}}
+                {"key":"few","side":{"view":"Live","few":true}},
+                {"key":"search","search":{"scene":"Rest"}},
+                {"key":"files","search":{"scene":"Files","film":true}}
             ]),
         );
         let mut easel = Easel::new(&ask, &r);
@@ -385,7 +396,8 @@ mod tests {
             .collect();
         let size =
             |i: usize| -> (f32, f32) { serde_json::from_value(all[i].1["size"].clone()).unwrap() };
-        let [rest, hub, voice, lane, tab, live, few] = [0, 1, 2, 3, 4, 5, 6];
+        let [rest, hub, voice, lane, tab, live, few, search, files] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+        assert!(all[search].1["spots"]["row0"].is_array());
         assert!(size(rest).0 < size(hub).0 && size(rest).1 < size(hub).1);
         assert!(size(tab).0 < 40. && size(live).0 > 200.);
         assert!(size(few).1 < size(live).1);
@@ -403,7 +415,7 @@ mod tests {
             assert_eq!(image.height, (tall * 2.).ceil() as u32, "{i}");
             assert_eq!(
                 strips.len(),
-                [(voice, 2), (lane, 1)]
+                [(voice, 2), (lane, 1), (files, 1)]
                     .iter()
                     .find(|s| s.0 == i)
                     .map_or(0, |s| s.1)
