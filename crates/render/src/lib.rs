@@ -7,6 +7,7 @@ mod field;
 mod gauges;
 mod grains;
 mod halftone;
+mod lozenge;
 mod matrix;
 mod print;
 mod shadow;
@@ -19,6 +20,7 @@ pub use field::{LightField, RIPPLE};
 pub use gauges::RingGauge;
 pub use grains::{GrainRing, SLICES};
 pub use halftone::{PatternScope, Tone};
+pub use lozenge::Lozenge;
 pub use matrix::Scatter;
 pub use signals::{Signal, SignalStyle};
 pub use skies::STILL;
@@ -34,7 +36,7 @@ pub use platform_win::icons::Image;
 pub use platform_win::storage::{ItemKind, SpacerStyle, MAX_PINS};
 mod gpu;
 pub use bitmap::*;
-pub use effects::{mix, wall_depth, ClipScope};
+pub use effects::{concentric, mix, wall_depth, ClipScope};
 pub use gpu::*;
 pub use print::{Shine, Strip};
 use std::{cell::RefCell, collections::HashMap, time::Duration};
@@ -135,6 +137,11 @@ pub struct Palette {
     /// glass before the tint: amplitude, exponent, offset. See
     /// `Material::tone`. Left alone on a solid.
     pub tone: [f32; 3],
+    /// How far the body of a glass deepens below its upper edge: fully on
+    /// Dark Liquid Glass, less on Liquid Glass, and nought on any other
+    /// sheet. Over a pale desktop either would be one flat grey without it.
+    /// It only darkens, so ink gains by it.
+    pub smoke: f32,
 }
 /// What a glass has behind it.
 #[derive(Clone, Copy, PartialEq)]
@@ -180,6 +187,7 @@ impl Palette {
             widget_accent: VIOLET,
             dither: 0.,
             tone: UNTONED,
+            smoke: 0.,
         }
     }
     /// The palette of a surface's look. `backed` says the compositor is
@@ -255,11 +263,25 @@ impl Palette {
             widget_icons: FocusIcons::Color,
             widget_accent: VIOLET,
             dither: 0.,
+            // The clearest setting keeps half of it.
+            smoke: match look.material {
+                Material::DarkLiquidGlass => (alpha / 0.3).clamp(0.5, 1.),
+                Material::LiquidGlass => 0.3,
+                _ => 0.,
+            },
         };
         // A Focus tone recolours the tint. The glass still keeps the
         // promise its material makes in its own colour.
         if spec.glass && palette.reads(look.material.spec().top) {
             palette.carry(spec.top, behind)
+        } else if spec.glass && behind == Behind::Toned {
+            // The clear glass has too thin a tint to carry ink over a white
+            // desktop, so there the desktop itself is dimmed instead,
+            // with a little room for the light on the sheet. Its exponent is
+            // left alone: each channel is toned on its own, and lifting the
+            // middle of them turns a blue desktop green.
+            palette.carry(spec.top, behind);
+            palette.tone[0] *= 0.95
         }
         palette
     }
@@ -1406,9 +1428,9 @@ impl Canvas<'_> {
     pub fn shape_of(&self, o: &Outline, closed: bool) -> Option<Shape> {
         self.r.geometry(o, closed).map(Shape)
     }
-    /// The wall of a glass sheet as a shape. See `Renderer::wall`.
-    pub fn wall_of(&self, o: &Outline, lens: f32) -> Option<Shape> {
-        self.r.wall(o, lens).map(Shape)
+    /// One ring of a glass sheet's wall as a shape. See `Renderer::wall`.
+    pub fn wall_of(&self, o: &Outline, lens: f32, reach: f32) -> Option<Shape> {
+        self.r.wall(o, lens, reach).map(Shape)
     }
     pub fn cached(&self, id: u32, build: impl FnOnce() -> Option<Shape>) -> Option<Shape> {
         if let Some(g) = self.r.shapes.borrow().get(&id) {

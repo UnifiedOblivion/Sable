@@ -54,6 +54,31 @@ fn dispersion_of(p: Palette) -> f32 {
         0.
     }
 }
+/// The light of a glint along an edge, from its centre out.
+const GLINT: [(f32, u32, f32); 3] = [
+    (0., 0xffffff, 0.86),
+    (0.45, 0xffffff, 0.4),
+    (1., 0xffffff, 0.),
+];
+/// The lamp's light on the face of a sheet, from its centre out.
+const LAMP: [(f32, u32, f32); 4] = [
+    (0., 0xffffff, 1.),
+    (0.4, 0xffffff, 0.46),
+    (0.74, 0xffffff, 0.12),
+    (1., 0xffffff, 0.),
+];
+/// How much of the lamp a solid's face shows. Only Sable lights one, and a
+/// blacker sheet shows less: Pitch has to meet the black edge of a display.
+fn lamp_of(p: Palette) -> f32 {
+    if p.glass || p.contrast || p.focus || p.style != InterfaceStyle::Sable {
+        return 0.;
+    }
+    0.055 * ((p.raised >> 8 & 255) as f32 / 32.).min(1.)
+}
+/// Where that light falls on a box, and how far it reaches.
+fn lamp_over((x, y, w, h): (f32, f32, f32, f32)) -> ((f32, f32), (f32, f32)) {
+    ((x + w * 0.2, y - h * 0.2), (w * 0.8, h * 1.2))
+}
 /// Where the light meets a sheet and where it leaves. At rest it falls on
 /// the upper left corner. To the right it runs along the top edge, to the
 /// left it slides a little way down the near side, and what returns is
@@ -129,6 +154,13 @@ impl Palette {
 pub fn wall_depth(lens: f32, h: f32) -> f32 {
     lens_band(lens, h) * 0.62
 }
+/// The radius for a box set `inset` inside a corner of radius `outer`, so
+/// both turn about one centre and the gap between them is even all the way
+/// round. Use it for every plate, well and picture inside a sheet. A box set
+/// too deep for that keeps a small corner of its own.
+pub fn concentric(outer: f32, inset: f32) -> f32 {
+    (outer - inset.max(0.)).max(outer.min(3.))
+}
 impl Renderer {
     /// An outline less a copy of itself drawn in by `depth` at the sides and
     /// the foot and by `top` above. It follows every corner, never touches
@@ -143,22 +175,45 @@ impl Renderer {
         if depth <= 0. || w <= 2. * depth || h <= 2. * depth {
             return None;
         }
-        let (sx, sy) = ((w - 2. * depth) / w, (h - top - depth) / h);
         unsafe {
-            let inner = self
-                .factory
-                .CreateTransformedGeometry(
-                    outline,
-                    &Matrix3x2 {
-                        M11: sx,
-                        M22: sy,
-                        M31: x + depth - x * sx,
-                        M32: y + top - y * sy,
-                        ..Default::default()
-                    },
-                )
-                .ok()?;
-            let pair = [Some(outline.clone()), Some(inner.cast().ok()?)];
+            let inner: ID2D1Geometry =
+                if let Ok(round) = outline.cast::<ID2D1RoundedRectangleGeometry>() {
+                    // The inner corner turns about the outer one's centre, so
+                    // the band is as wide round it as along the sides.
+                    let mut own = D2D1_ROUNDED_RECT::default();
+                    round.GetRoundedRect(&mut own);
+                    let r = (own.radiusX - depth).max(0.);
+                    self.factory
+                        .CreateRoundedRectangleGeometry(&rounded(
+                            x + depth,
+                            y + top,
+                            w - 2. * depth,
+                            h - top - depth,
+                            r,
+                        ))
+                        .ok()?
+                        .cast()
+                        .ok()?
+                } else {
+                    // Any other outline is drawn in as a whole, which is close
+                    // enough for a band this thin.
+                    let (sx, sy) = ((w - 2. * depth) / w, (h - top - depth) / h);
+                    self.factory
+                        .CreateTransformedGeometry(
+                            outline,
+                            &Matrix3x2 {
+                                M11: sx,
+                                M22: sy,
+                                M31: x + depth - x * sx,
+                                M32: y + top - y * sy,
+                                ..Default::default()
+                            },
+                        )
+                        .ok()?
+                        .cast()
+                        .ok()?
+                };
+            let pair = [Some(outline.clone()), Some(inner)];
             self.factory
                 .CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &pair)
                 .ok()?
@@ -166,12 +221,12 @@ impl Renderer {
                 .ok()
         }
     }
-    /// The wall of a glass sheet, for the compositor. A sheet that starts at
-    /// the top of its window hangs from the screen's edge, and has none
-    /// there.
-    pub fn wall(&self, o: &Outline, lens: f32) -> Option<ID2D1Geometry> {
+    /// A ring of a glass sheet's wall, for the compositor: from the rim to
+    /// `reach` of the wall's depth. A sheet that starts at the top of its
+    /// window hangs from the screen's edge, and has none there.
+    pub fn wall(&self, o: &Outline, lens: f32, reach: f32) -> Option<ID2D1Geometry> {
         let b = o.bounds();
-        let depth = wall_depth(lens, b.3);
+        let depth = wall_depth(lens, b.3) * reach;
         let top = if b.1 <= 0.5 { 0. } else { depth };
         self.band(&self.geometry(o, true)?, b, depth, top)
     }
@@ -527,6 +582,11 @@ impl Canvas<'_> {
             false,
             &[(0., p.raised, p.alpha), (1., p.base, p.alpha)],
         );
+        let lamp = lamp_of(p);
+        if lamp > 0. {
+            let (at, reach) = lamp_over((x, y, w, h));
+            self.radial(x, y, w, h, r, at, reach, &LAMP, lamp)
+        }
         self.grain(x, y, w, h, r)
     }
     /// Fill an outline in its material. A solid is a lit gradient. A glass
@@ -544,6 +604,15 @@ impl Canvas<'_> {
                     1.,
                     0.,
                 );
+                let lamp = lamp_of(p);
+                if lamp > 0. {
+                    let (at, reach) = lamp_over(b);
+                    self.lit_radial(s, at, reach, &LAMP, lamp);
+                    // Without a grain a slope this shallow shows its steps.
+                    if let Some(grain) = self.grain_brush(0.008) {
+                        self.paint_shape(s, &grain, 0.)
+                    }
+                }
                 return self.bevel(s, b, p);
             }
             let ((light, _), _) = lights(b, p);
@@ -552,8 +621,35 @@ impl Canvas<'_> {
             if p.light {
                 self.porcelain(s, b, p)
             }
-            // The sheet is one even tint. Light arrives from the upper left
-            // as a single broad, faint wash. The centre stays clear for the
+            // A dark glass is a smoked one: open under its upper edge and
+            // deeper all the way down, as a thick sheet lit from above is.
+            // Over a pale desktop that depth is what stops it from being
+            // one flat grey, and over any other it brings the colour up.
+            if p.smoke > 0. {
+                self.lit(
+                    s,
+                    (x, y),
+                    (x, y + h),
+                    &[
+                        (0., 0x010206, 0.3),
+                        (0.3, 0x010206, 0.62),
+                        (1., 0x010206, 1.),
+                    ],
+                    0.46 * p.smoke.min(1.),
+                    0.,
+                );
+                // Some of the light that entered above gathers at the foot
+                // of the far side, on its way out.
+                self.lit_radial(
+                    s,
+                    (x + w * (0.8 - 0.6 * across), y + h * 1.1),
+                    (w * 0.46, h * 0.7),
+                    &LAMP,
+                    (p.rim.0 * 0.12).min(0.07),
+                )
+            }
+            // The tint is even. Light arrives from the upper left as a
+            // single broad, faint wash. The centre stays clear for the
             // live desktop behind it.
             self.lit_radial(
                 s,
@@ -588,7 +684,7 @@ impl Canvas<'_> {
                 (p.rim.0 * 0.22 + p.specular * 0.4) * (1. - 0.3 * lens),
                 0.,
             );
-            if !p.light {
+            if !p.light && p.smoke <= 0. {
                 let reach = (h * 0.6).min(40.);
                 self.lit(
                     s,
@@ -672,10 +768,11 @@ impl Canvas<'_> {
     }
     /// The thickness of a glass sheet, painted where the rim would bend what
     /// is behind it. A thick sheet ends in a curve. The curve shows as a
-    /// faint wall all the way round, with a firm inner edge where the flat
-    /// face begins, a dark line where the desktop is squeezed against the
-    /// rim, and a band of gathered light under the near shoulder that thins
-    /// into the sheet. The light is the rim's own, so the band goes where
+    /// wall all the way round that is lit at the rim and shaded where it
+    /// turns into the flat face, a dark line where the desktop is squeezed
+    /// against the rim, and a band of gathered light under the near shoulder
+    /// that thins into the sheet. The wall lies on the rings the compositor
+    /// lights and deepens. The light is the rim's own, so the band goes where
     /// `lean` takes it. It is measured from the top of the box, like the
     /// bevel, so a docked Notch keeps it off screen. Painted with the sheet,
     /// never on a timer.
@@ -687,21 +784,31 @@ impl Canvas<'_> {
         let (near, far) = lights(b, p);
         let k = (p.rim.0 / 0.75).min(1.);
         let deep = lens_band(lens, h);
-        if let Some(wall) = self.band(s, b, wall_depth(lens, h)) {
-            let (from, to) = slant(b, 0.36);
-            self.lit(
-                &wall,
-                from,
-                to,
-                &[
-                    (0., 0xffffff, 1.),
-                    (0.4, 0xffffff, 0.42),
-                    (0.7, 0xffffff, 0.34),
-                    (1., 0xffffff, 0.8),
-                ],
-                lens * k * if p.light { 0.34 } else { 0.095 },
-                0.,
-            )
+        let (from, to) = slant(b, 0.36);
+        // Shade is deepest on the far side, which the light does not face.
+        for reach in [1.9, 1.2] {
+            if let Some(wall) = self.band(s, b, wall_depth(lens, h) * reach) {
+                let (ink, a) = if p.light { (0x1c2a55, 0.05) } else { (0, 0.13) };
+                let stops = [(0., ink, 0.35), (0.6, ink, 0.8), (1., ink, 1.)];
+                self.lit(&wall, from, to, &stops, lens * a, 0.)
+            }
+        }
+        for (reach, share) in [(1., 0.35), (0.55, 0.65)] {
+            if let Some(wall) = self.band(s, b, wall_depth(lens, h) * reach) {
+                self.lit(
+                    &wall,
+                    from,
+                    to,
+                    &[
+                        (0., 0xffffff, 1.),
+                        (0.4, 0xffffff, 0.42),
+                        (0.7, 0xffffff, 0.34),
+                        (1., 0xffffff, 0.8),
+                    ],
+                    lens * k * share * if p.light { 0.62 } else { 0.22 },
+                    0.,
+                )
+            }
         }
         // An ellipse of light resting on the upper edge: gone one bevel
         // below it, and still two fifths there at the far end.
@@ -742,11 +849,7 @@ impl Canvas<'_> {
                 &band,
                 far,
                 (glint * 1.9 * long, glint * 0.9),
-                &[
-                    (0., 0xffffff, 0.86),
-                    (0.45, 0xffffff, 0.4),
-                    (1., 0xffffff, 0.),
-                ],
+                &GLINT,
                 k * lens * 0.26 * share,
             )
         }
@@ -823,19 +926,14 @@ impl Canvas<'_> {
                 // side. The sheet's thickness is painted inside the outline
                 // by `material`, which keeps this line crisp.
                 let near = (h * 0.6).clamp(14., 150.);
-                let glint = [
-                    (0., 0xffffff, 0.86),
-                    (0.45, 0xffffff, 0.4),
-                    (1., 0xffffff, 0.),
-                ];
                 let k = (top / 0.75).min(1.);
                 let lens = lens_of(p);
                 let (lit, back) = lights(b, p);
                 let long = near * spread(p);
                 self.split(s, lit, (long * 1.15, near * 0.72), k, 1., p);
                 self.split(s, back, (long * 0.9, near * 0.56), k * 0.6, -1., p);
-                self.lit_radial_edge(s, lit, (long * 1.7, near), &glint, k, 1.);
-                self.lit_radial_edge(s, back, (long * 1.36, near * 0.8), &glint, k * 0.58, 1.);
+                self.lit_radial_edge(s, lit, (long * 1.7, near), &GLINT, k, 1.);
+                self.lit_radial_edge(s, back, (long * 1.36, near * 0.8), &GLINT, k * 0.58, 1.);
                 if lens > 0. && !p.light {
                     // A glint on a curved edge has a hot centre that swells
                     // and tapers. The hairline is already near white at its
@@ -865,6 +963,14 @@ impl Canvas<'_> {
                         width,
                     )
                 }
+            } else if lamp_of(p) > 0. {
+                // A solid is lit by the same lamp, as a fine edge on metal
+                // is: one glint near it, and a breath of it opposite.
+                let near = (h * 0.6).clamp(14., 150.);
+                let (lit, back) = lights(b, p);
+                let k = (top * 1.5).min(0.6);
+                self.lit_radial_edge(s, lit, (near * 2.2, near), &GLINT, k, self.px);
+                self.lit_radial_edge(s, back, (near * 1.7, near * 0.8), &GLINT, k * 0.4, self.px)
             }
             // The hairline itself is never even: it opens bright, goes quiet
             // along the far end of the top, and lifts a little where the
@@ -915,8 +1021,9 @@ impl Canvas<'_> {
             }
         })
     }
-    /// A sheet's shadow at the depth its look asks for. A pale sheet casts
-    /// half as much: it sits on bright desktops, where a full one is soot.
+    /// A sheet's shadow at the depth its look asks for. A pale sheet casts a
+    /// thinner, cooler one: it sits on bright desktops, where a black one is
+    /// soot.
     pub(crate) fn shade(&self, b: (f32, f32, f32, f32), r: f32, depth: f32, p: Palette) {
         let k = p.shadow.clamp(0., 2.);
         if k <= 0. {
@@ -925,9 +1032,7 @@ impl Canvas<'_> {
         // Up to the designed strength a shadow thins. Past it, it also
         // reaches further, the way a higher sheet's would.
         let reach = depth * (0.7 + 0.3 * k);
-        self.fade(k.min(1.) * if p.light { 0.5 } else { 1. }, || {
-            self.shadow(b.0, b.1, b.2, b.3, r, reach)
-        })
+        self.fade(k.min(1.), || self.fall(b, r, reach, p.light))
     }
     /// A whole rounded surface: shadow, material and edge.
     pub fn sheet(&self, x: f32, y: f32, w: f32, h: f32, r: f32, p: Palette, depth: f32) {
@@ -974,7 +1079,12 @@ impl Canvas<'_> {
             h,
             r,
             WHITE,
-            if self.is_pale() { 0.045 } else { 0.067 },
+            // Glass brings light of its own from behind.
+            if self.is_pale() || skin.glass {
+                0.045
+            } else {
+                0.067
+            },
         );
         self.linear(
             x,
@@ -985,6 +1095,13 @@ impl Canvas<'_> {
             true,
             &[(0., hue, 0.22), (0.65, hue, 0.14), (1., hue, 0.10)],
         );
+        // A slope of a few levels across a wide row would show as stripes.
+        if let Some(grain) = self.grain_brush(0.012) {
+            unsafe {
+                self.rt
+                    .FillRoundedRectangle(&rounded(x, y, w, h, r), &grain)
+            }
+        }
         // A narrow reflection rolls across the same plate in Search,
         // menus and both Notches. Keep the centre clear for labels.
         // Light stays light on a pale sheet: turned to ink it was a smudge.

@@ -1,7 +1,8 @@
-//! The shadow a surface casts, in two parts: a tight one where the sheet
-//! nearly touches what it stands on, and a broad soft one below it.
+//! The shadow a surface casts, in three parts: a tight one where the sheet
+//! nearly touches what it stands on, a broad soft one below it, and one
+//! between the two that gives the sheet its height.
 //!
-//! Both are blurred once into a small tile, which is then stretched round a
+//! All are blurred once into a small tile, which is then stretched round a
 //! box of any size. A wide panel costs the same few blits as a tooltip, and
 //! the falloff is a real one instead of a stack of rounded fills.
 use super::*;
@@ -14,13 +15,24 @@ const KEPT: usize = 10;
 /// each part, how far it falls, and its strength.
 struct Parts {
     ambient: (f32, f32, f32),
+    height: (f32, f32, f32),
     contact: (f32, f32, f32),
+    /// What it is cast in. A pale sheet scatters its light, so its shadow is
+    /// never quite black.
+    ink: u32,
 }
 impl Parts {
-    fn of(d: f32) -> Self {
+    fn of(d: f32, pale: bool) -> Self {
+        let (ambient, height, contact) = if pale {
+            (0.2, 0.09, 0.14)
+        } else {
+            (0.4, 0.2, 0.24)
+        };
         Self {
-            ambient: (d * 0.4, d * 0.3, 0.5),
-            contact: ((d * 0.07).clamp(0.6, 2.4), (d * 0.06).min(1.5), 0.26),
+            ambient: (d * 0.4, d * 0.3, ambient),
+            height: (d * 0.2, d * 0.16, height),
+            contact: ((d * 0.07).clamp(0.6, 2.4), (d * 0.06).min(1.5), contact),
+            ink: if pale { 0x101a3c } else { 0 },
         }
     }
     /// How far the shadow reaches past the box.
@@ -29,7 +41,8 @@ impl Parts {
     }
 }
 pub(crate) struct Tile {
-    key: (u32, u32),
+    /// Its radius, its depth, and whether a pale sheet casts it.
+    key: (u32, u32, bool),
     bitmap: ID2D1Bitmap,
     /// Pixels from the tile's edge to the box, and on to its middle.
     margin: u32,
@@ -82,9 +95,9 @@ fn quarter(n: usize, margin: f32, r: f32, sigma: f32) -> Vec<f32> {
     soften(&mut cells, &mut vec![0.; n], n, sigma);
     cells
 }
-/// Opacities of the whole tile, `2 * half` pixels square.
+/// The pixels of the whole tile, `2 * half` square.
 fn weigh(half: usize, margin: usize, r: f32, parts: &Parts) -> Vec<u8> {
-    let layers = [parts.ambient, parts.contact]
+    let layers = [parts.ambient, parts.height, parts.contact]
         .map(|(sigma, fall, strength)| (quarter(half, margin as f32, r, sigma), fall, strength));
     let size = 2 * half;
     let mut seed = 0x2545_f491u32;
@@ -116,23 +129,24 @@ fn weigh(half: usize, margin: usize, r: f32, parts: &Parts) -> Vec<u8> {
             } else {
                 (alpha + grain) as u8
             };
-            out.extend([0, 0, 0, level])
+            let ink = |s: u32| ((parts.ink >> s & 255) * level as u32 / 255) as u8;
+            out.extend([ink(0), ink(8), ink(16), level])
         }
     }
     out
 }
 impl Canvas<'_> {
-    fn shadow_tile(&self, r: f32, d: f32) -> Option<(ID2D1Bitmap, u32, u32)> {
+    fn shadow_tile(&self, r: f32, d: f32, pale: bool) -> Option<(ID2D1Bitmap, u32, u32)> {
         // Half a pixel of radius and of depth is below what a blur shows.
         let step = |v: f32| (v / self.px * 2.).round().max(0.) as u32;
-        let key = (step(r), step(d).max(2));
+        let key = (step(r), step(d).max(2), pale);
         let mut res = self.res.borrow_mut();
         if let Some(at) = res.shadows.iter().position(|t| t.key == key) {
             let tile = &res.shadows[at];
             return Some((tile.bitmap.clone(), tile.margin, tile.half));
         }
         let (r, d) = (key.0 as f32 * 0.5, key.1 as f32 * 0.5);
-        let parts = Parts::of(d);
+        let parts = Parts::of(d, pale);
         let margin = parts.reach().ceil() as u32 + 2;
         // Past the corner the sides are straight for as long as the blur
         // still feels the corner.
@@ -168,12 +182,16 @@ impl Canvas<'_> {
     /// The shadow of a rounded box. `d` is how high the box stands: the soft
     /// part reaches about that far past it, and a third further below.
     pub fn shadow(&self, x: f32, y: f32, w: f32, h: f32, r: f32, d: f32) {
+        self.fall((x, y, w, h), r, d, false)
+    }
+    /// The same for a sheet that is dark or `pale`.
+    pub(crate) fn fall(&self, (x, y, w, h): (f32, f32, f32, f32), r: f32, d: f32, pale: bool) {
         let opacity = unsafe { self.brush.GetOpacity() };
         if opacity <= 0. || w <= 0. || h <= 0. || d <= 0. {
             return;
         }
         let r = r.min(w * 0.5).min(h * 0.5).max(0.);
-        let Some((tile, margin, half)) = self.shadow_tile(r, d) else {
+        let Some((tile, margin, half)) = self.shadow_tile(r, d, pale) else {
             return;
         };
         let reach = margin as f32 * self.px;

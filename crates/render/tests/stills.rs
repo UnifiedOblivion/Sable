@@ -209,17 +209,21 @@ fn gauges() {
 #[ignore = "Writes review stills"]
 fn spheres() {
     for (name, scale, k) in [("spheres-100.png", 1., 2), ("spheres-200.png", 2., 1)] {
-        rows(name, 910., 190., scale, k, |c, p| {
+        rows(name, 1100., 186., scale, k, |c, p| {
+            let large = Sphere {
+                state: SphereState::Rest,
+                level: 0.,
+                from: None,
+            };
+            c.sphere((6., 8.), 160., large, Some(3.2), hue(p), p);
             for (i, state) in SphereState::ALL.into_iter().enumerate() {
                 let s = Sphere {
                     state,
                     level: 0.6,
                     from: None,
                 };
-                let x = 6. + i as f32 * 130.;
-                let size = if i == 0 { 160. } else { 96. };
-                let x = if i == 0 { x } else { x + 44. };
-                c.sphere((x, 8.), size, s, Some(1.4), hue(p), p);
+                let x = 184. + i as f32 * 130.;
+                c.sphere((x, 8.), 96., s, Some(1.4), hue(p), p);
                 c.sphere((x, 150.), 18., s, Some(1.4), hue(p), p);
                 c.sphere((x + 24., 146.), 26., s, Some(1.4), hue(p), p);
                 c.sphere((x + 56., 136.), 44., s, None, hue(p), p)
@@ -390,6 +394,167 @@ fn film_words() {
             c.passing_text("Transcribing", at, 88., (13., 1), phase, hue(p), p)
         }
     })
+}
+/// A group of controls with the lozenge at rest, held, and on its way.
+#[test]
+#[ignore = "Writes review stills"]
+fn lozenges() {
+    for (name, scale, k) in [("lozenges-100.png", 1., 3), ("lozenges-200.png", 2., 2)] {
+        rows(name, 620., 58., scale, k, |c, p| {
+            let hue = hue(p);
+            let group = |x: f32, at: f32, press: f32, pull: f32| {
+                let (y, w, h, r) = (11., 196., 36., 12.);
+                let _own = c.pale_scope(p.light);
+                c.fill(x, y, w, h, r, WHITE, 0.055);
+                let one = (w - 8.) / 3.;
+                let l = Lozenge {
+                    x: x + 4. + at * one,
+                    y: y + 4.,
+                    w: one,
+                    h: h - 8.,
+                    r: concentric(r, 4.),
+                    press,
+                    pull: (pull, 0.),
+                };
+                c.lozenge(l, hue, p);
+                for (i, word) in ["Day", "Week", "Month"].into_iter().enumerate() {
+                    let near = (1. - (at - i as f32).abs()).max(0.);
+                    let left = x + 4. + i as f32 * one;
+                    c.fade(0.72 + 0.28 * near, || {
+                        c.text_center(word, left, y + h / 2., one, 13., 1, WHITE)
+                    })
+                }
+            };
+            group(8., 0., 0., 0.);
+            group(212., 1., 1., 0.);
+            group(416., 1.4, 0., 1600.)
+        })
+    }
+}
+/// Every material in every style over a dark, a middle and a white desktop
+/// of one flat colour, which the compositor's blur leaves as it is.
+#[test]
+#[ignore = "Writes review stills"]
+fn materials() {
+    let (wide, tall) = (212., 118.);
+    for (name, desk) in [("dark", 0x12141b), ("grey", 0x808080), ("white", 0xf6f4ef)] {
+        for (tag, scale, k) in [("100", 1., 2), ("200", 2., 1)] {
+            let name = format!("materials-{name}-{tag}.png");
+            sheet(&name, (wide * 6., tall * 3.), scale, k, |c| {
+                c.fill(0., 0., wide * 6., tall * 3., 0., desk, 1.);
+                for (row, style) in STYLES.into_iter().enumerate() {
+                    for (col, &material) in Material::ALL.iter().enumerate() {
+                        let p = skin(style, material);
+                        let at = (col as f32 * wide + 12., row as f32 * tall + 10.);
+                        under_glass(c, (at.0, at.1, 188., 92.), desk, p);
+                        worded(c, at, p)
+                    }
+                }
+            })
+        }
+    }
+}
+/// What the compositor puts behind a glass on a desktop of one colour, on a
+/// canvas of its own so the sheet can clear what lies under it.
+fn under_glass(c: &Canvas, (x, y, w, h): (f32, f32, f32, f32), desk: u32, p: Palette) {
+    c.sheet(x, y, w, h, 16., Palette { glass: false, ..p }, 18.);
+    let seen = if p.glass {
+        accent::toned(desk, p.tone)
+    } else {
+        desk
+    };
+    if let Some(s) = c.round(x, y, w, h, 16.) {
+        c.solid(&s, seen, 1., 0.);
+        c.keyline(&s, p);
+        c.material(&s, (x, y, w, h), p);
+        c.material_edge(&s, (x, y, w, h), p)
+    }
+}
+/// Words, a chosen row and a lozenge on a sheet at `(x, y)`.
+fn worded(c: &Canvas, (x, y): (f32, f32), p: Palette) {
+    let _print = c.pattern_scope(p.pattern);
+    c.inked(p.light, || {
+        c.text("Title", x + 14., y + 18., 90., 14., 1, WHITE);
+        c.text(
+            "Second line",
+            x + 104.,
+            y + 18.,
+            80.,
+            12.,
+            0,
+            p.secondary_ink(),
+        );
+        c.selection(x + 6., y + 32., 176., 24., 10., HUE, p);
+        c.text("Chosen row", x + 14., y + 44., 120., 13., 1, WHITE)
+    });
+    let l = Lozenge {
+        x: x + 6.,
+        y: y + 62.,
+        w: 84.,
+        h: 24.,
+        r: 10.,
+        ..Default::default()
+    };
+    c.lozenge(l, hue(p), p);
+    c.inked(p.light, || {
+        c.text_center("Tab", l.x, l.y + 12., l.w, 13., 1, WHITE)
+    })
+}
+/// The ink reads at 4.5:1 on the bare sheet, on a chosen row and on a
+/// lozenge, on every material in every style, over the desktop that is
+/// hardest on it. Measured on the pixels, light and shade of the sheet
+/// included.
+#[test]
+fn ink_reads_on_every_sheet() {
+    let (r, _) = headless(16, 16).unwrap();
+    let mut thin = Vec::new();
+    for style in STYLES {
+        for &material in Material::ALL {
+            let p = skin(style, material);
+            let desk = if p.light { 0 } else { 0xffffff };
+            let image = r
+                .snapshot(212., 118., 1., |c| {
+                    under_glass(c, (12., 10., 188., 92.), desk, p);
+                    let _print = c.pattern_scope(p.pattern);
+                    c.inked(p.light, || c.selection(18., 42., 176., 24., 10., HUE, p));
+                    let l = Lozenge {
+                        x: 18.,
+                        y: 72.,
+                        w: 84.,
+                        h: 24.,
+                        r: 10.,
+                        ..Default::default()
+                    };
+                    c.lozenge(l, hue(p), p)
+                })
+                .unwrap();
+            // The middle colour of the box the words would stand in.
+            let ground = |x: usize, y: usize, w: usize, h: usize| {
+                let mut sum = [0u32; 3];
+                for i in 0..w * h {
+                    let at = ((y + i / w) * image.width as usize + x + i % w) * 4;
+                    for (k, sum) in sum.iter_mut().enumerate() {
+                        *sum += image.pixels[at + 2 - k] as u32
+                    }
+                }
+                sum.iter().fold(0, |c, v| (c << 8) | (v / (w * h) as u32))
+            };
+            let places = [
+                ("title", ground(26, 22, 60, 12)),
+                ("row", ground(26, 48, 80, 12)),
+                ("lozenge", ground(44, 78, 32, 12)),
+            ];
+            for (place, under) in places {
+                let ratio = accent::contrast(p.ink(), under);
+                if ratio < 4.5 {
+                    thin.push(format!(
+                        "{style:?} {material:?} {place} {under:06x} {ratio:.2}"
+                    ))
+                }
+            }
+        }
+    }
+    assert!(thin.is_empty(), "{thin:#?}")
 }
 #[test]
 fn skins_know_their_style() {
