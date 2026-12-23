@@ -1552,13 +1552,16 @@ mod tests {
         use {WidgetKind::*, WidgetSize::*};
         let (r, _) = headless(16, 16).unwrap();
         let old = menu::SKIN.get();
-        for (style, material) in [
-            (InterfaceStyle::Sable, Material::LiquidGlass),
-            (InterfaceStyle::Sable, Material::LightLiquidGlass),
-            (InterfaceStyle::Dither, Material::PitchObsidian),
-            (InterfaceStyle::Focus, Material::PitchObsidian),
+        for (style, material, contrast) in [
+            (InterfaceStyle::Sable, Material::LiquidGlass, false),
+            (InterfaceStyle::Sable, Material::LightLiquidGlass, false),
+            (InterfaceStyle::Dither, Material::PitchObsidian, false),
+            (InterfaceStyle::Focus, Material::PitchObsidian, false),
+            (InterfaceStyle::Sable, Material::Graphite, true),
+            (InterfaceStyle::Dither, Material::LightLiquidGlass, true),
         ] {
-            let set = tests::Set::new(style);
+            let mut set = tests::Set::new(style);
+            set.prefs.increase_contrast = contrast;
             let (skin, hue) = tests::dress(&set.prefs, material);
             let skin = skin.reading_surface();
             let image = r
@@ -1592,7 +1595,8 @@ mod tests {
                     c.fill(0., 188., 1088., 1., 0., hue, 0.9)
                 })
                 .unwrap();
-            let name = format!("desktop-{style:?}-{material:?}.png").to_lowercase();
+            let more = if contrast { "-contrast" } else { "" };
+            let name = format!("desktop-{style:?}-{material:?}{more}.png").to_lowercase();
             crate::cards_review::save(&name, &image)
         }
         menu::SKIN.set(old)

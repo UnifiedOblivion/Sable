@@ -173,6 +173,50 @@ fn strip(r: &Renderer, name: &str, set: &Set, widget: &mut Widget, every: f32) {
     save(&format!("strip-{name}.png"), &image);
     menu::SKIN.set(old)
 }
+/// What one frame of each face costs while it moves, at 100%, on the
+/// processor: `-- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn a_frame_in_motion() {
+    use {WidgetKind::*, WidgetSize::*};
+    let (r, bounds) = headless(LONG as i32 + 28, SIDE as i32 + 28).unwrap();
+    let old = menu::SKIN.get();
+    for style in STYLES {
+        let set = Set::new(style);
+        let (skin, hue) = dress(&set.prefs, Material::LiquidGlass);
+        let mut cache = None;
+        for (kind, size, face) in [
+            (Weather, Medium, 0),
+            (Timer, Medium, 0),
+            (Timer, Medium, 1),
+            (Media, Medium, 2),
+            (System, Medium, 0),
+            (System, Medium, 2),
+            (Storage, Medium, 1),
+            (Clock, Medium, 2),
+            (Agents, Medium, 0),
+        ] {
+            let mut widget = Widget::new(kind, size, Some(face), &set.sources());
+            let mut times: Vec<_> = (0..60)
+                .map(|_| {
+                    widget.point(Some((2., 2.)));
+                    widget.update(1. / 60., Motion::Full, skin);
+                    widget.light(1. / 60.);
+                    let t = std::time::Instant::now();
+                    r.frame(&mut cache, bounds, 1., |c| {
+                        c.local(EDGE, EDGE, 1., || stand(c, &widget, skin, hue))
+                    })
+                    .unwrap();
+                    t.elapsed().as_secs_f64() * 1000.
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            let name = kind.faces()[usize::from(face)];
+            println!("{style:?} {kind:?} {name}: {:.2} ms", times[30])
+        }
+    }
+    menu::SKIN.set(old)
+}
 #[test]
 #[ignore]
 fn in_motion() {
