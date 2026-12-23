@@ -254,6 +254,8 @@ impl App {
                 item.kind = ItemKind::Folder
             }
             if !self.bar.pins.insert(at, item) {
+                // It is on the Dock already, and shows where.
+                self.dock_mut().nod(&app.id);
                 continue;
             }
             if !self.bar.inventory.apps.iter().any(|a| a.id == app.id) {
@@ -1513,6 +1515,7 @@ impl App {
                 let utility_click = up.then(|| dock.finish_utility(x)).flatten();
                 let over = dock.index();
                 let drag = dock.drag;
+                let held = drag.and_then(|d| Some(dock.apps.get(d.from)?.id.clone()));
                 let click = if up { dock.finish(x, y) } else { None };
                 let tile = |n: usize| {
                     dock.apps
@@ -1549,7 +1552,14 @@ impl App {
                 }
                 if up {
                     if let Some(d) = drag {
-                        if self.bar.pins.reorder(d.from, d.to) {
+                        let id = held.unwrap_or_default();
+                        let changed = match d.act {
+                            dock::Act::Move => self.bar.pins.reorder(d.from, d.to),
+                            dock::Act::Pin => self.pin_app(&id, d.to),
+                            dock::Act::Remove => self.bar.pins.remove(&id),
+                            dock::Act::Full | dock::Act::Stay => false,
+                        };
+                        if changed {
                             self.pin_changed()
                         }
                     } else if let Some(slot) = tool {
@@ -1699,7 +1709,8 @@ impl App {
         self.show_card(s, items::CLOCK)
     }
     /// A file is being dragged over display `s`'s Dock, or has left it.
-    /// `what` is 0 for gone, 1 for a place among the pins, 2 for the bin.
+    /// `what` is 0 for gone, 1 for a place among the pins, 2 for the bin, and
+    /// one of the refusals of `drop_target` otherwise.
     fn drag_over(&mut self, s: usize, what: usize, x: isize) {
         let bin = self
             .bar
@@ -1709,8 +1720,14 @@ impl App {
         let Some((surface, dock)) = &mut self.screens[s].dock else {
             return;
         };
-        dock.drop_x = (what == 1 && dock.pinned_count() < storage::MAX_PINS)
-            .then_some((x as i32 - surface.bounds.left) as f32 / surface.scale);
+        let x = (x as i32 - surface.bounds.left) as f32 / surface.scale;
+        dock.drop_x = (what == 1).then_some(x);
+        dock.refused = match what {
+            drop_target::NOT_FILES => Some((x, dock::FILES_ONLY)),
+            drop_target::NOT_BIN => Some((x, dock::BIN_REFUSES)),
+            drop_target::NO_ROOM => Some((x, dock::FULL)),
+            _ => None,
+        };
         dock.drop_on = bin.filter(|_| what == 2);
         surface.dirty = true
     }
@@ -1970,6 +1987,14 @@ impl App {
                             );
                             if window && !self.owns(msg.lParam.0) {
                                 windows_changed = true
+                            }
+                            // A window whose taskbar button flashes is told
+                            // of here too, and again when it stops.
+                            if code == HSHELL_REDRAW {
+                                let flash = msg.wParam.0 as u32 & HSHELL_HIGHBIT != 0;
+                                if self.items.ask(msg.lParam.0 as usize, flash) {
+                                    self.sync_icons(false)
+                                }
                             }
                             // A window arriving, leaving, coming forward or
                             // changing display can change what covers one.

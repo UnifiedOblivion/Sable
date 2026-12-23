@@ -4,6 +4,7 @@ mod board;
 mod clocks;
 mod effects;
 mod field;
+mod fit;
 mod gauges;
 mod grains;
 mod halftone;

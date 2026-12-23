@@ -1218,14 +1218,23 @@ impl Canvas<'_> {
         self.fill(x + r, y, s - 2. * r, self.px, 0., 0xffffff, 0.26);
         self.fill(x + r, y + s - self.px, s - 2. * r, self.px, 0., 0, 0.5)
     }
-    pub fn window_tabs(&self, x: f32, y: f32, twin: f32, hot: f32, p: Palette) {
+    /// A small window under an app that has one. A second slides up behind
+    /// it for `twin`, and the one in use, `front`, has its light on.
+    pub fn window_tabs(
+        &self,
+        (x, y): (f32, f32),
+        (twin, front, hot): (f32, f32, f32),
+        p: Palette,
+        hue: Option<u32>,
+    ) {
+        let ink = hue.unwrap_or(WHITE);
         let edge = if p.contrast { 1.55 } else { 1.18 };
         let left = x - 4. - 1.5 * twin;
         let top = y - 2.5 + twin;
         let alpha = if p.contrast {
             1.
         } else {
-            0.85 + 0.15 * hot.clamp(0., 1.)
+            0.72 + 0.28 * hot.max(front).clamp(0., 1.)
         };
         if twin > 0. {
             self.stroke(
@@ -1235,15 +1244,33 @@ impl Canvas<'_> {
                     Path::Line(left + 10., top - 2.),
                     Path::Line(left + 10., top + 2.),
                 ],
-                WHITE,
+                ink,
                 twin * alpha,
                 edge,
             );
         }
-        self.ring(left, top, 7.6, 4.8, 1.25, WHITE, alpha, edge);
-        self.fill(left + 0.4, top, 6.8, 1.1, 0.5, WHITE, alpha);
+        if front > 0. {
+            self.fill(left, top, 7.6, 4.8, 1.25, ink, front)
+        }
+        self.ring(left, top, 7.6, 4.8, 1.25, ink, alpha, edge);
+        self.fill(left + 0.4, top, 6.8, 1.1, 0.5, ink, alpha);
     }
     pub fn running(&self, x: f32, y: f32, length: f32, vertical: bool, t: f32, p: Palette) {
+        self.running_in(x, y, length, vertical, t, p, None)
+    }
+    /// The same bar in a colour that means something, such as amber for an
+    /// app that asks for its user.
+    #[allow(clippy::too_many_arguments)]
+    pub fn running_in(
+        &self,
+        x: f32,
+        y: f32,
+        length: f32,
+        vertical: bool,
+        t: f32,
+        p: Palette,
+        hue: Option<u32>,
+    ) {
         let t = t.clamp(0., 1.);
         let thickness = 2.5 + 0.7 * t;
         let (w, h) = if vertical {
@@ -1256,7 +1283,7 @@ impl Canvas<'_> {
             let (w, h) = (self.snap(w), self.snap(h.max(2.)));
             let (x, y) = (self.snap(x - w / 2.), self.snap(y - h / 2.));
             // Solid, so the printed light behind it does not show through.
-            return self.fill(x, y, w, h, 0., mix(0xc4c4ca, WHITE, t), 1.);
+            return self.fill(x, y, w, h, 0., hue.unwrap_or(mix(0xc4c4ca, WHITE, t)), 1.);
         }
         if p.glass && !p.light && !p.contrast {
             // What shows through can be as bright as the mark. A thin shade
@@ -1264,7 +1291,8 @@ impl Canvas<'_> {
             let r = thickness / 2. + 1.;
             self.fill(x - w / 2. - 1., y - h / 2. - 1., w + 2., h + 2., r, 0, 0.26)
         } else if !p.contrast && !p.focus {
-            self.glow(x, y, w * 0.72 + 3., h * 0.72 + 3., PEARL, 0.32 + 0.18 * t);
+            let glow = hue.unwrap_or(PEARL);
+            self.glow(x, y, w * 0.72 + 3., h * 0.72 + 3., glow, 0.32 + 0.18 * t);
         }
         self.fill(
             x - w / 2.,
@@ -1272,10 +1300,10 @@ impl Canvas<'_> {
             w,
             h,
             thickness / 2.,
-            PEARL,
-            0.77 + 0.23 * t,
+            hue.unwrap_or(PEARL),
+            if hue.is_some() { 1. } else { 0.77 + 0.23 * t },
         );
-        if t > 0. {
+        if t > 0. && hue.is_none() {
             self.fill(x - w / 2., y - h / 2., w, h, thickness / 2., 0xffffff, t)
         }
     }

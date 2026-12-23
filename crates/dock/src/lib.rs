@@ -31,13 +31,27 @@ pub const NAMES: [&str; 4] = ["Dictate", "Capture", "Search", "Settings"];
 const BASE: f32 = 196.;
 /// Lower edge of the panel. The window is placed from this line.
 pub const FLOOR: f32 = BASE + 20.;
-/// Line the running marks sit on, between the icons and the panel edge.
-const MARK: f32 = BASE + 10.;
+/// Line the running marks sit on. They belong to their icons, so they are
+/// close under them, and what is printed on the shelf passes below them.
+const MARK: f32 = BASE + 6.;
+/// How much of the panel's foot Dither may print on: two rows of dots, with
+/// a dot's width of clear panel between them and the marks.
+const PRINTED: f32 = 8.;
+/// Seconds a launched app may take to show a window before its light gives up.
+const PATIENCE: f32 = 8.;
+/// The colour of an app that asks for its user, on a dark sheet and a pale one.
+const ASKS: (u32, u32) = (0xffbf45, 0xa85f00);
 
 /// How far the label's pointer reaches below its body.
 const POINTER: f32 = 5.5;
 /// The colour of a destructive target: the Recycle Bin taking a file.
 const ROSE: u32 = 0xe87c86;
+/// Why a pin is refused when every place is taken.
+pub const FULL: &str = "The Dock is full";
+/// Why something that is not a file or an app is refused.
+pub const FILES_ONLY: &str = "Only files and apps";
+/// Why the Recycle Bin refuses what is held over it.
+pub const BIN_REFUSES: &str = "Can’t go in the bin";
 /// A launch hop is three arcs. Each lasts 56% as long as the one before
 /// and reaches 31% of its height, like a ball with some give.
 const HOP: (f32, f32, f32) = (0.34, 0.56, 0.31);
@@ -73,6 +87,23 @@ impl<T: Default + Copy, const N: usize> Default for Row<T, N> {
         Self(vec![T::default(); N])
     }
 }
+impl<T: Default + Copy, const N: usize> Row<T, N> {
+    /// Follow the tiles to their new places. Tile `i` was tile `from[i]`, or
+    /// is new. What comes before `base` belongs to the tools and stays.
+    fn follow(
+        &mut self,
+        from: &[Option<usize>],
+        base: usize,
+        count: usize,
+        fresh: impl Fn(usize) -> T,
+    ) {
+        let old = self.0.clone();
+        self.0.resize(count, T::default());
+        for (i, from) in from.iter().enumerate() {
+            self.0[base + i] = from.map_or_else(|| fresh(i), |j| old[base + j])
+        }
+    }
+}
 impl<T, const N: usize> std::ops::Deref for Row<T, N> {
     type Target = [T];
     fn deref(&self) -> &Self::Target {
@@ -97,6 +128,10 @@ pub struct Tile {
     pub name: String,
     pub icon: Option<Arc<Image>>,
     pub windows: usize,
+    /// One of its windows is the one in use.
+    pub front: bool,
+    /// One of its windows asks for its user, as a flashing taskbar button does.
+    pub asks: bool,
     pub kind: ItemKind,
     /// How a spacer is drawn.
     pub style: SpacerStyle,
@@ -127,6 +162,8 @@ impl Tile {
                 _ => false,
             }
             && self.windows == other.windows
+            && self.front == other.front
+            && self.asks == other.asks
             && self.kind == other.kind
             && self.style == other.style
             && self.level.to_bits() == other.level.to_bits()
@@ -176,11 +213,28 @@ impl Metrics {
         BASE - self.icon - 10.
     }
 }
+/// What letting go of a dragged tile does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Act {
+    /// Put the pin in another place.
+    #[default]
+    Move,
+    /// Keep an app that is only open on the Dock.
+    Pin,
+    /// Take the pin off: it is held well above the Dock.
+    Remove,
+    /// Nothing. There is no room for another pin.
+    Full,
+    /// Nothing. It goes back to where it was.
+    Stay,
+}
 #[derive(Clone, Copy)]
 pub struct Drag {
     pub from: usize,
     pub to: usize,
     pub x: f32,
+    pub y: f32,
+    pub act: Act,
 }
 /// Quantized 9 × 9 LED intensities for active Dock agent badges (`Working` and
 /// `Waiting`). Equal values render pixel-identical output while the Dock is settled.
@@ -227,6 +281,13 @@ pub struct Dock {
     pub grace: f32,
     pub tooltip: String,
     tip_source: String,
+    /// The name the label had before this one, how far this one has taken
+    /// its place, and which way the label was going.
+    tip_was: String,
+    tip_pass: Spring,
+    tip_way: f32,
+    /// Pixels of the last picture in one unit, for the glass under the label.
+    grid: std::cell::Cell<f32>,
     tip_w: Spring,
     tip_fit: RefCell<(String, f32)>,
     pub tip_alpha: Spring,
@@ -239,6 +300,15 @@ pub struct Dock {
     pub down: Option<(usize, f32, f32)>,
     pub drag: Option<Drag>,
     pub drop_x: Option<f32>,
+    /// Where something is held that the Dock will not take, and why not.
+    pub refused: Option<(f32, &'static str)>,
+    /// How far a tile being taken off has gone to the pointer's own height.
+    away: Spring,
+    /// The tile that was let go, where, and how far it still is from its place.
+    landing: Option<(String, Slot)>,
+    settle: Spring,
+    /// How far the label has turned to the colour of a removal or a refusal.
+    warn: Spring,
     pub apps: Vec<Tile>,
     // Hit tests and paint usually borrow this buffer one after another.
     // A caller holding a snapshot keeps its old coordinates via copy on write.
@@ -271,6 +341,15 @@ pub struct Dock {
     hops: Row<(f32, f32), TILES>,
     run: Row<Spring, MAX_PINS>,
     multi: Row<Spring, MAX_PINS>,
+    front: Row<Spring, MAX_PINS>,
+    asks: Row<Spring, MAX_PINS>,
+    /// Seconds since a launch that has shown no window yet. Zero is none.
+    wait: Row<f32, MAX_PINS>,
+    /// The agent state each badge shows, and how far it has landed.
+    badges: Row<(Option<AgentStatus>, Spring), MAX_PINS>,
+    /// True after [`Self::update`] when the light of a launch is all that
+    /// moves. It steps with the badges' lights.
+    pub launch_light_only: bool,
     /// How far a widget's own picture has moved toward what it shows now:
     /// the volume bar's length, the media bars' height.
     shown: Row<Spring, MAX_PINS>,
@@ -437,53 +516,30 @@ impl Dock {
                         .push((t.clone(), layout.slots[suite + i], Spring::new(1.)));
                 }
             }
-            let prev: Vec<_> = (0..self.apps.len())
-                .map(|j| {
-                    (
-                        self.appear[j],
-                        self.run[j],
-                        self.multi[j],
-                        self.shown[j],
-                        self.hops[suite + j],
-                    )
-                })
+            let from: Vec<_> = apps
+                .iter()
+                .map(|t| self.apps.iter().position(|a| a.id == t.id))
                 .collect();
             let count = apps.len().max(MAX_PINS);
             for row in [
                 &mut self.appear,
                 &mut self.run,
                 &mut self.multi,
-                &mut self.shown,
+                &mut self.front,
+                &mut self.asks,
             ] {
-                row.0.resize(count, Spring::default());
+                row.follow(&from, 0, count, |_| Spring::default())
             }
+            self.shown
+                .follow(&from, 0, count, |i| Spring::new(Self::showing(&apps[i])));
+            self.wait.follow(&from, 0, count, |_| 0.);
+            self.badges
+                .follow(&from, 0, count, |_| (None, Spring::default()));
             for row in [&mut self.amounts, &mut self.press, &mut self.optics] {
                 row.0.resize(count + MAX_TOOLS, Spring::default());
             }
-            self.hops.0.resize(count + MAX_TOOLS, (0., 0.));
-            for (i, t) in apps.iter().enumerate() {
-                let old = self
-                    .apps
-                    .iter()
-                    .position(|a| a.id == t.id)
-                    .map(|j| prev[j])
-                    .unwrap_or_else(|| {
-                        (
-                            Spring::default(),
-                            Spring::default(),
-                            Spring::default(),
-                            Spring::new(Self::showing(t)),
-                            (0., 0.),
-                        )
-                    });
-                (
-                    self.appear[i],
-                    self.run[i],
-                    self.multi[i],
-                    self.shown[i],
-                    self.hops[suite + i],
-                ) = old;
-            }
+            self.hops
+                .follow(&from, suite, count + MAX_TOOLS, |_| (0., 0.));
         }
         self.apps = apps;
     }
@@ -793,29 +849,58 @@ impl Dock {
             return;
         }
         let from = i - self.suite_count();
-        if from >= self.pinned_count() {
+        let (pins, m) = (self.pinned_count(), self.metrics());
+        if self.apps[from].open_only && self.apps[from].spacer() {
             return;
         }
         if self.drag.is_none() {
             self.lift = Spring::default();
+            self.away = Spring::default();
             self.gaps = [Spring::default(); MAX_PINS + 1];
-            self.gaps[from] = Spring::new(1.)
+            if let Some(gap) = self.gaps.get_mut(from) {
+                *gap = Spring::new(1.)
+            }
         }
-        // The slot whose resting centre is nearest. Between two, the later.
-        let to = (0..self.pinned_count())
-            .rev()
-            .min_by(|a, b| {
-                let d = |i: &usize| (self.center(self.suite_count() + *i) - x).abs();
-                d(a).total_cmp(&d(b))
-            })
-            .unwrap_or(from);
+        // Clear of the Dock by more than a slip of the hand. Coming back it
+        // has to be nearer, so the edge between the two never flickers.
+        let removing = self.drag.is_some_and(|d| d.act == Act::Remove);
+        let away = m.top() - y > m.icon * if removing { 0.9 } else { 1.4 };
+        // The last pin's far edge: what is only open lies past it.
+        let end = self.center(self.suite_count() + pins) - m.step() * 0.5;
+        let act = match (from < pins, away) {
+            (true, true) => Act::Remove,
+            (true, false) => Act::Move,
+            (false, false) if x < end && pins >= MAX_PINS => Act::Full,
+            (false, false) if x < end => Act::Pin,
+            _ => Act::Stay,
+        };
+        let to = match act {
+            // The slot whose resting centre is nearest. Between two, the
+            // later.
+            Act::Move => (0..pins)
+                .rev()
+                .min_by(|a, b| {
+                    let d = |i: &usize| (self.center(self.suite_count() + *i) - x).abs();
+                    d(a).total_cmp(&d(b))
+                })
+                .unwrap_or(from),
+            Act::Pin => self.insertion(x),
+            _ => from,
+        };
+        let x = if act == Act::Move {
+            x.clamp(
+                self.center(self.suite_count()) - 15.,
+                self.center(self.suite_count() + pins - 1) + 6.,
+            )
+        } else {
+            x.clamp(m.icon, WIDTH - m.icon)
+        };
         self.drag = Some(Drag {
             from,
             to,
-            x: x.clamp(
-                self.center(self.suite_count()) - 15.,
-                self.center(self.suite_count() + self.pinned_count() - 1) + 6.,
-            ),
+            x,
+            y,
+            act,
         })
     }
     pub fn cancel(&mut self) {
@@ -823,10 +908,25 @@ impl Dock {
         self.down = None;
         self.drag = None;
         self.drop_x = None;
+        self.refused = None;
         self.hover = None;
     }
     pub fn finish(&mut self, x: f32, y: f32) -> Option<usize> {
         let down = self.down.take();
+        let held = self.drag.and_then(|d| {
+            let slot = *self.layout().slots.last()?;
+            Some((self.apps.get(d.from)?.clone(), slot, d.act))
+        });
+        match held {
+            // It goes out where it was let go.
+            Some((tile, slot, Act::Remove)) => self.departures.push((tile, slot, Spring::new(1.))),
+            // And comes down from there to the place it has.
+            Some((tile, slot, _)) => {
+                self.landing = Some((tile.id, slot));
+                self.settle = Spring::new(1.)
+            }
+            None => {}
+        }
         let dragged = self.drag.take().is_some();
         let (i, sx, sy) = down?;
         if dragged || (x - sx).hypot(y - sy) > 6. {
@@ -843,8 +943,23 @@ impl Dock {
                 let kind = if tile.windows == 0 { 1. } else { 0.45 };
                 self.hops[i] = (f32::MIN_POSITIVE, kind * strength)
             }
+            // A hop is over in half a second and an app may take five. Its
+            // place under the icon glows until the window is there.
+            if tile.kind == ItemKind::App && tile.windows == 0 {
+                let j = i - self.suite_count();
+                self.wait[j] = f32::MIN_POSITIVE
+            }
         }
         Some(i)
+    }
+    /// A short hop from a tile that is there already, for something dropped
+    /// on the Dock a second time.
+    pub fn nod(&mut self, id: &str) {
+        let strength = self.hop_style().0;
+        if let Some(j) = self.apps.iter().position(|a| a.id == id) {
+            let i = self.suite_count() + j;
+            self.hops[i] = (f32::MIN_POSITIVE, 0.45 * strength)
+        }
     }
     /// Symmetric falloff keeps the total growth constant between icons.
     /// Both the tile layout and the compensation at the ends use this curve.
@@ -933,16 +1048,21 @@ impl Dock {
             active
         });
         // Keep the source slot open until the lifted tile clears its neighbors.
-        let target = self
-            .drag
-            .map(|d| {
-                if self.lift.x < 0.78 && !reduce {
-                    d.from
-                } else {
-                    d.to
-                }
-            })
-            .or_else(|| self.drop_x.map(|x| self.insertion(x)));
+        let target = match self.drag {
+            Some(d) if self.lift.x < 0.78 && !reduce => Some(d.from),
+            // The others close up behind a tile that is leaving.
+            Some(d) => (d.act != Act::Remove).then_some(d.to),
+            None => self.drop_x.map(|x| self.insertion(x)),
+        };
+        let away = self.drag.is_some_and(|d| d.act == Act::Remove);
+        moving |= self.away.step(if away { 1. } else { 0. }, 34., dt, reduce);
+        if self.landing.is_some() {
+            let falling = self.settle.step(0., 26., dt, reduce);
+            moving |= falling;
+            if !falling {
+                self.landing = None
+            }
+        }
         for (i, g) in self.gaps.iter_mut().enumerate() {
             moving |= g.step(if Some(i) == target { 1. } else { 0. }, 45., dt, reduce);
         }
@@ -979,7 +1099,7 @@ impl Dock {
         moving |= self.follow_light(dt, reduce);
         if mag == 0. {
             self.engage = Spring::default()
-        } else if target.is_some() || instrument {
+        } else if target.is_some() || self.drag.is_some() || instrument {
             moving |= self
                 .engage
                 .step(0., if instrument { rise } else { 18. }, dt, reduce)
@@ -1001,7 +1121,8 @@ impl Dock {
         // still icon for a long tail. Do not stop a reversal mid-flight.
         let m = self.metrics();
         let span = self.span_steps();
-        let end = if !instrument && hover.is_some() && target.is_none() && mag > 0. {
+        let held = target.is_some() || self.drag.is_some();
+        let end = if !instrument && hover.is_some() && !held && mag > 0. {
             1.
         } else {
             0.
@@ -1022,6 +1143,8 @@ impl Dock {
         };
         let mut edge = Self::boundary((x - self.focus.x) / step, span, frequency);
         let hops = self.hop_style().1;
+        let agents = !self.agents.is_empty();
+        let mut launching = false;
         for i in 0..count {
             if i >= self.suite_count() {
                 let j = i - self.suite_count();
@@ -1029,6 +1152,48 @@ impl Dock {
                 moving |= self.appear[j].step(1., 40., dt, reduce);
                 moving |= self.run[j].fade(windows > 0, 0.22, 0.3, dt, instant);
                 moving |= self.multi[j].step(if windows > 1 { 1. } else { 0. }, 26., dt, reduce);
+                let front = self.apps[j].front && windows > 0;
+                moving |= self.front[j].step(if front { 1. } else { 0. }, 26., dt, reduce);
+                let asks = windows > 0
+                    && (self.apps[j].asks
+                        || agents && self.tile_badge(&self.apps[j]) == Some(AgentStatus::Waiting));
+                if asks && self.asks[j].x == 0. && self.hops[i].0 == 0. {
+                    // It asks once, with a short hop, and then waits.
+                    let strength = self.hop_style().0;
+                    if strength > 0. && !reduce {
+                        self.hops[i] = (f32::MIN_POSITIVE, 0.45 * strength)
+                    }
+                }
+                moving |= self.asks[j].fade(asks, 0.22, 0.3, dt, instant);
+                let wait = &mut self.wait[j];
+                if *wait > 0. {
+                    *wait = if windows > 0 || *wait >= PATIENCE {
+                        0.
+                    } else {
+                        *wait + dt
+                    };
+                    launching = true
+                }
+                let state = agents.then(|| self.tile_badge(&self.apps[j])).flatten();
+                let (shows, landed) = &mut self.badges[j];
+                if state.is_some() && *shows != state {
+                    // A new state lands on the old one's place.
+                    if shows.is_some() && !self.prefs.balanced_motion {
+                        landed.v += 9.
+                    }
+                    *shows = state
+                }
+                if shows.is_some() {
+                    let to = if state.is_some() { 1. } else { 0. };
+                    moving |= if state.is_none() || self.prefs.balanced_motion {
+                        landed.step(to, 30., dt, reduce)
+                    } else {
+                        landed.sway(to, 21., 0.52, dt, reduce)
+                    };
+                    if state.is_none() && landed.x == 0. {
+                        *shows = None
+                    }
+                }
                 let showing = Self::showing(&self.apps[j]);
                 moving |= self.shown[j].step(showing, 30., dt, reduce);
             }
@@ -1070,7 +1235,8 @@ impl Dock {
             }
         }
         let index = self.index();
-        self.highlight.target = index;
+        // What a held tile passes over is not what it is about.
+        self.highlight.target = index.filter(|_| self.drag.is_none() && self.drop_x.is_none());
         let animate = self.prefs.icon_micro_animations && !reduce;
         // The instrument under the pointer answers it, unless the setting
         // says none should or a tile is on its way across the row.
@@ -1136,13 +1302,31 @@ impl Dock {
         let mut other_moving = moving;
         other_moving |= self.highlight.update(dt, instant);
         let m = self.metrics();
-        let tip = if let Some(x) = self.drag.map(|d| d.x).or(self.drop_x) {
-            let label = if self.drag.is_some() {
-                "Drop to reorder"
-            } else {
-                "Drop to pin"
-            };
-            Some((x, (BASE - m.icon * 2.18 - 39.).max(0.), label))
+        let held = match (self.drag, self.refused, self.drop_x) {
+            (Some(d), ..) => Some((
+                d.x,
+                match d.act {
+                    Act::Move => "Drop to reorder",
+                    Act::Pin => "Drop to pin",
+                    Act::Remove => "Let go to remove",
+                    Act::Full => FULL,
+                    Act::Stay => "",
+                },
+            )),
+            (_, Some(refused), _) => Some(refused),
+            (.., Some(x)) => Some((x, "Drop to pin")),
+            _ => None,
+        };
+        let refusing = self.drag.map_or(self.refused.is_some(), |d| {
+            matches!(d.act, Act::Remove | Act::Full)
+        });
+        other_moving |= self.warn.fade(refusing, 0.12, 0.2, dt, instant);
+        let tip = if let Some((x, label)) = held {
+            // Above the tile, or under it once it is held above the Dock.
+            let lifted = (BASE - m.icon * 2.18 - 39.).max(0.);
+            let low = BASE - m.icon - 48.;
+            Some((x, (lifted + (low - lifted) * self.away.x).floor(), label))
+                .filter(|tip| !tip.2.is_empty())
         } else {
             index
                 .map(|i| {
@@ -1167,15 +1351,23 @@ impl Dock {
                 .filter(|tip| !tip.2.is_empty())
         };
         // A window preview takes the place above the icon, name included.
-        let tip = tip.filter(|_| !self.previewing || self.drag.is_some() || self.drop_x.is_some());
+        let tip = tip.filter(|_| !self.previewing || held.is_some());
         let has_tip = tip.is_some();
         if let Some((x, y, name)) = tip {
             let fresh = instant || self.tip_alpha.x == 0.;
             if self.tip_source != name {
                 self.tip_source = name.to_owned();
-                // Move the plate, but never superimpose two app names.
-                self.tooltip = short(&self.tip_source);
+                // One name leaves as the next arrives, each on its own side
+                // of the middle, so the two are never on top of each other.
+                self.tip_was = std::mem::replace(&mut self.tooltip, short(&self.tip_source));
+                self.tip_pass = Spring::new(if fresh || self.tip_was.is_empty() {
+                    1.
+                } else {
+                    0.
+                });
+                self.tip_way = (x - self.tip_x.x).signum()
             }
+            other_moving |= self.tip_pass.step(1., 24., dt, fresh);
             let width = {
                 let fit = self.tip_fit.borrow();
                 if fit.0 == self.tooltip {
@@ -1192,6 +1384,7 @@ impl Dock {
         other_moving |= self.tip_alpha.fade(has_tip, 0.15, 0.22, dt, instant);
         if self.tip_alpha.x == 0. {
             self.tooltip.clear();
+            self.tip_was.clear();
             self.tip_source.clear()
         }
         // Once an ordinary app has finished lifting, its icon, highlight
@@ -1200,7 +1393,9 @@ impl Dock {
             && index
                 .and_then(|i| self.apps.get(i.wrapping_sub(self.suite_count())))
                 .is_some_and(|tile| tile.kind == ItemKind::App);
+        self.launch_light_only = launching && !other_moving && !other_pulse;
         self.ambient_badge_only = badge_pulse
+            && !launching
             && !other_moving
             && !other_pulse
             && (app_hover
@@ -1216,7 +1411,7 @@ impl Dock {
             && self.reshape.x == 0.
             && self.departures.is_empty()
             && self.sky_motion.x == 0.;
-        other_moving || pulse
+        other_moving || pulse || launching
     }
     /// The highlight on a glass rim leans after the pointer.
     fn follows_light(&self) -> bool {
@@ -1350,10 +1545,21 @@ impl Dock {
                 // sideways, and arrive there with no speed left.
                 y: {
                     let u = (self.lift.x / 0.78).min(1.);
-                    BASE - size - (m.icon + 7.) * u * (2. - u)
+                    let over = BASE - size - (m.icon + 7.) * u * (2. - u);
+                    // Held well above the Dock, it is at the pointer itself.
+                    let held = (d.y - size * 0.5).clamp(6., over.max(6.));
+                    over + (held - over) * self.away.x
                 },
                 size,
             });
+        } else if let Some((id, from)) = &self.landing {
+            let k = self.settle.x;
+            let tile = self.apps.iter().position(|a| a.id == *id);
+            if let Some(s) = tile.and_then(|j| slots.get_mut(self.suite_count() + j)) {
+                s.x += (from.x - s.x) * k;
+                s.y += (from.y - s.y) * k;
+                s.size += (from.size - s.size) * k
+            }
         }
         let left = origin + shift - lead;
         let right = origin + rest + 20. + shift + growth + clock - lead;
@@ -1478,11 +1684,11 @@ impl Dock {
             if first.is_none() {
                 first = Some(pos);
             }
-            let w = s.size;
-            let badge = (w * 0.42).clamp(14., 22.);
-            let (bx, by) = (s.left() + w - badge * 0.76, s.y - badge * 0.2);
+            // Within a pixel of where the picture has it.
+            let (bx, by, badge) = self.badge_seat(0.01, (s.left(), s.y, s.size), 1.);
             // Covers both Signal glow (0.83 * badge) and Classic emblem aura (0.82 * badge) + AA.
-            let pad = badge * 0.40 + 2.;
+            // The picture's own badge is up to half a light's pixel larger.
+            let pad = badge * 0.40 + 5.;
             l = l.min((bx - pad).max(0.));
             t = t.min((by - pad).max(0.));
             r = r.max((bx + badge + pad).min(WIDTH));
@@ -1655,7 +1861,7 @@ impl Dock {
     /// An app's picture in the chosen icon style.
     fn icon(&self, c: &Canvas, icon: &Arc<Image>, x: f32, y: f32, w: f32) {
         match self.prefs.icon_style {
-            IconStyle::Native => c.image_arc(icon, x, y, w, w),
+            IconStyle::Native => c.icon_fitted(icon, x, y, w, true),
             IconStyle::Carbon | IconStyle::Porcelain => {
                 let pale = self.prefs.icon_style == IconStyle::Porcelain;
                 let (a, b) = if pale {
@@ -1674,7 +1880,7 @@ impl Dock {
                     if pale { 0.68 } else { 0.19 },
                     1.,
                 );
-                c.image_arc(icon, x + w * 0.105, y + w * 0.105, w * 0.79, w * 0.79);
+                c.icon_fitted(icon, x + w * 0.125, y + w * 0.125, w * 0.75, false);
             }
             IconStyle::SquircleGlass => {
                 // A machined well with the picture set into it.
@@ -1714,8 +1920,8 @@ impl Dock {
                         &[(0., 0xffffff, 0.1), (1., 0xffffff, 0.)],
                     )
                 });
-                let inset = w * 0.15;
-                c.image_arc(icon, x + inset, y + inset, w - 2. * inset, w - 2. * inset)
+                let inset = w * 0.17;
+                c.icon_fitted(icon, x + inset, y + inset, w - 2. * inset, false)
             }
             IconStyle::Monochrome => {
                 let key = Arc::as_ptr(icon) as usize;
@@ -1737,7 +1943,7 @@ impl Dock {
                         grey
                     })
                 });
-                c.image_arc(&grey, x, y, w, w)
+                c.icon_fitted(&grey, x, y, w, true)
             }
         }
     }
@@ -2107,8 +2313,8 @@ impl Dock {
         // One height for all of it, or it would step where the wing starts.
         let height = match self.prefs.dither_accent {
             DitherAccent::Dots => 1.,
-            _ if readings && foot >= 4. => foot.min(15.),
-            _ => 15.,
+            _ if readings && foot >= 4. => foot.min(PRINTED),
+            _ => PRINTED,
         };
         let plates = Self::plates(&self.prefs);
         let tint = ctx.tint.min(1.);
@@ -2125,7 +2331,8 @@ impl Dock {
                     lit = f32::max(lit, self.highlight.amount(s.index) * bump(d, reach));
                 }
                 if let Some(run) = self.run.get(j) {
-                    dark *= 1. - 0.3 * run.x * bump(d, s.size * 0.62)
+                    // One row at rest. The second is the pointer's.
+                    dark *= 1. - 0.15 * run.x * bump(d, s.size * 0.62)
                 }
             }
             if readings && (wing..wing + width).contains(&x) {
@@ -2470,7 +2677,12 @@ impl Dock {
         for (tile, slot, scale) in &self.departures {
             if let Some(icon) = &tile.icon {
                 let w = slot.size * scale.x;
-                c.fade(scale.x, || self.icon(c, icon, slot.x - w / 2., BASE - w, w));
+                // On the shelf it sinks to its foot. In the air it closes on
+                // its middle.
+                let foot = slot.y + slot.size;
+                let share = if foot < BASE - 4. { 0.5 } else { 1. };
+                let y = slot.y + (slot.size - w) * share;
+                c.fade(scale.x, || self.icon(c, icon, slot.x - w / 2., y, w));
             }
         }
         ctx
@@ -2602,7 +2814,11 @@ impl Dock {
         let tile = &self.apps[i - self.suite_count()];
         if parts.body {
             if lifted {
-                c.glow(s.x, y + w - 2., w * 0.62, w * 0.19, 0, 0.91 * shade)
+                c.glow(s.x, y + w - 2., w * 0.62, w * 0.19, 0, 0.91 * shade);
+                if self.away.x > 0. {
+                    let glow = 0.5 * self.away.x;
+                    c.glow(s.x, y + w * 0.5, w * 0.9, w * 0.9, ROSE, glow)
+                }
             } else {
                 // The contact shadow stays on the shelf. As the icon rises it
                 // draws in and thins out, and is all but gone at the top of
@@ -2640,7 +2856,7 @@ impl Dock {
                     // A shortcut shows the icon Windows gives it, whatever
                     // style the app icons are drawn in.
                     if tile.kind == ItemKind::Shortcut {
-                        c.image_arc(icon, x, y, w, w)
+                        c.icon_fitted(icon, x, y, w, true)
                     } else {
                         self.icon(c, icon, x, y, w)
                     }
@@ -2654,15 +2870,15 @@ impl Dock {
                 }
             })
         }
-        if parts.badge {
-            if let Some(state) = self.tile_badge(tile) {
-                let badge = (w * 0.42).clamp(14., 22.);
+        if parts.badge && !lifted {
+            let (state, landed) = self.badges[i - self.suite_count()];
+            if let Some(state) = state.filter(|_| landed.x > 0.) {
                 let motion = (self.prefs.icon_micro_animations
                     && !self.reduced
                     && !self.prefs.reduced_motion
                     && self.prefs.signal_mode != SignalMode::Still)
                     .then_some(self.icon_time);
-                let (bx, by) = (x + w - badge * 0.76, y - badge * 0.2);
+                let (bx, by, badge) = self.badge_seat(c.px, (x, y, w), landed.x);
                 // The LED tile takes the emblem's place and its clock. The
                 // clock runs for an agent at work or waiting, so any
                 // other state holds its still glyph.
@@ -2686,40 +2902,112 @@ impl Dock {
             }
         }
         if parts.indicator {
-            let on = self.run[i - self.suite_count()].x;
-            if on > 0. && !lifted {
-                // A second window widens the bar or splits the mark in two.
-                let twin = self.multi[i - self.suite_count()].x.clamp(0., 1.);
-                let intensity = self.prefs.indicator_intensity as f32 / 100.;
-                c.fade(on * intensity.min(1.), || {
-                    if intensity > 1. && !p.contrast && !p.focus {
-                        c.glow(s.x, MARK, 11., 3., PEARL, (intensity - 1.) * 0.75);
-                    }
-                    match self.prefs.running_indicator {
-                        RunningIndicator::LuminousBar => c.running(
-                            s.x,
-                            MARK,
-                            (14. + 4. * twin) * (0.45 + 0.55 * on),
-                            false,
-                            hot,
-                            p,
-                        ),
-                        RunningIndicator::SubtleDot => {
-                            // The saved SubtleDot option now draws the window's
-                            // outline. A second window slides up behind it.
-                            c.window_tabs(s.x, MARK, twin, hot, p);
-                        }
-                        RunningIndicator::MinimalLine => {
-                            let (half, gap) = (6. + 2. * twin, 1.6 * twin);
-                            let y = c.snap(MARK + 0.5);
-                            for x in [s.x - half, s.x + gap] {
-                                c.fill(x, y, half - gap, 1., 0., PEARL, 0.6 + 0.4 * hot)
-                            }
-                        }
-                    }
-                })
+            if !lifted {
+                self.mark(c, p, i - self.suite_count(), s.x, (hot, tint, hue))
             }
         }
+    }
+    /// The mark under an app: a short bar for one that runs, a long bright
+    /// one for the one in use, a second piece beside it for more windows. An
+    /// app that asks for its user is amber and shaped like an exclamation
+    /// mark on its side, so it is told by its form as well.
+    fn mark(&self, c: &Canvas, p: Palette, j: usize, x: f32, (hot, tint, hue): (f32, f32, u32)) {
+        let intensity = self.prefs.indicator_intensity as f32 / 100.;
+        let on = self.run[j].x;
+        let wait = self.wait[j];
+        if wait > 0. {
+            // Breathing in the accent, up from nothing and slower than a
+            // pulse. It holds still where motion is reduced.
+            let breath = if self.reduced {
+                0.6
+            } else {
+                0.55 - 0.45 * (wait * 1.5 * PI).cos()
+            };
+            let fade = (wait / 0.2).min(1.) * ((PATIENCE - wait) / 0.5).clamp(0., 1.);
+            let ink = if p.light { hue } else { mix(hue, WHITE, 0.42) };
+            c.fade(fade * (1. - on) * intensity.min(1.), || {
+                if !p.contrast && !p.focus && !self.prints(p) {
+                    c.glow(x, MARK, 20., 7., hue, 0.42 * breath * tint.min(1.))
+                }
+                c.fade(0.3 + 0.7 * breath, || {
+                    let ink = (!p.focus).then_some(ink);
+                    c.running_in(x, MARK, 6. + 6. * breath, false, 0.5, p, ink)
+                })
+            })
+        }
+        if on <= 0. {
+            return;
+        }
+        let twin = self.multi[j].x.clamp(0., 1.);
+        let front = self.front[j].x.clamp(0., 1.);
+        let asks = self.asks[j].x;
+        let between = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let first = between(between(7., 18. - 5. * twin, front), 11., asks) + 2. * hot;
+        let second = between(between(7., 5., front) * twin, 3., asks);
+        let gap = 3. * twin.max(asks);
+        let amber = if p.light { ASKS.1 } else { ASKS.0 };
+        let ink = (asks > 0.5).then_some(amber);
+        let light = front.max(hot);
+        c.fade(on * intensity.min(1.), || {
+            if intensity > 1. && !p.contrast && !p.focus {
+                c.glow(x, MARK, 11., 3., PEARL, (intensity - 1.) * 0.75);
+            }
+            if asks > 0. && !p.contrast && !p.focus && !self.prints(p) {
+                c.glow(x, MARK, 17., 7., amber, 0.4 * asks)
+            }
+            let left = x - (first + gap + second) * 0.5;
+            let pieces = [
+                (left, first * (0.45 + 0.55 * on), light),
+                // The windows behind are never brighter than the one in use.
+                (left + first + gap, second, hot),
+            ];
+            match self.prefs.running_indicator {
+                RunningIndicator::LuminousBar => {
+                    for (x, w, t) in pieces.into_iter().filter(|(_, w, _)| *w > 0.5) {
+                        let alpha = 0.72 + 0.28 * t.max(asks);
+                        // A mark in Dither is flat ink, dimmed by its colour.
+                        c.fade(if p.contrast { 1. } else { alpha }, || {
+                            c.running_in(x + w * 0.5, MARK, w - 4. * t, false, t, p, ink)
+                        })
+                    }
+                }
+                RunningIndicator::SubtleDot => {
+                    // The saved SubtleDot option now draws the window's
+                    // outline. A second window slides up behind it.
+                    c.window_tabs((x, MARK), (twin, front.max(asks), hot), p, ink);
+                }
+                RunningIndicator::MinimalLine => {
+                    let h = if light.max(asks) > 0.5 { 2. } else { 1. };
+                    let y = c.snap(MARK - h * 0.5 + 0.5);
+                    for (x, w, t) in pieces {
+                        let ink = ink.unwrap_or(PEARL);
+                        c.fill(x, y, w, h, 0., ink, 0.6 + 0.4 * t.max(asks))
+                    }
+                }
+            }
+        })
+    }
+    /// Where an agent's badge sits on an icon: over the corner, where there
+    /// is the least to cover, and out past it. Its lights are whole pixels,
+    /// so its size is a whole number of them, and it keeps that size while
+    /// the icon grows under it.
+    fn badge_seat(&self, px: f32, (x, y, w): (f32, f32, f32), landed: f32) -> (f32, f32, f32) {
+        let m = self.metrics();
+        // Eleven parts: nine lights and the frame round them.
+        let part = ((m.icon * 0.42).clamp(15., 22.) / (11. * px))
+            .round()
+            .max(1.);
+        let size = part * 11. * px;
+        let out = (size * 0.38).min(m.gap * 0.5 + 2.5);
+        let near = |v: f32| (v / px).round() * px;
+        let (bx, by) = (x + w + near(out) - size, y - near(out * 0.8));
+        // It grows out of the corner it sits on.
+        let k = landed.max(0.);
+        (
+            bx + size * 0.4 * (1. - k),
+            by + size * 0.6 * (1. - k),
+            size * k,
+        )
     }
     #[allow(clippy::type_complexity)]
     fn contents(
@@ -2735,91 +3023,165 @@ impl Dock {
             self.draw_slot(c, p, s, ctx, SlotParts::ALL);
         }
         if let Some(x) = marker.filter(|_| self.drag.is_none() || self.lift.x >= 0.78) {
-            let y = (top + BASE) / 2. + 6.;
-            if !p.contrast && !p.focus {
-                c.glow(x, y, 12., 31., 0xa8b2ff, 0.32);
+            let narrow = self
+                .drag
+                .is_some_and(|d| self.weight(d.from + self.suite_count()) < 1.);
+            if narrow {
+                // A line is set down on a line.
+                let y = (top + BASE) / 2. + 6.;
+                c.running(x, y, m.icon - 4., true, 1., p)
+            } else {
+                // The place itself, as large as what will stand in it.
+                let open = self.gaps.iter().fold(0f32, |most, g| most.max(g.x));
+                let k = ((open - 0.5) * 2.).clamp(0., 1.);
+                let w = m.icon * (0.8 + 0.2 * k);
+                let (left, up, r) = (x - w * 0.5, BASE - w, w * 0.25);
+                let ink = if p.focus {
+                    WHITE
+                } else {
+                    mix(ctx.hue, WHITE, 0.4)
+                };
+                c.fade(k, || {
+                    c.fill(left, up, w, w, r, ink, 0.12);
+                    c.ring(
+                        left + 0.75,
+                        up + 0.75,
+                        w - 1.5,
+                        w - 1.5,
+                        r - 0.75,
+                        ink,
+                        0.85,
+                        1.5,
+                    )
+                })
             }
-            c.running(x, y, m.icon - 4., true, 1., p);
         }
         self.draw_tip(c, p);
     }
-    /// The outline of the label: a rounded body with a pointer under it.
-    fn bubble(c: &Canvas, (x, y, w, h): (f32, f32, f32, f32), at: f32) -> Option<Shape> {
+    /// The outline of the label: a rounded body with a pointer under it, at
+    /// `k` of its size about the pointer's tip.
+    fn bubble((x, y, w, h): (f32, f32, f32, f32), at: f32, k: f32) -> (f32, f32, [Path; 11]) {
         use Path::*;
-        const R: f32 = 9.;
-        const K: f32 = R * 0.42;
+        let foot = y + h + POINTER;
+        let (x, y) = (at + (x - at) * k, foot + (y - foot) * k);
+        let (w, h, s) = (w * k, h * k, POINTER * k);
+        let round = 9. * k;
+        let q = round * 0.42;
         let (r, b) = (x + w, y + h);
-        c.path_shape(
-            x + R,
+        (
+            x + round,
             y,
-            &[
-                Line(r - R, y),
-                Curve(r - K, y, r, y + K, r, y + R),
-                Line(r, b - R),
-                Curve(r, b - K, r - K, b, r - R, b),
-                Line(at + 7.5, b),
-                Curve(at + 4., b, at + 2., b + POINTER, at, b + POINTER),
-                Curve(at - 2., b + POINTER, at - 4., b, at - 7.5, b),
-                Line(x + R, b),
-                Curve(x + K, b, x, b - K, x, b - R),
-                Line(x, y + R),
-                Curve(x, y + K, x + K, y, x + R, y),
+            [
+                Line(r - round, y),
+                Curve(r - q, y, r, y + q, r, y + round),
+                Line(r, b - round),
+                Curve(r, b - q, r - q, b, r - round, b),
+                Line(at + 7.5 * k, b),
+                Curve(at + 4. * k, b, at + 2. * k, b + s, at, b + s),
+                Curve(at - 2. * k, b + s, at - 4. * k, b, at - 7.5 * k, b),
+                Line(x + round, b),
+                Curve(x + q, b, x, b - q, x, b - round),
+                Line(x, y + round),
+                Curve(x, y + q, x + q, y, x + round, y),
             ],
-            true,
         )
+    }
+    /// The label's body, the point it stands on and how far it has grown.
+    fn tip_frame(&self) -> ((f32, f32, f32, f32), f32, f32) {
+        let fit = self.tip_fit.borrow().1;
+        // While one name takes another's place the body eases between their
+        // widths. Before that a name has its full width at once.
+        let w = if self.tip_pass.x < 1. {
+            self.tip_w.x
+        } else {
+            self.tip_w.x.max(fit)
+        }
+        .max(44.);
+        let mut x = self.tip_x.x.clamp(18. + w / 2., WIDTH - 18. - w / 2.) - w / 2.;
+        // Sharp once it has stopped. On its way it moves by fractions.
+        let grid = self.grid.get();
+        if self.tip_x.v == 0. && grid > 0. {
+            x = (x * grid).round() / grid
+        }
+        let at = self.tip_x.x.clamp(x + 17., x + w - 17.);
+        ((x, self.tip_y, w, 28.), at, 0.9 + 0.1 * self.tip_alpha.x)
+    }
+    /// The label's outline and how far it has faded in, for the glass behind
+    /// it. None while there is no label.
+    pub fn tip_outline(&self) -> Option<(Outline, f32)> {
+        if self.tip_alpha.x <= 0. || self.tooltip.is_empty() {
+            return None;
+        }
+        let (body, at, grown) = self.tip_frame();
+        let (x, y, path) = Self::bubble(body, at, grown);
+        let path = path.to_vec();
+        Some((Outline::Path { x, y, path }, self.tip_alpha.x))
     }
     /// The name of the tile under the pointer, in a bubble of the Dock's own
     /// material. Near an end of the window the body stops and the pointer
-    /// stays on its icon. Nothing blurs the desktop behind it, so a glass one
-    /// is nearly solid.
+    /// stays on its icon. A glass one has its own glass behind it.
     fn draw_tip(&self, c: &Canvas, p: Palette) {
         let alpha = self.tip_alpha.x;
-        if alpha > 0. {
-            let label = &self.tooltip;
-            {
-                let mut fit = self.tip_fit.borrow_mut();
-                if fit.0 != self.tooltip {
-                    *fit = (self.tooltip.clone(), c.measure(label, 13., 1) + 26.)
-                }
+        if alpha <= 0. {
+            return;
+        }
+        {
+            let mut fit = self.tip_fit.borrow_mut();
+            if fit.0 != self.tooltip {
+                *fit = (self.tooltip.clone(), c.measure(&self.tooltip, 13., 1) + 26.)
             }
-            // A longer title needs its full width on the first frame.
-            // Shorter titles can contract with the width spring.
-            let w = self.tip_w.x.max(self.tip_fit.borrow().1).max(44.);
-            let mut x = self.tip_x.x.clamp(18. + w / 2., WIDTH - 18. - w / 2.) - w / 2.;
-            // Sharp once it has stopped. On its way it moves by fractions.
-            if self.tip_x.v == 0. {
-                x = c.snap(x)
-            }
-            let (y, h) = (self.tip_y, 28.);
-            let at = self.tip_x.x.clamp(x + 17., x + w - 17.);
-            let mut p = p.lifted();
-            if p.glass {
-                p.alpha = p.alpha.max(0.93);
-                // Its walls would be a pixel deep, for five more shapes a
-                // frame. The rim alone says it is glass.
-                p.glass_lens = 0.
-            }
+        }
+        self.grid.set(1. / c.px);
+        let ((x, y, w, h), at, grown) = self.tip_frame();
+        let mut p = p.lifted();
+        // Its walls would be a pixel deep, for five more shapes a frame. The
+        // rim alone says it is glass.
+        p.glass_lens = 0.;
+        c.fade(alpha, || {
+            let (left, top, path) = Self::bubble((x, y, w, h), at, grown);
+            let Some(body) = c.path_shape(left, top, &path, true) else {
+                return;
+            };
+            let foot = y + h + POINTER;
+            let b = (
+                at + (x - at) * grown,
+                foot - (h + POINTER) * grown,
+                w * grown,
+                (h + POINTER) * grown,
+            );
+            c.inked(false, || {
+                c.cast_shadow(&body, b, 9., 9., p);
+                c.keyline(&body, p);
+                c.material(&body, b, p);
+                c.material_edge(&body, b, p)
+            });
             // It grows out of the point that touches the icon.
-            let grown = 0.9 + 0.1 * alpha;
-            c.stretch(at, y + h + POINTER, grown, grown, || {
-                c.fade(alpha, || {
-                    let Some(body) = Self::bubble(c, (x, y, w, h), at) else {
-                        return;
-                    };
-                    let b = (x, y, w, h + POINTER);
-                    c.inked(false, || {
-                        c.shadow(x, y, w, h, 9., 9.);
-                        c.keyline(&body, p);
-                        c.material(&body, b, p);
-                        c.material_edge(&body, b, p)
-                    });
-                    let mid = x + w / 2.;
-                    c.clip(x + 5., y, w - 10., h, || {
-                        c.text_center(label, mid - 150., y + 13.5, 300., 13., 1, WHITE)
-                    })
+            c.stretch(at, foot, grown, grown, || {
+                let mid = x + w / 2.;
+                let pass = self.tip_pass.x.clamp(0., 1.);
+                let ink = match (self.warn.x > 0.5, p.light) {
+                    (false, _) => WHITE,
+                    (true, false) => 0xffa3ab,
+                    (true, true) => 0xa3283a,
+                };
+                let name = |label: &str, dx: f32, alpha: f32| {
+                    if alpha > 0. {
+                        let left = mid - 150. + dx * self.tip_way;
+                        c.fade(alpha, || {
+                            c.text_center(label, left, y + 13.5, 300., 13., 1, ink)
+                        })
+                    }
+                };
+                c.clip(x + 5., y, w - 10., h, || {
+                    name(&self.tip_was, -16. * pass, 1. - 2.6 * pass);
+                    name(
+                        &self.tooltip,
+                        16. * (1. - pass),
+                        ((pass - 0.38) / 0.62).max(0.),
+                    )
                 })
             })
-        }
+        })
     }
 }
 /// The digits of a time and its AM or PM, when it ends in one.
@@ -3362,6 +3724,94 @@ mod tests {
             }
         }
     }
+    /// A pin goes to another place or off the Dock, an open app comes onto
+    /// it, and a full Dock says so. The others make room for what will land
+    /// and for nothing else, and it comes down from where it was let go.
+    #[test]
+    fn a_drag_says_what_letting_go_will_do() {
+        let tile = |id: &str, open_only: bool, spacer: bool| Tile {
+            id: id.into(),
+            name: id.into(),
+            open_only,
+            windows: usize::from(open_only),
+            kind: if spacer {
+                ItemKind::Spacer
+            } else {
+                ItemKind::App
+            },
+            style: SpacerStyle::Divider,
+            ..Default::default()
+        };
+        let row = |pins: usize| {
+            let mut d = full_suite();
+            let mut apps: Vec<_> = (0..pins)
+                .map(|i| tile(&format!("pin{i}"), false, false))
+                .collect();
+            apps.push(tile("line", true, true));
+            apps.push(tile("open", true, false));
+            d.set_apps(apps);
+            d.update(1., true);
+            d
+        };
+        let on = BASE - 20.;
+        let hold = |d: &mut Dock, i: usize, to: (f32, f32)| {
+            d.start(d.center(SUITE + i), on);
+            d.pointer(to.0, to.1);
+            for _ in 0..90 {
+                d.update(1. / 60., false);
+            }
+            d.drag.unwrap()
+        };
+        let mut d = row(4);
+        let (first, last) = (d.center(SUITE), d.center(SUITE + 3));
+        // Along the row a pin moves. The place it will have is open.
+        let h = hold(&mut d, 0, (last, on));
+        assert_eq!((h.act, h.to), (Act::Move, 3));
+        assert!(d.layout().marker.is_some() && d.warn.x == 0.);
+        // Well above it, it is on its way off. The others close up.
+        d.pointer(first, 20.);
+        for _ in 0..90 {
+            d.update(1. / 60., false);
+        }
+        assert_eq!(d.drag.unwrap().act, Act::Remove);
+        assert!(d.layout().marker.is_none() && d.warn.x == 1.);
+        assert_eq!(d.tip_source, "Let go to remove");
+        let l = d.layout();
+        let s = l.slots.last().unwrap();
+        assert!(s.y < 40. && s.y >= 6., "{}", s.y);
+        assert_eq!(d.finish(first, 20.), None);
+        assert_eq!(d.departures.len(), 1);
+        // An open app comes in among the pins, and only there.
+        let mut d = row(4);
+        let second = d.center(SUITE + 1);
+        let h = hold(&mut d, 5, (second + 3., on));
+        assert_eq!((h.act, h.to), (Act::Pin, 2));
+        assert_eq!(d.tip_source, "Drop to pin");
+        d.pointer(d.center(SUITE + 5) + 9., on);
+        assert_eq!(d.drag.unwrap().act, Act::Stay);
+        d.pointer(first, 20.);
+        assert_eq!(d.drag.unwrap().act, Act::Stay);
+        // It falls back to its place without a jump.
+        let from = d.layout().slots.last().unwrap().x;
+        d.finish(first, 20.);
+        let at = |d: &Dock| d.layout().slots[SUITE + 5].x;
+        assert!((at(&d) - from).abs() < 0.01);
+        d.hover = None;
+        while d.update(1. / 120., false) {}
+        assert!((at(&d) - d.center(SUITE + 5)).abs() < 0.01 && d.landing.is_none());
+        // A full Dock refuses, and says why.
+        let mut d = row(MAX_PINS);
+        let to = d.center(SUITE + 2);
+        assert_eq!(hold(&mut d, MAX_PINS + 1, (to, on)).act, Act::Full);
+        assert!(d.tip_source == FULL && d.warn.x == 1.);
+        d.cancel();
+        d.refused = Some((to, FILES_ONLY));
+        d.update(1., true);
+        assert!(d.tip_source == FILES_ONLY && d.warn.x == 1.);
+        d.cancel();
+        d.update(1., true);
+        assert!(d.tip_outline().is_none())
+    }
     #[test]
     fn hands_follow_the_written_time() {
         assert_eq!(hands("9:41 AM"), Some((9, 41)));
@@ -3609,8 +4059,9 @@ mod tests {
         let x = d.center(MAX_PINS + 1);
         d.start(x, 140.);
         assert_eq!(d.index(), Some(MAX_PINS + 1));
+        // Every place is taken, so it may be held and not set down.
         d.pointer(d.center(0), 130.);
-        assert!(d.drag.is_none());
+        assert_eq!(d.drag.unwrap().act, Act::Full);
         assert_eq!(d.finish(d.center(0), 130.), None);
         d.cancel();
         d.start(d.center(0), 140.);
@@ -3701,6 +4152,10 @@ mod tests {
         assert!(d.drag.is_some());
         assert_eq!(d.finish(x + 7., 140.), None);
         d.cancel();
+        // The click launched an app. Its light is all that is left.
+        assert!(d.update(1., true) && d.launch_light_only);
+        d.apps[4 - SUITE].windows = 1;
+        d.update(1., true);
         assert!(!d.update(1., true))
     }
     fn styled(shape: DockShape, size: DockIconSize, spacing: DockSpacing, apps: usize) -> Dock {
@@ -3896,8 +4351,10 @@ mod tests {
                     assert!(w[0].right() + 4. < w[1].left())
                 }
                 frames += 1;
-                assert!(frames < 400)
+                // No window comes, so the light under it gives up in time.
+                assert!(frames < (PATIENCE as usize + 1) * 120)
             }
+            assert!(frames > 7 * 120 && d.wait[2] == 0.);
             assert_eq!(d.layout().slots[SUITE + 2].y, rest);
             assert_eq!(peak > 12., launches, "{bounce:?} {reduce} {peak}");
             peaks.push(peak)
@@ -3992,7 +4449,7 @@ mod tests {
                         assert_eq!(d.finish(x, 140.), Some(15));
                         d.hover = None;
                         let mut frames = 0;
-                        while d.update(1. / 120., false) {
+                        while d.update(1. / 120., false) && !d.launch_light_only {
                             let l = d.layout();
                             for w in l.slots.windows(2) {
                                 assert!(w[0].right() + 4. < w[1].left())
@@ -4495,13 +4952,22 @@ fn only_visible_agent_badges_keep_the_dock_awake() {
     d.agents = Arc::from([session(AgentStatus::Working)]);
     assert!(d.update(1. / 144., false));
     d.apps[0].kind = ItemKind::Shortcut;
+    // The badge leaves, and then there is nothing to keep awake for.
+    assert!(d.update(1. / 144., false));
+    d.update(1., false);
     assert!(
-        !d.update(1. / 144., false),
+        !d.update(1. / 144., false) && d.badges[0].0.is_none(),
         "shortcuts never show agent badges"
     );
     // SignalMode::Still + Quiet must never animate Working badges, and reduced motion holds all badges still.
     d.apps[0].kind = ItemKind::App;
     d.prefs.signal_mode = SignalMode::Still;
+    // It lands past its size and settles on it.
+    let mut most = 0f32;
+    while d.update(1. / 144., false) {
+        most = most.max(d.badges[0].1.x)
+    }
+    assert!((1.05..1.2).contains(&most), "{most}");
     assert!(
         !d.update(1. / 144., false),
         "Still mode must hold quiet working badge still"

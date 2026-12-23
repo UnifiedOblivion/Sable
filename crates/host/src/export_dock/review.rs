@@ -285,7 +285,98 @@ const ROW: f32 = 150.;
 fn stand(stage: &Stage, c: &Canvas, d: &Dock, foot: f32, look: Look, p: Palette) {
     let at = ((stage.w - dock::WIDTH) / 2., foot - dock::FLOOR);
     stage.plate(c, at, &d.outline(), look, p);
+    if let Some((tip, alpha)) = d.tip_outline() {
+        let mut p = p;
+        p.glass_lens = 0.;
+        c.fade(alpha, || stage.plate(c, at, &tip, look, p))
+    }
     stage.window(c, |c| c.local(at.0, at.1, 1., || d.draw(c, p, "9:41 AM")))
+}
+/// Nine apps in a row, each in another state and each with an icon that
+/// leaves other room round its ink: a full plate, padded ones, a circle, a
+/// bare mark and a wide one.
+#[test]
+#[ignore = "Writes review stills"]
+fn state_review() {
+    let stage = Stage::new(860., ROW * 6., Desk::Dark);
+    let picture = |i: usize| {
+        let image = stage.r.snapshot(64., 64., 2., |c| match i % 6 {
+            0 => c.fill(0., 0., 64., 64., 15., 0x3b82f6, 1.),
+            1 => c.fill(7., 7., 50., 50., 12., 0xf59e0b, 1.),
+            2 => c.disc(32., 32., 30., 30., 0x22c55e, 1.),
+            3 => c.disc(32., 32., 23., 23., 0xef4444, 1.),
+            4 => c.text_center("A", 0., 30., 64., 62., 3, 0xf4f4f6),
+            _ => c.fill(4., 14., 56., 38., 6., 0xeab308, 1.),
+        });
+        Some(Arc::new(image.unwrap()))
+    };
+    let states = [
+        ("Not running", 0, false, false),
+        ("Running", 1, false, false),
+        ("Two windows", 2, false, false),
+        ("In use", 1, true, false),
+        ("In use, two windows", 2, true, false),
+        ("Asks for you", 1, false, true),
+        ("Launching", 0, false, false),
+        ("claude", 1, false, false),
+        ("codex", 1, false, false),
+    ];
+    let rows = [
+        (InterfaceStyle::Sable, Material::LiquidGlass, 0),
+        (InterfaceStyle::Dither, Material::PureObsidian, 0),
+        (InterfaceStyle::Dither, Material::LightLiquidGlass, 0),
+        (InterfaceStyle::Focus, Material::Graphite, 0),
+        (InterfaceStyle::Sable, Material::DarkLiquidGlass, 1),
+        (InterfaceStyle::Sable, Material::LightLiquidGlass, 2),
+    ];
+    stage.save("dock-states.png", |c| {
+        for (row, (style, material, indicator)) in rows.into_iter().enumerate() {
+            let prefs = Preferences {
+                material,
+                running_indicator: RunningIndicator::ALL[indicator],
+                ..prefs(style)
+            };
+            let mut d = sample(&stage.r, &prefs);
+            d.set_apps(
+                states
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(name, windows, front, asks))| dock::Tile {
+                        id: name.into(),
+                        name: name.into(),
+                        icon: picture(i),
+                        windows,
+                        front,
+                        asks,
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+            let session = |harness, state| AgentSession {
+                host: AgentHost::DesktopApp,
+                harness,
+                state,
+                ..Default::default()
+            };
+            d.agents = Arc::from([
+                session(AgentHarness::Claude, AgentStatus::Working),
+                session(AgentHarness::Codex, AgentStatus::Waiting),
+            ]);
+            d.update(1., true);
+            let launch = d.suite_count() + 6;
+            let x = d.center(launch);
+            d.start(x, 150.);
+            d.finish(x, 150.);
+            d.cancel();
+            d.update(1., true);
+            for _ in 0..60 {
+                d.update(1. / 60., false);
+            }
+            let look = look(material);
+            let foot = ROW * (row + 1) as f32 - 12.;
+            stand(&stage, c, &d, foot, look, palette(look, &prefs))
+        }
+    })
 }
 fn styles() -> [(&'static str, InterfaceStyle); 3] {
     [
@@ -361,6 +452,66 @@ fn shape_review() {
             d.update(1., true);
             let p = palette(look, &prefs);
             stand(&stage, c, &d, ROW * (row + 1) as f32 - 12., look, p)
+        }
+    })
+}
+/// Things held over the Dock: a pin on its way along the row, a pin coming
+/// off, an open app coming on, a file, and one that is refused. Then a label
+/// half way from one name to the next.
+#[test]
+#[ignore = "Writes review stills"]
+fn drag_review() {
+    let stage = Stage::new(860., ROW * 6.6, Desk::Vivid);
+    let looks = [
+        (InterfaceStyle::Sable, Material::LiquidGlass),
+        (InterfaceStyle::Dither, Material::PureObsidian),
+        (InterfaceStyle::Sable, Material::LightLiquidGlass),
+        (InterfaceStyle::Focus, Material::Graphite),
+        (InterfaceStyle::Dither, Material::DarkLiquidGlass),
+        (InterfaceStyle::Sable, Material::LiquidGlass),
+    ];
+    stage.save("dock-drags.png", |c| {
+        for (row, (style, material)) in looks.into_iter().enumerate() {
+            let prefs = Preferences {
+                material,
+                ..prefs(style)
+            };
+            let mut d = sample(&stage.r, &prefs);
+            let on = dock::FLOOR - 40.;
+            let hold = |d: &mut Dock, i: usize, x: f32, y: f32| {
+                d.start(d.center(i), on);
+                d.pointer(x, y)
+            };
+            match row {
+                0 => {
+                    let x = d.center(4) + 8.;
+                    hold(&mut d, 1, x, on)
+                }
+                1 => {
+                    let x = d.center(2) + 20.;
+                    hold(&mut d, 1, x, 60.)
+                }
+                2 => {
+                    for tile in &mut d.apps[5..] {
+                        tile.open_only = true
+                    }
+                    let x = d.center(2) + 8.;
+                    hold(&mut d, 7, x, on)
+                }
+                3 => d.drop_x = Some(d.center(3) + 9.),
+                4 => d.refused = Some((d.center(3), dock::FILES_ONLY)),
+                _ => {
+                    d.hover = Some(d.center(1));
+                    d.update(1., true);
+                    d.hover = Some(d.center(2))
+                }
+            }
+            for _ in 0..if row == 5 { 5 } else { 90 } {
+                d.update(1. / 60., false);
+            }
+            let look = look(material);
+            let foot = ROW * 1.1 * (row + 1) as f32 - 12.;
+            stand(&stage, c, &d, foot, look, palette(look, &prefs))
         }
     })
 }

@@ -686,7 +686,9 @@ impl App {
     /// agent's badge, they step with the Notch's, at the rate the motion
     /// setting names. A drawn emblem turns smoothly and keeps every frame.
     fn dock_stride(&self, s: &Screen, surface: &Surface) -> f64 {
-        if surface.dirty || s.edges.dock_moved || s.dock_lights.is_none() {
+        // The light of an app that is starting steps with them.
+        let launch = s.dock.as_ref().is_some_and(|(_, d)| d.launch_light_only);
+        if surface.dirty || s.edges.dock_moved || s.dock_lights.is_none() && !launch {
             1.
         } else {
             s.dock_clock.stride_at(self.bar.prefs.light_steps())
@@ -991,7 +993,14 @@ impl App {
         let chrome = (surface.hwnd(), surface.bounds, surface.scale);
         let outline =
             (self.palettes[DOCK].glass && self.screens[s].dock_visible()).then(|| dock.outline());
-        self.set_glass(DOCK, chrome, outline, self.screens[s].edges.bottom.x)
+        let alpha = self.screens[s].edges.bottom.x;
+        let tip = dock.tip_outline().map(|(o, shown)| (o, shown * alpha));
+        self.set_glass(DOCK, chrome, outline, alpha);
+        if let Some(glass) = &mut self.glass {
+            // A label without its glass still reads: it is drawn all the same.
+            let place = (chrome.0, chrome.2);
+            let _ = glass.label(&self.renderer, place, tip, self.backdrops[DOCK]);
+        }
     }
     fn glass_notch(&mut self, s: usize) {
         let Some((surface, island)) = &self.screens[s].notch else {

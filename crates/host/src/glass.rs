@@ -492,6 +492,10 @@ struct Plate {
     /// rings of `WALL`. Absent without a lens, and where Windows refuses it.
     wall: Option<[Pane; WALL.len()]>,
     face: Pane,
+    /// The glass of a label that stands over the sheet in the same window,
+    /// and what it was last cut to. Made with the first label.
+    label: Option<(Pane, Option<(Outline, f32)>)>,
+    root: ContainerVisual,
     _target: DesktopWindowTarget,
     win: Window,
     /// The outline every pane was last cut to, and the lens the wall was.
@@ -651,10 +655,14 @@ impl Glass {
                 .cast::<ICompositorDesktopInterop>()?
                 .CreateDesktopWindowTarget(win.0, false)?;
             let face = Pane::new(&self.compositor, &self.brush)?;
-            target.SetRoot(&face.visual)?;
+            let root = self.compositor.CreateContainerVisual()?;
+            root.Children()?.InsertAtTop(&face.visual)?;
+            target.SetRoot(&root)?;
             Ok(Plate {
                 wall: None,
                 face,
+                label: None,
+                root,
                 _target: target,
                 win,
                 outline: None,
@@ -774,10 +782,12 @@ impl Glass {
             }
             let moved = p.bounds != bounds;
             if moved {
-                p.face.visual.SetSize(Vector2 {
+                let size = Vector2 {
                     X: (bounds.right - bounds.left) as f32,
                     Y: (bounds.bottom - bounds.top) as f32,
-                })?;
+                };
+                p.root.SetSize(size)?;
+                p.face.visual.SetSize(size)?;
                 p.bounds = bounds
             }
             let show = opacity > 0. && IsWindowVisible(chrome).as_bool();
@@ -796,6 +806,54 @@ impl Glass {
             }
         }
         Ok(())
+    }
+    /// Put the same glass behind a label that stands over a surface in the
+    /// surface's own window, or take it away with `None`. The surface has its
+    /// glass already: without it this does nothing.
+    pub fn label(
+        &mut self,
+        renderer: &Renderer,
+        (chrome, scale): (HWND, f32),
+        outline: Option<(Outline, f32)>,
+        backdrop: Backdrop,
+    ) -> Result<()> {
+        let key = chrome.0 as isize;
+        let Some((_, p)) = self.plates.iter_mut().find(|(win, _)| *win == key) else {
+            return Ok(());
+        };
+        let Some((outline, opacity)) = outline else {
+            // Kept for the next one, which is a moment away.
+            if let Some((pane, cut)) = &mut p.label {
+                if cut.take().is_some() {
+                    pane.visual.SetIsVisible(false)?
+                }
+            }
+            return Ok(());
+        };
+        if p.label.is_none() {
+            let pane = Pane::new(&self.compositor, &self.brush)?;
+            pane.visual
+                .SetRelativeSizeAdjustment(Vector2 { X: 1., Y: 1. })?;
+            p.root.Children()?.InsertAtTop(&pane.visual)?;
+            p.label = Some((pane, None))
+        }
+        let (pane, cut) = p.label.as_mut().unwrap();
+        pane.tune(&self.vivid, &self.brush, backdrop, false)?;
+        if cut
+            .as_ref()
+            .is_none_or(|(o, s)| *o != outline || *s != scale)
+        {
+            let geometry = renderer
+                .geometry(&outline, true)
+                .ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+            pane.cut(geometry)?;
+            pane.clip.SetScale(Vector2 { X: scale, Y: scale })?;
+            if cut.is_none() {
+                pane.visual.SetIsVisible(true)?
+            }
+            *cut = Some((outline, scale))
+        }
+        pane.visual.SetOpacity(opacity.clamp(0., 1.))
     }
 }
 #[cfg(test)]
