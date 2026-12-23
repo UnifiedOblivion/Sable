@@ -407,16 +407,16 @@ impl App {
                     }
                 }
             }
-            let dock = !waits
-                && (e.keyed
-                    || !screen.fullscreen
-                        && (held
-                            || e.at_bottom
-                            || match p.dock_visibility {
-                                DockVisibility::Always => true,
-                                DockVisibility::Smart => !e.maximized,
-                                DockVisibility::Edge => false,
-                            }));
+            let dock = e.keyed
+                || !waits
+                    && !screen.fullscreen
+                    && (held
+                        || e.at_bottom
+                        || match p.dock_visibility {
+                            DockVisibility::Always => true,
+                            DockVisibility::Smart => !e.maximized,
+                            DockVisibility::Edge => false,
+                        });
             let notch = active
                 || match p.notch_visibility {
                     NotchVisibility::Always => true,

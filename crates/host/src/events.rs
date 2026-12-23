@@ -2642,6 +2642,7 @@ impl App {
             self.pending_voice_cue.map(|v| v.0),
             self.dictation_tap,
             self.reflow_at,
+            self.apps_by.filter(|&at| next < at),
             self.items.bin_at,
             self.items.detail_at,
             self.items.leave_at,

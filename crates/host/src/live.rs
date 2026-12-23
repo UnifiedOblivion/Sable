@@ -1,6 +1,9 @@
 use super::*;
 use native::*;
 use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+/// Seconds the Docks wait for the first look at the installed apps. It takes
+/// about one on a busy PC, and more while Windows itself is starting.
+const APPS_WAIT: f64 = 4.;
 /// Work on a thread of its own. What it came to is there before the message
 /// that says so: the pass the message wakes always finds it. A thread's own
 /// end comes a moment later, and was missed until something else woke the
@@ -77,20 +80,27 @@ impl App {
             self.rescan = true;
             return;
         }
+        // A sample is drawn as it is, and waits for nothing.
+        if self.bar.writable {
+            self.apps_by.get_or_insert_with(|| now() + APPS_WAIT);
+        }
         self.scan = Some(worker(
             CATALOG_READY,
             COINIT_APARTMENTTHREADED,
             discovery::discover,
         ))
     }
-    /// The first look at the installed apps is still on its way, and the Dock
-    /// has nothing to hold. It comes in once there is something in it.
+    /// The first look at the installed apps is still on its way. The Dock
+    /// comes in once it holds them and not before, with the few programs that
+    /// happen to be open. Windows' own taskbar is hidden meanwhile, so where
+    /// that look takes long the Dock comes without them.
     pub fn awaits_apps(&self) -> bool {
-        self.scan.is_some() && self.bar.inventory.apps.is_empty()
+        self.apps_by.is_some_and(|at| now() < at)
     }
     pub fn finish_scan(&mut self) {
         if self.awaits_apps() {
             // Whatever came of it, the Docks need not wait any longer.
+            self.apps_by = Some(0.);
             for s in &mut self.screens {
                 s.edges.moving = true
             }
@@ -610,8 +620,9 @@ fn what_a_loop_of_windows_own_dropped_is_not_lost() {
     // The next change is heard as well.
     assert!(!native::reflow_owed());
 }
-/// A Dock with nothing in it is a thin stub. It is not seen until the first
-/// look at the installed apps is done, and then slides in with them.
+/// A Dock with nothing in it but a program that happens to be open is a thin
+/// stub. It is not seen until the first look at the installed apps is done,
+/// and then slides in with them.
 #[test]
 fn the_dock_comes_in_with_its_apps() {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
@@ -624,21 +635,24 @@ fn the_dock_comes_in_with_its_apps() {
     let _com = Com;
     let mut app = App::new(false).unwrap();
     app.bar.prefs.dock_visibility = platform_win::preferences::DockVisibility::Always;
-    app.bar.inventory.apps.clear();
+    let one = |id: &str| discovery::Application {
+        id: id.into(),
+        name: id.into(),
+        source: "Start Menu",
+        ..Default::default()
+    };
+    app.bar.inventory.apps = vec![one("open")];
     for s in &mut app.screens {
         s.dock = None
     }
+    let found = vec![one("open"), one("pinned")];
     app.scan = Some(worker(CATALOG_READY, COINIT_MULTITHREADED, || {
         discovery::Inventory {
-            apps: vec![discovery::Application {
-                id: "one".into(),
-                name: "One".into(),
-                source: "Start Menu",
-                ..Default::default()
-            }],
+            apps: found,
             ..Default::default()
         }
     }));
+    app.apps_by = Some(now() + 60.);
     app.layout().unwrap();
     let s = app.dock_at;
     // A sample keeps still at the edges of the screen, and saves nothing.
@@ -651,14 +665,48 @@ fn the_dock_comes_in_with_its_apps() {
     let dock = |app: &App| (app.screens[s].dock_visible(), app.screens[s].edges.moving);
     assert_eq!(dock(&app), (false, false));
     app.finish_scan();
-    assert!(app.scan.is_none() && !app.bar.inventory.apps.is_empty());
+    assert!(app.scan.is_none() && app.bar.inventory.apps.len() == 2);
     tick(&mut app);
     assert_eq!(dock(&app), (true, true));
     let first = app.screens[s].edges.bottom.x;
     assert!(first > 0. && first < 1.);
     // One made later, on a display that was just plugged in, is there at once.
-    app.screens[s].dock = None;
-    app.screens[s].edges = Default::default();
-    app.layout().unwrap();
-    assert_eq!(app.screens[s].edges.bottom.x, 1.)
+    let again = |app: &mut App| {
+        app.screens[s].dock = None;
+        app.screens[s].edges = Default::default();
+        app.layout().unwrap();
+        app.screens[s].edges.bottom.x
+    };
+    assert_eq!(again(&mut app), 1.);
+    // Whoever goes to the Dock with the keyboard sees where they are.
+    app.apps_by = Some(now() + 60.);
+    assert_eq!(again(&mut app), 0.);
+    tick(&mut app);
+    assert_eq!(dock(&app), (false, false));
+    app.screens[s].edges.keyed = true;
+    tick(&mut app);
+    assert_eq!(dock(&app), (true, true));
+    // A look that never ends keeps the Dock away for so long and no longer,
+    // and the loop wakes for it.
+    let t = now();
+    app.apps_by = Some(t + 0.5);
+    assert_eq!(again(&mut app), 0.);
+    assert!(app.patience(t, 60., None) <= 0.5);
+    app.apps_by = Some(t);
+    tick(&mut app);
+    assert_eq!(dock(&app), (true, true))
+}
+/// The proofs draw a sample that nothing brings in or out, and measure it once
+/// it has come to rest.
+#[test]
+fn a_sample_does_not_wait_for_its_apps() {
+    let _com = events::Apartment::enter();
+    let mut app = App::new(false).unwrap();
+    for s in &mut app.screens {
+        s.edges.moving = false
+    }
+    app.scan();
+    assert!(!app.awaits_apps());
+    app.finish_scan();
+    assert!(app.screens.iter().all(|s| !s.edges.moving))
 }

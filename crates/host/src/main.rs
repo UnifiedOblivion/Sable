@@ -296,6 +296,10 @@ struct App {
     control: Option<live::Worker<bool>>,
     scan: Option<live::Worker<discovery::Inventory>>,
     rescan: bool,
+    /// When the Docks come in at the latest, with their apps or without. The
+    /// first look at the installed apps sets it, and its end moves it to the
+    /// past.
+    apps_by: Option<f64>,
     trim_at: Option<f64>,
 
     /// Every display the shell has seen, connected or not.
@@ -523,6 +527,7 @@ impl App {
             control: None,
             scan: None,
             rescan: false,
+            apps_by: None,
             trim_at: None,
 
             screens: vec![],
