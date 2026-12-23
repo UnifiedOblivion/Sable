@@ -13,6 +13,9 @@
   const asked = new Set<string>()
   let look = 0, wearing = '', orders: Order[] = [], due = false
 
+  // The clock's picture is due each minute, but not in a window nobody can see.
+  let seen = $state(!document.hidden)
+  document.addEventListener('visibilitychange', () => seen = !document.hidden)
   if (web) web.addEventListener('message', ({ data }) => {
     const picture = data.widget_picture
     if (picture && asked.has(picture.key)) kept.set(picture.key, picture.url)
@@ -80,7 +83,7 @@
   const [w, h] = $derived(tile ? [190, 88] : card ? [CARD_WIDTH, tall] : extent(size))
   const moment = $derived(clocked && (kind === 'Clock' || kind === 'Calendar') ? s.time : '')
   const key = $derived([lookOf(s.look, scale), kind, card ? 'card' : tile ? 'tile' : size, half ? 'half' : 'whole', worn, moment].join(' '))
-  $effect(() => { const order = { key, kind, size, face: worn, tile, half, card }; untrack(() => ask(order, s.snapshot, s.opaque, scale)) })
+  $effect(() => { if (!seen) return; const order = { key, kind, size, face: worn, tile, half, card }; untrack(() => ask(order, s.snapshot, s.opaque, scale)) })
   const url = $derived(kept.get(key))
   // The picture stays until the next one has come. A new face takes over in the style's own way.
   let shown = $state.raw<{ url: string; face: string; w: number; h: number }>()
