@@ -73,6 +73,39 @@ pub fn check_profile() -> io::Result<()> {
     Ok(())
 }
 
+/// The right to write a data folder, held while the handle is, or nothing
+/// while another Sable has it. Each keeps the whole of the settings in
+/// memory, so of two the last to save undoes what the other was told.
+pub fn claim(dir: &Path) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::FromRawHandle;
+    use windows::{
+        core::HSTRING,
+        Win32::{
+            Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+            System::Threading::CreateMutexW,
+        },
+    };
+    // The name may hold no separators, and must be the same in any version.
+    let id = dir
+        .to_string_lossy()
+        .to_lowercase()
+        .bytes()
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x100000001b3)
+        });
+    unsafe {
+        // One that may not be opened belongs to a Sable run as administrator.
+        let mutex = CreateMutexW(
+            None,
+            false,
+            &HSTRING::from(format!("Local\\Sable-{id:016x}")),
+        );
+        let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+        let handle = std::os::windows::io::OwnedHandle::from_raw_handle(mutex.ok()?.0);
+        (!taken).then_some(handle)
+    }
+}
+
 pub fn data_dir() -> Option<PathBuf> {
     match profile().as_ref().ok()? {
         Profile::Portable(dir) => Some(dir.clone()),
@@ -690,6 +723,18 @@ fn a_state_file_in_trouble_is_never_replaced_by_defaults() {
         .flatten()
         .all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
     fs::remove_dir_all(root).unwrap();
+}
+/// Two copies of Sable never write one folder, and a portable one beside an
+/// installed one is no second copy.
+#[test]
+fn a_data_folder_has_one_writer() {
+    let root = std::env::temp_dir().join(crate::agents::unique().unwrap());
+    let first = claim(&root).unwrap();
+    let same = PathBuf::from(root.to_string_lossy().to_uppercase());
+    assert!(claim(&root).is_none() && claim(&same).is_none());
+    assert!(claim(&root.join("Data")).is_some());
+    drop(first);
+    assert!(claim(&same).is_some());
 }
 #[test]
 fn sable_data_dir_and_legacy_fallback() {

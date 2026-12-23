@@ -323,12 +323,13 @@ fn install(release: &Release, data: &[u8]) -> Outcome<()> {
     result
 }
 /// Wait before registering shortcuts, so the old shell can release them.
-pub fn wait_for_previous() {
+/// Whether this is the first start of an update.
+pub fn wait_for_previous() -> bool {
     let Some(pid) = std::env::var(PARENT)
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
     else {
-        return;
+        return false;
     };
     std::env::remove_var(PARENT);
     unsafe {
@@ -340,6 +341,7 @@ pub fn wait_for_previous() {
             }
         }
     }
+    true
 }
 
 enum Event {
