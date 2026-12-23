@@ -5,7 +5,7 @@ use super::*;
 use platform_win::preferences::InterfaceStyle;
 
 pub(super) type Look = (&'static str, InterfaceStyle, Material);
-pub(super) const LOOKS: [Look; 5] = [
+pub(super) const LOOKS: [Look; 7] = [
     (
         "sable-obsidian",
         InterfaceStyle::Sable,
@@ -19,6 +19,8 @@ pub(super) const LOOKS: [Look; 5] = [
     ),
     ("dither", InterfaceStyle::Dither, Material::PureObsidian),
     ("focus", InterfaceStyle::Focus, Material::PureObsidian),
+    ("sable-dark", InterfaceStyle::Sable, Material::DarkLiquidGlass),
+    ("sable-pitch", InterfaceStyle::Sable, Material::PitchObsidian),
 ];
 pub(super) fn out() -> std::path::PathBuf {
     let dir = std::path::PathBuf::from(
