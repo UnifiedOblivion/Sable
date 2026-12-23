@@ -81,9 +81,7 @@ impl Log {
             return;
         };
         if self.damaged {
-            let aside = path.with_extension("damaged.json");
-            // One is put aside already. Neither is written over.
-            if aside.exists() || std::fs::rename(path, &aside).is_err() {
+            if platform_win::storage::set_aside(path, std::time::Duration::ZERO).is_err() {
                 self.unsaved = true;
                 return;
             }
@@ -805,12 +803,15 @@ pub mod tests {
                 40
             );
         }
-        // With one put aside already, neither is written over.
+        // With one put aside already, the next one gets a name of its own, and
+        // the minutes since are kept.
         std::fs::write(&path, "[]").unwrap();
         let mut log = Log::open(path.clone());
         log.add(1, 1, 1);
         log.save();
-        assert!(log.unsaved && std::fs::read_to_string(&path).unwrap() == "[]");
+        let next = dir.0.join("focus.damaged-2.json");
+        assert!(!log.unsaved && std::fs::read_to_string(next).unwrap() == "[]");
+        assert_eq!(Log::open(path.clone()).day(1).minutes, 1);
         // A damaged session starts afresh and leaves the log alone.
         std::fs::write(dir.0.join("focus-session.json"), "\0\0").unwrap();
         std::fs::remove_file(&path).unwrap();

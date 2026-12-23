@@ -175,6 +175,13 @@ fn append(root: &Path, line: &Line) -> io::Result<()> {
 fn replay(text: &str) -> (Vec<Take>, Vec<&str>) {
     let (mut takes, mut other): (Vec<Take>, Vec<&str>) = (vec![], vec![]);
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        // Before 0.8 the line after one cut short was written onto its end.
+        // That one is whole. Inside a text the quotes would be escaped.
+        let tail = line.rfind(r#"{"op":"#).filter(|at| *at > 0);
+        let line = tail
+            .map(|at| &line[at..])
+            .filter(|tail| serde_json::from_str::<Line>(tail).is_ok())
+            .unwrap_or(line);
         match serde_json::from_str::<Line>(line) {
             Ok(Line::Add { t }) => {
                 takes.retain(|x| x.id != t.id);
@@ -204,6 +211,53 @@ fn read(root: &Path) -> io::Result<String> {
 /// Every take, oldest first.
 pub fn load(root: &Path) -> io::Result<Vec<Take>> {
     Ok(replay(&read(root)?).0)
+}
+/// The recordings no entry speaks for, by the id of their folder.
+fn orphans(root: &Path, takes: &[Take]) -> Vec<u64> {
+    let folders = fs::read_dir(root).into_iter().flatten().flatten();
+    folders
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u64>().ok())
+        .filter(|id| !takes.iter().any(|t| t.id == *id && t.audio > 0))
+        .filter(|id| audio_file(root, *id).is_file())
+        .collect()
+}
+/// Where the index is damaged or gone, give each recording that lost its
+/// entry a new one, as a take that failed: it can be heard, transcribed
+/// again and deleted. True when there was one. A line of a newer Sable may
+/// be the entry of any of them, so with one of those none is touched.
+fn rescue(root: &Path, text: &str, takes: &mut Vec<Take>, other: &[&str]) -> bool {
+    let line = |l: &str| l.trim().is_empty() || artifacts::whole(l.as_bytes());
+    let damaged = text.trim().is_empty() || !text.lines().all(line);
+    if !damaged || !other.is_empty() {
+        return false;
+    }
+    let before = takes.len();
+    for id in orphans(root, takes) {
+        let bytes = fs::metadata(audio_file(root, id)).map_or(0, |m| m.len());
+        // An entry that let go of its recording, and a file with no sound.
+        if bytes <= 44 || takes.iter().any(|t| t.id == id) {
+            continue;
+        }
+        takes.push(Take {
+            id,
+            // It is named after the moment it was written.
+            at: id,
+            // Sixteen thousand samples a second, two bytes each.
+            dur_ms: ((bytes - 44) / 32).min(u32::MAX.into()) as u32,
+            status: Status::Failed,
+            note: String::new(),
+            raw: String::new(),
+            text: String::new(),
+            style: String::new(),
+            engine: String::new(),
+            app: String::new(),
+            words: 0,
+            shelf: None,
+            audio: bytes,
+        })
+    }
+    takes.sort_by_key(|t| t.id);
+    takes.len() > before
 }
 fn rewrite(root: &Path, takes: &[Take], other: &[&str]) -> io::Result<()> {
     let mut out = Vec::new();
@@ -293,6 +347,9 @@ pub fn remove(
     let _held = writing();
     let text = read(root)?;
     let (mut takes, other) = replay(&text);
+    // The damage goes when the index is written again, and with it the only
+    // sign that a recording was somebody's.
+    rescue(root, &text, &mut takes, &other);
     let hit = |t: &Take| only.is_none_or(|id| t.id == id) && before.is_none_or(|at| t.at < at);
     let mut out = Removed::default();
     // Entries whose recording would not go stay, with it, to be tried again.
@@ -338,11 +395,13 @@ pub fn expire(root: &Path, keep: preferences::KeepFor, now: u64) -> io::Result<R
 /// Make the index and the folder agree again after a crash or a full disk:
 /// an entry whose recording is gone stops claiming one, and a recording no
 /// entry owns is deleted, so nothing spoken stays where no delete reaches.
+/// Where the index is damaged or gone, it is given an entry instead: it may
+/// be all that is left of what was said.
 pub fn reconcile(root: &Path) -> io::Result<()> {
     let _held = writing();
     let text = read(root)?;
     let (mut takes, other) = replay(&text);
-    let mut changed = false;
+    let mut changed = rescue(root, &text, &mut takes, &other);
     for t in takes.iter_mut().filter(|t| t.audio > 0) {
         if !audio_file(root, t.id).is_file() {
             t.audio = 0;
@@ -351,15 +410,8 @@ pub fn reconcile(root: &Path) -> io::Result<()> {
     }
     // A line this Sable cannot read may own a folder: then none is touched.
     if other.is_empty() {
-        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
-            let owned = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse::<u64>().ok())
-                .map(|id| takes.iter().any(|t| t.id == id && t.audio > 0));
-            if owned == Some(false) && entry.path().join(AUDIO).is_file() {
-                let _ = fs::remove_dir_all(entry.path());
-            }
+        for id in orphans(root, &takes) {
+            let _ = fs::remove_dir_all(root.join(id.to_string()));
         }
     }
     if changed {
@@ -501,6 +553,9 @@ impl App {
             _ => vec![],
         };
         self.bar.shelf.spawn(move |_| {
+            // First of all, while an index that is gone can be told from one
+            // that never held these recordings.
+            let _ = reconcile(&root);
             for (a, file) in earlier {
                 let text = fs::read_to_string(&file)
                     .ok()
@@ -508,7 +563,6 @@ impl App {
                     .unwrap_or_else(|| a.text.to_string());
                 let _ = add(&root, earlier_take(&a, text), None);
             }
-            let _ = reconcile(&root);
         });
         self.expire_dictations()
     }
@@ -1115,6 +1169,84 @@ mod tests {
             Removed::default()
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// However the index is damaged, every recording is still there after a
+    /// start, has an entry, and can be deleted.
+    #[test]
+    fn a_damaged_index_costs_no_recording() {
+        let sound = wav(2);
+        let cut = |bytes: &mut Vec<u8>| bytes.truncate(bytes.len() - 40);
+        let zeros = |bytes: &mut Vec<u8>, from: usize| bytes[from..].fill(0);
+        type Harm = Box<dyn Fn(&mut Vec<u8>)>;
+        let harms: [(&str, Harm); 7] = [
+            ("last line cut", Box::new(cut)),
+            (
+                "second half zeros",
+                Box::new(move |b| zeros(b, b.len() / 2)),
+            ),
+            ("all zeros", Box::new(move |b| zeros(b, 0))),
+            ("a bad byte", Box::new(|b| b[20] = 0xff)),
+            ("empty", Box::new(|b| b.clear())),
+            (
+                "two lines glued by 0.7.0",
+                Box::new(|b| {
+                    let end = b.iter().position(|c| *c == b'\n').unwrap();
+                    b.drain(end - 30..=end);
+                }),
+            ),
+            ("whole", Box::new(|_| ())),
+        ];
+        for (n, (name, harm)) in harms.iter().enumerate() {
+            let root = folder(&format!("harm-{n}"));
+            let now = artifacts::now_ms();
+            let texts = ["One \"{\\\"op\\\":\" quoted.", "Two.", "Three."];
+            let ids = texts.map(|text| {
+                let one = take(now, Status::Inserted, text);
+                let id = add(&root, one, Some(&sound)).unwrap().id;
+                if text == texts[0] {
+                    add(&root, take(5, Status::Inserted, "Old."), None).unwrap();
+                }
+                id
+            });
+            let index = root.join(INDEX);
+            let mut bytes = fs::read(&index).unwrap();
+            harm(&mut bytes);
+            fs::write(&index, bytes).unwrap();
+            // A delete may write the index again before anything else does.
+            if n % 2 == 1 {
+                remove(&root, What::All, Some(10), None).unwrap();
+            }
+            for start in 0..2 {
+                reconcile(&root).unwrap();
+                let mut takes = load(&root).unwrap();
+                takes.retain(|t| t.at > 5);
+                assert_eq!(
+                    takes.iter().map(|t| t.id).collect::<Vec<_>>(),
+                    ids,
+                    "{name}, start {start}"
+                );
+                for t in &takes {
+                    assert_eq!(recording(&root, t).as_ref(), Some(&sound), "{name}");
+                    // One that lost its words can be transcribed again.
+                    assert!(!t.text.is_empty() || t.status == Status::Failed);
+                    assert!(t.text.is_empty() || texts.contains(&t.text.as_str()));
+                    assert!(!t.text.is_empty() || t.dur_ms == 2000, "{}", t.dur_ms)
+                }
+                let read = takes.iter().filter(|t| !t.text.is_empty()).count();
+                let most = [2, 2, 0, 2, 0, 2, 3][n];
+                assert!(read <= most && (n == 1 || read == most), "{name}: {read}")
+            }
+            // Gone altogether.
+            fs::remove_file(&index).unwrap();
+            reconcile(&root).unwrap();
+            assert_eq!(load(&root).unwrap().len(), 3, "{name}");
+            let gone = remove(&root, What::All, None, None).unwrap();
+            assert_eq!((gone.entries, gone.recordings), (3, 3), "{name}");
+            reconcile(&root).unwrap();
+            assert!(load(&root).unwrap().is_empty());
+            fs::remove_dir_all(root).unwrap()
+        }
     }
 
     #[test]

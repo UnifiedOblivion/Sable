@@ -2448,6 +2448,9 @@ fn run() -> AnyResult<()> {
             if installed::starts_at_sign_in() {
                 let _ = installed::start_at_sign_in(false);
             }
+            let state = storage::read_state().unwrap_or_default();
+            let prefs = Preferences::restore(&state);
+            windows_taskbar::give_back_for(prefs.windows_taskbar_slid);
             return Ok(());
         }
         _ => {}

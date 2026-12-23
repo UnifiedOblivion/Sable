@@ -213,6 +213,20 @@ pub fn give_back() {
         slide_away(false)
     }
 }
+/// Sable is being removed, and the last one was ended on the spot with the
+/// taskbars put away. No later Sable gives them back, so this does. `slid`
+/// is what the settings remember: a Sable that quit has cleared it.
+pub fn give_back_for(slid: bool) {
+    if !slid {
+        return;
+    }
+    for bar in bars() {
+        unsafe {
+            let _ = ShowWindowAsync(bar, SW_SHOWNA);
+        }
+    }
+    slide_away(false)
+}
 /// The user is signing out. Nothing hides a taskbar again after this: giving
 /// it back can take the loop long enough to look for what it missed.
 pub fn session_ends() {
