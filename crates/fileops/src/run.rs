@@ -428,7 +428,7 @@ impl<'a> Run<'a> {
         }
     }
     fn there(&self, at: &Folder, name: &Name) -> Res<Option<Look>> {
-        match self.sys.open(at, name, How::Look) {
+        match self.patiently(|| self.sys.open(at, name, How::Look)) {
             Ok(f) => Ok(Some(f.look)),
             Err(f) if f.why() == Why::Missing => Ok(None),
             Err(f) => Err(f),
