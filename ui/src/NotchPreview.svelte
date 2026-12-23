@@ -14,7 +14,7 @@
   import Optic from './Optic.svelte'
   import HubFavourite from './HubFavourite.svelte'
   import Points from './Points.svelte'
-  import { hoverDelay, matrixNumerals, motionRate, HUB_MOST, temperature, countdownText, type HubItem, type NotebookEntry, type Weather, type Prefs } from './shell'
+  import { hoverDelay, matrixNumerals, motionRate, HUB_MOST, temperature, countdownText, type Behind, type HubItem, type NotebookEntry, type Weather, type Prefs } from './shell'
   import Preview from './Preview.svelte'
   import Sheet from './Sheet.svelte'
   import Icon, { glyphFor } from './Icon.svelte'
@@ -25,7 +25,7 @@
     player?: { title: string; artist: string; playing: boolean }
     time: string; shortDate: string; weather: Weather | null; entries?: NotebookEntry[]
     mood: string; prefs: Prefs; visible: boolean; style: string; visual: string; animate: boolean; peek: boolean
-    look: { style: string; light: boolean; glass: boolean }
+    look: { style: string; light: boolean; glass: boolean; back: Behind }
     hover?: boolean; calm?: boolean; quick?: [string, string][]; fallback?: boolean
     onchange?: (patch: Partial<Prefs>) => void
   } = $props()

@@ -15,8 +15,8 @@
   import Points from './Points.svelte'
   import Sky from './Sky.svelte'
   import { dockTools, halftoneWeather, matrixNumerals, temperature, type Weather } from './shell'
-  import type { Pin, Prefs } from './shell'
-  type Skin = { style: string; light: boolean; glass: boolean; contrast?: boolean }
+  import type { Behind, Pin, Prefs } from './shell'
+  type Skin = { style: string; light: boolean; glass: boolean; contrast?: boolean; back: Behind }
   let { prefs, pins, weather, icons, look, tip, time, scene = 'Rest', calm = false }: {
     prefs: Prefs; pins: Pin[]; weather: Weather | null; icons: Record<string, string>; look: Skin; tip: Skin
     time: string; scene?: string; calm?: boolean
