@@ -34,9 +34,39 @@ Windows counts shared and private resident pages in **Working set** and process-
 
 After closing Settings or the Annotation Editor, Sable releases WebView2 child processes, previews, temporary artwork, and device data. When idle and above 45 MiB working set, Sable asks Windows to release cold pages. Idle CPU is sampled over 20.0 seconds (`cpu_100ns = 0`); Windows accounts process CPU in 15.625 ms ticks, so zero means no measurable CPU time elapsed during the quiet window.
 
-In v0.5.0, idle wakeups avoid unnecessary kernel and repaint work: raw mouse moves (`WM_INPUT`) execute **0 Win32 syscalls** when Dock previews are closed and edge springs are settled, idle timer checks avoid clock syscalls when no timer is scheduled, and unchanged 60-second settings polls, window switches, and agent polls trigger **0 repaints**.
+In v0.5.0, idle wakeups avoid unnecessary kernel and repaint work: a raw mouse move (`WM_INPUT`) asks Windows only where the pointer is when Dock previews are closed and edge springs are settled, idle timer checks avoid clock syscalls when no timer is scheduled, and unchanged 60-second settings polls, window switches, and agent polls trigger **0 repaints**.
+
+## A desktop with agents at work
+
+This is the figure to expect while coding agents run and Sable shows them. It counts all of Sable: the shell's loop, the T3 Code observer, reading the agents' records, drawing and handing pictures to Windows. It does not count the Windows compositor or the agents.
+
+**On a real desktop, v0.7.0** used **88 to 137 ms of processor time a second**, about 0.09 to 0.14 of one logical processor, with 54 MB in use and 89 MB private. That was the release build on two 2560×1440 displays at 144 Hz, with Dark Liquid Glass, Dither, Balanced motion and T3 Code agents at work. The main thread took about 55 ms, nine tenths of it in the kernel, and the T3 observer about 37 ms. The next version has not been measured on a real desktop yet.
+
+**In one test of the whole shell**, the same work costs 86% less after v0.7.0. The test runs the shell's own loop with real windows, glass and presents on two simulated 144 Hz displays, and the observer on an invented T3 Code profile of 2,700 threads that changes twice a second. Both columns are debug builds run in turn on the same PC, the mean of two runs of 24 seconds:
+
+| Processor time a second | v0.7.0 | After | Change |
+| --- | ---: | ---: | ---: |
+| Five agents at work, two displays | 119.1 ms | **16.5 ms** | **-86%** |
+| … of which the main thread | 72.2 ms | 10.2 ms | -86% |
+| … the T3 observer | 29.6 ms | 5.8 ms | -80% |
+| … the drawing threads | 17.2 ms | 0.4 ms | -97% |
+| The loop wakes | 141 times | 15 times | -89% |
+| The same, with energy saver on | not measured | **5.7 ms** | |
+| The same, with the PC locked | not measured | **6.0 ms** | |
+| No agents, nothing moving | 0.05 ms | 0.07 ms | none |
+
+Other work on the PC moves these figures by up to a factor of two, so compare only runs made in turn. What changed:
+
+1. **Agent records are read when they change.** Every report from an agent made the main thread open all of its record files. With 109 files that took 44 to 57 ms each time, and now takes about 1 ms.
+2. **The T3 observer finds its rows through T3 Code's own indexes** instead of reading whole tables. It still opens the database read-only for each look, holds no transaction, and lets go of the file straight after.
+3. **An agent's next step draws only what shows it.** A resting Notch or a Dock is drawn again when its marks change.
+4. **All lights step together**, 15 times a second with Balanced motion and about 30 with Full. The Dock now keeps to that as the Notches do.
+5. **Lights hold still when nobody can see them:** the display is off, the PC is locked or another account has the screen. They also hold still with energy saver on or in a remote session. News is still drawn.
+6. **A fast mouse wakes the shell at most 165 times a second** instead of up to 1,000. A wake with nothing to do costs about 0.01 ms. Moves over Sable's own windows still arrive at once.
 
 ## Drawing agent indicators on two 144 Hz displays
+
+**These figures cover one part alone: drawing the lights.** They leave out handing each picture to Windows, the T3 observer and the agents' records, which together were most of the cost on a real desktop. For the whole, see the section above.
 
 Idle measurements above exclude active agent monitoring, local speech models, file indexing, recording, glass compositing, and open Settings. When live agents work on the desktop, status marks animate across the Dock, Top Notch, and Side Notch.
 
@@ -60,7 +90,7 @@ The cases named `v042_*` model the older full-redraw approach with the Side Notc
 
 Warmed allocation tests (`crates/dock/tests/allocations.rs`, `crates/island/tests/allocations.rs`) assert **0 Rust heap allocations** per warmed frame on both full and overlay-patched paths.
 
-When live T3 Code monitoring is enabled, its background observer checks the local v2 database WAL header and file metadata every 1.2 s while sessions are active (or every 3 s with none), opening SQLite only when files change or at the fallback interval, and asking the desktop to repaint only when observed session data changes.
+When live T3 Code monitoring is enabled, its background observer checks the local v2 database WAL header and file metadata every 1.2 s while sessions are active (or every 3 s with none). It opens SQLite only when files change or at the fallback interval, and tells the desktop only when observed session data changes. While agents work, T3 Code writes to that database at almost every check, so expect nearly every check to read it. One read takes 7 to 8 ms, in the test above and on a real database.
 
 ## Search, rendering and voice latency
 
@@ -140,6 +170,17 @@ cargo test --release --locked -p sable --bin sable -- --ignored --nocapture benc
 cargo test --release --locked -p render --test perf_bench -- --ignored --nocapture
 cargo test --release --locked -p dock --test perf_bench -- --ignored --nocapture
 cargo test --release --locked -p voice --test perf_bench -- --ignored --nocapture
+
+# 5. A desktop with agents at work, and one that plays music. For figures to
+#    compare, run the older and the newer version in turn. The table above
+#    comes from debug builds: leave out --release to repeat it.
+cargo test --locked -p sable --bin sable -- --ignored --nocapture bench_working_desktop
+cargo test --locked -p sable --bin sable -- --ignored --nocapture bench_playing_music
+
+# 6. What each part of Sable holds in memory. Copy the test program that
+#    cargo names into an empty folder beside a file called sable.portable.
+cargo test --locked -p sable --bin sable --no-run
+.\sable-test.exe --ignored --nocapture bench_memory
 ```
 
-[File search benchmark](../crates/platform-win/examples/search_latency.rs) · [Desktop checks](../crates/host/src/proof/phase1.rs) · [Ambient CPU benchmark](../crates/host/src/side.rs) · [Idle measurement](../crates/host/src/proof.rs) · [Settings teardown](../crates/host/src/proof/phase1/motion.rs)
+[File search benchmark](../crates/platform-win/examples/search_latency.rs) · [Desktop checks](../crates/host/src/proof/phase1.rs) · [Ambient CPU benchmark](../crates/host/src/side.rs) · [Working desktop and memory](../crates/host/src/working_desktop.rs) · [Idle measurement](../crates/host/src/proof.rs) · [Settings teardown](../crates/host/src/proof/phase1/motion.rs)

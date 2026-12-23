@@ -272,12 +272,12 @@ fn style() -> Preferences {
     }
 }
 /// The shell on those displays, and the timer its loop waits on.
-fn desk() -> (App, Process) {
+fn desk(style: Preferences) -> (App, Process) {
     // Refused where an earlier test in this process has asked already.
     let _ = dpi_aware();
     let mut app = App::create(false).unwrap();
     app.displays = Some(displays());
-    app.bar.prefs = style();
+    app.bar.prefs = style;
     app.first_layout(None).unwrap();
     let tiles = tiles(&app.renderer);
     for screen in &mut app.screens {
@@ -355,7 +355,7 @@ fn bench_working_desktop() {
             .unwrap()
     }
 
-    let (mut app, timer) = desk();
+    let (mut app, timer) = desk(style());
     let hz = rate();
     let measure = |app: &mut App, label: &str, seconds: f64| {
         run(app, Some(&records), 2., timer.0);
@@ -466,7 +466,7 @@ fn bench_working_desktop() {
 #[ignore = "runs the shell's loop for a quarter of a minute"]
 fn bench_playing_music() {
     let _ole = Ole::start();
-    let (mut app, timer) = desk();
+    let (mut app, timer) = desk(style());
     let hz = rate();
     let player = island::Player {
         title: "Sample".into(),
@@ -645,12 +645,17 @@ fn pictures(app: &App) -> [Vec<u8>; 3] {
     ]
 }
 
-/// Both checks share one desk: a process has one thread that draws glass,
-/// and the compositor does not start again on a second.
+/// On opaque surfaces. The shell draws glass on one thread for as long as it
+/// runs, each test has a thread of its own, and the compositor does not
+/// start again on a second.
 #[test]
 fn a_desktop_draws_what_changed_and_what_can_be_seen() {
     let _ole = Ole::start();
-    let (mut app, timer) = desk();
+    let (mut app, timer) = desk(Preferences {
+        material: Material::Graphite,
+        ..style()
+    });
+    assert!(app.glass.is_none());
     lights_nobody_can_see_hold_still(&mut app, timer.0);
     what_is_not_drawn_again_would_have_been_the_same_picture(&mut app)
 }
