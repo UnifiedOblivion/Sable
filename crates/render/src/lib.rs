@@ -195,7 +195,7 @@ impl Palette {
         } else {
             prefs.glass_dispersion
         };
-        palette.pattern = prefs.dither_pattern;
+        palette.pattern = prefs.print_pattern;
         palette
             .accented(live, behind)
             .contrasted(prefs.increase_contrast)

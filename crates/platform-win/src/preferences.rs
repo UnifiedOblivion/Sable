@@ -1,5 +1,6 @@
 pub use crate::accent::{Accent, Ramp};
 pub use crate::hotkeys::HotkeyPrefs;
+pub use crate::widgets::{DeskWidget, WidgetKind, WidgetSize, DESK_WIDGETS, HUB_WIDGETS};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -391,8 +392,30 @@ impl VoiceVisual {
     }
 }
 // The mark the Dither style is printed with: round dots, an ordered Bayer
-// grid of squares, scan lines, or a diagonal weave.
-choices!(DitherPattern: Dots, Bayer, Lines, Weave);
+// grid of squares, scan lines, a diagonal weave, typed characters, or cells
+// that are hollow until the light fills them.
+choices!(DitherPattern: Dots, Bayer, Lines, Weave, Glyphs, Cells);
+impl DitherPattern {
+    /// The nearest one that 0.7.0 and earlier can print.
+    pub fn older(self) -> Self {
+        match self {
+            Self::Glyphs => Self::Dots,
+            Self::Cells => Self::Bayer,
+            known => known,
+        }
+    }
+}
+// Who keeps the voice views company: the marten, a sphere of points, or the
+// state's own sign.
+choices!(Companion: Marten, Sphere, Sign);
+// How one view gives way to the next: as the interface style has it, as one
+// body changing shape, as points that scatter and form again, or as a fade.
+choices!(ViewChange: Theme, Morph, Points, Fade);
+// When a symbol moves: under the pointer and as its state changes, or only as
+// its state changes. `icon_micro_animations` turns both off.
+choices!(IconMotion: Lively, Subtle);
+// The curve where a Notch meets the edge of the display.
+choices!(NotchShoulder: Natural, Tight, Broad);
 // The picture on the weather card: whichever suits the interface style, the
 // halftone scene, or the optical mark.
 choices!(WeatherArt: Theme, Halftone, Optical);
@@ -1405,7 +1428,15 @@ pub struct Preferences {
     pub glass_dispersion: f32,
     /// Let the highlight on a glass sheet lean toward the pointer.
     pub glass_follow_light: bool,
+    /// The print as older builds read it: `print_pattern`, or the nearest one
+    /// they know.
     pub dither_pattern: DitherPattern,
+    pub print_pattern: DitherPattern,
+    pub view_change: ViewChange,
+    /// Size of the text in the Settings window, as a percentage.
+    pub settings_text: u8,
+    /// Tell a screen reader what changed on the desktop surfaces.
+    pub announce: bool,
     pub numerals: Numerals,
     /// Looks saved by name in Settings, at most `THEMES_MOST`.
     #[serde(deserialize_with = "known")]
@@ -1555,6 +1586,7 @@ pub struct Preferences {
     pub hub_player_beside: bool,
     #[serde(default = "enabled")]
     pub icon_micro_animations: bool,
+    pub icon_motion: IconMotion,
     #[serde(default)]
     pub animation_speed: AnimationSpeed,
     #[serde(default)]
@@ -1600,6 +1632,7 @@ pub struct Preferences {
     pub voice_visual: VoiceVisual,
     pub visualizer: VoiceVisual,
     pub edge_light: EdgeLight,
+    pub companion: Companion,
     pub animate_avatar: bool,
     pub show_suggested: bool,
     pub show_recent: bool,
@@ -1615,6 +1648,25 @@ pub struct Preferences {
     pub running_indicator: RunningIndicator,
     pub dock_hover_light: DockHoverLight,
     pub dither_accent: DitherAccent,
+    /// The Dock's instruments from left to right. The weather and the clock
+    /// keep their own switches. The others show while they are listed.
+    #[serde(deserialize_with = "known")]
+    pub dock_widgets: Vec<WidgetKind>,
+    /// Widgets in the Notch's Hub, beside the favourites.
+    #[serde(deserialize_with = "known")]
+    pub hub_widgets: Vec<WidgetKind>,
+    /// Widgets on the desktop, under every window.
+    #[serde(deserialize_with = "known")]
+    pub desk_widgets: Vec<DeskWidget>,
+    /// They stay where they are when dragged.
+    pub desk_widgets_locked: bool,
+    /// Put away for now, with every place kept.
+    pub desk_widgets_hidden: bool,
+    /// The face each kind wears, by its place in `WidgetKind::faces`. A kind
+    /// that is not listed wears its first.
+    pub widget_faces: std::collections::BTreeMap<WidgetKind, u8>,
+    /// Hours of focus to aim for in a week. Zero sets no aim.
+    pub focus_goal_hours: u8,
     pub show_clock: bool,
     pub dock_details: bool,
     pub dock_widget_style: DockWidgetStyle,
@@ -1660,6 +1712,7 @@ pub struct Preferences {
     pub preview_private: bool,
     pub preview_size: PreviewSize,
     pub notch_style: NotchStyle,
+    pub notch_shoulder: NotchShoulder,
     pub hover_tint: HoverTint,
     pub preview_pane: bool,
     /// The displays that carry a Dock.
@@ -1765,6 +1818,9 @@ pub struct SavedTheme {
     pub glass_dispersion: f32,
     pub dither_strength: f32,
     pub dither_pattern: DitherPattern,
+    /// The print it was saved with, where `dither_pattern` can only hold the
+    /// nearest one an older build knows.
+    pub print_pattern: Option<DitherPattern>,
     pub signal_color: SignalColor,
     pub corner_style: CornerStyle,
 }
@@ -1786,6 +1842,7 @@ impl Default for SavedTheme {
             glass_dispersion: DEFAULT_GLASS_DISPERSION,
             dither_strength: 0.65,
             dither_pattern: DitherPattern::Dots,
+            print_pattern: None,
             signal_color: SignalColor::Spectrum,
             corner_style: CornerStyle::Rounded,
         }
@@ -1812,6 +1869,10 @@ impl SavedTheme {
             unit(&mut t.glass_lens, d.glass_lens);
             unit(&mut t.glass_dispersion, d.glass_dispersion);
             unit(&mut t.dither_strength, d.dither_strength);
+            // A build that does not know the newer name leaves it out.
+            let print = t.print_pattern.unwrap_or(t.dither_pattern);
+            t.print_pattern = Some(print);
+            t.dither_pattern = print.older();
         }
         themes.retain(|t| !t.name.is_empty() && names.insert(t.name.to_lowercase()));
         themes.truncate(THEMES_MOST);
@@ -1836,6 +1897,10 @@ impl Default for Preferences {
             glass_dispersion: DEFAULT_GLASS_DISPERSION,
             glass_follow_light: true,
             dither_pattern: DitherPattern::Dots,
+            print_pattern: DitherPattern::Dots,
+            view_change: ViewChange::default(),
+            settings_text: 100,
+            announce: true,
             numerals: Numerals::Theme,
             saved_themes: vec![],
             signal_mode: SignalMode::Matrix,
@@ -1946,6 +2011,7 @@ impl Default for Preferences {
             hub_player_beside: true,
             hub_prefer_shortcuts: false,
             icon_micro_animations: true,
+            icon_motion: IconMotion::default(),
             animation_speed: AnimationSpeed::default(),
             launcher_density: LauncherDensity::default(),
             search_category: SearchCategory::All,
@@ -1981,6 +2047,7 @@ impl Default for Preferences {
             voice_visual: VoiceVisual::default(),
             visualizer: VoiceVisual::default(),
             edge_light: EdgeLight::default(),
+            companion: Companion::default(),
             animate_avatar: true,
             show_suggested: true,
             show_recent: true,
@@ -2006,6 +2073,13 @@ impl Default for Preferences {
             running_indicator: RunningIndicator::default(),
             dock_hover_light: DockHoverLight::default(),
             dither_accent: DitherAccent::default(),
+            dock_widgets: vec![WidgetKind::Weather, WidgetKind::Clock],
+            hub_widgets: vec![],
+            desk_widgets: vec![],
+            desk_widgets_locked: false,
+            desk_widgets_hidden: false,
+            widget_faces: Default::default(),
+            focus_goal_hours: 0,
             show_clock: true,
             dock_details: true,
             dock_widget_style: DockWidgetStyle::Integrated,
@@ -2036,6 +2110,7 @@ impl Default for Preferences {
             preview_private: false,
             preview_size: PreviewSize::default(),
             notch_style: NotchStyle::default(),
+            notch_shoulder: NotchShoulder::default(),
             hover_tint: HoverTint::default(),
             preview_pane: true,
             dock_screens: Screens::All,
@@ -2092,6 +2167,7 @@ struct Held {
     depth: bool,
     favourites: bool,
     visualizer: bool,
+    print: bool,
 }
 fn migrate(state: &mut serde_json::Value) {
     use serde_json::{json, Value};
@@ -2177,6 +2253,18 @@ impl Preferences {
         } else {
             30.
         }
+    }
+    /// The face a kind of widget wears, by its place in `WidgetKind::faces`.
+    pub fn face(&self, kind: WidgetKind) -> usize {
+        self.widget_faces.get(&kind).map_or(0, |&f| f.into())
+    }
+    /// The Dock's instruments that show, from left to right.
+    pub fn dock_instruments(&self) -> impl Iterator<Item = WidgetKind> + '_ {
+        self.dock_widgets.iter().copied().filter(|k| match k {
+            WidgetKind::Weather => self.show_weather,
+            WidgetKind::Clock => self.show_clock,
+            _ => true,
+        })
     }
     pub fn effective_transparency_reduction(&self, system: bool) -> bool {
         self.reduce_transparency || (self.follow_windows_transparency && system)
@@ -2281,6 +2369,7 @@ impl Preferences {
             depth: has("max_depth"),
             favourites: has("hub_items"),
             visualizer: has("visualizer"),
+            print: has("print_pattern"),
         })
     }
 
@@ -2307,6 +2396,7 @@ impl Preferences {
             depth: true,
             favourites: true,
             visualizer: true,
+            print: true,
         })
     }
 
@@ -2318,6 +2408,16 @@ impl Preferences {
             p.visualizer = p.voice_visual
         }
         p.voice_visual = p.visualizer.older();
+        if !held.print || p.dither_pattern != p.print_pattern.older() {
+            p.print_pattern = p.dither_pattern
+        }
+        p.dither_pattern = p.print_pattern.older();
+        crate::widgets::tidy_dock(&mut p.dock_widgets);
+        crate::widgets::tidy_hub(&mut p.hub_widgets);
+        crate::widgets::tidy_faces(&mut p.widget_faces);
+        DeskWidget::tidy(&mut p.desk_widgets);
+        p.focus_goal_hours = p.focus_goal_hours.min(80);
+        p.settings_text = p.settings_text.clamp(90, 140);
         // A file from before the two weather switches holds one choice.
         // An older build that kept the switches changes only that choice,
         // and then the two disagree: its change is the newer one.
@@ -3411,6 +3511,38 @@ mod tests {
         // That build kept the newer name and changed the one it knows.
         let back = Preferences::restore(br#"{"visualizer":"Ripple","voice_visual":"Aurora"}"#);
         assert_eq!(back.visualizer, Aurora);
+    }
+    #[test]
+    fn a_new_print_leaves_a_name_older_builds_can_read() {
+        use DitherPattern::*;
+        for &v in DitherPattern::ALL {
+            let mut p = Preferences {
+                print_pattern: v,
+                dither_pattern: v.older(),
+                ..Default::default()
+            };
+            p.saved_themes.push(SavedTheme {
+                name: "Mine".into(),
+                print_pattern: Some(v),
+                ..Default::default()
+            });
+            let p = p.normalize();
+            assert_eq!(p.print_pattern, v);
+            assert_eq!(p.saved_themes[0].print_pattern, Some(v));
+            for old in [p.dither_pattern, p.saved_themes[0].dither_pattern] {
+                assert!([Dots, Bayer, Lines, Weave].contains(&old))
+            }
+            assert_eq!(Preferences::restore(&p.merge(b"{}")), p);
+        }
+        // A file and a look from 0.7.0 have only the older name.
+        let old = Preferences::restore(
+            br#"{"dither_pattern":"Weave","saved_themes":[{"name":"A","dither_pattern":"Lines"}]}"#,
+        );
+        assert_eq!(old.print_pattern, Weave);
+        assert_eq!(old.saved_themes[0].print_pattern, Some(Lines));
+        // That build kept the newer name and changed the one it knows.
+        let back = Preferences::restore(br#"{"print_pattern":"Glyphs","dither_pattern":"Lines"}"#);
+        assert_eq!(back.print_pattern, Lines);
     }
     #[test]
     fn numbers_are_clamped_and_controls_stay_whole() {

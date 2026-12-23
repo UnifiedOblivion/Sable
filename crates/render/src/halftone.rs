@@ -72,8 +72,8 @@ pub(crate) enum Nib {
 impl From<DitherPattern> for Nib {
     fn from(pattern: DitherPattern) -> Self {
         match pattern {
-            DitherPattern::Dots => Self::Dots,
-            DitherPattern::Bayer => Self::Bayer,
+            DitherPattern::Dots | DitherPattern::Glyphs => Self::Dots,
+            DitherPattern::Bayer | DitherPattern::Cells => Self::Bayer,
             DitherPattern::Lines => Self::Lines,
             DitherPattern::Weave => Self::Weave,
         }
@@ -83,7 +83,7 @@ impl Nib {
     /// The nib for figures under a print. Strokes do not make a digit.
     pub(crate) fn figure(pattern: DitherPattern) -> Self {
         match pattern {
-            DitherPattern::Bayer => Self::Square,
+            DitherPattern::Bayer | DitherPattern::Cells => Self::Square,
             _ => Self::Dots,
         }
     }

@@ -126,12 +126,32 @@ export const SEARCH_GROUPS = [
   ['All','search'], ['Apps','tray'], ['Files','folder'], ['Actions','command'],
   ['Settings','controls'], ['Shelf','copy']
 ] as const
-export type DitherPattern = 'Dots'|'Bayer'|'Lines'|'Weave'
+export type DitherPattern = 'Dots'|'Bayer'|'Lines'|'Weave'|'Glyphs'|'Cells'
+/** The widget kinds and the faces each can wear, in the shell's order: `WidgetKind::faces`. */
+export const WIDGET_FACES = {
+  Clock: ['Digits', 'Dial', 'Flip', 'Points'], Weather: ['Scene', 'Hours', 'Gauge'], Calendar: ['Month', 'Week', 'Agenda'],
+  Timer: ['Ring', 'Ticks', 'Points'], Media: ['Cover', 'Wave', 'Record'], System: ['Rings', 'Bars', 'Trace'],
+  Battery: ['Cell', 'Ring', 'Ticks'], Storage: ['Bars', 'Rings', 'Map'], Agents: ['List', 'Grid'], Notes: ['List', 'Card']
+} as const
+export type WidgetKind = keyof typeof WIDGET_FACES
+export const WIDGET_NAMES: Record<WidgetKind, string> = {
+  Clock: 'Clock', Weather: 'Weather', Calendar: 'Calendar', Timer: 'Focus timer', Media: 'Now playing',
+  System: 'System', Battery: 'Battery', Storage: 'Storage', Agents: 'Agents', Notes: 'Notes'
+}
+/** The kinds the Dock and the Hub have room for: `WidgetKind::on_dock` and `on_hub`. */
+export const DOCK_WIDGETS: WidgetKind[] = ['Clock', 'Weather', 'Timer', 'Media', 'System', 'Battery']
+export const HUB_WIDGETS: WidgetKind[] = ['Clock', 'Weather', 'Calendar', 'Timer', 'System', 'Battery', 'Storage', 'Notes']
+export const HUB_WIDGETS_MOST = 3
+export const DESK_WIDGETS_MOST = 16
+/** A widget on the desktop. `x` and `y` are shares of the room it can move in. A null face is the one its kind wears. */
+export type DeskWidget = { id:number; kind:WidgetKind; size:'Small'|'Medium'|'Large'; face:number|null; screen:MonitorKey; x:number; y:number }
 /** A whole look under a name: `SavedTheme` in the shell. */
 export type SavedTheme = {
   name:string; interface_style:'Sable'|'Focus'|'Dither'; material:string; accent:Accent; accent_tint:number
   glass_intensity:number; frost:number; vibrancy:number; border_sheen:number; shadow_depth:number
   glass_lens:number; glass_dispersion:number; dither_strength:number; dither_pattern:DitherPattern
+  /** The print it was saved with. `dither_pattern` holds the nearest one an older build knows. */
+  print_pattern?:DitherPattern|null
   signal_color:'Spectrum'|'Accent'|'Pearl'; corner_style:CornerStyle
 }
 export const THEMES_MOST = 24
@@ -143,6 +163,17 @@ export type Prefs = {
   /** How far a glass rim splits its light into colour, and whether the highlight follows the pointer. */
   glass_dispersion:number; glass_follow_light:boolean
   dither_pattern:DitherPattern
+  /** The print to read and to set. The shell keeps `dither_pattern` in step for older builds. */
+  print_pattern:DitherPattern
+  /** How one view gives way to the next on the desktop surfaces. */
+  view_change:'Theme'|'Morph'|'Points'|'Fade'
+  /** Settings text size as a percentage, 90 to 140, and whether changes are announced to a screen reader. */
+  settings_text:number; announce:boolean
+  /** Dock instruments in order, Hub widgets, and the widgets standing on the desktop. */
+  dock_widgets:WidgetKind[]; hub_widgets:WidgetKind[]; desk_widgets:DeskWidget[]
+  desk_widgets_locked:boolean; desk_widgets_hidden:boolean
+  widget_faces:Partial<Record<WidgetKind,number>>; focus_goal_hours:number
+  icon_motion:'Lively'|'Subtle'; companion:'Marten'|'Sphere'|'Sign'; notch_shoulder:'Natural'|'Tight'|'Broad'
   /** Large figures as lit points: as the interface style has them, never, or always. */
   numerals:'Theme'|'Standard'|'Matrix'
   saved_themes:SavedTheme[]

@@ -332,7 +332,7 @@ fn shape_review() {
                 material,
                 dock_shape: shape,
                 dock_widget_style: widgets,
-                dither_pattern: pattern,
+                print_pattern: pattern,
                 dock_icon_size: DockIconSize::ALL[row % 3],
                 ..prefs(InterfaceStyle::Dither)
             };

@@ -713,7 +713,7 @@ impl App {
         capture::set_reduced(self.reduce);
         let prefs = &self.bar.prefs;
         self.renderer.set_icon_accent(prefs.accent);
-        self.renderer.set_pattern(prefs.dither_pattern);
+        self.renderer.set_pattern(prefs.print_pattern);
         let live = prefs.accent.ramp().live;
         let backed = !self.glass_failed;
         // Light cast on a dark surface is the accent itself. On a pale one

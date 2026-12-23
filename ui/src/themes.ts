@@ -65,7 +65,9 @@ const FIELDS = ['interface_style', 'material', 'accent_tint', 'glass_intensity',
 /** The look on screen now, under a name. */
 export const capture = (p: Prefs, name: string): SavedTheme =>
   ({ name, accent: { ...p.accent }, ...Object.fromEntries(FIELDS.map(key => [key, p[key]])) }) as SavedTheme
-export function wear({ name: _, ...look }: SavedTheme): Partial<Prefs> { return { ...look, accent: { ...look.accent }, surface_overrides: false } }
+export function wear({ name: _, print_pattern, dither_pattern, ...look }: SavedTheme): Partial<Prefs> {
+  return { ...look, print_pattern: print_pattern ?? dither_pattern, accent: { ...look.accent }, surface_overrides: false }
+}
 export const worn = (t: SavedTheme, p: Prefs, live: number) => !p.surface_overrides && ramp(t.accent).live === live && FIELDS.every(key => near(t[key], p[key]))
 
 /** A name no other saved look has: `Studio`, `Studio 2`, `Studio 3`. The number comes out of the 32

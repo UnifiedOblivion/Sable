@@ -307,6 +307,11 @@ fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     if patch.get("visualizer").is_some() {
         p.voice_visual = p.visualizer.older()
     }
+    if patch.get("print_pattern").is_some() {
+        p.dither_pattern = p.print_pattern.older()
+    } else if patch.get("dither_pattern").is_some() {
+        p.print_pattern = p.dither_pattern
+    }
     // The two weather switches and the one older choice say the same
     // thing. Whichever the caller sent decides the other.
     if patch.get("notch_sky").is_some() || patch.get("notch_temp").is_some() {
@@ -3644,6 +3649,8 @@ mod tests {
             json!({"glass_intensity": 2.5, "frost": -1.0, "dither_strength": 3.0}),
             json!({"settings_size": [100, 100], "side_notch_rows": 99}),
             json!({"voice_cleanup_style": "Code", "fades": false}),
+            json!({"print_pattern": "Glyphs"}),
+            json!({"dock_widgets": ["Timer", "Clock"], "widget_faces": {"Clock": 2}, "settings_text": 200}),
         ] {
             let direct = patched(&base, patch.clone()).unwrap_or_else(|| panic!("{patch}"));
             let roundtripped = Preferences::restore(&serde_json::to_vec(&direct).unwrap());

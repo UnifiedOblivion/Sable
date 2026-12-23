@@ -42,9 +42,13 @@ pub(crate) struct Print {
 /// middle, in pixels.
 fn cover(pattern: DitherPattern, odd: bool, (u, v): (f32, f32), cell: f32, tone: f32) -> f32 {
     match pattern {
-        DitherPattern::Dots => cell * (0.15 + 0.29 * tone.sqrt()) + 0.5 - u.hypot(v),
+        DitherPattern::Dots | DitherPattern::Glyphs => {
+            cell * (0.15 + 0.29 * tone.sqrt()) + 0.5 - u.hypot(v)
+        }
         // One size of square. The threshold alone carries the tone.
-        DitherPattern::Bayer => (cell * 0.5).round() * 0.5 + 0.5 - u.abs().max(v.abs()),
+        DitherPattern::Bayer | DitherPattern::Cells => {
+            (cell * 0.5).round() * 0.5 + 0.5 - u.abs().max(v.abs())
+        }
         DitherPattern::Lines => cell * (0.07 + 0.25 * tone) + 0.5 - v.abs(),
         DitherPattern::Weave => {
             let across = if odd { u + v } else { u - v } * std::f32::consts::FRAC_1_SQRT_2;
@@ -82,7 +86,7 @@ impl Print {
         let step = (tone * LEVELS as f32) as i32;
         let gate = BAYER[(row & 3) << 2 | (col & 3)] as i32;
         let shows = match pattern {
-            DitherPattern::Bayer => step * 5 / 4 > gate,
+            DitherPattern::Bayer | DitherPattern::Cells => step * 5 / 4 > gate,
             // A continuous mark only drops out where it is all but gone.
             _ => step * 3 > gate,
         };
