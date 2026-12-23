@@ -1,10 +1,10 @@
 use render::*;
 use std::{cell::RefCell, f32::consts::PI, sync::Arc};
+mod instruments;
+pub use instruments::{instrument_id, instrument_of, Reading};
+use instruments::KINDS;
 const MAX_TOOLS: usize = 4;
 
-pub const UTILITY: &str = "dock:utility";
-/// Integrated: the weather's share of the row, beside the clock's 88 or 65.
-const WEATHER_WIDTH: f32 = 83.;
 /// Separate: how far an instrument well sits from the panel's edges and from
 /// the icons, and the space between two wells.
 const WELL_INSET: f32 = 8.;
@@ -18,11 +18,6 @@ const PLATE_GAP: f32 = 4.;
 const DIAL_PAD: f32 = 11.;
 const DIAL_GAP: f32 = 8.;
 const DIAL_READING: (f32, f32) = (40., 58.);
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Utility {
-    Weather,
-    Clock,
-}
 pub const WIDTH: f32 = 1180.;
 pub const HEIGHT: f32 = FLOOR + 24.;
 pub const NAMES: [&str; 4] = ["Dictate", "Capture", "Search", "Settings"];
@@ -355,17 +350,25 @@ pub struct Dock {
     shown: Row<Spring, MAX_PINS>,
     /// Distance still to travel after an icon size or spacing change.
     resize: (Spring, Spring),
-    wing_delta: Spring,
+    /// The same for each instrument, by its kind.
+    ease: [Spring; KINDS],
+    /// Instruments on their way off the wing, and where each stood.
+    leaving: Vec<(WidgetKind, usize)>,
+    readings: [Reading; KINDS],
+    /// The time before this one, and how far its digits have turned over.
+    turned: Option<(String, f32)>,
+    /// The instruments' own time. It runs under the pointer alone.
+    wing_time: f32,
     sky_motion: Spring,
     pub weather: Option<(WeatherSky, String)>,
     pub short_date: String,
-    utility_down: Option<Utility>,
-    /// How lit each instrument is under the pointer: the weather, then the
-    /// clock. Each fades on its own, so the light passes from one to the
-    /// other without either moving.
-    utility_hot: [Spring; 2],
+    utility_down: Option<WidgetKind>,
+    /// How lit each instrument is under the pointer, by its kind. Each fades
+    /// on its own, so the light passes from one to the other without either
+    /// moving.
+    utility_hot: [Spring; KINDS],
     /// Press feedback stays with the instrument that received the press.
-    utility_press: [Spring; 2],
+    utility_press: [Spring; KINDS],
     departures: Vec<(Tile, Slot, Spring)>,
     was: DockShape,
     reshape: Spring,
@@ -589,8 +592,7 @@ impl Dock {
             self.amounts.fill(Spring::default());
             self.highlight = Hover::default();
         }
-        self.wing_delta.x += Self::wing(old) - Self::wing(prefs);
-        self.prefs = prefs.clone();
+        self.adopt(prefs)
     }
     /// Gap below the panel. The Nook always sits on the screen edge.
     pub fn bottom_offset(&self) -> f32 {
@@ -613,95 +615,10 @@ impl Dock {
     fn compact_scale(p: &Preferences) -> f32 {
         0.5 + 0.5 * p.dock_icon_size.px() / 46.
     }
-    /// Widths the weather and the clock take from the row, in the order they
-    /// are drawn. Layout, hit tests and paint all read these.
-    fn cells(p: &Preferences) -> (f32, f32) {
-        let twelve = p.clock_format == ClockFormat::Hour12;
-        let (weather, clock) = match p.dock_widget_style {
-            DockWidgetStyle::Integrated => (WEATHER_WIDTH, if twelve { 88. } else { 65. }),
-            DockWidgetStyle::Separate => {
-                // A well, a full inset where it meets the panel's edge or
-                // the icons, and half the gap where it meets the other well.
-                let margins =
-                    |paired: bool| WELL_INSET + if paired { WELL_GAP / 2. } else { WELL_INSET };
-                (
-                    80. + margins(p.show_clock),
-                    if twelve { 76. } else { 64. } + margins(p.show_weather),
-                )
-            }
-            DockWidgetStyle::Compact => {
-                let k = Self::compact_scale(p);
-                (
-                    (62. * k).round(),
-                    (if twelve { 68. } else { 52. } * k).round(),
-                )
-            }
-            DockWidgetStyle::Dial => {
-                // A face or the sky, then its reading, with the same space
-                // on both sides of the pair.
-                let own = Self::dial_size(p) + 2. * DIAL_PAD + DIAL_GAP;
-                (
-                    own + DIAL_READING.0,
-                    own + if twelve {
-                        DIAL_READING.1
-                    } else {
-                        DIAL_READING.0
-                    },
-                )
-            }
-        };
-        (
-            if p.show_weather { weather } else { 0. },
-            if p.show_clock { clock } else { 0. },
-        )
-    }
     /// Dial: how wide the clock's face and the sky beside it are drawn. They
     /// follow the icon size, so the two stay in scale with the row.
     fn dial_size(p: &Preferences) -> f32 {
         (p.dock_icon_size.px() * 0.5 + 15.).round()
-    }
-    /// Two rounded boxes set into the wing, the weather's then the clock's:
-    /// left edge and width, measured from the start of the wing. Each stands
-    /// `inset` from the wing's ends and `gap` from the other.
-    fn insets(p: &Preferences, inset: f32, gap: f32) -> [Option<(f32, f32)>; 2] {
-        let (weather, clock) = Self::cells(p);
-        let lead = |paired: bool| if paired { gap / 2. } else { inset };
-        [
-            p.show_weather
-                .then(|| (inset, weather - inset - lead(p.show_clock))),
-            p.show_clock.then(|| {
-                let x = weather + lead(p.show_weather);
-                (x, weather + clock - inset - x)
-            }),
-        ]
-    }
-    /// The inset wells of the Separate style.
-    fn wells(p: &Preferences) -> [Option<(f32, f32)>; 2] {
-        if p.dock_widget_style != DockWidgetStyle::Separate {
-            return [None; 2];
-        }
-        Self::insets(p, WELL_INSET, WELL_GAP)
-    }
-    /// What the pointer lights under each instrument: its well in Separate,
-    /// and in the other styles a plate laid inside its cell.
-    fn plates(p: &Preferences) -> [Option<(f32, f32)>; 2] {
-        if p.dock_widget_style == DockWidgetStyle::Separate {
-            Self::wells(p)
-        } else {
-            Self::insets(p, PLATE_INSET, PLATE_GAP)
-        }
-    }
-    /// The middle of one instrument in the Dock's own coordinates: where a
-    /// popover about it hangs. An instrument that is hidden answers with the
-    /// middle of the wing.
-    pub fn utility_anchor(&self, utility: Utility) -> f32 {
-        let plate = Self::plates(&self.prefs)[utility as usize];
-        let Some((x, w)) = plate.filter(|_| Self::wing(&self.prefs) > 0.) else {
-            return self.utility_center();
-        };
-        let l = self.layout();
-        let start = if self.leading() { l.left } else { l.divider };
-        start + x + w * 0.5
     }
     /// The clock shows the day and the weather its conditions on a second
     /// line. Compact is one line whatever the setting says, and a panel too
@@ -711,13 +628,6 @@ impl Dock {
             && self.prefs.dock_widget_style != DockWidgetStyle::Compact
             && h >= 48.
     }
-    fn wing(p: &Preferences) -> f32 {
-        let (weather, clock) = Self::cells(p);
-        weather + clock
-    }
-    pub fn utility_width(&self) -> f32 {
-        (Self::wing(&self.prefs) + self.wing_delta.x).max(0.)
-    }
     fn leading(&self) -> bool {
         self.prefs.clock_position == ClockPosition::Left
     }
@@ -725,28 +635,6 @@ impl Dock {
         let l = self.layout();
         let outer = if self.leading() { l.left } else { l.right };
         (outer + l.divider) * 0.5
-    }
-    pub fn utility_at(&self, x: f32) -> Option<Utility> {
-        let width = self.utility_width();
-        if width < 1. || Self::wing(&self.prefs) == 0. {
-            return None;
-        }
-        let l = self.layout();
-        let start = if self.leading() { l.left } else { l.divider };
-        let offset = x - start;
-        if !(0. ..=width).contains(&offset) {
-            return None;
-        }
-        let (weather, _) = Self::cells(&self.prefs);
-        if self.prefs.show_weather && (offset < weather || !self.prefs.show_clock) {
-            Some(Utility::Weather)
-        } else {
-            Some(Utility::Clock)
-        }
-    }
-    pub fn finish_utility(&mut self, x: f32) -> Option<Utility> {
-        let down = self.utility_down.take()?;
-        (self.utility_at(x) == Some(down)).then_some(down)
     }
     pub fn metrics(&self) -> Metrics {
         let p = &self.prefs;
@@ -1041,7 +929,6 @@ impl Dock {
         moving |= self.resize.0.step(0., 20., dt, reduce);
         moving |= self.resize.1.step(0., 20., dt, reduce);
         moving |= self.reshape.fade(false, 0.2, 0.24, dt, instant);
-        moving |= self.wing_delta.step(0., 22., dt, reduce);
         self.departures.retain_mut(|(_, _, scale)| {
             let active = scale.step(0., 32., dt, reduce);
             moving |= active;
@@ -1245,21 +1132,8 @@ impl Dock {
             .hover
             .filter(|_| feedback && self.drag.is_none() && self.drop_x.is_none())
             .and_then(|x| self.utility_at(x));
-        for (light, utility) in self
-            .utility_hot
-            .iter_mut()
-            .zip([Utility::Weather, Utility::Clock])
-        {
-            moving |= light.fade(over == Some(utility), 0.125, 0.195, dt, instant);
-            let pressed = feedback && self.utility_down == Some(utility);
-            moving |= self.utility_press[utility as usize].step(
-                if pressed { 1. } else { 0. },
-                48.,
-                dt,
-                instant,
-            );
-        }
-        let mut pulse = animate && self.prefs.show_weather && over == Some(Utility::Weather);
+        moving |= self.move_instruments(over, dt, reduce, instant);
+        let mut pulse = animate && over == Some(WidgetKind::Weather);
         moving |= self
             .sky_motion
             .step(if pulse { 1. } else { 0. }, 19., dt, !animate);
@@ -2279,17 +2153,7 @@ impl Dock {
     }
     /// How much of the panel's foot the readings on the wing leave clear.
     fn clear_foot(&self, h: f32) -> f32 {
-        let split = self.detailed(h);
-        let reach = match self.prefs.dock_widget_style {
-            DockWidgetStyle::Dial => {
-                let round = Self::dial_size(&self.prefs).min(h - 24.).max(12.);
-                (round * 0.5 + 1.5).max(if split { 16. } else { 8. })
-            }
-            _ if split => 16.,
-            DockWidgetStyle::Compact => 9.5 * Self::compact_scale(&self.prefs),
-            _ => 13.5,
-        };
-        h * 0.5 - reach - 1.
+        h * 0.5 - self.wing_reach(h) - 1.
     }
     /// Whether the shelf light is printed on this sheet.
     fn prints(&self, p: Palette) -> bool {
@@ -2309,16 +2173,22 @@ impl Dock {
         let width = self.utility_width();
         let wing = if self.leading() { left } else { divider };
         let foot = self.clear_foot(ctx.h);
-        let readings = width > 1. && Self::wing(&self.prefs) > 0.;
+        let readings = width > 1.;
         // One height for all of it, or it would step where the wing starts.
         let height = match self.prefs.dither_accent {
             DitherAccent::Dots => 1.,
             _ if readings && foot >= 4. => foot.min(PRINTED),
             _ => PRINTED,
         };
-        let plates = Self::plates(&self.prefs);
         let tint = ctx.tint.min(1.);
         let (a, b) = (left + ctx.clear, right - ctx.clear);
+        // The instruments the pointer lights: how much, where and how wide.
+        let mut plates = [None; KINDS];
+        for (place, seat) in plates.iter_mut().zip(self.seats()) {
+            let hot = self.utility_hot[seat.kind as usize].x;
+            let (from, w) = seat.plate();
+            *place = (hot > 0.).then_some((hot, from, w))
+        }
         let tone = |x: f32| {
             let (mut dark, mut lit) = (0.84, 0.);
             for s in slots {
@@ -2339,10 +2209,9 @@ impl Dock {
                 if foot < 4. {
                     return Shine::default();
                 }
-                for (i, plate) in plates.iter().enumerate() {
-                    let Some((from, w)) = plate else { continue };
+                for (hot, from, w) in plates.iter().flatten() {
                     let near = bump(x - wing - from - w * 0.5, w * 0.68);
-                    lit = f32::max(lit, self.utility_hot[i].x * near)
+                    lit = f32::max(lit, hot * near)
                 }
             }
             // The ends of the panel are round. The light runs out before them.
@@ -2366,181 +2235,6 @@ impl Dock {
         };
         let strength = (ctx.dither * 1.4).min(1.);
         c.shelf_light(strip, p.pattern, (ink, accent), strength, tone)
-    }
-    /// The clock and the weather in the chosen style, from the wing's start.
-    fn utilities(
-        &self,
-        c: &Canvas,
-        p: Palette,
-        time: &str,
-        (start, top, h): (f32, f32, f32),
-        light: (u32, f32),
-    ) {
-        let prefs = &self.prefs;
-        let style = prefs.dock_widget_style;
-        let separate = style == DockWidgetStyle::Separate;
-        let dial = style == DockWidgetStyle::Dial;
-        // Compact scales with the row. The others are drawn at full size.
-        let k = if style == DockWidgetStyle::Compact {
-            Self::compact_scale(prefs)
-        } else {
-            1.
-        };
-        let (weather_w, clock_w) = Self::cells(prefs);
-        let wells = Self::wells(prefs);
-        let hot = [self.utility_hot[0].x, self.utility_hot[1].x];
-        // A well is always there. A plate is there only under the pointer.
-        let inset = if separate { WELL_INSET } else { PLATE_INSET };
-        // A face never outgrows a panel that a full row has scaled down.
-        let round = Self::dial_size(prefs).min(h - 24.).max(12.);
-        let split = self.detailed(h);
-        let tall = h - 2. * inset;
-        for (i, plate) in Self::plates(prefs).into_iter().enumerate() {
-            let Some((x, w)) = plate else { continue };
-            if separate || hot[i] > 0. {
-                let press = self.utility_press[i].x.clamp(0., 1.);
-                // Dial carries the accent on its instruments instead, and
-                // Dither in the light printed along the shelf.
-                self.ground(
-                    c,
-                    p,
-                    (start + x, top + inset, w, tall),
-                    (inset, separate, !dial && !self.prints(p)),
-                    (hot[i], press),
-                    light,
-                )
-            }
-        }
-        // The second line of an instrument comes up to full ink with it.
-        let lift = hot.map(|hot| 0.81 + 0.19 * hot);
-        let y = top + h * 0.5 - 1.;
-        // Ink on smoked glass carries a shade, so it reads over any desktop.
-        let shaded = p.glass && !p.light;
-        let line = |t: &str,
-                    (x, y, w): (f32, f32, f32),
-                    (size, weight): (f32, u8),
-                    centred: bool,
-                    alpha: f32| {
-            let draw = |y: f32, n: u32| {
-                if centred {
-                    c.text_center(t, x, y, w, size, weight, n)
-                } else {
-                    c.text(t, x, y, w, size, weight, n)
-                }
-            };
-            if shaded {
-                c.fade(0.55 * alpha, || draw(y + 1., 0))
-            }
-            c.fade(alpha, || draw(y, WHITE))
-        };
-        let face = (13. * k, 1);
-        let detail = (10.5, 0);
-        if prefs.show_weather {
-            let (x, w) = wells[0].unwrap_or((0., weather_w));
-            // How large the sky is drawn, and how far its reading stands
-            // from it.
-            let (sky, gap) = match style {
-                DockWidgetStyle::Integrated => (25., 7.),
-                DockWidgetStyle::Separate => (23., 6.),
-                DockWidgetStyle::Compact => (17. * k, 5. * k),
-                DockWidgetStyle::Dial => (round, DIAL_GAP),
-            };
-            if let Some((kind, temp)) = &self.weather {
-                // One line has no room for the unit, and 72° says enough.
-                let reading = if style == DockWidgetStyle::Compact {
-                    temp.trim_end_matches(|ch: char| ch.is_ascii_alphabetic())
-                } else {
-                    temp.as_str()
-                };
-                let words = split.then(|| condition(*kind));
-                // The sky and its reading are one block, with both lines on
-                // one left edge. Dial starts the block at the cell's edge,
-                // in step with the clock. The others centre it.
-                let from = if dial {
-                    x + DIAL_PAD
-                } else {
-                    let text = words
-                        .map_or(0., |t| c.measure(t, detail.0, detail.1))
-                        .max(c.measure(reading, face.0, face.1));
-                    c.snap(x + ((w - sky - gap - text) / 2.).max(4.))
-                };
-                if dial && hot[0] > 0. && !p.focus {
-                    // The sky is the Dial's weather instrument. It takes
-                    // the accent as the clock's rim does.
-                    c.glow(
-                        start + from + sky / 2.,
-                        y + 0.5,
-                        sky * 0.74,
-                        sky * 0.74,
-                        light.0,
-                        (0.34 * hot[0] * light.1).min(0.6),
-                    )
-                }
-                c.weather_mark(
-                    *kind,
-                    start + from,
-                    y + 0.5 - sky / 2.,
-                    sky,
-                    self.sky_motion.x,
-                    self.icon_time,
-                    self.dither(p),
-                );
-                let text = start + from + sky + gap;
-                let at = if split { y - 6. } else { y };
-                line(reading, (text, at, w), face, false, 1.);
-                if let Some(words) = words {
-                    line(words, (text, y + 9.5, w), detail, false, lift[0])
-                }
-            } else {
-                line("—°", (start + x, y, w), face, true, 1.)
-            }
-        }
-        if prefs.show_clock {
-            let (x, w) = wells[1].unwrap_or((weather_w, clock_w));
-            let x = start + x;
-            let dated = split && !self.short_date.is_empty();
-            let at = if dated { y - 6. } else { y };
-            // Dial sets the time beside its face, on one left edge with the
-            // day. The other styles centre both in the cell.
-            let edge = dial.then(|| {
-                self.face(
-                    c,
-                    p,
-                    (x + DIAL_PAD + round / 2., y + 0.5, round / 2.),
-                    time,
-                    hot[1],
-                    light,
-                );
-                x + DIAL_PAD + round + DIAL_GAP
-            });
-            let set = |t: &str, at: f32, style: (f32, u8), alpha: f32| match edge {
-                Some(from) => line(t, (from, at, w), style, false, alpha),
-                None => line(t, (x, at, w), style, true, alpha),
-            };
-            match meridiem(time) {
-                // The digits carry the time. AM or PM is set small beside
-                // them, on their baseline.
-                Some((digits, half)) => {
-                    let small = (9.5 * k, 1);
-                    let gap = 3. * k;
-                    let a = c.measure(digits, face.0, face.1);
-                    let b = c.measure(half, small.0, small.1);
-                    let from = edge.unwrap_or_else(|| c.snap(x + (w - a - gap - b) / 2.));
-                    line(digits, (from, at, a + 4.), face, false, 1.);
-                    line(
-                        half,
-                        (from + a + gap, at + face.0 * 0.1, b + 4.),
-                        small,
-                        false,
-                        0.78 + 0.22 * hot[1],
-                    )
-                }
-                None => set(time, at, face, 1.),
-            }
-            if dated {
-                set(&self.short_date, y + 9.5, detail, lift[1])
-            }
-        }
     }
     fn slot_context(&self, p: Palette, top: f32) -> SlotContext {
         let hue = if self.accent == 0 {
@@ -2587,7 +2281,7 @@ impl Dock {
             self.engage.x,
             self.resize.0.x,
             self.resize.1.x,
-            self.wing_delta.x * 0.25,
+            self.easing() * 0.25,
             (self.span.x - self.pins_weight()) * 4.,
         ]
         .iter()
@@ -3298,6 +2992,18 @@ fn exit_and_tooltip() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const SKY: usize = WidgetKind::Weather as usize;
+    const TIME: usize = WidgetKind::Clock as usize;
+    /// What each of the two takes of the wing: the weather, then the clock.
+    fn cells(d: &Dock) -> (f32, f32) {
+        let w = d.widths();
+        (w[SKY], w[TIME])
+    }
+    /// Where the pointer lights each of them.
+    fn plates(d: &Dock) -> [Option<(f32, f32)>; 2] {
+        [WidgetKind::Weather, WidgetKind::Clock]
+            .map(|kind| Some(d.seats().find(|s| s.kind == kind)?.plate()))
+    }
     #[test]
     fn suite_and_utility_share_geometry_with_clicks() {
         for mask in 0..16 {
@@ -3353,10 +3059,10 @@ mod tests {
                             assert_eq!(d.utility_width(), wing);
                             assert!((d.utility_center() - (edge + start) * 0.5).abs() < 0.001);
                             if d.prefs.show_weather {
-                                assert_eq!(d.utility_at(start + 30.), Some(Utility::Weather))
+                                assert_eq!(d.utility_at(start + 30.), Some(WidgetKind::Weather))
                             }
                             if d.prefs.show_clock {
-                                assert_eq!(d.utility_at(edge - 12.), Some(Utility::Clock))
+                                assert_eq!(d.utility_at(edge - 12.), Some(WidgetKind::Clock))
                             }
                             if flags == 0 {
                                 assert_eq!(d.utility_at(start), None)
@@ -3422,7 +3128,7 @@ mod tests {
         );
         let l = d.layout();
         let leading = p.clock_position == ClockPosition::Left;
-        let (weather, clock) = Dock::cells(&p);
+        let (weather, clock) = cells(d);
         let wing = weather + clock;
         assert_eq!((weather > 0., clock > 0.), (p.show_weather, p.show_clock));
         assert_eq!(d.utility_width(), wing, "{tag}");
@@ -3440,12 +3146,12 @@ mod tests {
         // the wing answers at all.
         if p.show_weather {
             for x in [0.5, weather * 0.5, weather - 0.5] {
-                assert_eq!(d.utility_at(start + x), Some(Utility::Weather), "{tag}")
+                assert_eq!(d.utility_at(start + x), Some(WidgetKind::Weather), "{tag}")
             }
         }
         if p.show_clock {
             for x in [weather + 0.5, weather + clock * 0.5, wing - 0.5] {
-                assert_eq!(d.utility_at(start + x), Some(Utility::Clock), "{tag}")
+                assert_eq!(d.utility_at(start + x), Some(WidgetKind::Clock), "{tag}")
             }
         }
         assert_eq!(d.utility_at(start - 1.), None);
@@ -3461,7 +3167,7 @@ mod tests {
             d.start(start + 1., 140.);
             assert_eq!(
                 d.finish_utility(start + weather - 1.),
-                Some(Utility::Weather)
+                Some(WidgetKind::Weather)
             );
             d.cancel()
         }
@@ -3478,10 +3184,11 @@ mod tests {
             assert_eq!(d.finish(slot.x, 140.), Some(i));
             d.cancel()
         }
-        // Only Separate has wells. They stand one inset in from both ends
-        // of the wing, a gap apart, each inside its own instrument's cell.
-        let wells: Vec<_> = Dock::wells(&p).into_iter().flatten().collect();
+        // The wells of Separate stand one inset in from both ends of the
+        // wing, a gap apart, each inside its own instrument's cell.
+        let plates = plates(d);
         if p.dock_widget_style == DockWidgetStyle::Separate {
+            let wells: Vec<_> = plates.into_iter().flatten().collect();
             assert_eq!(wells.len(), p.show_weather as usize + p.show_clock as usize);
             if let (Some(first), Some(last)) = (wells.first(), wells.last()) {
                 assert!((first.0 - WELL_INSET).abs() < 0.001, "{tag}");
@@ -3494,23 +3201,20 @@ mod tests {
                 assert!((b.0 - a.0 - a.1 - WELL_GAP).abs() < 0.001, "{tag}");
                 assert_eq!(
                     d.utility_at(start + a.0 + a.1 - 0.5),
-                    Some(Utility::Weather)
+                    Some(WidgetKind::Weather)
                 );
-                assert_eq!(d.utility_at(start + b.0 + 0.5), Some(Utility::Clock))
+                assert_eq!(d.utility_at(start + b.0 + 0.5), Some(WidgetKind::Clock))
             }
             // Two lines and a well's own margins fit in the shortest panel.
             let h = FLOOR - l.top;
             assert!(wells.iter().all(|w| w.1 >= 64.) && h - 2. * WELL_INSET >= 44.)
-        } else {
-            assert!(wells.is_empty())
         }
         // What the pointer lights is the well where there is one, and
         // elsewhere a plate inside the instrument's own cell. A popover
         // hangs from its middle.
-        let plates = Dock::plates(&p);
         for (plate, (utility, cell)) in plates.into_iter().zip([
-            (Utility::Weather, (0., weather)),
-            (Utility::Clock, (weather, clock)),
+            (WidgetKind::Weather, (0., weather)),
+            (WidgetKind::Clock, (weather, clock)),
         ]) {
             let Some((x, w)) = plate else {
                 assert_eq!(cell.1, 0., "{tag}");
@@ -3522,9 +3226,10 @@ mod tests {
             assert!((anchor - (start + x + w * 0.5)).abs() < 0.001, "{tag}");
             assert_eq!(d.utility_at(anchor), Some(utility), "{tag}")
         }
-        if p.dock_widget_style == DockWidgetStyle::Separate {
-            assert_eq!(plates, Dock::wells(&p))
-        } else if let [Some(a), Some(b)] = plates {
+        if let ([Some(a), Some(b)], false) = (
+            plates,
+            p.dock_widget_style == DockWidgetStyle::Separate,
+        ) {
             assert!((a.0 - PLATE_INSET).abs() < 0.001, "{tag}");
             assert!((b.0 - a.0 - a.1 - PLATE_GAP).abs() < 0.001, "{tag}");
             assert!((b.0 + b.1 - (wing - PLATE_INSET)).abs() < 0.001, "{tag}")
@@ -3553,14 +3258,16 @@ mod tests {
     fn widget_style_widths() {
         use DockWidgetStyle::*;
         let wing = |style, size, format, weather, clock| {
-            Dock::wing(&Preferences {
+            let mut d = Dock::default();
+            d.prefs = Preferences {
                 dock_widget_style: style,
                 dock_icon_size: size,
                 clock_format: format,
                 show_weather: weather,
                 show_clock: clock,
                 ..Default::default()
-            })
+            };
+            d.wing()
         };
         let (std, small, large) = (
             DockIconSize::Standard,
@@ -3622,8 +3329,8 @@ mod tests {
             let from = d.utility_width();
             let mut prefs = d.prefs.clone();
             prefs.dock_widget_style = style;
-            let to = Dock::wing(&prefs);
             d.restyle(&prefs);
+            let to = d.wing();
             // Nothing has moved yet.
             assert!((d.utility_width() - from).abs() < 0.001);
             assert!(d.update(0.03, false));
@@ -3850,8 +3557,8 @@ mod tests {
                     .pixels
             };
             let (weather, clock) = (
-                d.utility_anchor(Utility::Weather),
-                d.utility_anchor(Utility::Clock),
+                d.utility_anchor(WidgetKind::Weather),
+                d.utility_anchor(WidgetKind::Clock),
             );
             let rest = (d.layout(), paint(&d));
             let still = |d: &Dock| {
@@ -3867,8 +3574,8 @@ mod tests {
                 assert_eq!(
                     (weather, clock),
                     (
-                        d.utility_anchor(Utility::Weather),
-                        d.utility_anchor(Utility::Clock)
+                        d.utility_anchor(WidgetKind::Weather),
+                        d.utility_anchor(WidgetKind::Clock)
                     )
                 )
             };
@@ -3878,55 +3585,55 @@ mod tests {
                 // The light comes up over an eighth of a second.
                 d.pointer(weather, FLOOR - 30.);
                 assert!(d.update(0.05, false));
-                let part = d.utility_hot[0].x;
-                assert!(part > 0. && part < 1. && d.utility_hot[1].x == 0.);
+                let part = d.utility_hot[SKY].x;
+                assert!(part > 0. && part < 1. && d.utility_hot[TIME].x == 0.);
                 still(&d);
                 while d.update(1. / 120., false) {}
-                assert_eq!((d.utility_hot[0].x, d.utility_hot[1].x), (1., 0.));
+                assert_eq!((d.utility_hot[SKY].x, d.utility_hot[TIME].x), (1., 0.));
                 still(&d);
                 let on_weather = paint(&d);
                 assert!(on_weather != rest.1, "{style:?} {choice:?}");
                 // It passes to the clock without either instrument moving.
                 d.pointer(clock, FLOOR - 30.);
                 assert!(d.update(0.05, false));
-                assert!(d.utility_hot[0].x < 1. && d.utility_hot[1].x > 0.);
+                assert!(d.utility_hot[SKY].x < 1. && d.utility_hot[TIME].x > 0.);
                 while d.update(1. / 120., false) {}
-                assert_eq!((d.utility_hot[0].x, d.utility_hot[1].x), (0., 1.));
+                assert_eq!((d.utility_hot[SKY].x, d.utility_hot[TIME].x), (0., 1.));
                 still(&d);
                 let on_clock = paint(&d);
                 assert!(on_clock != rest.1 && on_clock != on_weather, "{style:?}");
                 // A press on the weather goes in and comes back.
                 d.start(weather, FLOOR - 30.);
                 d.update(1., true);
-                assert_eq!((d.utility_press[0].x, d.utility_hot[0].x), (1., 1.));
+                assert_eq!((d.utility_press[SKY].x, d.utility_hot[SKY].x), (1., 1.));
                 assert!(paint(&d) != on_weather, "{style:?}");
-                assert_eq!(d.finish_utility(weather), Some(Utility::Weather));
+                assert_eq!(d.finish_utility(weather), Some(WidgetKind::Weather));
                 d.update(1., true);
-                assert_eq!(d.utility_press[0].x, 0.);
+                assert_eq!(d.utility_press[SKY].x, 0.);
                 assert!(paint(&d) == on_weather, "{style:?}");
                 d.start(clock, FLOOR - 30.);
                 d.update(1., true);
-                assert_eq!(d.utility_press[1].x, 1.);
+                assert_eq!(d.utility_press[TIME].x, 1.);
                 assert_ne!(paint(&d), on_clock);
-                assert_eq!(d.finish_utility(clock), Some(Utility::Clock));
+                assert_eq!(d.finish_utility(clock), Some(WidgetKind::Clock));
                 // Over an icon, and off the Dock, neither is lit.
                 d.pointer(d.center(0), FLOOR - 30.);
                 d.update(1., true);
-                assert_eq!((d.utility_hot[0].x, d.utility_hot[1].x), (0., 0.));
+                assert_eq!((d.utility_hot[SKY].x, d.utility_hot[TIME].x), (0., 0.));
                 d.pointer(clock, FLOOR - 30.);
                 d.update(1., true);
                 d.hover = None;
-                assert!(d.update(0.05, false) && d.utility_hot[1].x < 1.);
+                assert!(d.update(0.05, false) && d.utility_hot[TIME].x < 1.);
                 while d.update(1. / 120., false) {}
                 assert!(paint(&d) == rest.1, "{style:?} {choice:?}")
             }
             // Reduced motion shows the same light with no fade.
             d.pointer(clock, FLOOR - 30.);
             d.update(1. / 120., true);
-            assert_eq!(d.utility_hot[1].x, 1.);
+            assert_eq!(d.utility_hot[TIME].x, 1.);
             d.cancel();
             d.update(1. / 120., true);
-            assert_eq!(d.utility_hot[1].x, 0.);
+            assert_eq!(d.utility_hot[TIME].x, 0.);
             // Off leaves the instruments as they are, sky included.
             d.prefs.icon_micro_animations = true;
             d.prefs.dock_widget_hover = DockWidgetHover::Off;
@@ -3935,8 +3642,8 @@ mod tests {
                 for _ in 0..12 {
                     d.update(1. / 60., false);
                 }
-                assert_eq!((d.utility_hot[0].x, d.utility_hot[1].x), (0., 0.));
-                assert_eq!((d.utility_press[0].x, d.sky_motion.x), (0., 0.));
+                assert_eq!((d.utility_hot[SKY].x, d.utility_hot[TIME].x), (0., 0.));
+                assert_eq!((d.utility_press[SKY].x, d.sky_motion.x), (0., 0.));
                 still(&d);
                 d.cancel()
             }
@@ -3969,7 +3676,7 @@ mod tests {
                 d.update(1., true);
                 let edge = if d.leading() { 0 } else { 3 };
                 let base = d.layout().slots[edge].size;
-                for part in [Utility::Clock, Utility::Weather] {
+                for part in [WidgetKind::Clock, WidgetKind::Weather] {
                     d.pointer(d.center(edge), FLOOR - 28.);
                     d.update(1., true);
                     assert!(d.layout().slots[edge].size > base);

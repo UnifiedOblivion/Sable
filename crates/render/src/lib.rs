@@ -56,6 +56,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 pub mod avatar;
 pub use platform_win::preferences::*;
+pub use platform_win::widgets::WidgetKind;
 /// Short, tabular minutes and seconds without allocating a String while drawing.
 pub struct Timecode([u8; 12], usize);
 impl Timecode {

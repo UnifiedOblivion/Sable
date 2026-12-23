@@ -458,8 +458,14 @@ pub struct Desk {
     focus_due: Option<f64>,
     /// When and on which widget the last click was.
     click: Option<(u32, f64)>,
+    /// The kinds with news since the Dock's instruments last asked.
+    told: Vec<WidgetKind>,
 }
 impl Desk {
+    /// The kinds with news since this was last asked, for the Dock.
+    pub fn told(&mut self) -> Vec<WidgetKind> {
+        std::mem::take(&mut self.told)
+    }
     pub fn owns(&self, hwnd: HWND) -> bool {
         self.index(hwnd).is_some()
     }
@@ -468,14 +474,17 @@ impl Desk {
     }
     /// What this kind of widget shows has changed.
     pub fn stale(&mut self, kind: WidgetKind) {
+        if !self.told.contains(&kind) {
+            self.told.push(kind)
+        }
         for s in self.stands.iter_mut().filter(|s| s.widget.kind == kind) {
             s.stale = true
         }
     }
     /// The clock was set, or the PC woke.
     pub fn clock_changed(&mut self) {
-        for s in &mut self.stands {
-            s.stale = true
+        for kind in WidgetKind::ALL {
+            self.stale(*kind)
         }
         self.focus_due = Some(0.)
     }

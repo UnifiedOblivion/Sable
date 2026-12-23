@@ -236,6 +236,8 @@ pub struct Around {
     /// The time and the date in words.
     pub clock: String,
     pub weather: String,
+    /// What the other instruments on the Dock say.
+    pub said: Vec<(WidgetKind, String)>,
     /// The app in front, by its id.
     pub front: Option<String>,
     /// The shortcuts of the Dock's tools, by their place in `dock::NAMES`.
@@ -318,9 +320,9 @@ fn tile_name(d: &Dock, tile: &dock::Tile, front: bool) -> String {
     let front = if front { "in front" } else { "" };
     joined([tile.name.as_str(), windows.as_str(), front, badge])
 }
-/// The clock and the weather. The Dock's hit test finds them by the distance
-/// along it alone.
-fn instruments(d: &Dock) -> Vec<Spot<dock::Utility>> {
+/// The clock, the weather and the others beside them. The Dock's hit test
+/// finds them by the distance along it alone.
+fn instruments(d: &Dock) -> Vec<Spot<WidgetKind>> {
     let top = d.layout().top;
     let mut found = spots((dock::WIDTH, 1.), (4., 2.), |x, _| d.utility_at(x));
     for s in &mut found {
@@ -329,11 +331,15 @@ fn instruments(d: &Dock) -> Vec<Spot<dock::Utility>> {
     }
     found
 }
-fn add_instruments(list: &mut List, found: &[Spot<dock::Utility>], around: &Around) {
+fn add_instruments(list: &mut List, found: &[Spot<WidgetKind>], around: &Around) {
     for s in found {
         let name = match s.what {
-            dock::Utility::Clock => around.clock.clone(),
-            dock::Utility::Weather => joined(["Weather", around.weather.as_str()]),
+            WidgetKind::Clock => around.clock.clone(),
+            WidgetKind::Weather => joined(["Weather", around.weather.as_str()]),
+            kind => {
+                let said = around.said.iter().find(|(k, _)| *k == kind);
+                joined([kind.label(), said.map_or("", |(_, words)| words)])
+            }
         };
         let group = list.group(Part::Group, "Instruments");
         list.spot(group, Part::Button, What::Instrument(s.what), name, s);
@@ -619,6 +625,11 @@ impl App {
                 native::date(p.measurement_system).as_str(),
             ]),
             weather: weather.unwrap_or_default(),
+            said: p
+                .dock_instruments()
+                .filter(|k| !matches!(k, WidgetKind::Clock | WidgetKind::Weather))
+                .map(|k| (k, self.instrument_words(k)))
+                .collect(),
             front: app.map(|a| a.id.clone()),
             keys: [
                 self.voice_keys[0].clone(),

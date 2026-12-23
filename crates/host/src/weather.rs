@@ -481,7 +481,10 @@ impl App {
         // the card itself.
         if let Some((s, id)) = self.items.shown.clone() {
             if self.card.is_some()
-                && matches!(id.as_str(), dock::UTILITY | items::CLOCK)
+                && matches!(
+                    dock::instrument_of(&id),
+                    Some(WidgetKind::Weather | WidgetKind::Clock)
+                )
                 && s < self.screens.len()
             {
                 let _ = self.show_card(s, &id);

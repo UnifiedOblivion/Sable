@@ -1534,10 +1534,7 @@ impl App {
                 self.hover_item(
                     s,
                     under.map(|t| t.0).filter(|_| !leave && !menu).or_else(|| {
-                        utility.map(|part| match part {
-                            dock::Utility::Clock => items::CLOCK.to_owned(),
-                            dock::Utility::Weather => dock::UTILITY.to_owned(),
-                        })
+                        utility.map(dock::instrument_id)
                     }),
                 )?;
                 if let Some(part) = utility_click {
@@ -1699,14 +1696,13 @@ impl App {
         }
         Ok(())
     }
-    /// A press on the Dock's clock or its weather: the card about it.
-    pub fn open_instrument(&mut self, s: usize, part: dock::Utility) -> Result<()> {
+    /// A press on one of the Dock's instruments: the card about it.
+    pub fn open_instrument(&mut self, s: usize, kind: WidgetKind) -> Result<()> {
         self.items.detail_at = None;
-        if part == dock::Utility::Weather {
-            self.refresh_weather(true);
-            return self.show_card(s, dock::UTILITY);
+        if kind == WidgetKind::Weather {
+            self.refresh_weather(true)
         }
-        self.show_card(s, items::CLOCK)
+        self.show_card(s, &dock::instrument_id(kind))
     }
     /// A file is being dragged over display `s`'s Dock, or has left it.
     /// `what` is 0 for gone, 1 for a place among the pins, 2 for the bin, and
@@ -2279,9 +2275,12 @@ impl App {
                     let clock = native::time_formatted(self.bar.prefs.clock_format);
                     let date = native::short_date();
                     let mut dock_time_changed = clock != self.clock;
-                    self.clock = clock;
+                    let old = std::mem::replace(&mut self.clock, clock);
                     for screen in &mut self.screens {
                         if let Some((_, dock)) = &mut screen.dock {
+                            if dock_time_changed {
+                                dock.turn_from(&old)
+                            }
                             if dock.short_date != date {
                                 dock.short_date.clone_from(&date);
                                 dock_time_changed = true;
@@ -2414,6 +2413,7 @@ impl App {
         }
         self.side_tick(t);
         self.desk_tick(t)?;
+        self.read_instruments(t);
         // The Side Notch counts its own steps. When the other lights take
         // one, it takes its next with them rather than wake the loop again.
         if self.next_step(t).is_some_and(|wait| wait < 0.0001)
@@ -2541,6 +2541,7 @@ impl App {
             self.scene_at(),
             self.card_due(),
             self.desk.next(next, self.bar.prefs.light_steps()),
+            self.instruments_due(),
             self.bar.shelf.notice_until,
             self.side_open_at,
             self.side_close_at,

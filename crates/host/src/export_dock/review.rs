@@ -378,12 +378,82 @@ fn state_review() {
         }
     })
 }
-fn styles() -> [(&'static str, InterfaceStyle); 3] {
+/// Every instrument in every face, in the four layouts, on dark and pale
+/// sheets, under the pointer, and with nothing to say.
+#[test]
+#[ignore = "Writes review stills"]
+fn instrument_review() {
+    use DockWidgetStyle::*;
+    use WidgetKind::*;
+    let kinds = [Weather, Timer, Media, System, Battery, Clock];
+    let rows = [
+        (0, Integrated, Material::DarkLiquidGlass, None, false),
+        (1, Integrated, Material::DarkLiquidGlass, None, false),
+        (2, Integrated, Material::DarkLiquidGlass, Some(1), false),
+        (3, Separate, Material::LightLiquidGlass, None, false),
+        (1, Separate, Material::LightLiquidGlass, Some(2), false),
+        (2, Separate, Material::LightLiquidGlass, None, false),
+        (0, Compact, Material::PitchObsidian, None, false),
+        (1, Compact, Material::PitchObsidian, None, false),
+        (0, Dial, Material::PitchObsidian, Some(0), false),
+        (2, Dial, Material::PitchObsidian, None, false),
+        (0, Integrated, Material::DarkLiquidGlass, None, true),
+    ];
+    for (name, style) in styles() {
+        let height = 104.;
+        let stage = Stage::new(940., height * rows.len() as f32 + 10., Desk::Dark);
+        stage.save(&format!("instruments-{name}.png"), |c| {
+            for (row, (face, layout, material, over, silent)) in rows.into_iter().enumerate() {
+                let mut prefs = Preferences {
+                    material,
+                    dock_widget_style: layout,
+                    dock_details: layout != Compact,
+                    dock_widgets: kinds.to_vec(),
+                    show_clock: true,
+                    show_weather: true,
+                    dock_suite: DockSuiteIcons::all(false),
+                    ..prefs(style)
+                };
+                for kind in kinds {
+                    let face = face.min(kind.faces().len() - 1);
+                    prefs.widget_faces.insert(kind, face as u8);
+                }
+                let mut d = sample(&stage.r, &prefs);
+                let few = d.apps[..2].to_vec();
+                d.set_apps(few);
+                let set = widgets::tests::Set::new(style);
+                let blank = widgets::Blank::default();
+                let s = if silent {
+                    blank.sources(&prefs, widgets::when::now())
+                } else {
+                    widgets::Sources {
+                        prefs: &prefs,
+                        ..set.sources()
+                    }
+                };
+                instruments::dress(&mut d, &s);
+                d.update(1., true);
+                if let Some(over) = over {
+                    d.hover = Some(d.utility_anchor(kinds[over]));
+                    d.update(1., true);
+                }
+                let look = look(material);
+                let foot = height * (row + 1) as f32 - 4.;
+                stand(&stage, c, &d, foot, look, palette(look, &prefs))
+            }
+        })
+    }
+}
+/// The three styles, or the one that `SABLE_STYLE` names.
+fn styles() -> impl Iterator<Item = (&'static str, InterfaceStyle)> {
+    let only = std::env::var("SABLE_STYLE").unwrap_or_default();
     [
         ("sable", InterfaceStyle::Sable),
         ("dither", InterfaceStyle::Dither),
         ("focus", InterfaceStyle::Focus),
     ]
+    .into_iter()
+    .filter(move |(name, _)| only.is_empty() || only == *name)
 }
 #[test]
 #[ignore = "Writes review stills"]
@@ -445,9 +515,9 @@ fn shape_review() {
             let look = look(material);
             let mut d = sample(&stage.r, &prefs);
             d.hover = Some(match over {
-                0 => d.utility_anchor(dock::Utility::Clock),
+                0 => d.utility_anchor(WidgetKind::Clock),
                 1 => d.center(0),
-                _ => d.utility_anchor(dock::Utility::Weather),
+                _ => d.utility_anchor(WidgetKind::Weather),
             });
             d.update(1., true);
             let p = palette(look, &prefs);

@@ -14,7 +14,6 @@ use widgets::Widget;
 /// Seconds a reported change of the bin waits for the ones that follow it.
 /// Deleting a folder is reported once for each file in it.
 const BIN_WAIT: f64 = 0.4;
-pub const CLOCK: &str = "dock:clock";
 /// The share of the range one notch of the wheel moves the volume.
 const WHEEL_STEP: f32 = 0.02;
 
@@ -502,7 +501,7 @@ impl App {
             self.items.detail_at = None;
             if self.bar.prefs.dock_widget_hover == DockWidgetHover::Detail {
                 if let Some((s, id)) = self.items.over.clone().filter(|(s, id)| {
-                    *s < self.screens.len() && matches!(id.as_str(), CLOCK | dock::UTILITY)
+                    *s < self.screens.len() && dock::instrument_of(id).is_some()
                 }) {
                     self.show_card(s, &id)?;
                 }
@@ -539,8 +538,8 @@ impl App {
             return Ok(());
         };
         match id.as_str() {
-            dock::UTILITY | CLOCK
-                if self.bar.prefs.dock_widget_hover == DockWidgetHover::Detail =>
+            id if dock::instrument_of(id).is_some()
+                && self.bar.prefs.dock_widget_hover == DockWidgetHover::Detail =>
             {
                 self.items.detail_at =
                     Some(now() + self.bar.prefs.dock_widget_delay_ms as f64 / 1000.);
@@ -581,15 +580,17 @@ impl App {
     fn card(&self, s: usize, id: &str) -> Option<Card> {
         let p = &self.bar.prefs;
         let chrome = (s, menu::CHROME);
-        match id {
-            CLOCK if p.show_clock => {
-                return Some(Card::of(WidgetKind::Calendar, &self.sources(), chrome))
-            }
-            dock::UTILITY if p.show_weather => {
-                return Some(Card::of(WidgetKind::Weather, &self.sources(), chrome))
-            }
-            shortcuts::THIS_PC | dock::SYSTEM => {}
-            _ => return None,
+        if let Some(kind) = dock::instrument_of(id) {
+            let about = match kind {
+                // The clock knows the time. Its card tells the day.
+                WidgetKind::Clock => WidgetKind::Calendar,
+                kind => kind,
+            };
+            let shown = p.dock_instruments().any(|k| k == kind);
+            return shown.then(|| Card::of(about, &self.sources(), chrome));
+        }
+        if !matches!(id, shortcuts::THIS_PC | dock::SYSTEM) {
+            return None;
         }
         let system = self.items.system.as_ref()?;
         let index = self.screens[s].dock().suite_count() + self.bar.pins.position(id)?;
@@ -619,13 +620,8 @@ impl App {
         }
         card.due = now() + card.widget.due() + 0.01;
         let h = card.height();
-        if matches!(id, dock::UTILITY | CLOCK) {
-            let utility = if id == CLOCK {
-                dock::Utility::Clock
-            } else {
-                dock::Utility::Weather
-            };
-            self.place_popup_at(s, self.screens[s].dock().utility_anchor(utility), h)
+        if let Some(kind) = dock::instrument_of(id) {
+            self.place_popup_at(s, self.screens[s].dock().utility_anchor(kind), h)
         } else {
             self.place_popup(s, card.at.1, h);
         }

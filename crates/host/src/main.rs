@@ -23,6 +23,7 @@ mod export_voice;
 mod fullscreen;
 mod glass;
 mod installed;
+mod instruments;
 mod items;
 mod launcher;
 mod live;
@@ -381,6 +382,8 @@ struct App {
     exiting_card: Option<menu::Card>,
     /// The widgets on the desktop, and the focus session they share.
     desk: widgets::desk::Desk,
+    /// When the Dock's instruments are read again.
+    instruments: instruments::Instruments,
     /// What each kind of window is drawn with: Notch, Dock, Search, Popups.
     palettes: [Palette; 4],
     /// What the compositor does to the desktop behind each kind of window,
@@ -516,6 +519,7 @@ impl App {
             card: None,
             exiting_card: None,
             desk: Default::default(),
+            instruments: Default::default(),
             palettes: [POPUP; 4],
             backdrops: Default::default(),
             glass_untoned: false,
@@ -813,6 +817,7 @@ impl App {
         }
         menu::SKIN.set(self.palettes[MENU]);
         self.desk.changed();
+        self.instruments.reset();
         self.bar.hue = hues[SEARCH];
         let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
         let short_date = if self.bar.writable {
@@ -1184,6 +1189,7 @@ impl App {
             // A display's first Dock starts in the saved style, settled,
             // with the pins every other Dock shows.
             let mut dock = Dock::default();
+            self.instruments.reset();
             dock.prefs = prefs.clone();
             dock.accent = style.hues[DOCK];
             dock.short_date.clone_from(&style.short_date);

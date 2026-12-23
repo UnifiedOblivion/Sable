@@ -624,9 +624,9 @@ fn instruments_review(app: &App, dir: &Path) -> AnyResult<()> {
                 desk.update(1., true);
                 if i == 1 || i == 3 {
                     let target = if i == 1 {
-                        dock::Utility::Weather
+                        WidgetKind::Weather
                     } else {
-                        dock::Utility::Clock
+                        WidgetKind::Clock
                     };
                     desk.pointer(desk.utility_anchor(target), dock::FLOOR - 26.);
                     desk.update(1., true);
@@ -1488,7 +1488,7 @@ fn notch_review(app: &App, dir: &Path) -> AnyResult<()> {
             desk.weather = Some((WeatherSky::PartlyCloudy, "44°F".into()));
             desk.update(1., true);
             let x = if i == 3 {
-                desk.utility_anchor(dock::Utility::Clock)
+                desk.utility_anchor(WidgetKind::Clock)
             } else {
                 dock::WIDTH / 2. - 60.
             };

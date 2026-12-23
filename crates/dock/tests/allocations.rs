@@ -166,8 +166,8 @@ fn warmed_dock_and_weather_allocate_nothing() {
                 // weather's moving sky, and the Dial's arc round its face.
                 for x in [
                     d.center(d.suite_count()),
-                    d.utility_anchor(dock::Utility::Weather),
-                    d.utility_anchor(dock::Utility::Clock),
+                    d.utility_anchor(WidgetKind::Weather),
+                    d.utility_anchor(WidgetKind::Clock),
                 ] {
                     d.hover = Some(x);
                     d.update(1., true);
