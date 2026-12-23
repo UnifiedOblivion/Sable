@@ -740,6 +740,7 @@ impl App {
     }
     /// What is left to do once the loop has ended.
     fn end(&mut self) {
+        folders::let_go_all();
         self.restore_windows_taskbar();
         // Nobody saves what is owed after this.
         storage::read_again(LAST);
