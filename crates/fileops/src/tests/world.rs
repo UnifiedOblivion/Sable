@@ -818,6 +818,8 @@ pub fn clean(room: &Room) -> Result<(), String> {
 /// The same, but for what a report has told the user about.
 pub fn clean_but_for(room: &Room, ends: &[Ended]) -> Result<(), String> {
     let told = |k: &str| {
+        // A stream is where its file is.
+        let k = k.trim_end_matches(SIDE);
         ends.iter().any(|e| {
             matches!(&e.end, End::Failed(Trouble::Half(n)) if k.ends_with(&*n.os().to_string_lossy()))
         })
