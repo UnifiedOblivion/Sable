@@ -321,7 +321,7 @@ fn the_rim_is_lit_only_while_sable_works() {
 #[test]
 fn the_rim_is_measured_evenly_from_shoulder_to_shoulder() {
     let i = Island::default();
-    let (_, _, path) = i.figure(372., 64., 0.);
+    let (_, _, path) = i.figure(372., 64.);
     let rim = Rim::new(&path);
     let (left, right) = (rim.at(0., 0.), rim.at(rim.length(), 0.));
     assert!(left.0 < 64. && right.0 > 436. && left.1 == 0. && right.1 == 0.);
