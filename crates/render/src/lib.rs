@@ -1635,19 +1635,16 @@ impl Canvas<'_> {
         weight: u8,
         n: u32,
         query: &str,
-        hue: u32,
+        mark: u32,
     ) {
         if query.is_empty() {
             return self.aligned(t, x, y, w, size, weight, n, 0);
         }
         unsafe {
             let h = size * 1.8;
-            // Drawing effects bypass the normal ink brush. Resolve the
-            // surface and fade first, then introduce a little accent.
-            let colour = match self.theme.get() {
-                Some(t) => t.highlight,
-                None => mix(self.tone(n), hue, 0.39),
-            };
+            // Drawing effects bypass the normal ink brush, so the matched
+            // letters are given in the colour they are to be seen in.
+            let colour = self.theme.get().map_or(mark, |t| t.highlight);
             let opacity = self.brush.GetOpacity();
             let (w_bits, size_bits, opacity_bits) =
                 (w.to_bits(), size.to_bits(), opacity.to_bits());

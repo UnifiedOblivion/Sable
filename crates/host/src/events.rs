@@ -641,7 +641,7 @@ impl App {
     fn preview(&mut self) -> Result<()> {
         self.bar.expand();
         self.bar.dismiss_menu();
-        self.bar.preview = !self.bar.preview;
+        self.bar.toggle_preview();
         self.place_search(self.search_home());
         self.rest(SEARCH)?;
 
@@ -720,7 +720,7 @@ impl App {
         // screen reader reads whichever it is.
         self.access.in_results = match key {
             VK_UP | VK_DOWN => true,
-            VK_LEFT | VK_RIGHT => self.bar.cards(),
+            VK_LEFT | VK_RIGHT => self.bar.sideways(),
             VK_CONTROL | VK_SHIFT | VK_MENU | VK_RETURN => self.access.in_results,
             _ => false,
         };
@@ -754,9 +754,10 @@ impl App {
                 self.bar.select_all = true;
                 self.bar.reset_blink()
             }
-            // The Shelf's cards stand side by side.
-            VK_LEFT | VK_RIGHT if self.bar.cards() && self.bar.menu.is_none() => {
-                self.bar.step(if key == VK_LEFT { -1 } else { 1 })
+            // The Shelf's cards stand side by side, and so do the tiles and
+            // controls of the empty state.
+            VK_LEFT | VK_RIGHT if self.bar.sideways() && self.bar.menu.is_none() => {
+                self.bar.go(if key == VK_LEFT { -1 } else { 1 }, 0)
             }
             VK_LEFT | VK_RIGHT | VK_HOME | VK_END if self.bar.argument.is_none() => {
                 let b = &mut self.bar;
@@ -819,15 +820,8 @@ impl App {
                 let dir = if key == VK_UP { -1 } else { 1 };
                 if let Some(m) = &mut self.bar.menu {
                     m.navigate(dir)
-                } else if self.bar.cards() {
-                    self.bar.step(dir * self.bar.columns() as isize)
-                } else if self.bar.argument.is_none()
-                    && self.bar.answer.is_none()
-                    && !self.bar.search.hits.is_empty()
-                {
-                    let i = (self.bar.search.index() as isize + dir)
-                        .rem_euclid(self.bar.search.hits.len() as isize);
-                    self.bar.select(i as usize);
+                } else if self.bar.argument.is_none() && self.bar.answer.is_none() {
+                    self.bar.go(0, dir)
                 }
             }
             VK_RETURN => {
@@ -1573,10 +1567,8 @@ impl App {
                 }
             }
             Role::Search => {
-                let t = self.bar.reveal.x;
-                let s = 0.98 + 0.02 * t;
-                let x = (x - 20. - self.bar.width() / 2. * (1. - s)) / s;
-                let y = (y - 20. + 8. * (1. - t)) / s;
+                let (x, y) = (x - self.bar.inset(), y - 20.);
+                dirty |= self.bar.point((!leave).then_some((x, y)));
                 if right {
                     self.bar.dismiss_menu()
                 }

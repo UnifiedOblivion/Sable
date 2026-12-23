@@ -958,7 +958,8 @@ impl App {
             DOCK => self.glass_dock(self.dock_at),
             SEARCH => {
                 let chrome = (self.search.hwnd(), self.search.bounds, self.search.scale);
-                self.set_glass(SEARCH, chrome, Some(self.bar.outline()), self.bar.reveal.x)
+                let light = self.bar.light_through(self.closing);
+                self.set_glass(SEARCH, chrome, Some(self.bar.outline()), light)
             }
             _ => {
                 let chrome = (self.menu.hwnd(), self.menu.bounds, self.menu.scale);
@@ -1308,7 +1309,7 @@ impl App {
         }
     }
     fn place_search(&mut self, m: Monitor) {
-        let (w, h) = (self.bar.width() + 40., 524.);
+        let (w, h) = (self.bar.room() + 40., 524.);
         let m = Self::fitted(m, w, h);
         self.search.scale = m.scale;
         self.search.bounds = m.rect(w, h, 0.34)
@@ -1591,7 +1592,7 @@ impl App {
                 })?;
                 let height = self.bar.height();
                 native::update_hit(h, b, scale, native::Region::Search { height });
-                let alpha = (255. * self.bar.reveal.x).round() as u8;
+                let alpha = (255. * self.bar.light_through(self.closing)).round() as u8;
                 self.search.cache.as_ref().unwrap().submit(h, b, alpha)?;
                 self.sync_glass(SEARCH);
                 Ok(())
@@ -1975,7 +1976,13 @@ impl App {
                 // A capture selected with the preview pane open wants its
                 // picture. It is asked for once.
                 self.shelf_preview();
+                let room = self.bar.room();
                 let moving = self.bar.update(dt, self.reduce);
+                if room != self.bar.room() {
+                    // The preview pane has closed: the window keeps no more
+                    // room than the panel needs.
+                    self.place_search(self.search_home())
+                }
                 self.rest(SEARCH)?;
                 self.search.motion = moving
             }

@@ -166,12 +166,64 @@ const FILES: [(&str, u64); 5] = [
 pub(super) fn shoot(bar: &Launcher, p: Palette, scale: f32) -> Image {
     let (r, _) = headless(1, 1).unwrap();
     r.set_tools(&bar.prefs);
-    let w = bar.width() + 40.;
-    r.snapshot(w, 524., scale, |c| {
-        desktop(c, w, 524.);
-        bar.draw(c, p)
+    let shown = bar.light_through(false) > 0.;
+    let outline = shown.then(|| bar.outline());
+    over_desktop(&r, (bar.room() + 40., 524.), scale, p, &outline, |c| {
+        if shown {
+            bar.draw(c, p)
+        }
+    })
+}
+/// A surface as Windows shows it. A glass leaves the desktop out of its own
+/// picture: Windows tones what is behind each outline and lays the surface
+/// over it, and so does this.
+pub(super) fn over_desktop<'a>(
+    r: &Renderer,
+    (w, h): (f32, f32),
+    scale: f32,
+    p: Palette,
+    outlines: impl IntoIterator<Item = &'a Outline>,
+    draw: impl FnOnce(&Canvas),
+) -> Image {
+    let mut desk = r.snapshot(w, h, scale, |c| desktop(c, w, h)).unwrap();
+    let shade: Vec<u8> = (0..256)
+        .map(|v| platform_win::accent::toned(v * 0x010101, p.tone) as u8)
+        .collect();
+    let wide = desk.width as usize;
+    for outline in outlines.into_iter().filter(|_| p.glass) {
+        let Outline::Round { x, y, w, h, r } = *outline else {
+            continue;
+        };
+        let inside = |px: f32, py: f32| {
+            let dx = (x + r - px).max(px - (x + w - r)).max(0.);
+            let dy = (y + r - py).max(py - (y + h - r)).max(0.);
+            dx.hypot(dy) < r && (x..x + w).contains(&px) && (y..y + h).contains(&py)
+        };
+        for (n, pixel) in desk.pixels.chunks_exact_mut(4).enumerate() {
+            let at = |v: usize| (v as f32 + 0.5) / scale;
+            if inside(at(n % wide), at(n / wide)) {
+                for v in &mut pixel[..3] {
+                    *v = shade[*v as usize]
+                }
+            }
+        }
+    }
+    let surface = Arc::new(r.snapshot(w, h, scale, draw).unwrap());
+    let desk = Arc::new(desk);
+    r.snapshot(w, h, scale, |c| {
+        c.image_arc(&desk, 0., 0., w, h);
+        c.image_arc(&surface, 0., 0., w, h)
     })
     .unwrap()
+}
+/// A day's use, so the stage has something on it.
+pub(super) fn used(bar: &mut Launcher) {
+    for name in ["spotify", "linear", "visual studio code", "figma"] {
+        bar.set(name);
+        bar.search.remember(name, day())
+    }
+    bar.set("");
+    bar.update(1., true);
 }
 #[test]
 #[ignore]
@@ -180,15 +232,35 @@ fn review_search() {
         let mut b = catalogue();
         b.preview = false;
         let p = styled(&mut b, look);
-        b.set("");
-        b.update(1., true);
+        used(&mut b);
+        // The pointer has just crossed the stage.
+        b.point(Some((250., 120.)));
+        b.update(1. / 60., false);
+        b.point(Some((430., 128.)));
+        b.update(1. / 60., false);
         save(&format!("home-{}", look.0), &shoot(&b, p, 1.));
+        b.point(None);
         b.set("display");
         files(&mut b, &FILES);
         b.update(1., true);
         b.file_elapsed = 0.31;
         save(&format!("files-{}", look.0), &shoot(&b, p, 1.));
         b.file_elapsed = 0.;
+        b.select(4);
+        b.hover.target = Some(Hit::Row(2));
+        b.update(1., true);
+        save(&format!("chosen-{}", look.0), &shoot(&b, p, 1.));
+        b.hover.target = None;
+        b.prefs.launcher_density = LauncherDensity::Compact;
+        b.set("bluetooth");
+        b.update(1., true);
+        save(&format!("dense-{}", look.0), &shoot(&b, p, 1.));
+        b.prefs.launcher_density = LauncherDensity::Comfortable;
+        b.set("define serendipity");
+        b.update(1., true);
+        save(&format!("define-{}", look.0), &shoot(&b, p, 1.));
+        b.set("display");
+        files(&mut b, &FILES);
         b.preview = true;
         b.update(1., true);
         save(&format!("pane-{}", look.0), &shoot(&b, p, 1.));
@@ -212,6 +284,10 @@ fn review_answers() {
             ("unit", "12 km to mi", false),
             ("time", "9:30 am new york to tokyo", true),
             ("color", "#8B5CF6", true),
+            ("share", "18% of 249", false),
+            ("days", "days until 14 february", false),
+            ("day", "in 3 weeks", false),
+            ("id", "uuid", false),
         ] {
             b.preview = pane;
             b.set(query);
@@ -544,6 +620,33 @@ fn review_motion() {
             b.set("display")
         }
         b.update(if i == 0 { 0. } else { step * 1.5 }, false);
+        shoot(&b, p, 1.)
+    });
+    // Opening from the field, and closing back into it.
+    let mut b = catalogue();
+    b.preview = false;
+    let p = styled(&mut b, look);
+    used(&mut b);
+    b.reveal = Spring::new(0.);
+    film("film-open", (6, 2), (0., 0., 740., 524.), |i| {
+        if i < 7 {
+            b.update(if i == 0 { 0. } else { step * 2. }, false);
+        } else {
+            b.reveal.fade(false, 0.18, 0.14, step * 1.5, false);
+        }
+        shoot(&b, p, 1.)
+    });
+    // The preview pane coming out of the panel, and going back in.
+    let mut b = catalogue();
+    b.preview = false;
+    let p = styled(&mut b, LOOKS[1]);
+    b.set("display");
+    b.update(1., true);
+    film("film-preview", (4, 3), (0., 0., 1000., 524.), |i| {
+        if i == 1 || i == 7 {
+            b.toggle_preview()
+        }
+        b.update(step * 1.8, false);
         shoot(&b, p, 1.)
     });
     // The plate going from one row to the next, then five quick repeats.

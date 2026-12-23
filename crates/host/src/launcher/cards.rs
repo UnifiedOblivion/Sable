@@ -27,7 +27,7 @@ impl Launcher {
     pub fn columns(&self) -> usize {
         (((self.left() - 2. * EDGE + GAP) / 176.) as usize).clamp(2, 4)
     }
-    fn card_width(&self) -> f32 {
+    pub(super) fn card_width(&self) -> f32 {
         let n = self.columns() as f32;
         (self.left() - 2. * EDGE - (n - 1.) * GAP) / n
     }
@@ -39,15 +39,6 @@ impl Launcher {
     }
     pub(super) fn card_top(&self, i: usize) -> f32 {
         92. + (i / self.columns()) as f32 * (self.card_height() + GAP)
-    }
-    pub(super) fn card_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.visible_rows()
-            .find(|&(i, top, _)| {
-                let left = self.card_left(i);
-                (left..left + self.card_width()).contains(&x)
-                    && (top..top + self.card_height()).contains(&y)
-            })
-            .map(|r| r.0)
     }
     /// Move the selection by `by` cards, and stay on the Shelf at its ends.
     pub fn step(&mut self, by: isize) {
@@ -68,13 +59,16 @@ impl Launcher {
         let (dx, dy) = (x - self.press_at.0, y - self.press_at.1);
         (dx.hypot(dy) > LIFT).then_some(i)
     }
-    /// The things on show whose pictures the cards want.
+    /// The things on show whose pictures are wanted: every card, or the best
+    /// match alone while something is typed.
     pub fn card_wants(&self) -> Vec<u64> {
-        if !self.cards() {
+        let all = self.cards();
+        if !all && !self.leads() {
             return vec![];
         }
-        self.visible_rows()
-            .filter_map(|(i, ..)| self.artifact(self.search.entry(self.search.hits[i].id)?))
+        self.visible()
+            .filter(|p| all || p.form == Form::Lead)
+            .filter_map(|p| self.artifact(self.search.entry(self.search.hits[p.i].id)?))
             .filter(|a| matches!(a.kind, Made::Shot | Made::Clip))
             .map(|a| a.id)
             .collect()
@@ -91,7 +85,7 @@ impl Launcher {
             1,
             secondary,
         );
-        for (i, y, _) in self.visible_rows() {
+        for (i, y) in self.visible().map(|p| (p.i, p.y)) {
             let Some(a) = self
                 .search
                 .entry(self.search.hits[i].id)
@@ -103,16 +97,16 @@ impl Launcher {
             let held = self.pressed == Some(Hit::Row(i));
             // A card rises to the pointer and sits back while it is held.
             let rise = if held { 0. } else { 2. * hot };
-            c.fade(self.edge(y).max(0.12), || {
+            c.fade(self.edge(y, h).max(0.12), || {
                 c.local(self.card_left(i), y - rise, 1., || {
                     self.card(c, a, (w, h), hot, p)
                 })
             })
         }
         // One ring for the selection, which glides from card to card.
-        let (x, y) = (self.selected_x.x, self.selected_y.x - self.scroll.x);
+        let (x, y) = (self.plate.x.x, self.plate.y.x - self.scroll.x);
         let ink = if p.contrast { WHITE } else { self.hue };
-        c.fade(self.edge(y).max(0.12), || {
+        c.fade(self.edge(y, h).max(0.12), || {
             c.ring(x - 2., y - 2., w + 4., h + 4., 14., ink, 0.24, 2.);
             c.ring(x, y, w, h, 12., ink, 1., 1.5)
         })

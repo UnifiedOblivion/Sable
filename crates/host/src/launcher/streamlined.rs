@@ -25,8 +25,11 @@ const LEFT: [(Hit, f32, f32); 2] = [
     (Hit::Button(Action::Preferences), 14., 36.),
     (Hit::Preview, 52., 36.),
 ];
-const RIGHT: [(Hit, f32, f32); 2] = [(Hit::Enter, 0., 154.), (Hit::Actions, 154., 124.)];
-const ACTIONS: [(Action, Glyph, &str, &str); 3] = [
+/// The keys at the right of the foot, the last one first, and their widths.
+const RIGHT: [(Hit, f32); 3] = [(Hit::Actions, 126.), (Hit::Tab, 118.), (Hit::Enter, 104.)];
+/// Where a line of words in the foot is set.
+const FOOT_LINE: f32 = 461.;
+pub(super) const ACTIONS: [(Action, Glyph, &str, &str); 3] = [
     (
         Action::Paste,
         Glyph::Return,
@@ -119,20 +122,18 @@ impl Launcher {
             .menu
             .as_ref()
             .is_some_and(|m| matches!(m.rows[0].action, Action::Category(..)));
-        c.fill(x, 15., w, 34., 10., WHITE, if open { 0.13 } else { 0.061 });
-        c.ring(
-            x,
-            15.,
-            w,
-            34.,
-            10.,
-            WHITE,
-            if p.contrast { 0.45 } else { 0.08 },
-            c.px,
-        );
-        c.wash(x, 15., w, 34., 10., self.hover.amount(Hit::Categories));
+        // It is quiet until it narrows the search or is under the pointer.
+        let on = open || self.category != SearchCategory::All;
+        let r = c.pill(34.).min(12.);
+        if on || p.contrast {
+            c.fill(x, 15., w, 34., r, WHITE, if open { 0.13 } else { 0.08 });
+            let line = if p.contrast { 0.45 } else { 0.08 };
+            c.ring(x, 15., w, 34., r, WHITE, line, c.px)
+        }
+        c.wash(x, 15., w, 34., r, self.hover.amount(Hit::Categories));
+        let ink = if on { WHITE } else { p.secondary_ink() };
         c.glyph(glyph, x + 10., 23.5, 17., p.secondary_ink());
-        c.text(label, x + 35., 32., w - 61., 13., 1, WHITE);
+        c.text(label, x + 35., 32., w - 61., 13., 1, ink);
         let mid = x + w - 16.;
         let dir = if open { -1. } else { 1. };
         for side in [-1., 1.] {
@@ -147,253 +148,136 @@ impl Launcher {
             )
         }
     }
-    fn actions_left(&self) -> f32 {
-        self.width() - 292.
-    }
     fn actionable(&self) -> bool {
         self.answer.is_some() || self.selected().is_some()
     }
-    pub(super) fn foot_hit(&self, x: f32) -> Option<Hit> {
-        for (hit, l, w) in LEFT {
-            if (l..l + w).contains(&x) {
-                return Some(hit);
-            }
+    /// What Tab does with what is chosen.
+    pub(super) fn tab_word(&self) -> &'static str {
+        let setting = |e: &Entry| matches!(e.kind, Kind::Settings | Kind::Toggle);
+        if self.aliasing || (self.streamlined() && self.argument.is_some()) {
+            "Back"
+        } else if self.answer.is_none() && self.selected().is_some_and(setting) {
+            "Open page"
+        } else {
+            "Arguments"
         }
-        if self.actionable() {
-            for (hit, dx, w) in RIGHT {
-                let l = self.actions_left() + dx;
-                if (l..l + w).contains(&x) {
-                    return Some(hit);
-                }
-            }
-        }
-        None
     }
+    /// Whether the foot offers a key. Enter is there for a tile or a control
+    /// on the stage: a result in the list says itself what Enter does.
+    fn offers(&self, hit: Hit) -> bool {
+        match hit {
+            Hit::Enter => {
+                self.stage()
+                    && self
+                        .place(self.search.index())
+                        .is_some_and(|p| matches!(p.form, Form::Tile | Form::Control))
+            }
+            Hit::Tab => {
+                self.answer.is_none()
+                    && (self.argument.is_some()
+                        || self.selected().is_some_and(|e| {
+                            matches!(e.kind, Kind::App | Kind::Settings | Kind::Toggle)
+                        }))
+            }
+            _ => self.actionable(),
+        }
+    }
+    /// The keys the foot offers now, from the right, each with its place.
+    fn foot_keys(&self) -> impl Iterator<Item = (Hit, f32, f32)> + '_ {
+        let mut end = self.width() - 14.;
+        RIGHT
+            .into_iter()
+            .filter(|(hit, _)| self.offers(*hit))
+            .map(move |(hit, w)| {
+                end -= w;
+                (hit, end, w)
+            })
+    }
+    pub(super) fn foot_hit(&self, x: f32) -> Option<Hit> {
+        LEFT.into_iter()
+            .chain(self.foot_keys())
+            .find(|(_, l, w)| (*l..*l + *w).contains(&x))
+            .map(|(hit, ..)| hit)
+    }
+    /// The foot is quiet: two tools, what was found, and the keys that are of
+    /// use here.
     pub(super) fn foot(&self, c: &Canvas, p: Palette) {
         let muted = p.secondary_ink();
-        let start = self.actions_left();
+        let r = c.pill(32.).min(10.);
         for (hit, x, w) in LEFT {
             let preview = hit == Hit::Preview;
-            // Two quiet tools. Only the one that is on keeps a plate.
+            // Only the tool that is on keeps a plate.
             if preview && self.preview {
-                c.fill(x, 445., w, 33., 10., WHITE, 0.1)
+                c.fill(x, 445., w, 32., r, WHITE, 0.09)
             }
             if p.contrast {
-                c.ring(x, 445., w, 33., 10., WHITE, 0.45, c.px)
+                c.ring(x, 445., w, 32., r, WHITE, 0.45, c.px)
             }
-            c.wash(x, 445., w, 33., 10., self.hover.amount(hit));
+            let hot = self.hover.amount(hit);
+            c.wash(x, 445., w, 32., r, hot);
+            let ink = if hot > 0.5 || (preview && self.preview) {
+                WHITE
+            } else {
+                muted
+            };
             if preview {
-                c.ring(x + 9., 455., 18., 13., 3., WHITE, 0.9, 1.5);
-                c.line(x + 20., 455.7, x + 20., 467.3, 1.4, WHITE, 0.9);
-                if self.preview {
-                    c.fill(x + 21.5, 457.5, 3.5, 8., 1., WHITE, 0.8)
+                c.ring(x + 9., 454.5, 18., 13., 3., ink, 0.95, 1.5);
+                c.line(x + 20., 455.2, x + 20., 466.8, 1.4, ink, 0.95);
+                let share = self.pane_share();
+                if share > 0. {
+                    c.fill(x + 21.5, 457., 3.5, 8., 1., ink, 0.85 * share)
                 }
             } else {
-                c.glyph(Glyph::Gear, x + 9., 452.5, 18., WHITE)
+                self.gesturing(c, Moving::Gear, (x + 9., 452.), 18., ink, p)
             }
         }
-        if !self.status.is_empty() {
-            c.text(&self.status, 100., 461., start - 111., 12., 1, WHITE)
-        } else if !self.search_progress(c, p, 100., start - 111.) {
-            self.foot_status(c, start - 111., muted)
-        }
-        if !self.actionable() {
-            return;
-        }
-        let action = match self.primary() {
-            "Open" if self.selected().is_some_and(|e| e.kind == Kind::Command) => "Run command",
-            "Copy" => "Copy answer",
-            other => other,
-        };
-        // The one thing Enter does wears the accent. Its name and its key
-        // stand together at the plate's right end.
-        let hot = self.hover.amount(Hit::Enter);
-        let caps = start + 142.;
-        let from = caps - 38. - c.measure(action, 13., 1);
-        let (x, w) = (
-            from.max(start + 2.) - 8.,
-            caps + 6. - from.max(start + 2.) + 8.,
-        );
-        c.fill(x, 445., w, 33., 10., WHITE, 0.06 + 0.05 * hot);
-        if p.contrast {
-            c.ring(x, 445., w, 33., 10., WHITE, 0.6, c.px)
-        } else {
-            c.fill(x, 445., w, 33., 10., self.hue, 0.17 + 0.1 * hot);
-            c.ring(x, 445., w, 33., 10., self.hue, 0.42, c.px)
-        }
-        c.text(action, x + 12., 461., w - 40., 13., 1, WHITE);
-        keycaps(c, caps, 451.5, "Enter");
-        c.wash(
-            start + 154.,
-            445.,
-            124.,
-            33.,
-            10.,
-            self.hover.amount(Hit::Actions),
-        );
-        let keys = keycaps(c, start + 270., 451.5, "Ctrl K");
-        c.text_right("Actions", keys - 68., 461., 60., 12.5, 1, muted)
-    }
-    /// What Search holds and what a key would do next, when it is not busy.
-    fn foot_status(&self, c: &Canvas, room: f32, muted: u32) {
-        let hint = match self.hover.target {
-            Some(Hit::Button(Action::Preferences)) => "Settings   Ctrl ,",
-            Some(Hit::Preview) if self.preview => "Hide preview   Ctrl P",
-            Some(Hit::Preview) => "Show preview   Ctrl P",
-            Some(Hit::Categories) => "Filter results   Ctrl /",
-            _ if self.argument.is_some() => "Tab to return to Search",
-            _ if self.category == SearchCategory::Shelf => "Esc to go back",
-            _ if self.category != SearchCategory::All => "Esc to search all types",
-            _ if self.answer.is_some() => "Ctrl Enter to paste",
-            _ if self
-                .selected()
-                .is_some_and(|e| matches!(e.kind, Kind::Settings | Kind::Toggle)) =>
-            {
-                "Tab to open settings"
+        let mut start = self.width() - 14.;
+        for (hit, x, w) in self.foot_keys() {
+            start = x;
+            let hot = self.hover.amount(hit);
+            c.wash(x, 445., w, 32., r, hot);
+            if p.contrast {
+                c.ring(x, 445., w, 32., r, WHITE, 0.45, c.px)
             }
-            _ if self.selected().is_some_and(|e| e.kind == Kind::App) => "Tab for arguments",
-            _ => "",
-        };
-        let found = self.search.hits.len() - usize::from(self.web_row);
-        let count = if self.answer.is_some() || (self.query.is_empty() && !self.cards()) {
-            String::new()
-        } else if found == 1 {
-            "1 result".into()
-        } else if found == 0 {
-            "No results".into()
-        } else {
-            format!("{found} results")
-        };
-        let mut x = 100.;
-        if !count.is_empty() {
-            c.text(&count, x, 461., room, 12., 1, LIGHT);
-            x += c.measure(&count, 12., 1) + 12.
-        }
-        // A hint that would be cut says less than none.
-        if c.measure(hint, 12., 0) <= 100. + room - x {
-            c.text(hint, x, 461., 100. + room - x, 12., 0, muted)
-        }
-    }
-    pub(super) fn result_hit(&self, x: f32, y: f32) -> Option<Hit> {
-        if !(15. ..self.width() - 15.).contains(&x) {
-            return None;
-        }
-        if (99. ..233.).contains(&y) {
-            return Some(Hit::Answer);
-        }
-        if (276. ..408.).contains(&y) {
-            return Some(Hit::Button(ACTIONS[((y - 276.) / 44.) as usize].0));
-        }
-        None
-    }
-    pub(super) fn result(&self, c: &Canvas, a: &Answer, p: Palette) {
-        let w = self.width();
-        let muted = p.secondary_ink();
-        c.text(
-            if self.time.is_some() {
-                "Time conversion"
-            } else if self.query.trim().eq_ignore_ascii_case("uuid") {
-                "Identifier"
-            } else {
-                "Calculator"
-            },
-            26.,
-            82.,
-            360.,
-            12.5,
-            1,
-            muted,
-        );
-        c.fill(15., 99., w - 30., 134., 14., WHITE, 0.07);
-        if !p.contrast {
-            // The answer lights its own card from behind the result.
-            let at = if self.time.is_some() {
-                w * 0.62
-            } else {
-                w * 0.2
+            let (word, keys) = match hit {
+                Hit::Enter => (self.verb(), "Enter"),
+                Hit::Tab => (self.tab_word(), "Tab"),
+                _ => ("Actions", "Ctrl K"),
             };
-            c.radial(
-                15.,
-                99.,
-                w - 30.,
-                134.,
-                14.,
-                (at, 252.),
-                (w * 0.5, 120.),
-                &[
-                    (0., self.hue, 0.3),
-                    (0.5, self.hue, 0.1),
-                    (1., self.hue, 0.),
-                ],
-                if p.focus { 0.4 } else { 1. },
-            );
-            // In Dither that light breaks into points along the card's foot,
-            // below the last line of text.
-            c.dither_fade(27., 219., w - 54., 13., self.hue, p.dither * 0.75)
+            let ink = if hit == Hit::Enter { WHITE } else { muted };
+            let from = keycaps(c, x + w - 8., 451., keys);
+            c.text_right(word, x, FOOT_LINE, from - x - 8., 12.5, 1, ink)
         }
-        c.ring(
-            15.,
-            99.,
-            w - 30.,
-            134.,
-            14.,
-            WHITE,
-            if p.contrast { 0.4 } else { 0.1 },
-            c.px,
-        );
-        c.wash(15., 99., w - 30., 134., 14., self.hover.amount(Hit::Answer));
-        if let Some(t) = &self.time {
-            self.zones(c, t, muted)
-        } else {
-            // What was asked, small, and what it comes to, as large as fits.
-            let (query, room) = (self.query.trim(), w - 72.);
-            c.text(query, 36., 129., room, 14., 0, muted);
-            let size = fitting(c, &a.text, room, &[46., 38., 30., 24., 19.]);
-            c.text(&a.text, 36., 188. - size * 0.08, room, size, 1, WHITE);
-        }
-        c.text("Use this result", 26., 258., 360., 12.5, 1, muted);
-        for (i, (act, icon, label, shortcut)) in ACTIONS.into_iter().enumerate() {
-            let mid = 298. + 44. * i as f32;
-            c.wash(
-                15.,
-                mid - 21.,
-                w - 30.,
-                42.,
-                9.,
-                self.hover.amount(Hit::Button(act)),
-            );
-            c.glyph(icon, 28., mid - 10., 20., muted);
-            c.text(label, 62., mid, w - 240., 14., 1, WHITE);
-            keycaps(c, w - 28., mid - 10., shortcut);
+        let room = start - 100. - 12.;
+        if !self.status.is_empty() {
+            c.text(&self.status, 100., FOOT_LINE, room, 12.5, 1, WHITE)
+        } else if !self.search_progress(c, p, 100., room) {
+            self.foot_status(c, room, muted)
         }
     }
-    /// The time that was given, then the time it is there, each with its
-    /// city and its own date. The answer is the larger of the two.
-    fn zones(&self, c: &Canvas, t: &crate::time_query::Conversion, muted: u32) {
-        let w = self.width();
-        let split = w * 0.4;
-        for (reading, x, room, sizes, ink) in [
-            (&t.0, 36., split - 66., [26., 22., 18.], LIGHT),
-            (&t.1, split + 34., w - split - 68., [46., 38., 30.], WHITE),
-        ] {
-            c.text(reading.city, x, 129., room, 13.5, 1, ink);
-            let size = fitting(c, &reading.clock, room, &sizes);
-            c.text(&reading.clock, x, 173. - size * 0.04, room, size, 1, ink);
-            c.text(&reading.date, x, 211., room, 12.5, 0, muted);
-        }
-        let mid = split + 2.;
-        c.dot(mid, 171., 13., WHITE, 0.09);
-        c.line(mid - 5., 171., mid + 5., 171., 1.6, WHITE, 1.);
-        for y in [166.5, 175.5] {
-            c.line(mid + 0.8, y, mid + 5., 171., 1.6, WHITE, 1.)
+    /// What Search holds, or what the tool under the pointer is.
+    fn foot_status(&self, c: &Canvas, room: f32, muted: u32) {
+        let found = self.search.hits.len() - usize::from(self.web_row);
+        let text = match self.hover.target {
+            Some(Hit::Button(Action::Preferences)) => "Settings   Ctrl ,".into(),
+            Some(Hit::Preview) if self.preview => "Hide preview   Ctrl P".into(),
+            Some(Hit::Preview) => "Show preview   Ctrl P".into(),
+            Some(Hit::Categories) => "Filter results   Ctrl /".into(),
+            _ if self.answer.is_some() || self.query.is_empty() && !self.cards() => String::new(),
+            _ if found == 1 => "1 result".into(),
+            _ if found == 0 => "No results".into(),
+            _ => format!("{found} results"),
+        };
+        let back = match self.category {
+            SearchCategory::All => "",
+            SearchCategory::Shelf => "Esc to go back",
+            _ => "Esc to search all types",
+        };
+        c.text(&text, 100., FOOT_LINE, room, 12.5, 0, muted);
+        let x = 100. + c.measure(&text, 12.5, 0) + if text.is_empty() { 0. } else { 14. };
+        // A hint that would be cut says less than none.
+        if c.measure(back, 12.5, 0) <= 100. + room - x {
+            c.text(back, x, FOOT_LINE, 100. + room - x, 12.5, 0, muted)
         }
     }
-}
-/// The largest of `sizes` that sets `text` within `room`, else the last.
-fn fitting(c: &Canvas, text: &str, room: f32, sizes: &[f32]) -> f32 {
-    sizes
-        .iter()
-        .copied()
-        .find(|&s| c.measure(text, s, 1) <= room)
-        .unwrap_or(sizes[sizes.len() - 1])
 }
