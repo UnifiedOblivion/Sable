@@ -624,6 +624,10 @@ fn the_watch_costs_nothing_at_rest() {
 /// Only Windows' own Explorer is believed.
 #[test]
 fn a_program_of_the_same_name_is_not_explorer() {
+    let own = windows_folder();
+    assert!(source::is_explorer(&own.join("Explorer.EXE")));
+    assert!(!source::is_explorer(&own.join(r"Temp\explorer.exe")));
+    assert!(!source::is_explorer(Path::new(r"C:\Rival\explorer.exe")));
     assert!(!Explorer.trusts(unsafe { GetCurrentProcessId() }));
     let shell = unsafe { GetShellWindow() };
     if !shell.is_invalid() {

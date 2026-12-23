@@ -39,6 +39,10 @@ pub trait Source: Send + Sync + 'static {
     fn shown(&self) -> Shown;
 }
 
+/// The one in the Windows folder, and no other program of that name.
+pub fn is_explorer(program: &Path) -> bool {
+    same_file(program, &windows_folder().join("explorer.exe"))
+}
 /// File Explorer, and the desktop as it is.
 pub struct Explorer;
 impl Source for Explorer {
@@ -46,7 +50,7 @@ impl Source for Explorer {
         [FOLDER_WINDOW, TAB]
     }
     fn trusts(&self, process: u32) -> bool {
-        program(process).is_some_and(|p| same_file(&p, &windows_folder().join("explorer.exe")))
+        program(process).is_some_and(|p| is_explorer(&p))
     }
     fn manager(&self) -> Option<FileManager> {
         FileManager::current()
