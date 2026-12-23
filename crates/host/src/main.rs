@@ -10,6 +10,7 @@ mod cockpit;
 mod desktop;
 mod dictation_activity;
 mod dictations;
+mod dock_sample;
 mod drop_target;
 mod edges;
 mod editor_host;

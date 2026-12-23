@@ -1,6 +1,7 @@
-//! Pictures of widgets, of the two Notches and of Search for the Settings
-//! page: the things themselves, drawn in the user's own style, material and
-//! faces, so the page never shows a copy that has gone its own way.
+//! Pictures of widgets, of the two Notches, of Search and of the Dock for the
+//! Settings page: the things themselves, drawn in the user's own style,
+//! material and faces, so the page never shows a copy that has gone its own
+//! way.
 //!
 //! The Settings window draws them on a thread of its own. The shell takes no
 //! part in it. The thread ends once nothing has been asked for a while.
@@ -31,6 +32,7 @@ pub enum What {
     Notch { notch: Box<notch::sample::Shot> },
     Side { side: side::sample::Shot },
     Search { search: launcher::sample::Shot },
+    Dock { dock: dock_sample::Shot },
     Widget(Shot),
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -112,8 +114,8 @@ struct Easel {
     look: u32,
     set: Set,
     /// What the popups wear, as the desktop's widgets do, the Notch, as the
-    /// Side Notch does, and Search.
-    skins: [(Palette, u32); 3],
+    /// Side Notch does, Search and the Dock.
+    skins: [(Palette, u32); 4],
 }
 impl Easel {
     fn new(ask: &Ask, r: &Renderer) -> Self {
@@ -126,7 +128,12 @@ impl Easel {
         r.set_pattern(prefs.print_pattern);
         r.set_theme(theme);
         set_corners(prefs.corner_style);
-        let surfaces = [SurfaceId::Popups, SurfaceId::Notch, SurfaceId::Search];
+        let surfaces = [
+            SurfaceId::Popups,
+            SurfaceId::Notch,
+            SurfaceId::Search,
+            SurfaceId::Dock,
+        ];
         let skins = surfaces.map(|surface| {
             let mut look = prefs.look(surface);
             if prefs.reduce_transparency && look.material.is_glass() {
@@ -172,7 +179,7 @@ impl Easel {
             });
             (still.image, more)
         };
-        let [menus, notches, search_skin] = self.skins;
+        let [menus, notches, search_skin, dock_skin] = self.skins;
         match &order.what {
             What::Notch { notch } => {
                 notch::sample::picture(r, &self.set, notches, notch, scale).map(told)
@@ -180,6 +187,10 @@ impl Easel {
             What::Search { search } => {
                 let skins = [search_skin, menus];
                 launcher::sample::picture(r, &self.set, skins, search, scale).map(told)
+            }
+            What::Dock { dock } => {
+                dock.wear(&mut self.set.prefs);
+                dock_sample::picture(r, &self.set, [dock_skin, menus], dock, scale)
             }
             What::Side { side } => {
                 let (prefs, now) = (&self.set.prefs, self.set.ms);
@@ -190,7 +201,7 @@ impl Easel {
     }
     fn widget(&mut self, r: &Renderer, order: &Shot, scale: f32) -> Option<Image> {
         let scale = if order.half { scale / 2. } else { scale };
-        let [(sheet, hue), (tile, tile_hue), _] = self.skins;
+        let [(sheet, hue), (tile, tile_hue), ..] = self.skins;
         let sheet = sheet.reading_surface();
         menu::SKIN.set(sheet);
         if order.card {
@@ -440,6 +451,38 @@ mod tests {
             left = at[0] + at[2]
         }
         assert!(left < size(hub).0)
+    }
+    /// An order for the Dock names its instruments, since the look does not:
+    /// the page may ask twice in one look for two sets of them.
+    #[test]
+    fn the_dock_wears_the_instruments_it_is_asked_for() {
+        let (r, _) = headless(16, 16).unwrap();
+        let pin = json!({
+            "id":"a","name":"One","windows":1,"kind":"App","style":null,"open_only":false,"icon":null
+        });
+        let order = |widgets| {
+            json!({"key":"dock","dock":{
+                "agents":false,"moment":"10:09","widgets":widgets,"tiles":[pin]
+            }})
+        };
+        let ask = ask(
+            1,
+            json!([
+                order(json!([["Clock", 1]])),
+                order(json!([["Weather", 0], ["Clock", 0]]))
+            ]),
+        );
+        let mut easel = Easel::new(&ask, &r);
+        let [one, two] = [0, 1].map(|i| {
+            let (_, told) = easel.draw(&r, &ask.orders[i], 1.).unwrap();
+            told["row"]["cells"].as_array().unwrap().clone()
+        });
+        assert_eq!((one.len(), two.len()), (1, 2));
+        assert_eq!(
+            (&one[0][0], &two[0][0]),
+            (&json!("Clock"), &json!("Weather"))
+        );
+        assert_ne!(one[0][2], two[1][2], "a dial is not as wide as digits")
     }
     /// The pictures the page would be sent, for looking at the page without
     /// a shell: `SABLE_ASKS=<file>` holds a list of asks, each with the
