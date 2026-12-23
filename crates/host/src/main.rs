@@ -1437,7 +1437,10 @@ impl App {
             if self.drops {
                 self.screens[s].drop = Some(drop_target::register(surface.hwnd()))
             }
-            self.screens[s].dock = Some((surface, dock))
+            self.screens[s].dock = Some((surface, dock));
+            if self.awaits_apps() {
+                self.screens[s].edges.bottom = Spring::new(0.)
+            }
         }
         if self.screens[s].notch_wanted && self.screens[s].notch.is_none() {
             let mut island = Island::default();

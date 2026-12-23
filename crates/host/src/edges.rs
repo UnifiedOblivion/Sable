@@ -338,6 +338,7 @@ impl App {
         if unsafe { GetCursorPos(&mut pt) }.is_err() {
             return Ok(());
         }
+        let waits = self.awaits_apps();
         for s in 0..self.screens.len() {
             let screen = &mut self.screens[s];
             if !screen.connected {
@@ -406,15 +407,16 @@ impl App {
                     }
                 }
             }
-            let dock = e.keyed
-                || !screen.fullscreen
-                    && (held
-                        || e.at_bottom
-                        || match p.dock_visibility {
-                            DockVisibility::Always => true,
-                            DockVisibility::Smart => !e.maximized,
-                            DockVisibility::Edge => false,
-                        });
+            let dock = !waits
+                && (e.keyed
+                    || !screen.fullscreen
+                        && (held
+                            || e.at_bottom
+                            || match p.dock_visibility {
+                                DockVisibility::Always => true,
+                                DockVisibility::Smart => !e.maximized,
+                                DockVisibility::Edge => false,
+                            }));
             let notch = active
                 || match p.notch_visibility {
                     NotchVisibility::Always => true,

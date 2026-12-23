@@ -83,7 +83,18 @@ impl App {
             discovery::discover,
         ))
     }
+    /// The first look at the installed apps is still on its way, and the Dock
+    /// has nothing to hold. It comes in once there is something in it.
+    pub fn awaits_apps(&self) -> bool {
+        self.scan.is_some() && self.bar.inventory.apps.is_empty()
+    }
     pub fn finish_scan(&mut self) {
+        if self.awaits_apps() {
+            // Whatever came of it, the Docks need not wait any longer.
+            for s in &mut self.screens {
+                s.edges.moving = true
+            }
+        }
         if let Some(task) = self.scan.take() {
             if let Some(data) = task.join() {
                 self.dismiss_popup();
@@ -598,4 +609,56 @@ fn what_a_loop_of_windows_own_dropped_is_not_lost() {
     assert_eq!(app.layouts, layouts + 1);
     // The next change is heard as well.
     assert!(!native::reflow_owed());
+}
+/// A Dock with nothing in it is a thin stub. It is not seen until the first
+/// look at the installed apps is done, and then slides in with them.
+#[test]
+fn the_dock_comes_in_with_its_apps() {
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    let _com = Com;
+    let mut app = App::new(false).unwrap();
+    app.bar.prefs.dock_visibility = platform_win::preferences::DockVisibility::Always;
+    app.bar.inventory.apps.clear();
+    for s in &mut app.screens {
+        s.dock = None
+    }
+    app.scan = Some(worker(CATALOG_READY, COINIT_MULTITHREADED, || {
+        discovery::Inventory {
+            apps: vec![discovery::Application {
+                id: "one".into(),
+                name: "One".into(),
+                source: "Start Menu",
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }));
+    app.layout().unwrap();
+    let s = app.dock_at;
+    // A sample keeps still at the edges of the screen, and saves nothing.
+    let tick = |app: &mut App| {
+        app.bar.writable = true;
+        app.edge_tick(1. / 60.).unwrap();
+        app.bar.writable = false
+    };
+    tick(&mut app);
+    let dock = |app: &App| (app.screens[s].dock_visible(), app.screens[s].edges.moving);
+    assert_eq!(dock(&app), (false, false));
+    app.finish_scan();
+    assert!(app.scan.is_none() && !app.bar.inventory.apps.is_empty());
+    tick(&mut app);
+    assert_eq!(dock(&app), (true, true));
+    let first = app.screens[s].edges.bottom.x;
+    assert!(first > 0. && first < 1.);
+    // One made later, on a display that was just plugged in, is there at once.
+    app.screens[s].dock = None;
+    app.screens[s].edges = Default::default();
+    app.layout().unwrap();
+    assert_eq!(app.screens[s].edges.bottom.x, 1.)
 }
