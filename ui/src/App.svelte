@@ -200,7 +200,7 @@
   function opening(to: number, part: string) {
     if (to === SIDE) return prefs?.side_notch_view ?? 'Live'
     if (to === 1 && part === 'Clock & weather' && prefs?.dock_widget_hover) return prefs?.show_weather ? 'Weather' : prefs?.show_clock ? 'Clock' : 'Rest'
-    return ({ '1Motion': 'Hover', '1Previews': 'Hover', '2Hub': 'Hub', '2Voice': 'Listening', '3Results': 'Searching', '3Preview': 'Preview', '3Files': 'Files' } as Record<string, string>)[to + part]
+    return ({ '1Motion': 'Hover', '1Previews': prefs?.window_previews ? 'Preview' : 'Hover', '2Hub': 'Hub', '2Voice': 'Listening', '3Results': 'Searching', '3Preview': 'Preview', '3Files': 'Files' } as Record<string, string>)[to + part]
       ?? ({ 4: 'Listening', 6: 'Expanded', 7: 'Agents', 8: 'Lookup' } as Record<number, string>)[to] ?? 'Rest'
   }
   function navigate(to: number, destination = chapterFor(to), history = false) {
@@ -247,7 +247,7 @@
     const has = (...keys: (keyof Prefs)[]) => keys.some(k => patch[k] !== undefined)
     const on = (where: string, state: string) => { surface = where; scene = state }
     const previews = Object.keys(patch).some(k => k.startsWith('preview_') && k !== 'preview_layout')
-    if (page === 1 && (has('window_previews') || previews)) on('dock', 'Hover')
+    if (page === 1 && (has('window_previews') || previews)) on('dock', patch.window_previews ?? prefs?.window_previews ? 'Preview' : 'Hover')
     if (has('hover_curve', 'dock_tracking_ms', 'hover_reach', 'hover_lift', 'hover_ms', 'magnification')) on('dock', 'Hover')
     if (has('bounce_count', 'launch_bounce')) on('dock', 'Launch')
     if (page === 3 && previews) on('search', 'Preview')

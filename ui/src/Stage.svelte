@@ -8,7 +8,7 @@
   import Segmented from './Segmented.svelte'
   import Vista from './Vista.svelte'
   import Icon from './Icon.svelte'
-  import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
+  import DockPreview, { W as DW, H as DH, FLOOR } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import SearchPreview, { NARROW, TALL, W as SW, paned } from './SearchPreview.svelte'
   import SidePreview, { VIEWS } from './SidePreview.svelte'
@@ -37,18 +37,16 @@
   // needs a glance at the desktop.
   const small = $derived(scrolled || compact)
 
-  const FLOOR = 172
   const s = settings()
   const prefs = $derived(snapshot.preferences)
   /** What the shell draws from for the stage. Only a look that is being tried is written out again:
    *  every value in it is watched, and there are thousands. */
   const source = $derived({ text: snapshot === s.snapshot ? s.look : describe(prefs, snapshot.weather, s.opaque), snapshot, opaque: s.opaque })
-  const dockPins = $derived(snapshot.dock_pins.filter(p => !p.open_only || prefs.show_open_apps))
   let ground = $state('')
   let closed = $state(false)
   let width = $state(800), shelf = $state(44)
-  /** How wide the Dock lies at rest, in its own units. */
-  let dockWide = $state(0)
+  /** How wide the Dock is with its wave up, in its own units. */
+  let dockWide = $state(720)
   let seenSearch = $state(false)
   $effect(() => { if (scale.search > 0) seenSearch = true })
   const grounds = $derived([['Theme', 'The theme’s'], ...(wallpaper ? [['Yours', 'Your']] : []), ['Bright', 'Bright'], ['Busy', 'Busy']] as [string, string][])
@@ -61,6 +59,7 @@
     notch: sheet(snapshot.materials, lookOf(prefs, 'notch'), prefs.accent, prefs.increase_contrast),
     search: sheet(snapshot.materials, lookOf(prefs, 'search'), prefs.accent, prefs.increase_contrast, true),
     popups: sheet(snapshot.materials, lookOf(prefs, 'popups'), prefs.accent, prefs.increase_contrast),
+    card: sheet(snapshot.materials, lookOf(prefs, 'popups'), prefs.accent, prefs.increase_contrast, true),
     side: sheet(snapshot.materials, lookOf(prefs, 'notch'), prefs.accent, prefs.increase_contrast, true),
   })
   const mood = $derived(({ Actions: 'Rest', Rest: 'Rest', Hover: 'Rest', Launch: 'Rest', Searching: 'Searching Web' } as Record<string, string>)[scene] ?? scene)
@@ -69,7 +68,7 @@
   // Beside the settings the screen takes the shape of a display, within what the column allows.
   // Reserve the space before hover. Moving the Dock under the pointer
   // when a detail opens would immediately dismiss it.
-  const instruments = $derived(surface==='dock' && (prefs.show_weather || prefs.show_clock))
+  const instruments = $derived(surface==='dock' && (prefs.window_previews || prefs.show_weather || prefs.show_clock))
   const deep = $derived(surface === 'search')
   const height = $derived(closed ? 0 : side ? Math.round(Math.max(250, Math.min(width * 1.7, room - 40 - shelf))) : small ? voiceDetail ? 154 : instruments || deep || surface==='side' ? 158 : 116 : gallery?180:deep?264:216)
   // Search hangs from the upper part of the screen. A low screen shows it shorter than it is, down
@@ -103,12 +102,12 @@
       return { dock: all || surface === 'dock' ? dock : 0, notch: all || surface === 'notch' ? notch : 0, search: surface === 'search' || all && scene === 'Searching' ? search.k : 0 }
     }
     if (connectorPage) return { dock: 0, notch: fit(small ? .48 : .89, NW), search: 0 }
-    if (agentPage) return { dock: fit(small ? .42 : .68, DW), notch: fit(small ? .34 : .68, NW), search: 0 }
+    if (agentPage) return { dock: fit(small ? .42 : .68, dockWide), notch: fit(small ? .34 : .68, NW), search: 0 }
     if (surface === 'side') return { dock: 0, notch: 0, search: 0 }
-    if (surface === 'dock') return { dock: fit(small ? .72 : 1, DW), notch: 0, search: 0 }
+    if (surface === 'dock') return { dock: fit(small ? .72 : 1, dockWide), notch: 0, search: 0 }
     if (surface === 'notch') return { dock: 0, notch: fit(voiceDetail && small ? Math.min(.74, .68 * notchScale[prefs.notch_scale]) : Math.min(small ? .49 : .91,(small ? .45 : .84) * notchScale[prefs.notch_scale]), NW), search: 0 }
     if (surface === 'search') return { dock: 0, notch: 0, search: search.k }
-    return { dock: fit(small ? .5 : .64, DW), notch: fit((small ? .42 : .59) * notchScale[prefs.notch_scale], NW), search: !small && scene === 'Searching' ? search.k * .8 : 0 }
+    return { dock: fit(small ? .5 : .64, dockWide), notch: fit((small ? .42 : .59) * notchScale[prefs.notch_scale], NW), search: !small && scene === 'Searching' ? search.k * .8 : 0 }
   })
   // The other look slides in from the right as far as the middle. When it is chosen it goes on to
   // cover the rest, and when it is not it goes back the way it came. Then it is taken away.
@@ -134,7 +133,7 @@
   const states = $derived(
     surface === 'side' ? ['Rest',...VIEWS.map(([view]) => view)] :
     surface === 'search' ? ['Rest','Searching','Preview','Answer','Shelf','Files','Actions'] :
-    surface === 'dock' ? ['Rest','Hover','Launch',...(!overview && prefs.show_clock?['Clock']:[]),...(!overview && prefs.show_weather?['Weather']:[])] :
+    surface === 'dock' ? ['Rest','Hover','Launch',...(overview ? [] : [...(prefs.window_previews?['Preview']:[]),...(prefs.monitor_agents && prefs.dock_agent_badges?['Agents']:[]),...(prefs.show_clock?['Clock']:[]),...(prefs.show_weather?['Weather']:[])])] :
     surface === 'notch' ? onvoice ? ['Rest','Listening','Thinking','Speaking','Searching'] :
       ['Rest','Hover','Expanded','Listening','Searching','Recording'] :
     ['Rest','Hover','Launch','Listening','Searching']
@@ -174,7 +173,7 @@
       {/if}
     </div>
     <div class="slot foot" class:away={!scale.dock} inert={!scale.dock} style:--k={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">
-      <DockPreview {prefs} pins={dockPins} weather={snapshot.weather} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm} bind:wide={dockWide} view={[width / (scale.dock || 1), height / (scale.dock || 1)]}/>
+      <DockPreview {source} {icons} look={skin.dock} tip={skin.popups} card={skin.card} {time} {scene} visible={!closed && scale.dock > 0} {calm} bind:wide={dockWide} view={[width / (scale.dock || 1), height / (scale.dock || 1)]}/>
     </div>
     {#if beside && gallery}
       <div class="versus" style:--cut={cut} ontransitionend={slid}>
@@ -241,7 +240,8 @@
   .stage.side .body {padding:0;background:none}
   .stage.side .tools {flex-wrap:wrap;row-gap:8px;padding-bottom:0}
   .body {pointer-events:auto;padding:5px 0 0;background:var(--bg-canvas)}
-  .screen {position:relative;overflow:hidden;border-radius:18px;background-size:cover;background-position:50% 60%;
+  /* Clip, not hidden: the surfaces stand wider than the screen, and nothing may scroll it to them. */
+  .screen {position:relative;overflow:clip;border-radius:18px;background-size:cover;background-position:50% 60%;
     box-shadow:inset 0 0 0 1px rgb(255 255 255 / .1),0 9px 18px -13px #0007;transition:height var(--tempo) var(--ease-out)}
   .screen::after {content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .12);pointer-events:none}
   .sky {position:absolute;inset:0}
@@ -271,7 +271,7 @@
   .mid.away {transform:translateY(16px) scale(calc(var(--k) * .94))}
 
   /* Two looks side by side, with a seam between them. */
-  .versus {position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none;transition:--cut var(--tempo) var(--ease-out)}
+  .versus {position:absolute;inset:0;border-radius:inherit;overflow:clip;pointer-events:none;transition:--cut var(--tempo) var(--ease-out)}
   .other {position:absolute;inset:0;clip-path:inset(0 0 0 calc(var(--cut) * 1%))}
   .seam {position:absolute;top:0;bottom:0;left:calc(var(--cut) * 1%);width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 0 1px #0004,0 0 14px #0006}
   .tag {position:absolute;bottom:12px;padding:3px 9px;font:570 12px/18px var(--face-ui);color:#fff;background:#0c0c10c9;border-radius:var(--c-sm,6.5px);box-shadow:inset 0 0 0 1px #ffffff2b;opacity:calc((100 - var(--cut)) / 50)}

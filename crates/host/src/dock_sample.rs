@@ -653,6 +653,20 @@ mod tests {
     fn numbers(v: &Value) -> Vec<f32> {
         serde_json::from_value(v.clone()).unwrap()
     }
+    /// The page puts the layers in a window of the same measures, and plays
+    /// the frames at the pace they were drawn for.
+    #[test]
+    fn the_page_draws_in_the_same_window() {
+        let page = include_str!("../../../ui/src/DockPreview.svelte");
+        let (w, h, floor) = (dock::WIDTH, dock::HEIGHT, dock::FLOOR);
+        for line in [
+            format!("const W = {w}, H = {h}, FLOOR = {floor}\n"),
+            format!("const SHELF = {SHELF}\n"),
+            format!("const PACE = {PACE}\n"),
+        ] {
+            assert!(page.contains(&line), "{line}")
+        }
+    }
     /// The page lays the row out between two measured pointers. That has to
     /// be where the Dock itself puts it, halfway up as well.
     #[test]

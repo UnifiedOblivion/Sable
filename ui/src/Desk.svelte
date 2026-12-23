@@ -1,12 +1,12 @@
 <script lang="ts">
   /** A whole small desktop in one look: its place, the Notch at rest and the Dock. The stage lays
    *  it over the desktop as it is now, so a look can be compared before it is chosen. */
-  import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
+  import DockPreview, { W as DW, H as DH, FLOOR } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import Vista from './Vista.svelte'
   import { describe } from './drawn.svelte'
   import { settings } from './settings'
-  import { lookOf, sheet, tempo, tiles, type Snapshot } from './shell'
+  import { lookOf, sheet, tempo, type Snapshot } from './shell'
   let { snapshot, tone, icons, time, dock, notch, floor, calm }: {
     snapshot: Snapshot; tone: number; icons: Record<string, string>; time: string
     /** How large the Dock and the Notch are drawn, and how much of the Dock's box stands on the screen. */
@@ -28,7 +28,7 @@
     <NotchPreview mood="Rest" {source} {icons} visible look={skin('notch')} calm/>
   </div>
   <div class="foot" style:width="{DW}px" style:margin-left="{-DW / 2}px" style:bottom="{-(DH - floor) * dock}px" style:transform="scale({dock})">
-    <DockPreview {prefs} pins={tiles(snapshot.dock_pins)} weather={snapshot.weather} {icons} look={skin('dock')} tip={skin('popups')} {time} calm/>
+    <DockPreview {source} {icons} look={skin('dock')} tip={skin('popups')} card={skin('popups')} {time} calm/>
   </div>
 </div>
 
