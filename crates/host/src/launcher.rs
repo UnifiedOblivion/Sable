@@ -1877,26 +1877,61 @@ impl Launcher {
         c.glow(at + 1., 31.5, 7., 16., hue, 0.3 * alpha);
         c.fill(at, 19., 2., 25., 1., PEARL, alpha)
     }
+    /// Whether the caret can be seen in the field.
+    fn has_caret(&self) -> bool {
+        self.argument.is_none() && self.selection().is_none()
+    }
+    /// The part of the window the caret breathes in. None while a menu may
+    /// lie over it, and where there is no caret.
+    pub fn caret_box(&self, r: &Renderer) -> Option<(f32, f32, f32, f32)> {
+        if !self.has_caret() || self.menu.is_some() || self.exiting.is_some() {
+            return None;
+        }
+        let x = 60. - self.input_shift(r) + r.caret_x(&self.query, self.cursor);
+        Some((self.inset() + x - 8., 20. + 14., 20., 36.))
+    }
+    /// The caret alone, over all that `draw_still` drew.
+    pub fn draw_breath(&self, c: &Canvas, p: Palette) {
+        if self.has_caret() {
+            c.local(self.inset(), 20., 1., || {
+                let _ink = c.pale_scope(reading(p).light);
+                c.clip(57., 10., self.input_right() - 57., 44., || {
+                    let x = 60. - self.input_shift(c.renderer());
+                    self.draw_caret(c, x, self.hue)
+                })
+            })
+        }
+    }
     pub fn draw(&self, c: &Canvas, p: Palette) {
+        self.paint(c, p, true)
+    }
+    /// All but the caret.
+    pub fn draw_still(&self, c: &Canvas, p: Palette) {
+        self.paint(c, p, false)
+    }
+    fn paint(&self, c: &Canvas, p: Palette, caret: bool) {
         let p = reading(p);
         let width = self.width();
         c.local(self.inset(), 20., 1., || {
             let height = self.height();
-            c.panel(0., 0., width, height, 24., p);
+            c.ground((width, height, p), |c, (width, height, p)| {
+                c.panel(0., 0., width, height, 24., p);
+                let _ink = c.pale_scope(p.light);
+                // Light falls on the surface from above the search field.
+                c.radial(
+                    0.,
+                    0.,
+                    width,
+                    height,
+                    24.,
+                    (width / 2., 0.),
+                    (width * 0.62, 190.),
+                    &[(0., WHITE, 0.055), (1., WHITE, 0.)],
+                    if p.focus { 0.25 } else { 1. },
+                )
+            });
             let _ink = c.pale_scope(p.light);
-            // Light falls on the surface from above the search field.
-            c.radial(
-                0.,
-                0.,
-                width,
-                height,
-                24.,
-                (width / 2., 0.),
-                (width * 0.62, 190.),
-                &[(0., WHITE, 0.055), (1., WHITE, 0.)],
-                if p.focus { 0.25 } else { 1. },
-            );
-            self.field(c, p);
+            self.field(c, p, caret);
             let open = self.uncovered();
             if open >= 1. {
                 self.body(c, p);
@@ -1939,7 +1974,7 @@ impl Launcher {
         c.moving(mark, manner.hover(mark, elapsed), at, size, ink, manner)
     }
     /// The query, its caret and what stands at the end of its line.
-    fn field(&self, c: &Canvas, p: Palette) {
+    fn field(&self, c: &Canvas, p: Palette, caret: bool) {
         let stream = self.streamlined();
         let secondary = p.secondary_ink();
         let width = self.width();
@@ -2063,7 +2098,7 @@ impl Launcher {
             } else {
                 c.text(&self.query, x, 31., 8192., 21., 0, WHITE)
             }
-            if focused && self.selection().is_none() {
+            if caret && self.has_caret() {
                 self.draw_caret(c, x, hue)
             }
         });

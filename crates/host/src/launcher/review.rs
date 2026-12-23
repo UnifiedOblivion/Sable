@@ -431,6 +431,67 @@ fn review_menu_motion() {
         });
     }
 }
+/// While the caret breathes over a kept Search, each step is the picture
+/// Search would have had drawn whole, wherever the caret stands.
+#[test]
+fn the_caret_breathes_over_a_still_search() {
+    let (r, _) = headless(16, 16).unwrap();
+    let skin = menu::SKIN.get();
+    for (n, look) in LOOKS.into_iter().enumerate() {
+        let scale = [1., 1.25, 1.5][n % 3];
+        let mut b = catalogue();
+        let p = styled(&mut b, look);
+        b.preview = n % 2 == 1;
+        let long = "a line that is longer than the field has room for, so that it is shifted";
+        for (query, cursor) in [
+            ("", 0),
+            ("display", 7),
+            ("display", 2),
+            (long, 71),
+            (long, 40),
+        ] {
+            b.set(query);
+            b.move_cursor(cursor);
+            b.update(1., true);
+            b.reveal = Spring::new(1.);
+            let bounds = windows::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: ((b.room() + 40.) * scale) as i32,
+                bottom: (524. * scale) as i32,
+            };
+            let (mut whole, mut kept) = (None, None);
+            for step in 0..5 {
+                b.blink = 0.5 + step as f32 * 0.23;
+                r.frame(&mut whole, bounds, scale, |c| b.draw(c, p))
+                    .unwrap();
+                let still = |c: &Canvas| b.draw_still(c, p);
+                let breath = |c: &Canvas| b.draw_breath(c, p);
+                if step == 0 {
+                    let patch = b.caret_box(&r).unwrap();
+                    r.frame_with_overlay(&mut kept, bounds, scale, patch, still, breath)
+                        .unwrap()
+                } else {
+                    let drawn = r.patch_overlay(&mut kept, bounds, scale, breath);
+                    assert!(drawn.unwrap().is_some())
+                }
+                assert!(
+                    whole.as_ref().unwrap().pixels() == kept.as_ref().unwrap().pixels(),
+                    "{} {query:?} at {cursor}, step {step}",
+                    look.0
+                )
+            }
+        }
+        // No caret, and a menu that may lie over it.
+        b.set("display");
+        b.select_all = true;
+        assert!(b.caret_box(&r).is_none());
+        b.select_all = false;
+        b.show_menu(None);
+        assert!(b.caret_box(&r).is_none())
+    }
+    menu::SKIN.set(skin)
+}
 /// Milliseconds to draw one Search frame, less an empty one.
 #[test]
 #[ignore]

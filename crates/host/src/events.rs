@@ -2511,9 +2511,12 @@ impl App {
         if self.visible && !self.reduce && self.bar.argument.is_none() && !self.bar.select_all {
             self.bar.blink += (t - last) as f32;
             if self.bar.blink > 1.5 {
-                self.bar.blink = 0.5 + (self.bar.blink - 0.5) % 1.
+                self.bar.blink = 0.5 + (self.bar.blink - 0.5) % 1.;
+                // All of it is drawn again once in each breath, so an age it
+                // tells in words does not stand still.
+                self.search.dirty = true
             }
-            self.search.dirty |= self.bar.blink >= 0.5;
+            self.caret |= self.bar.blink >= 0.5;
         }
         // A step the Side Notch may not take is one it never owed. Where it
         // can be seen, a countdown still turns.

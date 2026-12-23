@@ -297,6 +297,8 @@ struct App {
     /// they are opened from. Search also carries the tray icon and the
     /// shell hook: it is never unplugged.
     search: Surface,
+    /// The caret in Search owes its next step.
+    caret: bool,
     menu: Surface,
     /// The Side Notch: its window, what it shows, the hover that opens it,
     /// the wait that closes it, when it last painted, and its timers' mark.
@@ -515,6 +517,7 @@ impl App {
             dock_at: 0,
             notch_at: 0,
             search: Surface::new(true)?,
+            caret: false,
             menu: Surface::new(true)?,
             side: Surface::new(false)?,
             side_notch: Default::default(),
@@ -1800,9 +1803,24 @@ impl App {
             _ => {
                 let (b, scale, h) = (self.search.bounds, self.search.scale, self.search.hwnd());
                 let palette = self.palettes[SEARCH];
-                self.renderer.frame(&mut self.search.cache, b, scale, |c| {
-                    self.bar.draw(c, palette)
-                })?;
+                // While the caret breathes, the rest is kept under it.
+                let breath = self
+                    .bar
+                    .caret_box(&self.renderer)
+                    .filter(|_| self.bar.blink >= 0.5);
+                match breath {
+                    Some(patch) => self.renderer.frame_with_overlay(
+                        &mut self.search.cache,
+                        b,
+                        scale,
+                        patch,
+                        |c| self.bar.draw_still(c, palette),
+                        |c| self.bar.draw_breath(c, palette),
+                    )?,
+                    None => self.renderer.frame(&mut self.search.cache, b, scale, |c| {
+                        self.bar.draw(c, palette)
+                    })?,
+                }
                 let height = self.bar.height();
                 native::update_hit(h, b, scale, native::Region::Search { height });
                 let alpha = (255. * self.bar.light_through(self.closing)).round() as u8;
@@ -1810,6 +1828,27 @@ impl App {
                 self.sync_glass(SEARCH);
                 Ok(())
             }
+        }
+    }
+    /// The next step of the caret, over Search as it was last drawn.
+    fn paint_caret(&mut self) -> Result<()> {
+        if self.bar.selection().is_some() {
+            // What is selected has no caret, so nothing moves.
+            return Ok(());
+        }
+        let (b, scale, palette) = (self.search.bounds, self.search.scale, self.palettes[SEARCH]);
+        let drawn = self
+            .renderer
+            .patch_overlay(&mut self.search.cache, b, scale, |c| {
+                self.bar.draw_breath(c, palette)
+            })?;
+        match (drawn, &self.search.cache) {
+            (Some(patch), Some(cache)) => {
+                let alpha = (255. * self.bar.light_through(self.closing)).round() as u8;
+                cache.submit_dirty(self.search.hwnd(), b, alpha, Some(patch))
+            }
+            // Nothing is kept to draw over: it is drawn whole.
+            _ => self.rest(SEARCH),
         }
     }
     fn open(&mut self, proof: bool) -> Result<()> {
@@ -2171,6 +2210,7 @@ impl App {
                 }
             }
         }
+        let caret = std::mem::take(&mut self.caret);
         if self.search.motion || self.search.dirty {
             self.search.dirty = false;
             if self.closing {
@@ -2200,6 +2240,8 @@ impl App {
                 self.rest(SEARCH)?;
                 self.search.motion = moving
             }
+        } else if caret && self.visible {
+            self.paint_caret()?
         }
         if self.menu.motion || self.menu.dirty {
             self.paint_popup(dt)?
