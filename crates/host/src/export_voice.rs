@@ -217,7 +217,7 @@ fn check_search_ink(prefs: Preferences) {
             menu::SKIN.set(previous);
             let panel = panel.unwrap();
             // The desktop as the compositor leaves it under this glass.
-            let backdrop = platform_win::accent::toned(backdrop, palette.tone);
+            let backdrop = palette.seen(backdrop);
             let still = renderer
                 .snapshot(740., 180., 2., |c| {
                     c.fill(0., 0., 740., 180., 0., backdrop, 1.);

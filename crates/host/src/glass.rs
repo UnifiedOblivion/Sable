@@ -9,12 +9,16 @@
 //! Nothing here exists until a glass material is chosen, and all of it is
 //! released when the last one is given up.
 //!
-//! The backdrop passes through two compositor effects on its way to a
-//! plate: a saturation, which gives the glass its vibrancy, and a blur
-//! added to the compositor's own, which is the frost. Both are properties
-//! of the plate's brush, so a slider moves them without rebuilding
-//! anything. Where the compositor refuses the effects, a plate shows the
-//! plain backdrop, as it always did.
+//! The backdrop passes through compositor effects on its way to a plate: a
+//! blur added to the compositor's own, which is the frost, a saturation,
+//! which gives the glass its vibrancy, and then what keeps the ink on it
+//! readable. A dark glass is dimmed where the desktop under it is bright and
+//! nowhere else: the graph weighs the light of every place and takes away
+//! what is too much there. A pale one is lifted where it is dark. All of it
+//! follows a window or a wallpaper in the frame that shows it, and costs
+//! this process nothing. The numbers are properties of the plate's brush, so
+//! a slider moves them without rebuilding anything. Where the compositor
+//! refuses the effects, a plate shows the plain backdrop, as it always did.
 use super::*;
 use windows::{
     core::{h, implement, w, Interface, Ref, GUID, HSTRING, PCWSTR},
@@ -67,64 +71,57 @@ enum Setting {
     Matrix([f32; 6]),
 }
 /// What a plate does to the desktop behind it: its saturation, the blur
-/// added to the compositor's own, and the tone each colour channel takes,
-/// `amplitude * v.powf(exponent) + offset`.
+/// added to the compositor's own, how it is dimmed where it is bright, as
+/// `Material::dim` has it, and the tone each colour channel takes after
+/// that, `amplitude * v.powf(exponent) + offset`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Backdrop {
     pub saturation: f32,
     pub blur: f32,
+    pub dim: [f32; 2],
     pub tone: [f32; 3],
     /// How deep the sheet's edge is, nought to one. Nought has no wall.
     pub lens: f32,
 }
-/// One ring of a sheet's wall.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Ring {
-    /// How far it comes in from the rim, as a share of the wall's depth.
-    pub reach: f32,
-    pub opacity: f32,
-    pub backdrop: Backdrop,
-}
+/// The rings of a sheet's wall, the widest first: how far each comes in from
+/// the rim, as a share of the wall's depth, and how much of the wall it lays
+/// over the ones before it. Together they rise a quarter at a time from the
+/// flat face to nine tenths of the wall at the rim, in steps too narrow to see.
+pub const WALL: [(f32, f32); 4] = [(1.7, 0.18), (1.25, 0.3), (0.85, 0.45), (0.45, 0.68)];
 impl Default for Backdrop {
     /// The desktop as the compositor gives it.
     fn default() -> Self {
         Self {
             saturation: 1.,
             blur: 0.,
+            dim: [1., 0.],
             tone: [1., 1., 0.],
             lens: 0.,
         }
     }
 }
 impl Backdrop {
-    /// What the wall of the sheet does to the same desktop, as two rings
-    /// inside the outline, the wide one first. Glass seen edge on gathers
-    /// colour. The wide ring deepens it, where the sheet turns away from the
-    /// eye. The narrow one lies on it at the rim and lights it. Neither has
-    /// any frost, and the wide one is half there, so the wall has no hard
-    /// inner edge. Windows will not move or bend a backdrop, so the wall
-    /// shows the right colours in their own places. No text sits on it.
-    pub fn walls(self) -> Option<[Ring; 2]> {
+    /// What the wall of the sheet does to the same desktop, laid on in the
+    /// rings of `WALL`. A thick edge gathers light and colour toward its rim,
+    /// and has no frost. Windows will not move or bend a backdrop, so the
+    /// wall shows the right colours in their own places. No text sits on it,
+    /// so more of a bright desktop may shine there.
+    pub fn wall(self) -> Option<Self> {
         (self.lens > 0.).then(|| {
+            let [cap, fall] = self.dim;
             let [amplitude, exponent, offset] = self.tone;
-            let ring = |reach, opacity, rich: f32, light: f32, lift: f32| Ring {
-                reach,
-                opacity,
-                backdrop: Self {
-                    saturation: (self.saturation * (1. + rich * self.lens)).min(2.),
-                    blur: 0.,
-                    tone: [
-                        (amplitude * (1. + light * self.lens)).min(1. - offset),
-                        exponent * (1. - lift * self.lens),
-                        offset,
-                    ],
-                    lens: 0.,
-                },
-            };
-            [
-                ring(1.5, 0.6, 0.9, -0.3, -0.1),
-                ring(0.62, 0.85, 0.8, 0.42, 0.24),
-            ]
+            let light = 1. + 1.7 * self.lens;
+            Self {
+                saturation: (self.saturation * (1. + 0.9 * self.lens)).min(2.),
+                blur: 0.,
+                dim: [(cap * light).min(1.), fall],
+                tone: [
+                    (amplitude * light).min(1. - offset),
+                    exponent * (1. - 0.5 * self.lens),
+                    offset,
+                ],
+                lens: 0.,
+            }
         })
     }
     /// The same with its colour kept. A tone that dims the desktop so ink
@@ -141,6 +138,8 @@ impl Backdrop {
         let near = |a: f32, b: f32| (a - b).abs() < 0.005;
         near(self.saturation, 1.)
             && self.blur < 0.05
+            && near(self.dim[0], 1.)
+            && near(self.dim[1], 0.)
             && near(self.tone[0], 1.)
             && near(self.tone[1], 1.)
             && near(self.tone[2], 0.)
@@ -164,15 +163,58 @@ const TONE: [[&windows::core::HSTRING; 3]; 3] = [
         h!("Tone.BlueOffset"),
     ],
 ];
+/// The added blur and the saturation, of the picture that is seen and of the
+/// one that is weighed.
+const PICTURE: [[&windows::core::HSTRING; 2]; 2] = [
+    [h!("Blur.BlurAmount"), h!("WeighedBlur.BlurAmount")],
+    [
+        h!("Saturation.Saturation"),
+        h!("WeighedSaturation.Saturation"),
+    ],
+];
+/// The dimming's two numbers, a channel at a time. The light it weighs is a
+/// grey, so all three are given the same.
+const DIM: [[&windows::core::HSTRING; 2]; 3] = [
+    [h!("Dim.RedAmplitude"), h!("Dim.RedExponent")],
+    [h!("Dim.GreenAmplitude"), h!("Dim.GreenExponent")],
+    [h!("Dim.BlueAmplitude"), h!("Dim.BlueExponent")],
+];
+/// A gamma transfer's properties with every colour channel at `$exponent`
+/// and the plate's alpha left alone.
+macro_rules! transfer {
+    ($exponent:expr) => {
+        &[
+            ("RedAmplitude", Setting::Float(1.)),
+            ("RedExponent", Setting::Float($exponent)),
+            ("RedOffset", Setting::Float(0.)),
+            ("RedDisable", Setting::Bool(false)),
+            ("GreenAmplitude", Setting::Float(1.)),
+            ("GreenExponent", Setting::Float($exponent)),
+            ("GreenOffset", Setting::Float(0.)),
+            ("GreenDisable", Setting::Bool(false)),
+            ("BlueAmplitude", Setting::Float(1.)),
+            ("BlueExponent", Setting::Float($exponent)),
+            ("BlueOffset", Setting::Float(0.)),
+            ("BlueDisable", Setting::Bool(false)),
+            ("AlphaAmplitude", Setting::Float(1.)),
+            ("AlphaExponent", Setting::Float(1.)),
+            ("AlphaOffset", Setting::Float(0.)),
+            ("AlphaDisable", Setting::Bool(true)),
+            ("ClampOutput", Setting::Bool(true)),
+        ]
+    };
+}
 /// One Direct2D effect as the compositor reads it: which effect, the
 /// starting value of each of its properties in the effect's own order, the
-/// names the compositor may ask for them by, and the picture it works on.
+/// names the compositor may ask for them by, and the picture it works on,
+/// or the two it puts together.
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
 struct Effect {
     id: GUID,
     name: &'static str,
     settings: &'static [(&'static str, Setting)],
     source: IGraphicsEffectSource,
+    with: Option<IGraphicsEffectSource>,
 }
 impl IGraphicsEffectSource_Impl for Effect_Impl {}
 impl IGraphicsEffect_Impl for Effect_Impl {
@@ -223,75 +265,116 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
         .cast()
     }
     fn GetSource(&self, index: u32) -> Result<IGraphicsEffectSource> {
-        if index == 0 {
-            Ok(self.source.clone())
-        } else {
-            Err(E_INVALIDARG.into())
+        match (index, &self.with) {
+            (0, _) => Ok(self.source.clone()),
+            (1, Some(with)) => Ok(with.clone()),
+            _ => Err(E_INVALIDARG.into()),
         }
     }
     fn GetSourceCount(&self) -> Result<u32> {
-        Ok(1)
+        Ok(1 + u32::from(self.with.is_some()))
+    }
+}
+/// The makers of a plate's brushes, and whether they dim and tone. Windows
+/// compiles each graph once.
+struct Vivid {
+    face: CompositionEffectFactory,
+    /// The same without the added blur, which a wall never has.
+    wall: CompositionEffectFactory,
+    toned: bool,
+}
+impl Vivid {
+    fn new(compositor: &Compositor, toned: bool) -> Result<Self> {
+        Ok(Self {
+            face: vivid(compositor, toned, true)?,
+            wall: vivid(compositor, toned, false)?,
+            toned,
+        })
     }
 }
 /// A maker of brushes that show the host backdrop with its saturation, an
-/// added blur and, when `toned`, its tone under the caller's hand. Windows
-/// compiles the chain once.
-fn vivid(compositor: &Compositor, toned: bool) -> Result<CompositionEffectFactory> {
-    let backdrop: IGraphicsEffectSource =
-        CompositionEffectSourceParameter::Create(h!("backdrop"))?.cast()?;
-    let blur: IGraphicsEffectSource = Effect {
-        id: GAUSSIAN_BLUR,
-        name: "Blur",
-        // No added blur to begin with, balanced quality, and a hard border
-        // so the edge of the plate does not fade to clear.
-        settings: &[
-            ("BlurAmount", Setting::Float(0.)),
-            ("Optimization", Setting::Enum(1)),
-            ("BorderMode", Setting::Enum(1)),
-        ],
-        source: backdrop,
-    }
-    .into();
-    let saturate = Effect {
-        id: SATURATION,
-        name: "Saturation",
-        settings: &[("Saturation", Setting::Float(1.))],
-        source: blur,
+/// added blur when `frosted` and, when `toned`, its dimming and its tone
+/// under the caller's hand.
+///
+/// The dimming is `accent::dimmed` in four steps: the picture in linear
+/// light, the luminance of that, what a place of that luminance may keep, and
+/// the product of that and the picture. The graph has to be a tree, so the
+/// picture that is weighed is made a second time.
+fn vivid(compositor: &Compositor, toned: bool, frosted: bool) -> Result<CompositionEffectFactory> {
+    let picture = |source: &HSTRING, names: [&'static str; 2]| -> Result<IGraphicsEffect> {
+        let mut source: IGraphicsEffectSource =
+            CompositionEffectSourceParameter::Create(source)?.cast()?;
+        if frosted {
+            source = Effect {
+                id: GAUSSIAN_BLUR,
+                name: names[0],
+                // No added blur to begin with, balanced quality, and a hard
+                // border so the edge of the plate does not fade to clear.
+                settings: &[
+                    ("BlurAmount", Setting::Float(0.)),
+                    ("Optimization", Setting::Enum(1)),
+                    ("BorderMode", Setting::Enum(1)),
+                ],
+                source,
+                with: None,
+            }
+            .into()
+        }
+        Ok(Effect {
+            id: SATURATION,
+            name: names[1],
+            settings: &[("Saturation", Setting::Float(1.))],
+            source,
+            with: None,
+        }
+        .into())
     };
-    let mut animated = vec![
-        HSTRING::from("Saturation.Saturation"),
-        HSTRING::from("Blur.BlurAmount"),
-    ];
-    let last: IGraphicsEffect = if toned {
-        animated.extend(TONE.iter().flatten().map(|name| (*name).clone()));
-        // The tone works on colour alone and leaves the plate's alpha be.
+    let seen = picture(h!("backdrop"), ["Blur", "Saturation"])?;
+    let pictures = &PICTURE[usize::from(!frosted)..];
+    let mut animated: Vec<HSTRING> = pictures.iter().map(|names| names[0].clone()).collect();
+    let last = if toned {
+        let names = DIM.iter().flatten().chain(TONE.iter().flatten());
+        animated.extend(pictures.iter().map(|names| names[1].clone()));
+        animated.extend(names.map(|name| (*name).clone()));
+        let linear = Effect {
+            id: CLSID_D2D1GammaTransfer,
+            name: "Linear",
+            settings: transfer!(2.2),
+            source: picture(h!("weighed"), ["WeighedBlur", "WeighedSaturation"])?.cast()?,
+            with: None,
+        };
+        let light = Effect {
+            id: SATURATION,
+            name: "Light",
+            settings: &[("Saturation", Setting::Float(0.))],
+            source: linear.into(),
+            with: None,
+        };
+        let dim = Effect {
+            id: CLSID_D2D1GammaTransfer,
+            name: "Dim",
+            settings: transfer!(0.),
+            source: light.into(),
+            with: None,
+        };
+        let dimmed = Effect {
+            id: CLSID_D2D1Blend,
+            name: "Dimmed",
+            // D2D1_BLEND_MODE_MULTIPLY.
+            settings: &[("Mode", Setting::Enum(0))],
+            source: seen.cast()?,
+            with: Some(dim.into()),
+        };
         Effect {
             id: CLSID_D2D1GammaTransfer,
             name: "Tone",
-            settings: &[
-                ("RedAmplitude", Setting::Float(1.)),
-                ("RedExponent", Setting::Float(1.)),
-                ("RedOffset", Setting::Float(0.)),
-                ("RedDisable", Setting::Bool(false)),
-                ("GreenAmplitude", Setting::Float(1.)),
-                ("GreenExponent", Setting::Float(1.)),
-                ("GreenOffset", Setting::Float(0.)),
-                ("GreenDisable", Setting::Bool(false)),
-                ("BlueAmplitude", Setting::Float(1.)),
-                ("BlueExponent", Setting::Float(1.)),
-                ("BlueOffset", Setting::Float(0.)),
-                ("BlueDisable", Setting::Bool(false)),
-                ("AlphaAmplitude", Setting::Float(1.)),
-                ("AlphaExponent", Setting::Float(1.)),
-                ("AlphaOffset", Setting::Float(0.)),
-                ("AlphaDisable", Setting::Bool(true)),
-                ("ClampOutput", Setting::Bool(true)),
-            ],
-            source: IGraphicsEffectSource::from(saturate),
+            settings: transfer!(1.),
+            source: dimmed.into(),
+            with: None,
         }
         .into()
     } else {
-        saturate.into()
+        seen
     };
     let animated = windows_collections::IIterable::<HSTRING>::from(animated);
     compositor.CreateEffectFactoryWithProperties(&last, &animated)
@@ -308,7 +391,7 @@ struct Pane {
     visual: SpriteVisual,
 }
 impl Pane {
-    fn new(compositor: &Compositor, brush: &CompositionBackdropBrush) -> Result<Self> {
+    fn new(compositor: &Compositor, brush: &CompositionBrush) -> Result<Self> {
         let visual = compositor.CreateSpriteVisual()?;
         visual.SetBrush(brush)?;
         let geometry = compositor.CreatePathGeometry()?;
@@ -326,23 +409,29 @@ impl Pane {
         let source: IGeometrySource2D = Source(geometry).into();
         self.geometry.SetPath(&CompositionPath::Create(&source)?)
     }
-    /// Give the pane its saturation, added blur and tone. A pane asking for
-    /// the backdrop as it is goes back to the shared plain brush.
+    /// Give the pane its saturation, added blur, dimming and tone. A pane
+    /// asking for the backdrop as it is goes back to the shared plain brush.
     fn tune(
         &mut self,
-        vivid: &Option<(CompositionEffectFactory, bool)>,
-        plain: &CompositionBackdropBrush,
+        vivid: &Option<Vivid>,
+        plain: &CompositionBrush,
         backdrop: Backdrop,
+        wall: bool,
     ) -> Result<()> {
-        let toned = matches!(vivid, Some((_, true)));
+        let toned = vivid.as_ref().is_some_and(|v| v.toned);
         let backdrop = if toned { backdrop.rich() } else { backdrop };
         let wanted = Backdrop {
             saturation: backdrop.saturation.clamp(0., 2.),
             blur: backdrop.blur.clamp(0., 40.),
+            dim: if toned {
+                [backdrop.dim[0].clamp(0., 1.), backdrop.dim[1].clamp(0., 1.)]
+            } else {
+                Backdrop::default().dim
+            },
             tone: if toned {
                 [
                     backdrop.tone[0].clamp(0., 1.),
-                    backdrop.tone[1].clamp(0.2, 1.),
+                    backdrop.tone[1].clamp(0.2, 2.),
                     backdrop.tone[2].clamp(0., 1.),
                 ]
             } else {
@@ -354,19 +443,33 @@ impl Pane {
             return Ok(());
         }
         match vivid {
-            Some((factory, _)) if !wanted.plain() => {
+            Some(vivid) if !wanted.plain() => {
                 if self.effect.is_none() {
-                    let brush = factory.CreateBrush()?;
+                    let maker = if wall { &vivid.wall } else { &vivid.face };
+                    let brush = maker.CreateBrush()?;
                     brush.SetSourceParameter(h!("backdrop"), plain)?;
+                    if toned {
+                        brush.SetSourceParameter(h!("weighed"), plain)?
+                    }
                     self.visual.SetBrush(&brush)?;
                     self.effect = Some(brush)
                 }
                 let properties = self.effect.as_ref().unwrap().Properties()?;
-                properties.InsertScalar(h!("Saturation.Saturation"), wanted.saturation)?;
-                properties.InsertScalar(h!("Blur.BlurAmount"), wanted.blur)?;
+                let pictures = 1 + usize::from(toned);
+                let picture = PICTURE.iter().zip([wanted.blur, wanted.saturation]);
+                for (names, value) in picture.skip(usize::from(wall)) {
+                    for name in &names[..pictures] {
+                        properties.InsertScalar(name, value)?
+                    }
+                }
                 if toned {
-                    for channel in TONE {
-                        for (name, value) in channel.into_iter().zip(wanted.tone) {
+                    // What a place keeps falls as its light rises.
+                    let dim = [wanted.dim[0], -wanted.dim[1]];
+                    for (dimmed, toned) in DIM.into_iter().zip(TONE) {
+                        for (name, value) in dimmed.into_iter().zip(dim) {
+                            properties.InsertScalar(name, value)?
+                        }
+                        for (name, value) in toned.into_iter().zip(wanted.tone) {
                             properties.InsertScalar(name, value)?
                         }
                     }
@@ -385,10 +488,9 @@ impl Pane {
 
 struct Plate {
     // Declared in the order they must go: visuals, then target, then window.
-    /// The edge of a thick sheet, over the face and inside its outline: its
-    /// wide ring and its narrow one. Absent without a lens, and where
-    /// Windows refuses it.
-    wall: Option<[Pane; 2]>,
+    /// The edge of a thick sheet, over the face and inside its outline: the
+    /// rings of `WALL`. Absent without a lens, and where Windows refuses it.
+    wall: Option<[Pane; WALL.len()]>,
     face: Pane,
     _target: DesktopWindowTarget,
     win: Window,
@@ -404,23 +506,24 @@ impl Plate {
     fn line(
         &mut self,
         compositor: &Compositor,
-        vivid: &Option<(CompositionEffectFactory, bool)>,
-        plain: &CompositionBackdropBrush,
-        rings: Option<[Ring; 2]>,
+        vivid: &Option<Vivid>,
+        plain: &CompositionBrush,
+        wall: Option<Backdrop>,
     ) -> Result<()> {
         let children = self.face.visual.Children()?;
-        let Some(rings) = rings else {
+        let Some(backdrop) = wall else {
             for pane in self.wall.take().into_iter().flatten() {
                 children.Remove(&pane.visual)?
             }
             return Ok(());
         };
         if self.wall.is_none() {
-            let wall = [Pane::new(compositor, plain)?, Pane::new(compositor, plain)?];
-            for (pane, ring) in wall.iter().zip(rings) {
+            let ring = || Pane::new(compositor, plain);
+            let wall = [ring()?, ring()?, ring()?, ring()?];
+            for (pane, (_, share)) in wall.iter().zip(WALL) {
                 pane.visual
                     .SetRelativeSizeAdjustment(Vector2 { X: 1., Y: 1. })?;
-                pane.visual.SetOpacity(ring.opacity)?;
+                pane.visual.SetOpacity(share)?;
                 children.InsertAtTop(&pane.visual)?
             }
             self.wall = Some(wall);
@@ -428,8 +531,8 @@ impl Plate {
             self.outline = None;
             self.scale = 0.
         }
-        for (pane, ring) in self.wall.iter_mut().flatten().zip(rings) {
-            pane.tune(vivid, plain, ring.backdrop)?
+        for pane in self.wall.iter_mut().flatten() {
+            pane.tune(vivid, plain, backdrop, true)?
         }
         Ok(())
     }
@@ -439,11 +542,10 @@ pub struct Glass {
     /// display's Dock and Notch has a window of its own, and all of them
     /// share this one compositor and this one brush.
     plates: Vec<(isize, Plate)>,
-    brush: CompositionBackdropBrush,
-    /// Makes each plate's tuned backdrop, and whether that includes its
-    /// tone. Absent where the compositor refuses the effects: every plate
-    /// then shows the plain backdrop.
-    vivid: Option<(CompositionEffectFactory, bool)>,
+    brush: CompositionBrush,
+    /// Makes each plate's tuned backdrop. Absent where the compositor
+    /// refuses the effects: every plate then shows the plain backdrop.
+    vivid: Option<Vivid>,
     /// Whether Windows has taken every wall it was given.
     walls: bool,
     compositor: Compositor,
@@ -496,12 +598,11 @@ impl Glass {
         let compositor = Compositor::new()?;
         Ok(Self {
             plates: Vec::new(),
-            brush: compositor.CreateHostBackdropBrush()?,
+            brush: compositor.CreateHostBackdropBrush()?.cast()?,
             // With the tone where Windows takes it, and without it where it
             // takes only the saturation and the blur.
-            vivid: vivid(&compositor, true)
-                .map(|factory| (factory, true))
-                .or_else(|_| vivid(&compositor, false).map(|factory| (factory, false)))
+            vivid: Vivid::new(&compositor, true)
+                .or_else(|_| Vivid::new(&compositor, false))
                 .ok(),
             walls: true,
             compositor,
@@ -516,7 +617,7 @@ impl Glass {
     /// Whether the compositor limits the brightness of what shows through.
     /// Where it does not, the tint has to carry the ink alone.
     pub fn toned(&self) -> bool {
-        matches!(self.vivid, Some((_, true)))
+        self.vivid.as_ref().is_some_and(|v| v.toned)
     }
     fn plate(&self) -> Result<Plate> {
         unsafe {
@@ -618,7 +719,7 @@ impl Glass {
         let tuned = self.plates[at]
             .1
             .face
-            .tune(&self.vivid, &self.brush, backdrop);
+            .tune(&self.vivid, &self.brush, backdrop, false);
         if tuned.is_err() {
             // The effects were lost, not the glass: keep the plates and
             // show the plain backdrop on all of them from here on.
@@ -633,7 +734,7 @@ impl Glass {
         // Without the effects a wall would show the same backdrop as the
         // face. One that Windows refuses leaves the face as it always was.
         let wall = backdrop
-            .walls()
+            .wall()
             .filter(|_| self.vivid.is_some() && self.walls);
         if p.line(&self.compositor, &self.vivid, &self.brush, wall)
             .is_err()
@@ -650,9 +751,9 @@ impl Glass {
                     .geometry(outline, true)
                     .ok_or_else(|| windows::core::Error::from(E_FAIL))?;
                 p.face.cut(geometry)?;
-                for (pane, ring) in p.wall.iter().flatten().zip(wall.iter().flatten()) {
+                for (pane, (reach, _)) in p.wall.iter().flatten().zip(WALL) {
                     // A sheet too small for a ring shows none.
-                    let cut = renderer.wall(outline, backdrop.lens, ring.reach);
+                    let cut = renderer.wall(outline, backdrop.lens, reach);
                     pane.visual.SetIsVisible(cut.is_some())?;
                     if let Some(cut) = cut {
                         pane.cut(cut)?
@@ -728,6 +829,7 @@ mod tests {
                 ("Sharpness", Setting::Float(0.)),
             ],
             source: backdrop,
+            with: None,
         }
         .into();
         let factory = compositor.CreateEffectFactory(&bent).unwrap();
@@ -763,29 +865,36 @@ mod tests {
             )
         }
     }
-    /// The rim is lit and what lies inside it is deeper than the face, both
-    /// in richer colour, and a pale sheet's floor stays under both.
+    /// The wall gathers light in richer colour over a pale sheet's own floor,
+    /// and rises toward the rim in even steps.
     #[test]
-    fn a_wall_lights_the_rim_and_deepens_inside_it() {
+    fn a_wall_gathers_light_toward_the_rim() {
         let face = Backdrop {
             saturation: 1.2,
             blur: 8.,
+            dim: [0.44, 0.38],
             tone: [0.6, 0.9, 0.2],
             lens: 0.52,
         };
-        let [wide, narrow] = face.walls().unwrap();
+        let wall = face.wall().unwrap();
         let seen = |b: Backdrop| b.tone[0] * 0.6f32.powf(b.tone[1]) + b.tone[2];
-        assert!(seen(wide.backdrop) < seen(face) && seen(face) < seen(narrow.backdrop));
-        assert!(wide.reach > narrow.reach);
-        for ring in [wide, narrow] {
-            assert!(ring.backdrop.saturation > face.saturation);
-            assert_eq!((ring.backdrop.blur, ring.backdrop.tone[2]), (0., 0.2));
-            assert!(ring.backdrop.tone[0] + ring.backdrop.tone[2] <= 1.)
+        assert!(seen(face) < seen(wall) && face.dim[0] < wall.dim[0]);
+        assert!(wall.saturation > face.saturation);
+        assert_eq!((wall.blur, wall.tone[2]), (0., 0.2));
+        assert!(wall.tone[0] + wall.tone[2] <= 1.);
+        let (mut there, mut last) = (0., f32::MAX);
+        for (reach, share) in WALL {
+            let step = share * (1. - there);
+            assert!(
+                reach < last && (0.17..0.27).contains(&step),
+                "{reach} {step}"
+            );
+            (there, last) = (there + step, reach)
         }
-        assert_eq!(Backdrop { lens: 0., ..face }.walls(), None)
+        assert_eq!(Backdrop { lens: 0., ..face }.wall(), None)
     }
-    /// A lens adds two visuals over the face, no lens takes them away, and a
-    /// Dock that changes width every frame can afford to cut all three.
+    /// A lens adds the wall's visuals over the face, no lens takes them away,
+    /// and a Dock that changes width every frame can afford to cut them all.
     #[test]
     #[ignore = "Requires the Windows compositor"]
     fn a_lens_adds_a_wall_and_nothing_else() {
@@ -809,6 +918,7 @@ mod tests {
             let backdrop = Backdrop {
                 saturation: 1.3,
                 blur: 6.,
+                dim: [0.44, 0.38],
                 tone: [0.6, 0.9, 0.],
                 lens,
             };
@@ -826,7 +936,7 @@ mod tests {
             let visuals = plate.face.visual.Children().unwrap().Count().unwrap();
             assert_eq!(
                 (visuals, plate.wall.is_some()),
-                (2 * i32::from(lens > 0.), lens > 0.)
+                (WALL.len() as i32 * i32::from(lens > 0.), lens > 0.)
             );
             assert!(!plate.shown)
         };
@@ -844,6 +954,198 @@ mod tests {
             )
         }
     }
+    /// The middle pixel of each visual in a row, `CELL` pixels square, as the
+    /// compositor itself draws it. Nothing is shown on any display.
+    fn drawn(root: &ContainerVisual, count: usize) -> Vec<u32> {
+        use windows::{
+            Foundation::TypedEventHandler,
+            Graphics::{
+                Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem},
+                DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
+            },
+            Win32::{
+                Graphics::{Direct3D::*, Direct3D11::*, Dxgi::IDXGIDevice},
+                System::WinRT::Direct3D11::{
+                    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
+                },
+            },
+        };
+        unsafe {
+            let (mut device, mut context) = (None, None);
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                Default::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .unwrap();
+            let (device, context) = (device.unwrap(), context.unwrap());
+            let shared: IDirect3DDevice =
+                CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>().unwrap())
+                    .unwrap()
+                    .cast()
+                    .unwrap();
+            let item = GraphicsCaptureItem::CreateFromVisual(root).unwrap();
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                &shared,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                1,
+                item.Size().unwrap(),
+            )
+            .unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            pool.FrameArrived(&TypedEventHandler::new(
+                move |p: Ref<Direct3D11CaptureFramePool>, _| {
+                    if let Some(frame) = p.as_ref().and_then(|p| p.TryGetNextFrame().ok()) {
+                        let _ = tx.send(frame);
+                    }
+                    Ok(())
+                },
+            ))
+            .unwrap();
+            let session = pool.CreateCaptureSession(&item).unwrap();
+            session.StartCapture().unwrap();
+            // The compositor commits when this thread's queue is served.
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let frame = loop {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+                if let Ok(frame) = rx.recv_timeout(std::time::Duration::from_millis(5)) {
+                    break frame;
+                }
+                assert!(std::time::Instant::now() < end, "no frame came")
+            };
+            let texture: ID3D11Texture2D = frame
+                .Surface()
+                .unwrap()
+                .cast::<IDirect3DDxgiInterfaceAccess>()
+                .unwrap()
+                .GetInterface()
+                .unwrap();
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            texture.GetDesc(&mut desc);
+            (desc.Usage, desc.BindFlags, desc.MiscFlags) = (D3D11_USAGE_STAGING, 0, 0);
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let mut copy = None;
+            device
+                .CreateTexture2D(&desc, None, Some(&mut copy))
+                .unwrap();
+            let copy = copy.unwrap();
+            context.CopyResource(&copy, &texture);
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            context
+                .Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))
+                .unwrap();
+            let row = map
+                .pData
+                .cast::<u8>()
+                .add(map.RowPitch as usize * (CELL / 2));
+            let read = |i: usize| {
+                let at = row.add((i * CELL + CELL / 2) * 4).cast::<u32>();
+                at.read_unaligned() & 0xffffff
+            };
+            let pixels = (0..count).map(read).collect();
+            context.Unmap(&copy, 0);
+            pixels
+        }
+    }
+    const CELL: usize = 16;
+    /// What Windows makes of a desktop colour under each glass is what the
+    /// palette reckons with, and with it the promise that ink reads. The
+    /// stills and the tests of contrast rest on this one.
+    #[test]
+    #[ignore = "Requires the Windows compositor"]
+    fn compositor_dims_as_the_palette_says() {
+        let _queue = queue().unwrap();
+        let compositor = Compositor::new().unwrap();
+        let factory = Some(Vivid::new(&compositor, true).unwrap());
+        let desks = [
+            0x000000, 0x202020, 0x505050, 0x808080, 0xb0b0b0, 0xffffff, 0x1040ff, 0xff8020,
+            0x20c060, 0xffe040, 0x2f8f9f,
+        ];
+        let glasses = [
+            Material::LiquidGlass,
+            Material::DarkLiquidGlass,
+            Material::LightLiquidGlass,
+        ];
+        let root = compositor.CreateContainerVisual().unwrap();
+        let mut expected = vec![];
+        let mut panes = vec![];
+        for material in glasses {
+            let look = Look {
+                material,
+                ..Default::default()
+            };
+            let p = Palette::of(look, true);
+            for desk in desks {
+                let [r, g, b] = [16, 8, 0].map(|s| (desk >> s & 255) as u8);
+                let colour = windows::UI::Color {
+                    A: 255,
+                    R: r,
+                    G: g,
+                    B: b,
+                };
+                // A pane over a colour of our own in the desktop's place.
+                let plain = compositor.CreateColorBrushWithColor(colour).unwrap();
+                let plain = plain.cast().unwrap();
+                let mut pane = Pane::new(&compositor, &plain).unwrap();
+                pane.tune(
+                    &factory,
+                    &plain,
+                    Backdrop {
+                        dim: p.dim,
+                        tone: p.tone,
+                        ..Default::default()
+                    },
+                    // Both graphs are read back, a glass at a time in turn.
+                    expected.len() % 2 == 1,
+                )
+                .unwrap();
+                let visual = &pane.visual;
+                visual.SetClip(None).unwrap();
+                visual
+                    .SetSize(Vector2 {
+                        X: CELL as f32,
+                        Y: CELL as f32,
+                    })
+                    .unwrap();
+                visual
+                    .SetOffset(windows_numerics::Vector3 {
+                        X: (expected.len() * CELL) as f32,
+                        Y: 0.,
+                        Z: 0.,
+                    })
+                    .unwrap();
+                root.Children().unwrap().InsertAtTop(visual).unwrap();
+                expected.push((material, desk, p.seen(desk)));
+                panes.push(pane)
+            }
+        }
+        root.SetSize(Vector2 {
+            X: (expected.len() * CELL) as f32,
+            Y: CELL as f32,
+        })
+        .unwrap();
+        let got = drawn(&root, expected.len());
+        for ((material, desk, want), got) in expected.into_iter().zip(got) {
+            let off = [16, 8, 0]
+                .map(|s| (want >> s & 255).abs_diff(got >> s & 255))
+                .into_iter()
+                .max();
+            println!("{material:?} {desk:06x}: {got:06x}, reckoned {want:06x}");
+            assert!(
+                off <= Some(3),
+                "{material:?} {desk:06x}: {got:06x} {want:06x}"
+            )
+        }
+    }
     /// Windows accepts the effect graph, makes a brush from it over the
     /// host backdrop and takes both tuned properties by the names used.
     #[test]
@@ -853,7 +1155,7 @@ mod tests {
         let compositor = Compositor::new().unwrap();
         // With the tone, and as it was before the tone.
         for toned in [true, false] {
-            let factory = vivid(&compositor, toned).unwrap();
+            let factory = vivid(&compositor, toned, true).unwrap();
             let status = factory.LoadStatus().unwrap();
             assert!(
                 status == CompositionEffectFactoryLoadStatus::Success
@@ -864,6 +1166,9 @@ mod tests {
             let brush = factory.CreateBrush().unwrap();
             let backdrop = compositor.CreateHostBackdropBrush().unwrap();
             brush.SetSourceParameter(h!("backdrop"), &backdrop).unwrap();
+            if toned {
+                brush.SetSourceParameter(h!("weighed"), &backdrop).unwrap()
+            }
             let properties = brush.Properties().unwrap();
             let tone = TONE
                 .iter()

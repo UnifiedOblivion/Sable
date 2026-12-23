@@ -2121,50 +2121,16 @@ impl Island {
         let w = width + 1.6 * peek * self.breath.sin();
         let l = 250. - w / 2.;
         let top = GAP * f;
-        // Thin, closely spaced layers on a floating readout keep the
-        // falloff smooth against bright wallpaper. Leave active HUD costs alone.
-        let steps = if self.state == State::Rest && f > 0.5 && self.readout.width() > 0. {
-            14
-        } else if p.light {
-            // Five would show as bands around a pale sheet.
-            10
-        } else {
-            5
-        };
-        for layer in 0..steps {
-            let t = (layer as f32 + 0.5) / steps as f32;
-            let (d, a) = if steps == 5 {
-                [
-                    (1., 0.11),
-                    (3., 0.09),
-                    (6., 0.07),
-                    (10., 0.045),
-                    (13., 0.025),
-                ][layer]
-            } else {
-                (t * 14., 0.728 / steps as f32 * (1. - t).powi(2))
-            };
-            // A floating notch throws its shadow down.
-            let (_, start, path) = self.figure(w, h, d);
-            c.shape(
-                start.0,
-                start.1 + f * d * 0.3,
-                &path,
-                0,
-                a * (1. + 0.35 * f) * p.shadow.clamp(0., 2.),
-                0.,
-            )
-        }
         let (b, start, path) = self.figure(w, h, 0.);
         let Some(body) = c.outline(start.0, start.1, &path, true) else {
             return;
         };
+        // The one soft fall every surface has. Docked, the body goes on past
+        // the edge of the display, and so does what casts the shadow.
+        let past = 40. * (1. - f);
+        c.cast_shadow(&body, (l, top - past, w, h + past), b, 13. + 3. * f, p);
         let span = ((0., top), (0., top + h));
         if p.glass || p.focus || c.theme().is_some() {
-            // The sheet is see-through, so its shadow stays outside it.
-            if p.glass {
-                c.punch(&body);
-            }
             let b = (l, top, w, h);
             // Docked, the upper edge belongs to the screen, not the sheet.
             // The polished edge waits above the outline and comes into view

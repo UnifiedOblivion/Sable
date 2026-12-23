@@ -917,17 +917,16 @@ impl Material {
             // The rim and specular are quiet on purpose: one fine highlight
             // along the upper edge, as on a machined sheet, not a plastic bead.
             //
-            // The three follow Apple's Liquid Glass. Liquid Glass is its
-            // clear variant, which shows the desktop under a dimming layer:
-            // 35% at the default Transparency, the figure Apple gives. Light
-            // and Dark Liquid Glass are its regular variant in each
-            // appearance: a thin tint, with the brightness range of what
-            // shows through narrowed just enough for the ink to read. `tone`
-            // does that narrowing, so the tint no longer has to.
+            // Liquid Glass is the clear one: a tenth of smoke at the default
+            // Transparency and nothing else over a dark or a mid-toned
+            // desktop. Dark Liquid Glass is smoked all the way through and
+            // Light Liquid Glass is porcelain. None of the three carries its
+            // ink by its tint alone. `dim` and `tone` say what is done to
+            // the desktop where the ink would not read.
             Self::LiquidGlass => glass(
                 0x0a0a0a,
-                ((0.66, 0.05), 1.42),
-                (0.04, 0.10),
+                ((0.46, 0.0), 0.52),
+                (0.02, 0.35),
                 (0.58, 0.18),
                 0.12,
                 false,
@@ -950,30 +949,50 @@ impl Material {
             ),
         }
     }
-    /// What the compositor does to the desktop behind a glass before the
-    /// tint goes over it: each colour channel `v`, from 0 to 1, becomes
+    /// How the compositor dims the desktop behind a dark glass before the
+    /// tint goes over it: `[cap, fall]`. A place of luminance `y` keeps
+    /// `cap * y ^ -fall` of its light, and never more than all of it. White
+    /// is held to `cap`, and whatever is darker than a mid grey comes through
+    /// as it is. Windows works this out for every place under the sheet and
+    /// every frame, so one glass can be clear over a dark photo at its left
+    /// and dimmed over a white page at its right, with no step between.
+    pub fn dim(self, alpha: f32) -> [f32; 2] {
+        // The brightest the finished sheet may be, and how level it runs
+        // up to there.
+        let (most, fall) = match self {
+            // The second line of a label still reads at 4.5:1 on this, with
+            // the light that lies on the sheet.
+            Self::LiquidGlass => (0.365, 0.38),
+            // Darker than its ink needs. That is the point of it: over a
+            // white page it is smoke, where the clear glass is a mid grey.
+            Self::DarkLiquidGlass => (0.28, 0.32),
+            _ => return [1., 0.],
+        };
+        let own = (self.spec().top & 255) as f32 / 255. * alpha;
+        [
+            ((most - own) / (1. - alpha).max(0.01)).clamp(0.05, 1.),
+            fall,
+        ]
+    }
+    /// What the compositor does to the desktop behind a pale glass before
+    /// the tint goes over it: each colour channel `v`, from 0 to 1, becomes
     /// `amplitude * v.powf(exponent) + offset`.
     ///
-    /// A thin tint cannot keep ink readable over every desktop, so the range
-    /// of what shows through is limited instead. Dark Liquid Glass caps the
-    /// brightest it lets through, Light Liquid Glass lifts the darkest, and
-    /// each does only as much as its tint leaves undone: under a thick tint
-    /// this changes nothing. The exponent brings up detail in a dark
-    /// desktop, which a tint would only bury.
+    /// A thin tint cannot keep dark ink readable over a black desktop, so
+    /// the darkest it lets through is lifted. It is lifted only as much as
+    /// the tint leaves undone: under a thick tint this changes nothing. The
+    /// exponent brings up detail in a dark desktop, which a tint would only
+    /// bury.
     pub fn tone(self, alpha: f32) -> [f32; 3] {
         let open = (1. - alpha).max(0.01);
         let past = |from: f32, to: f32| ((from - alpha) / (from - to)).clamp(0., 1.);
         match self {
-            // Pale ink reads at 4.5:1 on nothing brighter than this.
-            Self::DarkLiquidGlass => [(0.43 / open).min(1.), 1. - 0.25 * past(0.57, 0.16), 0.],
             // Dark ink reads at 4.5:1 on nothing darker than 0.48. The
             // white tint supplies part of it and the offset the rest.
             Self::LightLiquidGlass => {
                 let lift = ((0.48 - 0.973 * alpha) / open).clamp(0., 1.);
                 [1. - lift, 1. - 0.2 * past(0.49, 0.1), lift]
             }
-            // A thin smoke that makes no promise over a white desktop.
-            Self::LiquidGlass => [1., 1. - 0.2 * past(0.35, 0.04), 0.],
             _ => [1., 1., 0.],
         }
     }
@@ -999,11 +1018,12 @@ impl Material {
         (base + (frost.clamp(0., 1.) - 0.3) * 0.22).clamp(s.floor, 0.92)
     }
     /// The colour the eye sees where this material covers `backdrop`: the
-    /// backdrop as `tone` leaves it, under the tint.
+    /// backdrop as `dim` and `tone` leave it, under the tint.
     pub fn over(self, backdrop: u32, intensity: f32, frost: f32) -> u32 {
+        use crate::accent::{dimmed, over, toned};
         let alpha = self.tint_alpha(intensity, frost);
-        let toned = crate::accent::toned(backdrop, self.tone(alpha));
-        crate::accent::over(self.spec().top, toned, alpha as f64)
+        let seen = toned(dimmed(backdrop, self.dim(alpha)), self.tone(alpha));
+        over(self.spec().top, seen, alpha as f64)
     }
     /// Contrast of the ink against the material over `backdrop`.
     pub fn ink_contrast(self, backdrop: u32, intensity: f32, frost: f32) -> f64 {
@@ -1189,6 +1209,11 @@ impl Look {
     /// this look: see `Material::tone`.
     pub fn tone(self) -> [f32; 3] {
         self.material.tone(self.tint_alpha())
+    }
+    /// How the compositor dims a bright desktop behind it: see
+    /// `Material::dim`.
+    pub fn dim(self) -> [f32; 2] {
+        self.material.dim(self.tint_alpha())
     }
     /// The tint where the compositor cannot tone what shows through.
     pub fn plain_alpha(self) -> f32 {
@@ -3663,7 +3688,7 @@ mod tests {
         // The concept's numbers at the default sliders.
         let d = Look::default();
         for (m, alpha) in [
-            (Material::LiquidGlass, 0.35),
+            (Material::LiquidGlass, 0.101),
             (Material::LightLiquidGlass, 0.333),
             (Material::DarkLiquidGlass, 0.455),
         ] {
@@ -3672,43 +3697,42 @@ mod tests {
         }
         assert!((d.sheen() - 1.).abs() < 0.001);
     }
-    /// Light Liquid Glass carries dark ink and Dark Liquid Glass pale ink,
-    /// and each reads whatever is behind the glass at every setting. Where
-    /// the tint is thick it carries the ink alone. Where Transparency thins
-    /// it, the compositor limits how dark or how bright the desktop may
-    /// show through, and the two together still carry it.
+    /// Light Liquid Glass carries dark ink and the other two pale ink, and
+    /// each reads whatever is behind the glass at every setting. The tint
+    /// does a part of it. The compositor limits how dark or how bright the
+    /// desktop may show through, and the two together carry it.
     #[test]
     fn glass_ink_reads_on_any_backdrop() {
         let light = Material::LightLiquidGlass;
         let dark = Material::DarkLiquidGlass;
+        let clear = Material::LiquidGlass;
         assert_eq!(light.ink(), 0x0a0a0d);
-        assert_eq!(dark.ink(), 0xf4f4f6);
+        assert_eq!((dark.ink(), clear.ink()), (0xf4f4f6, 0xf4f4f6));
         let backdrops = [
             0x000000, 0xffffff, 0x808080, 0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0x17113d,
             0xf6f8fc, 0xf08a3c, 0x07060d, 0xfff3cf,
         ];
         for intensity in [0., 0.25, 0.62, 0.8, 0.9, 1.] {
             for frost in [0., 0.3, 1.] {
-                for m in [light, dark, Material::LiquidGlass] {
+                for m in [light, dark, clear] {
                     let alpha = m.tint_alpha(intensity, frost);
                     let [amplitude, exponent, offset] = m.tone(alpha);
-                    // A thick tint leaves the desktop as it is, as does the
-                    // clear glass at its everyday dimming. Otherwise the
+                    // A thick white tint leaves the desktop as it is, and a
+                    // dark glass is dimmed and never toned. Otherwise the
                     // range is only ever narrowed.
-                    let everyday = intensity <= 0.62 && frost >= 0.3;
-                    if intensity == 0. || (m == Material::LiquidGlass && everyday) {
+                    if intensity == 0. || m != light {
                         assert_eq!([amplitude, exponent, offset], [1., 1., 0.], "{m:?}")
                     }
+                    assert_eq!(m.dim(alpha) == [1., 0.], m == light);
                     assert!((0.3..=1.).contains(&amplitude) && (0.7..=1.).contains(&exponent));
                     assert!((0. ..=0.5).contains(&offset) && amplitude + offset <= 1.0001);
                 }
                 for backdrop in backdrops {
-                    let (l, d) = (
-                        light.ink_contrast(backdrop, intensity, frost),
-                        dark.ink_contrast(backdrop, intensity, frost),
-                    );
+                    let ink = |m: Material| m.ink_contrast(backdrop, intensity, frost);
+                    let (l, d, c) = (ink(light), ink(dark), ink(clear));
                     assert!(l >= 4.5, "light {backdrop:06x} {intensity} {frost} {l}");
                     assert!(d >= 4.5, "dark {backdrop:06x} {intensity} {frost} {d}");
+                    assert!(c >= 4.5, "clear {backdrop:06x} {intensity} {frost} {c}");
                     // The wrong ink would fail on the same sheet.
                     assert!(
                         crate::accent::contrast(0xf4f4f6, light.over(backdrop, intensity, frost))
@@ -3718,21 +3742,21 @@ mod tests {
             }
         }
         // The worst case for dark ink is a black backdrop at full intensity
-        // with no frost, and for pale ink a white one. Each is held just
-        // clear of 4.5:1, so no more of the desktop is given up than the
-        // ink needs.
+        // with no frost, and for pale ink a white one. Neither gives up much
+        // more of the desktop than ink and its quiet second line need. Dark
+        // glass goes further, to be smoke and not a second clear glass.
         let worst = (
             light.ink_contrast(0, 1., 0.),
-            dark.ink_contrast(0xffffff, 1., 0.),
+            clear.ink_contrast(0xffffff, 1., 0.),
         );
         assert!(
-            (4.5..5.).contains(&worst.0) && (4.5..5.).contains(&worst.1),
+            (4.5..5.).contains(&worst.0) && (4.5..6.).contains(&worst.1),
             "{worst:?}"
         );
         // Transparency now shows the desktop: at its top the tint is a
         // fifth of the sheet or less, where it was never under a half.
         let glass = Material::LiquidGlass;
-        for (m, most) in [(glass, 0.06), (light, 0.13), (dark, 0.21)] {
+        for (m, most) in [(glass, 0.03), (light, 0.13), (dark, 0.21)] {
             assert!(m.tint_alpha(1., 0.3) <= most, "{m:?}");
             // Where the compositor cannot tone, the old floor still stands.
             let look = Look {
@@ -3741,25 +3765,49 @@ mod tests {
                 ..Default::default()
             };
             assert!(look.plain_alpha() >= m.spec().plain_floor);
-            assert!(look.plain_alpha() >= if m == glass { 0.1 } else { 0.55 });
+            assert!(look.plain_alpha() >= if m == glass { 0.35 } else { 0.55 });
         }
         // A dark desktop keeps its detail behind dark glass: a deep purple
         // comes through brighter than the flat tint used to leave it.
         let through = dark.over(0x380f38, 1., 0.1);
         assert!(through >> 16 > 0x20, "{through:06x}");
-        // Standard Liquid Glass is a thin smoke. It reads over dark and
-        // mid-tone backdrops. Over a white one it needs more tint.
-        let glass = Material::LiquidGlass;
-        for backdrop in [0x000000, 0x17113d, 0x4330a6, 0x808080] {
-            assert!(glass.ink_contrast(backdrop, 0.62, 0.3) >= 4.5)
-        }
-        assert!(glass.ink_contrast(0xffffff, 0.62, 0.3) < 4.5);
-        assert!(glass.ink_contrast(0xffffff, 0., 1.) > glass.ink_contrast(0xffffff, 1., 0.));
         // More intensity shows more desktop. More frost shows less.
         for m in [glass, light, dark] {
             assert!(m.tint_alpha(1., 0.3) <= m.tint_alpha(0., 0.3));
             assert!(m.tint_alpha(0.5, 1.) >= m.tint_alpha(0.5, 0.))
         }
+    }
+    /// The clear glass is clear wherever it may be: a dark or a middling
+    /// desktop comes through nearly whole, only a bright one is dimmed, and
+    /// a brighter place never ends up darker than its neighbour. Over any
+    /// desktop the three glasses stand well apart.
+    #[test]
+    fn three_glasses_nobody_can_mix_up() {
+        let (clear, dark, light) = (
+            Material::LiquidGlass,
+            Material::DarkLiquidGlass,
+            Material::LightLiquidGlass,
+        );
+        let green = |c: u32| (c >> 8 & 255) as f32;
+        let mut last = -1.;
+        for v in (0..=255u32).step_by(5) {
+            let desk = v * 0x010101;
+            let [c, d, l] = [clear, dark, light].map(|m| green(m.over(desk, 0.62, 0.3)));
+            if v <= 0x50 {
+                assert!(c >= v as f32 * 0.88, "{v} came through as {c}")
+            }
+            assert!(c >= last, "{v} is darker than the one before it");
+            // Near twice the light, as the eye and the screen reckon it.
+            assert!(v < 40 || c > d * 1.28, "{v}: clear {c}, dark {d}");
+            assert!(l > c + 90., "{v}: light {l}, clear {c}");
+            last = c
+        }
+        // A hue keeps its own balance: nothing is clipped on the way down.
+        let [r, g, b] = [16, 8, 0].map(|s| (clear.over(0xf08a3c, 0.62, 0.3) >> s & 255) as f32);
+        assert!(
+            (r / b - 4.).abs() < 0.5 && (r / g - 1.74).abs() < 0.12,
+            "{r} {g} {b}"
+        );
     }
     #[test]
     fn dark_materials_keep_neutral_blacks_and_adjustable_wallpaper_color() {

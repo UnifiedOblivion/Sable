@@ -797,6 +797,7 @@ impl App {
             self.backdrops[i] = glass::Backdrop {
                 saturation: look.saturation(),
                 blur: look.extra_blur(),
+                dim: self.palettes[i].dim,
                 tone: self.palettes[i].tone,
                 lens: self.palettes[i].lens(),
             };

@@ -131,9 +131,17 @@ fn seen(image: &Image, b: glass::Backdrop) -> Image {
         .iter()
         .flat_map(|&[r, g, bl]| {
             let grey = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
-            let v = [r, g, bl].map(|c| {
-                let c = (grey + (c - grey) * b.saturation).clamp(0., 1.);
-                let c = b.tone[0] * c.powf(b.tone[1]) + b.tone[2];
+            let v = [r, g, bl].map(|c| (grey + (c - grey) * b.saturation).clamp(0., 1.));
+            // As `accent::dimmed` has it, in floats: a slope of a few levels
+            // would show steps.
+            let light: f32 = v
+                .iter()
+                .zip([0.2126, 0.7152, 0.0722])
+                .map(|(c, share)| c.powf(2.2) * share)
+                .sum();
+            let keep = (b.dim[0] * light.max(1e-6).powf(-b.dim[1])).min(1.);
+            let v = v.map(|c| {
+                let c = b.tone[0] * (c * keep).powf(b.tone[1]) + b.tone[2];
                 (c.clamp(0., 1.) * 255.).round() as u8
             });
             [v[2], v[1], v[0], 255]
@@ -164,6 +172,7 @@ impl Stage {
         let face = glass::Backdrop {
             saturation: look.saturation(),
             blur: look.extra_blur(),
+            dim: p.dim,
             tone: p.tone,
             lens: p.lens(),
         };
@@ -177,10 +186,10 @@ impl Stage {
                 }
             };
             paint(c.shape_of(o, true), face);
-            for ring in face.walls().into_iter().flatten() {
-                c.fade(ring.opacity, || {
-                    paint(c.wall_of(o, face.lens, ring.reach), ring.backdrop)
-                })
+            if let Some(wall) = face.wall() {
+                for (reach, share) in glass::WALL {
+                    c.fade(share, || paint(c.wall_of(o, face.lens, reach), wall))
+                }
             }
         })
     }
@@ -460,6 +469,90 @@ fn material_review() {
             }
         })
     }
+}
+/// The desktops kept as raw pixels in the folder `SABLE_DESKS`: a width, a
+/// height and the pixels of each. `SABLE_DESK` picks those with one of its
+/// letters at the start of their name.
+fn desks() -> Vec<(String, Image)> {
+    let Ok(dir) = std::env::var("SABLE_DESKS") else {
+        return vec![];
+    };
+    let only = std::env::var("SABLE_DESK").unwrap_or_default();
+    let mut found: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "bgra"))
+        .filter(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            only.is_empty() || name.starts_with(|c| only.contains(c))
+        })
+        .collect();
+    found.sort();
+    found
+        .into_iter()
+        .map(|p| {
+            let data = fs::read(&p).unwrap();
+            let size = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+            let image = Image {
+                width: size(0),
+                height: size(4),
+                pixels: data[8..].to_vec(),
+            };
+            (p.file_stem().unwrap().to_string_lossy().into_owned(), image)
+        })
+        .collect()
+}
+/// The three glasses, as a panel and as a Dock, over each desktop.
+#[test]
+#[ignore = "Writes review stills"]
+fn glass_review() {
+    const GLASS: [usize; 3] = [3, 4, 5];
+    for (tag, picture) in desks() {
+        let mut stage = Stage::new(960., 600., Desk::Grey);
+        stage.desk = stage
+            .r
+            .snapshot(960., 600., SCALE, |c| c.image(&picture, 0., 0., 960., 600.))
+            .unwrap();
+        stage.save(&format!("glass-{tag}.png"), |c| {
+            for (i, (name, material)) in GLASS.map(|i| MATERIALS[i]).into_iter().enumerate() {
+                let prefs = Preferences {
+                    material,
+                    ..prefs(InterfaceStyle::Sable)
+                };
+                let look = look(material);
+                let p = palette(look, &prefs);
+                let (x, y) = (30. + i as f32 * 310., 24.);
+                panel(&stage, c, (x, y, 280., 164.), name, look, p);
+                let mut d = sample(&stage.r, &prefs);
+                d.hover = Some(d.center(2));
+                d.update(1., true);
+                stand(&stage, c, &d, 330. + i as f32 * 128., look, p)
+            }
+        })
+    }
+}
+/// A sheet with a heading, a line and a chosen row on it.
+fn panel(
+    stage: &Stage,
+    c: &Canvas,
+    (x, y, w, h): (f32, f32, f32, f32),
+    name: &str,
+    look: Look,
+    p: Palette,
+) {
+    let r = 18.;
+    stage.plate(c, (0., 0.), &Outline::Round { x, y, w, h, r }, look, p);
+    stage.window(c, |c| {
+        c.sheet(x, y, w, h, r, p, 18.);
+        c.inked(p.light, || {
+            c.text(name, x + 20., y + 30., 220., 14., 1, WHITE);
+            let quiet = p.secondary_ink();
+            c.text("Text on the sheet", x + 20., y + 52., 220., 12., 0, quiet);
+            c.selection(x + 10., y + 72., w - 20., 34., 9., VIOLET, p);
+            c.text("Selected row", x + 20., y + 89., 220., 13., 1, WHITE)
+        })
+    })
 }
 #[test]
 #[ignore = "Writes review stills"]
