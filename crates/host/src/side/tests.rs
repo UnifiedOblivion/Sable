@@ -215,7 +215,7 @@ fn rows_answer_where_they_are_drawn_in_every_view() {
 fn the_wheel_and_the_pager_reach_every_row_and_stop_at_whole_ones() {
     let mut n = working(11);
     open(&mut n, SideView::Live);
-    let mut seen = vec![false; 11];
+    let mut seen = [false; 11];
     loop {
         let (from, to) = n.page.range();
         seen[from..=to].fill(true);

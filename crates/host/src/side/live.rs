@@ -275,7 +275,8 @@ impl Side {
         }
         let (left, wide) = (x + TEXT, self.title_room());
         if let Target::Timer(_, due, _) = item.target {
-            return self.timer_row(c, skin, item, (left, y, wide), due, over, parts);
+            let row = (item, due, over);
+            return self.timer_row(c, skin, row, (left, y, wide), parts);
         }
         // How long it has been at it stands at the end of the title's line.
         if parts.still() {
@@ -390,10 +391,8 @@ impl Side {
         &self,
         c: &Canvas,
         skin: Palette,
-        item: &Item,
+        (item, due, over): (&Item, u64, bool),
         (left, y, wide): (f32, f32, f32),
-        due: u64,
-        over: bool,
         parts: Parts,
     ) {
         let mut buf = [0u8; 16];

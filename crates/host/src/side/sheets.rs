@@ -187,7 +187,9 @@ fn put(c: &Canvas, n: &Side, skin: Palette, at: (f32, f32)) {
     })
 }
 
-const LOOKS: [(&str, InterfaceStyle, [(Material, bool); 3]); 3] = [
+/// Three materials, and whether the desktop behind each is a pale one.
+type Materials = [(Material, bool); 3];
+const LOOKS: [(&str, InterfaceStyle, Materials); 3] = [
     (
         "sable",
         InterfaceStyle::Sable,
@@ -236,32 +238,75 @@ fn side_notch_sheet() {
     for (name, style, materials) in LOOKS {
         views_sheet(&sheet, name, style, materials)
     }
+    contrasts(&sheet);
     rails(&sheet);
     states(&sheet);
     films(&sheet);
 }
 /// The four views and the strip at rest, in one style.
-fn views_sheet(sheet: &Sheet, name: &str, style: InterfaceStyle, looks: [(Material, bool); 3]) {
+fn views_sheet(sheet: &Sheet, name: &str, style: InterfaceStyle, looks: Materials) {
     let size = (2. * 60. + 4. * WIDE, 3. * TALLEST);
     sheet.r.set_tools(&skin(looks[0].0, style).1);
     sheet.save(&format!("{name}.png"), size, |c| {
         for (row, (material, pale)) in looks.into_iter().enumerate() {
-            let (skin, prefs) = skin(material, style);
             let y = TALLEST * row as f32;
             desktop(c, (0., y, size.0, TALLEST), pale);
-            let fresh = || sample(busy(), &skin, &prefs);
-            put(c, &fresh(), skin, (0., y));
-            put(c, &sample(vec![], &skin, &prefs), skin, (60., y));
-            for (k, &view) in SideView::ALL.iter().enumerate() {
-                let mut n = opened(fresh(), view);
-                if view == SideView::Tools {
-                    n.over = Some(Hit::Row(1));
-                    settle(&mut n)
-                }
-                put(c, &n, skin, (120. + WIDE * k as f32, y))
-            }
+            views(c, skin(material, style), y)
         }
     })
+}
+fn views(c: &Canvas, (skin, prefs): (Palette, Preferences), y: f32) {
+    let fresh = || sample(busy(), &skin, &prefs);
+    put(c, &fresh(), skin, (0., y));
+    put(c, &sample(vec![], &skin, &prefs), skin, (60., y));
+    for (k, &view) in SideView::ALL.iter().enumerate() {
+        let mut n = opened(fresh(), view);
+        if view == SideView::Tools {
+            n.over = Some(Hit::Row(1));
+            settle(&mut n)
+        }
+        put(c, &n, skin, (120. + WIDE * k as f32, y))
+    }
+}
+/// More contrast, and two of the contrast themes Windows comes with.
+fn contrasts(sheet: &Sheet) {
+    const NIGHT: ContrastTheme = ContrastTheme {
+        window: 0x000000,
+        text: 0xffffff,
+        highlight: 0xd6b4fd,
+        chosen: 0x2b2b2b,
+    };
+    const DESERT: ContrastTheme = ContrastTheme {
+        window: 0xfffaef,
+        text: 0x3d3d3d,
+        highlight: 0x903909,
+        chosen: 0xfff5e3,
+    };
+    let size = (2. * 60. + 4. * WIDE, TALLEST);
+    for (name, theme) in [
+        ("more", None),
+        ("night", Some(NIGHT)),
+        ("desert", Some(DESERT)),
+    ] {
+        let (_, mut prefs) = skin(Material::DarkLiquidGlass, InterfaceStyle::Dither);
+        prefs.increase_contrast = true;
+        let look = Look {
+            material: Material::DarkLiquidGlass,
+            ..Default::default()
+        };
+        let own = Palette::for_preferences(look, true, &prefs, VIOLET);
+        let skin = reading(theme.map_or(own, |t| own.themed(t)));
+        sheet.r.set_tools(&prefs);
+        sheet.r.set_theme(theme);
+        sheet.save(&format!("contrast-{name}.png"), size, |c| {
+            {
+                let _own = c.own_colours();
+                desktop(c, (0., 0., size.0, size.1), false)
+            }
+            views(c, (skin, prefs.clone()), 0.)
+        });
+        sheet.r.set_theme(None)
+    }
 }
 /// The strip at rest, six times as large: each style, both edges.
 fn rails(sheet: &Sheet) {
