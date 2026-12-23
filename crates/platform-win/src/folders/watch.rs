@@ -568,11 +568,7 @@ unsafe extern "system" fn heard(
         EVENT_SYSTEM_FOREGROUND => shared.comes_forward(raw),
         EVENT_OBJECT_CREATE if is(h, shared.source.classes()[1]) => shared.tab(raw),
         // It is on its way out, but may still be there for a moment.
-        EVENT_OBJECT_DESTROY => {
-            if shared.windows().kept.remove(&raw).is_some() {
-                shared.tell(CLOSED)
-            }
-        }
+        EVENT_OBJECT_DESTROY if shared.windows().kept.remove(&raw).is_some() => shared.tell(CLOSED),
         _ => {}
     }
 }

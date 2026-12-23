@@ -39,6 +39,6 @@ const QUICK: Partial<Record<string, Quick>> = {
 /** The control for a setting search has found, or nothing when it needs its page. */
 export function quickFor(id: string, prefs: Prefs, snapshot: Snapshot): Quick | undefined {
   // Its page says why it cannot be turned on.
-  if (id === 'replace_explorer' && !snapshot.file_manager) return
+  if (id === 'replace_explorer' && !snapshot.file_manager?.follows) return
   return QUICK[id] ?? (typeof prefs[id as keyof Prefs] === 'boolean' ? { kind: 'switch' } : undefined)
 }

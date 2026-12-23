@@ -416,7 +416,7 @@ struct SettingsCache {
     library: Option<Vec<voice::local::Entry>>,
     start_at_sign_in: Option<bool>,
     /// The program Windows opens folders with, unless that is Explorer.
-    file_manager: Option<Option<String>>,
+    file_manager: Option<Option<folders::FileManager>>,
     imports: Option<(
         artifacts::import::SourceProbe,
         artifacts::import::SourceProbe,
@@ -831,7 +831,7 @@ impl App {
         }
         if self.ui.cache.file_manager.is_none() {
             let asked = b.writable.then(folders::FileManager::current).flatten();
-            self.ui.cache.file_manager = Some(asked.map(|m| m.name));
+            self.ui.cache.file_manager = Some(asked);
         }
         if b.writable && self.ui.tab == VOICE_PAGE && self.ui.cache.imports.is_none() {
             let store_ref = b.shelf.store.as_ref();
@@ -1016,7 +1016,7 @@ impl App {
             "dock_motion_defaults":Preferences::dock_motion_defaults(),
             "update":self.updates.state(),
             "start_at_sign_in":start_at_sign_in,
-            "file_manager":cache.file_manager.as_ref().and_then(Option::as_ref),
+            "file_manager":cache.file_manager.iter().flatten().next().map(|m| json!({"name":m.name,"follows":m.follows})),
             "materials":materials,"ramp":b.prefs.accent.ramp(),
             "hardware":self.hardware_json(),
             "voice":{

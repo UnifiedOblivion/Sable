@@ -2309,6 +2309,7 @@ fn run() -> AnyResult<()> {
             app.check_state();
             windows_taskbar::restore_on_panic();
             let ran = app.events();
+            folders::let_go_all();
             app.restore_windows_taskbar();
             ran
         }

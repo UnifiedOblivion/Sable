@@ -580,7 +580,7 @@ mod tests {
                 })
             })
             .collect();
-        let passed = all.into_iter().filter(|_| true).map(|t| t.join().unwrap());
+        let passed = all.into_iter().map(|t| t.join().unwrap());
         assert_eq!(passed.filter(|&went| went).count(), 1);
     }
     #[test]
