@@ -208,7 +208,11 @@ fn clear_abandoned(dir: &Path, name: &str) {
         let abandoned = file
             .file_name()
             .to_str()
-            .and_then(|n| n.strip_prefix(name)?.strip_prefix('.')?.strip_suffix(".tmp"))
+            .and_then(|n| {
+                n.strip_prefix(name)?
+                    .strip_prefix('.')?
+                    .strip_suffix(".tmp")
+            })
             .is_some_and(|id| id != own && id.bytes().all(|b| b.is_ascii_digit()));
         if abandoned {
             let _ = fs::remove_file(file.path());

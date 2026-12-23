@@ -115,11 +115,11 @@ pub fn append_line(index: &Path, mut line: String) -> io::Result<()> {
         .open(index)?;
     // A line the disk had no room for ends nowhere, and would take this one
     // with it.
-    let mut last = [b'\n'];
+    let mut last = *b"\n";
     if file.seek(SeekFrom::End(-1)).is_ok() {
         file.read_exact(&mut last)?
     }
-    if last != [b'\n'] {
+    if last != *b"\n" {
         line.insert(0, '\n')
     }
     file.write_all(line.as_bytes())
