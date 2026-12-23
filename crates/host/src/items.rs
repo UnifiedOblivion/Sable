@@ -671,6 +671,19 @@ impl App {
         self.renew_card();
         Ok(())
     }
+    /// A screen reader pressed something on the card or on the widget in this
+    /// window.
+    pub fn widget_press(&mut self, hwnd: HWND, action: widgets::Action) -> Result<()> {
+        if let Some((widget, ..)) = self.desk.shown(hwnd) {
+            return self.widget_action(widget.kind, action);
+        }
+        let Some(kind) = self.card.as_ref().map(|c| c.widget.kind) else {
+            return Ok(());
+        };
+        self.widget_action(kind, action)?;
+        self.renew_card();
+        Ok(())
+    }
     /// Give the card on show what the shell knows now.
     fn renew_card(&mut self) {
         let Some(mut card) = self.card.take() else {

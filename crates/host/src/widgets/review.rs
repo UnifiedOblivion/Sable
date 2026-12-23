@@ -50,14 +50,11 @@ const LOOKS: [(&str, Material); 4] = [
     ("glass", Material::LiquidGlass),
     ("light", Material::LightLiquidGlass),
 ];
-/// `SABLE_KIND=clock` draws one kind alone.
+/// `SABLE_KIND=clock,notes` draws those kinds alone.
 fn chosen() -> Vec<WidgetKind> {
     let only = std::env::var("SABLE_KIND").unwrap_or_default();
-    WidgetKind::ALL
-        .iter()
-        .copied()
-        .filter(|k| only.is_empty() || k.label().to_lowercase().starts_with(&only))
-        .collect()
+    let asked = |k: &WidgetKind| only.split(',').any(|name| slug(*k).starts_with(name));
+    WidgetKind::ALL.iter().copied().filter(asked).collect()
 }
 fn slug(kind: WidgetKind) -> String {
     kind.label().to_lowercase().replace(' ', "-")
@@ -76,17 +73,40 @@ fn every_face() {
         }
     }
 }
-/// The same with nothing to show.
+/// Every kind with nothing to show, small and medium, two kinds to a row.
+fn empty(r: &Renderer, style: InterfaceStyle, material: Material, name: &str) {
+    let old = menu::SKIN.get();
+    let mut set = Set::new(style);
+    set.bare();
+    let (skin, hue) = dress(&set.prefs, material);
+    let skin = skin.reading_surface();
+    let pair = SIDE + LONG + 2. * EDGE;
+    let page = (pair * 2. + EDGE, (SIDE + EDGE) * 5. + EDGE);
+    let image = r
+        .snapshot(page.0, page.1, 1., |c| {
+            ground(c, skin, page);
+            for (i, kind) in WidgetKind::ALL.iter().enumerate() {
+                let (x, y) = ((i % 2) as f32 * pair, (i / 2) as f32 * (SIDE + EDGE));
+                for (x, size) in [
+                    (x + EDGE, WidgetSize::Small),
+                    (x + 2. * EDGE + SIDE, WidgetSize::Medium),
+                ] {
+                    let widget = Widget::new(*kind, size, Some(0), &set.sources());
+                    c.local(x, y + EDGE, 1., || stand(c, &widget, skin, hue))
+                }
+            }
+        })
+        .unwrap();
+    save(&format!("empty-{name}.png").to_lowercase(), &image);
+    menu::SKIN.set(old)
+}
 #[test]
 #[ignore]
-fn every_empty_face() {
+fn every_empty_kind() {
     let (r, _) = headless(16, 16).unwrap();
-    for kind in chosen() {
-        for style in STYLES {
-            let mut set = Set::new(style);
-            set.bare();
-            let name = format!("{}-{style:?}-empty", slug(kind)).to_lowercase();
-            faces(&r, &name, kind, &set, Material::PureObsidian, 1.)
+    for style in STYLES {
+        for (look, material) in [LOOKS[0], LOOKS[3]] {
+            empty(&r, style, material, &format!("{style:?}-{look}"))
         }
     }
 }
@@ -153,6 +173,50 @@ fn strip(r: &Renderer, name: &str, set: &Set, widget: &mut Widget, every: f32) {
     save(&format!("strip-{name}.png"), &image);
     menu::SKIN.set(old)
 }
+/// What one frame of each face costs while it moves, at 100%, on the
+/// processor: `-- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn a_frame_in_motion() {
+    use {WidgetKind::*, WidgetSize::*};
+    let (r, bounds) = headless(LONG as i32 + 28, SIDE as i32 + 28).unwrap();
+    let old = menu::SKIN.get();
+    for style in STYLES {
+        let set = Set::new(style);
+        let (skin, hue) = dress(&set.prefs, Material::LiquidGlass);
+        let mut cache = None;
+        for (kind, size, face) in [
+            (Weather, Medium, 0),
+            (Timer, Medium, 0),
+            (Timer, Medium, 1),
+            (Media, Medium, 2),
+            (System, Medium, 0),
+            (System, Medium, 2),
+            (Storage, Medium, 1),
+            (Clock, Medium, 2),
+            (Agents, Medium, 0),
+        ] {
+            let mut widget = Widget::new(kind, size, Some(face), &set.sources());
+            let mut times: Vec<_> = (0..60)
+                .map(|_| {
+                    widget.point(Some((2., 2.)));
+                    widget.update(1. / 60., Motion::Full, skin);
+                    widget.light(1. / 60.);
+                    let t = std::time::Instant::now();
+                    r.frame(&mut cache, bounds, 1., |c| {
+                        c.local(EDGE, EDGE, 1., || stand(c, &widget, skin, hue))
+                    })
+                    .unwrap();
+                    t.elapsed().as_secs_f64() * 1000.
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            let name = kind.faces()[usize::from(face)];
+            println!("{style:?} {kind:?} {name}: {:.2} ms", times[30])
+        }
+    }
+    menu::SKIN.set(old)
+}
 #[test]
 #[ignore]
 fn in_motion() {
@@ -173,6 +237,17 @@ fn in_motion() {
             let name = format!("finish-{}-{tag}", name.to_lowercase());
             strip(&r, &name, &set, &mut widget, 0.1)
         }
+        // How it stands once it has, in the two larger sizes.
+        let mut set = Set::new(style);
+        set.stage(Stage::Done);
+        faces(
+            &r,
+            &format!("done-{tag}"),
+            WidgetKind::Timer,
+            &set,
+            LOOKS[0].1,
+            1.,
+        );
         // The minute turns.
         for (face, name) in WidgetKind::Clock.faces().iter().enumerate() {
             let mut set = Set::new(style);

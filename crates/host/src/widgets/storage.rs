@@ -17,7 +17,9 @@ const FULL: f32 = 0.9;
 #[derive(Clone, PartialEq)]
 struct Drive {
     name: String,
+    /// `132 GB`, the same with `free` after it, and `of 931 GB`.
     free: String,
+    left: String,
     whole: String,
     used: f32,
 }
@@ -81,13 +83,16 @@ impl Storage {
             (LABEL, 1 | TABULAR),
             quiet,
         );
-        let of = v.wide(&d.whole, (LABEL, 1));
-        v.right(&d.whole, right, y + 14., of + 1., (LABEL, 1), quiet);
-        let gap = v.wide("of ", (LABEL, 1));
-        v.text("of", right - of - gap, y + 14., gap, (LABEL, 1), quiet);
-        let left = right - of - gap - 5.;
-        v.right(&d.free, left, y + 14., left - x - 44., (BODY, 1), WHITE);
+        self.left(v, d, right, y + 14.);
         v.bar((M, y + 26., v.at.room(), 9.), d.used, self.hue(v, d))
+    }
+    /// `132 GB free of 931 GB`, up to `right`. What is left is what a drive
+    /// is asked for, so it is the part in full ink.
+    fn left(&self, v: &View, d: &Drive, right: f32, y: f32) {
+        let of = v.wide(&d.whole, (LABEL, 1));
+        v.right(&d.whole, right, y, of + 1., (LABEL, 1), v.quiet());
+        let wide = v.wide(&d.left, (BODY, 1)) + 1.;
+        v.right(&d.left, right - of - 5., y, wide, (BODY, 1), WHITE)
     }
     fn bars(&self, v: &View, drives: &[Drive]) {
         let at = v.at;
@@ -110,10 +115,16 @@ impl Storage {
                 v.rule(y - 1.)
             }
         }
-        let rows = ((at.h - y - 4.) / DRIVE) as usize;
+        let rows = (((at.h - y - 4.) / DRIVE) as usize).clamp(1, drives.len());
+        // A few drives stand further apart where there is room for more.
+        let step = ((at.h - y - 4.) / rows as f32).floor().clamp(DRIVE, 84.);
+        if at.medium() {
+            y = ((at.h - step * rows as f32) / 2.).round()
+        }
+        y += ((step - DRIVE) / 2.).round();
         for d in drives.iter().take(rows) {
             self.line(v, d, y);
-            y += DRIVE + if at.medium() { 4. } else { 0. }
+            y += step
         }
     }
     /// One drive alone, for a small widget.
@@ -292,11 +303,7 @@ impl Storage {
                 let x = M + v.wide(&d.name, (17., 1)) + 8.;
                 let text = Percent::new(d.used);
                 v.text(&text, x, 27., 44., (LABEL, 1 | TABULAR), v.quiet());
-                let (free, of) = (v.wide(&d.free, (BODY, 1)), v.wide(&d.whole, (LABEL, 1)));
-                v.right(&d.whole, at.right(), 27., of + 1., (LABEL, 1), v.quiet());
-                let x = at.right() - of - 22.;
-                v.text("of", x, 27., 16., (LABEL, 1), v.quiet());
-                v.right(&d.free, x - 5., 27., free + 1., (BODY, 1), WHITE);
+                self.left(v, d, at.right(), 27.);
                 self.cells(v, d, (M, 48., at.room(), 160.), 14.);
                 self.list(v, drives)
             }
@@ -315,7 +322,8 @@ impl Part for Storage {
             .map(|d| Drive {
                 name: d.label(),
                 free: files::size(d.free),
-                whole: files::size(d.total),
+                left: format!("{} free", files::size(d.free)),
+                whole: format!("of {}", files::size(d.total)),
                 used: d.used(),
             })
             .collect();
@@ -398,7 +406,7 @@ impl Part for Storage {
             Some(d) => Glance {
                 label: format!("{} free", d.name),
                 figure: d.free.clone(),
-                words: format!("of {}", d.whole),
+                words: d.whole.clone(),
                 picture: Picture::Ring(d.used),
                 action: Action::Open,
             },

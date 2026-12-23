@@ -66,13 +66,6 @@ impl Card {
         let still = motion == Motion::Reduced;
         self.reveal.fade(on, 0.13, 0.10, dt, still) | self.widget.update(dt, motion, SKIN.get())
     }
-    /// What the card says and where it stands in its window, for a screen
-    /// reader: the widget's own words.
-    pub fn words(&self) -> Vec<(String, (f32, f32, f32, f32))> {
-        let said = self.widget.say();
-        let whole = (self.x, self.y, WIDTH, self.height());
-        vec![(format!("{}, {}", said.name, said.value), whole)]
-    }
     pub fn height(&self) -> f32 {
         self.widget.at.h
     }
