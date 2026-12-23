@@ -181,12 +181,31 @@ pub fn located(path: &str, index: i32) -> Option<Image> {
         drawn(&Icon(icon))
     }
 }
+/// The size up to which Windows shows an icon as it is. A file that holds
+/// none larger has it set into the middle of a faint frame above that.
+const SMALL: u32 = 48;
+/// Whether a picture is such a frame, with the icon small in the middle.
+fn framed(img: &Image) -> bool {
+    let (w, h) = (img.width, img.height);
+    let alpha = |x: u32, y: u32| img.pixels[(y * w + x) as usize * 4 + 3];
+    if w != h || w <= SMALL || img.pixels.len() < (w * h) as usize * 4 {
+        return false;
+    }
+    let faint = |a: u8| (1..96).contains(&a);
+    let middle = (w - SMALL) / 2..(w + SMALL).div_ceil(2);
+    (0..w).all(|i| {
+        [(i, 0), (i, h - 1), (0, i), (w - 1, i)]
+            .iter()
+            .all(|&(x, y)| faint(alpha(x, y)))
+    }) && (0..h)
+        .all(|y| (0..w).all(|x| alpha(x, y) < 96 || middle.contains(&x) && middle.contains(&y)))
+}
 pub fn extract(path: &str) -> Option<Image> {
     unsafe {
         if let Ok(f) =
             SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(&HSTRING::from(path), None)
         {
-            for size in [128, 96] {
+            for size in [128, 96, SMALL as i32] {
                 if let Ok(bitmap) = f
                     .GetImage(
                         SIZE { cx: size, cy: size },
@@ -195,7 +214,7 @@ pub fn extract(path: &str) -> Option<Image> {
                     .map(Bitmap)
                 {
                     if let Some(mut img) = pixels(&bitmap) {
-                        if repair(&mut img, None) {
+                        if repair(&mut img, None) && !framed(&img) {
                             return Some(img);
                         }
                     }
@@ -253,11 +272,13 @@ fn decode(data: &[u8]) -> Option<Image> {
     if z.read(&mut [0]).ok()? != 0 {
         return None;
     }
+    // Versions before 0.8 kept icons in their frames. Those are read anew.
     Some(Image {
         width,
         height,
         pixels,
     })
+    .filter(|img| !framed(img))
 }
 type Records = HashMap<u64, Vec<u8>>;
 fn unpack(mut data: &[u8]) -> Option<Records> {
@@ -542,6 +563,39 @@ mod tests {
         img.pixels[4..].copy_from_slice(&[255, 128, 0, 128]);
         assert!(repair(&mut img, None));
         assert_eq!(&img.pixels[4..], &[128, 64, 0, 128]);
+    }
+    /// A small icon in the middle of a faint frame is no picture to keep. A
+    /// plate, a mark with room round it and one with a shadow are.
+    #[test]
+    fn a_small_icon_in_a_frame_is_read_again() {
+        let picture = |side: u32, alpha: &dyn Fn(u32, u32) -> u8| Image {
+            width: side,
+            height: side,
+            pixels: (0..side * side)
+                .flat_map(|i| [0, 0, 0, alpha(i % side, i / side)])
+                .collect(),
+        };
+        let edge = |x: u32, y: u32| x.min(y) == 0 || x.max(y) == 127;
+        let small = |x: u32, y: u32| (44..85).contains(&x) && (41..87).contains(&y);
+        let icon = |x, y| if small(x, y) { 255 } else { 0 };
+        let frame = picture(128, &|x, y| if edge(x, y) { 38 } else { icon(x, y) });
+        assert!(framed(&frame) && decode(&encode(&frame).unwrap()).is_none());
+        for whole in [
+            picture(128, &|_, _| 255),
+            picture(128, &icon),
+            // Its shadow reaches the edge, and it is no small icon.
+            picture(128, &|x, y| {
+                let mark = (20..108).contains(&x) && (20..108).contains(&y);
+                if mark {
+                    255
+                } else {
+                    20
+                }
+            }),
+            picture(48, &|x, y| if x.min(y) == 0 { 38 } else { 255 }),
+        ] {
+            assert!(!framed(&whole) && decode(&encode(&whole).unwrap()).is_some())
+        }
     }
     #[test]
     fn roundtrip_and_corruption() {
