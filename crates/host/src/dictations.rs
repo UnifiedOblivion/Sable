@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -166,19 +166,13 @@ fn writing() -> std::sync::MutexGuard<'static, ()> {
 }
 /// Add a line to the index. The caller holds `WRITING`.
 fn append(root: &Path, line: &Line) -> io::Result<()> {
-    let mut text = serde_json::to_string(line)?;
-    text.push('\n');
     fs::create_dir_all(root)?;
-    // One write of one whole line, at the end of the file.
-    fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(root.join(INDEX))?
-        .write_all(text.as_bytes())
+    artifacts::append_line(&root.join(INDEX), serde_json::to_string(line)?)
 }
 /// The takes an index holds, oldest first, and the lines it could not
 /// read. Those are kept as they are when the index is written again: a
-/// line from a newer Sable is not this one's to drop.
+/// line from a newer Sable is not this one's to drop. One a crash cut
+/// short is, or its words would outlive every delete.
 fn replay(text: &str) -> (Vec<Take>, Vec<&str>) {
     let (mut takes, mut other): (Vec<Take>, Vec<&str>) = (vec![], vec![]);
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -193,15 +187,17 @@ fn replay(text: &str) -> (Vec<Take>, Vec<&str>) {
                 }
             }
             Ok(Line::Del { id }) => takes.retain(|x| x.id != id),
-            Err(_) => other.push(line),
+            Err(_) if artifacts::whole(line.as_bytes()) => other.push(line),
+            Err(_) => {}
         }
     }
     takes.sort_by_key(|t| t.id);
     (takes, other)
 }
 fn read(root: &Path) -> io::Result<String> {
-    match fs::read_to_string(root.join(INDEX)) {
-        Ok(text) => Ok(text),
+    match fs::read(root.join(INDEX)) {
+        // A crash can cut a line inside a letter. Only that line is lost.
+        Ok(text) => Ok(String::from_utf8_lossy(&text).into_owned()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(e),
     }
@@ -954,6 +950,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1017,13 +1014,21 @@ mod tests {
             .open(root.join(INDEX))
             .unwrap();
         writeln!(index, "{odd}").unwrap();
-        writeln!(index, "{{\"op\":\"add\",\"t\":{{\"id\":").unwrap();
+        // Power went in the middle of the next one, inside a letter.
+        index
+            .write_all(b"{\"op\":\"add\",\"t\":{\"text\":\"Secret Z\xc3")
+            .unwrap();
         drop(index);
         assert_eq!(load(&root).unwrap().len(), 2);
+        // A take kept after that is a line of its own.
+        let third = add(&root, take(now, Status::Inserted, "Third take."), None).unwrap();
+        assert_eq!(load(&root).unwrap().len(), 3);
         let removed = remove(&root, What::All, None, Some(first.id)).unwrap();
         assert_eq!((removed.entries, removed.recordings), (1, 0));
-        assert_eq!(load(&root).unwrap(), vec![failed]);
-        assert!(fs::read_to_string(root.join(INDEX)).unwrap().contains(odd));
+        assert_eq!(load(&root).unwrap(), vec![failed, third]);
+        // The words of the one cut short went with the rewrite.
+        let text = fs::read_to_string(root.join(INDEX)).unwrap();
+        assert!(text.contains(odd) && !text.contains("Secret"));
         fs::remove_dir_all(root).unwrap();
     }
 
