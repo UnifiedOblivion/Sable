@@ -394,6 +394,53 @@ fn bench_frames() {
         println!("FRAME {name} {:.3}", time(&|c| b.draw(c, p)) - empty);
     }
 }
+/// Milliseconds from a key to the frame that shows its results: ranking,
+/// placing and drawing into the buffer Windows is handed. Each letter of
+/// some ordinary queries is one sample.
+#[test]
+#[ignore]
+fn bench_key_to_result() {
+    let (r, bounds) = headless(1000, 524).unwrap();
+    for (name, pane) in [("list", false), ("preview", true)] {
+        let mut b = catalogue();
+        b.preview = pane;
+        let p = styled(&mut b, LOOKS[3]);
+        r.set_tools(&b.prefs);
+        let mut cache = None;
+        let (mut rank, mut whole) = (vec![], vec![]);
+        for round in 0..9 {
+            for query in ["display", "disc", "sound", "visual", "shelf"] {
+                b.set("");
+                b.update(1., true);
+                for (n, letter) in query.chars().enumerate() {
+                    let t = std::time::Instant::now();
+                    b.edit(Some(letter), false);
+                    if n == 0 {
+                        files(&mut b, &FILES[..2])
+                    }
+                    let ranked = t.elapsed();
+                    b.update(1. / 60., false);
+                    r.frame(&mut cache, bounds, 1., |c| b.draw(c, p)).unwrap();
+                    // The first round fills the caches, as the first use does.
+                    if round > 0 {
+                        rank.push(ranked.as_secs_f64() * 1000.);
+                        whole.push(t.elapsed().as_secs_f64() * 1000.)
+                    }
+                }
+            }
+        }
+        for (what, all) in [("rank", &mut rank), ("key to result", &mut whole)] {
+            all.sort_by(f64::total_cmp);
+            let at = |k: f64| all[((all.len() - 1) as f64 * k) as usize];
+            println!(
+                "KEY {name} {what}: median {:.3} p95 {:.3} ms ({} keys)",
+                at(0.5),
+                at(0.95),
+                all.len()
+            )
+        }
+    }
+}
 /// A stand-in for a capture: a page, a poster or a palette.
 fn capture(n: usize) -> Arc<Image> {
     let (r, _) = headless(1, 1).unwrap();
