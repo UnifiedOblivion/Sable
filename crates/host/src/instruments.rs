@@ -288,12 +288,24 @@ mod tests {
             rate: 1.,
             ..Default::default()
         };
-        let (r, wait) = read(WidgetKind::Media, &Sources { player: &player, ..s });
+        let (r, wait) = read(
+            WidgetKind::Media,
+            &Sources {
+                player: &player,
+                ..s
+            },
+        );
         assert_eq!((r.figure.as_str(), r.on), ("Night train", true));
         assert!(wait.is_infinite(), "a cover has nothing that moves");
         prefs.widget_faces.insert(WidgetKind::Media, TRACK as u8);
         let s = blank.sources(&prefs, when::now());
-        let (r, wait) = read(WidgetKind::Media, &Sources { player: &player, ..s });
+        let (r, wait) = read(
+            WidgetKind::Media,
+            &Sources {
+                player: &player,
+                ..s
+            },
+        );
         assert_eq!((r.row.len(), r.values[0]), (WAVE, 1. / WAVE as f32));
         assert!((wait - 10.).abs() < 0.01, "{wait}");
     }
@@ -311,7 +323,10 @@ mod tests {
             read(WidgetKind::Battery, &Sources { power, ..s }).0
         };
         let full = with(82, false);
-        assert_eq!((full.figure.as_str(), full.low, full.on), ("82%", false, false));
+        assert_eq!(
+            (full.figure.as_str(), full.low, full.on),
+            ("82%", false, false)
+        );
         assert!(with(12, false).low && !with(12, true).low && with(12, true).on)
     }
     #[test]

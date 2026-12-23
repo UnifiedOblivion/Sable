@@ -335,7 +335,11 @@ impl Dock {
         };
         let (mut x, mut n) = (0., 0);
         for seat in all.iter_mut().flatten() {
-            seat.lead = if n == 0 && !seat.gone { inset } else { gap / 2. };
+            seat.lead = if n == 0 && !seat.gone {
+                inset
+            } else {
+                gap / 2.
+            };
             n += usize::from(!seat.gone);
             seat.trail = if n == shown && !seat.gone {
                 inset
@@ -614,14 +618,7 @@ impl Dock {
             }
         }
     }
-    fn instrument(
-        &self,
-        pen: &Pen,
-        kind: WidgetKind,
-        time: &str,
-        (x, w): (f32, f32),
-        hot: f32,
-    ) {
+    fn instrument(&self, pen: &Pen, kind: WidgetKind, time: &str, (x, w): (f32, f32), hot: f32) {
         let r = &self.readings[kind as usize];
         if r.quiet {
             let size = (pen.scale.sky.min(28.) * 0.76).round();
@@ -812,9 +809,7 @@ impl Dock {
                 let thick = c.snap(size * 0.36);
                 let far = c.snap(x + size - thick);
                 let track = if p.contrast { 0.3 } else { 0.14 };
-                for (left, share, ink) in
-                    [(x, r.value(0), hue), (far, r.value(1), pen.second())]
-                {
+                for (left, share, ink) in [(x, r.value(0), hue), (far, r.value(1), pen.second())] {
                     let tall = c.snap((area.3 * share).clamp(thick, area.3));
                     let r = thick / 2.;
                     c.fill(left, area.1, thick, area.3, r, WHITE, track);
@@ -1010,7 +1005,15 @@ impl Dock {
             } else {
                 (WHITE, quiet)
             };
-            c.fill(left, y + (h - tall) / 2., thick, tall, thick / 2., ink, alpha)
+            c.fill(
+                left,
+                y + (h - tall) / 2.,
+                thick,
+                tall,
+                thick / 2.,
+                ink,
+                alpha,
+            )
         }
     }
     /// The cover of the track, in a square or in the middle of a record.
@@ -1064,7 +1067,15 @@ impl Dock {
                     }
                     None => {
                         c.disc(cx, y, label, label, pen.light.0, 1.);
-                        c.fill(cx - label * 0.7, y - 0.75, label * 0.4, 1.5, 0.75, 0x0b0b0d, 0.7)
+                        c.fill(
+                            cx - label * 0.7,
+                            y - 0.75,
+                            label * 0.4,
+                            1.5,
+                            0.75,
+                            0x0b0b0d,
+                            0.7,
+                        )
                     }
                 });
                 c.disc(cx, y, 1.5, 1.5, 0x0b0b0d, 1.)
@@ -1091,7 +1102,15 @@ impl Dock {
             alpha,
             wall,
         );
-        c.fill(x + body + 1., y + h * 0.31, tip, h * 0.38, tip / 2., WHITE, alpha);
+        c.fill(
+            x + body + 1.,
+            y + h * 0.31,
+            tip,
+            h * 0.38,
+            tip / 2.,
+            WHITE,
+            alpha,
+        );
         let gap = wall + c.snap(1.5);
         let (ix, iy, iw, ih) = (x + gap, y + gap, body - 2. * gap, h - 2. * gap);
         if self.dither(p) > 0. {

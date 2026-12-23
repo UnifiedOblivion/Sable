@@ -1533,9 +1533,10 @@ impl App {
                 }
                 self.hover_item(
                     s,
-                    under.map(|t| t.0).filter(|_| !leave && !menu).or_else(|| {
-                        utility.map(dock::instrument_id)
-                    }),
+                    under
+                        .map(|t| t.0)
+                        .filter(|_| !leave && !menu)
+                        .or_else(|| utility.map(dock::instrument_id)),
                 )?;
                 if let Some(part) = utility_click {
                     self.open_instrument(s, part)?

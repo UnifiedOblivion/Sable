@@ -1,8 +1,8 @@
 use render::*;
 use std::{cell::RefCell, f32::consts::PI, sync::Arc};
 mod instruments;
-pub use instruments::{instrument_id, instrument_of, Reading};
 use instruments::KINDS;
+pub use instruments::{instrument_id, instrument_of, Reading};
 const MAX_TOOLS: usize = 4;
 
 /// Separate: how far an instrument well sits from the panel's edges and from
@@ -2582,7 +2582,13 @@ impl Dock {
                             || (state == AgentStatus::Waiting
                                 && self.prefs.agent_attention_style != AgentAttentionStyle::Quiet);
                         let time = motion.filter(|_| live && style.animated);
-                        c.signal(bx, by, badge, Signal::agent(state), time, 0., style)
+                        let kind = Signal::agent(state);
+                        c.signal(bx, by, badge, kind, time, 0., style);
+                        // An agent that is at work or needs its user is seen
+                        // at once. One that is done stays quiet.
+                        if state != AgentStatus::Completed {
+                            c.signal_rim(bx, by, badge, kind, style)
+                        }
                     }
                     None => c.emblem(
                         state,
@@ -3226,10 +3232,9 @@ mod tests {
             assert!((anchor - (start + x + w * 0.5)).abs() < 0.001, "{tag}");
             assert_eq!(d.utility_at(anchor), Some(utility), "{tag}")
         }
-        if let ([Some(a), Some(b)], false) = (
-            plates,
-            p.dock_widget_style == DockWidgetStyle::Separate,
-        ) {
+        if let ([Some(a), Some(b)], false) =
+            (plates, p.dock_widget_style == DockWidgetStyle::Separate)
+        {
             assert!((a.0 - PLATE_INSET).abs() < 0.001, "{tag}");
             assert!((b.0 - a.0 - a.1 - PLATE_GAP).abs() < 0.001, "{tag}");
             assert!((b.0 + b.1 - (wing - PLATE_INSET)).abs() < 0.001, "{tag}")

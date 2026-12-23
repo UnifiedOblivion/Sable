@@ -22,7 +22,7 @@
     time: string; scene?: string; calm?: boolean
   } = $props()
 
-  const BASE = 152, FLOOR = 172, WEATHER = 83, WELL_INSET = 8, WELL_GAP = 6
+  const BASE = 152, FLOOR = 172, MARK = BASE + 6, WEATHER = 83, WELL_INSET = 8, WELL_GAP = 6
   // The plate the pointer lays under an instrument that has no well, and the Dial's own spacing:
   // dock::PLATE_INSET, PLATE_GAP, DIAL_PAD, DIAL_GAP and DIAL_READING.
   const PLATE_INSET = 6, PLATE_GAP = 4, DIAL_PAD = 11, DIAL_GAP = 8, DIAL_READING = [40, 58]
@@ -533,18 +533,28 @@
         {/if}
         {#if tile.windows > 0 || (scene === 'Launch' && i === actor)}
           {@const twin = tile.windows > 1}
+          <!-- dock::Dock::mark: a short bar for an app that runs, a long bright one for the app in use,
+               and a second piece for more windows. The first running app stands for the one in use. -->
+          {@const front = i === actor && scene !== 'Launch'}
+          {@const near = i === hot ? engage : 0}
+          {@const first = (front ? twin ? 13 : 18 : 7) + 2 * near}
+          {@const second = twin ? front ? 5 : 7 : 0}
+          {@const from = slot.x - (first + second + (twin ? 3 : 0)) / 2}
+          {@const pieces = [[from, first, front ? 1 : near], ...twin ? [[from + first + 3, second, near]] : []]}
           <g opacity={Math.min(1,prefs.indicator_intensity/100)} style:filter={!quiet&&!prefs.increase_contrast&&prefs.indicator_intensity>100?'drop-shadow(0 0 '+(prefs.indicator_intensity-100)/18+'px white)':'none'}>
           {#if prefs.running_indicator === 'LuminousBar'}
-            {@const strength=i===hot?engage:0}
-            {@const length=(twin?18:14)+4*strength}
-            <rect class="mark" class:glow={!quiet&&!prefs.increase_contrast} x={slot.x-length/2} y={FLOOR-11.25-.35*strength} width={length} height={2.5+.7*strength} rx="1.6"/>
+            {#each pieces as [x, w, t]}
+              {@const tall = 2.5 + .7 * t}
+              <rect class="mark" class:glow={!quiet&&!prefs.increase_contrast&&!dither} {x} y={MARK - tall / 2} width={w} height={tall} rx={dither ? 0 : tall / 2} opacity={prefs.increase_contrast ? 1 : .6 + .4 * t}/>
+            {/each}
           {:else if prefs.running_indicator === 'SubtleDot'}
-            <g class="window-tabs" transform="translate({slot.x-(twin?5.5:4)} {FLOOR-(twin?11.5:12.5)})" fill="none" stroke="var(--ink)" stroke-width={prefs.increase_contrast?1.55:1.18} stroke-linejoin="round">
+            <g class="window-tabs" transform="translate({slot.x-(twin?5.5:4)} {MARK-(twin?1.5:2.5)})" fill="none" stroke="var(--ink)" stroke-width={prefs.increase_contrast?1.55:1.18} stroke-linejoin="round" opacity={prefs.increase_contrast || front ? 1 : .72 + .28 * near}>
               {#if twin}<path d="M3-2h7v4"/>{/if}
-              <rect width="7.6" height="4.8" rx="1.25"/><path d="M.4.6h6.8"/>
+              <rect width="7.6" height="4.8" rx="1.25" fill={front ? 'var(--ink)' : 'none'}/><path d="M.4.6h6.8"/>
             </g>
           {:else}
-            {#each twin ? [[-8, 6.4], [1.6, 6.4]] : [[-6, 12]] as [dx, w]}<rect class="mark" x={slot.x + dx} y={FLOOR - 10} width={w} height="1"/>{/each}
+            {@const tall = front || near > .5 ? 2 : 1}
+            {#each pieces as [x, w, t]}<rect class="mark" {x} y={MARK - tall / 2 + .5} width={w} height={tall} opacity={.6 + .4 * t}/>{/each}
           {/if}
           </g>
         {/if}
