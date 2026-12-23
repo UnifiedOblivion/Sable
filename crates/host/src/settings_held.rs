@@ -165,7 +165,7 @@ fn settings_held_at_the_start_are_taken_once_free() {
     // It promises nothing: a change made now is not kept.
     assert_eq!(
         notice(&app),
-        Some("Settings could not be read. Changes won’t be kept")
+        Some("Couldn’t read your settings. Retrying. Changes made now won’t be kept.")
     );
     app.end_notice();
     // The scan of apps ends, and gives the Dock pins that are not theirs.
@@ -256,7 +256,10 @@ fn a_failed_save_outlives_a_scan() {
     app.bar.search.alias(1, "o");
     app.pin_changed();
     app.due(now()).unwrap();
-    assert_eq!(notice(&app), Some("Settings not saved. Retrying"));
+    assert_eq!(
+        notice(&app),
+        Some("Couldn’t save your settings. Trying again in a moment.")
+    );
     assert!(app.unread_at.is_some());
     assert_eq!(read(&path), saved);
     scan(&mut app);
@@ -285,7 +288,10 @@ fn a_failed_save_outlives_a_scan() {
     assert!(app.bar.pins.remove("Mine"));
     app.pin_changed();
     app.due(now()).unwrap();
-    assert_eq!(notice(&app), Some("Settings not saved. Retrying"));
+    assert_eq!(
+        notice(&app),
+        Some("Couldn’t save your settings. Trying again in a moment.")
+    );
     fs::remove_dir(&room).unwrap();
     assert_eq!(read(&path), made);
     app.end();
@@ -346,7 +352,10 @@ fn files_held_at_the_start_are_read_once_free() {
     assert!(app.notebook.held && app.memory.held && app.unread_stores());
     assert!(notice(&app).is_none() && app.unread_at.is_some());
     app.ask_again(7.).unwrap();
-    assert_eq!(notice(&app), Some("Some files could not be read. Retrying"));
+    assert_eq!(
+        notice(&app),
+        Some("Couldn’t read some files. Trying again in a moment.")
+    );
     assert_eq!(app.unread_at, Some(7. + AGAIN));
     app.end_notice();
     assert!(!app.notebook.edit(0, "Bread".into(), 0, false, false));
@@ -415,14 +424,14 @@ fn what_is_damaged_is_set_aside_and_named() {
     app.start(state.is_some());
     assert_eq!(
         notice(&app),
-        Some("Settings were damaged. Sable starts over")
+        Some("Couldn’t read your settings. Using defaults. Your old file is kept.")
     );
     assert!(!app.notebook.held);
     app.end_notice();
     app.check_state();
     assert_eq!(
         notice(&app),
-        Some("Notes were damaged. The old file is kept")
+        Some("Couldn’t read your notes. Starting fresh. Your old file is kept.")
     );
     let (settings, aside) = (
         dir.join("state.damaged.json"),

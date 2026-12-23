@@ -1,8 +1,8 @@
 <script lang="ts" module>
   /** What each view of the Side Notch is for, and the glyph on its tab. */
   export const VIEWS = [
-    ['Live', 'agents', 'Agents and timers at work, with what each is doing. Answer one that waits, or stop a timer, without leaving the panel.'],
-    ['Ask', 'reply', 'Your latest questions with their answers, and a field to ask the next one. Only saved exchanges appear.'],
+    ['Live', 'agents', 'Agents and timers at work, with what each is doing. Answer a waiting agent, or stop a timer, without leaving the panel.'],
+    ['Ask', 'reply', 'Your latest questions and answers, with a field to ask another. Only saved exchanges appear.'],
     ['Notes', 'memo', 'Reminders that are due next, then your newest notes. Write a new one at the bottom.'],
     ['Tools', 'grid', 'Search, the Shelf, dictation history, memory and voice settings, and a timer in one click.'],
   ] as const

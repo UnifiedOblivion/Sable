@@ -496,7 +496,7 @@ impl Transport for Local {
         let p = &self.prefs;
         if p.local_llm_mode == LocalLlmMode::Off {
             return Err(VoiceError::Local(
-                "Enable Local Server in Voice Settings for Ask".into(),
+                "Enable Local Server in Voice & Assistant for Ask".into(),
             ));
         }
         http::local_chat(

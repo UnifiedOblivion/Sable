@@ -1386,7 +1386,7 @@ fn dock_and_search(app: &mut App, read_shot: u64) -> AnyResult<Value> {
         "commands": commands, "record_screen_command": record,
         "capture_results": hits.len(), "text_results": text_rows,
         "gates": {
-            "dock_capture_menu": status(rows == expected && rows.len() == 6 && rows[5] == "Open File Shelf"
+            "dock_capture_menu": status(rows == expected && rows.len() == 6 && rows[5] == "Open Shelf"
                 && rows[0].starts_with("Capture Region") && rows[1].starts_with("Capture Screen")
                 && rows[2].starts_with("Capture Text / OCR") && rows[3].starts_with("Record Region")
                 && rows[4].starts_with("Record Screen")),
@@ -1449,7 +1449,7 @@ fn stills(app: &mut App, out: &Path, read_shot: u64) -> AnyResult<()> {
             backdrop(c, 1240., 860.);
             heading(
                 c,
-                "File Shelf with captures, extracted text, dropped files and an open menu",
+                "Shelf with captures, extracted text, dropped files and an open menu",
                 60.,
                 40.,
                 1120.,
