@@ -89,20 +89,49 @@ pub fn all_of<T: Send>(jobs: Vec<T>, f: impl Fn(T) + Sync) {
 /// After a new worker has looked after everything: nothing is lost, nothing
 /// of ours is left, every job is settled, and what is said is so.
 pub fn repaired(gone: &[&str], case: &Case, set: &Set) -> Result<(), String> {
+    looked_after(gone, case, set, true)
+}
+/// `told` when nobody has changed anything since the last job said how it was.
+pub fn looked_after(gone: &[&str], case: &Case, set: &Set, told: bool) -> Result<(), String> {
     let world =
         World::new(&set.room, (case.rules)(&set.room)).map_err(|f| format!("no journal: {f:?}"))?;
-    let reports = world
+    world
         .repair(case.answer)
         .map_err(|t| format!("repair: {t:?}"))?;
-    nothing_lost(gone, &set.room, &set.before)?;
-    clean(&set.room)?;
+    let last = world.engine.jobs().pop();
+    let said = |e| {
+        format!(
+            "{e}; the last job came to {:?}",
+            last.as_ref().map(|j| &j.settled)
+        )
+    };
+    let agreed = world.agreed.lock().unwrap();
+    let gone: Vec<&str> = gone
+        .iter()
+        .copied()
+        .chain(agreed.iter().map(String::as_str))
+        .collect();
+    nothing_lost(&gone, &set.room, &set.before).map_err(said)?;
+    clean(&set.room).map_err(said)?;
     if !world.engine.open_jobs().is_empty() {
         return Err("a job is still open".into());
     }
-    for r in &reports {
-        told_the_truth(&world.engine, r)?
+    match &last {
+        Some(Job {
+            id,
+            settled: Some(ends),
+            ..
+        }) if told => told_the_truth(
+            &world.engine,
+            &Report {
+                id: *id,
+                not: vec![],
+                ends: ends.clone(),
+                asked: vec![],
+            },
+        ),
+        _ => Ok(()),
     }
-    Ok(())
 }
 /// What a report says about each file is what the disk says.
 fn told_the_truth(engine: &Engine, report: &Report) -> Result<(), String> {

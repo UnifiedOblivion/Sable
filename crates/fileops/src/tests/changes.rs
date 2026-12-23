@@ -69,7 +69,7 @@ fn deed(at: &Path, deed: Deed, new: &str) -> (Option<String>, Option<String>) {
     }
 }
 /// Files a deed may be about: those of the case, before and after it.
-fn victims(case: &Case) -> Vec<String> {
+pub fn victims(case: &Case) -> Vec<String> {
     let before = case
         .files
         .iter()

@@ -237,7 +237,8 @@ pub enum Trouble {
     Name = 15,
     /// The copy differs from what was read.
     Differs = 16,
-    /// Half a file is left under this name, and its source is gone.
+    /// What was written so far, half of a file perhaps, is left under this
+    /// name, because its source is gone.
     Half = 17 (name: Name),
     /// It is neither where it was nor where it was going.
     Lost = 18,
@@ -259,6 +260,17 @@ pub enum Trouble {
     /// has failed.
     Needed = 25,
 }
+}
+impl Trouble {
+    /// Windows' number for it, for a question about what stands in the way.
+    pub fn code(&self) -> u32 {
+        match self {
+            Self::Busy(_) => 32,
+            Self::Full => 112,
+            Self::Other(code) => *code,
+            _ => 5,
+        }
+    }
 }
 impl From<Fault> for Trouble {
     fn from(f: Fault) -> Self {
@@ -353,7 +365,7 @@ pub enum Record {
     /// The source had changed and was read again: this is its stamp now.
     Again = 15 (items: Vec<(u32, Stamp)>),
     Settled = 16 (items: Vec<Ended>),
-    /// What was set aside is gone, or back.
+    /// What was set aside is gone, or back, and no temporary file is left.
     Cleared = 17,
     /// What a damaged journal still named, for the user to look at.
     Lost = 18 (files: Vec<PathBuf>),
@@ -361,6 +373,8 @@ pub enum Record {
     SourceBinned = 19 (items: Vec<(u32, Binned)>),
     /// Drives the user has said must never be changed. Not about a job.
     Never = 20 (drives: Vec<VolumeId>),
+    /// Something under the temporary name could not be removed just then.
+    Stray = 21 (items: Vec<u32>),
 }
 }
 
@@ -382,6 +396,8 @@ pub struct State {
     pub waiting: Option<Clash>,
     pub skip: bool,
     pub again: Option<Stamp>,
+    /// What was written of it may still lie under its temporary name.
+    pub stray: bool,
     /// The name it was to have before the user chose another one, when the
     /// file that had it was on its way out: that one goes back to it.
     pub first: Option<Name>,
@@ -435,6 +451,7 @@ impl Job {
             Record::Removing(i) => each!(alone(i), |s, ()| s.removing = true),
             Record::Made(i) => each!(i, |s, stamp| s.made = Some(stamp)),
             Record::Direct(i) => each!(alone(i), |s, ()| s.direct = true),
+            Record::Stray(i) => each!(alone(i), |s, ()| s.stray = true),
             Record::Waiting(i) => each!(i, |s, clash| s.waiting = Some(clash)),
             Record::Again(i) => each!(i, |s, stamp| {
                 s.again = Some(stamp);
@@ -484,14 +501,13 @@ impl Job {
     }
     /// Nothing of it has to be looked after any more.
     pub fn closed(&self) -> bool {
-        self.settled.is_some() && (self.cleared || !self.sets_aside())
+        self.settled.is_some() && (self.cleared || !self.leaves_something())
     }
-    /// It may have a folder of its own beside its targets.
-    pub fn sets_aside(&self) -> bool {
-        self.plan
-            .items
-            .iter()
-            .any(|i| i.old.is_some_and(|o| o.goes == Goes::Aside))
+    /// It may have a folder of its own beside its targets, or a temporary
+    /// file.
+    pub fn leaves_something(&self) -> bool {
+        let aside = |i: &Item| i.old.is_some_and(|o| o.goes == Goes::Aside);
+        self.plan.items.iter().any(aside) || self.state.iter().any(|s| s.stray)
     }
     /// The name, in its own letters, of the file that gave way to this item.
     pub fn old_name(&self, n: usize) -> Option<Name> {

@@ -7,5 +7,6 @@ mod measure;
 mod random;
 mod speed;
 mod stops;
+mod trouble;
 mod worker;
 mod world;

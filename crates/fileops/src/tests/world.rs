@@ -1,5 +1,6 @@
 //! What the tests of the engine share: a room with files, an engine over it,
 //! one job of each kind, and the question whether anything was lost.
+use super::changes::Until;
 use crate::{engine::*, job::*, lab::*, names::*, plan::*, run::*, sys::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -68,10 +69,13 @@ pub fn tree(at: &Path) -> BTreeMap<String, String> {
                 out.insert(format!("{key}/"), String::new());
                 walk(base, &path, out)
             } else {
-                out.insert(
-                    key,
-                    String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned(),
-                );
+                let text = match fs::read(&path) {
+                    Ok(text) => String::from_utf8_lossy(&text).into_owned(),
+                    // Nobody wrote that, so no test takes it for a content.
+                    Err(e) if e.raw_os_error() == Some(32) => "held by somebody".into(),
+                    Err(e) => panic!("{}: {e}", path.display()),
+                };
+                out.insert(key, text);
             }
         }
     }
@@ -124,6 +128,8 @@ pub struct World {
     pub engine: Engine,
     /// Contents that a yes has given up, as they were when it was said.
     pub agreed: Mutex<Vec<String>>,
+    /// The user says stop when so many calls have been made.
+    pub cancel: Option<u64>,
 }
 /// What this answer allows to go.
 fn agrees(q: &Question, answer: Answer) -> Vec<String> {
@@ -145,6 +151,7 @@ impl World {
             lab,
             engine,
             agreed: Mutex::default(),
+            cancel: None,
         })
     }
     fn say(&self, all: &[Question], answer: fn(&Question) -> Answer) -> Vec<(u32, Answer)> {
@@ -181,18 +188,19 @@ impl World {
         answer: fn(&Question) -> Answer,
         resumed: bool,
     ) -> Result<(), Trouble> {
+        let watch = Until(self.lab.clone(), self.cancel.unwrap_or(u64::MAX));
         for round in 0.. {
-            match self
-                .engine
-                .run(report.id, &Unwatched, resumed && round == 0)
-            {
+            match self.engine.run(report.id, &watch, resumed && round == 0) {
                 Outcome::Settled(ends) => {
                     report.ends = ends;
                     return Ok(());
                 }
                 Outcome::Halted(why) => return Err(why),
                 Outcome::Waiting(questions) => {
-                    assert!(round < 5, "asked for ever: {questions:?}");
+                    // What stands in the way does not go away by asking.
+                    if round == 5 {
+                        return Err(Trouble::Unclear);
+                    }
                     let answers = self.say(&questions, answer);
                     report.asked.extend(questions);
                     self.engine
