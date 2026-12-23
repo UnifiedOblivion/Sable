@@ -117,7 +117,7 @@ impl Storage {
         }
         let rows = (((at.h - y - 4.) / DRIVE) as usize).clamp(1, drives.len());
         // A few drives stand further apart where there is room for more.
-        let step = ((at.h - y - 4.) / rows as f32).floor().clamp(DRIVE, 64.);
+        let step = ((at.h - y - 4.) / rows as f32).floor().clamp(DRIVE, 84.);
         if at.medium() {
             y = ((at.h - step * rows as f32) / 2.).round()
         }

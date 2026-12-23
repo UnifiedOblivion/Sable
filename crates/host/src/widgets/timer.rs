@@ -187,7 +187,23 @@ impl Timer {
                 v.round(Action::Finish, Glyph::Check, false);
                 v.round(Action::Discard, Glyph::Trash, false)
             }
-            Stage::Done => {}
+            // The ring closes into a check of its own. Elsewhere one takes
+            // the place of the first button.
+            Stage::Done => {
+                let at = v.at;
+                let (x, y) = match (at.face, at.small()) {
+                    (TICKS, true) => (at.right() - 36., 112.),
+                    (TICKS, false) => (at.right() - 36., 40.),
+                    (POINTS, true) => (at.right() - 36., 114.),
+                    (POINTS, false) => (BESIDE, 110.),
+                    _ => return,
+                };
+                v.c.fade(self.close.x, || {
+                    v.c.disc(x + 18., y + 18., 18., 18., v.hue, 1.);
+                    let ink = calendar::on_accent(v.hue);
+                    v.c.inked(false, || v.c.glyph(Glyph::Check, x + 9., y + 9., 18., ink))
+                })
+            }
         }
     }
     fn small(&self, v: &View, f: &Facts) {
@@ -203,11 +219,14 @@ impl Timer {
                 self.figure.draw(v, M, 38., height);
                 self.ticks(v, f, (M, 86., at.room(), 12.));
                 if f.now.stage == Stage::Done {
-                    v.text(&f.says, M, 132., at.room(), (LABEL, 1), WHITE)
+                    v.text(&f.says, M, 130., 92., (LABEL, 1), WHITE)
                 }
             }
             POINTS => {
                 self.points(v, f, (M, M, at.room(), 88.));
+                if f.now.stage == Stage::Done {
+                    return v.text(&f.says, M, 132., 92., (LABEL, 1), WHITE);
+                }
                 let height = v.fit(&self.figure.text, 90., 21.);
                 self.figure.draw(v, M, 122., height);
             }

@@ -193,6 +193,17 @@ fn in_motion() {
             let name = format!("finish-{}-{tag}", name.to_lowercase());
             strip(&r, &name, &set, &mut widget, 0.1)
         }
+        // How it stands once it has, in the two larger sizes.
+        let mut set = Set::new(style);
+        set.stage(Stage::Done);
+        faces(
+            &r,
+            &format!("done-{tag}"),
+            WidgetKind::Timer,
+            &set,
+            LOOKS[0].1,
+            1.,
+        );
         // The minute turns.
         for (face, name) in WidgetKind::Clock.faces().iter().enumerate() {
             let mut set = Set::new(style);
