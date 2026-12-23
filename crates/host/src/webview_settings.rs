@@ -1099,6 +1099,12 @@ impl App {
         let Some(p) = patched(old, patch) else {
             return Ok(());
         };
+        self.change_preferences(p)
+    }
+    /// Go by these preferences from now on, and save them.
+    pub(crate) fn change_preferences(&mut self, p: Preferences) -> Result<()> {
+        self.ui.dirty = true;
+        let old = &self.bar.prefs;
         if old.search_scope != p.search_scope
             || old.search_roots != p.search_roots
             || old.max_depth != p.max_depth

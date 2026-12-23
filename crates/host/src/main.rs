@@ -37,6 +37,8 @@ mod notification_area;
 mod popup;
 mod proof;
 mod record_host;
+#[cfg(test)]
+mod settings_held;
 mod shelf;
 mod side;
 mod time_query;
@@ -56,6 +58,7 @@ use island::{Island, State};
 use launcher::Launcher;
 use platform_win::*;
 use render::*;
+use std::rc::Rc;
 use std::time::Duration;
 use windows::{
     core::Result,
@@ -275,9 +278,9 @@ struct App {
     memory: memory::Store,
     undo_setting: Option<(serde_json::Value, serde_json::Value)>,
 
-    settings: Option<std::thread::JoinHandle<(settings::States, settings::Network)>>,
-    control: Option<std::thread::JoinHandle<bool>>,
-    scan: Option<std::thread::JoinHandle<discovery::Inventory>>,
+    settings: Option<live::Worker<(settings::States, settings::Network)>>,
+    control: Option<live::Worker<bool>>,
+    scan: Option<live::Worker<discovery::Inventory>>,
     rescan: bool,
     trim_at: Option<f64>,
 
@@ -398,7 +401,8 @@ struct App {
     /// The compositor shows the desktop but will not tone it. The tint
     /// then keeps the floor that carries the ink on its own.
     glass_untoned: bool,
-    renderer: Renderer,
+    /// The capture tools draw with it too, while they are up.
+    renderer: Rc<Renderer>,
     bar: Launcher,
     previews: window_preview::Previews,
     /// What the Dock's shortcuts and widgets show, and the work behind it.
@@ -406,8 +410,8 @@ struct App {
 
     /// What the Hardware page last read from this PC, and the work in hand.
     hw: hardware::Hardware,
-    hw_read: Option<std::thread::JoinHandle<hardware::Hardware>>,
-    hw_act: Option<std::thread::JoinHandle<bool>>,
+    hw_read: Option<live::Worker<hardware::Hardware>>,
+    hw_act: Option<live::Worker<bool>>,
     hw_next: Option<hardware::Action>,
     hw_at: f64,
     mic: Option<settings::VoiceMeter>,
@@ -427,7 +431,13 @@ struct App {
     updates: updates::Updates,
     windows_taskbar: windows_taskbar::Hidden,
     handover: file_manager::Handover,
+    /// The start has gone on to what waits for the user's settings.
+    begun: bool,
+    /// When settings that are held are asked for again.
+    unread_at: Option<f64>,
 }
+/// Seconds between two looks at settings that are held.
+const AGAIN: f64 = 3.;
 impl App {
     fn new(live: bool) -> Result<Self> {
         let mut app = Self::create(live)?;
@@ -527,7 +537,7 @@ impl App {
             glass_untoned: false,
             glass: None,
             glass_failed: false,
-            renderer: Renderer::new()?,
+            renderer: Rc::new(Renderer::new()?),
             bar: Launcher::new(live),
             previews: Default::default(),
             items: Default::default(),
@@ -553,6 +563,8 @@ impl App {
             updates: Default::default(),
             windows_taskbar: Default::default(),
             handover: Default::default(),
+            begun: false,
+            unread_at: None,
         })
     }
     fn first_layout(&mut self, state: Option<&[u8]>) -> Result<()> {
@@ -561,6 +573,82 @@ impl App {
             self.bar.prefs = Preferences::restore(bytes);
         }
         self.layout()
+    }
+    /// The user's settings, or nothing for a new profile. Nothing as well
+    /// while another program holds them. They may have turned off what is on
+    /// by default, so none of that starts before they are read: see
+    /// `ask_again`.
+    fn settings_at_start(&mut self) -> Option<Vec<u8>> {
+        let state = storage::read_state();
+        if state.is_none() && storage::held() {
+            self.bar.prefs = Preferences::cautious()
+        }
+        state
+    }
+    /// The part of the start that goes by the user's settings and reaches
+    /// outside Sable: shortcuts, files, agents and the network.
+    fn begin(&mut self) {
+        self.begun = true;
+        // A test takes no shortcuts and sets up no agents.
+        if cfg!(test) {
+            return;
+        }
+        if self.bar.prefs.hotkeys != HotkeyPrefs::default() {
+            self.rebind_hotkeys();
+        } else {
+            self.sync_chord_hook();
+        }
+        self.bar.files = Some(live::FileWorker::new(self.bar.prefs.clone()));
+        // The Shelf's store lives beside the settings, never elsewhere.
+        if let Some(dir) = storage::data_dir() {
+            self.activity = dictation_activity::Activity::open(dir.join("dictation-counts.json"));
+            self.desk.focus = widgets::focus::Focus::open(&dir);
+            self.shelf_open(&dir.join("artifacts"));
+            self.open_dictations(&dir.join("dictations"))
+        }
+        if let Err(err) = platform_win::agents::hooks::upgrade_opencode() {
+            self.agents.notice = Some((false, format!("OpenCode plugin upgrade failed. {err}")));
+        }
+        self.monitor_agents();
+        self.automatic_updates();
+    }
+    /// Say what became of settings in trouble, and see that those which are
+    /// held are asked for again. Looked at after the start and each minute.
+    fn check_state(&mut self) {
+        if storage::held() && self.unread_at.is_none() {
+            self.unread_at = Some(now() + AGAIN);
+            self.notice("Settings busy. Not saving yet")
+        } else if storage::stood_in() {
+            self.notice("Last good settings restored")
+        }
+    }
+    /// Ask once more for settings that are held.
+    fn ask_again(&mut self, t: f64) -> Result<()> {
+        if !storage::read_again() {
+            self.unread_at = Some(t + AGAIN);
+            return Ok(());
+        }
+        self.unread_at = None;
+        let mut shown = Ok(());
+        if self.begun {
+            // The session has gone by them all along, and what the user
+            // changed meanwhile is newer than the file.
+            self.bar.persist()
+        } else {
+            // From here on it is as if they had been there from the start.
+            // The pins first: a change of preferences saves them all.
+            let state = storage::read_state().unwrap_or_default();
+            self.bar.adopt(&state);
+            // A picture Windows refuses just now is drawn again by the loop,
+            // and keeps nothing below from its start.
+            shown = self.change_preferences(Preferences::restore(&state));
+            self.begin();
+            self.sync_windows_taskbar();
+            // Search has no row yet for an app only these settings name.
+            self.scan()
+        }
+        self.check_state();
+        shown
     }
 
     // ---- The surfaces, by display ----
@@ -817,6 +905,12 @@ impl App {
         }
         menu::SKIN.set(self.palettes[MENU]);
         self.desk.changed();
+        menu::HOW.set(Manner::new(&self.palettes[MENU], prefs, self.reduce));
+        let mut look = prefs.look(SURFACES[MENU]);
+        if opaque && look.material.is_glass() {
+            look.material = Material::Graphite;
+        }
+        capture::wear(self.capture_dress(look));
         self.bar.hue = hues[SEARCH];
         let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
         let short_date = if self.bar.writable {
@@ -970,7 +1064,8 @@ impl App {
             DOCK => self.glass_dock(self.dock_at),
             SEARCH => {
                 let chrome = (self.search.hwnd(), self.search.bounds, self.search.scale);
-                self.set_glass(SEARCH, chrome, Some(self.bar.outline()), self.bar.reveal.x)
+                let light = self.bar.light_through(self.closing);
+                self.set_glass(SEARCH, chrome, Some(self.bar.outline()), light)
             }
             _ => {
                 let chrome = (self.menu.hwnd(), self.menu.bounds, self.menu.scale);
@@ -1320,7 +1415,7 @@ impl App {
         }
     }
     fn place_search(&mut self, m: Monitor) {
-        let (w, h) = (self.bar.width() + 40., 524.);
+        let (w, h) = (self.bar.room() + 40., 524.);
         let m = Self::fitted(m, w, h);
         self.search.scale = m.scale;
         self.search.bounds = m.rect(w, h, 0.34)
@@ -1604,7 +1699,7 @@ impl App {
                 })?;
                 let height = self.bar.height();
                 native::update_hit(h, b, scale, native::Region::Search { height });
-                let alpha = (255. * self.bar.reveal.x).round() as u8;
+                let alpha = (255. * self.bar.light_through(self.closing)).round() as u8;
                 self.search.cache.as_ref().unwrap().submit(h, b, alpha)?;
                 self.sync_glass(SEARCH);
                 Ok(())
@@ -1713,6 +1808,7 @@ impl App {
         self.bar.hover = Hover::default();
         self.bar.pressed = None;
         self.bar.exiting = None;
+        launcher::keys::release();
         self.bar.reveal = Spring::default();
     }
     /// Put every Notch back as it starts. The next layout styles it again.
@@ -1988,7 +2084,13 @@ impl App {
                 // A capture selected with the preview pane open wants its
                 // picture. It is asked for once.
                 self.shelf_preview();
+                let room = self.bar.room();
                 let moving = self.bar.update(dt, self.reduce);
+                if room != self.bar.room() {
+                    // The preview pane has closed: the window keeps no more
+                    // room than the panel needs.
+                    self.place_search(self.search_home())
+                }
                 self.rest(SEARCH)?;
                 self.search.motion = moving
             }
@@ -2111,8 +2213,9 @@ fn run() -> AnyResult<()> {
     }
     let updated = updates::wait_for_previous();
     installed::refresh_version();
-    // Held until the shell has closed.
-    let mut _only = None;
+    // Held until the shell has closed, also by one that goes on beside an
+    // older copy: the next to start must find the profile taken.
+    let mut only = None;
     if std::env::args_os().nth(1).is_none() {
         if let Err(err) = storage::check_profile() {
             use windows::core::w;
@@ -2128,16 +2231,20 @@ fn run() -> AnyResult<()> {
         }
         if let Some(dir) = storage::data_dir() {
             // One that was just told to close is given the time to.
+            let mut free = false;
             for _ in 0..50 {
-                _only = storage::claim(&dir);
-                if _only.is_some() {
+                // Its own handle would make the name look taken.
+                drop(only.take());
+                only = storage::claim(&dir);
+                free = only.as_ref().is_some_and(|claim| claim.1);
+                if free {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(100))
             }
             // After an update there must be a Sable, even beside an old one
             // that does not end.
-            if _only.is_none() && !updated {
+            if !free && !updated {
                 eprintln!("Sable is already running with this profile.");
                 return Ok(());
             }
@@ -2209,26 +2316,13 @@ fn run() -> AnyResult<()> {
             app.watch(None);
             app.scan();
             app.read_settings();
-            app.first_layout(storage::read_state().as_deref())?;
-            if app.bar.prefs.hotkeys != HotkeyPrefs::default() {
-                app.rebind_hotkeys();
-            } else {
-                app.sync_chord_hook();
-            }
-            app.bar.files = Some(live::FileWorker::new(app.bar.prefs.clone()));
-            // The Shelf's store lives beside the settings, never elsewhere.
-            if let Some(dir) = storage::data_dir() {
-                app.activity = dictation_activity::Activity::open(dir.join("dictation-counts.json"));
-                app.desk.focus = widgets::focus::Focus::open(&dir);
-                app.shelf_open(&dir.join("artifacts"));
-                app.open_dictations(&dir.join("dictations"))
+            let state = app.settings_at_start();
+            app.first_layout(state.as_deref())?;
+            if state.is_some() || !storage::held() {
+                app.begin()
             }
             app.take_drops();
-            if let Err(err) = platform_win::agents::hooks::upgrade_opencode() {
-                app.agents.notice = Some((false, format!("OpenCode plugin upgrade failed. {err}")));
-            }
-            app.monitor_agents();
-            app.automatic_updates();
+            app.check_state();
             windows_taskbar::restore_on_panic();
             let ran = app.events();
             app.restore_windows_taskbar();

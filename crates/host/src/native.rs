@@ -111,6 +111,9 @@ thread_local! {
     /// A display change is waiting to be laid out. Every window hears of
     /// one change. Only the first asks for the layout.
     static REFLOWING: Cell<bool> = const { Cell::new(false) };
+    /// Explorer has made its taskbar anew, and the shell has not put its
+    /// own part back. Every window hears of that too.
+    static RESTARTED: Cell<bool> = const { Cell::new(false) };
 }
 pub fn update_dock_hit(win: HWND, bounds: RECT, scale: f32, d: &Dock) {
     let l = d.layout();
@@ -185,6 +188,13 @@ pub fn reflowed() {
 /// A display change has asked for a pass that has not run yet.
 pub fn reflow_owed() -> bool {
     REFLOWING.get()
+}
+/// Whether Explorer has made its taskbar anew since this was last asked.
+/// Putting the shell's part back is no fresh look: it lowers the widgets
+/// raised over the desktop. So it is done once for each time that happened,
+/// and not because `say_again` asks.
+pub fn explorer_restarted() -> bool {
+    RESTARTED.take()
 }
 /// Say again what the loop may have missed. Windows runs a loop of its own
 /// for the tray's menu, a file being dragged out and a question with two
@@ -346,8 +356,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_ERASEBKGND => return LRESULT(1),
         // Signing out ends the process with no other word. Windows keeps
         // how its taskbar stands, and would start the next session with it.
-        WM_ENDSESSION if w.0 != 0 => windows_taskbar::give_back(),
+        WM_ENDSESSION if w.0 != 0 => windows_taskbar::session_ends(),
         m if m == taskbar_created() && m != 0 => {
+            RESTARTED.set(true);
             let _ = PostThreadMessageW(GetCurrentThreadId(), TASKBAR_CREATED, WPARAM(0), LPARAM(0));
         }
         _ => {}

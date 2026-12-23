@@ -1534,6 +1534,38 @@ fn controls(c: &Canvas, at: Plan, p: Palette, t: f32) {
 mod tests {
     use super::*;
     use crate::widgets::tests;
+    /// A slow pass has the loop look at everything again. That alone does
+    /// not lower the widgets raised over the desktop. Explorer starting
+    /// again does, also when a menu threw the message away.
+    #[test]
+    fn only_a_restart_of_explorer_lowers_raised_widgets() {
+        let _com = events::Apartment::enter();
+        let mut app = App::new(false).unwrap();
+        // Everything in the queue, as a menu's own loop takes it.
+        let take = || unsafe {
+            let (mut m, mut all) = (MSG::default(), vec![]);
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                all.push(m.message)
+            }
+            all
+        };
+        let created = native::TASKBAR_CREATED;
+        app.desk.raised = true;
+        take();
+        native::say_again();
+        assert!(take().contains(&created));
+        events::hand_over(&mut app, &[created]);
+        assert!(app.desk.raised);
+        unsafe {
+            let id = RegisterWindowMessageW(windows::core::w!("TaskbarCreated"));
+            SendMessageW(app.search.hwnd(), id, None, None);
+        }
+        take();
+        native::say_again();
+        assert!(take().contains(&created));
+        events::hand_over(&mut app, &[created]);
+        assert!(!app.desk.raised);
+    }
     #[test]
     fn a_window_is_as_large_as_its_sheet_and_its_shadow() {
         let work = RECT {

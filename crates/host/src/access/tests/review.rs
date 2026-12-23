@@ -167,7 +167,9 @@ fn review_capture() {
         let (screens, wins) = (vec![screen.clone()], vec![win.clone()]);
         let mut scene = Scene::new(screens, wins, Intent::Capture, 300, 100);
         if let Some(t) = theme {
-            scene.highlight = t.highlight
+            scene.look.skin = scene.look.skin.themed(t);
+            scene.look.how = render::Manner::new(&scene.look.skin, &Default::default(), false);
+            scene.look.hue = t.highlight
         }
         let still = |scene: &Scene, step: &str| {
             let frame = Frame::new(rect, desk.pixels.clone()).unwrap();

@@ -174,6 +174,26 @@ impl Canvas<'_> {
         self.fill(l.x, l.y, l.w, l.h, l.r, WHITE, fill + 0.05 * press);
         self.edge_line(l, 0.15)
     }
+    /// The face of one key's cap, `down` from nought at rest to one when
+    /// pressed. Its name is the caller's to write.
+    pub fn keycap(&self, x: f32, y: f32, w: f32, h: f32, down: f32) {
+        let r = 5.5_f32.min(h * 0.3);
+        let face = [(0., WHITE, 0.11), (1., WHITE, 0.05)];
+        self.linear(x, y, w, h, r, false, &face);
+        // It is lit while it is held.
+        if down > 0. {
+            self.fill(x, y, w, h, r, WHITE, 0.14 * down)
+        }
+        let edge = [(0., WHITE, 0.2), (1., WHITE, 0.08)];
+        self.ring_linear(x, y, w, h, r, &edge, 1. + 0.9 * down, self.px);
+        // The lower lip. Black keeps its colour on a pale sheet, where half
+        // strength would underline the key instead of seating it. A key that
+        // is down has none: it stands level with the sheet.
+        let lip = if self.is_pale() { 0.16 } else { 0.5 };
+        if down < 1. {
+            self.fill(x + r, y + h, w - 2. * r, self.px, 0., 0, lip * (1. - down))
+        }
+    }
 }
 
 #[cfg(test)]

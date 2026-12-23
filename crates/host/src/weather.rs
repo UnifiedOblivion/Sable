@@ -3,12 +3,9 @@
 //! What a reading looks like is in `widgets::weather_face`.
 use super::*;
 use serde_json::Value;
-use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    thread::JoinHandle,
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
 };
 use windows::{
     core::{w, HSTRING, PCWSTR},
@@ -333,7 +330,7 @@ fn fetch(location: &str, cancel: &AtomicBool) -> Option<WeatherReading> {
 
 struct Pending {
     cancel: Arc<AtomicBool>,
-    job: JoinHandle<Option<WeatherReading>>,
+    job: live::Worker<Option<WeatherReading>>,
 }
 #[derive(Default)]
 pub struct Weather {
@@ -406,15 +403,10 @@ impl Weather {
         let cancel = Arc::new(AtomicBool::new(false));
         let token = Arc::clone(&cancel);
         let location = self.location.clone();
-        let id = unsafe { GetCurrentThreadId() };
         self.last = Some(t);
-        if let Ok(job) = std::thread::Builder::new().spawn(move || {
-            let result = fetch(&location, &token);
-            unsafe {
-                let _ = PostThreadMessageW(id, native::WEATHER_READY, WPARAM(0), LPARAM(0));
-            }
-            result
-        }) {
+        if let Ok(job) =
+            live::Worker::start(native::WEATHER_READY, move || fetch(&location, &token))
+        {
             self.pending = Some(Pending { cancel, job })
         }
     }
@@ -519,7 +511,7 @@ impl App {
         let Some(pending) = self.weather.pending.take() else {
             return;
         };
-        let reading = pending.job.join().ok().flatten();
+        let reading = pending.job.join().flatten();
         if !pending.cancel.load(Ordering::Acquire) {
             self.weather.take(reading, now())
         }
@@ -531,6 +523,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The last request was taken without its message. That comes while the
+    /// next one waits for the network, and the shell does not wait with it.
+    #[test]
+    fn a_late_message_waits_for_no_request() {
+        let _com = events::Apartment::enter();
+        let mut app = App::new(false).unwrap();
+        let job = items::spawn(WM_NULL, || {
+            std::thread::sleep(Duration::from_secs(2));
+            None
+        });
+        let cancel = Default::default();
+        app.weather.pending = Some(Pending { cancel, job });
+        let took = events::hand_over(&mut app, &[native::WEATHER_READY]);
+        assert!(took < 1. && app.weather.fetching(), "{took}");
+    }
     #[test]
     fn conditions_hours_and_units() {
         use WeatherSky::*;

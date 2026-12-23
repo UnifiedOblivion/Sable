@@ -7,6 +7,7 @@ mod body;
 mod connectors;
 mod edge;
 mod lane;
+pub mod notice;
 mod panel;
 pub mod paper;
 mod review;
@@ -142,17 +143,18 @@ impl Tone {
         if text.starts_with("Copied (") {
             return Self::Fallback;
         }
-        const TROUBLE: [&str; 8] = [
+        const TROUBLE: [&str; 6] = [
             "unavailable",
             "could not",
+            "ouldn’t",
             "Unable",
             "busy",
             "Nothing to",
-            "No text",
-            "No display",
-            "Add OpenRouter",
         ];
-        if TROUBLE.iter().any(|t| text.contains(t)) {
+        // What goes on to say what to do could not be done. Only a write
+        // called off says more after it went as asked.
+        let more = text.contains(". ") && !text.starts_with("Write cancelled");
+        if more || TROUBLE.iter().any(|t| text.contains(t)) {
             Self::Trouble
         } else {
             Self::Done
@@ -505,8 +507,8 @@ pub struct Island {
     /// The Shelf grid, newest first. Only the first `SHELF` have a cell.
     pub shelf: Vec<ShelfItem>,
     /// A short confirmation, such as `Saved to Shelf`, shown in the glance
-    /// pill in place of the track. It does not animate: once the pill has
-    /// opened the notch is still until the caller clears it.
+    /// pill in place of the track. Its icon acts once: after that the notch
+    /// is still until the caller clears it.
     pub notice: Option<String>,
     /// A file is being dragged over the notch.
     pub dropping: bool,
@@ -554,6 +556,8 @@ pub struct Island {
     pub edit_age: f32,
     /// A notice seating itself in the glance pill: 0 away, 1 in place.
     pub notice_pop: Spring,
+    /// Seconds its icon has been acting for. Start it again for a new one.
+    pub notice_age: f32,
     /// Reduced motion, as the last update was given it. What pulses on
     /// its own holds still at full strength.
     pub reduced: bool,
@@ -715,6 +719,7 @@ impl Default for Island {
             preview_fresh: usize::MAX,
             edit_age: 1.,
             notice_pop: Spring::default(),
+            notice_age: 0.,
             reduced: false,
             calm: false,
             ambient: false,
@@ -861,6 +866,10 @@ impl Island {
         match self.state {
             State::Rest => self.rest_size(),
             State::Expanded => (self.state.size().0, self.panel_height()),
+            State::Glance => self
+                .notice
+                .as_deref()
+                .map_or(State::Glance.size(), notice::size),
             state => state.size(),
         }
     }
@@ -985,13 +994,7 @@ impl Island {
             instant,
         );
         moving |= self.update_text(dt, instant, reduce);
-        // A notice seats itself once, then is read, not watched: the pill
-        // holds still under it.
-        let noticed = self.state == State::Glance && self.notice.is_some();
-        let pop = if self.calm { 0.999 } else { 0.62 };
-        moving |= self
-            .notice_pop
-            .sway(if noticed { 1. } else { 0. }, 19., pop, dt, instant);
+        moving |= self.step_notice(dt, instant);
         moving |= self.update_voice(dt, animated, reduce);
         let (steps, runs) = self.follow_track(dt, reduce, open);
         stepped |= steps;
@@ -1411,38 +1414,7 @@ impl Island {
             }
             return;
         };
-        // Glyph and text together, centred in the pill. The glyph says how
-        // it went: a tick in the accent for done, in amber for a safe
-        // fallback, and a rose cross for what failed.
-        let tone = Tone::of(text);
-        let tint = tone.tint(self.lamp(), false);
-        let (title, duration) = match text.strip_prefix("Saved recording ") {
-            Some(time) => ("Saved recording", time),
-            None => (text, ""),
-        };
-        let badge = if duration.is_empty() {
-            0.
-        } else {
-            c.measure(duration, 12., 1) + 9.
-        };
-        let wide = c.measure(title, 13.5, 1).min(196. - badge);
-        let left = MIDDLE - (wide + badge + 25.) / 2.;
-        // It lands with a little spring where there is one to land with.
-        let pop = self.notice_pop.x;
-        let s = 0.72 + 0.28 * pop;
-        c.stretch(left + 9., mid, s, s, || {
-            let sign = if tone == Tone::Trouble {
-                Glyph::Close
-            } else {
-                Glyph::Check
-            };
-            c.glyph(sign, left, mid - 9., 18., tint)
-        });
-        let x = left + 25. + 3. * (1. - pop.min(1.));
-        c.text(title, x, mid - 0.5, wide + 2., 13.5, 1, WHITE);
-        if !duration.is_empty() {
-            c.text(duration, x + wide + 9., mid - 0.5, badge, 12., 1, DIM)
-        }
+        self.draw_notice(c, text, p)
     }
     /// The accent as it is lit on the hardware, which is black under every
     /// sheet. `hue` is the step of it that reads on the sheet.

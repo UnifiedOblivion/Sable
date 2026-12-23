@@ -2353,6 +2353,22 @@ impl Preferences {
         }
     }
 
+    /// What a session goes by while the user's own settings cannot be read.
+    /// They may have turned any of these off, so nothing asks the network by
+    /// itself, sends what was said away, keeps it, follows other programs or
+    /// changes Windows.
+    pub fn cautious() -> Self {
+        Self {
+            check_updates: false,
+            show_weather: false,
+            voice_mode: VoiceMode::Local,
+            keep_answers: false,
+            keep_dictations: false,
+            monitor_agents: false,
+            hide_windows_taskbar: false,
+            ..Self::default()
+        }
+    }
     pub fn restore(bytes: &[u8]) -> Self {
         let mut state: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
         migrate(&mut state);

@@ -575,7 +575,7 @@ impl App {
                     self.bar.remember();
                     self.close(true, false)?;
                     if seq == 0 {
-                        self.notice("Copy some text first");
+                        self.notice("Nothing copied yet. Copy some text first.");
                     } else {
                         self.toggle_voice_click(voice::pipeline::Mode::EditClipboard(seq));
                     }
@@ -702,7 +702,7 @@ impl App {
     fn preview(&mut self) -> Result<()> {
         self.bar.expand();
         self.bar.dismiss_menu();
-        self.bar.preview = !self.bar.preview;
+        self.bar.toggle_preview();
         self.place_search(self.search_home());
         self.rest(SEARCH)?;
 
@@ -781,7 +781,7 @@ impl App {
         // screen reader reads whichever it is.
         self.access.in_results = match key {
             VK_UP | VK_DOWN => true,
-            VK_LEFT | VK_RIGHT => self.bar.cards(),
+            VK_LEFT | VK_RIGHT => self.bar.sideways(),
             VK_CONTROL | VK_SHIFT | VK_MENU | VK_RETURN => self.access.in_results,
             _ => false,
         };
@@ -815,9 +815,10 @@ impl App {
                 self.bar.select_all = true;
                 self.bar.reset_blink()
             }
-            // The Shelf's cards stand side by side.
-            VK_LEFT | VK_RIGHT if self.bar.cards() && self.bar.menu.is_none() => {
-                self.bar.step(if key == VK_LEFT { -1 } else { 1 })
+            // The Shelf's cards stand side by side, and so do the tiles and
+            // controls of the empty state.
+            VK_LEFT | VK_RIGHT if self.bar.sideways() && self.bar.menu.is_none() => {
+                self.bar.go(if key == VK_LEFT { -1 } else { 1 }, 0)
             }
             VK_LEFT | VK_RIGHT | VK_HOME | VK_END if self.bar.argument.is_none() => {
                 let b = &mut self.bar;
@@ -880,15 +881,8 @@ impl App {
                 let dir = if key == VK_UP { -1 } else { 1 };
                 if let Some(m) = &mut self.bar.menu {
                     m.navigate(dir)
-                } else if self.bar.cards() {
-                    self.bar.step(dir * self.bar.columns() as isize)
-                } else if self.bar.argument.is_none()
-                    && self.bar.answer.is_none()
-                    && !self.bar.search.hits.is_empty()
-                {
-                    let i = (self.bar.search.index() as isize + dir)
-                        .rem_euclid(self.bar.search.hits.len() as isize);
-                    self.bar.select(i as usize);
+                } else if self.bar.argument.is_none() && self.bar.answer.is_none() {
+                    self.bar.go(0, dir)
                 }
             }
             VK_RETURN => {
@@ -959,7 +953,7 @@ impl App {
             }
             Hit::Button(a) => return self.invoke(a),
             Hit::Tab => return self.tab(),
-            Hit::Actions => self.bar.show_menu(None),
+            Hit::Actions => self.bar.show_actions(),
             Hit::Divider => (),
             Hit::Preview => return self.preview(),
             Hit::Enter | Hit::Answer | Hit::PreviewToggle => return self.invoke(self.bar.action()),
@@ -983,7 +977,9 @@ impl App {
                 let address = self.island().sources.get(i).map(|s| s.1.clone());
                 if let Some(url) = address.filter(|url| answers::safe_address(url)) {
                     if !launch(&url, "") {
-                        self.notice("Couldn’t open your browser")
+                        self.notice(
+                            "Couldn’t open your browser. Choose a default one in Windows Settings.",
+                        )
                     }
                 }
             }
@@ -1042,7 +1038,7 @@ impl App {
                     self.ui.dirty = true;
                     self.sync_countdown();
                 } else if self.notebook.timer().is_some_and(|n| n.id == id) {
-                    self.notice("Couldn’t stop the timer")
+                    self.notice("Couldn’t stop the timer. Try again.")
                 }
             }
             Control::Tab(i) => {
@@ -1611,10 +1607,8 @@ impl App {
                 }
             }
             Role::Search => {
-                let t = self.bar.reveal.x;
-                let s = 0.98 + 0.02 * t;
-                let x = (x - 20. - self.bar.width() / 2. * (1. - s)) / s;
-                let y = (y - 20. + 8. * (1. - t)) / s;
+                let (x, y) = (x - self.bar.inset(), y - 20.);
+                dirty |= self.bar.point((!leave).then_some((x, y)));
                 if right {
                     self.bar.dismiss_menu()
                 }
@@ -2012,12 +2006,21 @@ impl App {
                         Some(Role::Notch(s)) => self.notch_at = s,
                         _ => {}
                     }
+                    // A cap that names a key goes down with it.
+                    let pressed = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+                    if (pressed || matches!(msg.message, WM_KEYUP | WM_SYSKEYUP))
+                        && (self.visible || self.popup.is_some())
+                        && launcher::keys::note(msg.wParam.0 as u16, pressed)
+                    {
+                        self.search.dirty |= self.visible;
+                        self.menu.dirty |= self.popup.is_some()
+                    }
                     match msg.message {
                         native::CLOCK_CHANGED => {
                             next_clock = 0.;
                             self.desk.clock_changed()
                         }
-                        native::TASKBAR_CREATED => {
+                        native::TASKBAR_CREATED if native::explorer_restarted() => {
                             tray.renew();
                             self.sync_windows_taskbar();
                             self.desk_restarted()
@@ -2052,9 +2055,6 @@ impl App {
                         agents::CHANGED => self.refresh_agents(),
                         EDITOR_EVENT => self.editor_messages()?,
                         RECORD_EVENT => self.record_messages(),
-                        SETTINGS_READY => self.finish_settings(),
-                        CONTROL_READY => self.finish_control(),
-                        CATALOG_READY => self.finish_scan(),
                         RESCAN => self.scan(),
                         ICON_READY => {
                             self.sync_icons(false);
@@ -2062,15 +2062,9 @@ impl App {
                             self.sync_hub()
                         }
                         FILES_READY => self.receive_files(),
-                        HARDWARE_READY => self.finish_hardware(),
-                        HARDWARE_DONE => self.finish_hardware_action(),
                         BIN_CHANGED => self.bin_changed(),
-                        BIN_READY => self.finish_bin(),
-                        WEATHER_READY => self.weather_ready(),
                         UPDATE_READY => self.update_ready(),
                         media::READY => self.media_ready(),
-                        notification_area::READY => self.tray_ready(),
-                        SYSTEM_READY => self.finish_system(),
                         VOLUME_CHANGED => self.volume_changed(),
                         COVER_CHANGED if msg.wParam.0 == widgets::desk::MOVED => self.desk_covers(),
                         COVER_CHANGED => {
@@ -2129,6 +2123,16 @@ impl App {
                         // These wake the loop. What they announce is taken
                         // below, once a pass, so none is lost to a drag.
                         ARTIFACT_READY | CAPTURE_EVENT | VOICE_EVENT => {}
+                        // The same for a worker that is done: see `collect`.
+                        SETTINGS_READY
+                        | CONTROL_READY
+                        | CATALOG_READY
+                        | HARDWARE_READY
+                        | HARDWARE_DONE
+                        | BIN_READY
+                        | SYSTEM_READY
+                        | WEATHER_READY
+                        | notification_area::READY => {}
                         SHELF_OVER => {
                             if let Some(Role::Notch(s)) = role {
                                 self.shelf_over(s, msg.wParam.0 == 1)
@@ -2324,6 +2328,7 @@ impl App {
                 if now() >= next_clock {
                     next_clock = now() + native::next_minute();
                     tray.keep();
+                    self.check_state();
                     self.scheduled_updates();
                     self.scheduled_dictations();
                     // A taskbar Explorer brought back unseen goes away again.
@@ -2409,6 +2414,9 @@ impl App {
     /// time to wake at, set by an event and cleared when it runs: nothing
     /// here repeats.
     pub fn due(&mut self, t: f64) -> AnyResult<()> {
+        if self.unread_at.is_some_and(|at| at <= t) {
+            self.ask_again(t)?
+        }
         self.collect();
         // Asked for, and the message is gone: see `native::say_again`.
         if self.reflow_at.is_none() && native::reflow_owed() {
@@ -2609,6 +2617,7 @@ impl App {
             self.side_open_at,
             self.side_close_at,
             self.access.look_at,
+            self.unread_at,
         ]
         .into_iter()
         .chain(self.cover_at)
@@ -2617,6 +2626,74 @@ impl App {
     }
 }
 
+/// The apartment a test makes its windows in.
+#[cfg(test)]
+pub struct Apartment;
+#[cfg(test)]
+impl Apartment {
+    pub fn enter() -> Self {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+        Self
+    }
+}
+#[cfg(test)]
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() }
+    }
+}
+/// Hand the loop these messages of the shell's own, and then its end. How
+/// long it took over them, in seconds.
+#[cfg(test)]
+pub fn hand_over(app: &mut App, messages: &[u32]) -> f64 {
+    // A tray with no window has no icon.
+    let mut tray = Tray::new(HWND::default(), "Alt+Space").unwrap();
+    let began = now();
+    unsafe {
+        for &msg in messages {
+            PostThreadMessageW(GetCurrentThreadId(), msg, WPARAM(0), LPARAM(0)).unwrap();
+        }
+        PostQuitMessage(0);
+    }
+    app.pump(0, &mut tray, HANDLE::default()).unwrap();
+    now() - began
+}
+/// The message that a worker is done can come after its work was taken. The
+/// next worker runs by then, and the loop does not stand still for it.
+#[test]
+fn a_late_message_waits_for_no_worker() {
+    let _com = Apartment::enter();
+    fn slow<T: Default + Send + 'static>() -> Option<live::Worker<T>> {
+        Some(items::spawn(WM_NULL, || {
+            std::thread::sleep(Duration::from_secs(2));
+            T::default()
+        }))
+    }
+    let mut app = App::new(false).unwrap();
+    (app.settings, app.control, app.scan) = (slow(), slow(), slow());
+    (app.hw_read, app.hw_act) = (slow(), slow());
+    let took = hand_over(
+        &mut app,
+        &[
+            SETTINGS_READY,
+            CONTROL_READY,
+            CATALOG_READY,
+            HARDWARE_READY,
+            HARDWARE_DONE,
+        ],
+    );
+    assert!(took < 1., "{took}");
+    assert!(app.settings.is_some() && app.control.is_some() && app.scan.is_some());
+    assert!(app.hw_read.is_some() && app.hw_act.is_some());
+    // Nor does a switch that has turned wait for a reading from before.
+    app.control = Some(items::spawn(WM_NULL, || true));
+    while !app.control.as_ref().unwrap().is_finished() {
+        std::thread::sleep(Duration::from_millis(1))
+    }
+    let began = now();
+    app.collect();
+    assert!(now() - began < 1. && app.control.is_none());
+}
 /// One refused picture is no reason to close. The loop rests a moment and
 /// draws everything again, and only trouble that stays ends it.
 #[test]
