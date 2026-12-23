@@ -38,10 +38,10 @@
   <section>
     <!-- The row stays readable when it cannot be turned on, because it says why. -->
     <Row id="replace_explorer" label="Replace File Explorer" hint={!manager
-      ? 'Windows opens your folders with File Explorer. Set another file manager to open them, and you can turn this on.'
+      ? 'Windows opens your folders with File Explorer. Set another file manager as your default for folders to turn this on.'
       : manager.follows
-      ? `Windows opens your folders with ${manager.name}. Turn this on to send folders that other apps open in File Explorer to ${manager.name} too. Hold Shift to keep one. Control Panel, the Recycle Bin, phones and zip files stay in File Explorer.`
-      : `Windows opens your folders with ${manager.name}. Sable cannot tell when a window of ${manager.name} has opened, so folders that other apps open in File Explorer stay there.`}>
+      ? `Windows opens your folders with ${manager.name}. Turn this on to send folders other apps open in File Explorer to ${manager.name} instead. Hold Shift to open a folder in File Explorer. Control Panel, the Recycle Bin, phones and zip files stay in File Explorer.`
+      : `Windows opens your folders with ${manager.name}, but Sable can’t detect its windows. Folders that other apps open in File Explorer will stay in File Explorer.`}>
       <Switch label="Replace File Explorer" disabled={!manager?.follows} checked={!!manager?.follows && prefs.replace_explorer} onchange={v => s.change({ replace_explorer: v })}/>
     </Row>
   </section>
