@@ -1,34 +1,59 @@
-//! Contact sheets of the Notch for a craft pass: every voice state, every Hub
-//! tab, the resting line, each visualizer and the morphs, on the six skins
-//! that differ most. Nothing here opens a microphone or a window. Set
-//! `SABLE_STILLS` to a folder, then:
+//! Contact sheets of the Notch for a craft pass: every voice state, every
+//! view of the panel, the resting line, each visualizer and the morphs, on
+//! the skins that differ most. Nothing here opens a microphone or a window.
+//! Set `SABLE_STILLS` to a folder, then:
 //! `cargo test -p island --test stills -- --ignored --nocapture`
+//! `SABLE_SKIN` keeps to the skins whose names it is a part of.
 use avatar::Mood;
 use island::*;
 use render::*;
 use std::sync::Arc;
 
-const SKINS: [(&str, InterfaceStyle, Material); 6] = [
-    (
-        "sable-obsidian",
-        InterfaceStyle::Sable,
-        Material::PureObsidian,
-    ),
+const SKINS: [(&str, InterfaceStyle, Material); 8] = [
     ("sable-glass", InterfaceStyle::Sable, Material::LiquidGlass),
     (
         "sable-light",
         InterfaceStyle::Sable,
         Material::LightLiquidGlass,
     ),
-    ("dither", InterfaceStyle::Dither, Material::PureObsidian),
+    (
+        "dither-dark",
+        InterfaceStyle::Dither,
+        Material::DarkLiquidGlass,
+    ),
     ("focus", InterfaceStyle::Focus, Material::Graphite),
+    (
+        "sable-dark",
+        InterfaceStyle::Sable,
+        Material::DarkLiquidGlass,
+    ),
+    (
+        "dither-pitch",
+        InterfaceStyle::Dither,
+        Material::PitchObsidian,
+    ),
     (
         "focus-light",
         InterfaceStyle::Focus,
         Material::LightLiquidGlass,
     ),
+    (
+        "sable-obsidian",
+        InterfaceStyle::Sable,
+        Material::PureObsidian,
+    ),
 ];
 const FRAME: f32 = 1. / 60.;
+/// The first `most` skins, or those that were asked for by name.
+fn skins(most: usize) -> impl Iterator<Item = (&'static str, Skin)> {
+    let asked = std::env::var("SABLE_SKIN").unwrap_or_default();
+    let most = if asked.is_empty() { most } else { SKINS.len() };
+    SKINS
+        .into_iter()
+        .take(most)
+        .filter(move |s| s.0.contains(&asked))
+        .map(|(name, style, material)| (name, skin(style, material)))
+}
 
 struct Skin {
     prefs: Preferences,
@@ -65,6 +90,7 @@ fn skin(style: InterfaceStyle, material: Material) -> Skin {
 }
 /// What the host sets on a Notch from the preferences.
 fn dress(i: &mut Island, s: &Skin) {
+    i.wear(&s.prefs);
     i.signal = SignalStyle::from_prefs(&s.prefs, s.hue);
     i.dither = s.prefs.dither();
     i.edge.mode = s.prefs.edge_light;
@@ -186,9 +212,46 @@ fn voice(n: usize, s: &Skin, c: &Canvas) -> Island {
             i.mood = Mood::Thinking;
             i.asking = true
         }
-        _ => {
+        9 => {
             i.recording = true;
             i.elapsed = 74.
+        }
+        10 | 11 => {
+            i.company = if n == 10 {
+                Companion::Sphere
+            } else {
+                Companion::Sign
+            };
+            i.live_preview = preview("Live dictation", "Send the review", "to the team", true)
+        }
+        12 => {
+            i.mood = Mood::Searching;
+            i.asking = true;
+            i.connector = Some(ConnectorCard::Read(vec![
+                (Brand::GitHub, "GitHub".into()),
+                (Brand::Context7, "Context7".into()),
+            ]));
+            i.live_preview = preview(
+                "Voice Ask",
+                "Three open pull requests touch the release notes.",
+                "",
+                true,
+            )
+        }
+        _ => {
+            i.mood = Mood::Idle;
+            i.asking = true;
+            i.connector = Some(ConnectorCard::Write {
+                brand: Brand::Slack,
+                name: "Slack".into(),
+                summary: "Send message to #sable-releases".into(),
+            });
+            i.live_preview = preview(
+                "Assistant reply",
+                "The release notes are ready for review, with the new timeline attached.",
+                "",
+                false,
+            )
         }
     }
     i.update(1., true);
@@ -233,6 +296,63 @@ fn track(title: &str) -> Player {
 }
 fn cell(id: usize, name: &str, value: &str) -> (usize, String, String) {
     (id, name.into(), value.into())
+}
+/// Stands where the shell would draw one of its widgets.
+fn stand_in(name: &'static str) -> HubWidget {
+    let draw = move |c: &Canvas, (w, h): (f32, f32), p: Palette, hue: u32| {
+        c.text(name, 14., 18., w - 28., 12., 1, p.secondary_ink());
+        c.text("72", 14., h - 24., 60., 26., 1, WHITE);
+        let gauge = RingGauge {
+            x: w - 30.,
+            y: h - 28.,
+            r: 14.,
+            width: 4.,
+            value: 0.62,
+            done: 0.,
+        };
+        c.ring_gauge(gauge, None, hue, p)
+    };
+    HubWidget {
+        name,
+        words: String::new(),
+        draw: Arc::new(draw),
+    }
+}
+fn agents() -> Arc<[AgentSession]> {
+    [
+        (AgentStatus::Waiting, "Review the search results", ""),
+        (
+            AgentStatus::Working,
+            "Improve voice editing",
+            "Editing voice.rs",
+        ),
+        (AgentStatus::Completed, "Write release notes", ""),
+        (AgentStatus::Error, "Deploy preview", ""),
+    ]
+    .into_iter()
+    .map(|(state, title, activity)| {
+        let asks = state == AgentStatus::Waiting;
+        AgentSession {
+            id: title.into(),
+            title: title.into(),
+            // The one that asks can be answered from here.
+            host: if asks {
+                Default::default()
+            } else {
+                AgentHost::T3Code
+            },
+            approval_id: asks.then(|| "check".into()),
+            pending_prompt: asks.then(|| "Run cargo test in crates/voice".into()),
+            activity: activity.into(),
+            model: "sample-model".into(),
+            project: r"C:\Projects\sable".into(),
+            state,
+            started_at: 40,
+            updated_at: 90,
+            ..Default::default()
+        }
+    })
+    .collect()
 }
 fn hub(n: usize, s: &Skin) -> Island {
     let mut i = Island {
@@ -297,29 +417,46 @@ fn hub(n: usize, s: &Skin) -> Island {
                 cell(11, "Ethernet", "1 Gbps"),
             ]
         }
-        6 => {
+        6 | 9 => {
+            i.tab = 3;
+            i.agents.compact = n == 9;
+            i.agents.now = 100;
+            i.agents.time = 1.3;
+            i.agents.rows = agents()
+        }
+        8 => {
+            let names = ["Weather", "Battery", "Focus"];
+            i.widgets = names.map(stand_in).into();
+            i.hover.target = Some(Control::Widget(1))
+        }
+        10 => {
+            i.tab = 4;
+            i.tray.power = true;
+            i.tray.armed = Some(3);
+            i.hover.target = Some(Control::PowerChoice(1))
+        }
+        11 => {
             i.tab = 3;
             i.agents.now = 100;
             i.agents.time = 1.3;
-            i.agents.rows = [
-                (AgentStatus::Waiting, "Review the search results"),
-                (AgentStatus::Working, "Improve voice editing"),
-                (AgentStatus::Completed, "Write release notes"),
-                (AgentStatus::Error, "Deploy preview"),
-            ]
-            .into_iter()
-            .map(|(state, title)| AgentSession {
-                id: title.into(),
+            // One that a delegate holds up, one whose sub-agents are at work.
+            let kid = |title: &str, state| AgentChild {
                 title: title.into(),
-                host: AgentHost::T3Code,
                 model: "sample-model".into(),
-                project: r"C:\Projects\sable".into(),
                 state,
-                started_at: 40,
-                updated_at: 90,
+                started_at: 60,
                 ..Default::default()
-            })
-            .collect()
+            };
+            let mut rows = agents()[..2].to_vec();
+            rows[0].host = AgentHost::T3Code;
+            rows[0].approval_id = None;
+            rows[0].pending_prompt = None;
+            rows[1].children = vec![
+                kid("Read the transcript", AgentStatus::Working),
+                kid("Check the contrast", AgentStatus::Completed),
+                kid("Measure the frames", AgentStatus::Waiting),
+            ];
+            i.agents.rows = rows.into()
         }
         _ => {
             i.tab = 4;
@@ -393,9 +530,49 @@ fn rest(n: usize, s: &Skin) -> Island {
             i.state = State::Glance;
             i.notice = Some("Saved to Shelf".into())
         }
-        _ => {
+        7 => {
             i.state = State::Glance;
             i.set_player(track("Evening Walk"))
+        }
+        8 => {
+            i.readout = full("9:41 AM");
+            i.set_player(track("Evening Walk"))
+        }
+        9 => {
+            i.readout = timer(833, 1500);
+            i.recording = true;
+            i.elapsed = 74.
+        }
+        10 => {
+            i.readout = full("9:41 AM");
+            i.readout.countdown = timer(833, 1500).countdown;
+            i.agents.now = 100;
+            i.agents.rows = agents()[..1].into()
+        }
+        11 => {
+            i.readout = full("9:41 AM");
+            i.errand = Some(Errand::Update(62));
+            i.set_player(track("Evening Walk"))
+        }
+        12 => {
+            i.readout = full("9:41 AM");
+            i.errand = Some(Errand::LowBattery(9));
+            i.shoulders = NotchShoulder::Broad
+        }
+        13 => {
+            i.readout = full("9:41 AM");
+            i.agents.now = 92;
+            i.agents.rows = agents()[2..3].into();
+            i.shoulders = NotchShoulder::Tight
+        }
+        14 => {
+            i.style = NotchStyle::MinimalHairline;
+            i.rest_width = 112.
+        }
+        _ => {
+            i.readout = full("9:41 AM");
+            i.set_player(track("Evening Walk"));
+            i.hover.target = Some(Control::Expand)
         }
     }
     i.readout.matrix = s.prefs.matrix_numerals();
@@ -453,38 +630,59 @@ fn sheet_over(
 
 #[test]
 #[ignore]
-fn states() {
+fn voices() {
     let Some(dir) = folder() else { return };
-    for (name, style, material) in SKINS {
-        let s = skin(style, material);
+    for (name, s) in skins(SKINS.len()) {
         sheet(
             &dir.join(format!("voice-{name}.png")),
-            (2, 10),
+            (2, 14),
             (500., 256.),
             1.5,
             &s,
             |c, n| voice(n, &s, c).draw(c, s.palette),
         );
+    }
+}
+#[test]
+#[ignore]
+fn views() {
+    let Some(dir) = folder() else { return };
+    for (name, s) in skins(SKINS.len()) {
         sheet(
             &dir.join(format!("hub-{name}.png")),
-            (2, 8),
+            (2, 12),
             (500., 262.),
             1.5,
             &s,
             |c, n| hub(n, &s).draw(c, s.palette),
         );
-        sheet(
-            &dir.join(format!("rest-{name}.png")),
-            (2, 8),
-            (500., 60.),
-            2.,
-            &s,
-            |c, n| rest(n, &s).draw(c, s.palette),
-        );
     }
-    // The hardest pair for words: the light sheet over a black desktop, as
-    // the live plate behind the glass tones it.
-    let (_, style, material) = SKINS[2];
+}
+#[test]
+#[ignore]
+fn resting() {
+    let Some(dir) = folder() else { return };
+    for (name, s) in skins(SKINS.len()) {
+        // At 100% as the owner's displays show it, then from closer by.
+        for (scale, file) in [(1., "rest-100"), (2., "rest")] {
+            sheet(
+                &dir.join(format!("{file}-{name}.png")),
+                (2, 16),
+                (500., 60.),
+                scale,
+                &s,
+                |c, n| rest(n, &s).draw(c, s.palette),
+            );
+        }
+    }
+}
+/// The hardest pair for words: the light sheet over a black desktop, as the
+/// live plate behind the glass tones it.
+#[test]
+#[ignore]
+fn light_over_dark() {
+    let Some(dir) = folder() else { return };
+    let (_, style, material) = SKINS[1];
     let s = skin(style, material);
     let floor = (s.palette.tone[2].clamp(0., 1.) * 255.) as u32 * 0x010101;
     sheet_over(
@@ -508,8 +706,7 @@ fn states() {
 #[ignore]
 fn visualizers() {
     let Some(dir) = folder() else { return };
-    for (name, style, material) in [SKINS[0], SKINS[2], SKINS[3]] {
-        let s = skin(style, material);
+    for (name, s) in skins(4) {
         let all = VoiceVisual::ALL;
         // Down: each visualizer. Across: quiet, a word, and mid sentence.
         sheet(
@@ -550,11 +747,45 @@ fn filmstrips() {
             ..Default::default()
         }
     };
-    let moves: [Move; 5] = [
-        ("rest-to-hub", |_| {}, |i| i.state = State::Expanded),
+    let moves: [Move; 8] = [
         (
-            "hub-to-rest",
+            "rest-to-near",
+            |_| {},
+            |i| i.hover.target = Some(Control::Expand),
+        ),
+        (
+            "rest-to-activity",
+            |_| {},
+            |i| i.set_player(track("Evening Walk")),
+        ),
+        (
+            "rest-to-message",
+            |_| {},
+            |i| {
+                i.state = State::Glance;
+                i.notice = Some("Saved to Shelf".into())
+            },
+        ),
+        (
+            "activity-to-panel",
+            |i| i.set_player(track("Evening Walk")),
             |i| i.state = State::Expanded,
+        ),
+        (
+            "view-to-view",
+            |i| {
+                i.state = State::Expanded;
+                i.agents.now = 100;
+                i.agents.rows = agents()
+            },
+            |i| i.tab = 3,
+        ),
+        (
+            "panel-to-rest",
+            |i| {
+                i.set_player(track("Evening Walk"));
+                i.state = State::Expanded
+            },
             |i| i.state = State::Rest,
         ),
         (
@@ -564,18 +795,6 @@ fn filmstrips() {
                 i.state = State::Active;
                 i.mood = Mood::Listening;
                 i.live_preview = preview("Live dictation", "", "", true)
-            },
-        ),
-        (
-            "listening-to-thinking",
-            |i| {
-                i.state = State::Active;
-                i.live_preview = preview("Voice Ask", "Where are my voice shortcuts?", "", true);
-                i.asking = true
-            },
-            |i| {
-                i.mood = Mood::Thinking;
-                i.live_preview.as_mut().unwrap().streaming = false
             },
         ),
         (
@@ -594,18 +813,20 @@ fn filmstrips() {
             },
         ),
     ];
-    for (skin_name, style, material) in [SKINS[0], SKINS[1], SKINS[3]] {
-        let s = skin(style, material);
-        for (name, from, to) in moves {
+    for (skin_name, s) in skins(4) {
+        for (n, (name, from, to)) in moves.into_iter().enumerate() {
+            // The first three never leave the top of the window.
+            let (tall, scale) = if n < 3 { (64., 1.5) } else { (262., 1.) };
             sheet(
-                &dir.join(format!("film-{name}-{skin_name}.png")),
+                &dir.join(format!("film-{}-{name}-{skin_name}.png", n + 1)),
                 (4, 12),
-                (500., 262.),
-                1.,
+                (500., tall),
+                scale,
                 &s,
                 |c, n| {
                     let mut i = Island {
                         engine_label: "Local",
+                        beside: true,
                         elapsed: 3.,
                         controls: vec![
                             cell(9, "Volume", "42%"),

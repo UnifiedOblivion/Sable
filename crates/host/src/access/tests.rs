@@ -380,6 +380,9 @@ fn every_tab_of_the_notch_lists_what_can_be_clicked() {
             .map(|e| e.place)
             .collect();
         assert_eq!(chosen, [Some((tab as i32 + 1, 5))]);
+        // The way to the settings and the way out come last.
+        let names: Vec<_> = tree.items.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.ends_with(&["Settings", "Close"]), "{names:?}");
     }
     let home = notch(&settled(hub(0)));
     assert_eq!(named(&home, "Night Light").on, Some(true));
@@ -396,6 +399,24 @@ fn every_tab_of_the_notch_lists_what_can_be_clicked() {
     assert_eq!(count(&agents, Part::ListItem), 2);
     let tray = notch(&settled(hub(4)));
     assert_eq!(named(&tray, "Sync").help, "Ready");
+}
+/// Each widget in the Hub is one button that says what it shows.
+#[test]
+fn the_widgets_of_the_hub_are_read() {
+    let mut n = hub(0);
+    n.widgets = [("Weather", "72°, clear"), ("Focus", "")]
+        .map(|(name, words)| island::HubWidget {
+            name,
+            words: words.into(),
+            draw: std::sync::Arc::new(|_, _, _, _| {}),
+        })
+        .into();
+    let tree = notch(&settled(n));
+    let weather = named(&tree, "Weather");
+    assert_eq!(weather.part, Part::Button);
+    assert_eq!(weather.what, Some(What::Notch(Control::Widget(0))));
+    assert_eq!(weather.value.as_deref(), Some("72°, clear"));
+    assert_eq!(named(&tree, "Focus").value, None);
 }
 #[test]
 fn the_player_reads_its_place_and_can_be_set() {
@@ -499,6 +520,29 @@ fn the_resting_notch_reads_its_line() {
     let line = named(&tree, "Notch, 9:41, 72°");
     assert_eq!(line.open, Some(false));
     assert_eq!(line.what, Some(What::Notch(Control::Expand)));
+}
+/// What is under way is read with the line, also where only a sign shows it.
+#[test]
+fn the_resting_notch_reads_what_is_under_way() {
+    let mut n = Island {
+        rest_width: 132.,
+        recording: true,
+        ..Default::default()
+    };
+    n.readout.countdown = Some(island::Countdown {
+        id: 7,
+        seconds: 90,
+        total: 300,
+    });
+    n.errand = Some(island::Errand::Update(62));
+    let tree = notch(&settled(n));
+    let stop = named(&tree, "Stop timer");
+    assert_eq!(stop.what, Some(What::Notch(Control::StopTimer(7))));
+    let open = |e: &&Element| e.what == Some(What::Notch(Control::Expand));
+    let line = &tree.items.iter().find(open).unwrap().name;
+    for said in ["Recording the screen", "left", "Update 62% downloaded"] {
+        assert!(line.contains(said), "{line}")
+    }
 }
 
 fn found(layout: SearchLayout) -> Launcher {

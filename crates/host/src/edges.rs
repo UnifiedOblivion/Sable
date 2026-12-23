@@ -365,8 +365,10 @@ impl App {
                 || match p.notch_visibility {
                     NotchVisibility::Always => true,
                     NotchVisibility::Edge => e.at_top,
+                    // Music plays for hours, and is no reason to stay.
                     NotchVisibility::Activity => resting.is_some_and(|n| {
-                        n.1.readout.countdown.is_some() || n.1.agent_ear().is_some()
+                        let first = n.1.activities().0;
+                        first.is_some_and(|a| a != island::Activity::Music)
                     }),
                 };
             let seconds = p.edge_ms as f32 / 1000.;

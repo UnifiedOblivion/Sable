@@ -404,6 +404,11 @@ impl Updates {
         }
         self.error = self.manual.then_some(message);
     }
+    /// How far an update on its way in has come, in hundredths.
+    pub fn coming(&self) -> Option<u8> {
+        let fetching = self.rx.is_some() && self.release.is_some();
+        fetching.then(|| self.progress.min(100) as u8)
+    }
     fn start(&mut self, fetch: bool, manual: bool) {
         if self.rx.is_some()
             || self.bytes.is_some()
@@ -515,6 +520,7 @@ impl App {
             }
             _ => return,
         }
+        self.sync_errand();
         self.ui.dirty = true;
     }
     pub fn update_ready(&mut self) {
@@ -556,6 +562,7 @@ impl App {
             self.ui.dirty = true;
             break;
         }
+        self.sync_errand()
     }
 }
 
