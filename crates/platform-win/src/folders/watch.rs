@@ -19,7 +19,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     sync::{
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
         mpsc, Arc, Mutex,
     },
 };
@@ -27,11 +27,10 @@ use windows::Win32::{System::Threading::*, UI::Accessibility::*};
 
 /// The host says that a window has appeared: `wparam` is the window.
 const APPEARED: u32 = WM_APP + 1;
+/// One more window stays with Explorer: its tabs are to be heard.
+const KEPT: u32 = WM_APP + 2;
 /// How often a window on its way is looked at.
 const STEP: Duration = Duration::from_millis(8);
-
-/// The watch keeps another window with Explorer: its tabs are to be heard.
-const KEPT: u32 = WM_APP + 2;
 
 /// What the watch knows about Explorer's windows.
 #[derive(Default)]
@@ -83,6 +82,8 @@ impl Windows {
 struct Shared {
     windows: Mutex<Windows>,
     stopped: AtomicBool,
+    /// How many entries of the file manager's are in Windows' own list now.
+    listed: AtomicU32,
     /// The thread that listens.
     thread: u32,
 }
@@ -90,12 +91,15 @@ impl Shared {
     fn windows(&self) -> std::sync::MutexGuard<'_, Windows> {
         self.windows.lock().unwrap_or_else(|e| e.into_inner())
     }
+    fn tell(&self, message: u32) {
+        unsafe {
+            let _ = PostThreadMessageW(self.thread, message, WPARAM(0), LPARAM(0));
+        }
+    }
     fn keep(&self, raw: isize) {
         let (thread, _) = maker(handle(raw));
         self.windows().keep(raw, thread, Instant::now());
-        unsafe {
-            let _ = PostThreadMessageW(self.thread, KEPT, WPARAM(0), LPARAM(0));
-        }
+        self.tell(KEPT)
     }
 }
 
@@ -287,6 +291,8 @@ fn follow(shared: &Arc<Shared>, manager: FileManager, window: HWND, tab: Option<
         before: HashSet::new(),
         front: 0,
     };
+    // The thread that listens counts from here how long it is hidden.
+    shared.tell(WM_NULL);
     rules::hand_over(&mut way, &GUARD)
 }
 impl Shared {
@@ -294,6 +300,9 @@ impl Shared {
         let (thread, _) = maker(handle(raw));
         let shift = shift_is_down();
         if !self.windows().takes(raw, thread, shift, Instant::now()) {
+            if shift {
+                self.tell(KEPT)
+            }
             return;
         }
         let me = self.clone();
@@ -354,12 +363,23 @@ impl Shared {
         // Most windows end here, for the price of one name.
         let process = process_of(handle(raw));
         if program(process).is_some_and(|p| selects(&p)) {
-            apart(move || {
+            let me = self.clone();
+            self.listed.fetch_add(1, SeqCst);
+            let started = apart(move || {
                 let owner = FileManager::current().filter(|m| m.owns_window(raw));
-                if let Some((manager, line)) = owner.zip(command_line(process)) {
-                    stand::follow(&manager, handle(raw), &line)
+                let asked = owner.zip(command_line(process)).and_then(|(m, line)| {
+                    let folder = m.folder_in(&line).filter(|f| f.is_dir())?;
+                    let file = stand::asked_for(&folder, handle(raw), &me.stopped)?;
+                    Some((m, file))
+                });
+                me.listed.fetch_sub(1, SeqCst);
+                if let Some((manager, file)) = asked {
+                    stand::show_again(&manager, handle(raw), &file)
                 }
             });
+            if !started {
+                self.listed.fetch_sub(1, SeqCst);
+            }
         }
     }
     /// Hear of new tabs in the windows that stay with Explorer. Each of them
@@ -437,11 +457,13 @@ pub struct Watch {
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl Watch {
-    pub fn new() -> Option<Self> {
+    /// `kept` is called when a window that was on its way, or could have been,
+    /// stays with Explorer after all.
+    pub fn new(kept: impl Fn() + Send + 'static) -> Option<Self> {
         let (tell, told) = mpsc::channel();
         let worker = std::thread::Builder::new()
             .name("folder watch".into())
-            .spawn(move || listen(&tell))
+            .spawn(move || listen(&tell, &kept))
             .ok()?;
         Some(Self {
             thread: told.recv().ok()?,
@@ -465,7 +487,7 @@ impl Drop for Watch {
         }
     }
 }
-fn listen(tell: &mpsc::Sender<u32>) {
+fn listen(tell: &mpsc::Sender<u32>, kept: &dyn Fn()) {
     let mut msg = MSG::default();
     let thread = unsafe {
         // A thread has a queue once it has looked for one.
@@ -480,7 +502,8 @@ fn listen(tell: &mpsc::Sender<u32>) {
     for h in open_windows() {
         veil::recover(h);
         if unsafe { IsWindowVisible(h) }.as_bool() {
-            shared.keep(h.0 as isize)
+            let (thread, _) = maker(h);
+            shared.windows().keep(h.0 as isize, thread, Instant::now())
         }
     }
     // Any window coming to the front is reported, which is about once for
@@ -488,6 +511,7 @@ fn listen(tell: &mpsc::Sender<u32>) {
     // a new process every time, so there is no single one to listen to.
     let _front = Hook::new(EVENT_SYSTEM_FOREGROUND, 0);
     let mut tabs = HashMap::new();
+    shared.hear_tabs(&mut tabs);
     unsafe {
         let _ = tell.send(thread);
         'listen: loop {
@@ -496,7 +520,10 @@ fn listen(tell: &mpsc::Sender<u32>) {
                 match msg.message {
                     WM_QUIT => break 'listen,
                     APPEARED if msg.hwnd.is_invalid() => shared.appeared(msg.wParam.0 as _),
-                    KEPT if msg.hwnd.is_invalid() => shared.hear_tabs(&mut tabs),
+                    KEPT if msg.hwnd.is_invalid() => {
+                        shared.hear_tabs(&mut tabs);
+                        kept()
+                    }
                     _ => {
                         DispatchMessageW(&msg);
                     }
@@ -508,6 +535,12 @@ fn listen(tell: &mpsc::Sender<u32>) {
     shared.stopped.store(true, SeqCst);
     let_go_all();
     LISTENS.set(None);
+    // Sable may be closing. An entry left in Windows' list would hold up
+    // every later "Show in folder" for that folder, so they go first.
+    let end = Instant::now() + Duration::from_millis(400);
+    while shared.listed.load(SeqCst) > 0 && Instant::now() < end {
+        std::thread::sleep(STEP)
+    }
 }
 
 #[cfg(test)]
@@ -619,12 +652,31 @@ mod tests {
     #[test]
     fn the_watch_leaves_nothing_behind() {
         for _ in 0..3 {
-            let watch = Watch::new().unwrap();
+            let watch = Watch::new(|| {}).unwrap();
             watch.appeared(0);
             let start = Instant::now();
             drop(watch);
             assert!(start.elapsed() < Duration::from_millis(500));
         }
+    }
+    /// The watch sleeps until a window comes to the front, so its thread uses
+    /// no processor cycle at all while nobody switches windows.
+    #[test]
+    #[ignore = "Takes ten seconds, in which no window may come to the front"]
+    fn the_watch_costs_nothing_at_rest() {
+        windows_core::link!("kernel32.dll" "system" fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> windows::core::BOOL);
+        let watch = Watch::new(|| {}).unwrap();
+        let used = || unsafe {
+            let access = THREAD_QUERY_LIMITED_INFORMATION;
+            let thread = Process(OpenThread(access, false, watch.thread).unwrap());
+            let mut cycles = 0;
+            assert!(QueryThreadCycleTime(thread.0, &mut cycles).as_bool());
+            cycles
+        };
+        std::thread::sleep(Duration::from_millis(500));
+        let before = used();
+        std::thread::sleep(Duration::from_secs(10));
+        assert_eq!(used() - before, 0);
     }
     #[test]
     fn this_process_is_found_with_its_command_line() {

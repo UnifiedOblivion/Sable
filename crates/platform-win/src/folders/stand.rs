@@ -11,7 +11,12 @@
 //! the file over within some ten milliseconds, and the file manager is
 //! started again with the file. If nobody is, nothing happens.
 use super::*;
-use std::{cell::RefCell, ffi::c_void, rc::Rc};
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering::SeqCst},
+};
 use windows::{
     core::{implement, IUnknown, Interface, Ref, Result, BOOL, BSTR, GUID, HRESULT},
     Win32::{
@@ -230,8 +235,9 @@ impl Drop for Listed {
     }
 }
 /// The file a waiting program wants selected in this folder, if there is one.
-/// `window` is the file manager's: Windows brings it to the front.
-fn asked_for(folder: &Path, window: HWND) -> Option<PathBuf> {
+/// `window` is the file manager's: Windows brings it to the front. The entry
+/// is out of the list again before this returns, and soon after `stopped`.
+pub fn asked_for(folder: &Path, window: HWND, stopped: &AtomicBool) -> Option<PathBuf> {
     let heard = Heard::default();
     let _listed: Vec<Listed> = [List::of(folder), List::by_desktop(folder)]
         .into_iter()
@@ -240,8 +246,10 @@ fn asked_for(folder: &Path, window: HWND) -> Option<PathBuf> {
         .collect();
     let end = Instant::now() + LISTED;
     while heard.borrow().is_empty() {
-        let left = end.checked_duration_since(Instant::now())?;
-        wait(left.as_millis() as u32 + 1);
+        if stopped.load(SeqCst) || Instant::now() >= end {
+            return None;
+        }
+        wait(50);
         pump()
     }
     let first = heard.borrow().first().cloned();
@@ -255,18 +263,11 @@ fn pump() {
         }
     }
 }
-/// A window of the file manager has just opened. If a program is waiting to
-/// have a file selected in it, open the folder again with the file, and close
-/// the first window once the second is there.
-pub fn follow(manager: &FileManager, window: HWND, line: &str) {
-    let Some(folder) = manager.folder_in(line).filter(|f| f.is_dir()) else {
-        return;
-    };
-    let Some(file) = asked_for(&folder, window) else {
-        return;
-    };
+/// Open the folder of a window that has just opened again, with this file
+/// selected, and close the first window once the second is there.
+pub fn show_again(manager: &FileManager, window: HWND, file: &Path) {
     let before = watch::windows_of(manager);
-    if manager.show(&file) && watch::arrives(manager, &before) {
+    if manager.show(file) && watch::arrives(manager, &before) {
         unsafe {
             let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
@@ -318,10 +319,15 @@ mod tests {
                     .unwrap()
             });
             let start = Instant::now();
-            assert_eq!(asked_for(&dir, window.0), Some(file.clone()));
+            let go = AtomicBool::new(false);
+            assert_eq!(asked_for(&dir, window.0, &go), Some(file.clone()));
             println!("handed over in {:?}", start.elapsed());
             assert_eq!(told.recv().unwrap(), Some(true));
         }
+        // Told to stop, it does not wait its time out.
+        let start = Instant::now();
+        assert_eq!(asked_for(&dir, window.0, &AtomicBool::new(true)), None);
+        assert!(start.elapsed() < LISTED / 2);
         // The list is as it was: nobody finds the folder any more.
         let (_, start) = (window, Instant::now());
         assert_eq!(ask(List::of(&dir).unwrap(), &file), None);

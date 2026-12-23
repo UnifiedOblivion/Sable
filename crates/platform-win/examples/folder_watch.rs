@@ -137,7 +137,7 @@ fn main() {
         "Windows opens folders with {:?}",
         manager.as_ref().map(|m| &m.name)
     );
-    let watch = (args.get(3).is_none_or(|a| a != "off")).then(|| Watch::new().unwrap());
+    let watch = (args.get(3).is_none_or(|a| a != "off")).then(|| Watch::new(|| {}).unwrap());
     let observer = std::thread::spawn(move || observe(manager));
     unsafe {
         // The shell hears of new windows this way too, and passes them on.
