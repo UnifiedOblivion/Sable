@@ -90,20 +90,21 @@ impl Source for Explorer {
     /// refuses a program in the background. This one speaks for the window
     /// that has it now: the two threads share their input for a moment.
     fn bring(&self, window: isize) -> bool {
-        let (window, front) = (handle(window), handle(self.front()));
-        unsafe {
+        let (to, front) = (handle(window), handle(self.front()));
+        let given = unsafe {
             // Neither may hold this up.
-            if IsHungAppWindow(window).as_bool() || IsHungAppWindow(front).as_bool() {
+            if IsHungAppWindow(to).as_bool() || IsHungAppWindow(front).as_bool() {
                 return false;
             }
             let (me, theirs) = (GetCurrentThreadId(), maker(front).0);
             let joined = theirs != 0 && AttachThreadInput(me, theirs, true).as_bool();
-            let _ = SetForegroundWindow(window);
+            let given = SetForegroundWindow(to).as_bool();
             if joined {
                 let _ = AttachThreadInput(me, theirs, false);
             }
-        }
-        self.front() == window.0 as isize
+            given
+        };
+        given && lands(window, || self.front())
     }
     fn typing(&self, window: isize) -> bool {
         let mut gui = GUITHREADINFO {
@@ -132,6 +133,20 @@ impl Source for Explorer {
     }
 }
 
+/// Whether a window that was given the keyboard has it. Its program has to
+/// take it first, and until then Windows names no window in front at all.
+fn lands(window: isize, front: impl Fn() -> isize) -> bool {
+    let end = Instant::now() + Duration::from_millis(60);
+    loop {
+        if front() == window {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1))
+    }
+}
 pub fn is(h: HWND, class: &str) -> bool {
     let mut name = [0u16; 32];
     let len = unsafe { GetClassNameW(h, &mut name) } as usize;
@@ -163,4 +178,21 @@ pub fn open_windows(class: &str) -> Vec<HWND> {
 /// The tabs of a folder window, in no order that means anything.
 pub fn tabs(window: HWND, class: &str) -> Vec<HWND> {
     children(Some(window), class)
+}
+
+#[test]
+fn a_program_takes_a_moment_to_get_the_keyboard() {
+    let looks = std::cell::Cell::new(0);
+    let nobody_yet = || {
+        looks.set(looks.get() + 1);
+        if looks.get() > 5 {
+            7
+        } else {
+            0
+        }
+    };
+    assert!(lands(7, nobody_yet));
+    let from = Instant::now();
+    assert!(!lands(7, || 9));
+    assert!(from.elapsed() < Duration::from_secs(1));
 }
