@@ -1075,7 +1075,7 @@ impl App {
             },
             Action::Location => {
                 if let Some(f) = file.filter(|_| self.bar.writable) {
-                    launch("explorer.exe", &format!(r#"/select,"{}""#, f.display()));
+                    folders::reveal(&f);
                 }
             }
             Action::CopyItem => match a.kind {

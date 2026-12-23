@@ -190,10 +190,12 @@ pub fn show_all() -> bool {
     true
 }
 /// A failure anywhere in Sable gives the Windows taskbar back before the
-/// usual report, so a crash never leaves a PC without one.
+/// usual report, so a crash never leaves a PC without one. A folder window
+/// on its way to the file manager is shown again as well.
 pub fn restore_on_panic() {
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        folders::let_go_all();
         // Where Sable was what told Windows to slide its taskbar away,
         // that is given back too.
         if show_all() && SLID.load(Acquire) {

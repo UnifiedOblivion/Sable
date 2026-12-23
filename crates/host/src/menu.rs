@@ -684,7 +684,7 @@ pub fn shelf_items(kind: artifacts::Kind) -> Vec<Item> {
             Item::new(PinScreen, "Pin to Screen", Glyph::Pin, ""),
         ])
     }
-    rows.push(Item::new(Location, "Reveal in Explorer", Glyph::FolderOpen, "").group());
+    rows.push(Item::new(Location, "Open File Location", Glyph::FolderOpen, "").group());
     rows.push(
         Item::new(
             Delete,
@@ -1393,7 +1393,7 @@ mod tests {
                 "Annotate…",
                 "Copy Text (OCR)",
                 "Pin to Screen",
-                "Reveal in Explorer",
+                "Open File Location",
                 "Delete"
             ]
         );
@@ -1415,7 +1415,7 @@ mod tests {
         let file = shelf_items(artifacts::Kind::File);
         assert_eq!(
             labels(&file),
-            ["Open", "Copy", "Reveal in Explorer", "Remove from Shelf"]
+            ["Open", "Copy", "Open File Location", "Remove from Shelf"]
         );
         assert_eq!(
             actions(shelf_items(artifacts::Kind::Note)),
