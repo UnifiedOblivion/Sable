@@ -2259,11 +2259,15 @@ fn of_two_starts_beside_a_closing_sable_one_runs() {
     // Two starts wait for it to end, and one of them gets the name: soon
     // after, not once the other has given up.
     let ran = std::thread::scope(|threads| {
-        let start = || {
-            let name = take_name(&dir, 20, || false);
-            name.map(|name| (name, std::time::Instant::now()))
-        };
-        let starts = [threads.spawn(start), threads.spawn(start)];
+        // Not in step: each sleeps while the other looks.
+        let starts = [0, 50].map(|late| {
+            let dir = &dir;
+            threads.spawn(move || {
+                std::thread::sleep(Duration::from_millis(late));
+                let name = take_name(dir, 20, || false);
+                name.map(|name| (name, std::time::Instant::now()))
+            })
+        });
         std::thread::sleep(Duration::from_millis(250));
         let closed = std::time::Instant::now();
         drop(closing);
