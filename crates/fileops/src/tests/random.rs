@@ -280,6 +280,9 @@ struct Turned {
     before: Files,
     after: Files,
     undone: bool,
+    /// All of it was done, and each time it was turned. What was gone by then
+    /// does not come again.
+    whole: bool,
 }
 impl Model {
     fn content(&mut self) -> String {
@@ -523,7 +526,8 @@ impl<'a> Life<'a> {
         let draft = self.asked(&ask, &mut way)?;
         // Then what the user is to see.
         let mut now = files.clone();
-        let (mut gone, tangled) = (vec![], way.tangled());
+        // Every copy is of what was there at first, whatever replaces it.
+        let (mut gone, tangled) = (vec![], moving && way.tangled());
         // Folders are left last, when all that comes into them is there.
         let empty = |n: &usize| way.steps[*n].what == What::Empty;
         for n in (0..way.steps.len())
@@ -824,6 +828,7 @@ impl<'a> Life<'a> {
                 before,
                 after: self.model.files.clone(),
                 undone: false,
+                whole: report.all_done(),
             });
             let old = old_files_are_there(&self.world().engine, &report);
             return old
@@ -845,6 +850,7 @@ impl<'a> Life<'a> {
                 before,
                 after: want,
                 undone: false,
+                whole: true,
             });
             self.model.fresh = true;
         }
@@ -925,7 +931,7 @@ impl<'a> Life<'a> {
             };
             (from.clone(), to.clone())
         };
-        let known = self.model.files == from;
+        let known = self.model.files == from && self.model.jobs[n].whole;
         let can = self
             .world()
             .engine
@@ -960,12 +966,14 @@ impl<'a> Life<'a> {
                 // becomes what it was before.
                 if known && report.all_done() && now != to {
                     return Err(format!(
-                        "{kind:?} {}; {report:?}",
-                        differs(&from, &now, &to)
+                        "{kind:?} {}; {}",
+                        differs(&from, &now, &to),
+                        self.steps(&report)
                     ));
                 }
                 self.model.files = now;
                 self.model.jobs[n].undone = !undone;
+                self.model.jobs[n].whole &= report.all_done();
                 self.model.fresh = last;
                 self.holds([])
                     .map_err(|e| format!("{kind:?}: {e}; {report:#?}"))
@@ -1001,6 +1009,22 @@ impl<'a> Life<'a> {
         }
         self.bin = known;
         self.bin.values().flatten().cloned().collect()
+    }
+    /// What a job did, one line for each of its items.
+    fn steps(&self, report: &Report) -> String {
+        let job = self.world().engine.job(report.id).expect("it is on record");
+        let at = |at: &Option<At>| {
+            let at = at.as_ref()?;
+            let path = job.plan.folders[at.folder as usize]
+                .shown
+                .join(at.name.os());
+            Some(path.strip_prefix(self.room.path()).ok()?.to_owned())
+        };
+        let line = |(i, e): (&Item, &Ended)| {
+            format!("{:?} {:?} to {:?}: {e:?}", i.act, at(&i.from), at(&i.to))
+        };
+        let all: Vec<_> = job.plan.items.iter().zip(&report.ends).map(line).collect();
+        format!("the steps:\n{}", all.join("\n"))
     }
     /// How many files there are, those in the bins included.
     fn count(&mut self) -> usize {

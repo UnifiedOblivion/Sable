@@ -8,7 +8,7 @@ use crate::{
     guard::Will, job::*, journal::Journal, names::*, plan::Question, prove, recover, sys::*,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering::*},
@@ -106,6 +106,8 @@ pub struct Run<'a> {
     /// What a file was at the moment it was renamed.
     now: HashMap<usize, Stamp>,
     all_bytes: u64,
+    /// Which items copy a file, by its folder and name.
+    readers: HashMap<(u32, Vec<u16>), Vec<usize>>,
 }
 
 /// A source that is open, with every stream that has to go along.
@@ -163,7 +165,15 @@ impl<'a> Run<'a> {
         let sofar = sofar
             .filter(|s| s.ends.len() == count)
             .unwrap_or_else(|| Sofar::new(count));
+        let mut readers: HashMap<_, Vec<usize>> = HashMap::new();
+        for (n, item) in job.plan.items.iter().enumerate() {
+            if let (Act::Copy, Some(from)) = (item.act, &item.from) {
+                let key = (from.folder, from.name.fold());
+                readers.entry(key).or_default().push(n)
+            }
+        }
         Some(Self {
+            readers,
             now: HashMap::new(),
             all_bytes: job.plan.items.iter().map(|i| i.size).sum(),
             sys,
@@ -1130,7 +1140,7 @@ impl<'a> Run<'a> {
             .collect();
         let (mut batch, mut bytes) = (vec![], 0);
         let mut full = false;
-        for n in all {
+        for n in self.copied_first(all) {
             if full {
                 // It will not fit any better a moment later.
                 self.fail(n, Trouble::Full);
@@ -1138,6 +1148,10 @@ impl<'a> Run<'a> {
             }
             let size = self.item(n).size;
             if size > SMALL {
+                if self.replaces_what(n).iter().any(|m| batch.contains(m)) {
+                    full |= self.batch(std::mem::take(&mut batch))?;
+                    bytes = 0
+                }
                 full |= self.batch(vec![n])?;
                 continue;
             }
@@ -1154,6 +1168,31 @@ impl<'a> Run<'a> {
             self.batch(batch)?;
         }
         Ok(())
+    }
+    /// The items that copy the file which this one replaces.
+    fn replaces_what(&self, n: usize) -> &[usize] {
+        let item = self.item(n);
+        let (Some(_), Some(to)) = (item.old, &item.to) else {
+            return &[];
+        };
+        let readers = self.readers.get(&(to.folder, to.name.fold()));
+        readers.map_or(&[], Vec::as_slice)
+    }
+    /// The same items, and a file that one copies and another one replaces is
+    /// copied first. Later, there would be another one under its name.
+    fn copied_first(&self, all: Vec<usize>) -> Vec<usize> {
+        fn put(run: &Run, n: usize, left: &mut HashSet<usize>, out: &mut Vec<usize>) {
+            if left.remove(&n) {
+                run.replaces_what(n)
+                    .iter()
+                    .for_each(|m| put(run, *m, left, out));
+                out.push(n)
+            }
+        }
+        let (mut left, mut out) = (all.iter().copied().collect(), vec![]);
+        all.into_iter()
+            .for_each(|n| put(self, n, &mut left, &mut out));
+        out
     }
     /// The way of new files, all of a batch together. True when the disk is
     /// full.
@@ -1252,6 +1291,9 @@ impl<'a> Run<'a> {
             (w, r)
         });
         let mut ready = copy;
+        // A copy that is safe needs its source no more. Another item of this
+        // job may be about to replace it.
+        ready.iter_mut().for_each(|w| w.held = None);
         let mut proven = vec![];
         for (w, r) in proofs {
             let why = match r {
@@ -1273,6 +1315,20 @@ impl<'a> Run<'a> {
             self.fail(n, why)
         }
         self.put(vec![Record::Proven(proven)])?;
+        // A file whose own copy has failed is not replaced: without a bin it
+        // would be gone for good.
+        let failed = |m: &usize| {
+            matches!(self.sofar.ends[*m], Some(End::Failed(_) | End::Cancelled))
+                && self.job.state[*m].placed.is_none()
+        };
+        let (kept, mut ready): (Vec<_>, Vec<_>) = ready
+            .into_iter()
+            .partition(|w| !self.forward(w.n) && self.replaces_what(w.n).iter().any(failed));
+        for w in kept {
+            let n = w.n;
+            drop(w);
+            self.take_back(n, End::Failed(Trouble::Needed))?;
+        }
         // 4. What stands at the name gives way, if the user said so.
         let going = self.make_way(ready.iter().map(|w| w.n).collect())?;
         ready.retain(|w| going.contains(&w.n));

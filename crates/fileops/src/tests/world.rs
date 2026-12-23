@@ -316,7 +316,7 @@ fn protected_elsewhere(room: &Room) -> Rules {
         ..two_drives(room)
     }
 }
-fn no_bin(_: &Room) -> Rules {
+pub fn no_bin(_: &Room) -> Rules {
     Rules {
         bin: BinIs::Off,
         ..Rules::default()

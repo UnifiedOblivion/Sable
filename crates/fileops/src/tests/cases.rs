@@ -356,6 +356,42 @@ fn t2_a_name_that_is_given_up() {
     ];
     assert_eq!(shown(&seen(&room)), after);
 }
+/// One item of a job copies a file that another one replaces. The copy is of
+/// the file that was there, however large each of them is, and when it fails,
+/// that file stays.
+#[test]
+fn t2_a_file_that_is_copied_and_replaced() {
+    let large = |c: &str| c.repeat((3 << 20) / c.len());
+    for (inner, outer) in [(false, false), (false, true), (true, false), (true, true)] {
+        let size = |big: bool, c: &str| if big { large(c) } else { c.to_owned() };
+        let (inner, outer) = (size(inner, "inner"), size(outer, "outer"));
+        let room = Room::new("t2-both");
+        files(&room, &[("a/d/d/o", &inner), ("a/d/o", &outer)]);
+        let ask = |r: &Room| Ask::Copy(vec![r.at("a/d/d"), r.at("a/d/o")], r.at("a"), false);
+        // The copy of the outer one fails first: it is not replaced either.
+        let rules = Rules {
+            always: vec![(Call::Copy, r"a\d\o".into(), 5)],
+            ..no_bin(&room)
+        };
+        let w = World::new(&room, rules).unwrap();
+        let first = seen(&room);
+        let r = w.job(&ask(&room), replace).unwrap();
+        let mut ends = ends(&r);
+        ends.sort_by_key(|e| *e != End::Failed(Trouble::Needed));
+        assert_eq!(ends.len(), 2);
+        assert_eq!(ends[0], End::Failed(Trouble::Needed));
+        assert!(matches!(ends[1], End::Failed(_)));
+        assert!(seen(&room) == first, "something has changed");
+        clean(&room).unwrap();
+        drop(w);
+        let w = World::new(&room, no_bin(&room)).unwrap();
+        let r = w.job(&ask(&room), replace).unwrap();
+        assert!(r.all_done() && r.asked.is_empty(), "{r:#?}");
+        let read = |s: &str| fs::read_to_string(room.at(s)).unwrap();
+        assert!(read("a/d/d/o") == inner && read("a/d/o") == inner);
+        assert!(read("a/o") == outer, "a copy of what replaced it");
+    }
+}
 /// The new file goes when the old one is in the bin already. Nothing is
 /// replaced then, and the old one returns.
 #[test]

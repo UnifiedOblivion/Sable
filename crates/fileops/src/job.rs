@@ -255,6 +255,9 @@ pub enum Trouble {
     /// On a stick or a server: more than one file could be it, so nothing was
     /// touched.
     Unclear = 24,
+    /// It was to replace a file that this job was also to copy, and that copy
+    /// has failed.
+    Needed = 25,
 }
 }
 impl From<Fault> for Trouble {
