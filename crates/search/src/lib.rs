@@ -250,6 +250,33 @@ fn subseq(a: &str, b: &str) -> bool {
     let mut it = a.bytes();
     b.bytes().all(|c| it.any(|v| v == c))
 }
+/// Whether the query is the name cut short, as `vscode` and `ntpd` are. Its
+/// letters begin with a word, stay in order, and go on in another word only
+/// at the start of it. In Screenshot borders the letters of `shore` stand in
+/// order too, but nobody who types them means that.
+fn shortens(key: &str, starts: u64, q: &str) -> bool {
+    let starts = u128::from(starts) | 1;
+    // Where the letter before this one can stand, for every way to read it.
+    let mut at = 0u128;
+    for (n, letter) in q.bytes().enumerate() {
+        let (mut next, mut before, mut word) = (0, n == 0, false);
+        for (i, b) in key.bytes().take(128).enumerate() {
+            let start = starts & (1 << i) != 0;
+            word &= !start;
+            if b == letter && (word || start && before) {
+                next |= 1 << i
+            }
+            let here = at & (1 << i) != 0;
+            word |= here;
+            before |= here
+        }
+        if next == 0 {
+            return false;
+        }
+        at = next
+    }
+    true
+}
 impl Search {
     pub fn new(data: CatalogSnapshot) -> Self {
         let snapshot = Arc::new(data);
@@ -682,7 +709,7 @@ impl Search {
                             .fuzzy_match(Utf32Str::new(k, &mut self.hay), needle)
                             .is_some()
                 };
-                if !matched {
+                if !matched || !shortens(k, e.words, &q) {
                     continue;
                 }
                 620
@@ -997,6 +1024,48 @@ mod tests {
             s.entry(s.enter().unwrap()).unwrap().title.as_ref(),
             "Display"
         );
+    }
+    /// A name cut short is found. Letters that only happen to stand in a name
+    /// are not: they put a setting above the files that begin with the word.
+    #[test]
+    fn scattered_letters_are_no_match() {
+        let names = [
+            "Screenshot borders",
+            "Visual Studio Code",
+            "Notepad",
+            "foobar2000",
+            "Bluetooth settings",
+            "Élan vital",
+        ];
+        let rows = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Entry::new(i as u32, name, Kind::Settings, "", name, ""))
+            .collect();
+        let mut s = Search::new(CatalogSnapshot::live(rows));
+        let mut top = |q: &str| {
+            s.query(q);
+            s.enter().map(|id| s.entry(id).unwrap().title.to_string())
+        };
+        for (q, name) in [
+            ("vscode", 1),
+            ("vstudio", 1),
+            ("ntpd", 2),
+            ("fb2000", 3),
+            ("btset", 4),
+            ("scrbord", 0),
+            ("elvit", 5),
+        ] {
+            assert_eq!(top(q).as_deref(), Some(names[name]), "{q}")
+        }
+        for q in ["shore", "sudoe", "tooting", "eebor"] {
+            assert_eq!(top(q), None, "{q}")
+        }
+        // The file it was typed for leads.
+        s.query("shore");
+        s.add_file(s.generation, "shoreline.pdf", "c:/shoreline.pdf", "");
+        let first = s.enter().and_then(|id| s.entry(id)).unwrap();
+        assert_eq!(first.title.as_ref(), "shoreline.pdf");
     }
     /// Exact, then prefix, then the start of a word, then anywhere. Use
     /// lifts a name past the next tier only when it has been learned.
