@@ -6,14 +6,21 @@
 //! program's window to be cloaked. Whatever is held is written down where
 //! every thread can reach it, so an exit or a failure gives it back too.
 use super::*;
-use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::SeqCst};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
 /// More at once than this are handed over in plain sight.
 const ROOM: usize = 8;
 static HELD: [AtomicIsize; ROOM] = [const { AtomicIsize::new(0) }; ROOM];
 static SINCE: [AtomicU64; ROOM] = [const { AtomicU64::new(0) }; ROOM];
+/// Sable is ending. From here on nothing is hidden any more.
+static ENDED: AtomicBool = AtomicBool::new(false);
+/// How many windows are being hidden at this moment.
+static MAKING: AtomicU32 = AtomicU32::new(0);
 
+pub fn ended() -> bool {
+    ENDED.load(SeqCst)
+}
 /// Whether a window is hidden here, on its way to the file manager.
 pub fn held(window: isize) -> bool {
     window != 0 && HELD.iter().any(|h| h.load(SeqCst) == window)
@@ -45,14 +52,29 @@ fn lift(raw: isize) {
     }
     show(handle(raw))
 }
-/// Show every window that is held. Safe from any thread, a failing one too.
-pub fn let_go_all() {
+/// Show every window that is held. Safe from any thread.
+pub fn lift_all() {
     for slot in &HELD {
         let raw = slot.load(SeqCst);
         if raw != 0 {
             lift(raw)
         }
     }
+}
+/// Sable is ending, by itself, by a failure or because the user signs out:
+/// show every window that is held, and never hide one again. Safe from any
+/// thread, a failing one too.
+pub fn let_go_all() {
+    ENDED.store(true, SeqCst);
+    lift_all();
+    // Another thread may be in the middle of hiding one. It sees the end and
+    // shows it again, but only if the process is still there. It may wait for
+    // Explorer, or be the thread that failed, so it is not waited for long.
+    let from = Instant::now();
+    while MAKING.load(SeqCst) > 0 && from.elapsed() < Duration::from_millis(200) {
+        std::thread::sleep(Duration::from_millis(1))
+    }
+    lift_all()
 }
 /// Show what has been held for longer than any step may take. Returns the
 /// milliseconds until the next one is due, or nothing when none is held.
@@ -75,18 +97,17 @@ pub fn let_go_late() -> Option<u32> {
     }
     next
 }
-/// Show a folder window that a copy of Sable hid and never gave back,
-/// because it was ended from outside.
+/// Show a folder window of Explorer's that a copy of Sable hid and never gave
+/// back, because it was ended from outside. It may have been ended before it
+/// said how opaque the window is. Windows does not draw one like that, and
+/// Explorer itself never makes one.
 pub fn recover(h: HWND) {
     unsafe {
         let (mut alpha, mut flags) = (255, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
         let layered = GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYERED.0 as isize != 0;
-        if layered
-            && !held(h.0 as isize)
-            && GetLayeredWindowAttributes(h, None, Some(&mut alpha), Some(&mut flags)).is_ok()
-            && flags.0 & LWA_ALPHA.0 != 0
-            && alpha == 0
-        {
+        let told = GetLayeredWindowAttributes(h, None, Some(&mut alpha), Some(&mut flags)).is_ok();
+        let unseen = !told || flags.0 & LWA_ALPHA.0 != 0 && alpha == 0;
+        if layered && unseen && !held(h.0 as isize) {
             show(h)
         }
     }
@@ -95,12 +116,20 @@ pub fn recover(h: HWND) {
 /// One hidden window. It is shown again when this is dropped.
 pub struct Veil(isize);
 impl Veil {
-    /// Nothing when there is no room, or when the window is already drawn
-    /// through someone else's transparency.
+    /// Nothing when there is no room, when the window is already drawn
+    /// through someone else's transparency, or when Sable is ending.
     pub fn new(h: HWND) -> Option<Self> {
+        MAKING.fetch_add(1, SeqCst);
+        let veil = Self::hide(h, || {});
+        MAKING.fetch_sub(1, SeqCst);
+        veil
+    }
+    /// `between` runs where the window is no longer drawn and not yet
+    /// transparent, for the tests.
+    fn hide(h: HWND, between: impl FnOnce()) -> Option<Self> {
         let raw = h.0 as isize;
         let style = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) };
-        if raw == 0 || style & WS_EX_LAYERED.0 as isize != 0 {
+        if raw == 0 || style & WS_EX_LAYERED.0 as isize != 0 || ended() {
             return None;
         }
         let now = unsafe { GetTickCount64() };
@@ -110,9 +139,12 @@ impl Veil {
         SINCE[slot].store(now, SeqCst);
         let veil = Self(raw);
         unsafe {
-            // Between the two the window is not drawn at all.
             SetWindowLongPtrW(h, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+            between();
             let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+        }
+        if ended() {
+            return None;
         }
         if !veil.holds() {
             // Given back while it was being hidden.
@@ -132,11 +164,14 @@ impl Drop for Veil {
 }
 
 /// There is one list of what is held, and the end of any watch empties it.
-/// Tests that hold a window or run a watch do so one at a time.
+/// Tests that hold a window or run a watch do so one at a time, each as if
+/// Sable had just started.
 #[cfg(test)]
 pub fn alone() -> std::sync::MutexGuard<'static, ()> {
     static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    ALONE.lock().unwrap_or_else(|e| e.into_inner())
+    let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    ENDED.store(false, SeqCst);
+    alone
 }
 #[cfg(test)]
 mod tests {
@@ -185,11 +220,16 @@ mod tests {
         assert_eq!(let_go_late(), None);
         // Given back from outside: the one that held it learns of it.
         let veil = Veil::new(w.0).unwrap();
-        let_go_all();
+        lift_all();
         assert!(!veil.holds());
         assert_eq!(alpha(w.0), Some(255));
         drop(veil);
         assert!(as_before());
+        // The same in the middle of being hidden.
+        let veil = Veil::hide(w.0, lift_all).unwrap();
+        assert!(!veil.holds());
+        assert_eq!(alpha(w.0), Some(255));
+        drop(veil);
         // Held for too long.
         let veil = Veil::new(w.0).unwrap();
         let slot = HELD.iter().position(|h| h.load(SeqCst) == raw).unwrap();
@@ -204,6 +244,56 @@ mod tests {
         assert_eq!(alpha(w.0), Some(0));
         recover(w.0);
         assert_eq!(alpha(w.0), Some(255));
+    }
+    /// Ended between the two steps of hiding: no longer drawn, and nothing
+    /// says how opaque it is.
+    #[test]
+    fn a_window_that_was_only_half_hidden_is_found_again() {
+        let _alone = alone();
+        let w = made();
+        unsafe { SetWindowLongPtrW(w.0, GWL_EXSTYLE, WS_EX_LAYERED.0 as isize) };
+        assert_eq!(alpha(w.0), None);
+        recover(w.0);
+        assert_eq!(alpha(w.0), Some(255));
+        // One that is not layered is left as it is.
+        let plain = made();
+        let before = unsafe { GetWindowLongPtrW(plain.0, GWL_EXSTYLE) };
+        recover(plain.0);
+        assert_eq!(alpha(plain.0), None);
+        let now = unsafe { GetWindowLongPtrW(plain.0, GWL_EXSTYLE) };
+        assert_eq!(now, before);
+    }
+    /// Sable ends while another thread is hiding a window, or about to.
+    #[test]
+    fn nothing_is_hidden_once_sable_ends() {
+        let _alone = alone();
+        let w = made();
+        let before = unsafe { GetWindowLongPtrW(w.0, GWL_EXSTYLE) };
+        let as_before = || {
+            let now = unsafe { GetWindowLongPtrW(w.0, GWL_EXSTYLE) };
+            !held(w.0 .0 as isize) && now == before
+        };
+        assert!(Veil::hide(w.0, let_go_all).is_none());
+        assert!(as_before());
+        assert!(Veil::new(w.0).is_none());
+        assert!(as_before());
+        // The end waits for one that is in the middle of it.
+        ENDED.store(false, SeqCst);
+        MAKING.fetch_add(1, SeqCst);
+        let other = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(40));
+            MAKING.fetch_sub(1, SeqCst);
+        });
+        let from = Instant::now();
+        let_go_all();
+        assert!(from.elapsed() >= Duration::from_millis(35));
+        other.join().unwrap();
+        // It does not wait for one that never gets there.
+        MAKING.fetch_add(1, SeqCst);
+        let from = Instant::now();
+        let_go_all();
+        MAKING.fetch_sub(1, SeqCst);
+        assert!(from.elapsed() < Duration::from_millis(400));
     }
     #[test]
     fn a_window_that_is_already_see_through_is_left_alone() {

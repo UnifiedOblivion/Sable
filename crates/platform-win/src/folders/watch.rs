@@ -10,8 +10,9 @@
 //! which is the only one that waits for Explorer to answer.
 pub use super::veil::{held, let_go_all};
 use super::{
-    explorer::Reader,
-    rules::{Desk, End, Look, Place, GUARD},
+    arrival::{command_line, program, Coming},
+    rules::{Desk, End, Front, Hands, Look, Place, GUARD},
+    source::{is, maker, open_windows, tabs, Explorer, Source},
     veil::Veil,
     *,
 };
@@ -20,7 +21,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Condvar, Mutex, MutexGuard,
     },
 };
 use windows::Win32::{System::Threading::*, UI::Accessibility::*};
@@ -29,8 +30,12 @@ use windows::Win32::{System::Threading::*, UI::Accessibility::*};
 const APPEARED: u32 = WM_APP + 1;
 /// One more window stays with Explorer: its tabs are to be heard.
 const KEPT: u32 = WM_APP + 2;
+/// One of those has closed.
+const CLOSED: u32 = WM_APP + 3;
 /// How often a window on its way is looked at.
-const STEP: Duration = Duration::from_millis(8);
+const STEP: Duration = Duration::from_millis(30);
+/// How many windows are remembered as having been in front.
+const FRONTS: usize = 8;
 
 /// What the watch knows about Explorer's windows.
 #[derive(Default)]
@@ -40,8 +45,10 @@ struct Windows {
     kept: HashMap<isize, Kept>,
     /// On their way to the file manager.
     busy: HashSet<isize>,
-    /// The window in front, and since when.
-    front: Option<(isize, Instant)>,
+    front: Option<InFront>,
+    /// The windows that were in front, the latest last. None of them was on
+    /// its way at that time.
+    fronts: Vec<isize>,
 }
 struct Kept {
     /// The thread that made it. A window's number is used again once it has
@@ -49,15 +56,22 @@ struct Kept {
     thread: u32,
     since: Instant,
 }
+struct InFront {
+    window: isize,
+    /// Nothing where it was there before the watch began.
+    since: Option<Instant>,
+    /// A click on it brought it there.
+    clicked: bool,
+}
 impl Windows {
     /// Whether a window that has come to the front, or into sight, is new
-    /// and so to be followed. With Shift held it stays with Explorer.
-    fn takes(&mut self, window: isize, thread: u32, shift: bool, now: Instant) -> bool {
+    /// and so to be followed. One the user made stays with Explorer.
+    fn takes(&mut self, window: isize, thread: u32, by_hand: bool, now: Instant) -> bool {
         let known = self.kept.get(&window).is_some_and(|k| k.thread == thread);
         if known || self.busy.contains(&window) {
             return false;
         }
-        if shift {
+        if by_hand {
             self.keep(window, thread, now);
             return false;
         }
@@ -67,29 +81,72 @@ impl Windows {
         self.busy.remove(&window);
         self.kept.insert(window, Kept { thread, since });
     }
-    /// How long an open window has been in front, for a tab made in it. The
-    /// first tab of a new window is that window's, and follows it.
-    fn front_for(&self, window: isize, made: Instant) -> Option<Option<Duration>> {
+    fn comes_forward(&mut self, window: isize, clicked: bool, now: Instant) {
+        self.front = Some(InFront {
+            window,
+            since: Some(now),
+            clicked,
+        });
+        if window != 0 && !self.busy.contains(&window) && self.fronts.last() != Some(&window) {
+            self.fronts.push(window);
+            let more = self.fronts.len().saturating_sub(FRONTS);
+            self.fronts.drain(..more);
+        }
+    }
+    /// The Explorer window someone was working in when this one was made.
+    fn made_from(&self, window: isize) -> Option<isize> {
+        let last = self.fronts.iter().rev().find(|w| **w != window)?;
+        self.kept.contains_key(last).then_some(*last)
+    }
+    /// How an open window came to be in front, for a tab made in it. Nothing
+    /// where it is not kept, or for the first tab of a new window, which is
+    /// that window's and follows it.
+    fn front_of(&self, window: isize, made: Instant) -> Option<Front> {
         let kept = self.kept.get(&window)?;
         (kept.since < made).then(|| {
-            self.front
-                .filter(|f| f.0 == window)
-                .map(|f| made.saturating_duration_since(f.1))
+            let front = self.front.as_ref().filter(|f| f.window == window);
+            Front {
+                lasted: front.map(|f| match f.since {
+                    Some(since) => made.saturating_duration_since(since),
+                    None => Duration::MAX,
+                }),
+                clicked: front.is_some_and(|f| f.clicked),
+                minimized: false,
+            }
         })
     }
 }
-#[derive(Default)]
 struct Shared {
+    source: Box<dyn Source>,
     windows: Mutex<Windows>,
+    /// Another window has come to the front, or the watch ends.
+    moved: Condvar,
+    /// New windows of the file manager's that were counted for a folder.
+    claimed: Mutex<HashSet<isize>>,
     stopped: AtomicBool,
-    /// How many entries of the file manager's are in Windows' own list now.
-    listed: AtomicU32,
+    /// How many threads follow a window now.
+    followers: AtomicU32,
     /// The thread that listens.
     thread: u32,
 }
 impl Shared {
-    fn windows(&self) -> std::sync::MutexGuard<'_, Windows> {
+    fn new(source: Box<dyn Source>, thread: u32) -> Arc<Self> {
+        Arc::new(Self {
+            source,
+            windows: Default::default(),
+            moved: Default::default(),
+            claimed: Default::default(),
+            stopped: Default::default(),
+            followers: Default::default(),
+            thread,
+        })
+    }
+    fn windows(&self) -> MutexGuard<'_, Windows> {
         self.windows.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// The watch has ended, or all of Sable.
+    fn stopped(&self) -> bool {
+        self.stopped.load(SeqCst) || veil::ended()
     }
     fn tell(&self, message: u32) {
         unsafe {
@@ -101,213 +158,268 @@ impl Shared {
         self.windows().keep(raw, thread, Instant::now());
         self.tell(KEPT)
     }
-}
-
-fn is(h: HWND, class: &str) -> bool {
-    let mut name = [0u16; 32];
-    let len = unsafe { GetClassNameW(h, &mut name) } as usize;
-    name[..len.min(name.len())]
-        .iter()
-        .copied()
-        .eq(class.encode_utf16())
-}
-const FOLDER_WINDOW: &str = "CabinetWClass";
-const TAB: &str = "ShellTabWindowClass";
-/// The thread and the process that made a window.
-fn maker(h: HWND) -> (u32, u32) {
-    let mut process = 0;
-    let thread = unsafe { GetWindowThreadProcessId(h, Some(&mut process)) };
-    (thread, process)
-}
-fn process_of(h: HWND) -> u32 {
-    maker(h).1
-}
-fn shift_is_down() -> bool {
-    unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 }
-}
-fn open_windows() -> Vec<HWND> {
-    let mut all = vec![];
-    let mut last = None;
-    while let Ok(h) = unsafe { FindWindowExW(None, last, windows::core::w!("CabinetWClass"), None) }
-    {
-        all.push(h);
-        last = Some(h)
-    }
-    all
-}
-
-/// The program behind a process, by its full path.
-fn program(pid: u32) -> Option<PathBuf> {
-    unsafe {
-        let process = Process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
-        let mut path = [0u16; 1024];
-        let mut len = path.len() as u32;
-        let to = PWSTR(path.as_mut_ptr());
-        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, to, &mut len).ok()?;
-        Some(String::from_utf16_lossy(&path[..len as usize]).into())
-    }
-}
-/// What a process was started with, as Task Manager shows it.
-fn command_line(pid: u32) -> Option<String> {
-    windows_core::link!("ntdll.dll" "system" fn NtQueryInformationProcess(process: HANDLE, class: u32, to: *mut core::ffi::c_void, len: u32, used: *mut u32) -> i32);
-    const COMMAND_LINE: u32 = 60;
-    unsafe {
-        let process = Process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
-        // The text follows the header in the same block, as the header says.
-        let mut block = vec![0u64; 8200];
-        let size = size_of_val(&block[..]) as u32;
-        let to = block.as_mut_ptr().cast();
-        let told = NtQueryInformationProcess(process.0, COMMAND_LINE, to, size, &mut 0);
-        if told != 0 {
-            return None;
+    /// Work on a thread that the end of the watch waits for.
+    fn apart(self: &Arc<Self>, work: impl FnOnce(&Arc<Self>) + Send + 'static) -> bool {
+        /// Counted until the thread is done, however it ends.
+        struct Follower(Arc<Shared>);
+        impl Drop for Follower {
+            fn drop(&mut self) {
+                self.0.followers.fetch_sub(1, SeqCst);
+            }
         }
-        let text = &*block.as_ptr().cast::<UNICODE_STRING>();
-        let text = std::slice::from_raw_parts(text.Buffer.0, text.Length as usize / 2);
-        Some(String::from_utf16_lossy(text))
+        self.followers.fetch_add(1, SeqCst);
+        let me = Follower(self.clone());
+        apart(move || work(&me.0))
     }
 }
 impl FileManager {
     /// Whether a window is this file manager's.
     pub fn owns_window(&self, raw: isize) -> bool {
-        program(process_of(handle(raw))).is_some_and(|p| self.owns(&p))
+        program(maker(handle(raw)).1).is_some_and(|p| self.owns(&p))
     }
 }
-/// The file manager's windows that can be seen now.
-pub fn windows_of(manager: &FileManager) -> HashSet<isize> {
-    struct Look<'a> {
-        manager: &'a FileManager,
-        known: HashMap<u32, bool>,
-        found: HashSet<isize>,
-    }
-    unsafe extern "system" fn each(h: HWND, to: LPARAM) -> windows::core::BOOL {
-        let look = &mut *(to.0 as *mut Look);
-        let tool = GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize != 0;
-        if IsWindowVisible(h).as_bool() && !tool && GetWindowTextLengthW(h) > 0 {
-            let pid = process_of(h);
-            let manager = look.manager;
-            let owns = || program(pid).is_some_and(|p| manager.owns(&p));
-            if *look.known.entry(pid).or_insert_with(owns) {
-                look.found.insert(h.0 as isize);
-            }
+/// Show every folder window that a copy of Sable left hidden. This asks
+/// Explorer nothing.
+pub fn recover() {
+    let [class, _] = Explorer.classes();
+    for h in open_windows(class) {
+        if Explorer.trusts(maker(h).1) {
+            veil::recover(h)
         }
-        true.into()
     }
-    let mut look = Look {
-        manager,
-        known: HashMap::new(),
-        found: HashSet::new(),
-    };
+}
+/// Whether a window can be given the keyboard back.
+fn takes_keys(raw: isize) -> bool {
+    let (h, mut cloaked) = (handle(raw), 0u32);
     unsafe {
-        let _ = EnumWindows(Some(each), LPARAM(&raw mut look as isize));
+        let to = (&raw mut cloaked).cast();
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, to, 4);
+        IsWindowVisible(h).as_bool()
+            && IsWindowEnabled(h).as_bool()
+            && !IsIconic(h).as_bool()
+            && cloaked == 0
+            && !held(raw)
     }
-    look.found
-}
-/// Whether the file manager has shown a window it did not have before, or
-/// has come to the front with one it had.
-fn has_come(manager: &FileManager, before: &HashSet<isize>, front: isize) -> bool {
-    let now = windows_of(manager);
-    let leads = unsafe { GetForegroundWindow() }.0 as isize;
-    now.iter().any(|w| !before.contains(w)) || leads != front && now.contains(&leads)
-}
-/// Wait for that, for as long as it may take to start.
-pub fn arrives(manager: &FileManager, before: &HashSet<isize>) -> bool {
-    let end = Instant::now() + Duration::from_secs(4);
-    let front = unsafe { GetForegroundWindow() }.0 as isize;
-    while Instant::now() < end {
-        if has_come(manager, before, front) {
-            return true;
-        }
-        std::thread::sleep(STEP)
-    }
-    false
 }
 
 /// An Explorer window, or a tab in one, on its way to the file manager.
 struct OnItsWay {
     shared: Arc<Shared>,
     manager: FileManager,
-    window: HWND,
-    tab: Option<HWND>,
+    window: isize,
+    /// The tab that is read. One window may hold several folders, and each
+    /// goes by itself.
+    tab: Option<isize>,
+    /// Only that tab goes, and the window stays.
+    only: bool,
     veil: Option<Veil>,
-    reader: Reader,
+    /// The window that was given the keyboard in place of the hidden one.
+    given: Option<isize>,
+    reader: Option<Box<dyn FnMut() -> Look>>,
     /// Explorer has shown the window, seen or not.
     shown: bool,
-    /// The file manager's windows, and the one in front, before it started.
-    before: HashSet<isize>,
-    front: isize,
+    coming: Option<Coming>,
+    /// The tab that was told to close, where that was not the whole window.
+    closing: Option<isize>,
+    /// What was asked for was a folder, and not just Home.
+    folder: bool,
+}
+impl OnItsWay {
+    fn tabs(&self) -> Vec<isize> {
+        let [_, class] = self.shared.source.classes();
+        let all = tabs(handle(self.window), class);
+        all.iter().map(|h| h.0 as isize).collect()
+    }
+    /// A hidden window must not have the keyboard. Delete, meant for another
+    /// program, would take the file that is selected in this one. Where it
+    /// cannot be given to anyone else, the window is not hidden.
+    fn quiet(&mut self) {
+        let source = &self.shared.source;
+        if self.veil.is_none() || source.front() != self.window {
+            return;
+        }
+        let fronts = self.shared.windows().fronts.clone();
+        let mut before = fronts.iter().rev().filter(|w| **w != self.window);
+        if let Some(&to) = before.find(|w| takes_keys(**w)) {
+            if source.bring(to) {
+                self.given = Some(to)
+            }
+        }
+        if source.front() == self.window {
+            self.veil = None
+        }
+    }
+    /// The next folder in the same window, once one of them is through.
+    fn next(&mut self) -> bool {
+        if self.only || self.closing.take().is_none() {
+            return false;
+        }
+        self.tab = self.tabs().first().copied();
+        (self.reader, self.coming) = (None, None);
+        self.tab.is_some()
+    }
+    /// The window is seen again, if it is still there. Where it stays, it has
+    /// the keyboard as it would have had, unless someone went on meanwhile.
+    fn finish(mut self, end: End) {
+        let hidden = self.veil.take().is_some();
+        let source = &self.shared.source;
+        let stays = end != End::Handed && hidden && !self.shared.stopped();
+        if stays && self.given.is_some_and(|w| w == source.front()) {
+            source.bring(self.window);
+        }
+    }
 }
 impl Desk for OnItsWay {
     fn now(&self) -> Instant {
         Instant::now()
     }
     fn rest(&mut self) -> bool {
-        std::thread::sleep(STEP);
-        self.shown |= unsafe { IsWindowVisible(self.window) }.as_bool();
-        !self.shared.stopped.load(SeqCst) && self.veil.as_ref().is_none_or(Veil::holds)
+        let moved = &self.shared.moved;
+        drop(moved.wait_timeout(self.shared.windows(), STEP));
+        self.quiet();
+        self.shown |= unsafe { IsWindowVisible(handle(self.window)) }.as_bool();
+        self.holds()
+    }
+    fn holds(&self) -> bool {
+        !self.shared.stopped() && self.veil.as_ref().is_none_or(Veil::holds)
     }
     fn look(&mut self) -> Look {
-        self.reader.look()
+        if self.tab.is_none() {
+            // From here on it is this one that is read and closed. Where
+            // there are more, they have their turn after it.
+            self.tab = self.tabs().first().copied();
+            if self.tab.is_some() {
+                self.reader = None
+            }
+        }
+        let (source, window, tab) = (&self.shared.source, self.window, self.tab);
+        self.reader
+            .get_or_insert_with(|| source.reader(window, tab))()
+    }
+    fn tab(&self) -> bool {
+        self.only
+    }
+    fn in_sight(&self) -> bool {
+        self.veil.is_none()
+    }
+    fn typing(&self) -> bool {
+        self.shared.source.typing(self.window)
     }
     fn start(&mut self, place: &Place, chosen: Option<&Path>) -> bool {
-        self.before = windows_of(&self.manager);
-        self.front = unsafe { GetForegroundWindow() }.0 as isize;
-        match (place, chosen) {
-            (Place::Home, _) => self.manager.open_home(),
-            (Place::Folder(_), Some(file)) => self.manager.show(file),
-            (Place::Folder(folder), None) => self.manager.open(folder),
-        }
+        let source = &self.shared.source;
+        let (before, front) = (source.shown(), source.front());
+        let started = source.start(&self.manager, place, chosen);
+        self.coming = started.map(|started| Coming::new(place, before, front, started));
+        self.folder = *place != Place::Home;
+        self.coming.is_some()
     }
     fn arrived(&mut self) -> bool {
-        has_come(&self.manager, &self.before, self.front)
+        let source = &self.shared.source;
+        let (now, front) = (source.shown(), source.front());
+        let mut claimed = self
+            .shared
+            .claimed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let look = |coming: &mut Coming| coming.look(&now, front, &mut claimed);
+        let Some(came) = self.coming.as_mut().and_then(look) else {
+            return false;
+        };
+        // It comes forward in place of the window it stands for, but not in
+        // front of anything the user has turned to since.
+        if front == self.window || self.given == Some(front) {
+            source.bring(came.window);
+        }
+        true
     }
     fn close(&mut self) {
-        /// Explorer's own command for Ctrl+W, sent to the tab itself. Closing
-        /// the window would take the other tabs with it.
+        /// Explorer's own command for Ctrl+W, sent to the tab itself.
         const CLOSE_TAB: usize = 0xa021;
+        // Another folder may have come as a tab meanwhile. Closing the window
+        // would take it along.
+        let alone = self.tabs().iter().all(|tab| Some(*tab) == self.tab);
+        self.closing = self.tab.filter(|_| self.only || !alone);
         unsafe {
-            let _ = match self.tab {
-                Some(tab) => PostMessageW(Some(tab), WM_COMMAND, WPARAM(CLOSE_TAB), LPARAM(1)),
-                None => PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)),
+            let _ = match self.closing {
+                Some(tab) => {
+                    PostMessageW(Some(handle(tab)), WM_COMMAND, WPARAM(CLOSE_TAB), LPARAM(1))
+                }
+                None => PostMessageW(Some(handle(self.window)), WM_CLOSE, WPARAM(0), LPARAM(0)),
             };
         }
     }
     fn gone(&mut self) -> bool {
-        // Explorer may keep a closed window, hidden, for the next time. One
-        // that was never shown may still be on its way up.
-        let hidden = self.shown && !unsafe { IsWindowVisible(self.window) }.as_bool();
-        hidden || !unsafe { IsWindow(Some(self.tab.unwrap_or(self.window))) }.as_bool()
+        let window = handle(self.window);
+        if !unsafe { IsWindow(Some(window)) }.as_bool() {
+            return true;
+        }
+        match self.closing {
+            Some(tab) => !self.tabs().contains(&tab),
+            // Explorer may keep a closed window, hidden, for the next time.
+            // One that was never shown may still be on its way up.
+            None => self.shown && !unsafe { IsWindowVisible(window) }.as_bool(),
+        }
     }
 }
-fn follow(shared: &Arc<Shared>, manager: FileManager, window: HWND, tab: Option<HWND>) -> End {
-    let mut way = OnItsWay {
-        shared: shared.clone(),
-        manager,
-        window,
-        tab,
-        // A window that is already open stays in sight: only its tab goes.
-        veil: tab.is_none().then(|| Veil::new(window)).flatten(),
-        reader: Reader::new(window, tab),
-        shown: false,
-        before: HashSet::new(),
-        front: 0,
-    };
-    // The thread that listens counts from here how long it is hidden.
-    shared.tell(WM_NULL);
-    rules::hand_over(&mut way, &GUARD)
-}
 impl Shared {
-    fn begin(self: &Arc<Self>, raw: isize) {
+    /// Follow a window, or only one tab of it, to its end.
+    fn follow(self: &Arc<Self>, manager: FileManager, window: isize, tab: Option<isize>) -> End {
+        if self.stopped() {
+            return End::Stopped;
+        }
+        // A window that is already open stays in sight: only its tab goes.
+        let veil = tab.is_none().then(|| Veil::new(handle(window))).flatten();
+        let mut way = OnItsWay {
+            shared: self.clone(),
+            manager,
+            window,
+            tab,
+            only: tab.is_some(),
+            veil,
+            given: None,
+            reader: None,
+            shown: false,
+            coming: None,
+            closing: None,
+            folder: false,
+        };
+        // The watch may have ended just before the window was hidden.
+        if self.stopped() {
+            return End::Stopped;
+        }
+        // The thread that listens counts from here how long it is hidden.
+        self.tell(WM_NULL);
+        way.quiet();
+        let end = loop {
+            let end = rules::hand_over(&mut way, &GUARD);
+            if way.folder && matches!(end, End::Handed | End::NoWindow) {
+                way.manager.came(end == End::Handed)
+            }
+            if end != End::Handed || !way.next() {
+                break end;
+            }
+        };
+        way.finish(end);
+        end
+    }
+    fn is_folder_window(&self, h: HWND) -> bool {
+        is(h, self.source.classes()[0]) && self.source.trusts(maker(h).1)
+    }
+    fn begin(self: &Arc<Self>, raw: isize, hands: &Hands) {
         let (thread, _) = maker(handle(raw));
-        let shift = shift_is_down();
-        if !self.windows().takes(raw, thread, shift, Instant::now()) {
-            if shift {
+        let mut windows = self.windows();
+        let by_hand = hands.made_window(raw, windows.made_from(raw));
+        let taken = windows.takes(raw, thread, by_hand, Instant::now());
+        drop(windows);
+        if !taken {
+            if by_hand {
                 self.tell(KEPT)
             }
             return;
         }
-        let me = self.clone();
-        let started = apart(move || {
-            let end = FileManager::current().map(|m| follow(&me, m, handle(raw), None));
+        let started = self.apart(move |me| {
+            let manager = me.source.manager().filter(|m| m.follows);
+            let end = manager.map(|m| me.follow(m, raw, None));
             // One that Windows only made ready is looked at when it is shown.
             let seen = unsafe { IsWindowVisible(handle(raw)) }.as_bool();
             if end != Some(End::Handed) && seen {
@@ -320,36 +432,46 @@ impl Shared {
             self.keep(raw)
         }
     }
+    /// A window has come to the front.
+    fn comes_forward(self: &Arc<Self>, raw: isize) {
+        let hands = self.source.hands();
+        // Explorer brings a new window to the front before it shows it, so
+        // this is the first that is heard of one.
+        if self.is_folder_window(handle(raw)) {
+            self.begin(raw, &hands)
+        }
+        let clicked = hands.button && hands.over == raw;
+        self.windows().comes_forward(raw, clicked, Instant::now());
+        self.moved.notify_all()
+    }
     /// A tab was made. In a window that is open already, it may be a folder
     /// that another program asked for.
     fn tab(self: &Arc<Self>, raw: isize) {
-        let made = Instant::now();
-        if self.windows().kept.is_empty() || shift_is_down() {
+        let (made, hands) = (Instant::now(), self.source.hands());
+        if self.windows().kept.is_empty() {
             return;
         }
-        let me = self.clone();
-        apart(move || {
-            let tab = handle(raw);
+        self.apart(move |me| {
             // It is made apart from the window and joined to it.
             let window = (0..60).find_map(|_| {
-                let root = unsafe { GetAncestor(tab, GA_ROOT) };
-                if is(root, FOLDER_WINDOW) {
-                    return Some(root);
+                let root = unsafe { GetAncestor(handle(raw), GA_ROOT) };
+                if is(root, me.source.classes()[0]) {
+                    return Some(root.0 as isize);
                 }
-                std::thread::sleep(STEP);
+                std::thread::sleep(Duration::from_millis(8));
                 None
             });
             let Some(window) = window else { return };
-            // Nobody makes a tab by hand in a minimized window, though
-            // Windows may still call it the one in front.
-            let minimized = unsafe { IsIconic(window) }.as_bool();
+            let minimized = unsafe { IsIconic(handle(window)) }.as_bool();
             // Coming to the front is part of the same request. Give it time
             // to be reported.
             std::thread::sleep(Duration::from_millis(50));
-            let front = me.windows().front_for(window.0 as isize, made);
-            if front.is_some_and(|f| minimized || rules::sent(f)) {
-                if let Some(manager) = FileManager::current() {
-                    follow(&me, manager, window, Some(tab));
+            let Some(front) = me.windows().front_of(window, made) else {
+                return;
+            };
+            if !hands.made_tab(window, Front { minimized, ..front }) {
+                if let Some(manager) = me.source.manager().filter(|m| m.follows) {
+                    me.follow(manager, window, Some(raw));
                 }
             }
         });
@@ -357,34 +479,52 @@ impl Shared {
     /// Any program has shown a window. Explorer's is caught here where it did
     /// not come to the front first.
     fn appeared(self: &Arc<Self>, raw: isize) {
-        if is(handle(raw), FOLDER_WINDOW) {
-            return self.begin(raw);
+        if self.is_folder_window(handle(raw)) {
+            return self.begin(raw, &self.source.hands());
         }
         // Most windows end here, for the price of one name.
-        let process = process_of(handle(raw));
+        let process = maker(handle(raw)).1;
         if program(process).is_some_and(|p| selects(&p)) {
-            let me = self.clone();
-            self.listed.fetch_add(1, SeqCst);
-            let started = apart(move || {
-                let owner = FileManager::current().filter(|m| m.owns_window(raw));
+            self.apart(move |me| {
+                let owner = me.source.manager().filter(|m| m.owns_window(raw));
                 let asked = owner.zip(command_line(process)).and_then(|(m, line)| {
                     let folder = m.folder_in(&line).filter(|f| f.is_dir())?;
                     let file = stand::asked_for(&folder, handle(raw), &me.stopped)?;
-                    Some((m, file))
+                    Some((m, Place::Folder(folder), file))
                 });
-                me.listed.fetch_sub(1, SeqCst);
-                if let Some((manager, file)) = asked {
-                    stand::show_again(&manager, handle(raw), &file)
+                if let Some((manager, place, file)) = asked {
+                    me.show_again(&manager, raw, &place, &file)
                 }
             });
-            if !started {
-                self.listed.fetch_sub(1, SeqCst);
+        }
+    }
+    /// Open the folder of a window that has just opened again, with this file
+    /// selected, and close the first window once there is a second one.
+    fn show_again(&self, manager: &FileManager, first: isize, place: &Place, file: &Path) {
+        let (before, front) = (self.source.shown(), self.source.front());
+        let Some(started) = self.source.start(manager, place, Some(file)) else {
+            return;
+        };
+        let mut coming = Coming::new(place, before, front, started);
+        let end = Instant::now() + rules::ARRIVE;
+        while !self.stopped() && Instant::now() < end {
+            let mut claimed = self.claimed.lock().unwrap_or_else(|e| e.into_inner());
+            let came = coming.look(&self.source.shown(), self.source.front(), &mut claimed);
+            drop(claimed);
+            // A file manager that shows the file in its first window has no
+            // other, and that one stays.
+            if came.is_some_and(|came| came.new && came.window != first) {
+                unsafe {
+                    let _ = PostMessageW(Some(handle(first)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                return;
             }
+            std::thread::sleep(STEP)
         }
     }
     /// Hear of new tabs in the windows that stay with Explorer. Each of them
     /// may be in a process of its own. With none open there is no hook.
-    fn hear_tabs(&self, hooks: &mut HashMap<u32, Option<Hook>>) {
+    fn hear_tabs(self: &Arc<Self>, hooks: &mut HashMap<u32, Option<Hook>>) {
         let mut windows = self.windows();
         windows
             .kept
@@ -392,13 +532,14 @@ impl Shared {
         let open: HashSet<u32> = windows
             .kept
             .keys()
-            .map(|raw| process_of(handle(*raw)))
+            .map(|raw| maker(handle(*raw)).1)
             .collect();
+        drop(windows);
         hooks.retain(|process, _| open.contains(process));
         for process in open {
-            hooks
-                .entry(process)
-                .or_insert_with(|| Hook::new(EVENT_OBJECT_CREATE, process));
+            hooks.entry(process).or_insert_with(|| {
+                Hook::new(EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, process, self)
+            });
         }
     }
 }
@@ -423,29 +564,37 @@ unsafe extern "system" fn heard(
         return;
     };
     let raw = h.0 as isize;
-    if event == EVENT_SYSTEM_FOREGROUND {
-        shared.windows().front = Some((raw, Instant::now()));
-    }
-    // Explorer brings a new window to the front before it shows it, so this
-    // is the first that is heard of one.
-    if is(h, FOLDER_WINDOW) {
-        shared.begin(raw)
-    } else if event == EVENT_OBJECT_CREATE && is(h, TAB) {
-        shared.tab(raw)
+    match event {
+        EVENT_SYSTEM_FOREGROUND => shared.comes_forward(raw),
+        EVENT_OBJECT_CREATE if is(h, shared.source.classes()[1]) => shared.tab(raw),
+        // It is on its way out, but may still be there for a moment.
+        EVENT_OBJECT_DESTROY => {
+            if shared.windows().kept.remove(&raw).is_some() {
+                shared.tell(CLOSED)
+            }
+        }
+        _ => {}
     }
 }
-struct Hook(HWINEVENTHOOK);
+struct Hook {
+    handle: HWINEVENTHOOK,
+    /// As long as there is a hook, there is what it reports to.
+    _shared: Arc<Shared>,
+}
 impl Hook {
-    fn new(event: u32, process: u32) -> Option<Self> {
+    fn new(first: u32, last: u32, process: u32, shared: &Arc<Shared>) -> Option<Self> {
         let flags = WINEVENT_OUTOFCONTEXT;
-        let h = unsafe { SetWinEventHook(event, event, None, Some(heard), process, 0, flags) };
-        (!h.is_invalid()).then_some(Self(h))
+        let handle = unsafe { SetWinEventHook(first, last, None, Some(heard), process, 0, flags) };
+        (!handle.is_invalid()).then(|| Self {
+            handle,
+            _shared: shared.clone(),
+        })
     }
 }
 impl Drop for Hook {
     fn drop(&mut self) {
         unsafe {
-            let _ = UnhookWinEvent(self.0);
+            let _ = UnhookWinEvent(self.handle);
         }
     }
 }
@@ -453,53 +602,66 @@ impl Drop for Hook {
 /// The watch, from when it is made until it is dropped. Nothing of it is
 /// left while the setting is off.
 pub struct Watch {
-    thread: u32,
+    shared: Arc<Shared>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl Watch {
     /// `kept` is called when a window that was on its way, or could have been,
     /// stays with Explorer after all.
     pub fn new(kept: impl Fn() + Send + 'static) -> Option<Self> {
+        Self::over(Box::new(Explorer), kept)
+    }
+    fn over(source: Box<dyn Source>, kept: impl Fn() + Send + 'static) -> Option<Self> {
         let (tell, told) = mpsc::channel();
         let worker = std::thread::Builder::new()
             .name("folder watch".into())
-            .spawn(move || listen(&tell, &kept))
+            .spawn(move || listen(source, &tell, &kept))
             .ok()?;
         Some(Self {
-            thread: told.recv().ok()?,
+            shared: told.recv().ok()?,
             worker: Some(worker),
         })
     }
     /// A window of any program has appeared.
     pub fn appeared(&self, window: isize) {
         unsafe {
-            let _ = PostThreadMessageW(self.thread, APPEARED, WPARAM(window as _), LPARAM(0));
+            let to = self.shared.thread;
+            let _ = PostThreadMessageW(to, APPEARED, WPARAM(window as _), LPARAM(0));
         }
     }
 }
 impl Drop for Watch {
     fn drop(&mut self) {
-        unsafe {
-            let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
-        }
+        self.shared.tell(WM_QUIT);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
 }
-fn listen(tell: &mpsc::Sender<u32>, kept: &dyn Fn()) {
+fn listen(source: Box<dyn Source>, tell: &mpsc::Sender<Arc<Shared>>, kept: &dyn Fn()) {
     let mut msg = MSG::default();
     let thread = unsafe {
         // A thread has a queue once it has looked for one.
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
         GetCurrentThreadId()
     };
-    let shared = Arc::new(Shared {
-        thread,
-        ..Default::default()
-    });
+    let shared = Shared::new(source, thread);
     LISTENS.set(Some(shared.clone()));
-    for h in open_windows() {
+    // Whatever is in front now has been there for a while.
+    let front = shared.source.front();
+    {
+        let mut windows = shared.windows();
+        windows.comes_forward(front, false, Instant::now());
+        windows.front = Some(InFront {
+            window: front,
+            since: None,
+            clicked: false,
+        });
+    }
+    for h in open_windows(shared.source.classes()[0]) {
+        if !shared.is_folder_window(h) {
+            continue;
+        }
         veil::recover(h);
         if unsafe { IsWindowVisible(h) }.as_bool() {
             let (thread, _) = maker(h);
@@ -509,11 +671,12 @@ fn listen(tell: &mpsc::Sender<u32>, kept: &dyn Fn()) {
     // Any window coming to the front is reported, which is about once for
     // each time someone switches. `explorer.exe <folder>` makes its window in
     // a new process every time, so there is no single one to listen to.
-    let _front = Hook::new(EVENT_SYSTEM_FOREGROUND, 0);
+    let forward = EVENT_SYSTEM_FOREGROUND;
+    let front = Hook::new(forward, forward, 0, &shared);
     let mut tabs = HashMap::new();
     shared.hear_tabs(&mut tabs);
     unsafe {
-        let _ = tell.send(thread);
+        let _ = tell.send(shared.clone());
         'listen: loop {
             wait(veil::let_go_late().unwrap_or(INFINITE));
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -524,6 +687,7 @@ fn listen(tell: &mpsc::Sender<u32>, kept: &dyn Fn()) {
                         shared.hear_tabs(&mut tabs);
                         kept()
                     }
+                    CLOSED if msg.hwnd.is_invalid() => shared.hear_tabs(&mut tabs),
                     _ => {
                         DispatchMessageW(&msg);
                     }
@@ -531,161 +695,22 @@ fn listen(tell: &mpsc::Sender<u32>, kept: &dyn Fn()) {
             }
         }
     }
+    drop((front, tabs));
+    LISTENS.set(None);
     // Whatever is under way stops, and its window is back at once.
     shared.stopped.store(true, SeqCst);
-    let_go_all();
-    LISTENS.set(None);
-    // Sable may be closing. An entry left in Windows' list would hold up
-    // every later "Show in folder" for that folder, so they go first.
-    let end = Instant::now() + Duration::from_millis(400);
-    while shared.listed.load(SeqCst) > 0 && Instant::now() < end {
-        std::thread::sleep(STEP)
+    shared.moved.notify_all();
+    veil::lift_all();
+    // A thread that was about to hide a window sees that it is over, and one
+    // that has put an entry in Windows' list takes it out: left there, it
+    // would hold up every later "Show in folder" for that folder. Sable may
+    // be closing, so they are waited for, but not for an Explorer that hangs.
+    let end = Instant::now() + Duration::from_millis(500);
+    while shared.followers.load(SeqCst) > 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5))
     }
+    veil::lift_all()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn a_window_is_taken_once_and_never_with_shift() {
-        let now = Instant::now();
-        let mut w = Windows::default();
-        assert!(w.takes(1, 7, false, now));
-        // It is reported when it comes to the front and again when shown.
-        assert!(!w.takes(1, 7, false, now));
-        w.keep(1, 7, now);
-        assert!(!w.takes(1, 7, false, now));
-        // Shift keeps it, also after the key is up.
-        assert!(!w.takes(2, 8, true, now));
-        assert!(!w.takes(2, 8, false, now));
-        // A new window with an old number is a new window.
-        assert!(w.takes(2, 9, false, now));
-    }
-    #[test]
-    fn a_tab_is_judged_by_how_long_its_window_was_in_front() {
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        let mut w = Windows::default();
-        assert_eq!(w.front_for(1, at(10)), None);
-        w.keep(1, 7, at(100));
-        // The first tab of a window that was then kept is not a new one.
-        assert_eq!(w.front_for(1, at(90)), None);
-        assert_eq!(w.front_for(1, at(200)), Some(None));
-        w.front = Some((1, at(500)));
-        assert_eq!(
-            w.front_for(1, at(700)),
-            Some(Some(Duration::from_millis(200)))
-        );
-        // It came forward just after the tab was made, for that tab.
-        assert_eq!(w.front_for(1, at(450)), Some(Some(Duration::ZERO)));
-        w.front = Some((2, at(800)));
-        assert_eq!(w.front_for(1, at(900)), Some(None));
-    }
-    /// A window that Explorer never lists: it is hidden while it is read, and
-    /// back in sight at once when the watch ends. The window is this test's
-    /// own, one point wide and off every display.
-    #[test]
-    fn a_window_on_its_way_is_back_when_the_watch_ends() {
-        let _alone = veil::alone();
-        let style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        let made = unsafe {
-            let class = windows::core::w!("STATIC");
-            let shown = WS_POPUP | WS_VISIBLE;
-            CreateWindowExW(
-                style, class, None, shown, -32000, -32000, 1, 1, None, None, None, None,
-            )
-        };
-        let window = Window(made.unwrap());
-        let raw = window.0 .0 as isize;
-        let shared = Arc::new(Shared::default());
-        let me = shared.clone();
-        let (tell, told) = mpsc::channel();
-        let started = apart(move || {
-            let manager = FileManager {
-                name: "x".into(),
-                exe: r"C:\nowhere\x.exe".into(),
-                folder: r#""%1""#.into(),
-                home: String::new(),
-            };
-            tell.send(follow(&me, manager, handle(raw), None)).unwrap()
-        });
-        assert!(started);
-        let mut msg = MSG::default();
-        // Changing its style asks this thread, so it has to listen.
-        let mut listen = |until: &dyn Fn() -> bool| {
-            let end = Instant::now() + Duration::from_secs(3);
-            while !until() && Instant::now() < end {
-                unsafe {
-                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                        DispatchMessageW(&msg);
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(1))
-            }
-        };
-        let clear = || {
-            let mut alpha = 255;
-            let known =
-                unsafe { GetLayeredWindowAttributes(window.0, None, Some(&mut alpha), None) };
-            known.is_ok() && alpha == 0
-        };
-        listen(&clear);
-        assert!(clear() && held(raw));
-        // Giving it back does not wait for the window, which is not
-        // answering now.
-        let start = Instant::now();
-        let_go_all();
-        assert!(!held(raw) && !clear());
-        assert!(start.elapsed() < Duration::from_millis(100));
-        // Whoever was following it stops, and leaves it as it was.
-        let end = std::cell::Cell::new(None);
-        listen(&|| {
-            end.set(end.get().or(told.try_recv().ok()));
-            end.get().is_some()
-        });
-        assert_eq!(end.get(), Some(End::Stopped));
-        let now = unsafe { GetWindowLongPtrW(window.0, GWL_EXSTYLE) };
-        assert_eq!(now, style.0 as isize);
-        assert!(unsafe { IsWindowVisible(window.0) }.as_bool());
-    }
-    /// The watch starts and ends without waiting for anything, and leaves no
-    /// thread behind.
-    #[test]
-    fn the_watch_leaves_nothing_behind() {
-        let _alone = veil::alone();
-        for _ in 0..3 {
-            let watch = Watch::new(|| {}).unwrap();
-            watch.appeared(0);
-            let start = Instant::now();
-            drop(watch);
-            assert!(start.elapsed() < Duration::from_millis(500));
-        }
-    }
-    /// The watch sleeps until a window comes to the front, so its thread uses
-    /// no processor cycle at all while nobody switches windows.
-    #[test]
-    #[ignore = "Takes ten seconds, in which no window may come to the front"]
-    fn the_watch_costs_nothing_at_rest() {
-        let _alone = veil::alone();
-        windows_core::link!("kernel32.dll" "system" fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> windows::core::BOOL);
-        let watch = Watch::new(|| {}).unwrap();
-        let used = || unsafe {
-            let access = THREAD_QUERY_LIMITED_INFORMATION;
-            let thread = Process(OpenThread(access, false, watch.thread).unwrap());
-            let mut cycles = 0;
-            assert!(QueryThreadCycleTime(thread.0, &mut cycles).as_bool());
-            cycles
-        };
-        std::thread::sleep(Duration::from_millis(500));
-        let before = used();
-        std::thread::sleep(Duration::from_secs(10));
-        assert_eq!(used() - before, 0);
-    }
-    #[test]
-    fn this_process_is_found_with_its_command_line() {
-        let pid = unsafe { GetCurrentProcessId() };
-        assert_eq!(program(pid), std::env::current_exe().ok());
-        let line = command_line(pid).unwrap();
-        assert!(line.contains("platform_win"), "{line}");
-    }
-}
+mod tests;
