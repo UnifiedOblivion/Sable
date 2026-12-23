@@ -244,7 +244,8 @@ impl Way<'_> {
         }
     }
     /// A step that takes from where another one puts: what comes first
-    /// decides, and the model does not know that.
+    /// decides, and the model does not know that. Nor does it when a name was
+    /// to be given up and then is not.
     fn tangled(&self) -> bool {
         let all: Vec<_> = (0..self.steps.len())
             .filter(|n| !self.dropped(*n) && self.steps[*n].what != What::Empty)
@@ -254,11 +255,13 @@ impl Way<'_> {
             let from = low(&self.steps[*n].from);
             to.iter().any(|t| {
                 *t == from
-                    || t.starts_with(&from)
+                    || (from.ends_with('/') && t.starts_with(&from))
                     || t.trim_end_matches('/') == from.trim_end_matches('/')
             })
         };
-        all.iter().any(from)
+        (0..self.steps.len())
+            .filter(|n| self.steps[*n].what != What::Empty)
+            .any(|n| from(&n))
     }
 }
 

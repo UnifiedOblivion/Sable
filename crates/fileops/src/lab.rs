@@ -159,6 +159,24 @@ pub struct Lab {
     pub waited: AtomicU64,
     never: Mutex<Vec<VolumeId>>,
 }
+/// What a flush would say about the rights of this handle: it takes one that
+/// may write.
+fn may_flush(file: &File) -> Res<()> {
+    use std::{ffi::c_void, os::windows::io::AsRawHandle};
+    windows_core::link!("ntdll.dll" "system" fn NtQueryInformationFile(file: *mut c_void, status: *mut [usize; 2], into: *mut u32, size: u32, class: i32) -> i32);
+    let (mut status, mut rights) = ([0; 2], 0);
+    // 8 is FileAccessInformation.
+    let r = unsafe {
+        NtQueryInformationFile(file.handle.as_raw_handle(), &mut status, &mut rights, 4, 8)
+    };
+    assert_eq!(r, 0);
+    // Writing, or adding at the end.
+    if rights & 6 != 0 {
+        Ok(())
+    } else {
+        Err(Fault::new(Call::Flush, 5))
+    }
+}
 /// Say where a crash was, which ends a process without a word otherwise.
 fn tell_of_crashes() {
     use windows::{
@@ -570,7 +588,7 @@ impl Sys for Lab {
             || (),
             || {
                 if self.rules.quick {
-                    Ok(())
+                    may_flush(file)
                 } else {
                     self.real.flush(file, how)
                 }

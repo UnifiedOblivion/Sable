@@ -692,11 +692,13 @@ impl<'a> Run<'a> {
             if !held.file.stamp().unchanged(&was) {
                 return Err(Trouble::Changed);
             }
-            // Read-only, or open elsewhere: then the folder's flush has to do,
-            // and the content is read from the disk in any case.
-            match sys.open(target, &to.name, How::Ours) {
+            // Open elsewhere: then the folder's flush has to do, and the
+            // content is read from the disk in any case. A stick has only the
+            // flush of the file itself.
+            match self.ours(target, &to.name) {
                 Ok(f) => sys.flush(&f, Flush::Disk)?,
-                Err(_) => sys.flush_folder(target)?,
+                Err(_) if target.volume.lasting_ids() => sys.flush_folder(target)?,
+                Err(f) => return Err(self.who(f, target, &to.name)),
             }
             let same = self.proven(&held, target, &to.name, link)?;
             same.then_some(held).ok_or(Trouble::Differs)
@@ -1531,6 +1533,30 @@ impl<'a> Run<'a> {
         out.sort_by_key(|o| o.0);
         Ok(out)
     }
+    /// A file that this job wrote, open so that it can be flushed. A read-only
+    /// one loses its mark for this moment. The handle keeps its rights when
+    /// the mark is back, and that is before anything is flushed.
+    fn ours(&self, at: &Folder, name: &Name) -> Res<File> {
+        let sys = self.sys;
+        let fault = match sys.open(at, name, How::Ours) {
+            Err(f) if f.why() == Why::Denied => f,
+            r => return r,
+        };
+        let mark = sys.open(at, name, How::Dress)?;
+        let attrs = mark.look.attrs;
+        if attrs & READ_ONLY == 0 {
+            return Err(fault);
+        }
+        let dress = |attrs| Dress {
+            attrs: Some(attrs),
+            written: None,
+            created: None,
+        };
+        sys.dress(&mark, dress(attrs & !READ_ONLY))?;
+        let file = sys.open(at, name, How::Ours);
+        sys.dress(&mark, dress(attrs))?;
+        file
+    }
     /// A temporary file from before that is whole. A source that is to go is
     /// held again, and if it has changed since, this is not a copy of it.
     fn whole_already(
@@ -1540,16 +1566,7 @@ impl<'a> Run<'a> {
         target: &Folder,
     ) -> Option<Result<New, Trouble>> {
         let safe = self.job.state[n].safe?;
-        let temp = self
-            .sys
-            .open(target, &temporary(self.job.id, n), How::Ours)
-            .ok()
-            .or_else(|| {
-                // A read-only one can still be renamed.
-                self.sys
-                    .open(target, &temporary(self.job.id, n), How::Rename)
-                    .ok()
-            })?;
+        let temp = self.ours(target, &temporary(self.job.id, n)).ok()?;
         if !temp.stamp().unchanged(&safe) {
             return None;
         }
@@ -1689,26 +1706,7 @@ impl<'a> Run<'a> {
         many: bool,
     ) -> Result<New, Trouble> {
         let (sys, name) = (self.sys, temporary(self.job.id, n));
-        let mut attrs = None;
-        let temp = match sys.open(target, &name, How::Ours) {
-            Err(f) if f.why() == Why::Denied => {
-                // A read-only file cannot be flushed. The mark goes, and comes
-                // back through the handle that flushes it.
-                let mark = sys.open(target, &name, How::Dress)?;
-                attrs = Some(mark.look.attrs);
-                sys.dress(
-                    &mark,
-                    Dress {
-                        attrs: Some(mark.look.attrs & !READ_ONLY),
-                        written: None,
-                        created: None,
-                    },
-                )?;
-                drop(mark);
-                sys.open(target, &name, How::Ours)?
-            }
-            r => r?,
-        };
+        let temp = self.ours(target, &name)?;
         if self.item(n).link {
             let (a, b) = (sys.link_data(&held.file)?, sys.link_data(&temp)?);
             if !crate::links::same(&a, &b) {
@@ -1726,17 +1724,6 @@ impl<'a> Run<'a> {
             Flush::Disk
         };
         sys.flush(&temp, how)?;
-        if let Some(attrs) = attrs {
-            sys.dress(
-                &temp,
-                Dress {
-                    attrs: Some(attrs),
-                    written: None,
-                    created: None,
-                },
-            )?;
-            sys.flush(&temp, how)?;
-        }
         let mut stamp = temp.stamp();
         if stamp.id == 0 && !self.item(n).link {
             stamp.hash = Some(prove::hash(sys, &temp)?)
