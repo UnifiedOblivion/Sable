@@ -20,6 +20,7 @@ mod export_avatar;
 mod export_dock;
 mod export_taskbar;
 mod export_voice;
+mod file_manager;
 mod fullscreen;
 mod glass;
 mod installed;
@@ -422,6 +423,7 @@ struct App {
     weather: weather::Weather,
     updates: updates::Updates,
     windows_taskbar: windows_taskbar::Hidden,
+    handover: file_manager::Handover,
 }
 impl App {
     fn new(live: bool) -> Result<Self> {
@@ -546,6 +548,7 @@ impl App {
             weather: Default::default(),
             updates: Default::default(),
             windows_taskbar: Default::default(),
+            handover: Default::default(),
         })
     }
     fn first_layout(&mut self, state: Option<&[u8]>) -> Result<()> {

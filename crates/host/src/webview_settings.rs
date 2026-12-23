@@ -415,6 +415,8 @@ struct SettingsCache {
     credentials: Option<CredentialsCache>,
     library: Option<Vec<voice::local::Entry>>,
     start_at_sign_in: Option<bool>,
+    /// The program Windows opens folders with, unless that is Explorer.
+    file_manager: Option<Option<String>>,
     imports: Option<(
         artifacts::import::SourceProbe,
         artifacts::import::SourceProbe,
@@ -827,6 +829,10 @@ impl App {
         if self.ui.cache.start_at_sign_in.is_none() {
             self.ui.cache.start_at_sign_in = Some(b.writable && installed::starts_at_sign_in());
         }
+        if self.ui.cache.file_manager.is_none() {
+            let asked = b.writable.then(folders::FileManager::current).flatten();
+            self.ui.cache.file_manager = Some(asked.map(|m| m.name));
+        }
         if b.writable && self.ui.tab == VOICE_PAGE && self.ui.cache.imports.is_none() {
             let store_ref = b.shelf.store.as_ref();
             let sc = artifacts::import::default_screencut_dir()
@@ -1010,6 +1016,7 @@ impl App {
             "dock_motion_defaults":Preferences::dock_motion_defaults(),
             "update":self.updates.state(),
             "start_at_sign_in":start_at_sign_in,
+            "file_manager":cache.file_manager.as_ref().and_then(Option::as_ref),
             "materials":materials,"ramp":b.prefs.accent.ramp(),
             "hardware":self.hardware_json(),
             "voice":{
@@ -1146,6 +1153,7 @@ impl App {
         let safety_changed = old.connector_write_safety != p.connector_write_safety;
         let window_changed = old.dictation_audio_keep != p.dictation_audio_keep;
         let taskbar_changed = old.hide_windows_taskbar != p.hide_windows_taskbar;
+        let handover_changed = old.replace_explorer != p.replace_explorer;
         let reference_changed = self.voice_engine.has_reference()
             && (old.voice_mode != p.voice_mode
                 || old.voice_vision_model != p.voice_vision_model
@@ -1191,6 +1199,9 @@ impl App {
         self.bar.persist();
         if taskbar_changed {
             self.sync_windows_taskbar()
+        }
+        if handover_changed {
+            self.sync_handover()
         }
         if hotkeys_changed && self.bar.writable {
             self.rebind_hotkeys();
@@ -1521,7 +1532,10 @@ impl App {
                             self.ui.cache.library = None;
                         }
                         8 => self.ui.cache.credentials = None,
-                        9 => self.ui.cache.start_at_sign_in = None,
+                        9 => {
+                            self.ui.cache.start_at_sign_in = None;
+                            self.ui.cache.file_manager = None
+                        }
                         _ => {}
                     }
                     self.request_answers();

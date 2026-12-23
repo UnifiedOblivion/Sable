@@ -12,7 +12,7 @@
   import { send, type Prefs } from '../shell'
   let { chapter, opaque }: { chapter: string; opaque: boolean } = $props()
   const s = settings()
-  const prefs = $derived(s.prefs), snapshot = $derived(s.snapshot)
+  const prefs = $derived(s.prefs), snapshot = $derived(s.snapshot), manager = $derived(snapshot.file_manager)
   // The size on the slider. The window takes it once the slider is let go, so the slider never moves
   // away from under the pointer that holds it.
   let size = $state(s.prefs.settings_text)
@@ -33,6 +33,15 @@
       <div>Start Sable when I sign in<small>Opens the Dock and Notch with Windows. This is the same entry as <b>Startup apps</b> in Windows Settings, and it follows this copy of Sable.</small></div>
       <Switch label="Start Sable when I sign in" checked={!!snapshot.start_at_sign_in} onchange={v => send('start_at_sign_in', { on: v })}/>
     </div>
+  </section>
+  <h2>Folders</h2>
+  <section>
+    <!-- The row stays readable when it cannot be turned on, because it says why. -->
+    <Row id="replace_explorer" label="Replace File Explorer" hint={manager
+      ? `Windows opens your folders with ${manager}. Turn this on to send folders that other apps open in File Explorer to ${manager} too. Hold Shift to keep one. Control Panel, the Recycle Bin, phones and zip files stay in File Explorer.`
+      : 'Windows opens your folders with File Explorer. Set another file manager to open them, and you can turn this on.'}>
+      <Switch label="Replace File Explorer" disabled={!manager} checked={!!manager && prefs.replace_explorer} onchange={v => s.change({ replace_explorer: v })}/>
+    </Row>
   </section>
 {:else if chapter === 'This window'}
   <h2>Settings window</h2>

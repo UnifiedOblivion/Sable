@@ -475,8 +475,8 @@ impl App {
             return self.copy_result(&text, false, true);
         }
         if action == Location && e.file_info.is_some() {
-            if !launch("explorer.exe", &format!(r#"/select,"{}""#, e.target)) {
-                self.bar.status = "Unable to show this file in Explorer".into();
+            if !folders::reveal(std::path::Path::new(&*e.target)) {
+                self.bar.status = "Unable to show this file in its folder".into();
                 return Ok(());
             }
             return self.close(false, false);
@@ -1955,6 +1955,7 @@ impl App {
             let (_seen, seen) = seen::Watch::new(anchor);
             self.seen = seen;
             self.sync_windows_taskbar();
+            self.sync_handover();
             let mut trouble = Trouble::default();
             loop {
                 let began = now();
@@ -2006,6 +2007,7 @@ impl App {
                             self.desk_restarted()
                         }
                         SEEN_CHANGED => self.seen_changed(msg.wParam.0),
+                        file_manager::KEPT => windows_changed = true,
                         m if m == shell && shell != 0 => {
                             let code = msg.wParam.0 as u32 & 0x7fff;
                             let window = matches!(
@@ -2016,6 +2018,9 @@ impl App {
                             );
                             if window && !self.owns(msg.lParam.0) {
                                 windows_changed = true
+                            }
+                            if code == HSHELL_WINDOWCREATED {
+                                self.handover.appeared(msg.lParam.0)
                             }
                             // A window arriving, leaving, coming forward or
                             // changing display can change what covers one.

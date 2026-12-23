@@ -76,21 +76,7 @@ impl Application {
     }
     pub fn reveal(&self) -> bool {
         let path = Path::new(&self.target);
-        if self.source == "MSIX" || !path.is_absolute() || !path.exists() {
-            return false;
-        }
-        unsafe {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                w!("explorer.exe"),
-                &HSTRING::from(format!(r#"/select,"{}""#, self.target)),
-                None,
-                SW_SHOWNORMAL,
-            )
-            .0 as isize
-                > 32
-        }
+        self.source != "MSIX" && path.is_absolute() && path.exists() && folders::reveal(path)
     }
     pub fn close_windows(&self) -> usize {
         self.windows
@@ -869,7 +855,8 @@ pub fn running(apps: &mut Vec<Application>) -> usize {
         windows: Vec<(HWND, u32, bool)>,
     }
     unsafe extern "system" fn enumerate(h: HWND, l: LPARAM) -> BOOL {
-        if !IsWindowVisible(h).as_bool() {
+        // A folder window on its way to the file manager is not to be seen.
+        if !IsWindowVisible(h).as_bool() || folders::held(h.0 as isize) {
             return BOOL(1);
         }
         let state = &mut *(l.0 as *mut EnumState);

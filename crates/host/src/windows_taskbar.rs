@@ -191,8 +191,10 @@ pub fn show_all() -> bool {
 }
 /// The same as Sable ends without closing: it failed, or Windows is signing
 /// the user out. Where Sable was what told Windows to slide its taskbar
-/// away, that is given back too.
+/// away, that is given back too. A folder window on its way to the file
+/// manager is shown again as well.
 pub fn give_back() {
+    folders::let_go_all();
     if show_all() && SLID.load(Acquire) {
         slide_away(false)
     }

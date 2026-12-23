@@ -1728,6 +1728,9 @@ pub struct Preferences {
     /// Sable told Windows to slide its taskbar away, and gives that back
     /// when the setting above is turned off.
     pub windows_taskbar_slid: bool,
+    /// Hand folders that still reach File Explorer to the program Windows
+    /// opens folders with. Off until someone asks for it.
+    pub replace_explorer: bool,
     /// The Side Notch: a slim tab at a screen edge with a light for each
     /// agent and timer at work. The pointer opens it into a list of them.
     pub side_notch: bool,
@@ -2119,6 +2122,7 @@ impl Default for Preferences {
             hide_on_fullscreen: true,
             hide_windows_taskbar: true,
             windows_taskbar_slid: false,
+            replace_explorer: false,
             side_notch: true,
             side_notch_scale: NotchScale::default(),
             side_notch_edge: SideEdge::Left,
@@ -3065,6 +3069,7 @@ mod tests {
             notch_screens: Screens::All,
             search_screen: Screens::Primary,
             hide_on_fullscreen: false,
+            replace_explorer: true,
             voice_stt_model: "mistralai/voxtral-mini-transcribe-3-0".into(),
             voice_ask_model: "google/gemini-2.5-flash".into(),
             voice_web_access: WebAccess::WhenAsked,
@@ -3414,6 +3419,7 @@ mod tests {
         assert_eq!(old.animation_speed, AnimationSpeed::default());
         assert_eq!(old.launcher_density, LauncherDensity::default());
         assert!(!old.fades && old.magnification == 0.3);
+        assert!(!old.replace_explorer);
         // Amber stays amber, now as a tone inside the pad's window.
         assert!((60. ..100.).contains(&old.accent.hue), "{}", old.accent.hue);
         assert_eq!(old.accent, old.accent.normalized());
