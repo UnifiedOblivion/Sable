@@ -1881,14 +1881,39 @@ impl Launcher {
     fn has_caret(&self) -> bool {
         self.argument.is_none() && self.selection().is_none()
     }
-    /// The part of the window the caret breathes in. None while a menu may
-    /// lie over it, and where there is no caret.
-    pub fn caret_box(&self, r: &Renderer) -> Option<(f32, f32, f32, f32)> {
-        if !self.has_caret() || self.menu.is_some() || self.exiting.is_some() {
-            return None;
+    /// Seconds to the caret's next step. Its light holds at both ends of a
+    /// breath, for a quarter of it each, and owes nothing there. In between
+    /// it goes with the frames, or slower where all of Search is drawn for it.
+    pub fn caret_wait(&self, r: &Renderer) -> f64 {
+        // The share of a breath in which `caret_alpha` leaves full light.
+        const HOLD: f64 = 0.1299;
+        if !self.has_caret() {
+            return 0.5;
         }
-        let x = 60. - self.input_shift(r) + r.caret_x(&self.query, self.cursor);
-        Some((self.inset() + x - 8., 20. + 14., 20., 36.))
+        let at = f64::from(self.blink) - 0.5;
+        let half = at.max(0.) % 0.5;
+        if half < HOLD {
+            HOLD - at.min(half)
+        } else if half > 0.5 - HOLD {
+            0.5 + HOLD - half
+        } else if self.caret_box(r).is_some() {
+            crate::native::frame_interval(false)
+        } else {
+            1. / 24.
+        }
+    }
+    /// The part of the window the caret breathes in. None where a menu lies
+    /// over it or casts a shadow on it, and where there is no caret.
+    pub fn caret_box(&self, r: &Renderer) -> Option<(f32, f32, f32, f32)> {
+        const SHADOW: f32 = 48.;
+        let x = 52. - self.input_shift(r) + r.caret_x(&self.query, self.cursor);
+        let (y, w, h) = (14., 20., 36.);
+        let menus = [&self.menu, &self.exiting].into_iter().flatten();
+        let covered = menus.map(|m| m.outline().bounds()).any(|b| {
+            (b.0 - SHADOW..b.0 + b.2 + SHADOW + w).contains(&(x + w))
+                && (b.1 - SHADOW..b.1 + b.3 + SHADOW + h).contains(&(y + h))
+        });
+        (self.has_caret() && !covered).then(|| (self.inset() + x, 20. + y, w, h))
     }
     /// The caret alone, over all that `draw_still` drew.
     pub fn draw_breath(&self, c: &Canvas, p: Palette) {

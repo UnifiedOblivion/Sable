@@ -443,15 +443,19 @@ fn the_caret_breathes_over_a_still_search() {
         let p = styled(&mut b, look);
         b.preview = n % 2 == 1;
         let long = "a line that is longer than the field has room for, so that it is shifted";
-        for (query, cursor) in [
-            ("", 0),
-            ("display", 7),
-            ("display", 2),
-            (long, 71),
-            (long, 40),
+        for (query, cursor, menu) in [
+            ("", 0, false),
+            ("display", 7, false),
+            ("display", 2, false),
+            (long, 71, false),
+            (long, 40, false),
+            ("display", 7, true),
         ] {
             b.set(query);
             b.move_cursor(cursor);
+            if menu {
+                b.show_menu(None)
+            }
             b.update(1., true);
             b.reveal = Spring::new(1.);
             let bounds = windows::Win32::Foundation::RECT {
@@ -482,15 +486,45 @@ fn the_caret_breathes_over_a_still_search() {
                 )
             }
         }
-        // No caret, and a menu that may lie over it.
+        // A menu that lies over the caret, and no caret.
+        b.show_menu(Some((80., 60.)));
+        b.update(1., true);
+        assert!(b.caret_box(&r).is_none());
         b.set("display");
         b.select_all = true;
-        assert!(b.caret_box(&r).is_none());
-        b.select_all = false;
-        b.show_menu(None);
         assert!(b.caret_box(&r).is_none())
     }
     menu::SKIN.set(skin)
+}
+/// Between two steps the caret looks the same, and while its light changes
+/// it has a step with every frame.
+#[test]
+fn the_caret_sleeps_only_while_its_light_holds() {
+    let (r, _) = headless(16, 16).unwrap();
+    let mut b = catalogue();
+    b.set("display");
+    let mut steps = 0;
+    let light = |b: &mut Launcher, at: f64| {
+        b.blink = at as f32;
+        b.caret_alpha()
+    };
+    for ms in 0..1500 {
+        let at = f64::from(ms) / 1000.;
+        let now = light(&mut b, at);
+        let wait = b.caret_wait(&r);
+        assert!(wait > 0.);
+        if wait <= crate::native::frame_interval(false) {
+            steps += 1
+        } else {
+            let mut rest = 0.;
+            while rest < wait - 1e-4 {
+                assert_eq!(light(&mut b, at + rest), now, "{at} and {rest} on");
+                rest += 1e-3
+            }
+        }
+    }
+    // It changes for half of each second, and holds for the first half.
+    assert!((470..520).contains(&steps), "{steps}")
 }
 /// Milliseconds to draw one Search frame, less an empty one.
 #[test]
