@@ -269,7 +269,7 @@
   textarea.brief{resize:none;field-sizing:content;min-height:40px;max-height:110px}
   /* The sheet is the field: it takes the ring its textarea would. */
   .composer{transition:border-color .16s,box-shadow .16s}
-  .composer:has(textarea:focus-visible){border-color:var(--live-border);box-shadow:0 0 0 3px var(--live-wash)}
+  .composer:has(textarea:focus-visible){border-color:var(--focus-ring);box-shadow:0 0 0 1px var(--focus-ring)}
   .when,.actions{display:flex;align-items:center;gap:10px;padding-top:10px;border-top:1px solid var(--border-subtle)}
   .when{flex-wrap:wrap;padding-bottom:10px}
   .when label{font-size:12.5px;color:var(--text-2)}

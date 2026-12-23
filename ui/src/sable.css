@@ -7,7 +7,7 @@
   --n-raised:color-mix(in srgb,white 13%,rgb(var(--ground))); --n-pressed:color-mix(in srgb,white 21%,rgb(var(--ground)));
   --sheet-fill:rgb(255 255 255 / .062); --pane:var(--sheet-fill);
   --bg-well:rgb(0 0 0 / .2); --bg-menu:color-mix(in srgb,white 9%,rgb(var(--ground)));
-  --text:#fff; --text-2:#d3d3dc; --text-3:#b3b3bf; --text-4:#a2a2ae; --text-rgb:255 255 255;
+  --text:#fff; --text-2:#d8d8e0; --text-3:#bdbdc8; --text-4:#a8a8b4; --text-rgb:255 255 255;
   --border-subtle:rgb(255 255 255 / .07); --border:rgb(255 255 255 / .1); --border-control:rgb(255 255 255 / .15); --border-strong:rgb(255 255 255 / .27); --border-lit:rgb(255 255 255 / .2);
   --rail-row-hover:rgb(255 255 255 / .055); --rail-row-selected:rgb(255 255 255 / .13); --rail-row-active:rgb(255 255 255 / .16);
   --track:rgb(255 255 255 / .085);
@@ -67,13 +67,13 @@
 .window.sable .brand .name {font-weight:660;font-size:15.5px}
 .window.sable .filter {border-color:transparent;background:rgb(0 0 0 / .18);box-shadow:inset 0 1px 2px rgb(0 0 0 / .22),0 .5px 0 rgb(255 255 255 / .09);border-radius:var(--c-lg)}
 .window.sable.light .filter {background:rgb(30 32 60 / .07);box-shadow:inset 0 1px 2px rgb(30 32 60 / .08),0 .5px 0 #fff}
-.window.sable .filter:focus-within {box-shadow:0 0 0 2px var(--selection)}
+.window.sable:not(.collapsed) .filter:focus-within {box-shadow:0 0 0 1px var(--focus-ring)}
 .window.sable.collapsed .filter:focus-within {background:var(--bg-menu)}
 .window.sable nav button,.window.sable nav .plate {border-radius:var(--c-lg)}
-.window.sable nav .plate {background:linear-gradient(180deg,color-mix(in oklab,white 10%,var(--action)),var(--action));box-shadow:inset 0 .5px 0 rgb(255 255 255 / .38),inset 0 0 0 .5px rgb(255 255 255 / .12),0 4px 12px -6px rgb(var(--live-deep-rgb) / .9)}
+.window.sable nav .plate {background:linear-gradient(180deg,color-mix(in oklab,white 10%,var(--action)),var(--action) 30%);box-shadow:inset 0 .5px 0 rgb(255 255 255 / .38),inset 0 0 0 .5px rgb(255 255 255 / .12),0 4px 12px -6px rgb(var(--live-deep-rgb) / .9)}
 .window.sable nav button {color:var(--text);font-weight:460}
 .window.sable nav button.current {color:var(--action-ink);font-weight:560}
-.window.sable nav h2 {font-weight:590;color:var(--text-3)}
+.window.sable nav h2 {font-weight:590;color:var(--text-2)}
 .window.sable.mono nav button.current .outline {color:var(--action-ink)}
 .window.sable .wearing {border:0;background:rgb(255 255 255 / .06);box-shadow:var(--rim)}
 .window.sable.light .wearing {background:rgb(255 255 255 / .5)}
@@ -91,8 +91,9 @@
 .window.sable .chapters .seg button.on {font-weight:590}
 /* Eight names in one capsule. */
 .window.sable .chapters .seg:has(button:nth-of-type(7)) button {padding-inline:8px;gap:5px}
+@media(max-width:760px) {.window.sable.chaptered .chapters .seg:has(button:nth-of-type(7)) button {padding-inline:5px}}
 /* The switch over the picture stays smoked glass on a pale page. */
-.window.sable .stage.gallery .tools .seg .thumb i {background:rgb(255 255 255 / .24);box-shadow:inset 0 1px 0 #ffffff70,inset 0 0 0 .5px #ffffff3d}
+.window.sable .stage.gallery .tools .seg .thumb i {background:rgb(255 255 255 / .19);box-shadow:inset 0 1px 0 #ffffff70,inset 0 0 0 .5px #ffffff3d}
 .window.sable .seg {border-radius:var(--c-lg)}
 .window.sable .seg .thumb i,.window.sable .seg button {border-radius:calc(var(--c-lg) - 2px)}
 .window.sable .chapters .seg,.window.sable .chapters .seg :is(i,button) {border-radius:var(--c-lens)}
@@ -123,8 +124,6 @@
 .window.sable .card:hover:not(:disabled) {background-color:rgb(255 255 255 / .1)}
 .window.sable.light .card:hover:not(:disabled) {background-color:rgb(255 255 255 / .8)}
 .window.sable .card[aria-pressed=true] {box-shadow:inset 0 0 0 2px var(--selection),var(--rim)}
-.window.sable .corners button {border:0;box-shadow:var(--rim)}
-.window.sable .corners button[aria-checked=true] {box-shadow:var(--rim),0 0 0 2px var(--selection)}
 .window.sable kbd {border:0;background:rgb(255 255 255 / .1);box-shadow:inset 0 .5px 0 rgb(255 255 255 / .2)}
 .window.sable.light kbd {background:#fff;box-shadow:0 0 0 .5px rgb(30 32 60 / .14),0 1px 2px rgb(30 32 60 / .12)}
 .window.sable :is(.location input,#s-phrases input) {border-color:transparent;box-shadow:inset 0 1px 2px rgb(0 0 0 / .2),0 .5px 0 rgb(255 255 255 / .09)}

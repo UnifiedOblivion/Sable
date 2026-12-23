@@ -133,6 +133,7 @@
     font: 500 12.5px / 1 var(--face-ui);
     letter-spacing: -0.005em;
     height: var(--key-height,24px);
+    min-width: 24px;
     padding: 0 10px;
     gap: 7px;
     border-radius: var(--r-sm);

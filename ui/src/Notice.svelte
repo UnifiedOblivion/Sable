@@ -6,7 +6,7 @@
   import Icon from './Icon.svelte'
   import SignalLight from './SignalLight.svelte'
   let { tone = 'good', text = '', inset = false, action }: {
-    tone?: 'good' | 'bad' | 'busy' | 'plain'; text?: string
+    tone?: 'good' | 'bad' | 'busy' | 'plain'; text?: string | null
     /** Between the rows of a section, with a line above it. */
     inset?: boolean
     action?: Snippet

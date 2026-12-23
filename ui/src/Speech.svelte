@@ -145,5 +145,5 @@
   .row>div:first-child {flex:1;min-width:145px}
   input {max-width:210px;min-width:120px;flex:1}
   select {max-width:65%}
-  .listen {color:var(--live-pale);text-decoration:underline;text-underline-offset:3px}
+  .listen {min-height:24px;min-width:32px;justify-content:flex-start;color:var(--live-2);text-decoration:underline;text-underline-offset:3px}
 </style>

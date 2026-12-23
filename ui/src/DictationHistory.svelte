@@ -4,6 +4,7 @@
    *  one is kept. The list is read from disk by the shell while this page is open. */
   import {onMount,tick} from 'svelte'
   import {send,web,everyMinute,type Incoming,type Take,type TakeCounts,type Prefs} from './shell'
+  import Empty from './Empty.svelte'
   import Icon from './Icon.svelte'
   import Switch from './Switch.svelte'
   import Segmented from './Segmented.svelte'
@@ -300,13 +301,10 @@
         {/if}
       </div>
     {:else}
-      <div class="blank">
-        <Icon name="dictation" size={38}/>
-        <h3>{!rows?'Opening history…':query||show!=='All'?'No matching dictations':prefs.keep_dictations?'Your next dictation will appear here':'History is paused'}</h3>
-        {#if notice}<p role="status">{notice}</p>
-        {:else if rows&&(query||show!=='All')}<button class="add" onclick={()=>{query='';show='All';limit=STEP;ask()}}>Clear filters</button>
-        {:else if rows}<p>{prefs.keep_dictations?'Hold '+prefs.hotkeys.dictate+' and speak. Each dictation is kept here with what was heard and what was written.':'Turn on saving to keep new dictations here.'}</p>{/if}
-      </div>
+      <Empty tall label={!rows?'Opening history…':query||show!=='All'?'No matching dictations':prefs.keep_dictations?'Your next dictation will appear here':'History is paused'}
+        hint={notice||(!rows||query||show!=='All'?'':prefs.keep_dictations?'Hold '+prefs.hotkeys.dictate+' and speak. Each dictation is kept here with what was heard and what was written.':'Turn on saving to keep new dictations here.')}>
+        {#if !notice&&rows&&(query||show!=='All')}<button class="add" onclick={()=>{query='';show='All';limit=STEP;ask()}}>Clear filters</button>{/if}
+      </Empty>
     {/if}
   </div>
 </section>
@@ -353,7 +351,7 @@
   .tools,.actions,.subject,.tools label,.facts,.chip,.why,.texts h4,.same{display:flex;align-items:center;gap:7px}
   .tools{gap:3px;padding:0 10px;color:var(--text-2);border-bottom:1px solid var(--border-subtle)}
   .tools label{padding:6px;min-width:0;flex:1;border-radius:var(--c-sm)}
-  .tools label:focus-within{box-shadow:0 0 0 2px var(--live-border)}
+  .tools label:focus-within{box-shadow:inset 0 0 0 2px var(--focus-ring)}
   .tools input{font:inherit;font-size:13px;outline:0;min-width:0;width:100%;color:var(--text);background:none;border:none;user-select:text;caret-color:var(--live)}
   .reader :global(svg){flex:none}
   .tools time,.count,.date,.none,.actions span{color:var(--text-2);font-size:12px}
@@ -423,9 +421,7 @@
   @keyframes turn{to{transform:rotate(360deg)}}
   .actions{border-top:1px solid var(--border);padding:12px 16px;justify-content:flex-end;flex-wrap:wrap;min-height:54px}
   .actions span[role=status]{flex:1;min-width:0;font-variant-numeric:tabular-nums}
-  .actions p,.blank p{width:100%;font-size:13px;color:var(--text-2);line-height:1.5;margin:0 0 6px;overflow-wrap:anywhere}
-  .blank{grid-row:1/-1;align-self:center;justify-self:center;text-align:center;padding:20px;max-width:360px;color:var(--text-2)}
-  .blank h3{margin:12px 0;font-size:18px;font-weight:620;letter-spacing:-.02em;color:var(--text);text-transform:none}
+  .actions p{width:100%;font-size:13px;color:var(--text-2);line-height:1.5;margin:0 0 6px;overflow-wrap:anywhere}
   /* The Delete sheet opens in place under its row. */
   .purge{display:grid;grid-template-rows:0fr;scroll-margin-bottom:20px;transition:grid-template-rows min(.26s,var(--tempo)) var(--ease-out)}
   .purge.open{grid-template-rows:1fr}

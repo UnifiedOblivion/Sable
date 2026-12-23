@@ -5,20 +5,28 @@
   import Orb from './Orb.svelte'
   import { settings } from './settings'
   import { sceneFor } from './themes'
-  let { label, hint = '', small = false, children }: { label: string; hint?: string; small?: boolean; children?: Snippet } = $props()
+  let { label, hint = '', tall = false, children }: {
+    label: string; hint?: string
+    /** Stands in the middle of a pane of its own, under one another and not side by side. */
+    tall?: boolean
+    children?: Snippet
+  } = $props()
   const s = settings()
   const pale = $derived(s.light)
 </script>
 
-<div class="empty" class:small>
-  {#if !small}<span class="ball" aria-hidden="true"><Orb style={s.prefs.interface_style} tone={sceneFor(s.prefs.accent, s.prefs.interface_style)} size={56} {pale} calm/></span>{/if}
-  <div class="words"><b>{label}</b>{#if hint}<small>{hint}</small>{/if}</div>
+<div class="empty" class:tall>
+  <span class="ball" aria-hidden="true"><Orb style={s.prefs.interface_style} tone={sceneFor(s.prefs.accent, s.prefs.interface_style)} size={tall ? 88 : 56} {pale} calm/></span>
+  <div class="words" role={tall ? 'status' : undefined}><b>{label}</b>{#if hint}<small>{hint}</small>{/if}</div>
   {#if children}<div class="act">{@render children()}</div>{/if}
 </div>
 
 <style>
   .empty {display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:20px var(--row-x,16px)}
-  .small {padding-block:12px}
+  .tall {grid-row:1/-1;flex-direction:column;align-self:center;justify-self:center;max-width:360px;padding:20px;text-align:center}
+  .tall .words {flex:none}
+  .tall b {font-size:18px;line-height:24px;font-weight:620;letter-spacing:-.02em}
+  .tall small {margin-top:8px;font-size:13px;line-height:20px;color:var(--text-2)}
   .ball {flex:none;border-radius:50%;opacity:.86}
   .words {flex:1 1 220px;min-width:0}
   b {display:block;font-size:14px;line-height:20px;font-weight:570}

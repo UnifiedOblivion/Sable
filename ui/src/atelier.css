@@ -110,7 +110,7 @@
 .window .rail-toggle svg {transition:transform var(--dur-panel) var(--ease-out)}
 .window .filter {position:relative;z-index:2;display:flex;align-items:center;gap:8px;height:32px;margin:0 8px 8px;padding:0 4px 0 8px;color:var(--text-2);
   background:var(--track);border:1px solid var(--border);border-radius:var(--c-md);transition:border-color var(--dur-std),box-shadow var(--dur-std),background-color var(--dur-std)}
-.window .filter:focus-within {box-shadow:0 0 0 3px var(--live-wash);border-color:var(--selection);background:var(--bg-well)}
+.window .filter:focus-within {box-shadow:0 0 0 1px var(--focus-ring);border-color:var(--focus-ring);background:var(--bg-well)}
 .window .filter>:is(svg,kbd) {flex:none;pointer-events:none}
 .window .filter input {outline:none;flex:1;min-width:0;font-size:13px;color:var(--text);caret-color:var(--live-2);user-select:text}
 .window .filter>button {width:24px;height:24px;border-radius:var(--c-xs)}
@@ -166,7 +166,7 @@
 /* The field folds to its glyph and opens over the page while it is in use. */
 .window.collapsed .filter {width:48px;padding:0;justify-content:center;cursor:text}
 .window.collapsed .filter:not(:focus-within) :is(input,kbd) {position:absolute;inset:0;width:100%;opacity:0}
-.window.collapsed .filter:focus-within {width:min(320px,calc(100cqw - 16px));padding:0 4px 0 12px;background:var(--bg-menu);box-shadow:var(--menu-light)}
+.window.collapsed .filter:focus-within {width:min(320px,calc(100cqw - 16px));padding:0 4px 0 12px;background:var(--bg-menu);box-shadow:0 0 0 1px var(--focus-ring),var(--menu-light)}
 
 /* Floating sidebar. */
 .window.inset {--rail:252px}
@@ -279,12 +279,6 @@
 .window .style-heading {margin-bottom:9px}
 .window .tray {margin-top:16px;background:var(--panel);border:1px solid var(--border);border-top-color:var(--border-lit);border-radius:var(--r-card);overflow:hidden}
 .window #focus-options {border-top:1px solid var(--border-subtle)}
-.window .patterns {display:flex;gap:9px;outline:none}
-.window .patterns button {display:grid;justify-items:center;gap:6px;width:74px;font-size:12px;color:var(--text-2);border-radius:var(--c-lg)}
-.window .patterns button:hover:not(:disabled) {background:none;color:var(--text)}
-.window .patterns i {position:relative;display:block;overflow:hidden;width:74px;height:44px;border-radius:min(var(--c-lg),12px);box-shadow:0 0 0 1px var(--border-control);background:#050506;transition:box-shadow var(--dur-std)}
-.window .patterns [aria-checked=true] {color:var(--text)}
-.window .patterns [aria-checked=true] i {box-shadow:0 0 0 1.5px var(--bg-canvas),0 0 0 3px var(--selection)}
 .window #s-focus_tone button {display:flex;align-items:center;gap:7px}
 #s-focus_tone button::before {content:"";width:11px;height:11px;flex:none;border-radius:50%;background:#a3a3a3;
   box-shadow:inset 0 0 0 1px rgb(0 0 0 / .12),0 0 0 .5px var(--border-strong)}
@@ -303,13 +297,6 @@
 .window :is(.finish,.pairs)>.row>.range {display:contents}
 .window :is(.finish,.pairs)>.row output {grid-area:1/2;align-self:start;min-width:40px;line-height:20px}
 .window :is(.finish,.pairs)>.row .slider {grid-area:2/1/3/3;width:100%;max-width:none}
-.window .corners {display:flex;gap:8px}
-.window .corners button {display:grid;justify-items:center;gap:7px;padding:9px 12px 8px;min-width:92px;font-size:12px;font-weight:500;color:var(--text-2);
-  border:1px solid var(--border);border-radius:var(--r-card);background:var(--track)}
-.window .corners button[aria-checked=true] {color:var(--text);border-color:transparent;box-shadow:0 0 0 1.5px var(--selection);background:var(--wash)}
-.window .corners i {display:flex;align-items:center;gap:5px;height:20px}
-.window .corners i::before {content:"";width:30px;height:18px;border-radius:var(--k);background:var(--selection)}
-.window .corners i::after {content:"";width:26px;height:18px;border-radius:var(--k);background:var(--bg-raised);box-shadow:inset 0 0 0 1px var(--border-control)}
 .widget-finishes {display:flex;gap:7px;margin-top:10px}
 /* The status examples share the dark face of the desktop lights. */
 .window .signals .samples {
@@ -364,7 +351,6 @@
   .window :is(.finish,.pairs)>.row:nth-child(odd)::after {display:none}
   .window :is(.finish,.pairs)>.row:nth-child(2)::before {border-top:1px solid var(--border-subtle)}
   .window .visuals {grid-template-columns:repeat(3,minmax(0,1fr))}
-  .window .patterns i,.window .patterns button {width:62px}
   .window #s-dock_widget_style {align-items:flex-start;flex-direction:column;gap:8px}
 }
 @media(max-width:1180px){

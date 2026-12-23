@@ -274,7 +274,7 @@ export const INDEX: Find[] = [
   [0, 'material', 'Material', 'pitch pure obsidian graphite liquid glass light dark surface theme'],
   [0, 'glass', 'Glass finish', 'transparency frost edge highlight intensity blur border sheen rim sliders'],
   [0, 'overrides', 'Per-surface looks', 'override dock notch search popups own material'],
-  [0, 'accent', 'Accent colour', 'hue color oklch hex tone pad green teal cyan violet ramp contrast'],
+  [0, 'accent', 'Accent color', 'hue colour oklch hex tone pad green teal cyan violet ramp contrast'],
   [0, 'fades', 'Subtle hover and fade animations', 'motion transitions'],
   [1, 'dock_shape', 'Dock shape', 'nook rectangular pill'],
   [1, 'icon_style', 'Icon style', 'native squircle glass monochrome'],

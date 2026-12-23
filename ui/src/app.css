@@ -182,4 +182,6 @@ h2>.count {margin:0 auto 0 10px;padding-left:0}
  .range .slider {max-width:32cqw}
  .cards {grid-template-columns:repeat(2,minmax(0,1fr))}
  #s-search_scope,#s-dock_shape,#s-notch_style {grid-template-columns:repeat(3,minmax(0,1fr))}
+ .own {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+@media(max-width:640px){.own {grid-template-columns:minmax(0,1fr)}}

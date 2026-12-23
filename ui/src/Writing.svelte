@@ -354,7 +354,7 @@
 
   /* The styles stay in reach while the list scrolls, so a drag always has somewhere to land. */
   .targets{position:sticky;top:46px;z-index:1;display:grid;gap:8px;padding:10px 16px;background:var(--panel);border-block:1px solid var(--border)}
-  .targets b,.shelf b{font:500 11px var(--face-mono);color:var(--text-3)}
+  .targets b,.shelf b{font:500 11px var(--face-mono);color:var(--text-2)}
   .more{margin:4px auto;padding:6px 12px;gap:6px;color:var(--live-pale);font-size:12px}
   .targets .chips{display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
   .targets .chips button{justify-content:flex-start;min-width:0}

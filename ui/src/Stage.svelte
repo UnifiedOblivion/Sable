@@ -237,10 +237,10 @@
   .stage.gallery:not(.closed) .body{padding-bottom:9px}
   .gallery:not(.closed) .tools {position:absolute;left:12px;right:12px;top:17px;padding:0;pointer-events:none}
   .gallery:not(.closed) .tools :global(.seg),.gallery:not(.closed) .tools .grounds,.gallery:not(.closed) .tools .fold {
-    pointer-events:auto;color:white;--text:white;--text-2:#eeeeff;--text-rgb:255 255 255;--segment:#ffffff30;--border-lit:#ffffff2b;background:#1414149c;
-    backdrop-filter:blur(18px) saturate(1.5);border-radius:var(--c-md,8.5px);border:1px solid #ffffff2e;box-shadow:inset 0 1px 0 #ffffff14,0 1px 5px #0002}
-  .gallery:not(.closed) .grounds {padding:4px 5px;gap:5px}
-  .gallery:not(.closed) .grounds button {width:22px;height:22px;border-radius:calc(var(--c-md,8.5px) - 3px)}
+    pointer-events:auto;color:white;--text:white;--text-2:#eeeeff;--text-rgb:255 255 255;--segment:#ffffff2b;--border-lit:#ffffff2b;background:#101014c4;
+    border-radius:var(--c-md,8.5px);border:1px solid #ffffff2e;box-shadow:inset 0 1px 0 #ffffff14,0 1px 5px #0002}
+  .gallery:not(.closed) .grounds {padding:4px;gap:4px}
+  .gallery:not(.closed) .grounds button {width:24px;height:24px;border-radius:calc(var(--c-md,8.5px) - 3px)}
   .gallery:not(.closed) .grounds button[aria-checked=true]{box-shadow:none;outline-color:white!important}
   .gallery:not(.closed) .tools .fold{width:32px;height:32px}
   .stage.compact {height:179px;background:var(--bg-canvas)}
@@ -303,15 +303,15 @@
   .tools [data-moods] :global(.seg) {display:flex}
   .tools :global(.seg) {flex-shrink:0}
   .closed .tools {padding-top:0}
-  .grounds {display:flex;flex:none;gap:5px;margin-left:auto}
-  .grounds button {position:relative;overflow:hidden;width:26px;height:23px;border-radius:var(--c-sm,6.5px);background-size:cover;background-position:center;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .2)}
+  .grounds {display:flex;flex:none;gap:6px;margin-left:auto}
+  .grounds button {position:relative;overflow:hidden;width:28px;height:24px;border-radius:var(--c-sm,6.5px);background-size:cover;background-position:center;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .2)}
   .grounds button:hover:not(:disabled) {background-color:transparent;transform:scale(1.08)}
   .grounds [aria-checked=true] {box-shadow:inset 0 0 0 1px rgb(0 0 0 / .3),0 0 0 2px var(--bg-canvas),0 0 0 3.5px var(--primary-bg)}
   .fold {width:28px;height:28px;color:var(--text-2);border:1px solid var(--border);border-radius:var(--c-md,8.5px)}
   @media(max-width:1180px){
     .tools {gap:7px;flex-wrap:wrap}
-    .tools :global(.seg button[role=radio]) {padding-inline:5px}
-    .grounds button {width:21px;height:21px}
+    .tools :global(.seg button[role=radio]) {padding-inline:6px}
+    .grounds button {width:24px}
   }
   @media(max-width:1024px){
     .stage.overview:not(.gallery,.closed) {height:319px}

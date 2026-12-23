@@ -213,7 +213,7 @@
   .dock b {flex:1;aspect-ratio:1;border-radius:calc(var(--round) * .9);box-shadow:inset 0 .5px 0 #ffffff66}
 
   h2 .count {margin:0 auto 0 0;padding-left:8px}
-  h2 .mine-tools {display:flex;gap:8px;margin-left:auto;padding:0}
+  h2 .mine-tools {display:flex;gap:8px;margin-left:auto;padding:0;color:var(--text)}
   .mine {overflow:visible}
   .line {display:flex;gap:8px;padding:12px 16px;border-bottom:1px solid var(--border-subtle)}
   .line input,.name input {flex:1;min-width:0;height:32px;padding:0 12px;color:var(--text);background:var(--bg-well);border:1px solid var(--border-control);border-radius:var(--c-md);user-select:text}

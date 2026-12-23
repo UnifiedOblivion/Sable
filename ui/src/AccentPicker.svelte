@@ -7,7 +7,7 @@
    *  starting points, a hex field, and the five tokens built from the pick with the step each
    *  surface uses as text. Every colour comes from `accent.ts`, the shell's own arithmetic, so
    *  nothing here can be picked that the shell would draw differently. */
-  import { C_CAP, L_MAX, L_MIN, SURFACES, cmax, contrast, fillTonePad, fromRgb, on, parseHex, rgb, type Accent } from './accent'
+  import { L_MAX, L_MIN, SURFACES, cmax, contrast, fillTonePad, fromRgb, on, parseHex, rgb, type Accent } from './accent'
   let { value, onchange }: { value: Accent; onchange: (a: Accent) => void } = $props()
 
   const pick = $derived(normalized(value))
@@ -60,6 +60,15 @@
     if (n !== null) set(fromRgb(n))
     typed = null
   }
+  function walk(e: KeyboardEvent) {
+    if (e.altKey || e.ctrlKey || e.metaKey) return
+    const all = Array.from((e.currentTarget as HTMLElement).querySelectorAll('button')), n = all.length, at = all.indexOf(e.target as HTMLButtonElement)
+    const to = ({ ArrowRight: (at + 1) % n, ArrowDown: (at + 1) % n, ArrowLeft: (at + n - 1) % n, ArrowUp: (at + n - 1) % n, Home: 0, End: n - 1 } as Record<string, number>)[e.key]
+    if (at < 0 || to === undefined) return
+    e.preventDefault()
+    set(READY_PRESETS[to].pick)
+    all[to].focus()
+  }
 </script>
 
 <div class="picker">
@@ -77,15 +86,16 @@
       <input type="range" min="0" max="360" step="1" value={pick.hue} aria-label="Hue" aria-valuetext="{Math.round(pick.hue)} degrees"
         style:--track={track} style:--c={hex(tokens.live)} oninput={e => set({ ...pick, hue: +e.currentTarget.value % 360 })}/>
     </label>
-    <div class="presets" role="radiogroup" aria-label="Starting colours">
-      {#each READY_PRESETS as p (p.name)}
-        <button role="radio" aria-checked={preset === p.name} aria-label={p.name} title={p.name} style:--c={p.swatch} onclick={() => set(p.pick)}></button>
+    <!-- One stop for Tab. With a color of your own on, that is the first of them. -->
+    <div class="presets" role="radiogroup" aria-label="Starting colors" tabindex="-1" onkeydown={walk}>
+      {#each READY_PRESETS as p, i (p.name)}
+        <button role="radio" aria-checked={preset === p.name} aria-label={p.name} data-tip={p.name} tabindex={(READY_PRESETS.some(x => x.name === preset) ? preset === p.name : i === 0) ? 0 : -1} style:--c={p.swatch} onclick={() => set(p.pick)}></button>
       {/each}
     </div>
     <div class="tokens">
       <label class="hex">
         <span>Hex</span>
-        <input type="text" spellcheck="false" maxlength="7" aria-label="Accent as a hex colour" aria-invalid={typed !== null && parseHex(typed) === null}
+        <input type="text" spellcheck="false" maxlength="7" aria-label="Accent as a hex color" aria-invalid={typed !== null && parseHex(typed) === null}
           value={typed ?? hex(tokens.live).toUpperCase()} oninput={e => { typed = e.currentTarget.value; const n = parseHex(typed); if (n !== null) set(fromRgb(n)) }}
           onblur={commit} onkeydown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}/>
       </label>
@@ -105,7 +115,7 @@
       </li>
     {/each}
   </ul>
-  <p>Chroma stops at {C_CAP}, and the pad covers lightness {L_MIN} to {L_MAX}. Inside that window every colour keeps 4.5:1 as text on all four materials: a dark material climbs from Live to Pale until it reads, and Light Liquid Glass takes Deep.</p>
+  <p>Every color you can pick here stays readable. A dark material uses a paler step of it for text, and Light Liquid Glass uses the deepest.</p>
 </div>
 
 <style>
@@ -118,11 +128,10 @@
   .side {display:grid;gap:14px;align-content:start;min-width:0}
   .hue span {display:flex;justify-content:space-between;font-size:12.5px;color:var(--text-2);margin-bottom:5px}
   output {font:500 12px var(--face-mono);color:var(--text);min-width:0}
-  .hue input {appearance:none;display:block;width:100%;height:18px;margin:0;background:transparent;cursor:pointer}
+  .hue input {appearance:none;display:block;width:100%;height:24px;margin:0;background:transparent;cursor:pointer;border-radius:var(--c-xs)}
   .hue input::-webkit-slider-runnable-track {height:10px;border-radius:5px;background:var(--track);box-shadow:inset 0 0 0 1px rgb(255 255 255 / .12),inset 0 1px 2px rgb(0 0 0 / .4)}
   .hue input::-webkit-slider-thumb {appearance:none;width:18px;height:18px;margin-top:-4px;border-radius:50%;background:var(--c);border:2.5px solid #fff;box-shadow:0 2px 6px rgb(0 0 0 / .6)}
-  .hue input:focus-visible {outline:none}
-  .hue input:focus-visible::-webkit-slider-thumb {box-shadow:0 2px 6px rgb(0 0 0 / .6),0 0 0 3px rgb(255 255 255 / .35)}
+  .hue input:focus-visible {outline:2px solid var(--focus-ring);outline-offset:3px}
   .presets {display:flex;flex-wrap:wrap;gap:8px}
   .presets button {width:24px;height:24px;border-radius:7px;background:var(--c);box-shadow:inset 0 1px 0 rgb(255 255 255 / .3),inset 0 0 0 1px rgb(0 0 0 / .25)}
   .presets button:hover:not(:disabled) {background:var(--c);transform:scale(1.12)}
@@ -145,4 +154,10 @@
   .checks strong {font:500 11px var(--face-mono)}
   .checks em {grid-area:1/2/3/3;font:600 10.5px var(--face-mono);font-style:normal;padding:2px 6px;border-radius:5px;border:1px solid currentColor}
   p {grid-column:1/-1;margin:0;font-size:12.5px;line-height:18px;color:var(--text-2);max-width:72ch}
+  @media(max-width:760px) {
+    .picker {grid-template-columns:minmax(0,1fr)}
+    .checks {grid-template-columns:repeat(2,minmax(0,1fr))}
+    .tokens {flex-wrap:wrap}
+    .ramp {flex:1 1 280px}
+  }
 </style>
