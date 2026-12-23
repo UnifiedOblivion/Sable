@@ -7,7 +7,7 @@ use render::Path::{self, Curve, Line};
 type Point = (f32, f32);
 
 /// How far the shoulders run along the edge, closed and open.
-fn shoulders(curve: NotchShoulder) -> (f32, f32) {
+pub(super) fn shoulders(curve: NotchShoulder) -> (f32, f32) {
     match curve {
         NotchShoulder::Tight => (4., 7.),
         NotchShoulder::Natural => (9., 14.),

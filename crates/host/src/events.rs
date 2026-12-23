@@ -28,6 +28,44 @@ impl Trouble {
         (self.0 <= 30).then(|| (self.0 as f64 * 0.1).min(1.))
     }
 }
+/// One of the Hub's favourites as a Notch draws it. `state` says how a
+/// control stands, and `pin` gives the name and the icon of a Dock item.
+pub fn hub_tile(
+    item: &HubItem,
+    state: impl Fn(ControlId) -> Option<String>,
+    pin: impl Fn(&str) -> (Option<String>, island::HubIcon),
+) -> island::HubTile {
+    use island::{HubIcon, HubTile};
+    match item {
+        HubItem::Action(action) => HubTile::tool(*action),
+        HubItem::Pin(id) => {
+            let (name, icon) = pin(id);
+            HubTile {
+                label: name.unwrap_or_else(|| "Unavailable".into()),
+                icon,
+                on: None,
+            }
+        }
+        HubItem::Control(id) => HubTile {
+            label: id.label().into(),
+            icon: HubIcon::Glyph(menu::control_glyph(*id)),
+            on: match state(*id).as_deref() {
+                Some("On") => Some(true),
+                Some("Off") => Some(false),
+                _ => None,
+            },
+        },
+        HubItem::Timer(minutes) => HubTile {
+            label: if minutes % 60 == 0 {
+                format!("{} h timer", minutes / 60)
+            } else {
+                format!("{minutes} min")
+            },
+            icon: HubIcon::Glyph(Glyph::Timer),
+            on: None,
+        },
+    }
+}
 impl App {
     fn hold_answer(&mut self) {
         if self.reply_until.is_some() {
@@ -277,6 +315,8 @@ impl App {
                 item.kind = ItemKind::Folder
             }
             if !self.bar.pins.insert(at, item) {
+                // It is on the Dock already, and shows where.
+                self.dock_mut().nod(&app.id);
                 continue;
             }
             if !self.bar.inventory.apps.iter().any(|a| a.id == app.id) {
@@ -537,7 +577,7 @@ impl App {
                     self.bar.remember();
                     self.close(true, false)?;
                     if seq == 0 {
-                        self.notice("Copy some text first");
+                        self.notice("Nothing copied yet. Copy some text first.");
                     } else {
                         self.toggle_voice_click(voice::pipeline::Mode::EditClipboard(seq));
                     }
@@ -664,7 +704,7 @@ impl App {
     fn preview(&mut self) -> Result<()> {
         self.bar.expand();
         self.bar.dismiss_menu();
-        self.bar.preview = !self.bar.preview;
+        self.bar.toggle_preview();
         self.place_search(self.search_home());
         self.rest(SEARCH)?;
 
@@ -743,7 +783,7 @@ impl App {
         // screen reader reads whichever it is.
         self.access.in_results = match key {
             VK_UP | VK_DOWN => true,
-            VK_LEFT | VK_RIGHT => self.bar.cards(),
+            VK_LEFT | VK_RIGHT => self.bar.sideways(),
             VK_CONTROL | VK_SHIFT | VK_MENU | VK_RETURN => self.access.in_results,
             _ => false,
         };
@@ -777,9 +817,10 @@ impl App {
                 self.bar.select_all = true;
                 self.bar.reset_blink()
             }
-            // The Shelf's cards stand side by side.
-            VK_LEFT | VK_RIGHT if self.bar.cards() && self.bar.menu.is_none() => {
-                self.bar.step(if key == VK_LEFT { -1 } else { 1 })
+            // The Shelf's cards stand side by side, and so do the tiles and
+            // controls of the empty state.
+            VK_LEFT | VK_RIGHT if self.bar.sideways() && self.bar.menu.is_none() => {
+                self.bar.go(if key == VK_LEFT { -1 } else { 1 }, 0)
             }
             VK_LEFT | VK_RIGHT | VK_HOME | VK_END if self.bar.argument.is_none() => {
                 let b = &mut self.bar;
@@ -842,15 +883,8 @@ impl App {
                 let dir = if key == VK_UP { -1 } else { 1 };
                 if let Some(m) = &mut self.bar.menu {
                     m.navigate(dir)
-                } else if self.bar.cards() {
-                    self.bar.step(dir * self.bar.columns() as isize)
-                } else if self.bar.argument.is_none()
-                    && self.bar.answer.is_none()
-                    && !self.bar.search.hits.is_empty()
-                {
-                    let i = (self.bar.search.index() as isize + dir)
-                        .rem_euclid(self.bar.search.hits.len() as isize);
-                    self.bar.select(i as usize);
+                } else if self.bar.argument.is_none() && self.bar.answer.is_none() {
+                    self.bar.go(0, dir)
                 }
             }
             VK_RETURN => {
@@ -921,7 +955,7 @@ impl App {
             }
             Hit::Button(a) => return self.invoke(a),
             Hit::Tab => return self.tab(),
-            Hit::Actions => self.bar.show_menu(None),
+            Hit::Actions => self.bar.show_actions(),
             Hit::Divider => (),
             Hit::Preview => return self.preview(),
             Hit::Enter | Hit::Answer | Hit::PreviewToggle => return self.invoke(self.bar.action()),
@@ -945,7 +979,9 @@ impl App {
                 let address = self.island().sources.get(i).map(|s| s.1.clone());
                 if let Some(url) = address.filter(|url| answers::safe_address(url)) {
                     if !launch(&url, "") {
-                        self.notice("Couldn’t open your browser")
+                        self.notice(
+                            "Couldn’t open your browser. Choose a default one in Windows Settings.",
+                        )
                     }
                 }
             }
@@ -1004,7 +1040,7 @@ impl App {
                     self.ui.dirty = true;
                     self.sync_countdown();
                 } else if self.notebook.timer().is_some_and(|n| n.id == id) {
-                    self.notice("Couldn’t stop the timer")
+                    self.notice("Couldn’t stop the timer. Try again.")
                 }
             }
             Control::Tab(i) => {
@@ -1235,63 +1271,34 @@ impl App {
     /// The Hub's favourites as each Notch draws them: a name, a picture
     /// and, for a switch, whether it is on.
     pub fn hub_tiles(&self) -> Vec<island::HubTile> {
-        use island::{HubIcon, HubTile};
+        use island::HubIcon;
         let images = self.bar.icons.as_ref().map(|c| &c.images);
-        self.bar
-            .prefs
-            .hub_items
-            .iter()
-            .map(|item| match item {
-                HubItem::Action(action) => HubTile::tool(*action),
-                HubItem::Pin(id) => {
-                    let kind = self.bar.pins.0.iter().find(|p| p.id == *id).map(|p| p.kind);
-                    let name = match kind {
-                        Some(ItemKind::App | ItemKind::Folder) => self
-                            .bar
-                            .inventory
-                            .apps
-                            .iter()
-                            .find(|a| a.id == *id)
-                            .map(|a| a.name.clone()),
-                        Some(_) => shortcuts::find(id).map(|s| s.name.to_owned()),
-                        None => None,
-                    };
-                    HubTile {
-                        label: name.unwrap_or_else(|| "Unavailable".into()),
-                        icon: images.and_then(|i| i.get(id.as_str()).cloned()).map_or(
-                            HubIcon::Glyph(if kind == Some(ItemKind::Folder) {
-                                Glyph::Folder
-                            } else {
-                                Glyph::External
-                            }),
-                            HubIcon::Image,
-                        ),
-                        on: None,
-                    }
-                }
-                HubItem::Control(id) => {
-                    let state = self.bar.network.available(&self.bar.states, *id);
-                    HubTile {
-                        label: id.label().into(),
-                        icon: HubIcon::Glyph(menu::control_glyph(*id)),
-                        on: match state.as_deref() {
-                            Some("On") => Some(true),
-                            Some("Off") => Some(false),
-                            _ => None,
-                        },
-                    }
-                }
-                HubItem::Timer(minutes) => HubTile {
-                    label: if minutes % 60 == 0 {
-                        format!("{} h timer", minutes / 60)
-                    } else {
-                        format!("{minutes} min")
-                    },
-                    icon: HubIcon::Glyph(Glyph::Timer),
-                    on: None,
-                },
-            })
-            .collect()
+        let state = |id| self.bar.network.available(&self.bar.states, id);
+        let pin = |id: &str| {
+            let kind = self.bar.pins.0.iter().find(|p| p.id == id).map(|p| p.kind);
+            let name = match kind {
+                Some(ItemKind::App | ItemKind::Folder) => self
+                    .bar
+                    .inventory
+                    .apps
+                    .iter()
+                    .find(|a| a.id == id)
+                    .map(|a| a.name.clone()),
+                Some(_) => shortcuts::find(id).map(|s| s.name.to_owned()),
+                None => None,
+            };
+            let icon = images.and_then(|i| i.get(id).cloned()).map_or(
+                HubIcon::Glyph(if kind == Some(ItemKind::Folder) {
+                    Glyph::Folder
+                } else {
+                    Glyph::External
+                }),
+                HubIcon::Image,
+            );
+            (name, icon)
+        };
+        let items = self.bar.prefs.hub_items.iter();
+        items.map(|item| hub_tile(item, state, pin)).collect()
     }
     /// Hand every Notch the favourites as they stand: after a setting, an
     /// icon, a switch or the Dock's items changed.
@@ -1542,6 +1549,7 @@ impl App {
                 let utility_click = up.then(|| dock.finish_utility(x)).flatten();
                 let over = dock.index();
                 let drag = dock.drag;
+                let held = drag.and_then(|d| Some(dock.apps.get(d.from)?.id.clone()));
                 let click = if up { dock.finish(x, y) } else { None };
                 let tile = |n: usize| {
                     dock.apps
@@ -1559,12 +1567,10 @@ impl App {
                 }
                 self.hover_item(
                     s,
-                    under.map(|t| t.0).filter(|_| !leave && !menu).or_else(|| {
-                        utility.map(|part| match part {
-                            dock::Utility::Clock => items::CLOCK.to_owned(),
-                            dock::Utility::Weather => dock::UTILITY.to_owned(),
-                        })
-                    }),
+                    under
+                        .map(|t| t.0)
+                        .filter(|_| !leave && !menu)
+                        .or_else(|| utility.map(dock::instrument_id)),
                 )?;
                 if let Some(part) = utility_click {
                     self.open_instrument(s, part)?
@@ -1578,7 +1584,14 @@ impl App {
                 }
                 if up {
                     if let Some(d) = drag {
-                        if self.bar.pins.reorder(d.from, d.to) {
+                        let id = held.unwrap_or_default();
+                        let changed = match d.act {
+                            dock::Act::Move => self.bar.pins.reorder(d.from, d.to),
+                            dock::Act::Pin => self.pin_app(&id, d.to),
+                            dock::Act::Remove => self.bar.pins.remove(&id),
+                            dock::Act::Full | dock::Act::Stay => false,
+                        };
+                        if changed {
                             self.pin_changed()
                         }
                     } else if let Some(slot) = tool {
@@ -1602,10 +1615,8 @@ impl App {
                 }
             }
             Role::Search => {
-                let t = self.bar.reveal.x;
-                let s = 0.98 + 0.02 * t;
-                let x = (x - 20. - self.bar.width() / 2. * (1. - s)) / s;
-                let y = (y - 20. + 8. * (1. - t)) / s;
+                let (x, y) = (x - self.bar.inset(), y - 20.);
+                dirty |= self.bar.point((!leave).then_some((x, y)));
                 if right {
                     self.bar.dismiss_menu()
                 }
@@ -1718,17 +1729,17 @@ impl App {
         }
         Ok(())
     }
-    /// A press on the Dock's clock or its weather: the card about it.
-    pub fn open_instrument(&mut self, s: usize, part: dock::Utility) -> Result<()> {
+    /// A press on one of the Dock's instruments: the card about it.
+    pub fn open_instrument(&mut self, s: usize, kind: WidgetKind) -> Result<()> {
         self.items.detail_at = None;
-        if part == dock::Utility::Weather {
-            self.refresh_weather(true);
-            return self.show_card(s, dock::UTILITY);
+        if kind == WidgetKind::Weather {
+            self.refresh_weather(true)
         }
-        self.show_card(s, items::CLOCK)
+        self.show_card(s, &dock::instrument_id(kind))
     }
     /// A file is being dragged over display `s`'s Dock, or has left it.
-    /// `what` is 0 for gone, 1 for a place among the pins, 2 for the bin.
+    /// `what` is 0 for gone, 1 for a place among the pins, 2 for the bin, and
+    /// one of the refusals of `drop_target` otherwise.
     fn drag_over(&mut self, s: usize, what: usize, x: isize) {
         let bin = self
             .bar
@@ -1738,8 +1749,14 @@ impl App {
         let Some((surface, dock)) = &mut self.screens[s].dock else {
             return;
         };
-        dock.drop_x = (what == 1 && dock.pinned_count() < storage::MAX_PINS)
-            .then_some((x as i32 - surface.bounds.left) as f32 / surface.scale);
+        let x = (x as i32 - surface.bounds.left) as f32 / surface.scale;
+        dock.drop_x = (what == 1).then_some(x);
+        dock.refused = match what {
+            drop_target::NOT_FILES => Some((x, dock::FILES_ONLY)),
+            drop_target::NOT_BIN => Some((x, dock::BIN_REFUSES)),
+            drop_target::NO_ROOM => Some((x, dock::FULL)),
+            _ => None,
+        };
         dock.drop_on = bin.filter(|_| what == 2);
         surface.dirty = true
     }
@@ -2003,6 +2020,15 @@ impl App {
                         Some(Role::Notch(s)) => self.notch_at = s,
                         _ => {}
                     }
+                    // A cap that names a key goes down with it.
+                    let pressed = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+                    if (pressed || matches!(msg.message, WM_KEYUP | WM_SYSKEYUP))
+                        && (self.visible || self.popup.is_some())
+                        && launcher::keys::note(msg.wParam.0 as u16, pressed)
+                    {
+                        self.search.dirty |= self.visible;
+                        self.menu.dirty |= self.popup.is_some()
+                    }
                     match msg.message {
                         native::CLOCK_CHANGED => {
                             next_clock = 0.;
@@ -2025,6 +2051,14 @@ impl App {
                             );
                             if window && !self.owns(msg.lParam.0) {
                                 windows_changed = true
+                            }
+                            // A window whose taskbar button flashes is told
+                            // of here too, and again when it stops.
+                            if code == HSHELL_REDRAW {
+                                let flash = msg.wParam.0 as u32 & HSHELL_HIGHBIT != 0;
+                                if self.items.ask(msg.lParam.0 as usize, flash) {
+                                    self.sync_icons(false)
+                                }
                             }
                             if code == HSHELL_WINDOWCREATED {
                                 self.handover.appeared(msg.lParam.0)
@@ -2324,9 +2358,12 @@ impl App {
                     let clock = native::time_formatted(self.bar.prefs.clock_format);
                     let date = native::short_date();
                     let mut dock_time_changed = clock != self.clock;
-                    self.clock = clock;
+                    let old = std::mem::replace(&mut self.clock, clock);
                     for screen in &mut self.screens {
                         if let Some((_, dock)) = &mut screen.dock {
+                            if dock_time_changed {
+                                dock.turn_from(&old)
+                            }
                             if dock.short_date != date {
                                 dock.short_date.clone_from(&date);
                                 dock_time_changed = true;
@@ -2347,6 +2384,15 @@ impl App {
                 if self.tray_dirty {
                     self.tray_dirty = false;
                     tray.set_tip(&self.hotkey);
+                }
+                if tray.shown {
+                    for (what, file) in self.lost.drain(..) {
+                        let file = file.display();
+                        tray.reminder(
+                            "Sable",
+                            &format!("{what} were damaged. The old file: {file}"),
+                        )
+                    }
                 }
                 let note_timeout = self
                     .notebook
@@ -2402,6 +2448,9 @@ impl App {
     /// time to wake at, set by an event and cleared when it runs: nothing
     /// here repeats.
     pub fn due(&mut self, t: f64) -> AnyResult<()> {
+        if self.bar.owed.take() && self.unread_at.is_none() {
+            self.check_state()
+        }
         if self.unread_at.is_some_and(|at| at <= t) {
             self.ask_again(t)?
         }
@@ -2473,6 +2522,7 @@ impl App {
         }
         self.side_tick(t);
         self.desk_tick(t)?;
+        self.read_instruments(t);
         // The Side Notch counts its own steps. When the other lights take
         // one, it takes its next with them rather than wake the loop again.
         if self.next_step(t).is_some_and(|wait| wait < 0.0001)
@@ -2600,6 +2650,7 @@ impl App {
             self.scene_at(),
             self.card_due(),
             self.desk.next(next, self.bar.prefs.light_steps()),
+            self.instruments_due(),
             self.extras.next(),
             self.bar.shelf.notice_until,
             self.side_open_at,

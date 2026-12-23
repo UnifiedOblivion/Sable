@@ -15,7 +15,6 @@ use widgets::Widget;
 /// Seconds a reported change of the bin waits for the ones that follow it.
 /// Deleting a folder is reported once for each file in it.
 const BIN_WAIT: f64 = 0.4;
-pub const CLOCK: &str = "dock:clock";
 /// The share of the range one notch of the wheel moves the volume.
 const WHEEL_STEP: f32 = 0.02;
 
@@ -48,6 +47,10 @@ pub struct Items {
     /// given, unless it turns this on to measure the listeners at rest.
     pub live: bool,
     open_order: Vec<String>,
+    /// The window in use, as the shell's hook last had it.
+    front: usize,
+    /// Windows that ask for their user and have not been gone to yet.
+    asking: Vec<usize>,
     /// What the bin held when last counted.
     pub bin: recycle::Bin,
     watch: Option<recycle::Watch>,
@@ -124,9 +127,39 @@ impl Items {
                 icon: image(id),
                 open_only: true,
                 windows: app.windows.len(),
+                front: self.in_use(app),
+                asks: self.asks(app),
                 ..Default::default()
             });
         }
+    }
+    /// Another window is in use. One that asked for its user has them now.
+    pub fn brought_forward(&mut self, window: usize) {
+        self.front = window;
+        self.asking.retain(|w| *w != window)
+    }
+    /// A window asks for its user, or has stopped. Whether that is news.
+    pub fn ask(&mut self, window: usize, asks: bool) -> bool {
+        let known = self.asking.contains(&window);
+        if known == asks || asks && window == self.front {
+            return false;
+        }
+        if asks {
+            self.asking.push(window)
+        } else {
+            self.asking.retain(|w| *w != window)
+        }
+        true
+    }
+    /// The window in use.
+    pub fn front(&self) -> usize {
+        self.front
+    }
+    fn in_use(&self, app: &discovery::Application) -> bool {
+        app.windows.iter().any(|w| w.0 == self.front)
+    }
+    fn asks(&self, app: &discovery::Application) -> bool {
+        app.windows.iter().any(|w| self.asking.contains(&w.0))
     }
     /// Whether the shell's listeners are in place, for the proofs.
     pub fn listening(&self) -> (bool, bool) {
@@ -173,6 +206,21 @@ fn open_apps_stay_ordered_and_leave_the_live_section_when_pinned() {
     assert!(menu.iter().any(|i| i.label() == "Pin to Dock"));
     assert!(menu.iter().any(|i| i.label() == "New Window"));
     assert!(menu.iter().any(|i| i.label() == "Close Window"));
+    // The window in use marks its app, and one that asks marks its own until
+    // it is gone to.
+    apps[3].windows = vec![(7, 1), (8, 1)];
+    items.brought_forward(1);
+    assert!(items.ask(8, true) && !items.ask(8, true) && !items.ask(1, true));
+    let marks = |list: &[dock::Tile]| list.iter().map(|t| (t.front, t.asks)).collect::<Vec<_>>();
+    let which = |id: &str, list: &[dock::Tile]| list.iter().position(|t| t.id == id).unwrap();
+    let asking = apps[3].id.clone();
+    let list = build(&mut items, &pins, &apps);
+    assert_eq!(marks(&list)[which(&asking, &list)], (false, true));
+    items.brought_forward(8);
+    let list = build(&mut items, &pins, &apps);
+    assert_eq!(marks(&list)[which(&asking, &list)], (true, false));
+    assert_eq!(list.iter().filter(|t| t.front || t.asks).count(), 1);
+    assert!(!items.ask(8, false));
     for app in &mut apps {
         app.windows.clear()
     }
@@ -226,6 +274,7 @@ impl App {
         } else if !volume {
             self.items.volume = None
         }
+        drop_target::set_full(self.bar.pins.0.len() >= storage::MAX_PINS)
     }
     /// The Dock's tiles, in order, from the pins and what each one shows.
     /// Every display's Dock is handed the same list.
@@ -249,7 +298,9 @@ impl App {
                         let app = self.bar.inventory.apps.iter().find(|a| a.id == pin.id);
                         tile.name = app.map_or_else(|| "Unavailable".into(), |a| a.name.clone());
                         tile.icon = image(&pin.id);
-                        tile.windows = app.map_or(0, |a| a.windows.len())
+                        tile.windows = app.map_or(0, |a| a.windows.len());
+                        tile.front = app.is_some_and(|a| self.items.in_use(a));
+                        tile.asks = app.is_some_and(|a| self.items.asks(a))
                     }
                     ItemKind::Shortcut => {
                         let full = pin.id == shortcuts::RECYCLE_BIN && self.items.bin.full();
@@ -447,9 +498,11 @@ impl App {
         if self.items.detail_at.is_some_and(|deadline| deadline <= t) {
             self.items.detail_at = None;
             if self.bar.prefs.dock_widget_hover == DockWidgetHover::Detail {
-                if let Some((s, id)) = self.items.over.clone().filter(|(s, id)| {
-                    *s < self.screens.len() && matches!(id.as_str(), CLOCK | dock::UTILITY)
-                }) {
+                if let Some((s, id)) =
+                    self.items.over.clone().filter(|(s, id)| {
+                        *s < self.screens.len() && dock::instrument_of(id).is_some()
+                    })
+                {
                     self.show_card(s, &id)?;
                 }
             }
@@ -485,8 +538,8 @@ impl App {
             return Ok(());
         };
         match id.as_str() {
-            dock::UTILITY | CLOCK
-                if self.bar.prefs.dock_widget_hover == DockWidgetHover::Detail =>
+            id if dock::instrument_of(id).is_some()
+                && self.bar.prefs.dock_widget_hover == DockWidgetHover::Detail =>
             {
                 self.items.detail_at =
                     Some(now() + self.bar.prefs.dock_widget_delay_ms as f64 / 1000.);
@@ -527,15 +580,17 @@ impl App {
     fn card(&self, s: usize, id: &str) -> Option<Card> {
         let p = &self.bar.prefs;
         let chrome = (s, menu::CHROME);
-        match id {
-            CLOCK if p.show_clock => {
-                return Some(Card::of(WidgetKind::Calendar, &self.sources(), chrome))
-            }
-            dock::UTILITY if p.show_weather => {
-                return Some(Card::of(WidgetKind::Weather, &self.sources(), chrome))
-            }
-            shortcuts::THIS_PC | dock::SYSTEM => {}
-            _ => return None,
+        if let Some(kind) = dock::instrument_of(id) {
+            let about = match kind {
+                // The clock knows the time. Its card tells the day.
+                WidgetKind::Clock => WidgetKind::Calendar,
+                kind => kind,
+            };
+            let shown = p.dock_instruments().any(|k| k == kind);
+            return shown.then(|| Card::of(about, &self.sources(), chrome));
+        }
+        if !matches!(id, shortcuts::THIS_PC | dock::SYSTEM) {
+            return None;
         }
         let system = self.items.system.as_ref()?;
         let index = self.screens[s].dock().suite_count() + self.bar.pins.position(id)?;
@@ -565,13 +620,8 @@ impl App {
         }
         card.due = now() + card.widget.due() + 0.01;
         let h = card.height();
-        if matches!(id, dock::UTILITY | CLOCK) {
-            let utility = if id == CLOCK {
-                dock::Utility::Clock
-            } else {
-                dock::Utility::Weather
-            };
-            self.place_popup_at(s, self.screens[s].dock().utility_anchor(utility), h)
+        if let Some(kind) = dock::instrument_of(id) {
+            self.place_popup_at(s, self.screens[s].dock().utility_anchor(kind), h)
         } else {
             self.place_popup(s, card.at.1, h);
         }

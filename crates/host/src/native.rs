@@ -356,7 +356,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_ERASEBKGND => return LRESULT(1),
         // Signing out ends the process with no other word. Windows keeps
         // how its taskbar stands, and would start the next session with it.
-        WM_ENDSESSION if w.0 != 0 => windows_taskbar::session_ends(),
+        WM_ENDSESSION if w.0 != 0 => {
+            windows_taskbar::session_ends();
+            // Every window hears this, so none of them waits.
+            platform_win::storage::read_again(std::time::Duration::ZERO);
+        }
         m if m == taskbar_created() && m != 0 => {
             RESTARTED.set(true);
             let _ = PostThreadMessageW(GetCurrentThreadId(), TASKBAR_CREATED, WPARAM(0), LPARAM(0));
@@ -458,7 +462,9 @@ pub fn next_minute() -> f64 {
     60. - t.wSecond as f64 - t.wMilliseconds as f64 / 1000.
 }
 pub fn short_date() -> String {
-    let t = unsafe { GetLocalTime() };
+    date_text(&unsafe { GetLocalTime() })
+}
+pub fn date_text(t: &SYSTEMTIME) -> String {
     let name = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][t.wDayOfWeek as usize];
     format!("{name} {}", t.wDay)
 }
@@ -640,7 +646,7 @@ pub struct Tray {
     data: NOTIFYICONDATAW,
     _icon: Icon,
     /// Explorer has taken it.
-    shown: bool,
+    pub shown: bool,
 }
 impl Tray {
     pub fn new(hwnd: HWND, name: &str) -> Result<Self> {

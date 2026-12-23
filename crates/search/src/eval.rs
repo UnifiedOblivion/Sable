@@ -123,29 +123,113 @@ pub fn evaluate(input: &str) -> Option<Answer> {
         let n = p.expr(0, 0)?;
         let (v, unit) = match p.0.trim() {
             "" if s.contains(['+', '-', '*', '/', '%']) => (n, ""),
-            "f to c" => ((n - 32.) / 1.8, " °C"),
-            "c to f" => (n * 1.8 + 32., " °F"),
-            "km to mi" => (n / 1.609344, " mi"),
-            "mi to km" => (n * 1.609344, " km"),
-            "kg to lb" => (n * 2.20462262, " lb"),
-            "lb to kg" => (n / 2.20462262, " kg"),
-            "cm to in" => (n / 2.54, " in"),
-            "in to cm" => (n * 2.54, " cm"),
-            _ => return None,
+            pair => {
+                let (_, to) = UNITS.iter().find(|u| u.0 == pair)?.1;
+                (convert(pair, n)?, to)
+            }
         };
         if !v.is_finite() {
             return None;
         }
-        write!(text, "{v:.6}").ok()?;
-        while text.ends_with('0') {
-            text.pop();
+        write_number(&mut text, v)?;
+        if !unit.is_empty() {
+            write!(text, " {unit}").ok()?
         }
-        if text.ends_with('.') {
-            text.pop();
-        }
-        text.try_push_str(unit).ok()?;
     }
     Some(Answer { text, rgb })
+}
+/// Up to six places, and none that say nothing.
+fn write_number(text: &mut ArrayString<128>, v: f64) -> Option<()> {
+    write!(text, "{v:.6}").ok()?;
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    Some(())
+}
+/// What is typed, and the marks of the two units.
+const UNITS: [(&str, (&str, &str)); 8] = [
+    ("f to c", ("°F", "°C")),
+    ("c to f", ("°C", "°F")),
+    ("km to mi", ("km", "mi")),
+    ("mi to km", ("mi", "km")),
+    ("kg to lb", ("kg", "lb")),
+    ("lb to kg", ("lb", "kg")),
+    ("cm to in", ("cm", "in")),
+    ("in to cm", ("in", "cm")),
+];
+fn convert(pair: &str, n: f64) -> Option<f64> {
+    Some(match pair {
+        "f to c" => (n - 32.) / 1.8,
+        "c to f" => n * 1.8 + 32.,
+        "km to mi" => n / 1.609344,
+        "mi to km" => n * 1.609344,
+        "kg to lb" => n * 2.20462262,
+        "lb to kg" => n / 2.20462262,
+        "cm to in" => n / 2.54,
+        "in to cm" => n * 2.54,
+        _ => return None,
+    })
+}
+/// A length, a weight or a temperature in two units, to be drawn on one rule
+/// with both.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Measure {
+    pub from: f64,
+    pub to: f64,
+    pub units: (&'static str, &'static str),
+    /// `to` is `from` times this, and then more by `offset`.
+    pub scale: f64,
+    pub offset: f64,
+}
+impl Measure {
+    /// What was typed, without places that say nothing.
+    pub fn given(&self) -> ArrayString<128> {
+        let mut text = ArrayString::new();
+        write_number(&mut text, self.from);
+        text
+    }
+}
+/// The two sides of a conversion that `evaluate` answers.
+pub fn measure(input: &str) -> Option<Measure> {
+    if input.len() > 128 {
+        return None;
+    }
+    let mut buf = ArrayString::<128>::from(input).ok()?;
+    buf.make_ascii_lowercase();
+    let mut p = Parser(buf.trim());
+    let from = p.expr(0, 0)?;
+    let (pair, units) = *UNITS.iter().find(|u| u.0 == p.0.trim())?;
+    let offset = convert(pair, 0.)?;
+    let (to, scale) = (convert(pair, from)?, convert(pair, 1.)? - offset);
+    (from.is_finite() && to.is_finite()).then_some(Measure {
+        from,
+        to,
+        units,
+        scale,
+        offset,
+    })
+}
+/// The share in “18% of 249”, nought to one, where it is a part of a whole.
+pub fn share(input: &str) -> Option<f32> {
+    let (part, _) = input.split_once('%')?;
+    let rest = input[part.len() + 1..].trim_start();
+    let share = part.trim().parse::<f32>().ok()? / 100.;
+    (rest.starts_with("of ") && (0.0..=1.).contains(&share)).then_some(share)
+}
+#[test]
+fn a_conversion_and_a_share_can_be_drawn() {
+    let m = measure("72 F to C").unwrap();
+    assert_eq!((m.units, m.given().as_str()), (("°F", "°C"), "72"));
+    assert!((m.from * m.scale + m.offset - m.to).abs() < 1e-9);
+    assert!((m.to - 22.2222).abs() < 0.001);
+    assert!(measure("12 km to lb").is_none() && measure("12 + 4").is_none());
+    assert_eq!(share("18% of 249"), Some(0.18));
+    for q in ["180% of 20", "18% + 2", "18%", "x% of 3"] {
+        assert_eq!(share(q), None, "{q}")
+    }
 }
 pub fn invoke_uuid() -> String {
     uuid::Uuid::new_v4().to_string()

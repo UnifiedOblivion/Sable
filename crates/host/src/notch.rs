@@ -5,6 +5,7 @@ use super::*;
 use crate::widgets::{draw_tile, Glance, Widget};
 use island::{Errand, HubWidget};
 use platform_win::vitals::{self, Power};
+pub mod sample;
 
 /// A battery at this charge or less is running out, and one that has come
 /// back over the second is not.
@@ -35,6 +36,28 @@ fn under_sign(c: &Canvas, g: &Glance, (w, h): (f32, f32), p: Palette) {
     let whole = c.measure(&g.words, 11., 1) <= wide;
     let words = if whole { &g.words } else { first };
     c.text(words, IN, h - 16., wide, 11., 1, p.secondary_ink())
+}
+
+/// A widget as the Hub is given it.
+fn hub_widget(w: &Widget) -> HubWidget {
+    let (kind, glance) = (w.kind, w.glance().clone());
+    let mut sign = glance.clone();
+    sign.figure.clear();
+    sign.words.clear();
+    HubWidget {
+        name: kind.label(),
+        words: w.say().value,
+        draw: std::sync::Arc::new(move |c: &Canvas, size, p, hue| {
+            if size.0 >= NARROW {
+                return draw_tile(c, &glance, kind, size, None, p, hue);
+            }
+            // The name and the picture, and the rest under them.
+            c.local(0., -2., 1., || {
+                draw_tile(c, &sign, kind, (size.0, SIGN), None, p, hue)
+            });
+            under_sign(c, &glance, size, p)
+        }),
+    }
 }
 
 #[derive(Default)]
@@ -94,29 +117,7 @@ impl App {
     /// Hand every Notch the widgets as they stand.
     fn show_hub_widgets(&mut self) {
         let widgets = &self.extras.widgets;
-        let shown: Vec<_> = widgets
-            .iter()
-            .map(|w| {
-                let (kind, glance) = (w.kind, w.glance().clone());
-                let mut sign = glance.clone();
-                sign.figure.clear();
-                sign.words.clear();
-                HubWidget {
-                    name: kind.label(),
-                    words: w.say().value,
-                    draw: std::sync::Arc::new(move |c: &Canvas, size, p, hue| {
-                        if size.0 >= NARROW {
-                            return draw_tile(c, &glance, kind, size, None, p, hue);
-                        }
-                        // The name and the picture, and the rest under them.
-                        c.local(0., -2., 1., || {
-                            draw_tile(c, &sign, kind, (size.0, SIGN), None, p, hue)
-                        });
-                        under_sign(c, &glance, size, p)
-                    }),
-                }
-            })
-            .collect();
+        let shown: Vec<_> = widgets.iter().map(hub_widget).collect();
         let wait = widgets
             .iter()
             .map(Widget::due)

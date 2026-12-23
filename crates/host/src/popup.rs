@@ -1,4 +1,5 @@
 use super::*;
+use launcher::keys;
 use menu::{Action, Item, Menu, Page, CHROME, PAD, WIDTH};
 /// What the open menu is for. Its rows are carried out on that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -75,20 +76,20 @@ fn dock_weather_can_be_restored_without_the_clock() -> Result<()> {
             "weather_location": "Berlin", "temperature_unit": "Celsius"
         }))?;
         app.dock_mut().update(1., true);
-        let weather = app.dock().utility_anchor(dock::Utility::Weather);
-        assert_eq!(app.dock().utility_at(weather), Some(dock::Utility::Weather));
+        let weather = app.dock().utility_anchor(WidgetKind::Weather);
+        assert_eq!(app.dock().utility_at(weather), Some(WidgetKind::Weather));
         choose(&mut app, weather, false)?;
         assert_eq!(app.dock().utility_width() > 0., clock);
         assert_eq!(app.weather.reading.is_some(), notch);
         // With no instruments left, the Dock's outer margin still answers.
         let restore = if clock {
-            app.dock().utility_anchor(dock::Utility::Clock)
+            app.dock().utility_anchor(WidgetKind::Clock)
         } else {
             app.dock().layout().left + 4.
         };
         choose(&mut app, restore, true)?;
-        let weather = app.dock().utility_anchor(dock::Utility::Weather);
-        assert_eq!(app.dock().utility_at(weather), Some(dock::Utility::Weather));
+        let weather = app.dock().utility_anchor(WidgetKind::Weather);
+        assert_eq!(app.dock().utility_at(weather), Some(WidgetKind::Weather));
         assert_eq!(app.bar.prefs.show_clock, clock);
         assert_eq!(app.bar.prefs.notch_sky, notch);
         assert_eq!(app.bar.prefs.weather_location, "Berlin");
@@ -261,6 +262,12 @@ impl App {
         m.y = PAD + m.room - m.height();
         let s = self.dock_at;
         self.place_popup_at(s, x, m.room);
+        // It grows out of the tile below it.
+        m.from = self.screens[s].dock.as_ref().map(|(dock, _)| {
+            let at = dock.bounds.left as f32 + x * dock.scale;
+            let (left, scale) = (self.menu.bounds.left as f32, self.menu.scale);
+            ((at - left) / scale, PAD + m.room)
+        });
         self.popup_on = s;
         self.exiting_popup = None;
         self.card = None;
@@ -286,10 +293,9 @@ impl App {
     /// clock, the space around its tiles.
     pub fn prepare_surface_popup(&mut self, x: f32) -> Result<()> {
         self.dismiss_popup();
-        let rows = if self.dock().utility_at(x).is_some() {
-            menu::utility_items(&self.bar.prefs)
-        } else {
-            menu::surface_items(&self.bar.prefs)
+        let rows = match self.dock().utility_at(x) {
+            Some(kind) => menu::instrument_items(&self.bar.prefs, kind),
+            None => menu::surface_items(&self.bar.prefs),
         };
         let slot = self.dock().insertion(x);
         self.open_menu(rows, CHROME, 0, x, slot);
@@ -333,6 +339,7 @@ impl App {
             right: left + w,
             bottom: top + h,
         };
+        m.from = Some(((x - left) as f32 / scale, (y - top) as f32 / scale));
         self.exiting_popup = None;
         self.card = None;
         self.exiting_card = None;
@@ -390,9 +397,9 @@ impl App {
         // A menu comes before a card, and what is arriving before what is
         // leaving. One window shows one of them.
         let moving = if let Some(m) = &mut self.popup {
-            m.update(dt, instant)
+            m.update(dt, instant) | keys::step(dt, instant)
         } else if let Some(m) = &mut self.exiting_popup {
-            let moving = m.reveal.fade(false, 0.13, 0.10, dt, instant);
+            let moving = m.leave(dt, instant) | keys::step(dt, instant);
             if !moving {
                 self.exiting_popup = None
             }
@@ -623,6 +630,11 @@ impl App {
             }
             Action::SetDockWeather(show) => {
                 self.patch_settings(serde_json::json!({"show_weather": show}))
+            }
+            Action::HideInstrument(kind) => {
+                let mut kept = self.bar.prefs.dock_widgets.clone();
+                kept.retain(|k| *k != kind);
+                self.patch_settings(serde_json::json!({"dock_widgets": kept}))
             }
             Action::ToggleClock
             | Action::ToggleTemp

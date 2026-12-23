@@ -302,7 +302,7 @@ impl App {
         proof: Option<&Path>,
     ) -> AnyResult<()> {
         let Some(png) = render::encode_png(image) else {
-            self.notice("Unable to open editor");
+            self.notice("Couldn’t open the editor. Try again.");
             return Ok(());
         };
         self.open_editor_png(&png, image.width, image.height, parent_id, title, proof)
@@ -390,7 +390,7 @@ impl App {
                     } else {
                         self.editor
                             .send(json!({ "saved": { "action": "save", "ok": false } }));
-                        self.notice("Unable to save annotation");
+                        self.notice("Couldn’t save your changes. Check your free disk space.");
                     }
                 }
                 WindowClose | WindowDrag | WindowMinimize | Rendered => {}

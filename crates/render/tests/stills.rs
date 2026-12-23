@@ -458,11 +458,7 @@ fn materials() {
 /// canvas of its own so the sheet can clear what lies under it.
 fn under_glass(c: &Canvas, (x, y, w, h): (f32, f32, f32, f32), desk: u32, p: Palette) {
     c.sheet(x, y, w, h, 16., Palette { glass: false, ..p }, 18.);
-    let seen = if p.glass {
-        accent::toned(desk, p.tone)
-    } else {
-        desk
-    };
+    let seen = p.seen(desk);
     if let Some(s) = c.round(x, y, w, h, 16.) {
         c.solid(&s, seen, 1., 0.);
         c.keyline(&s, p);

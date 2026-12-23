@@ -1,5 +1,6 @@
 use platform_win::discovery::Application;
 use render::*;
+mod look;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Primary,
@@ -31,6 +32,8 @@ pub enum Action {
     AddDivider,
     ToggleClock,
     SetDockWeather(bool),
+    /// Take an instrument off the Dock.
+    HideInstrument(WidgetKind),
     SyncTaskbar,
     ToggleTemp,
     ToggleFormat,
@@ -96,15 +99,6 @@ pub enum Page {
 use std::borrow::Cow;
 use Action::*;
 pub const WIDTH: f32 = 304.;
-/// Tint of an action that closes or quits: pale on a dark card and deep on
-/// a pale one, so its name reads on both.
-fn rose(skin: Palette) -> u32 {
-    if skin.light {
-        0x9c1730
-    } else {
-        0xf08a94
-    }
-}
 pub const PAD: f32 = 20.;
 /// The tile index a Dock menu carries when it was opened on the Dock
 /// itself and not on one of its tiles.
@@ -117,6 +111,15 @@ const ARMED: &str = "Press again to delete";
 thread_local! {
     /// What menus and cards are drawn with: the Popups surface's look.
     pub static SKIN: std::cell::Cell<Palette> = const { std::cell::Cell::new(POPUP) };
+    /// How menus move: what was asked for in Settings, in the world of the
+    /// look above.
+    pub static HOW: std::cell::Cell<Manner> = const {
+        std::cell::Cell::new(Manner {
+            world: World::Gel,
+            calm: false,
+            plays: None,
+        })
+    };
 }
 /// What a row shows at its trailing end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -125,8 +128,10 @@ enum Trail {
     None,
     /// The row opens another page.
     More,
-    /// The row names something that is on.
-    On,
+    /// The row turns something on or off, and this is how it is now.
+    Check(bool),
+    /// The row is one of a set of which one is chosen.
+    Radio(bool),
 }
 pub struct Item {
     pub action: Action,
@@ -180,9 +185,11 @@ impl Item {
         self
     }
     pub(super) fn on(mut self, on: bool) -> Self {
-        if on {
-            self.trail = Trail::On
-        }
+        self.trail = Trail::Check(on);
+        self
+    }
+    pub(super) fn one_of(mut self, chosen: bool) -> Self {
+        self.trail = Trail::Radio(chosen);
         self
     }
     pub(super) fn danger(mut self) -> Self {
@@ -196,8 +203,15 @@ impl Item {
     pub fn label(&self) -> &str {
         &self.label
     }
+    /// Whether it is on, for a row that has a mark to say so.
+    pub fn mark(&self) -> Option<bool> {
+        match self.trail {
+            Trail::Check(on) | Trail::Radio(on) => Some(on),
+            _ => None,
+        }
+    }
     pub fn checked(&self) -> bool {
-        self.trail == Trail::On
+        self.mark() == Some(true)
     }
     /// It opens another page of the menu.
     pub fn opens(&self) -> bool {
@@ -282,24 +296,45 @@ pub fn utility_items(p: &render::Preferences) -> Vec<Item> {
         "",
     ));
     if p.show_clock || p.show_weather {
-        use DockWidgetStyle::*;
-        for (layout, label, glyph) in [
-            (Integrated, "Integrated", Glyph::Hub),
-            (Separate, "Separate", Glyph::Grid),
-            (Compact, "Compact", Glyph::Spacer),
-            (Dial, "Dial", Glyph::Hub),
-        ] {
-            let row =
-                Item::new(WidgetLayout(layout), label, glyph, "").on(p.dock_widget_style == layout);
-            rows.push(if layout == Integrated {
-                row.group()
-            } else {
-                row
-            });
-        }
+        rows.extend(layouts(p))
     }
     rows.push(Item::new(DockSettings, "Dock Settings…", Glyph::Gear, "").group());
     rows
+}
+/// The ways the Dock lays out its instruments.
+fn layouts(p: &render::Preferences) -> impl Iterator<Item = Item> + '_ {
+    use DockWidgetStyle::*;
+    [
+        (Integrated, "Integrated", Glyph::Hub),
+        (Separate, "Separate", Glyph::Grid),
+        (Compact, "Compact", Glyph::Spacer),
+        (Dial, "Dial", Glyph::Hub),
+    ]
+    .into_iter()
+    .map(|(layout, label, glyph)| {
+        let row =
+            Item::new(WidgetLayout(layout), label, glyph, "").one_of(p.dock_widget_style == layout);
+        if layout == Integrated {
+            row.group()
+        } else {
+            row
+        }
+    })
+}
+/// Right-click on one of the Dock's instruments.
+pub fn instrument_items(p: &render::Preferences, kind: WidgetKind) -> Vec<Item> {
+    if matches!(kind, WidgetKind::Clock | WidgetKind::Weather) {
+        return utility_items(p);
+    }
+    let hide = Item::new(
+        HideInstrument(kind),
+        format!("Hide {}", kind.label()),
+        Glyph::Hide,
+        "",
+    );
+    let settings = Item::new(DockSettings, "Dock Settings…", Glyph::Gear, "").group();
+    let rows = [hide].into_iter().chain(layouts(p));
+    rows.chain([settings]).collect()
 }
 pub fn surface_items(p: &render::Preferences) -> Vec<Item> {
     vec![
@@ -436,7 +471,7 @@ pub fn hub_shortcut_items(slots: &[HubItem], at: usize) -> Vec<Item> {
         } else {
             action.label().into()
         };
-        rows.push(Item::new(SetShortcut(action), label, glyph, "").on(active));
+        rows.push(Item::new(SetShortcut(action), label, glyph, "").one_of(active));
     }
     // The last favourite stays: the Hub is never empty.
     if slots.len() > 1 {
@@ -769,8 +804,25 @@ pub struct Menu {
     pub hover: Option<usize>,
     pub pressed: Option<usize>,
     pub reveal: Spring,
+    /// What the card grows out of, in the window's own units: the thing that
+    /// was pressed. Without one it rises from the middle of its lower edge.
+    pub from: Option<(f32, f32)>,
+    /// It lies over words of the surface it is drawn on.
+    pub over: bool,
+    /// What the menu acts on, named above its rows where it has room for it.
+    pub title: Cow<'static, str>,
+    /// The card growing to its full size: nought as it leaves what was
+    /// pressed, and one once it stands.
+    grow: Spring,
     highlight: Spring,
-    tint: Spring,
+    press: Spring,
+    /// The row the pointer or the arrow keys are on, and for how long. Its
+    /// mark acts once as they arrive.
+    at: usize,
+    since: f32,
+    /// The row that was carried out, and its mark changing for it.
+    chosen: Option<usize>,
+    flip: Spring,
     pub dock: Option<usize>,
     pub count: usize,
     /// The pin slot a new item goes to: where the menu was opened.
@@ -783,6 +835,8 @@ pub struct Menu {
     armed: Option<usize>,
     /// When it was pressed.
     armed_at: f64,
+    /// Rose filling that row while it waits.
+    flood: Spring,
     /// Height of the tallest page. The window is made for it once, and the
     /// card of a shorter page sits on the same lower edge.
     pub room: f32,
@@ -804,8 +858,16 @@ impl Menu {
             hover: None,
             pressed: None,
             reveal: Spring::default(),
+            from: None,
+            over: false,
+            title: Cow::Borrowed("Actions"),
+            grow: Spring::default(),
             highlight: Spring::default(),
-            tint: Spring::default(),
+            press: Spring::default(),
+            at: 0,
+            since: f32::INFINITY,
+            chosen: None,
+            flip: Spring::default(),
             dock,
             count,
             slot: usize::MAX,
@@ -813,6 +875,7 @@ impl Menu {
             past: Vec::new(),
             armed: None,
             armed_at: 0.,
+            flood: Spring::default(),
             room: 0.,
             turn: Spring::new(1.),
             way: 1.,
@@ -843,15 +906,18 @@ impl Menu {
     }
     /// Press row `i` at the time `at`. True when it only asks to be pressed
     /// again: what it destroys cannot be had back, and this was the first
-    /// press, or the second half of a double click.
+    /// press, or the second half of a double click. Otherwise the row is about
+    /// to be carried out, and its mark changes for it.
     pub fn arm(&mut self, i: usize, at: f64) -> bool {
         if !self.rows.get(i).is_some_and(|r| r.twice) {
+            self.chosen = Some(i);
             return false;
         }
         if self.armed == Some(i) {
             return at - self.armed_at < ONE_PRESS;
         }
         self.selected = i;
+        self.since = 0.;
         (self.armed, self.armed_at) = (Some(i), at);
         true
     }
@@ -881,6 +947,8 @@ impl Menu {
         self.hover = None;
         self.pressed = None;
         self.armed = None;
+        self.chosen = None;
+        (self.at, self.since) = (0, f32::INFINITY);
         self.highlight = Spring::new(self.top(0));
         self.turn = Spring::default();
         self.way = way;
@@ -922,240 +990,62 @@ impl Menu {
         let armed = self.armed == Some(i);
         Some((if armed { ARMED } else { name }, keys))
     }
+    /// Open with row `i` chosen, its plate already there.
+    pub fn start(&mut self, i: usize) {
+        (self.selected, self.at) = (i, i);
+        self.highlight = Spring::new(self.top(i))
+    }
     pub fn navigate(&mut self, d: isize) {
         self.selected = (self.selected as isize + d).rem_euclid(self.rows.len() as isize) as usize;
         self.hover = None
     }
     pub fn update(&mut self, dt: f32, reduce: bool) -> bool {
+        let how = HOW.get();
         let at = self.hover.unwrap_or(self.selected);
         // Leaving a row that waits for its second press lets it go.
         if self.armed.is_some_and(|i| i != at) {
             self.armed = None
         }
+        if at != self.at {
+            (self.at, self.since) = (at, 0.)
+        }
+        // A mark that acts, and only for as long as it does.
+        let acts = how.plays == Some(IconMotion::Lively) || self.armed.is_some();
+        let mark = self.rows.get(at).and_then(|r| Moving::gesture_of(r.icon));
+        let playing =
+            mark.is_some_and(|m| self.since < m.length()) && acts && how.plays.is_some() && !reduce;
+        if playing {
+            self.since += dt
+        }
         let target = self.top(at);
-        let moving = self.reveal.fade(true, 0.13, 0.10, dt, reduce)
+        let down = |on: bool| if on { 1. } else { 0. };
+        let moving = self.reveal.fade(true, 0.09, 0.10, dt, reduce)
+            | if how.calm {
+                self.grow.step(1., 25., dt, reduce)
+            } else {
+                self.grow.sway(1., 23., 0.84, dt, reduce)
+            }
             | self.highlight.step(target, 52., dt, reduce)
             | self
-                .tint
-                .step(if self.hover.is_some() { 1. } else { 0. }, 30., dt, reduce)
+                .press
+                .step(down(self.pressed.is_some()), 60., dt, reduce)
+            | self.flood.fade(self.armed.is_some(), 0.2, 0.12, dt, reduce)
             | self.turn.fade(true, 0.21, 0.21, dt, reduce)
             | self.rise.step(0., 27., dt, reduce);
         if self.turn.x >= 1. && !self.past.is_empty() {
             self.past = Vec::new()
         }
-        moving
+        moving || playing
     }
-    /// The card's outline as drawn this frame, for the glass behind it.
-    pub fn outline(&self) -> Outline {
-        let t = self.reveal.x;
-        let s = 1. - (1. - t) * 0.035;
-        Outline::Round {
-            x: self.x + WIDTH * (1. - s) * 0.5,
-            y: self.y + 8. * (1. - t) - self.rise.x * s,
-            w: WIDTH * s,
-            h: (self.height() + self.rise.x) * s,
-            r: 18. * s,
+    /// The menu on its way out. A row with a mark shows it change first. False
+    /// once the menu has gone.
+    pub fn leave(&mut self, dt: f32, reduce: bool) -> bool {
+        let chosen = self.chosen.and_then(|i| self.rows.get(i));
+        if chosen.is_some_and(|r| r.mark().is_some()) && self.flip.x < 1. {
+            self.flip.fade(true, 0.16, 0.16, dt, reduce);
+            return true;
         }
-    }
-    pub fn draw(&self, c: &Canvas) {
-        self.draw_accent(c, VIOLET)
-    }
-    pub fn draw_accent(&self, c: &Canvas, hue: u32) {
-        let t = self.reveal.x;
-        let s = 1. - (1. - t) * 0.035;
-        let skin = SKIN.get().reading_surface();
-        // A page that has just taken the last one's place: how far its
-        // rows have come, and from which side.
-        let (turn, rise) = (self.turn.x, self.rise.x);
-        let count = self.rows.len() as f32;
-        c.local(
-            self.x + WIDTH * (1. - s) * 0.5,
-            self.y + 8. * (1. - t),
-            s,
-            || {
-                c.opacity(t);
-                let h = self.height();
-                c.panel(0., -rise, WIDTH, h + rise, 18., skin);
-                let _ink = c.pale_scope(skin.light);
-                c.radial(
-                    0.,
-                    -rise,
-                    WIDTH,
-                    h + rise,
-                    18.,
-                    (WIDTH / 2., -rise),
-                    (WIDTH * 0.7, 120.),
-                    &[(0., WHITE, 0.05), (1., WHITE, 0.)],
-                    if skin.focus { 0.25 } else { 1. },
-                );
-                if self.dock.is_none() {
-                    c.text("Actions", 19., 18., 120., 11.5, 1, skin.secondary_ink())
-                }
-                // While the card's edge is still on its way, nothing is
-                // drawn past it.
-                let _edge = c.clip_scope(0., -rise, WIDTH, h + rise);
-                // The last page leaves as the new one pushes it out. The two
-                // stand on one lower edge and never lie over each other.
-                let leaving = self.leaving();
-                if turn < 1. && !leaving.is_empty() {
-                    c.fade(1. - turn, || {
-                        c.local(
-                            -self.way * WIDTH * turn,
-                            h - self.height_of(leaving),
-                            1.,
-                            || {
-                                for (i, item) in leaving.iter().enumerate() {
-                                    let top = self.top_in(leaving, i);
-                                    self.row(
-                                        c,
-                                        item,
-                                        top,
-                                        Self::pitch(leaving),
-                                        hue,
-                                        skin,
-                                        i,
-                                        false,
-                                    )
-                                }
-                            },
-                        )
-                    })
-                }
-                c.local(self.way * WIDTH * (1. - turn), 0., 1., || {
-                    self.plate(c, hue, skin);
-                    let pitch = Self::pitch(&self.rows);
-                    for (i, item) in self.rows.iter().enumerate() {
-                        // Rows arrive one after another, each a few pixels low.
-                        let a = (t * (1. + 0.07 * count) - 0.07 * i as f32).clamp(0., 1.);
-                        c.fade(a, || {
-                            c.local(0., 5. * (1. - a), 1., || {
-                                let armed = self.armed == Some(i);
-                                self.row(c, item, self.top(i), pitch, hue, skin, i, armed)
-                            })
-                        })
-                    }
-                });
-                c.opacity(1.)
-            },
-        )
-    }
-    /// The plate under the chosen row. It leans the way it travels, so a
-    /// long move reads as one piece gliding and not as rows lighting up.
-    fn plate(&self, c: &Canvas, hue: u32, skin: Palette) {
-        let pitch = Self::pitch(&self.rows);
-        let lean = (self.highlight.v * 0.006).clamp(-7., 7.);
-        let (x, y) = (7., self.highlight.x + 1. - lean.max(0.));
-        let (w, h) = (WIDTH - 14., pitch - 2. + lean.abs());
-        let radius = c.pill(pitch - 2.);
-        // Over a row that destroys something the plate turns rose, and
-        // fills once that row waits for its second press.
-        let danger = self.rows.iter().enumerate().find_map(|(i, item)| {
-            let near = 1. - ((self.highlight.x - self.top(i)).abs() / pitch).min(1.);
-            (item.danger && near > 0.).then_some((self.armed == Some(i), near))
-        });
-        let (armed, near) = danger.unwrap_or_default();
-        c.fade(1. - near, || c.selection(x, y, w, h, radius, hue, skin));
-        c.wash(x, y, w, h, radius, self.tint.x * (1. - near));
-        if near > 0. {
-            let ink = rose(skin);
-            c.fill(
-                x,
-                y,
-                w,
-                h,
-                radius,
-                ink,
-                if armed { 0.3 } else { 0.15 } * near,
-            );
-            let edge = if armed || skin.contrast { 0.9 } else { 0.32 };
-            c.ring(x, y, w, h, radius, ink, edge * near, c.px)
-        }
-    }
-    /// One row: its mark, its name, and what stands at its end. Marks share
-    /// one column 18 wide and everything at the end shares one right edge.
-    #[allow(clippy::too_many_arguments)]
-    fn row(
-        &self,
-        c: &Canvas,
-        item: &Item,
-        top: f32,
-        pitch: f32,
-        hue: u32,
-        skin: Palette,
-        i: usize,
-        armed: bool,
-    ) {
-        if item.divider {
-            c.linear(
-                16.,
-                c.snap(top - 5.),
-                WIDTH - 32.,
-                c.px,
-                0.,
-                true,
-                &[(0., WHITE, 0.03), (0.5, WHITE, 0.17), (1., WHITE, 0.03)],
-            )
-        }
-        let mid = top + pitch / 2.;
-        let color = if item.danger && !armed {
-            rose(skin)
-        } else {
-            WHITE
-        };
-        match item.action {
-            WidgetLayout(layout) if layout != DockWidgetStyle::Dial => layout_mark(c, layout, mid),
-            WidgetLayout(_) => c.glyph(Glyph::Clock, 19., mid - 9., 18., LIGHT),
-            _ => {
-                let ink = if item.danger { color } else { LIGHT };
-                c.glyph(item.icon, 19., mid - 9., 18., ink)
-            }
-        }
-        let (name, keys) = item.split();
-        let name = if armed { ARMED } else { name };
-        let mut right = WIDTH - 17.;
-        match item.trail {
-            Trail::More => {
-                right -= 14.;
-                c.glyph(Glyph::Right, right, mid - 8., 16., skin.secondary_ink())
-            }
-            Trail::On => {
-                right -= 18.;
-                let ink = if skin.contrast { WHITE } else { hue };
-                if !skin.focus {
-                    c.fill(right, mid - 9., 18., 18., c.pill(18.), ink, 0.14)
-                }
-                c.glyph(Glyph::Check, right + 2., mid - 7., 14., ink)
-            }
-            Trail::None => {}
-        }
-        if matches!(item.action, Category(..)) {
-            // The caps keep their column whether or not a check follows.
-            right = super::launcher::keycaps(c, WIDTH - 43., mid - 10., keys)
-        } else if i == 0 && self.count > 0 {
-            right = super::launcher::keycaps(c, right, mid - 10., &self.count.to_string())
-        } else if !keys.is_empty() {
-            right = super::launcher::keycaps(c, right, mid - 10., keys)
-        }
-        c.text(name, 48., mid - 0.5, right - 56., 13., 1, color)
-    }
-}
-/// A small plan of how the clock and weather stand on the Dock.
-fn layout_mark(c: &Canvas, layout: DockWidgetStyle, mid: f32) {
-    let h = if layout == DockWidgetStyle::Compact {
-        7.
-    } else {
-        13.
-    };
-    let top = mid - h * 0.5;
-    if layout == DockWidgetStyle::Separate {
-        for x in [19., 29.] {
-            c.fill(x, top, 8., h, 2.5, LIGHT, 0.15);
-            c.ring(x, top, 8., h, 2.5, LIGHT, 1., 1.45)
-        }
-    } else {
-        c.fill(19., top, 18., h, 3., LIGHT, 0.15);
-        c.ring(19., top, 18., h, 3., LIGHT, 1., 1.45);
-        c.line(28., top + 2.5, 28., top + h - 2.5, 1.3, LIGHT, 1.)
+        self.reveal.fade(false, 0.13, 0.10, dt, reduce)
     }
 }
 // What the menu's window shows when it shows no menu.
@@ -1189,6 +1079,18 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [WidgetLayout(style)]
             );
+            let prefs = render::Preferences {
+                dock_widget_style: style,
+                ..Default::default()
+            };
+            let timer = instrument_items(&prefs, WidgetKind::Timer);
+            assert_eq!(timer[0].label, "Hide Focus timer");
+            assert_eq!(timer[0].action, HideInstrument(WidgetKind::Timer));
+            assert_eq!(timer.iter().filter(|i| i.checked()).count(), 1);
+            assert_eq!(
+                actions(instrument_items(&prefs, WidgetKind::Clock)),
+                actions(utility_items(&prefs))
+            )
         }
     }
     #[test]

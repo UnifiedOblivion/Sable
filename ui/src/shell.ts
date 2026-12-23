@@ -1,6 +1,7 @@
 /** What the shell sends the page, what the page sends back, and the look arithmetic the two
  *  share (`crates/platform-win/src/preferences.rs`). */
 import { contrast, hex, on, over, ramp, type Accent } from './accent'
+import type { Drawn } from './drawn.svelte'
 
 export type Look = {
   inherit: boolean; material: string; glass_intensity: number; border_sheen: number; frost: number
@@ -23,6 +24,10 @@ export type Screens = 'All' | 'Primary' | 'Active' | { Monitor: { key: MonitorKe
 export type Display = {
   name: string; key: MonitorKey; primary: boolean; active: boolean
   x: number; y: number; w: number; h: number; aspect: number
+  /** In the display's own units: all of it, its work area, and where that begins. */
+  size: [number, number]; room: [number, number]; at: [number, number]
+  /** Whether it carries the Dock and the Notch now. */
+  dock?: boolean; notch?: boolean
 }
 /** The connected display a saved key names, by connector, then model, then name. An empty
  *  field never matches. -1 while that display is unplugged. */
@@ -144,6 +149,8 @@ export const DOCK_WIDGETS: WidgetKind[] = ['Clock', 'Weather', 'Timer', 'Media',
 export const HUB_WIDGETS: WidgetKind[] = ['Clock', 'Weather', 'Calendar', 'Timer', 'System', 'Battery', 'Storage', 'Notes']
 export const HUB_WIDGETS_MOST = 3
 export const DESK_WIDGETS_MOST = 16
+/** How wide a card above the Dock is. */
+export const CARD_WIDTH = 304
 /** A widget on the desktop. `x` and `y` are shares of the room it can move in. A null face is the one its kind wears. */
 export type DeskWidget = { id:number; kind:WidgetKind; size:'Small'|'Medium'|'Large'; face:number|null; screen:MonitorKey; x:number; y:number }
 /** A whole look under a name: `SavedTheme` in the shell. */
@@ -403,6 +410,8 @@ export type MemoryState = {
 }
 export type Incoming = {
   signal_frames?: [string, number, string][]
+  /** A picture of a widget the page asked for, or null where it could not be drawn. */
+  widget_picture?: {key: string; url: string|null} & Omit<Drawn,'url'>
   /** From the Settings window itself: it fills the display, so its sizing edges are off. */
   window?: {maximized: boolean}
   memory?:MemoryState
@@ -453,28 +462,33 @@ export function characterOf(look: Pick<Look, 'glass_intensity' | 'frost' | 'vibr
   return 'Custom'
 }
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
-/** A colour as a glass's compositor leaves it: `accent::toned` in the shell. */
-const toned = (colour: number, [amplitude, exponent, offset]: number[]) => [16, 8, 0].reduce((out, shift) =>
-  out | Math.round(clamp(amplitude * ((colour >> shift & 255) / 255) ** exponent + offset, 0, 1) * 255) << shift, 0)
+/** What the compositor does to the desktop behind a sheet: see `dim` and `tone`. */
+export type Behind = { dim: [number, number]; tone: [number, number, number] }
+/** A colour as a glass's compositor leaves it: `Palette::seen` in the shell. */
+function behind(colour: number, { dim: [cap, fall], tone: [amplitude, exponent, offset] }: Behind) {
+  const ch = [16, 8, 0].map(shift => (colour >> shift & 255) / 255)
+  const y = ch.reduce((sum, v, i) => sum + v ** 2.2 * [.2126, .7152, .0722][i], 0)
+  const gain = y > 0 ? Math.min(1, cap * y ** -fall) : 1
+  return ch.reduce((out, v) => out << 8 | Math.round(clamp(amplitude * (v * gain) ** exponent + offset, 0, 1) * 255), 0)
+}
 /** A sheet's fill once it carries the accent, and what the compositor does to the desktop under
  *  it: `Palette::accented` and `Palette::carry` in the shell. A solid takes a little. A glass
  *  takes more, and narrows the desktop until its ink still clears 4.5:1 on any of them. */
 export function tinted(m: Material, alpha: number, tint: number, accent: Accent) {
   const amount = clamp(tint, 0, 1)
   const t = m.light ? amount : amount * amount, live = ramp(accent).live
-  const shade = tone(m, alpha)
-  if (!m.glass) return t <= 0 ? { top: m.top, bottom: m.bottom, alpha, tone: shade }
-    : { top: over(live, m.top, t * .16), bottom: over(live, m.bottom, t * .1), alpha, tone: shade }
+  const back: Behind = { dim: dim(m, alpha), tone: tone(m, alpha) }
+  if (!m.glass) return t <= 0 ? { top: m.top, bottom: m.bottom, alpha, back }
+    : { top: over(live, m.top, t * .16), bottom: over(live, m.bottom, t * .1), alpha, back }
   const colour = t <= 0 ? m.top : over(live, m.top, t * (m.light ? .2 : .34))
   const ink = m.light ? 0x0a0a0d : 0xffffff, worst = m.light ? 0 : 0xffffff
-  const reads = (c: number) => contrast(ink, over(c, toned(worst, shade), alpha)) >= 4.5
-  if (m.id === 'DarkLiquidGlass' || m.id === 'LightLiquidGlass' || reads(m.top)) while (!reads(colour)) {
-    if (m.light && shade[2] < 1) { shade[2] = Math.min(shade[2] + .01, 1); shade[0] = Math.min(shade[0], 1 - shade[2]) }
-    else if (!m.light && shade[0] > 0) shade[0] = Math.max(shade[0] - .01, 0)
+  while (contrast(ink, over(colour, behind(worst, back), alpha)) < 4.5) {
+    if (m.light && back.tone[2] < 1) { back.tone[2] = Math.min(back.tone[2] + .01, 1); back.tone[0] = Math.min(back.tone[0], 1 - back.tone[2]) }
+    else if (!m.light && back.dim[0] > 0) back.dim[0] = Math.max(back.dim[0] - .01, 0)
     else if (alpha < .94) alpha += .01
     else break
   }
-  return { top: colour, bottom: t <= 0 ? m.bottom : colour, alpha, tone: shade }
+  return { top: colour, bottom: t <= 0 ? m.bottom : colour, alpha, back }
 }
 /** Opacity of a glass tint. More intensity shows more of the desktop, more frost shows less. */
 export function tintAlpha(m: Material, intensity: number, frost: number) {
@@ -482,29 +496,27 @@ export function tintAlpha(m: Material, intensity: number, frost: number) {
   const base = m.tint[0] + (m.tint[1] - m.tint[0]) * clamp(intensity, 0, 1) ** (m.curve ?? 1)
   return clamp(base + (clamp(frost, 0, 1) - 0.3) * 0.22, m.floor, 0.92)
 }
-/** What the compositor does to the desktop behind a glass before its tint: each channel becomes
+/** How a dark glass dims the desktop behind it: a place of luminance `y` keeps `cap * y ** -fall`
+ *  of its light and never more than all of it, so only what is bright gives way. Mirrors
+ *  `Material::dim` in the shell. */
+export function dim(m: Material, alpha: number): [number, number] {
+  const [most, fall] = m.id === 'LiquidGlass' ? [.365, .38] : m.id === 'DarkLiquidGlass' ? [.28, .32] : [1, 0]
+  if (!fall) return [1, 0]
+  return [clamp((most - (m.top & 255) / 255 * alpha) / Math.max(1 - alpha, .01), .05, 1), fall]
+}
+/** How a pale glass lifts the desktop behind it: each channel becomes
  *  `amplitude * v ** exponent + offset`. Mirrors `Material::tone` in the shell. */
 export function tone(m: Material, alpha: number): [number, number, number] {
-  const open = Math.max(1 - alpha, .01), past = (from: number, to: number) => clamp((from - alpha) / (from - to), 0, 1)
-  if (m.id === 'DarkLiquidGlass') return [Math.min(.43 / open, 1), 1 - .25 * past(.57, .16), 0]
-  if (m.id === 'LightLiquidGlass') {
-    const lift = clamp((.48 - .973 * alpha) / open, 0, 1)
-    return [1 - lift, 1 - .2 * past(.49, .1), lift]
-  }
-  if (m.id === 'LiquidGlass') return [1, 1 - .2 * past(.35, .04), 0]
-  return [1, 1, 0]
+  if (m.id !== 'LightLiquidGlass') return [1, 1, 0]
+  const lift = clamp((.48 - .973 * alpha) / Math.max(1 - alpha, .01), 0, 1)
+  return [1 - lift, 1 - .2 * clamp((.49 - alpha) / .39, 0, 1), lift]
 }
 /** A look as the CSS variables a sheet is painted from. */
 export function sheet(materials: Material[], look: Look, accent: Accent, firm = false, search = false) {
   const m = materials.find((x) => x.id === look.material) ?? materials[0]
-  const thin = tintAlpha(m, look.glass_intensity, look.frost)
-  const fill = tinted(m, thin, look.accent_tint ?? 0, accent)
-  // The compositor narrows the brightness of the desktop under a thin tint. A preview has no
-  // compositor, so it thickens the tint by the same amount: a cap on the brightest is a dark
-  // layer under the tint, and a lift of the darkest is a pale one.
-  const thick = 1 - fill.tone[0] * (1 - fill.alpha)
+  const fill = tinted(m, tintAlpha(m, look.glass_intensity, look.frost), look.accent_tint ?? 0, accent)
   // Match Palette::reading_surface and secondary_ink in the native renderer.
-  const base = firm && m.glass ? Math.max(thick, .84) : thick
+  const base = firm && m.glass ? Math.max(fill.alpha, .84) : fill.alpha
   const alpha = search && m.glass && !m.light ? base + (1 - base) * .54 : base
   const secondary = (search && m.glass) || firm ? (m.light ? '#1b1b23' : '#dcdce4') : (m.light ? '#3a3a44' : '#a6a6ae')
   const sheen = 0.35 + look.border_sheen * 1.4444
@@ -515,10 +527,12 @@ export function sheet(materials: Material[], look: Look, accent: Accent, firm = 
   // The compositor's own blur, then what frost past the default adds to it.
   const blur = 13 + Math.max(0, (clamp(look.frost, 0, 1) - .3) / .7) * 21
   return {
-    material: m, alpha, light: m.light, glass: m.glass, contrast: firm,
+    material: m, alpha, light: m.light, glass: m.glass, contrast: firm, back: fill.back,
     style: [
       `--top:${hex(fill.top)}`, `--bottom:${hex(fill.bottom)}`, `--alpha:${alpha.toFixed(3)}`,
       `--blur:${m.glass ? blur.toFixed(1) : 0}px`,
+      // Clear glass has a little body of its own, or it is a hole over a black desktop.
+      `--body:${m.id === 'LiquidGlass' ? .03 : 0}`,
       `--sat:${saturation.toFixed(3)}`,
       `--cast:${(clamp(look.shadow_depth ?? .5, 0, 1) * 2).toFixed(3)}`,
       `--rim-top:${Math.min(1, m.rim[0] * sheen).toFixed(3)}`, `--rim-foot:${Math.min(1, m.rim[1] * sheen).toFixed(3)}`,
@@ -532,7 +546,7 @@ export function sheet(materials: Material[], look: Look, accent: Accent, firm = 
 /** The colour the eye sees where a look covers `backdrop`. */
 export const seen = (m: Material, look: Look, backdrop: number) => {
   const alpha = tintAlpha(m, look.glass_intensity, look.frost)
-  return over(m.top, toned(backdrop, tone(m, alpha)), alpha)
+  return over(m.top, behind(backdrop, { dim: dim(m, alpha), tone: tone(m, alpha) }), alpha)
 }
 
 /** Put text on the clipboard. The page has no web address, so the browser's clipboard interface
@@ -570,10 +584,6 @@ export function temperature(c: number, unit: Prefs['temperature_unit']) {
   const value = us ? c * 1.8 + 32 : c
   return Math.sign(value) * Math.round(Math.abs(value)) + (us ? '°F' : '°C')
 }
-/** Whether clocks and temperatures are set in lit points: `Preferences::matrix_numerals`. */
-export const matrixNumerals = (p: Prefs) => p.numerals === 'Matrix' || (p.numerals === 'Theme' && p.interface_style === 'Dither' && !p.increase_contrast && p.dither_strength > 0)
-/** Whether the weather card carries the printed sky: `Preferences::halftone_weather`. */
-export const halftoneWeather = (p: Prefs) => p.weather_art === 'Halftone' || (p.weather_art === 'Theme' && p.interface_style === 'Dither')
 /** Call `tick` now and again at the top of every minute. Returns the stop function. */
 export function everyMinute(tick: () => void) {
   let id = 0

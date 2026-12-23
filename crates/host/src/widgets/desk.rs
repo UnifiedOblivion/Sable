@@ -458,8 +458,14 @@ pub struct Desk {
     focus_due: Option<f64>,
     /// When and on which widget the last click was.
     click: Option<(u32, f64)>,
+    /// The kinds with news since the Dock's instruments last asked.
+    told: Vec<WidgetKind>,
 }
 impl Desk {
+    /// The kinds with news since this was last asked, for the Dock.
+    pub fn told(&mut self) -> Vec<WidgetKind> {
+        std::mem::take(&mut self.told)
+    }
     pub fn owns(&self, hwnd: HWND) -> bool {
         self.index(hwnd).is_some()
     }
@@ -468,14 +474,17 @@ impl Desk {
     }
     /// What this kind of widget shows has changed.
     pub fn stale(&mut self, kind: WidgetKind) {
+        if !self.told.contains(&kind) {
+            self.told.push(kind)
+        }
         for s in self.stands.iter_mut().filter(|s| s.widget.kind == kind) {
             s.stale = true
         }
     }
     /// The clock was set, or the PC woke.
     pub fn clock_changed(&mut self) {
-        for s in &mut self.stands {
-            s.stale = true
+        for kind in WidgetKind::ALL {
+            self.stale(*kind)
         }
         self.focus_due = Some(0.)
     }
@@ -533,7 +542,8 @@ fn physical(at: Box4, work: RECT, scale: f32) -> RECT {
         bottom: top + place(at.3 + 2. * PAD),
     }
 }
-fn room(work: RECT, scale: f32) -> (f32, f32) {
+/// The room on a display, in its own units.
+pub fn room(work: RECT, scale: f32) -> (f32, f32) {
     (
         (work.right - work.left) as f32 / scale,
         (work.bottom - work.top) as f32 / scale,
@@ -1376,14 +1386,17 @@ impl App {
         }
         let at = self.desk.stands.iter().find(|s| s.id == id);
         let screen = at.and_then(|s| s.screen);
-        let kind = at.map(|s| s.widget.kind);
         let prefs = &mut self.bar.prefs;
         let own = prefs.desk_widgets.iter_mut().find(|w| w.id == id);
         match (ask, own) {
             (Do::Face(face), Some(w)) => w.face = Some(face),
             (Do::Size(size), Some(w)) => w.size = size,
             (Do::Add(kind), _) => return self.add_widget(kind, screen),
-            (Do::Settings, _) => return self.show_settings_tab(settings_page(kind)),
+            (Do::Settings, _) => {
+                // The page opens with this one chosen on its map.
+                let page = webview_settings::WIDGETS_PAGE;
+                return self.show_settings_item(Some(page), Some(id.into()));
+            }
             (Do::Lock, _) => prefs.desk_widgets_locked = !prefs.desk_widgets_locked,
             (Do::Hide, _) => prefs.desk_widgets_hidden = !prefs.desk_widgets_hidden,
             (Do::Remove, Some(_)) => prefs.desk_widgets.retain(|w| w.id != id),
@@ -1395,17 +1408,6 @@ impl App {
 /// The pages of Settings the widgets open.
 const AGENTS_PAGE: usize = 7;
 const NOTES_PAGE: usize = 10;
-/// Where a kind of widget has its settings. The Settings page for widgets
-/// takes the place of these when it is in the tree: this is the only thing
-/// that has to change.
-fn settings_page(kind: Option<WidgetKind>) -> Option<usize> {
-    Some(match kind {
-        Some(WidgetKind::Agents) => AGENTS_PAGE,
-        Some(WidgetKind::Notes | WidgetKind::Calendar | WidgetKind::Timer) => NOTES_PAGE,
-        Some(WidgetKind::Clock | WidgetKind::Weather) => webview_settings::DOCK_PAGE,
-        _ => 0,
-    })
-}
 /// `going` is whether a focus session is under way.
 fn rows(w: &DeskWidget, locked: bool, going: bool) -> Vec<Item> {
     use menu::Action::{Sub, Widget};
@@ -1512,7 +1514,7 @@ fn add_rows(all: Option<(bool, bool)>) -> Vec<Item> {
 }
 
 /// The sheet of a widget, from its left upper corner.
-fn draw_sheet(c: &Canvas, widget: &Widget, skin: Palette) {
+pub(super) fn draw_sheet(c: &Canvas, widget: &Widget, skin: Palette) {
     let at = widget.at;
     crate::cards::sheet(c, at.w, at.h, at.r, skin, SHADOW)
 }

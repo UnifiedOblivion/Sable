@@ -236,6 +236,8 @@ pub struct Around {
     /// The time and the date in words.
     pub clock: String,
     pub weather: String,
+    /// What the other instruments on the Dock say.
+    pub said: Vec<(WidgetKind, String)>,
     /// The app in front, by its id.
     pub front: Option<String>,
     /// The shortcuts of the Dock's tools, by their place in `dock::NAMES`.
@@ -315,12 +317,18 @@ fn tile_name(d: &Dock, tile: &dock::Tile, front: bool) -> String {
         Some(Status::Error) => "agent failed",
         None => "",
     };
-    let front = if front { "in front" } else { "" };
+    let front = if front {
+        "in front"
+    } else if tile.asks {
+        "needs you"
+    } else {
+        ""
+    };
     joined([tile.name.as_str(), windows.as_str(), front, badge])
 }
-/// The clock and the weather. The Dock's hit test finds them by the distance
-/// along it alone.
-fn instruments(d: &Dock) -> Vec<Spot<dock::Utility>> {
+/// The clock, the weather and the others beside them. The Dock's hit test
+/// finds them by the distance along it alone.
+fn instruments(d: &Dock) -> Vec<Spot<WidgetKind>> {
     let top = d.layout().top;
     let mut found = spots((dock::WIDTH, 1.), (4., 2.), |x, _| d.utility_at(x));
     for s in &mut found {
@@ -329,11 +337,15 @@ fn instruments(d: &Dock) -> Vec<Spot<dock::Utility>> {
     }
     found
 }
-fn add_instruments(list: &mut List, found: &[Spot<dock::Utility>], around: &Around) {
+fn add_instruments(list: &mut List, found: &[Spot<WidgetKind>], around: &Around) {
     for s in found {
         let name = match s.what {
-            dock::Utility::Clock => around.clock.clone(),
-            dock::Utility::Weather => joined(["Weather", around.weather.as_str()]),
+            WidgetKind::Clock => around.clock.clone(),
+            WidgetKind::Weather => joined(["Weather", around.weather.as_str()]),
+            kind => {
+                let said = around.said.iter().find(|(k, _)| *k == kind);
+                joined([kind.label(), said.map_or("", |(_, words)| words)])
+            }
         };
         let group = list.group(Part::Group, "Instruments");
         list.spot(group, Part::Button, What::Instrument(s.what), name, s);
@@ -470,7 +482,7 @@ fn add_rows(
         let row = &m.rows[s.what];
         let e = list.spot(0, Part::MenuItem, what(s.what), name, &s);
         e.keys = keys;
-        e.on = row.checked().then_some(true);
+        e.on = row.mark();
         e.open = row.opens().then_some(false);
         e.place = Some((s.what as i32 + 1, m.rows.len() as i32));
     }
@@ -515,6 +527,8 @@ pub fn preview_list(card: &window_preview::Card, frame: Frame) -> Tree {
         let e = list.spot(0, Part::ListItem, what, title.clone(), &s);
         if facts.minimized {
             e.help = "Minimized".into()
+        } else if card.tiles[i].front {
+            e.help = "In front".into()
         }
         e.chosen = Some(card.hover == Some(s.what));
         e.place = Some((i as i32 + 1, card.tiles.len() as i32));
@@ -547,6 +561,11 @@ pub fn capture_list(
         list.text(0, "help", help, at);
         return list.finish();
     };
+    let r = &bar.region;
+    let at = (r.l as f32, r.t as f32, r.w() as f32, r.h() as f32);
+    let size = format!("Region, {} by {}", r.w(), r.h());
+    let e = list.add(0, Part::Text, "region", size, at);
+    e.help = "Shift and the arrows size it. Alt and the arrows move it.".into();
     let tools = list.group(Part::Toolbar, "Capture tools");
     for (act, r) in bar.buttons.iter().filter(|b| b.1.w() > 0) {
         let at = (r.l as f32, r.t as f32, r.w() as f32, r.h() as f32);
@@ -645,6 +664,11 @@ impl App {
                 native::date(p.measurement_system).as_str(),
             ]),
             weather: weather.unwrap_or_default(),
+            said: p
+                .dock_instruments()
+                .filter(|k| !matches!(k, WidgetKind::Clock | WidgetKind::Weather))
+                .map(|k| (k, self.instrument_words(k)))
+                .collect(),
             front: app.map(|a| a.id.clone()),
             keys: [
                 self.voice_keys[0].clone(),

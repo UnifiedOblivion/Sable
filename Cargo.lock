@@ -49,6 +49,7 @@ name = "capture"
 version = "0.7.0"
 dependencies = [
  "platform-win",
+ "render",
  "serde",
  "serde_json",
  "windows",

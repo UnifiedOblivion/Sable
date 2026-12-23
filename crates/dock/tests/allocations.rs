@@ -99,7 +99,7 @@ fn warmed_badges_allocate_nothing() {
 
         // Ambient dirty-rect badge overlay patching must also allocate nothing.
         assert!(d.ambient_badge_only);
-        let patch = d.badge_patch().unwrap();
+        let patch = d.badge_patch(2.).unwrap();
         let mut overlay_cache = None;
         renderer
             .frame_with_overlay(
@@ -166,8 +166,8 @@ fn warmed_dock_and_weather_allocate_nothing() {
                 // weather's moving sky, and the Dial's arc round its face.
                 for x in [
                     d.center(d.suite_count()),
-                    d.utility_anchor(dock::Utility::Weather),
-                    d.utility_anchor(dock::Utility::Clock),
+                    d.utility_anchor(WidgetKind::Weather),
+                    d.utility_anchor(WidgetKind::Clock),
                 ] {
                     d.hover = Some(x);
                     d.update(1., true);

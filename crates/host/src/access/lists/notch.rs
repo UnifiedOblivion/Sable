@@ -314,7 +314,7 @@ fn add(list: &mut List, n: &Island, s: &Spot<Control>) {
         }
         HubShortcut(i) => {
             let Some(tile) = n.hub.get(i) else { return };
-            let at = button(Some("Favourites"), &tile.label);
+            let at = button(Some("Favorites"), &tile.label);
             list.items[at].on = tile.on
         }
         SwitchHub => {

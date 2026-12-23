@@ -411,6 +411,26 @@ impl Weather {
         }
     }
 }
+/// What the resting Notch says of the day, as Settings has it.
+pub fn readout(
+    p: &Preferences,
+    reading: Option<&WeatherReading>,
+    time: String,
+    date: String,
+) -> island::Readout {
+    island::Readout {
+        time: if p.notch_clock { time } else { String::new() },
+        date: if p.notch_date { date } else { String::new() },
+        sky: reading.filter(|_| p.notch_sky).map(|r| r.sky),
+        temp: reading
+            .filter(|_| p.notch_temp)
+            .map(|r| format_temp(r.c, p.temperature_unit))
+            .unwrap_or_default(),
+        order: NotchPart::order(&p.notch_order),
+        countdown: None,
+        matrix: p.matrix_numerals(),
+    }
+}
 impl App {
     // Changing units only reformats the cached reading, even between the
     // cache expiring and the next minute tick.
@@ -433,30 +453,13 @@ impl App {
         self.update_weather();
     }
     pub fn rest_readout(&self) -> island::Readout {
-        let p = &self.bar.prefs;
+        let date = if self.bar.writable {
+            native::short_date()
+        } else {
+            "Mon 14".into()
+        };
         let reading = self.weather.reading.as_ref();
-        island::Readout {
-            time: if p.notch_clock {
-                self.clock.clone()
-            } else {
-                String::new()
-            },
-            date: if !p.notch_date {
-                String::new()
-            } else if self.bar.writable {
-                native::short_date()
-            } else {
-                "Mon 14".into()
-            },
-            sky: reading.filter(|_| p.notch_sky).map(|r| r.sky),
-            temp: reading
-                .filter(|_| p.notch_temp)
-                .map(|r| format_temp(r.c, p.temperature_unit))
-                .unwrap_or_default(),
-            order: NotchPart::order(&p.notch_order),
-            countdown: None,
-            matrix: p.matrix_numerals(),
-        }
+        readout(&self.bar.prefs, reading, self.clock.clone(), date)
     }
     fn update_weather(&mut self) {
         let pill = self
@@ -485,7 +488,10 @@ impl App {
         // the card itself.
         if let Some((s, id)) = self.items.shown.clone() {
             if self.card.is_some()
-                && matches!(id.as_str(), dock::UTILITY | items::CLOCK)
+                && matches!(
+                    dock::instrument_of(&id),
+                    Some(WidgetKind::Weather | WidgetKind::Clock)
+                )
                 && s < self.screens.len()
             {
                 let _ = self.show_card(s, &id);

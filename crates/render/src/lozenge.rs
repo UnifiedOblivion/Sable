@@ -45,6 +45,18 @@ impl Lozenge {
         )
     }
 }
+/// How many rows of marks fit under the words in a lit cell `h` tall. The
+/// words stand in the middle, and the tail of a letter reaches this far
+/// below it.
+fn lit_rows(h: f32, cell: f32, px: f32) -> usize {
+    const TAIL: f32 = 8.;
+    let room = h / 2. - TAIL - 2. * px;
+    if room >= 2. * cell {
+        2
+    } else {
+        1
+    }
+}
 impl Canvas<'_> {
     /// Draw the lozenge, then the control's icon or words over it. It is for
     /// the one selected control of a group. A chosen row of a list is
@@ -139,7 +151,8 @@ impl Canvas<'_> {
         }
     }
     /// A lit cell of the page. It does not stretch, for the page does not
-    /// move: it is lit along its foot instead, a row higher while it is held.
+    /// move: it is lit along its foot instead, further out and brighter while
+    /// it is held, and a row higher where that is clear of the words.
     fn lit_cell(&self, l: Lozenge, press: f32, hue: u32, p: Palette) {
         let _own = self.pale_scope(p.light);
         let (x, y) = (self.snap(l.x), self.snap(l.y));
@@ -151,14 +164,16 @@ impl Canvas<'_> {
         let cell = self.grid(PITCH);
         let inset = self.snap((l.r * 0.6).max(3.));
         let cols = ((w - 2. * inset) / cell).floor().max(0.) as usize;
-        // Two rows, which leave the words above them alone.
         let left = self.snap(x + (w - cols as f32 * cell) / 2.);
-        let top = self.snap(y + h - 2. * self.px) - 2. * cell;
+        let foot = self.snap(y + h - 2. * self.px);
+        let rows = lit_rows(h, cell, self.px);
+        let top = foot - rows as f32 * cell;
         let strong = p.dither.clamp(0.5, 1.);
-        self.print(left, top, (cols, 2), PITCH, strong, |i, j| {
+        self.print(left, top, (cols, rows), PITCH, strong, |i, j| {
             let across = (i as f32 + 0.5) / cols.max(1) as f32 * 2. - 1.;
-            let light = 1. - across * across;
-            let row = if j == 1 {
+            // Held, the light spreads out to the corners.
+            let light = 1. - across * across * (1. - 0.45 * press);
+            let row = if j + 1 == rows {
                 0.8 + 0.2 * press
             } else {
                 0.7 * press
@@ -173,6 +188,26 @@ impl Canvas<'_> {
         let fill = if p.light { 0.075 } else { 0.105 };
         self.fill(l.x, l.y, l.w, l.h, l.r, WHITE, fill + 0.05 * press);
         self.edge_line(l, 0.15)
+    }
+    /// The face of one key's cap, `down` from nought at rest to one when
+    /// pressed. Its name is the caller's to write.
+    pub fn keycap(&self, x: f32, y: f32, w: f32, h: f32, down: f32) {
+        let r = 5.5_f32.min(h * 0.3);
+        let face = [(0., WHITE, 0.11), (1., WHITE, 0.05)];
+        self.linear(x, y, w, h, r, false, &face);
+        // It is lit while it is held.
+        if down > 0. {
+            self.fill(x, y, w, h, r, WHITE, 0.14 * down)
+        }
+        let edge = [(0., WHITE, 0.2), (1., WHITE, 0.08)];
+        self.ring_linear(x, y, w, h, r, &edge, 1. + 0.9 * down, self.px);
+        // The lower lip. Black keeps its colour on a pale sheet, where half
+        // strength would underline the key instead of seating it. A key that
+        // is down has none: it stands level with the sheet.
+        let lip = if self.is_pale() { 0.16 } else { 0.5 };
+        if down < 1. {
+            self.fill(x + r, y + h, w - 2. * r, self.px, 0., 0, lip * (1. - down))
+        }
     }
 }
 
@@ -208,6 +243,21 @@ mod tests {
             }
             .seat();
             assert!(w < 102. && h < 38. && r.is_finite(), "{v}")
+        }
+    }
+    /// The marks of a lit cell stay under the tails of the letters on it, at
+    /// every height a control has and on every screen.
+    #[test]
+    fn a_lit_cell_leaves_its_words_alone() {
+        for scale in [1f32, 1.25, 1.5, 2., 3.] {
+            let px = 1. / scale;
+            let cell = (4. * scale).round() * px;
+            for h in [28., 30., 32., 36., 40., 48.] {
+                let rows = lit_rows(h, cell, px) as f32;
+                let top = h - 2. * px - rows * cell;
+                assert!(top >= h / 2. + 7.5, "{h} at {scale}: {top}")
+            }
+            assert_eq!((lit_rows(28., cell, px), lit_rows(44., cell, px)), (1, 2))
         }
     }
     #[test]

@@ -135,6 +135,11 @@ impl Island {
         let x = 134. - self.action_offset();
         (x, self.timer_right() - 48. - x)
     }
+    /// The lane with the room its lights take, down from the Notch's top.
+    pub fn lane_box(&self) -> (f32, f32, f32, f32) {
+        let (x, w) = self.lane_bounds();
+        (x, 28., w, 26.)
+    }
     fn timer_right(&self) -> f32 {
         let free = 1. - self.actions.x.clamp(0., 1.);
         let own = 94. - 44. * self.moods.share(Mood::Speaking);

@@ -11,6 +11,8 @@ pub struct Reading {
     pub city: &'static str,
     pub clock: String,
     pub date: String,
+    /// Seconds since midnight there, for a dial.
+    pub time: f32,
 }
 #[derive(Debug)]
 pub struct Conversion(pub Reading, pub Reading);
@@ -116,7 +118,13 @@ fn reading(city: &'static str, t: SYSTEMTIME, utc: i64, ampm: bool) -> Option<Re
         offset.abs() / 60,
         offset.abs() % 60
     );
-    Some(Reading { city, clock, date })
+    let time = f32::from(t.wHour) * 3600. + f32::from(t.wMinute) * 60.;
+    Some(Reading {
+        city,
+        clock,
+        date,
+        time,
+    })
 }
 pub fn convert(query: &str, ampm: bool) -> Option<Conversion> {
     let q = query.trim();
