@@ -1514,7 +1514,7 @@ fn add_rows(all: Option<(bool, bool)>) -> Vec<Item> {
 }
 
 /// The sheet of a widget, from its left upper corner.
-pub(super) fn draw_sheet(c: &Canvas, widget: &Widget, skin: Palette) {
+pub fn draw_sheet(c: &Canvas, widget: &Widget, skin: Palette) {
     let at = widget.at;
     crate::cards::sheet(c, at.w, at.h, at.r, skin, SHADOW)
 }

@@ -49,6 +49,10 @@ Deterministic media frames for the avatar and dock can be regenerated without ho
 .\target\release\sable.exe --export-dock-frames target\dock-frames
 ```
 
+`.\scripts\make-media.ps1 -Out docs\media` makes every picture and film of the README again, with Node.js and an FFmpeg that has libwebp and libx264.
+The shell's own code draws them from made-up data in [`crates/host/src/scenes`](crates/host/src/scenes), without a window or a network.
+Add `-Only hero,dock` for some of them. `settings.webp` is filmed only with `-Harness`, which names a folder outside the repository.
+
 ## Releases
 
 1. Bump the workspace version in `Cargo.toml` and refresh `Cargo.lock`. Run the checks above and follow the [benchmark procedure](docs/performance.md).
