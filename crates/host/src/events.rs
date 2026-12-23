@@ -6,6 +6,28 @@ use native::*;
 use search::Kind;
 /// Steps of lights this near each other, in seconds, are drawn as one.
 const TOGETHER: f64 = 0.012;
+/// Messages that took this long to handle, in seconds, had a loop of
+/// Windows' own among them, or may as well have.
+const MODAL: f64 = 0.1;
+
+/// Passes of the loop that failed one after another.
+#[derive(Default)]
+struct Trouble(u32);
+impl Trouble {
+    /// One more, after the loop ran for `lasted` seconds. How long to rest
+    /// before the next, or nothing when it is time to give up: Sable that
+    /// shows nothing for half a minute had better close, and give Windows
+    /// its taskbar back. While nobody can see the desktop it only waits.
+    fn met(&mut self, lasted: f64, unseen: bool) -> Option<f64> {
+        if lasted > 10. {
+            self.0 = 0
+        }
+        if !unseen || self.0 < 10 {
+            self.0 += 1
+        }
+        (self.0 <= 30).then(|| (self.0 as f64 * 0.1).min(1.))
+    }
+}
 impl App {
     fn hold_answer(&mut self) {
         if self.reply_until.is_some() {
@@ -1930,14 +1952,37 @@ impl App {
             let (_seen, seen) = seen::Watch::new(anchor);
             self.seen = seen;
             self.sync_windows_taskbar();
-
+            let mut trouble = Trouble::default();
+            loop {
+                let began = now();
+                let Err(e) = self.pump(shell, &mut tray, timer.0) else {
+                    return Ok(());
+                };
+                let Some(wait) = trouble.met(now() - began, self.seen.hidden()) else {
+                    return Err(e);
+                };
+                eprintln!("Sable goes on after: {e}");
+                std::thread::sleep(Duration::from_secs_f64(wait));
+                // All of it is laid out and drawn again.
+                self.reflow_at = Some(now())
+            }
+        }
+    }
+    /// The loop itself, until Sable is to close. An error is one that ended
+    /// a pass: Windows refuses to place or show a picture for a moment while
+    /// the displays change, the session is taken over or a driver starts
+    /// again, and says so to whoever draws just then.
+    fn pump(&mut self, shell: u32, tray: &mut Tray, timer: HANDLE) -> AnyResult<()> {
+        unsafe {
             let mut last = now();
             let mut high = None;
             let mut next_clock = now() + native::next_minute();
             let mut prepare_search = true;
+            let mut told = false;
             loop {
                 let mut windows_changed = false;
                 let mut mouse_told = false;
+                let began = now();
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     let role = self.role(msg.hwnd);
@@ -1949,7 +1994,10 @@ impl App {
                     }
                     match msg.message {
                         native::CLOCK_CHANGED => next_clock = 0.,
-                        native::TASKBAR_CREATED => self.sync_windows_taskbar(),
+                        native::TASKBAR_CREATED => {
+                            tray.renew();
+                            self.sync_windows_taskbar()
+                        }
                         SEEN_CHANGED => self.seen_changed(msg.wParam.0),
                         m if m == shell && shell != 0 => {
                             let code = msg.wParam.0 as u32 & 0x7fff;
@@ -2226,11 +2274,17 @@ impl App {
                         }
                     }
                 }
+                // Once for each: what is said again can itself take long.
+                told = !told && now() - began > MODAL;
+                if told {
+                    native::say_again()
+                }
                 if windows_changed {
                     self.refresh_windows()
                 }
                 if now() >= next_clock {
                     next_clock = now() + native::next_minute();
+                    tray.keep();
                     self.scheduled_updates();
                     self.scheduled_dictations();
                     // A taskbar Explorer brought back unseen goes away again.
@@ -2263,7 +2317,7 @@ impl App {
                 }
                 let note_timeout = self
                     .notebook
-                    .tick(&mut tray, &mut self.ui.dirty)
+                    .tick(tray, &mut self.ui.dirty)
                     .min(self.sync_countdown());
                 if std::mem::take(&mut self.notebook.rang) {
                     self.announce("Timer finished", false);
@@ -2303,9 +2357,9 @@ impl App {
                 // The wheel over live text comes this way too, and is not
                 // kept waiting.
                 if mouse_told && self.listener().is_none() {
-                    wait_gathering(frame, Some(timeout), timer.0, frame_interval(false))?
+                    wait_gathering(frame, Some(timeout), timer, frame_interval(false))?
                 } else {
-                    wait(frame, Some(timeout), timer.0)?
+                    wait(frame, Some(timeout), timer)?
                 }
             }
         }
@@ -2314,9 +2368,17 @@ impl App {
     /// time to wake at, set by an event and cleared when it runs: nothing
     /// here repeats.
     pub fn due(&mut self, t: f64) -> AnyResult<()> {
+        self.collect();
+        // Asked for, and the message is gone: see `native::say_again`.
+        if self.reflow_at.is_none() && native::reflow_owed() {
+            self.reflow_at = Some(t + REFLOW_WAIT)
+        }
         if self.reflow_at.is_some_and(|at| at <= t) {
             self.reflow_at = None;
             native::reflowed();
+            // The compositor refused once, perhaps as a driver started
+            // again. It is asked anew, not written off until the next start.
+            self.glass_failed = false;
             self.layout()?;
             self.sync_agents();
             self.ui.dirty = true;
@@ -2507,4 +2569,37 @@ impl App {
         .flatten()
         .fold(timeout, |wait, at| wait.min((at - next).max(0.)))
     }
+}
+
+/// One refused picture is no reason to close. The loop rests a moment and
+/// draws everything again, and only trouble that stays ends it.
+#[test]
+fn a_refused_picture_does_not_end_the_shell() {
+    let mut trouble = Trouble::default();
+    // Now and then, for weeks.
+    for _ in 0..500 {
+        assert_eq!(trouble.met(60., false), Some(0.1));
+    }
+    // All night behind the lock screen, about once a second.
+    for _ in 0..40_000 {
+        let wait = trouble.met(0.01, true).unwrap();
+        assert!((0.1..=1.).contains(&wait));
+    }
+    assert_eq!(trouble.met(0.01, true), Some(1.));
+    // Every time, with the user looking on.
+    let mut trouble = Trouble::default();
+    let mut waited = 0.;
+    while let Some(wait) = trouble.met(0.01, false) {
+        waited += wait
+    }
+    assert!((15.0..40.).contains(&waited), "{waited}");
+}
+/// The icon is asked for again until Explorer takes it, and once more when
+/// Explorer has started anew. None of it is an error.
+#[test]
+fn the_tray_icon_waits_for_explorer() {
+    // Explorer takes no icon for a window that is not there.
+    let mut tray = Tray::new(HWND::default(), "Alt+Space").expect("no icon is no error");
+    tray.keep();
+    tray.renew();
 }

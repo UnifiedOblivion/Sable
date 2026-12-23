@@ -130,6 +130,29 @@ impl App {
             let _ = self.refresh_preview();
         }
     }
+    /// Take what the workers have finished, whether or not the message that
+    /// says so arrived. One lost to a loop of Windows' own left its worker
+    /// counted as busy for good: no settings read again, no switch that
+    /// turns, no new app found.
+    pub fn collect(&mut self) {
+        fn done<T>(task: &Option<std::thread::JoinHandle<T>>) -> bool {
+            task.as_ref().is_some_and(|t| t.is_finished())
+        }
+        if done(&self.settings) {
+            self.finish_settings()
+        }
+        if done(&self.control) {
+            self.finish_control()
+        }
+        if done(&self.scan) {
+            self.finish_scan()
+        }
+        self.poll_hardware();
+        self.finish_bin();
+        self.finish_system();
+        self.poll_tray();
+        self.poll_weather()
+    }
     // OLE drag/drop requires an STA. Radio queries and display I/O run on an
     // MTA worker so that the pointer and the switch spring keep responding.
     pub fn change_control(&mut self, i: usize, value: String) {
@@ -433,4 +456,57 @@ fn only_the_current_file_request_can_finish_or_add_results() {
     drop(rx);
     worker.request(search.generation, "offline");
     assert!(!worker.searching(search.generation));
+}
+
+/// A Windows menu, a drag or a question runs a loop of its own, and drops
+/// what the workers say meanwhile. What they did is taken all the same, and
+/// a display change asked for in that time is laid out.
+#[test]
+fn what_a_loop_of_windows_own_dropped_is_not_lost() {
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    let _com = Com;
+    // What such a loop does with a message that names no window.
+    let drop_messages = || unsafe {
+        let mut m = MSG::default();
+        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+            DispatchMessageW(&m);
+        }
+    };
+    let mut app = App::new(false).unwrap();
+    native::reflowed();
+    app.settings = Some(worker(SETTINGS_READY, COINIT_MULTITHREADED, || {
+        Default::default()
+    }));
+    app.control = Some(worker(CONTROL_READY, COINIT_MULTITHREADED, || true));
+    app.scan = Some(worker(CATALOG_READY, COINIT_MULTITHREADED, || {
+        Default::default()
+    }));
+    unsafe {
+        SendMessageW(app.search.hwnd(), WM_DISPLAYCHANGE, None, None);
+    }
+    let end = now() + 10.;
+    let running = |app: &App| {
+        app.settings.as_ref().is_some_and(|t| !t.is_finished())
+            || app.control.as_ref().is_some_and(|t| !t.is_finished())
+            || app.scan.as_ref().is_some_and(|t| !t.is_finished())
+    };
+    while running(&app) && now() < end {
+        std::thread::sleep(Duration::from_millis(1))
+    }
+    drop_messages();
+    let layouts = app.layouts;
+    let t = now();
+    app.due(t).unwrap();
+    // A switch that has turned is read again, by a new worker.
+    assert!(app.control.is_none() && app.scan.is_none());
+    app.due(t + REFLOW_WAIT + 0.1).unwrap();
+    assert_eq!(app.layouts, layouts + 1);
+    // The next change is heard as well.
+    assert!(!native::reflow_owed());
 }

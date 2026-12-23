@@ -1794,13 +1794,7 @@ fn read_dir_handle<F: FnMut(Vec<Match>)>(
                 true
             };
             if need_emit
-                && !emit_matched_in_raw(
-                    q,
-                    &scratch.dir_buf,
-                    bytes_read,
-                    dir,
-                    &mut breadcrumb,
-                )
+                && !emit_matched_in_raw(q, &scratch.dir_buf, bytes_read, dir, &mut breadcrumb)
             {
                 return ReadOutcome::Interrupted;
             }

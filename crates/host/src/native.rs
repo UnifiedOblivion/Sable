@@ -173,6 +173,34 @@ pub fn update_hit(win: HWND, bounds: RECT, scale: f32, region: Region) {
 pub fn reflowed() {
     REFLOWING.set(false)
 }
+/// A display change has asked for a pass that has not run yet.
+pub fn reflow_owed() -> bool {
+    REFLOWING.get()
+}
+/// Say again what the loop may have missed. Windows runs a loop of its own
+/// for the tray's menu, a file being dragged out and a question with two
+/// buttons, and throws away every message to this thread that comes
+/// meanwhile. Each of these only asks for a fresh look, so once too often
+/// does no harm. A worker's result is not among them: see `App::collect`.
+pub fn say_again() {
+    for msg in [
+        CLOCK_CHANGED,
+        TASKBAR_CREATED,
+        COVER_CHANGED,
+        super::agents::CHANGED,
+        super::media::READY,
+        BIN_CHANGED,
+        VOLUME_CHANGED,
+        ICON_READY,
+        FILES_READY,
+        UPDATE_READY,
+        WEB_MESSAGE,
+    ] {
+        unsafe {
+            let _ = PostThreadMessageW(GetCurrentThreadId(), msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 fn hit(hwnd: HWND, l: LPARAM) -> Option<bool> {
     HOLDS.with_borrow(|holds| {
         let hold = holds.iter().find(|h| h.win == hwnd)?;
@@ -588,6 +616,8 @@ impl WindowIcons {
 pub struct Tray {
     data: NOTIFYICONDATAW,
     _icon: Icon,
+    /// Explorer has taken it.
+    shown: bool,
 }
 impl Tray {
     pub fn new(hwnd: HWND, name: &str) -> Result<Self> {
@@ -609,9 +639,30 @@ impl Tray {
             {
                 *d = s
             }
-            Shell_NotifyIconW(NIM_ADD, &data).ok()?;
-            Ok(Self { data, _icon: icon })
+            let mut tray = Self {
+                data,
+                _icon: icon,
+                shown: false,
+            };
+            tray.keep();
+            Ok(tray)
         }
+    }
+    /// Put the icon in the notification area where it is not there yet.
+    /// Explorer can be too busy to take it at sign-in, or not run at all,
+    /// and Sable does not depend on it.
+    pub fn keep(&mut self) {
+        // One that Explorer took too late to say so is there already.
+        self.shown = self.shown
+            || unsafe {
+                Shell_NotifyIconW(NIM_MODIFY, &self.data).as_bool()
+                    || Shell_NotifyIconW(NIM_ADD, &self.data).as_bool()
+            }
+    }
+    /// Explorer has started again, and knows of no icons.
+    pub fn renew(&mut self) {
+        self.shown = false;
+        self.keep()
     }
     pub fn reminder(&self, title: &str, body: &str) {
         let mut data = self.data;
