@@ -64,6 +64,43 @@ Other work on the PC moves these figures by up to a factor of two, so compare on
 5. **Lights hold still when nobody can see them:** the display is off, the PC is locked or another account has the screen. They also hold still with energy saver on or in a remote session. News is still drawn.
 6. **A fast mouse wakes the shell at most 165 times a second** instead of up to 1,000. A wake with nothing to do costs about 0.01 ms. Moves over Sable's own windows still arrive at once.
 
+## Opening, moving and typing
+
+What each movement costs in processor time, over all threads and from its first frame to its last. It is not time anybody waits: Windows' software renderer spreads it over the processor's cores. Both columns are release builds of the version after v0.7.0, before and after the changes listed below, run in turn on the PC named at the top. Each figure is the median of three runs, of six for music, five for agents and two for widgets. The test runs the shell with real windows, Dark Liquid Glass, Dither and Balanced motion on two simulated 144 Hz displays, and does not count the Windows compositor.
+
+| Processor time | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Search opens | 738 ms | **492 ms** | **-33%** |
+| Search takes seven letters | 1,661 ms | **325 ms** | **-80%** |
+| Search shuts | 545 ms | **383 ms** | **-30%** |
+| Search stays open and nobody types, a second | 3,879 ms | **54 ms** | **-99%** |
+| A wave along a Dock of 12 apps | 1,324 ms | **1,090 ms** | **-18%** |
+| An app is dragged over seven places | 1,119 ms | **989 ms** | **-12%** |
+| The Notch opens | 417 ms | **388 ms** | **-7%** |
+| The Notch shuts | 208 ms | 208 ms | none |
+| The Side Notch opens, shuts | 204, 85 ms | 213, 84 ms | none |
+| Six widgets on the desktop, a minute | 313 ms | **70 ms** | **-78%** |
+| Six instruments on two Docks and a track that plays, a second | 9.9 ms | **7.8 ms** | **-21%** |
+| Music in both Notches, a second | 7.9 ms | 7.8 ms | none |
+| Five agents at work, a second | 13.2 ms | 13.3 ms | none |
+
+| What the shell holds | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Private memory after the first layout | 24.2 MiB | **20.7 MiB** | -3.5 MiB |
+| … with apps, icons and Search loaded and Search open | 48.6 MiB | **41.0 MiB** | -7.6 MiB |
+| … after Search has closed and the shell has tidied up | 41.3 MiB | **37.5 MiB** | -3.8 MiB |
+| Working set after the same | 9.5 MiB | 9.7 MiB | none |
+| `sable.exe` | 11,741,184 bytes | **10,455,552 bytes** | **-11%** |
+
+The memory test has no agents, no Settings and no open files, so expect more on a desktop in use. What changed:
+
+1. **Each surface is drawn straight into the picture Windows shows.** It was drawn into one picture and then copied to a second.
+2. **The sheet of glass under Search, cards, menus and widgets is kept** while what stands on it moves. It is some twenty lights over the whole surface, and the dearest part of a frame.
+3. **A light is worked out only as far as it reaches**, and no longer over the whole surface.
+4. **Search, menus and the Side Notch draw once for each frame.** Giving glass its new place wakes the shell, and a surface that drew on every wake woke it again: an open Search never rested.
+5. **The caret breathes alone.** Nothing else in Search is drawn for it, and it takes no steps while its light holds.
+6. **The page of Settings is packed inside the program** and unpacked when Settings opens.
+
 ## Drawing agent indicators on two 144 Hz displays
 
 **These figures cover one part alone: drawing the lights.** They leave out handing each picture to Windows, the T3 observer and the agents' records, which together were most of the cost on a real desktop. For the whole, see the section above.
@@ -181,6 +218,12 @@ cargo test --locked -p sable --bin sable -- --ignored --nocapture bench_playing_
 #    cargo names into an empty folder beside a file called sable.portable.
 cargo test --locked -p sable --bin sable --no-run
 .\sable-test.exe --ignored --nocapture bench_memory
+
+# 7. Opening, moving and typing, Search in the shell's own loop, and the
+#    instruments and widgets.
+foreach ($bench in 'bench_moves', 'bench_open_search', 'bench_dock_instruments', 'a_minute_of_six_widgets') {
+    cargo test --release --locked -p sable --bin sable -- --ignored --nocapture $bench
+}
 ```
 
 [File search benchmark](../crates/platform-win/examples/search_latency.rs) · [Desktop checks](../crates/host/src/proof/phase1.rs) · [Ambient CPU benchmark](../crates/host/src/side/bench.rs) · [Working desktop and memory](../crates/host/src/working_desktop.rs) · [Idle measurement](../crates/host/src/proof.rs) · [Settings teardown](../crates/host/src/proof/phase1/motion.rs)
