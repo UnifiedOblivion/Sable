@@ -217,6 +217,16 @@ impl Way<'_> {
             })
         }
     }
+    /// Names that others in this request give up are not in the way.
+    fn given_up(&mut self) {
+        let going = self.steps.iter().filter(|s| s.what != What::Empty);
+        let leave: BTreeSet<_> = going.map(|s| low(&s.from)).collect();
+        for s in &mut self.steps {
+            if s.clash.as_ref().is_some_and(|c| leave.contains(&low(c))) {
+                s.clash = None
+            }
+        }
+    }
     fn dropped(&self, n: usize) -> bool {
         self.steps[n].answer == Some(Answer::Skip)
             || self.steps[n].need.is_some_and(|n| self.dropped(n))
@@ -497,6 +507,9 @@ impl<'a> Life<'a> {
             .filter(|f| !(f.ends_with('/') && low(&to).starts_with(&low(f))))
         {
             way.bring(f, &Into::There(to.clone()), None)
+        }
+        if moving && !other_drive {
+            way.given_up()
         }
         let paths = from
             .iter()

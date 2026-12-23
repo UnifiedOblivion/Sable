@@ -68,7 +68,7 @@ fn turns(what: &str, make: fn(&Room, &str)) {
     };
     let world = World::new(&room, rules).unwrap();
     let windows = Real::new(Guard::only(room.path()).unwrap());
-    let mut all = [const { Vec::new() }; 4];
+    let mut all = [const { Vec::new() }; 5];
     for _ in 0..ROUNDS {
         all[0].push(millis(|| {
             let r = world
@@ -77,7 +77,12 @@ fn turns(what: &str, make: fn(&Room, &str)) {
             assert!(r.all_done());
         }));
         fs::remove_dir_all(room.at("b/a")).unwrap();
-        all[1].push(millis(|| by_windows(&windows, &room, "a", "w")));
+        let time = millis(|| by_windows(&windows, &room, "a", "w"));
+        all[1].push(time);
+        // Windows is done before the disk is, and we are not.
+        if let Ok(f) = fs::File::options().write(true).open(room.at("w/large.bin")) {
+            all[4].push(time + millis(|| f.sync_all().unwrap()))
+        }
         fs::remove_dir_all(room.at("w")).unwrap();
         all[2].push(millis(|| {
             let r = world
@@ -99,9 +104,11 @@ fn turns(what: &str, make: fn(&Room, &str)) {
         "copied by Windows",
         "moved by us",
         "moved by Windows",
+        "copied by Windows and flushed",
     ]
     .into_iter()
     .zip(&mut all)
+    .filter(|(_, all)| !all.is_empty())
     {
         all.sort();
         println!(

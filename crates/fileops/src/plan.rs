@@ -341,23 +341,6 @@ impl Draft {
         }
         let mut keep = self.dropped.iter().map(|d| *d == Drop::No);
         self.plan.items.retain(|_| keep.next().unwrap_or(false));
-        // An old file that this job moves elsewhere gives its name up itself,
-        // and does so first. In the bin it could no longer be moved.
-        let key = |at: &At| (at.folder, at.name.fold());
-        let moves = |i: &&Item| i.act == Act::Rename;
-        let leave: HashSet<_> = self
-            .plan
-            .items
-            .iter()
-            .filter(moves)
-            .filter_map(|i| i.from.as_ref())
-            .map(key)
-            .collect();
-        for item in &mut self.plan.items {
-            if item.old.is_some() && item.to.as_ref().is_some_and(|to| leave.contains(&key(to))) {
-                (item.old, item.old_name) = (None, None)
-            }
-        }
         (self.id, self.plan, self.ended)
     }
 }
@@ -500,7 +483,24 @@ impl Maker<'_> {
         if need > 0 && need > self.sys.space(&folder)? {
             self.draft.refused = Some(Trouble::Full);
         }
+        self.given_up();
         self.can_be_undone()
+    }
+    /// A name that this job gives up counts as free: the file that has it goes
+    /// first. Sent to the bin instead, it could no longer go where it was to.
+    /// Should it stay after all, its name is a late clash.
+    fn given_up(&mut self) {
+        let key = |at: &At| (at.folder, at.name.fold());
+        let items = &self.draft.plan.items;
+        let moves = items.iter().filter(|i| i.act == Act::Rename);
+        let leave: HashSet<_> = moves.filter_map(|i| i.from.as_ref()).map(key).collect();
+        let about = &self.draft.about;
+        self.draft.questions.retain(|q| {
+            let item = &items[about[q.id as usize]];
+            // New folders are made before anything moves.
+            let waits = item.act != Act::Folder && matches!(q.clash, Clash::Taken(..));
+            !(waits && item.to.as_ref().is_some_and(|to| leave.contains(&key(to))))
+        })
     }
     /// Old files can go to the bin only if all of them fit.
     fn can_be_undone(&mut self) -> Res<()> {

@@ -324,14 +324,15 @@ fn t2_two_sources_with_one_name() {
     );
     assert_eq!(shown(&tree(&room.at("b"))), ["d/", "d/in/", "d/in/y=y"]);
 }
-/// A file that is to be replaced, and that the same job moves elsewhere. It
-/// goes where it was to go, and not to the bin.
+/// A name that another item of the same job gives up is free. Its file goes
+/// where it was to go, and not to the bin.
 #[test]
-fn t2_an_old_file_that_moves_itself() {
+fn t2_a_name_that_is_given_up() {
     let all = [("a/d/d/o", "inner"), ("a/d/o", "outer")];
-    let (room, w) = world("t2-self", &all, plain_rules);
+    let (room, w) = world("t2-given", &all, plain_rules);
     let first = seen(&room);
     let ask = Ask::Move(vec![room.at("a/d/d"), room.at("a/d/o")], room.at("a"));
+    assert!(w.engine.plan(1, &ask).questions.is_empty());
     let r = w.job(&ask, replace).unwrap();
     assert!(r.all_done(), "{r:#?}");
     let after = ["a/", "a/d/", "a/d/o=inner", "a/o=outer"];
@@ -339,6 +340,21 @@ fn t2_an_old_file_that_moves_itself() {
     assert!(w.lab.in_bin().is_empty());
     assert!(w.turn(r.id, Kind::Undo).unwrap().all_done());
     assert_eq!(seen(&room), first);
+    // The other one stays, because the user leaves it out: a late clash.
+    let (room, w) = world("t2-kept", &[all[0], all[1], ("a/o", "taken")], plain_rules);
+    let ask = Ask::Move(vec![room.at("a/d/d"), room.at("a/d/o")], room.at("a"));
+    assert_eq!(w.engine.plan(1, &ask).questions.len(), 1);
+    let r = w.job(&ask, skip).unwrap();
+    assert_eq!((r.asked.len(), ends(&r)[0].clone()), (1, End::Skipped));
+    let after = [
+        "a/",
+        "a/d/",
+        "a/d/d/",
+        "a/d/d/o=inner",
+        "a/d/o=outer",
+        "a/o=taken",
+    ];
+    assert_eq!(shown(&seen(&room)), after);
 }
 /// The new file goes when the old one is in the bin already. Nothing is
 /// replaced then, and the old one returns.
