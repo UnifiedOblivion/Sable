@@ -235,7 +235,7 @@ fn in_motion() {
             set.stage(Stage::Done);
             widget.feed(&set.sources());
             let name = format!("finish-{}-{tag}", name.to_lowercase());
-            strip(&r, &name, &set, &mut widget, 0.1)
+            strip(&r, &name, &set, &mut widget, 0.06)
         }
         // How it stands once it has, in the two larger sizes.
         let mut set = Set::new(style);
