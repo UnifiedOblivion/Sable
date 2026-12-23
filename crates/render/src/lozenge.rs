@@ -229,9 +229,9 @@ mod tests {
     /// every height a control has and on every screen.
     #[test]
     fn a_lit_cell_leaves_its_words_alone() {
-        for scale in [1., 1.25, 1.5, 2., 3.] {
+        for scale in [1f32, 1.25, 1.5, 2., 3.] {
             let px = 1. / scale;
-            let cell = (4. * scale as f32).round() * px;
+            let cell = (4. * scale).round() * px;
             for h in [28., 30., 32., 36., 40., 48.] {
                 let rows = lit_rows(h, cell, px) as f32;
                 let top = h - 2. * px - rows * cell;

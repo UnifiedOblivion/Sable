@@ -1313,7 +1313,6 @@ impl Previews {
                         opacity: (f32::from(alpha) * pose.ink).round() as u8,
                         fVisible: shows.is_some().into(),
                         fSourceClientAreaOnly: false.into(),
-                        ..Default::default()
                     },
                 );
             }

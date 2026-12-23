@@ -2608,10 +2608,8 @@ impl Dock {
                 }
             }
         }
-        if parts.indicator {
-            if !lifted {
-                self.mark(c, p, i - self.suite_count(), s.x, (hot, tint, hue))
-            }
+        if parts.indicator && !lifted {
+            self.mark(c, p, i - self.suite_count(), s.x, (hot, tint, hue))
         }
     }
     /// The mark under an app: a short bar for one that runs, a long bright
@@ -3270,13 +3268,16 @@ mod tests {
     fn widget_style_widths() {
         use DockWidgetStyle::*;
         let wing = |style, size, format, weather, clock| {
-            let mut d = Dock::default();
-            d.prefs = Preferences {
+            let prefs = Preferences {
                 dock_widget_style: style,
                 dock_icon_size: size,
                 clock_format: format,
                 show_weather: weather,
                 show_clock: clock,
+                ..Default::default()
+            };
+            let d = Dock {
+                prefs,
                 ..Default::default()
             };
             d.wing()

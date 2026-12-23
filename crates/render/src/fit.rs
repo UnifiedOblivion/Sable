@@ -37,7 +37,7 @@ impl Fit {
         }
         let (mut l, mut t, mut r, mut b, mut count) = (w, h, 0, 0, 0usize);
         for (y, row) in img.pixels.chunks_exact(w * 4).take(h).enumerate() {
-            for (x, pixel) in row.chunks_exact(4).enumerate() {
+            for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
                 if pixel[3] >= INK {
                     (l, r) = (l.min(x), r.max(x + 1));
                     (t, b) = (t.min(y), y + 1);
@@ -130,7 +130,7 @@ mod tests {
         let ink = |img: &Image| {
             let fit = Fit::of(img);
             let (mut l, mut r) = (img.width, 0);
-            for (i, p) in img.pixels.chunks_exact(4).enumerate() {
+            for (i, p) in img.pixels.as_chunks::<4>().0.iter().enumerate() {
                 if p[3] > 0 {
                     let x = i as u32 % img.width;
                     (l, r) = (l.min(x), r.max(x + 1))
