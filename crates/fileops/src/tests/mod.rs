@@ -1,2 +1,5 @@
 //! What the parts do together. The names T1 to T21 are those of `safety.md`.
+mod kinds;
 mod measure;
+mod stops;
+mod world;

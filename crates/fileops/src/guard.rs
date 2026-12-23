@@ -14,9 +14,12 @@ use windows::{
     Win32::{Foundation::*, Storage::FileSystem::*},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Will {
     Read,
+    /// Something in it will be renamed or go. Nothing new comes.
+    Take,
+    /// Something new comes.
     Change,
 }
 /// Why the guard said no.
@@ -142,7 +145,7 @@ impl Guard {
         let path = verbatim(path).ok_or(No::Path)?;
         match &self.0 {
             Kind::Only { dos, guid } => inside(&path, dos, guid, 0),
-            Kind::Owner { .. } if will == Will::Change && !platform_win::hardware::armed() => Err(No::Unarmed),
+            Kind::Owner { .. } if will != Will::Read && !platform_win::hardware::armed() => Err(No::Unarmed),
             Kind::Owner { .. } => Ok(()),
         }
     }
@@ -155,7 +158,7 @@ impl Guard {
             Kind::Only { dos: d, guid } => (below(place, guid).is_some() || below(dos, d).is_some())
                 .then_some(())
                 .ok_or(No::Outside),
-            Kind::Owner { never } if will == Will::Change && never.iter().any(|v| v.either(volume)) => Err(No::Never),
+            Kind::Owner { never } if will != Will::Read && never.iter().any(|v| v.either(volume)) => Err(No::Never),
             Kind::Owner { .. } => Ok(()),
         }
     }
@@ -276,10 +279,12 @@ mod tests {
         let users = Path::new(r"C:\Users");
         assert_eq!(guard.before(users, Will::Read), Ok(()));
         assert_eq!(guard.before(users, Will::Change), Err(No::Unarmed));
+        assert_eq!(guard.before(users, Will::Take), Err(No::Unarmed));
         assert_eq!(guard.before(Path::new(r"D:\x"), Will::Read), Err(No::Drive));
         // Either half of a volume's identity is enough.
         for v in [VolumeId { guid: 7, serial: 0 }, VolumeId { guid: 0, serial: 9 }] {
             assert_eq!(guard.after(users, users, &v, Will::Change), Err(No::Never), "{v:?}");
+            assert_eq!(guard.after(users, users, &v, Will::Take), Err(No::Never), "{v:?}");
             assert_eq!(guard.after(users, users, &v, Will::Read), Ok(()));
         }
         let other = VolumeId { guid: 1, serial: 2 };

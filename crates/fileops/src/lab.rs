@@ -95,6 +95,7 @@ pub struct Rules {
     /// the right order a million times, not for the disk.
     pub quick: bool,
     pub threads: usize,
+    pub links: bool,
 }
 impl Default for Rules {
     fn default() -> Self {
@@ -110,6 +111,7 @@ impl Default for Rules {
             hook: None,
             quick: true,
             threads: 1,
+            links: true,
         }
     }
 }
@@ -266,7 +268,12 @@ impl Lab {
                 let name = Name::of(bin).unwrap();
                 self.land(&home, &name, to.0, to.1)
             }
-            Order::Rename { at, from, to } => self.land(at, from, at, to),
+            Order::Rename { from: (a, an), to: (b, bn) } => {
+                if a.volume.id != b.volume.id {
+                    return Err(fault(17));
+                }
+                self.land(a, an, b, bn)
+            }
             Order::Copy { from: (a, an), to: (b, bn) } => {
                 let mut new = (*bn).clone();
                 for n in 2.. {
@@ -298,7 +305,7 @@ impl Sys for Lab {
         self.go(Self::line(Call::Folder, at, 0), || (), || {
             let mut folder = self.real.folder(at, will)?;
             self.pretend(&mut folder);
-            let never = will == Will::Change && self.rules.never.iter().any(|v| v.either(&folder.volume.id));
+            let never = will != Will::Read && self.rules.never.iter().any(|v| v.either(&folder.volume.id));
             if never {
                 return Err(Fault::new(Call::Folder, REFUSED));
             }
@@ -411,15 +418,19 @@ impl Sys for Lab {
             Ok(found)
         })
     }
-    fn shell(&self, orders: &[Order], told: Told) -> Vec<Res<Arrived>> {
+    fn may_link(&self) -> bool {
+        self.rules.links
+    }
+    fn shell(&self, orders: &[Order], _asking: bool, told: Told) -> Vec<Res<Arrived>> {
         let real = self.rules.bin == BinIs::Real;
         let at = match &orders[0] {
             Order::Copy { to, .. } | Order::Restore { to, .. } => to.0.dos.join(to.1.os()),
-            Order::Rename { at, from: name, .. } | Order::Recycle { at, name } => at.dos.join(name.os()),
+            Order::Rename { from: (at, name), .. } | Order::Recycle { at, name } => at.dos.join(name.os()),
         };
         let all = |orders: &[Order]| -> Vec<Res<Arrived>> {
             if real {
-                self.real.shell(orders, told)
+                // Never with the question for an administrator.
+                self.real.shell(orders, false, told)
             } else if self.rules.bin == BinIs::Off && matches!(orders.first(), Some(Order::Recycle { .. })) {
                 orders.iter().map(|_| Err(Fault::new(Call::Shell, NO_BIN))).collect()
             } else {
@@ -453,6 +464,10 @@ impl Sys for Lab {
         })
     }
     fn holders(&self, at: &Folder, name: &Name) -> Vec<Holder> {
+        // Windows takes a quarter of a second to say.
+        if self.rules.quick {
+            return vec![];
+        }
         self.real.holders(at, name)
     }
     fn wait(&self, ms: u32) {

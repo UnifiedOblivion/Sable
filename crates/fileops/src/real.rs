@@ -564,7 +564,15 @@ impl Sys for Real {
         let at = Binned { stamp: look.stamp, place };
         Ok(seen.is_ok().then_some(Found { at, bin }))
     }
-    fn shell(&self, orders: &[Order], told: Told) -> Vec<Res<Arrived>> {
+    fn may_link(&self) -> bool {
+        use windows::Win32::System::Registry::*;
+        let (mut on, mut size) = (0u32, 4u32);
+        let key = windows::core::w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock");
+        let name = windows::core::w!("AllowDevelopmentWithoutDevLicense");
+        let read = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_DWORD, None, Some((&raw mut on).cast()), Some(&mut size)) };
+        read.is_ok() && on != 0
+    }
+    fn shell(&self, orders: &[Order], asking: bool, told: Told) -> Vec<Res<Arrived>> {
         let refuse = |o: &Order| match o {
             Order::Restore { bin, .. } => self.guard.bin(bin).is_err(),
             _ => false,
@@ -572,7 +580,7 @@ impl Sys for Real {
         if orders.iter().any(refuse) {
             return orders.iter().map(|_| Err(Fault::new(Call::Shell, REFUSED))).collect();
         }
-        self.shell.run(orders, told, &|at: &Folder, path: &Path| {
+        self.shell.run(orders, asking, told, &|at: &Folder, path: &Path| {
             // What the bin's own report says is there, by handle.
             let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
             let path = verbatim(path)?;

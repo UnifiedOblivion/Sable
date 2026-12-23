@@ -52,12 +52,16 @@ fn another_name_when_the_first_is_taken() {
     let (a, b) = (sys.folder(&room.at("from"), Will::Change).unwrap(), sys.folder(&room.at("to"), Will::Change).unwrap());
     fs::write(room.at("from/x.txt"), b"new").unwrap();
     fs::write(room.at("to/x.txt"), b"old").unwrap();
-    let r = sys.shell(&[Order::Copy { from: (&a, &name("x.txt")), to: (&b, &name("x.txt")) }], GO);
+    let r = sys.shell(&[Order::Copy { from: (&a, &name("x.txt")), to: (&b, &name("x.txt")) }], false, GO);
     println!("copy a file: {r:?}, the old one says {:?}", read("to/x.txt"));
     assert_eq!(read("to/x.txt"), "old");
     fs::write(room.at("from/y.txt"), b"new").unwrap();
-    let r = sys.shell(&[Order::Rename { at: &a, from: &name("y.txt"), to: &name("x.txt") }], GO);
+    let r = sys.shell(&[Order::Rename { from: (&a, &name("y.txt")), to: (&a, &name("x.txt")) }], false, GO);
     println!("rename a file: {r:?}, the taken one says {:?}, {:?}", read("from/x.txt"), list(&room.at("from")));
+    fs::write(room.at("from/z.txt"), b"moved").unwrap();
+    let r = sys.shell(&[Order::Rename { from: (&a, &name("z.txt")), to: (&b, &name("x.txt")) }], false, GO);
+    println!("move a file: {r:?}, {:?}", list(&room.at("to")));
+    assert_eq!(read("to/x.txt"), "old");
     assert_eq!(read("from/x.txt"), "new");
     fs::write(room.at("from/x.txt"), b"still").unwrap();
     // Folders: into one with the same name inside.
@@ -65,11 +69,11 @@ fn another_name_when_the_first_is_taken() {
         fs::create_dir(room.at(d)).unwrap();
         fs::write(room.at(d).join("in.txt"), t).unwrap();
     }
-    let r = sys.shell(&[Order::Copy { from: (&a, &name("d")), to: (&b, &name("d")) }], GO);
+    let r = sys.shell(&[Order::Copy { from: (&a, &name("d")), to: (&b, &name("d")) }], false, GO);
     println!("copy a folder: {r:?}, {:?}, the old one inside says {:?}", list(&room.at("to")), read("to/d/in.txt"));
     assert_eq!(read("to/d/in.txt"), "old");
     fs::create_dir(room.at("from/e")).unwrap();
-    let r = sys.shell(&[Order::Rename { at: &a, from: &name("e"), to: &name("d") }], GO);
+    let r = sys.shell(&[Order::Rename { from: (&a, &name("e")), to: (&a, &name("d")) }], false, GO);
     println!("rename a folder: {r:?}, {:?}", list(&room.at("from")));
     assert_eq!(read("from/d/in.txt"), "new");
 }
@@ -98,7 +102,7 @@ fn into_the_bin_and_out_by_id() {
     let before: Vec<_> = names.iter().map(|n| sys.open(&home, n, How::Look).unwrap().stamp()).collect();
     let orders: Vec<_> = names.iter().map(|n| Order::Recycle { at: &home, name: n }).collect();
     let t = Instant::now();
-    let r = sys.shell(&orders, GO);
+    let r = sys.shell(&orders, false, GO);
     println!("four to the bin in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     let mut lie = vec![];
     for (r, was) in r.iter().zip(&before) {
@@ -114,7 +118,7 @@ fn into_the_bin_and_out_by_id() {
     // One name was taken meanwhile.
     fs::write(room.at("one.txt"), b"newer").unwrap();
     let back: Vec<_> = lie.iter().zip(&names).map(|(b, n)| Order::Restore { bin: &b.place, to: (&home, n) }).collect();
-    let r = sys.shell(&back, GO);
+    let r = sys.shell(&back, false, GO);
     println!("out again: {r:?}");
     println!("{:?}", list(room.path()));
     let said = |s: &str| fs::read_to_string(room.at(s)).unwrap_or_default();

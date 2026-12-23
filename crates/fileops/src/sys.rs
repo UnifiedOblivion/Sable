@@ -280,7 +280,8 @@ pub struct Entry {
 pub struct File {
     pub(crate) handle: OwnedHandle,
     pub look: Look,
-    /// Where it was opened, for the log and for messages. Never used to act.
+    /// Where it was opened, for the log of the tests. Never used to act.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) at: PathBuf,
 }
 impl File {
@@ -347,7 +348,9 @@ pub struct Dress {
 /// One thing asked of Windows' own engine. `to` is a name in a folder.
 pub enum Order<'a> {
     Copy { from: (&'a Folder, &'a Name), to: (&'a Folder, &'a Name) },
-    Rename { at: &'a Folder, from: &'a Name, to: &'a Name },
+    /// On one volume only. From one drive to another it would copy and then
+    /// remove, without the proof.
+    Rename { from: (&'a Folder, &'a Name), to: (&'a Folder, &'a Name) },
     Recycle { at: &'a Folder, name: &'a Name },
     /// Out of the bin, back to a name.
     Restore { bin: &'a Path, to: (&'a Folder, &'a Name) },
@@ -428,8 +431,11 @@ pub trait Sys: Send + Sync {
     fn remove(&self, file: File) -> Res<()>;
     /// Find a file by its ID on this folder's volume.
     fn by_id(&self, near: &Folder, id: u128) -> Res<Option<Found>>;
-    /// Windows' engine. One result for each order, in order.
-    fn shell(&self, orders: &[Order], told: Told) -> Vec<Res<Arrived>>;
+    /// Windows' engine. One result for each order, in order. With `asking` it
+    /// may ask for an administrator, once for all of them.
+    fn shell(&self, orders: &[Order], asking: bool, told: Told) -> Vec<Res<Arrived>>;
+    /// Whether Windows lets this user make symbolic links.
+    fn may_link(&self) -> bool;
     /// Free bytes for this user.
     fn space(&self, at: &Folder) -> Res<u64>;
     fn bin(&self, at: &Folder) -> Res<BinRoom>;

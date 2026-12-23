@@ -1,0 +1,409 @@
+//! What the tests of the engine share: a room with files, an engine over it,
+//! one job of each kind, and the question whether anything was lost.
+use crate::{engine::*, job::*, lab::*, names::*, plan::*, run::*, sys::*};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub fn name(s: &str) -> Name {
+    Name::known(&s.encode_utf16().collect::<Vec<_>>()).unwrap()
+}
+/// Make files below a room. A name that ends in `/` is a folder, one with a
+/// `:` is a stream, and `!` before the content makes the file read-only.
+pub fn files(room: &Room, all: &[(&str, &str)]) {
+    for (path, content) in all {
+        let at = room.at(path);
+        if path.ends_with('/') {
+            fs::create_dir_all(at).unwrap();
+            continue;
+        }
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let only = content.starts_with('!');
+        fs::write(verbatim(&at).unwrap(), content).unwrap();
+        if only {
+            let mut p = fs::metadata(&at).unwrap().permissions();
+            p.set_readonly(true);
+            fs::set_permissions(&at, p).unwrap();
+        }
+    }
+}
+/// Everything the tests put next to a file as a stream has this name.
+const SIDE: &str = ":side";
+/// Every file below a folder of the room, by its path from there. Folders are
+/// in it as well, with a `/` at the end, and streams with their name.
+pub fn tree(at: &Path) -> BTreeMap<String, String> {
+    fn walk(base: &Path, at: &Path, out: &mut BTreeMap<String, String>) {
+        let Ok(list) = fs::read_dir(at) else { return };
+        for e in list.flatten() {
+            let path = e.path();
+            let key = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                out.insert(key, format!("-> {}", fs::read_link(&path).unwrap().display()));
+                continue;
+            }
+            let mut side = path.clone().into_os_string();
+            side.push(SIDE);
+            if let Ok(text) = fs::read(side) {
+                out.insert(format!("{key}{SIDE}"), String::from_utf8_lossy(&text).into_owned());
+            }
+            if meta.is_dir() {
+                out.insert(format!("{key}/"), String::new());
+                walk(base, &path, out)
+            } else {
+                out.insert(key, String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    let base = verbatim(at).unwrap();
+    walk(&base, &base, &mut out);
+    out
+}
+/// The user's part of a room: not the journal and not the pretended bins.
+pub fn seen(room: &Room) -> BTreeMap<String, String> {
+    let ours = |k: &String| k.starts_with("home/") || k.contains("$Recycle.Bin");
+    tree(room.path()).into_iter().filter(|(k, _)| !ours(k)).collect()
+}
+pub fn shown(tree: &BTreeMap<String, String>) -> Vec<String> {
+    tree.iter().map(|(k, v)| if v.is_empty() { k.clone() } else { format!("{k}={v}") }).collect()
+}
+
+/// An engine of its own over a room, as a new process would have it.
+pub struct World {
+    pub lab: Arc<Lab>,
+    pub engine: Engine,
+}
+impl World {
+    pub fn new(room: &Room, rules: Rules) -> Res<Self> {
+        let home = room.at("home");
+        let _ = fs::create_dir(&home);
+        let lab = Lab::new(room.path(), rules);
+        let engine = Engine::open(lab.clone(), &home)?;
+        Ok(Self { lab, engine })
+    }
+    /// Plan, answer, begin, and carry out, with answers for what comes late.
+    pub fn job(&self, ask: &Ask, answer: fn(&Question) -> Answer) -> Result<Report, Trouble> {
+        let mut draft = self.engine.plan(self.lab.random(), ask);
+        for _ in 0..3 {
+            let answers: Vec<_> = draft.questions.iter().map(|q| (q.id, answer(q))).collect();
+            draft.answer(&*self.lab, &answers);
+        }
+        self.begin(draft, answer)
+    }
+    pub fn begin(&self, draft: Draft, answer: fn(&Question) -> Answer) -> Result<Report, Trouble> {
+        let (id, not) = self.engine.begin(draft)?;
+        let mut report = Report { id, not, ends: vec![], asked: vec![] };
+        self.finish(&mut report, answer, false)?;
+        Ok(report)
+    }
+    pub fn finish(&self, report: &mut Report, answer: fn(&Question) -> Answer, resumed: bool) -> Result<(), Trouble> {
+        for round in 0.. {
+            match self.engine.run(report.id, &Unwatched, resumed && round == 0) {
+                Outcome::Settled(ends) => {
+                    report.ends = ends;
+                    return Ok(());
+                }
+                Outcome::Halted(why) => return Err(why),
+                Outcome::Waiting(questions) => {
+                    assert!(round < 5, "asked for ever: {questions:?}");
+                    let answers: Vec<_> = questions.iter().map(|q| (q.id, answer(q))).collect();
+                    report.asked.extend(questions);
+                    self.engine.answer(report.id, &answers).map_err(|f| Trouble::Journal(f.code))?;
+                }
+            }
+        }
+        unreachable!()
+    }
+    /// What a new worker does before anything else.
+    pub fn repair(&self, answer: fn(&Question) -> Answer) -> Result<Vec<Report>, Trouble> {
+        let mut out = vec![];
+        for id in self.engine.open_jobs() {
+            let mut report = Report { id, not: vec![], ends: vec![], asked: vec![] };
+            self.finish(&mut report, answer, true)?;
+            out.push(report)
+        }
+        Ok(out)
+    }
+    pub fn turn(&self, id: JobId, kind: Kind) -> Result<Report, Vec<(PathBuf, Trouble)>> {
+        let number = self.lab.random();
+        let draft = if kind == Kind::Undo { self.engine.undo(number, id) } else { self.engine.redo(number, id) };
+        self.begin(draft?, |q| q.answers[0]).map_err(|why| vec![(PathBuf::new(), why)])
+    }
+}
+/// What became of a job.
+#[derive(Debug)]
+pub struct Report {
+    pub id: JobId,
+    /// Not in the plan at all.
+    pub not: Vec<(PathBuf, Ended)>,
+    pub ends: Vec<Ended>,
+    /// What was asked late.
+    pub asked: Vec<Question>,
+}
+impl Report {
+    pub fn all_done(&self) -> bool {
+        self.ends.iter().all(|e| e.end == End::Done)
+    }
+}
+
+/// One small job, and all that can be asked about it.
+pub struct Case {
+    pub name: &'static str,
+    pub files: &'static [(&'static str, &'static str)],
+    pub rules: fn(&Room) -> Rules,
+    pub ask: fn(&Room) -> Ask,
+    pub answer: fn(&Question) -> Answer,
+    /// Contents that the user has said yes to losing.
+    pub gone: &'static [&'static str],
+    /// What the user sees afterwards.
+    pub after: &'static [&'static str],
+    /// It can be taken back and done again.
+    pub undo: bool,
+}
+pub fn plain_rules(_: &Room) -> Rules {
+    Rules::default()
+}
+/// `b` is another drive.
+pub fn two_drives(room: &Room) -> Rules {
+    Rules { volumes: vec![(room.at("b"), drive(2, Fs::Ntfs))], ..Rules::default() }
+}
+fn a_stick(room: &Room) -> Rules {
+    Rules { volumes: vec![(room.at("b"), drive(2, Fs::ExFat))], ..Rules::default() }
+}
+fn from_a_stick(room: &Room) -> Rules {
+    Rules { volumes: vec![(room.at("a"), drive(2, Fs::ExFat))], ..Rules::default() }
+}
+fn no_bin(_: &Room) -> Rules {
+    Rules { bin: BinIs::Off, ..Rules::default() }
+}
+fn two_drives_no_bin(room: &Room) -> Rules {
+    Rules { bin: BinIs::Off, ..two_drives(room) }
+}
+/// Replace what can be replaced, keep both otherwise, and yes to the rest.
+pub fn replace(q: &Question) -> Answer {
+    *[Answer::Replace, Answer::Yes, Answer::Both, Answer::Again].iter().find(|a| q.answers.contains(a)).unwrap()
+}
+pub fn both(q: &Question) -> Answer {
+    *[Answer::Both, Answer::Yes, Answer::Again].iter().find(|a| q.answers.contains(a)).unwrap()
+}
+const TWO: &[(&str, &str)] = &[
+    ("a/one.txt", "one"),
+    ("a/one.txt:side", "side of one"),
+    ("a/dir/two.txt", "!two"),
+    ("a/dir/in/three.txt", "three"),
+    ("a/dir/empty/", ""),
+    ("b/one.txt", "old one"),
+    ("b/dir/two.txt", "old two"),
+    ("b/dir/kept.txt", "kept"),
+];
+fn one_and_dir(room: &Room) -> Vec<PathBuf> {
+    vec![room.at("a/one.txt"), room.at("a/dir")]
+}
+fn rename(room: &Room, all: &[(&str, &str)]) -> Ask {
+    Ask::Rename(all.iter().map(|(a, b)| (room.at(a), name(b))).collect())
+}
+pub const CASES: &[Case] = &[
+    Case {
+        name: "copy",
+        files: TWO,
+        rules: plain_rules,
+        ask: |r| Ask::Copy(one_and_dir(r), r.at("b"), false),
+        answer: replace,
+        gone: &[],
+        after: &[
+            "a/", "a/dir/", "a/dir/empty/", "a/dir/in/", "a/dir/in/three.txt=three", "a/dir/two.txt=!two", "a/one.txt=one", "a/one.txt:side=side of one", "b/", "b/dir/",
+            "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one", "b/one.txt:side=side of one",
+        ],
+        undo: true,
+    },
+    Case {
+        name: "copy without a bin",
+        files: TWO,
+        rules: no_bin,
+        ask: |r| Ask::Copy(one_and_dir(r), r.at("b"), false),
+        answer: replace,
+        gone: &["old one", "old two"],
+        after: &[
+            "a/", "a/dir/", "a/dir/empty/", "a/dir/in/", "a/dir/in/three.txt=three", "a/dir/two.txt=!two", "a/one.txt=one", "a/one.txt:side=side of one", "b/", "b/dir/",
+            "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one", "b/one.txt:side=side of one",
+        ],
+        undo: false,
+    },
+    Case {
+        name: "copy both",
+        files: TWO,
+        rules: plain_rules,
+        ask: |r| Ask::Copy(one_and_dir(r), r.at("b"), false),
+        answer: both,
+        gone: &[],
+        after: &[
+            "a/", "a/dir/", "a/dir/empty/", "a/dir/in/", "a/dir/in/three.txt=three", "a/dir/two.txt=!two", "a/one.txt=one", "a/one.txt:side=side of one", "b/", "b/dir/",
+            "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two (2).txt=!two", "b/dir/two.txt=old two", "b/one (2).txt=one",
+            "b/one (2).txt:side=side of one", "b/one.txt=old one",
+        ],
+        undo: true,
+    },
+    Case {
+        name: "to another drive",
+        files: TWO,
+        rules: two_drives,
+        ask: |r| Ask::Move(one_and_dir(r), r.at("b")),
+        answer: replace,
+        gone: &[],
+        after: &[
+            "a/", "b/", "b/dir/", "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one",
+            "b/one.txt:side=side of one",
+        ],
+        undo: true,
+    },
+    Case {
+        name: "to another drive without a bin",
+        files: TWO,
+        rules: two_drives_no_bin,
+        ask: |r| Ask::Move(one_and_dir(r), r.at("b")),
+        answer: replace,
+        gone: &["old one", "old two"],
+        after: &[
+            "a/", "b/", "b/dir/", "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one",
+            "b/one.txt:side=side of one",
+        ],
+        undo: false,
+    },
+    Case {
+        name: "to a stick",
+        files: TWO,
+        rules: a_stick,
+        ask: |r| Ask::Move(one_and_dir(r), r.at("b")),
+        answer: replace,
+        // The stream was asked about, and there is no bin on a stick.
+        gone: &["side of one", "old one", "old two"],
+        after: &["a/", "b/", "b/dir/", "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one"],
+        undo: false,
+    },
+    Case {
+        name: "from a stick",
+        files: &[("a/one.txt", "one"), ("a/dir/two.txt", "!two"), ("b/", "")],
+        rules: from_a_stick,
+        ask: |r| Ask::Move(one_and_dir(r), r.at("b")),
+        answer: replace,
+        gone: &[],
+        after: &["a/", "b/", "b/dir/", "b/dir/two.txt=!two", "b/one.txt=one"],
+        undo: true,
+    },
+    Case {
+        name: "on one drive",
+        files: TWO,
+        rules: plain_rules,
+        ask: |r| Ask::Move(one_and_dir(r), r.at("b")),
+        answer: replace,
+        gone: &[],
+        after: &[
+            "a/", "b/", "b/dir/", "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one",
+            "b/one.txt:side=side of one",
+        ],
+        undo: true,
+    },
+    Case {
+        name: "on one drive without a bin",
+        files: TWO,
+        rules: no_bin,
+        ask: |r| Ask::Move(one_and_dir(r), r.at("b")),
+        answer: replace,
+        gone: &["old one", "old two"],
+        after: &[
+            "a/", "b/", "b/dir/", "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one",
+            "b/one.txt:side=side of one",
+        ],
+        undo: false,
+    },
+    Case {
+        name: "names in a circle",
+        files: &[("a/1", "one"), ("a/2", "two"), ("a/3", "three"), ("a/4", "four"), ("a/5", "five"), ("a/Case.txt", "case"), ("a/d/x", "x"), ("a/old", "old")],
+        rules: plain_rules,
+        ask: |r| rename(r, &[("a/1", "2"), ("a/2", "3"), ("a/3", "1"), ("a/4", "5"), ("a/5", "6"), ("a/Case.txt", "case.txt"), ("a/d", "e")]),
+        answer: replace,
+        gone: &[],
+        after: &["a/", "a/1=three", "a/2=one", "a/3=two", "a/5=four", "a/6=five", "a/case.txt=case", "a/e/", "a/e/x=x", "a/old=old"],
+        undo: true,
+    },
+    Case {
+        name: "a name over another",
+        files: &[("a/1", "one"), ("a/2", "two"), ("a/3", "three")],
+        rules: plain_rules,
+        ask: |r| rename(r, &[("a/1", "2"), ("a/2", "3")]),
+        answer: replace,
+        gone: &[],
+        after: &["a/", "a/2=one", "a/3=two"],
+        undo: true,
+    },
+    Case {
+        name: "to the bin",
+        files: &[("a/1", "one"), ("a/2", "!two"), ("a/d/x", "x"), ("a/d/e/y", "y"), ("a/z", "z")],
+        rules: plain_rules,
+        ask: |r| Ask::Recycle(vec![r.at("a/1"), r.at("a/2"), r.at("a/d")]),
+        answer: replace,
+        gone: &[],
+        after: &["a/", "a/z=z"],
+        undo: true,
+    },
+    Case {
+        name: "for good",
+        files: &[("a/1", "one"), ("a/2", "!two"), ("a/d/x", "x"), ("a/d/e/y", "y"), ("a/z", "z")],
+        rules: plain_rules,
+        ask: |r| Ask::Delete(vec![r.at("a/1"), r.at("a/2"), r.at("a/d")]),
+        answer: replace,
+        gone: &["one", "!two", "x", "y"],
+        after: &["a/", "a/z=z"],
+        undo: false,
+    },
+    Case {
+        name: "a new folder",
+        files: &[("a/New folder/", "")],
+        rules: plain_rules,
+        ask: |r| Ask::NewFolder(r.at("a"), name("New folder")),
+        answer: replace,
+        gone: &[],
+        after: &["a/", "a/New folder (2)/", "a/New folder/"],
+        undo: true,
+    },
+];
+
+/// Every content that was there, and may not be gone.
+pub fn contents(tree: &BTreeMap<String, String>) -> BTreeSet<String> {
+    tree.values().filter(|v| !v.is_empty()).cloned().collect()
+}
+/// The question of all these tests. Every content is somewhere under a name
+/// of the user's or in the bin, whole, and no name of the user's holds
+/// anything else.
+pub fn nothing_lost(case: &Case, room: &Room, before: &BTreeSet<String>) -> Result<(), String> {
+    let now = tree(room.path());
+    let mut found = BTreeSet::new();
+    for (path, content) in &now {
+        // The journal, notes of the bin, and what is being written.
+        let last = path.rsplit('/').next().unwrap();
+        let stream = path.ends_with(SIDE);
+        if path.starts_with("home/") || last.starts_with("$I") || last.contains(".tmp") || content.is_empty() {
+            continue;
+        }
+        if !before.contains(content) {
+            // A stream of a new folder or of a temporary file is not a name.
+            return Err(format!("{path} holds {content:?}{}", if stream { " (stream)" } else { "" }));
+        }
+        found.insert(content.clone());
+    }
+    match before.iter().find(|c| !found.contains(*c) && !case.gone.contains(&c.as_str())) {
+        Some(lost) => Err(format!("{lost:?} is lost; there is {:#?}", shown(&now))),
+        None => Ok(()),
+    }
+}
+/// Nothing of ours is left behind once every job is settled.
+pub fn clean(room: &Room) -> Result<(), String> {
+    match tree(room.path()).keys().find(|k| k.contains(".sable-")) {
+        Some(left) => Err(format!("{left} is left behind")),
+        None => Ok(()),
+    }
+}

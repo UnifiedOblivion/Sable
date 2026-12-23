@@ -41,7 +41,8 @@ wire! {
 /// What is done with one item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
-    /// Make the folder `to`, and dress it like `from`, if there is one.
+    /// Make the folder `to`, dressed as `dress` says and with the streams of
+    /// `from`, if there is one.
     Folder = 1,
     /// `to` becomes a copy of `from`.
     Copy = 2,
@@ -108,6 +109,10 @@ pub struct Item {
     pub first: Option<(At, Stamp)>,
     /// A link, copied as one.
     pub link: bool,
+    /// `from` is a folder, taken as a whole.
+    pub folder: bool,
+    /// Attributes and time of a folder, for the one made after it.
+    pub dress: Option<(u32, u64)>,
     /// Bytes, for the progress.
     pub size: u64,
 }
@@ -124,6 +129,8 @@ impl Item {
             back: None,
             first: None,
             link: false,
+            folder: false,
+            dress: None,
             size: 0,
         }
     }
@@ -236,8 +243,11 @@ pub enum Trouble {
     Other = 20 (code: u32),
     /// The journal could not be written.
     Journal = 21 (code: u32),
-    /// The old file is still in the bin.
-    InBin = 22,
+    /// It is no longer in the bin.
+    NotInBin = 22,
+    /// The bin would not take it. It can only go for good, and that has to be
+    /// asked for as such.
+    NoBin = 23,
 }
 }
 impl From<Fault> for Trouble {
@@ -251,7 +261,8 @@ impl From<Fault> for Trouble {
             Why::Gone => Self::Gone,
             Why::NotEmpty => Self::NotEmpty,
             Why::Refused => Self::Never,
-            Why::OtherDrive | Why::Cancelled | Why::NoBin | Why::Other => Self::Other(f.code),
+            Why::NoBin => Self::NoBin,
+            Why::OtherDrive | Why::Cancelled | Why::Other => Self::Other(f.code),
         }
     }
 }
@@ -281,6 +292,8 @@ pub enum Note {
     Unproven = 10,
     /// The old file stays in the bin, and why.
     OldInBin = 11 (why: Trouble),
+    /// Its content is kept elsewhere and has to be fetched first.
+    Fetched = 12,
 }
 }
 wire! {
@@ -334,6 +347,8 @@ pub enum Record {
     Cleared = 17,
     /// What a damaged journal still named, for the user to look at.
     Lost = 18 (files: Vec<PathBuf>),
+    /// The source of a move that could not be proven lies here.
+    SourceBinned = 19 (items: Vec<(u32, Binned)>),
 }
 }
 
@@ -343,7 +358,9 @@ pub struct State {
     pub safe: Option<Stamp>,
     pub proven: bool,
     pub to_bin: bool,
+    /// The old file, or for `Recycle` and `Unmake` the item itself.
     pub bin: Option<Binned>,
+    pub source: Option<Binned>,
     pub parking: bool,
     pub aside: bool,
     pub placed: Option<Stamp>,
@@ -353,6 +370,9 @@ pub struct State {
     pub waiting: Option<Clash>,
     pub skip: bool,
     pub again: Option<Stamp>,
+    /// The name it was to have before the user chose another one, when the
+    /// file that had it was to be set aside: that one goes back to it.
+    pub first: Option<Name>,
 }
 /// One job as the journal knows it.
 #[derive(Clone, Debug)]
@@ -396,6 +416,7 @@ impl Job {
             Record::Proven(i) => each!(alone(i), |s, ()| s.proven = true),
             Record::ToBin(i) => each!(alone(i), |s, ()| s.to_bin = true),
             Record::InBin(i) => each!(i, |s, at| s.bin = Some(at)),
+            Record::SourceBinned(i) => each!(i, |s, at| s.source = Some(at)),
             Record::Parking(i) => each!(alone(i), |s, ()| s.parking = true),
             Record::Aside(i) => each!(alone(i), |s, ()| s.aside = true),
             Record::InPlace(i) => each!(i, |s, stamp| s.placed = Some(stamp)),
@@ -417,8 +438,16 @@ impl Job {
                     s.waiting = None;
                     match change {
                         Change::Name(name) => {
-                            if let Some(to) = &mut item.to {
-                                to.name = name
+                            let Some(to) = &mut item.to else { continue };
+                            let first = std::mem::replace(&mut to.name, name);
+                            match item.old {
+                                // It is or was on its way there, and returns.
+                                Some(o) if o.goes == Goes::Aside => {
+                                    s.first.get_or_insert(first);
+                                }
+                                // It stands where it stood.
+                                Some(_) if s.bin.is_none() => item.old = None,
+                                _ => {}
                             }
                         }
                         Change::Replace(old) => item.old = Some(old),
@@ -438,7 +467,11 @@ impl Job {
     }
     /// Nothing of it has to be looked after any more.
     pub fn closed(&self) -> bool {
-        self.settled.is_some() && (self.cleared || !self.state.iter().any(|s| s.aside))
+        self.settled.is_some() && (self.cleared || !self.sets_aside())
+    }
+    /// It may have a folder of its own beside its targets.
+    pub fn sets_aside(&self) -> bool {
+        self.plan.items.iter().any(|i| i.old.is_some_and(|o| o.goes == Goes::Aside))
     }
     /// The stamp a source has to have, after the last time it was read.
     pub fn was(&self, n: usize) -> Option<Stamp> {

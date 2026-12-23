@@ -49,6 +49,7 @@ enum Kind {
 type Said = (HRESULT, Option<PathBuf>);
 struct Task {
     items: Vec<Item>,
+    asking: bool,
     shared: Arc<Shared>,
     answer: Sender<Vec<Option<Said>>>,
 }
@@ -69,14 +70,14 @@ impl Shell {
         std::thread::spawn(move || {
             let _own = platform_win::Apartment::enter();
             for task in tasks {
-                let said = perform(&task.items, &task.shared);
+                let said = perform(&task.items, task.asking, &task.shared);
                 let _ = task.answer.send(said);
             }
         });
         to
     }
     /// One result for each order. `seen` opens what the bin's report names.
-    pub fn run(&self, orders: &[Order], told: Told, seen: &dyn Fn(&Folder, &Path) -> Option<Binned>) -> Vec<Res<Arrived>> {
+    pub fn run(&self, orders: &[Order], asking: bool, told: Told, seen: &dyn Fn(&Folder, &Path) -> Option<Binned>) -> Vec<Res<Arrived>> {
         let fault = |code| Fault::new(Call::Shell, code);
         let mut results: Vec<Option<Res<Arrived>>> = orders.iter().map(|_| None).collect();
         let mut items = vec![];
@@ -87,10 +88,18 @@ impl Shell {
                     Item { kind: Kind::Copy, from: join(f, n), to: Some(plain(&t.dos)), name: new.units().into() },
                     n.shell_gets_wrong() || new.shell_gets_wrong(),
                 ),
-                Order::Rename { at, from, to } => (
-                    Item { kind: Kind::Rename, from: join(at, from), to: None, name: to.units().into() },
-                    from.shell_gets_wrong() || to.shell_gets_wrong(),
-                ),
+                Order::Rename { from: (a, from), to: (b, to) } => {
+                    if a.volume.id != b.volume.id {
+                        results[n] = Some(Err(fault(ERROR_NOT_SAME_DEVICE.0)));
+                        continue;
+                    }
+                    let here = a.place == b.place;
+                    let kind = if here { Kind::Rename } else { Kind::Move };
+                    (
+                        Item { kind, from: join(a, from), to: (!here).then(|| plain(&b.dos)), name: to.units().into() },
+                        from.shell_gets_wrong() || to.shell_gets_wrong(),
+                    )
+                }
                 Order::Recycle { at, name } => (
                     Item { kind: Kind::Recycle, from: join(at, name), to: None, name: vec![] },
                     name.shell_gets_wrong(),
@@ -118,7 +127,7 @@ impl Shell {
             // One kind at a time: the flags are for all of a queue.
             let kind = again[0].1.kind;
             let (now, later): (Vec<_>, Vec<_>) = again.into_iter().partition(|i| i.1.kind == kind);
-            let (said, stopped) = self.once(now.iter().map(|i| i.1.clone()).collect(), told);
+            let (said, stopped) = self.once(now.iter().map(|i| i.1.clone()).collect(), asking, told);
             again = later;
             let stuck = stopped || said.iter().all(Option::is_none);
             for ((n, item), said) in now.into_iter().zip(said) {
@@ -136,12 +145,12 @@ impl Shell {
         results.into_iter().map(|r| r.expect("every order has an answer")).collect()
     }
     /// The answers, and whether the user stopped it.
-    fn once(&self, items: Vec<Item>, told: Told) -> (Vec<Option<Said>>, bool) {
+    fn once(&self, items: Vec<Item>, asking: bool, told: Told) -> (Vec<Option<Said>>, bool) {
         let count = items.len();
         let thread = self.0.lock().unwrap().pop().unwrap_or_else(Self::thread);
         let shared = Arc::new(Shared::default());
         let (answer, wait) = channel();
-        let sent = thread.send(Task { items, shared: shared.clone(), answer });
+        let sent = thread.send(Task { items, asking, shared: shared.clone(), answer });
         if sent.is_err() {
             return (vec![None; count], false);
         }
@@ -310,7 +319,7 @@ impl IOperationsProgressDialog_Impl for Unseen_Impl {
 }
 
 /// One queue on this thread. No answer for an item means it was never begun.
-fn perform(items: &[Item], shared: &Arc<Shared>) -> Vec<Option<Said>> {
+fn perform(items: &[Item], asking: bool, shared: &Arc<Shared>) -> Vec<Option<Said>> {
     let mut wait: HashMap<_, Vec<usize>> = HashMap::new();
     for (n, item) in items.iter().enumerate().rev() {
         wait.entry(Log::key(&item.from)).or_default().push(n);
@@ -327,6 +336,9 @@ fn perform(items: &[Item], shared: &Arc<Shared>) -> Vec<Option<Said>> {
             } else {
                 FOF_RENAMEONCOLLISION | FOFX_PRESERVEFILEEXTENSIONS
             };
+            if asking {
+                flags |= FOFX_SHOWELEVATIONPROMPT
+            }
             op.SetOperationFlags(flags)?;
             let sink: IFileOperationProgressSink = Sink(log.clone()).into();
             op.Advise(&sink)?;

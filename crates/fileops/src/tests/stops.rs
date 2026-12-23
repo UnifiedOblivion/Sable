@@ -1,0 +1,362 @@
+//! T3, T20 and T21: a job that is cut, or refused something, at any call.
+use super::world::*;
+use crate::{engine::Engine, job::*, lab::*, plan::*, run::*, sys::*};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering::*},
+        Mutex,
+    },
+};
+
+/// Which job of a case is cut: the first one, the one that takes it back, or
+/// the one that does it again.
+const PARTS: [Kind; 3] = [Kind::Copy, Kind::Undo, Kind::Redo];
+
+/// Every case and part, or those whose name has this in it: long runs are
+/// split over several processes.
+fn parts() -> Vec<(&'static Case, Kind)> {
+    let only = std::env::var("SABLE_FILES_CASES").unwrap_or_default();
+    let wanted = |c: &&Case| only.is_empty() || only.split(',').any(|o| c.name == o);
+    let of = |c: &'static Case| PARTS.into_iter().filter(|p| *p == Kind::Copy || c.undo).map(move |p| (c, p));
+    CASES.iter().filter(wanted).flat_map(of).collect()
+}
+/// How many calls the job makes that is cut.
+fn calls(case: &Case, part: Kind) -> u64 {
+    let set = set(case, part);
+    go(case, part, &set, (case.rules)(&set.room)).unwrap().lab.count()
+}
+/// A case at the point where the job that is cut comes next.
+struct Set {
+    room: Room,
+    before: BTreeSet<String>,
+    /// What there was at first.
+    first: BTreeMap<String, String>,
+    id: JobId,
+}
+fn set(case: &Case, part: Kind) -> Set {
+    let room = Room::new("stops");
+    files(&room, case.files);
+    let world = World::new(&room, (case.rules)(&room)).unwrap();
+    let first = seen(&room);
+    let before = contents(&first);
+    let mut id = 0;
+    if part != Kind::Copy {
+        id = world.job(&(case.ask)(&room), case.answer).unwrap().id;
+    }
+    if part == Kind::Redo {
+        world.turn(id, Kind::Undo).unwrap();
+    }
+    Set { room, before, first, id }
+}
+/// The job that is cut. What it answers does not matter: its process is gone.
+fn go(case: &Case, part: Kind, set: &Set, rules: Rules) -> Option<World> {
+    let world = World::new(&set.room, rules).ok()?;
+    if part == Kind::Copy {
+        let _ = world.job(&(case.ask)(&set.room), case.answer);
+    } else {
+        let _ = world.turn(set.id, part);
+    }
+    Some(world)
+}
+fn all_of<T: Send>(jobs: Vec<T>, f: impl Fn(T) + Sync) {
+    let jobs = Mutex::new(jobs.into_iter());
+    std::thread::scope(|s| {
+        // Two, because these tests run beside each other.
+        for _ in 0..2 {
+            s.spawn(|| loop {
+                let Some(j) = jobs.lock().unwrap().next() else { return };
+                f(j)
+            });
+        }
+    });
+}
+/// After a new worker has looked after everything: nothing is lost, nothing
+/// of ours is left, every job is settled, and what is said is so.
+fn repaired(case: &Case, set: &Set) -> Result<(), String> {
+    let world = World::new(&set.room, (case.rules)(&set.room)).map_err(|f| format!("no journal: {f:?}"))?;
+    let reports = world.repair(case.answer).map_err(|t| format!("repair: {t:?}"))?;
+    nothing_lost(case, &set.room, &set.before)?;
+    clean(&set.room)?;
+    if !world.engine.open_jobs().is_empty() {
+        return Err("a job is still open".into());
+    }
+    for r in &reports {
+        told_the_truth(&world.engine, r)?
+    }
+    Ok(())
+}
+/// What a report says about each file is what the disk says.
+fn told_the_truth(engine: &Engine, report: &Report) -> Result<(), String> {
+    let Some(job) = engine.job(report.id) else { return Ok(()) };
+    let path = |at: &At| job.plan.folders[at.folder as usize].shown.join(at.name.os());
+    let there = |at: &Option<At>| at.as_ref().is_some_and(|a| std::fs::symlink_metadata(path(a)).is_ok());
+    for (n, (item, end)) in job.plan.items.iter().zip(&report.ends).enumerate() {
+        let say = |what: &str| Err(format!("item {n} {item:?} ended as {end:?}, and {what}"));
+        let stays = end.notes.iter().any(|n| matches!(n, Note::Stays(_)));
+        let given = job.plan.items.iter().any(|o| o.to == item.from);
+        match (&end.end, item.act) {
+            (End::Done, Act::Folder | Act::Copy | Act::Carry | Act::Rename | Act::Restore) if !there(&item.to) => return say("it is not there"),
+            (End::Done, Act::Carry | Act::Rename | Act::Recycle | Act::Delete | Act::Empty | Act::Unmake) if there(&item.from) && !stays && !given && item.back.is_none() => {
+                // A name that differs in case only is still there.
+                if item.to.as_ref().is_none_or(|t| t.name.fold() != item.from.as_ref().unwrap().name.fold()) {
+                    return say("its source is there");
+                }
+            }
+            (End::Failed(Trouble::Left | Trouble::Changed | Trouble::Busy(_)) | End::Cancelled | End::Skipped, Act::Copy | Act::Carry | Act::Rename | Act::Recycle | Act::Delete) if !there(&item.from) => {
+                return say("its source is gone");
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+/// Once a job is on record, its interruption may not change what comes of it.
+/// Only deletes do not go on, those of an Undo included: they are reported,
+/// and turning the job round gives back what had gone.
+fn came_to_its_end(case: &Case, set: &Set, part: Kind) -> Result<(), String> {
+    if case.name == "for good" {
+        return Ok(());
+    }
+    let world = World::new(&set.room, (case.rules)(&set.room)).map_err(|f| format!("no journal: {f:?}"))?;
+    let job = world.engine.jobs().into_iter().next_back().filter(|j| part == Kind::Copy || j.plan.kind == part);
+    let first = shown(&set.first);
+    let after: Vec<String> = case.after.iter().map(|s| s.to_string()).collect();
+    let (from, to) = if part == Kind::Undo { (after, first) } else { (first, after) };
+    // Nothing on record: nothing has begun.
+    let mut want = &from;
+    if let Some(job) = &job {
+        let ends = job.settled.as_ref().ok_or("it is not settled")?;
+        let said = |end: End| ends.iter().any(|e| e.end == end);
+        if !said(End::Failed(Trouble::Left)) {
+            want = &to
+        } else if said(End::Done) {
+            let id = if part == Kind::Copy { job.id } else { set.id };
+            let r = world.turn(id, if part == Kind::Undo { Kind::Redo } else { Kind::Undo }).map_err(|w| format!("turned: {w:?}"))?;
+            if !r.all_done() {
+                return Err(format!("turned: {r:#?}"));
+            }
+        }
+    }
+    let now = shown(&seen(&set.room));
+    if now != *want {
+        return Err(format!("there is {now:#?}, and not {want:#?}, after {:#?}", job.map(|j| j.settled)));
+    }
+    Ok(())
+}
+
+/// One in `every` of these. The long runs take them all.
+fn some_of<T>(all: Vec<T>, every: usize) -> Vec<T> {
+    all.into_iter().step_by(every).collect()
+}
+fn stops(every: usize) -> u64 {
+    let mut jobs = vec![];
+    for (case, part) in parts() {
+        let all = |n| [Stop::Before(n), Stop::Middle(n), Stop::After(n)];
+        jobs.extend((1..=calls(case, part)).flat_map(all).map(|s| (case, part, s)))
+    }
+    let jobs = some_of(jobs, every);
+    let count = AtomicU64::new(0);
+    all_of(jobs, |(case, part, stop)| {
+        let set = set(case, part);
+        go(case, part, &set, Rules { stop: Some(stop), ..(case.rules)(&set.room) });
+        let r = nothing_lost(case, &set.room, &set.before).map_err(|e| format!("at the stop: {e}"));
+        let r = r.and_then(|()| repaired(case, &set)).and_then(|()| came_to_its_end(case, &set, part));
+        if let Err(why) = r {
+            panic!("{} ({part:?}), {stop:?}: {why}", case.name)
+        }
+        count.fetch_add(1, Relaxed);
+    });
+    count.into_inner()
+}
+/// T3: the process ends before, in the middle of, and after every call.
+#[test]
+#[ignore = "takes minutes"]
+fn a_stop_at_every_call_of_every_kind() {
+    println!("{} stops", stops(1));
+}
+#[test]
+fn a_stop_at_some_calls_of_every_kind() {
+    println!("{} stops", stops(17));
+}
+
+/// T3: stopped, and then the repair is stopped as well, at every call of it.
+fn stops_in_repair(some: usize, every: u64) -> (u64, u64) {
+    let (count, first) = (AtomicU64::new(0), AtomicU64::new(0));
+    let mut jobs = vec![];
+    for (case, part) in parts() {
+        jobs.extend((1..=calls(case, part)).map(|n| (case, part, n)))
+    }
+    let jobs = some_of(jobs, some);
+    let begin = AtomicUsize::new(std::process::id() as usize);
+    all_of(jobs, |(case, part, n)| {
+        first.fetch_add(1, Relaxed);
+        let stop = Rules { stop: Some(if n % 2 == 0 { Stop::Middle(n) } else { Stop::After(n) }), ..Rules::default() };
+        // Another part of the second stops each time, all of them in the end.
+        let mut second = begin.fetch_add(1, Relaxed) as u64 % every + 1;
+        loop {
+            let set = set(case, part);
+            go(case, part, &set, Rules { stop: stop.stop, ..(case.rules)(&set.room) });
+            let rules = Rules { stop: Some(if second % 2 == 0 { Stop::Before(second) } else { Stop::Middle(second) }), ..(case.rules)(&set.room) };
+            let stopped = match World::new(&set.room, rules) {
+                Err(_) => true,
+                Ok(world) => {
+                    let _ = world.repair(case.answer);
+                    world.lab.stopped()
+                }
+            };
+            let r = nothing_lost(case, &set.room, &set.before).map_err(|e| format!("at the second stop: {e}"));
+            let r = r.and_then(|()| repaired(case, &set)).and_then(|()| came_to_its_end(case, &set, part));
+            if let Err(why) = r {
+                panic!("{} ({part:?}), {:?}, then {second}: {why}", case.name, stop.stop)
+            }
+            count.fetch_add(1, Relaxed);
+            if !stopped {
+                break;
+            }
+            second += every;
+        }
+    });
+    (first.into_inner(), count.into_inner())
+}
+#[test]
+fn a_stop_in_the_repair_of_some_stops() {
+    let (first, count) = stops_in_repair(11, 40);
+    println!("{first} stops, {count} second stops");
+}
+/// Every first stop, and every seventh second one, another seventh each time.
+#[test]
+#[ignore = "takes minutes"]
+fn a_stop_in_the_repair_of_every_stop() {
+    let (first, count) = stops_in_repair(1, 7);
+    println!("{first} stops, {count} second stops");
+}
+
+/// T20: each call fails once, with each of the things a disk says: disk full,
+/// access denied, somebody has it open, the device is gone.
+fn failures(every: usize) -> u64 {
+    let mut jobs = vec![];
+    for (case, part) in parts() {
+        jobs.extend((1..=calls(case, part)).flat_map(|n| [112, 5, 32, 1167].map(|c| (case, part, n, c))))
+    }
+    let jobs = some_of(jobs, every);
+    let count = AtomicU64::new(0);
+    all_of(jobs, |(case, part, n, code)| {
+        let set = set(case, part);
+        let world = go(case, part, &set, Rules { fail: Some((n, code)), ..(case.rules)(&set.room) });
+        // The process goes on, and what is left open it can carry on itself.
+        let r = nothing_lost(case, &set.room, &set.before).map_err(|e| format!("after the failure: {e}"));
+        let r = r.and_then(|()| match &world {
+            None => Ok(()),
+            Some(world) => {
+                world.repair(case.answer).map_err(|t| format!("carried on: {t:?}"))?;
+                nothing_lost(case, &set.room, &set.before).map_err(|e| format!("carried on: {e}"))
+            }
+        });
+        let log = world.map(|w| w.lab.log()).unwrap_or_default();
+        if let Err(why) = r.and_then(|()| repaired(case, &set)) {
+            let near: Vec<_> = log.iter().filter(|l| l.n.abs_diff(n) < 4).map(|l| (l.n, l.call, &l.at, &l.to, l.ok)).collect();
+            panic!("{} ({part:?}), call {n} says {code}: {why}; {near:#?}", case.name)
+        }
+        count.fetch_add(1, Relaxed);
+    });
+    count.into_inner()
+}
+#[test]
+#[ignore = "takes minutes"]
+fn a_failure_at_every_call_of_every_kind() {
+    println!("{} failures", failures(1));
+}
+#[test]
+fn a_failure_at_some_calls_of_every_kind() {
+    println!("{} failures", failures(23));
+}
+
+/// T21: every rename and every removal has its flush and its record before
+/// it. A process that is killed cannot show that one is missing.
+#[test]
+fn every_change_has_its_flush_and_its_record_before_it() {
+    for (case, part) in parts() {
+        let set = set(case, part);
+        let world = go(case, part, &set, (case.rules)(&set.room)).unwrap();
+        let checked = check_log(&world.lab.log());
+        assert!(checked > 0, "{} ({part:?})", case.name)
+    }
+}
+/// How many changes there were to check.
+fn check_log(log: &[Line]) -> usize {
+    let is = |l: &Line, end: &str| l.at.file_name().is_some_and(|n| n.to_string_lossy().ends_with(end));
+    let ours = |p: &std::path::Path| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".sable-"));
+    let journal = |l: &Line| l.at.to_string_lossy().contains("home");
+    let mut changes = 0;
+    // The journal has something written that is not on the disk yet.
+    let mut open = false;
+    let mut records = 0;
+    // Files by ID: written and not flushed, and flushed once all of the disk was.
+    let (mut sent, mut safe): (BTreeSet<u128>, BTreeSet<u128>) = Default::default();
+    let mut temps: BTreeMap<std::path::PathBuf, bool> = BTreeMap::new();
+    for l in log.iter().filter(|l| l.ok) {
+        if journal(l) {
+            match l.call {
+                Call::Write => (open, records) = (true, records + 1),
+                Call::Flush => open = false,
+                _ => {}
+            }
+            continue;
+        }
+        match l.call {
+            Call::Copy | Call::MakeLink => {
+                temps.insert(l.to.clone().unwrap_or(l.at.clone()), false);
+            }
+            Call::Flush => match l.flush {
+                Some(Flush::Later) => {
+                    sent.insert(l.id);
+                }
+                _ => {
+                    safe.append(&mut sent);
+                    safe.insert(l.id);
+                }
+            },
+            Call::Rename => {
+                changes += 1;
+                assert!(!open && records > 0, "a rename without a flushed record: {l:?}");
+                if is(l, ".tmp") {
+                    assert!(safe.contains(&l.id), "a name for a file that is not on the disk: {l:?}");
+                    temps.remove(&l.at);
+                }
+                let to = l.to.as_ref().unwrap();
+                assert!(!to.exists() || l.at.exists() || !ours(to), "{l:?}");
+            }
+            Call::Remove | Call::Shell | Call::MakeFolder => {
+                changes += 1;
+                assert!(!open && records > 0, "{:?} without a flushed record: {l:?}", l.call);
+            }
+            _ => {}
+        }
+    }
+    changes
+}
+
+/// A name that is taken after the plan is asked about at the end, once, and
+/// the job can be cut while it waits.
+#[test]
+fn cut_while_it_waits() {
+    let room = Room::new("waits");
+    files(&room, &[("a/1", "one"), ("a/2", "two"), ("b/", "")]);
+    let world = World::new(&room, plain_rules(&room)).unwrap();
+    let draft = world.engine.plan(1, &Ask::Copy(vec![room.at("a/1"), room.at("a/2")], room.at("b"), false));
+    let (id, _) = world.engine.begin(draft).unwrap();
+    files(&room, &[("b/1", "somebody's")]);
+    let Outcome::Waiting(q) = world.engine.run(id, &Unwatched, false) else { panic!("nothing was asked") };
+    assert_eq!((q.len(), q[0].to.clone()), (1, Some(room.at("b/1"))));
+    drop(world);
+    // The next worker asks the same, and takes the answer.
+    let world = World::new(&room, plain_rules(&room)).unwrap();
+    assert_eq!(world.engine.open_jobs(), [id]);
+    let reports = world.repair(replace).unwrap();
+    assert_eq!(reports[0].asked, q);
+    assert_eq!(shown(&seen(&room)), ["a/", "a/1=one", "a/2=two", "b/", "b/1=one", "b/2=two"]);
+    assert!(world.lab.in_bin().contains_key(&room.at(r"b\1").to_string_lossy().into_owned()));
+    assert!(world.turn(id, Kind::Undo).unwrap().all_done());
+    assert_eq!(shown(&seen(&room)), ["a/", "a/1=one", "a/2=two", "b/", "b/1=somebody's"]);
+}

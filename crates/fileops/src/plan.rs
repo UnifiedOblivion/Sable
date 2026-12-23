@@ -1,0 +1,748 @@
+//! What a request comes to: every file one by one, what is in the way, and
+//! what only the user can decide. Nothing on a disk is changed here.
+use crate::{guard::Will, job::*, names::*, sys::*, wire::wire};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+wire! {
+/// What a window, the Dock or the Shelf can ask for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// With `both`, a name that is taken gets a number and no question: a
+    /// copy beside its original.
+    Copy = 1 (from: Vec<PathBuf>, to: PathBuf, both: bool),
+    /// Only what its owner allows to be moved. Whoever takes a drop has to
+    /// ask for a copy when the source does not offer a move.
+    Move = 2 (from: Vec<PathBuf>, to: PathBuf),
+    /// One or many, also in a circle.
+    Rename = 3 (pairs: Vec<(PathBuf, Name)>),
+    /// Takes the next free name when this one is taken.
+    NewFolder = 4 (at: PathBuf, name: Name),
+    Recycle = 5 (what: Vec<PathBuf>),
+    /// For good. The user is asked first.
+    Delete = 6 (what: Vec<PathBuf>),
+}
+}
+wire! {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    /// To answer with.
+    pub id: u32,
+    pub from: PathBuf,
+    pub to: Option<PathBuf>,
+    pub clash: Clash,
+    pub answers: Vec<Answer>,
+}
+}
+
+/// A plan that may still have questions.
+pub struct Draft {
+    pub id: JobId,
+    pub plan: Plan,
+    pub questions: Vec<Question>,
+    /// Which item each question is about.
+    about: Vec<usize>,
+    /// Asked for and not in the plan: nothing to do, or not possible.
+    pub ended: Vec<(PathBuf, Ended)>,
+    pub told: Vec<(PathBuf, Note)>,
+    /// The whole of it cannot be done.
+    pub refused: Option<Trouble>,
+    /// An item goes with the one it needs.
+    needs: Vec<Option<usize>>,
+    dropped: Vec<Drop>,
+    /// Folders this job makes: the one above, and the item that makes it.
+    made: Vec<Option<(u32, usize)>>,
+    /// What stands at an item's final name.
+    there: HashMap<usize, Stamp>,
+    names: HashMap<(u32, Vec<u16>), usize>,
+}
+
+/// Whether an item is part of the plan.
+#[derive(Clone, Copy, PartialEq)]
+enum Drop {
+    No,
+    /// The user left it out, which is reported.
+    Skipped,
+    /// It went with another one, or others stand for it.
+    Quiet,
+}
+
+/// A source folder, open.
+#[derive(Clone)]
+struct Src {
+    n: u32,
+    folder: Arc<Folder>,
+}
+/// A target folder. Not there yet when `folder` is empty.
+#[derive(Clone)]
+struct Dst {
+    n: u32,
+    folder: Option<Arc<Folder>>,
+    volume: Arc<Volume>,
+    place: PathBuf,
+    shown: PathBuf,
+}
+impl Dst {
+    /// The same for two names this folder takes for one. A new folder takes
+    /// `readme` and `README` for one, wherever it is made.
+    fn key(&self, name: &Name) -> Vec<u16> {
+        self.folder.as_ref().map_or_else(|| name.fold(), |f| f.key(name))
+    }
+}
+struct Maker<'a> {
+    sys: &'a dyn Sys,
+    draft: Draft,
+    index: HashMap<PathBuf, u32>,
+    moving: bool,
+    both: bool,
+    may_link: bool,
+}
+
+fn starts_with(path: &Path, base: &Path) -> bool {
+    let key = |p: &Path| p.components().map(|c| fold(&wide(c.as_os_str()))).collect::<Vec<_>>();
+    key(path).starts_with(&key(base))
+}
+
+/// Look at everything a request names. May take as long as the disk does.
+pub fn make(sys: &dyn Sys, number: u128, ask: &Ask) -> Draft {
+    let kind = match ask {
+        Ask::Copy(..) => Kind::Copy,
+        Ask::Move(..) => Kind::Move,
+        Ask::Rename(_) => Kind::Rename,
+        Ask::NewFolder(..) => Kind::NewFolder,
+        Ask::Recycle(_) => Kind::Recycle,
+        Ask::Delete(_) => Kind::Delete,
+    };
+    let mut maker = Maker {
+        sys,
+        draft: Draft::new(sys, number, kind),
+        index: HashMap::new(),
+        moving: matches!(ask, Ask::Move(..)),
+        both: matches!(ask, Ask::Copy(_, _, true)),
+        may_link: sys.may_link(),
+    };
+    let r = match ask {
+        Ask::Copy(from, to, _) | Ask::Move(from, to) => maker.bring_all(from, to),
+        Ask::Rename(pairs) => maker.rename(pairs),
+        Ask::NewFolder(at, name) => maker.new_folder(at, name),
+        Ask::Recycle(what) => maker.away(what, false),
+        Ask::Delete(what) => maker.away(what, true),
+    };
+    let mut draft = maker.draft;
+    if let Err(f) = r {
+        draft.refused = Some(f.into())
+    }
+    draft
+}
+
+impl Draft {
+    pub(crate) fn new(sys: &dyn Sys, number: u128, kind: Kind) -> Self {
+        Self {
+            id: sys.random(),
+            plan: Plan { number, kind, time: sys.now(), folders: vec![], items: vec![], of: None },
+            questions: vec![],
+            about: vec![],
+            ended: vec![],
+            told: vec![],
+            refused: None,
+            needs: vec![],
+            dropped: vec![],
+            made: vec![],
+            there: HashMap::new(),
+            names: HashMap::new(),
+        }
+    }
+    /// A plan over folders that are known already.
+    pub(crate) fn over(&mut self, folders: Vec<Place>) {
+        self.made = vec![None; folders.len()];
+        self.plan.folders = folders;
+    }
+    pub(crate) fn push(&mut self, item: Item, need: Option<usize>) -> usize {
+        self.plan.items.push(item);
+        self.needs.push(need);
+        self.dropped.push(Drop::No);
+        self.plan.items.len() - 1
+    }
+    fn shown(&self, at: &At) -> PathBuf {
+        self.plan.folders[at.folder as usize].shown.join(at.name.os())
+    }
+    fn ask(&mut self, n: usize, clash: Clash) {
+        let item = &self.plan.items[n];
+        let (from, to) = (item.from.as_ref().map(|a| self.shown(a)), item.to.as_ref().map(|a| self.shown(a)));
+        // Windows' engine in a protected folder can add, and not replace.
+        let can = |a: &&Answer| !(item.writer == Writer::Asking && **a == Answer::Replace);
+        self.questions.push(Question {
+            id: self.about.len() as u32,
+            from: from.or(to.clone()).unwrap_or_default(),
+            to,
+            answers: clash.answers(false).iter().filter(can).copied().collect(),
+            clash,
+        });
+        self.about.push(n)
+    }
+    /// A name like this one that nothing has, on the disk or in this job.
+    fn free(&self, sys: &dyn Sys, at: &At, folder: bool) -> Name {
+        let open = self.made[at.folder as usize].is_none().then(|| sys.folder(&self.plan.folders[at.folder as usize].place, Will::Read).ok()).flatten();
+        for n in 2.. {
+            let name = at.name.again(n, folder);
+            let keys = [name.fold(), name.units().to_vec()];
+            let taken = keys.into_iter().any(|k| self.names.contains_key(&(at.folder, k)))
+                || open.as_ref().is_some_and(|f| !matches!(sys.open(f, &name, How::Look), Err(f) if f.why() == Why::Missing));
+            if !taken || n > 100_000 {
+                return name;
+            }
+        }
+        unreachable!()
+    }
+    /// Take in answers. Those that were not offered are left out, and what
+    /// was not answered stays a question.
+    pub fn answer(&mut self, sys: &dyn Sys, answers: &[(u32, Answer)]) {
+        for (id, answer) in answers {
+            let Some(q) = self.questions.iter().position(|q| q.id == *id && q.answers.contains(answer)) else {
+                continue;
+            };
+            let q = self.questions.remove(q);
+            let n = self.about[*id as usize];
+            match (answer, &q.clash) {
+                (Answer::Skip, _) => self.dropped[n] = Drop::Skipped,
+                (Answer::Both, _) => {
+                    let to = self.plan.items[n].to.clone().expect("only a target has a name that is taken");
+                    let name = self.free(sys, &to, self.plan.items[n].folder);
+                    self.names.insert((to.folder, name.fold()), n);
+                    self.plan.items[n].to = Some(At { name, ..to });
+                }
+                (Answer::Replace, Clash::Taken(_, _, _, undo)) => {
+                    let goes = if *undo { Goes::Bin } else { Goes::Aside };
+                    self.plan.items[n].old = self.there.get(&n).map(|stamp| Old { stamp: *stamp, goes });
+                }
+                (Answer::Yes, Clash::NoBin) => self.for_good(sys, n),
+                _ => {}
+            }
+        }
+    }
+    /// What was to go to the bin goes for good, one by one.
+    fn for_good(&mut self, sys: &dyn Sys, n: usize) {
+        self.dropped[n] = Drop::Quiet;
+        let from = self.plan.items[n].from.clone().expect("it came from somewhere");
+        let mut maker = Maker {
+            sys,
+            index: HashMap::new(),
+            draft: std::mem::replace(self, Draft::new(sys, 0, Kind::Delete)),
+            moving: false,
+            both: false,
+            may_link: true,
+        };
+        let place = maker.draft.plan.folders[from.folder as usize].clone();
+        let shown = place.shown.join(from.name.os());
+        let r = sys.folder(&place.place, Will::Take).and_then(|f| {
+            let look = sys.open(&f, &from.name, How::Look)?.look;
+            maker.forever(&Src { n: from.folder, folder: Arc::new(f) }, &from.name, look, None)
+        });
+        if let Err(f) = r {
+            maker.end(shown, End::Failed(f.into()))
+        }
+        *self = maker.draft;
+    }
+    /// The plan as it is carried out: without what was left out, and with the
+    /// names that were chosen.
+    pub fn ready(mut self) -> (JobId, Plan, Vec<(PathBuf, Ended)>) {
+        loop {
+            let gone = |n: usize| self.dropped[n] != Drop::No;
+            let more: Vec<_> = (0..self.dropped.len()).filter(|n| !gone(*n) && self.needs[*n].is_some_and(gone)).collect();
+            if more.is_empty() {
+                break;
+            }
+            more.into_iter().for_each(|n| self.dropped[n] = Drop::Quiet)
+        }
+        // Below a folder that got another name, everything has another place.
+        for n in 0..self.plan.folders.len() {
+            if let Some((above, item)) = self.made[n] {
+                let name = self.plan.items[item].to.as_ref().expect("a folder is made somewhere").name.os();
+                let above = self.plan.folders[above as usize].clone();
+                let place = &mut self.plan.folders[n];
+                (place.place, place.shown) = (above.place.join(&name), above.shown.join(&name));
+            }
+        }
+        for n in 0..self.plan.items.len() {
+            let item = &self.plan.items[n];
+            if let (Drop::Skipped, Some(at)) = (self.dropped[n], item.from.as_ref().or(item.to.as_ref())) {
+                self.ended.push((self.shown(at), Ended { end: End::Skipped, notes: vec![] }))
+            }
+        }
+        let mut keep = self.dropped.iter().map(|d| *d == Drop::No);
+        self.plan.items.retain(|_| keep.next().unwrap_or(false));
+        (self.id, self.plan, self.ended)
+    }
+}
+
+impl Maker<'_> {
+    fn end(&mut self, path: PathBuf, end: End) {
+        self.draft.ended.push((path, Ended { end, notes: vec![] }))
+    }
+    fn fail(&mut self, path: PathBuf, why: impl Into<Trouble>) {
+        self.end(path, End::Failed(why.into()))
+    }
+    fn place(&mut self, folder: &Folder) -> u32 {
+        if let Some(n) = self.index.get(&folder.place) {
+            return *n;
+        }
+        let n = self.draft.plan.folders.len() as u32;
+        self.draft.plan.folders.push(Place {
+            place: folder.place.clone(),
+            shown: plain(&folder.dos),
+            volume: folder.volume.id,
+        });
+        self.draft.made.push(None);
+        self.index.insert(folder.place.clone(), n);
+        n
+    }
+    /// The folder of a source, its name, and what it is. By handle, so that
+    /// the stamp is what the file has and not what its folder remembers.
+    fn source(&mut self, path: &Path, will: Will) -> Result<(Src, Name, Look), Trouble> {
+        let path = verbatim(path).ok_or(Trouble::BadName)?;
+        let (Some(above), Some(name)) = (path.parent(), Name::of(&path)) else {
+            return Err(Trouble::BadName);
+        };
+        let folder = Arc::new(self.sys.folder(above, will)?);
+        let look = self.sys.open(&folder, &name, How::Look)?.look;
+        Ok((Src { n: self.place(&folder), folder }, name, look))
+    }
+    /// Sources that lie inside of another one go with it.
+    fn tops(&mut self, from: &[PathBuf], nested_too: bool) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = vec![];
+        for path in from {
+            let twice = out.iter().any(|p| fold(&wide(p.as_os_str())) == fold(&wide(path.as_os_str())));
+            let inside = !nested_too && from.iter().any(|p| p != path && p.components().count() < path.components().count() && starts_with(path, p));
+            if twice || inside {
+                self.end(path.clone(), End::Nothing)
+            } else {
+                out.push(path.clone())
+            }
+        }
+        out
+    }
+
+    fn bring_all(&mut self, from: &[PathBuf], to: &Path) -> Res<()> {
+        let (folder, asking) = match self.sys.folder(to, Will::Change) {
+            Ok(f) => (f, false),
+            // It may be read and not written to: Windows' engine can ask.
+            Err(f) if f.why() == Why::Denied => (self.sys.folder(to, Will::Take)?, true),
+            Err(f) => return Err(f),
+        };
+        if folder.volume.read_only {
+            self.draft.refused = Some(Trouble::Denied);
+            return Ok(());
+        }
+        let folder = Arc::new(folder);
+        let dst = Dst {
+            n: self.place(&folder),
+            volume: folder.volume.clone(),
+            place: folder.place.clone(),
+            shown: plain(&folder.dos),
+            folder: Some(folder.clone()),
+        };
+        let will = if self.moving { Will::Take } else { Will::Read };
+        for path in self.tops(from, !self.moving) {
+            match self.source(&path, will) {
+                Ok((src, name, look)) if asking => self.whole(&src, &name, look, &dst),
+                Ok((src, name, look)) => {
+                    if look.folder() && starts_with(&dst.place, &src.folder.place.join(name.os())) {
+                        self.fail(path, Trouble::Itself);
+                        continue;
+                    }
+                    if let Err(f) = self.bring(&src, &name, look, &dst, &name, None) {
+                        self.fail(path, f)
+                    }
+                }
+                Err(why) => self.fail(path, why),
+            }
+        }
+        // Counted as if nothing were freed on the way.
+        let need: u64 = self.draft.plan.items.iter().filter(|i| matches!(i.act, Act::Copy | Act::Carry)).map(|i| i.size).sum();
+        if need > 0 && need > self.sys.space(&folder)? {
+            self.draft.refused = Some(Trouble::Full);
+        }
+        self.can_be_undone()
+    }
+    /// Old files can go to the bin only if all of them fit.
+    fn can_be_undone(&mut self) -> Res<()> {
+        let mut need: HashMap<VolumeId, u64> = HashMap::new();
+        let mut rooms: HashMap<VolumeId, BinRoom> = HashMap::new();
+        let taken: Vec<_> = (0..self.draft.questions.len()).filter(|q| matches!(self.draft.questions[*q].clash, Clash::Taken(_, _, false, _))).collect();
+        for q in &taken {
+            let to = self.draft.plan.items[self.draft.about[*q]].to.clone().expect("a taken name is a target");
+            let place = self.draft.plan.folders[to.folder as usize].clone();
+            if let Clash::Taken(size, ..) = self.draft.questions[*q].clash {
+                *need.entry(place.volume).or_default() += size
+            }
+            if !rooms.contains_key(&place.volume) {
+                let folder = self.sys.folder(&place.place, Will::Read)?;
+                rooms.insert(place.volume, self.sys.bin(&folder)?);
+            }
+        }
+        for q in taken {
+            let to = self.draft.plan.items[self.draft.about[q]].to.clone().expect("a taken name is a target");
+            let place = &self.draft.plan.folders[to.folder as usize];
+            let room = rooms[&place.volume];
+            let fits = room.on && need[&place.volume] <= room.free && fits_bin(&place.shown.join(to.name.os()), &to.name);
+            if let Clash::Taken(_, _, _, undo) = &mut self.draft.questions[q].clash {
+                *undo = fits
+            }
+        }
+        Ok(())
+    }
+    /// What stands at a name, or nothing.
+    fn there(&self, dst: &Dst, name: &Name) -> Res<Option<Look>> {
+        let Some(folder) = &dst.folder else { return Ok(None) };
+        match self.sys.open(folder, name, How::Look) {
+            Ok(f) => Ok(Some(f.look)),
+            Err(f) if f.why() == Why::Missing => Ok(None),
+            Err(f) => Err(f),
+        }
+    }
+    /// One file, link or folder to one name. What goes wrong with it stays
+    /// with it; an error is for the one who asked for it.
+    fn bring(&mut self, src: &Src, name: &Name, look: Look, dst: &Dst, new: &Name, need: Option<usize>) -> Res<()> {
+        let shown = plain(&src.folder.dos.join(name.os()));
+        let same_drive = src.folder.volume.id == dst.volume.id;
+        let within = self.moving && same_drive;
+        let foreign = !src.folder.volume.local || !dst.volume.local;
+        let windows = (foreign || look.encrypted() || look.cloud()) && !look.link() && !look.folder();
+        if (windows && name.shell_gets_wrong()) || (!dst.volume.lasting_ids() && Name::new(new.units()).is_err()) {
+            self.fail(shown, if windows { Trouble::Name } else { Trouble::BadName });
+            return Ok(());
+        }
+        let there = self.there(dst, new)?;
+        let itself = there.is_some_and(|t| t.stamp.same_file(&look.stamp)) || (src.folder.place == dst.place && src.folder.key(name) == src.folder.key(new));
+        let mut new = new.clone();
+        let (mut there, mut twin) = (there, self.draft.names.get(&(dst.n, dst.key(&new))).copied());
+        if (itself || there.is_some() || twin.is_some()) && self.both {
+            new = self.draft.free(self.sys, &At { folder: dst.n, name: new }, look.folder());
+            (there, twin) = (None, None);
+        } else if itself {
+            self.end(shown, End::Nothing);
+            return Ok(());
+        }
+        let was = Some(look.stamp);
+        let from = Some(At { folder: src.n, name: name.clone() });
+        let to = Some(At { folder: dst.n, name: new.clone() });
+        let writer = if windows { Writer::Windows } else { Writer::Ours };
+        if look.folder() {
+            let dress = Some((look.attrs, look.written));
+            // Two folders of one name become one, on the disk or in this job.
+            let made = twin.filter(|t| self.draft.plan.items[*t].act == Act::Folder);
+            let below = match (there, made) {
+                (Some(t), _) if t.folder() => {
+                    let folder = Arc::new(self.sys.folder(&dst.place.join(new.os()), Will::Change)?);
+                    Some(Dst {
+                        n: self.place(&folder),
+                        volume: folder.volume.clone(),
+                        place: folder.place.clone(),
+                        shown: plain(&folder.dos),
+                        folder: Some(folder),
+                    })
+                }
+                (None, Some(t)) => {
+                    let n = self.draft.made.iter().position(|m| m.is_some_and(|m| m.1 == t)).expect("each has a folder") as u32;
+                    let place = &self.draft.plan.folders[n as usize];
+                    Some(Dst { n, folder: None, volume: dst.volume.clone(), place: place.place.clone(), shown: place.shown.clone() })
+                }
+                _ => None,
+            };
+            let (below, need) = match below {
+                Some(below) => (below, need),
+                None if within => {
+                    let n = self.draft.push(Item { from, was, to, writer, folder: true, ..Item::new(Act::Rename) }, need);
+                    self.takes(n, dst, &new, there, twin);
+                    return Ok(());
+                }
+                None => {
+                    let n = self.draft.push(Item { from: from.clone(), was, to, folder: true, dress, ..Item::new(Act::Folder) }, need);
+                    self.takes(n, dst, &new, there, twin);
+                    let below = Place { place: dst.place.join(new.os()), shown: dst.shown.join(new.os()), volume: dst.volume.id };
+                    self.draft.plan.folders.push(below.clone());
+                    self.draft.made.push(Some((dst.n, n)));
+                    let at = self.draft.plan.folders.len() as u32 - 1;
+                    (Dst { n: at, folder: None, volume: dst.volume.clone(), place: below.place, shown: below.shown }, Some(n))
+                }
+            };
+            self.walk(&src.folder, name, &below, need)?;
+            if self.moving {
+                self.draft.push(Item { from, was, folder: true, dress, ..Item::new(Act::Empty) }, need);
+            }
+            return Ok(());
+        }
+        if look.stamp.size > dst.volume.largest() {
+            self.fail(shown, Trouble::TooLarge);
+            return Ok(());
+        }
+        if look.link() && !within && (!dst.volume.streams() || (look.tag == 0xa000_000c && !self.may_link)) {
+            self.fail(shown, Trouble::Link);
+            return Ok(());
+        }
+        if look.away() && !within {
+            self.draft.told.push((shown.clone(), Note::Fetched))
+        }
+        let act = match (within, self.moving) {
+            (true, _) => Act::Rename,
+            (_, true) => Act::Carry,
+            _ => Act::Copy,
+        };
+        let size = if within { 0 } else { look.stamp.size };
+        let item = Item { from, was, to, writer, link: look.link(), size, ..Item::new(act) };
+        let n = self.draft.push(item, need);
+        self.takes(n, dst, &new, there, twin);
+        // The mark of the internet is told about when it is lost. What else
+        // would go with the source is asked about.
+        if act == Act::Carry && !dst.volume.streams() && src.folder.volume.streams() && !look.link() {
+            let file = self.sys.open(&src.folder, name, How::Look)?;
+            let more = self.sys.streams(&file)?.into_iter().filter(|s| !s.main() && !s.internet_mark());
+            let names: Vec<_> = more.map(|s| String::from_utf16_lossy(&s.name)).collect();
+            if !names.is_empty() {
+                self.draft.ask(n, Clash::Streams(names))
+            }
+        }
+        Ok(())
+    }
+    /// This item takes this name, or asks for it.
+    fn takes(&mut self, n: usize, dst: &Dst, name: &Name, there: Option<Look>, twin: Option<usize>) {
+        if twin.is_some() {
+            self.draft.ask(n, Clash::Twin)
+        } else if let Some(t) = there {
+            self.draft.there.insert(n, t.stamp);
+            // A folder and a file never replace each other.
+            let folder = t.directory() || self.draft.plan.items[n].folder;
+            self.draft.ask(n, Clash::Taken(t.stamp.size, t.written, folder, true))
+        }
+        self.draft.names.entry((dst.n, dst.key(name))).or_insert(n);
+    }
+    fn walk(&mut self, above: &Folder, name: &Name, dst: &Dst, need: Option<usize>) -> Res<()> {
+        let will = if self.moving { Will::Take } else { Will::Read };
+        let folder = Arc::new(self.sys.folder(&above.place.join(name.os()), will)?);
+        let src = Src { n: self.place(&folder), folder };
+        for e in self.sys.list(&src.folder)? {
+            // What will be removed has to be known exactly. A list may be old.
+            let look = if self.moving && !e.look.folder() {
+                self.sys.open(&src.folder, &e.name, How::Look).map(|f| f.look)
+            } else {
+                Ok(e.look)
+            };
+            let r = look.and_then(|look| self.bring(&src, &e.name, look, dst, &e.name, need));
+            if let Err(f) = r {
+                self.fail(plain(&src.folder.dos.join(e.name.os())), f)
+            }
+        }
+        Ok(())
+    }
+    /// Into a protected folder: as one order, so that Windows asks once.
+    fn whole(&mut self, src: &Src, name: &Name, look: Look, dst: &Dst) {
+        let shown = plain(&src.folder.dos.join(name.os()));
+        let mut sum = Sum::default();
+        let r = self.sum(&src.folder, name, look, &mut sum);
+        match r {
+            Err(f) => return self.fail(shown, f),
+            // It would follow links, and take one name for another.
+            Ok(()) if sum.links || sum.names => return self.fail(shown, if sum.links { Trouble::Link } else { Trouble::Name }),
+            Ok(()) => {}
+        }
+        let there = match self.there(dst, name) {
+            Ok(there) => there,
+            Err(f) => return self.fail(shown, f),
+        };
+        let within = self.moving && src.folder.volume.id == dst.volume.id;
+        let act = match (within, self.moving) {
+            (true, _) => Act::Rename,
+            (_, true) => Act::Carry,
+            _ => Act::Copy,
+        };
+        let item = Item {
+            writer: Writer::Asking,
+            from: Some(At { folder: src.n, name: name.clone() }),
+            was: Some(look.stamp),
+            to: Some(At { folder: dst.n, name: name.clone() }),
+            folder: look.folder(),
+            size: sum.size,
+            ..Item::new(act)
+        };
+        let n = self.draft.push(item, None);
+        let twin = self.draft.names.get(&(dst.n, dst.key(name))).copied();
+        self.takes(n, dst, name, there, twin);
+    }
+    fn sum(&self, above: &Folder, name: &Name, look: Look, sum: &mut Sum) -> Res<()> {
+        sum.links |= look.link();
+        sum.names |= name.shell_gets_wrong();
+        sum.size += look.stamp.size;
+        if look.folder() {
+            let folder = self.sys.folder(&above.place.join(name.os()), Will::Read)?;
+            sum.names |= folder.cased;
+            for e in self.sys.list(&folder)? {
+                self.sum(&folder, &e.name, e.look, sum)?
+            }
+        }
+        Ok(())
+    }
+
+    fn rename(&mut self, pairs: &[(PathBuf, Name)]) -> Res<()> {
+        let mut all = vec![];
+        for (path, new) in pairs {
+            if Name::new(new.units()).is_err() {
+                self.fail(path.clone(), Trouble::BadName);
+                continue;
+            }
+            match self.source(path, Will::Change).or_else(|why| if why == Trouble::Denied { self.source(path, Will::Take) } else { Err(why) }) {
+                Ok((_, name, _)) if name == *new => self.end(path.clone(), End::Nothing),
+                Ok((src, name, look)) => all.push((path, src, name, look, new)),
+                Err(why) => self.fail(path.clone(), why),
+            }
+        }
+        // A name that one of these gives up is free for another.
+        let given: Vec<_> = all.iter().map(|(_, src, name, _, _)| (src.n, src.folder.key(name))).collect();
+        for (path, src, name, look, new) in all {
+            let dst = Dst {
+                n: src.n,
+                volume: src.folder.volume.clone(),
+                place: src.folder.place.clone(),
+                shown: plain(&src.folder.dos),
+                folder: Some(src.folder.clone()),
+            };
+            let there = match self.there(&dst, new) {
+                Ok(there) => there.filter(|_| !given.contains(&(src.n, src.folder.key(new)))),
+                Err(f) => {
+                    self.fail(path.clone(), f);
+                    continue;
+                }
+            };
+            let foreign = !src.folder.volume.local || look.cloud() || look.encrypted();
+            let writer = match (src.folder.change, foreign) {
+                (false, _) => Writer::Asking,
+                (_, true) => Writer::Windows,
+                _ => Writer::Ours,
+            };
+            if writer != Writer::Ours && (name.shell_gets_wrong() || new.shell_gets_wrong()) {
+                self.fail(path.clone(), Trouble::Name);
+                continue;
+            }
+            let twin = self.draft.names.get(&(dst.n, dst.key(new))).copied();
+            let item = Item {
+                folder: look.folder(),
+                writer,
+                from: Some(At { folder: src.n, name }),
+                was: Some(look.stamp),
+                to: Some(At { folder: src.n, name: new.clone() }),
+                link: look.link(),
+                ..Item::new(Act::Rename)
+            };
+            let n = self.draft.push(item, None);
+            self.takes(n, &dst, new, there, twin);
+        }
+        self.can_be_undone()
+    }
+    fn new_folder(&mut self, at: &Path, name: &Name) -> Res<()> {
+        let folder = self.sys.folder(at, Will::Change)?;
+        let n = self.place(&folder);
+        if Name::new(name.units()).is_err() {
+            self.draft.refused = Some(Trouble::BadName);
+            return Ok(());
+        }
+        let mut to = At { folder: n, name: name.clone() };
+        if !matches!(self.sys.open(&folder, name, How::Look), Err(f) if f.why() == Why::Missing) {
+            to.name = self.draft.free(self.sys, &to, true);
+        }
+        self.draft.push(Item { to: Some(to), folder: true, ..Item::new(Act::Folder) }, None);
+        Ok(())
+    }
+
+    /// To the bin, or for good.
+    fn away(&mut self, what: &[PathBuf], forever: bool) -> Res<()> {
+        let mut need: HashMap<VolumeId, (u64, BinRoom)> = HashMap::new();
+        let mut binned = vec![];
+        for path in self.tops(what, false) {
+            let (src, name, look) = match self.source(&path, Will::Take) {
+                Ok(it) => it,
+                Err(why) => {
+                    self.fail(path, why);
+                    continue;
+                }
+            };
+            if forever {
+                let first = self.draft.plan.items.len();
+                match self.forever(&src, &name, look, None) {
+                    Ok(top) => {
+                        self.draft.ask(top, Clash::Forever);
+                        for n in first..top {
+                            self.draft.needs[n] = Some(top)
+                        }
+                    }
+                    Err(f) => {
+                        self.draft.dropped[first..].fill(Drop::Quiet);
+                        self.fail(path, f)
+                    }
+                }
+                continue;
+            }
+            let mut sum = Sum::default();
+            let room = match need.get(&src.folder.volume.id) {
+                Some((_, room)) => *room,
+                None => self.sys.bin(&src.folder)?,
+            };
+            if let Err(f) = self.sum(&src.folder, &name, look, &mut sum) {
+                self.fail(path, f);
+                continue;
+            }
+            need.entry(src.folder.volume.id).or_insert((0, room)).0 += sum.size;
+            let asking = matches!(self.sys.open(&src.folder, &name, How::Rename), Err(f) if f.why() == Why::Denied);
+            let item = Item {
+                writer: if asking { Writer::Asking } else { Writer::Windows },
+                from: Some(At { folder: src.n, name: name.clone() }),
+                was: Some(look.stamp),
+                link: look.link(),
+                folder: look.folder(),
+                size: sum.size,
+                ..Item::new(Act::Recycle)
+            };
+            let n = self.draft.push(item, None);
+            binned.push((n, src.folder.volume.id, fits_bin(&plain(&src.folder.dos.join(name.os())), &name)));
+        }
+        for (n, volume, fits) in binned {
+            let (need, room) = need[&volume];
+            if !room.on || need > room.free || !fits {
+                self.draft.ask(n, Clash::NoBin)
+            }
+        }
+        Ok(())
+    }
+    /// Everything below a folder, then the folder. The number of its own item.
+    fn forever(&mut self, src: &Src, name: &Name, look: Look, need: Option<usize>) -> Res<usize> {
+        let item = |act| Item {
+            from: Some(At { folder: src.n, name: name.clone() }),
+            was: Some(look.stamp),
+            link: look.link(),
+            folder: look.folder(),
+            size: look.stamp.size,
+            ..Item::new(act)
+        };
+        if !look.folder() {
+            return Ok(self.draft.push(item(Act::Delete), need));
+        }
+        let folder = Arc::new(self.sys.folder(&src.folder.place.join(name.os()), Will::Take)?);
+        let below = Src { n: self.place(&folder), folder };
+        for e in self.sys.list(&below.folder)? {
+            let look = if e.look.folder() { e.look } else { self.sys.open(&below.folder, &e.name, How::Look)?.look };
+            self.forever(&below, &e.name, look, need)?;
+        }
+        Ok(self.draft.push(item(Act::Empty), need))
+    }
+}
+#[derive(Default)]
+struct Sum {
+    size: u64,
+    links: bool,
+    names: bool,
+}
+/// Windows' engine takes neither such a name nor such a path to the bin.
+fn fits_bin(path: &Path, name: &Name) -> bool {
+    !name.shell_gets_wrong() && wide(path.as_os_str()).len() < 259
+}
