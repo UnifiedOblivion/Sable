@@ -1,16 +1,29 @@
 #![allow(clippy::too_many_arguments)]
 mod bitmap;
+mod board;
+mod clocks;
 mod effects;
+mod field;
+mod gauges;
+mod grains;
 mod halftone;
 mod matrix;
 mod print;
 mod shadow;
 mod signals;
 mod skies;
+mod sphere;
+mod views;
+pub use clocks::Dial;
+pub use field::{LightField, RIPPLE};
+pub use gauges::RingGauge;
+pub use grains::{GrainRing, SLICES};
 pub use halftone::{PatternScope, Tone};
 pub use matrix::Scatter;
 pub use signals::{Signal, SignalStyle};
 pub use skies::STILL;
+pub use sphere::{Sphere, SphereState};
+pub use views::view_change_seconds;
 pub mod icons;
 pub use icons::{clip_width, Brand, Glyph, Mark, REST_BANDS};
 pub use platform_win::accent;
@@ -110,6 +123,9 @@ pub struct Palette {
     pub contrast: bool,
     /// Focus uses quieter controls and the material's own edge on solids.
     pub focus: bool,
+    /// The world this surface is drawn in. Every primitive with a drawing
+    /// for each style asks here. Focus kept off the desktop reads as Sable.
+    pub style: InterfaceStyle,
     /// How to draw Sable tools when no application or provider artwork is used.
     pub widget_icons: FocusIcons,
     pub widget_accent: u32,
@@ -159,6 +175,7 @@ impl Palette {
             shadow: 1.,
             contrast: false,
             focus: false,
+            style: InterfaceStyle::Sable,
             widget_icons: FocusIcons::Color,
             widget_accent: VIOLET,
             dither: 0.,
@@ -182,6 +199,10 @@ impl Palette {
     fn behind(look: Look, behind: Behind, prefs: &Preferences, live: u32) -> Self {
         let mut palette = Self::from_spec(look, behind, prefs.material_spec(look.material));
         palette.focus = prefs.desktop_focus();
+        palette.style = match prefs.interface_style {
+            InterfaceStyle::Focus if !palette.focus => InterfaceStyle::Sable,
+            style => style,
+        };
         palette.widget_icons = prefs.widget_finish();
         palette.widget_accent = live;
         palette.dither = prefs.dither();
@@ -230,6 +251,7 @@ impl Palette {
             shadow: look.shadow(),
             contrast: false,
             focus: false,
+            style: InterfaceStyle::Sable,
             widget_icons: FocusIcons::Color,
             widget_accent: VIOLET,
             dither: 0.,
@@ -388,6 +410,38 @@ pub const DIM: u32 = 0xa6a6ae;
 pub enum GpuPolicy {
     ImmediateRelease,
     Keepalive(Duration),
+}
+/// How much a surface may move. Make it once from the preferences and hand it
+/// to whatever steps itself, so no caller has to know what each level means.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Motion {
+    #[default]
+    Full,
+    /// No bounce, and lights step thirty times a second.
+    Balanced,
+    /// Everything is seated at once and nothing runs.
+    Reduced,
+}
+impl Motion {
+    /// `reduce` is `Preferences::effective_motion_reduction`, which knows
+    /// what Windows asks for.
+    pub fn of(prefs: &Preferences, reduce: bool) -> Self {
+        match (reduce, prefs.balanced_motion) {
+            (true, _) => Self::Reduced,
+            (_, true) => Self::Balanced,
+            _ => Self::Full,
+        }
+    }
+    /// The phase to hand a primitive after `seconds` of its own time: none
+    /// when nothing may move. Equal phases draw equal pictures, so a caller
+    /// can skip a frame whose phase has not changed.
+    pub fn phase(self, seconds: f32) -> Option<f32> {
+        match self {
+            Self::Full => Some(seconds),
+            Self::Balanced => Some((seconds * 30.).floor() / 30.),
+            Self::Reduced => None,
+        }
+    }
 }
 #[derive(Clone, Copy, Default)]
 pub struct Spring {
@@ -647,6 +701,7 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
                 // Dither adds texture without changing the underlying finish.
                 let mut expected = Palette::of(look, true);
                 expected.dither = prefs.dither();
+                expected.style = prefs.interface_style;
                 // The colour in a glass rim is a preference of its own.
                 if expected.glass {
                     expected.dispersion = prefs.glass_dispersion
@@ -680,6 +735,7 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
                 }
                 prefs.focus_desktop = false;
                 expected.dither = 0.;
+                expected.style = InterfaceStyle::Sable;
                 assert_eq!(palette(&prefs), expected);
             }
         }
@@ -1144,12 +1200,15 @@ pub struct Resources {
     print: print::Print,
     /// The marks and masks of printed fields. See `halftone`.
     prints: halftone::Prints,
+    /// What a change between two views is drawn through. See `views`.
+    veils: views::Veils,
 }
 impl Resources {
     pub(crate) fn trim(&mut self) {
         self.bitmaps.retain(|_, b| b.weak.strong_count() > 0);
         self.labels.clear();
         self.prints.clear();
+        self.veils = Default::default();
     }
 }
 pub(crate) struct CachedBitmap {
