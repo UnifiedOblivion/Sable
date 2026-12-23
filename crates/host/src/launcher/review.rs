@@ -5,7 +5,7 @@ use super::*;
 use platform_win::preferences::InterfaceStyle;
 
 pub(super) type Look = (&'static str, InterfaceStyle, Material);
-pub(super) const LOOKS: [Look; 5] = [
+pub(super) const LOOKS: [Look; 7] = [
     (
         "sable-obsidian",
         InterfaceStyle::Sable,
@@ -19,6 +19,16 @@ pub(super) const LOOKS: [Look; 5] = [
     ),
     ("dither", InterfaceStyle::Dither, Material::PureObsidian),
     ("focus", InterfaceStyle::Focus, Material::PureObsidian),
+    (
+        "sable-dark",
+        InterfaceStyle::Sable,
+        Material::DarkLiquidGlass,
+    ),
+    (
+        "sable-pitch",
+        InterfaceStyle::Sable,
+        Material::PitchObsidian,
+    ),
 ];
 pub(super) fn out() -> std::path::PathBuf {
     let dir = std::path::PathBuf::from(
@@ -49,6 +59,7 @@ pub(super) fn styled(bar: &mut Launcher, (_, style, material): Look) -> Palette 
         live
     };
     menu::SKIN.set(p.lifted());
+    menu::HOW.set(Manner::new(&p, &bar.prefs, false));
     p
 }
 /// A dusk behind the glass: bright low on the right, deep at the top.
@@ -166,12 +177,64 @@ const FILES: [(&str, u64); 5] = [
 pub(super) fn shoot(bar: &Launcher, p: Palette, scale: f32) -> Image {
     let (r, _) = headless(1, 1).unwrap();
     r.set_tools(&bar.prefs);
-    let w = bar.width() + 40.;
-    r.snapshot(w, 524., scale, |c| {
-        desktop(c, w, 524.);
-        bar.draw(c, p)
+    let shown = bar.light_through(false) > 0.;
+    let outline = shown.then(|| bar.outline());
+    over_desktop(&r, (bar.room() + 40., 524.), scale, p, &outline, |c| {
+        if shown {
+            bar.draw(c, p)
+        }
+    })
+}
+/// A surface as Windows shows it. A glass leaves the desktop out of its own
+/// picture: Windows tones what is behind each outline and lays the surface
+/// over it, and so does this.
+pub(super) fn over_desktop<'a>(
+    r: &Renderer,
+    (w, h): (f32, f32),
+    scale: f32,
+    p: Palette,
+    outlines: impl IntoIterator<Item = &'a Outline>,
+    draw: impl FnOnce(&Canvas),
+) -> Image {
+    let mut desk = r.snapshot(w, h, scale, |c| desktop(c, w, h)).unwrap();
+    let shade: Vec<u8> = (0..256)
+        .map(|v| platform_win::accent::toned(v * 0x010101, p.tone) as u8)
+        .collect();
+    let wide = desk.width as usize;
+    for outline in outlines.into_iter().filter(|_| p.glass) {
+        let Outline::Round { x, y, w, h, r } = *outline else {
+            continue;
+        };
+        let inside = |px: f32, py: f32| {
+            let dx = (x + r - px).max(px - (x + w - r)).max(0.);
+            let dy = (y + r - py).max(py - (y + h - r)).max(0.);
+            dx.hypot(dy) < r && (x..x + w).contains(&px) && (y..y + h).contains(&py)
+        };
+        for (n, pixel) in desk.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let at = |v: usize| (v as f32 + 0.5) / scale;
+            if inside(at(n % wide), at(n / wide)) {
+                for v in &mut pixel[..3] {
+                    *v = shade[*v as usize]
+                }
+            }
+        }
+    }
+    let surface = Arc::new(r.snapshot(w, h, scale, draw).unwrap());
+    let desk = Arc::new(desk);
+    r.snapshot(w, h, scale, |c| {
+        c.image_arc(&desk, 0., 0., w, h);
+        c.image_arc(&surface, 0., 0., w, h)
     })
     .unwrap()
+}
+/// A day's use, so the stage has something on it.
+pub(super) fn used(bar: &mut Launcher) {
+    for name in ["spotify", "linear", "visual studio code", "figma"] {
+        bar.set(name);
+        bar.search.remember(name, day())
+    }
+    bar.set("");
+    bar.update(1., true);
 }
 #[test]
 #[ignore]
@@ -180,15 +243,35 @@ fn review_search() {
         let mut b = catalogue();
         b.preview = false;
         let p = styled(&mut b, look);
-        b.set("");
-        b.update(1., true);
+        used(&mut b);
+        // The pointer has just crossed the stage.
+        b.point(Some((250., 120.)));
+        b.update(1. / 60., false);
+        b.point(Some((430., 128.)));
+        b.update(1. / 60., false);
         save(&format!("home-{}", look.0), &shoot(&b, p, 1.));
+        b.point(None);
         b.set("display");
         files(&mut b, &FILES);
         b.update(1., true);
         b.file_elapsed = 0.31;
         save(&format!("files-{}", look.0), &shoot(&b, p, 1.));
         b.file_elapsed = 0.;
+        b.select(4);
+        b.hover.target = Some(Hit::Row(2));
+        b.update(1., true);
+        save(&format!("chosen-{}", look.0), &shoot(&b, p, 1.));
+        b.hover.target = None;
+        b.prefs.launcher_density = LauncherDensity::Compact;
+        b.set("bluetooth");
+        b.update(1., true);
+        save(&format!("dense-{}", look.0), &shoot(&b, p, 1.));
+        b.prefs.launcher_density = LauncherDensity::Comfortable;
+        b.set("define serendipity");
+        b.update(1., true);
+        save(&format!("define-{}", look.0), &shoot(&b, p, 1.));
+        b.set("display");
+        files(&mut b, &FILES);
         b.preview = true;
         b.update(1., true);
         save(&format!("pane-{}", look.0), &shoot(&b, p, 1.));
@@ -212,6 +295,10 @@ fn review_answers() {
             ("unit", "12 km to mi", false),
             ("time", "9:30 am new york to tokyo", true),
             ("color", "#8B5CF6", true),
+            ("share", "18% of 249", false),
+            ("days", "days until 14 february", false),
+            ("day", "in 3 weeks", false),
+            ("id", "uuid", false),
         ] {
             b.preview = pane;
             b.set(query);
@@ -230,125 +317,118 @@ fn review_menus() {
     };
     for look in LOOKS {
         let mut b = catalogue();
-        styled(&mut b, look);
+        let p = styled(&mut b, look);
         let app = b.inventory.apps[0].clone();
+        let shot = || menu::shelf_items(artifacts::Kind::Shot);
+        let menus: Vec<Menu> = [
+            menu::surface_items(&prefs),
+            menu::utility_items(&prefs),
+            menu::app_items(&app, true, true),
+            shot(),
+            shot(),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(n, rows)| {
+            let last = rows.len() - 1;
+            let mut m = Menu::new(rows, Some(0), if n == 2 { 3 } else { 0 });
+            m.x = 24. + n.min(3) as f32 * 332.;
+            m.y = if n == 4 { 330. } else { 24. };
+            m.start([0, 6, 1, 1, last][n]);
+            if n == 4 {
+                m.arm(last, 0.);
+            }
+            m.update(1., true);
+            m
+        })
+        .collect();
+        let outlines: Vec<Outline> = menus.iter().map(Menu::outline).collect();
         let (r, _) = headless(1, 1).unwrap();
-        let img = r
-            .snapshot(1360., 460., 1., |c| {
-                desktop(c, 1360., 460.);
-                for (n, rows) in [
-                    menu::surface_items(&prefs),
-                    menu::utility_items(&prefs),
-                    menu::app_items(&app, true, true),
-                    menu::shelf_items(artifacts::Kind::Shot),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let last = rows.len() - 1;
-                    let mut m = Menu::new(rows, Some(0), if n == 2 { 3 } else { 0 });
-                    m.x = 24. + n as f32 * 332.;
-                    m.y = 24.;
-                    if n == 3 {
-                        m.navigate(last as isize)
-                    }
-                    m.update(1., true);
-                    m.draw_accent(c, b.hue)
-                }
-            })
-            .unwrap();
+        r.set_tools(&b.prefs);
+        let img = over_desktop(&r, (1360., 630.), 1., p, &outlines, |c| {
+            for m in &menus {
+                m.draw_accent(c, b.hue)
+            }
+        });
         save(&format!("menus-{}", look.0), &img);
     }
 }
-/// The capture overlay over a stand-in desktop: aiming, drawing a region
-/// and choosing what to do with it, then a pin at rest and lifted.
+/// Menus in motion: growing out of what was pressed, turning a page, a mark
+/// drawing itself, and a row that asks for a second press.
 #[test]
 #[ignore]
-fn review_capture() {
-    use capture::overlay::{still, Mods, Scene};
-    let (w, h) = (1180, 720);
-    let rect = capture::Rect {
-        l: 0,
-        t: 0,
-        r: w,
-        b: h,
-    };
-    let window = capture::Rect {
-        l: 120,
-        t: 90,
-        r: 900,
-        b: 560,
-    };
-    let (r, _) = headless(1, 1).unwrap();
-    let desk = r
-        .snapshot(w as f32, h as f32, 1., |c| {
-            desktop(c, w as f32, h as f32);
-            c.fill(120., 90., 780., 470., 0., 0xfafafb, 1.);
-            c.fill(120., 90., 780., 40., 0., 0xe7e7ec, 1.);
-            c.text("Field notes", 140., 110., 300., 14., 1, 0x1a1a20);
-            for i in 0..11 {
-                let w = [620., 580., 640., 420., 0., 600., 630., 560., 0., 610., 380.][i];
-                c.fill(170., 170. + i as f32 * 32., w, 9., 4., 0xb4b4bf, 1.)
-            }
-            c.fill(930., 140., 210., 300., 0., 0x101014, 1.);
-            c.text("cargo test", 950., 170., 180., 13., 2, 0x7ddfa0)
-        })
-        .unwrap()
-        .pixels;
-    let frame = capture::Frame::new(rect, desk).unwrap();
-    let free = Mods {
-        shift: false,
-        alt: true,
-    };
-    let scene = |hue, dither| {
-        let mut s = Scene::new(
-            vec![capture::Monitor {
-                rect,
-                work: rect,
-                scale: 1.,
-                hmon: 0,
-            }],
-            vec![capture::Win {
-                rect: window,
-                title: "Field notes".into(),
-            }],
-            capture::Intent::Capture,
-            420,
-            300,
-        );
-        s.reduce = true;
-        s.highlight = hue;
-        s.dither = dither;
-        s
-    };
-    // Each is also timed, on the CPU target a still is drawn to.
-    let picture = |name: &str, s: &Scene| {
-        let mut all: Vec<f64> = (0..40)
-            .map(|_| {
-                let t = std::time::Instant::now();
-                std::hint::black_box(still(s, &frame).unwrap());
-                t.elapsed().as_secs_f64() * 1000.
+fn review_menu_motion() {
+    let step = 1. / 60.;
+    for look in [LOOKS[1], LOOKS[3], LOOKS[4]] {
+        let mut b = catalogue();
+        let p = styled(&mut b, look);
+        let (r, _) = headless(1, 1).unwrap();
+        r.set_tools(&b.prefs);
+        let frame = |m: &Menu| {
+            over_desktop(&r, (344., 390.), 1., p, &[m.outline()], |c| {
+                m.draw_accent(c, b.hue)
             })
-            .collect();
-        all.sort_by(f64::total_cmp);
-        println!("FRAME {name} {:.3}", all[0]);
-        save(name, &still(s, &frame).unwrap())
-    };
-    let accent = Preferences::default().accent.ramp().live;
-    for (look, hue, dither) in [
-        ("sable", accent, false),
-        ("dither", accent, true),
-        ("focus", 0xffffff, false),
-    ] {
-        let mut s = scene(hue, dither);
-        picture(&format!("capture-aim-{look}"), &s);
-        s.down(240, 160);
-        s.moved(744, 418, free);
-        picture(&format!("capture-draw-{look}"), &s);
-        s.up(744, 418);
-        let (x, y) = s.bar().unwrap().buttons[2].1.center();
-        s.moved(x, y, free);
-        picture(&format!("capture-chosen-{look}"), &s);
+        };
+        let new = |rows| {
+            let mut m = Menu::new(rows, Some(0), 0);
+            (m.x, m.y) = (20., 20.);
+            m
+        };
+        let view = (0., 0., 344., 390.);
+        let prefs = Preferences {
+            show_clock: true,
+            ..Default::default()
+        };
+        let mut m = new(menu::surface_items(&prefs));
+        m.from = Some((172., 380.));
+        let name = format!("film-menu-open-{}", look.0);
+        film(&name, (6, 2), view, |i| {
+            if i < 9 {
+                m.update(if i == 0 { step } else { step * 1.6 }, false);
+            } else {
+                m.leave(step * 1.6, false);
+            }
+            frame(&m)
+        });
+        let mut m = new(menu::surface_items(&prefs));
+        m.navigate(2);
+        m.update(1., true);
+        let name = format!("film-menu-page-{}", look.0);
+        film(&name, (6, 2), view, |i| {
+            match i {
+                1 => m.page(menu::widget_items(|id| id == dock::MEDIA)),
+                7 => m.hover = Some(2),
+                _ => (),
+            }
+            m.update(step * 1.5, false);
+            frame(&m)
+        });
+        // Asked once, then let go of, then a mark that changes as it goes.
+        let mut m = new(menu::shelf_items(artifacts::Kind::Shot));
+        m.start(6);
+        m.update(1., true);
+        let name = format!("film-menu-ask-{}", look.0);
+        film(&name, (6, 1), (20., 190., 304., 120.), |i| {
+            if i == 1 {
+                m.arm(6, 0.);
+            }
+            m.update(step * 2.5, false);
+            frame(&m)
+        });
+        let mut m = new(menu::utility_items(&Preferences {
+            show_weather: true,
+            ..prefs
+        }));
+        m.start(6);
+        m.update(1., true);
+        m.arm(6, 0.);
+        let name = format!("film-menu-mark-{}", look.0);
+        film(&name, (6, 1), (20., 190., 304., 200.), |i| {
+            if i > 0 {
+                m.leave(step * 1.8, false);
+            }
+            frame(&m)
+        });
     }
 }
 /// Milliseconds to draw one Search frame, less an empty one.
@@ -392,6 +472,53 @@ fn bench_frames() {
         }
         b.update(1., true);
         println!("FRAME {name} {:.3}", time(&|c| b.draw(c, p)) - empty);
+    }
+}
+/// Milliseconds from a key to the frame that shows its results: ranking,
+/// placing and drawing into the buffer Windows is handed. Each letter of
+/// some ordinary queries is one sample.
+#[test]
+#[ignore]
+fn bench_key_to_result() {
+    let (r, bounds) = headless(1000, 524).unwrap();
+    for (name, pane) in [("list", false), ("preview", true)] {
+        let mut b = catalogue();
+        b.preview = pane;
+        let p = styled(&mut b, LOOKS[3]);
+        r.set_tools(&b.prefs);
+        let mut cache = None;
+        let (mut rank, mut whole) = (vec![], vec![]);
+        for round in 0..9 {
+            for query in ["display", "disc", "sound", "visual", "shelf"] {
+                b.set("");
+                b.update(1., true);
+                for (n, letter) in query.chars().enumerate() {
+                    let t = std::time::Instant::now();
+                    b.edit(Some(letter), false);
+                    if n == 0 {
+                        files(&mut b, &FILES[..2])
+                    }
+                    let ranked = t.elapsed();
+                    b.update(1. / 60., false);
+                    r.frame(&mut cache, bounds, 1., |c| b.draw(c, p)).unwrap();
+                    // The first round fills the caches, as the first use does.
+                    if round > 0 {
+                        rank.push(ranked.as_secs_f64() * 1000.);
+                        whole.push(t.elapsed().as_secs_f64() * 1000.)
+                    }
+                }
+            }
+        }
+        for (what, all) in [("rank", &mut rank), ("key to result", &mut whole)] {
+            all.sort_by(f64::total_cmp);
+            let at = |k: f64| all[((all.len() - 1) as f64 * k) as usize];
+            println!(
+                "KEY {name} {what}: median {:.3} p95 {:.3} ms ({} keys)",
+                at(0.5),
+                at(0.95),
+                all.len()
+            )
+        }
     }
 }
 /// A stand-in for a capture: a page, a poster or a palette.
@@ -442,6 +569,33 @@ fn review_shelf() {
         b.hover.target = Some(Hit::Row(2));
         b.update(1., true);
         save(&format!("shelf-{}", look.0), &shoot(&b, p, 1.));
+        // One card in the hand, over the place it left.
+        b.press_at = (b.card_left(2) + 60., 150.);
+        let (r, _) = headless(1, 1).unwrap();
+        r.set_tools(&b.prefs);
+        let (hand, _) = b.card_in_hand(&r, 2, 1., p).unwrap();
+        let id = b.card_wants()[1];
+        b.carry_card(Some(id));
+        let under = Arc::new(shoot(&b, p, 1.));
+        let img = r.snapshot(under.width as f32, under.height as f32, 1., |c| {
+            c.image_arc(&under, 0., 0., under.width as f32, under.height as f32);
+            c.image_arc(&hand, 400., 190., hand.width as f32, hand.height as f32)
+        });
+        save(&format!("shelf-hand-{}", look.0), &img.unwrap());
+        b.carry_card(None);
+        b.update(1., true);
+        if look.0 != "sable-obsidian" {
+            b.choose_category(SearchCategory::All);
+            b.choose_category(SearchCategory::Shelf);
+            let name = format!("film-shelf-{}", look.0);
+            film(&name, (6, 2), (20., 85., 700., 375.), |i| {
+                if i == 7 {
+                    b.shelf_lands()
+                }
+                b.update(if i == 0 { 0. } else { 1. / 24. }, false);
+                shoot(&b, p, 1.)
+            })
+        }
         drop(b);
         let _ = std::fs::remove_dir_all(root);
         let mut b = catalogue();
@@ -499,6 +653,33 @@ fn review_motion() {
         b.update(if i == 0 { 0. } else { step * 1.5 }, false);
         shoot(&b, p, 1.)
     });
+    // Opening from the field, and closing back into it.
+    let mut b = catalogue();
+    b.preview = false;
+    let p = styled(&mut b, look);
+    used(&mut b);
+    b.reveal = Spring::new(0.);
+    film("film-open", (6, 2), (0., 0., 740., 524.), |i| {
+        if i < 7 {
+            b.update(if i == 0 { 0. } else { step * 2. }, false);
+        } else {
+            b.reveal.fade(false, 0.18, 0.14, step * 1.5, false);
+        }
+        shoot(&b, p, 1.)
+    });
+    // The preview pane coming out of the panel, and going back in.
+    let mut b = catalogue();
+    b.preview = false;
+    let p = styled(&mut b, LOOKS[1]);
+    b.set("display");
+    b.update(1., true);
+    film("film-preview", (4, 3), (0., 0., 1000., 524.), |i| {
+        if i == 1 || i == 7 {
+            b.toggle_preview()
+        }
+        b.update(step * 1.8, false);
+        shoot(&b, p, 1.)
+    });
     // The plate going from one row to the next, then five quick repeats.
     let mut b = catalogue();
     b.preview = false;
@@ -523,25 +704,6 @@ fn review_motion() {
         b.update(step, false);
         b.file_elapsed = 0.1 + i as f32 * 0.08;
         shoot(&b, p, 1.)
-    });
-    // A page of a Dock menu pushing the last one out.
-    let (r, _) = headless(1, 1).unwrap();
-    let mut m = Menu::new(menu::surface_items(&Preferences::default()), Some(0), 0);
-    (m.x, m.y) = (20., 20.);
-    m.navigate(2);
-    m.update(1., true);
-    film("film-menu", (6, 2), (0., 0., 344., 390.), |i| {
-        match i {
-            1 => m.page(menu::widget_items(|id| id == dock::MEDIA)),
-            7 => m.hover = Some(2),
-            _ => (),
-        }
-        m.update(step * 1.5, false);
-        r.snapshot(344., 390., 1., |c| {
-            desktop(c, 344., 390.);
-            m.draw_accent(c, VIOLET)
-        })
-        .unwrap()
     });
 }
 #[test]

@@ -1,5 +1,6 @@
 mod catalog;
 mod corpus;
+pub mod date;
 mod eval;
 use arc_swap::ArcSwap;
 use arrayvec::{ArrayString, ArrayVec};

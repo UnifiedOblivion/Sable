@@ -380,7 +380,7 @@ impl App {
     }
     pub fn remember_draft(&mut self, text: String) {
         if text.chars().count() > 320 {
-            self.notice("Memory is limited to 320 characters");
+            self.notice("Too long for Memory. Keep it to 320 characters.");
             return;
         }
         self.memory.draft = Some(text);
@@ -390,7 +390,7 @@ impl App {
         }
         if self.show_settings_tab(Some(PAGE)).is_err() || !self.ui.visible() {
             self.memory.forget_draft();
-            self.notice("Couldn’t open Memory")
+            self.notice("Couldn’t open Memory. Open it from Settings.")
         }
     }
     pub fn preference_heard(&mut self, p: Preference) -> Option<&'static str> {

@@ -55,6 +55,18 @@ pub enum Moving {
     Battery,
     /// The lid lifts and drops.
     Trash,
+    /// The front sheet slides over the one behind it, and back.
+    Copy,
+    /// The cards are lifted and set down on their shelf.
+    Shelf,
+    /// The pencil writes a short line.
+    Pencil,
+    /// The button is pressed and its light passes outward.
+    Record,
+    /// A line reads down over the letter.
+    TextScan,
+    /// The cross turns by a quarter.
+    Close,
 }
 impl Moving {
     pub const ALL: &'static [Self] = &[
@@ -75,6 +87,12 @@ impl Moving {
         Self::Timer,
         Self::Battery,
         Self::Trash,
+        Self::Copy,
+        Self::Shelf,
+        Self::Pencil,
+        Self::Record,
+        Self::TextScan,
+        Self::Close,
     ];
     /// The still marks it starts and ends as. They differ only for a change
     /// of state. A gesture ends where it began.
@@ -97,6 +115,12 @@ impl Moving {
             Self::Timer => (Glyph::Timer, Glyph::Timer),
             Self::Battery => (Glyph::Battery, Glyph::Battery),
             Self::Trash => (Glyph::Trash, Glyph::Trash),
+            Self::Copy => (Glyph::Copy, Glyph::Copy),
+            Self::Shelf => (Glyph::Shelf, Glyph::Shelf),
+            Self::Pencil => (Glyph::Pencil, Glyph::Pencil),
+            Self::Record => (Glyph::Record, Glyph::Record),
+            Self::TextScan => (Glyph::TextScan, Glyph::TextScan),
+            Self::Close => (Glyph::Close, Glyph::Close),
         }
     }
     /// Whether it ends as another mark.
@@ -114,10 +138,11 @@ impl Moving {
     pub fn length(self) -> f32 {
         match self {
             Self::Chevron | Self::PlusClose => 0.24,
-            Self::PlayPause | Self::MicMute | Self::LockUnlock => 0.3,
-            Self::Camera | Self::Pin | Self::Trash => 0.44,
-            Self::Gear | Self::DownloadCheck | Self::Calendar => 0.5,
+            Self::PlayPause | Self::MicMute | Self::LockUnlock | Self::Close => 0.3,
+            Self::Camera | Self::Pin | Self::Trash | Self::Copy => 0.44,
+            Self::Gear | Self::DownloadCheck | Self::Calendar | Self::Shelf => 0.5,
             Self::Search | Self::Cloud | Self::Timer | Self::Battery => 0.64,
+            Self::Pencil | Self::Record | Self::TextScan => 0.64,
             Self::Bell | Self::Wave => 0.8,
         }
     }
@@ -920,6 +945,80 @@ fn pose(mark: Moving, t: f32, size: f32, fits: (Fit, Fit), calm: bool) -> Pose {
                     p.part(part)
                 }
             }
+        }
+        Moving::Copy => {
+            // The two draw together and spring apart to where they were.
+            let near = swell(stage(t, 0., 0.7)) - if calm { 0. } else { 0.25 } * swell(t.powi(3));
+            for (part, way) in parts(rest).1.iter().zip([0.9, -2.3]) {
+                let by = way * near;
+                p.about((12., 12.), (0., 1., 1.), (by, by), |p| p.part(part))
+            }
+        }
+        Moving::Shelf => {
+            // The short card follows the tall one, and the shelf takes them.
+            let lift = |from: f32| {
+                let t = stage(t, from, from + 0.74);
+                swell(t.powf(0.8)) - if calm { 0. } else { 0.14 * swell(t.powi(4)) }
+            };
+            let (tall, short) = (lift(0.), lift(0.22));
+            for (i, part) in parts(rest).1.iter().enumerate() {
+                let up = [2. * short, 2.7 * tall, 0., 2.7 * tall][i.min(3)];
+                p.about((12., 20.8), (0., 1., 1.), (0., -up), |p| p.part(part))
+            }
+        }
+        Moving::Pencil => {
+            // It goes along the line it writes and rocks on its point.
+            let rock = (TAU * if calm { 1. } else { 2. } * t).sin() * swell(t);
+            let along = 2.2 * swell(t);
+            p.about((3.7, 20.3), (5. * rock, 1., 1.), (along, 0.), |p| {
+                p.all(parts(rest))
+            });
+            let from = p.used;
+            let (l, y) = p.at((3.4, 21.4));
+            let (r, _) = p.at((3.4 + 9. * ease(stage(t, 0.05, 0.6)), 21.4));
+            p.put((l, y));
+            p.put((r, y));
+            p.faded(1. - stage(t, 0.7, 1.), |p| p.end(from, false, 0., 1.))
+        }
+        Moving::Record => {
+            let shut = swell(stage(t, 0., 0.5));
+            let press = 1. - 0.3 * shut + if calm { 0. } else { 0.12 } * swell(stage(t, 0.5, 1.));
+            let own = parts(rest).1;
+            p.part(&own[0]);
+            p.about((12., 12.), (0., press, press), (0., 0.), |p| {
+                p.part(&own[1])
+            });
+            let light = stage(t, 0.3, 0.9);
+            if light > 0. && light < 1. {
+                let middle = p.at((12., 12.));
+                let r = mix_of(4.2, 8.4, ease_out(light)) * p.fit.k;
+                p.faded(0.7 * (1. - light), |p| p.round(middle, (r, r), 0., 1.))
+            }
+        }
+        Moving::TextScan => {
+            let (frame, own) = parts(rest);
+            for part in frame {
+                p.part(part)
+            }
+            // The letter is dim until the line has read it.
+            let e = ease(t);
+            p.faded(1. - 0.45 * swell(t), |p| {
+                for part in own {
+                    p.part(part)
+                }
+            });
+            let from = p.used;
+            let (l, y) = p.at((5.6, mix_of(6.4, 17.6, e)));
+            let (r, _) = p.at((18.4, 12.));
+            p.put((l, y));
+            p.put((r, y));
+            p.faded(swell(t).sqrt(), |p| p.end(from, false, 0., 1.))
+        }
+        Moving::Close => {
+            let e = settle(t, calm);
+            p.about((12., 12.), (90. * e, 1., 1.), (0., 0.), |p| {
+                p.all(parts(rest))
+            })
         }
     }
     p
