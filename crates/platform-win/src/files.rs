@@ -649,7 +649,11 @@ fn breadcrumb_for_dir(root: &Path, dir: &Path) -> String {
 pub const HIT_LIMIT: usize = 128;
 const CACHE_BYTES: usize = 96 * 1024 * 1024;
 pub const CACHE_TTL: Duration = Duration::from_secs(60);
-const DIR_BUF_WORDS: usize = 8192; // 64 KiB aligned buffer per worker
+/// The aligned buffer of each worker, 48 KiB. From 64 KiB on Windows takes
+/// twice as long over a large folder: 25 ms against 13 ms for 39,000 names,
+/// measured with the folder in memory. Up to 63 KiB is fast, so this keeps
+/// clear of the edge.
+const DIR_BUF_WORDS: usize = 6144;
 const SHALLOW3_QUEUE_CAP: usize = 2048;
 const DEEP_QUEUE_CAP: usize = 4096;
 /// Folders this near a root are read before any below them, and what they
@@ -1443,12 +1447,15 @@ impl<'a, F: FnMut(Vec<Match>)> Query<'a, F> {
             b.last = Instant::now();
         }
     }
-    fn finish(self) {
+    /// Send what is left. Whether it looked everywhere and found nothing.
+    fn finish(self) -> bool {
         self.open();
         let mut b = self.batch.into_inner().unwrap();
-        if !b.rows.is_empty() && !(self.cancelled)() {
+        let cancelled = (self.cancelled)();
+        if !b.rows.is_empty() && !cancelled {
             (b.send)(b.rows)
         }
+        b.count == 0 && !cancelled
     }
 }
 
@@ -1964,6 +1971,9 @@ struct Walk {
     // are streamed again next time, never omitted from a deep query.
     spill: Vec<Folder>,
     bytes: usize,
+    /// Terms that a whole search found nowhere. Past the budget each one
+    /// costs a walk of the disk, so it is made once while the listings last.
+    nowhere: Vec<String>,
 }
 impl Walk {
     #[cfg(test)]
@@ -2467,7 +2477,8 @@ impl Index {
                         }
                     }
                 }
-                return q.finish();
+                q.finish();
+                return;
             }
         }
         let fresh = self.built.is_some_and(|t| t.elapsed() < CACHE_TTL)
@@ -2479,6 +2490,9 @@ impl Index {
             self.walk = Walk::new(p, &roots);
             self.built = Some(Instant::now());
             self.scope = Some((roots.clone(), p.max_depth, p.excluded_dirs.clone()));
+        } else if self.walk.nowhere.iter().any(|t| q.matcher.term.contains(t)) {
+            // Every name with this term in it has the shorter one in it too.
+            return;
         } else {
             lookup_all_cached(&self.walk, &q);
             self.walk.todo.extend(self.walk.spill.drain(..));
@@ -2601,7 +2615,10 @@ impl Index {
                 }
             }
         }
-        q.finish();
+        let term = q.matcher.term.clone();
+        if q.finish() {
+            self.walk.nowhere.push(term)
+        }
     }
 }
 #[test]
@@ -3048,6 +3065,26 @@ mod focused_tests {
         assert_eq!(
             collect_sorted(&mut tight, &p, "deephit-5-", tight_cap).len(),
             36
+        );
+
+        // A name found nowhere is not walked for again while the listings
+        // last, nor is a longer one that holds it. A search that was stopped
+        // has not found that out.
+        let late = tight.walk.spill[0].path.join("Late__MISS__.dat");
+        fs::write(late, b"new").unwrap();
+        assert_eq!(collect_sorted(&mut tight, &p, "late_", tight_cap).len(), 1);
+        assert!(collect_sorted(&mut tight, &p, "late__miss__", tight_cap).is_empty());
+        let asked = AtomicUsize::new(0);
+        let stopped = || asked.fetch_add(1, Ordering::Relaxed) > 3;
+        tight.search_bounded(&p, "deephit-4-", stopped, |_| {}, tight_cap);
+        assert_eq!(
+            collect_sorted(&mut tight, &p, "deephit-4-", tight_cap).len(),
+            36
+        );
+        tight.built = Some(Instant::now() - CACHE_TTL - Duration::from_secs(1));
+        assert_eq!(
+            collect_sorted(&mut tight, &p, "late__miss__", tight_cap).len(),
+            1
         );
 
         // Force TTL expiration and confirm newly added file is picked up on refresh.
