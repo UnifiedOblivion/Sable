@@ -135,9 +135,9 @@ impl Canvas<'_> {
         self.suite_pose(i, x, y, w, 0., 0., 1.)
     }
     /// One of the tools in its fixed place: Dictate, Capture, Search,
-    /// Settings, drives, sound, media, clips, Ask, the web and Record. `amp`
-    /// and `t` hold the pose under the pointer, and `level` is how loud the
-    /// sound is.
+    /// Settings, drives, sound, media, clips, Ask, the web, Record and the
+    /// Hub. `amp` and `t` hold the pose under the pointer, and `level` is how
+    /// loud the sound is.
     pub fn suite_pose(&self, i: usize, x: f32, y: f32, w: f32, amp: f32, t: f32, level: f32) {
         let glyph = match i {
             0 => Glyph::Wave,
@@ -152,6 +152,7 @@ impl Canvas<'_> {
             7 => Glyph::Film,
             9 => Glyph::Network,
             10 => Glyph::Record,
+            11 => Glyph::Hub,
             _ => Glyph::Sparkles,
         };
         let finish = ToolFinish {

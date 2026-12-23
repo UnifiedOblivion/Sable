@@ -5,8 +5,8 @@ mod marten;
 mod sheets;
 mod visualizers;
 use super::{Path::*, *};
-use std::f32::consts::{PI, TAU};
 pub use crest::crest_svg;
+use std::f32::consts::{PI, TAU};
 pub use visualizers::{turn, Voice, RING_LIFE};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

@@ -26,6 +26,42 @@ fn cost(name: &str, mut draw: impl FnMut(&Canvas, f32)) {
     println!("{name}: {:.0} us", quick(&mut draw) - empty);
 }
 
+/// The marten while it listens and while it passes from one mood to the next.
+#[test]
+#[ignore]
+fn marten_cost() {
+    use avatar::{Expression, Mood};
+    cost("the marten listening, 52 px", |c, t| {
+        c.avatar(4., 4., 52., Mood::Listening, t, 0.5, 0., VIOLET)
+    });
+    cost("the marten between moods, 52 px", |c, t| {
+        let mut face = Expression::default();
+        face.add(Mood::Listening, 1. - t);
+        face.add(Mood::Thinking, t);
+        c.avatar(4., 4., 52., face, t, 0.5, 0., VIOLET)
+    });
+}
+#[test]
+#[ignore]
+fn moving_cost() {
+    for world in [World::Gel, World::Cells, World::Line] {
+        let manner = Manner {
+            world,
+            ..Default::default()
+        };
+        cost(&format!("4 moving glyphs, 20 px, {world:?}"), |c, t| {
+            let set = [
+                Moving::PlayPause,
+                Moving::Gear,
+                Moving::Bell,
+                Moving::Search,
+            ];
+            for (i, mark) in set.into_iter().enumerate() {
+                c.moving(mark, t, (i as f32 * 30., 10.), 20., WHITE, manner)
+            }
+        })
+    }
+}
 #[test]
 #[ignore]
 fn icons_cost() {

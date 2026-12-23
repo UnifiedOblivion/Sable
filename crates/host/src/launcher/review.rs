@@ -165,6 +165,7 @@ const FILES: [(&str, u64); 5] = [
 ];
 pub(super) fn shoot(bar: &Launcher, p: Palette, scale: f32) -> Image {
     let (r, _) = headless(1, 1).unwrap();
+    r.set_tools(&bar.prefs);
     let w = bar.width() + 40.;
     r.snapshot(w, 524., scale, |c| {
         desktop(c, w, 524.);

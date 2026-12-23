@@ -4151,7 +4151,7 @@ impl Island {
                 ("Start dictation", "Dictate", 0),
                 ("Open Search", "Search", 2),
                 if self.player.title.is_empty() {
-                    ("Hub shortcuts", "Shortcuts", 6)
+                    ("Hub shortcuts", "Shortcuts", 11)
                 } else {
                     ("Now playing", "Playing", 6)
                 },
