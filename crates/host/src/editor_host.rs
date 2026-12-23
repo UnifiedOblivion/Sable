@@ -452,17 +452,17 @@ impl Drop for Controller {
 }
 
 /// Build the embedded single-file HTML booted directly into Sable Editor mode.
-fn editor_html() -> String {
-    const BASE: &str = include_str!("../../../ui/dist/index.html");
+fn editor_html() -> windows::core::Result<String> {
     const BOOT: &str =
         r#"<title>Sable Editor</title><script>window.__SABLE_MODE__="editor";</script>"#;
-    if BASE.contains("<title>Sable Settings</title>") {
-        BASE.replacen("<title>Sable Settings</title>", BOOT, 1)
-    } else if BASE.contains("<title>Obsidian Settings</title>") {
-        BASE.replacen("<title>Obsidian Settings</title>", BOOT, 1)
+    let base = page::html()?;
+    Ok(if base.contains("<title>Sable Settings</title>") {
+        base.replacen("<title>Sable Settings</title>", BOOT, 1)
+    } else if base.contains("<title>Obsidian Settings</title>") {
+        base.replacen("<title>Obsidian Settings</title>", BOOT, 1)
     } else {
-        format!(r#"<script>window.__SABLE_MODE__="editor";</script>{BASE}"#)
-    }
+        format!(r#"<script>window.__SABLE_MODE__="editor";</script>{base}"#)
+    })
 }
 
 #[derive(Default)]
@@ -588,7 +588,7 @@ pub fn host() -> AnyResult<()> {
             let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
         }
     });
-    let prep = std::thread::spawn(|| HSTRING::from(editor_html()));
+    let prep = std::thread::spawn(|| editor_html().map(HSTRING::from));
     unsafe {
         let options: ICoreWebView2EnvironmentOptions =
             wv::CoreWebView2EnvironmentOptions::default().into();
@@ -741,7 +741,7 @@ pub fn host() -> AnyResult<()> {
         )?;
         let html = prep
             .join()
-            .map_err(|_| "Editor document preparation failed")?;
+            .map_err(|_| "Editor document preparation failed")??;
         let document = crate::embedded::Document::new(html);
         core.add_WebMessageReceived(
             &wv::WebMessageReceivedEventHandler::create(Box::new(move |from, args| {
@@ -898,6 +898,6 @@ mod tests {
         let wire = serde_json::to_string(&m).unwrap();
         assert_eq!(serde_json::from_str::<EditorMessage>(&wire).unwrap(), m);
         assert!(serde_json::from_str::<EditorMessage>(r#"{"cmd":"save_png","extra":1}"#).is_err());
-        assert!(editor_html().contains("__SABLE_MODE__"));
+        assert!(editor_html().unwrap().contains("__SABLE_MODE__"));
     }
 }
