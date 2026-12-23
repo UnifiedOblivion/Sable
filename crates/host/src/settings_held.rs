@@ -163,7 +163,10 @@ fn settings_held_at_the_start_are_taken_once_free() {
     app.start(false);
     assert!(app.begun.is_empty());
     // It promises nothing: a change made now is not kept.
-    assert_eq!(notice(&app), Some("Settings could not be read"));
+    assert_eq!(
+        notice(&app),
+        Some("Settings could not be read. Changes won’t be kept")
+    );
     app.end_notice();
     // The scan of apps ends, and gives the Dock pins that are not theirs.
     app.bar.inventory.apps = apps(&["Mine", "Other"]);
@@ -343,7 +346,7 @@ fn files_held_at_the_start_are_read_once_free() {
     assert!(app.notebook.held && app.memory.held && app.unread_stores());
     assert!(notice(&app).is_none() && app.unread_at.is_some());
     app.ask_again(7.).unwrap();
-    assert_eq!(notice(&app), Some("Some files could not be read"));
+    assert_eq!(notice(&app), Some("Some files could not be read. Retrying"));
     assert_eq!(app.unread_at, Some(7. + AGAIN));
     app.end_notice();
     assert!(!app.notebook.edit(0, "Bread".into(), 0, false, false));
@@ -410,11 +413,17 @@ fn what_is_damaged_is_set_aside_and_named() {
     drop(held);
     let state = app.settings_at_start();
     app.start(state.is_some());
-    assert_eq!(notice(&app), Some("Settings damaged and reset"));
+    assert_eq!(
+        notice(&app),
+        Some("Settings were damaged. Sable starts over")
+    );
     assert!(!app.notebook.held);
     app.end_notice();
     app.check_state();
-    assert_eq!(notice(&app), Some("Damaged notes set aside"));
+    assert_eq!(
+        notice(&app),
+        Some("Notes were damaged. The old file is kept")
+    );
     let (settings, aside) = (
         dir.join("state.damaged.json"),
         dir.join("notebook.damaged.json"),

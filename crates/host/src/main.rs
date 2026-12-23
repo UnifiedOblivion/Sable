@@ -684,14 +684,14 @@ impl App {
                 storage::News::Restored => self.notice("Last good settings restored"),
                 storage::News::Lost(file) => {
                     self.lost.push(("Your settings", file));
-                    self.notice("Settings damaged and reset")
+                    self.notice("Settings were damaged. Sable starts over")
                 }
             }
         } else if settings && !self.told.0 {
             self.told.0 = true;
             // Before they are known, a change is not kept for later.
             self.notice(if self.begun.is_empty() {
-                "Settings could not be read"
+                "Settings could not be read. Changes won’t be kept"
             } else {
                 "Settings not saved. Retrying"
             })
@@ -699,10 +699,10 @@ impl App {
             // One at a time. The rest is said on the next look.
         } else if let Some(file) = self.notebook.aside.take() {
             self.lost.push(("Your notes", file));
-            self.notice("Damaged notes set aside")
+            self.notice("Notes were damaged. The old file is kept")
         } else if stores && again && !self.told.1 {
             self.told.1 = true;
-            self.notice("Some files could not be read")
+            self.notice("Some files could not be read. Retrying")
         }
     }
     /// Ask once more for files that are held.
