@@ -7,7 +7,7 @@
 //! display that is off or behind the lock screen, or under a full-screen
 //! app. A window at rest keeps no picture of its own. Windows holds the one
 //! it was last given.
-use super::focus::Focus;
+use super::focus::{Focus, Stage};
 use super::place::Guide;
 use super::*;
 use crate::menu::{self, Item, Page};
@@ -27,6 +27,7 @@ use windows::{
                 NOTIFY_FOR_THIS_SESSION,
             },
         },
+        UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
     },
 };
 
@@ -36,6 +37,8 @@ pub enum Do {
     Face(u8),
     /// Name the focus session after this note, or after nothing.
     FocusOn(u64),
+    /// What a button would, where the widget has no room for the button.
+    Act(Action),
     Size(WidgetSize),
     Add(WidgetKind),
     Settings,
@@ -56,9 +59,10 @@ const SLIP: i32 = 5;
 const FRAME: f64 = 1. / 60.;
 /// A widget that is drawn again sooner than this keeps its picture.
 const KEEP: f64 = 5.;
-/// Seconds before a covered widget is looked at again. A change of window
-/// looks at once: this only finds a window that was dragged aside.
-const PEEK: f64 = 10.;
+/// Seconds before a covered widget is looked at again. Windows tells when
+/// one comes to the front, is moved or is put away, and that looks at once.
+/// This only finds one that closed behind the others.
+const PEEK: f64 = 60.;
 
 const CLASS: PCWSTR = w!("Sable.Widget");
 /// The display is on, dimmed or off.
@@ -67,6 +71,7 @@ const WM_WTSSESSION_CHANGE: u32 = 0x02b1;
 const WTS_SESSION_LOCK: usize = 7;
 const WTS_SESSION_UNLOCK: usize = 8;
 const PBT_POWERSETTINGCHANGE: usize = 0x8013;
+const PBT_APMPOWERSTATUSCHANGE: usize = 0x000a;
 
 thread_local! {
     /// This thread is placing a widget in the window order. At any other
@@ -74,6 +79,8 @@ thread_local! {
     static SEATING: Cell<bool> = const { Cell::new(false) };
     /// The displays are on, and the session is not locked.
     static AWAKE: Cell<(bool, bool)> = const { Cell::new((true, true)) };
+    /// The charger was plugged in or pulled, or the charge has changed.
+    static POWER: Cell<bool> = const { Cell::new(false) };
 }
 fn wake() {
     unsafe {
@@ -94,6 +101,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             place.flags |= SWP_NOZORDER | SWP_NOACTIVATE
         }
         WM_ERASEBKGND => return LRESULT(1),
+        WM_GETOBJECT => {
+            if let Some(answer) = access::object(hwnd, w, l) {
+                return answer;
+            }
+        }
+        WM_DESTROY => access::gone(hwnd),
         WM_CAPTURECHANGED => {
             let _ = PostMessageW(Some(hwnd), native::CANCEL_CAPTURE, WPARAM(0), LPARAM(0));
         }
@@ -109,6 +122,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             return LRESULT(1);
         }
+        // Every widget hears this one, and the first to do so is enough.
+        WM_POWERBROADCAST if w.0 == PBT_APMPOWERSTATUSCHANGE && !POWER.replace(true) => wake(),
         WM_WTSSESSION_CHANGE => {
             let (on, open) = AWAKE.get();
             let open = match w.0 {
@@ -239,18 +254,44 @@ fn covered(widget: HWND, b: RECT) -> bool {
     false
 }
 
-/// Tells when the displays go off and the session is locked. Made with the
-/// first widget and dropped with the last.
+/// Tells when the displays go off, the session is locked, or a window has
+/// been moved or put away and may show what it covered. Made with the first
+/// widget and dropped with the last.
 struct Watch {
     power: Option<HPOWERNOTIFY>,
+    moved: [HWINEVENTHOOK; 2],
     hwnd: HWND,
+}
+/// `wparam` of `COVER_CHANGED` when a window has been moved or put away.
+pub const MOVED: usize = 2;
+unsafe extern "system" fn on_moved(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    unsafe {
+        let thread = GetCurrentThreadId();
+        let _ = PostThreadMessageW(thread, native::COVER_CHANGED, WPARAM(MOVED), LPARAM(0));
+    }
 }
 impl Watch {
     fn new(hwnd: HWND) -> Self {
         AWAKE.set((true, true));
+        let hook = |from: u32, to: u32| unsafe {
+            let how = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+            SetWinEventHook(from, to, None, Some(on_moved), 0, 0, how)
+        };
         unsafe {
             let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
             Self {
+                moved: [
+                    hook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+                    hook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+                ],
                 power: RegisterPowerSettingNotification(
                     HANDLE(hwnd.0),
                     &DISPLAY_STATE,
@@ -267,6 +308,9 @@ impl Drop for Watch {
         unsafe {
             if let Some(power) = self.power {
                 let _ = UnregisterPowerSettingNotification(power);
+            }
+            for hook in self.moved {
+                let _ = UnhookWinEvent(hook);
             }
             let _ = WTSUnRegisterSessionNotification(self.hwnd);
         }
@@ -291,12 +335,93 @@ struct Stand {
     moving: bool,
     /// It has to be asked again before it is drawn.
     stale: bool,
+    /// Windows covered it when it was last to be asked, so it was not.
+    hidden: bool,
     due: f64,
     painted: f64,
     stepped: f64,
     /// The pointer is on it: how far its own controls have come.
     here: bool,
     hold: Spring,
+}
+impl Stand {
+    /// A window for it, not yet on any display.
+    fn new(id: u32, widget: Widget) -> Result<Self> {
+        Ok(Self {
+            id,
+            widget,
+            win: window(false)?,
+            screen: None,
+            at: (0., 0., 0., 0.),
+            bounds: RECT::default(),
+            scale: 1.,
+            cache: None,
+            shown: false,
+            dirty: true,
+            moving: false,
+            stale: true,
+            hidden: false,
+            due: 0.,
+            painted: 0.,
+            stepped: 0.,
+            here: false,
+            hold: Spring::default(),
+        })
+    }
+    /// Draw it and hand the picture to Windows.
+    fn paint(
+        &mut self,
+        r: &Renderer,
+        (skin, hue): (Palette, u32),
+        motion: Motion,
+        locked: bool,
+        t: f64,
+    ) -> Result<()> {
+        // The first frame of a change starts it, however long ago the last
+        // one was.
+        let dt = if self.moving {
+            ((t - self.painted) as f32).min(0.05)
+        } else {
+            FRAME as f32
+        };
+        let still = motion == Motion::Reduced;
+        self.moving =
+            self.widget.update(dt, motion, skin) | self.hold.fade(self.here, 0.12, 0.2, dt, still);
+        (self.painted, self.dirty) = (t, false);
+        let (widget, hold) = (&self.widget, self.hold.x);
+        let base = |c: &Canvas| {
+            c.local(PAD, PAD, 1., || {
+                draw_sheet(c, widget, skin);
+                widget.draw_base(c, skin, hue);
+                if hold > 0. && !locked {
+                    controls(c, widget.at, skin, hold)
+                }
+            })
+        };
+        let live = |c: &Canvas| c.local(PAD, PAD, 1., || widget.draw_live(c, skin, hue));
+        let alone = widget.live().filter(|_| !self.moving && widget.lit());
+        match alone {
+            Some((x, y, w, h)) => r.frame_with_overlay(
+                &mut self.cache,
+                self.bounds,
+                self.scale,
+                (x + PAD, y + PAD, w, h),
+                base,
+                live,
+            )?,
+            None => r.frame(&mut self.cache, self.bounds, self.scale, |c| {
+                base(c);
+                live(c)
+            })?,
+        }
+        if let Some(cache) = &self.cache {
+            cache.submit(self.win.0, self.bounds, 255)?
+        }
+        if !self.moving && !self.widget.lit() && self.due - t > KEEP {
+            self.cache = None
+        }
+        Ok(())
+    }
 }
 struct Drag {
     /// Where in the sheet it is held, and where the pointer went down.
@@ -391,6 +516,12 @@ impl Desk {
     pub fn say(&self, hwnd: HWND) -> Option<Spoken> {
         self.index(hwnd).map(|i| self.stands[i].widget.say())
     }
+    /// The widget in this window while it is on a display, with the window's
+    /// place and scale.
+    pub fn shown(&self, hwnd: HWND) -> Option<(&Widget, RECT, f32)> {
+        let s = &self.stands[self.index(hwnd)?];
+        s.shown.then_some((&s.widget, s.bounds, s.scale))
+    }
 }
 fn physical(at: Box4, work: RECT, scale: f32) -> RECT {
     let place = |v: f32| (v * scale).round() as i32;
@@ -473,25 +604,7 @@ impl App {
             }
             if !self.desk.stands.iter().any(|s| s.id == w.id) {
                 let widget = Widget::new(w.kind, w.size, w.face, &self.sources());
-                let stand = Stand {
-                    id: w.id,
-                    widget,
-                    win: window(false)?,
-                    screen: None,
-                    at: (0., 0., 0., 0.),
-                    bounds: RECT::default(),
-                    scale: 1.,
-                    cache: None,
-                    shown: false,
-                    dirty: true,
-                    moving: false,
-                    stale: true,
-                    due: 0.,
-                    painted: 0.,
-                    stepped: 0.,
-                    here: false,
-                    hold: Spring::default(),
-                };
+                let stand = Stand::new(w.id, widget)?;
                 seat(stand.win.0, HWND_BOTTOM);
                 self.desk.stands.push(stand)
             }
@@ -505,7 +618,10 @@ impl App {
         self.desk
             .stands
             .sort_by_key(|s| wanted.iter().position(|w| w.id == s.id));
-        if self.desk.watch.is_none() {
+        // It hears through the window of one of them, which may have gone.
+        let heard = self.desk.watch.as_ref().map(|w| w.hwnd);
+        if heard.is_none_or(|hwnd| !self.desk.owns(hwnd)) {
+            self.desk.watch = None;
             self.desk.watch = Some(Watch::new(self.desk.stands[0].win.0))
         }
         self.seat_widgets(&wanted)
@@ -619,7 +735,7 @@ impl App {
                 .is_some_and(|at| self.screens[at].connected && !self.screens[at].fullscreen);
             let s = &mut self.desk.stands[i];
             // What was put off is looked at again now.
-            s.due = s.due.min(if s.stale { 0. } else { s.due });
+            s.stale |= std::mem::take(&mut s.hidden);
             if s.shown != show {
                 s.shown = show;
                 s.dirty = true;
@@ -663,6 +779,9 @@ impl App {
         if self.desk.changed {
             self.place_widgets()?
         }
+        if POWER.take() {
+            self.desk.stale(WidgetKind::Battery)
+        }
         let seen = Seen {
             notes: self.notebook.revision,
             focus: self.desk.focus.revision,
@@ -696,7 +815,7 @@ impl App {
             // Someone who points at it can see it.
             if !s.here && !self.desk.raised && covered(s.win.0, s.bounds) {
                 let s = &mut self.desk.stands[i];
-                (s.stale, s.due) = (false, t + PEEK);
+                (s.hidden, s.stale, s.due) = (true, false, t + PEEK);
                 // Whatever it was to show, it shows when it is seen.
                 return Ok(());
             }
@@ -765,46 +884,7 @@ impl App {
         let motion = Motion::of(&self.bar.prefs, self.reduce);
         let locked = self.bar.prefs.desk_widgets_locked;
         let s = &mut self.desk.stands[i];
-        // The first frame of a change starts it, however long ago the last
-        // one was.
-        let dt = if s.moving {
-            ((t - s.painted) as f32).min(0.05)
-        } else {
-            FRAME as f32
-        };
-        let still = motion == Motion::Reduced;
-        s.moving = s.widget.update(dt, motion, skin) | s.hold.fade(s.here, 0.12, 0.2, dt, still);
-        (s.painted, s.dirty) = (t, false);
-        let base = |c: &Canvas| {
-            c.local(PAD, PAD, 1., || {
-                draw_sheet(c, &s.widget, skin);
-                s.widget.draw_base(c, skin, hue);
-                if s.hold.x > 0. && !locked {
-                    controls(c, s.widget.at, skin, s.hold.x)
-                }
-            })
-        };
-        let live = |c: &Canvas| c.local(PAD, PAD, 1., || s.widget.draw_live(c, skin, hue));
-        match s.widget.live().filter(|_| !s.moving && s.widget.lit()) {
-            Some((x, y, w, h)) => self.renderer.frame_with_overlay(
-                &mut s.cache,
-                s.bounds,
-                s.scale,
-                (x + PAD, y + PAD, w, h),
-                base,
-                live,
-            )?,
-            None => self.renderer.frame(&mut s.cache, s.bounds, s.scale, |c| {
-                base(c);
-                live(c)
-            })?,
-        }
-        if let Some(cache) = &s.cache {
-            cache.submit(s.win.0, s.bounds, 255)?
-        }
-        if !s.moving && !s.widget.lit() && s.due - t > KEEP {
-            s.cache = None
-        }
+        s.paint(&self.renderer, (skin, hue), motion, locked, t)?;
         unsafe {
             if !IsWindowVisible(s.win.0).as_bool() {
                 let _ = ShowWindow(s.win.0, SW_SHOWNOACTIVATE);
@@ -1255,7 +1335,9 @@ impl App {
         let Some(w) = prefs.desk_widgets.iter().find(|w| w.id == id) else {
             return vec![];
         };
-        rows(w, prefs.desk_widgets_locked)
+        let stage = self.desk.focus.stage();
+        let going = matches!(stage, Stage::Running | Stage::Paused);
+        rows(w, prefs.desk_widgets_locked, going)
     }
     /// A page of that menu, or of the Dock's own for the desktop.
     pub fn widget_page(&self, page: Page) -> Vec<Item> {
@@ -1290,6 +1372,9 @@ impl App {
                 .call(note.map_or("", |e| first_line(&e.body)));
             return Ok(());
         }
+        if let Do::Act(action) = ask {
+            return self.widget_action(WidgetKind::Timer, action);
+        }
         let at = self.desk.stands.iter().find(|s| s.id == id);
         let screen = at.and_then(|s| s.screen);
         let prefs = &mut self.bar.prefs;
@@ -1314,14 +1399,38 @@ impl App {
 /// The pages of Settings the widgets open.
 const AGENTS_PAGE: usize = 7;
 const NOTES_PAGE: usize = 10;
-fn rows(w: &DeskWidget, locked: bool) -> Vec<Item> {
+/// `going` is whether a focus session is under way.
+fn rows(w: &DeskWidget, locked: bool, going: bool) -> Vec<Item> {
     use menu::Action::{Sub, Widget};
     let size = |size: WidgetSize, name: &'static str| {
         Item::new(Widget(Do::Size(size)), name, Glyph::Window, "").on(w.size == size)
     };
     let mut rows = vec![Item::new(Sub(Page::Faces), "Face", kind_glyph(w.kind), "").more()];
     if w.kind == WidgetKind::Timer {
-        rows.push(Item::new(Sub(Page::FocusOn), "Focus On", Glyph::Memo, "").more())
+        rows.push(Item::new(Sub(Page::FocusOn), "Focus On", Glyph::Memo, "").more());
+        if going {
+            rows.extend([
+                Item::new(
+                    Widget(Do::Act(Action::AddFive)),
+                    "Add 5 Minutes",
+                    Glyph::Plus,
+                    "",
+                )
+                .group(),
+                Item::new(
+                    Widget(Do::Act(Action::Finish)),
+                    "Finish and Log",
+                    Glyph::Check,
+                    "",
+                ),
+                Item::new(
+                    Widget(Do::Act(Action::Discard)),
+                    "Discard",
+                    Glyph::Close,
+                    "",
+                ),
+            ])
+        }
     }
     rows.extend([
         size(WidgetSize::Small, "Small").group(),
@@ -1348,7 +1457,7 @@ fn name_rows(entries: &[Entry], name: &str) -> Vec<Item> {
         row(0, "Nothing in Particular".into(), name.is_empty()).group(),
     ];
     // A timer in the notebook is a count and not a thing to do.
-    let open = entries.iter().rev().filter(|e| !e.done && e.timer_ms == 0);
+    let open = entries.iter().filter(|e| !e.done && e.timer_ms == 0);
     let named = open.map(|e| (e.id, first_line(&e.body)));
     for (id, text) in named.filter(|(_, t)| !t.is_empty()).take(NAMES) {
         rows.push(row(id, text.to_owned(), text == name))
@@ -1440,6 +1549,155 @@ mod tests {
             assert_eq!(b.left, -1920 + ((12. - PAD) * scale).round() as i32)
         }
     }
+    /// A desk with widgets on it, one under the pointer and two guides, in
+    /// each style: `SABLE_CARDS_OUT` as in `cards_review`.
+    #[test]
+    #[ignore]
+    fn on_the_desktop() {
+        use {WidgetKind::*, WidgetSize::*};
+        let (r, _) = headless(16, 16).unwrap();
+        let old = menu::SKIN.get();
+        for (style, material, contrast) in [
+            (InterfaceStyle::Sable, Material::LiquidGlass, false),
+            (InterfaceStyle::Sable, Material::LightLiquidGlass, false),
+            (InterfaceStyle::Dither, Material::PitchObsidian, false),
+            (InterfaceStyle::Focus, Material::PitchObsidian, false),
+            (InterfaceStyle::Sable, Material::Graphite, true),
+            (InterfaceStyle::Dither, Material::LightLiquidGlass, true),
+        ] {
+            let mut set = tests::Set::new(style);
+            set.prefs.increase_contrast = contrast;
+            let (skin, hue) = tests::dress(&set.prefs, material);
+            let skin = skin.reading_surface();
+            let image = r
+                .snapshot(1088., 552., 1., |c| {
+                    let sky = [(0., 0x35507a, 1.), (0.6, 0xb98a94, 1.), (1., 0x6b4a5e, 1.)];
+                    c.linear(0., 0., 1088., 552., 0., false, &sky);
+                    for (i, (kind, size, face, x, y)) in [
+                        (Clock, Small, 1, 12., 12.),
+                        (Battery, Small, 1, 188., 12.),
+                        (Weather, Medium, 0, 12., 188.),
+                        (Media, Medium, 1, 12., 364.),
+                        (Calendar, Large, 0, 364., 12.),
+                        (System, Medium, 2, 364., 364.),
+                        (Timer, Large, 0, 716., 12.),
+                        (Storage, Small, 1, 716., 364.),
+                        (Agents, Small, 1, 892., 364.),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let w = Widget::new(kind, size, Some(face), &set.sources());
+                        c.local(x, y, 1., || {
+                            draw_sheet(c, &w, skin);
+                            w.draw(c, skin, hue);
+                            if i == 2 {
+                                controls(c, w.at, skin, 1.)
+                            }
+                        })
+                    }
+                    c.fill(352., 0., 1., 552., 0., hue, 0.9);
+                    c.fill(0., 188., 1088., 1., 0., hue, 0.9)
+                })
+                .unwrap();
+            let more = if contrast { "-contrast" } else { "" };
+            let name = format!("desktop-{style:?}-{material:?}{more}.png").to_lowercase();
+            crate::cards_review::save(&name, &image)
+        }
+        menu::SKIN.set(old)
+    }
+    /// What a desktop with six widgets costs in a minute, and what each
+    /// holds. The windows are made and never shown: a picture is handed to
+    /// Windows as it is on a desktop, and what the compositor does with it
+    /// is not in these numbers.
+    /// `cargo test -p sable --bin sable minute_of_six -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn a_minute_of_six_widgets() {
+        let (r, _) = headless(16, 16).unwrap();
+        let mut set = tests::Set::new(InterfaceStyle::Dither);
+        let look = tests::dress(&set.prefs, Material::LiquidGlass);
+        let look = (look.0.reading_surface(), look.1);
+        let private = || platform_win::Stats::read().unwrap().private_mib * 1024.;
+        let turn = |set: &mut tests::Set, s: &mut Stand, t: f64| {
+            (set.now, set.ms) = (when::now(), artifacts::now_ms());
+            if s.widget.kind == WidgetKind::System {
+                set.vitals.read(t);
+            }
+            s.dirty |= s.widget.feed(&set.sources());
+            s.due = t + s.widget.due() + 0.01
+        };
+        use {WidgetKind::*, WidgetSize::*};
+        // A session at rest: one under way wakes its widget every second.
+        set.stage(Stage::Idle);
+        let desk = [
+            (Clock, Small),
+            (Weather, Medium),
+            (Calendar, Medium),
+            (Timer, Medium),
+            (System, Medium),
+            (Storage, Small),
+        ];
+        let make = |set: &mut tests::Set| -> Vec<Stand> {
+            let make = |(i, (kind, size)): (usize, (WidgetKind, WidgetSize))| {
+                let widget = Widget::new(kind, size, None, &set.sources());
+                let mut s = Stand::new(i as u32 + 1, widget).unwrap();
+                let (w, h) = extent(size);
+                s.bounds = physical((12., 12., w, h), RECT::default(), 1.);
+                turn(set, &mut s, now());
+                while s.dirty || s.moving {
+                    s.paint(&r, look, Motion::Balanced, false, now()).unwrap()
+                }
+                s
+            };
+            desk.into_iter().enumerate().map(make).collect()
+        };
+        // Fonts, brushes and light are the shell's own and there already.
+        // Five desks show what one adds past the noise of the heap.
+        drop(make(&mut set));
+        let before = private();
+        let mut desks: Vec<_> = (0..5).map(|_| make(&mut set)).collect();
+        let held = (private() - before) / 30.;
+        let kept = desks[0].iter().filter(|s| s.cache.is_some()).count();
+        println!("a widget at rest: {held:.0} KB, {kept} of six keep their picture");
+        for (kind, size) in desk {
+            let (w, h) = extent(size);
+            let picture = (w + 2. * PAD) * (h + 2. * PAD) * 4. / 1024.;
+            println!("{kind:?} {size:?}: {picture:.0} KB of picture held by Windows")
+        }
+        let mut stands = desks.remove(0);
+        drop(desks);
+        let (mut wakes, mut paints) = (0, 0);
+        let (start, cpu) = (now(), platform_win::cpu_time().unwrap());
+        while now() - start < 60. {
+            let t = now();
+            let next = stands.iter().map(|s| s.due).fold(start + 60., f64::min);
+            if next > t {
+                std::thread::sleep(std::time::Duration::from_secs_f64(next - t));
+                wakes += 1
+            }
+            for s in &mut stands {
+                let t = now();
+                if s.due <= t {
+                    turn(&mut set, s, t)
+                }
+                while s.dirty || s.moving {
+                    let t = now();
+                    s.paint(&r, look, Motion::Balanced, false, t).unwrap();
+                    paints += 1;
+                    if s.moving {
+                        std::thread::sleep(std::time::Duration::from_secs_f64(FRAME))
+                    }
+                }
+            }
+        }
+        let used = (platform_win::cpu_time().unwrap() - cpu) as f64 / 10_000.;
+        println!(
+            "one minute: {used:.0} ms of one processor ({:.3}%), {wakes} wakes, {paints} pictures",
+            used / 600.
+        );
+        assert!(wakes < 45)
+    }
     #[test]
     fn the_menu_offers_every_choice_once() {
         let w = DeskWidget {
@@ -1448,7 +1706,16 @@ mod tests {
             size: WidgetSize::Large,
             ..Default::default()
         };
-        let rows = rows(&w, true);
+        // A session under way is ended from the menu of any size.
+        let timer = DeskWidget {
+            kind: WidgetKind::Timer,
+            ..Default::default()
+        };
+        assert_eq!(
+            rows(&timer, false, true).len(),
+            rows(&timer, false, false).len() + 3
+        );
+        let rows = rows(&w, true, true);
         let names: Vec<_> = rows.iter().map(|r| r.label().to_owned()).collect();
         assert_eq!(
             names,

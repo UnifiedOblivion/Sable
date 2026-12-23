@@ -204,6 +204,8 @@
    page scrolls. App.svelte reads the same width to stop the preview shrinking. */
 @media(min-width:1500px){
  .window .column.beside {display:grid;grid-template-columns:minmax(0,1fr) clamp(440px,34cqw,560px);column-gap:36px;align-items:start;width:min(100% - 64px,1500px);padding-top:6px}
+ /* The widgets are shown as large as they are, so they take the width. */
+ .window .column.broad {width:min(100% - 64px,1320px)}
  .window .column.beside > * {grid-column:1}
  .window .column.beside > .stage {grid-column:2;grid-row:1 / span 3}
  .window main:has(.column.beside) {scroll-padding-top:24px}

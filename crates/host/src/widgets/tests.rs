@@ -1,5 +1,6 @@
 //! What must hold for every kind, face, size and style.
 use super::focus::Stage;
+use super::sample::moment;
 pub use super::sample::Set;
 use super::*;
 
@@ -14,17 +15,7 @@ pub fn plan(size: WidgetSize, face: usize) -> Plan {
         matrix: false,
     }
 }
-/// The evening of this day.
-fn evening(year: u16, month: u16, day: u16) -> SYSTEMTIME {
-    SYSTEMTIME {
-        wYear: year,
-        wMonth: month,
-        wDay: day,
-        wHour: 20,
-        wMinute: 39,
-        ..Default::default()
-    }
-}
+const EVENING: (u16, u16) = (20, 39);
 impl Set {
     pub fn new(style: InterfaceStyle) -> Self {
         let prefs = Preferences {
@@ -33,10 +24,11 @@ impl Set {
             focus_goal_hours: 10,
             ..Default::default()
         };
-        Self::of(prefs, evening(2026, 12, 21))
+        Self::of(prefs, moment((2026, 12, 21), EVENING))
     }
+    /// The evening of this day.
     pub fn day(&mut self, year: u16, month: u16, day: u16) {
-        self.now = evening(year, month, day);
+        self.now = moment((year, month, day), EVENING);
         self.ms = when::moment(&self.now).unwrap()
     }
     /// The longest words and the largest numbers each widget has to hold.

@@ -27,7 +27,7 @@
   {#each faces as name, i (name)}
     <button type="button" role="radio" aria-checked={i === value} aria-label={name} tabindex={i === value ? 0 : -1} data-tip={named ? undefined : name}
       onpointerenter={() => onpeek?.(i)} onpointerleave={() => onpeek?.(null)} onfocus={() => onpeek?.(i)} onblur={() => onpeek?.(null)} onclick={() => onpick(i)}>
-      <span class="frame"><Worn {kind} size="Small" face={i}/></span>
+      <span class="frame"><Worn {kind} size="Small" face={i} half/></span>
       {#if named}<span class="name">{name}</span>{/if}
     </button>
   {/each}

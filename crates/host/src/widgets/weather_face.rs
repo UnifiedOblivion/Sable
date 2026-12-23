@@ -780,12 +780,9 @@ impl Weather {
                 let (x, w) = (188., at.right() - 188.);
                 v.text(&f.city, x, 60., w, (HEAD, 1), WHITE);
                 v.text(&f.range, x, 84., w, (BODY, 1), WHITE);
-                let (feels, rain) = now
-                    .aside
-                    .split_once("  ·  ")
-                    .unwrap_or((now.aside.as_str(), ""));
+                // The rain has a gauge of its own, further down.
+                let feels = now.aside.split("  ·  ").next().unwrap_or("");
                 v.text(feels, x, 104., w, (LABEL, 1), v.quiet());
-                v.text(rain, x, 122., w, (LABEL, 1), v.quiet());
                 self.gauges(v, f, (M, 196., at.room()), 38.);
                 self.stamp(v, f)
             }
@@ -952,11 +949,7 @@ impl Part for Weather {
         Glance {
             label: f.city.clone(),
             figure: now.figure.clone(),
-            words: if f.range.is_empty() {
-                now.says.clone()
-            } else {
-                format!("{}  {}", now.says, f.range.replace("   ", " "))
-            },
+            words: now.says.clone(),
             picture: Picture::Sky(now.sky),
             action: Action::Open,
         }

@@ -81,13 +81,16 @@ impl Clock {
         c.flip(&f.digits, self.time.change(), (M, top), height, v.hue, v.p);
         let x = M + c.flip_width(&f.digits, height, v.p) + 8.;
         if beside > 0. {
-            v.text(&f.half, x, top + height - 7., 24., (BODY, 1), v.quiet())
+            // On the foot of the cards, or of the digits where there are none.
+            let foot = if v.p.focus { height * 0.78 } else { height };
+            v.text(&f.half, x, top + foot - 7., 24., (BODY, 1), v.quiet())
         }
     }
     /// Hours over minutes, for the small one.
     fn stacked(&self, v: &View) {
         let (c, f) = (v.c, &self.facts);
-        let (hours, minutes) = f.digits.split_once(':').unwrap_or((&f.digits, ""));
+        // Two cards over two cards, so an hour of one digit has its nought.
+        let (hours, minutes) = self.time.text.split_once(':').unwrap_or_default();
         let was = self.time.change();
         let was = was.and_then(|(old, t)| old.split_once(':').map(|(h, m)| (h, m, t)));
         let height = 62.;
@@ -133,7 +136,7 @@ impl Clock {
                 let near = 1. - (gone - 1 - n) as f32 / 60.;
                 Tone::new(0.4 + 0.5 * near, v.hue)
             } else if n == gone {
-                Tone::new(0.95, WHITE)
+                Tone::new(0.95, v.p.ink())
             } else {
                 rest
             }
@@ -207,7 +210,11 @@ impl Part for Clock {
             digits,
             half,
         };
-        self.time.set(&facts.digits);
+        if at.face == FLIP && at.small() && facts.digits.len() < 5 {
+            self.time.set(&format!("0{}", facts.digits))
+        } else {
+            self.time.set(&facts.digits)
+        }
         let changed = facts != self.facts;
         self.facts = facts;
         changed
@@ -267,7 +274,7 @@ impl Part for Clock {
             (_, WidgetSize::Small) => {
                 self.heading(v, M + 6.);
                 if at.face == POINTS {
-                    self.digits(v, 34., 40., 35.);
+                    self.digits(v, 34., 48., 42.);
                     self.minutes(v, (M, 90., 132.), 12)
                 } else {
                     self.digits(v, 32., 100., 49.);
@@ -290,7 +297,7 @@ impl Part for Clock {
                         return self.minutes(v, (M, 104., 308.), 20);
                     }
                     _ => {
-                        self.digits(v, 36., 88., 77.);
+                        self.digits(v, 36., 88., 70.);
                     }
                 }
                 self.next(v, at.foot() - 6.)

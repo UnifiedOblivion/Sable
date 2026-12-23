@@ -48,6 +48,8 @@ const NUMBERS: [&str; 32] = [
 /// height of a row.
 const FIRST: f32 = 101.;
 const ROW: f32 = 26.;
+/// The height of the line under the month.
+const NEXT: f32 = 40.;
 /// The height of a row of the week and of a line of the agenda.
 const LINE: f32 = 36.;
 
@@ -60,8 +62,14 @@ pub struct Calendar {
 }
 impl Calendar {
     fn row(&self, at: &Plan) -> f32 {
-        let room = at.h - FIRST - 6. + ROW / 2.;
+        let foot = if self.foot(at) { NEXT } else { 0. };
+        let room = at.h - FIRST - 12. - foot + ROW / 2.;
         (room / self.facts.rows() as f32).floor().clamp(ROW, 38.)
+    }
+    /// Whether the large month has room for what is next under its days. A
+    /// card above the Dock is as tall as the month and no taller.
+    fn foot(&self, at: &Plan) -> bool {
+        at.h - self.natural(at) >= NEXT
     }
     fn weekday(&self, col: usize) -> usize {
         (self.facts.start + col) % 7
@@ -220,7 +228,18 @@ impl Calendar {
         }
         let step = at.room() / 7.;
         self.weekdays(v, (M, 78.), step, false);
-        self.dates(v, (M, FIRST + (row - ROW) / 2.), (step, row), LABEL)
+        self.dates(v, (M, FIRST + (row - ROW) / 2.), (step, row), LABEL);
+        if self.foot(&at) {
+            v.rule(at.h - NEXT - 2.);
+            self.next(v, at.foot() - 6.)
+        }
+    }
+    /// The next thing due as a line, or that there is none.
+    fn next(&self, v: &View, y: f32) {
+        match self.facts.due.first() {
+            Some(due) => v.pair(&due.body, &due.when, y),
+            None => v.text("Nothing due", M, y, v.at.room(), (LABEL, 1), v.quiet()),
+        }
     }
     fn clock(&self, v: &View) {
         let right = v.at.right();
@@ -332,17 +351,7 @@ impl Calendar {
             }
         }
         v.rule(114.);
-        match f.due.first() {
-            Some(due) => v.pair(&due.body, &due.when, at.foot() - 8.),
-            None => v.text(
-                "Nothing due",
-                M,
-                at.foot() - 8.,
-                at.room(),
-                (LABEL, 1),
-                v.quiet(),
-            ),
-        }
+        self.next(v, at.foot() - 8.)
     }
     /// A date 28 wide from `x`, marked where it is today's.
     fn date(&self, v: &View, (x, y): (f32, f32), day: i64, today: bool) {
@@ -485,9 +494,6 @@ impl Part for Calendar {
     fn due(&self, s: &Sources, at: &Plan) -> f64 {
         // Only the large month has a clock. The others change with the day,
         // and with what is due, which is dropped when its time has come.
-        if at.face == 0 && at.large() {
-            return s.minute();
-        }
         let seconds = f64::from(s.now.wHour) * 3600.
             + f64::from(s.now.wMinute) * 60.
             + f64::from(s.now.wSecond);
@@ -495,7 +501,12 @@ impl Part for Calendar {
             .ahead()
             .first()
             .map_or(f64::INFINITY, |e| (e.due - s.ms) as f64 / 1000. + 0.05);
-        (86_400. - seconds).min(next)
+        let clock = if at.face == 0 && at.large() {
+            s.minute()
+        } else {
+            86_400. - seconds
+        };
+        clock.min(next)
     }
     fn step(&mut self, dt: f32, motion: Motion) -> bool {
         self.time.update(dt, motion == Motion::Reduced)
@@ -526,6 +537,13 @@ impl Part for Calendar {
             action: Action::Open,
             at: (0., 0., at.w, at.h),
         })
+    }
+    fn called(&self, action: Action) -> Option<String> {
+        let Action::Note(id) = action else {
+            return None;
+        };
+        let due = self.facts.due.iter().find(|d| d.id == id)?;
+        Some(format!("{}, {}", due.body, due.when))
     }
     fn point(&mut self, on: Option<Action>, _: bool) -> bool {
         let on = match on {

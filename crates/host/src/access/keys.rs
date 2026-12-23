@@ -889,9 +889,10 @@ impl App {
                 }
                 Ok(())
             }
-            Verb::Press | Verb::Flip | Verb::Choose | Verb::Open(_) => {
-                self.press(place, e.what, false)
-            }
+            Verb::Press | Verb::Flip | Verb::Choose | Verb::Open(_) => match e.what {
+                Some(What::Widget(action)) => self.widget_press(hwnd, action),
+                what => self.press(place, what, false),
+            },
             Verb::Focus => self.access_focus(place, e),
             Verb::Level(to) => match (place, e.what) {
                 (Some(place), Some(what)) => self.set_level(place, what, to),

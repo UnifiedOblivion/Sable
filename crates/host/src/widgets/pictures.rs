@@ -8,7 +8,7 @@
 //! The clock, the date, the battery and the weather are the user's. Notes,
 //! agents, music, load and drives are samples.
 use super::desk::{draw_sheet, PAD};
-use super::sample::Set;
+use super::sample::{moment, Set};
 use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -31,6 +31,9 @@ pub struct Order {
     /// As a tile of the Hub, without the tile's own body.
     #[serde(default)]
     pub tile: bool,
+    /// Half as large, to choose by or to stand on the map.
+    #[serde(default)]
+    pub half: bool,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Reading {
@@ -59,15 +62,12 @@ impl Ask {
     fn set(&self) -> Set {
         let bytes = serde_json::to_vec(&self.preferences).unwrap_or_default();
         let prefs = Preferences::restore(&bytes);
-        let fixed = SYSTEMTIME {
-            wYear: 2026,
-            wMonth: 12,
-            wDay: 21,
-            wHour: 10,
-            wMinute: 9,
-            ..Default::default()
+        let now = if self.fixed {
+            moment((2026, 12, 21), (10, 9))
+        } else {
+            when::now()
         };
-        let mut set = Set::of(prefs, if self.fixed { fixed } else { when::now() });
+        let mut set = Set::of(prefs, now);
         if !self.fixed {
             set.power = vitals::power().or(set.power);
         }
@@ -121,10 +121,11 @@ impl Easel {
     }
     fn draw(&self, r: &Renderer, order: &Order, scale: f32) -> Option<Image> {
         let scale = if scale.is_finite() {
-            scale.clamp(0.5, 3.)
+            scale.clamp(1., 3.)
         } else {
             1.
         };
+        let scale = if order.half { scale / 2. } else { scale };
         let [(sheet, hue), (tile, tile_hue)] = self.skins;
         let sheet = sheet.reading_surface();
         menu::SKIN.set(sheet);

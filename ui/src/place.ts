@@ -26,18 +26,20 @@ export const share = (at: Pair, size: Pair, room: Pair): Pair =>
 const clear = (a: Box, b: Box) => a[0] + a[2] + GAP <= b[0] + .5 || b[0] + b[2] + GAP <= a[0] + .5 || a[1] + a[3] + GAP <= b[1] + .5 || b[1] + b[3] + GAP <= a[1] + .5
 const meets = (a: Box, b: Box) => a[0] < b[0] + b[2] - .5 && b[0] < a[0] + a[2] - .5 && a[1] < b[1] + b[3] - .5 && b[1] < a[1] + a[3] - .5
 
-/** Where a widget held at `moving` comes to rest, and what it is in line with. */
-export function snap([x, y, w, h]: Box, others: Box[], room: Pair): { at: Pair; guides: Guide[] } {
+/** Where a widget held at `moving` comes to rest, and what it is in line with. The desktop draws it
+ *  in from eight units away. The map in Settings is small, so there it is from as many as a hand can
+ *  hold still. */
+export function snap([x, y, w, h]: Box, others: Box[], room: Pair, near = NEAR): { at: Pair; guides: Guide[] } {
   const pulled = (at: number, size: number, room: number, neighbours: [number, number, boolean][]) => {
     const far = room - INSET
     const pulls: Pair[] = [[INSET, INSET], [far - size, far], [(room - size) / 2, room / 2]]
-    for (const [near, wide, beside] of neighbours) {
-      const end = near + wide
-      pulls.push([near, near], [end - size, end])
-      if (beside) pulls.push([end + GAP, end + GAP / 2], [near - GAP - size, near - GAP / 2])
+    for (const [start, wide, beside] of neighbours) {
+      const end = start + wide
+      pulls.push([start, start], [end - size, end])
+      if (beside) pulls.push([end + GAP, end + GAP / 2], [start - GAP - size, start - GAP / 2])
     }
     let best: Pair | undefined
-    for (const p of pulls) if (Math.abs(p[0] - at) <= NEAR && (!best || Math.abs(p[0] - at) < Math.abs(best[0] - at))) best = p
+    for (const p of pulls) if (Math.abs(p[0] - at) <= near &&(!best || Math.abs(p[0] - at) < Math.abs(best[0] - at))) best = p
     return best
   }
   const step = (v: number) => INSET + Math.round((v - INSET) / STEP) * STEP

@@ -19,6 +19,8 @@ mod calendar;
 mod clock;
 pub mod desk;
 pub mod focus;
+#[cfg(test)]
+mod heap;
 mod kit;
 mod media;
 mod notes;
@@ -93,6 +95,11 @@ impl Action {
     /// Whether pointing is all there is to it.
     fn points(self) -> bool {
         matches!(self, Self::Hour(_) | Self::Week(_) | Self::Drive(_))
+    }
+    /// Whether it can be pressed with no place to point at. A place in the
+    /// track cannot: the Notch has a slider for that.
+    pub fn presses(self) -> bool {
+        !self.points() && !matches!(self, Self::Seek(_))
     }
 }
 
@@ -209,6 +216,11 @@ trait Part {
         false
     }
     fn spots(&self, _at: &Plan, _out: &mut Vec<Spot>) {}
+    /// What it shows where this action is, if that says more than the
+    /// action's own name.
+    fn called(&self, _: Action) -> Option<String> {
+        None
+    }
     /// The pointer is on this spot, or on none, or has left. True when that
     /// changes the picture.
     fn point(&mut self, _on: Option<Action>, _here: bool) -> bool {
@@ -557,29 +569,36 @@ impl Widget {
     }
     /// What it says and what can be done there, as plain words.
     pub fn say(&self) -> Spoken {
-        let g = &self.glance;
-        let value = [&g.label, &g.figure, &g.words]
-            .into_iter()
-            .filter(|t| !t.is_empty())
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
         Spoken {
             name: self.kind.label(),
-            value,
+            value: self.value(),
             actions: self
                 .spots
                 .iter()
                 .filter(|s| !s.action.points())
-                .map(|s| (s.action, action_name(s.action)))
+                .map(|s| (s.action, self.called(s.action)))
                 .collect(),
         }
     }
-}
-fn action_name(action: Action) -> String {
-    match action {
-        Action::Length(minutes) => format!("{minutes} minutes"),
-        other => other.label().into(),
+    /// All it shows at a glance, in words.
+    pub fn value(&self) -> String {
+        let g = &self.glance;
+        [&g.label, &g.figure, &g.words]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    /// What this action is called here.
+    pub fn called(&self, action: Action) -> String {
+        match action {
+            Action::Length(minutes) => format!("{minutes} minutes"),
+            other => self
+                .part
+                .called(other)
+                .unwrap_or_else(|| other.label().into()),
+        }
     }
 }
 

@@ -457,11 +457,15 @@ pub fn menu_list(m: &menu::Menu, frame: Frame) -> Tree {
     tree.focus = tree.items.iter().find(|e| e.what == Some(at)).map(|e| e.id);
     tree
 }
-/// A card to read: the date, the weather, the drives.
-pub fn card_list(card: &menu::Card, frame: Frame) -> Tree {
-    let mut list = List::new(Part::Pane, card.widget.say().name, frame);
-    for (i, (words, at)) in card.words().into_iter().enumerate() {
-        list.text(0, &format!("line {i}"), &words, at)
+/// A card above the Dock or a widget on the desktop: what it says, and what
+/// a click on it does. `at` is where its sheet is in the window.
+pub fn widget_list(widget: &widgets::Widget, (x, y): (f32, f32), frame: Frame) -> Tree {
+    let mut list = List::new(Part::Pane, widget.kind.label(), frame);
+    list.text(0, "says", &widget.value(), (x, y, widget.at.w, widget.at.h));
+    let press = |a: f32, b: f32| widget.hit(a - x, b - y).filter(|a| a.presses());
+    for s in spots(frame.area(), (8., 8.), press) {
+        let name = widget.called(s.what);
+        list.spot(0, Part::Button, What::Widget(s.what), name, &s);
     }
     list.finish()
 }
@@ -551,6 +555,10 @@ impl App {
             use capture::overlay::{bar, keyed};
             return capture_list(bar().as_ref(), keyed(), window);
         }
+        if let Some((widget, window, scale)) = self.desk.shown(hwnd) {
+            let pad = widgets::desk::PAD;
+            return widget_list(widget, (pad, pad), Frame { window, scale });
+        }
         match self.role(hwnd) {
             Some(Role::Dock(s)) if self.screens[s].dock_visible() => dock_list(
                 self.screens[s].dock(),
@@ -571,7 +579,7 @@ impl App {
                 let frame = Frame::of(&self.menu);
                 match (&self.popup, &self.card) {
                     (Some(m), _) => menu_list(m, frame),
-                    (None, Some(card)) => card_list(card, frame),
+                    (None, Some(card)) => widget_list(&card.widget, (card.x, card.y), frame),
                     _ => List::new(Part::Pane, "Sable", frame).finish(),
                 }
             }

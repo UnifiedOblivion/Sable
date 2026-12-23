@@ -2,13 +2,13 @@
   /** The pictures of widgets the window has been sent, by what they show. They come from the
    *  shell's own widget code (`crates/host/src/widgets/pictures.rs`), one at a time. */
   import { SvelteMap } from 'svelte/reactivity'
-  import { send, web, type Display, type Prefs, type Snapshot, type WidgetKind } from './shell'
+  import { send, web, type Prefs, type Snapshot, type WidgetKind } from './shell'
   import type { Size } from './place'
 
   /** What a widget's look does not depend on: where widgets stand, and faces, which are asked for
    *  by name. */
   const APART = new Set<string>(['desk_widgets', 'desk_widgets_locked', 'desk_widgets_hidden', 'dock_widgets', 'hub_widgets', 'widget_faces', 'saved_themes', 'connectors', 'hub_items', 'dictionary', 'snippets', 'search_roots'])
-  type Order = { key: string; kind: WidgetKind; size: Size; face: number; tile: boolean }
+  type Order = { key: string; kind: WidgetKind; size: Size; face: number; tile: boolean; half: boolean }
   const kept = new SvelteMap<string, string | null>()
   const asked = new Set<string>()
   let look = 0, wearing = '', orders: Order[] = [], due = false
@@ -41,7 +41,6 @@
       for (const key of [...kept.keys()]) if (parseInt(key) < look - 1) { kept.delete(key); asked.delete(key) }
     })
   }
-  export type { Display }
 </script>
 <script lang="ts">
   /** A widget as it really looks, in the style, material and face the user has. Until its picture
@@ -53,12 +52,14 @@
   import { extent, SHEET } from './place'
   import { settings } from './settings'
   import { WIDGET_FACES } from './shell'
-  let { kind, size = 'Medium', face, tile = false, clocked = false, veil = '', veilAt = '' }: {
+  let { kind, size = 'Medium', face, tile = false, half = false, clocked = false, veil = '', veilAt = '' }: {
     kind: WidgetKind; size?: Size
     /** Without one it wears the face of its kind. */
     face?: number | null
     /** As a tile of the Hub, without the tile's own body. */
     tile?: boolean
+    /** Drawn half as large, where it is shown small. */
+    half?: boolean
     /** Keep its clock right. A small picture for choosing by does not need to. */
     clocked?: boolean
     /** What a glass lies over: a picture that is already soft, and its size and place. */
@@ -70,8 +71,8 @@
   const scale = $derived(Math.round(Math.min(3, Math.max(1, (devicePixelRatio.current ?? 1) * s.prefs.settings_text / 100)) * 100) / 100)
   const [w, h] = $derived(tile ? [190, 88] : extent(size))
   const moment = $derived(clocked && (kind === 'Clock' || kind === 'Calendar') ? s.time : '')
-  const key = $derived([lookOf(s.prefs, s.snapshot.weather, s.opaque, scale), kind, tile ? 'tile' : size, worn, moment].join(' '))
-  $effect(() => { const order = { key, kind, size, face: worn, tile }; untrack(() => ask(order, s.snapshot, s.opaque, scale)) })
+  const key = $derived([lookOf(s.prefs, s.snapshot.weather, s.opaque, scale), kind, tile ? 'tile' : size, half ? 'half' : 'whole', worn, moment].join(' '))
+  $effect(() => { const order = { key, kind, size, face: worn, tile, half }; untrack(() => ask(order, s.snapshot, s.opaque, scale)) })
   const url = $derived(kept.get(key))
   // The picture stays until the next one has come. A new face takes over in the style's own way.
   let shown = $state.raw<{ url: string; face: string; w: number; h: number }>()
@@ -85,7 +86,7 @@
 </script>
 
 <span class="worn" class:tile bind:this={host} style:--w={w} style:--h={h} aria-hidden="true">
-  {#if !tile}<i class="body" class:bare={!shown} style:background-image={veil || undefined} style={veilAt}></i>{/if}
+  {#if !tile}<i class="body" class:bare={!shown} style="{veil ? `background-image:${veil};` : ''}{veilAt}"></i>{/if}
   {#if shown}<img src={shown.url} alt="" draggable="false" style="{tile ? '' : `--p:${PAD};--r:${SHEET}`}"/>
   {:else}<span class="wait"><Face {kind} face={WIDGET_FACES[kind][worn]} width={size === 'Small' ? 84 : 108}/></span>{/if}
 </span>

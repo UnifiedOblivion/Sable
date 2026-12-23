@@ -68,6 +68,8 @@
   let surface = $state('all')
   let trial = $state<number | null>(null)
   let editingFocus = $state(false)
+  // The widget on the desktop whose menu opened this window.
+  let asked = $state(0)
   let scrolled = $state(false)
   let folded = $state(false), drawer = $state(false)
   // Ctrl is down: the sidebar shows the number of each page.
@@ -456,6 +458,7 @@
     // The Dock's own menu, the Side Notch and spoken commands open Settings on a page.
     const section = data.section ?? (data.tab === 2 && data.item != null ? 'side_notch' : ''), to = placeOf(data.tab, section)
     navigate(to, chapterFor(to, section))
+    if (to === WIDGETS) asked = data.item || 0
     if (data.item != null) {
       await tick()
       if (to === 11) reader?.openTurn(data.item)
@@ -570,7 +573,7 @@
   {#if narrow && drawer}<button class="scrim" tabindex="-1" aria-label="Collapse sidebar" onclick={() => drawer = false}></button>{/if}
 
   <main tabindex="-1" bind:this={main} aria-label={PAGES[page].title} onscroll={() => scrolled = (main?.scrollTop ?? 0) > 40}>
-    <div class="column" bind:this={column} class:beside={wide && showPreview && !!shown}>
+    <div class="column" bind:this={column} class:beside={wide && showPreview && !!shown} class:broad={wide && page === WIDGETS}>
       {#if showPreview && shown}
         <Stage overview={page === 0} tone={beside ? tone : trying?.tone ?? tone} trying={!!trying} versus={beside} agentPage={page === 7} connectorPage={page === 8} snapshot={beside && effective ? effective : shown} {icons} {wallpaper} {time} {shortDate} {light}
           bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout === 'Automatic'} compact={!wide && prefs.preview_layout === 'Automatic' && (page === 4 || low)} side={wide} calm={still}
@@ -587,7 +590,7 @@
           {:else if page === SIDE}
             <Side/>
           {:else if page === WIDGETS}
-            <Widgets/>
+            <Widgets {wallpaper} {tone} {tall} item={asked}/>
           {:else if page === 3}
             <Search {chapter} {capture} {startCapture} {cancelCapture} {resetKeys} {resetKey}/>
           {:else if page === 9}

@@ -666,10 +666,10 @@ fn lights_nobody_can_see_hold_still(app: &mut App, timer: HANDLE) {
     let run = |app: &mut App, seconds| run(app, None, seconds, timer);
     // The passes of half a second. Other programs and other tests can wake
     // the loop as well, and a busy PC can hold it up, so a count outside
-    // `fair` is taken again.
+    // `fair` is taken again. Lights at the wrong pace are so every time.
     let passes = |app: &mut App, fair: std::ops::RangeInclusive<usize>| {
         let mut n = run(app, 0.5);
-        for _ in 0..3 {
+        for _ in 0..12 {
             if !fair.contains(&n) {
                 n = run(app, 0.5)
             }

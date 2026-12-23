@@ -34,7 +34,7 @@ const QUICK: Partial<Record<string, Quick>> = {
   notch_visibility: pick('Always', ['Edge', 'On hover'], ['Activity', 'Activity only']), notch_trigger: pick(['HoverAndClick', 'Hover & Click'], ['ClickOnly', 'Click only']), edge_light: pick('Off', 'Subtle', 'Vivid'),
   side_notch_show: pick('Always', ['Active', 'While something runs']), side_notch_edge: pick('Left', 'Right'), side_notch_width: range(236, 396, 4, ' px'), side_notch_rows: range(2, 6, 1, ''),
   search_layout: pick('Streamlined', 'Classic'), launcher_density: pick('Comfortable', 'Compact'), preview_light: pick('Off', 'Neutral', ['Icon', 'Icon color'], 'Accent'), preview_rows: pick('Plain', ['Rules', 'Lines'], 'Tinted'),
-  cleanup_strength: pick('Light', 'Balanced', 'Thorough'), dictation_gesture: pick(['DoubleTap', 'Double tap'], ['SingleTap', 'Single tap'], ['Hold', 'Hold only']), waveform_gain: range(40, 220, 5),
+  focus_goal_hours: range(0, 80, 1, ' h'), cleanup_strength: pick('Light', 'Balanced', 'Thorough'), dictation_gesture: pick(['DoubleTap', 'Double tap'], ['SingleTap', 'Single tap'], ['Hold', 'Hold only']), waveform_gain: range(40, 220, 5),
 }
 /** The control for a setting search has found, or nothing when it needs its page. */
 export function quickFor(id: string, prefs: Prefs): Quick | undefined {
