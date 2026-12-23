@@ -693,6 +693,10 @@ impl Search {
                 890
             } else if words.len() > 1 && words_match(k, e.words, &words) {
                 760
+            } else if e.kind.artifact() {
+                // A name may be shortened. A dictation or a note is a whole
+                // sentence, and nearly any letters stand in one in order.
+                continue;
             } else if hits.is_full() && hits[7].score >= 620 + 80 + 35 + 50 {
                 // Even the maximum personalization boost cannot displace the last result.
                 continue;
@@ -940,6 +944,15 @@ mod tests {
         assert_eq!(top(&s, 1).0, Kind::Settings);
         assert_eq!(top(&s, 2), (Kind::Capture, "1700000000003".into()));
         assert_eq!(top(&s, 3), (Kind::Capture, "1700000000002".into()));
+        // Letters that only happen to stand in a sentence find nothing: here
+        // the i, the d and the f of three words.
+        s.query("idf");
+        assert!(s
+            .hits
+            .iter()
+            .all(|h| !s.entry(h.id).unwrap().kind.artifact()));
+        s.query("due friday");
+        assert_eq!(top(&s, 0), (Kind::Capture, "1700000000001".into()));
         s.query("4821");
         assert_eq!(top(&s, 0), (Kind::Capture, "1700000000001".into()));
         // Opening one is not remembered against its row number.
