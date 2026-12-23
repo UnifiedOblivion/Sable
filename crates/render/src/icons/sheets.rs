@@ -8,7 +8,7 @@ const SIZES: [f32; 6] = [16., 20., 24., 32., 48., 64.];
 const NIGHT: u32 = 0x0c0c0e;
 const PAPER: u32 = 0xededf1;
 
-fn save(name: &str, image: &Image) {
+pub(crate) fn save(name: &str, image: &Image) {
     let dir = std::path::PathBuf::from(
         std::env::var("SABLE_SHOTS").expect("SABLE_SHOTS names the folder"),
     );
@@ -16,7 +16,7 @@ fn save(name: &str, image: &Image) {
     std::fs::write(dir.join(format!("{name}.png")), encode_png(image).unwrap()).unwrap()
 }
 /// The same picture with every pixel `by` times as wide.
-fn magnified(image: &Image, by: usize) -> Image {
+pub(crate) fn magnified(image: &Image, by: usize) -> Image {
     let row = image.width as usize * 4;
     let mut pixels = Vec::with_capacity(image.pixels.len() * by * by);
     for line in image.pixels.chunks_exact(row) {

@@ -1,8 +1,11 @@
 <div align="center">
 
-<img src="docs/media/sable-icon-256.png" width="84" height="84" alt="Sable" />
-
-# Sable
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/sable-lockup-dark.png" />
+  <img src="docs/media/sable-lockup-light.png" height="88" alt="Sable" />
+</picture>
+</h1>
 
 **A native Windows 11 desktop shell, launcher, and voice assistant in Rust and Direct2D.**
 

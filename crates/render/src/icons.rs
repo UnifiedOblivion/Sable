@@ -405,7 +405,7 @@ mod plates;
 #[cfg(test)]
 mod settings;
 #[cfg(test)]
-mod sheets;
+pub(crate) mod sheets;
 mod small;
 mod tiles;
 pub use moving::{Manner, Moving, World};

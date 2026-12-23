@@ -1,8 +1,12 @@
 //! Sable's Marten and the Celestial Meridian Globe share a 32-unit turn.
+mod crest;
 mod marten;
+#[cfg(test)]
+mod sheets;
 mod visualizers;
 use super::{Path::*, *};
 use std::f32::consts::{PI, TAU};
+pub use crest::crest_svg;
 pub use visualizers::{turn, Voice, RING_LIFE};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -35,15 +39,36 @@ pub struct Expression {
     listening: f32,
     thinking: f32,
     speaking: f32,
+    /// The weights added, and the squares of them.
+    whole: f32,
+    squares: f32,
 }
 impl Expression {
     pub fn add(&mut self, mood: Mood, weight: f32) {
+        self.whole += weight;
+        self.squares += weight * weight;
         match mood {
             Mood::Listening => self.listening += weight,
             Mood::Thinking => self.thinking += weight,
             Mood::Speaking => self.speaking += weight,
             Mood::Idle | Mood::Searching => {}
         }
+    }
+    /// How far it is between two moods: none while one holds, and one half
+    /// way across. The blink and the ear flick hang on this and on nothing
+    /// else, so they happen when something does and never on a clock.
+    fn change(&self) -> f32 {
+        if self.whole <= 0. {
+            return 0.;
+        }
+        (2. - 2. * self.squares / (self.whole * self.whole)).clamp(0., 1.)
+    }
+    /// The Notch blends its layers evenly. A face starts and stops softly.
+    fn eased(mut self) -> Self {
+        for part in [&mut self.listening, &mut self.thinking, &mut self.speaking] {
+            *part = smooth(0., 1., *part)
+        }
+        self
     }
 }
 impl From<Mood> for Expression {
@@ -52,6 +77,10 @@ impl From<Mood> for Expression {
         e.add(mood, 1.);
         e
     }
+}
+/// How open the eyes are. They shut to a lit line for the middle of a change.
+fn lids(change: f32) -> f32 {
+    1. - 0.76 * smooth(0.45, 0.94, change)
 }
 fn pose(e: Expression, t: f32, level: f32) -> (f32, f32) {
     let breath = (t * TAU / 3.2).sin();
@@ -107,7 +136,7 @@ impl Canvas<'_> {
         turn: f32,
         hue: u32,
     ) {
-        let m = mood.into();
+        let m = mood.into().eased();
         let f = turn.clamp(0., 1.);
         let level = level.clamp(0., 1.);
         let (s, lift) = pose(m, t, level);
@@ -390,6 +419,30 @@ fn bounds() {
                 assert!((0. ..=32.).contains(&(16. + (x - 16.) * s + y)))
             }
         }
+    }
+}
+#[test]
+fn a_blink_belongs_to_a_change_of_mood() {
+    use Mood::*;
+    let between = |from, to, share: f32| {
+        let mut e = Expression::default();
+        e.add(from, 1. - share);
+        e.add(to, share);
+        e
+    };
+    for mood in [Idle, Listening, Thinking, Speaking, Searching] {
+        assert_eq!(Expression::from(mood).change(), 0., "{mood:?}");
+        assert_eq!(lids(Expression::from(mood).change()), 1.);
+    }
+    for (from, to) in [
+        (Listening, Thinking),
+        (Thinking, Speaking),
+        (Idle, Listening),
+        (Listening, Searching),
+    ] {
+        assert_eq!(between(from, to, 0.).change(), 0.);
+        assert_eq!(between(from, to, 1.).change(), 0.);
+        assert!(lids(between(from, to, 0.5).change()) < 0.25);
     }
 }
 #[test]
