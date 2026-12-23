@@ -19,17 +19,20 @@ pub struct Notes {
     today: i64,
 }
 impl Notes {
+    /// Where the first line of the list stands, how tall each is and how
+    /// many there is room for.
     fn rows(&self, at: &Plan) -> (f32, f32, usize) {
-        let room = if at.large() {
-            ((at.h - 52.) / ROW) as usize
-        } else {
-            3
+        let (top, step, room) = match at.size {
+            WidgetSize::Small => (36., 26., 3),
+            WidgetSize::Medium => (44., 34., 3),
+            WidgetSize::Large => (44., ROW, ((at.h - 52.) / ROW) as usize),
         };
-        (
-            44.,
-            if at.large() { ROW } else { 34. },
-            self.list.len().min(room),
-        )
+        (top, step, self.list.len().min(room))
+    }
+    /// The note the page shows: the newest that is not a reminder.
+    fn page(&self) -> Option<&Note> {
+        let plain = self.list.iter().find(|n| n.due.is_empty());
+        plain.or(self.list.first())
     }
     fn small(&self, v: &View, note: &Note) {
         let at = v.at;
@@ -47,14 +50,12 @@ impl Notes {
     }
     fn list(&self, v: &View) {
         let at = v.at;
-        if at.small() {
-            return self.small(v, &self.list[0]);
-        }
-        let (size, x) = if at.large() { (17., M) } else { (BODY, M) };
-        v.text("Notes", x, 24., 120., (size, 1), WHITE);
+        let size = if at.large() { 17. } else { BODY };
+        let y = if at.small() { M + 6. } else { 24. };
+        v.text("Notes", M, y, 120., (size, 1), WHITE);
         let n = Count::new(self.list.len());
-        let x = x + v.wide("Notes", (size, 1)) + 8.;
-        v.text(&n, x, 24., 40., (LABEL, 1 | TABULAR), v.quiet());
+        let x = M + v.wide("Notes", (size, 1)) + 8.;
+        v.text(&n, x, y, 40., (LABEL, 1 | TABULAR), v.quiet());
         let (top, step, count) = self.rows(&at);
         for (i, note) in self.list.iter().take(count).enumerate() {
             let y = top + step * i as f32;
@@ -66,9 +67,11 @@ impl Notes {
             } else {
                 v.c.disc(M + 2., mid, 2., 2., v.hue, 1.)
             }
-            let wide = v.wide(&note.due, (LABEL, 1 | TABULAR)).min(120.);
+            // A small one has room for the name alone.
+            let due = if at.small() { "" } else { &note.due };
+            let wide = v.wide(due, (LABEL, 1 | TABULAR)).min(120.);
             v.right(
-                &note.due,
+                due,
                 at.right(),
                 mid,
                 wide + 1.,
@@ -88,7 +91,10 @@ impl Notes {
     /// One note as a page: its first line, and as much of it as there is
     /// room for.
     fn card(&self, v: &View) {
-        let (at, note) = (v.at, &self.list[0]);
+        let at = v.at;
+        let Some(note) = self.page() else {
+            return;
+        };
         if at.small() {
             return self.small(v, note);
         }
@@ -161,13 +167,13 @@ impl Part for Notes {
             action: Action::NewNote,
             at: Self::add(at),
         });
-        if at.face != CARD && !at.small() {
+        if at.face != CARD {
             let (top, step, count) = self.rows(at);
             out.extend(self.list.iter().take(count).enumerate().map(|(i, n)| Spot {
                 action: Action::Note(n.id),
                 at: (8., top + step * i as f32, at.w - 16., step),
             }))
-        } else if let Some(n) = self.list.first() {
+        } else if let Some(n) = self.page() {
             out.push(Spot {
                 action: Action::Note(n.id),
                 at: (0., 0., at.w, at.h),

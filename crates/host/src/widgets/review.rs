@@ -50,14 +50,11 @@ const LOOKS: [(&str, Material); 4] = [
     ("glass", Material::LiquidGlass),
     ("light", Material::LightLiquidGlass),
 ];
-/// `SABLE_KIND=clock` draws one kind alone.
+/// `SABLE_KIND=clock,notes` draws those kinds alone.
 fn chosen() -> Vec<WidgetKind> {
     let only = std::env::var("SABLE_KIND").unwrap_or_default();
-    WidgetKind::ALL
-        .iter()
-        .copied()
-        .filter(|k| only.is_empty() || k.label().to_lowercase().starts_with(&only))
-        .collect()
+    let asked = |k: &WidgetKind| only.split(',').any(|name| slug(*k).starts_with(name));
+    WidgetKind::ALL.iter().copied().filter(asked).collect()
 }
 fn slug(kind: WidgetKind) -> String {
     kind.label().to_lowercase().replace(' ', "-")
@@ -76,17 +73,40 @@ fn every_face() {
         }
     }
 }
-/// The same with nothing to show.
+/// Every kind with nothing to show, small and medium, two kinds to a row.
+fn empty(r: &Renderer, style: InterfaceStyle, material: Material, name: &str) {
+    let old = menu::SKIN.get();
+    let mut set = Set::new(style);
+    set.bare();
+    let (skin, hue) = dress(&set.prefs, material);
+    let skin = skin.reading_surface();
+    let pair = SIDE + LONG + 2. * EDGE;
+    let page = (pair * 2. + EDGE, (SIDE + EDGE) * 5. + EDGE);
+    let image = r
+        .snapshot(page.0, page.1, 1., |c| {
+            ground(c, skin, page);
+            for (i, kind) in WidgetKind::ALL.iter().enumerate() {
+                let (x, y) = ((i % 2) as f32 * pair, (i / 2) as f32 * (SIDE + EDGE));
+                for (x, size) in [
+                    (x + EDGE, WidgetSize::Small),
+                    (x + 2. * EDGE + SIDE, WidgetSize::Medium),
+                ] {
+                    let widget = Widget::new(*kind, size, Some(0), &set.sources());
+                    c.local(x, y + EDGE, 1., || stand(c, &widget, skin, hue))
+                }
+            }
+        })
+        .unwrap();
+    save(&format!("empty-{name}.png").to_lowercase(), &image);
+    menu::SKIN.set(old)
+}
 #[test]
 #[ignore]
-fn every_empty_face() {
+fn every_empty_kind() {
     let (r, _) = headless(16, 16).unwrap();
-    for kind in chosen() {
-        for style in STYLES {
-            let mut set = Set::new(style);
-            set.bare();
-            let name = format!("{}-{style:?}-empty", slug(kind)).to_lowercase();
-            faces(&r, &name, kind, &set, Material::PureObsidian, 1.)
+    for style in STYLES {
+        for (look, material) in [LOOKS[0], LOOKS[3]] {
+            empty(&r, style, material, &format!("{style:?}-{look}"))
         }
     }
 }

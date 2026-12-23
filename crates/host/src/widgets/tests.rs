@@ -114,6 +114,7 @@ impl Set {
             wYear: year,
             wMonth: month,
             wDay: day,
+            wDayOfWeek: when::weekday(when::number(year.into(), month.into(), day.into())) as u16,
             wHour: 20,
             wMinute: 39,
             ..Default::default()
@@ -126,11 +127,8 @@ impl Set {
     fn notes(&mut self) {
         const HOUR: u64 = 3_600_000;
         let day = when::DAY_MS;
+        // The newest first, as the notebook keeps them.
         self.entries = [
-            ("Call the studio about the final mix", HOUR / 2, 0),
-            ("Tea", 4 * 60_000, 5 * 60_000),
-            ("Send the invoice", 13 * HOUR, 0),
-            ("Water the plants", day + 14 * HOUR, 0),
             (
                 "Ideas for the launch\nA short film with no voice. Three scenes, one for each \
                  style, and the same desk in all of them. Ask about music that nobody has \
@@ -138,6 +136,10 @@ impl Set {
                 0,
                 0,
             ),
+            ("Call the studio about the final mix", HOUR / 2, 0),
+            ("Tea", 4 * 60_000, 5 * 60_000),
+            ("Send the invoice", 13 * HOUR, 0),
+            ("Water the plants", day + 14 * HOUR, 0),
             ("# Groceries\nBread, pears, coffee", 0, 0),
             ("Dentist", 4 * day, 0),
             ("The name of that typeface from the museum poster", 0, 0),
@@ -145,7 +147,7 @@ impl Set {
         .into_iter()
         .enumerate()
         .map(|(i, (body, due, timer_ms))| Entry {
-            id: i as u64 + 1,
+            id: 100 - i as u64,
             body: body.into(),
             due: if due > 0 { self.ms + due } else { 0 },
             alarm: false,

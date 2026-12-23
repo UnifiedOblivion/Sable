@@ -12,7 +12,7 @@ pub const LABEL: f32 = 12.;
 pub const BODY: f32 = 13.;
 pub const HEAD: f32 = 15.;
 /// The heights figures come in. Each is a whole number of points tall.
-const FIGURES: [f32; 9] = [14., 21., 28., 35., 42., 49., 63., 77., 91.];
+const FIGURES: [f32; 10] = [14., 21., 28., 35., 42., 49., 63., 70., 77., 91.];
 /// The height of a digit of the interface face, as a share of its size.
 const DIGIT: f32 = 0.71;
 /// Tint of something nearly full or wrong.
@@ -376,8 +376,9 @@ impl View<'_, '_> {
             let pitch = c.grid(8.);
             let size = ((at.room() / pitch) as usize, 3);
             let left = M + (at.room() - size.0 as f32 * pitch) / 2.;
-            c.print(left, middle + 30., size, pitch, 1., |_, _| {
-                Tone::new(0.08, WHITE)
+            let rest = self.waiting();
+            c.print(left, middle + 38., size, pitch, 1., |_, _| {
+                Tone::new(rest.light * 0.7, rest.color)
             })
         }
         c.glyph(glyph, at.w / 2. - 12., middle - 44., 24., self.quiet());
@@ -609,6 +610,15 @@ pub fn length(minutes: u32) -> String {
         (h, m) => format!("{h}h {m}m"),
     }
 }
+/// The same hue, lit: a dark picture has a dark accent, and white mixed into
+/// that would only make it grey.
+fn lifted(color: u32) -> u32 {
+    let part = |shift: u32| (color >> shift & 255) as f32;
+    let most = part(16).max(part(8)).max(part(0)).max(1.);
+    let by = (216. / most).clamp(1., 3.);
+    let part = |shift: u32| ((part(shift) * by).round() as u32) << shift;
+    part(16) | part(8) | part(0)
+}
 /// The accent of a picture, brought to where a mark in it reads on the
 /// sheet: 3:1 against the darkest or the palest the sheet can be.
 pub fn readable(color: u32, p: Palette) -> u32 {
@@ -617,6 +627,7 @@ pub fn readable(color: u32, p: Palette) -> u32 {
     } else {
         (0x1c1c20, 0xffffff)
     };
+    let color = if p.light { color } else { lifted(color) };
     (0..=10)
         .map(|n| mix(color, toward, n as f32 * 0.08))
         .find(|c| accent::contrast(*c, ground) >= 3.2)

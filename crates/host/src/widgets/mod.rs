@@ -19,6 +19,8 @@ mod calendar;
 mod clock;
 pub mod desk;
 pub mod focus;
+#[cfg(test)]
+mod heap;
 mod kit;
 mod media;
 mod notes;
