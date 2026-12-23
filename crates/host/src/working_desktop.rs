@@ -639,14 +639,52 @@ fn bench_moves() {
     }
 }
 
-/// What Search costs while it is open and nobody touches it: the caret
-/// breathes, and nothing else moves.
+/// What Search costs in the shell's own loop, where a frame comes when the
+/// loop says so: opened, typed in and shut, and then left open with nobody
+/// touching it, so that the caret breathes and nothing else moves.
 #[test]
-#[ignore = "runs the shell's loop for some seconds"]
+#[ignore = "runs the shell's loop for a quarter of a minute"]
 fn bench_open_search() {
     let _ole = Ole::start();
     let (mut app, timer) = desk(style());
     let hz = rate();
+    let mut costs = [(0, 0); 3];
+    for round in 0..6 {
+        for (k, cost) in costs.iter_mut().enumerate() {
+            let all = || {
+                let mut n = 0;
+                unsafe { QueryProcessCycleTime(GetCurrentProcess(), &mut n) };
+                n
+            };
+            let (from, mut passes) = (all(), 0);
+            match k {
+                0 => {
+                    app.open(true).unwrap();
+                    passes += run(&mut app, None, 0.45, timer.0)
+                }
+                1 => {
+                    for n in 0..7 {
+                        app.bar.set(&"display"[..=n]);
+                        app.search.dirty = true;
+                        passes += run(&mut app, None, 0.08, timer.0)
+                    }
+                }
+                _ => {
+                    app.close(false, false).unwrap();
+                    passes += run(&mut app, None, 0.3, timer.0)
+                }
+            }
+            // The first round fills what the others find ready.
+            if round > 0 {
+                *cost = (cost.0 + all() - from, cost.1 + passes)
+            }
+        }
+    }
+    let names = ["opens", "takes seven letters", "shuts"];
+    for (name, (spent, passes)) in names.into_iter().zip(costs) {
+        let ms = spent as f64 / hz * 1e3 / 5.;
+        println!("Search {name}: {ms:.0} ms, {} passes", passes / 5)
+    }
     app.open(true).unwrap();
     run(&mut app, None, 1.5, timer.0);
     let a = read(&threads());
