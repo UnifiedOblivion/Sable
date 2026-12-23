@@ -232,7 +232,8 @@ fn state_of(dir: &Path, again: bool) -> io::Result<Option<Vec<u8>>> {
     let backup = dir.join(BACKUP);
     if whole(&bytes) {
         if fs::read(&backup).ok().as_ref() != Some(&bytes) {
-            let _ = write(&backup, &bytes, wait.min(MOMENT));
+            // Not waited for: the save that follows writes it too.
+            let _ = write(&backup, &bytes, Duration::ZERO);
         }
         note(&path, Some(bytes.clone()), false);
         return Ok(Some(bytes));
