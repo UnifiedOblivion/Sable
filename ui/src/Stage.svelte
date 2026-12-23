@@ -13,6 +13,8 @@
   import SearchPreview, { NARROW, TALL, W as SW, paned } from './SearchPreview.svelte'
   import SidePreview, { VIEWS } from './SidePreview.svelte'
   import { REST_AFTER, provideRest } from './rest'
+  import { describe } from './drawn.svelte'
+  import { settings } from './settings'
   import { lookOf, sheet, notchScale, tempo, type Snapshot } from './shell'
 
   let { overview=false, tone=0, trying=false, versus, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, room = 0, calm = false, light = false, onscene, onvoice }: {
@@ -36,7 +38,11 @@
   const small = $derived(scrolled || compact)
 
   const FLOOR = 172
+  const s = settings()
   const prefs = $derived(snapshot.preferences)
+  /** What the shell draws from for the stage. Only a look that is being tried is written out again:
+   *  every value in it is watched, and there are thousands. */
+  const source = $derived({ text: snapshot === s.snapshot ? s.look : describe(prefs, snapshot.weather, s.opaque), snapshot, opaque: s.opaque })
   const dockPins = $derived(snapshot.dock_pins.filter(p => !p.open_only || prefs.show_open_apps))
   let ground = $state('')
   let closed = $state(false)
@@ -157,14 +163,14 @@
       <div class="clutter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     {/if}
     {#if surface==='side' || prefs.side_notch && surface==='notch' && !onvoice && !agentPage && !connectorPage && !closed}
-      <SidePreview {prefs} {snapshot} look={skin.side} scene={surface==='side' ? scene : 'Rest'} {width} {height} {calm} real={side}/>
+      <SidePreview {source} look={skin.side} scene={surface==='side' ? scene : 'Rest'} {width} {height} {calm} real={side}/>
     {/if}
     <div class="slot top" class:away={!scale.notch} inert={!scale.notch} style:--k={scale.notch || .62} style:--w="{NW}px">
-      <NotchPreview {mood} {snapshot} {icons} visible={!closed && scale.notch > 0} look={skin.notch} hover={scene === 'Hover'} {calm} onchange={onvoice}/>
+      <NotchPreview {mood} {source} {icons} visible={!closed && scale.notch > 0} look={skin.notch} hover={scene === 'Hover'} {calm} onchange={onvoice}/>
     </div>
     <div class="slot mid" class:away={!scale.search} style:--k={scale.search || .5} style:--w="{SW}px" style:--y="{search.top}px">
       {#if scale.search > 0 || seenSearch}
-        <SearchPreview {snapshot} look={skin.search} {icons} {scene} visible={!closed && scale.search > 0} tall={search.tall} {calm}/>
+        <SearchPreview {source} look={skin.search} {icons} {scene} visible={!closed && scale.search > 0} tall={search.tall} {calm}/>
       {/if}
     </div>
     <div class="slot foot" class:away={!scale.dock} inert={!scale.dock} style:--k={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">

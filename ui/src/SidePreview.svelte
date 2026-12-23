@@ -29,24 +29,22 @@
   import Content from './Content.svelte'
   import Sheet from './Sheet.svelte'
   import { coming, sway, wayOf } from './motion'
-  import { drawn, type Drawn } from './drawn.svelte'
-  import { settings } from './settings'
-  import { motionRate, sideScale, type Prefs, type Snapshot, type sheet } from './shell'
-  let { prefs, snapshot, look, scene, width, height, calm, real = false }: {
-    prefs: Prefs; snapshot: Snapshot; look: ReturnType<typeof sheet>; scene: string; width: number; height: number; calm: boolean
+  import { drawn, type Drawn, type Look } from './drawn.svelte'
+  import { motionRate, sideScale, type sheet } from './shell'
+  let { source, look, scene, width, height, calm, real = false }: {
+    source: Look; look: ReturnType<typeof sheet>; scene: string; width: number; height: number; calm: boolean
     /** As large as it is on the desktop, where the stage has the room. */
     real?: boolean
   } = $props()
   const SPARE = 34, TAB = 14, RAIL = 28, HEAD = 52
   /** How tall the panel gets with all of the samples in it, and with the few of a small stage. */
   const TALLEST = 440, FEW = 332
-  const s = settings()
+  const prefs = $derived(source.snapshot.preferences)
 
   const right = $derived(prefs.side_notch_edge === 'Right')
   const view = $derived(prefs.side_notch ? VIEWS.find(([v]) => v === scene)?.[0] ?? null : null)
-  const source = () => ({ text: s.look, snapshot, opaque: s.opaque })
-  const rail = drawn(() => ({ side: { view: null, few: !real } }), source)
-  const page = drawn(() => view ? { side: { view, few: !real } } : undefined, source)
+  const rail = drawn(() => ({ side: { view: null, few: !real } }), () => source)
+  const page = drawn(() => view ? { side: { view, few: !real } } : undefined, () => source)
   // A picture stays until the next one has come, and the panel opens with the first.
   let tab = $state.raw<Drawn>(), panel = $state.raw<{ picture: Drawn; view: string }>()
   $effect(() => { if (rail.now) tab = rail.now })

@@ -15,19 +15,17 @@
   import Content from './Content.svelte'
   import Sheet from './Sheet.svelte'
   import { sway } from './motion'
-  import { describe, drawn, type Drawn } from './drawn.svelte'
-  import { settings } from './settings'
-  import { motionRate, tiles, type Prefs, type Snapshot } from './shell'
-  let { scene, snapshot, icons, look, visible, tall = TALL, calm = false }: {
-    scene: string; snapshot: Snapshot; icons: Record<string, string>
+  import { drawn, type Drawn, type Look } from './drawn.svelte'
+  import { motionRate, tiles, type Prefs } from './shell'
+  let { scene, source, icons, look, visible, tall = TALL, calm = false }: {
+    scene: string; source: Look; icons: Record<string, string>
     look: { style: string; light: boolean; glass: boolean; contrast?: boolean }
     visible: boolean
     /** How much of its height there is room for. A lower panel shows less of its list. */
     tall?: number
     calm?: boolean
   } = $props()
-  const s = settings()
-  const prefs = $derived(snapshot.preferences)
+  const snapshot = $derived(source.snapshot), prefs = $derived(snapshot.preferences)
   let over = $state<number>()
   // The first apps of the Dock are the likeliest to be suggested.
   const shot = $derived({
@@ -35,10 +33,9 @@
     apps: tiles(snapshot.dock_pins).filter(p => icons[p.id]).slice(0, 7).map(p => ({ name: p.name, icon: icons[p.id], open: !!p.windows })),
     controls: scene === 'Rest' ? snapshot.controls.filter(c => c.status != null).map(c => [c.id, c.status]) : [],
   })
-  const source = () => ({ text: describe(prefs, snapshot.weather, s.opaque), snapshot, opaque: s.opaque })
-  const still = drawn(() => visible ? { search: shot } : undefined, source)
+  const still = drawn(() => visible ? { search: shot } : undefined, () => source)
   // The light that says files are being looked through.
-  const film = drawn(() => visible && scene === 'Files' && !calm ? { search: { ...shot, film: true } } : undefined, source)
+  const film = drawn(() => visible && scene === 'Files' && !calm ? { search: { ...shot, film: true } } : undefined, () => source)
   // The last picture stays until the next has come, and the panel with it.
   let shown = $state.raw<{ picture: Drawn; view: string }>()
   $effect(() => {
