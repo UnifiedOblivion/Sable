@@ -187,7 +187,7 @@
     {#if connectorPage}
       <Segmented label="Connector preview" value={scene} onchange={play} options={[{value:'Lookup',label:'Read lookup'},{value:'Write',label:'Confirm write'}]}/>
     {:else if agentPage}
-      <Segmented label="Agent preview" value={scene} onchange={play} options={[{value:'Agents',label:'Sessions'},{value:'Ears',label:'Side ears'}]}/>
+      <Segmented label="Agent preview" value={scene} onchange={play} options={[{value:'Agents',label:'Agents'},{value:'Ears',label:'Side ears'}]}/>
     {:else}
     {#if overview}
     <Segmented label="Surface on stage" value={surface} onchange={choose}

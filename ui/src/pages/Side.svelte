@@ -36,7 +36,7 @@
 </section>
 <h2>What it carries</h2>
 <section>
-  <Toggle field="side_notch_agents" label="Agent sessions" hint={prefs.monitor_agents ? 'Show active sessions and their status lights in Live.' : 'Enable monitoring in Agents to see sessions here.'}/>
+  <Toggle field="side_notch_agents" label="Agents" hint={prefs.monitor_agents ? 'Show active agents and their status lights in Live.' : 'Turn on monitoring in Agents to see them here.'}/>
   <Toggle field="side_notch_timers" label="Timers" hint="Click a countdown in Live to stop it."/>
   <Toggle field="side_notch_excerpts" label="Answer previews" hint="Show up to four lines of the saved reply under each question in Ask."/>
 </section>

@@ -395,8 +395,9 @@ export type Snapshot = {
   everything_running: boolean; hotkey: string; hotkey_status?: Record<string, HotkeyStatus>; writable?: boolean
   /** Windows starts this copy of Sable at sign-in. */
   start_at_sign_in?: boolean
-  /** What Windows calls the program it opens folders with. Nothing when that is File Explorer. */
-  file_manager?: string | null
+  /** What Windows calls the program it opens folders with, and whether Sable can tell when a window
+      of it has come. Nothing when that is File Explorer. */
+  file_manager?: { name: string; follows: boolean } | null
   player?: {title: string; artist: string; playing: boolean}
   weather: Weather | null; dock_pins: Pin[]; system_reduced: boolean; system_opaque:boolean; clock: string
 }
@@ -432,7 +433,7 @@ type Bridge = {
 export const web = (window as unknown as { chrome: { webview: Bridge } }).chrome.webview
 export const send = (cmd: string, data: object = {}) => web.postMessage({ cmd, ...data })
 
-export const SURFACE_NAMES: [SurfaceKey, string][] = [['dock', 'Dock'], ['notch', 'Top Notch'], ['search', 'Search'], ['popups', 'Popups']]
+export const SURFACE_NAMES: [SurfaceKey, string][] = [['dock', 'Dock'], ['notch', 'Notch'], ['search', 'Search'], ['popups', 'Popups']]
 
 /** What a surface is drawn with: its own look when overrides are on and it has left the shared
  *  one, the shared look otherwise. */

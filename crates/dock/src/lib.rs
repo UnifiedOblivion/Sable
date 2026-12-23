@@ -48,7 +48,7 @@ pub const FULL: &str = "The Dock is full";
 /// Why something that is not a file or an app is refused.
 pub const FILES_ONLY: &str = "Only files and apps";
 /// Why the Recycle Bin refuses what is held over it.
-pub const BIN_REFUSES: &str = "Can’t go in the bin";
+pub const BIN_REFUSES: &str = "Can’t recycle this";
 /// A launch hop is three arcs. Each lasts 56% as long as the one before
 /// and reaches 31% of its height, like a ball with some give.
 const HOP: (f32, f32, f32) = (0.34, 0.56, 0.31);

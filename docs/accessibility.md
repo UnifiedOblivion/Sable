@@ -4,7 +4,7 @@ Everything Sable draws on the desktop can be read by Narrator, NVDA and other sc
 
 ## Go to the Dock and the Notches
 
-Press <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>&#96;</kbd>. The keyboard goes to the Dock. Press it again for the Top Notch, and once more for the Side Notch. **Esc** takes you back to the window you came from. If another app already uses that shortcut, Sable takes ``Ctrl+Alt+Shift+` `` or `Ctrl+Alt+F6` instead. Check or change it in **Settings → Search & Scope → Shortcuts**, under **Dock and Notch**.
+Press <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>&#96;</kbd>. The keyboard goes to the Dock. Press it again for the Notch, and once more for the Side Notch. **Esc** takes you back to the window you came from. If another app already uses that shortcut, Sable takes ``Ctrl+Alt+Shift+` `` or `Ctrl+Alt+F6` instead. Check or change it in **Settings → Search & Scope → Shortcuts**, under **Dock and Notch**.
 
 A ring marks where you are. The Dock stays on screen while the keyboard is on it, even when it is set to hide.
 

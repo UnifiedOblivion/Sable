@@ -1,6 +1,6 @@
 # Sable Design Language
 
-Sable uses a tactile obsidian-press system across six native Windows 11 surfaces: the Top Notch, edge-mounted Side Notch, multi-monitor Dock, Command Bar, Capture Overlay, and on-demand Atelier Settings & Annotation Editor.
+Sable uses a tactile obsidian-press system across six native Windows 11 surfaces: the Notch, edge-mounted Side Notch, multi-monitor Dock, Command Bar, Capture Overlay, and on-demand Atelier Settings & Annotation Editor.
 
 - **Materials:** Six global or per-surface finishes — `Pitch Obsidian` (Notch default), `Pure Obsidian` (Dock default), `Graphite`, `Liquid Glass`, `Light Liquid Glass`, and `Dark Liquid Glass`. Liquid Glass uses live `Windows.UI.Composition` host-backdrop plates with zero screen-capture loops and clean full teardown when opaque materials are selected. A glass is a thin tint over the blurred desktop. All three keep ink at 4.5:1 by what the compositor does to the desktop, never by thickening the tint. Liquid Glass and Dark Liquid Glass dim it (`Material::dim`): Windows weighs the light of every place under the sheet, every frame, and takes away only what is too bright, so clear glass stays clear over a dark photo and gives way over a white page beside it. Dark Liquid Glass goes further than its ink needs and is smoke over white. Light Liquid Glass lifts what is dark (`Material::tone`). Where Windows will not run the effects, the tint returns to the floor that carries the ink alone (`Palette::untoned`). The Settings previews run the same steps as an SVG filter (`Sheet.svelte`).
 - **Light:** One lamp, upper left. A glass rim catches it there, returns a fainter glint at the point opposite, and splits its brightest part into cyan and violet-rose by `glass_dispersion`. A wall runs round the sheet inside the rim, richer and brighter than the face, and rises toward the rim in rings too fine to see. Windows will not move or bend a backdrop (`0x80070057`), so the wall shows the desktop's own colours in place. Over a glass Dock the light follows the pointer. A shadow is a tight contact and a soft ambient fall, blurred once and kept.
@@ -58,7 +58,7 @@ An older build must be able to read a newer file. 0.6.0 and earlier reset the wh
 
 The Hub opens first on a fresh profile and holds one to eight favourites across Sable tools, pinned Dock items, quick controls, and one-click countdown timers (up to five in one row, six to eight in two rows). Right-click any tile to swap or remove it. While media plays, a compact player sits above one row of favourites unless **Player with favourites** is turned off, in which case playback and shortcuts alternate. Keep media titles and timelines out of the idle Hub.
 
-The resting Top Notch exposes four independent parts — **Day and date**, **Clock**, **Weather icon**, and **Temperature** — in any left-to-right order under **Top Notch → Resting line**. Adjacent weather icon and temperature render as one unit; separated parts get a subtle hairline divider.
+The resting Notch exposes four independent parts — **Day and date**, **Clock**, **Weather icon**, and **Temperature** — in any left-to-right order under **Notch → Resting line**. Adjacent weather icon and temperature render as one unit; separated parts get a subtle hairline divider.
 
 An app on the Dock has one mark under its icon, and its form tells its state without its colour:
 
@@ -76,6 +76,6 @@ The Dock shows six instruments, in any order: clock, weather, focus timer, now p
 
 A window preview grows out of its app's icon and points back to it. It travels to the next icon without closing. Windows keep their own shape in it, the one in use has a bar under it, and a minimized one shows its icon and says so.
 
-The instruments share one layout choice (**Integrated**, **Separate**, **Compact**, or **Dial**). Clock and weather use a divider-free hover pane with nine optical weather marks (including Partly Cloudy Night), metric glyphs, and local observation time. Right-clicking Dock weather offers **Hide Weather**; right-clicking empty Dock space or the clock restores it with **Show Weather** without affecting the Top Notch.
+The instruments share one layout choice (**Integrated**, **Separate**, **Compact**, or **Dial**). Clock and weather use a divider-free hover pane with nine optical weather marks (including Partly Cloudy Night), metric glyphs, and local observation time. Right-clicking Dock weather offers **Hide Weather**; right-clicking empty Dock space or the clock restores it with **Show Weather** without affecting the Notch.
 
 Search keeps the current query when switching categories. The order is Apps, Files, Actions, Settings and Shelf, mapped to Ctrl + 1 through Ctrl + 5. Ctrl + 0 removes the filter. A filtered view shows the active category even when the user hides the toolbar. Keep all five choices out of the app picker. Use the same folder, command, slider and stacked-page symbols in Settings and the launcher.

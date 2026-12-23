@@ -786,7 +786,7 @@ fn a_capture_lists_its_tools_where_they_are() {
     assert_eq!(count(&tree, Part::Button), bar.buttons.len());
     // How large it is, and the keys that change that, before the tools.
     assert_eq!(tree.items[1].name, "Region, 1920 by 1080");
-    assert!(tree.items[1].help.contains("Shift and the arrows"));
+    assert!(tree.items[1].help.contains("Shift and arrows"));
     assert_eq!(
         tree.focused().map(|e| e.what),
         Some(Some(What::Capture(act)))

@@ -16,7 +16,7 @@ const QUICK: Partial<Record<string, Quick>> = {
   interface_style: pick('Sable', 'Dither', 'Focus'), settings_theme: pick('System', 'Light', 'Dark'), settings_density: pick('Compact', 'Regular', 'Spacious'),
   preview_layout: pick('Automatic', 'Expanded', 'Hidden'), settings_text: range(90, 140, 5), corner_style: pick('Subtle', 'Rounded', 'Capsule'),
   print_pattern: pick('Dots', ['Bayer', 'Pixels'], 'Cells', ['Glyphs', 'Characters'], 'Lines', 'Weave'), dither_strength: share,
-  view_change: pick(['Theme', 'Follow the style'], 'Morph', 'Points', 'Fade'), companion: pick('Marten', 'Sphere', 'Sign'), icon_motion: pick('Lively', 'Subtle'),
+  view_change: pick(['Theme', 'Match style'], 'Morph', 'Points', 'Fade'), companion: pick('Marten', 'Sphere', 'Sign'), icon_motion: pick('Lively', 'Subtle'),
   animation_speed: pick('Relaxed', 'Fluid', 'Gentle', 'Balanced', 'Brisk', 'Snappy', 'Swift'), numerals: pick('Theme', ['Matrix', 'Dot matrix'], 'Standard'),
   widget_icons: pick('Theme', 'Color', 'Accent', 'Outline'), signal_mode: pick('Matrix', 'Still', 'Classic'), signal_color: pick('Spectrum', 'Accent', 'Pearl'), signal_glow: share,
   focus_tone: pick('Neutral', 'Slate', 'Sand'), focus_edges: pick('Soft', 'Balanced', 'Crisp'), focus_icons: pick('Color', 'Accent', 'Outline'),
@@ -40,6 +40,6 @@ const QUICK: Partial<Record<string, Quick>> = {
 /** The control for a setting search has found, or nothing when it needs its page. */
 export function quickFor(id: string, prefs: Prefs, snapshot: Snapshot): Quick | undefined {
   // Its page says why it cannot be turned on.
-  if (id === 'replace_explorer' && !snapshot.file_manager) return
+  if (id === 'replace_explorer' && !snapshot.file_manager?.follows) return
   return QUICK[id] ?? (typeof prefs[id as keyof Prefs] === 'boolean' ? { kind: 'switch' } : undefined)
 }

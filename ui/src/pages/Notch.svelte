@@ -24,7 +24,7 @@
   // Choices labelled by their figure. The row names the one in use.
   const delays: Item[] = [['Instant', '60 ms', 'Instant'], ['Quick', '130 ms', 'Quick'], ['Natural', '220 ms', 'Natural'], ['Deliberate', '420 ms', 'Deliberate'], ['Patient', '700 ms', 'Patient']]
   const scales: Item[] = [['Small', '82%', 'Small'], ['Compact', '90%', 'Compact'], ['Balanced', '100%', 'Balanced'], ['Expansive', '112%', 'Expansive'], ['Large', '124%', 'Large'], ['Wide', '136%', 'Wide']]
-  const shapes = [['HardwareNotch', 'Hardware notch', 'Hangs from the screen edge.'], ['FloatingPill', 'Floating pill', 'Sits just below the edge.'], ['MinimalHairline', 'Minimal hairline', 'A thin line until you reach for it.']]
+  const shapes = [['HardwareNotch', 'Hardware notch', 'Hangs from the screen edge.'], ['FloatingPill', 'Floating pill', 'Sits below the edge.'], ['MinimalHairline', 'Minimal hairline', 'A thin line until you reach for it.']]
   const shoulders = (['Tight', 'Natural', 'Broad'] as const).map(value => ({ value, label: value }))
   const visuals = [['Aurora', 'Aurora Silk', 'Ribbons that swell with your voice.'], ['Halftone', 'Halftone Matrix', 'Dots stacked by loudness.'], ['StudioBars', 'Studio Bars', 'A meter with falling peaks.'],
     ['Horizon', 'Horizon', 'Light rising over a dark edge.'], ['Ripple', 'Ripple', 'Rings that leave the voice.']]
@@ -88,8 +88,8 @@
   </section>
   <h2>Where and when</h2>
   <section>
-    <Choice field="notch_visibility" label="Show Top Notch" items={[['Always', 'Always'], ['Edge', 'On hover'], ['Activity', 'Activity only']]} hint="On hover reveals it at the top center. Activity only shows it for an agent, a timer, a recording, an update on its way or a low battery. Music alone does not bring it up."/>
-    {#if many}<DisplayRow id="s-notch_screens" what="Top Notch" value={prefs.notch_screens} displays={snapshot.displays} found={s.found === 'notch_screens'} onchange={v => s.change({ notch_screens: v })}/>{/if}
+    <Choice field="notch_visibility" label="Show Notch" items={[['Always', 'Always'], ['Edge', 'On hover'], ['Activity', 'Activity only']]} hint="On hover reveals it at the top center. Activity only shows it for an agent, timer, recording, update download or low battery. Music alone does not bring it up."/>
+    {#if many}<DisplayRow id="s-notch_screens" what="Notch" value={prefs.notch_screens} displays={snapshot.displays} found={s.found === 'notch_screens'} onchange={v => s.change({ notch_screens: v })}/>{/if}
     <Range field="notch_width" label="Resting width" min={92} max={340} step={2} format={px} hint="The listening view expands to fit your transcript."/>
     <Choice field="notch_scale" label="Notch scale" items={scales} hint={prefs.notch_scale + '. Sizes the Notch and its panels together.'}/>
   </section>
@@ -114,7 +114,7 @@
       <div class="row part-row" id={'s-' + field} class:found={s.found === field}><Icon name={glyph} size={18}/><span>{name}<small>{restNow[part]}</small></span>
         <Switch label={name} checked={prefs[field]} onchange={v => s.change({ [field]: v })}/></div>
     {/each}
-    <div class="row status">The Notch widens just enough to fit, even in Hairline. Weather uses the Dock location; Auto uses GeoJS to estimate your city by IP.</div>
+    <div class="row status">The Notch widens enough to fit, even in Hairline. Weather uses the Dock location, and Auto estimates your city by IP with GeoJS.</div>
     {#if restAny}
       <Row label="Shared with the Dock" hint={[prefs.notch_clock ? prefs.clock_format === 'Hour12' ? '12-hour' : '24-hour' : '', prefs.notch_sky || prefs.notch_temp ? snapshot.weather?.city ?? (prefs.weather_location || 'Auto') : '', prefs.notch_temp ? prefs.temperature_unit === 'Celsius' ? '°C' : '°F' : ''].filter(Boolean).join(' · ') || 'Clock format, location and units'}>
         <button class="add" onclick={() => s.jump(1, prefs.notch_sky || prefs.notch_temp ? 'weather_location' : 'clock_format')}>Clock & weather…</button>
@@ -158,7 +158,7 @@
     <Row id="default_expanded_tab" label="Open Notch to" hint="Choose the first tab you see when the Notch expands.">
       <Select id="first-panel" label="Open Notch to" value={prefs.default_expanded_tab} onchange={v => s.change({ default_expanded_tab: v as Prefs['default_expanded_tab'] })} options={[
         { value: 'Hub', label: 'Hub', icon: 'grid', desc: 'Favorites and what is playing' }, { value: 'Shelf', label: 'Shelf', icon: 'shelf', desc: 'Captures and files you set aside' },
-        { value: 'Controls', label: 'Controls', icon: 'control', desc: 'Switches, levels, and the voice engine and writing style' }, { value: 'Agents', label: 'Agents', icon: 'agents', desc: 'Sessions at work and waiting' },
+        { value: 'Controls', label: 'Controls', icon: 'control', desc: 'Switches, levels, voice engine and writing style' }, { value: 'Agents', label: 'Agents', icon: 'agents', desc: 'Agents at work and waiting' },
         { value: 'Tray', label: 'Tray', icon: 'tray', desc: 'Background apps and the power menu' }, { value: 'RememberLast', label: 'Last used tab', icon: 'history', desc: 'Wherever you left it' }]}/>
     </Row>
     <Toggle field="hub_player_beside" label="Player with favorites" hint="While something plays, playback controls sit above one row of favorites. Turn off to have the two take turns."/>

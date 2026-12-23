@@ -995,7 +995,7 @@ impl Painter<'_> {
             return self.circle_hint(m, s);
         }
         let detail = if matches!(scene.intent, Intent::Circle { cloud: true }) {
-            "Ask sends this crop on submit via OpenRouter"
+            "Ask sends this image via OpenRouter"
         } else {
             "Ask uses your local vision model"
         };

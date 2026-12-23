@@ -80,7 +80,7 @@
 {/snippet}
 <div class="agent-settings">
   <div class="lead">
-    <small>{!prefs.monitor_agents ? 'Monitoring paused' : tools.watching ? 'Watching for local session updates' : writable ? 'Session monitoring unavailable' : 'Session preview'}</small>
+    <small>{!prefs.monitor_agents ? 'Monitoring paused' : tools.watching ? 'Watching for local agent updates' : writable ? 'Agent monitoring unavailable' : 'Agent preview'}</small>
     <button onclick={sideSettings} title="Customize the Side Notch"><Icon name="sidebar" size={15}/>Side Notch</button>
     <button onclick={() => drawer ? drawer = false : open(prefs.default_agent_harness, prefs.default_agent_host)} aria-expanded={drawer}>
       <Icon name={drawer ? 'close' : 'plus'} size={14}/>{drawer ? 'Close' : 'Dispatch'}
@@ -110,14 +110,14 @@
     <p role="status" class:error={!tools.notice[0]}>{tools.notice[1]}</p>
   {/if}
   {#if tools.outdated}
-    <p role="status" class="error">A session is reporting through a different copy of Sable, so its status can be out of date. Under Apps on this PC, choose Refresh, then Enable hooks.</p>
+    <p role="status" class="error">An agent is reporting through a different copy of Sable, so its status can be out of date. Under Apps on this PC, choose Refresh, then Enable hooks.</p>
   {/if}
   <section class="t3" id="s-monitor_t3" class:found={found==='monitor_t3'}>
     <div class="row tool">
       <Optic name="T3Code" size={34}/>
       <div class="name">
         <b>T3 Code</b>
-        <small>{prefs.monitor_t3 ? prefs.monitor_agents ? tools.t3_status || 'Connecting…' : 'Monitoring paused' : t3?.cli || t3?.desktop ? 'Follow local threads across all providers' : 'Open T3 Code to start a local session'}</small>
+        <small>{prefs.monitor_t3 ? prefs.monitor_agents ? tools.t3_status || 'Connecting…' : 'Monitoring paused' : t3?.cli || t3?.desktop ? 'Follow local threads across all providers' : 'Open T3 Code to start a local thread'}</small>
       </div>
       <button class:connect={!prefs.monitor_t3} aria-pressed={prefs.monitor_t3} disabled={!writable}
         onclick={() => onchange(prefs.monitor_t3 ? {monitor_t3:false} : {monitor_t3:true,monitor_agents:true})}>{prefs.monitor_t3?'Disconnect':'Enable activity'}</button>
@@ -125,10 +125,10 @@
     <small class="privacy">Read-only access to thread and sub-agent titles, project folders, models and status{prefs.agent_activity ? ', and the name of the step a thread is on' : ''}. Answer requests in T3 Code.</small>
   </section>
   {#if prefs.monitor_agents && sessions.length}
-    <h2>Recent activity<span>{sessions.length} {sessions.length===1?'session':'sessions'}</span></h2>
+    <h2>Recent activity<span>{sessions.length} {sessions.length===1?'agent':'agents'}</span></h2>
     {#if sessions.length>3 || mode!=='all'}
       <div class="filters">
-        <Segmented label="Show sessions" value={mode} options={[{value:'all',label:'All'},{value:'attention',label:'Attention'},{value:'active',label:'Working'}]} onchange={v => {mode=v as typeof mode; limit=6}}/>
+        <Segmented label="Show agents" value={mode} options={[{value:'all',label:'All'},{value:'attention',label:'Attention'},{value:'active',label:'Working'}]} onchange={v => {mode=v as typeof mode; limit=6}}/>
       </div>
     {/if}
     <section aria-label="Recent agent activity">
@@ -157,7 +157,7 @@
           </ul>
         {/if}
       {:else}
-        <div class="row"><small>No matching sessions</small></div>
+        <div class="row"><small>No matching agents</small></div>
       {/each}
       {#if filtered.length>limit}<button class="more" onclick={() => limit+=6}>Show more · {filtered.length-limit} remaining</button>{/if}
     </section>
@@ -174,8 +174,8 @@
       <Segmented label="Attention style" value={prefs.agent_attention_style} options={[{value:'SoftTint',label:'Soft Tint'}, {value:'Quiet',label:'Quiet'}]} onchange={v => onchange({agent_attention_style:v})}/>
     </div>
     <div class="row" class:found={found === 'agent_rows'} id="s-agent_rows">
-      <span class="name">Sessions per page<small>Compact puts each session on one line.</small></span>
-      <Segmented label="Sessions per page" value={prefs.agent_rows} options={[{value:'Comfortable',label:'Three'}, {value:'Compact',label:'Five'}]} onchange={v => onchange({agent_rows:v})}/>
+      <span class="name">Agents per page<small>Compact puts each agent on one line.</small></span>
+      <Segmented label="Agents per page" value={prefs.agent_rows} options={[{value:'Comfortable',label:'Three'}, {value:'Compact',label:'Five'}]} onchange={v => onchange({agent_rows:v})}/>
     </div>
     <div class="row" class:found={found === 'agent_activity'} id="s-agent_activity">
       <span class="name">Show what agents are doing<small>Names the current step, such as a tool or a file. Never a command, a search or a message.</small></span>
@@ -217,7 +217,7 @@
       </div>
     {/each}
   </section>
-  <small class="note">Hooks report activity from supported sessions. Start a new session after setup and review any trust prompt in the app. Hover over the button to see the configuration path.</small>
+  <small class="note">Hooks report activity from supported apps. Start a new session after setup and review any trust prompt in the app. Hover over the button to see the configuration path.</small>
 </div>
 
 <style>

@@ -18,9 +18,9 @@ pub fn words(text: &str) -> (&str, &str) {
     if let Some((said, why)) = text.strip_suffix(')').and_then(|t| t.split_once(" (")) {
         let next = match why {
             "elevated app" => "This app runs as administrator. Paste with Ctrl V.",
-            "focus changed" => "You moved to another window. Paste with Ctrl V.",
+            "focus changed" => "Another window took focus. Paste with Ctrl V.",
             "no target" => "No text field was in focus. Paste with Ctrl V.",
-            "keys held" => "Keys were held down. Paste with Ctrl V.",
+            "keys held" => "A key was still pressed. Paste with Ctrl V.",
             _ => why,
         };
         return (said, next);
@@ -239,7 +239,7 @@ impl Island {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const SOME: [&str; 9] = [
+    const SOME: [&str; 24] = [
         "Copied",
         "Pinned",
         "Saved to Shelf",
@@ -249,6 +249,21 @@ mod tests {
         "Couldn’t open your browser. Choose a default one in Windows Settings.",
         "No text found. Capture a closer view and try again.",
         "Couldn’t save the recording. Check your free disk space.",
+        "Copied (focus changed)",
+        "Copied (keys held)",
+        "Settings restored from backup",
+        "Couldn’t read your settings. Using defaults. Your old file is kept.",
+        "Couldn’t read your settings. Retrying. Changes made now won’t be kept.",
+        "Couldn’t save your settings. Trying again in a moment.",
+        "Couldn’t read your notes. Starting fresh. Your old file is kept.",
+        "Couldn’t read some files. Trying again in a moment.",
+        "Couldn’t open the file. Choose an app for it in File Explorer.",
+        "Voice is already in use. Finish or cancel it first.",
+        "Still dictating. Turn on Local Server in Settings to ask.",
+        "Edit needs screen context. Turn it on in Voice & Assistant.",
+        "No OpenRouter key yet. Add one in Voice & Assistant.",
+        "Local Server is off. Turn it on in Voice & Assistant.",
+        "Only 16 widgets fit. Remove one to add another.",
     ];
     #[test]
     fn a_failure_is_never_shown_with_a_check() {
@@ -336,16 +351,22 @@ mod tests {
                 let sky = [(0., 0x353064, 1.), (0.6, 0x8a6797, 1.), (1., 0x3c3a68, 1.)];
                 c.linear(0., 0., w, h, 0., false, &sky)
             };
-            r.png(&dir.join(format!("notices-{name}.png")), 1500, 210, |c| {
-                ground(c, 1500., 210.);
-                for (n, text) in SOME.iter().enumerate() {
-                    let mut i = new(text);
-                    i.update(1., true);
-                    let at = ((n % 3) as f32 * 500., (n / 3) as f32 * 70.);
-                    c.local(at.0, at.1, 1., || i.draw(c, p))
-                }
-            })
-            .unwrap();
+            let tall = SOME.len().div_ceil(3) as f32 * 70.;
+            for (scale, percent) in [(1., 100), (1.5, 150)] {
+                let sheet = r
+                    .snapshot(1500., tall, scale, |c| {
+                        ground(c, 1500., tall);
+                        for (n, text) in SOME.iter().enumerate() {
+                            let mut i = new(text);
+                            i.update(1., true);
+                            let at = ((n % 3) as f32 * 500., (n / 3) as f32 * 70.);
+                            c.local(at.0, at.1, 1., || i.draw(c, p))
+                        }
+                    })
+                    .unwrap();
+                let file = dir.join(format!("notices-{name}-{percent}.png"));
+                std::fs::write(file, render::encode_png(&sheet).unwrap()).unwrap()
+            }
             let acts = [SOME[0], SOME[2], SOME[1], "Deleted", SOME[6]];
             r.png(
                 &dir.join(format!("film-notice-{name}.png")),

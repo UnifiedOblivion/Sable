@@ -697,7 +697,7 @@ pub fn capture_items(keys: [&str; 5]) -> Vec<Item> {
         ),
         Item::new(Record(0), label("Record Region", keys[3]), Glyph::Video, "").group(),
         Item::new(Record(1), label("Record Screen", keys[4]), Glyph::Video, ""),
-        Item::new(OpenShelf, "Open File Shelf", Glyph::Shelf, "").group(),
+        Item::new(OpenShelf, "Open Shelf", Glyph::Shelf, "").group(),
     ]
 }
 /// What a Shelf item offers. A picture can be copied, annotated, read and
@@ -1246,7 +1246,7 @@ mod tests {
                 "Capture Text / OCR (Ctrl+Alt+2)",
                 "Record Region (Ctrl+Alt+5)",
                 "Record Screen (Ctrl+Alt+6)",
-                "Open File Shelf"
+                "Open Shelf"
             ]
         );
         assert_eq!(
