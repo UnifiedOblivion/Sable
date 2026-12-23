@@ -105,6 +105,21 @@ pub fn allowed(path: &Path) -> bool {
 fn refused(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{what} is refused"))
 }
+/// The whole index. Another program can hold it for a moment, a virus
+/// scanner or a backup, and a Shelf that did not wait would stay shut until
+/// the next start.
+fn read_index(index: &Path) -> io::Result<Vec<u8>> {
+    const HELD: [i32; 3] = [5, 32, 33];
+    for _ in 0..20 {
+        match fs::read(index) {
+            Err(e) if e.raw_os_error().is_some_and(|code| HELD.contains(&code)) => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            done => return done,
+        }
+    }
+    fs::read(index)
+}
 /// Add a line to an index of lines, in one write at the end of the file.
 pub fn append_line(index: &Path, mut line: String) -> io::Result<()> {
     line.push('\n');
@@ -321,7 +336,7 @@ impl Store {
         }
         fs::create_dir_all(root)?;
         let index = root.join(INDEX);
-        let text = match fs::read(&index) {
+        let text = match read_index(&index) {
             Ok(text) => text,
             Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
             Err(e) => return Err(e),
@@ -617,6 +632,28 @@ mod tests {
             fs::metadata(root.join(INDEX)).unwrap().modified().unwrap(),
             stamp
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+    /// A virus scanner has the index as Sable starts. The Shelf waits for it.
+    #[test]
+    fn a_held_index_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = root("held");
+        let mut store = Store::open(&root, save).unwrap();
+        store.add(note("Kept")).unwrap();
+        drop(store);
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(root.join(INDEX))
+            .unwrap();
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                drop(held)
+            });
+            assert_eq!(Store::open(&root, save).unwrap().len(), 1);
+        });
         let _ = fs::remove_dir_all(&root);
     }
     /// Power goes, or the disk fills, in the middle of a line. What was
