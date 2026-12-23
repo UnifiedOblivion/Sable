@@ -219,12 +219,14 @@ impl Canvas<'_> {
     }
     fn glyph_part(&self, part: &family::Part, fit: &fit::Fit, key: u32, n: u32) {
         use family::Part::*;
+        /// Hands over the steps of a path and says where it starts.
+        type Trace<'a> = &'a dyn Fn(&mut dyn FnMut(Path)) -> (f32, f32);
         let (k, stroke) = (fit.k, fit.stroke);
         let sides = |x: f32, y: f32, w: f32, h: f32| {
             let ((l, t), (r, b)) = (fit.at((x, y)), fit.at((x + w, y + h)));
             (l, t, r - l, b - t)
         };
-        let kept = |build: &dyn Fn(&mut dyn FnMut(Path)) -> (f32, f32), closed: bool| {
+        let kept = |build: Trace, closed: bool| {
             self.cached(key, || {
                 // On the stack, so not even the first draw takes memory.
                 let mut path = [Path::Line(0., 0.); 72];

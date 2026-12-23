@@ -37,13 +37,15 @@ fn cells(p: &Pose, cell: f32, stroke: f32) -> Cells {
             let (a, b) = (points[i], points[(i + 1) % points.len()]);
             let (dx, dy) = (b.0 - a.0, b.1 - a.1);
             let long = (dx * dx + dy * dy).max(1e-4);
-            for j in index(a.1.min(b.1) - reach)..=index(a.1.max(b.1) + reach) {
-                for i in index(a.0.min(b.0) - reach)..=index(a.0.max(b.0) + reach) {
+            // Only the cells the line can reach.
+            let span = |a: f32, b: f32| index(a.min(b) - reach)..=index(a.max(b) + reach);
+            let (down, across) = (span(a.1, b.1), span(a.0, b.0));
+            for (row, j) in grid[down.clone()].iter_mut().zip(down) {
+                for (lit, i) in row[across.clone()].iter_mut().zip(across.clone()) {
                     let (x, y) = (middle(i), middle(j));
                     let t = (((x - a.0) * dx + (y - a.1) * dy) / long).clamp(0., 1.);
                     let far = (x - a.0 - dx * t).hypot(y - a.1 - dy * t);
-                    let lit = ((reach - far) / cell).clamp(0., 1.) * figure.line;
-                    grid[j][i] = grid[j][i].max(lit)
+                    *lit = lit.max(((reach - far) / cell).clamp(0., 1.) * figure.line)
                 }
             }
         }

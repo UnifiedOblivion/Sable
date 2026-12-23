@@ -21,7 +21,7 @@ pub(crate) fn magnified(image: &Image, by: usize) -> Image {
     let mut pixels = Vec::with_capacity(image.pixels.len() * by * by);
     for line in image.pixels.chunks_exact(row) {
         for _ in 0..by {
-            for pixel in line.chunks_exact(4) {
+            for pixel in line.as_chunks::<4>().0 {
                 for _ in 0..by {
                     pixels.extend_from_slice(pixel)
                 }
