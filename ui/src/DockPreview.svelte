@@ -12,16 +12,18 @@
   import WidgetIcon from './WidgetIcon.svelte'
   import Optic from './Optic.svelte'
   import SignalLight, { type State } from './SignalLight.svelte'
-  import Points from './Points.svelte'
-  import Sky from './Sky.svelte'
-  import { dockTools, halftoneWeather, matrixNumerals, temperature, type Weather } from './shell'
+  import Worn from './Worn.svelte'
+  import { CARD_WIDTH, dockTools, temperature, type Weather } from './shell'
+  import { LONG, SIDE } from './place'
   import type { Pin, Prefs } from './shell'
   type Skin = { style: string; light: boolean; glass: boolean; contrast?: boolean }
-  let { prefs, pins, weather, icons, look, tip, time, scene = 'Rest', calm = false, wide = $bindable(0) }: {
+  let { prefs, pins, weather, icons, look, tip, time, scene = 'Rest', calm = false, wide = $bindable(0), view = [W, H] }: {
     prefs: Prefs; pins: Pin[]; weather: Weather | null; icons: Record<string, string>; look: Skin; tip: Skin
     time: string; scene?: string; calm?: boolean
     /** Set to the width of the Dock at rest, for a stage to know how large it may be drawn. */
     wide?: number
+    /** How much of the desktop is in sight round it, from the floor up, in the Dock's own units. */
+    view?: [number, number]
   } = $props()
 
   const BASE = 152, FLOOR = 172, WEATHER = 83, WELL_INSET = 8, WELL_GAP = 6
@@ -136,22 +138,9 @@
     const m = time.match(/(\d+):(\d+)/)
     return !m || +m[1] > 23 || +m[2] > 59 ? null : { hour: +m[1] % 12 * 30 + +m[2] * .5, minute: +m[2] * 6 }
   })
-  const phrases = {...conditions, PartlyCloudy:'Partly cloudy',PartlyCloudyNight:'Partly cloudy',Storm:'Thunderstorm'}
-  const light = {ClearDay:'#ffad37', PartlyCloudy:'#ffad37', ClearNight:'#9691ff', PartlyCloudyNight:'#9691ff', Storm:'#9691ff', Rain:'#49b4ff', Cloudy:'#9dcbea', Snow:'#9dcbea', Fog:'#9dcbea'}
-  const week=$derived.by(()=>{
-    void time
-    const today=new Date(), first=prefs.measurement_system==='Metric'?1:0
-    const offset=(today.getDay()-first+7)%7
-    const days=Array.from({length:7},(_,i)=>{
-      const d=new Date(today.getFullYear(),today.getMonth(),today.getDate()+i-offset)
-      return {day:['Su','Mo','Tu','We','Th','Fr','Sa'][d.getDay()],date:d.getDate(),today:i===offset}
-    })
-    return {title:today.toLocaleDateString('en-US',{month:'long',year:'numeric'}),days}
-  })
   // Focus keeps one quiet edge on a well, as the native Dock does.
   const quiet = $derived(prefs.interface_style === 'Focus' && prefs.focus_desktop)
   const leading = $derived(prefs.clock_position === 'Left')
-  const points = $derived(matrixNumerals(prefs)), printed = $derived(halftoneWeather(prefs))
   let box = $state<HTMLDivElement>()
   let icon = $state(46), gap = $state(12), engage = $state(0), focus = $state(W / 2), wingWidth = $state(171), lead = $state(0)
   let hopAt = $state(-1), hopT = $state(0)
@@ -563,32 +552,16 @@
         </div>
       {/each}
     {/if}
-    <!-- The short stage fits this week of the calendar. The desktop has the full month. -->
+    <!-- The card the shell hangs there, drawn by the shell. Where the stage is too short for it the
+         same face stands in at the size it has on the desktop. -->
     {#if detail >= 0 && detail===instrumentIndex && plates[detail]}
       {@const [x, span] = plates[detail]!}
-      {@const w = detail===1 ? 216 : 272}
-      {@const height=detail===1?86:96}
-      <div class="tip detail" style="{tip.style};width:{w}px;height:{height}px;transform:translate({Math.min(Math.max(layout.start + x + span / 2, w / 2 + 8), W - w / 2 - 8) - w / 2}px,{layout.top-height-10}px)">
-        <Sheet d={round(0,0,w,height,13)} {w} h={height} look={tip}/>
-        {#if detail===1}
-          <div class="day-head"><b>{week.title}</b>{#if points}<b class="set"><Points text={time.split(' ')[0]} height={11}/>{time.split(' ')[1] ?? ''}</b>{:else}<b>{time}</b>{/if}</div>
-          <div class="week">
-            {#each week.days as day}
-              <div><span>{day.day}</span><b class:today={day.today} class:square={points}>{day.date}</b></div>
-            {/each}
-          </div>
-        {:else if weather}
-          {#if !quiet && !tip.contrast && !printed}<div class="weather-light" style:--sky={light[weather.sky]}></div>{/if}
-          <div class="sky-head">
-            {#if points}<Points text={temperature(weather.c,prefs.temperature_unit).slice(0,-1)} height={20}/>{:else}<strong>{temperature(weather.c,prefs.temperature_unit)}</strong>{/if}
-            <div><b>{weather.city}</b><span>{phrases[weather.sky]}</span></div>
-            {#if printed}<Sky sky={weather.sky} width={82} height={40}/>{:else}<Optic name={weather.sky} size={36} active={activeSky} {dither} paper={tip.light}/>{/if}
-          </div>
-          <div class="conditions">
-            {#each weather.metrics?.slice(0,4)??[] as [label,value]}<div><span>{label}</span><b>{value}</b></div>{/each}
-          </div>
-        {:else}<b>Weather</b><span>No reading yet</span>{/if}
-      </div>
+      {@const kind = detail === 1 ? 'Calendar' : 'Weather'}
+      {@const over = view[1] - (FLOOR - layout.top) - 18}
+      {@const card = over >= 330}
+      {@const w = card ? CARD_WIDTH : Math.min(LONG, over * LONG / SIDE)}
+      {@const [least, most] = [(W - view[0] + w) / 2 + 8, (W + view[0] - w) / 2 - 8]}
+      <div class="detail" style="{tip.style};width:{w}px;left:{Math.max(least, Math.min(most, layout.start + x + span / 2)) - w / 2}px;bottom:{H - layout.top + 10}px"><Worn {kind} {card} clocked blurred={tip.glass}/></div>
     {/if}
     {#if hot >= 0}
       {@const slot = layout.slots[index]}
@@ -668,33 +641,14 @@
   .half.lifted {fill-opacity:1}
   /* Reduced motion and fades turned off show the same light with no fade. */
   .calm :is(.ground *,.halo,.face *,.clock,.half) {transition:none}
-  .calm .tip.detail {animation:none}
+  .calm .detail {animation:none}
   .mono {filter:grayscale(1) brightness(1.14) contrast(1.05)}
   .mark {fill:var(--ink)}
   .glow {filter:drop-shadow(0 0 3px rgb(var(--ink-rgb) / .55))}
   .tip {position:absolute;left:0;top:0;display:grid;place-items:center;color:var(--ink);transition:transform 56ms var(--ease-out)}
   .tip.peek {transition-duration:130ms}
   .tip b {position:relative;font:600 13px var(--face-ui);white-space:nowrap}
-  .tip.detail {grid-template-columns:minmax(0,1fr);align-content:center;gap:1px;transition:none;pointer-events:none;animation:dp-detail 125ms ease-out}
-  .detail b {font-size:12px}
-  .tip.detail {padding:8px 12px;font-variant-numeric:tabular-nums}
-  .week,.day-head,.sky-head,.conditions{position:relative;width:100%;display:flex;align-items:center;justify-content:space-between}
-  .day-head{border-bottom:1px solid rgb(var(--ink-rgb) / .12);padding-bottom:6px}
-  .weather-light{position:absolute;inset:0;border-radius:13px;background:radial-gradient(ellipse 48% 100% at 88% 12%,var(--sky),transparent);opacity:.28}
-  .sky-head{gap:10px}
-  .sky-head>div{flex:1;min-width:0}
-  .sky-head strong{font-size:23px;font-weight:550}
-  .sky-head b,.sky-head span,.conditions b{display:block;text-overflow:ellipsis;overflow:hidden}
-  .week{padding-top:5px}
-  .week>div{text-align:center;flex:1}
-  .week b{display:grid;place-items:center;width:20px;height:20px;margin:2px auto 0;font-size:11px;border-radius:50%}
-  .day-head .set{display:flex;align-items:center;gap:4px;font-size:9.5px}
-  .week .today{background:var(--live);color:var(--live-ink,#fff)}
-  .week .today.square{border-radius:5px}
-  .conditions{padding-top:9px;gap:8px}
-  .conditions>div{min-width:0}
-  .conditions b{font-size:11.5px;margin-top:1px}
-  .detail span {position:relative;font:500 10.5px var(--face-ui);opacity:.74;white-space:nowrap}
+  .detail {position:absolute;pointer-events:none;animation:dp-detail 125ms ease-out}
   @keyframes dp-detail {from {opacity:0}}
   .peek {grid-template:22px 1fr / minmax(0,1fr) 16px;padding:2px 6px 6px;place-items:center start}
   .peek b {font-size:10.75px;font-weight:550;padding-left:3px;max-width:100%;overflow:hidden;text-overflow:ellipsis}

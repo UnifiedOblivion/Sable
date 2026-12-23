@@ -148,6 +148,8 @@ export const DOCK_WIDGETS: WidgetKind[] = ['Clock', 'Weather', 'Timer', 'Media',
 export const HUB_WIDGETS: WidgetKind[] = ['Clock', 'Weather', 'Calendar', 'Timer', 'System', 'Battery', 'Storage', 'Notes']
 export const HUB_WIDGETS_MOST = 3
 export const DESK_WIDGETS_MOST = 16
+/** How wide a card above the Dock is. */
+export const CARD_WIDTH = 304
 /** A widget on the desktop. `x` and `y` are shares of the room it can move in. A null face is the one its kind wears. */
 export type DeskWidget = { id:number; kind:WidgetKind; size:'Small'|'Medium'|'Large'; face:number|null; screen:MonitorKey; x:number; y:number }
 /** A whole look under a name: `SavedTheme` in the shell. */
@@ -573,8 +575,6 @@ export function temperature(c: number, unit: Prefs['temperature_unit']) {
 }
 /** Whether clocks and temperatures are set in lit points: `Preferences::matrix_numerals`. */
 export const matrixNumerals = (p: Prefs) => p.numerals === 'Matrix' || (p.numerals === 'Theme' && p.interface_style === 'Dither' && !p.increase_contrast && p.dither_strength > 0)
-/** Whether the weather card carries the printed sky: `Preferences::halftone_weather`. */
-export const halftoneWeather = (p: Prefs) => p.weather_art === 'Halftone' || (p.weather_art === 'Theme' && p.interface_style === 'Dither')
 /** Call `tick` now and again at the top of every minute. Returns the stop function. */
 export function everyMinute(tick: () => void) {
   let id = 0

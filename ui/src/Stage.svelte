@@ -198,7 +198,7 @@
       {/if}
     </div>
     <div class="slot foot" class:away={!scale.dock} inert={!scale.dock} style:--k={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">
-      <DockPreview {prefs} pins={dockPins} weather={snapshot.weather} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm} bind:wide={dockWide}/>
+      <DockPreview {prefs} pins={dockPins} weather={snapshot.weather} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm} bind:wide={dockWide} view={[width / (scale.dock || 1), height / (scale.dock || 1)]}/>
     </div>
     {#if beside && gallery}
       <div class="versus" style:--cut={cut} ontransitionend={slid}>

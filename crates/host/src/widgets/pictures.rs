@@ -34,6 +34,9 @@ pub struct Order {
     /// Half as large, to choose by or to stand on the map.
     #[serde(default)]
     pub half: bool,
+    /// As the card above the Dock, which is as tall as what it says.
+    #[serde(default)]
+    pub card: bool,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Reading {
@@ -119,7 +122,7 @@ impl Easel {
         });
         Self { set, skins }
     }
-    fn draw(&self, r: &Renderer, order: &Order, scale: f32) -> Option<Image> {
+    fn draw(&mut self, r: &Renderer, order: &Order, scale: f32) -> Option<Image> {
         let scale = if scale.is_finite() {
             scale.clamp(1., 3.)
         } else {
@@ -129,6 +132,21 @@ impl Easel {
         let [(sheet, hue), (tile, tile_hue)] = self.skins;
         let sheet = sheet.reading_surface();
         menu::SKIN.set(sheet);
+        if order.card {
+            // A card has no face but the one of its kind.
+            if let Some(face) = order.face {
+                self.set.prefs.widget_faces.insert(order.kind, face);
+            }
+            let card = Widget::card(order.kind, menu::WIDTH, &self.set.sources());
+            let (w, h) = (card.at.w, card.at.h);
+            let draw = |c: &Canvas| {
+                c.local(PAD, PAD, 1., || {
+                    crate::cards::sheet(c, w, h, CARD, sheet, 18.);
+                    card.draw(c, sheet, hue)
+                })
+            };
+            return r.snapshot(w + 2. * PAD, h + 2. * PAD, scale, draw).ok();
+        }
         let widget = Widget::new(order.kind, order.size, order.face, &self.set.sources());
         if order.tile {
             let draw =
@@ -214,6 +232,7 @@ mod tests {
         for (name, most) in [
             ("HUB_WIDGETS_MOST", platform_win::widgets::HUB_WIDGETS),
             ("DESK_WIDGETS_MOST", platform_win::widgets::DESK_WIDGETS),
+            ("CARD_WIDTH", menu::WIDTH as usize),
         ] {
             assert!(page.contains(&format!("export const {name} = {most}\n")))
         }
@@ -241,6 +260,16 @@ mod tests {
         let side = (SIDE + 2. * PAD) as u32;
         assert_eq!((image.width, image.height), (side, side));
         assert!(image.pixels.iter().any(|p| *p > 0));
+        // The card is as wide as every card, in the face it was asked for.
+        let cards = ask(
+            1,
+            json!([{"key":"a","kind":"Weather","card":true},{"key":"b","kind":"Weather","card":true,"face":2}]),
+        );
+        let mut easel = Easel::new(&cards, &r);
+        let [now, gauge] = [0, 1].map(|i| easel.draw(&r, &cards.orders[i], 1.).unwrap());
+        let wide = (menu::WIDTH + 2. * PAD) as u32;
+        assert_eq!((now.width, gauge.width), (wide, wide));
+        assert_ne!(now.pixels, gauge.pixels);
 
         let (send, asks) = mpsc::channel();
         let many = json!([{"key":"b","kind":"Notes"},{"key":"c","kind":"Media"}]);
@@ -274,7 +303,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
         for (folder, ask) in asks {
             std::fs::create_dir_all(&folder).unwrap();
-            let easel = Easel::new(&ask, &r);
+            let mut easel = Easel::new(&ask, &r);
             for order in &ask.orders {
                 let image = easel.draw(&r, order, ask.scale).unwrap();
                 let name = format!("{}.png", order.key);
