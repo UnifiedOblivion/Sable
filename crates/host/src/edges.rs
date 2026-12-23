@@ -162,6 +162,9 @@ pub(super) struct Edges {
     pub dock_moved: bool,
     at_bottom: bool,
     pub(super) at_top: bool,
+    /// The keyboard is on the Dock. It stays in reach until the keyboard has
+    /// left it, over a full-screen app too.
+    pub keyed: bool,
 }
 impl Default for Edges {
     fn default() -> Self {
@@ -174,6 +177,7 @@ impl Default for Edges {
             dock_moved: false,
             at_bottom: false,
             at_top: false,
+            keyed: false,
         }
     }
 }
@@ -215,7 +219,7 @@ impl App {
                     return true;
                 }
                 let e = &s.edges;
-                let target_bottom = if s.fullscreen { 0. } else { 1. };
+                let target_bottom = if s.fullscreen && !e.keyed { 0. } else { 1. };
                 // `Spring::fade` stores normalized time in `top.v` (1.0 once shown),
                 // and resets `v = 1.0` whenever `x == 1.0`, so `top.x == 1.0` alone
                 // means the top edge is settled.
@@ -297,14 +301,15 @@ impl App {
                     }
                 }
             }
-            let dock = !screen.fullscreen
-                && (held
-                    || e.at_bottom
-                    || match p.dock_visibility {
-                        DockVisibility::Always => true,
-                        DockVisibility::Smart => !e.maximized,
-                        DockVisibility::Edge => false,
-                    });
+            let dock = e.keyed
+                || !screen.fullscreen
+                    && (held
+                        || e.at_bottom
+                        || match p.dock_visibility {
+                            DockVisibility::Always => true,
+                            DockVisibility::Smart => !e.maximized,
+                            DockVisibility::Edge => false,
+                        });
             let notch = active
                 || match p.notch_visibility {
                     NotchVisibility::Always => true,

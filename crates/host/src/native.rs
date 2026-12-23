@@ -242,10 +242,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 });
             }
         }
+        WM_GETOBJECT => {
+            if let Some(answer) = access::object(hwnd, w, l) {
+                return answer;
+            }
+        }
+        WM_DESTROY => access::gone(hwnd),
         // Every window of the shell is told of a display change, and one
         // change comes as several of these. The first asks the loop for a
-        // layout pass, which waits for the rest before it runs once.
-        WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+        // layout pass, which waits for the rest before it runs once. A
+        // contrast theme and its colours come the same way.
+        WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED
+        | WM_SYSCOLORCHANGE => {
             if !REFLOWING.replace(true) {
                 let _ = PostThreadMessageW(GetCurrentThreadId(), REFLOW, WPARAM(0), LPARAM(0));
             }

@@ -714,6 +714,14 @@ impl App {
         {
             return Ok(());
         }
+        // Typing is in the field, and the arrows are in the results. A
+        // screen reader reads whichever it is.
+        self.access.in_results = match key {
+            VK_UP | VK_DOWN => true,
+            VK_LEFT | VK_RIGHT => self.bar.cards(),
+            VK_CONTROL | VK_SHIFT | VK_MENU | VK_RETURN => self.access.in_results,
+            _ => false,
+        };
         // A compact Search shows its field alone. A key that acts on the
         // list uncovers it first, so nothing unseen is ever opened.
         if self.bar.collapsed()
@@ -865,7 +873,7 @@ impl App {
         }
         Ok(())
     }
-    fn bar_click(&mut self, hit: Hit) -> Result<()> {
+    pub(super) fn bar_click(&mut self, hit: Hit) -> Result<()> {
         match hit {
             Hit::Categories => self.bar.show_filters(),
             Hit::Filter(group) => self.bar.toggle_category(group),
@@ -1528,18 +1536,7 @@ impl App {
                     }),
                 )?;
                 if let Some(part) = utility_click {
-                    self.items.detail_at = None;
-                    if part == dock::Utility::Weather {
-                        self.refresh_weather(true)
-                    }
-                    self.show_card(
-                        s,
-                        if part == dock::Utility::Weather {
-                            dock::UTILITY
-                        } else {
-                            items::CLOCK
-                        },
-                    )?;
+                    self.open_instrument(s, part)?
                 }
                 if right {
                     match over {
@@ -1687,6 +1684,15 @@ impl App {
         }
         Ok(())
     }
+    /// A press on the Dock's clock or its weather: the card about it.
+    pub fn open_instrument(&mut self, s: usize, part: dock::Utility) -> Result<()> {
+        self.items.detail_at = None;
+        if part == dock::Utility::Weather {
+            self.refresh_weather(true);
+            return self.show_card(s, dock::UTILITY);
+        }
+        self.show_card(s, items::CLOCK)
+    }
     /// A file is being dragged over display `s`'s Dock, or has left it.
     /// `what` is 0 for gone, 1 for a place among the pins, 2 for the bin.
     fn drag_over(&mut self, s: usize, what: usize, x: isize) {
@@ -1706,6 +1712,10 @@ impl App {
     /// Dispatch a global shortcut action (from `WM_HOTKEY` or modifier-only chord).
     pub fn trigger_hotkey_action(&mut self, action: HotkeyAction) -> Result<()> {
         self.dismiss_popup();
+        if action != HotkeyAction::Reach {
+            // What it is for is the window the keyboard came from.
+            self.keys_leave(true)
+        }
         if matches!(
             action,
             HotkeyAction::CaptureRegion
@@ -1722,6 +1732,10 @@ impl App {
             HotkeyAction::CaptureScreen => self.capture(1)?,
             HotkeyAction::CaptureOcr => self.capture(2)?,
             HotkeyAction::Circle => self.capture(4)?,
+            HotkeyAction::Reach => {
+                capture::overlay::cancel();
+                self.reach()?
+            }
             HotkeyAction::RecordRegion => {
                 if self.recorder.is_active() {
                     self.stop_recording(true);
@@ -1849,12 +1863,15 @@ impl App {
             }
             Down(action) => match action {
                 HotkeyAction::Edit => {
+                    self.keys_leave(true);
                     self.voice_chord_down(HotkeyAction::Edit, voice::pipeline::Mode::Edit)
                 }
                 HotkeyAction::Dictate => {
+                    self.keys_leave(true);
                     self.voice_chord_down(HotkeyAction::Dictate, voice::pipeline::Mode::Dictate);
                 }
                 HotkeyAction::Ask => {
+                    self.keys_leave(true);
                     self.voice_chord_down(
                         HotkeyAction::Ask,
                         voice::pipeline::Mode::Ask { web_search: false },
@@ -2072,6 +2089,8 @@ impl App {
                         {
                             self.dismiss_popup()
                         }
+                        LOST if role.is_some() => self.keys_lost(msg.hwnd),
+                        access::ASK => self.answer_access(msg.hwnd)?,
                         CANCEL_CAPTURE if GetCapture() != msg.hwnd => match role {
                             Some(Role::Notch(s)) => {
                                 let (surface, island) = self.screens[s].notch.as_mut().unwrap();
@@ -2128,10 +2147,13 @@ impl App {
                         {
                             self.mouse(role.unwrap(), &msg)?
                         }
-                        // Enter held down is one press. What a menu asks to
-                        // confirm waits for the key to come up first.
+                        // Enter held down is one press, and so is Space in a
+                        // menu. What a menu asks to confirm waits for the key
+                        // to come up first.
                         WM_KEYDOWN
-                            if msg.wParam.0 == VK_RETURN.0 as usize
+                            if (msg.wParam.0 == VK_RETURN.0 as usize
+                                || msg.wParam.0 == VK_SPACE.0 as usize
+                                    && role == Some(Role::Menu))
                                 && msg.lParam.0 & (1 << 30) != 0
                                 && (role == Some(Role::Menu)
                                     || self.visible
@@ -2139,6 +2161,23 @@ impl App {
                                         && (role.is_some() || msg.hwnd.is_invalid())) => {}
                         WM_KEYDOWN if role == Some(Role::Menu) => {
                             self.popup_key(VIRTUAL_KEY(msg.wParam.0 as u16))?
+                        }
+                        // F10 comes as a system key. With Shift it is the
+                        // menu key, on the surfaces that take keys.
+                        WM_KEYDOWN | WM_SYSKEYDOWN
+                            if matches!(
+                                role,
+                                Some(Role::Dock(_) | Role::Notch(_) | Role::Side)
+                            ) && (msg.message == WM_KEYDOWN
+                                || msg.wParam.0 == VK_F10.0 as usize) =>
+                        {
+                            let down = |key: VIRTUAL_KEY| GetKeyState(key.0 as i32) < 0;
+                            self.keys_key(
+                                VIRTUAL_KEY(msg.wParam.0 as u16),
+                                down(VK_CONTROL),
+                                down(VK_SHIFT),
+                                msg.lParam.0 & (1 << 30) != 0,
+                            )?
                         }
                         // A key for a window that is not the shell's own,
                         // the capture overlay or a pinned capture, goes to
@@ -2256,6 +2295,7 @@ impl App {
                     .tick(&mut tray, &mut self.ui.dirty)
                     .min(self.sync_countdown());
                 if std::mem::take(&mut self.notebook.rang) {
+                    self.announce("Timer finished", false);
                     // Sable's own sound, or the Windows one where that is
                     // switched off or turned all the way down. Never both.
                     let p = &self.bar.prefs;
@@ -2284,6 +2324,7 @@ impl App {
                     self.search.dirty |= self.bar.blink >= 0.5;
                 }
                 self.side_tick(t);
+                self.access_pass(t)?;
                 self.tick(((t - last) as f32).min(0.05))?;
                 last = t;
                 let next = now();
@@ -2365,6 +2406,7 @@ impl App {
                     self.bar.shelf.notice_until,
                     self.side_open_at,
                     self.side_close_at,
+                    self.access.look_at,
                 ]
                 .into_iter()
                 .chain(self.cover_at)

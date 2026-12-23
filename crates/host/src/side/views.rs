@@ -2,6 +2,8 @@
 //! existing in-memory indexes. Only the full reader opens an answer file.
 use super::*;
 
+/// The views' names, in the order of `SideView::ALL`.
+pub(crate) const VIEWS: [&str; 4] = ["Live", "Ask", "Notes", "Tools"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Destination {
     Page(usize, Option<u64>),
@@ -247,7 +249,29 @@ impl Side {
             self.glow = Spring::new(0.);
         }
     }
-    pub(super) fn page_heading(&self) -> &'static str {
+    /// What `hit` answers within, for reading its targets.
+    pub(crate) fn area(&self) -> (f32, f32) {
+        (self.width(), H)
+    }
+    /// The words of a row as they stand on it: its name, its state, and what
+    /// is under it.
+    pub(crate) fn row_words(&self, i: usize) -> Option<[String; 3]> {
+        if self.view != SideView::Live {
+            let link = self.links.get(i)?;
+            return Some([link.title.clone(), String::new(), link.detail.clone()]);
+        }
+        let item = self.items.get(i)?;
+        let state = match item.target {
+            Target::Timer(_, due, _) => remaining(due.saturating_sub(self.now_ms)),
+            _ => item.tone.word().into(),
+        };
+        Some([item.title.clone(), state, item.detail.clone()])
+    }
+    /// How many rows the view has over all its pages.
+    pub(crate) fn listed(&self) -> usize {
+        self.count()
+    }
+    pub(crate) fn page_heading(&self) -> &'static str {
         match self.view {
             SideView::Live => "Live activity",
             SideView::Ask => "Recent questions",
@@ -255,7 +279,7 @@ impl Side {
             SideView::Tools => "Quick tools",
         }
     }
-    pub(super) fn footer(&self) -> (&'static str, usize) {
+    pub(crate) fn footer(&self) -> (&'static str, usize) {
         match self.view {
             SideView::Ask => ("Open Ask history", answers::PAGE),
             SideView::Notes => ("Open Notes & Alerts", 10),
@@ -289,11 +313,7 @@ impl Side {
             hue,
             skin,
         );
-        for (i, (&view, label)) in SideView::ALL
-            .iter()
-            .zip(["Live", "Ask", "Notes", "Tools"])
-            .enumerate()
-        {
+        for (i, (&view, label)) in SideView::ALL.iter().zip(VIEWS).enumerate() {
             let left = l + i as f32 * step;
             let selected = view == self.view;
             let hovered = self.over == Some(Hit::View(view));
@@ -321,8 +341,8 @@ impl Side {
     }
     /// A view with nothing in it: what will show here, and the one thing to
     /// do about it.
-    pub(super) fn draw_empty(&self, c: &Canvas, skin: Palette, hue: u32, x: f32, top: f32) {
-        let (icon, title, line, glyph, action) = match self.view {
+    pub(crate) fn empty(&self) -> (Glyph, &'static str, &'static str, Glyph, &'static str) {
+        match self.view {
             SideView::Live => (
                 Glyph::Agents,
                 "Nothing at work",
@@ -351,7 +371,10 @@ impl Side {
                 Glyph::Search,
                 "Open Search",
             ),
-        };
+        }
+    }
+    pub(super) fn draw_empty(&self, c: &Canvas, skin: Palette, hue: u32, x: f32, top: f32) {
+        let (icon, title, line, glyph, action) = self.empty();
         let (mid, y) = (x + self.panel / 2., top + HEAD);
         c.glow(mid, y + 27., 46., 28., hue, 0.12);
         c.widget_icon(icon, mid - 18., y + 8., 36., skin, false);

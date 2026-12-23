@@ -1418,7 +1418,7 @@ impl Dock {
             c.inked(false, || c.rim(left + corner, top, w - 2. * corner))
         }
     }
-    fn tile_badge(&self, tile: &Tile) -> Option<AgentStatus> {
+    pub fn tile_badge(&self, tile: &Tile) -> Option<AgentStatus> {
         if !self.prefs.monitor_agents || !self.prefs.dock_agent_badges || tile.kind != ItemKind::App
         {
             return None;

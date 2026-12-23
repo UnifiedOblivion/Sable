@@ -206,6 +206,7 @@ impl App {
     }
     pub fn trim_idle(&mut self) {
         self.trim_at = None;
+        self.trim_access();
         if !self.visible && !self.ui.visible() && !self.previews.open() {
             // Pictures made for the Settings page, and the preview card's
             // surfaces, are not needed until either opens again.

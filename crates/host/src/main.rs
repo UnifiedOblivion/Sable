@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod access;
 mod agents;
 mod answers;
 mod cards;
@@ -216,7 +217,7 @@ impl Screen {
     pub fn dock_visible(&self) -> bool {
         self.connected
             && self.dock_wanted
-            && (!self.fullscreen || self.edges.exiting)
+            && (!self.fullscreen || self.edges.exiting || self.edges.keyed)
             && self.edges.bottom.x > 0.
     }
     /// The Notch stays through a full-screen app while it is doing
@@ -254,6 +255,9 @@ struct DesktopStyle {
 }
 
 struct App {
+    /// The keyboard on the shell's surfaces, and what a screen reader is
+    /// told of them.
+    access: access::Access,
     agents: agents::Monitor,
     media: media::Monitor,
     area: notification_area::Area,
@@ -420,6 +424,7 @@ impl App {
     // and accessibility settings to use. Proofs start with the sample layout.
     fn create(live: bool) -> Result<Self> {
         Ok(Self {
+            access: Default::default(),
             agents: Default::default(),
             media: Default::default(),
             area: Default::default(),
@@ -1421,19 +1426,31 @@ impl App {
             return Ok(());
         };
         let (b, scale) = (surface.bounds, surface.scale);
+        let keys = self.access.keys.as_ref();
+        let ring = keys.and_then(|k| k.ring(access::Place::Dock(s), (b, scale), Some(&*dock)));
+        let hue = self.bar.prefs.accent_on(SurfaceId::Dock);
+        let ringed = |c: &Canvas| {
+            if let Some(ring) = ring {
+                access::draw_ring(c, palette, hue, ring, None)
+            }
+        };
         let lights = if let Some(patch) = dock.badge_patch() {
             self.renderer.frame_with_overlay(
                 &mut surface.cache,
                 b,
                 scale,
                 patch,
-                |c| dock.draw_badge_base(c, palette, &self.clock),
+                |c| {
+                    dock.draw_badge_base(c, palette, &self.clock);
+                    ringed(c)
+                },
                 |c| dock.draw_badge_overlay(c, palette),
             )?;
             dock.badge_lights()
         } else {
             self.renderer.frame(&mut surface.cache, b, scale, |c| {
-                dock.draw(c, palette, &self.clock)
+                dock.draw(c, palette, &self.clock);
+                ringed(c)
             })?;
             None
         };
@@ -1461,6 +1478,15 @@ impl App {
             return Ok(());
         };
         let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
+        let keys = self.access.keys.as_ref();
+        let ring = keys.and_then(|k| k.ring(access::Place::Notch(s), (b, scale), None));
+        let hue = self.bar.prefs.accent_on(SurfaceId::Notch);
+        let ringed = |c: &Canvas, island: &Island| {
+            if let Some(ring) = ring {
+                let within = access::notch_shape(island);
+                access::draw_ring(c, palette, hue, ring, Some(within))
+            }
+        };
         if let Some(patch) = (!island.needs_measure)
             .then(|| island.ear_patch())
             .flatten()
@@ -1470,13 +1496,17 @@ impl App {
                 b,
                 scale,
                 patch,
-                |c| island.draw_ear_base(c, palette),
+                |c| {
+                    island.draw_ear_base(c, palette);
+                    ringed(c, island)
+                },
                 |c| island.draw_ear_overlay(c, palette),
             )?;
         } else {
             self.renderer.frame(&mut surface.cache, b, scale, |c| {
                 island.measure_preview(c);
-                island.draw(c, palette)
+                island.draw(c, palette);
+                ringed(c, island)
             })?;
         }
         let lights = island.ambient_lights();
@@ -2059,6 +2089,7 @@ fn run() -> AnyResult<()> {
         }
         None => {
             app.items.live = true;
+            capture::overlay::describe_with(access::object, access::gone);
             // Only the interactive shell may change a Windows setting. A
             // proof never reaches this line.
             hardware::arm();

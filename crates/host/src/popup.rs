@@ -99,8 +99,7 @@ impl App {
         if !self.bar.writable {
             return Ok(());
         }
-        let mut point = POINT::default();
-        unsafe { GetCursorPos(&mut point)? };
+        let point = self.menu_point().unwrap_or_default();
         self.show_menu_at(
             menu::hub_shortcut_items(&self.bar.prefs.hub_items, slot),
             Owner::Shortcut(slot),
@@ -129,8 +128,7 @@ impl App {
             .take(3)
             .map(|c| c.id)
             .collect();
-        let mut point = POINT::default();
-        unsafe { GetCursorPos(&mut point)? };
+        let point = self.menu_point().unwrap_or_default();
         self.show_menu_at(
             menu::strip_items(&choices, &shown),
             Owner::Strip,
@@ -476,14 +474,16 @@ impl App {
         match key {
             VK_ESCAPE => self.dismiss_popup(),
             VK_UP => m.navigate(-1),
-            VK_DOWN => m.navigate(1),
+            VK_DOWN | VK_TAB => m.navigate(1),
+            VK_HOME => (m.selected, m.hover) = (0, None),
+            VK_END => (m.selected, m.hover) = (m.rows.len().saturating_sub(1), None),
             VK_LEFT | VK_BACK => {
                 m.back();
             }
             VK_RIGHT if matches!(m.rows[m.selected].action, Action::Sub(_)) => {
                 return self.popup_action()
             }
-            VK_RETURN => return self.popup_action(),
+            VK_RETURN | VK_SPACE => return self.popup_action(),
             _ => {}
         }
         Ok(())

@@ -1184,10 +1184,7 @@ impl App {
         let Some((id, kind)) = kind else {
             return Ok(());
         };
-        let mut p = POINT::default();
-        unsafe {
-            let _ = GetCursorPos(&mut p);
-        }
+        let p = self.menu_point().unwrap_or_default();
         self.show_menu_at(menu::shelf_items(kind), Owner::Shelf(id), p.x, p.y)
     }
     /// Open the Notch on its Shelf, on the display a Dock asked from.
@@ -1365,6 +1362,8 @@ impl App {
     /// `Copied text`, `Pinned`. A Notch that is open or listening keeps
     /// what it shows.
     pub fn notice(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.announce(&text, false);
         let s = self.notice_screen();
         if self.bar.shelf.notice_on.is_some_and(|on| on.0 != s) {
             self.end_notice()
@@ -1380,7 +1379,7 @@ impl App {
             shelf.notice_on = Some((s, island.state))
         }
         shelf.notice_until = Some(now() + NOTICE);
-        island.notice = Some(text.into());
+        island.notice = Some(text);
         island.state = State::Glance;
         island.hover.target = None;
         surface.dirty = true;

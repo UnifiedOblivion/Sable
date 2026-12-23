@@ -361,8 +361,23 @@ pub struct Card {
     pub layout: Layout,
     pub scroll: f32,
     pub hover: Option<Spot>,
+    /// The keyboard put `hover` where it is, and rings it.
+    pub keyed: bool,
 }
 impl Card {
+    /// The box of what the keyboard is on.
+    fn ring(&self) -> Option<crate::access::Ring> {
+        let r = match self.hover.filter(|_| self.keyed)? {
+            Spot::Tile(i) => self.tile(i).0,
+            Spot::Close(i) => self.close(i),
+        };
+        Some(crate::access::Ring {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+        })
+    }
     pub fn new(
         name: String,
         icon: Option<Arc<Image>>,
@@ -378,6 +393,7 @@ impl Card {
             tiles,
             scroll: 0.,
             hover: None,
+            keyed: false,
         }
     }
     fn tile(&self, i: usize) -> (Rect, Rect) {
@@ -699,6 +715,13 @@ impl Default for Previews {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_GETOBJECT => {
+            crate::access::object(hwnd, w, l).unwrap_or_else(|| DefWindowProcW(hwnd, msg, w, l))
+        }
+        WM_DESTROY => {
+            crate::access::gone(hwnd);
+            LRESULT(0)
+        }
         // The card closes with the pointer. It is never closed from outside.
         WM_CLOSE => LRESULT(0),
         _ => DefWindowProcW(hwnd, msg, w, l),
@@ -775,6 +798,24 @@ impl Previews {
     }
     pub fn tile(&self) -> Option<usize> {
         self.shown.as_ref().filter(|s| !s.closing).map(|s| s.tile)
+    }
+    /// The card with its place and scale, and the window its targets are on,
+    /// for the keyboard and for a screen reader.
+    pub fn card(&self) -> Option<(&Card, RECT, f32)> {
+        self.shown
+            .as_ref()
+            .filter(|s| !s.closing)
+            .map(|s| (&s.card, s.place, s.scale))
+    }
+    pub fn hwnd(&self) -> Option<HWND> {
+        self.wins.as_ref().map(|w| w[1].0)
+    }
+    /// Put the keyboard on a tile, or on the close button of one.
+    pub fn choose(&mut self, spot: Option<Spot>) {
+        if let Some(s) = &mut self.shown {
+            (s.card.hover, s.card.keyed) = (spot, spot.is_some());
+            self.dirty = true
+        }
     }
     /// Whether a screen point is on the card or the bridge down to the icon.
     pub fn inside(&self, x: i32, y: i32) -> bool {
@@ -918,7 +959,7 @@ impl Previews {
             )
         });
         if s.card.hover != spot {
-            s.card.hover = spot;
+            (s.card.hover, s.card.keyed) = (spot, false);
             self.dirty = true
         }
         spot
@@ -986,7 +1027,12 @@ impl Previews {
             card.draw_base(c, skin, 0., 0.)
         })?;
         renderer.frame(&mut self.cache[1], b, s.scale, |c| {
-            card.draw_over(c, skin, 0., 0., None)
+            card.draw_over(c, skin, 0., 0., None);
+            if let Some(ring) = card.ring() {
+                let (w, h) = (card.layout.w, card.layout.h);
+                let within = crate::access::Ring { x: 0., y: 0., w, h };
+                crate::access::draw_ring(c, skin, skin.widget_accent, ring, Some(within))
+            }
         })?;
         unsafe {
             for (i, tile) in card.tiles.iter().enumerate() {

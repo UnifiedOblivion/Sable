@@ -41,10 +41,12 @@ pub enum HotkeyAction {
     RecordScreen,
     Edit,
     Circle,
+    /// Bring the keyboard to the Dock, the Notch and the Side Notch.
+    Reach,
 }
 
 impl HotkeyAction {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Search,
         Self::Shelf,
         Self::Dictate,
@@ -56,6 +58,7 @@ impl HotkeyAction {
         Self::RecordScreen,
         Self::Edit,
         Self::Circle,
+        Self::Reach,
     ];
 
     pub const fn id(self) -> i32 {
@@ -79,6 +82,7 @@ impl HotkeyAction {
             Self::RecordRegion => "record_region",
             Self::RecordScreen => "record_screen",
             Self::Circle => "circle",
+            Self::Reach => "reach",
         }
     }
 
@@ -99,6 +103,7 @@ impl HotkeyAction {
             Self::RecordRegion => "Record Region",
             Self::RecordScreen => "Record Screen",
             Self::Circle => "Circle a reference",
+            Self::Reach => "Dock and Notch",
         }
     }
 
@@ -116,6 +121,7 @@ impl HotkeyAction {
             Self::RecordRegion => "Ctrl+Shift+5",
             Self::RecordScreen => "Ctrl+Shift+6",
             Self::Circle => "Ctrl+Shift+1",
+            Self::Reach => "Alt+Shift+`",
         }
     }
 
@@ -134,6 +140,7 @@ impl HotkeyAction {
             Self::RecordRegion => &["Ctrl+Alt+5"],
             Self::RecordScreen => &["Ctrl+Alt+6"],
             Self::Circle => &["Ctrl+Alt+1"],
+            Self::Reach => &["Ctrl+Alt+Shift+`", "Ctrl+Alt+F6"],
         }
     }
 
@@ -151,6 +158,7 @@ impl HotkeyAction {
             Self::RecordRegion => &["Ctrl+Shift+5", "Ctrl+Alt+5"],
             Self::RecordScreen => &["Ctrl+Shift+6", "Ctrl+Alt+6"],
             Self::Circle => &["Ctrl+Shift+1", "Ctrl+Alt+1"],
+            Self::Reach => &["Alt+Shift+`", "Ctrl+Alt+Shift+`", "Ctrl+Alt+F6"],
         }
     }
 }
@@ -434,6 +442,7 @@ pub struct HotkeyPrefs {
     pub record_region: String,
     pub record_screen: String,
     pub circle: String,
+    pub reach: String,
 }
 
 impl Default for HotkeyPrefs {
@@ -451,6 +460,7 @@ impl Default for HotkeyPrefs {
             record_region: RecordRegion.default_shortcut().into(),
             record_screen: RecordScreen.default_shortcut().into(),
             circle: Circle.default_shortcut().into(),
+            reach: Reach.default_shortcut().into(),
         }
     }
 }
@@ -469,6 +479,7 @@ impl HotkeyPrefs {
             HotkeyAction::RecordRegion => &self.record_region,
             HotkeyAction::RecordScreen => &self.record_screen,
             HotkeyAction::Circle => &self.circle,
+            HotkeyAction::Reach => &self.reach,
         }
     }
 
@@ -485,6 +496,7 @@ impl HotkeyPrefs {
             HotkeyAction::RecordRegion => self.record_region = value,
             HotkeyAction::RecordScreen => self.record_screen = value,
             HotkeyAction::Circle => self.circle = value,
+            HotkeyAction::Reach => self.reach = value,
         }
     }
 
@@ -803,7 +815,8 @@ mod tests {
         assert_eq!(HotkeyAction::from_id(0), None);
         assert_eq!(HotkeyAction::from_id(10), Some(HotkeyAction::Edit));
         assert_eq!(HotkeyAction::from_id(11), Some(HotkeyAction::Circle));
-        assert_eq!(HotkeyAction::from_id(12), None);
+        assert_eq!(HotkeyAction::from_id(12), Some(HotkeyAction::Reach));
+        assert_eq!(HotkeyAction::from_id(13), None);
         assert_eq!(HotkeyAction::Search.id(), 1);
     }
 
@@ -890,5 +903,17 @@ mod tests {
         assert_eq!(validated.dictate, "Alt+D");
         assert_eq!(validated.ask, "RightCtrl");
         assert_eq!(validated.shelf, "Ctrl+Alt+`");
+    }
+
+    /// Settings saved before an action existed name no shortcut for it. Its
+    /// default then gives way to a shortcut that is in use already.
+    #[test]
+    fn a_new_action_takes_no_shortcut_away() {
+        let saved = r#"{"shelf":"Alt+Shift+`"}"#;
+        let prefs: HotkeyPrefs = serde_json::from_str(saved).unwrap();
+        let prefs = prefs.sanitized();
+        assert_eq!(prefs.shelf, "Alt+Shift+`");
+        assert_eq!(prefs.reach, "Ctrl+Alt+Shift+`");
+        assert!(prefs.validate().is_ok());
     }
 }

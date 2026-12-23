@@ -83,7 +83,7 @@ fn sky(code: u64, day: bool) -> WeatherSky {
         _ => Cloudy,
     }
 }
-fn condition(sky: WeatherSky) -> &'static str {
+pub fn condition(sky: WeatherSky) -> &'static str {
     use WeatherSky::*;
     match sky {
         ClearDay | ClearNight => "Clear",
@@ -397,6 +397,17 @@ impl Face {
             steps: Hover::default(),
             time: None,
         }
+    }
+    /// The sky now and at each step ahead, for a screen reader. The figures
+    /// for now are the card's own lines.
+    pub fn words(&self) -> impl Iterator<Item = String> + '_ {
+        self.moments.iter().map(|m| {
+            if m.time.is_empty() {
+                m.says.clone()
+            } else {
+                format!("{}, {}, {}", m.time, m.figure, condition(m.sky))
+            }
+        })
     }
     fn now(&self) -> &Moment {
         &self.moments[self.shown]
