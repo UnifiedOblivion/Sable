@@ -27,6 +27,7 @@ const QUICK: Partial<Record<string, Quick>> = {
   reduced_motion: { kind: 'choice', items: [['Windows', 'Windows'], ['Full', 'Full'], ['Balanced', 'Balanced'], ['Reduced', 'Reduced']],
     get: p => p.reduced_motion ? 'Reduced' : p.follow_windows_motion ? 'Windows' : p.balanced_motion ? 'Balanced' : 'Full',
     set: v => ({ follow_windows_motion: v === 'Windows', reduced_motion: v === 'Reduced', balanced_motion: v === 'Balanced' }) },
+  notch_shoulder: pick('Tight', 'Natural', 'Broad'),
   dock_visibility: pick('Always', 'Smart', ['Edge', 'On hover']), dock_icon_size: pick('Compact', 'Standard', 'Large'), dock_spacing: pick('Tight', 'Balanced', 'Airy'),
   dock_hover_light: pick(['Glow', 'Soft glow'], ['Line', 'Glow and line'], 'Off'), hover_tint: pick('Whisper', 'Balanced', 'Defined'), launch_bounce: pick('Off', 'Subtle', 'Lively'),
   dock_widget_style: pick('Integrated', 'Separate', 'Compact', 'Dial'), clock_format: pick(['Hour12', '12-hour'], ['Hour24', '24-hour']), clock_position: pick('Left', 'Right'),

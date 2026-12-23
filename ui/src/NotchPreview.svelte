@@ -1,6 +1,8 @@
 <script lang="ts" module>
   /** The box the Notch is drawn in. The stage scales it to fit. */
   export const W = 500, H = 266
+  /** How far the curve reaches along the edge of the screen, for each choice of it. */
+  export const SHOULDERS = { Tight: 5, Natural: 11, Broad: 20 }
 </script>
 <script lang="ts">
   /** The Notch, drawn with the native outline and sizes: hanging from the screen edge, floating
@@ -134,8 +136,9 @@
   const outline = $derived.by(() => {
     const f = float, l = 250 - w / 2, r = 250 + w / 2, top = GAP * f, bottom = GAP * f + h
     const b = Math.min(Math.min(h * (.54 - .04 * f), 26), h / 2, w / 2)
-    const e = Math.max(b - h, Math.min(h - b, 11 * Math.max(0, 1 - 2 * f) - b * Math.max(0, 2 * f - 1)))
-    const [k, j] = e >= 0 ? [.36, .27] : [.4, .4], rise = Math.abs(e)
+    const e = Math.max(b - h, SHOULDERS[prefs.notch_shoulder] * Math.max(0, 1 - 2 * f) - b * Math.max(0, 2 * f - 1))
+    // On a low Notch a broad curve runs on along the edge.
+    const [k, j] = e >= 0 ? [.36, .27] : [.4, .4], rise = Math.min(h - b, Math.abs(e))
     return `M${l - e} ${top}L${r + e} ${top}C${r + e * k} ${top} ${r} ${top + rise * j} ${r} ${top + rise}L${r} ${bottom - b}C${r} ${bottom - b * .4} ${r - b * .4} ${bottom} ${r - b} ${bottom}L${l + b} ${bottom}C${l + b * .4} ${bottom} ${l} ${bottom - b * .4} ${l} ${bottom - b}L${l} ${top + rise}C${l} ${top + rise * j} ${l - e * k} ${top} ${l - e} ${top}Z`
   })
   // Content keeps its native size and scales down while the shape is still smaller than it.

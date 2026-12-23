@@ -251,7 +251,7 @@
     if (page === 3 && previews) on('search', 'Searching')
     if (has('launcher_density', 'search_layout', 'search_category', 'search_filters', 'search_type_labels')) on('search', 'Rest')
     if (has('search_file_details')) on('search', 'Files')
-    if (has('notch_order', 'notch_sky', 'notch_temp', 'notch_clock', 'notch_date', 'notch_timer', 'notch_width', 'notch_visibility', 'now_playing_side_ears', 'notch_trigger', 'hover_open_delay')) on('notch', 'Rest')
+    if (has('notch_order', 'notch_sky', 'notch_temp', 'notch_clock', 'notch_date', 'notch_timer', 'notch_width', 'notch_visibility', 'now_playing_side_ears', 'notch_trigger', 'hover_open_delay', 'notch_style', 'notch_shoulder')) on('notch', 'Rest')
     if (has('dock_widget_style', 'show_clock', 'show_weather')) on('dock', 'Rest')
     if (patch.dock_widget_hover && prefs) on('dock', prefs.show_clock ? 'Clock' : prefs.show_weather ? 'Weather' : 'Rest')
     if (has('visualizer') || (has('companion') && page === 0)) on('notch', 'Listening')

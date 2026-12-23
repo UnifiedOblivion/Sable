@@ -56,7 +56,7 @@
     ].map(l => prefs.side_notch_excerpts ? l : { ...l, note: 'Open answer' }),
     Notes: [
       { icon: 'alarm', title: 'Bring the new samples', note: 'Alarm · Tomorrow · 9:00 AM' }, { icon: 'clock', title: 'Call the studio back', note: 'Reminder · in 40 minutes' },
-      { icon: 'memo', title: 'Colour names to try', note: 'Note' }, { icon: 'memo', title: 'Books to return', note: 'Note' },
+      { icon: 'memo', title: 'Color names to try', note: 'Note' }, { icon: 'memo', title: 'Books to return', note: 'Note' },
     ],
     Tools: [
       { icon: 'search', title: 'Search', note: 'Find apps, files and actions' }, { icon: 'shelf', title: 'File Shelf', note: 'Open recent captures and files' },
@@ -96,6 +96,8 @@
   const mix = (a: number, b: number, t: number) => a + (b - a) * t
   const ease = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
   const box = $derived([mix(tabTop, panelTop, u), mix(rail, panel, g), mix(tall, h, u), mix(11, 20, Math.min(1, g))])
+  /** What of the panel the body has not reached yet. */
+  const hidden = $derived(Math.max(0, panel - box[1]))
   const figure = $derived(edgeFigure(box[0], box[1], box[2], box[3], mix(8, 14, Math.min(1, g)), Math.max(-3.5, Math.min(5, gv * panel * .0035)), right ? W : undefined))
 </script>
 
@@ -105,7 +107,7 @@
     {#each marks as state (state)}<SignalLight {state} size={16} share={.73} active={!calm && !open && prefs.icon_micro_animations} preview/>{:else}<i class="grip"></i>{/each}
   </div>
   <!-- The panel is laid out at its full size and the body uncovers it. -->
-  <div class="panel" class:shown={g > .3} style:top="{box[0]}px" style:width="{panel}px" style:height="{box[2]}px" style:opacity={ease(.5, .96, g)}>
+  <div class="panel" class:shown={g > .3} style:top="{box[0]}px" style:width="{panel}px" style:height="{box[2]}px" style:opacity={ease(.5, .96, g)} style:clip-path="inset(0 {right ? 0 : hidden}px 0 {right ? hidden : 0}px round {box[3]}px)">
     <div class="title"><b class:warm={view[0] === 'Live' && agents}>{view[0] === 'Live' && agents ? '1 needs you' : view[2]}</b><Icon name="pin" size={14}/></div>
     <div class="tabs" style:border-radius="{cornerRadius(prefs.corner_style, 31)}px">
       {#each VIEWS as [id]}<span class:on={id === view[0]} style:border-radius="{cornerRadius(prefs.corner_style, 27)}px">{id}{#if id === 'Live' && waiting}<SignalLight state="Attention" size={13} preview/>{/if}</span>{/each}

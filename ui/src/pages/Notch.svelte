@@ -4,6 +4,7 @@
   import HubFavourite from '../HubFavourite.svelte'
   import Icon from '../Icon.svelte'
   import Optic from '../Optic.svelte'
+  import Pictures from '../Pictures.svelte'
   import Preview from '../Preview.svelte'
   import Segmented from '../Segmented.svelte'
   import Select from '../Select.svelte'
@@ -13,8 +14,9 @@
   import Toggle from '../Toggle.svelte'
   import Range from '../Range.svelte'
   import Choice from '../Choice.svelte'
-  import { ms, options, px, settings, type Item } from '../settings'
-  import { HUB_DEFAULTS, HUB_MOST, HUB_TIMERS, HUB_TOOLS, NOTCH_ORDER, NOTCH_PARTS, hubKey, hubName, temperature, tiles, type HubAction, type HubItem, type NotchPart, type Prefs } from '../shell'
+  import { SHOULDERS } from '../NotchPreview.svelte'
+  import { WIDGETS, ms, options, px, settings, type Item } from '../settings'
+  import { HUB_DEFAULTS, HUB_MOST, HUB_TIMERS, HUB_TOOLS, NOTCH_ORDER, NOTCH_PARTS, WIDGET_NAMES, hubKey, hubName, temperature, tiles, type HubAction, type HubItem, type NotchPart, type Prefs } from '../shell'
   let { chapter, scene, play, newTimer }: { chapter: string; scene: string; play: (state: string) => void; newTimer: () => void } = $props()
   const s = settings()
   const prefs = $derived(s.prefs), snapshot = $derived(s.snapshot)
@@ -23,6 +25,7 @@
   const delays: Item[] = [['Instant', '60 ms', 'Instant'], ['Quick', '130 ms', 'Quick'], ['Natural', '220 ms', 'Natural'], ['Deliberate', '420 ms', 'Deliberate'], ['Patient', '700 ms', 'Patient']]
   const scales: Item[] = [['Small', '82%', 'Small'], ['Compact', '90%', 'Compact'], ['Balanced', '100%', 'Balanced'], ['Expansive', '112%', 'Expansive'], ['Large', '124%', 'Large'], ['Wide', '136%', 'Wide']]
   const shapes = [['HardwareNotch', 'Hardware notch', 'Hangs from the screen edge.'], ['FloatingPill', 'Floating pill', 'Sits just below the edge.'], ['MinimalHairline', 'Minimal hairline', 'A thin line until you reach for it.']]
+  const shoulders = (['Tight', 'Natural', 'Broad'] as const).map(value => ({ value, label: value }))
   const visuals = [['Aurora', 'Aurora Silk', 'Ribbons that swell with your voice.'], ['Halftone', 'Halftone Matrix', 'Dots stacked by loudness.'], ['StudioBars', 'Studio Bars', 'A meter with falling peaks.'],
     ['Horizon', 'Horizon', 'Light rising over a dark edge.'], ['Ripple', 'Ripple', 'Rings that leave the voice.']]
   // The visualizer under the pointer plays. The others hold still.
@@ -74,6 +77,16 @@
       </button>
     {/each}
   </div>
+  <section class="edge-curve">
+    <Row id="notch_shoulder" label="Shoulders" hint={prefs.notch_style === 'HardwareNotch' ? 'How the Notch curves into the edge of the screen.' : 'For the hardware notch, which hangs from the edge.'} off={prefs.notch_style !== 'HardwareNotch'}>
+      <Pictures label="Notch shoulders" value={prefs.notch_shoulder} options={shoulders} width={104} height={56} onchange={notch_shoulder => s.change({ notch_shoulder })}>
+        {#snippet art(value)}
+          {@const e = SHOULDERS[value] * 1.5}
+          <svg viewBox="0 0 104 56" class="shoulder"><path class="glow" d="M0 .5H104"/><path d="M{28 - e} 0H{76 + e}C{76 + e * .36} 0 76 {e * .27} 76 {e}V24Q76 38 62 38H42Q28 38 28 24V{e}C28 {e * .27} {28 - e * .36} 0 {28 - e} 0Z"/></svg>
+        {/snippet}
+      </Pictures>
+    </Row>
+  </section>
   <h2>Where and when</h2>
   <section>
     <Choice field="notch_visibility" label="Show Top Notch" items={[['Always', 'Always'], ['Edge', 'On hover'], ['Activity', 'Activity only']]} hint="On hover reveals it at the top center. Activity only includes active agents and running timers."/>
@@ -116,9 +129,9 @@
     <Row label="Timers" hint={prefs.desktop_actions ? 'Ask “Start a timer for 15 minutes” or set one in Notes & Alerts.' : 'Start a countdown in Notes & Alerts.'}><button class="add" onclick={newTimer}>Set a timer…</button></Row>
   </section>
 {:else if chapter === 'Hub'}
-  <h2>Favourites<span class="count">{prefs.hub_items.length} of {HUB_MOST}</span><button class="add" disabled={hubDefault} onclick={() => s.change({ hub_items: HUB_DEFAULTS.map(Action => ({ Action })) })}>Reset</button></h2>
+  <h2>Favorites<span class="count">{prefs.hub_items.length} of {HUB_MOST}</span><button class="add" disabled={hubDefault} onclick={() => s.change({ hub_items: HUB_DEFAULTS.map(Action => ({ Action })) })}>Reset</button></h2>
   <section id="s-hub_shortcuts" class:found={s.found === 'hub_shortcuts'}>
-    <Arrange items={prefs.hub_items} key={hubKey} name={nameOf} note={kindOf} label="Hub favourites" least={1} still={s.still} wrap={prefs.hub_items.length > 5 ? 4 : Math.max(4, prefs.hub_items.length)}
+    <Arrange items={prefs.hub_items} key={hubKey} name={nameOf} note={kindOf} label="Hub favorites" least={1} still={s.still} wrap={prefs.hub_items.length > 5 ? 4 : Math.max(4, prefs.hub_items.length)}
       onmove={(from, to) => s.change({ hub_items: shift(prefs.hub_items, from, to) })} onremove={toggleHub}>
       {#snippet tile(item)}<span class="fav"><HubFavourite {item} icons={s.icons} size={36} label={nameOf(item)}/><b>{nameOf(item)}</b></span>{/snippet}
     </Arrange>
@@ -139,16 +152,17 @@
     {@render chips('Controls', snapshot.controls.map(c => ({ Control: c.id })))}
     {@render chips('Timers', HUB_TIMERS.map(Timer => ({ Timer })))}
     <div class="row status">Up to five stand in one row and more make two. Right-click one in the Notch to swap or remove it.</div>
+    <Row label="Widgets in the Hub" hint={(prefs.hub_widgets ?? []).map(k => WIDGET_NAMES[k]).join(', ') || 'None yet'}><button class="add" onclick={() => s.jump(WIDGETS, 'hub_widgets')}>Choose and arrange…</button></Row>
   </section>
   <h2>Opening</h2>
   <section>
     <Row id="default_expanded_tab" label="Open Notch to" hint="Choose the first tab you see when the Notch expands.">
       <Select id="first-panel" label="Open Notch to" value={prefs.default_expanded_tab} onchange={v => s.change({ default_expanded_tab: v as Prefs['default_expanded_tab'] })} options={[
-        { value: 'Hub', label: 'Hub', icon: 'grid', desc: 'Favourites and what is playing' }, { value: 'Shelf', label: 'Shelf', icon: 'shelf', desc: 'Captures and files you set aside' },
+        { value: 'Hub', label: 'Hub', icon: 'grid', desc: 'Favorites and what is playing' }, { value: 'Shelf', label: 'Shelf', icon: 'shelf', desc: 'Captures and files you set aside' },
         { value: 'Controls', label: 'Controls', icon: 'control', desc: 'Volume, brightness and quick switches' }, { value: 'Agents', label: 'Agents', icon: 'agents', desc: 'Sessions at work and waiting' },
         { value: 'Tray', label: 'Tray', icon: 'tray', desc: 'Background apps and the power menu' }, { value: 'RememberLast', label: 'Last used tab', icon: 'history', desc: 'Wherever you left it' }]}/>
     </Row>
-    <Toggle field="hub_player_beside" label="Player with favourites" hint="While something plays, playback controls sit above one row of favourites. Turn off to have the two take turns."/>
+    <Toggle field="hub_player_beside" label="Player with favorites" hint="While something plays, playback controls sit above one row of favorites. Turn off to have the two take turns."/>
     <Toggle field="hub_prefer_shortcuts" label="Keep shortcuts in front" off={prefs.hub_player_beside} hint="While media is available, choose Player in the Hub to see playback controls."/>
   </section>
 {:else if chapter === 'Voice'}
@@ -200,6 +214,10 @@
   .part-row>span {flex:1;display:flex;align-items:baseline;gap:9px}
   .part-row small {margin:0}
   .part-row>:global(svg) {color:var(--text-2);flex:none}
+  .edge-curve {margin-top:12px}
+  .shoulder {display:block;width:100%;background:linear-gradient(#5b6f9e,#2b3355)}
+  .shoulder path {fill:#08080a}
+  .shoulder .glow {fill:none;stroke:#fff;stroke-opacity:.4}
   .fav {display:grid;justify-items:center;gap:7px;padding:8px 4px 5px}
   .fav b {max-width:100%;font:500 12px/15px var(--face-ui);color:var(--text-2);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
   h2 .count {margin:0 auto 0 0;padding-left:8px}

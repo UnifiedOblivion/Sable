@@ -23,8 +23,8 @@
 <section>
   <Choice field="side_notch_show" label="Show it" items={[['Always', 'Always'], ['Active', 'While something runs']]} hint={quiet ? 'Both activity sources are off. The tab stays visible for Ask, Notes and Tools.' : 'Choose Always to reach saved answers and tools while nothing is running.'}/>
   <Choice field="side_notch_edge" label="Screen edge" items={[['Left', 'Left'], ['Right', 'Right']]}/>
-  <Row label="Position" hint={prefs.side_notch_place === .5 ? 'Centred on the edge.' : 'Moved along the edge.'} off={!prefs.side_notch}>
-    <button class="add" disabled={prefs.side_notch_place === .5} onclick={() => s.change({ side_notch_place: .5 })}>Centre</button>
+  <Row label="Position" hint={prefs.side_notch_place === .5 ? 'Centered on the edge.' : 'Moved along the edge.'} off={!prefs.side_notch}>
+    <button class="add" disabled={prefs.side_notch_place === .5} onclick={() => s.change({ side_notch_place: .5 })}>Center</button>
   </Row>
   <Choice field="side_notch_scale" label="Side Notch scale" items={scales} hint="Scales the tab, text and panel together. Sable fits the panel to your display."/>
 </section>
