@@ -411,7 +411,7 @@ pub(super) fn capture_settings(
                 copied = msg["action"] == "copy" && msg["id"] == 6;
             }
             Some("voice_try_phrase") => {
-                let prefs = serde_json::from_value(state["state"]["preferences"].clone())?;
+                let prefs = Preferences::read(&state["state"]["preferences"])?;
                 let style = serde_json::from_value(msg["style"].clone())?;
                 if let Some(result) = webview_settings::phrase_result(
                     &prefs,

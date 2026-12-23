@@ -306,7 +306,7 @@ fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
         }
         v[key] = value.clone();
     }
-    let mut p: Preferences = serde_json::from_value(v).ok()?;
+    let mut p = Preferences::read(&v).ok()?;
     // The four shortcuts alone, as an older caller sends them: they are
     // the favourites from here on.
     if patch.get("hub_shortcuts").is_some() && patch.get("hub_items").is_none() {
