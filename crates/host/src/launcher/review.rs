@@ -19,8 +19,16 @@ pub(super) const LOOKS: [Look; 7] = [
     ),
     ("dither", InterfaceStyle::Dither, Material::PureObsidian),
     ("focus", InterfaceStyle::Focus, Material::PureObsidian),
-    ("sable-dark", InterfaceStyle::Sable, Material::DarkLiquidGlass),
-    ("sable-pitch", InterfaceStyle::Sable, Material::PitchObsidian),
+    (
+        "sable-dark",
+        InterfaceStyle::Sable,
+        Material::DarkLiquidGlass,
+    ),
+    (
+        "sable-pitch",
+        InterfaceStyle::Sable,
+        Material::PitchObsidian,
+    ),
 ];
 pub(super) fn out() -> std::path::PathBuf {
     let dir = std::path::PathBuf::from(
