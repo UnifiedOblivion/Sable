@@ -1,16 +1,31 @@
 #![allow(clippy::too_many_arguments)]
 mod bitmap;
+mod board;
+mod clocks;
 mod effects;
+mod field;
+mod gauges;
+mod grains;
 mod halftone;
+mod lozenge;
 mod matrix;
 mod print;
 mod shadow;
 mod signals;
 mod skies;
+mod sphere;
+mod views;
+pub use clocks::Dial;
+pub use field::{LightField, RIPPLE};
+pub use gauges::RingGauge;
+pub use grains::{GrainRing, SLICES};
 pub use halftone::{PatternScope, Tone};
+pub use lozenge::Lozenge;
 pub use matrix::Scatter;
 pub use signals::{Signal, SignalStyle};
 pub use skies::STILL;
+pub use sphere::{Sphere, SphereState};
+pub use views::view_change_seconds;
 pub mod icons;
 pub use icons::{clip_width, Brand, Glyph, Mark, REST_BANDS};
 pub use platform_win::accent;
@@ -21,7 +36,7 @@ pub use platform_win::icons::Image;
 pub use platform_win::storage::{ItemKind, SpacerStyle, MAX_PINS};
 mod gpu;
 pub use bitmap::*;
-pub use effects::{mix, wall_depth, ClipScope};
+pub use effects::{concentric, mix, wall_depth, ClipScope};
 pub use gpu::*;
 pub use print::{Shine, Strip};
 use std::{cell::RefCell, collections::HashMap, time::Duration};
@@ -110,6 +125,9 @@ pub struct Palette {
     pub contrast: bool,
     /// Focus uses quieter controls and the material's own edge on solids.
     pub focus: bool,
+    /// The world this surface is drawn in. Every primitive with a drawing
+    /// for each style asks here. Focus kept off the desktop reads as Sable.
+    pub style: InterfaceStyle,
     /// How to draw Sable tools when no application or provider artwork is used.
     pub widget_icons: FocusIcons,
     pub widget_accent: u32,
@@ -119,6 +137,11 @@ pub struct Palette {
     /// glass before the tint: amplitude, exponent, offset. See
     /// `Material::tone`. Left alone on a solid.
     pub tone: [f32; 3],
+    /// How far the body of a glass deepens below its upper edge: fully on
+    /// Dark Liquid Glass, less on Liquid Glass, and nought on any other
+    /// sheet. Over a pale desktop either would be one flat grey without it.
+    /// It only darkens, so ink gains by it.
+    pub smoke: f32,
 }
 /// What a glass has behind it.
 #[derive(Clone, Copy, PartialEq)]
@@ -159,10 +182,12 @@ impl Palette {
             shadow: 1.,
             contrast: false,
             focus: false,
+            style: InterfaceStyle::Sable,
             widget_icons: FocusIcons::Color,
             widget_accent: VIOLET,
             dither: 0.,
             tone: UNTONED,
+            smoke: 0.,
         }
     }
     /// The palette of a surface's look. `backed` says the compositor is
@@ -182,6 +207,10 @@ impl Palette {
     fn behind(look: Look, behind: Behind, prefs: &Preferences, live: u32) -> Self {
         let mut palette = Self::from_spec(look, behind, prefs.material_spec(look.material));
         palette.focus = prefs.desktop_focus();
+        palette.style = match prefs.interface_style {
+            InterfaceStyle::Focus if !palette.focus => InterfaceStyle::Sable,
+            style => style,
+        };
         palette.widget_icons = prefs.widget_finish();
         palette.widget_accent = live;
         palette.dither = prefs.dither();
@@ -230,14 +259,29 @@ impl Palette {
             shadow: look.shadow(),
             contrast: false,
             focus: false,
+            style: InterfaceStyle::Sable,
             widget_icons: FocusIcons::Color,
             widget_accent: VIOLET,
             dither: 0.,
+            // The clearest setting keeps half of it.
+            smoke: match look.material {
+                Material::DarkLiquidGlass => (alpha / 0.3).clamp(0.5, 1.),
+                Material::LiquidGlass => 0.3,
+                _ => 0.,
+            },
         };
         // A Focus tone recolours the tint. The glass still keeps the
         // promise its material makes in its own colour.
         if spec.glass && palette.reads(look.material.spec().top) {
             palette.carry(spec.top, behind)
+        } else if spec.glass && behind == Behind::Toned {
+            // The clear glass has too thin a tint to carry ink over a white
+            // desktop, so there the desktop itself is dimmed instead,
+            // with a little room for the light on the sheet. Its exponent is
+            // left alone: each channel is toned on its own, and lifting the
+            // middle of them turns a blue desktop green.
+            palette.carry(spec.top, behind);
+            palette.tone[0] *= 0.95
         }
         palette
     }
@@ -377,6 +421,9 @@ impl Outline {
         }
     }
 }
+/// Add to a text weight for figures of one width: a clock, a count or a
+/// percentage then holds still while it changes. `1 | TABULAR`.
+pub const TABULAR: u8 = 4;
 pub const VIOLET: u32 = 0x8b7af0;
 pub const LIGHT: u32 = 0xd5d5dc;
 pub const WHITE: u32 = 0xf4f4f6;
@@ -385,6 +432,38 @@ pub const DIM: u32 = 0xa6a6ae;
 pub enum GpuPolicy {
     ImmediateRelease,
     Keepalive(Duration),
+}
+/// How much a surface may move. Make it once from the preferences and hand it
+/// to whatever steps itself, so no caller has to know what each level means.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Motion {
+    #[default]
+    Full,
+    /// No bounce, and lights step thirty times a second.
+    Balanced,
+    /// Everything is seated at once and nothing runs.
+    Reduced,
+}
+impl Motion {
+    /// `reduce` is `Preferences::effective_motion_reduction`, which knows
+    /// what Windows asks for.
+    pub fn of(prefs: &Preferences, reduce: bool) -> Self {
+        match (reduce, prefs.balanced_motion) {
+            (true, _) => Self::Reduced,
+            (_, true) => Self::Balanced,
+            _ => Self::Full,
+        }
+    }
+    /// The phase to hand a primitive after `seconds` of its own time: none
+    /// when nothing may move. Equal phases draw equal pictures, so a caller
+    /// can skip a frame whose phase has not changed.
+    pub fn phase(self, seconds: f32) -> Option<f32> {
+        match self {
+            Self::Full => Some(seconds),
+            Self::Balanced => Some((seconds * 30.).floor() / 30.),
+            Self::Reduced => None,
+        }
+    }
 }
 #[derive(Clone, Copy, Default)]
 pub struct Spring {
@@ -644,6 +723,7 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
                 // Dither adds texture without changing the underlying finish.
                 let mut expected = Palette::of(look, true);
                 expected.dither = prefs.dither();
+                expected.style = prefs.interface_style;
                 // The colour in a glass rim is a preference of its own.
                 if expected.glass {
                     expected.dispersion = prefs.glass_dispersion
@@ -677,6 +757,7 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
                 }
                 prefs.focus_desktop = false;
                 expected.dither = 0.;
+                expected.style = InterfaceStyle::Sable;
                 assert_eq!(palette(&prefs), expected);
             }
         }
@@ -979,6 +1060,19 @@ impl Renderer {
                 l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, size * 1.4, size * 1.08)
                     .ok()?;
             }
+            if weight & TABULAR != 0 {
+                let even = self.write.CreateTypography().ok()?;
+                even.AddFontFeature(DWRITE_FONT_FEATURE {
+                    nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                    parameter: 1,
+                })
+                .ok()?;
+                let all = DWRITE_TEXT_RANGE {
+                    startPosition: 0,
+                    length: wide.len() as u32,
+                };
+                l.SetTypography(&even, all).ok()?
+            }
             let _ = l.SetTextAlignment(match align {
                 1 => DWRITE_TEXT_ALIGNMENT_CENTER,
                 2 => DWRITE_TEXT_ALIGNMENT_TRAILING,
@@ -1009,6 +1103,7 @@ impl Renderer {
     }
     fn format(&self, size: f32, weight: u8) -> Result<IDWriteTextFormat> {
         unsafe {
+            let weight = weight & !TABULAR;
             let key = (size.to_bits(), weight);
             if let Some(f) = self.formats.borrow().get(&key) {
                 return Ok(f.clone());
@@ -1127,12 +1222,15 @@ pub struct Resources {
     print: print::Print,
     /// The marks and masks of printed fields. See `halftone`.
     prints: halftone::Prints,
+    /// What a change between two views is drawn through. See `views`.
+    veils: views::Veils,
 }
 impl Resources {
     pub(crate) fn trim(&mut self) {
         self.bitmaps.retain(|_, b| b.weak.strong_count() > 0);
         self.labels.clear();
         self.prints.clear();
+        self.veils = Default::default();
     }
 }
 pub(crate) struct CachedBitmap {
@@ -1330,9 +1428,9 @@ impl Canvas<'_> {
     pub fn shape_of(&self, o: &Outline, closed: bool) -> Option<Shape> {
         self.r.geometry(o, closed).map(Shape)
     }
-    /// The wall of a glass sheet as a shape. See `Renderer::wall`.
-    pub fn wall_of(&self, o: &Outline, lens: f32) -> Option<Shape> {
-        self.r.wall(o, lens).map(Shape)
+    /// One ring of a glass sheet's wall as a shape. See `Renderer::wall`.
+    pub fn wall_of(&self, o: &Outline, lens: f32, reach: f32) -> Option<Shape> {
+        self.r.wall(o, lens, reach).map(Shape)
     }
     pub fn cached(&self, id: u32, build: impl FnOnce() -> Option<Shape>) -> Option<Shape> {
         if let Some(g) = self.r.shapes.borrow().get(&id) {

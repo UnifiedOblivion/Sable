@@ -5,6 +5,7 @@
 //! are there and how large they are, in sixteen steps, so a light that grows
 //! arrives a mark at a time. The strip is printed into one small bitmap, and
 //! only when a mark has changed.
+use super::halftone::{Nib, Stamps};
 use super::*;
 
 const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
@@ -29,7 +30,8 @@ pub struct Strip {
 }
 #[derive(Default)]
 pub(crate) struct Print {
-    /// Coverage of one cell for each parity and level, `cell` pixels square.
+    /// Coverage of one cell for each place in the print's tile and each
+    /// level, `cell` pixels square.
     marks: Vec<u8>,
     cut: Option<(usize, DitherPattern)>,
     /// A column's level and colour step, as last printed.
@@ -42,29 +44,45 @@ pub(crate) struct Print {
 /// middle, in pixels.
 fn cover(pattern: DitherPattern, odd: bool, (u, v): (f32, f32), cell: f32, tone: f32) -> f32 {
     match pattern {
-        DitherPattern::Dots | DitherPattern::Glyphs => {
-            cell * (0.15 + 0.29 * tone.sqrt()) + 0.5 - u.hypot(v)
-        }
+        DitherPattern::Dots => cell * (0.15 + 0.29 * tone.sqrt()) + 0.5 - u.hypot(v),
         // One size of square. The threshold alone carries the tone.
-        DitherPattern::Bayer | DitherPattern::Cells => {
-            (cell * 0.5).round() * 0.5 + 0.5 - u.abs().max(v.abs())
-        }
+        DitherPattern::Bayer => (cell * 0.5).round() * 0.5 + 0.5 - u.abs().max(v.abs()),
         DitherPattern::Lines => cell * (0.07 + 0.25 * tone) + 0.5 - v.abs(),
         DitherPattern::Weave => {
             let across = if odd { u + v } else { u - v } * std::f32::consts::FRAC_1_SQRT_2;
             cell * (0.06 + 0.2 * tone) + 0.5 - across.abs()
         }
+        // Cut with the marks of every other field. See `stamped`.
+        DitherPattern::Glyphs | DitherPattern::Cells => 0.,
     }
     .clamp(0., 1.)
 }
+/// The prints whose marks are drawn pixel by pixel and not by a formula.
+fn stamped(pattern: DitherPattern) -> Option<Nib> {
+    matches!(pattern, DitherPattern::Glyphs | DitherPattern::Cells).then(|| pattern.into())
+}
 impl Print {
-    fn cut(&mut self, cell: usize, pattern: DitherPattern) {
+    fn cut(&mut self, r: &Renderer, cell: usize, pattern: DitherPattern) {
         if self.cut == Some((cell, pattern)) {
             return;
         }
         self.cut = Some((cell, pattern));
         self.printed = None;
         self.marks.clear();
+        // A small mark is also a faint one.
+        let strength = |tone: f32| 0.26 + 0.74 * tone;
+        if let Some(nib) = stamped(pattern) {
+            let stamps = Stamps::cut(r, nib, cell);
+            for place in 0..Stamps::variants(nib) {
+                for level in 0..LEVELS {
+                    let tone = strength(level as f32 / (LEVELS - 1) as f32);
+                    let mark = stamps.stamp(place & 3, place >> 2, level + 1);
+                    self.marks
+                        .extend(mark.iter().map(|v| (*v as f32 * tone) as u8))
+                }
+            }
+            return;
+        }
         let half = (cell - 1) as f32 * 0.5;
         for odd in [false, true] {
             for level in 0..LEVELS {
@@ -72,10 +90,16 @@ impl Print {
                 for i in 0..cell * cell {
                     let at = ((i % cell) as f32 - half, (i / cell) as f32 - half);
                     let cover = cover(pattern, odd, at, cell as f32, tone);
-                    // A small mark is also a faint one.
-                    self.marks.push((cover * (0.26 + 0.74 * tone) * 255.) as u8)
+                    self.marks.push((cover * strength(tone) * 255.) as u8)
                 }
             }
+        }
+    }
+    /// Which set of marks the cell in this column and row is printed from.
+    fn place(pattern: DitherPattern, col: usize, row: usize) -> usize {
+        match stamped(pattern) {
+            Some(nib) => Stamps::variant(nib, col, row),
+            None => (col + row) & 1,
         }
     }
     /// The level of the mark `row` rows up in a column, or none.
@@ -86,7 +110,7 @@ impl Print {
         let step = (tone * LEVELS as f32) as i32;
         let gate = BAYER[(row & 3) << 2 | (col & 3)] as i32;
         let shows = match pattern {
-            DitherPattern::Bayer | DitherPattern::Cells => step * 5 / 4 > gate,
+            DitherPattern::Bayer => step * 5 / 4 > gate,
             // A continuous mark only drops out where it is all but gone.
             _ => step * 3 > gate,
         };
@@ -122,7 +146,7 @@ impl Canvas<'_> {
         let cols = last - first;
         let mut res = self.res.borrow_mut();
         let print = &mut res.print;
-        print.cut(cell, pattern);
+        print.cut(self.r, cell, pattern);
         let key = (first, rows, ink, accent);
         let mut same = print.printed == Some(key) && print.columns.len() == cols;
         print.columns.resize(cols, (0, 0));
@@ -223,8 +247,8 @@ impl Print {
                 if mark == 0 {
                     continue;
                 }
-                let odd = (first + i + row) & 1;
-                let from = (odd * LEVELS + mark) * cell * cell;
+                let place = Self::place(pattern, first + i, row);
+                let from = (place * LEVELS + mark) * cell * cell;
                 let top = (rows - 1 - row) * cell;
                 for y in 0..cell {
                     for x in 0..cell {

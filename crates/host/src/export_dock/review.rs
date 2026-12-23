@@ -168,14 +168,19 @@ impl Stage {
             lens: p.lens(),
         };
         c.local(at.0, at.1, 1., || {
-            let paint = |shape: Option<render::Shape>, b| {
+            let paint = |shape: Option<render::Shape>, b: glass::Backdrop| {
                 if let Some(s) = shape {
-                    c.image_in(&s, &seen(&self.desk, b), -at.0, -at.1, self.w, self.h)
+                    let b = b.rich();
+                    let saturation = b.saturation.min(2.);
+                    let seen = seen(&self.desk, glass::Backdrop { saturation, ..b });
+                    c.image_in(&s, &seen, -at.0, -at.1, self.w, self.h)
                 }
             };
             paint(c.shape_of(o, true), face);
-            if let Some(wall) = face.wall() {
-                paint(c.wall_of(o, face.lens), wall)
+            for ring in face.walls().into_iter().flatten() {
+                c.fade(ring.opacity, || {
+                    paint(c.wall_of(o, face.lens, ring.reach), ring.backdrop)
+                })
             }
         })
     }

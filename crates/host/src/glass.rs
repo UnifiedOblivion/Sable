@@ -2,7 +2,7 @@
 //! material gets one click-through window directly under it. The window
 //! holds a compositor visual painted with the host backdrop, which is the
 //! desktop behind the window as the compositor sees it, and clipped to the
-//! surface's exact outline. A sheet with a lens has a second, clipped to
+//! surface's exact outline. A sheet with a lens has two more, clipped to
 //! the wall just inside that outline. Windows does the sampling and the blur
 //! in the compositor: this process captures nothing and draws no frames.
 //!
@@ -77,6 +77,14 @@ pub struct Backdrop {
     /// How deep the sheet's edge is, nought to one. Nought has no wall.
     pub lens: f32,
 }
+/// One ring of a sheet's wall.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Ring {
+    /// How far it comes in from the rim, as a share of the wall's depth.
+    pub reach: f32,
+    pub opacity: f32,
+    pub backdrop: Backdrop,
+}
 impl Default for Backdrop {
     /// The desktop as the compositor gives it.
     fn default() -> Self {
@@ -89,24 +97,45 @@ impl Default for Backdrop {
     }
 }
 impl Backdrop {
-    /// What the wall of the sheet does to the same desktop. Glass seen edge
-    /// on gathers colour: the wall is richer than the face and brighter,
-    /// and has no frost. Windows will not move or bend a backdrop, so the
-    /// wall shows the right colours in their own places. No text sits on it.
-    pub fn wall(self) -> Option<Self> {
+    /// What the wall of the sheet does to the same desktop, as two rings
+    /// inside the outline, the wide one first. Glass seen edge on gathers
+    /// colour. The wide ring deepens it, where the sheet turns away from the
+    /// eye. The narrow one lies on it at the rim and lights it. Neither has
+    /// any frost, and the wide one is half there, so the wall has no hard
+    /// inner edge. Windows will not move or bend a backdrop, so the wall
+    /// shows the right colours in their own places. No text sits on it.
+    pub fn walls(self) -> Option<[Ring; 2]> {
         (self.lens > 0.).then(|| {
             let [amplitude, exponent, offset] = self.tone;
-            Self {
-                saturation: (self.saturation * (1. + 0.6 * self.lens)).min(2.),
-                blur: 0.,
-                tone: [
-                    (amplitude * (1. + 0.28 * self.lens)).min(1. - offset),
-                    exponent * (1. - 0.14 * self.lens),
-                    offset,
-                ],
-                lens: 0.,
-            }
+            let ring = |reach, opacity, rich: f32, light: f32, lift: f32| Ring {
+                reach,
+                opacity,
+                backdrop: Self {
+                    saturation: (self.saturation * (1. + rich * self.lens)).min(2.),
+                    blur: 0.,
+                    tone: [
+                        (amplitude * (1. + light * self.lens)).min(1. - offset),
+                        exponent * (1. - lift * self.lens),
+                        offset,
+                    ],
+                    lens: 0.,
+                },
+            };
+            [
+                ring(1.5, 0.6, 0.9, -0.3, -0.1),
+                ring(0.62, 0.85, 0.8, 0.42, 0.24),
+            ]
         })
+    }
+    /// The same with its colour kept. A tone that dims the desktop so ink
+    /// reads takes the life out of its colours as well, so those are carried
+    /// further from grey by as much. A grey desktop stays grey.
+    pub fn rich(self) -> Self {
+        let dimmed = (1. - self.tone[0] - self.tone[2]).clamp(0., 1.);
+        Self {
+            saturation: self.saturation * (1. + 1.4 * dimmed),
+            ..self
+        }
     }
     fn plain(self) -> bool {
         let near = |a: f32, b: f32| (a - b).abs() < 0.005;
@@ -306,6 +335,7 @@ impl Pane {
         backdrop: Backdrop,
     ) -> Result<()> {
         let toned = matches!(vivid, Some((_, true)));
+        let backdrop = if toned { backdrop.rich() } else { backdrop };
         let wanted = Backdrop {
             saturation: backdrop.saturation.clamp(0., 2.),
             blur: backdrop.blur.clamp(0., 40.),
@@ -355,13 +385,14 @@ impl Pane {
 
 struct Plate {
     // Declared in the order they must go: visuals, then target, then window.
-    /// The edge of a thick sheet, over the face and inside its outline.
-    /// Absent without a lens, and where Windows refuses it.
-    wall: Option<Pane>,
+    /// The edge of a thick sheet, over the face and inside its outline: its
+    /// wide ring and its narrow one. Absent without a lens, and where
+    /// Windows refuses it.
+    wall: Option<[Pane; 2]>,
     face: Pane,
     _target: DesktopWindowTarget,
     win: Window,
-    /// The outline both panes were last cut to, and the lens the wall was.
+    /// The outline every pane was last cut to, and the lens the wall was.
     outline: Option<(Outline, f32)>,
     bounds: RECT,
     scale: f32,
@@ -375,26 +406,32 @@ impl Plate {
         compositor: &Compositor,
         vivid: &Option<(CompositionEffectFactory, bool)>,
         plain: &CompositionBackdropBrush,
-        backdrop: Option<Backdrop>,
+        rings: Option<[Ring; 2]>,
     ) -> Result<()> {
         let children = self.face.visual.Children()?;
-        let Some(backdrop) = backdrop else {
-            if let Some(wall) = self.wall.take() {
-                children.Remove(&wall.visual)?
+        let Some(rings) = rings else {
+            for pane in self.wall.take().into_iter().flatten() {
+                children.Remove(&pane.visual)?
             }
             return Ok(());
         };
         if self.wall.is_none() {
-            let wall = Pane::new(compositor, plain)?;
-            wall.visual
-                .SetRelativeSizeAdjustment(Vector2 { X: 1., Y: 1. })?;
-            children.InsertAtTop(&wall.visual)?;
+            let wall = [Pane::new(compositor, plain)?, Pane::new(compositor, plain)?];
+            for (pane, ring) in wall.iter().zip(rings) {
+                pane.visual
+                    .SetRelativeSizeAdjustment(Vector2 { X: 1., Y: 1. })?;
+                pane.visual.SetOpacity(ring.opacity)?;
+                children.InsertAtTop(&pane.visual)?
+            }
             self.wall = Some(wall);
             // Cut and scaled with the next outline, which is this one.
             self.outline = None;
             self.scale = 0.
         }
-        self.wall.as_mut().unwrap().tune(vivid, plain, backdrop)
+        for (pane, ring) in self.wall.iter_mut().flatten().zip(rings) {
+            pane.tune(vivid, plain, ring.backdrop)?
+        }
+        Ok(())
     }
 }
 pub struct Glass {
@@ -578,7 +615,7 @@ impl Glass {
         // Without the effects a wall would show the same backdrop as the
         // face. One that Windows refuses leaves the face as it always was.
         let wall = backdrop
-            .wall()
+            .walls()
             .filter(|_| self.vivid.is_some() && self.walls);
         if p.line(&self.compositor, &self.vivid, &self.brush, wall)
             .is_err()
@@ -595,20 +632,18 @@ impl Glass {
                     .geometry(outline, true)
                     .ok_or_else(|| windows::core::Error::from(E_FAIL))?;
                 p.face.cut(geometry)?;
-                if let Some(wall) = &p.wall {
-                    // A sheet too small for a wall shows none.
-                    match renderer.wall(outline, backdrop.lens) {
-                        Some(ring) => {
-                            wall.cut(ring)?;
-                            wall.visual.SetIsVisible(true)?
-                        }
-                        None => wall.visual.SetIsVisible(false)?,
+                for (pane, ring) in p.wall.iter().flatten().zip(wall.iter().flatten()) {
+                    // A sheet too small for a ring shows none.
+                    let cut = renderer.wall(outline, backdrop.lens, ring.reach);
+                    pane.visual.SetIsVisible(cut.is_some())?;
+                    if let Some(cut) = cut {
+                        pane.cut(cut)?
                     }
                 }
                 p.outline = Some((outline.clone(), backdrop.lens))
             }
             if p.scale != scale {
-                for pane in std::iter::once(&p.face).chain(&p.wall) {
+                for pane in std::iter::once(&p.face).chain(p.wall.iter().flatten()) {
                     pane.clip.SetScale(Vector2 { X: scale, Y: scale })?
                 }
                 p.scale = scale
@@ -710,8 +745,29 @@ mod tests {
             )
         }
     }
-    /// A lens adds one visual over the face, no lens takes it away, and a
-    /// Dock that changes width every frame can afford to cut both.
+    /// The rim is lit and what lies inside it is deeper than the face, both
+    /// in richer colour, and a pale sheet's floor stays under both.
+    #[test]
+    fn a_wall_lights_the_rim_and_deepens_inside_it() {
+        let face = Backdrop {
+            saturation: 1.2,
+            blur: 8.,
+            tone: [0.6, 0.9, 0.2],
+            lens: 0.52,
+        };
+        let [wide, narrow] = face.walls().unwrap();
+        let seen = |b: Backdrop| b.tone[0] * 0.6f32.powf(b.tone[1]) + b.tone[2];
+        assert!(seen(wide.backdrop) < seen(face) && seen(face) < seen(narrow.backdrop));
+        assert!(wide.reach > narrow.reach);
+        for ring in [wide, narrow] {
+            assert!(ring.backdrop.saturation > face.saturation);
+            assert_eq!((ring.backdrop.blur, ring.backdrop.tone[2]), (0., 0.2));
+            assert!(ring.backdrop.tone[0] + ring.backdrop.tone[2] <= 1.)
+        }
+        assert_eq!(Backdrop { lens: 0., ..face }.walls(), None)
+    }
+    /// A lens adds two visuals over the face, no lens takes them away, and a
+    /// Dock that changes width every frame can afford to cut all three.
     #[test]
     #[ignore = "Requires the Windows compositor"]
     fn a_lens_adds_a_wall_and_nothing_else() {
@@ -752,7 +808,7 @@ mod tests {
             let visuals = plate.face.visual.Children().unwrap().Count().unwrap();
             assert_eq!(
                 (visuals, plate.wall.is_some()),
-                (i32::from(lens > 0.), lens > 0.)
+                (2 * i32::from(lens > 0.), lens > 0.)
             );
             assert!(!plate.shown)
         };
