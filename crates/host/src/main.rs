@@ -2138,6 +2138,56 @@ fn main() -> AnyResult<()> {
     unsafe { windows::Win32::System::Ole::OleUninitialize() }
     result
 }
+/// Take the name of the one Sable that writes this data folder. One that was
+/// just told to close is given the time to: so many tenths of a second.
+/// Nothing when another has it, and this start is one too many. After an
+/// update there must be a Sable, so that one goes on beside the `old` copy
+/// for as long as it does not end, and beside no other.
+fn take_name(
+    dir: &std::path::Path,
+    tries: u32,
+    old: impl Fn() -> bool,
+) -> Option<Option<std::os::windows::io::OwnedHandle>> {
+    for _ in 0..tries {
+        if let Some((name, true)) = storage::claim(dir) {
+            return Some(Some(name));
+        }
+        // A claim that failed is let go before the wait. Two starts that kept
+        // theirs would each take the other for a Sable that runs.
+        std::thread::sleep(Duration::from_millis(100))
+    }
+    // Asked first: an old copy that ends just now leaves the name free.
+    let beside = old();
+    match storage::claim(dir) {
+        Some((name, free)) if free || beside => Some(Some(name)),
+        None if beside => Some(None),
+        _ => None,
+    }
+}
+#[test]
+fn of_two_starts_beside_a_closing_sable_one_runs() {
+    let dir = std::env::temp_dir().join(platform_win::agents::unique().unwrap());
+    let closing = storage::claim(&dir).unwrap();
+    assert!(closing.1);
+    // Two starts wait for it to end, and one of them gets the name.
+    let ran = std::thread::scope(|threads| {
+        let start = || take_name(&dir, 10, || false);
+        let starts = [threads.spawn(start), threads.spawn(start)];
+        std::thread::sleep(Duration::from_millis(250));
+        drop(closing);
+        starts.map(|start| start.join().unwrap())
+    });
+    assert_eq!(ran.iter().flatten().count(), 1);
+    // An update goes on without the name while the old copy runs, and holds
+    // on to it: the next start finds it taken. With the old copy gone,
+    // whoever has the name is the Sable there must be.
+    let update = take_name(&dir, 1, || true);
+    assert!(update.is_some());
+    drop(ran);
+    assert!(take_name(&dir, 1, || false).is_none());
+    drop(update);
+    assert!(take_name(&dir, 1, || false).is_some());
+}
 fn run() -> AnyResult<()> {
     match std::env::args_os()
         .nth(1)
@@ -2195,11 +2245,11 @@ fn run() -> AnyResult<()> {
         }
         _ => {}
     }
-    let updated = updates::wait_for_previous();
+    let old = updates::wait_for_previous();
     installed::refresh_version();
     // Held until the shell has closed, also by one that goes on beside an
     // older copy: the next to start must find the profile taken.
-    let mut only = None;
+    let mut _only = None;
     if std::env::args_os().nth(1).is_none() {
         if let Err(err) = storage::check_profile() {
             use windows::core::w;
@@ -2214,24 +2264,12 @@ fn run() -> AnyResult<()> {
             return Err(err.into());
         }
         if let Some(dir) = storage::data_dir() {
-            // One that was just told to close is given the time to.
-            let mut free = false;
-            for _ in 0..50 {
-                // Its own handle would make the name look taken.
-                drop(only.take());
-                only = storage::claim(&dir);
-                free = only.as_ref().is_some_and(|claim| claim.1);
-                if free {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(100))
-            }
-            // After an update there must be a Sable, even beside an old one
-            // that does not end.
-            if !free && !updated {
+            let old = || old.as_ref().is_some_and(|old| updates::runs(old, 0));
+            let Some(name) = take_name(&dir, 50, old) else {
                 eprintln!("Sable is already running with this profile.");
                 return Ok(());
-            }
+            };
+            _only = name
         }
     }
     let keys = if std::env::args_os().nth(1).is_none() {
