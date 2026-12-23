@@ -207,6 +207,7 @@
  .window .column.beside {display:grid;grid-template-columns:minmax(0,1fr) clamp(440px,34cqw,760px);column-gap:36px;align-items:start;width:min(100% - 64px,1756px);padding-top:6px}
  /* Folded away it leaves the page its whole width. */
  .window .column.beside:has(.stage.closed) {display:block;width:min(100% - 64px,960px)}
+ .window .column.beside .stage.closed {position:static;margin-bottom:14px}
  .window.chaptered:has(.stage.closed) .chapters {width:min(100% - 64px,960px)!important}
  /* The widgets are shown as large as they are, so they take the width. */
  .window .column.broad {width:min(100% - 64px,1320px)}
