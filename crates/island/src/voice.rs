@@ -1124,7 +1124,7 @@ impl Island {
     fn draw_foot(&self, c: &Canvas, p: Palette, lp: &LivePreview, top: f32) {
         let y = top + FOOT / 2. + 1.;
         if self.fallback_hint {
-            let hint = "Using Windows Offline. Download Whisper in Settings > Voice.";
+            let hint = "Using Windows Offline. Download Whisper in Voice & Assistant.";
             let quiet = p.secondary_ink();
             c.text(hint, TEXT_LEFT, top + FOOT + 1., TEXT_WIDE, 11., 0, quiet)
         }

@@ -223,7 +223,6 @@ impl App {
 }
 
 /// Give a Dock in a picture what its instruments say.
-#[cfg(test)]
 pub fn dress(d: &mut Dock, s: &Sources) {
     for kind in s.prefs.dock_instruments() {
         d.read(kind, read(kind, s).0);

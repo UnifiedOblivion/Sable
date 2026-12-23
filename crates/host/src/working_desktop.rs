@@ -924,17 +924,39 @@ fn lights_nobody_can_see_hold_still(app: &mut App, timer: HANDLE) {
     let steps = passes(app, 5..=12);
     assert!((5..=12).contains(&steps), "fifteen a second: {steps}");
 
+    // Motion that news began runs to its end where it can be seen, and a
+    // frame that is owed is drawn. No frame moves a spring on by more than
+    // 18 ms, so on a busy PC both can take longer than the time given above.
+    // Only once nothing but lights is left is there a picture to hold.
+    let settle = |app: &mut App| {
+        for _ in 0..200 {
+            let s = &app.screens[0];
+            let (notch, dock) = (s.island(), s.dock());
+            let owed = s.notch_surface().dirty || s.dock_surface().dirty || app.side.dirty;
+            let lights = notch.ambient || notch.ambient_ear_only;
+            if !owed && lights && dock.ambient_badge_only && !app.side.motion {
+                return;
+            }
+            run(app, 0.05);
+        }
+        panic!("what the news began never came to an end")
+    };
+
     use seen::Change::*;
     for (hide, show) in [
         (Locked(true), Locked(false)),
         (Dark(true), Dark(false)),
         (Saving(true), Saving(false)),
     ] {
+        settle(app);
         app.seen_changed(hide.code());
         let held = pictures(app);
         let woke = passes(app, 0..=2);
         assert!(woke <= 2, "{hide:?}: {woke} passes with nothing to do");
-        assert!(pictures(app) == held, "{hide:?}: the picture moved");
+        let after = pictures(app);
+        for (i, name) in ["Notch", "Dock", "Side Notch"].iter().enumerate() {
+            assert!(after[i] == held[i], "{hide:?}: the {name}'s picture moved")
+        }
 
         give(app, &[session("a", Status::Waiting)]);
         run(app, 0.4);

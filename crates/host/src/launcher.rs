@@ -6,6 +6,8 @@ use render::*;
 use std::sync::Arc;
 pub const HEIGHT: f32 = 484.;
 use crate::menu::{self, Action, Menu};
+#[cfg(test)]
+pub mod actor;
 mod answers;
 mod cards;
 mod classic;
@@ -14,6 +16,7 @@ mod places;
 #[cfg(test)]
 mod review;
 mod rows;
+pub mod sample;
 mod settle;
 mod stage;
 mod streamlined;
@@ -1936,46 +1939,56 @@ impl Launcher {
     }
     fn paint(&self, c: &Canvas, p: Palette, caret: bool) {
         let p = reading(p);
-        let width = self.width();
         c.local(self.inset(), 20., 1., || {
-            let height = self.height();
-            c.ground((width, height, p), |c, (width, height, p)| {
+            c.ground((self.width(), self.height(), p), |c, (width, height, p)| {
                 c.panel(0., 0., width, height, 24., p);
-                let _ink = c.pale_scope(p.light);
-                // Light falls on the surface from above the search field.
-                c.radial(
-                    0.,
-                    0.,
-                    width,
-                    height,
-                    24.,
-                    (width / 2., 0.),
-                    (width * 0.62, 190.),
-                    &[(0., WHITE, 0.055), (1., WHITE, 0.)],
-                    if p.focus { 0.25 } else { 1. },
-                )
+                Self::draw_shine(c, width, height, p)
             });
-            let _ink = c.pale_scope(p.light);
-            self.field(c, p, caret);
-            let open = self.uncovered();
-            if open >= 1. {
-                self.body(c, p);
-                self.footer(c, p)
-            } else if open > 0. {
-                // The panel is on its way: the list is uncovered from the
-                // top and the footer rides on the lower edge, never over it.
-                let foot = (height - HEIGHT + 439.).max(FIELD);
-                c.fade(open, || {
-                    c.clip(0., FIELD, width, foot - FIELD, || self.body(c, p));
-                    c.clip(0., foot, width, height - foot, || {
-                        c.local(0., height - HEIGHT, 1., || self.footer(c, p))
-                    })
-                })
-            }
-            if let Some(menu) = self.menu.as_ref().or(self.exiting.as_ref()) {
-                menu.draw_accent(c, self.hue)
-            }
+            self.draw_parts(c, p, caret)
         })
+    }
+    /// What stands on the panel, from its own corner.
+    fn draw_content(&self, c: &Canvas, p: Palette) {
+        Self::draw_shine(c, self.width(), self.height(), p);
+        self.draw_parts(c, p, true)
+    }
+    /// Light falls on the surface from above the search field.
+    fn draw_shine(c: &Canvas, width: f32, height: f32, p: Palette) {
+        let _ink = c.pale_scope(p.light);
+        c.radial(
+            0.,
+            0.,
+            width,
+            height,
+            24.,
+            (width / 2., 0.),
+            (width * 0.62, 190.),
+            &[(0., WHITE, 0.055), (1., WHITE, 0.)],
+            if p.focus { 0.25 } else { 1. },
+        )
+    }
+    fn draw_parts(&self, c: &Canvas, p: Palette, caret: bool) {
+        let (width, height) = (self.width(), self.height());
+        let _ink = c.pale_scope(p.light);
+        self.field(c, p, caret);
+        let open = self.uncovered();
+        if open >= 1. {
+            self.body(c, p);
+            self.footer(c, p)
+        } else if open > 0. {
+            // The panel is on its way: the list is uncovered from the
+            // top and the footer rides on the lower edge, never over it.
+            let foot = (height - HEIGHT + 439.).max(FIELD);
+            c.fade(open, || {
+                c.clip(0., FIELD, width, foot - FIELD, || self.body(c, p));
+                c.clip(0., foot, width, height - foot, || {
+                    c.local(0., height - HEIGHT, 1., || self.footer(c, p))
+                })
+            })
+        }
+        if let Some(menu) = self.menu.as_ref().or(self.exiting.as_ref()) {
+            menu.draw_accent(c, self.hue)
+        }
     }
     /// The mark at the start of the field. While files stream in, the light
     /// that says so takes its place.

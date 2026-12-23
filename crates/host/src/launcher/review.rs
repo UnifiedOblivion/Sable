@@ -616,38 +616,6 @@ fn bench_key_to_result() {
         }
     }
 }
-/// A stand-in for a capture: a page, a poster or a palette.
-fn capture(n: usize) -> Arc<Image> {
-    let (r, _) = headless(1, 1).unwrap();
-    let img = r
-        .snapshot(384., 192., 1., |c| match n % 3 {
-            0 => {
-                let sky = [(0., 0x21304f, 1.), (0.6, 0xd98a6a, 1.), (1., 0xf3c98f, 1.)];
-                c.linear(0., 0., 384., 192., 0., false, &sky);
-                c.dot(262., 112., 26., 0xfff0d2, 1.);
-                c.fill(0., 138., 384., 54., 0., 0x1c2a3f, 1.);
-                c.text("After the last light", 26., 40., 300., 24., 1, 0xffffff)
-            }
-            1 => {
-                c.fill(0., 0., 384., 192., 0., 0xfafafa, 1.);
-                c.fill(26., 24., 120., 12., 3., 0x222222, 1.);
-                for i in 0..6 {
-                    let w = [300., 260., 310., 210., 290., 150.][i];
-                    c.fill(26., 58. + i as f32 * 20., w, 7., 3., 0xb9b9c2, 1.)
-                }
-            }
-            _ => {
-                for (i, hue) in [0x2b2d42, 0x6d597a, 0xb56576, 0xe56b6f, 0xeaac8b]
-                    .into_iter()
-                    .enumerate()
-                {
-                    c.fill(i as f32 * 76.8, 0., 77., 192., 0., hue, 1.)
-                }
-            }
-        })
-        .unwrap();
-    Arc::new(img)
-}
 #[test]
 #[ignore]
 fn review_shelf() {
@@ -655,8 +623,10 @@ fn review_shelf() {
         let root = std::env::temp_dir().join(format!("sable-shelf-review-{}", look.0));
         let mut b = cards::stocked(&root);
         let pictured = b.card_wants();
+        let (r, _) = headless(1, 1).unwrap();
         for (n, id) in pictured.into_iter().enumerate() {
-            b.shelf.cards.insert(id, capture(n));
+            let picture = sample::capture(&r, n % 3).unwrap();
+            b.shelf.cards.insert(id, Arc::new(picture));
         }
         b.preview = false;
         let p = styled(&mut b, look);

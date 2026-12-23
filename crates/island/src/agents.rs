@@ -806,7 +806,7 @@ impl Island {
                 )
             } else {
                 (
-                    "No active sessions",
+                    "No active agents",
                     "Dispatch a task or enable live hooks in Settings.",
                 )
             };

@@ -39,7 +39,7 @@ const TAIL_HALF: f32 = 10.;
 /// The size the card has as it leaves its icon, as a share of its own.
 const SEED: f32 = 0.86;
 /// How quickly it grows, and how quickly it travels to another icon.
-const GROW: f32 = 26.;
+pub const GROW: f32 = 26.;
 const TRAVEL: f32 = 22.;
 /// Muted rose of the close button.
 const ROSE: u32 = 0xe87c86;
@@ -712,6 +712,18 @@ impl Card {
             }
         };
         pose.draw(c, self, || {}, tiles)
+    }
+    /// What stands on the card at rest, and nothing of the panel: the page in
+    /// Settings draws that itself. `live` paints a window's picture.
+    pub fn draw_content(&self, c: &Canvas, skin: Palette, live: StandIn) {
+        let _ink = c.pale_scope(skin.light);
+        for i in 0..self.tiles.len() {
+            self.draw_well(c, skin, i);
+            if self.tiles[i].fallback() == Fallback::Live {
+                c.inked(false, || live(c, i, self.picture(i)))
+            }
+            self.draw_head(c, skin, i)
+        }
     }
     /// Round the corners of a live picture with the colour that is round it.
     fn draw_window(&self, c: &Canvas, skin: Palette, i: usize, stand_in: Option<StandIn>) {

@@ -8,12 +8,14 @@
   import Segmented from './Segmented.svelte'
   import Vista from './Vista.svelte'
   import Icon from './Icon.svelte'
-  import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
+  import DockPreview, { W as DW, H as DH, FLOOR } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
-  import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
+  import SearchPreview, { NARROW, TALL, W as SW, paned } from './SearchPreview.svelte'
   import SidePreview, { VIEWS } from './SidePreview.svelte'
   import { REST_AFTER, provideRest } from './rest'
-  import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, tempo, type Snapshot } from './shell'
+  import { describe } from './drawn.svelte'
+  import { settings } from './settings'
+  import { lookOf, sheet, notchScale, tempo, type Snapshot } from './shell'
 
   let { overview=false, tone=0, trying=false, versus, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, room = 0, calm = false, light = false, onscene, onvoice }: {
     overview?:boolean; tone?:number; trying?:boolean
@@ -35,15 +37,16 @@
   // needs a glance at the desktop.
   const small = $derived(scrolled || compact)
 
-  const FLOOR = 172
+  const s = settings()
   const prefs = $derived(snapshot.preferences)
-  const pins = $derived(tiles(snapshot.dock_pins))
-  const dockPins = $derived(snapshot.dock_pins.filter(p => !p.open_only || prefs.show_open_apps))
+  /** What the shell draws from for the stage. Only a look that is being tried is written out again:
+   *  every value in it is watched, and there are thousands. */
+  const source = $derived({ text: snapshot === s.snapshot ? s.look : describe(prefs, snapshot.weather, s.opaque), snapshot, opaque: s.opaque })
   let ground = $state('')
   let closed = $state(false)
   let width = $state(800), shelf = $state(44)
-  /** How wide the Dock lies at rest, in its own units. */
-  let dockWide = $state(0)
+  /** How wide the Dock is with its wave up, in its own units. */
+  let dockWide = $state(720)
   let seenSearch = $state(false)
   $effect(() => { if (scale.search > 0) seenSearch = true })
   const grounds = $derived([['Theme', 'The theme’s'], ...(wallpaper ? [['Yours', 'Your']] : []), ['Bright', 'Bright'], ['Busy', 'Busy']] as [string, string][])
@@ -56,22 +59,26 @@
     notch: sheet(snapshot.materials, lookOf(prefs, 'notch'), prefs.accent, prefs.increase_contrast),
     search: sheet(snapshot.materials, lookOf(prefs, 'search'), prefs.accent, prefs.increase_contrast, true),
     popups: sheet(snapshot.materials, lookOf(prefs, 'popups'), prefs.accent, prefs.increase_contrast),
+    card: sheet(snapshot.materials, lookOf(prefs, 'popups'), prefs.accent, prefs.increase_contrast, true),
     side: sheet(snapshot.materials, lookOf(prefs, 'notch'), prefs.accent, prefs.increase_contrast, true),
   })
-  // The radius the shell gives a control of each height drawn on the stage, so the small
-  // desktop rounds its tabs and buttons exactly as the real one does.
-  const pills = $derived([19, 22, 24, 26, 27, 29, 30, 32, 34, 35].map(h => `--p${h}:${cornerRadius(prefs.corner_style, h)}px`).join(';'))
   const mood = $derived(({ Actions: 'Rest', Rest: 'Rest', Hover: 'Rest', Launch: 'Rest', Searching: 'Searching Web' } as Record<string, string>)[scene] ?? scene)
-  const placed = $derived(prefs.controls.filter(c => c.search)
-    .map(c => snapshot.controls.find(x => x.id === c.id)).filter(c => c?.status != null)
-    .map(c => [c!.label, brief(c!.status!)] as [string, string]))
   const voiceDetail = $derived(surface === 'notch' && ['Listening','Thinking','Speaking','Searching Web'].includes(mood))
   const gallery=$derived(overview && surface==='all')
   // Beside the settings the screen takes the shape of a display, within what the column allows.
   // Reserve the space before hover. Moving the Dock under the pointer
   // when a detail opens would immediately dismiss it.
-  const instruments = $derived(surface==='dock' && (prefs.show_weather || prefs.show_clock))
-  const height = $derived(closed ? 0 : side ? Math.round(Math.max(250, Math.min(width * 1.7, room - 40 - shelf))) : small ? voiceDetail ? 154 : instruments || surface==='side' ? 158 : 116 : gallery?180:216)
+  const instruments = $derived(surface==='dock' && (prefs.window_previews || prefs.show_weather || prefs.show_clock))
+  const deep = $derived(surface === 'search')
+  const height = $derived(closed ? 0 : side ? Math.round(Math.max(250, Math.min(width * 1.7, room - 40 - shelf))) : small ? voiceDetail ? 154 : instruments || deep || surface==='side' ? 158 : 116 : gallery?180:deep?264:216)
+  // Search hangs from the upper part of the screen. A low screen shows it shorter than it is, down
+  // to the height that still holds what each state is about.
+  const LOW = 312, LOW_PANE = 364
+  const search = $derived.by(() => {
+    const pane = paned(scene, prefs), k = Math.min(1, (width - 24) / (pane ? SW : NARROW), (height - 20) / (side ? TALL : small ? 280 : pane ? LOW_PANE : LOW))
+    const tall = Math.min(TALL, (height - 20) / k)
+    return { k, tall, top: Math.max(10, (height - tall * k) * .3) }
+  })
   // A state plays for as long as someone is likely to be watching it. After that the screen holds
   // its last frame, and the pointer or any change sets it going again.
   let over = $state(false), rested = $state(false)
@@ -92,15 +99,15 @@
       const all = surface === 'all', dock = Math.min(1, (width - 40) / dockWide), notch = fit(notchScale[prefs.notch_scale], NW)
       if (connectorPage) return { dock: 0, notch, search: 0 }
       if (agentPage) return { dock, notch, search: 0 }
-      return { dock: all || surface === 'dock' ? dock : 0, notch: all || surface === 'notch' ? notch : 0, search: surface === 'search' || all && scene === 'Searching' ? fit(1, SW) : 0 }
+      return { dock: all || surface === 'dock' ? dock : 0, notch: all || surface === 'notch' ? notch : 0, search: surface === 'search' || all && scene === 'Searching' ? search.k : 0 }
     }
     if (connectorPage) return { dock: 0, notch: fit(small ? .48 : .89, NW), search: 0 }
-    if (agentPage) return { dock: fit(small ? .42 : .68, DW), notch: fit(small ? .34 : .68, NW), search: 0 }
+    if (agentPage) return { dock: fit(small ? .42 : .68, dockWide), notch: fit(small ? .34 : .68, NW), search: 0 }
     if (surface === 'side') return { dock: 0, notch: 0, search: 0 }
-    if (surface === 'dock') return { dock: fit(small ? .72 : 1, DW), notch: 0, search: 0 }
+    if (surface === 'dock') return { dock: fit(small ? .72 : 1, dockWide), notch: 0, search: 0 }
     if (surface === 'notch') return { dock: 0, notch: fit(voiceDetail && small ? Math.min(.74, .68 * notchScale[prefs.notch_scale]) : Math.min(small ? .49 : .91,(small ? .45 : .84) * notchScale[prefs.notch_scale]), NW), search: 0 }
-    if (surface === 'search') return { dock: 0, notch: 0, search: fit(small ? .44 : .84, SW) }
-    return { dock: fit(small ? .5 : .64, DW), notch: fit((small ? .42 : .59) * notchScale[prefs.notch_scale], NW), search: !small && scene === 'Searching' ? fit(.45, SW) : 0 }
+    if (surface === 'search') return { dock: 0, notch: 0, search: search.k }
+    return { dock: fit(small ? .5 : .64, dockWide), notch: fit((small ? .42 : .59) * notchScale[prefs.notch_scale], NW), search: !small && scene === 'Searching' ? search.k * .8 : 0 }
   })
   // The other look slides in from the right as far as the middle. When it is chosen it goes on to
   // cover the rest, and when it is not it goes back the way it came. Then it is taken away.
@@ -125,12 +132,14 @@
   }
   const states = $derived(
     surface === 'side' ? ['Rest',...VIEWS.map(([view]) => view)] :
-    surface === 'search' ? ['Rest','Hover','Searching','Files','Actions'] :
-    surface === 'dock' ? ['Rest','Hover','Launch',...(!overview && prefs.show_clock?['Clock']:[]),...(!overview && prefs.show_weather?['Weather']:[])] :
+    surface === 'search' ? ['Rest','Searching','Preview','Answer','Shelf','Files','Actions'] :
+    surface === 'dock' ? ['Rest','Hover','Launch',...(overview ? [] : [...(prefs.window_previews?['Preview']:[]),...(prefs.monitor_agents && prefs.dock_agent_badges?['Agents']:[]),...(prefs.show_clock?['Clock']:[]),...(prefs.show_weather?['Weather']:[])])] :
     surface === 'notch' ? onvoice ? ['Rest','Listening','Thinking','Speaking','Searching'] :
       ['Rest','Hover','Expanded','Listening','Searching','Recording'] :
     ['Rest','Hover','Launch','Listening','Searching']
   )
+  /** What a state is called on the surface where its own name says too little. */
+  const LABELS: Record<string, string> = { notchSearching: 'Web', sideRest: 'Tab', searchRest: 'Home', searchSearching: 'Results' }
   function choose(next:string){
     surface=next
     if(!states.includes(scene)) scene='Rest'
@@ -142,7 +151,7 @@
 </script>
 
 <div class="stage" class:overview class:gallery={gallery && !side} class:closed class:small class:compact class:side class:voiceDetail class:rested
-  class:instruments class:tall={instruments || surface==='side'} class:expanded={prefs.preview_layout==='Expanded'} style={pills} role="region" aria-label="Live desktop preview"
+  class:instruments class:deep class:tall={instruments || deep || surface==='side'} class:expanded={prefs.preview_layout==='Expanded'} role="region" aria-label="Live desktop preview"
   onpointerenter={() => over = true} onpointerleave={() => over = false}>
   <div class="body">
   <div class="screen {back}" bind:clientWidth={width} style:height="{height}px" style:background-image={back === 'Yours' ? `url(${wallpaper})` : undefined} inert={closed}>
@@ -153,18 +162,18 @@
       <div class="clutter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     {/if}
     {#if surface==='side' || prefs.side_notch && surface==='notch' && !onvoice && !agentPage && !connectorPage && !closed}
-      <SidePreview {prefs} {snapshot} look={skin.side} scene={surface==='side' ? scene : 'Rest'} {width} {height} {calm} real={side}/>
+      <SidePreview {source} look={skin.side} scene={surface==='side' ? scene : 'Rest'} {width} {height} {calm} real={side}/>
     {/if}
     <div class="slot top" class:away={!scale.notch} inert={!scale.notch} style:--k={scale.notch || .62} style:--w="{NW}px">
-      <NotchPreview {mood} {snapshot} {icons} visible={!closed && scale.notch > 0} look={skin.notch} hover={scene === 'Hover'} {calm} onchange={onvoice}/>
+      <NotchPreview {mood} {source} {icons} visible={!closed && scale.notch > 0} look={skin.notch} hover={scene === 'Hover'} {calm} onchange={onvoice}/>
     </div>
-    <div class="slot mid" class:away={!scale.search} style:--k={scale.search || .5} style:--w="{SW}px" style:--h="{SH}px">
+    <div class="slot mid" class:away={!scale.search} style:--k={scale.search || .5} style:--w="{SW}px" style:--y="{search.top}px">
       {#if scale.search > 0 || seenSearch}
-        <SearchPreview {prefs} look={skin.search} {pins} {icons} {scene} quick={placed} pane={surface === 'search' && (prefs.preview_pane || scene === 'Searching' || scene === 'Files')}/>
+        <SearchPreview {source} look={skin.search} {icons} {scene} visible={!closed && scale.search > 0} tall={search.tall} {calm}/>
       {/if}
     </div>
     <div class="slot foot" class:away={!scale.dock} inert={!scale.dock} style:--k={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">
-      <DockPreview {prefs} pins={dockPins} weather={snapshot.weather} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm} bind:wide={dockWide} view={[width / (scale.dock || 1), height / (scale.dock || 1)]}/>
+      <DockPreview {source} {icons} look={skin.dock} tip={skin.popups} card={skin.card} {time} {scene} visible={!closed && scale.dock > 0} {calm} bind:wide={dockWide} view={[width / (scale.dock || 1), height / (scale.dock || 1)]}/>
     </div>
     {#if beside && gallery}
       <div class="versus" style:--cut={cut} ontransitionend={slid}>
@@ -178,7 +187,7 @@
     {#if connectorPage}
       <Segmented label="Connector preview" value={scene} onchange={play} options={[{value:'Lookup',label:'Read lookup'},{value:'Write',label:'Confirm write'}]}/>
     {:else if agentPage}
-      <Segmented label="Agent preview" value={scene} onchange={play} options={[{value:'Agents',label:'Sessions'},{value:'Ears',label:'Side ears'}]}/>
+      <Segmented label="Agent preview" value={scene} onchange={play} options={[{value:'Agents',label:'Agents'},{value:'Ears',label:'Side ears'}]}/>
     {:else}
     {#if overview}
     <Segmented label="Surface on stage" value={surface} onchange={choose}
@@ -187,7 +196,7 @@
     {#if !gallery}
     <span data-moods>
       <Segmented label="State on stage" value={scene==='Hub'?'Expanded':scene} onchange={play}
-        options={states.map(value => ({ value, label: value==='Searching' && surface==='notch'?'Web':value==='Rest' && surface==='side'?'Tab':value }))}/>
+        options={states.map(value => ({ value, label: LABELS[surface + value] ?? value }))}/>
     </span>
     {/if}
     {/if}
@@ -209,6 +218,7 @@
      never moves the content it is pinned over. */
   .stage {position:sticky;top:0;z-index:1;height:279px;pointer-events:none}
   .rested :global(:is(*,::before,::after)) {animation-play-state:paused!important}
+  .stage.deep {height:327px}
   .stage.gallery:not(.closed){height:196px}
   .stage.gallery.compact:not(.closed){height:132px}
   .stage.gallery:not(.closed) .body{padding-bottom:9px}
@@ -230,7 +240,8 @@
   .stage.side .body {padding:0;background:none}
   .stage.side .tools {flex-wrap:wrap;row-gap:8px;padding-bottom:0}
   .body {pointer-events:auto;padding:5px 0 0;background:var(--bg-canvas)}
-  .screen {position:relative;overflow:hidden;border-radius:18px;background-size:cover;background-position:50% 60%;
+  /* Clip, not hidden: the surfaces stand wider than the screen, and nothing may scroll it to them. */
+  .screen {position:relative;overflow:clip;border-radius:18px;background-size:cover;background-position:50% 60%;
     box-shadow:inset 0 0 0 1px rgb(255 255 255 / .1),0 9px 18px -13px #0007;transition:height var(--tempo) var(--ease-out)}
   .screen::after {content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .12);pointer-events:none}
   .sky {position:absolute;inset:0}
@@ -256,11 +267,11 @@
   .top.away {transform:translateY(-110%) scale(var(--k))}
   .foot {bottom:calc(var(--sink) * var(--k) * -1);transform-origin:50% 100%;transform:scale(var(--k))}
   .foot.away {transform:translateY(110%) scale(var(--k))}
-  .mid {top:50%;height:var(--h);margin-top:calc(var(--h) / -2);transform:scale(var(--k))}
+  .mid {top:var(--y);transform-origin:50% 0;transform:scale(var(--k))}
   .mid.away {transform:translateY(16px) scale(calc(var(--k) * .94))}
 
   /* Two looks side by side, with a seam between them. */
-  .versus {position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none;transition:--cut var(--tempo) var(--ease-out)}
+  .versus {position:absolute;inset:0;border-radius:inherit;overflow:clip;pointer-events:none;transition:--cut var(--tempo) var(--ease-out)}
   .other {position:absolute;inset:0;clip-path:inset(0 0 0 calc(var(--cut) * 1%))}
   .seam {position:absolute;top:0;bottom:0;left:calc(var(--cut) * 1%);width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 0 1px #0004,0 0 14px #0006}
   .tag {position:absolute;bottom:12px;padding:3px 9px;font:570 12px/18px var(--face-ui);color:#fff;background:#0c0c10c9;border-radius:var(--c-sm,6.5px);box-shadow:inset 0 0 0 1px #ffffff2b;opacity:calc((100 - var(--cut)) / 50)}
@@ -288,6 +299,8 @@
   }
   @media(max-width:1024px){
     .stage.overview:not(.gallery,.closed) {height:319px}
+    .stage.overview.deep:not(.closed) {height:367px}
+    .stage.overview.deep.compact:not(.closed) {height:261px}
     .stage.overview.closed:not(.gallery) {height:98px}
     .overview .tools [data-moods] {order:1;width:100%}
     .gallery:not(.closed) .tools :global(.seg button[role=radio]) {padding-inline:4px}

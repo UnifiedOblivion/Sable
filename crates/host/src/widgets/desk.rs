@@ -1308,7 +1308,7 @@ impl App {
     /// Stand a new widget on the desktop, where there is room for it.
     pub fn add_widget(&mut self, kind: WidgetKind, near: Option<usize>) -> Result<()> {
         if self.bar.prefs.desk_widgets.len() >= DESK_WIDGETS {
-            self.notice("The desktop holds sixteen widgets");
+            self.notice("Only 16 widgets fit. Remove one to add another.");
             return Ok(());
         }
         let at = near
@@ -1514,7 +1514,7 @@ fn add_rows(all: Option<(bool, bool)>) -> Vec<Item> {
 }
 
 /// The sheet of a widget, from its left upper corner.
-pub(super) fn draw_sheet(c: &Canvas, widget: &Widget, skin: Palette) {
+pub fn draw_sheet(c: &Canvas, widget: &Widget, skin: Palette) {
     let at = widget.at;
     crate::cards::sheet(c, at.w, at.h, at.r, skin, SHADOW)
 }

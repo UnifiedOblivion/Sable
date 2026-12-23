@@ -10,10 +10,10 @@ use island::{ShelfItem, TrayApp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// A film of the voice: how many frames, how many a second, and how many
-/// seconds it speaks before the first of them.
+/// A film: how many frames, and how many a second.
 const FRAMES: usize = 36;
-const PACE: f32 = 24.;
+pub const PACE: f32 = 24.;
+/// How many seconds a voice speaks before the first of them.
 const LEAD_IN: f32 = 1.2;
 /// How finely the picture is searched for the places that take a click.
 const FINE: usize = 2;
@@ -73,6 +73,10 @@ pub struct Pin {
     /// A PNG as a data address.
     icon: Option<String>,
 }
+/// The picture a data address holds.
+pub fn picture_at(address: &str) -> Option<Image> {
+    decode_png(&crate::editor_host::base64_decode(address)?)
+}
 /// A part of the picture that moves, and where under the picture the first
 /// of its frames starts.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -88,10 +92,57 @@ pub struct Still {
     pub frames: usize,
     pub strips: Vec<Strip>,
 }
+/// A picture and the boxes in it that move. With none it is a picture alone.
+pub struct Reel {
+    pub size: (f32, f32),
+    pub scale: f32,
+    pub moves: Vec<[f32; 4]>,
+}
+impl Reel {
+    /// Draw `of` once, and under it the frames of each box, with a `step`
+    /// between one and the next.
+    pub fn shoot<T>(
+        self,
+        r: &Renderer,
+        of: &mut T,
+        draw: impl Fn(&Canvas, &T),
+        step: impl Fn(&mut T),
+    ) -> Option<Still> {
+        let (w, h) = self.size;
+        let frames = if self.moves.is_empty() { 0 } else { FRAMES };
+        let mut tall = h;
+        let strip = |at: [f32; 4]| {
+            let from = tall;
+            tall += at[3] * frames as f32;
+            Strip { at, from }
+        };
+        let strips: Vec<_> = self.moves.into_iter().map(strip).collect();
+        let image = r.snapshot(w, tall, self.scale, |c| {
+            // One box of it, laid at `y` in the picture.
+            let lay = |of: &T, [x, top, w, h]: [f32; 4], y: f32| {
+                c.clip(0., y, w, h, || c.local(-x, y - top, 1., || draw(c, of)))
+            };
+            lay(of, [0., 0., w, h], 0.);
+            for i in 0..frames {
+                for strip in &strips {
+                    lay(of, strip.at, strip.from + strip.at[3] * i as f32)
+                }
+                step(of)
+            }
+        });
+        Some(Still {
+            image: image.ok()?,
+            size: self.size,
+            spots: BTreeMap::new(),
+            frames,
+            strips,
+        })
+    }
+}
 
 /// Speech as the analyser hears it: three formants that wander, in
 /// syllables.
-fn speech(t: f32) -> ([f32; 28], f32) {
+pub fn speech(t: f32) -> ([f32; 28], f32) {
     let syllable = (t * 11.).sin().max(0.).powf(0.6);
     let loud = 0.9 * syllable * (0.55 + 0.45 * (t * 2.3).sin().abs());
     let bands = std::array::from_fn(|i| {
@@ -217,10 +268,7 @@ fn tile(item: &HubItem, shot: &Shot) -> HubTile {
     };
     hub_tile(item, state, |id| {
         let pin = shot.pins.iter().find(|p| p.id == id);
-        let icon = pin
-            .and_then(|p| p.icon.as_deref())
-            .and_then(crate::editor_host::base64_decode)
-            .and_then(|png| decode_png(&png));
+        let icon = pin.and_then(|p| picture_at(p.icon.as_deref()?));
         (
             pin.map(|p| p.name.clone()),
             icon.map_or(HubIcon::Glyph(Glyph::External), |i| {
@@ -395,43 +443,20 @@ pub fn picture(
         ),
         None => ([0., 0., w, h], vec![[0., 0., w, h]]),
     };
-    let frames = if voice && shot.film { FRAMES } else { 0 };
-    let mut tall = at[3];
-    let strips: Vec<_> = moves
-        .into_iter()
-        .filter(|_| frames > 0)
-        .map(|at| {
-            let from = tall;
-            tall += at[3] * frames as f32;
-            Strip { at, from }
-        })
-        .collect();
     let mut clock = 0.;
     if voice {
         play(&mut n, &mut clock, LEAD_IN)
     }
-    let image = r.snapshot(at[2], tall, scale, |c| {
-        // One box of the Notch, laid at `y` in the picture.
-        let lay = |n: &Island, [x, top, w, h]: [f32; 4], y: f32| {
-            c.clip(0., y, w, h, || {
-                c.local(-l - at[0] - x, y - t - at[1] - top, 1., || {
-                    n.draw_content(c, palette)
-                })
-            })
-        };
-        lay(&n, [0., 0., at[2], at[3]], 0.);
-        for i in 0..frames {
-            for strip in &strips {
-                lay(&n, strip.at, strip.from + strip.at[3] * i as f32)
-            }
-            play(&mut n, &mut clock, 1. / PACE)
-        }
-    });
-    Some(Still {
-        image: image.ok()?,
+    let reel = Reel {
         size: (at[2], at[3]),
-        spots,
-        frames,
-        strips,
-    })
+        scale,
+        moves: if voice && shot.film { moves } else { vec![] },
+    };
+    let draw = |c: &Canvas, (n, _): &(Island, f32)| {
+        c.local(-l - at[0], -t - at[1], 1., || n.draw_content(c, palette))
+    };
+    let still = reel.shoot(r, &mut (n, clock), draw, |(n, clock)| {
+        play(n, clock, 1. / PACE)
+    })?;
+    Some(Still { spots, ..still })
 }

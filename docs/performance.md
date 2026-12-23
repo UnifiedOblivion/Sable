@@ -105,7 +105,7 @@ The memory test has no agents, no Settings and no open files, so expect more on 
 
 **These figures cover one part alone: drawing the lights.** They leave out handing each picture to Windows, the T3 observer and the agents' records, which together were most of the cost on a real desktop. For the whole, see the section above.
 
-Idle measurements above exclude active agent monitoring, local speech models, file indexing, recording, glass compositing, and open Settings. When live agents work on the desktop, status marks animate across the Dock, Top Notch, and Side Notch.
+Idle measurements above exclude active agent monitoring, local speech models, file indexing, recording, glass compositing, and open Settings. When live agents work on the desktop, status marks animate across the Dock, Notch, and Side Notch.
 
 In v0.5.0, settled surfaces no longer re-rasterize full layered WIC frames through Direct2D WARP when only status lights or badges move:
 
@@ -113,7 +113,7 @@ In v0.5.0, settled surfaces no longer re-rasterize full layered WIC frames throu
 2. **Dirty-rect base-bitmap overlay patching:** Only the small badge, ear, or collapsed Side Notch rail rectangle (`~44×44` px or `~14×92` px) is restored from a cached snapshot, composited, and submitted via `UpdateLayeredWindowIndirect` (`prcDirty`).
 3. **Settled animation frame reuse & move-without-repaint:** Repeating status-light phases reuse cached frames directly (`patch_cycle`), and Dock slide motion moves stationary content without repainting icons.
 
-The [rendering benchmark](../crates/host/src/side/bench.rs) runs each case for five seconds in the same v0.5.0 test binary. It simulates two 144 Hz displays. Each has a Dock with 12 apps, weather, a clock and a working agent, plus a Top Notch. The test measures CPU time spent drawing these surfaces offscreen. One core means one logical processor busy for the whole sample.
+The [rendering benchmark](../crates/host/src/side/bench.rs) runs each case for five seconds in the same v0.5.0 test binary. It simulates two 144 Hz displays. Each has a Dock with 12 apps, weather, a clock and a working agent, plus a Notch. The test measures CPU time spent drawing these surfaces offscreen. One core means one logical processor busy for the whole sample.
 
 The cases named `v042_*` model the older full-redraw approach with the Side Notch off. The optimized cases also draw the Side Notch. Each percentage compares against full redraws with the same material. These figures describe rendering work in this test. They exclude the Windows compositor, live agent monitoring and the coding agents themselves.
 

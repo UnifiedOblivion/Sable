@@ -1,8 +1,8 @@
 <script lang="ts" module>
   /** What each view of the Side Notch is for, and the glyph on its tab. */
   export const VIEWS = [
-    ['Live', 'agents', 'Agents and timers at work, with what each is doing. Answer one that waits, or stop a timer, without leaving the panel.'],
-    ['Ask', 'reply', 'Your latest questions with their answers, and a field to ask the next one. Only saved exchanges appear.'],
+    ['Live', 'agents', 'Agents and timers at work, with what each is doing. Answer a waiting agent, or stop a timer, without leaving the panel.'],
+    ['Ask', 'reply', 'Your latest questions and answers, with a field to ask another. Only saved exchanges appear.'],
     ['Notes', 'memo', 'Reminders that are due next, then your newest notes. Write a new one at the bottom.'],
     ['Tools', 'grid', 'Search, the Shelf, dictation history, memory and voice settings, and a timer in one click.'],
   ] as const
@@ -29,24 +29,22 @@
   import Content from './Content.svelte'
   import Sheet from './Sheet.svelte'
   import { coming, sway, wayOf } from './motion'
-  import { drawn, type Drawn } from './drawn.svelte'
-  import { settings } from './settings'
-  import { motionRate, sideScale, type Prefs, type Snapshot, type sheet } from './shell'
-  let { prefs, snapshot, look, scene, width, height, calm, real = false }: {
-    prefs: Prefs; snapshot: Snapshot; look: ReturnType<typeof sheet>; scene: string; width: number; height: number; calm: boolean
+  import { drawn, type Drawn, type Look } from './drawn.svelte'
+  import { motionRate, sideScale, type sheet } from './shell'
+  let { source, look, scene, width, height, calm, real = false }: {
+    source: Look; look: ReturnType<typeof sheet>; scene: string; width: number; height: number; calm: boolean
     /** As large as it is on the desktop, where the stage has the room. */
     real?: boolean
   } = $props()
   const SPARE = 34, TAB = 14, RAIL = 28, HEAD = 52
   /** How tall the panel gets with all of the samples in it, and with the few of a small stage. */
   const TALLEST = 440, FEW = 332
-  const s = settings()
+  const prefs = $derived(source.snapshot.preferences)
 
   const right = $derived(prefs.side_notch_edge === 'Right')
   const view = $derived(prefs.side_notch ? VIEWS.find(([v]) => v === scene)?.[0] ?? null : null)
-  const source = () => ({ text: s.look, snapshot, opaque: s.opaque })
-  const rail = drawn(() => ({ side: { view: null, few: !real } }), source)
-  const page = drawn(() => view ? { side: { view, few: !real } } : undefined, source)
+  const rail = drawn(() => ({ side: { view: null, few: !real } }), () => source)
+  const page = drawn(() => view ? { side: { view, few: !real } } : undefined, () => source)
   // A picture stays until the next one has come, and the panel opens with the first.
   let tab = $state.raw<Drawn>(), panel = $state.raw<{ picture: Drawn; view: string }>()
   $effect(() => { if (rail.now) tab = rail.now })
@@ -97,6 +95,26 @@
   const way = $derived(wayOf(prefs)), clear = $derived(ease(.12, .9, Math.min(g, u)))
   const seen = $derived(clear < 1 ? coming(way, clear) : {})
   const side = $derived(right ? 'right' : 'left')
+  // On the way the signs leave the tab for their rows, or come back. `Side::carry`. Each is cut out
+  // of the picture of the tab, and is left out of both pictures until it has arrived.
+  const FOOT = 40
+  const signs = $derived.by(() => {
+    const from = tab?.spots, to = panel?.view === 'Live' && panel.picture.spots
+    if (calm || g <= 0 || g >= 1 || !from || !to) return []
+    const t = ease(0, .8, g), down = ease(0, .62, u), foot = y + h - FOOT * clear
+    const out = right ? W - narrow : 0, row = right ? W - w : 0, top = middle - low / 2
+    return Object.keys(to).filter(name => from[name]).map(name => {
+      const [a, b, small] = from[name], [c, d, large] = to[name]
+      const cy = mix(top + b + small / 2, y + d + large / 2, down)
+      return {
+        a, b, small, cx: mix(out + a + small / 2, row + c + large / 2, t), cy, grow: mix(1, large / small, t),
+        // One the body has no room for yet comes up as it gets there.
+        part: Math.max(0, Math.min(1, mix(1, (foot - cy) / 22, down))),
+        left: [out + a, top + b, small], taken: [row + c, y + d, large],
+      }
+    })
+  })
+  const without = (holes: number[][]) => holes.length ? `path(evenodd, "M0 0H${W}V${room}H0Z${holes.map(([x, y, s]) => `M${x} ${y}h${s}v${s}h${-s}Z`).join('')}")` : undefined
 </script>
 
 <div class="edge" class:right class:off={!prefs.side_notch} style="{look.style};width:{W}px;height:{room}px;transform:scale({k})" aria-hidden="true">
@@ -110,8 +128,11 @@
     </svg>
   {/if}
   <div class="content" style:clip-path="path('{body}')">
-    {#if tab && g < .35}<div class="layer" style:opacity={1 - ease(0, .35, g)}><Content picture={tab} view="tab" {way} at="{side}:{(w - narrow) / 2}px;top:{y + (h - low) / 2}px"/></div>{/if}
-    {#if panel && clear > 0}<div class="layer" style:opacity={seen.opacity as number} style:filter={seen.filter as string} style:mask={seen.mask as string}><Content picture={panel.picture} view={panel.view} {way} head={HEAD} at="{right ? `left:${W - w}px` : 'left:0'};top:{y}px"/></div>{/if}
+    {#if tab && g < .35}<div class="layer" style:opacity={1 - ease(0, .35, g)} style:clip-path={without(signs.map(s => s.left))}><Content picture={tab} view="tab" {way} at="{side}:0;top:{middle - low / 2}px"/></div>{/if}
+    {#if panel && clear > 0}<div class="layer" style:opacity={seen.opacity as number} style:filter={seen.filter as string} style:mask={seen.mask as string} style:clip-path={without(signs.map(s => s.taken))}><Content picture={panel.picture} view={panel.view} {way} head={HEAD} at="{right ? `left:${W - w}px` : 'left:0'};top:{y}px"/></div>{/if}
+    {#each signs as { a, b, small, cx, cy, grow, part }}
+      <i style="left:{cx - small / 2}px;top:{cy - small / 2}px;width:{small}px;height:{small}px;transform:scale({grow});opacity:{part}"><img src={tab!.url} alt="" style="left:{-a}px;top:{-b}px;width:{narrow}px"/></i>
+    {/each}
   </div>
 </div>
 
@@ -120,4 +141,6 @@
   .edge.right {left:auto;right:0;transform-origin:100% 0}
   .off {opacity:.32}
   svg,.content,.layer {position:absolute;inset:0;overflow:visible;pointer-events:none}
+  i {position:absolute;overflow:hidden}
+  i img {position:absolute;max-width:none}
 </style>
