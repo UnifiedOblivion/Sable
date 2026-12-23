@@ -242,7 +242,7 @@
   .tool{width:30px;height:30px;flex:none;display:grid;place-items:center;border-radius:var(--c-sm)}
   .tool:hover,.turn:hover,.related:hover{background:var(--rail-row-hover)}
   .tool.remove:hover,.danger{color:var(--danger)}
-  .gold :global(svg){fill:currentColor;color:light-dark(#945700,#ffd17a)}
+  .gold :global(svg){--tone:1;color:light-dark(#945700,#ffd17a)}
   .results,.paper{min-height:0;overflow:auto;overscroll-behavior:contain}
   .results{padding:0 7px 8px}
   .none,.date,.count{padding:13px 10px 6px}

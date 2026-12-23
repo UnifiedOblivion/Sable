@@ -15,7 +15,7 @@ use crate::Path::*;
 use std::fmt::Write;
 
 /// Every size with a fitting of its own. Sizes between two take the lower.
-const SIZES: [u8; 7] = [12, 13, 14, 15, 16, 18, 20];
+const SIZES: [u8; 8] = [12, 13, 14, 15, 16, 18, 20, 24];
 /// The same for the signs in flat colour, which the page shows less of.
 const SIGN_SIZES: [u8; 5] = [14, 16, 18, 20, 22];
 const SCREEN: Part = Pane(2.8, 4.2, 18.4, 15.6, 3.2);
@@ -35,7 +35,7 @@ const SHARED: &[(&str, Glyph)] = &[
     ("external", Glyph::External), ("eye", Glyph::Eye), ("film", Glyph::Film),
     ("folder", Glyph::Folder), ("gear", Glyph::Gear), ("globe", Glyph::Network),
     ("grid", Glyph::Grid), ("grip", Glyph::Grip), ("headphones", Glyph::Headphones),
-    ("hide", Glyph::Hide), ("image", Glyph::Image), ("keyboard", Glyph::Keyboard),
+    ("hide", Glyph::Hide), ("hub", Glyph::Hub), ("image", Glyph::Image), ("keyboard", Glyph::Keyboard),
     ("lasso", Glyph::Lasso), ("lock", Glyph::Lock), ("marten", Glyph::Marten),
     ("memo", Glyph::Memo), ("memory", Glyph::Memory), ("mic", Glyph::Mic),
     ("micoff", Glyph::MicOff), ("minimize", Glyph::Minus), ("minus", Glyph::Minus),
@@ -678,15 +678,18 @@ fn sheet() -> String {
             (parts.iter().collect(), fit)
         })
     }
+    let pens = SIGN_SIZES.map(|s| Fit::new([].iter(), f32::from(s)).stroke);
     writeln!(
         out,
         "}}\n\
-         /** The sizes a sign has a drawing of its own for. The last one is for all others. */\n\
+         /** The sizes a sign has a drawing of its own for, and the weight of a line at each. The last one is for all others. */\n\
          export const SIGN_SIZES=[{}]\n\
+         export const SIGN_PENS=[{}]\n\
          export type Sign={{inks:[string,string][],at:string[][]}}\n\
          /** Status signs and skies in flat colour: for each layer its ink on a dark sheet and on a pale one, and its outlines at each size. */\n\
          export const signs:Record<string,Sign>={{",
-        list(&mut SIGN_SIZES.iter().map(u8::to_string))
+        list(&mut SIGN_SIZES.iter().map(u8::to_string)),
+        list(&mut pens.iter().map(|v| number(*v)))
     )
     .unwrap();
     let states = [

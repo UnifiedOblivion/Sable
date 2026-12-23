@@ -33,6 +33,7 @@
     contrast?: boolean
     dither?: number
     animateIcons?: boolean
+    iconMotion?: Prefs['icon_motion']
     /** Sable's Reduced motion, or fades turned off: every state shows at once. */
     calm?: boolean
   }
@@ -72,7 +73,7 @@
   let calm = $state(false)
   let speed = $state<Prefs['animation_speed']>('Balanced')
   let balanced = $state(false), focus = $state(false), contrast = $state(false)
-  let dither = $state(0), animateIcons = $state(true)
+  let dither = $state(0), animateIcons = $state(true), steady = $state(false)
   let corners = $state<CornerStyle>('Rounded')
 
   let tool = $state<Tool>('arrow')
@@ -377,6 +378,7 @@
     contrast = !!payload.contrast
     dither = payload.dither ?? 0
     animateIcons = payload.animateIcons ?? true
+    steady = payload.iconMotion === 'Subtle'
     corners = payload.cornerStyle ?? 'Rounded'
     if (payload.accent) apply(payload.accent)
     const img = new Image()
@@ -525,7 +527,7 @@
 <svelte:window onkeydown={onKeyDown}/>
 
 <div class="editor" class:still={calm} class:balanced class:focus class:contrast
-  class:animated-icons={!calm && animateIcons} style:--tempo="{tempo[speed]}ms" style:--dots={dither}
+  class:animated-icons={!calm && animateIcons} class:steady style:--tempo="{tempo[speed]}ms" style:--dots={dither}
   style:--button="{cornerRadius(corners,32)}px" style:--tool="{cornerRadius(corners,40)}px" style:--chip="{cornerRadius(corners,28)}px">
   <header>
     <div class="brand">
