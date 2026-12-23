@@ -2,19 +2,58 @@
 //   node scripts/settings-film.cjs <harness folder> <out.mkv> [ffmpeg]
 // The harness opens the built page (ui/dist) in a browser without a window
 // and feeds it made-up settings. Here its clock is moved on by hand, a
-// thirtieth of a second for each picture, so nothing is missed.
-const { spawn } = require('node:child_process')
+// thirtieth of a second for each picture, so nothing is missed. The parts of
+// the desktop on the page are drawn by the shell's own code before that.
+const { spawn, spawnSync } = require('node:child_process')
+const { createHash } = require('node:crypto')
+const fs = require('node:fs')
 const path = require('node:path')
 const [folder, out, ffmpeg = 'ffmpeg'] = process.argv.slice(2)
-process.env.ROOT ??= path.join(__dirname, '..')
+const root = process.env.ROOT ??= path.join(__dirname, '..')
 const { open } = require(path.resolve(folder, 'harness.cjs'))
 const pins = require(path.resolve(folder, 'pins.json'))
 
 const PACE = 30
 const LONG = 6
+/** Pixels to a point, so that it is sharp on a fine screen too. */
+const SHARP = 1.5
+
+// What the page asks the shell to draw, and has not been given yet.
+const drawings = path.resolve(path.dirname(out), 'settings-drawings')
+const missing = new Map()
+// Those of an earlier run may be from other code.
+fs.rmSync(drawings, { recursive: true, force: true })
+/** Stands in for the harness's own answer to an ask. */
+function answer({ look, beside, orders, ...ask }) {
+  return orders.map(({ key, ...order }) => {
+    const name = createHash('sha1').update(JSON.stringify([ask, order])).digest('hex').slice(0, 20)
+    const file = path.join(drawings, name)
+    if (fs.existsSync(file + '.png')) {
+      const more = JSON.parse(fs.readFileSync(file + '.json', 'utf8'))
+      return { widget_picture: { ...more, key, url: 'data:image/png;base64,' + fs.readFileSync(file + '.png', 'base64') } }
+    }
+    missing.set(name, [drawings, { ...ask, look: 1, orders: [{ ...order, key: name }] }])
+    return { widget_picture: { key, url: null } }
+  })
+}
+require(path.resolve(folder, 'native.cjs')).answer = answer
+/** Has the shell's test program draw what is missing. */
+function draw() {
+  fs.mkdirSync(drawings, { recursive: true })
+  const asks = path.join(drawings, 'asks.json')
+  fs.writeFileSync(asks, JSON.stringify([...missing.values()]))
+  missing.clear()
+  const test = 'widgets::pictures::tests::pictures_for_the_page'
+  const done = spawnSync('cargo', ['test', '--quiet', '--locked', '-p', 'sable', '--bin', 'sable', test, '--', '--ignored', '--exact'], { cwd: root, env: { ...process.env, SABLE_ASKS: asks }, encoding: 'utf8' })
+  if (done.status) throw new Error('The desktop on the page could not be drawn\n' + done.stdout + done.stderr)
+}
 /** When a card is pressed, and which. */
 const PRESSES = [[1, 'Dither'], [2.75, 'Focus'], [4.55, 'Sable']]
 const MOVES = 0.6
+/** So many pictures at the end melt into the first ones: the cards never stand still. */
+const MELT = 12
+const loop = `split[a][b];[a]trim=start_frame=${MELT},setpts=PTS-STARTPTS[all];[b]trim=end_frame=${MELT},setpts=PTS-STARTPTS[first];`
+  + `[all][first]xfade=duration=${MELT / PACE}:offset=${LONG - 2 * MELT / PACE}`
 
 /** Runs in the page: its clocks stand still until `step` moves them on. */
 function hold() {
@@ -62,19 +101,30 @@ const ease = t => t ** 3 * (10 - 15 * t + 6 * t * t)
 
 ;(async () => {
   const { browser, tab, errors } = await open()
+  const page = browser.newPage.bind(browser)
+  browser.newPage = how => page({ ...how, deviceScaleFactor: SHARP })
   const t = await tab(1040, 640)
-  const screen = await t.page.context().newCDPSession(t.page)
-  await screen.send('Emulation.setDeviceMetricsOverride', { width: 1040, height: 640, deviceScaleFactor: 1.2, mobile: false })
   await t.page.clock.setFixedTime(new Date(2026, 11, 17, 16, 41))
   await t.page.addInitScript(hold)
-  await t.start({ interface_style: 'Sable', settings_theme: 'Dark', material: 'LiquidGlass' }, { clock: '4:41 PM', dock_pins: pins, weather: { sky: 'PartlyCloudy', city: 'Lucerne', c: 5.2, metrics: [] } })
-  await t.go(0)
-  await t.pause(1500)
   const card = async name => {
     const box = await t.page.locator('button', { hasText: name }).filter({ hasText: /Polished glass|Halftone light|Quiet edges/ }).first().boundingBox()
     return [box.x + box.width * 0.44, box.y + box.height * 0.62]
   }
-  const film = spawn(ffmpeg, ['-v', 'error', '-y', '-f', 'image2pipe', '-framerate', String(PACE), '-c:v', 'png', '-i', '-', '-c:v', 'libx264rgb', '-qp', '0', '-preset', 'ultrafast', '-pix_fmt', 'bgr24', out], { stdio: ['pipe', 'inherit', 'inherit'] })
+  // Once through it all, so that the page has every drawing before the film.
+  const rehearse = async () => {
+    await t.start({ interface_style: 'Sable', settings_theme: 'Dark', material: 'LiquidGlass' }, { clock: '4:41 PM', dock_pins: pins, weather: { sky: 'PartlyCloudy', city: 'Lucerne', c: 5.2, metrics: [] } })
+    await t.go(0)
+    await t.pause(900)
+    for (const [, name] of PRESSES) {
+      await t.page.mouse.click(...await card(name))
+      await t.pause(900)
+    }
+  }
+  await rehearse()
+  draw()
+  await rehearse()
+  if (missing.size) throw new Error(`${missing.size} parts of the desktop are not drawn`)
+  const film = spawn(ffmpeg, ['-v', 'error', '-y', '-f', 'image2pipe', '-framerate', String(PACE), '-c:v', 'png', '-i', '-', '-filter_complex', loop, '-c:v', 'libx264rgb', '-qp', '0', '-preset', 'ultrafast', '-pix_fmt', 'bgr24', out], { stdio: ['pipe', 'inherit', 'inherit'] })
   let at = await card('Sable'), from = at, to = at
   await t.page.mouse.move(...at)
   await t.pause(900)

@@ -555,7 +555,7 @@ pub enum Beat {
 }
 /// The agents at work, as the monitor would list them.
 pub fn sessions(now: u64, beat: Beat) -> Vec<AgentSession> {
-    use platform_win::agents::Status::{self, *};
+    use platform_win::agents::Status::*;
     use AgentHarness::*;
     use AgentHost::{DesktopApp, WindowsTerminal as Terminal};
     let first = match beat {
@@ -590,7 +590,8 @@ pub fn sessions(now: u64, beat: Beat) -> Vec<AgentSession> {
             1,
         ),
     ];
-    let session = |(i, row): (usize, ((Status, &str), _, _, &str, &str, u64))| {
+    let all = rows.into_iter().enumerate();
+    all.map(|(i, row)| {
         let ((state, says), harness, host, title, project, minutes) = row;
         AgentSession {
             id: format!("sample-{i}"),
@@ -610,8 +611,8 @@ pub fn sessions(now: u64, beat: Beat) -> Vec<AgentSession> {
             approval_id: (state == Waiting).then(|| "sample".into()),
             ..Default::default()
         }
-    };
-    rows.into_iter().enumerate().map(session).collect()
+    })
+    .collect()
 }
 pub fn work(set: &Set, beat: Beat) -> Vec<Item> {
     let mut items = side::items(&sessions(set.ms / 1000, beat), &[], set.ms, true);
