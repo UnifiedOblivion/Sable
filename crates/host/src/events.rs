@@ -4,6 +4,8 @@ use launcher::Hit;
 use menu::Action;
 use native::*;
 use search::Kind;
+/// Steps of lights this near each other, in seconds, are drawn as one.
+const TOGETHER: f64 = 0.012;
 impl App {
     fn hold_answer(&mut self) {
         if self.reply_until.is_some() {
@@ -1908,6 +1910,8 @@ impl App {
             edges::watch_pointer(anchor)?;
             self.cover = fullscreen::Watch::new();
             self.cover_soon();
+            let (_seen, seen) = seen::Watch::new(anchor);
+            self.seen = seen;
             self.sync_windows_taskbar();
 
             let mut last = now();
@@ -1916,6 +1920,7 @@ impl App {
             let mut prepare_search = true;
             loop {
                 let mut windows_changed = false;
+                let mut mouse_told = false;
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     let role = self.role(msg.hwnd);
@@ -1928,6 +1933,7 @@ impl App {
                     match msg.message {
                         native::CLOCK_CHANGED => next_clock = 0.,
                         native::TASKBAR_CREATED => self.sync_windows_taskbar(),
+                        SEEN_CHANGED => self.seen_changed(msg.wParam.0),
                         m if m == shell && shell != 0 => {
                             let code = msg.wParam.0 as u32 & 0x7fff;
                             let window = matches!(
@@ -1988,6 +1994,7 @@ impl App {
                             self.preview_mouse(&msg)?
                         }
                         WM_INPUT => {
+                            mouse_told = true;
                             if let Some(s) = self.listener() {
                                 let surface = self.screens[s].notch_surface();
                                 if self.screens[s].island().live_preview.is_some()
@@ -2210,43 +2217,7 @@ impl App {
                     }
                 }
                 let t = now();
-                // Work that waits for a burst of reports to end. Each of
-                // these is a time to wake at, set by an event and cleared
-                // when it runs: nothing here repeats.
-                if self.reflow_at.is_some_and(|at| at <= t) {
-                    self.reflow_at = None;
-                    native::reflowed();
-                    self.layout()?;
-                    self.sync_agents();
-                    self.ui.dirty = true;
-                    self.cover_soon()
-                }
-                for slot in 0..self.cover_at.len() {
-                    if self.cover_at[slot].is_some_and(|at| at <= t) {
-                        self.cover_at[slot] = None;
-                        self.check_covers()?
-                    }
-                }
-                self.show_due_detail(t)?;
-                if self.items.bin_at.is_some_and(|at| at <= t) {
-                    self.count_bin()
-                }
-                self.agent_clock();
-                self.hover_tick(t);
-                self.shelf_tick(t)?;
-                self.voice_tick(t);
-                self.record_messages();
-                self.editor_messages()?;
-                if let Some(s) = self.listener().filter(|_| self.reduce) {
-                    let secs = if self.screens[s].island().recording {
-                        self.recorder.elapsed() as u32
-                    } else {
-                        (t - self.voice_start) as u32
-                    };
-                    if secs != self.screens[s].island().elapsed as u32 {
-                        self.screens[s].notch_surface_mut().dirty = true
-                    }
-                }
+                self.due(t)?;
                 if self.tray_dirty {
                     self.tray_dirty = false;
                     tray.set_tip(&self.hotkey);
@@ -2267,24 +2238,7 @@ impl App {
                         );
                     }
                 }
-                if self.ui.visible() && self.ui.ready && self.ui.dirty {
-                    self.paint_settings()?
-                }
-                self.preview_tick(t, ((t - last) as f32).min(0.05))?;
-                let cockpit = self.cockpit_tick(t);
-                if self.visible
-                    && !self.reduce
-                    && self.bar.argument.is_none()
-                    && !self.bar.select_all
-                {
-                    self.bar.blink += (t - last) as f32;
-                    if self.bar.blink > 1.5 {
-                        self.bar.blink = 0.5 + (self.bar.blink - 0.5) % 1.
-                    }
-                    self.search.dirty |= self.bar.blink >= 0.5;
-                }
-                self.side_tick(t);
-                self.tick(((t - last) as f32).min(0.05))?;
+                let cockpit = self.step(t, last)?;
                 last = t;
                 let next = now();
                 // A live meter is functional feedback even when the user turns
@@ -2305,73 +2259,210 @@ impl App {
                     self.trim_idle()
                 }
                 let clock_deadline = self.trim_at.map_or(next_clock, |t| t.min(next_clock)) - next;
-                let timeout = if self.visible
-                    && !self.reduce
-                    && self.bar.argument.is_none()
-                    && !self.bar.select_all
-                {
-                    clock_deadline.min(if self.bar.blink < 0.5 {
-                        0.5 - self.bar.blink as f64
-                    } else {
-                        1. / 24.
-                    })
+                let timeout = self.patience(next, clock_deadline.min(note_timeout), cockpit);
+                // The wheel over live text comes this way too, and is not
+                // kept waiting.
+                if mouse_told && self.listener().is_none() {
+                    wait_gathering(frame, Some(timeout), timer.0, frame_interval(false))?
                 } else {
-                    clock_deadline
-                };
-                let timeout = self.agent_timeout(timeout).min(note_timeout);
-                let timeout = if self.reduce
-                    && self.playing()
-                    && self.screens.iter().any(|s| {
-                        s.notch
-                            .as_ref()
-                            .is_some_and(|n| n.1.state == State::Expanded && n.1.tab == 0)
-                    }) {
-                    self.mark_notches();
-                    timeout.min(1.)
-                } else {
-                    timeout
-                };
-                let timeout = if self.reduce && self.listener().is_some() {
-                    timeout.min(1.)
-                } else {
-                    timeout
-                };
-                // Watch the pointer only while a preview is armed or up,
-                // and the microphone only while its meter is on screen.
-                let timeout = if self.previews.phase.active() || self.previews.open() {
-                    timeout.min(1. / 60.)
-                } else {
-                    timeout
-                };
-                let timeout = if self.voice_hold.is_some() {
-                    timeout.min(1. / 30.)
-                } else {
-                    timeout
-                };
-                let timeout = cockpit.map_or(timeout, |s| timeout.min(s));
-                let timeout = self.side_timeout(timeout, next);
-                // The waits set above, each for as long as it has left.
-                let timeout = [
-                    self.hover_open.map(|(_, deadline)| deadline),
-                    self.hover_panel.and_then(|(_, due)| due),
-                    self.reply_until,
-                    self.pending_voice_cue.map(|v| v.0),
-                    self.dictation_tap,
-                    self.reflow_at,
-                    self.items.bin_at,
-                    self.items.detail_at,
-                    self.items.leave_at,
-                    self.scene_at(),
-                    self.bar.shelf.notice_until,
-                    self.side_open_at,
-                    self.side_close_at,
-                ]
-                .into_iter()
-                .chain(self.cover_at)
-                .flatten()
-                .fold(timeout, |wait, at| wait.min((at - next).max(0.)));
-                wait(frame, Some(timeout), timer.0)?;
+                    wait(frame, Some(timeout), timer.0)?
+                }
             }
         }
+    }
+    /// Work that waits for a burst of reports to end. Each of these is a
+    /// time to wake at, set by an event and cleared when it runs: nothing
+    /// here repeats.
+    pub fn due(&mut self, t: f64) -> AnyResult<()> {
+        if self.reflow_at.is_some_and(|at| at <= t) {
+            self.reflow_at = None;
+            native::reflowed();
+            self.layout()?;
+            self.sync_agents();
+            self.ui.dirty = true;
+            self.cover_soon()
+        }
+        for slot in 0..self.cover_at.len() {
+            if self.cover_at[slot].is_some_and(|at| at <= t) {
+                self.cover_at[slot] = None;
+                self.check_covers()?
+            }
+        }
+        self.show_due_detail(t)?;
+        if self.items.bin_at.is_some_and(|at| at <= t) {
+            self.count_bin()
+        }
+        self.agent_clock();
+        self.hover_tick(t);
+        self.shelf_tick(t)?;
+        self.voice_tick(t);
+        self.record_messages();
+        self.editor_messages()?;
+        if let Some(s) = self.listener().filter(|_| self.reduce) {
+            let secs = if self.screens[s].island().recording {
+                self.recorder.elapsed() as u32
+            } else {
+                (t - self.voice_start) as u32
+            };
+            if secs != self.screens[s].island().elapsed as u32 {
+                self.screens[s].notch_surface_mut().dirty = true
+            }
+        }
+        Ok(())
+    }
+    /// Move everything on by one pass and paint what is owed. `last` is when
+    /// the pass before this one began. Returns the seconds until the Hardware
+    /// page next needs the loop.
+    pub fn step(&mut self, t: f64, last: f64) -> AnyResult<Option<f64>> {
+        if self.ui.visible() && self.ui.ready && self.ui.dirty {
+            self.paint_settings()?
+        }
+        self.preview_tick(t, ((t - last) as f32).min(0.05))?;
+        let cockpit = self.cockpit_tick(t);
+        if self.visible && !self.reduce && self.bar.argument.is_none() && !self.bar.select_all {
+            self.bar.blink += (t - last) as f32;
+            if self.bar.blink > 1.5 {
+                self.bar.blink = 0.5 + (self.bar.blink - 0.5) % 1.
+            }
+            self.search.dirty |= self.bar.blink >= 0.5;
+        }
+        // A step the Side Notch may not take is one it never owed. Where it
+        // can be seen, a countdown still turns.
+        if self.side_holds() && (self.seen.hidden() || !self.side_notch.counting()) {
+            self.side_painted = t
+        }
+        self.side_tick(t);
+        // The Side Notch counts its own steps. When the other lights take
+        // one, it takes its next with them rather than wake the loop again.
+        if self.next_step(t).is_some_and(|wait| wait < 0.0001)
+            && self.side_light(t).is_some_and(|wait| wait < TOGETHER)
+        {
+            self.side.dirty = true
+        }
+        self.tick(((t - last) as f32).min(0.05))?;
+        Ok(cockpit)
+    }
+    /// A Notch, a Dock or the Side Notch holds its picture when all it owes
+    /// is more of what never ends, and nobody can see that, or energy saver
+    /// or a remote session asks for quiet. News is still drawn, as is a
+    /// voice session, and motion the user began runs to its end where it
+    /// can be seen. The lights go on from where they stood.
+    pub fn notch_holds(&self, s: &Screen) -> bool {
+        s.notch.as_ref().is_some_and(|(surface, island)| {
+            let lights = island.ambient || island.ambient_ear_only;
+            surface.motion
+                && !surface.dirty
+                && island.state != State::Active
+                && (self.seen.hidden() || self.seen.sparing() && lights)
+        })
+    }
+    pub fn dock_holds(&self, s: &Screen) -> bool {
+        s.dock.as_ref().is_some_and(|(surface, dock)| {
+            surface.motion
+                && !surface.dirty
+                && !s.edges.dock_moved
+                && (self.seen.hidden() || self.seen.sparing() && dock.ambient_badge_only)
+        })
+    }
+    fn side_holds(&self) -> bool {
+        !self.side.motion
+            && !self.side.dirty
+            && (self.seen.hidden() || self.seen.sparing() && self.side_notch.pulsing())
+    }
+    /// Windows said that the desktop can or cannot be seen now.
+    pub fn seen_changed(&mut self, code: usize) {
+        let was = self.seen.hidden();
+        if let Some(change) = seen::Change::from_code(code) {
+            self.seen.take(change)
+        }
+        // Its countdown stood still.
+        self.side.dirty |= was && !self.seen.hidden() && self.side.shown
+    }
+    /// The wait for the Side Notch's next step, while its lights move.
+    fn side_light(&self, now: f64) -> Option<f64> {
+        (self.side.shown && !self.reduce && self.side_notch.pulsing())
+            .then(|| self.side_painted + 1. / self.bar.prefs.light_steps() - now)
+    }
+    /// How long the loop may sleep when no frame is due, at most `longest`.
+    pub fn patience(&mut self, next: f64, longest: f64, cockpit: Option<f64>) -> f64 {
+        let timeout = if self.visible
+            && !self.reduce
+            && self.bar.argument.is_none()
+            && !self.bar.select_all
+        {
+            longest.min(if self.bar.blink < 0.5 {
+                0.5 - self.bar.blink as f64
+            } else {
+                1. / 24.
+            })
+        } else {
+            longest
+        };
+        let timeout = self.agent_timeout(timeout);
+        let timeout = if self.reduce
+            && self.playing()
+            && self.screens.iter().any(|s| {
+                s.notch
+                    .as_ref()
+                    .is_some_and(|n| n.1.state == State::Expanded && n.1.tab == 0)
+            }) {
+            self.mark_notches();
+            timeout.min(1.)
+        } else {
+            timeout
+        };
+        let timeout = if self.reduce && self.listener().is_some() {
+            timeout.min(1.)
+        } else {
+            timeout
+        };
+        // Watch the pointer only while a preview is armed or up,
+        // and the microphone only while its meter is on screen.
+        let timeout = if self.previews.phase.active() || self.previews.open() {
+            timeout.min(1. / 60.)
+        } else {
+            timeout
+        };
+        let timeout = if self.voice_hold.is_some() {
+            timeout.min(1. / 30.)
+        } else {
+            timeout
+        };
+        let timeout = cockpit.map_or(timeout, |s| timeout.min(s));
+        let joined = self
+            .next_step(next)
+            .zip(self.side_light(next))
+            .is_some_and(|(step, side)| step - side < TOGETHER);
+        let timeout = if self.side_holds() {
+            if self.side_notch.counting() && !self.seen.hidden() {
+                timeout.min((self.side_painted + 1. - next).max(0.))
+            } else {
+                timeout
+            }
+        } else if joined {
+            timeout
+        } else {
+            self.side_timeout(timeout, next)
+        };
+        // The waits set above, each for as long as it has left.
+        [
+            self.hover_open.map(|(_, deadline)| deadline),
+            self.hover_panel.and_then(|(_, due)| due),
+            self.reply_until,
+            self.pending_voice_cue.map(|v| v.0),
+            self.dictation_tap,
+            self.reflow_at,
+            self.items.bin_at,
+            self.items.detail_at,
+            self.items.leave_at,
+            self.scene_at(),
+            self.bar.shelf.notice_until,
+            self.side_open_at,
+            self.side_close_at,
+        ]
+        .into_iter()
+        .chain(self.cover_at)
+        .flatten()
+        .fold(timeout, |wait, at| wait.min((at - next).max(0.)))
     }
 }

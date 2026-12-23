@@ -45,6 +45,8 @@ mod weather;
 mod webview_settings;
 mod window_preview;
 mod windows_taskbar;
+#[cfg(test)]
+mod working_desktop;
 use dock::Dock;
 use island::{Island, State};
 use launcher::Launcher;
@@ -306,6 +308,8 @@ struct App {
     /// moment to reach full screen, so one event asks for two looks.
     cover_at: [Option<f64>; 2],
     cover: Option<fullscreen::Watch>,
+    /// Whether anyone can see the desktop, as Windows last said.
+    seen: seen::Seen,
     /// The display the user was last seen working on.
     active: usize,
     /// The display the next opening of Search goes to, whatever the
@@ -458,6 +462,7 @@ impl App {
             reply_until: None,
             cover_at: [None; 2],
             cover: None,
+            seen: Default::default(),
             active: 0,
             search_on: None,
             layouts: 0,
@@ -665,6 +670,37 @@ impl App {
         }
     }
 
+    /// The same for the Dock. Once all that moves on it is the lights of an
+    /// agent's badge, they step with the Notch's, at the rate the motion
+    /// setting names. A drawn emblem turns smoothly and keeps every frame.
+    fn dock_stride(&self, s: &Screen, surface: &Surface) -> f64 {
+        if surface.dirty || s.edges.dock_moved || s.dock_lights.is_none() {
+            1.
+        } else {
+            s.dock_clock.stride_at(self.bar.prefs.light_steps())
+        }
+    }
+    /// The wait for the next step of lights that move with nothing else.
+    fn next_step(&self, now: f64) -> Option<f64> {
+        self.screens
+            .iter()
+            .flat_map(|s| {
+                let notch = s.notch.as_ref().and_then(|(surface, island)| {
+                    let stride = self.notch_stride(s, surface, island);
+                    (surface.shown && surface.motion && stride > 1. && !self.notch_holds(s))
+                        .then(|| s.notch_clock.wait_every(now, stride))
+                });
+                let dock = s.dock.as_ref().and_then(|(surface, _)| {
+                    let stride = self.dock_stride(s, surface);
+                    (surface.shown && surface.motion && stride > 1. && !self.dock_holds(s))
+                        .then(|| s.dock_clock.wait_every(now, stride))
+                });
+                [notch, dock]
+            })
+            .flatten()
+            .reduce(f64::min)
+    }
+
     // A skipped Dock paint remains dirty until its own display deadline.
     // Other surfaces can wake earlier without forcing a redundant Dock frame.
     fn next_frame(&self, start: f64, now: f64) -> Option<f64> {
@@ -677,17 +713,19 @@ impl App {
             // The Notch waits for its own display's frame, and longer when
             // only its stepped lights move.
             if let Some((surface, island)) = &s.notch {
-                if surface.shown && (surface.motion || surface.dirty) {
+                if surface.shown && (surface.motion || surface.dirty) && !self.notch_holds(s) {
                     let due = s
                         .notch_clock
                         .wait_every(now, self.notch_stride(s, surface, island));
                     delay = Some(delay.map_or(due, |d| d.min(due)));
                 }
             }
-            if s.dock.as_ref().is_some_and(|(surface, _)| {
-                surface.shown && (surface.motion || surface.dirty || s.edges.dock_moved)
+            if let Some((surface, _)) = s.dock.as_ref().filter(|(surface, _)| {
+                surface.shown
+                    && (surface.motion || surface.dirty || s.edges.dock_moved)
+                    && !self.dock_holds(s)
             }) {
-                let due = s.dock_clock.wait(now);
+                let due = s.dock_clock.wait_every(now, self.dock_stride(s, surface));
                 delay = Some(delay.map_or(due, |d| d.min(due)));
             }
         }
@@ -1707,6 +1745,7 @@ impl App {
             // The Notch keeps to its display's frames as the Dock does. A
             // paint that comes early stays owed until its frame is due.
             let step = match (&self.screens[s].notch, clock) {
+                (Some(_), _) if self.notch_holds(&self.screens[s]) => None,
                 (Some((surface, island)), Some(t))
                     if surface.shown && (surface.motion || surface.dirty) =>
                 {
@@ -1796,14 +1835,25 @@ impl App {
                 }
             }
             let dock_palette = self.palettes[DOCK];
+            let stride = self.screens[s].dock.as_ref().map_or(1., |(surface, _)| {
+                self.dock_stride(&self.screens[s], surface)
+            });
+            let holds = self.dock_holds(&self.screens[s]);
             let screen = &mut self.screens[s];
-            if let Some((surface, dock)) = &mut screen.dock {
+            if let Some((surface, dock)) = screen.dock.as_mut().filter(|_| !holds) {
                 if surface.shown && (surface.motion || surface.dirty || screen.edges.dock_moved) {
                     let elapsed = if let Some(t) = clock {
-                        let Some(delta) = screen.dock_clock.frame(t, surface.motion) else {
+                        let Some(delta) = screen.dock_clock.frame_every(t, surface.motion, stride)
+                        else {
                             continue;
                         };
-                        delta
+                        if stride == 1. && screen.dock_lights.is_some() {
+                            // The wait was for the lights. The pointer has
+                            // only just come.
+                            screen.dock_clock.first(delta)
+                        } else {
+                            delta
+                        }
                     } else {
                         dt
                     };

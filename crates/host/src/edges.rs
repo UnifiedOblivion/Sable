@@ -54,12 +54,6 @@ impl DockClock {
             ..Default::default()
         };
     }
-    pub fn wait(&self, now: f64) -> f64 {
-        self.next - now
-    }
-    pub fn frame(&mut self, now: f64, animating: bool) -> Option<f32> {
-        self.frame_every(now, animating, 1.)
-    }
     /// How many of this display's frames one step of stepped lights spans:
     /// the whole number that comes nearest thirty steps a second, so the
     /// steps land evenly on the display's own frames.
@@ -70,15 +64,29 @@ impl DockClock {
     pub fn stride_at(&self, steps: f64) -> f64 {
         (1. / (steps * self.period.max(1e-4))).round().max(1.)
     }
+    /// When a frame that comes once in `stride` display frames is due. Steps
+    /// are counted from one moment for every surface, not from its own last
+    /// paint, so the lights of all displays with the same rate fall due
+    /// together and one wake of the loop draws them all.
+    fn due(&self, stride: f64) -> f64 {
+        match self.last {
+            Some(last) if stride > 1. => {
+                let beat = self.period * stride;
+                // Painted a moment before a step is painted on it.
+                (((last + self.period * 0.5) / beat).floor() + 1.) * beat
+            }
+            _ => self.next,
+        }
+    }
     /// The wait for a frame that comes once in `stride` display frames.
     pub fn wait_every(&self, now: f64, stride: f64) -> f64 {
-        self.next + self.period * (stride - 1.) - now
+        self.due(stride) - now
     }
     /// A frame once in `stride` display frames, for motion that is drawn in
     /// steps and reads the same at a lower rate. A stride of one is every
     /// frame, so a surface can ask for the next display frame at any time.
     pub fn frame_every(&mut self, now: f64, animating: bool, stride: f64) -> Option<f32> {
-        let due = self.next + self.period * (stride - 1.);
+        let due = self.due(stride);
         if now + 0.0001 < due {
             return None;
         }
@@ -91,12 +99,22 @@ impl DockClock {
         } else {
             due + self.period
         };
+        // Stepped lights turn by the clock, whatever the time between two
+        // steps. Fifteen steps a second are 67 ms apart: held to the limit
+        // below, they ran slow beside the same lights elsewhere.
+        if stride > 1. && animating {
+            return Some(elapsed.min(self.period * stride * 2.) as f32);
+        }
         // Never play a long idle interval on the first hover frame.
         Some(if !animating || elapsed > 0.080 {
             self.period
         } else {
             elapsed.min(0.050)
         } as f32)
+    }
+    /// The step of a spring that starts now, after lights that stepped.
+    pub fn first(&self, elapsed: f32) -> f32 {
+        elapsed.min(self.period as f32)
     }
 }
 /// Stepped lights are drawn about this many times a second.
@@ -141,13 +159,46 @@ fn dock_clock_coalesces_mouse_reports_and_recovers_after_idle() {
         let mut c = DockClock::default();
         c.set_rate(hz);
         let count = (0..1000)
-            .filter(|n| c.frame(10. + *n as f64 / 1000., true).is_some())
+            .filter(|n| c.frame_every(10. + *n as f64 / 1000., true, 1.).is_some())
             .count();
         assert!((count as f64 - hz).abs() <= 1.);
-        assert!((c.frame(15., true).unwrap() as f64 - hz.recip()).abs() < 1e-6);
-        assert!(c.frame(15.001, true).is_none());
-        assert!(c.wait(15.001) > 0.);
-        assert!((c.frame(15.046, false).unwrap() as f64 - hz.recip()).abs() < 1e-6);
+        assert!((c.frame_every(15., true, 1.).unwrap() as f64 - hz.recip()).abs() < 1e-6);
+        assert!(c.frame_every(15.001, true, 1.).is_none());
+        assert!(c.wait_every(15.001, 1.) > 0.);
+        assert!((c.frame_every(15.046, false, 1.).unwrap() as f64 - hz.recip()).abs() < 1e-6);
+    }
+}
+/// Two displays that began at different moments step their lights in the
+/// same wakes, and the lights turn by the clock: a step is as long as the
+/// time it stands for. A hover that follows a step starts one frame long.
+#[test]
+fn lights_of_two_displays_step_together_and_keep_time() {
+    for (hz, steps) in [(60., 15.), (144., 15.), (165., 15.), (144., 30.)] {
+        let mut clocks = [DockClock::default(), DockClock::default()];
+        clocks.iter_mut().for_each(|c| c.set_rate(hz));
+        let stride = clocks[0].stride_at(steps);
+        clocks[0].frame_every(50.0013, true, 1.);
+        clocks[1].frame_every(50.0301, true, 1.);
+        let (mut wakes, mut played) = (0, 0.);
+        let mut t = 50.0301;
+        while t < 60. {
+            t += clocks
+                .iter()
+                .map(|c| c.wait_every(t, stride))
+                .fold(1., f64::min);
+            let took: Vec<_> = clocks
+                .iter_mut()
+                .map(|c| c.frame_every(t, true, stride))
+                .collect();
+            wakes += 1;
+            played += took[1].unwrap_or(0.) as f64;
+        }
+        assert!(
+            (wakes as f64 - 10. * hz / stride).abs() <= 2.,
+            "{hz}: {wakes}"
+        );
+        assert!((played - 10.).abs() < 0.1, "{hz}: {played} of 10 seconds");
+        assert!(clocks[0].first(0.066) as f64 <= hz.recip() + 1e-6);
     }
 }
 

@@ -294,6 +294,8 @@ fn load(path: &Path) -> Records {
         .and_then(|data| unpack(&data))
         .unwrap_or_default()
 }
+/// How long the saved icons stay in memory after the last one asked for.
+const KEEP_DISK: std::time::Duration = std::time::Duration::from_secs(20);
 #[derive(Default, serde::Serialize)]
 pub struct Counts {
     pub extracted: usize,
@@ -346,7 +348,20 @@ impl Cache {
                 return;
             };
             let mut disk = load(&path);
-            while let Ok(first) = requests.recv() {
+            loop {
+                // Every icon ever drawn is in there, a few megabytes. Give
+                // it up once no more are asked for, and read it again when
+                // one is.
+                let first = match requests.recv_timeout(KEEP_DISK) {
+                    Ok(first) => first,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        drop(std::mem::take(&mut disk));
+                        let Ok(first) = requests.recv() else { break };
+                        disk = load(&path);
+                        first
+                    }
+                };
                 let mut jobs = VecDeque::new();
                 enqueue(&mut jobs, first);
                 if jobs.is_empty() {

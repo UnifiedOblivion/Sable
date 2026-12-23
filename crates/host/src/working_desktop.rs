@@ -1,0 +1,781 @@
+//! What a desktop at work costs, measured whole: the shell's own loop with
+//! real windows, glass and presents on two 144 Hz displays, and the observer
+//! reading a made-up T3 Code profile that changes as a busy one does.
+//!
+//! The displays stand far outside the real desktop, so nothing shows, and
+//! nothing takes the focus, the pointer, a shortcut or a saved setting.
+//!
+//! `cargo test --release --locked -p sable --bin sable -- --ignored
+//! --nocapture bench_working_desktop`
+use super::*;
+use platform_win::agents::{t3::Observer, Session, Status, Store};
+use std::{
+    collections::HashMap,
+    ffi::{c_char, c_void, CStr, CString},
+    ptr,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc,
+    },
+};
+use windows::Win32::System::Diagnostics::ToolHelp::*;
+
+const SAMPLE: &str = include_str!("../../platform-win/src/agents/t3-sample.sql");
+/// Hook records an owner's profile gathers in a few weeks.
+const RECORDS: usize = 109;
+
+#[link(name = "winsqlite3")]
+extern "C" {
+    fn sqlite3_open_v2(f: *const c_char, db: *mut *mut c_void, n: i32, v: *const c_char) -> i32;
+    fn sqlite3_close(db: *mut c_void) -> i32;
+    fn sqlite3_exec(
+        db: *mut c_void,
+        sql: *const c_char,
+        callback: *const c_void,
+        context: *mut c_void,
+        error: *mut *mut c_char,
+    ) -> i32;
+}
+#[link(name = "kernel32")]
+extern "system" {
+    fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> i32;
+    fn QueryProcessCycleTime(process: HANDLE, cycles: *mut u64) -> i32;
+}
+
+struct Db(*mut c_void);
+unsafe impl Send for Db {}
+impl Db {
+    fn make(path: &std::path::Path) -> Self {
+        let name = CString::new(path.to_str().unwrap()).unwrap();
+        let mut db = ptr::null_mut();
+        assert_eq!(
+            unsafe { sqlite3_open_v2(name.as_ptr(), &mut db, 6, ptr::null()) },
+            0
+        );
+        let db = Self(db);
+        db.run(SAMPLE);
+        // T3 keeps some three hundred and fifty tables, indexes and
+        // triggers, and every fresh connection reads the list of them.
+        for i in 0..80 {
+            db.run(&format!(
+                "CREATE TABLE filler_{i}(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT,status TEXT NOT NULL,
+                 created_at TEXT NOT NULL,updated_at TEXT NOT NULL,payload_json TEXT NOT NULL);
+                 CREATE INDEX filler_{i}_a ON filler_{i}(thread_id,status,run_id);
+                 CREATE INDEX filler_{i}_b ON filler_{i}(thread_id,json_extract(payload_json,'$.a')) WHERE json_valid(payload_json);
+                 CREATE INDEX filler_{i}_c ON filler_{i}(run_id,updated_at DESC,id DESC) WHERE status='completed';"
+            ))
+        }
+        db
+    }
+    fn run(&self, sql: &str) {
+        let sql = CString::new(sql).unwrap();
+        let mut error = ptr::null_mut();
+        let rc = unsafe {
+            sqlite3_exec(
+                self.0,
+                sql.as_ptr(),
+                ptr::null(),
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        assert_eq!(rc, 0, "{:?}", unsafe {
+            (!error.is_null()).then(|| CStr::from_ptr(error))
+        });
+    }
+}
+impl Drop for Db {
+    fn drop(&mut self) {
+        unsafe { sqlite3_close(self.0) };
+    }
+}
+
+fn cycles(thread: HANDLE) -> u64 {
+    let mut n = 0;
+    unsafe { QueryThreadCycleTime(thread, &mut n) };
+    n
+}
+/// Cycle time runs at one fixed rate. A few short busy waits give it.
+fn rate() -> f64 {
+    (0..9)
+        .map(|_| {
+            let me = unsafe { GetCurrentThread() };
+            let (c, t) = (cycles(me), now());
+            while now() - t < 0.02 {}
+            (cycles(me) - c) as f64 / (now() - t)
+        })
+        .fold(0., f64::max)
+}
+/// Exact cycles, and the kernel and user time Windows samples on its ticks.
+type Spent = (u64, u64, u64);
+struct Reading {
+    process: u64,
+    threads: HashMap<u32, (String, Spent)>,
+    at: f64,
+}
+/// The process's threads. Windows lists every thread on the PC for this, so
+/// it stays outside what is measured.
+fn threads() -> Vec<u32> {
+    let mut ids = vec![];
+    unsafe {
+        let snap = Process(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).unwrap());
+        let mut e = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        let mut more = Thread32First(snap.0, &mut e);
+        while more.is_ok() {
+            if e.th32OwnerProcessID == GetCurrentProcessId() {
+                ids.push(e.th32ThreadID)
+            }
+            more = Thread32Next(snap.0, &mut e);
+        }
+    }
+    ids
+}
+fn spent(id: u32) -> Option<(String, Spent)> {
+    unsafe {
+        let h = Process(OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, id).ok()?);
+        let mut t = [FILETIME::default(); 4];
+        let [a, b, k, u] = &mut t;
+        let _ = GetThreadTimes(h.0, a, b, k, u);
+        let f = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        let name = GetThreadDescription(h.0)
+            .ok()
+            .and_then(|s| s.to_string().ok())
+            .unwrap_or_default();
+        Some((name, (cycles(h.0), f(t[2]), f(t[3]))))
+    }
+}
+fn read(ids: &[u32]) -> Reading {
+    let mut process = 0;
+    unsafe { QueryProcessCycleTime(GetCurrentProcess(), &mut process) };
+    Reading {
+        process,
+        threads: ids
+            .iter()
+            .filter_map(|id| Some((*id, spent(*id)?)))
+            .collect(),
+        at: now(),
+    }
+}
+fn report(label: &str, a: &Reading, b: &Reading, hz: f64, passes: usize) {
+    let wall = b.at - a.at;
+    let me = unsafe { GetCurrentThreadId() };
+    let zero = (0, 0, 0);
+    let spent = |keep: &dyn Fn(u32, &str) -> bool| -> (f64, f64, f64) {
+        b.threads
+            .iter()
+            .filter(|(id, (name, _))| keep(**id, name))
+            .map(|(id, (_, v))| {
+                let was = a.threads.get(id).map_or(zero, |t| t.1);
+                (
+                    (v.0 - was.0) as f64 / hz * 1e3 / wall,
+                    (v.1 - was.1) as f64 / 1e4 / wall,
+                    (v.2 - was.2) as f64 / 1e4 / wall,
+                )
+            })
+            .fold((0., 0., 0.), |s, v| (s.0 + v.0, s.1 + v.1, s.2 + v.2))
+    };
+    // The thread that plays T3 is not Sable's.
+    let writer = spent(&|_, name| name == "sample T3");
+    let main = spent(&|id, _| id == me);
+    let observer = spent(&|_, name| name == "T3 activity");
+    let all = (b.process - a.process) as f64 / hz * 1e3 / wall - writer.0;
+    let line = |name: &str, v: (f64, f64, f64)| {
+        // Ticks fall unevenly on a thread that wakes with the clock, so they
+        // give only the share. The amount is the exact one.
+        let share = v.1 / (v.1 + v.2).max(1e-9);
+        println!(
+            "  {name:10} {:6.2} ms/s   kernel {:6.2}  user {:6.2}",
+            v.0,
+            v.0 * share,
+            v.0 * (1. - share)
+        )
+    };
+    println!(
+        "{label}: {all:.2} ms of processor time a second, {:.0} passes a second",
+        passes as f64 / wall
+    );
+    line("main", main);
+    line("observer", observer);
+    println!(
+        "  {:10} {:6.2} ms/s",
+        "drawing",
+        (all - main.0 - observer.0).max(0.)
+    );
+}
+
+/// Two displays far to the right of any real one.
+fn displays() -> Vec<screens::Display> {
+    (0..2)
+        .map(|i| {
+            let left = 20_000 + i * 2560;
+            let rect = |bottom| RECT {
+                left,
+                top: 10_000,
+                right: left + 2560,
+                bottom,
+            };
+            screens::Display {
+                key: MonitorKey {
+                    name: format!("Sample {i}"),
+                    path: format!("sample-{i}"),
+                    ..Default::default()
+                },
+                name: format!("Sample {i}"),
+                screen: rect(11_440),
+                work: rect(11_440),
+                scale: 1.,
+                primary: i == 0,
+            }
+        })
+        .collect()
+}
+fn tiles(renderer: &Renderer) -> Vec<dock::Tile> {
+    let icon = Arc::new(
+        renderer
+            .snapshot(48., 48., 1., |c| c.brand(Brand::T3Code, 0., 0., 48.))
+            .unwrap(),
+    );
+    (0..12)
+        .map(|i| dock::Tile {
+            id: format!("app-{i}"),
+            name: if i == 3 {
+                "T3 Code".into()
+            } else {
+                format!("Application {i}")
+            },
+            icon: Some(icon.clone()),
+            windows: usize::from(i % 2 == 1),
+            ..Default::default()
+        })
+        .collect()
+}
+/// The owner's look: Dark Liquid Glass, Dither, Balanced motion, and a Dock
+/// and a Notch on every display.
+fn style() -> Preferences {
+    Preferences {
+        notch_screens: platform_win::preferences::Screens::All,
+        material: Material::DarkLiquidGlass,
+        interface_style: InterfaceStyle::Dither,
+        balanced_motion: true,
+        follow_windows_motion: false,
+        follow_windows_transparency: false,
+        monitor_agents: true,
+        monitor_t3: true,
+        agent_activity: true,
+        side_notch: true,
+        show_weather: false,
+        show_clock: false,
+        ..Default::default()
+    }
+}
+/// The shell on those displays, and the timer its loop waits on.
+fn desk(style: Preferences) -> (App, Process) {
+    // Refused where an earlier test in this process has asked already.
+    let _ = dpi_aware();
+    let mut app = App::create(false).unwrap();
+    app.displays = Some(displays());
+    app.bar.prefs = style;
+    app.first_layout(None).unwrap();
+    let tiles = tiles(&app.renderer);
+    for screen in &mut app.screens {
+        let hz = 144f64;
+        screen.dock_clock.set_rate(hz);
+        screen.notch_clock.set_rate(hz.min(edges::NOTCH_FASTEST));
+        let (surface, dock) = screen.dock.as_mut().unwrap();
+        dock.set_apps(tiles.clone());
+        surface.dirty = true
+    }
+    let timer = Process(
+        unsafe {
+            CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )
+        }
+        .unwrap(),
+    );
+    (app, timer)
+}
+/// The loop as `events` runs it, without the tray icon and the hooks. The
+/// hook records are read where there are any.
+fn run(app: &mut App, records: Option<&Store>, seconds: f64, timer: HANDLE) -> usize {
+    let (end, mut last, mut passes) = (now() + seconds, now(), 0);
+    while now() < end {
+        let mut msg = MSG::default();
+        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if let Some(records) = records.filter(|_| msg.message == agents::CHANGED) {
+                let moment = platform_win::agents::seconds();
+                let rows = records.snapshot_with(&mut app.agents.records, moment);
+                std::hint::black_box(rows.unwrap());
+                app.refresh_agents()
+            } else {
+                unsafe { DispatchMessageW(&msg) };
+            }
+        }
+        let t = now();
+        app.due(t).unwrap();
+        let cockpit = app.step(t, last).unwrap();
+        last = t;
+        let next = now();
+        let frame = app.next_frame(t, next);
+        let timeout = app.patience(next, (end - next).max(0.), cockpit);
+        native::wait(frame, Some(timeout), timer).unwrap();
+        passes += 1
+    }
+    passes
+}
+
+#[test]
+#[ignore = "runs the shell's loop for most of a minute"]
+fn bench_working_desktop() {
+    let ole = Ole::start();
+    let root = std::env::temp_dir().join(platform_win::agents::unique().unwrap());
+    std::fs::create_dir_all(root.join("userdata")).unwrap();
+    let db = Db::make(&root.join("userdata").join("statev2.sqlite"));
+    std::env::set_var("T3CODE_HOME", &root);
+    let records = Store::at(root.join("agents")).unwrap();
+    for i in 0..RECORDS {
+        records
+            .save(&Session {
+                id: format!("record-{i}"),
+                state: if i % 5 < 2 {
+                    Status::Working
+                } else {
+                    Status::Completed
+                },
+                project: r"C:\Work\sample".into(),
+                updated_at: 1_700_000_000,
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    let (mut app, timer) = desk(style());
+    let hz = rate();
+    let measure = |app: &mut App, label: &str, seconds: f64| {
+        run(app, Some(&records), 2., timer.0);
+        let a = read(&threads());
+        let passes = run(app, Some(&records), seconds, timer.0);
+        // The threads known at the start are read first. One that began
+        // since then counts under "drawing", from the whole.
+        let b = read(&a.threads.keys().copied().collect::<Vec<_>>());
+        report(label, &a, &b, hz, passes)
+    };
+    measure(&mut app, "At rest, no agents", 6.);
+
+    // T3 as it is while agents work: a commit twice a second, and a new
+    // step in one of its five threads every other second.
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = stop.clone();
+    let writer = std::thread::Builder::new()
+        .name("sample T3".into())
+        .spawn(move || {
+            let mut n = 0;
+            while !done.load(Relaxed) {
+                n += 1;
+                let thread = n / 4 % 5 + 1;
+                db.run(&if n % 4 == 0 {
+                    format!(
+                        "INSERT INTO orchestration_v2_projection_turn_items
+                         VALUES('new-{n}','thread-{thread}','run-{}',NULL,NULL,NULL,NULL,{},'dynamic_tool','running','2026-01-01',
+                         json_object('toolName','Read','input',json_object('file_path','C:\\Work\\sample\\part-{n}.rs')));",
+                        11995 + thread,
+                        10_000 + n
+                    )
+                } else {
+                    format!("UPDATE filler_1 SET status='{n}'; INSERT OR REPLACE INTO filler_1 VALUES('a','b','c','{n}','','','{{}}');")
+                });
+                std::thread::sleep(Duration::from_millis(500))
+            }
+        })
+        .unwrap();
+    app.agents.t3 =
+        Some(Observer::start(unsafe { GetCurrentThreadId() }, agents::CHANGED).unwrap());
+    app.agents.t3.as_ref().unwrap().follow_steps(true);
+    measure(&mut app, "Five agents at work, two displays", 24.);
+    assert_eq!(app.agents.rows.len(), 5, "the observer reads the sample");
+    assert!(app.side_notch.pulsing() && app.screens.iter().all(|s| s.dock_lights.is_some()));
+    app.seen_changed(seen::Change::Saving(true).code());
+    measure(&mut app, "The same, with energy saver on", 8.);
+    app.seen_changed(seen::Change::Saving(false).code());
+    app.seen_changed(seen::Change::Locked(true).code());
+    measure(&mut app, "The same, with the PC locked", 8.);
+    app.seen_changed(seen::Change::Locked(false).code());
+    run(&mut app, Some(&records), 0.5, timer.0);
+
+    // What the pieces cost on the main thread, one at a time.
+    let part = |name: &str, work: &mut dyn FnMut()| {
+        let me = unsafe { GetCurrentThread() };
+        let from = cycles(me);
+        for _ in 0..20 {
+            work()
+        }
+        let ms = (cycles(me) - from) as f64 / hz * 1e3 / 20.;
+        println!("  one {name}: {ms:.3} ms")
+    };
+    // What every report of the mouse costs, wherever on the desktop it is.
+    app.seen_changed(seen::Change::Locked(true).code());
+    part("pass of the loop with nothing due", &mut || {
+        let t = now();
+        app.due(t).unwrap();
+        let cockpit = app.step(t, t).unwrap();
+        std::hint::black_box((app.next_frame(t, t), app.patience(t, 60., cockpit)));
+    });
+    app.seen_changed(seen::Change::Locked(false).code());
+    let moment = platform_win::agents::seconds();
+    let seen = &mut app.agents.records;
+    part("look at the hook records", &mut || {
+        std::hint::black_box(records.snapshot_with(seen, moment).unwrap());
+    });
+    part("Dock drawn whole", &mut || app.rest_dock(0).unwrap());
+    part("Notch drawn whole", &mut || app.rest_notch(0).unwrap());
+    let (surface, _) = app.screens[0].dock.as_ref().unwrap();
+    let patch = RECT {
+        left: 500,
+        top: 100,
+        right: 544,
+        bottom: 144,
+    };
+    part("present of a patch", &mut || {
+        let cache = surface.cache.as_ref().unwrap();
+        cache
+            .submit_dirty(surface.hwnd(), surface.bounds, 255, Some(patch))
+            .unwrap()
+    });
+
+    let stats = Stats::read().unwrap();
+    println!(
+        "memory: {:.1} MiB in use, {:.1} MiB private, {} handles",
+        stats.ws_mib, stats.private_mib, stats.handles
+    );
+    app.agents.t3 = None;
+    stop.store(true, Relaxed);
+    writer.join().unwrap();
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+    drop(ole)
+}
+
+/// Music playing with no agent at work, so the bars dance in both Notches.
+#[test]
+#[ignore = "runs the shell's loop for a quarter of a minute"]
+fn bench_playing_music() {
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(style());
+    let hz = rate();
+    let player = island::Player {
+        title: "Sample".into(),
+        artist: "Sample".into(),
+        duration: 240.,
+        rate: 1.,
+        at: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
+    for calm in [true, false] {
+        app.bar.prefs.balanced_motion = calm;
+        app.layout().unwrap();
+        for screen in &mut app.screens {
+            let (surface, island) = screen.notch.as_mut().unwrap();
+            island.set_player(player.clone());
+            surface.dirty = true
+        }
+        run(&mut app, None, 1.5, timer.0);
+        let a = read(&threads());
+        let passes = run(&mut app, None, 5., timer.0);
+        let b = read(&a.threads.keys().copied().collect::<Vec<_>>());
+        let name = if calm { "Balanced" } else { "Full" };
+        report(&format!("Music, {name} motion"), &a, &b, hz, passes)
+    }
+}
+
+/// Private bytes, and those the process heap has handed out, in MiB.
+fn held() -> (f64, f64) {
+    use windows::Win32::System::Memory::{GetProcessHeap, HeapSummary, HEAP_SUMMARY};
+    let mut heap = HEAP_SUMMARY {
+        cb: size_of::<HEAP_SUMMARY>() as u32,
+        ..Default::default()
+    };
+    unsafe { HeapSummary(GetProcessHeap().unwrap(), 0, &mut heap).unwrap() };
+    let private = Stats::read().unwrap().private_mib;
+    (private, heap.cbAllocated as f64 / 1048576.)
+}
+/// What the shell holds at rest, by the part that brought it, in the order
+/// the shell starts. It reads this PC's installed apps and their icons.
+///
+/// Copy the test program into an empty folder beside a `sable.portable`
+/// file and run it there with `--ignored --nocapture bench_memory`, twice:
+/// the second run finds its icons saved, as a second start does.
+#[test]
+#[ignore = "reads installed applications, from an isolated portable directory"]
+fn bench_memory() {
+    assert!(
+        storage::portable(),
+        "run from an isolated portable directory"
+    );
+    let _ole = Ole::start();
+    let mut last = held();
+    println!(
+        "at the start: {:.1} private, {:.1} in the heap",
+        last.0, last.1
+    );
+    let mut stage = |name: &str| {
+        let now = held();
+        println!(
+            "{name:34} {:+6.1} private {:+6.1} in the heap, {:.1} and {:.1} MiB in all",
+            now.0 - last.0,
+            now.1 - last.1,
+            now.0,
+            now.1
+        );
+        last = now
+    };
+    // The loop, with the messages that bring a worker's result.
+    let settle = |app: &mut App, seconds: f64| {
+        let (end, mut last) = (now() + seconds, now());
+        while now() < end {
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                match msg.message {
+                    native::CATALOG_READY => app.finish_scan(),
+                    native::SETTINGS_READY => app.finish_settings(),
+                    native::ICON_READY => app.sync_icons(false),
+                    native::FILES_READY => app.receive_files(),
+                    _ => unsafe {
+                        DispatchMessageW(&msg);
+                    },
+                }
+            }
+            let t = now();
+            app.due(t).unwrap();
+            app.step(t, last).unwrap();
+            last = t;
+            unsafe { MsgWaitForMultipleObjectsEx(None, 5, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        }
+    };
+    let start = now();
+    let mut app = App::create(true).unwrap();
+    app.displays = Some(displays());
+    app.bar.prefs = style();
+    let made = now() - start;
+    stage("windows and the renderer");
+    let start = now();
+    app.first_layout(None).unwrap();
+    let first = now() - start;
+    app.step(now(), now()).unwrap();
+    stage("Docks, Notches and glass");
+    println!(
+        "first Dock and Notch frames {:.1} ms after the start, {:.1} of them in the layout",
+        (made + first) * 1e3,
+        first * 1e3
+    );
+    app.bar.files = Some(live::FileWorker::new(app.bar.prefs.clone()));
+    app.watch(None);
+    app.scan();
+    settle(&mut app, 6.);
+    stage("installed apps and their icons");
+    app.read_settings();
+    settle(&mut app, 2.);
+    stage("Windows settings for Search");
+    app.rest(SEARCH).unwrap();
+    stage("Search made ready");
+    app.open(true).unwrap();
+    settle(&mut app, 0.6);
+    stage("Search opened");
+    app.finish_close();
+    app.trim_at = None;
+    settle(&mut app, 0.5);
+    stage("Search closed");
+    let start = now();
+    app.trim_idle();
+    let took = (now() - start) * 1e3;
+    stage("trimmed");
+    println!("the trim took {took:.2} ms");
+    let icons = app.bar.icons.as_ref().unwrap();
+    println!(
+        "{} apps, {} icons in use at {:.1} MiB, {} on disk",
+        app.bar.inventory.apps.len(),
+        icons.images.len(),
+        icons.counts.decoded_bytes as f64 / 1048576.,
+        icons.counts.persisted
+    );
+    drop(app)
+}
+
+struct Ole;
+impl Ole {
+    fn start() -> Self {
+        unsafe { windows::Win32::System::Ole::OleInitialize(None).unwrap() };
+        Self
+    }
+}
+impl Drop for Ole {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::Ole::OleUninitialize() }
+    }
+}
+/// A session in T3 Code, whose tile is on the sample Dock.
+fn session(id: &str, state: Status) -> Session {
+    Session {
+        id: id.into(),
+        host: AgentHost::T3Code,
+        state,
+        title: format!("Task {id}"),
+        started_at: 1_700_000_000,
+        updated_at: platform_win::agents::seconds(),
+        ..Default::default()
+    }
+}
+fn give(app: &mut App, rows: &[Session]) {
+    app.agents.rows = rows.into();
+    app.sync_agents()
+}
+/// All that is drawn on the first display, and in the Side Notch.
+fn pictures(app: &App) -> [Vec<u8>; 3] {
+    let screen = &app.screens[0];
+    let pixels = |s: &Surface| s.cache.as_ref().unwrap().pixels().to_vec();
+    [
+        pixels(screen.notch_surface()),
+        pixels(screen.dock_surface()),
+        pixels(&app.side),
+    ]
+}
+
+/// On opaque surfaces. The shell draws glass on one thread for as long as it
+/// runs, each test has a thread of its own, and the compositor does not
+/// start again on a second.
+#[test]
+fn a_desktop_draws_what_changed_and_what_can_be_seen() {
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(Preferences {
+        material: Material::Graphite,
+        ..style()
+    });
+    assert!(app.glass.is_none());
+    lights_nobody_can_see_hold_still(&mut app, timer.0);
+    what_is_not_drawn_again_would_have_been_the_same_picture(&mut app)
+}
+/// Out of sight the lights hold the picture they had and the loop sleeps.
+/// News is drawn all the same, and in sight again the lights go on.
+fn lights_nobody_can_see_hold_still(app: &mut App, timer: HANDLE) {
+    give(app, &[session("a", Status::Working)]);
+    let run = |app: &mut App, seconds| run(app, None, seconds, timer);
+    run(app, 1.5);
+    let steps = run(app, 0.5);
+    assert!((5..=12).contains(&steps), "fifteen a second: {steps}");
+
+    use seen::Change::*;
+    for (hide, show) in [
+        (Locked(true), Locked(false)),
+        (Dark(true), Dark(false)),
+        (Saving(true), Saving(false)),
+    ] {
+        app.seen_changed(hide.code());
+        let held = pictures(app);
+        let passes = run(app, 0.5);
+        assert!(passes <= 2, "{hide:?}: {passes} passes with nothing to do");
+        assert!(pictures(app) == held, "{hide:?}: the picture moved");
+
+        give(app, &[session("a", Status::Waiting)]);
+        run(app, 0.4);
+        let news = pictures(app);
+        for (i, name) in ["Notch", "Dock", "Side Notch"].iter().enumerate() {
+            assert!(news[i] != held[i], "{hide:?}: the {name} kept its news")
+        }
+
+        app.seen_changed(show.code());
+        give(app, &[session("a", Status::Working)]);
+        run(app, 0.8);
+        let on = pictures(app);
+        run(app, 0.5);
+        let later = pictures(app);
+        for (i, name) in ["Notch", "Dock", "Side Notch"].iter().enumerate() {
+            assert!(on[i] != later[i], "{show:?}: the {name} stays still")
+        }
+    }
+}
+
+/// A resting Notch or a Dock is drawn again only when what it shows of the
+/// agents changed. Whatever moves from one list to another and is not drawn
+/// has to be a picture that is the same to the last pixel.
+fn what_is_not_drawn_again_would_have_been_the_same_picture(app: &mut App) {
+    let (a, b) = (session("a", Status::Working), session("b", Status::Working));
+    let step = Session {
+        activity: "Reading part.rs".into(),
+        detail: "In progress".into(),
+        title: "Another name".into(),
+        model: "Sample".into(),
+        ..a.clone()
+    };
+    let busy = Session {
+        children: vec![Default::default(); 3],
+        ..a.clone()
+    };
+    let hook = Session {
+        host: AgentHost::WindowsTerminal,
+        ..a.clone()
+    };
+    let codex = Session {
+        harness: AgentHarness::Codex,
+        ..a.clone()
+    };
+    let lists = [
+        vec![],
+        vec![a.clone()],
+        vec![step.clone()],
+        vec![busy],
+        vec![hook],
+        vec![codex],
+        vec![a.clone(), b.clone()],
+        vec![step, b.clone()],
+        vec![session("a", Status::Waiting), b.clone()],
+        vec![b, session("a", Status::Completed)],
+        vec![session("a", Status::Completed)],
+        vec![session("a", Status::Error)],
+    ];
+    // Drawn whole, with every spring at its end and the lights at the same
+    // moment, so the lists are all that can differ.
+    let drawn = |app: &mut App, rows: &[Session]| {
+        give(app, rows);
+        let screen = &mut app.screens[0];
+        let (surface, island) = screen.notch.as_mut().unwrap();
+        let notch = std::mem::take(&mut surface.dirty);
+        island.update(1., true);
+        island.agents.time = 1.;
+        island.update(0., false);
+        let (surface, dock) = screen.dock.as_mut().unwrap();
+        let bar = std::mem::take(&mut surface.dirty);
+        dock.update(1., true);
+        dock.update(0., false);
+        app.rest_notch(0).unwrap();
+        app.rest_dock(0).unwrap();
+        let screen = &app.screens[0];
+        let pixels = |s: &Surface| s.cache.as_ref().unwrap().pixels().to_vec();
+        (
+            [notch, bar],
+            [
+                pixels(screen.notch_surface()),
+                pixels(screen.dock_surface()),
+            ],
+        )
+    };
+    let mut skipped = [0; 2];
+    for (i, from) in lists.iter().enumerate() {
+        for (j, to) in lists.iter().enumerate() {
+            let (_, before) = drawn(app, from);
+            let (owed, after) = drawn(app, to);
+            for (k, name) in ["Notch", "Dock"].iter().enumerate() {
+                if !owed[k] {
+                    skipped[k] += 1;
+                    assert!(before[k] == after[k], "{name}: list {i} to list {j}")
+                }
+            }
+        }
+    }
+    // Twelve lists stay as they are. More than that were spared a drawing.
+    assert!(skipped.iter().all(|n| *n > 12), "{skipped:?}");
+}

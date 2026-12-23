@@ -20,6 +20,8 @@ pub struct Monitor {
     /// A live record came from another copy of Sable: its hooks need a refresh.
     pub outdated: bool,
     pub(super) rows: Arc<[AgentSession]>,
+    /// The hook records as last read, so an unchanged one is not read again.
+    pub(super) records: transport::Records,
     wake: Option<u64>,
 }
 /// Whether a hook's record and a T3 thread name the same working folder: the
@@ -36,6 +38,23 @@ fn same_folder(hook: &AgentSession, thread: &AgentSession) -> bool {
                 .rsplit('\\')
                 .next()
                 .is_some_and(|leaf| leaf == thread.worktree.to_lowercase()))
+}
+/// All that a resting Notch shows of the agents: whose mark is in its ear
+/// and in what state, how many there are, and whether one has just finished.
+fn in_ear(i: &Island) -> Option<(AgentStatus, AgentHost, AgentHarness, usize, bool)> {
+    let first = i.agent_ear()?;
+    let (mut count, mut done) = (0, false);
+    for s in i.agents.rows.iter().filter(|s| s.badge(i.agents.now)) {
+        count += 1;
+        done |= s.state == AgentStatus::Completed;
+    }
+    Some((first.state, first.host, first.harness, count, done))
+}
+/// The state a Dock tile wears, by the Dock's own rule.
+fn badge(rows: &[AgentSession], now: u64, tile: &dock::Tile) -> Option<AgentStatus> {
+    rows.iter()
+        .find(|s| tile.kind == ItemKind::App && s.badge(now) && s.matches(&tile.name))
+        .map(|s| s.state)
 }
 impl App {
     pub fn monitor_agents(&mut self) {
@@ -83,7 +102,7 @@ impl App {
     pub fn refresh_agents(&mut self) {
         let now = transport::seconds();
         let mut rows = if self.agents.watch.is_some() {
-            match Store::local().and_then(|s| s.snapshot(now)) {
+            match Store::local().and_then(|s| s.snapshot_with(&mut self.agents.records, now)) {
                 Ok(rows) => rows,
                 Err(e) => {
                     if self.agents.wake.is_some_and(|t| now >= t) {
@@ -206,6 +225,8 @@ impl App {
         let now = transport::seconds();
         for screen in &mut self.screens {
             if let Some((surface, i)) = &mut screen.notch {
+                let was = in_ear(i);
+                let mut landed = false;
                 let rows_changed = !Arc::ptr_eq(&i.agents.rows, &self.agents.rows);
                 let badge_changed = !rows_changed
                     && i.agents.now != now
@@ -232,29 +253,27 @@ impl App {
                             })
                     }) {
                         i.agents.time = 0.;
+                        landed = true;
                     }
                     i.agents.rows = self.agents.rows.clone();
                     i.agents.page = i.agents.page.min(i.agents.pages() - 1);
                 }
                 i.agents.now = now;
-                if rows_changed || badge_changed || elapsed_changed {
-                    surface.dirty = true;
-                }
+                // An agent moves to its next step every second or two. At
+                // rest the Notch says nothing of that, so it stays as drawn.
+                surface.dirty |= if i.state == State::Rest {
+                    landed || in_ear(i) != was
+                } else {
+                    rows_changed || badge_changed || elapsed_changed
+                };
             }
             if let Some((surface, d)) = &mut screen.dock {
-                let rows_changed = !Arc::ptr_eq(&d.agents, &self.agents.rows);
-                let badge_changed = !rows_changed
-                    && d.agent_now != now
-                    && d.agents
-                        .iter()
-                        .any(|s| s.badge(d.agent_now) != s.badge(now));
-                if rows_changed {
-                    d.agents = self.agents.rows.clone();
-                }
+                // A Dock shows the state of each app's first agent, no more.
+                surface.dirty |= d.apps.iter().any(|tile| {
+                    badge(&d.agents, d.agent_now, tile) != badge(&self.agents.rows, now, tile)
+                });
+                d.agents = self.agents.rows.clone();
                 d.agent_now = now;
-                if rows_changed || badge_changed {
-                    surface.dirty = true;
-                }
             }
         }
         self.sync_side()

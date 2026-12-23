@@ -13,6 +13,7 @@ pub mod insert;
 pub mod preferences;
 pub mod recycle;
 pub mod screens;
+pub mod seen;
 pub mod settings;
 pub mod shortcuts;
 pub mod storage;
@@ -272,17 +273,51 @@ pub struct Stats {
     pub handles: u32,
     pub processes: u32,
 }
+fn memory() -> Result<PROCESS_MEMORY_COUNTERS_EX> {
+    let mut mem = PROCESS_MEMORY_COUNTERS_EX::default();
+    unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&raw mut mem).cast(),
+            size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        )?
+    };
+    Ok(mem)
+}
+/// The memory in use alone, in MiB. [`Stats::read`] also lists every process
+/// on the PC, which takes milliseconds.
+pub fn working_set_mib() -> Result<f64> {
+    Ok(memory()?.WorkingSetSize as f64 / 1048576.)
+}
+/// Give Windows back the pages of the heap that nothing is in. Work that is
+/// over leaves them behind, and the heap keeps them for the next.
+pub fn release_free_heap() -> Result<()> {
+    use windows::Win32::System::{
+        Memory::{HeapOptimizeResources, HeapSetInformation},
+        SystemServices::{
+            HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+        },
+    };
+    let how = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+        Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+        Flags: 0,
+    };
+    // No heap named is every heap there is.
+    unsafe {
+        HeapSetInformation(
+            None,
+            HeapOptimizeResources,
+            Some((&raw const how).cast()),
+            size_of_val(&how),
+        )
+    }
+}
 impl Stats {
     pub fn read() -> Result<Self> {
         unsafe {
             let processes = process_count()?;
             let p = GetCurrentProcess();
-            let mut mem = PROCESS_MEMORY_COUNTERS_EX::default();
-            GetProcessMemoryInfo(
-                p,
-                (&raw mut mem).cast(),
-                size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-            )?;
+            let mem = memory()?;
             let mut handles = 0;
             GetProcessHandleCount(p, &mut handles)?;
             Ok(Self {
