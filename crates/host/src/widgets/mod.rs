@@ -28,6 +28,8 @@ pub mod pictures;
 pub mod place;
 #[cfg(test)]
 mod review;
+#[cfg(test)]
+pub use review::pixels;
 pub mod sample;
 mod storage;
 mod system;

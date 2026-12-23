@@ -35,6 +35,8 @@ mod native;
 mod notch;
 mod notebook;
 mod notification_area;
+#[cfg(test)]
+mod pixels;
 mod popup;
 mod proof;
 mod record_host;

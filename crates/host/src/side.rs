@@ -17,6 +17,8 @@ pub mod sample;
 #[cfg(test)]
 mod sheets;
 #[cfg(test)]
+pub use sheets::pixels;
+#[cfg(test)]
 mod tests;
 mod views;
 use composer::Field;
