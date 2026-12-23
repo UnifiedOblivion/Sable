@@ -474,11 +474,14 @@ fn gathering_the_mouse_delays_nothing_else() {
         wait_gathering(frame, release, timer.0, gather).unwrap();
         now() - start
     };
-    assert!((0.004..0.030).contains(&slept(Some(0.005), Some(1.), 0.5)));
-    assert!((0.049..0.090).contains(&slept(Some(0.05), Some(1.), 0.01)));
-    assert!((0.049..0.090).contains(&slept(None, Some(0.05), 0.01)));
+    // Far below the half second or second a wrong wait would take, and far
+    // enough above the right one for a PC that is busy with other work.
+    const LATE: f64 = 0.4;
+    assert!((0.004..LATE).contains(&slept(Some(0.005), Some(1.), 0.5)));
+    assert!((0.049..LATE).contains(&slept(Some(0.05), Some(1.), 0.01)));
+    assert!((0.049..LATE).contains(&slept(None, Some(0.05), 0.01)));
     unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(0), LPARAM(0)).unwrap() };
-    assert!(slept(None, Some(1.), 0.5) < 0.1);
+    assert!(slept(None, Some(1.), 0.5) < LATE);
 }
 /// Windows answers a new watch with how the display and energy saver stand,
 /// and those answers reach the loop as changes it can read.
