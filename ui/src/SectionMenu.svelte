@@ -108,8 +108,9 @@
   @keyframes title-turn {from {opacity:0;transform:translateY(calc(var(--way) * 9px))}}
   :global(.focus) .title {animation-name:title-show}
   @keyframes title-show {from {opacity:.2}}
-  :global(.dither) .title {animation-timing-function:steps(4)}
-  :global(.balanced.dither) .title {animation-timing-function:steps(2)}
+  /* The first step is taken at once, so the window is never without a title. */
+  :global(.dither) .title {animation-timing-function:steps(4,jump-start)}
+  :global(.balanced.dither) .title {animation-timing-function:steps(3,jump-start)}
 
   #sections {position:fixed;position-anchor:--page-title;inset:anchor(bottom) auto auto anchor(left);
     margin:6px 0 0;overflow-y:auto;overscroll-behavior:contain;max-height:min(calc(var(--vh,1vh) * 76),560px);

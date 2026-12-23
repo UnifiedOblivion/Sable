@@ -440,7 +440,7 @@
     <button class="add" onclick={()=>jump(context?'voice_shortcuts':'screen_context')}>{context?'Shortcuts':'Screen context'}<Icon name="external" size={13}/></button>
   </div>
   <div class="row lead">
-    <Icon name="copy" size={21}/>
+    <Icon name="copy" size={24}/>
     <div>Edit clipboard<small>Copy text, choose “Edit clipboard” in Sable Search and speak. Press the checkmark to copy the revision back. Applies to plain text up to 8,000 characters.</small></div>
   </div>
   <div class="row status"><Icon name="lock" size={15}/>{local ? 'Edit requires a local language server.' : 'Cloud Edit sends the chosen text and your instruction to the cleanup model.'}</div>
@@ -599,7 +599,6 @@
   .reference svg {color:var(--live);flex:none}
   .reference button {flex:none}
   #s-circle kbd {min-width:25px;padding:4px 6px;text-align:center}
-  #s-circle .lead>div {margin-left:0;flex:1}
   .trace {stroke-dasharray:1;animation:draw-loop 1s cubic-bezier(.18,.6,.24,1) both}
   .reference:hover .trace {animation-name:draw-again}
   @keyframes draw-loop {from{stroke-dashoffset:1;fill:transparent}}

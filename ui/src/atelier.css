@@ -73,7 +73,7 @@
   --action:var(--action-light-face); --action-ink:var(--action-light-text);
   --action-hover:var(--action-light-hover); --action-pressed:var(--action-light-pressed);
   --live-2:var(--light-link); --live-2-rgb:var(--live-deep-rgb);
-  --live-pale:var(--live-2); --ok:#137542; --ok-rgb:19 117 66; --danger:#b6253d;
+  --live-pale:var(--live-2); --ok:#0f6a3b; --ok-rgb:15 106 59; --danger:#b6253d;
   --wash:color-mix(in srgb,var(--live) 12%,transparent); --live-wash:rgb(var(--live-rgb) / .11); --live-border:rgb(var(--live-rgb) / .34);
   --menu-light:0 0 0 .5px #1b1c3a14,0 18px 40px -14px #1b1c3a47,0 3px 8px #1b1c3a14;
 }
@@ -218,6 +218,7 @@
 .window article>h2:first-child {margin-top:12px}
 .window .stage.absent {height:0}
 .window .stage.absent+article {padding-top:2px}
+.window .stage.absent+article>:is(.composer,.note):first-child {margin-top:10px}
 .window .stage:not(.absent)+article>section:first-child {margin-top:12px}
 .window :is(section,.card) {border-radius:var(--r-card);border-color:var(--border);border-top-color:var(--border-lit);box-shadow:var(--well-shadow)}
 .window .row {min-height:var(--line-height);padding:var(--row-pad) var(--row-x);font-size:13.5px;gap:18px;font-weight:505;transition-duration:var(--dur-fast)}

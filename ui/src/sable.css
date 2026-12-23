@@ -112,7 +112,7 @@
 .window.sable .add:hover:not(:disabled) {background-color:rgb(255 255 255 / .18)}
 .window.sable.light .add {background:var(--control-face)}
 .window.sable.light .add:hover:not(:disabled) {background-color:#fff;box-shadow:0 0 0 .5px rgb(30 32 60 / .18),0 3px 8px -2px rgb(30 32 60 / .3)}
-.window.sable .add.primary:not(:disabled) {background:linear-gradient(180deg,color-mix(in oklab,white 12%,var(--action)),var(--action))}
+.window.sable .add.primary:not(:disabled) {background:linear-gradient(180deg,color-mix(in oklab,white 5%,var(--action)),var(--action))}
 .window.sable select {border:0;border-radius:var(--c-lg);background:var(--control-face),rgb(255 255 255 / .1)}
 .window.sable select:is(:hover,:open) {background-color:rgb(255 255 255 / .18)}
 .window.sable.light select {background:var(--control-face)}

@@ -65,9 +65,10 @@ export function travel(node: HTMLElement, axis: 'x' | 'y', from: Span, to: Span,
     const colour = getComputedStyle(frame.root).getPropertyValue('--live-2').trim() || '#fff'
     cells(canvas, axis === 'y' ? over : along, axis === 'y' ? along : over, colour, ms * 1.1, soft, (col, row, u) => {
       const p = ((axis === 'y' ? row : col) + .5) / along, way = down ? p : 1 - p
-      // One soft band of light runs the way and thins as it arrives.
+      // One soft band of light runs the way and thins as it arrives. It passes under names, so it
+      // stays dim enough to read them through it.
       const band = 1 - Math.abs(way - (-.15 + 1.2 * u)) / .3
-      return band > 0 && turn(col, row) < band * (.62 - .3 * u) ? .85 * (1 - u * u) : 0
+      return band > 0 && turn(col, row) < band * (.62 - .3 * u) ? .5 * (1 - u * u) : 0
     })
     node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ms * .8, easing: soft ? 'steps(3)' : 'steps(5)' })
     return
@@ -91,7 +92,10 @@ export function arrive(article: HTMLElement, way: number, turned: boolean) {
     const cols = Math.ceil(w / size), rows = Math.ceil(h / size)
     cells(overlay(article, `inset:0 auto auto 0;width:${cols * size}px;height:${rows * size}px;z-index:3`), cols, rows, getComputedStyle(root).backgroundColor, ms * .95, soft, (col, row, u) => {
       const p = turned ? (col + .5) / cols : (row + .5) / rows, late = way > 0 ? p : 1 - p
-      return turn(col, row) * .5 + late * .5 > u * 1.04 ? 1 : 0
+      // Some of the page shows from the first frame. At half rate each cell thins before it goes,
+      // so the few steps there are run into each other.
+      const left = turn(col, row) * .5 + late * .5 - .16 - u * .88
+      return soft ? Math.min(1, Math.max(0, left * 3.4 + .5 * (1 - u))) : left > 0 ? 1 : 0
     })
     return
   }
