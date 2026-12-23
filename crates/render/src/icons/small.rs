@@ -12,7 +12,7 @@ use crate::Path::*;
 /// Marks narrower than this many pixels are drawn from here.
 const SMALL: f32 = 25.5;
 /// Parts of one colour. The second is for a pale sheet.
-type Layer = (&'static [Part], u32, u32);
+pub(super) type Layer = (&'static [Part], u32, u32);
 
 const DIAMOND: Part = Solid(&[(12., 0.8), (23.2, 12.), (12., 23.2), (0.8, 12.)], 3.);
 const HEXAGON: Part = Solid(
@@ -221,6 +221,31 @@ const FOG: &[Layer] = &[
     (&[HIGH], VAPOUR.0, VAPOUR.1),
 ];
 
+/// The layers of a status sign. The one at work is a ring that turns, and is
+/// not made of parts.
+pub(super) fn sign_layers(state: AgentStatus) -> &'static [Layer] {
+    match state {
+        AgentStatus::Working => &[],
+        AgentStatus::Waiting => WAITING,
+        AgentStatus::Completed => COMPLETED,
+        AgentStatus::Error => ERROR,
+    }
+}
+pub(super) fn sky_layers(sky: WeatherSky) -> &'static [Layer] {
+    use WeatherSky::*;
+    match sky {
+        ClearDay => CLEAR_DAY,
+        ClearNight => CLEAR_NIGHT,
+        PartlyCloudy => PARTLY_CLOUDY,
+        PartlyCloudyNight => PARTLY_CLOUDY_NIGHT,
+        Cloudy => CLOUDY,
+        Rain => RAIN,
+        Storm => STORM,
+        Snow => SNOW,
+        Fog => FOG,
+    }
+}
+
 impl Canvas<'_> {
     pub(super) fn is_small(&self, size: f32) -> bool {
         size / self.px < SMALL
@@ -285,14 +310,14 @@ impl Canvas<'_> {
                         0.2 + time.map_or(0., |t| 0.1 * (t * std::f32::consts::TAU / 3.6).sin()),
                     )
                 }
-                self.layered(1, (x, y, size), WAITING, still)
+                self.layered(1, (x, y, size), sign_layers(state), still)
             }
             AgentStatus::Completed => {
                 let flash = time.map_or(0., |t| 0.5 * (1. - t / 0.78));
                 halo(COMPLETED[0].1, flash);
-                self.layered(2, (x, y, size), COMPLETED, still)
+                self.layered(2, (x, y, size), sign_layers(state), still)
             }
-            AgentStatus::Error => self.layered(3, (x, y, size), ERROR, still),
+            AgentStatus::Error => self.layered(3, (x, y, size), sign_layers(state), still),
         }
     }
     /// A ring with a bright stretch on its way round.
@@ -348,47 +373,17 @@ impl Canvas<'_> {
                 self.rotated(degrees, c, c, draw)
             }
         };
-        let id = 0x20 + sky as u32;
-        match sky {
-            ClearDay => self.layered(id, at, CLEAR_DAY, |i, draw| {
-                turned(if i == 1 { amp * 15. + drift * 6. } else { 0. }, draw)
-            }),
-            ClearNight => self.layered(id, at, CLEAR_NIGHT, |i, draw| {
-                turned(if i == 0 { -7. * amp } else { 0. }, draw)
-            }),
-            PartlyCloudy | PartlyCloudyNight | Cloudy => {
-                let layers = match sky {
-                    PartlyCloudy => PARTLY_CLOUDY,
-                    PartlyCloudyNight => PARTLY_CLOUDY_NIGHT,
-                    _ => CLOUDY,
-                };
-                self.layered(id, at, layers, |i, draw| {
-                    moved(if i == 1 { drift * 0.03 } else { 0. }, 0., draw)
-                })
+        self.layered(0x20 + sky as u32, at, sky_layers(sky), |i, draw| {
+            match (sky, i) {
+                (ClearDay, 1) => turned(amp * 15. + drift * 6., draw),
+                (ClearNight, 0) => turned(-7. * amp, draw),
+                (PartlyCloudy | PartlyCloudyNight | Cloudy, 1) => moved(drift * 0.03, 0., draw),
+                (Rain | Snow, 0) => moved(0., amp * 0.05 * (5. * t).sin(), draw),
+                (Storm, 1) => self.fade(1. - 0.4 * amp * (0.5 + 0.5 * (t * 9.).sin()), draw),
+                (Fog, 0) => moved(drift * 0.06, 0., draw),
+                _ => draw(),
             }
-            Rain | Snow => {
-                let layers = if sky == Rain { RAIN } else { SNOW };
-                self.layered(id, at, layers, |i, draw| {
-                    let fall = if i == 0 {
-                        amp * 0.05 * (5. * t).sin()
-                    } else {
-                        0.
-                    };
-                    moved(0., fall, draw)
-                })
-            }
-            Storm => self.layered(id, at, STORM, |i, draw| {
-                let lit = if i == 1 {
-                    1. - 0.4 * amp * (0.5 + 0.5 * (t * 9.).sin())
-                } else {
-                    1.
-                };
-                self.fade(lit, draw)
-            }),
-            Fog => self.layered(id, at, FOG, |i, draw| {
-                moved(if i == 0 { drift * 0.06 } else { 0. }, 0., draw)
-            }),
-        }
+        })
     }
     /// The glyph that says the same as an optical mark, in Sable's accent.
     pub(super) fn small_mark(&self, mark: Mark, (x, y, size): (f32, f32, f32)) {

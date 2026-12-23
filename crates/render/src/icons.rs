@@ -403,6 +403,8 @@ mod fit;
 mod moving;
 mod plates;
 #[cfg(test)]
+mod settings;
+#[cfg(test)]
 mod sheets;
 mod small;
 mod tiles;
