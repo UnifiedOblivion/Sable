@@ -218,7 +218,7 @@ export const INDEX: Find[] = [
   [1, 'hover_lift', 'Hover lift', 'rise height animation'],
   [1, 'bounce_count', 'Launch bounces', 'hop animation count'],
   [1, 'dock_press', 'Icons give when pressed', 'click press squash feedback dock'],
-  [2, 'notch_visibility', 'Show Top Notch', 'disable hide hover edge reveal activity only'],
+  [2, 'notch_visibility', 'Show Top Notch', 'disable hide hover edge reveal activity only agent timer recording update low battery'],
   [2, 'edge_light', 'Edge light while listening', 'glow screen top siri voice activity off subtle vivid horizon'],
   [SIDE, 'side_notch', 'Show the Side Notch', 'side widget sidebar edge tab agents timers lights status tasks left right'],
   [SIDE, 'side_notch_show', 'Show the Side Notch always or while something runs', 'side widget visible hide idle active'],
