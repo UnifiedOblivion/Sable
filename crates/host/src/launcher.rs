@@ -6,6 +6,8 @@ use render::*;
 use std::sync::Arc;
 pub const HEIGHT: f32 = 484.;
 use crate::menu::{self, Action, Menu};
+#[cfg(test)]
+pub mod actor;
 mod answers;
 mod cards;
 mod classic;

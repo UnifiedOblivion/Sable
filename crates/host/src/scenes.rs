@@ -8,8 +8,12 @@ use super::*;
 mod cast;
 mod desk;
 mod land;
+mod loops;
+mod play;
+mod sound;
 mod stage;
 mod stills;
+mod tour;
 
 /// The folder everything is written to.
 fn out() -> std::path::PathBuf {

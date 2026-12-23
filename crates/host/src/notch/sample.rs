@@ -91,7 +91,7 @@ pub struct Still {
 
 /// Speech as the analyser hears it: three formants that wander, in
 /// syllables.
-fn speech(t: f32) -> ([f32; 28], f32) {
+pub fn speech(t: f32) -> ([f32; 28], f32) {
     let syllable = (t * 11.).sin().max(0.).powf(0.6);
     let loud = 0.9 * syllable * (0.55 + 0.45 * (t * 2.3).sin().abs());
     let bands = std::array::from_fn(|i| {

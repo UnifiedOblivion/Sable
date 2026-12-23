@@ -45,7 +45,10 @@ pub struct Skin {
 }
 impl Skin {
     pub fn new(world: World) -> Self {
-        let material = world.material();
+        Self::of(world, world.material())
+    }
+    /// A world in another material than its own.
+    pub fn of(world: World, material: Material) -> Self {
         let look = Look {
             material,
             ..Default::default()
@@ -90,6 +93,24 @@ impl Skin {
             back,
         }
     }
+    /// What the capture tools wear, as `App::capture_dress` has it.
+    pub fn capture(&self) -> capture::Dress {
+        let live = self.prefs.accent.ramp().live;
+        let look = Look {
+            material: self.prefs.material,
+            ..Default::default()
+        };
+        let skin = render::reading(Palette::untoned(look, &self.prefs, live).lifted());
+        capture::Dress {
+            skin,
+            how: Manner::new(&skin, &self.prefs, false),
+            hue: if self.prefs.desktop_focus() {
+                0xffffff
+            } else {
+                live
+            },
+        }
+    }
     /// What menus, cards, previews and widgets are made of.
     pub fn popup(&self) -> Palette {
         self.palette.lifted()
@@ -126,8 +147,11 @@ pub fn paint(
             let px = 1. / (view.k * desk.1);
             in_rows(points, w, |x, y, point| {
                 let (u, v) = place(x, y);
-                let ink = drawn(land, (u, v), desk.0 / desk.1, px);
-                put(point, paper(v, ink), grain(x, y))
+                // A line this thin is looked for in four places.
+                let ink = [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]
+                    .map(|(i, j)| (u + i * px * desk.1 / desk.0, v + j * px))
+                    .map(|at| drawn(land, at, desk.0 / desk.1, px));
+                put(point, paper(v, ink.iter().sum::<f32>() / 4.), grain(x, y))
             })
         }
     }
@@ -158,20 +182,19 @@ fn printed(
             Tone::new(lit(s), ink(s))
         })
     });
+    // A picture is rounded up to whole pixels, and may be one wider.
     let image = image.unwrap();
-    Shot {
-        w,
-        h,
-        px: image.pixels,
-    }
+    let rows = image.pixels.chunks(image.width as usize * 4).take(h);
+    let px = rows.flat_map(|row| &row[..w * 4]).copied().collect();
+    Shot { w, h, px }
 }
 /// How much of the light a point keeps. What is dark goes out altogether, and
 /// the land is held back, so that its ridges stand against the sky.
 fn lit(s: Spot) -> f32 {
     let land = 1. - s.kind.min(1.);
-    let sun = ((s.light - 0.9) / 0.06).clamp(0., 1.);
-    let v = ((s.light * (1. - 0.36 * land) - 0.2) / 0.62).clamp(0., 1.);
-    let v = 0.86 * v.powf(1.5);
+    let sun = ((s.light - 0.85) / 0.05).clamp(0., 1.);
+    let v = ((s.light * (1. - 0.36 * land) - 0.18) / 0.62).clamp(0., 1.);
+    let v = 0.8 * v.powf(1.35);
     v + (1. - v) * sun
 }
 fn ink(s: Spot) -> u32 {
@@ -201,24 +224,29 @@ fn line(s: Spot) -> f32 {
 fn drawn(land: &Land, (u, v): (f32, f32), aspect: f32, px: f32) -> f32 {
     let at = |i: f32, j: f32| land.at(u + i * px / aspect, v + j * px);
     let (s, right, below) = (at(0., 0.), at(1., 0.), at(0., 1.));
-    let ring = {
-        let (x, y) = ((u - 0.5) * aspect - SUN.0, land::HORIZON - v - SUN.1);
-        (x.hypot(y) - land::DISC).abs() / px
+    // A ridge is where the land breaks off and what is behind it is farther.
+    let breaks = |a: Spot, b: Spot| {
+        let much = (a.depth.max(0.01) / b.depth.max(0.01)).ln().abs();
+        ((much - 0.09) / 0.2).clamp(0., 1.)
     };
+    const STEP: f32 = 0.75;
+    let ridge = breaks(at(-STEP, 0.), at(STEP, 0.)).max(breaks(at(0., -STEP), at(0., STEP)));
+    let ridge = ridge * 0.72;
     if s.kind > 1.5 {
-        let edge = if below.kind < 1. { 0.5 } else { 0. };
-        return f32::max((1.3 - ring).clamp(0., 1.) * 0.75, edge);
+        let (x, y) = ((u - 0.5) * aspect - SUN.0, land::HORIZON - v - SUN.1);
+        let ring = (x.hypot(y) - land::DISC).abs() / px;
+        return ridge.max((1.3 - ring).clamp(0., 1.) * 0.75);
     }
     let n = line(s);
     let run = (line(right) - n).hypot(line(below) - n).max(1e-4);
     let off = (n - n.round()).abs() / run;
     // Lines too close to tell apart fade into the sheet.
-    let crowd = 1. / (1. + 4. * (run - 0.24).max(0.));
+    let crowd = 1. / (1. + (5. * (run - 0.16).max(0.)).powi(2));
     let strength = if s.kind > 0.5 {
         // The light of the sun lies on the water as a gap in its lines.
         0.36 * (1. - ((s.light - 0.42) * 3.).clamp(0., 1.))
     } else {
         0.6
     };
-    (1.15 - off).clamp(0., 1.) * strength * crowd
+    ridge.max((1.15 - off).clamp(0., 1.) * strength * crowd * (1. - ridge))
 }

@@ -323,10 +323,7 @@ fn ground(p: V3, d: V3, t: f32) -> V3 {
 }
 /// The sun itself, soft at its edge.
 fn disc(d: V3) -> f32 {
-    let off = [
-        d[0] / d[2] / WIDE - SUN.0,
-        d[1] / d[2] / WIDE - SUN.1,
-    ];
+    let off = [d[0] / d[2] / WIDE - SUN.0, d[1] / d[2] / WIDE - SUN.1];
     smooth(DISC + 0.0012, DISC - 0.0012, off[0].hypot(off[1]))
 }
 fn above(d: V3) -> V3 {

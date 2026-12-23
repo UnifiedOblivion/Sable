@@ -4,7 +4,7 @@
 use super::*;
 use crate::side::{actor, Hit, Item, Side};
 use crate::widgets::sample::{moment, Set};
-use crate::widgets::{desk::draw_sheet, focus::Stage as Session, Widget};
+use crate::widgets::{desk::draw_sheet, focus, focus::Focus, Widget};
 use crate::window_preview::{self, Card, Pose, Rect};
 use desk::{Skin, World};
 use island::Player;
@@ -20,7 +20,6 @@ pub const DESK: (f32, f32) = (1280., 720.);
 /// The day it all happens on: a Thursday, a quarter to five.
 const DAY: (u16, u16, u16) = (2026, 12, 17);
 const HOUR: (u16, u16) = (16, 41);
-const MINUTE: u64 = 60_000;
 
 /// A window preview over the Dock, which moves as `Previews` moves it.
 pub struct Peek {
@@ -45,18 +44,30 @@ pub struct Desktop {
     pub widgets: Vec<(Widget, (f32, f32))>,
     /// Where the pointer is, and whether its button is down.
     pub pointer: Option<(f32, f32)>,
-    /// The Side Notch is there. A scene can do without.
+    /// The Side Notch is there, and so are the Dock and the Notch. A scene
+    /// can do without.
     pub sided: bool,
     pub docked: bool,
+    pub notched: bool,
+    /// Search, and where the corner of its window is.
+    pub search: Option<(Launcher, (f32, f32))>,
+    /// Seconds of a voice that the Notch has heard.
+    spoken: f32,
     page: Arc<Image>,
+    /// When the picture began, and how much of a second has gone since the
+    /// clocks were last moved on.
+    began: u64,
+    beat: f32,
 }
 impl Desktop {
     /// The desktop of a world as `view` shows it, `size` pixels large.
     pub fn new(land: &Land, world: World, view: View, size: (usize, usize)) -> Self {
-        let skin = Skin::new(world);
+        Self::dressed(land, Skin::new(world), view, size)
+    }
+    pub fn dressed(land: &Land, skin: Skin, view: View, size: (usize, usize)) -> Self {
         menu::SKIN.set(skin.popup());
         let stage = Stage::new(&skin.prefs);
-        let wall = desk::paint(land, world, view, DESK, size, &stage.r);
+        let wall = desk::paint(land, skin.world, view, DESK, size, &stage.r);
         let backs = Backs::of(&wall, skin.back, view.k);
         let mut set = Set::of(skin.prefs.clone(), moment(DAY, HOUR));
         fill(&mut set, land);
@@ -67,6 +78,8 @@ impl Desktop {
         let side = Side::cast(&stage.r, &skin.prefs, hue, items, set.ms);
         let page = page(&stage.r);
         Self {
+            began: set.ms,
+            beat: 0.,
             skin,
             set,
             stage,
@@ -81,6 +94,9 @@ impl Desktop {
             pointer: None,
             sided: true,
             docked: true,
+            notched: true,
+            search: None,
+            spoken: 0.,
             page,
         }
     }
@@ -88,8 +104,27 @@ impl Desktop {
         let widget = Widget::new(kind, size, Some(face), &self.set.sources());
         self.widgets.push((widget, at))
     }
-    /// Give every widget what the set says now.
-    pub fn feed(&mut self) {
+    /// The three of them that stand on the right.
+    pub fn furnish(&mut self) {
+        let (x, y) = (DESK.0 - widgets::LONG - 24., 84.);
+        let step = widgets::SIDE + widgets::GAP;
+        self.widget(WidgetKind::Clock, WidgetSize::Small, 0, (x + step, y));
+        self.widget(WidgetKind::Weather, WidgetSize::Medium, 0, (x, y + step));
+        self.widget(WidgetKind::Timer, WidgetSize::Medium, 0, (x, y + 2. * step))
+    }
+    /// It is `seconds` later: the clocks go on, and a session of focus that
+    /// has run out is finished and logged, as the shell does it.
+    pub fn pass(&mut self, seconds: u64) {
+        let set = &mut self.set;
+        set.ms += seconds * 1000;
+        let gone = (set.ms - self.began) / 1000;
+        set.now.wMinute = HOUR.1 + (gone / 60) as u16;
+        set.now.wSecond = (gone % 60) as u16;
+        if set.focus.now(set.ms).left == 0 {
+            let mut book = notebook::Notebook::default();
+            set.focus.finish(&mut book, set.ms);
+        }
+        self.notch.readout = readout(&self.skin, set);
         for (widget, _) in &mut self.widgets {
             widget.feed(&self.set.sources());
         }
@@ -123,6 +158,7 @@ impl Desktop {
         let edges = (240., 184., 148.);
         let mut card = Card::new(app.name.clone(), app.icon.clone(), tiles, edges, 860.);
         card.tiles[0].front = true;
+        self.dock.previewing = true;
         self.peek = Some(Peek {
             card,
             tile,
@@ -131,13 +167,154 @@ impl Desktop {
             grow: Spring::default(),
         })
     }
+    /// The apps on the Dock are at work: one starts, one asks for its user,
+    /// and one has an agent in it.
+    pub fn work_on_dock(&mut self) {
+        let cursor = tile(&self.stage.r, "Cursor", Brand::Cursor, 1);
+        let d = &mut self.dock;
+        d.agent_now = self.set.ms / 1000;
+        d.agents = sessions(d.agent_now, Beat::Asks).into();
+        let mut apps = d.apps.clone();
+        apps[2].asks = true;
+        apps[3] = cursor;
+        d.set_apps(apps);
+        // A press starts the one that is not open.
+        let i = d.suite_count() + 1;
+        let (x, y) = (d.center(i), dock::FLOOR - 34.);
+        d.start(x, y);
+        d.finish(x, y);
+        d.hover = None
+    }
+    pub fn look_away(&mut self) {
+        self.dock.previewing = false;
+        if let Some(p) = &mut self.peek {
+            p.open = false
+        }
+    }
+    /// Search stands ready with its corner here, and knows the apps on the
+    /// Dock.
+    pub fn searching(&mut self, at: (f32, f32)) {
+        let icon = |t: &dock::Tile| Some((t.name.clone(), t.icon.clone()?));
+        let apps: Vec<_> = self.dock.apps.iter().filter_map(icon).collect();
+        let bar = Launcher::cast(&self.skin.prefs, self.skin.hue, &apps);
+        self.search = Some((bar, at))
+    }
+    pub fn typed(&mut self, query: &str) {
+        if let Some((bar, _)) = &mut self.search {
+            bar.typed(query)
+        }
+    }
+    /// The session of focus has this many seconds to run.
+    pub fn leave(&mut self, seconds: u64) {
+        // The sample's has nine and a half minutes. This one began earlier.
+        const SAMPLE: u64 = 9 * 60 + 32;
+        let begun = self.set.ms - (SAMPLE - seconds) * 1000;
+        self.set.focus = Focus::sample(focus::Stage::Running, begun);
+        self.pass(0)
+    }
+    pub fn wear(&mut self, which: usize, face: u8) {
+        let widget = &mut self.widgets[which].0;
+        widget.wear(widget.at.size, Some(face), &self.set.sources())
+    }
+    /// A picture that was taken is this far on its way to the Notch.
+    pub fn fly(&mut self, shot: &mut Shot, picture: &Arc<Image>, pose: capture::flight::Pose) {
+        let k = self.view.k;
+        let (w, h) = (
+            picture.width as f32 * pose.k / k,
+            picture.height as f32 * pose.k / k,
+        );
+        let r = 8. * pose.k;
+        let draw = |c: &Canvas| {
+            c.rounded_image_arc(picture, 2., 2., w, h, r, false);
+            c.ring(2., 2., w, h, r, INK, 0.6, 1.)
+        };
+        let sheet = Sheet {
+            key: "flight",
+            at: (self.view.x + pose.x / k - 2., self.view.y + pose.y / k - 2.),
+            size: (w + 4., h + 4.),
+            alpha: pose.alpha,
+            plates: &[],
+            draw: &draw,
+        };
+        self.stage
+            .put(shot, self.view, &self.skin, &self.backs, &sheet)
+    }
+    /// Lay the mark and the name over a picture, their middle here.
+    pub fn sign(
+        &mut self,
+        shot: &mut Shot,
+        mark: &Arc<Image>,
+        (x, y): (f32, f32),
+        w: f32,
+        alpha: f32,
+    ) {
+        let h = w * mark.height as f32 / mark.width as f32;
+        let sheet = Sheet {
+            key: "mark",
+            at: (x - w / 2., y - h / 2.),
+            size: (w, h),
+            alpha,
+            plates: &[],
+            draw: &|c| c.image_arc(mark, 0., 0., w, h),
+        };
+        self.stage
+            .put(shot, self.view, &self.skin, &self.backs, &sheet)
+    }
+    /// The Notch has heard enough, and goes back to rest.
+    pub fn heard(&mut self) {
+        let n = &mut self.notch;
+        (n.state, n.mood) = (State::Rest, avatar::Mood::Idle);
+        (n.live_preview, n.spectrum, n.energy) = (None, None, None)
+    }
+    /// The Notch listens. These words are certain, and these are not yet.
+    pub fn hears(&mut self, text: &str, interim: &str) {
+        let n = &mut self.notch;
+        (n.state, n.mood) = (State::Active, avatar::Mood::Listening);
+        n.live_preview = Some(island::LivePreview {
+            label: "Live dictation".into(),
+            text: text.into(),
+            interim: interim.into(),
+            style: n.style_label.into(),
+            streaming: true,
+        })
+    }
+    /// The first of the agents at work is this far.
+    pub fn agents(&mut self, beat: Beat) {
+        self.side.now_ms = self.set.ms;
+        self.side.told(work(&self.set, beat))
+    }
+    /// Look at another part of the desktop, or at it from nearer by.
+    pub fn look(&mut self, land: &Land, view: View) {
+        let size = (self.wall.w, self.wall.h);
+        self.view = view;
+        self.wall = desk::paint(land, self.skin.world, view, DESK, size, &self.stage.r);
+        self.backs = Backs::of(&self.wall, self.skin.back, view.k)
+    }
+    /// Move everything on by one display frame, and the clocks with it.
+    pub fn live(&mut self) {
+        self.beat += FRAME;
+        if self.beat >= 1. - FRAME / 2. {
+            self.beat -= 1.;
+            self.pass(1)
+        }
+        self.step()
+    }
     /// Move everything on by one display frame.
     pub fn step(&mut self) {
         // The shell moves its springs in small steps.
         const PARTS: usize = 2;
         let dt = FRAME / PARTS as f32;
         let motion = Motion::of(&self.skin.prefs, false);
+        if self.notch.mood == avatar::Mood::Listening {
+            self.spoken += FRAME;
+            let (bands, loud) = crate::notch::sample::speech(self.spoken);
+            (self.notch.spectrum, self.notch.energy) = (Some(bands), Some(loud));
+            self.notch.elapsed = self.spoken
+        }
         for _ in 0..PARTS {
+            if let Some((bar, _)) = &mut self.search {
+                bar.update(dt, false);
+            }
             self.dock.update(dt, false);
             self.notch.update(dt, false);
             self.side.update(dt, false);
@@ -149,15 +326,26 @@ impl Desktop {
             }
             if let Some(p) = &mut self.peek {
                 p.reveal.fade(p.open, 0.16, 0.11, dt, false);
-                p.grow
-                    .step(if p.open { 1. } else { 0. }, window_preview::GROW, dt, false);
+                p.grow.step(
+                    if p.open { 1. } else { 0. },
+                    window_preview::GROW,
+                    dt,
+                    false,
+                );
             }
         }
         self.side.breathe(FRAME, false);
-        if self.peek.as_ref().is_some_and(|p| !p.open && p.reveal.x <= 0.) {
+        if self
+            .peek
+            .as_ref()
+            .is_some_and(|p| !p.open && p.reveal.x <= 0.)
+        {
             self.peek = None
         }
-        let _ = self.stage.r.snapshot(1., 1., 1., |c| self.notch.measure_preview(c));
+        let _ = self
+            .stage
+            .r
+            .snapshot(1., 1., 1., |c| self.notch.measure_preview(c));
     }
     pub fn settle(&mut self, seconds: f32) {
         for _ in 0..(seconds / FRAME) as usize {
@@ -165,6 +353,12 @@ impl Desktop {
         }
     }
     pub fn draw(&mut self) -> Shot {
+        let mut shot = self.surfaces();
+        self.draw_pointer(&mut shot);
+        shot
+    }
+    /// All of it but the pointer.
+    pub fn surfaces(&mut self) -> Shot {
         let mut shot = self.wall.clone();
         self.draw_widgets(&mut shot);
         if self.sided {
@@ -174,9 +368,28 @@ impl Desktop {
             self.draw_dock(&mut shot)
         }
         self.draw_peek(&mut shot);
-        self.draw_notch(&mut shot);
-        self.draw_pointer(&mut shot);
+        if self.notched {
+            self.draw_notch(&mut shot)
+        }
+        self.draw_search(&mut shot);
         shot
+    }
+    fn draw_search(&mut self, shot: &mut Shot) {
+        let Some((bar, at)) = &self.search else {
+            return;
+        };
+        let p = self.skin.palette;
+        // It lies over everything, so its glass shows all of that.
+        let backs = Backs::of(shot, self.skin.back, self.view.k);
+        let sheet = Sheet {
+            key: "search",
+            at: *at,
+            size: launcher::actor::ROOM,
+            alpha: 1.,
+            plates: &[(bar.outline(), 1., self.skin.back.lens)],
+            draw: &|c| bar.draw(c, p),
+        };
+        self.stage.put(shot, self.view, &self.skin, &backs, &sheet)
     }
     fn draw_widgets(&mut self, shot: &mut Shot) {
         const KEYS: [&str; 6] = ["w0", "w1", "w2", "w3", "w4", "w5"];
@@ -201,7 +414,8 @@ impl Desktop {
                 plates: &[(body, 1., self.skin.back.lens)],
                 draw: &draw,
             };
-            self.stage.put(shot, self.view, &self.skin, &self.backs, &sheet)
+            self.stage
+                .put(shot, self.view, &self.skin, &self.backs, &sheet)
         }
     }
     fn draw_side(&mut self, shot: &mut Shot) {
@@ -215,7 +429,8 @@ impl Desktop {
             plates: &[(side.outline(), side.reveal.x, self.skin.back.lens)],
             draw: &|c| side.draw(c, skin, side.tint),
         };
-        self.stage.put(shot, self.view, &self.skin, &self.backs, &sheet)
+        self.stage
+            .put(shot, self.view, &self.skin, &self.backs, &sheet)
     }
     fn draw_dock(&mut self, shot: &mut Shot) {
         let (dock, p) = (&self.dock, self.skin.palette);
@@ -232,7 +447,8 @@ impl Desktop {
             plates: &plates,
             draw: &|c| dock.draw(c, p, &time),
         };
-        self.stage.put(shot, self.view, &self.skin, &self.backs, &sheet)
+        self.stage
+            .put(shot, self.view, &self.skin, &self.backs, &sheet)
     }
     fn draw_peek(&mut self, shot: &mut Shot) {
         let Some(peek) = &self.peek else { return };
@@ -270,7 +486,8 @@ impl Desktop {
             plates: &[],
             draw: &draw,
         };
-        self.stage.put(shot, self.view, &self.skin, &self.backs, &sheet)
+        self.stage
+            .put(shot, self.view, &self.skin, &self.backs, &sheet)
     }
     fn draw_notch(&mut self, shot: &mut Shot) {
         let (notch, p) = (&self.notch, self.skin.palette);
@@ -282,9 +499,10 @@ impl Desktop {
             plates: &[(notch.outline(), 1., self.skin.back.lens)],
             draw: &|c| notch.draw(c, p),
         };
-        self.stage.put(shot, self.view, &self.skin, &self.backs, &sheet)
+        self.stage
+            .put(shot, self.view, &self.skin, &self.backs, &sheet)
     }
-    fn draw_pointer(&mut self, shot: &mut Shot) {
+    pub fn draw_pointer(&mut self, shot: &mut Shot) {
         let Some((x, y)) = self.pointer else { return };
         let sheet = Sheet {
             key: "pointer",
@@ -294,14 +512,17 @@ impl Desktop {
             plates: &[],
             draw: &|c| c.local(8., 8., 1., || arrow(c)),
         };
-        self.stage.put(shot, self.view, &self.skin, &self.backs, &sheet)
+        self.stage
+            .put(shot, self.view, &self.skin, &self.backs, &sheet)
     }
     /// The pointer is here now, over whatever that is.
     pub fn point(&mut self, at: Option<(f32, f32)>) {
         self.pointer = at;
-        let left = self.dock_at().0;
-        let over = |p: &(f32, f32)| p.1 > DESK.1 - 64.;
-        self.dock.hover = at.filter(over).map(|p| p.0 - left);
+        let on = |(left, top): (f32, f32)| at.map(|(x, y)| (x - left, y - top));
+        let over = |p: &(f32, f32)| p.1 > dock::FLOOR - 64.;
+        self.dock.hover = on(self.dock_at()).filter(over).map(|p| p.0);
+        self.notch.hover.target = on(self.notch_at()).and_then(|(x, y)| self.notch.control(x, y));
+        self.side.over = on(self.side_at()).and_then(|(x, y)| self.side.hit(x, y))
     }
 }
 
@@ -355,11 +576,18 @@ pub fn sessions(now: u64, beat: Beat) -> Vec<AgentSession> {
             (Working, "Reading the field notes"),
             Cursor,
             DesktopApp,
-            "Write the guide to the north shore",
+            "Write the harbor guide",
             "field-notes",
             7,
         ),
-        ((Completed, ""), Claude, Terminal, "Name the new icons", "atlas", 1),
+        (
+            (Completed, ""),
+            Claude,
+            Terminal,
+            "Name the new icons",
+            "atlas",
+            1,
+        ),
     ];
     let session = |(i, row): (usize, ((Status, &str), _, _, &str, &str, u64))| {
         let ((state, says), harness, host, title, project, minutes) = row;
@@ -387,7 +615,12 @@ pub fn sessions(now: u64, beat: Beat) -> Vec<AgentSession> {
 pub fn work(set: &Set, beat: Beat) -> Vec<Item> {
     let mut items = side::items(&sessions(set.ms / 1000, beat), &[], set.ms, true);
     // The same thing keeps its number while its state changes.
-    items.sort_by_key(|i| (i.tone != side::Tone::Waiting, i.title != "Tidy the tide tables"));
+    items.sort_by_key(|i| {
+        (
+            i.tone != side::Tone::Waiting,
+            i.title != "Tidy the tide tables",
+        )
+    });
     items
 }
 
@@ -416,7 +649,20 @@ fn fill(set: &mut Set, land: &Land) {
         ..set.player.clone()
     };
     set.agents = Some(sessions(set.ms / 1000, Beat::Asks));
-    set.entries.clear()
+    let hour = 3_600_000;
+    let notes = [
+        ("Call the printer about the map", 2 * hour),
+        ("Ferry to the north shore", 17 * hour),
+        ("Return the tide tables", 43 * hour),
+        ("Water the plants", 0),
+    ];
+    let note = |(i, (body, due)): (usize, (&str, u64))| notebook::Entry {
+        id: 1 + i as u64,
+        body: body.into(),
+        due: if due > 0 { set.ms + due } else { 0 },
+        ..Default::default()
+    };
+    set.entries = notes.into_iter().enumerate().map(note).collect()
 }
 /// The cover of the record that plays: the lake, cut square round its sun.
 fn cover(land: &Land) -> Arc<Image> {
@@ -442,7 +688,7 @@ fn page(r: &Renderer) -> Arc<Image> {
     let image = r.snapshot(w, h, 1.5, |c| {
         c.fill(0., 0., w, h, 0., 0xfbfaf7, 1.);
         c.fill(0., 0., 150., h, 0., 0xf1efe9, 1.);
-        c.text("Lake house", 186., 52., 300., 26., 2, 0x23221f);
+        c.text("Lake house", 186., 52., 300., 26., 1, 0x23221f);
         let faint = 0xcfcbc1;
         for (i, wide) in [84., 66., 96., 58., 74.].into_iter().enumerate() {
             c.fill(24., 40. + 26. * i as f32, wide, 7., 3.5, faint, 1.)
@@ -471,30 +717,26 @@ fn page(r: &Renderer) -> Arc<Image> {
     });
     Arc::new(image.unwrap())
 }
-/// The apps on the Dock: a few people know, drawn as plain tiles.
-fn apps(r: &Renderer) -> Vec<dock::Tile> {
-    let tile = |name: &str, brand: Brand, ground: u32, windows| dock::Tile {
+/// An app on the Dock, as the shell draws its mark elsewhere.
+fn tile(r: &Renderer, name: &str, brand: Brand, windows: usize) -> dock::Tile {
+    let icon = r.snapshot(64., 64., 4., |c| c.brand(brand, 2., 2., 60.));
+    dock::Tile {
         id: name.into(),
         name: name.into(),
-        icon: Some(Arc::new(
-            r.snapshot(64., 64., 4., |c| {
-                let top = mix(ground, WHITE, 0.1);
-                let stops = [(0., top, 1.), (1., ground, 1.)];
-                c.linear(2., 2., 60., 60., 15., false, &stops);
-                c.brand(brand, 12., 12., 40.)
-            })
-            .unwrap(),
-        )),
+        icon: Some(Arc::new(icon.unwrap())),
         windows,
         kind: ItemKind::App,
         ..Default::default()
-    };
+    }
+}
+/// The apps on the Dock: a few people know.
+fn apps(r: &Renderer) -> Vec<dock::Tile> {
     let mut tiles = vec![
-        tile("Notion", Brand::Notion, 0xf4f3f0, 1),
-        tile("Linear", Brand::Linear, 0x24252b, 0),
-        tile("Discord", Brand::Discord, 0x5865f2, 2),
-        tile("Slack", Brand::Slack, 0xf6f4f7, 0),
-        tile("GitHub", Brand::GitHub, 0x24292f, 1),
+        tile(r, "Notion", Brand::Notion, 1),
+        tile(r, "Linear", Brand::Linear, 0),
+        tile(r, "Discord", Brand::Discord, 2),
+        tile(r, "Slack", Brand::Slack, 0),
+        tile(r, "GitHub", Brand::GitHub, 1),
     ];
     tiles[0].front = true;
     tiles
@@ -513,32 +755,31 @@ fn dock(r: &Renderer, skin: &Skin, set: &Set) -> Dock {
     d.update(1., true);
     d
 }
-fn notch(r: &Renderer, skin: &Skin, set: &Set) -> Island {
-    let mut n = Island::default();
-    App::style_island(&mut n, &skin.prefs, skin.hue);
-    n.readout = weather::readout(
+/// The Notch's line at rest.
+fn readout(skin: &Skin, set: &Set) -> island::Readout {
+    weather::readout(
         &skin.prefs,
         set.weather.as_ref(),
         native::clock_text(set.now.wHour, set.now.wMinute, skin.prefs.clock_format),
         native::date_text(&set.now),
-    );
+    )
+}
+fn notch(r: &Renderer, skin: &Skin, set: &Set) -> Island {
+    let mut n = Island::default();
+    App::style_island(&mut n, &skin.prefs, skin.hue);
+    n.readout = readout(skin, set);
     let cell = |id: usize, name: &str, value: &str| (id, name.into(), value.into());
     n.controls = vec![
         cell(9, "Volume", "42%"),
         cell(3, "Brightness", "71%"),
-        cell(2, "Dark Mode", if skin.palette.light { "Off" } else { "On" }),
+        cell(
+            2,
+            "Dark Mode",
+            if skin.palette.light { "Off" } else { "On" },
+        ),
     ];
     n.update(1., true);
     let _ = r.snapshot(1., 1., 1., |c| n.measure_preview(c));
     n.update(1., true);
     n
-}
-/// A session of focus that has this long to run.
-pub fn session(set: &mut Set, stage: Session) {
-    set.stage(stage)
-}
-/// The set's clock, `seconds` later.
-pub fn later(set: &mut Set, seconds: u64) {
-    set.ms += seconds * MINUTE / 60;
-    set.now.wMinute = HOUR.1 + (seconds / 60) as u16
 }

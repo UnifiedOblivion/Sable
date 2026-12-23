@@ -29,6 +29,17 @@ impl Shot {
     pub fn save(&self, path: &std::path::Path) {
         std::fs::write(path, encode_png(&self.image()).unwrap()).unwrap()
     }
+    /// Leave this much of the light.
+    pub fn dim(&mut self, light: f32) {
+        let light = light.clamp(0., 1.);
+        if light < 1. {
+            // An eye finds the middle of the way darker than it is.
+            let light = light * light * (3. - 2. * light);
+            for (i, v) in self.px.iter_mut().enumerate().filter(|(i, _)| i % 4 != 3) {
+                *v = (f32::from(*v) * light + 0.5 * grain(i, i / self.w)).round() as u8
+            }
+        }
+    }
     /// Lay `over` on this one as far as `share` says at each point.
     pub fn blend(&mut self, over: &Shot, share: impl Fn(f32, f32) -> f32 + Sync) {
         let (points, w) = (self.px.as_chunks_mut::<4>().0, self.w);
@@ -236,14 +247,27 @@ impl Stage {
                 })
             });
             drawn.unwrap();
-            plate(shot, cache.as_ref().unwrap().pixels(), bounds, at, backs, sheet.alpha)
+            plate(
+                shot,
+                cache.as_ref().unwrap().pixels(),
+                bounds,
+                at,
+                backs,
+                sheet.alpha,
+            )
         }
         let cache = self.windows.entry((sheet.key, false)).or_default();
         let drawn = self.r.frame(cache, bounds, view.k, |c| {
             c.local(rest.0, rest.1, 1., || (sheet.draw)(c))
         });
         drawn.unwrap();
-        lay(shot, cache.as_ref().unwrap().pixels(), bounds, at, sheet.alpha)
+        lay(
+            shot,
+            cache.as_ref().unwrap().pixels(),
+            bounds,
+            at,
+            sheet.alpha,
+        )
     }
 }
 /// The rows and columns a window and the picture share: where they start in
@@ -251,10 +275,16 @@ impl Stage {
 fn common(shot: &Shot, bounds: RECT, at: (i32, i32)) -> ([usize; 2], [usize; 2], [usize; 2]) {
     let part = |at: i32, long: i32, most: usize| {
         let (from, to) = (at.max(0), (at + long).min(most as i32));
-        (from as usize, (to - from).max(0) as usize, (from - at) as usize)
+        (
+            from as usize,
+            (to - from).max(0) as usize,
+            (from - at) as usize,
+        )
     };
     let (x, w, i) = part(at.0, bounds.right, shot.w);
     let (y, h, j) = part(at.1, bounds.bottom, shot.h);
+    // One that is past an edge shares nothing.
+    let h = if w == 0 { 0 } else { h };
     ([x, y], [w, h], [i, j])
 }
 fn lay(shot: &mut Shot, from: &[u8], bounds: RECT, at: (i32, i32), alpha: f32) {
@@ -274,14 +304,7 @@ fn lay(shot: &mut Shot, from: &[u8], bounds: RECT, at: (i32, i32), alpha: f32) {
         }
     }
 }
-fn plate(
-    shot: &mut Shot,
-    mask: &[u8],
-    bounds: RECT,
-    at: (i32, i32),
-    backs: &Backs,
-    alpha: f32,
-) {
+fn plate(shot: &mut Shot, mask: &[u8], bounds: RECT, at: (i32, i32), backs: &Backs, alpha: f32) {
     let ([x, y], [w, h], [i, j]) = common(shot, bounds, at);
     for row in 0..h {
         for col in 0..w {
@@ -313,6 +336,7 @@ fn plate(
 /// A film on its way to disk with nothing lost. ffmpeg packs it.
 pub struct Film {
     child: std::process::Child,
+    size: (usize, usize),
 }
 impl Film {
     pub fn new(name: &str, w: usize, h: usize) -> Self {
@@ -326,10 +350,21 @@ impl Film {
             .stdin(std::process::Stdio::piped())
             .spawn()
             .expect("ffmpeg packs the frames");
-        Self { child }
+        let size = (w, h);
+        Self { child, size }
     }
     pub fn add(&mut self, shot: &Shot) {
-        self.child.stdin.as_mut().unwrap().write_all(&shot.px).unwrap()
+        // One of another size would push all after it aside.
+        assert_eq!(
+            (self.size, shot.px.len()),
+            ((shot.w, shot.h), shot.w * shot.h * 4)
+        );
+        self.child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(&shot.px)
+            .unwrap()
     }
     pub fn end(mut self) {
         drop(self.child.stdin.take());

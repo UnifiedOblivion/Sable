@@ -1,0 +1,22 @@
+{
+  "title": "Sable v0.5.0 measured performance",
+  "about": "Windows 11 Pro · Ryzen 7 5800X · release build",
+  "figures": [
+    { "value": "34.0", "unit": "MiB", "label": "Idle working set", "note": "68.6 MiB private commit" },
+    { "value": "0", "unit": "ticks", "label": "Idle CPU over 20 s", "note": "1 process, no browser" },
+    { "value": "0.45", "unit": "ms", "label": "Warm Search open", "note": "median" },
+    { "value": "0.008", "unit": "ms", "label": "Search ranking", "note": "95th percentile, 462 items" }
+  ],
+  "chart": {
+    "title": "Drawing agent lights on two simulated 144 Hz displays",
+    "unit": "CPU cores",
+    "steps": [0, 1, 2, 3],
+    "rows": [
+      { "label": "Dark Liquid Glass, full redraw", "value": 3.022 },
+      { "label": "Pure Obsidian, full redraw", "value": 1.593 },
+      { "label": "Dark Liquid Glass, Classic lights", "value": 0.091 },
+      { "label": "Dark Liquid Glass, Matrix lights", "value": 0.009, "ours": true }
+    ]
+  },
+  "foot": "Settings closed. How it was measured: docs/performance.md"
+}
