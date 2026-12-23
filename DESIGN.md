@@ -34,6 +34,7 @@ A **color theme** sets a material and an accent and leaves the style alone. **Ec
 ## Settings window
 
 - **Structure:** Sixteen pages in four groups. A long page is split into chapters across the top, so no page is one long scroll. The page's name opens a list of its chapters and headings. Page numbers are part of the bridge with the shell and never change; a new page takes the next number.
+- **Opening:** The page that was asked for comes with the first state, so it is the first one built. Nothing travels to it, and there is no way back from it. A page asked for while the window is still starting takes its place.
 - **Search:** Results name the page they are on. A setting with a switch, a slider or a short choice can be changed in the result itself (`ui/src/quick.ts`).
 - **Stage:** The desktop preview is drawn with the shell's own springs, sizes and materials. It answers the setting being changed. It plays for 12 seconds after the last change, then holds its frame until the pointer returns (`ui/src/rest.ts`). Nothing in the window runs at rest. Where the window is at least 1500 px wide the stage stands beside the settings, as tall as the page, and draws every surface at its real size.
 - **Looks:** Resting on a look, or reaching it by keyboard, splits the stage: today's desktop on the left, the look on the right. Nothing is saved until the look is pressed.
