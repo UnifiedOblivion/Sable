@@ -269,14 +269,14 @@ impl App {
             return false;
         }
         if p.voice_mode == VoiceMode::Cloud && !voice::secrets::has_key() {
-            self.notice("Add OpenRouter key in Voice & Assistant");
+            self.notice("No OpenRouter key yet. Add one in Voice & Assistant.");
             return false;
         }
         if p.voice_mode == VoiceMode::Local
             && !p.desktop_actions
             && p.local_llm_mode == LocalLlmMode::Off
         {
-            self.notice("Enable Local Server for Ask and Edit");
+            self.notice("Local Server is off. Turn it on in Voice & Assistant.");
             return false;
         }
         let busy = self.write_reply.is_some() || self.edit_review.is_some();
