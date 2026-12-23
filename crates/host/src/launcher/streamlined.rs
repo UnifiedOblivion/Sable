@@ -70,7 +70,7 @@ impl Launcher {
             Glyph::Sliders,
             "Ctrl 0",
         )
-        .on(self.category == SearchCategory::All)];
+        .one_of(self.category == SearchCategory::All)];
         for (i, &(group, glyph, _)) in FILTERS.iter().enumerate() {
             rows.push(
                 menu::Item::new(
@@ -79,7 +79,7 @@ impl Launcher {
                     glyph,
                     ["Ctrl 1", "Ctrl 2", "Ctrl 3", "Ctrl 4", "Ctrl 5"][i],
                 )
-                .on(self.category == group && self.search.shelf_type.is_none()),
+                .one_of(self.category == group && self.search.shelf_type.is_none()),
             );
         }
         if self.category == SearchCategory::Shelf {
@@ -90,7 +90,7 @@ impl Launcher {
                     glyph,
                     "",
                 )
-                .on(self.search.shelf_type == Some(kind));
+                .one_of(self.search.shelf_type == Some(kind));
                 rows.push(if i == 0 { item.group() } else { item });
             }
         }
@@ -98,7 +98,9 @@ impl Launcher {
         let mut m = Menu::new(rows, Some(menu::CHROME), 0);
         m.x = self.width() - menu::WIDTH - 15.;
         m.y = 54_f32.min(440. - m.height());
-        m.navigate(start as isize);
+        m.from = Some((self.width() - 90., 32.));
+        m.over = true;
+        m.start(start);
         self.exiting = None;
         self.menu = Some(m);
     }

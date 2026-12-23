@@ -805,6 +805,7 @@ impl App {
             None => self.palettes[MENU] = self.palettes[MENU].lifted(),
         }
         menu::SKIN.set(self.palettes[MENU]);
+        menu::HOW.set(Manner::new(&self.palettes[MENU], prefs, self.reduce));
         self.bar.hue = hues[SEARCH];
         let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
         let short_date = if self.bar.writable {
@@ -1701,6 +1702,7 @@ impl App {
         self.bar.hover = Hover::default();
         self.bar.pressed = None;
         self.bar.exiting = None;
+        launcher::keys::release();
         self.bar.reveal = Spring::default();
     }
     /// Put every Notch back as it starts. The next layout styles it again.

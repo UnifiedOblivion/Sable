@@ -9,6 +9,7 @@ use crate::menu::{self, Action, Menu};
 mod answers;
 mod cards;
 mod classic;
+pub mod keys;
 mod places;
 #[cfg(test)]
 mod review;
@@ -16,6 +17,7 @@ mod rows;
 mod settle;
 mod stage;
 mod streamlined;
+pub use keys::keycaps;
 use places::{Form, END, TOP};
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum Hit {
@@ -1031,17 +1033,33 @@ impl Launcher {
             return;
         };
         let mut menu = Menu::new(items, None, 0);
+        menu.over = true;
+        menu.title = match self.selected().filter(|_| self.answer.is_none()) {
+            Some(e) => self.title(e).into(),
+            None => "Answer".into(),
+        };
+        // The keys open it from the chosen row, over the word beside Enter.
+        let l = &self.plate;
         let mid = if self.answer.is_some() {
             144.
         } else {
-            self.selected_top() - self.scroll_to + self.row_height() / 2.
+            l.y.x - self.scroll_to + l.h.x / 2.
         };
-        let (x, y) = position.unwrap_or((self.left() - menu::WIDTH - 14., mid - 35.));
+        let end = self.left() - 14.;
+        let (x, y) = position.unwrap_or((end - menu::WIDTH, mid - 35.));
+        menu.from = position.or(Some((end - 60., mid)));
         menu.x = x.clamp(10., self.width() - menu::WIDTH - 10.);
         menu.y = y.clamp(9., 430. - menu.height());
         self.expand();
         self.exiting = None;
         self.menu = Some(menu)
+    }
+    /// The same menu, opened from its button in the foot.
+    pub fn show_actions(&mut self) {
+        let button = (0..self.width() as i32 / 8)
+            .map(|i| i as f32 * 8.)
+            .rfind(|&x| self.hit(x, 461.) == Some(Hit::Actions));
+        self.show_menu(button.map(|x| (x, 461.)))
     }
     pub fn action(&self) -> Action {
         self.menu
@@ -1236,11 +1254,16 @@ impl Launcher {
         for (s, v) in self.knobs.iter_mut().zip(&self.states) {
             moving |= s.step(if v == "On" { 1. } else { 0. }, 44., dt, reduce)
         }
+        moving |= keys::step(dt * speed, instant);
         if let Some(m) = &mut self.menu {
+            m.pressed = match self.pressed {
+                Some(Hit::Menu(i)) => Some(i),
+                _ => None,
+            };
             moving |= m.update(dt * speed, instant)
         }
         if let Some(m) = &mut self.exiting {
-            if m.reveal.fade(false, 0.13, 0.10, dt * speed, instant) {
+            if m.leave(dt * speed, instant) {
                 moving = true
             } else {
                 self.exiting = None
@@ -2812,7 +2835,7 @@ impl Launcher {
 /// words need over the desktop that is hardest on them, and a dark one goes
 /// toward ink for it. The colours behind still come through: thickened in its
 /// own grey it was one flat slab.
-fn reading(mut p: Palette) -> Palette {
+pub fn reading(mut p: Palette) -> Palette {
     use platform_win::accent::{contrast, over, toned};
     if p.glass && !p.contrast {
         let (worst, quiet) = if p.light {
@@ -3017,33 +3040,6 @@ fn section_title(label: &str) -> &str {
         other => other,
     }
 }
-/// A keycap. Lit from above, with a darker lower edge like a pressed key.
-/// The raised face of one key, 20 high.
-fn cap(c: &Canvas, x: f32, y: f32, w: f32) {
-    c.linear(
-        x,
-        y,
-        w,
-        20.,
-        5.5,
-        false,
-        &[(0., WHITE, 0.11), (1., WHITE, 0.05)],
-    );
-    c.ring_linear(
-        x,
-        y,
-        w,
-        20.,
-        5.5,
-        &[(0., WHITE, 0.2), (1., WHITE, 0.08)],
-        1.,
-        c.px,
-    );
-    // The lower lip. Black keeps its colour on a pale sheet, where half
-    // strength would underline the key instead of seating it.
-    let lip = if c.is_pale() { 0.16 } else { 0.5 };
-    c.fill(x + 5.5, y + 20., w - 11., c.px, 0., 0, lip)
-}
 /// The middle for text of `size` that shares a baseline with a name of
 /// `beside` set on `mid`.
 fn level(mid: f32, beside: f32, size: f32) -> f32 {
@@ -3056,28 +3052,6 @@ fn key_room(keys: &str) -> f32 {
         "Tab" => 32.,
         _ => 52.,
     }
-}
-/// A shortcut as one cap for each key, ending at `right`. Keys are parted by
-/// a space or a plus. Enter is its mark. Returns where the first cap starts.
-pub fn keycaps(c: &Canvas, right: f32, y: f32, keys: &str) -> f32 {
-    const INK: u32 = 0xdbdae6;
-    let mut x = right;
-    for name in keys.rsplit([' ', '+']).filter(|k| !k.is_empty()) {
-        if x < right {
-            x -= 3.
-        }
-        if name == "Enter" {
-            x -= 22.;
-            cap(c, x, y, 22.);
-            c.glyph(Glyph::Return, x + 4.5, y + 3.5, 13., INK)
-        } else {
-            let w = (c.measure(name, 11., 1) + 11.).round().max(20.);
-            x -= w;
-            cap(c, x, y, w);
-            c.text_center(name, x, y + 9.5, w, 11., 1, INK)
-        }
-    }
-    x
 }
 #[test]
 fn preview_layout() {

@@ -444,7 +444,7 @@ fn add_rows(
         let row = &m.rows[s.what];
         let e = list.spot(0, Part::MenuItem, what(s.what), name, &s);
         e.keys = keys;
-        e.on = row.checked().then_some(true);
+        e.on = row.mark();
         e.open = row.opens().then_some(false);
         e.place = Some((s.what as i32 + 1, m.rows.len() as i32));
     }

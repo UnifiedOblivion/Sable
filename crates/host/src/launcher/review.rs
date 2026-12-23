@@ -49,6 +49,7 @@ pub(super) fn styled(bar: &mut Launcher, (_, style, material): Look) -> Palette 
         live
     };
     menu::SKIN.set(p.lifted());
+    menu::HOW.set(Manner::new(&p, &bar.prefs, false));
     p
 }
 /// A dusk behind the glass: bright low on the right, deep at the top.
@@ -306,34 +307,118 @@ fn review_menus() {
     };
     for look in LOOKS {
         let mut b = catalogue();
-        styled(&mut b, look);
+        let p = styled(&mut b, look);
         let app = b.inventory.apps[0].clone();
+        let shot = || menu::shelf_items(artifacts::Kind::Shot);
+        let menus: Vec<Menu> = [
+            menu::surface_items(&prefs),
+            menu::utility_items(&prefs),
+            menu::app_items(&app, true, true),
+            shot(),
+            shot(),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(n, rows)| {
+            let last = rows.len() - 1;
+            let mut m = Menu::new(rows, Some(0), if n == 2 { 3 } else { 0 });
+            m.x = 24. + n.min(3) as f32 * 332.;
+            m.y = if n == 4 { 330. } else { 24. };
+            m.start([0, 6, 1, 1, last][n]);
+            if n == 4 {
+                m.arm(last, 0.);
+            }
+            m.update(1., true);
+            m
+        })
+        .collect();
+        let outlines: Vec<Outline> = menus.iter().map(Menu::outline).collect();
         let (r, _) = headless(1, 1).unwrap();
-        let img = r
-            .snapshot(1360., 460., 1., |c| {
-                desktop(c, 1360., 460.);
-                for (n, rows) in [
-                    menu::surface_items(&prefs),
-                    menu::utility_items(&prefs),
-                    menu::app_items(&app, true, true),
-                    menu::shelf_items(artifacts::Kind::Shot),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let last = rows.len() - 1;
-                    let mut m = Menu::new(rows, Some(0), if n == 2 { 3 } else { 0 });
-                    m.x = 24. + n as f32 * 332.;
-                    m.y = 24.;
-                    if n == 3 {
-                        m.navigate(last as isize)
-                    }
-                    m.update(1., true);
-                    m.draw_accent(c, b.hue)
-                }
-            })
-            .unwrap();
+        r.set_tools(&b.prefs);
+        let img = over_desktop(&r, (1360., 630.), 1., p, &outlines, |c| {
+            for m in &menus {
+                m.draw_accent(c, b.hue)
+            }
+        });
         save(&format!("menus-{}", look.0), &img);
+    }
+}
+/// Menus in motion: growing out of what was pressed, turning a page, a mark
+/// drawing itself, and a row that asks for a second press.
+#[test]
+#[ignore]
+fn review_menu_motion() {
+    let step = 1. / 60.;
+    for look in [LOOKS[1], LOOKS[3], LOOKS[4]] {
+        let mut b = catalogue();
+        let p = styled(&mut b, look);
+        let (r, _) = headless(1, 1).unwrap();
+        r.set_tools(&b.prefs);
+        let frame = |m: &Menu| {
+            over_desktop(&r, (344., 390.), 1., p, &[m.outline()], |c| {
+                m.draw_accent(c, b.hue)
+            })
+        };
+        let new = |rows| {
+            let mut m = Menu::new(rows, Some(0), 0);
+            (m.x, m.y) = (20., 20.);
+            m
+        };
+        let view = (0., 0., 344., 390.);
+        let prefs = Preferences {
+            show_clock: true,
+            ..Default::default()
+        };
+        let mut m = new(menu::surface_items(&prefs));
+        m.from = Some((172., 380.));
+        let name = format!("film-menu-open-{}", look.0);
+        film(&name, (6, 2), view, |i| {
+            if i < 9 {
+                m.update(if i == 0 { step } else { step * 1.6 }, false);
+            } else {
+                m.leave(step * 1.6, false);
+            }
+            frame(&m)
+        });
+        let mut m = new(menu::surface_items(&prefs));
+        m.navigate(2);
+        m.update(1., true);
+        let name = format!("film-menu-page-{}", look.0);
+        film(&name, (6, 2), view, |i| {
+            match i {
+                1 => m.page(menu::widget_items(|id| id == dock::MEDIA)),
+                7 => m.hover = Some(2),
+                _ => (),
+            }
+            m.update(step * 1.5, false);
+            frame(&m)
+        });
+        // Asked once, then let go of, then a mark that changes as it goes.
+        let mut m = new(menu::shelf_items(artifacts::Kind::Shot));
+        m.start(6);
+        m.update(1., true);
+        let name = format!("film-menu-ask-{}", look.0);
+        film(&name, (6, 1), (20., 190., 304., 120.), |i| {
+            if i == 1 {
+                m.arm(6, 0.);
+            }
+            m.update(step * 2.5, false);
+            frame(&m)
+        });
+        let mut m = new(menu::utility_items(&Preferences {
+            show_weather: true,
+            ..prefs
+        }));
+        m.start(6);
+        m.update(1., true);
+        m.arm(6, 0.);
+        let name = format!("film-menu-mark-{}", look.0);
+        film(&name, (6, 1), (20., 190., 304., 200.), |i| {
+            if i > 0 {
+                m.leave(step * 1.8, false);
+            }
+            frame(&m)
+        });
     }
 }
 /// The capture overlay over a stand-in desktop: aiming, drawing a region
@@ -673,25 +758,6 @@ fn review_motion() {
         b.update(step, false);
         b.file_elapsed = 0.1 + i as f32 * 0.08;
         shoot(&b, p, 1.)
-    });
-    // A page of a Dock menu pushing the last one out.
-    let (r, _) = headless(1, 1).unwrap();
-    let mut m = Menu::new(menu::surface_items(&Preferences::default()), Some(0), 0);
-    (m.x, m.y) = (20., 20.);
-    m.navigate(2);
-    m.update(1., true);
-    film("film-menu", (6, 2), (0., 0., 344., 390.), |i| {
-        match i {
-            1 => m.page(menu::widget_items(|id| id == dock::MEDIA)),
-            7 => m.hover = Some(2),
-            _ => (),
-        }
-        m.update(step * 1.5, false);
-        r.snapshot(344., 390., 1., |c| {
-            desktop(c, 344., 390.);
-            m.draw_accent(c, VIOLET)
-        })
-        .unwrap()
     });
 }
 #[test]

@@ -892,7 +892,7 @@ impl App {
             }
             Hit::Button(a) => return self.invoke(a),
             Hit::Tab => return self.tab(),
-            Hit::Actions => self.bar.show_menu(None),
+            Hit::Actions => self.bar.show_actions(),
             Hit::Divider => (),
             Hit::Preview => return self.preview(),
             Hit::Enter | Hit::Answer | Hit::PreviewToggle => return self.invoke(self.bar.action()),
@@ -1938,6 +1938,15 @@ impl App {
                         Some(Role::Dock(s)) => self.dock_at = s,
                         Some(Role::Notch(s)) => self.notch_at = s,
                         _ => {}
+                    }
+                    // A cap that names a key goes down with it.
+                    let pressed = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+                    if (pressed || matches!(msg.message, WM_KEYUP | WM_SYSKEYUP))
+                        && (self.visible || self.popup.is_some())
+                        && launcher::keys::note(msg.wParam.0 as u16, pressed)
+                    {
+                        self.search.dirty |= self.visible;
+                        self.menu.dirty |= self.popup.is_some()
                     }
                     match msg.message {
                         native::CLOCK_CHANGED => next_clock = 0.,

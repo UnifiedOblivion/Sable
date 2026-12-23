@@ -1,4 +1,5 @@
 use super::*;
+use launcher::keys;
 use menu::{Action, Item, Menu, Page, CHROME, PAD, WIDTH};
 /// What the open menu is for. Its rows are carried out on that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -255,6 +256,12 @@ impl App {
         m.y = PAD + m.room - m.height();
         let s = self.dock_at;
         self.place_popup_at(s, x, m.room);
+        // It grows out of the tile below it.
+        m.from = self.screens[s].dock.as_ref().map(|(dock, _)| {
+            let at = dock.bounds.left as f32 + x * dock.scale;
+            let (left, scale) = (self.menu.bounds.left as f32, self.menu.scale);
+            ((at - left) / scale, PAD + m.room)
+        });
         self.popup_on = s;
         self.popup_owner = Owner::Dock;
         self.exiting_popup = None;
@@ -325,6 +332,7 @@ impl App {
             right: left + w,
             bottom: top + h,
         };
+        m.from = Some(((x - left) as f32 / scale, (y - top) as f32 / scale));
         self.popup_owner = owner;
         self.exiting_popup = None;
         self.card = None;
@@ -382,9 +390,9 @@ impl App {
         // A menu comes before a card, and what is arriving before what is
         // leaving. One window shows one of them.
         let moving = if let Some(m) = &mut self.popup {
-            m.update(dt, instant)
+            m.update(dt, instant) | keys::step(dt, instant)
         } else if let Some(m) = &mut self.exiting_popup {
-            let moving = m.reveal.fade(false, 0.13, 0.10, dt, instant);
+            let moving = m.leave(dt, instant) | keys::step(dt, instant);
             if !moving {
                 self.exiting_popup = None
             }
