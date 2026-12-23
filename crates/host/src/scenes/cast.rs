@@ -178,7 +178,8 @@ impl Desktop {
         apps[2].asks = true;
         apps[3] = cursor;
         d.set_apps(apps);
-        // A press starts the one that is not open.
+        d.update(1., true);
+        // A press starts the one that is not open, once all have their place.
         let i = d.suite_count() + 1;
         let (x, y) = (d.center(i), dock::FLOOR - 34.);
         d.start(x, y);

@@ -98,7 +98,8 @@ impl Sound {
         self.all.resize((seconds * RATE as f32) as usize, [0.; 2]);
         let peak = self.all.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
         // The loudest moments give way a little, so that the rest is heard.
-        let full = |v: &f32| (1.8 * v / peak.max(0.01)).tanh() / 1.8f32.tanh() * 0.85;
+        // Between two samples a wave can reach higher than both: leave room.
+        let full = |v: &f32| (1.8 * v / peak.max(0.01)).tanh() / 1.8f32.tanh() * 0.68;
         let data: Vec<u8> = self
             .all
             .iter()

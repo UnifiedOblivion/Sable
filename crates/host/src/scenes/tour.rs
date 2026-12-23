@@ -122,10 +122,11 @@ fn tour() {
     let (glass, pulse) = (Ring::of("glass", 947.), Ring::of("pulse", 879.));
     let soft = Ring::of("soft", 624.);
     let sound = &mut reel.sound;
-    sound.lie((0., dither), &glass, 220., 0.0022);
-    sound.lie((dither - 1., focus), &pulse, 196., 0.0022);
-    sound.lie((focus - 1., last + 0.8), &soft, 246.9, 0.002);
-    sound.lie((last, end - 0.1), &glass, 220., 0.0022);
+    // The three rings are not equally loud. These bring them level.
+    sound.lie((0., dither), &glass, 220., 0.0028);
+    sound.lie((dither - 1., focus), &pulse, 196., 0.0023);
+    sound.lie((focus - 1., last + 0.8), &soft, 246.9, 0.0072);
+    sound.lie((last, end - 0.1), &glass, 220., 0.0028);
     reel.sound.save(&out().join("tour.wav"), end);
     reel.film.end()
 }
@@ -262,9 +263,12 @@ fn home(land: &land::Land, reel: &mut Reel) -> f32 {
     let start = reel.now();
     let k = WHOLE * small();
     let [mut sable, _, mut focus] = WORLDS.map(|world| quiet(land, world, k, 2));
-    focus.settle(1.);
-    focus.pass(2);
-    focus.settle(2.);
+    // The timer that has just run out has run out in both.
+    for d in [&mut sable, &mut focus] {
+        d.settle(1.);
+        d.pass(2);
+        d.settle(2.)
+    }
     let (from, to) = (focus.surfaces(), sable.surfaces());
     let mark = decode_png(include_bytes!(
         "../../../../docs/media/sable-lockup-dark.png"
