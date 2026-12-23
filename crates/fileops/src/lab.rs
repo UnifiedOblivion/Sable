@@ -16,19 +16,24 @@ use std::{
 /// A folder below the system's temporary folder, gone when this is dropped.
 pub struct Room(PathBuf);
 const MARK: &str = "sable-fileops-";
+/// In the letters of the disk: some systems give it as `RUNNER~1`, and the
+/// engine answers with the long name.
+fn temp() -> PathBuf {
+    plain(&std::fs::canonicalize(std::env::temp_dir()).unwrap())
+}
 impl Room {
     pub fn new(what: &str) -> Self {
         // One of a process that was killed may still be there.
         let n = windows::core::GUID::new().unwrap().to_u128() as u32;
         let name = format!("{MARK}{what}-{}-{n:08x}", std::process::id());
-        let path = std::env::temp_dir().join(name);
+        let path = temp().join(name);
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
     /// The room of another process, which removes it when it is done.
     pub fn of_another(path: &Path) -> std::mem::ManuallyDrop<Self> {
         let name = path.file_name().unwrap().to_string_lossy();
-        assert!(name.starts_with(MARK) && path.parent() == Some(&std::env::temp_dir()));
+        assert!(name.starts_with(MARK) && path.parent() == Some(&temp()));
         std::mem::ManuallyDrop::new(Self(path.to_owned()))
     }
     pub fn path(&self) -> &Path {
@@ -41,7 +46,7 @@ impl Room {
 impl Drop for Room {
     fn drop(&mut self) {
         let name = self.0.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with(MARK) && self.0.parent() == Some(&std::env::temp_dir()));
+        assert!(name.starts_with(MARK) && self.0.parent() == Some(&temp()));
         let _ = std::fs::remove_dir_all(verbatim(&self.0).unwrap());
     }
 }
@@ -59,7 +64,8 @@ pub fn junction(at: &Path, to: &Path) {
     }
     let sys = Real::new(Guard::only(at.parent().unwrap()).unwrap());
     let home = sys.folder(at.parent().unwrap(), Will::Change).unwrap();
-    sys.make_link(&home, &Name::of(at).unwrap(), true, &data).unwrap();
+    sys.make_link(&home, &Name::of(at).unwrap(), true, &data)
+        .unwrap();
 }
 
 /// Where a process ends.
@@ -175,19 +181,32 @@ fn tell_of_crashes() {
         let record = &**what;
         let place = |at: *const core::ffi::c_void| {
             let mut module = HMODULE::default();
-            let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+            let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
             if GetModuleHandleExW(flags, PCWSTR(at.cast()), &mut module).is_err() {
                 return format!("{at:p}, where nothing is loaded");
             }
             let mut name = [0u16; 260];
             let n = GetModuleFileNameW(Some(module), &mut name) as usize;
             let name = String::from_utf16_lossy(&name[..n]);
-            format!("{} + {:#x}", name.rsplit('\\').next().unwrap_or_default(), at as usize - module.0 as usize)
+            format!(
+                "{} + {:#x}",
+                name.rsplit('\\').next().unwrap_or_default(),
+                at as usize - module.0 as usize
+            )
         };
         let mut frames = [std::ptr::null_mut(); 40];
         let n = RtlCaptureStackBackTrace(0, &mut frames, None) as usize;
-        eprintln!("crashed with {:#x} ({}, {:p}) at {}", record.code, record.flags, record.next, place(record.at));
-        frames[..n].iter().for_each(|f| eprintln!("  {}", place(*f)));
+        eprintln!(
+            "crashed with {:#x} ({}, {:p}) at {}",
+            record.code,
+            record.flags,
+            record.next,
+            place(record.at)
+        );
+        frames[..n]
+            .iter()
+            .for_each(|f| eprintln!("  {}", place(*f)));
         0
     }
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -198,7 +217,10 @@ fn tell_of_crashes() {
 /// Another drive for a folder of the room, of this kind.
 pub fn drive(n: u8, fs: Fs) -> Volume {
     Volume {
-        id: VolumeId { guid: n.into(), serial: u64::from(n) << 8 },
+        id: VolumeId {
+            guid: n.into(),
+            serial: u64::from(n) << 8,
+        },
         fs,
         local: true,
         bin: matches!(fs, Fs::Ntfs | Fs::Refs),
@@ -262,40 +284,77 @@ impl Lab {
             _ => {}
         }
         let text = line.at.to_string_lossy();
-        let always = self.rules.always.iter().find(|a| a.0 == call && n >= self.rules.from && text.contains(&a.1)).map(|a| a.2);
+        let always = self
+            .rules
+            .always
+            .iter()
+            .find(|a| a.0 == call && n >= self.rules.from && text.contains(&a.1))
+            .map(|a| a.2);
         let code = self.rules.fail.filter(|f| f.0 == n).map(|f| f.1).or(always);
         let r = match code {
             Some(code) => Err(Fault::new(call, code)),
             None => run(),
         };
-        self.log.lock().unwrap().push(Line { n, ok: r.is_ok(), ..line });
+        self.log.lock().unwrap().push(Line {
+            n,
+            ok: r.is_ok(),
+            ..line
+        });
         if self.rules.stop == Some(Stop::After(n)) {
             return Err(Fault::new(call, self.die()));
         }
         r
     }
     fn line(call: Call, at: &Path, id: u128) -> Line {
-        Line { n: 0, call, at: at.to_owned(), to: None, id, flush: None, ok: false }
+        Line {
+            n: 0,
+            call,
+            at: at.to_owned(),
+            to: None,
+            id,
+            flush: None,
+            ok: false,
+        }
     }
     fn pretend(&self, folder: &mut Folder) {
         let dos = plain(&folder.dos);
         let inside = |v: &&(PathBuf, Volume)| dos.starts_with(&v.0);
-        if let Some((_, v)) = self.rules.volumes.iter().filter(inside).max_by_key(|v| v.0.as_os_str().len()) {
+        if let Some((_, v)) = self
+            .rules
+            .volumes
+            .iter()
+            .filter(inside)
+            .max_by_key(|v| v.0.as_os_str().len())
+        {
             folder.volume = Arc::new(v.clone());
-            folder.stamp = Stamp { volume: v.id, id: if v.lasting_ids() { folder.stamp.id } else { 0 }, ..folder.stamp };
+            folder.stamp = Stamp {
+                volume: v.id,
+                id: if v.lasting_ids() { folder.stamp.id } else { 0 },
+                ..folder.stamp
+            };
         }
     }
     /// The bin of a pretended drive, or of the room.
     fn bin_of(&self, at: &Path) -> PathBuf {
         let at = plain(at);
-        let base = self.rules.volumes.iter().map(|v| &v.0).filter(|v| at.starts_with(v)).max_by_key(|v| v.as_os_str().len());
-        base.unwrap_or(&self.room).join("$Recycle.Bin").join("S-1-5-21-0-0-0-1")
+        let base = self
+            .rules
+            .volumes
+            .iter()
+            .map(|v| &v.0)
+            .filter(|v| at.starts_with(v))
+            .max_by_key(|v| v.as_os_str().len());
+        base.unwrap_or(&self.room)
+            .join("$Recycle.Bin")
+            .join("S-1-5-21-0-0-0-1")
     }
     /// What lies in the pretended bins: name, where it was, and its place.
     pub fn in_bin(&self) -> BTreeMap<String, PathBuf> {
         let mut out = BTreeMap::new();
         for base in self.rules.volumes.iter().map(|v| &v.0).chain([&self.room]) {
-            let Ok(list) = std::fs::read_dir(self.bin_of(&base.join("x"))) else { continue };
+            let Ok(list) = std::fs::read_dir(self.bin_of(&base.join("x"))) else {
+                continue;
+            };
             for e in list.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if let Some(rest) = name.strip_prefix("$I") {
@@ -316,29 +375,50 @@ impl Lab {
             Order::Recycle { at, name } => {
                 let from = at.dos.join(name.os());
                 // Windows waits for nobody: what somebody holds stays.
-                let file = self.real.open(at, name, How::Remove).map_err(|f| fault(f.code))?;
+                let file = self
+                    .real
+                    .open(at, name, How::Remove)
+                    .map_err(|f| fault(f.code))?;
                 let bin = self.bin_of(&from);
                 std::fs::create_dir_all(&bin).map_err(io)?;
                 let n = self.real.random() as u32;
-                let end = Path::new(&name.os()).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-                std::fs::write(bin.join(format!("$I{n:08x}{end}")), plain(&from).to_string_lossy().as_bytes()).map_err(io)?;
+                let end = Path::new(&name.os())
+                    .extension()
+                    .map(|e| format!(".{}", e.to_string_lossy()))
+                    .unwrap_or_default();
+                std::fs::write(
+                    bin.join(format!("$I{n:08x}{end}")),
+                    plain(&from).to_string_lossy().as_bytes(),
+                )
+                .map_err(io)?;
                 let home = self.real.folder(&bin, Will::Change)?;
                 let new = Name::text(&format!("$R{n:08x}{end}")).unwrap();
-                self.real.rename(&file, &home, &new).map_err(|f| fault(f.code))?;
-                Ok(Arrived::Binned(Binned { stamp: file.stamp(), place: home.place.join(new.os()) }))
+                self.real
+                    .rename(&file, &home, &new)
+                    .map_err(|f| fault(f.code))?;
+                Ok(Arrived::Binned(Binned {
+                    stamp: file.stamp(),
+                    place: home.place.join(new.os()),
+                }))
             }
             Order::Restore { bin, to } => {
                 let home = self.real.folder(bin.parent().unwrap(), Will::Change)?;
                 let name = Name::of(bin).unwrap();
                 self.land(&home, &name, to.0, to.1)
             }
-            Order::Rename { from: (a, an), to: (b, bn) } => {
+            Order::Rename {
+                from: (a, an),
+                to: (b, bn),
+            } => {
                 if a.volume.id != b.volume.id {
                     return Err(fault(17));
                 }
                 self.land(a, an, b, bn)
             }
-            Order::Copy { from: (a, an), to: (b, bn) } => {
+            Order::Copy {
+                from: (a, an),
+                to: (b, bn),
+            } => {
                 let mut new = (*bn).clone();
                 for n in 2.. {
                     match self.real.copy((a, an), (b, &new), &|_| true) {
@@ -367,7 +447,14 @@ impl Lab {
         }
         let two = 20_000_000;
         let written = file.look.written.div_ceil(two) * two;
-        self.real.dress(&file, Dress { attrs: None, written: Some(written), created: None })
+        self.real.dress(
+            &file,
+            Dress {
+                attrs: None,
+                written: Some(written),
+                created: None,
+            },
+        )
     }
     /// A rename that takes another name when the first is taken, as Windows'
     /// engine does with the flag it is always given.
@@ -385,67 +472,142 @@ impl Lab {
 }
 impl Sys for Lab {
     fn folder(&self, at: &Path, will: Will) -> Res<Folder> {
-        self.go(Self::line(Call::Folder, at, 0), || (), || {
-            let mut folder = self.real.folder(at, will)?;
-            self.pretend(&mut folder);
-            let never = will != Will::Read && self.rules.never.iter().chain(&*self.never.lock().unwrap()).any(|v| v.either(&folder.volume.id));
-            if never {
-                return Err(Fault::new(Call::Folder, REFUSED));
-            }
-            let dos = plain(&folder.dos);
-            if will == Will::Change && self.rules.protected.iter().any(|p| dos.starts_with(p)) {
-                return Err(Fault::new(Call::Folder, 5));
-            }
-            Ok(folder)
-        })
+        self.go(
+            Self::line(Call::Folder, at, 0),
+            || (),
+            || {
+                let mut folder = self.real.folder(at, will)?;
+                self.pretend(&mut folder);
+                let never = will != Will::Read
+                    && self
+                        .rules
+                        .never
+                        .iter()
+                        .chain(&*self.never.lock().unwrap())
+                        .any(|v| v.either(&folder.volume.id));
+                if never {
+                    return Err(Fault::new(Call::Folder, REFUSED));
+                }
+                let dos = plain(&folder.dos);
+                if will == Will::Change && self.rules.protected.iter().any(|p| dos.starts_with(p)) {
+                    return Err(Fault::new(Call::Folder, 5));
+                }
+                Ok(folder)
+            },
+        )
     }
     fn open(&self, at: &Folder, name: &Name, how: How) -> Res<File> {
-        self.go(Self::line(Call::Open, &at.dos.join(name.os()), 0), || (), || self.real.open(at, name, how))
+        self.go(
+            Self::line(Call::Open, &at.dos.join(name.os()), 0),
+            || (),
+            || self.real.open(at, name, how),
+        )
     }
     fn open_stream(&self, at: &Folder, name: &Name, stream: &Stream, how: How) -> Res<File> {
-        self.go(Self::line(Call::Open, &at.dos.join(name.os()), 0), || (), || self.real.open_stream(at, name, stream, how))
+        self.go(
+            Self::line(Call::Open, &at.dos.join(name.os()), 0),
+            || (),
+            || self.real.open_stream(at, name, stream, how),
+        )
     }
     fn look(&self, file: &File) -> Res<Look> {
-        self.go(Self::line(Call::Look, &file.at, file.look.stamp.id), || (), || self.real.look(file))
+        self.go(
+            Self::line(Call::Look, &file.at, file.look.stamp.id),
+            || (),
+            || self.real.look(file),
+        )
     }
     fn name(&self, file: &File) -> Res<Name> {
-        self.go(Self::line(Call::Look, &file.at, file.look.stamp.id), || (), || self.real.name(file))
+        self.go(
+            Self::line(Call::Look, &file.at, file.look.stamp.id),
+            || (),
+            || self.real.name(file),
+        )
     }
     fn list(&self, at: &Folder) -> Res<Vec<Entry>> {
-        self.go(Self::line(Call::List, &at.dos, at.stamp.id), || (), || {
-            let mut all = self.real.list(at)?;
-            // A real bin is hidden from its drive's list too.
-            all.retain(|e| e.name.to_string() != "$Recycle.Bin");
-            Ok(all)
-        })
+        self.go(
+            Self::line(Call::List, &at.dos, at.stamp.id),
+            || (),
+            || {
+                let mut all = self.real.list(at)?;
+                // A real bin is hidden from its drive's list too.
+                all.retain(|e| e.name.to_string() != "$Recycle.Bin");
+                Ok(all)
+            },
+        )
     }
     fn read(&self, file: &File, at: u64, into: &mut [u8]) -> Res<usize> {
-        self.go(Self::line(Call::Read, &file.at, file.look.stamp.id), || (), || self.real.read(file, at, into))
+        self.go(
+            Self::line(Call::Read, &file.at, file.look.stamp.id),
+            || (),
+            || self.real.read(file, at, into),
+        )
     }
     fn write(&self, file: &File, at: u64, from: &[u8]) -> Res<()> {
         let half = || {
             let _ = self.real.write(file, at, &from[..from.len() / 2]);
         };
-        self.go(Self::line(Call::Write, &file.at, file.look.stamp.id), half, || self.real.write(file, at, from))
+        self.go(
+            Self::line(Call::Write, &file.at, file.look.stamp.id),
+            half,
+            || self.real.write(file, at, from),
+        )
     }
     fn reserve(&self, file: &File, size: u64) -> Res<()> {
-        self.go(Self::line(Call::Reserve, &file.at, file.look.stamp.id), || (), || self.real.reserve(file, size))
+        self.go(
+            Self::line(Call::Reserve, &file.at, file.look.stamp.id),
+            || (),
+            || self.real.reserve(file, size),
+        )
     }
     fn flush(&self, file: &File, how: Flush) -> Res<()> {
-        let line = Line { flush: Some(how), ..Self::line(Call::Flush, &file.at, file.look.stamp.id) };
-        self.go(line, || (), || if self.rules.quick { Ok(()) } else { self.real.flush(file, how) })
+        let line = Line {
+            flush: Some(how),
+            ..Self::line(Call::Flush, &file.at, file.look.stamp.id)
+        };
+        self.go(
+            line,
+            || (),
+            || {
+                if self.rules.quick {
+                    Ok(())
+                } else {
+                    self.real.flush(file, how)
+                }
+            },
+        )
     }
     fn flush_folder(&self, at: &Folder) -> Res<()> {
-        let line = Line { flush: Some(Flush::Disk), ..Self::line(Call::Flush, &at.dos, at.stamp.id) };
+        let line = Line {
+            flush: Some(Flush::Disk),
+            ..Self::line(Call::Flush, &at.dos, at.stamp.id)
+        };
         assert!(at.change, "a folder opened to read cannot be flushed");
-        self.go(line, || (), || if self.rules.quick { Ok(()) } else { self.real.flush_folder(at) })
+        self.go(
+            line,
+            || (),
+            || {
+                if self.rules.quick {
+                    Ok(())
+                } else {
+                    self.real.flush_folder(at)
+                }
+            },
+        )
     }
     fn streams(&self, file: &File) -> Res<Vec<Stream>> {
-        self.go(Self::line(Call::Streams, &file.at, file.look.stamp.id), || (), || self.real.streams(file))
+        self.go(
+            Self::line(Call::Streams, &file.at, file.look.stamp.id),
+            || (),
+            || self.real.streams(file),
+        )
     }
     fn copy(&self, from: (&Folder, &Name), to: (&Folder, &Name), told: Told) -> Res<()> {
         let (a, b) = (from.0.dos.join(from.1.os()), to.0.dos.join(to.1.os()));
-        let line = Line { to: Some(b.clone()), ..Self::line(Call::Copy, &a, 0) };
+        let line = Line {
+            to: Some(b.clone()),
+            ..Self::line(Call::Copy, &a, 0)
+        };
         let half = || {
             // Full size and half of the content, as a copy that was cut is.
             let all = std::fs::read(&a).unwrap_or_default();
@@ -459,41 +621,78 @@ impl Sys for Lab {
         })
     }
     fn make_folder(&self, at: &Folder, name: &Name) -> Res<()> {
-        self.go(Self::line(Call::MakeFolder, &at.dos.join(name.os()), 0), || (), || self.real.make_folder(at, name))
+        self.go(
+            Self::line(Call::MakeFolder, &at.dos.join(name.os()), 0),
+            || (),
+            || self.real.make_folder(at, name),
+        )
     }
     fn link_data(&self, link: &File) -> Res<Vec<u8>> {
-        self.go(Self::line(Call::LinkData, &link.at, link.look.stamp.id), || (), || self.real.link_data(link))
+        self.go(
+            Self::line(Call::LinkData, &link.at, link.look.stamp.id),
+            || (),
+            || self.real.link_data(link),
+        )
     }
     fn make_link(&self, at: &Folder, name: &Name, directory: bool, data: &[u8]) -> Res<()> {
-        self.go(Self::line(Call::MakeLink, &at.dos.join(name.os()), 0), || (), || self.real.make_link(at, name, directory, data))
+        self.go(
+            Self::line(Call::MakeLink, &at.dos.join(name.os()), 0),
+            || (),
+            || self.real.make_link(at, name, directory, data),
+        )
     }
     fn dress(&self, file: &File, dress: Dress) -> Res<()> {
-        self.go(Self::line(Call::Dress, &file.at, file.look.stamp.id), || (), || self.real.dress(file, dress))
+        self.go(
+            Self::line(Call::Dress, &file.at, file.look.stamp.id),
+            || (),
+            || self.real.dress(file, dress),
+        )
     }
     fn rename(&self, file: &File, to: &Folder, name: &Name) -> Res<()> {
-        let line = Line { to: Some(to.dos.join(name.os())), ..Self::line(Call::Rename, &file.at, file.look.stamp.id) };
-        self.go(line, || (), || {
-            if file.look.stamp.volume != to.volume.id {
-                return Err(Fault::new(Call::Rename, 17));
-            }
-            self.real.rename(file, to, name)
-        })
+        let line = Line {
+            to: Some(to.dos.join(name.os())),
+            ..Self::line(Call::Rename, &file.at, file.look.stamp.id)
+        };
+        self.go(
+            line,
+            || (),
+            || {
+                if file.look.stamp.volume != to.volume.id {
+                    return Err(Fault::new(Call::Rename, 17));
+                }
+                self.real.rename(file, to, name)
+            },
+        )
     }
     fn swap(&self, file: &File, to: &Folder, name: &Name) -> Res<()> {
-        let line = Line { to: Some(to.dos.join(name.os())), ..Self::line(Call::Swap, &file.at, file.look.stamp.id) };
+        let line = Line {
+            to: Some(to.dos.join(name.os())),
+            ..Self::line(Call::Swap, &file.at, file.look.stamp.id)
+        };
         self.go(line, || (), || self.real.swap(file, to, name))
     }
     fn remove(&self, file: File) -> Res<()> {
-        self.go(Self::line(Call::Remove, &file.at, file.look.stamp.id), || (), || self.real.remove(file))
+        self.go(
+            Self::line(Call::Remove, &file.at, file.look.stamp.id),
+            || (),
+            || self.real.remove(file),
+        )
     }
     fn by_id(&self, near: &Folder, id: u128) -> Res<Option<Found>> {
-        self.go(Self::line(Call::ById, &near.dos, id), || (), || {
-            let mut found = self.real.by_id(near, id)?;
-            if let Some(f) = &mut found {
-                f.bin |= f.at.place.parent().is_some_and(|p| p.ends_with("S-1-5-21-0-0-0-1"));
-            }
-            Ok(found)
-        })
+        self.go(
+            Self::line(Call::ById, &near.dos, id),
+            || (),
+            || {
+                let mut found = self.real.by_id(near, id)?;
+                if let Some(f) = &mut found {
+                    f.bin |=
+                        f.at.place
+                            .parent()
+                            .is_some_and(|p| p.ends_with("S-1-5-21-0-0-0-1"));
+                }
+                Ok(found)
+            },
+        )
     }
     fn never(&self, drives: Vec<VolumeId>) {
         *self.never.lock().unwrap() = drives
@@ -505,9 +704,15 @@ impl Sys for Lab {
         let real = self.rules.bin == BinIs::Real;
         let at = match &orders[0] {
             Order::Copy { to, .. } | Order::Restore { to, .. } => to.0.dos.join(to.1.os()),
-            Order::Rename { from: (at, name), .. } | Order::Recycle { at, name } => at.dos.join(name.os()),
+            Order::Rename {
+                from: (at, name), ..
+            }
+            | Order::Recycle { at, name } => at.dos.join(name.os()),
         };
-        let own = self.rules.windows && orders.iter().all(|o| matches!(o, Order::Copy { .. } | Order::Rename { .. }));
+        let own = self.rules.windows
+            && orders
+                .iter()
+                .all(|o| matches!(o, Order::Copy { .. } | Order::Rename { .. }));
         let all = |orders: &[Order]| -> Vec<Res<Arrived>> {
             if orders.is_empty() {
                 vec![]
@@ -515,15 +720,21 @@ impl Sys for Lab {
                 // Never with the question for an administrator.
                 let said = self.real.shell(orders, false, told);
                 for (order, r) in orders.iter().zip(&said) {
-                    if let (Order::Copy { to: (at, _), .. }, Ok(Arrived::Named(name))) = (order, r) {
+                    if let (Order::Copy { to: (at, _), .. }, Ok(Arrived::Named(name))) = (order, r)
+                    {
                         if !at.volume.streams() {
                             self.poorer(at, name).unwrap()
                         }
                     }
                 }
                 said
-            } else if self.rules.bin == BinIs::Off && matches!(orders.first(), Some(Order::Recycle { .. })) {
-                orders.iter().map(|_| Err(Fault::new(Call::Shell, NO_BIN))).collect()
+            } else if self.rules.bin == BinIs::Off
+                && matches!(orders.first(), Some(Order::Recycle { .. }))
+            {
+                orders
+                    .iter()
+                    .map(|_| Err(Fault::new(Call::Shell, NO_BIN)))
+                    .collect()
             } else {
                 orders.iter().map(|o| self.order(o)).collect()
             }
@@ -542,17 +753,25 @@ impl Sys for Lab {
         }
     }
     fn space(&self, at: &Folder) -> Res<u64> {
-        self.go(Self::line(Call::Space, &at.dos, 0), || (), || match self.rules.space {
-            Some(free) => Ok(free),
-            None => self.real.space(at),
-        })
+        self.go(
+            Self::line(Call::Space, &at.dos, 0),
+            || (),
+            || match self.rules.space {
+                Some(free) => Ok(free),
+                None => self.real.space(at),
+            },
+        )
     }
     fn bin(&self, at: &Folder) -> Res<BinRoom> {
-        self.go(Self::line(Call::Bin, &at.dos, 0), || (), || match self.rules.bin {
-            BinIs::Real => self.real.bin(at),
-            BinIs::Pretend(free) if at.volume.bin => Ok(BinRoom { on: true, free }),
-            _ => Ok(BinRoom { on: false, free: 0 }),
-        })
+        self.go(
+            Self::line(Call::Bin, &at.dos, 0),
+            || (),
+            || match self.rules.bin {
+                BinIs::Real => self.real.bin(at),
+                BinIs::Pretend(free) if at.volume.bin => Ok(BinRoom { on: true, free }),
+                _ => Ok(BinRoom { on: false, free: 0 }),
+            },
+        )
     }
     fn holders(&self, at: &Folder, name: &Name) -> Vec<Holder> {
         // Windows takes a quarter of a second to say.

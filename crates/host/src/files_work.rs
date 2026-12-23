@@ -20,17 +20,25 @@ pub fn run() -> AnyResult<()> {
 pub fn start() -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let mut worker = Command::new(&exe);
-    worker.arg("--files-work").creation_flags(CREATE_NO_WINDOW.0);
+    worker
+        .arg("--files-work")
+        .creation_flags(CREATE_NO_WINDOW.0);
     // It keeps no folder of the user's open by standing in it.
     if let Some(dir) = exe.parent() {
         worker.current_dir(dir);
     }
-    worker.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ())
+    worker
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
 }
 /// What was cut last time is looked after now, and not when somebody opens a
 /// window. This process never repairs anything itself.
 pub fn repair() {
-    let open = storage::data_dir().is_some_and(|d| fileops::journal::has_open_jobs(&fileops::work::home(&d)));
+    let open = storage::data_dir()
+        .is_some_and(|d| fileops::journal::has_open_jobs(&fileops::work::home(&d)));
     if open {
         let _ = start();
     }

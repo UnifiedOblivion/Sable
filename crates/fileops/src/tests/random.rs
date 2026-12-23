@@ -5,7 +5,7 @@
 //! engine but `Name::again`. Where a request gets in its own way, the model
 //! does not know the answer. Then the test asks what always has to hold:
 //! nothing is lost, nothing foreign is there, nothing of ours is left.
-use super::{changes::Until, world::*};
+use super::{changes::Until, stops::old_files_are_there, world::*};
 use crate::{job::*, lab::*, names::*, plan::*, run::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -50,18 +50,32 @@ fn split(path: &str) -> (&str, &str) {
 /// What has this name in the letters of the disk, a folder with its `/`.
 fn find(files: &Files, path: &str) -> Option<String> {
     let want = low(path.trim_end_matches('/'));
-    files.keys().find(|k| low(k.trim_end_matches('/')) == want).cloned()
+    files
+        .keys()
+        .find(|k| low(k.trim_end_matches('/')) == want)
+        .cloned()
 }
 fn below(files: &Files, folder: &str) -> Vec<String> {
-    files.keys().filter(|k| folder.ends_with('/') && k.starts_with(folder) && k.len() > folder.len()).cloned().collect()
+    files
+        .keys()
+        .filter(|k| folder.ends_with('/') && k.starts_with(folder) && k.len() > folder.len())
+        .cloned()
+        .collect()
 }
 /// Those directly in a folder.
 fn inside(files: &Files, folder: &str) -> Vec<String> {
-    below(files, folder).into_iter().filter(|k| split(k).0 == folder).collect()
+    below(files, folder)
+        .into_iter()
+        .filter(|k| split(k).0 == folder)
+        .collect()
 }
 /// Everything at and below a path goes from here to there.
 fn carry(files: &mut Files, from: &str, to: &str) {
-    let all: Vec<_> = files.keys().filter(|k| *k == from || (from.ends_with('/') && k.starts_with(from))).cloned().collect();
+    let all: Vec<_> = files
+        .keys()
+        .filter(|k| *k == from || (from.ends_with('/') && k.starts_with(from)))
+        .cloned()
+        .collect();
     for k in all {
         let v = files.remove(&k).unwrap();
         files.insert(format!("{to}{}", &k[from.len()..]), v);
@@ -73,8 +87,20 @@ fn again(name: &str, n: u32, folder: bool) -> String {
 
 /// What there was, and what is there and should not be, or the other way.
 fn differs(before: &Files, now: &Files, want: &Files) -> String {
-    let not = |a: &Files, b: &Files| shown(&a.iter().filter(|(k, v)| b.get(*k) != Some(v)).map(|(k, v)| (k.clone(), v.clone())).collect());
-    format!("on {:?}: there is {:?}, and there should be {:?}", shown(before), not(now, want), not(want, now))
+    let not = |a: &Files, b: &Files| {
+        shown(
+            &a.iter()
+                .filter(|(k, v)| b.get(*k) != Some(v))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        )
+    };
+    format!(
+        "on {:?}: there is {:?}, and there should be {:?}",
+        shown(before),
+        not(now, want),
+        not(want, now)
+    )
 }
 
 /// Where a step goes to: a folder that is there, or one another step makes.
@@ -123,7 +149,8 @@ impl Way<'_> {
     fn free(&self, into: &Into, name: &str, folder: bool) -> String {
         for n in 2.. {
             let new = again(name, n, folder);
-            let there = matches!(into, Into::There(p) if find(self.files, &format!("{p}{new}")).is_some());
+            let there =
+                matches!(into, Into::There(p) if find(self.files, &format!("{p}{new}")).is_some());
             if !there && !self.names.contains(&(self.key(into), low(&new))) {
                 return new;
             }
@@ -151,7 +178,15 @@ impl Way<'_> {
         } else if itself {
             return;
         }
-        let step = |what, clash| Step { what, from: from.into(), into: into.clone(), name: name.clone(), need, clash, answer: None };
+        let step = |what, clash| Step {
+            what,
+            from: from.into(),
+            into: into.clone(),
+            name: name.clone(),
+            need,
+            clash,
+            answer: None,
+        };
         if !folder {
             self.push(step(What::File, clash));
             return;
@@ -171,15 +206,28 @@ impl Way<'_> {
             self.bring(&child, &below, need)
         }
         if self.moving {
-            self.steps.push(Step { what: What::Empty, from: from.into(), into: into.clone(), name, need, clash: None, answer: None })
+            self.steps.push(Step {
+                what: What::Empty,
+                from: from.into(),
+                into: into.clone(),
+                name,
+                need,
+                clash: None,
+                answer: None,
+            })
         }
     }
     fn dropped(&self, n: usize) -> bool {
-        self.steps[n].answer == Some(Answer::Skip) || self.steps[n].need.is_some_and(|n| self.dropped(n))
+        self.steps[n].answer == Some(Answer::Skip)
+            || self.steps[n].need.is_some_and(|n| self.dropped(n))
     }
     fn target(&self, n: usize) -> String {
         let s = &self.steps[n];
-        let slash = if s.what == What::File || !s.from.ends_with('/') { "" } else { "/" };
+        let slash = if s.what == What::File || !s.from.ends_with('/') {
+            ""
+        } else {
+            "/"
+        };
         match &s.into {
             Into::There(p) => format!("{p}{}{slash}", s.name),
             Into::Made(m) => format!("{}{}{slash}", self.target(*m), s.name),
@@ -188,11 +236,17 @@ impl Way<'_> {
     /// A step that takes from where another one puts: what comes first
     /// decides, and the model does not know that.
     fn tangled(&self) -> bool {
-        let all: Vec<_> = (0..self.steps.len()).filter(|n| !self.dropped(*n) && self.steps[*n].what != What::Empty).collect();
+        let all: Vec<_> = (0..self.steps.len())
+            .filter(|n| !self.dropped(*n) && self.steps[*n].what != What::Empty)
+            .collect();
         let to: Vec<_> = all.iter().map(|n| low(&self.target(*n))).collect();
         let from = |n: &usize| {
             let from = low(&self.steps[*n].from);
-            to.iter().any(|t| *t == from || t.starts_with(&from) || t.trim_end_matches('/') == from.trim_end_matches('/'))
+            to.iter().any(|t| {
+                *t == from
+                    || t.starts_with(&from)
+                    || t.trim_end_matches('/') == from.trim_end_matches('/')
+            })
         };
         all.iter().any(from)
     }
@@ -236,7 +290,8 @@ impl Model {
 }
 
 /// Which drives there are: rules, and whether each of a, b, c has a bin.
-const PLACES: [(fn(&Room) -> Rules, [bool; 3]); 4] = [
+type Place = (fn(&Room) -> Rules, [bool; 3]);
+const PLACES: [Place; 4] = [
     (plain_rules, [true; 3]),
     (two_drives, [true; 3]),
     (two_drives_no_bin, [false; 3]),
@@ -278,7 +333,7 @@ struct Life<'a> {
     /// What happened, for whoever has to look for a fault.
     told: Vec<String>,
     /// What each item of the bins holds.
-    bin: BTreeMap<PathBuf, BTreeSet<String>>,
+    bin: BTreeMap<PathBuf, Vec<String>>,
     room: Room,
 }
 const FILES: [&str; 5] = ["n.txt", "m.txt", "N.txt", "o", "n (2).txt"];
@@ -288,12 +343,31 @@ const TOPS: [&str; 3] = ["a/", "b/", "c/"];
 impl<'a> Life<'a> {
     fn new(seed: u64, tally: &'a Tally) -> Self {
         let room = Room::new("random");
-        TOPS.iter().for_each(|t| fs::create_dir(room.at(t)).unwrap());
+        TOPS.iter()
+            .for_each(|t| fs::create_dir(room.at(t)).unwrap());
         let files = read(&room);
-        let model = Model { files, alive: BTreeSet::new(), ever: BTreeSet::new(), next: 0, jobs: vec![], fresh: false };
-        let mut life = Self { dice: Dice(seed | 1), model, world: None, place: 0, tally, told: vec![], bin: BTreeMap::new(), room };
+        let model = Model {
+            files,
+            alive: BTreeSet::new(),
+            ever: BTreeSet::new(),
+            next: 0,
+            jobs: vec![],
+            fresh: false,
+        };
+        let mut life = Self {
+            dice: Dice(seed | 1),
+            model,
+            world: None,
+            place: 0,
+            tally,
+            told: vec![],
+            bin: BTreeMap::new(),
+            room,
+        };
         // The first throws of like seeds are alike.
-        (0..20).for_each(|_| drop(life.dice.below(2)));
+        for _ in 0..20 {
+            life.dice.below(2);
+        }
         life.place = life.dice.below(PLACES.len() as u64) as usize;
         life.open(None);
         life
@@ -303,7 +377,14 @@ impl<'a> Life<'a> {
     }
     fn open(&mut self, stop: Option<Stop>) {
         self.world = None;
-        self.world = World::new(&self.room, Rules { stop, ..self.rules() }).ok();
+        self.world = World::new(
+            &self.room,
+            Rules {
+                stop,
+                ..self.rules()
+            },
+        )
+        .ok();
     }
     fn world(&self) -> &World {
         self.world.as_ref().expect("it is open")
@@ -316,7 +397,13 @@ impl<'a> Life<'a> {
     }
     /// A folder, the tops more often than those deep down.
     fn folder(&mut self) -> String {
-        let all: Vec<_> = self.model.files.keys().filter(|k| k.ends_with('/')).cloned().collect();
+        let all: Vec<_> = self
+            .model
+            .files
+            .keys()
+            .filter(|k| k.ends_with('/'))
+            .cloned()
+            .collect();
         if self.dice.below(2) == 0 {
             return self.dice.of(&TOPS).to_string();
         }
@@ -340,7 +427,8 @@ impl<'a> Life<'a> {
     fn tell(&mut self, what: String) {
         let room = format!("{:?}", self.room.path());
         let what = what.replace(room.trim_matches('"'), "");
-        self.told.push(format!("{:?}\n  {what}", shown(&self.model.files)))
+        self.told
+            .push(format!("{:?}\n  {what}", shown(&self.model.files)))
     }
     /// One thing happens.
     fn step(&mut self) -> Result<(), String> {
@@ -392,21 +480,43 @@ impl<'a> Life<'a> {
         let (from, to) = (self.some(), self.folder());
         let both = !moving && self.dice.below(4) == 0;
         let files = self.model.files.clone();
-        let other_drive = from.first().is_some_and(|f| self.drive(f) != self.drive(&to));
-        let mut way = Way { files: &files, steps: vec![], names: BTreeSet::new(), moving, both, other_drive };
+        let other_drive = from
+            .first()
+            .is_some_and(|f| self.drive(f) != self.drive(&to));
+        let mut way = Way {
+            files: &files,
+            steps: vec![],
+            names: BTreeSet::new(),
+            moving,
+            both,
+            other_drive,
+        };
         // Not into itself, which the plan says no to.
-        for f in from.iter().filter(|f| !(f.ends_with('/') && low(&to).starts_with(&low(f)))) {
+        for f in from
+            .iter()
+            .filter(|f| !(f.ends_with('/') && low(&to).starts_with(&low(f))))
+        {
             way.bring(f, &Into::There(to.clone()), None)
         }
-        let paths = from.iter().map(|f| self.room.at(f.trim_end_matches('/'))).collect();
-        let ask = if moving { Ask::Move(paths, self.room.at(&to)) } else { Ask::Copy(paths, self.room.at(&to), both) };
+        let paths = from
+            .iter()
+            .map(|f| self.room.at(f.trim_end_matches('/')))
+            .collect();
+        let ask = if moving {
+            Ask::Move(paths, self.room.at(&to))
+        } else {
+            Ask::Copy(paths, self.room.at(&to), both)
+        };
         let draft = self.asked(&ask, &mut way)?;
         // Then what the user is to see.
         let mut now = files.clone();
         let (mut gone, tangled) = (vec![], way.tangled());
         // Folders are left last, when all that comes into them is there.
         let empty = |n: &usize| way.steps[*n].what == What::Empty;
-        for n in (0..way.steps.len()).filter(|n| !empty(n)).chain((0..way.steps.len()).filter(empty)) {
+        for n in (0..way.steps.len())
+            .filter(|n| !empty(n))
+            .chain((0..way.steps.len()).filter(empty))
+        {
             if way.dropped(n) {
                 continue;
             }
@@ -434,14 +544,38 @@ impl<'a> Life<'a> {
         if let Some(why) = &draft.refused {
             return Err(format!("{ask:?} was refused: {why:?}"));
         }
-        let expected: BTreeSet<_> = way.steps.iter().filter(|s| s.clash.is_some()).map(|s| self.room.at(s.from.trim_end_matches('/'))).collect();
-        let asked: BTreeSet<_> = draft.questions.iter().map(|q| q.from.components().collect()).collect();
-        if expected.iter().map(|p| p.components().collect()).collect::<BTreeSet<std::path::PathBuf>>() != asked {
-            return Err(format!("{ask:?} asked about {asked:#?}, and not about {expected:#?}"));
+        let expected: BTreeSet<_> = way
+            .steps
+            .iter()
+            .filter(|s| s.clash.is_some())
+            .map(|s| self.room.at(s.from.trim_end_matches('/')))
+            .collect();
+        let asked: BTreeSet<_> = draft
+            .questions
+            .iter()
+            .map(|q| q.from.components().collect())
+            .collect();
+        if expected
+            .iter()
+            .map(|p| p.components().collect())
+            .collect::<BTreeSet<std::path::PathBuf>>()
+            != asked
+        {
+            return Err(format!(
+                "{ask:?} asked about {asked:#?}, and not about {expected:#?}"
+            ));
         }
         for q in draft.questions.clone() {
             let from: std::path::PathBuf = q.from.components().collect();
-            let mine = |s: &Step| s.clash.is_some() && self.room.at(s.from.trim_end_matches('/')).components().collect::<std::path::PathBuf>() == from;
+            let mine = |s: &Step| {
+                s.clash.is_some()
+                    && self
+                        .room
+                        .at(s.from.trim_end_matches('/'))
+                        .components()
+                        .collect::<std::path::PathBuf>()
+                        == from
+            };
             let n = way.steps.iter().position(mine).unwrap();
             let step = &way.steps[n];
             let folder = step.from.ends_with('/') || step.clash.as_ref().unwrap().ends_with('/');
@@ -465,44 +599,100 @@ impl<'a> Life<'a> {
         if all.is_empty() {
             return Ok(());
         }
-        let olds: BTreeSet<_> = (0..1 + self.dice.below(3)).map(|_| self.dice.of(&all).clone()).collect();
+        let olds: BTreeSet<_> = (0..1 + self.dice.below(3))
+            .map(|_| self.dice.of(&all).clone())
+            .collect();
         let mut news = BTreeSet::new();
         let mut pairs = vec![];
         for old in olds {
             // Often the name of another one there: swaps and circles.
             let new = match self.dice.below(2) {
                 0 => split(self.dice.of(&all)).1.to_owned(),
-                _ => self.dice.of(if old.ends_with('/') { &FOLDERS[..] } else { &FILES[..] }).to_string(),
+                _ => self
+                    .dice
+                    .of(if old.ends_with('/') {
+                        &FOLDERS[..]
+                    } else {
+                        &FILES[..]
+                    })
+                    .to_string(),
             };
             if news.insert(low(&new)) {
                 pairs.push((old, new))
             }
         }
         let files = self.model.files.clone();
-        let real: Vec<_> = pairs.iter().filter(|(old, new)| split(old).1 != new).collect();
-        let given: BTreeSet<_> = real.iter().map(|(old, _)| low(old.trim_end_matches('/'))).collect();
+        let real: Vec<_> = pairs
+            .iter()
+            .filter(|(old, new)| split(old).1 != new)
+            .collect();
+        let given: BTreeSet<_> = real
+            .iter()
+            .map(|(old, _)| low(old.trim_end_matches('/')))
+            .collect();
         let into = Into::There(at.clone());
-        let mut way = Way { files: &files, steps: vec![], names: BTreeSet::new(), moving: true, both: false, other_drive: false };
+        let mut way = Way {
+            files: &files,
+            steps: vec![],
+            names: BTreeSet::new(),
+            moving: true,
+            both: false,
+            other_drive: false,
+        };
         for (old, new) in &real {
-            let clash = find(&files, &format!("{at}{new}")).filter(|c| !given.contains(&low(c.trim_end_matches('/'))));
-            way.push(Step { what: What::Whole, from: old.clone(), into: into.clone(), name: new.clone(), need: None, clash, answer: None });
+            let clash = find(&files, &format!("{at}{new}"))
+                .filter(|c| !given.contains(&low(c.trim_end_matches('/'))));
+            way.push(Step {
+                what: What::Whole,
+                from: old.clone(),
+                into: into.clone(),
+                name: new.clone(),
+                need: None,
+                clash,
+                answer: None,
+            });
         }
-        let ask = Ask::Rename(pairs.iter().map(|(old, new)| (self.room.at(old.trim_end_matches('/')), name(new))).collect());
+        let ask = Ask::Rename(
+            pairs
+                .iter()
+                .map(|(old, new)| (self.room.at(old.trim_end_matches('/')), name(new)))
+                .collect(),
+        );
         let draft = self.asked(&ask, &mut way)?;
         // One that stays has a name that another one was to get.
-        let stays: Vec<_> = (0..way.steps.len()).filter(|n| way.dropped(*n)).map(|n| low(way.steps[n].from.trim_end_matches('/'))).collect();
-        let late = (0..way.steps.len()).any(|n| !way.dropped(n) && stays.contains(&low(way.target(n).trim_end_matches('/'))));
+        let stays: Vec<_> = (0..way.steps.len())
+            .filter(|n| way.dropped(*n))
+            .map(|n| low(way.steps[n].from.trim_end_matches('/')))
+            .collect();
+        let late = (0..way.steps.len())
+            .any(|n| !way.dropped(n) && stays.contains(&low(way.target(n).trim_end_matches('/'))));
         let mut now = files.clone();
         let mut gone = vec![];
         let steps: Vec<_> = (0..way.steps.len()).filter(|n| !way.dropped(*n)).collect();
         for n in &steps {
-            if let (Some(Answer::Replace), Some(old)) = (way.steps[*n].answer, &way.steps[*n].clash) {
+            if let (Some(Answer::Replace), Some(old)) = (way.steps[*n].answer, &way.steps[*n].clash)
+            {
                 gone.extend(now.remove(old).filter(|_| !self.bin(old)))
             }
-            carry(&mut now, &way.steps[*n].from, &format!("{n}?{}", if way.steps[*n].from.ends_with('/') { "/" } else { "" }));
+            carry(
+                &mut now,
+                &way.steps[*n].from,
+                &format!(
+                    "{n}?{}",
+                    if way.steps[*n].from.ends_with('/') {
+                        "/"
+                    } else {
+                        ""
+                    }
+                ),
+            );
         }
         for n in &steps {
-            let slash = if way.steps[*n].from.ends_with('/') { "/" } else { "" };
+            let slash = if way.steps[*n].from.ends_with('/') {
+                "/"
+            } else {
+                ""
+            };
             carry(&mut now, &format!("{n}?{slash}"), &way.target(*n))
         }
         self.done(&ask, draft, (!late).then_some(now), gone)
@@ -527,16 +717,35 @@ impl<'a> Life<'a> {
         let mut what = self.some();
         what.extend(self.some());
         let forever = self.dice.below(3) == 0;
-        let paths = what.iter().map(|f| self.room.at(f.trim_end_matches('/'))).collect();
-        let ask = if forever { Ask::Delete(paths) } else { Ask::Recycle(paths) };
+        let paths = what
+            .iter()
+            .map(|f| self.room.at(f.trim_end_matches('/')))
+            .collect();
+        let ask = if forever {
+            Ask::Delete(paths)
+        } else {
+            Ask::Recycle(paths)
+        };
         // Those inside of another one go with it, and each goes once.
-        let tops: BTreeSet<_> = what.iter().filter(|w| !what.iter().any(|o| o.ends_with('/') && w.len() > o.len() && w.starts_with(o))).cloned().collect();
+        let tops: BTreeSet<_> = what
+            .iter()
+            .filter(|w| {
+                !what
+                    .iter()
+                    .any(|o| o.ends_with('/') && w.len() > o.len() && w.starts_with(o))
+            })
+            .cloned()
+            .collect();
         let mut draft = self.world().engine.plan(0, &ask);
         let mut now = self.model.files.clone();
         let mut gone = vec![];
         for top in tops {
             let at = self.room.at(top.trim_end_matches('/'));
-            let q = draft.questions.iter().find(|q| q.from.components().eq(at.components())).cloned();
+            let q = draft
+                .questions
+                .iter()
+                .find(|q| q.from.components().eq(at.components()))
+                .cloned();
             if q.is_some() != (forever || !self.bin(&top)) {
                 return Err(format!("{ask:?} asked {q:?} about {top}"));
             }
@@ -560,15 +769,26 @@ impl<'a> Life<'a> {
 
     /// Carry it out, and compare. Now and then the process ends in the middle
     /// of it, or the user ends the job.
-    fn done(&mut self, ask: &Ask, draft: Draft, want: Option<Files>, gone: Vec<String>) -> Result<(), String> {
+    fn done(
+        &mut self,
+        ask: &Ask,
+        draft: Draft,
+        want: Option<Files>,
+        gone: Vec<String>,
+    ) -> Result<(), String> {
         let before = self.model.files.clone();
         self.model.fresh = false;
         let how = self.dice.below(40);
         let word = ["stopped", "cancelled", ""][how.min(2) as usize];
         self.tell(format!("{ask:?} {word}, left out {:?}", draft.ended));
+        let had = if how < 2 || want.is_none() {
+            self.count()
+        } else {
+            0
+        };
         match how {
-            0 => return self.stopped(ask, gone),
-            1 => return self.cancelled(ask, draft, gone),
+            0 => return self.stopped(ask, had, gone),
+            1 => return self.cancelled(ask, draft, had, gone),
             _ => {}
         }
         let nothing = draft.plan.items.is_empty();
@@ -580,49 +800,95 @@ impl<'a> Life<'a> {
         };
         let now = read(&self.room);
         let Some(want) = want else {
+            let about = format!(
+                "\n  came to {:?}, {report:?}",
+                differs(&before, &now, &before)
+            );
+            self.told.last_mut().expect("it was told").push_str(&about);
             self.model.files = now;
-            self.model.jobs.push(Turned { id: report.id, before, after: self.model.files.clone(), undone: false });
-            return self.holds(gone).map_err(|e| format!("{ask:?}: {e}; {report:#?}"));
+            self.model.jobs.push(Turned {
+                id: report.id,
+                before,
+                after: self.model.files.clone(),
+                undone: false,
+            });
+            let old = old_files_are_there(&self.world().engine, &report);
+            return old
+                .and_then(|()| self.none_went(had, gone))
+                .map_err(|e| format!("{ask:?}: {e}; {report:?}"));
         };
         if now != want || !report.all_done() || !report.asked.is_empty() {
-            return Err(format!("{ask:?} {}; {report:?}", differs(&before, &now, &want)));
+            return Err(format!(
+                "{ask:?} {}; {report:?}",
+                differs(&before, &now, &want)
+            ));
         }
         self.model.files = now;
         self.model.give_up(gone);
         self.tally.known.fetch_add(1, Relaxed);
         if !report.ends.is_empty() {
-            self.model.jobs.push(Turned { id: report.id, before, after: want, undone: false });
+            self.model.jobs.push(Turned {
+                id: report.id,
+                before,
+                after: want,
+                undone: false,
+            });
             self.model.fresh = true;
         }
         Ok(())
     }
     /// The same request again, in a process that ends somewhere on its way.
-    fn stopped(&mut self, ask: &Ask, gone: Vec<String>) -> Result<(), String> {
+    fn stopped(&mut self, ask: &Ask, had: usize, gone: Vec<String>) -> Result<(), String> {
         let n = 5 + self.dice.below(90);
-        let stop = *self.dice.of(&[Stop::Before(n), Stop::Middle(n), Stop::After(n)]);
+        let stop = *self
+            .dice
+            .of(&[Stop::Before(n), Stop::Middle(n), Stop::After(n)]);
         self.open(Some(stop));
-        let mut agreed = BTreeSet::from_iter(gone);
+        let mut agreed = gone;
         if let Some(w) = self.world.take() {
             let _ = w.job(ask, replace);
-            self.tally.stopped.fetch_add(u64::from(w.lab.stopped()), Relaxed);
+            self.tally
+                .stopped
+                .fetch_add(u64::from(w.lab.stopped()), Relaxed);
             agreed.append(&mut w.agreed.lock().unwrap());
         }
         self.open(None);
-        self.world().repair(both).map_err(|t| format!("repair of {ask:?}, {stop:?}: {t:?}"))?;
+        self.world()
+            .repair(both)
+            .map_err(|t| format!("repair of {ask:?}, {stop:?}: {t:?}"))?;
         self.model.files = read(&self.room);
-        self.holds(agreed).map_err(|e| format!("{ask:?}, {stop:?}: {e}"))
+        self.none_went(had, agreed)
+            .map_err(|e| format!("{ask:?}, {stop:?}: {e}"))
     }
-    fn cancelled(&mut self, ask: &Ask, draft: Draft, gone: Vec<String>) -> Result<(), String> {
+    fn cancelled(
+        &mut self,
+        ask: &Ask,
+        draft: Draft,
+        had: usize,
+        gone: Vec<String>,
+    ) -> Result<(), String> {
         let n = self.dice.below(60);
         let w = self.world();
-        let Ok((id, _)) = w.engine.begin(draft) else { return Ok(()) };
-        let mut r = Report { id, not: vec![], ends: vec![], asked: vec![] };
-        if let Outcome::Waiting(_) = w.engine.run(id, &Until(w.lab.clone(), w.lab.count() + n), false) {
-            w.finish(&mut r, both, false).map_err(|t| format!("{ask:?}, cancelled: {t:?}"))?
+        let Ok((id, _)) = w.engine.begin(draft) else {
+            return Ok(());
+        };
+        let mut r = Report {
+            id,
+            not: vec![],
+            ends: vec![],
+            asked: vec![],
+        };
+        if let Outcome::Waiting(_) =
+            w.engine
+                .run(id, &Until(w.lab.clone(), w.lab.count() + n), false)
+        {
+            w.finish(&mut r, both, false)
+                .map_err(|t| format!("{ask:?}, cancelled: {t:?}"))?
         }
         self.tally.cancelled.fetch_add(1, Relaxed);
         self.model.files = read(&self.room);
-        self.holds(gone).map_err(|e| format!("{ask:?}, cancelled after {n}: {e}"))
+        self.none_went(had, gone)
+            .map_err(|e| format!("{ask:?}, cancelled after {n}: {e}"))
     }
     /// Take a job back or do it again: mostly the last one, sometimes any.
     fn turn(&mut self) -> Result<(), String> {
@@ -630,26 +896,48 @@ impl<'a> Life<'a> {
             return Ok(());
         }
         let count = self.model.jobs.len();
-        let n = if self.dice.below(4) == 0 { self.dice.below(count as u64) as usize } else { count - 1 };
+        let n = if self.dice.below(4) == 0 {
+            self.dice.below(count as u64) as usize
+        } else {
+            count - 1
+        };
         let last = self.model.fresh && n == count - 1;
         let (id, undone) = (self.model.jobs[n].id, self.model.jobs[n].undone);
         let (from, to) = {
             let j = &self.model.jobs[n];
-            let (from, to) = if undone { (&j.before, &j.after) } else { (&j.after, &j.before) };
+            let (from, to) = if undone {
+                (&j.before, &j.after)
+            } else {
+                (&j.after, &j.before)
+            };
             (from.clone(), to.clone())
         };
         let known = self.model.files == from;
-        let can = self.world().engine.past().iter().find(|p| p.id == id).is_some_and(|p| p.can && p.undone == undone);
+        let can = self
+            .world()
+            .engine
+            .past()
+            .iter()
+            .find(|p| p.id == id)
+            .is_some_and(|p| p.can && p.undone == undone);
         let kind = if undone { Kind::Redo } else { Kind::Undo };
         self.tally.turned.fetch_add(1, Relaxed);
-        self.tell(format!("{kind:?} of what came to {:?}", shown(&self.model.jobs[n].after)));
-        let r =self.world().turn(id, kind);
+        self.tell(format!(
+            "{kind:?} of what came to {:?}",
+            shown(&self.model.jobs[n].after)
+        ));
+        let r = self.world().turn(id, kind);
         let now = read(&self.room);
         match r {
-            Err(why) if last && can => Err(format!("{kind:?} was refused: {why:?}; {}", differs(&from, &now, &to))),
+            Err(why) if last && can => Err(format!(
+                "{kind:?} was refused: {why:?}; {}",
+                differs(&from, &now, &to)
+            )),
             Err(why) => {
                 self.tally.refused.fetch_add(1, Relaxed);
-                (now == self.model.files).then_some(()).ok_or_else(|| format!("{kind:?} was refused, {why:?}, and something was changed"))
+                (now == self.model.files).then_some(()).ok_or_else(|| {
+                    format!("{kind:?} was refused, {why:?}, and something was changed")
+                })
             }
             Ok(report) => {
                 if last && !report.all_done() {
@@ -658,20 +946,29 @@ impl<'a> Life<'a> {
                 // Whatever happened in between: what is as it was then
                 // becomes what it was before.
                 if known && report.all_done() && now != to {
-                    return Err(format!("{kind:?} {}; {report:?}", differs(&from, &now, &to)));
+                    return Err(format!(
+                        "{kind:?} {}; {report:?}",
+                        differs(&from, &now, &to)
+                    ));
                 }
                 self.model.files = now;
                 self.model.jobs[n].undone = !undone;
                 self.model.fresh = last;
-                self.holds([]).map_err(|e| format!("{kind:?}: {e}; {report:#?}"))
+                self.holds([])
+                    .map_err(|e| format!("{kind:?}: {e}; {report:#?}"))
             }
         }
     }
     /// The contents of what is in the bins now. Nobody writes to it there, so
     /// each is read once.
-    fn binned(&mut self) -> BTreeSet<String> {
+    fn binned(&mut self) -> Vec<String> {
         let mut known = BTreeMap::new();
-        for bin in ["", "b"].map(|d| self.room.at(d).join("$Recycle.Bin").join("S-1-5-21-0-0-0-1")) {
+        for bin in ["", "b"].map(|d| {
+            self.room
+                .at(d)
+                .join("$Recycle.Bin")
+                .join("S-1-5-21-0-0-0-1")
+        }) {
             for e in fs::read_dir(bin).into_iter().flatten().flatten() {
                 let path = e.path();
                 if !e.file_name().to_string_lossy().starts_with("$R") {
@@ -679,13 +976,35 @@ impl<'a> Life<'a> {
                 }
                 let has = self.bin.remove(&path).unwrap_or_else(|| {
                     let folder = e.file_type().unwrap().is_dir();
-                    if folder { contents(&tree(&path)) } else { [fs::read_to_string(&path).unwrap()].into() }
+                    if folder {
+                        let all = tree(&path).into_values();
+                        all.filter(|c| !c.is_empty()).collect()
+                    } else {
+                        vec![fs::read_to_string(&path).unwrap()]
+                    }
                 });
                 known.insert(path, has);
             }
         }
         self.bin = known;
         self.bin.values().flatten().cloned().collect()
+    }
+    /// How many files there are, those in the bins included.
+    fn count(&mut self) -> usize {
+        let binned = self.binned().len();
+        binned + self.model.files.values().filter(|c| !c.is_empty()).count()
+    }
+    /// The same after something that takes no copy away. Two files can hold
+    /// the same, and then one of them could go unseen.
+    fn none_went(&mut self, had: usize, gone: Vec<String>) -> Result<(), String> {
+        let late = self.world().agreed.lock().unwrap().len();
+        let (now, may) = (self.count(), gone.len() + late);
+        if now + may < had {
+            return Err(format!(
+                "there were {had} files, and there are {now}, and {may} were given up"
+            ));
+        }
+        self.holds(gone)
     }
     /// What holds whatever has happened: every content that nobody gave up is
     /// somewhere, all there is was made by somebody, and nothing of ours is
@@ -696,7 +1015,7 @@ impl<'a> Life<'a> {
             return Err(format!("{left} is left behind"));
         }
         let mut found = contents(&now);
-        found.append(&mut self.binned());
+        found.extend(self.binned());
         let late = std::mem::take(&mut *self.world().agreed.lock().unwrap());
         for c in gone.into_iter().chain(late) {
             if !found.contains(&c) {
@@ -710,7 +1029,9 @@ impl<'a> Life<'a> {
             return Err(format!("nobody wrote {odd:?}"));
         }
         let open = self.world().engine.open_jobs();
-        open.is_empty().then_some(()).ok_or_else(|| format!("{open:?} are open"))
+        open.is_empty()
+            .then_some(())
+            .ok_or_else(|| format!("{open:?} are open"))
     }
     /// So many things happen, and the worker is another one now and then.
     fn live(&mut self, steps: u64) -> Result<(), String> {
@@ -740,7 +1061,11 @@ fn wander(threads: usize, first: u64, until: Instant, most: u64) -> String {
                 if let Err(why) = life.live(400) {
                     next.store(most, Relaxed);
                     let last = life.told.len().saturating_sub(7);
-                    panic!("seed {seed:#x} in place {}, {why}\nbefore that:\n{}", life.place, life.told[last..].join("\n"))
+                    panic!(
+                        "seed {seed:#x} in place {}, {why}\nbefore that:\n{}",
+                        life.place,
+                        life.told[last..].join("\n")
+                    )
                 }
             });
         }
@@ -749,7 +1074,10 @@ fn wander(threads: usize, first: u64, until: Instant, most: u64) -> String {
 }
 #[test]
 fn t13_random_operations_for_a_moment() {
-    println!("{}", wander(2, 13, Instant::now() + Duration::from_secs(60), 8));
+    println!(
+        "{}",
+        wander(2, 13, Instant::now() + Duration::from_secs(60), 8)
+    );
 }
 /// Ten minutes, or as many seconds as `SABLE_FILES_SECONDS` says. With
 /// `SABLE_FILES_SEED`, only the room of that seed.
@@ -759,9 +1087,20 @@ fn t13_random_operations() {
     let get = |what: &str| std::env::var(what).ok();
     if let Some(seed) = get("SABLE_FILES_SEED") {
         let seed = u64::from_str_radix(seed.trim_start_matches("0x"), 16).unwrap();
-        println!("{}", wander(1, seed, Instant::now() + Duration::from_secs(600), 1));
+        println!(
+            "{}",
+            wander(1, seed, Instant::now() + Duration::from_secs(600), 1)
+        );
         return;
     }
     let seconds = get("SABLE_FILES_SECONDS").map_or(600, |s| s.parse().unwrap());
-    println!("{}", wander(4, Dice::fresh().0, Instant::now() + Duration::from_secs(seconds), 1 << 40));
+    println!(
+        "{}",
+        wander(
+            4,
+            Dice::fresh().0,
+            Instant::now() + Duration::from_secs(seconds),
+            1 << 40
+        )
+    );
 }

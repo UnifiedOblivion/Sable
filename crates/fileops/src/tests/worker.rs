@@ -1,6 +1,8 @@
 //! The worker and its windows, over the real pipe: T16, one lock, the number
 //! that is accepted once, and what happens when either side goes.
-use super::world::{both, clean, contents, files, nothing_lost, replace, seen, shown, tree, two_drives, World};
+use super::world::{
+    both, clean, contents, files, nothing_lost, replace, seen, shown, tree, two_drives, World,
+};
 use crate::{client::*, job::*, lab::*, plan::*, sys::*, talk::*, work};
 use std::{
     fs, io,
@@ -16,14 +18,20 @@ use std::{
 
 const SOON: Duration = Duration::from_secs(20);
 fn rules() -> Rules {
-    Rules { threads: 2, ..Rules::default() }
+    Rules {
+        threads: 2,
+        ..Rules::default()
+    }
 }
 /// A worker on a thread of this process.
 fn worker(room: &Room, rules: Rules, idle: u64) -> (Arc<Lab>, JoinHandle<io::Result<work::Left>>) {
     let _ = fs::create_dir(room.at("home"));
     let lab = Lab::new(room.path(), rules);
     let (sys, home) = (lab.clone(), room.at("home"));
-    (lab, std::thread::spawn(move || work::run(sys, &home, Duration::from_millis(idle))))
+    (
+        lab,
+        std::thread::spawn(move || work::run(sys, &home, Duration::from_millis(idle))),
+    )
 }
 /// A window that writes down what it hears.
 struct Window {
@@ -86,22 +94,34 @@ fn a_job_a_question_and_undo_over_the_pipe() {
     let first = seen(&room);
     let copy = Ask::Copy(vec![room.at("a/1"), room.at("a/2")], room.at("b"), false);
     let n = window.client.ask(copy.clone());
-    let Hear::Asked(round, q, false) = window.next(n) else { panic!() };
+    let Hear::Asked(round, q, false) = window.next(n) else {
+        panic!()
+    };
     assert_eq!((q.len(), q[0].to.as_deref()), (1, Some(&*room.at(r"b\1"))));
     assert_eq!(seen(&room), first, "nothing changes before the answer");
     // An answer to another round is not one.
-    window.client.answer(n, round + 1, vec![(q[0].id, Answer::Skip)]);
-    window.client.answer(n, round, vec![(q[0].id, Answer::Replace)]);
-    let Hear::Begun(id, Kind::Copy, _) = window.next(n) else { panic!() };
+    window
+        .client
+        .answer(n, round + 1, vec![(q[0].id, Answer::Skip)]);
+    window
+        .client
+        .answer(n, round, vec![(q[0].id, Answer::Replace)]);
+    let Hear::Begun(id, Kind::Copy, _) = window.next(n) else {
+        panic!()
+    };
     let r = report(window.next(n));
     assert_eq!((r.id, r.done, r.rest.len()), (id, 2, 0));
     let past = window.client.past();
-    let Hear::Past(jobs) = window.next(past) else { panic!() };
+    let Hear::Past(jobs) = window.next(past) else {
+        panic!()
+    };
     assert!(jobs.len() == 1 && jobs[0].id == id && jobs[0].can && jobs[0].count == 2);
     let r = report(window.end(window.client.undo(id), replace));
     assert_eq!((r.kind, r.done), (Kind::Undo, 2));
     assert_eq!(seen(&room), first);
-    let Hear::Refused(why) = window.next(window.client.undo(id)) else { panic!() };
+    let Hear::Refused(why) = window.next(window.client.undo(id)) else {
+        panic!()
+    };
     assert_eq!(why[0].1, Trouble::Missing);
     assert_eq!(report(window.end(window.client.redo(id), replace)).done, 2);
     // A question that is closed leaves nothing behind.
@@ -110,13 +130,21 @@ fn a_job_a_question_and_undo_over_the_pipe() {
     window.client.cancel(n);
     assert_eq!(window.next(n), Hear::Dropped);
     // Who holds a file, and which jobs use a drive.
-    let Hear::Holders(who) = window.next(window.client.holders(room.at("a/1"))) else { panic!() };
+    let Hear::Holders(who) = window.next(window.client.holders(room.at("a/1"))) else {
+        panic!()
+    };
     assert!(who.is_empty());
-    assert_eq!(window.next(window.client.on_drive(room.at("a"))), Hear::OnDrive(vec![]));
+    assert_eq!(
+        window.next(window.client.on_drive(room.at("a"))),
+        Hear::OnDrive(vec![])
+    );
     // Quiet for a while: it ends, though the window is still open.
     assert_eq!(w.join().unwrap().unwrap(), work::Left::Idle);
     assert!(!lab.stopped());
-    assert!(work::lock(&*lab, &room.at("home")).is_some(), "the lock is free again");
+    assert!(
+        work::lock(&*lab, &room.at("home")).is_some(),
+        "the lock is free again"
+    );
 }
 /// T16: two windows, the Shelf and the Dock, with the same files at once.
 #[test]
@@ -124,16 +152,34 @@ fn t16_the_same_files_from_everywhere() {
     for moving in [false, true] {
         let room = Room::new("t16");
         let names: Vec<String> = (0..20).map(|n| format!("a/{n}")).collect();
-        let all: Vec<_> = names.iter().map(|n| (n.as_str(), n.as_str())).chain([("b/", "")]).collect();
+        let all: Vec<_> = names
+            .iter()
+            .map(|n| (n.as_str(), n.as_str()))
+            .chain([("b/", "")])
+            .collect();
         files(&room, &all);
         let before = contents(&seen(&room));
         let (_, w) = worker(&room, rules(), 400);
         let windows: Vec<_> = (0..4).map(|_| Window::of(&room)).collect();
         let from: Vec<PathBuf> = names.iter().map(|n| room.at(n)).collect();
-        let ask = |_: usize| if moving { Ask::Move(from.clone(), room.at("b")) } else { Ask::Copy(from.clone(), room.at("b"), false) };
-        let numbers: Vec<_> = windows.iter().enumerate().map(|(n, w)| w.client.ask(ask(n))).collect();
+        let ask = |_: usize| {
+            if moving {
+                Ask::Move(from.clone(), room.at("b"))
+            } else {
+                Ask::Copy(from.clone(), room.at("b"), false)
+            }
+        };
+        let numbers: Vec<_> = windows
+            .iter()
+            .enumerate()
+            .map(|(n, w)| w.client.ask(ask(n)))
+            .collect();
         let reports: Vec<_> = std::thread::scope(|s| {
-            let each: Vec<_> = windows.into_iter().zip(&numbers).map(|(w, n)| s.spawn(move || report(w.end(*n, both)))).collect();
+            let each: Vec<_> = windows
+                .into_iter()
+                .zip(&numbers)
+                .map(|(w, n)| s.spawn(move || report(w.end(*n, both))))
+                .collect();
             each.into_iter().map(|e| e.join().unwrap()).collect()
         });
         nothing_lost(&[], &room, &before).unwrap();
@@ -143,7 +189,10 @@ fn t16_the_same_files_from_everywhere() {
         if moving {
             // One of them had the files, and the others are told so.
             assert_eq!((now.len(), done), (20, 20), "{reports:#?}");
-            assert!(reports.iter().flat_map(|r| &r.rest).all(|r| r.1.end == End::Failed(Trouble::Missing)));
+            assert!(reports
+                .iter()
+                .flat_map(|r| &r.rest)
+                .all(|r| r.1.end == End::Failed(Trouble::Missing)));
         } else {
             assert_eq!((now.len(), done), (80, 80));
         }
@@ -210,11 +259,24 @@ fn a_window_that_talks_nonsense() {
     let mut say = frame(5, &Say::Past);
     say[4..6].copy_from_slice(&99u16.to_le_bytes());
     newer.write(&say).unwrap();
-    assert_eq!(unframe::<Hear>(|b| newer.read(b)).unwrap().1, Some(Hear::Hello(VERSION)));
-    assert_eq!(unframe::<Hear>(|b| newer.read(b)).unwrap(), (5, Some(Hear::Unknown)));
+    assert_eq!(
+        unframe::<Hear>(|b| newer.read(b)).unwrap().1,
+        Some(Hear::Hello(VERSION))
+    );
+    assert_eq!(
+        unframe::<Hear>(|b| newer.read(b)).unwrap(),
+        (5, Some(Hear::Unknown))
+    );
     // A path that leads nowhere changes nothing.
     let window = Window::of(&room);
-    let r = report(window.end(window.client.ask(Ask::Delete(vec![r"C:\Windows\notepad.exe".into(), "".into(), r"..\x".into()])), replace));
+    let r = report(window.end(
+        window.client.ask(Ask::Delete(vec![
+            r"C:\Windows\notepad.exe".into(),
+            "".into(),
+            r"..\x".into(),
+        ])),
+        replace,
+    ));
     assert!(r.done == 0 && r.rest.len() == 3, "{r:#?}");
     drop((bad, newer, window));
     assert_eq!(w.join().unwrap().unwrap(), work::Left::Idle);
@@ -228,11 +290,15 @@ fn a_window_that_goes() {
     let first = seen(&room);
     let (_, w) = worker(&room, rules(), 500);
     let window = Window::of(&room);
-    let n = window.client.ask(Ask::Move(vec![room.at("a/1")], room.at("b")));
+    let n = window
+        .client
+        .ask(Ask::Move(vec![room.at("a/1")], room.at("b")));
     assert!(matches!(window.next(n), Hear::Asked(..)));
     drop(window);
     let window = Window::of(&room);
-    let n = window.client.ask(Ask::Move(vec![room.at("a/2")], room.at("b")));
+    let n = window
+        .client
+        .ask(Ask::Move(vec![room.at("a/2")], room.at("b")));
     assert!(matches!(window.next(n), Hear::Begun(..)));
     drop(window);
     assert_eq!(w.join().unwrap().unwrap(), work::Left::Idle);
@@ -257,7 +323,15 @@ fn there_is_one_worker() {
 #[test]
 fn a_worker_that_dies() {
     let room = Arc::new(Room::new("dies"));
-    files(&room, &[("a/1", "one"), ("a/2", "two"), ("a/3", "three"), ("b/1", "old")]);
+    files(
+        &room,
+        &[
+            ("a/1", "one"),
+            ("a/2", "two"),
+            ("a/3", "three"),
+            ("b/1", "old"),
+        ],
+    );
     let started = Arc::new(AtomicU32::new(0));
     let (to, workers) = channel();
     let to = std::sync::Mutex::new(to);
@@ -268,16 +342,25 @@ fn a_worker_that_dies() {
             // one would be gone at once; this one does nothing any more, and
             // hangs up when it has been quiet for long enough.
             let first = started.fetch_add(1, SeqCst) == 0;
-            let rules = Rules { stop: first.then_some(Stop::After(70)), ..two_drives(&at) };
+            let rules = Rules {
+                stop: first.then_some(Stop::After(70)),
+                ..two_drives(&at)
+            };
             let (lab, w) = worker(&at, rules, 400);
             to.lock().unwrap().send((lab, w)).unwrap();
             Ok(())
         })
     };
-    let n = window.client.ask(Ask::Move(vec![room.at("a/1"), room.at("a/2"), room.at("a/3")], room.at("b")));
+    let n = window.client.ask(Ask::Move(
+        vec![room.at("a/1"), room.at("a/2"), room.at("a/3")],
+        room.at("b"),
+    ));
     let r = report(window.end(n, replace));
     assert_eq!((r.done, r.rest.len()), (3, 0));
-    assert_eq!(shown(&seen(&room)), ["a/", "b/", "b/1=one", "b/2=two", "b/3=three"]);
+    assert_eq!(
+        shown(&seen(&room)),
+        ["a/", "b/", "b/1=one", "b/2=two", "b/3=three"]
+    );
     assert_eq!(started.load(SeqCst), 2, "one died and one repaired");
     drop(window);
     let all: Vec<_> = workers.iter().take(2).collect();
@@ -302,22 +385,48 @@ fn never_change_this_drive() {
     let room = Room::new("never");
     files(&room, &[("a/1", "one"), ("b/2", "two")]);
     let first = seen(&room);
-    let with = || Rules { volumes: vec![(room.at("b"), drive(2, Fs::Ntfs))], ..rules() };
+    let with = || Rules {
+        volumes: vec![(room.at("b"), drive(2, Fs::Ntfs))],
+        ..rules()
+    };
     for round in 0..2 {
         let (_, w) = worker(&room, with(), 300);
         let window = Window::of(&room);
         if round == 0 {
             let all = vec![drive(2, Fs::Ntfs).id];
-            assert_eq!(window.next(window.client.never(Some(all.clone()))), Hear::Never(all));
+            assert_eq!(
+                window.next(window.client.never(Some(all.clone()))),
+                Hear::Never(all)
+            );
         }
-        let Hear::Refused(why) = window.end(window.client.ask(Ask::Copy(vec![room.at("a/1")], room.at("b"), false)), replace) else { panic!() };
+        let Hear::Refused(why) = window.end(
+            window
+                .client
+                .ask(Ask::Copy(vec![room.at("a/1")], room.at("b"), false)),
+            replace,
+        ) else {
+            panic!()
+        };
         assert_eq!(why[0].1, Trouble::Never);
-        let r = report(window.end(window.client.ask(Ask::Recycle(vec![room.at("b/2")])), replace));
+        let r = report(window.end(
+            window.client.ask(Ask::Recycle(vec![room.at("b/2")])),
+            replace,
+        ));
         assert_eq!(r.rest[0].1.end, End::Failed(Trouble::Never));
         assert_eq!(seen(&room), first);
         if round == 1 {
-            assert_eq!(window.next(window.client.never(Some(vec![]))), Hear::Never(vec![]));
-            assert_eq!(report(window.end(window.client.ask(Ask::Recycle(vec![room.at("b/2")])), replace)).done, 1);
+            assert_eq!(
+                window.next(window.client.never(Some(vec![]))),
+                Hear::Never(vec![])
+            );
+            assert_eq!(
+                report(window.end(
+                    window.client.ask(Ask::Recycle(vec![room.at("b/2")])),
+                    replace
+                ))
+                .done,
+                1
+            );
         }
         drop(window);
         w.join().unwrap().unwrap();
@@ -328,17 +437,32 @@ fn never_change_this_drive() {
 #[test]
 fn a_drive_that_comes_back() {
     let room = Room::new("back");
-    files(&room, &[("a/1", "one"), ("a/2", "two"), ("b/", ""), ("c/", "")]);
+    files(
+        &room,
+        &[("a/1", "one"), ("a/2", "two"), ("b/", ""), ("c/", "")],
+    );
     // On record, and cut before anything was done.
     let world = World::new(&room, two_drives(&room)).unwrap();
-    let draft = world.engine.plan(9, &Ask::Move(vec![room.at("a/1")], room.at("b")));
+    let draft = world
+        .engine
+        .plan(9, &Ask::Move(vec![room.at("a/1")], room.at("b")));
     world.engine.begin(draft).unwrap();
     drop(world);
     // The drive is not there: every folder on it is missing.
-    let gone = Rules { always: vec![(Call::Folder, r"\b".into(), 1167)], ..two_drives(&room) };
+    let gone = Rules {
+        always: vec![(Call::Folder, r"\b".into(), 1167)],
+        ..two_drives(&room)
+    };
     let (_, w) = worker(&room, gone, 600);
     let window = Window::of(&room);
-    let r = report(window.end(window.client.ask(Ask::Copy(vec![room.at("a/2")], room.at("c"), false)), replace));
+    let r = report(
+        window.end(
+            window
+                .client
+                .ask(Ask::Copy(vec![room.at("a/2")], room.at("c"), false)),
+            replace,
+        ),
+    );
     assert_eq!(r.done, 1);
     assert!(room.at("a/1").exists());
     // It ends all the same, and the job stays on record.
@@ -351,5 +475,8 @@ fn a_drive_that_comes_back() {
     drop(window);
     assert_eq!(w.join().unwrap().unwrap(), work::Left::Idle);
     assert!(!crate::journal::has_open_jobs(&room.at("home")));
-    assert_eq!(shown(&seen(&room)), ["a/", "a/2=two", "b/", "b/1=one", "c/", "c/2=two"]);
+    assert_eq!(
+        shown(&seen(&room)),
+        ["a/", "a/2=two", "b/", "b/1=one", "c/", "c/2=two"]
+    );
 }

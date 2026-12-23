@@ -65,7 +65,10 @@ pub(crate) fn resolved(handle: HANDLE, form: GETFINALPATHNAMEBYHANDLE_FLAGS) -> 
 }
 fn drive_d(path: &Path) -> bool {
     let text = path.as_os_str().to_string_lossy();
-    let text = text.strip_prefix(r"\\?\").or(text.strip_prefix(r"\\.\")).unwrap_or(&text);
+    let text = text
+        .strip_prefix(r"\\?\")
+        .or(text.strip_prefix(r"\\.\"))
+        .unwrap_or(&text);
     let mut at = text.chars();
     matches!(at.next(), Some('d' | 'D')) && at.next() == Some(':')
 }
@@ -81,7 +84,8 @@ fn below<'a>(path: &'a Path, base: &Path) -> Option<Vec<Component<'a>>> {
     Some(path.collect())
 }
 fn is_link(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
 }
 fn open_to_look(path: &Path) -> Option<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::FromRawHandle;
@@ -133,7 +137,9 @@ impl Guard {
     /// The user's own files. Changes nothing in a process that was not armed,
     /// so a test that took this one by mistake could only read.
     pub fn owner(never: Vec<VolumeId>) -> Self {
-        Self(Kind::Owner { never: RwLock::new(never) })
+        Self(Kind::Owner {
+            never: RwLock::new(never),
+        })
     }
     /// The user has changed the list of drives that are never changed.
     pub fn set_never(&self, drives: Vec<VolumeId>) {
@@ -152,7 +158,9 @@ impl Guard {
         let path = verbatim(path).ok_or(No::Path)?;
         match &self.0 {
             Kind::Only { dos, guid } => inside(&path, dos, guid, 0),
-            Kind::Owner { .. } if will != Will::Read && !platform_win::hardware::armed() => Err(No::Unarmed),
+            Kind::Owner { .. } if will != Will::Read && !platform_win::hardware::armed() => {
+                Err(No::Unarmed)
+            }
             Kind::Owner { .. } => Ok(()),
         }
     }
@@ -162,10 +170,15 @@ impl Guard {
             return Err(No::Drive);
         }
         match &self.0 {
-            Kind::Only { dos: d, guid } => (below(place, guid).is_some() || below(dos, d).is_some())
-                .then_some(())
-                .ok_or(No::Outside),
-            Kind::Owner { never } if will != Will::Read && never.read().unwrap().iter().any(|v| v.either(volume)) => Err(No::Never),
+            Kind::Only { dos: d, guid } => (below(place, guid).is_some()
+                || below(dos, d).is_some())
+            .then_some(())
+            .ok_or(No::Outside),
+            Kind::Owner { never }
+                if will != Will::Read && never.read().unwrap().iter().any(|v| v.either(volume)) =>
+            {
+                Err(No::Never)
+            }
             Kind::Owner { .. } => Ok(()),
         }
     }
@@ -186,7 +199,9 @@ impl Guard {
 /// Below the one folder, part by part. A link on the way is read and never
 /// followed unless it stays inside.
 fn inside(path: &Path, dos: &Path, guid: &Path, deep: u32) -> Result<(), No> {
-    let rest = below(path, dos).or_else(|| below(path, guid)).ok_or(No::Outside)?;
+    let rest = below(path, dos)
+        .or_else(|| below(path, guid))
+        .ok_or(No::Outside)?;
     let mut at = dos.to_owned();
     for (i, part) in rest.iter().enumerate() {
         at.push(part);
@@ -195,7 +210,11 @@ fn inside(path: &Path, dos: &Path, guid: &Path, deep: u32) -> Result<(), No> {
                 return Err(No::Outside);
             }
             let to = std::fs::read_link(&at).map_err(|_| No::Outside)?;
-            let to = if to.is_absolute() { to } else { return Err(No::Outside) };
+            let to = if to.is_absolute() {
+                to
+            } else {
+                return Err(No::Outside);
+            };
             if drive_d(&to) {
                 return Err(No::Drive);
             }
@@ -215,7 +234,17 @@ mod tests {
 
     #[test]
     fn only_a_folder_below_temp_can_be_the_one() {
-        for bad in ["", r"C:\", r"D:\", r"D:\x", "temp", r"C:\Users", r"C:\Windows\Temp", r"\\?\D:\x", r"C:\no\such"] {
+        for bad in [
+            "",
+            r"C:\",
+            r"D:\",
+            r"D:\x",
+            "temp",
+            r"C:\Users",
+            r"C:\Windows\Temp",
+            r"\\?\D:\x",
+            r"C:\no\such",
+        ] {
             assert!(Guard::only(Path::new(bad)).is_err(), "{bad}");
         }
         assert_eq!(Guard::only(&std::env::temp_dir()).unwrap_err(), No::Outside);
@@ -235,7 +264,10 @@ mod tests {
         assert_eq!(ask(room.path()), Ok(()));
         assert_eq!(ask(&room.path().join("a/b/not there")), Ok(()));
         // Its name in other letters is the same folder.
-        assert_eq!(ask(Path::new(&room.path().to_string_lossy().to_uppercase())), Ok(()));
+        assert_eq!(
+            ask(Path::new(&room.path().to_string_lossy().to_uppercase())),
+            Ok(())
+        );
         let beside = PathBuf::from(format!("{}x", room.path().display()));
         assert_eq!(ask(&beside), Err(No::Outside));
         assert_eq!(ask(room.path().parent().unwrap()), Err(No::Outside));
@@ -289,9 +321,20 @@ mod tests {
         assert_eq!(guard.before(users, Will::Take), Err(No::Unarmed));
         assert_eq!(guard.before(Path::new(r"D:\x"), Will::Read), Err(No::Drive));
         // Either half of a volume's identity is enough.
-        for v in [VolumeId { guid: 7, serial: 0 }, VolumeId { guid: 0, serial: 9 }] {
-            assert_eq!(guard.after(users, users, &v, Will::Change), Err(No::Never), "{v:?}");
-            assert_eq!(guard.after(users, users, &v, Will::Take), Err(No::Never), "{v:?}");
+        for v in [
+            VolumeId { guid: 7, serial: 0 },
+            VolumeId { guid: 0, serial: 9 },
+        ] {
+            assert_eq!(
+                guard.after(users, users, &v, Will::Change),
+                Err(No::Never),
+                "{v:?}"
+            );
+            assert_eq!(
+                guard.after(users, users, &v, Will::Take),
+                Err(No::Never),
+                "{v:?}"
+            );
             assert_eq!(guard.after(users, users, &v, Will::Read), Ok(()));
         }
         let other = VolumeId { guid: 1, serial: 2 };

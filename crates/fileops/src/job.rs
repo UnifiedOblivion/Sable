@@ -440,7 +440,10 @@ impl Job {
             }),
             Record::Answered(i) => {
                 for (n, change) in i {
-                    let (Some(s), Some(item)) = (state.get_mut(n as usize), self.plan.items.get_mut(n as usize)) else {
+                    let (Some(s), Some(item)) = (
+                        state.get_mut(n as usize),
+                        self.plan.items.get_mut(n as usize),
+                    ) else {
                         fits = false;
                         continue;
                     };
@@ -451,7 +454,9 @@ impl Job {
                             let first = std::mem::replace(&mut to.name, name);
                             match item.old {
                                 // It stands where it stood.
-                                Some(o) if o.goes == Goes::Bin && s.bin.is_none() => (item.old, item.old_name) = (None, None),
+                                Some(o) if o.goes == Goes::Bin && s.bin.is_none() => {
+                                    (item.old, item.old_name) = (None, None)
+                                }
                                 // It is or was on its way, and may return.
                                 Some(_) => {
                                     s.first.get_or_insert(first);
@@ -480,13 +485,19 @@ impl Job {
     }
     /// It may have a folder of its own beside its targets.
     pub fn sets_aside(&self) -> bool {
-        self.plan.items.iter().any(|i| i.old.is_some_and(|o| o.goes == Goes::Aside))
+        self.plan
+            .items
+            .iter()
+            .any(|i| i.old.is_some_and(|o| o.goes == Goes::Aside))
     }
     /// The name, in its own letters, of the file that gave way to this item.
     pub fn old_name(&self, n: usize) -> Option<Name> {
         let item = &self.plan.items[n];
         let to = || item.to.as_ref().map(|t| t.name.clone());
-        item.old_name.clone().or_else(|| self.state[n].first.clone()).or_else(to)
+        item.old_name
+            .clone()
+            .or_else(|| self.state[n].first.clone())
+            .or_else(to)
     }
     /// The stamp a source has to have, after the last time it was read.
     pub fn was(&self, n: usize) -> Option<Stamp> {

@@ -54,8 +54,17 @@ impl Real {
             }
         }
         let (mut short, mut flags, mut fs) = (0u32, 0u32, [0u16; 32]);
-        unsafe { GetVolumeInformationByHandleW(handle, None, Some(&mut short), None, Some(&mut flags), Some(&mut fs)) }
-            .map_err(|e| from(Call::Folder, &e))?;
+        unsafe {
+            GetVolumeInformationByHandleW(
+                handle,
+                None,
+                Some(&mut short),
+                None,
+                Some(&mut flags),
+                Some(&mut fs),
+            )
+        }
+        .map_err(|e| from(Call::Folder, &e))?;
         let fs = String::from_utf16_lossy(&fs);
         let fs = match fs.trim_end_matches('\0') {
             "NTFS" => Fs::Ntfs,
@@ -84,7 +93,15 @@ impl Real {
         known.insert(root, v.clone());
         Ok(v)
     }
-    fn raw_open(&self, call: Call, path: &Path, access: u32, share: FILE_SHARE_MODE, new: bool, flags: FILE_FLAGS_AND_ATTRIBUTES) -> Res<OwnedHandle> {
+    fn raw_open(
+        &self,
+        call: Call,
+        path: &Path,
+        access: u32,
+        share: FILE_SHARE_MODE,
+        new: bool,
+        flags: FILE_FLAGS_AND_ATTRIBUTES,
+    ) -> Res<OwnedHandle> {
         unsafe {
             CreateFileW(
                 PCWSTR(HSTRING::from(path.as_os_str()).as_ptr()),
@@ -104,7 +121,11 @@ impl Real {
         let (read, all) = (GENERIC_READ.0, GENERIC_READ.0 | GENERIC_WRITE.0);
         let look = FILE_READ_ATTRIBUTES.0;
         // Where Windows cannot remove a read-only file, the mark goes first.
-        let marks = if at.volume.lasting_ids() { 0 } else { FILE_WRITE_ATTRIBUTES.0 };
+        let marks = if at.volume.lasting_ids() {
+            0
+        } else {
+            FILE_WRITE_ATTRIBUTES.0
+        };
         let (access, share) = match how {
             How::Look => (look, everyone),
             How::Read => (read, FILE_SHARE_READ),
@@ -124,7 +145,16 @@ impl Real {
         } else {
             FILE_FLAGS_AND_ATTRIBUTES(0)
         };
-        let open = |link: FILE_FLAGS_AND_ATTRIBUTES| self.raw_open(Call::Open, &path, access, share, how == How::New, flags | link);
+        let open = |link: FILE_FLAGS_AND_ATTRIBUTES| {
+            self.raw_open(
+                Call::Open,
+                &path,
+                access,
+                share,
+                how == How::New,
+                flags | link,
+            )
+        };
         let mut handle = open(FILE_FLAG_OPEN_REPARSE_POINT)?;
         let mut look = look_at(HANDLE(handle.as_raw_handle()), &at.volume, Call::Open)?;
         let reads = matches!(how, How::Read | How::ReadAnyway | How::Take | How::Disk);
@@ -137,9 +167,17 @@ impl Real {
             if again.stamp.id != look.stamp.id {
                 return Err(Fault::new(Call::Open, ERROR_FILE_NOT_FOUND.0));
             }
-            look = Look { tag: look.tag, attrs: look.attrs, ..again };
+            look = Look {
+                tag: look.tag,
+                attrs: look.attrs,
+                ..again
+            };
         }
-        Ok(File { handle, look, at: path })
+        Ok(File {
+            handle,
+            look,
+            at: path,
+        })
     }
 }
 fn letter(dos: &Path) -> Option<String> {
@@ -164,9 +202,16 @@ fn nt(call: Call, status: i32) -> Res<()> {
 }
 fn id_info(handle: HANDLE) -> Option<FILE_ID_INFO> {
     let mut info = FILE_ID_INFO::default();
-    unsafe { GetFileInformationByHandleEx(handle, FileIdInfo, (&raw mut info).cast(), size_of::<FILE_ID_INFO>() as u32) }
-        .ok()
-        .map(|()| info)
+    unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    }
+    .ok()
+    .map(|()| info)
 }
 fn time(t: FILETIME) -> u64 {
     u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)
@@ -178,8 +223,15 @@ fn look_at(handle: HANDLE, volume: &Volume, call: Call) -> Res<Look> {
     let mut tag = 0;
     if attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         let mut t = FILE_ATTRIBUTE_TAG_INFO::default();
-        unsafe { GetFileInformationByHandleEx(handle, FileAttributeTagInfo, (&raw mut t).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) }
-            .map_err(|e| from(call, &e))?;
+        unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileAttributeTagInfo,
+                (&raw mut t).cast(),
+                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+        }
+        .map_err(|e| from(call, &e))?;
         tag = t.ReparseTag;
     }
     let id = if volume.lasting_ids() {
@@ -194,7 +246,11 @@ fn look_at(handle: HANDLE, volume: &Volume, call: Call) -> Res<Look> {
         stamp: Stamp {
             volume: volume.id,
             id,
-            size: if dir { 0 } else { u64::from(info.nFileSizeHigh) << 32 | u64::from(info.nFileSizeLow) },
+            size: if dir {
+                0
+            } else {
+                u64::from(info.nFileSizeHigh) << 32 | u64::from(info.nFileSizeLow)
+            },
             written: if dir { 0 } else { written },
             hash: None,
         },
@@ -217,11 +273,28 @@ fn rename_to(file: &File, to: &Path, flags: Option<u32>) -> Res<()> {
             (*info).Anonymous.Flags = flags;
         }
         (*info).FileNameLength = (name.len() * 2) as u32;
-        std::ptr::copy_nonoverlapping(name.as_ptr(), block.as_mut_ptr().cast::<u8>().add(head).cast(), name.len());
-        let class = if flags.is_some() { FileRenameInfoEx } else { FileRenameInfo };
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            block.as_mut_ptr().cast::<u8>().add(head).cast(),
+            name.len(),
+        );
+        let class = if flags.is_some() {
+            FileRenameInfoEx
+        } else {
+            FileRenameInfo
+        };
         SetFileInformationByHandle(file.raw(), class, block.as_ptr().cast(), bytes as u32)
     }
-    .map_err(|e| from(if flags.is_some() { Call::Swap } else { Call::Rename }, &e))
+    .map_err(|e| {
+        from(
+            if flags.is_some() {
+                Call::Swap
+            } else {
+                Call::Rename
+            },
+            &e,
+        )
+    })
 }
 /// What the attributes of a copy can be set to.
 const KEPT: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x2000;
@@ -231,9 +304,20 @@ impl Sys for Real {
         let no = |_| Fault::new(Call::Folder, REFUSED);
         self.guard.before(at, will).map_err(no)?;
         let path = verbatim(at).ok_or(no(No::Path))?;
-        let add = if will == Will::Change { FILE_ADD_FILE.0 | FILE_ADD_SUBDIRECTORY.0 } else { 0 };
+        let add = if will == Will::Change {
+            FILE_ADD_FILE.0 | FILE_ADD_SUBDIRECTORY.0
+        } else {
+            0
+        };
         let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
-        let handle = self.raw_open(Call::Folder, &path, FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0 | add, share, false, FILE_FLAGS_AND_ATTRIBUTES(0))?;
+        let handle = self.raw_open(
+            Call::Folder,
+            &path,
+            FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0 | add,
+            share,
+            false,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+        )?;
         let raw = HANDLE(handle.as_raw_handle());
         let gone = Fault::new(Call::Folder, ERROR_PATH_NOT_FOUND.0);
         let dos = resolved(raw, FILE_NAME_NORMALIZED);
@@ -242,13 +326,22 @@ impl Sys for Real {
         let place = guid.or(dos.clone()).ok_or(gone)?;
         let dos = dos.unwrap_or_else(|| place.clone());
         let volume = self.volume(raw, &place, &dos)?;
-        self.guard.after(&place, &dos, &volume.id, will).map_err(no)?;
+        self.guard
+            .after(&place, &dos, &volume.id, will)
+            .map_err(no)?;
         let look = look_at(raw, &volume, Call::Folder)?;
         if !look.directory() {
             return Err(Fault::new(Call::Folder, ERROR_DIRECTORY.0));
         }
         let mut cased = FILE_CASE_SENSITIVE_INFO::default();
-        let _ = unsafe { GetFileInformationByHandleEx(raw, FileCaseSensitiveInfo, (&raw mut cased).cast(), size_of::<FILE_CASE_SENSITIVE_INFO>() as u32) };
+        let _ = unsafe {
+            GetFileInformationByHandleEx(
+                raw,
+                FileCaseSensitiveInfo,
+                (&raw mut cased).cast(),
+                size_of::<FILE_CASE_SENSITIVE_INFO>() as u32,
+            )
+        };
         Ok(Folder {
             handle,
             place,
@@ -266,7 +359,9 @@ impl Sys for Real {
         if stream.main() {
             return self.open(at, name, how);
         }
-        if stream.name.first() != Some(&0x3a) || stream.name.iter().any(|c| matches!(*c, 0 | 0x2f | 0x5c)) {
+        if stream.name.first() != Some(&0x3a)
+            || stream.name.iter().any(|c| matches!(*c, 0 | 0x2f | 0x5c))
+        {
             return Err(Fault::new(Call::Open, ERROR_INVALID_NAME.0));
         }
         let mut path = at.place.join(name.os()).into_os_string();
@@ -275,14 +370,20 @@ impl Sys for Real {
     }
     fn name(&self, file: &File) -> Res<Name> {
         let place = resolved(file.raw(), VOLUME_NAME_GUID);
-        place.and_then(|p| Name::of(&p)).ok_or(Fault::new(Call::Look, ERROR_INVALID_NAME.0))
+        place
+            .and_then(|p| Name::of(&p))
+            .ok_or(Fault::new(Call::Look, ERROR_INVALID_NAME.0))
     }
     fn look(&self, file: &File) -> Res<Look> {
         // Only the volume's kind and identity are needed, and both are in what
         // was seen when it was opened.
         let volume = Volume {
             id: file.look.stamp.volume,
-            fs: if file.look.stamp.id != 0 { Fs::Ntfs } else { Fs::Fat },
+            fs: if file.look.stamp.id != 0 {
+                Fs::Ntfs
+            } else {
+                Fs::Fat
+            },
             local: true,
             bin: false,
             sector: 0,
@@ -304,7 +405,9 @@ impl Sys for Real {
                 (false, true) => FileIdBothDirectoryRestartInfo,
                 (false, false) => FileIdBothDirectoryInfo,
             };
-            if let Err(e) = unsafe { GetFileInformationByHandleEx(at.raw(), class, block.as_mut_ptr().cast(), size) } {
+            if let Err(e) = unsafe {
+                GetFileInformationByHandleEx(at.raw(), class, block.as_mut_ptr().cast(), size)
+            } {
                 let fault = from(Call::List, &e);
                 match fault.code {
                     18 => return Ok(out),
@@ -325,21 +428,62 @@ impl Sys for Real {
                 // Safety: Windows filled the block with a chain of records.
                 let (next, name, look) = unsafe {
                     if full {
-                        let e = base.add(from).cast::<FILE_ID_EXTD_DIR_INFO>().read_unaligned();
-                        let text = base.add(from + std::mem::offset_of!(FILE_ID_EXTD_DIR_INFO, FileName));
-                        let tag = if e.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 { e.ReparsePointTag } else { 0 };
+                        let e = base
+                            .add(from)
+                            .cast::<FILE_ID_EXTD_DIR_INFO>()
+                            .read_unaligned();
+                        let text =
+                            base.add(from + std::mem::offset_of!(FILE_ID_EXTD_DIR_INFO, FileName));
+                        let tag = if e.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                            e.ReparsePointTag
+                        } else {
+                            0
+                        };
                         let id = u128::from_le_bytes(e.FileId.Identifier);
-                        (e.NextEntryOffset, units(text, e.FileNameLength), listed(at, id, e.FileAttributes, tag, e.EndOfFile, e.LastWriteTime, e.CreationTime))
+                        (
+                            e.NextEntryOffset,
+                            units(text, e.FileNameLength),
+                            listed(
+                                at,
+                                id,
+                                e.FileAttributes,
+                                tag,
+                                e.EndOfFile,
+                                e.LastWriteTime,
+                                e.CreationTime,
+                            ),
+                        )
                     } else {
-                        let e = base.add(from).cast::<FILE_ID_BOTH_DIR_INFO>().read_unaligned();
-                        let text = base.add(from + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName));
-                        let tag = if e.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 { e.EaSize } else { 0 };
-                        (e.NextEntryOffset, units(text, e.FileNameLength), listed(at, e.FileId as u128, e.FileAttributes, tag, e.EndOfFile, e.LastWriteTime, e.CreationTime))
+                        let e = base
+                            .add(from)
+                            .cast::<FILE_ID_BOTH_DIR_INFO>()
+                            .read_unaligned();
+                        let text =
+                            base.add(from + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName));
+                        let tag = if e.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                            e.EaSize
+                        } else {
+                            0
+                        };
+                        (
+                            e.NextEntryOffset,
+                            units(text, e.FileNameLength),
+                            listed(
+                                at,
+                                e.FileId as u128,
+                                e.FileAttributes,
+                                tag,
+                                e.EndOfFile,
+                                e.LastWriteTime,
+                                e.CreationTime,
+                            ),
+                        )
                     }
                 };
                 if name != [0x2e] && name != [0x2e, 0x2e] {
                     // One that cannot be named cannot be left out in silence.
-                    let name = Name::known(&name).ok_or(Fault::new(Call::List, ERROR_INVALID_NAME.0))?;
+                    let name =
+                        Name::known(&name).ok_or(Fault::new(Call::List, ERROR_INVALID_NAME.0))?;
                     out.push(Entry { name, look });
                 }
                 if next == 0 {
@@ -365,7 +509,8 @@ impl Sys for Real {
         let mut place = OVERLAPPED::default();
         place.Anonymous.Anonymous.Offset = at as u32;
         place.Anonymous.Anonymous.OffsetHigh = (at >> 32) as u32;
-        unsafe { WriteFile(file.raw(), Some(from_), Some(&mut done), Some(&mut place)) }.map_err(|e| from(Call::Write, &e))?;
+        unsafe { WriteFile(file.raw(), Some(from_), Some(&mut done), Some(&mut place)) }
+            .map_err(|e| from(Call::Write, &e))?;
         if done as usize == from_.len() {
             Ok(())
         } else {
@@ -373,19 +518,32 @@ impl Sys for Real {
         }
     }
     fn reserve(&self, file: &File, size: u64) -> Res<()> {
-        let end = FILE_END_OF_FILE_INFO { EndOfFile: size as i64 };
-        unsafe { SetFileInformationByHandle(file.raw(), FileEndOfFileInfo, (&raw const end).cast(), size_of::<FILE_END_OF_FILE_INFO>() as u32) }
-            .map_err(|e| from(Call::Reserve, &e))
+        let end = FILE_END_OF_FILE_INFO {
+            EndOfFile: size as i64,
+        };
+        unsafe {
+            SetFileInformationByHandle(
+                file.raw(),
+                FileEndOfFileInfo,
+                (&raw const end).cast(),
+                size_of::<FILE_END_OF_FILE_INFO>() as u32,
+            )
+        }
+        .map_err(|e| from(Call::Reserve, &e))
     }
     fn flush(&self, file: &File, how: Flush) -> Res<()> {
         windows_core::link!("ntdll.dll" "system" fn NtFlushBuffersFileEx(file: *mut core::ffi::c_void, flags: u32, parameters: *const core::ffi::c_void, size: u32, status: *mut [usize; 2]) -> i32);
         match how {
-            Flush::Disk => unsafe { FlushFileBuffers(file.raw()) }.map_err(|e| from(Call::Flush, &e)),
+            Flush::Disk => {
+                unsafe { FlushFileBuffers(file.raw()) }.map_err(|e| from(Call::Flush, &e))
+            }
             Flush::Later => {
                 let mut status = [0usize; 2];
                 // 2 is FLUSH_FLAGS_NO_SYNC: written out, without waiting for
                 // the disk's own memory to be emptied.
-                nt(Call::Flush, unsafe { NtFlushBuffersFileEx(file.raw().0, 2, std::ptr::null(), 0, &mut status) })
+                nt(Call::Flush, unsafe {
+                    NtFlushBuffersFileEx(file.raw().0, 2, std::ptr::null(), 0, &mut status)
+                })
             }
         }
     }
@@ -402,16 +560,32 @@ impl Sys for Real {
         let mut block = vec![0u64; 512];
         loop {
             let size = (block.len() * 8) as u32;
-            match unsafe { GetFileInformationByHandleEx(file.raw(), FileStreamInfo, block.as_mut_ptr().cast(), size) } {
+            match unsafe {
+                GetFileInformationByHandleEx(
+                    file.raw(),
+                    FileStreamInfo,
+                    block.as_mut_ptr().cast(),
+                    size,
+                )
+            } {
                 Ok(()) => break,
                 Err(e) => match from(Call::Streams, &e) {
                     // Nothing at all, as on a folder without any.
                     f if f.code == 38 => return Ok(vec![]),
-                    f if matches!(f.code, 122 | 234) && block.len() < 1 << 20 => block.resize(block.len() * 4, 0),
+                    f if matches!(f.code, 122 | 234) && block.len() < 1 << 20 => {
+                        block.resize(block.len() * 4, 0)
+                    }
                     // The drive does not have them: there is the file itself.
                     f if matches!(f.code, 1 | 50 | 87 | 124) => {
-                        let main = Stream { name: "::$DATA".encode_utf16().collect(), size: file.look.stamp.size };
-                        return Ok(if file.look.directory() { vec![] } else { vec![main] });
+                        let main = Stream {
+                            name: "::$DATA".encode_utf16().collect(),
+                            size: file.look.stamp.size,
+                        };
+                        return Ok(if file.look.directory() {
+                            vec![]
+                        } else {
+                            vec![main]
+                        });
                     }
                     f => return Err(f),
                 },
@@ -422,9 +596,17 @@ impl Sys for Real {
         loop {
             // Safety: Windows filled the block with a chain of records.
             let e = unsafe { base.add(at).cast::<FILE_STREAM_INFO>().read_unaligned() };
-            let name = unsafe { units(base.add(at + std::mem::offset_of!(FILE_STREAM_INFO, StreamName)), e.StreamNameLength) };
+            let name = unsafe {
+                units(
+                    base.add(at + std::mem::offset_of!(FILE_STREAM_INFO, StreamName)),
+                    e.StreamNameLength,
+                )
+            };
             if !name.is_empty() {
-                out.push(Stream { name, size: e.StreamSize as u64 });
+                out.push(Stream {
+                    name,
+                    size: e.StreamSize as u64,
+                });
             }
             if e.NextEntryOffset == 0 {
                 return Ok(out);
@@ -433,7 +615,10 @@ impl Sys for Real {
         }
     }
     fn copy(&self, (a, an): (&Folder, &Name), (b, bn): (&Folder, &Name), told: Told) -> Res<()> {
-        unsafe extern "system" fn step(message: *const COPYFILE2_MESSAGE, context: *const core::ffi::c_void) -> COPYFILE2_MESSAGE_ACTION {
+        unsafe extern "system" fn step(
+            message: *const COPYFILE2_MESSAGE,
+            context: *const core::ffi::c_void,
+        ) -> COPYFILE2_MESSAGE_ACTION {
             let m = &*message;
             let done = match m.Type {
                 COPYFILE2_CALLBACK_CHUNK_FINISHED => m.Info.ChunkFinished.uliTotalBytesTransferred,
@@ -455,7 +640,8 @@ impl Sys for Real {
             ..Default::default()
         };
         let path = |f: &Folder, n: &Name| HSTRING::from(f.place.join(n.os()).as_os_str());
-        unsafe { CopyFile2(&path(a, an), &path(b, bn), Some(&with)) }.map_err(|e| from(Call::Copy, &e))
+        unsafe { CopyFile2(&path(a, an), &path(b, bn), Some(&with)) }
+            .map_err(|e| from(Call::Copy, &e))
     }
     fn make_folder(&self, at: &Folder, name: &Name) -> Res<()> {
         let path = HSTRING::from(at.place.join(name.os()).as_os_str());
@@ -464,8 +650,19 @@ impl Sys for Real {
     fn link_data(&self, link: &File) -> Res<Vec<u8>> {
         let mut data = vec![0u8; 16 * 1024];
         let mut size = 0;
-        unsafe { DeviceIoControl(link.raw(), FSCTL_GET_REPARSE_POINT, None, 0, Some(data.as_mut_ptr().cast()), data.len() as u32, Some(&mut size), None) }
-            .map_err(|e| from(Call::LinkData, &e))?;
+        unsafe {
+            DeviceIoControl(
+                link.raw(),
+                FSCTL_GET_REPARSE_POINT,
+                None,
+                0,
+                Some(data.as_mut_ptr().cast()),
+                data.len() as u32,
+                Some(&mut size),
+                None,
+            )
+        }
+        .map_err(|e| from(Call::LinkData, &e))?;
         data.truncate(size as usize);
         Ok(data)
     }
@@ -474,8 +671,10 @@ impl Sys for Real {
         let symbolic = data.starts_with(&0xa000_000cu32.to_le_bytes());
         if symbolic {
             // Windows lets a developer make one only through this call.
-            let target = crate::links::target(data).ok_or(Fault::new(Call::MakeLink, ERROR_INVALID_REPARSE_DATA.0))?;
-            let flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE | SYMBOLIC_LINK_FLAGS(u32::from(directory));
+            let target = crate::links::target(data)
+                .ok_or(Fault::new(Call::MakeLink, ERROR_INVALID_REPARSE_DATA.0))?;
+            let flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+                | SYMBOLIC_LINK_FLAGS(u32::from(directory));
             let (path, target) = (HSTRING::from(path.as_os_str()), HSTRING::from_wide(&target));
             return if unsafe { CreateSymbolicLinkW(&path, &target, flags) } {
                 Ok(())
@@ -484,12 +683,36 @@ impl Sys for Real {
             };
         }
         if directory {
-            unsafe { CreateDirectoryW(&HSTRING::from(path.as_os_str()), None) }.map_err(|e| from(Call::MakeLink, &e))?;
+            unsafe { CreateDirectoryW(&HSTRING::from(path.as_os_str()), None) }
+                .map_err(|e| from(Call::MakeLink, &e))?;
         }
         let access = GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE.0;
-        let handle = self.raw_open(Call::MakeLink, &path, access, FILE_SHARE_READ, !directory, FILE_FLAG_OPEN_REPARSE_POINT)?;
-        let file = File { look: Look::default(), at: path, handle };
-        unsafe { DeviceIoControl(file.raw(), FSCTL_SET_REPARSE_POINT, Some(data.as_ptr().cast()), data.len() as u32, None, 0, None, None) }.map_err(|e| {
+        let handle = self.raw_open(
+            Call::MakeLink,
+            &path,
+            access,
+            FILE_SHARE_READ,
+            !directory,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )?;
+        let file = File {
+            look: Look::default(),
+            at: path,
+            handle,
+        };
+        unsafe {
+            DeviceIoControl(
+                file.raw(),
+                FSCTL_SET_REPARSE_POINT,
+                Some(data.as_ptr().cast()),
+                data.len() as u32,
+                None,
+                0,
+                None,
+                None,
+            )
+        }
+        .map_err(|e| {
             // What was made for it is empty and ours.
             let _ = self.remove(file);
             from(Call::MakeLink, &e)
@@ -499,11 +722,24 @@ impl Sys for Real {
         let info = FILE_BASIC_INFO {
             CreationTime: dress.created.unwrap_or(0) as i64,
             LastWriteTime: dress.written.unwrap_or(0) as i64,
-            FileAttributes: dress.attrs.map_or(0, |a| if a & KEPT == 0 { FILE_ATTRIBUTE_NORMAL.0 } else { a & KEPT }),
+            FileAttributes: dress.attrs.map_or(0, |a| {
+                if a & KEPT == 0 {
+                    FILE_ATTRIBUTE_NORMAL.0
+                } else {
+                    a & KEPT
+                }
+            }),
             ..Default::default()
         };
-        unsafe { SetFileInformationByHandle(file.raw(), FileBasicInfo, (&raw const info).cast(), size_of::<FILE_BASIC_INFO>() as u32) }
-            .map_err(|e| from(Call::Dress, &e))
+        unsafe {
+            SetFileInformationByHandle(
+                file.raw(),
+                FileBasicInfo,
+                (&raw const info).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        }
+        .map_err(|e| from(Call::Dress, &e))
     }
     fn rename(&self, file: &File, to: &Folder, name: &Name) -> Res<()> {
         rename_to(file, &to.place.join(name.os()), None)
@@ -513,22 +749,50 @@ impl Sys for Real {
         rename_to(file, &to.place.join(name.os()), Some(1 | 2))
     }
     fn remove(&self, file: File) -> Res<()> {
-        let flags = [FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE];
+        let flags = [
+            FILE_DISPOSITION_FLAG_DELETE,
+            FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+            FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        ];
         let full = FILE_DISPOSITION_INFO_EX {
             Flags: FILE_DISPOSITION_INFO_EX_FLAGS(flags.iter().fold(0, |all, f| all | f.0)),
         };
-        let r = unsafe { SetFileInformationByHandle(file.raw(), FileDispositionInfoEx, (&raw const full).cast(), size_of::<FILE_DISPOSITION_INFO_EX>() as u32) };
+        let r = unsafe {
+            SetFileInformationByHandle(
+                file.raw(),
+                FileDispositionInfoEx,
+                (&raw const full).cast(),
+                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        };
         let Err(e) = r else { return Ok(()) };
         let fault = from(Call::Remove, &e);
         if !matches!(fault.code, 1 | 50 | 87 | 124) {
             return Err(fault);
         }
-        let marks = |attrs| self.dress(&file, Dress { attrs: Some(attrs), written: None, created: None });
+        let marks = |attrs| {
+            self.dress(
+                &file,
+                Dress {
+                    attrs: Some(attrs),
+                    written: None,
+                    created: None,
+                },
+            )
+        };
         if file.look.read_only() {
             marks(file.look.attrs & !READ_ONLY)?;
         }
         let old = FILE_DISPOSITION_INFO { DeleteFile: true };
-        unsafe { SetFileInformationByHandle(file.raw(), FileDispositionInfo, (&raw const old).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) }.map_err(|e| {
+        unsafe {
+            SetFileInformationByHandle(
+                file.raw(),
+                FileDispositionInfo,
+                (&raw const old).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        }
+        .map_err(|e| {
             // It stays, so it stays as it was.
             if file.look.read_only() {
                 let _ = marks(file.look.attrs);
@@ -543,15 +807,30 @@ impl Sys for Real {
         let mut which: FILE_ID_DESCRIPTOR = unsafe { zeroed() };
         which.dwSize = size_of::<FILE_ID_DESCRIPTOR>() as u32;
         which.Type = ExtendedFileIdType;
-        which.Anonymous.ExtendedFileId = FILE_ID_128 { Identifier: id.to_le_bytes() };
+        which.Anonymous.ExtendedFileId = FILE_ID_128 {
+            Identifier: id.to_le_bytes(),
+        };
         let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
-        let handle = match unsafe { OpenFileById(near.raw(), &which, FILE_READ_ATTRIBUTES.0, share, None, flags) } {
+        let handle = match unsafe {
+            OpenFileById(
+                near.raw(),
+                &which,
+                FILE_READ_ATTRIBUTES.0,
+                share,
+                None,
+                flags,
+            )
+        } {
             Ok(h) => unsafe { OwnedHandle::from_raw_handle(h.0) },
             Err(e) => {
                 let fault = from(Call::ById, &e);
                 // NTFS says "invalid parameter" for an ID nobody has.
-                return if matches!(fault.code, 2 | 3 | 87) { Ok(None) } else { Err(fault) };
+                return if matches!(fault.code, 2 | 3 | 87) {
+                    Ok(None)
+                } else {
+                    Err(fault)
+                };
             }
         };
         let raw = HANDLE(handle.as_raw_handle());
@@ -569,9 +848,13 @@ impl Sys for Real {
         let seen = if bin {
             self.guard.bin(&place)
         } else {
-            self.guard.after(&place, &place, &near.volume.id, Will::Read)
+            self.guard
+                .after(&place, &place, &near.volume.id, Will::Read)
         };
-        let at = Binned { stamp: look.stamp, place };
+        let at = Binned {
+            stamp: look.stamp,
+            place,
+        };
         Ok(seen.is_ok().then_some(Found { at, bin }))
     }
     fn never(&self, drives: Vec<VolumeId>) {
@@ -582,7 +865,17 @@ impl Sys for Real {
         let (mut on, mut size) = (0u32, 4u32);
         let key = windows::core::w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock");
         let name = windows::core::w!("AllowDevelopmentWithoutDevLicense");
-        let read = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_DWORD, None, Some((&raw mut on).cast()), Some(&mut size)) };
+        let read = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key,
+                name,
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&raw mut on).cast()),
+                Some(&mut size),
+            )
+        };
         read.is_ok() && on != 0
     }
     fn shell(&self, orders: &[Order], asking: bool, told: Told) -> Vec<Res<Arrived>> {
@@ -591,25 +884,47 @@ impl Sys for Real {
             _ => false,
         };
         if orders.iter().any(refuse) {
-            return orders.iter().map(|_| Err(Fault::new(Call::Shell, REFUSED))).collect();
+            return orders
+                .iter()
+                .map(|_| Err(Fault::new(Call::Shell, REFUSED)))
+                .collect();
         }
-        self.shell.run(orders, asking, told, &|at: &Folder, path: &Path| {
-            // What the bin's own report says is there, by handle.
-            let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-            let path = verbatim(path)?;
-            let handle = self.raw_open(Call::Shell, &path, FILE_READ_ATTRIBUTES.0, share, false, FILE_FLAG_OPEN_REPARSE_POINT).ok()?;
-            let raw = HANDLE(handle.as_raw_handle());
-            let place = resolved(raw, VOLUME_NAME_GUID)?;
-            let stamp = look_at(raw, &at.volume, Call::Shell).ok()?.stamp;
-            // Windows shows one of its names. The one it told of is meant.
-            let place = if bin::item(&place) { place } else { at.place.components().take(2).chain(path.components().skip(2)).collect() };
-            Some(Binned { stamp, place })
-        })
+        self.shell
+            .run(orders, asking, told, &|at: &Folder, path: &Path| {
+                // What the bin's own report says is there, by handle.
+                let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+                let path = verbatim(path)?;
+                let handle = self
+                    .raw_open(
+                        Call::Shell,
+                        &path,
+                        FILE_READ_ATTRIBUTES.0,
+                        share,
+                        false,
+                        FILE_FLAG_OPEN_REPARSE_POINT,
+                    )
+                    .ok()?;
+                let raw = HANDLE(handle.as_raw_handle());
+                let place = resolved(raw, VOLUME_NAME_GUID)?;
+                let stamp = look_at(raw, &at.volume, Call::Shell).ok()?.stamp;
+                // Windows shows one of its names. The one it told of is meant.
+                let place = if bin::item(&place) {
+                    place
+                } else {
+                    at.place
+                        .components()
+                        .take(2)
+                        .chain(path.components().skip(2))
+                        .collect()
+                };
+                Some(Binned { stamp, place })
+            })
     }
     fn space(&self, at: &Folder) -> Res<u64> {
         let mut free = 0;
         let path = HSTRING::from(at.place.join("").as_os_str());
-        unsafe { GetDiskFreeSpaceExW(&path, Some(&mut free), None, None) }.map_err(|e| from(Call::Space, &e))?;
+        unsafe { GetDiskFreeSpaceExW(&path, Some(&mut free), None, None) }
+            .map_err(|e| from(Call::Space, &e))?;
         Ok(free)
     }
     fn bin(&self, at: &Folder) -> Res<BinRoom> {
@@ -629,7 +944,15 @@ impl Sys for Real {
             if RmRegisterResources(session, Some(&[PCWSTR(path.as_ptr())]), None, None).is_ok() {
                 let mut list = vec![RM_PROCESS_INFO::default(); 16];
                 let (mut need, mut have, mut why) = (0, list.len() as u32, 0);
-                if RmGetList(session, &mut need, &mut have, Some(list.as_mut_ptr()), &mut why).is_ok() {
+                if RmGetList(
+                    session,
+                    &mut need,
+                    &mut have,
+                    Some(list.as_mut_ptr()),
+                    &mut why,
+                )
+                .is_ok()
+                {
                     for p in &list[..have as usize] {
                         let text = String::from_utf16_lossy(&p.strAppName);
                         out.push(Holder {
@@ -661,9 +984,19 @@ impl Sys for Real {
 }
 /// Safety: `at` starts a run of `bytes` bytes that Windows wrote.
 unsafe fn units(at: *const u8, bytes: u32) -> Vec<u16> {
-    (0..bytes as usize / 2).map(|i| at.cast::<u16>().add(i).read_unaligned()).collect()
+    (0..bytes as usize / 2)
+        .map(|i| at.cast::<u16>().add(i).read_unaligned())
+        .collect()
 }
-fn listed(at: &Folder, id: u128, attrs: u32, tag: u32, size: i64, written: i64, created: i64) -> Look {
+fn listed(
+    at: &Folder,
+    id: u128,
+    attrs: u32,
+    tag: u32,
+    size: i64,
+    written: i64,
+    created: i64,
+) -> Look {
     let dir = attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
     Look {
         stamp: Stamp {

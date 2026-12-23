@@ -82,7 +82,11 @@ pub const NO_BIN: u32 = 0xe000_0003;
 impl Fault {
     pub fn new(call: Call, code: u32) -> Self {
         // The Win32 codes that arrive dressed as an HRESULT.
-        let code = if code & 0xffff_0000 == 0x8007_0000 { code & 0xffff } else { code };
+        let code = if code & 0xffff_0000 == 0x8007_0000 {
+            code & 0xffff
+        } else {
+            code
+        };
         Self { call, code }
     }
     pub fn why(&self) -> Why {
@@ -92,7 +96,8 @@ impl Fault {
             32 | 33 | 1224 | 0x8027_0027 | 0x8027_0028 => Why::Busy,
             5 | 19 | 1314 | 0x8027_0002 | 0x8027_0021 | 0x8027_0022 | 0x8027_003f => Why::Denied,
             39 | 112 | 1295 | 0x8027_000e | 0x8027_0032 | 0x8027_0033 => Why::Full,
-            21 | 31 | 55 | 59 | 64 | 121 | 433 | 1006 | 1110 | 1117 | 1167 | 1617 | 0x8027_0025 | 0x8027_0026 => Why::Gone,
+            21 | 31 | 55 | 59 | 64 | 121 | 433 | 1006 | 1110 | 1117 | 1167 | 1617 | 0x8027_0025
+            | 0x8027_0026 => Why::Gone,
             145 | 0x8027_003d => Why::NotEmpty,
             17 => Why::OtherDrive,
             995 | 1223 | 1235 | 0x8027_0000 | 0x8027_0001 | STOPPED => Why::Cancelled,
@@ -115,7 +120,8 @@ pub struct VolumeId {
 impl VolumeId {
     /// Enough to leave a protected drive alone.
     pub fn either(&self, other: &Self) -> bool {
-        (self.guid != 0 && self.guid == other.guid) || (self.serial != 0 && self.serial == other.serial)
+        (self.guid != 0 && self.guid == other.guid)
+            || (self.serial != 0 && self.serial == other.serial)
     }
 }
 wire! {
@@ -347,13 +353,25 @@ pub struct Dress {
 
 /// One thing asked of Windows' own engine. `to` is a name in a folder.
 pub enum Order<'a> {
-    Copy { from: (&'a Folder, &'a Name), to: (&'a Folder, &'a Name) },
+    Copy {
+        from: (&'a Folder, &'a Name),
+        to: (&'a Folder, &'a Name),
+    },
     /// On one volume only. From one drive to another it would copy and then
     /// remove, without the proof.
-    Rename { from: (&'a Folder, &'a Name), to: (&'a Folder, &'a Name) },
-    Recycle { at: &'a Folder, name: &'a Name },
+    Rename {
+        from: (&'a Folder, &'a Name),
+        to: (&'a Folder, &'a Name),
+    },
+    Recycle {
+        at: &'a Folder,
+        name: &'a Name,
+    },
     /// Out of the bin, back to a name.
-    Restore { bin: &'a Path, to: (&'a Folder, &'a Name) },
+    Restore {
+        bin: &'a Path,
+        to: (&'a Folder, &'a Name),
+    },
 }
 wire! {
 /// Where in the bin something lies.
@@ -459,10 +477,19 @@ mod tests {
     #[test]
     fn a_stamp_needs_the_volume_and_the_id() {
         let v = VolumeId { guid: 1, serial: 2 };
-        let s = Stamp { volume: v, id: 5, size: 10, written: 100, hash: None };
+        let s = Stamp {
+            volume: v,
+            id: 5,
+            size: 10,
+            written: 100,
+            hash: None,
+        };
         assert!(s.unchanged(&s) && s.same_file(&s));
         // A clone under the same letter has the same serial and the same IDs.
-        let clone = Stamp { volume: VolumeId { guid: 9, serial: 2 }, ..s };
+        let clone = Stamp {
+            volume: VolumeId { guid: 9, serial: 2 },
+            ..s
+        };
         assert!(!s.unchanged(&clone) && !s.same_file(&clone));
         assert!(v.either(&clone.volume));
         let edited = Stamp { written: 101, ..s };
@@ -471,11 +498,30 @@ mod tests {
     }
     #[test]
     fn without_an_id_time_is_rough_and_the_hash_decides() {
-        let s = Stamp { size: 10, written: 100_000_000, ..Default::default() };
-        let later = Stamp { written: 119_000_000, ..s };
+        let s = Stamp {
+            size: 10,
+            written: 100_000_000,
+            ..Default::default()
+        };
+        let later = Stamp {
+            written: 119_000_000,
+            ..s
+        };
         assert!(s.unchanged(&later) && !s.same_file(&later));
-        assert!(!s.unchanged(&Stamp { written: 121_000_000, ..s }));
-        let (a, b) = (Stamp { hash: Some([1; 32]), ..s }, Stamp { hash: Some([2; 32]), ..s });
+        assert!(!s.unchanged(&Stamp {
+            written: 121_000_000,
+            ..s
+        }));
+        let (a, b) = (
+            Stamp {
+                hash: Some([1; 32]),
+                ..s
+            },
+            Stamp {
+                hash: Some([2; 32]),
+                ..s
+            },
+        );
         assert!(!a.unchanged(&b) && a.unchanged(&s));
     }
     #[test]
@@ -495,7 +541,11 @@ mod tests {
     }
     #[test]
     fn a_link_is_another_name_and_a_cloud_file_is_not() {
-        let look = |attrs, tag| Look { attrs, tag, ..Default::default() };
+        let look = |attrs, tag| Look {
+            attrs,
+            tag,
+            ..Default::default()
+        };
         assert!(look(0x400, 0xa000_000c).link());
         assert!(look(0x410, 0xa000_0003).link() && !look(0x410, 0xa000_0003).folder());
         assert!(!look(0x400, 0x9000_601a).link() && look(0x400, 0x9000_601a).cloud());

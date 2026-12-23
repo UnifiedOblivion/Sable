@@ -23,9 +23,13 @@ const ROOM: &str = "SABLE_FILES_ONLY";
 const NO_WINDOW: u32 = 0x0800_0000;
 
 struct Room(PathBuf);
+/// In the letters of the disk, which is how the worker answers.
+fn temp() -> PathBuf {
+    fileops::names::plain(&fs::canonicalize(std::env::temp_dir()).unwrap())
+}
 impl Drop for Room {
     fn drop(&mut self) {
-        let mine = self.0.parent() == Some(&std::env::temp_dir())
+        let mine = self.0.parent() == Some(&temp())
             && self
                 .0
                 .file_name()
@@ -43,7 +47,7 @@ impl Drop for Room {
 
 #[test]
 fn the_worker_of_the_real_program() {
-    let room = std::env::temp_dir().join(format!("sable-files-work-{}", std::process::id()));
+    let room = temp().join(format!("sable-files-work-{}", std::process::id()));
     fs::create_dir(&room).unwrap();
     let room = Room(room);
     let app = room.0.join("app");
@@ -202,7 +206,7 @@ fn as_a_window() {
     assert_eq!(files(&b), want);
     // What is outside of the room is refused, whatever is asked.
     let n = window.client.ask(Ask::NewFolder(
-        std::env::temp_dir(),
+        temp(),
         fileops::names::Name::text("not made").unwrap(),
     ));
     assert!(matches!(window.next(n), Hear::Refused(_)));
@@ -214,9 +218,10 @@ fn as_a_window() {
 fn as_a_stranger() {
     let room = PathBuf::from(std::env::var_os(ROOM).expect("a room"));
     let window = window(&room);
-    let n = window
-        .client
-        .ask(Ask::NewFolder(room.clone(), fileops::names::Name::text("no").unwrap()));
+    let n = window.client.ask(Ask::NewFolder(
+        room.clone(),
+        fileops::names::Name::text("no").unwrap(),
+    ));
     let hear = window.next(n);
     assert!(matches!(hear, Hear::NoWorker(_)), "{hear:?}");
     assert!(!room.join("no").exists());

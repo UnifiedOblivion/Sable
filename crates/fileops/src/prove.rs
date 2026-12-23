@@ -39,7 +39,13 @@ fn fill(sys: &dyn Sys, file: &File, at: u64, into: &mut [u8]) -> Res<usize> {
 /// were compared and can stop it.
 pub fn same(sys: &dyn Sys, a: &File, b: &File, told: Told) -> Res<bool> {
     let large = a.look.stamp.size > LARGE;
-    let size = if large { 4 * PART } else { (a.look.stamp.size as usize + 1).next_multiple_of(4096).min(PART) };
+    let size = if large {
+        4 * PART
+    } else {
+        (a.look.stamp.size as usize + 1)
+            .next_multiple_of(4096)
+            .min(PART)
+    };
     let (mut one, mut two) = (Aligned::new(size), Aligned::new(size));
     let mut at = 0;
     loop {
@@ -47,7 +53,10 @@ pub fn same(sys: &dyn Sys, a: &File, b: &File, told: Told) -> Res<bool> {
         let (n, m) = if large {
             std::thread::scope(|s| {
                 let other = s.spawn(|| fill(sys, b, at, y));
-                (fill(sys, a, at, x), other.join().expect("reading does not panic"))
+                (
+                    fill(sys, a, at, x),
+                    other.join().expect("reading does not panic"),
+                )
             })
         } else {
             (fill(sys, a, at, x), fill(sys, b, at, y))
@@ -76,7 +85,13 @@ pub fn hash(sys: &dyn Sys, file: &File) -> Res<[u8; 32]> {
             }
         }
     }
-    let fault = |s: windows::Win32::Foundation::NTSTATUS| if s.is_ok() { Ok(()) } else { Err(Fault::new(Call::Read, s.0 as u32)) };
+    let fault = |s: windows::Win32::Foundation::NTSTATUS| {
+        if s.is_ok() {
+            Ok(())
+        } else {
+            Err(Fault::new(Call::Read, s.0 as u32))
+        }
+    };
     let mut hash = Hash(BCRYPT_HASH_HANDLE::default());
     fault(unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut hash.0, None, None, 0) })?;
     let (mut part, mut at) = (vec![0; PART], 0);
@@ -100,30 +115,48 @@ pub fn is(sys: &dyn Sys, at: &Folder, name: &Name, stamp: &Stamp) -> Res<bool> {
         return Ok(false);
     }
     match stamp.hash {
-        Some(want) if stamp.id == 0 && !file.look.directory() => Ok(hash(sys, &sys.open(at, name, How::Read)?)? == want),
+        Some(want) if stamp.id == 0 && !file.look.directory() => {
+            Ok(hash(sys, &sys.open(at, name, How::Read)?)? == want)
+        }
         _ => Ok(true),
     }
 }
 /// The original of a copy, held open, if it is there unchanged. Only then may
 /// the copy go for good. Without an ID, another file of its size and time
 /// could stand there, and nobody has its hash: the two are compared.
-pub fn original(sys: &dyn Sys, (at, name): (&Folder, &Name), stamp: &Stamp, (beside, copy): (&Folder, &Name)) -> Option<File> {
-    let file = sys.open(at, name, How::Read).ok().filter(|f| f.stamp().unchanged(stamp))?;
+pub fn original(
+    sys: &dyn Sys,
+    (at, name): (&Folder, &Name),
+    stamp: &Stamp,
+    (beside, copy): (&Folder, &Name),
+) -> Option<File> {
+    let file = sys
+        .open(at, name, How::Read)
+        .ok()
+        .filter(|f| f.stamp().unchanged(stamp))?;
     if stamp.id == 0 {
         let copy = sys.open(beside, copy, How::Read).ok()?;
-        same(sys, &file, &copy, &|_| true).ok().filter(|same| *same)?;
+        same(sys, &file, &copy, &|_| true)
+            .ok()
+            .filter(|same| *same)?;
     }
     Some(file)
 }
 /// Two whole trees, for what Windows' engine wrote and nobody could flush.
 /// Says what differs first.
 pub fn same_tree(sys: &dyn Sys, a: (&Folder, &Name), b: (&Folder, &Name)) -> Result<bool, Trouble> {
-    let (one, two) = (sys.open(a.0, a.1, How::Look)?, sys.open(b.0, b.1, How::Look)?);
+    let (one, two) = (
+        sys.open(a.0, a.1, How::Look)?,
+        sys.open(b.0, b.1, How::Look)?,
+    );
     if one.look.folder() != two.look.folder() || one.look.link() || two.look.link() {
         return Ok(false);
     }
     if !one.look.folder() {
-        let (one, two) = (sys.open(a.0, a.1, How::Read)?, sys.open(b.0, b.1, How::Read)?);
+        let (one, two) = (
+            sys.open(a.0, a.1, How::Read)?,
+            sys.open(b.0, b.1, How::Read)?,
+        );
         return Ok(same(sys, &one, &two, &|_| true)?);
     }
     let below = |f: &Folder, n: &Name| sys.folder(&f.place.join(n.os()), crate::guard::Will::Read);

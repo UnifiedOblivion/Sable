@@ -98,7 +98,9 @@ pub fn frame(number: u128, it: &impl wire::Wire) -> Vec<u8> {
 }
 /// One message from wherever bytes come. Nothing inside when it is of a
 /// version, or of a kind, that this program does not know.
-pub fn unframe<T: wire::Wire>(mut read: impl FnMut(&mut [u8]) -> io::Result<()>) -> io::Result<(u128, Option<T>)> {
+pub fn unframe<T: wire::Wire>(
+    mut read: impl FnMut(&mut [u8]) -> io::Result<()>,
+) -> io::Result<(u128, Option<T>)> {
     let mut len = [0; 4];
     read(&mut len)?;
     let len = u32::from_le_bytes(len) as usize;
@@ -114,7 +116,14 @@ pub fn unframe<T: wire::Wire>(mut read: impl FnMut(&mut [u8]) -> io::Result<()>)
     }
     let version = u16::from_le_bytes([all[0], all[1]]);
     let number = u128::from_le_bytes(all[2..18].try_into().expect("sixteen bytes"));
-    Ok((number, if version == VERSION { wire::whole(&all[18..]) } else { None }))
+    Ok((
+        number,
+        if version == VERSION {
+            wire::whole(&all[18..])
+        } else {
+            None
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -123,7 +132,9 @@ mod tests {
     fn read<T: wire::Wire>(all: &[u8]) -> io::Result<(u128, Option<T>)> {
         let mut at = 0;
         unframe(|into| {
-            let from = all.get(at..at + into.len()).ok_or(io::ErrorKind::UnexpectedEof)?;
+            let from = all
+                .get(at..at + into.len())
+                .ok_or(io::ErrorKind::UnexpectedEof)?;
             into.copy_from_slice(from);
             at += into.len();
             Ok(())
@@ -162,7 +173,13 @@ mod tests {
         assert_eq!(with(4, &9u16.to_le_bytes()).unwrap(), (7, None));
         assert_eq!(with(22, &[200]).unwrap(), (7, None));
         // A name in it that is none.
-        let bad = frame(7, &Say::Ask(Ask::NewFolder(r"C:\a".into(), crate::names::Name::text("ok").unwrap())));
+        let bad = frame(
+            7,
+            &Say::Ask(Ask::NewFolder(
+                r"C:\a".into(),
+                crate::names::Name::text("ok").unwrap(),
+            )),
+        );
         let at = bad.len() - 4;
         let mut bad = bad;
         bad[at..].copy_from_slice(&[b'.', 0, b'.', 0]);

@@ -120,18 +120,32 @@ mod tests {
     const SOURCES: [Source; 3] = [Source::Same, Source::Newer, Source::Gone];
     const FINALS: [Final; 4] = [Final::Free, Final::Ours, Final::Old, Final::Other];
     fn all_known() -> impl Iterator<Item = Known> {
-        (0..8).map(|n| Known { carry: n & 1 != 0, forward: n & 2 != 0, cancelled: n & 4 != 0 })
+        (0..8).map(|n| Known {
+            carry: n & 1 != 0,
+            forward: n & 2 != 0,
+            cancelled: n & 4 != 0,
+        })
     }
     /// Every line of the table in the rules, as it stands there.
     #[test]
     fn the_table_for_new_files() {
-        let copy = Known { carry: false, forward: false, cancelled: false };
-        let carry = Known { carry: true, ..copy };
+        let copy = Known {
+            carry: false,
+            forward: false,
+            cancelled: false,
+        };
+        let carry = Known {
+            carry: true,
+            ..copy
+        };
         for k in [copy, carry] {
             for s in [Source::Same, Source::Newer] {
                 assert_eq!(new_file(k, Temp::Half, s, Final::Free), Step::Copy);
             }
-            assert_eq!(new_file(k, Temp::Half, Source::Gone, Final::Free), Step::LeaveHalf);
+            assert_eq!(
+                new_file(k, Temp::Half, Source::Gone, Final::Free),
+                Step::LeaveHalf
+            );
             for s in SOURCES {
                 assert_eq!(new_file(k, Temp::Whole, s, Final::Free), Step::Name);
                 assert_eq!(new_file(k, Temp::Whole, s, Final::Other), Step::Ask);
@@ -141,8 +155,14 @@ mod tests {
         for s in SOURCES {
             assert_eq!(new_file(copy, Temp::None, s, Final::Ours), Step::Done);
         }
-        assert_eq!(new_file(carry, Temp::None, Source::Same, Final::Ours), Step::ProveThenRemove);
-        assert_eq!(new_file(carry, Temp::None, Source::Gone, Final::Ours), Step::Done);
+        assert_eq!(
+            new_file(carry, Temp::None, Source::Same, Final::Ours),
+            Step::ProveThenRemove
+        );
+        assert_eq!(
+            new_file(carry, Temp::None, Source::Gone, Final::Ours),
+            Step::Done
+        );
     }
     /// Whatever is found, no step removes the last copy there is.
     #[test]
@@ -162,7 +182,10 @@ mod tests {
                         // The source goes only while ours is at the final
                         // name, and only unchanged.
                         if step == Step::ProveThenRemove {
-                            assert!(known.carry && at == Final::Ours && source == Source::Same, "{case}");
+                            assert!(
+                                known.carry && at == Final::Ours && source == Source::Same,
+                                "{case}"
+                            );
                         }
                         // Nothing is put over anything.
                         if step == Step::Name {
@@ -177,7 +200,10 @@ mod tests {
                         }
                         // Half a file is never called one.
                         if temp == Temp::Half && at != Final::Ours {
-                            assert!(!matches!(step, Step::Name | Step::OldThenName | Step::Done), "{case}");
+                            assert!(
+                                !matches!(step, Step::Name | Step::OldThenName | Step::Done),
+                                "{case}"
+                            );
                         }
                     }
                 }

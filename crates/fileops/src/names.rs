@@ -44,7 +44,13 @@ impl Name {
         if units.len() > 255 {
             return Err(Bad::TooLong);
         }
-        let bad = |c: &u16| *c < 32 || matches!(*c, 0x22 | 0x2a | 0x2f | 0x3a | 0x3c | 0x3e | 0x3f | 0x5c | 0x7c);
+        let bad = |c: &u16| {
+            *c < 32
+                || matches!(
+                    *c,
+                    0x22 | 0x2a | 0x2f | 0x3a | 0x3c | 0x3e | 0x3f | 0x5c | 0x7c
+                )
+        };
         if units.iter().any(bad) {
             return Err(Bad::Letter);
         }
@@ -81,7 +87,9 @@ impl Name {
     /// what a folder takes. A folder has no ending.
     pub fn again(&self, n: u32, folder: bool) -> Self {
         let dot = self.0.iter().rposition(|c| *c == 0x2e).filter(|at| *at > 0);
-        let (stem, end) = self.0.split_at(dot.filter(|_| !folder).unwrap_or(self.0.len()));
+        let (stem, end) = self
+            .0
+            .split_at(dot.filter(|_| !folder).unwrap_or(self.0.len()));
         let mark: Vec<u16> = format!(" ({n})").encode_utf16().collect();
         // An ending longer than any real one is part of the name.
         let end = if end.len() > 64 { &end[..0] } else { end };
@@ -106,13 +114,23 @@ impl fmt::Display for Name {
 
 fn reserved(units: &[u16]) -> bool {
     let stem = units.split(|c| *c == 0x2e).next().unwrap_or(units);
-    let stem = String::from_utf16_lossy(stem).trim_end_matches(' ').to_uppercase();
+    let stem = String::from_utf16_lossy(stem)
+        .trim_end_matches(' ')
+        .to_uppercase();
     let numbered = |s: &str| {
         s.strip_prefix("COM")
             .or_else(|| s.strip_prefix("LPT"))
-            .is_some_and(|n| matches!(n, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+            .is_some_and(|n| {
+                matches!(
+                    n,
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
     };
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered(&stem)
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || numbered(&stem)
 }
 
 pub fn fold(units: &[u16]) -> Vec<u16> {
@@ -133,14 +151,20 @@ pub fn wide(text: &OsStr) -> Vec<u16> {
 /// limit at 260. Only a full path has one.
 pub fn verbatim(path: &Path) -> Option<PathBuf> {
     let text = wide(path.as_os_str());
-    let head = |s: &str| text.len() >= s.len() && s.encode_utf16().eq(text[..s.len()].iter().copied());
+    let head =
+        |s: &str| text.len() >= s.len() && s.encode_utf16().eq(text[..s.len()].iter().copied());
     let parts_fit = |rest: &[u16]| {
         rest.split(|c| *c == 0x5c || *c == 0x2f)
             .all(|p| p != [0x2e] && p != [0x2e, 0x2e])
     };
     let put = |head: &str, rest: &[u16]| {
-        let rest: Vec<u16> = rest.iter().map(|c| if *c == 0x2f { 0x5c } else { *c }).collect();
-        PathBuf::from(OsString::from_wide(&[head.encode_utf16().collect::<Vec<_>>(), rest].concat()))
+        let rest: Vec<u16> = rest
+            .iter()
+            .map(|c| if *c == 0x2f { 0x5c } else { *c })
+            .collect();
+        PathBuf::from(OsString::from_wide(
+            &[head.encode_utf16().collect::<Vec<_>>(), rest].concat(),
+        ))
     };
     if head(r"\\?\") {
         return parts_fit(&text[4..]).then(|| path.to_owned());
@@ -152,7 +176,8 @@ pub fn verbatim(path: &Path) -> Option<PathBuf> {
         return Some(put(r"\\?\UNC\", &text[2..]));
     }
     let letter = |c: u16| (0x41..=0x5a).contains(&(c & !0x20));
-    (text.len() >= 3 && letter(text[0]) && text[1] == 0x3a && matches!(text[2], 0x5c | 0x2f)).then(|| put(r"\\?\", &text))
+    (text.len() >= 3 && letter(text[0]) && text[1] == 0x3a && matches!(text[2], 0x5c | 0x2f))
+        .then(|| put(r"\\?\", &text))
 }
 /// The form people know.
 pub fn plain(path: &Path) -> PathBuf {
@@ -227,8 +252,20 @@ mod tests {
         let v = |s: &str| verbatim(Path::new(s)).map(|p| p.to_string_lossy().into_owned());
         assert_eq!(v(r"C:\a\twin."), Some(r"\\?\C:\a\twin.".into()));
         assert_eq!(v(r"C:/a/b"), Some(r"\\?\C:\a\b".into()));
-        assert_eq!(v(r"\\server\share\x"), Some(r"\\?\UNC\server\share\x".into()));
-        for bad in ["", "a", r"\a", r"C:a", r"C:\a\..\b", r"\\?\C:\a\..\b", r"\\.\C:", r"C:\.\a"] {
+        assert_eq!(
+            v(r"\\server\share\x"),
+            Some(r"\\?\UNC\server\share\x".into())
+        );
+        for bad in [
+            "",
+            "a",
+            r"\a",
+            r"C:a",
+            r"C:\a\..\b",
+            r"\\?\C:\a\..\b",
+            r"\\.\C:",
+            r"C:\.\a",
+        ] {
             assert_eq!(v(bad), None, "{bad:?}");
         }
         assert_eq!(plain(Path::new(r"\\?\C:\a")), Path::new(r"C:\a"));

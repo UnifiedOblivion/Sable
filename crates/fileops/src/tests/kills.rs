@@ -67,7 +67,10 @@ fn as_a_worker() {
     let part = PARTS[get("PART").parse::<usize>().unwrap()];
     let (id, work): (JobId, _) = (get("ID").parse().unwrap(), Work::of(&get("WORK")));
     // Flushes take their time here, as they do for the user.
-    let rules = Rules { quick: false, ..(case.rules)(&room) };
+    let rules = Rules {
+        quick: false,
+        ..(case.rules)(&room)
+    };
     if work == Work::Repair {
         println!("{GO}");
         let _ = World::new(&room, rules).unwrap().repair(case.answer);
@@ -106,7 +109,12 @@ impl Other {
     fn start(case: &Case, part: Kind, set: &Set, work: Work) -> Self {
         let part = PARTS.iter().position(|p| *p == part).unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::kills::as_a_worker", "--ignored", "--nocapture"])
+            .args([
+                "--exact",
+                "tests::kills::as_a_worker",
+                "--ignored",
+                "--nocapture",
+            ])
             .env(var("ROOM"), set.room.path())
             .env(var("CASE"), case.name)
             .env(var("PART"), part.to_string())
@@ -120,7 +128,10 @@ impl Other {
         let mut other = Self(child, out);
         let mut line = String::new();
         while !line.ends_with(&format!("{GO}\n")) {
-            assert!(other.1.read_line(&mut line).unwrap() > 0, "it ended at once: {line}");
+            assert!(
+                other.1.read_line(&mut line).unwrap() > 0,
+                "it ended at once: {line}"
+            );
         }
         other
     }
@@ -156,7 +167,12 @@ fn kills(most: u64) -> [u64; 3] {
     // How long each takes when it is left alone, and its number of calls.
     let took: Vec<_> = all
         .iter()
-        .map(|(case, part)| (Other::start(case, *part, &set(case, *part), Work::Job).end(), calls(case, *part)))
+        .map(|(case, part)| {
+            (
+                Other::start(case, *part, &set(case, *part), Work::Job).end(),
+                calls(case, *part),
+            )
+        })
         .collect();
     // In the job, after "Cancel", and in the repair.
     let count = [const { AtomicU64::new(0) }; 3];
@@ -166,26 +182,40 @@ fn kills(most: u64) -> [u64; 3] {
         for _ in 0..4 {
             s.spawn(|| {
                 let mut dice = Dice::fresh();
-                while count.iter().map(|c| c.load(Relaxed)).sum::<u64>() < most && !failed.is_poisoned() {
+                while count.iter().map(|c| c.load(Relaxed)).sum::<u64>() < most
+                    && !failed.is_poisoned()
+                {
                     let n = turn.fetch_add(1, Relaxed) as usize % all.len();
                     let ((case, part), (long, calls)) = (all[n], took[n]);
                     let mut moment = || long.mul_f64(dice.below(1000) as f64 / 1000.);
                     let set = set(case, part);
                     let (first, second) = (moment(), moment());
                     let cancel = part == Kind::Copy && dice.below(4) == 0;
-                    let work = if cancel { Work::Cancelled(1 + dice.below(calls)) } else { Work::Job };
-                    let what = format!("{} ({part:?}), {work:?}, killed after {first:?}", case.name);
+                    let work = if cancel {
+                        Work::Cancelled(1 + dice.below(calls))
+                    } else {
+                        Work::Job
+                    };
+                    let what =
+                        format!("{} ({part:?}), {work:?}, killed after {first:?}", case.name);
                     let killed = Other::start(case, part, &set, work).kill(first);
                     count[usize::from(cancel)].fetch_add(u64::from(killed), Relaxed);
                     let mut r = nothing_lost(case.gone, &set.room, &set.before);
                     if r.is_ok() && dice.below(2) == 0 {
                         let killed = Other::start(case, part, &set, Work::Repair).kill(second);
                         count[2].fetch_add(u64::from(killed), Relaxed);
-                        r = nothing_lost(case.gone, &set.room, &set.before).map_err(|e| format!("its repair, after {second:?}: {e}"));
+                        r = nothing_lost(case.gone, &set.room, &set.before)
+                            .map_err(|e| format!("its repair, after {second:?}: {e}"));
                     }
                     let r = r.and_then(|()| repaired(case.gone, case, &set));
                     // A job that was cancelled may end anywhere on the way.
-                    let r = r.and_then(|()| if cancel { Ok(()) } else { came_to_its_end(case, &set, part) });
+                    let r = r.and_then(|()| {
+                        if cancel {
+                            Ok(())
+                        } else {
+                            came_to_its_end(case, &set, part)
+                        }
+                    });
                     if let Err(why) = r {
                         let _one = failed.lock();
                         panic!("{what}: {why}")
@@ -198,12 +228,18 @@ fn kills(most: u64) -> [u64; 3] {
 }
 #[test]
 fn t3_some_real_kills() {
-    println!("killed in the job, after Cancel, in the repair: {:?}", kills(40));
+    println!(
+        "killed in the job, after Cancel, in the repair: {:?}",
+        kills(40)
+    );
 }
 #[test]
 #[ignore = "takes minutes"]
 fn t3_a_thousand_real_kills() {
-    println!("killed in the job, after Cancel, in the repair: {:?}", kills(1000));
+    println!(
+        "killed in the job, after Cancel, in the repair: {:?}",
+        kills(1000)
+    );
 }
 
 /// Killed while a question waits: it is asked again, and the answer counts.
@@ -221,8 +257,21 @@ fn t3_killed_while_a_question_waits() {
         assert!(other.kill(Duration::from_millis(n)));
         let world = World::new(&set.room, (case.rules)(&set.room)).unwrap();
         let reports = world.repair(both).unwrap();
-        assert!(reports.len() == 1 && reports[0].asked.len() == 1 && reports[0].all_done(), "{reports:#?}");
-        assert_eq!(shown(&seen(&set.room)), ["a/", "b/", "b/dir/", "b/dir/two.txt=!two", "b/one (2).txt=one", "b/one.txt=late"]);
+        assert!(
+            reports.len() == 1 && reports[0].asked.len() == 1 && reports[0].all_done(),
+            "{reports:#?}"
+        );
+        assert_eq!(
+            shown(&seen(&set.room)),
+            [
+                "a/",
+                "b/",
+                "b/dir/",
+                "b/dir/two.txt=!two",
+                "b/one (2).txt=one",
+                "b/one.txt=late"
+            ]
+        );
     }
 }
 /// Whether the job in this room has come to its question.
@@ -233,6 +282,13 @@ fn waits(room: &Room) -> bool {
     std::fs::copy(room.at("home/journal"), copy.at("home/journal")).is_ok()
         && World::new(&copy, Rules::default()).is_ok_and(|w| {
             let open = w.engine.open_jobs();
-            open.iter().any(|id| w.engine.job(*id).unwrap().state.iter().any(|s| s.waiting.is_some()))
+            open.iter().any(|id| {
+                w.engine
+                    .job(*id)
+                    .unwrap()
+                    .state
+                    .iter()
+                    .any(|s| s.waiting.is_some())
+            })
         })
 }

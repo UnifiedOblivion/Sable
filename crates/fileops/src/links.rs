@@ -4,8 +4,8 @@ fn u16_at(data: &[u8], at: usize) -> Option<usize> {
     Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?).into())
 }
 fn units(data: &[u8], base: usize, at: usize, len: usize) -> Option<Vec<u16>> {
-    let text = data.get(base + at..base + at + len)?;
-    Some(text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+    let (text, _) = data.get(base + at..base + at + len)?.as_chunks();
+    Some(text.iter().map(|c| u16::from_le_bytes(*c)).collect())
 }
 const SYMBOLIC: [u8; 4] = 0xa000_000cu32.to_le_bytes();
 const JUNCTION: [u8; 4] = 0xa000_0003u32.to_le_bytes();

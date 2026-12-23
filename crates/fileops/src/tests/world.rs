@@ -39,26 +39,39 @@ pub fn tree(at: &Path) -> BTreeMap<String, String> {
         let Ok(list) = fs::read_dir(at) else { return };
         for e in list.flatten() {
             let path = e.path();
-            let key = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            let key = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             // The journal, and a lock that nobody else may even read.
             if key == "home" {
                 continue;
             }
             let meta = fs::symlink_metadata(&path).unwrap();
             if meta.file_type().is_symlink() {
-                out.insert(key, format!("-> {}", fs::read_link(&path).unwrap().display()));
+                out.insert(
+                    key,
+                    format!("-> {}", fs::read_link(&path).unwrap().display()),
+                );
                 continue;
             }
             let mut side = path.clone().into_os_string();
             side.push(SIDE);
             if let Ok(text) = fs::read(side) {
-                out.insert(format!("{key}{SIDE}"), String::from_utf8_lossy(&text).into_owned());
+                out.insert(
+                    format!("{key}{SIDE}"),
+                    String::from_utf8_lossy(&text).into_owned(),
+                );
             }
             if meta.is_dir() {
                 out.insert(format!("{key}/"), String::new());
                 walk(base, &path, out)
             } else {
-                out.insert(key, String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned());
+                out.insert(
+                    key,
+                    String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned(),
+                );
             }
         }
     }
@@ -69,10 +82,21 @@ pub fn tree(at: &Path) -> BTreeMap<String, String> {
 }
 /// The user's part of a room: not the pretended bins.
 pub fn seen(room: &Room) -> BTreeMap<String, String> {
-    tree(room.path()).into_iter().filter(|(k, _)| !k.contains("$Recycle.Bin")).collect()
+    tree(room.path())
+        .into_iter()
+        .filter(|(k, _)| !k.contains("$Recycle.Bin"))
+        .collect()
 }
 pub fn shown(tree: &BTreeMap<String, String>) -> Vec<String> {
-    tree.iter().map(|(k, v)| if v.is_empty() { k.clone() } else { format!("{k}={v}") }).collect()
+    tree.iter()
+        .map(|(k, v)| {
+            if v.is_empty() {
+                k.clone()
+            } else {
+                format!("{k}={v}")
+            }
+        })
+        .collect()
 }
 
 /// Chance that can be had again: the same seed throws the same.
@@ -99,16 +123,17 @@ pub struct World {
     pub lab: Arc<Lab>,
     pub engine: Engine,
     /// Contents that a yes has given up, as they were when it was said.
-    pub agreed: Mutex<BTreeSet<String>>,
+    pub agreed: Mutex<Vec<String>>,
 }
 /// What this answer allows to go.
-fn agrees(q: &Question, answer: Answer) -> BTreeSet<String> {
+fn agrees(q: &Question, answer: Answer) -> Vec<String> {
     let at = match (answer, &q.clash) {
         (Answer::Replace, Clash::Taken(_, _, _, false)) => q.to.as_ref().unwrap(),
         (Answer::Yes, Clash::NoBin | Clash::Forever) => &q.from,
-        _ => return BTreeSet::new(),
+        _ => return vec![],
     };
-    contents(&tree(at)).into_iter().chain(fs::read_to_string(at)).collect()
+    let all = tree(at).into_values().chain(fs::read_to_string(at));
+    all.filter(|c| !c.is_empty()).collect()
 }
 impl World {
     pub fn new(room: &Room, rules: Rules) -> Res<Self> {
@@ -116,7 +141,11 @@ impl World {
         let _ = fs::create_dir(&home);
         let lab = Lab::new(room.path(), rules);
         let engine = Engine::open(lab.clone(), &home)?;
-        Ok(Self { lab, engine, agreed: Mutex::default() })
+        Ok(Self {
+            lab,
+            engine,
+            agreed: Mutex::default(),
+        })
     }
     fn say(&self, all: &[Question], answer: fn(&Question) -> Answer) -> Vec<(u32, Answer)> {
         let one = |q: &Question| {
@@ -137,13 +166,26 @@ impl World {
     }
     pub fn begin(&self, draft: Draft, answer: fn(&Question) -> Answer) -> Result<Report, Trouble> {
         let (id, not) = self.engine.begin(draft)?;
-        let mut report = Report { id, not, ends: vec![], asked: vec![] };
+        let mut report = Report {
+            id,
+            not,
+            ends: vec![],
+            asked: vec![],
+        };
         self.finish(&mut report, answer, false)?;
         Ok(report)
     }
-    pub fn finish(&self, report: &mut Report, answer: fn(&Question) -> Answer, resumed: bool) -> Result<(), Trouble> {
+    pub fn finish(
+        &self,
+        report: &mut Report,
+        answer: fn(&Question) -> Answer,
+        resumed: bool,
+    ) -> Result<(), Trouble> {
         for round in 0.. {
-            match self.engine.run(report.id, &Unwatched, resumed && round == 0) {
+            match self
+                .engine
+                .run(report.id, &Unwatched, resumed && round == 0)
+            {
                 Outcome::Settled(ends) => {
                     report.ends = ends;
                     return Ok(());
@@ -153,7 +195,9 @@ impl World {
                     assert!(round < 5, "asked for ever: {questions:?}");
                     let answers = self.say(&questions, answer);
                     report.asked.extend(questions);
-                    self.engine.answer(report.id, &answers).map_err(|f| Trouble::Journal(f.code))?;
+                    self.engine
+                        .answer(report.id, &answers)
+                        .map_err(|f| Trouble::Journal(f.code))?;
                 }
             }
         }
@@ -163,7 +207,12 @@ impl World {
     pub fn repair(&self, answer: fn(&Question) -> Answer) -> Result<Vec<Report>, Trouble> {
         let mut out = vec![];
         for id in self.engine.open_jobs() {
-            let mut report = Report { id, not: vec![], ends: vec![], asked: vec![] };
+            let mut report = Report {
+                id,
+                not: vec![],
+                ends: vec![],
+                asked: vec![],
+            };
             self.finish(&mut report, answer, true)?;
             out.push(report)
         }
@@ -171,8 +220,13 @@ impl World {
     }
     pub fn turn(&self, id: JobId, kind: Kind) -> Result<Report, Vec<(PathBuf, Trouble)>> {
         let number = self.lab.random();
-        let draft = if kind == Kind::Undo { self.engine.undo(number, id) } else { self.engine.redo(number, id) };
-        self.begin(draft?, |q| q.answers[0]).map_err(|why| vec![(PathBuf::new(), why)])
+        let draft = if kind == Kind::Undo {
+            self.engine.undo(number, id)
+        } else {
+            self.engine.redo(number, id)
+        };
+        self.begin(draft?, |q| q.answers[0])
+            .map_err(|why| vec![(PathBuf::new(), why)])
     }
 }
 /// What became of a job.
@@ -210,42 +264,82 @@ pub fn plain_rules(_: &Room) -> Rules {
 }
 /// `b` is another drive.
 pub fn two_drives(room: &Room) -> Rules {
-    Rules { volumes: vec![(room.at("b"), drive(2, Fs::Ntfs))], ..Rules::default() }
+    Rules {
+        volumes: vec![(room.at("b"), drive(2, Fs::Ntfs))],
+        ..Rules::default()
+    }
 }
 pub fn a_stick(room: &Room) -> Rules {
-    Rules { volumes: vec![(room.at("b"), drive(2, Fs::ExFat))], ..Rules::default() }
+    Rules {
+        volumes: vec![(room.at("b"), drive(2, Fs::ExFat))],
+        ..Rules::default()
+    }
 }
 fn from_a_stick(room: &Room) -> Rules {
-    Rules { volumes: vec![(room.at("a"), drive(2, Fs::ExFat))], ..Rules::default() }
+    Rules {
+        volumes: vec![(room.at("a"), drive(2, Fs::ExFat))],
+        ..Rules::default()
+    }
 }
 fn server(n: u8) -> Volume {
-    Volume { local: false, ..drive(n, Fs::Other) }
+    Volume {
+        local: false,
+        ..drive(n, Fs::Other)
+    }
 }
 /// Another PC, where Windows' engine writes.
 fn to_a_server(room: &Room) -> Rules {
-    Rules { volumes: vec![(room.at("b"), server(3))], windows: true, ..Rules::default() }
+    Rules {
+        volumes: vec![(room.at("b"), server(3))],
+        windows: true,
+        ..Rules::default()
+    }
 }
 fn from_a_server(room: &Room) -> Rules {
-    Rules { volumes: vec![(room.at("a"), server(3))], windows: true, ..Rules::default() }
+    Rules {
+        volumes: vec![(room.at("a"), server(3))],
+        windows: true,
+        ..Rules::default()
+    }
 }
 fn protected(room: &Room) -> Rules {
-    Rules { protected: vec![room.at("b")], windows: true, ..Rules::default() }
+    Rules {
+        protected: vec![room.at("b")],
+        windows: true,
+        ..Rules::default()
+    }
 }
 fn protected_elsewhere(room: &Room) -> Rules {
-    Rules { protected: vec![room.at("b")], windows: true, ..two_drives(room) }
+    Rules {
+        protected: vec![room.at("b")],
+        windows: true,
+        ..two_drives(room)
+    }
 }
 fn no_bin(_: &Room) -> Rules {
-    Rules { bin: BinIs::Off, ..Rules::default() }
+    Rules {
+        bin: BinIs::Off,
+        ..Rules::default()
+    }
 }
 pub fn two_drives_no_bin(room: &Room) -> Rules {
-    Rules { bin: BinIs::Off, ..two_drives(room) }
+    Rules {
+        bin: BinIs::Off,
+        ..two_drives(room)
+    }
 }
 /// Replace what can be replaced, keep both otherwise, and yes to the rest.
 pub fn replace(q: &Question) -> Answer {
-    *[Answer::Replace, Answer::Yes, Answer::Both, Answer::Again].iter().find(|a| q.answers.contains(a)).unwrap()
+    *[Answer::Replace, Answer::Yes, Answer::Both, Answer::Again]
+        .iter()
+        .find(|a| q.answers.contains(a))
+        .unwrap()
 }
 pub fn both(q: &Question) -> Answer {
-    *[Answer::Both, Answer::Yes, Answer::Again].iter().find(|a| q.answers.contains(a)).unwrap()
+    *[Answer::Both, Answer::Yes, Answer::Again]
+        .iter()
+        .find(|a| q.answers.contains(a))
+        .unwrap()
 }
 const TWO: &[(&str, &str)] = &[
     ("a/one.txt", "one"),
@@ -272,8 +366,23 @@ pub const CASES: &[Case] = &[
         answer: replace,
         gone: &[],
         after: &[
-            "a/", "a/dir/", "a/dir/empty/", "a/dir/in/", "a/dir/in/three.txt=three", "a/dir/two.txt=!two", "a/one.txt=one", "a/one.txt:side=side of one", "b/", "b/dir/",
-            "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one", "b/one.txt:side=side of one",
+            "a/",
+            "a/dir/",
+            "a/dir/empty/",
+            "a/dir/in/",
+            "a/dir/in/three.txt=three",
+            "a/dir/two.txt=!two",
+            "a/one.txt=one",
+            "a/one.txt:side=side of one",
+            "b/",
+            "b/dir/",
+            "b/dir/empty/",
+            "b/dir/in/",
+            "b/dir/in/three.txt=three",
+            "b/dir/kept.txt=kept",
+            "b/dir/two.txt=!two",
+            "b/one.txt=one",
+            "b/one.txt:side=side of one",
         ],
         undo: true,
     },
@@ -285,8 +394,23 @@ pub const CASES: &[Case] = &[
         answer: replace,
         gone: &["old one", "old two"],
         after: &[
-            "a/", "a/dir/", "a/dir/empty/", "a/dir/in/", "a/dir/in/three.txt=three", "a/dir/two.txt=!two", "a/one.txt=one", "a/one.txt:side=side of one", "b/", "b/dir/",
-            "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one", "b/one.txt:side=side of one",
+            "a/",
+            "a/dir/",
+            "a/dir/empty/",
+            "a/dir/in/",
+            "a/dir/in/three.txt=three",
+            "a/dir/two.txt=!two",
+            "a/one.txt=one",
+            "a/one.txt:side=side of one",
+            "b/",
+            "b/dir/",
+            "b/dir/empty/",
+            "b/dir/in/",
+            "b/dir/in/three.txt=three",
+            "b/dir/kept.txt=kept",
+            "b/dir/two.txt=!two",
+            "b/one.txt=one",
+            "b/one.txt:side=side of one",
         ],
         undo: false,
     },
@@ -298,9 +422,25 @@ pub const CASES: &[Case] = &[
         answer: both,
         gone: &[],
         after: &[
-            "a/", "a/dir/", "a/dir/empty/", "a/dir/in/", "a/dir/in/three.txt=three", "a/dir/two.txt=!two", "a/one.txt=one", "a/one.txt:side=side of one", "b/", "b/dir/",
-            "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two (2).txt=!two", "b/dir/two.txt=old two", "b/one (2).txt=one",
-            "b/one (2).txt:side=side of one", "b/one.txt=old one",
+            "a/",
+            "a/dir/",
+            "a/dir/empty/",
+            "a/dir/in/",
+            "a/dir/in/three.txt=three",
+            "a/dir/two.txt=!two",
+            "a/one.txt=one",
+            "a/one.txt:side=side of one",
+            "b/",
+            "b/dir/",
+            "b/dir/empty/",
+            "b/dir/in/",
+            "b/dir/in/three.txt=three",
+            "b/dir/kept.txt=kept",
+            "b/dir/two (2).txt=!two",
+            "b/dir/two.txt=old two",
+            "b/one (2).txt=one",
+            "b/one (2).txt:side=side of one",
+            "b/one.txt=old one",
         ],
         undo: true,
     },
@@ -312,7 +452,15 @@ pub const CASES: &[Case] = &[
         answer: replace,
         gone: &[],
         after: &[
-            "a/", "b/", "b/dir/", "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one",
+            "a/",
+            "b/",
+            "b/dir/",
+            "b/dir/empty/",
+            "b/dir/in/",
+            "b/dir/in/three.txt=three",
+            "b/dir/kept.txt=kept",
+            "b/dir/two.txt=!two",
+            "b/one.txt=one",
             "b/one.txt:side=side of one",
         ],
         undo: true,
@@ -325,7 +473,15 @@ pub const CASES: &[Case] = &[
         answer: replace,
         gone: &["old one", "old two"],
         after: &[
-            "a/", "b/", "b/dir/", "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one",
+            "a/",
+            "b/",
+            "b/dir/",
+            "b/dir/empty/",
+            "b/dir/in/",
+            "b/dir/in/three.txt=three",
+            "b/dir/kept.txt=kept",
+            "b/dir/two.txt=!two",
+            "b/one.txt=one",
             "b/one.txt:side=side of one",
         ],
         undo: false,
@@ -338,7 +494,17 @@ pub const CASES: &[Case] = &[
         answer: replace,
         // The stream was asked about, and there is no bin on a stick.
         gone: &["side of one", "old one", "old two"],
-        after: &["a/", "b/", "b/dir/", "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one"],
+        after: &[
+            "a/",
+            "b/",
+            "b/dir/",
+            "b/dir/empty/",
+            "b/dir/in/",
+            "b/dir/in/three.txt=three",
+            "b/dir/kept.txt=kept",
+            "b/dir/two.txt=!two",
+            "b/one.txt=one",
+        ],
         undo: false,
     },
     Case {
@@ -359,7 +525,15 @@ pub const CASES: &[Case] = &[
         answer: replace,
         gone: &[],
         after: &[
-            "a/", "b/", "b/dir/", "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one",
+            "a/",
+            "b/",
+            "b/dir/",
+            "b/dir/empty/",
+            "b/dir/in/",
+            "b/dir/in/three.txt=three",
+            "b/dir/kept.txt=kept",
+            "b/dir/two.txt=!two",
+            "b/one.txt=one",
             "b/one.txt:side=side of one",
         ],
         undo: true,
@@ -372,19 +546,60 @@ pub const CASES: &[Case] = &[
         answer: replace,
         gone: &["old one", "old two"],
         after: &[
-            "a/", "b/", "b/dir/", "b/dir/empty/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one",
+            "a/",
+            "b/",
+            "b/dir/",
+            "b/dir/empty/",
+            "b/dir/in/",
+            "b/dir/in/three.txt=three",
+            "b/dir/kept.txt=kept",
+            "b/dir/two.txt=!two",
+            "b/one.txt=one",
             "b/one.txt:side=side of one",
         ],
         undo: false,
     },
     Case {
         name: "names in a circle",
-        files: &[("a/1", "one"), ("a/2", "two"), ("a/3", "three"), ("a/4", "four"), ("a/5", "five"), ("a/Case.txt", "case"), ("a/d/x", "x"), ("a/old", "old")],
+        files: &[
+            ("a/1", "one"),
+            ("a/2", "two"),
+            ("a/3", "three"),
+            ("a/4", "four"),
+            ("a/5", "five"),
+            ("a/Case.txt", "case"),
+            ("a/d/x", "x"),
+            ("a/old", "old"),
+        ],
         rules: plain_rules,
-        ask: |r| rename(r, &[("a/1", "2"), ("a/2", "3"), ("a/3", "1"), ("a/4", "5"), ("a/5", "6"), ("a/Case.txt", "case.txt"), ("a/d", "e")]),
+        ask: |r| {
+            rename(
+                r,
+                &[
+                    ("a/1", "2"),
+                    ("a/2", "3"),
+                    ("a/3", "1"),
+                    ("a/4", "5"),
+                    ("a/5", "6"),
+                    ("a/Case.txt", "case.txt"),
+                    ("a/d", "e"),
+                ],
+            )
+        },
         answer: replace,
         gone: &[],
-        after: &["a/", "a/1=three", "a/2=one", "a/3=two", "a/5=four", "a/6=five", "a/case.txt=case", "a/e/", "a/e/x=x", "a/old=old"],
+        after: &[
+            "a/",
+            "a/1=three",
+            "a/2=one",
+            "a/3=two",
+            "a/5=four",
+            "a/6=five",
+            "a/case.txt=case",
+            "a/e/",
+            "a/e/x=x",
+            "a/old=old",
+        ],
         undo: true,
     },
     Case {
@@ -399,7 +614,13 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "to the bin",
-        files: &[("a/1", "one"), ("a/2", "!two"), ("a/d/x", "x"), ("a/d/e/y", "y"), ("a/z", "z")],
+        files: &[
+            ("a/1", "one"),
+            ("a/2", "!two"),
+            ("a/d/x", "x"),
+            ("a/d/e/y", "y"),
+            ("a/z", "z"),
+        ],
         rules: plain_rules,
         ask: |r| Ask::Recycle(vec![r.at("a/1"), r.at("a/2"), r.at("a/d")]),
         answer: replace,
@@ -409,7 +630,13 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "for good",
-        files: &[("a/1", "one"), ("a/2", "!two"), ("a/d/x", "x"), ("a/d/e/y", "y"), ("a/z", "z")],
+        files: &[
+            ("a/1", "one"),
+            ("a/2", "!two"),
+            ("a/d/x", "x"),
+            ("a/d/e/y", "y"),
+            ("a/z", "z"),
+        ],
         rules: plain_rules,
         ask: |r| Ask::Delete(vec![r.at("a/1"), r.at("a/2"), r.at("a/d")]),
         answer: replace,
@@ -429,22 +656,52 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "to a server",
-        files: &[("a/one.txt", "one"), ("a/dir/two.txt", "!two"), ("a/dir/in/three.txt", "three"), ("b/one.txt", "old one"), ("b/dir/kept.txt", "kept")],
+        files: &[
+            ("a/one.txt", "one"),
+            ("a/dir/two.txt", "!two"),
+            ("a/dir/in/three.txt", "three"),
+            ("b/one.txt", "old one"),
+            ("b/dir/kept.txt", "kept"),
+        ],
         rules: to_a_server,
         ask: |r| Ask::Move(one_and_dir(r), r.at("b")),
         answer: replace,
         gone: &["old one"],
-        after: &["a/", "b/", "b/dir/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one"],
+        after: &[
+            "a/",
+            "b/",
+            "b/dir/",
+            "b/dir/in/",
+            "b/dir/in/three.txt=three",
+            "b/dir/kept.txt=kept",
+            "b/dir/two.txt=!two",
+            "b/one.txt=one",
+        ],
         undo: false,
     },
     Case {
         name: "from a server",
-        files: &[("a/one.txt", "one"), ("a/dir/two.txt", "!two"), ("b/one.txt", "old one"), ("b/dir/kept.txt", "kept")],
+        files: &[
+            ("a/one.txt", "one"),
+            ("a/dir/two.txt", "!two"),
+            ("b/one.txt", "old one"),
+            ("b/dir/kept.txt", "kept"),
+        ],
         rules: from_a_server,
         ask: |r| Ask::Copy(one_and_dir(r), r.at("b"), false),
         answer: replace,
         gone: &[],
-        after: &["a/", "a/dir/", "a/dir/two.txt=!two", "a/one.txt=one", "b/", "b/dir/", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one"],
+        after: &[
+            "a/",
+            "a/dir/",
+            "a/dir/two.txt=!two",
+            "a/one.txt=one",
+            "b/",
+            "b/dir/",
+            "b/dir/kept.txt=kept",
+            "b/dir/two.txt=!two",
+            "b/one.txt=one",
+        ],
         undo: true,
     },
     Case {
@@ -459,22 +716,47 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "into a protected folder",
-        files: &[("a/one.txt", "one"), ("a/dir/two.txt", "two"), ("b/one.txt", "old one")],
+        files: &[
+            ("a/one.txt", "one"),
+            ("a/dir/two.txt", "two"),
+            ("b/one.txt", "old one"),
+        ],
         rules: protected,
         ask: |r| Ask::Copy(one_and_dir(r), r.at("b"), false),
         answer: replace,
         gone: &[],
-        after: &["a/", "a/dir/", "a/dir/two.txt=two", "a/one.txt=one", "b/", "b/dir/", "b/dir/two.txt=two", "b/one (2).txt=one", "b/one.txt=old one"],
+        after: &[
+            "a/",
+            "a/dir/",
+            "a/dir/two.txt=two",
+            "a/one.txt=one",
+            "b/",
+            "b/dir/",
+            "b/dir/two.txt=two",
+            "b/one (2).txt=one",
+            "b/one.txt=old one",
+        ],
         undo: false,
     },
     Case {
         name: "moved into a protected folder",
-        files: &[("a/one.txt", "one"), ("a/dir/two.txt", "two"), ("b/one.txt", "old one")],
+        files: &[
+            ("a/one.txt", "one"),
+            ("a/dir/two.txt", "two"),
+            ("b/one.txt", "old one"),
+        ],
         rules: protected_elsewhere,
         ask: |r| Ask::Move(one_and_dir(r), r.at("b")),
         answer: replace,
         gone: &[],
-        after: &["a/", "b/", "b/dir/", "b/dir/two.txt=two", "b/one (2).txt=one", "b/one.txt=old one"],
+        after: &[
+            "a/",
+            "b/",
+            "b/dir/",
+            "b/dir/two.txt=two",
+            "b/one (2).txt=one",
+            "b/one.txt=old one",
+        ],
         undo: false,
     },
 ];
@@ -503,12 +785,21 @@ pub fn nothing_lost(gone: &[&str], room: &Room, before: &BTreeSet<String>) -> Re
         }
         if !before.contains(content) {
             // A stream of a new folder or of a temporary file is not a name.
-            return Err(format!("{path} holds {content:?}{}", if stream { " (stream)" } else { "" }));
+            return Err(format!(
+                "{path} holds {content:?}{}",
+                if stream { " (stream)" } else { "" }
+            ));
         }
         found.insert(content.clone());
     }
-    match before.iter().find(|c| !found.contains(*c) && !gone.contains(&c.as_str())) {
-        Some(lost) => Err(format!("{lost:?} is lost; there is {:#?}", shown(&seen(room)))),
+    match before
+        .iter()
+        .find(|c| !found.contains(*c) && !gone.contains(&c.as_str()))
+    {
+        Some(lost) => Err(format!(
+            "{lost:?} is lost; there is {:#?}",
+            shown(&seen(room))
+        )),
         None => Ok(()),
     }
 }

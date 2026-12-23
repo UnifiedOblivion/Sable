@@ -92,18 +92,35 @@ impl Shell {
         to
     }
     /// One result for each order. `seen` opens what the bin's report names.
-    pub fn run(&self, orders: &[Order], asking: bool, told: Told, seen: &dyn Fn(&Folder, &Path) -> Option<Binned>) -> Vec<Res<Arrived>> {
+    pub fn run(
+        &self,
+        orders: &[Order],
+        asking: bool,
+        told: Told,
+        seen: &dyn Fn(&Folder, &Path) -> Option<Binned>,
+    ) -> Vec<Res<Arrived>> {
         let fault = |code| Fault::new(Call::Shell, code);
         let mut results: Vec<Option<Res<Arrived>>> = orders.iter().map(|_| None).collect();
         let mut items = vec![];
         for (n, order) in orders.iter().enumerate() {
             let join = |f: &Folder, n: &Name| plain(&f.dos.join(n.os()));
             let (item, wrong) = match order {
-                Order::Copy { from: (f, n), to: (t, new) } => (
-                    Item { kind: Kind::Copy, from: join(f, n), to: Some(plain(&t.dos)), name: new.units().into() },
+                Order::Copy {
+                    from: (f, n),
+                    to: (t, new),
+                } => (
+                    Item {
+                        kind: Kind::Copy,
+                        from: join(f, n),
+                        to: Some(plain(&t.dos)),
+                        name: new.units().into(),
+                    },
                     n.shell_gets_wrong() || new.shell_gets_wrong(),
                 ),
-                Order::Rename { from: (a, from), to: (b, to) } => {
+                Order::Rename {
+                    from: (a, from),
+                    to: (b, to),
+                } => {
                     if a.volume.id != b.volume.id {
                         results[n] = Some(Err(fault(ERROR_NOT_SAME_DEVICE.0)));
                         continue;
@@ -111,12 +128,22 @@ impl Shell {
                     let here = a.place == b.place;
                     let kind = if here { Kind::Rename } else { Kind::Move };
                     (
-                        Item { kind, from: join(a, from), to: (!here).then(|| plain(&b.dos)), name: to.units().into() },
+                        Item {
+                            kind,
+                            from: join(a, from),
+                            to: (!here).then(|| plain(&b.dos)),
+                            name: to.units().into(),
+                        },
                         from.shell_gets_wrong() || to.shell_gets_wrong(),
                     )
                 }
                 Order::Recycle { at, name } => (
-                    Item { kind: Kind::Recycle, from: join(at, name), to: None, name: vec![] },
+                    Item {
+                        kind: Kind::Recycle,
+                        from: join(at, name),
+                        to: None,
+                        name: vec![],
+                    },
                     name.shell_gets_wrong(),
                 ),
                 Order::Restore { bin, to: (t, name) } => {
@@ -124,7 +151,12 @@ impl Shell {
                     let drive: PathBuf = t.dos.components().take(2).collect();
                     let rest: PathBuf = bin.components().skip(2).collect();
                     (
-                        Item { kind: Kind::Move, from: plain(&drive.join(rest)), to: Some(plain(&t.dos)), name: name.units().into() },
+                        Item {
+                            kind: Kind::Move,
+                            from: plain(&drive.join(rest)),
+                            to: Some(plain(&t.dos)),
+                            name: name.units().into(),
+                        },
                         name.shell_gets_wrong(),
                     )
                 }
@@ -142,13 +174,16 @@ impl Shell {
             // One kind at a time: the flags are for all of a queue.
             let kind = again[0].1.kind;
             let (now, later): (Vec<_>, Vec<_>) = again.into_iter().partition(|i| i.1.kind == kind);
-            let (said, stopped) = self.once(now.iter().map(|i| i.1.clone()).collect(), asking, told);
+            let (said, stopped) =
+                self.once(now.iter().map(|i| i.1.clone()).collect(), asking, told);
             again = later;
             let stuck = stopped || said.iter().all(Option::is_none);
             for ((n, item), said) in now.into_iter().zip(said) {
                 results[n] = match said {
                     Some((hr, _)) if hr.is_err() => Some(Err(fault(hr.0 as u32))),
-                    Some((_, at)) => Some(arrived(&orders[n], at, seen).ok_or(fault(ERROR_FILE_NOT_FOUND.0))),
+                    Some((_, at)) => {
+                        Some(arrived(&orders[n], at, seen).ok_or(fault(ERROR_FILE_NOT_FOUND.0)))
+                    }
                     None if stuck => Some(Err(fault(COPYENGINE_E_USER_CANCELLED.0 as u32))),
                     None => {
                         again.push((n, item));
@@ -157,7 +192,10 @@ impl Shell {
                 };
             }
         }
-        results.into_iter().map(|r| r.expect("every order has an answer")).collect()
+        results
+            .into_iter()
+            .map(|r| r.expect("every order has an answer"))
+            .collect()
     }
     /// The answers, and whether the user stopped it.
     fn once(&self, items: Vec<Item>, asking: bool, told: Told) -> (Vec<Option<Said>>, bool) {
@@ -165,7 +203,12 @@ impl Shell {
         let thread = self.0.lock().unwrap().pop().unwrap_or_else(Self::thread);
         let shared = Arc::new(Shared::default());
         let (answer, wait) = channel();
-        let sent = thread.send(Task { items, asking, shared: shared.clone(), answer });
+        let sent = thread.send(Task {
+            items,
+            asking,
+            shared: shared.clone(),
+            answer,
+        });
         if sent.is_err() {
             return (vec![None; count], false);
         }
@@ -185,7 +228,11 @@ impl Shell {
         }
     }
 }
-fn arrived(order: &Order, at: Option<PathBuf>, seen: &dyn Fn(&Folder, &Path) -> Option<Binned>) -> Option<Arrived> {
+fn arrived(
+    order: &Order,
+    at: Option<PathBuf>,
+    seen: &dyn Fn(&Folder, &Path) -> Option<Binned>,
+) -> Option<Arrived> {
     match order {
         Order::Recycle { at: folder, .. } => seen(folder, &at?).map(Arrived::Binned),
         _ => Name::of(&at?).map(Arrived::Named),
@@ -210,7 +257,9 @@ impl Log {
         fold(&wide(path.as_os_str()))
     }
     fn say(&mut self, item: &Ref<IShellItem>, hr: HRESULT, new: Option<PathBuf>) {
-        let Some(path) = text(item.as_ref(), SIGDN_FILESYSPATH) else { return };
+        let Some(path) = text(item.as_ref(), SIGDN_FILESYSPATH) else {
+            return;
+        };
         // What lies inside of an item is told of too, and is not asked about.
         if let Some(n) = self.wait.get_mut(&Self::key(&path)).and_then(Vec::pop) {
             if let Some(said) = self.said.get_mut(n) {
@@ -269,7 +318,16 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
     fn PreNewItem(&self, _: u32, _: R, _: &PCWSTR) -> Result<()> {
         Ok(())
     }
-    fn PostNewItem(&self, _: u32, _: R, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: R) -> Result<()> {
+    fn PostNewItem(
+        &self,
+        _: u32,
+        _: R,
+        _: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        _: HRESULT,
+        _: R,
+    ) -> Result<()> {
         Ok(())
     }
     fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
@@ -329,7 +387,11 @@ impl IOperationsProgressDialog_Impl for Unseen_Impl {
         Ok(())
     }
     fn GetOperationStatus(&self) -> Result<PDOPSTATUS> {
-        Ok(if self.0.stop.load(Relaxed) { PDOPS_CANCELLED } else { PDOPS_RUNNING })
+        Ok(if self.0.stop.load(Relaxed) {
+            PDOPS_CANCELLED
+        } else {
+            PDOPS_RUNNING
+        })
     }
 }
 
@@ -339,13 +401,20 @@ fn perform(items: &[Item], asking: bool, shared: &Arc<Shared>) -> Vec<Option<Sai
     for (n, item) in items.iter().enumerate().rev() {
         wait.entry(Log::key(&item.from)).or_default().push(n);
     }
-    let log = Rc::new(RefCell::new(Log { wait, said: vec![None; items.len()] }));
+    let log = Rc::new(RefCell::new(Log {
+        wait,
+        said: vec![None; items.len()],
+    }));
     let run = || -> Result<()> {
         unsafe {
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             // No window, no question, and no code of other programs. A taken
             // name gets another one: without that flag it would be replaced.
-            let mut flags = FOF_SILENT | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR | FOF_NOCONFIRMATION | FOFX_NOCOPYHOOKS;
+            let mut flags = FOF_SILENT
+                | FOF_NOERRORUI
+                | FOF_NOCONFIRMMKDIR
+                | FOF_NOCONFIRMATION
+                | FOFX_NOCOPYHOOKS;
             flags |= if items[0].kind == Kind::Recycle {
                 FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE
             } else {
@@ -361,14 +430,18 @@ fn perform(items: &[Item], asking: bool, shared: &Arc<Shared>) -> Vec<Option<Sai
             op.Advise(&sink)?;
             let unseen: IOperationsProgressDialog = Unseen(shared.clone()).into();
             op.SetProgressDialog(&unseen)?;
-            let parse = |p: &Path| SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(p.as_os_str()), None);
+            let parse = |p: &Path| {
+                SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(p.as_os_str()), None)
+            };
             let mut folders: HashMap<&Path, IShellItem> = HashMap::new();
             for (n, item) in items.iter().enumerate() {
                 let name = HSTRING::from_wide(&item.name);
                 let mut queue = || -> Result<()> {
                     let from = parse(&item.from)?;
                     let to = match &item.to {
-                        Some(to) if !folders.contains_key(&**to) => folders.entry(to).or_insert(parse(to)?).clone(),
+                        Some(to) if !folders.contains_key(&**to) => {
+                            folders.entry(to).or_insert(parse(to)?).clone()
+                        }
                         Some(to) => folders[&**to].clone(),
                         None => from.clone(),
                     };

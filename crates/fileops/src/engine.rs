@@ -47,7 +47,11 @@ impl Engine {
     pub fn open(sys: Arc<dyn Sys>, home: &Path) -> Res<Self> {
         let journal = Journal::open(sys.clone(), home)?;
         sys.never(journal.never.clone());
-        Ok(Self { sys, journal: Mutex::new(journal), waiting: Mutex::default() })
+        Ok(Self {
+            sys,
+            journal: Mutex::new(journal),
+            waiting: Mutex::default(),
+        })
     }
     /// Drives that the user has said must never be changed.
     pub fn never(&self) -> Vec<VolumeId> {
@@ -69,10 +73,17 @@ impl Engine {
         if let Some(why) = draft.refused {
             return Err(why);
         }
-        assert!(draft.questions.is_empty(), "a plan with open questions is not one yet");
+        assert!(
+            draft.questions.is_empty(),
+            "a plan with open questions is not one yet"
+        );
         let (id, plan, ended) = draft.ready();
         if !plan.items.is_empty() {
-            self.journal.lock().unwrap().begin(id, &plan).map_err(|f| Trouble::Journal(f.code))?;
+            self.journal
+                .lock()
+                .unwrap()
+                .begin(id, &plan)
+                .map_err(|f| Trouble::Journal(f.code))?;
         }
         Ok((id, ended))
     }
@@ -87,7 +98,10 @@ impl Engine {
         };
         let (outcome, sofar) = run.go();
         if let Outcome::Waiting(questions) = &outcome {
-            self.waiting.lock().unwrap().insert(id, (sofar, questions.clone()));
+            self.waiting
+                .lock()
+                .unwrap()
+                .insert(id, (sofar, questions.clone()));
         }
         if matches!(outcome, Outcome::Settled(_)) {
             // Room for the next ones. If it fails, the old one still holds.
@@ -102,17 +116,26 @@ impl Engine {
             Some((_, questions)) => questions.clone(),
             None => return Ok(()),
         };
-        let Some(job) = self.journal.lock().unwrap().job(id).cloned() else { return Ok(()) };
+        let Some(job) = self.journal.lock().unwrap().job(id).cloned() else {
+            return Ok(());
+        };
         let mut changes = vec![];
         for (n, answer) in answers {
-            let Some(q) = questions.iter().find(|q| q.id == *n && q.answers.contains(answer)) else { continue };
+            let Some(q) = questions
+                .iter()
+                .find(|q| q.id == *n && q.answers.contains(answer))
+            else {
+                continue;
+            };
             let item = &job.plan.items[*n as usize];
             let change = match answer {
                 Answer::Skip => Change::Skip,
                 Answer::Again | Answer::Yes => Change::Again,
                 Answer::Both | Answer::Replace => {
                     let Some(to) = &item.to else { continue };
-                    let at = self.sys.folder(&job.plan.folders[to.folder as usize].place, Will::Read)?;
+                    let at = self
+                        .sys
+                        .folder(&job.plan.folders[to.folder as usize].place, Will::Read)?;
                     let there = |name: &Name| match self.sys.open(&at, name, How::Look) {
                         Ok(f) => Ok(Some((f.look, self.sys.name(&f)?))),
                         Err(f) if f.why() == Why::Missing => Ok(None),
@@ -120,12 +143,19 @@ impl Engine {
                     };
                     match (answer, there(&to.name)?, &q.clash) {
                         (Answer::Both, ..) => {
-                            let free = (2..).map(|k| to.name.again(k, item.folder)).find(|n| !matches!(there(n), Ok(Some(_))));
+                            let free = (2..)
+                                .map(|k| to.name.again(k, item.folder))
+                                .find(|n| !matches!(there(n), Ok(Some(_))));
                             Change::Name(free.expect("some number is free"))
                         }
                         // Yes was said to this file, not to one that came since.
-                        (_, Some((l, name)), Clash::Taken(size, written, _, undo)) if l.stamp.size == *size && l.written == *written => {
-                            let old = Old { stamp: l.stamp, goes: if *undo { Goes::Bin } else { Goes::Aside } };
+                        (_, Some((l, name)), Clash::Taken(size, written, _, undo))
+                            if l.stamp.size == *size && l.written == *written =>
+                        {
+                            let old = Old {
+                                stamp: l.stamp,
+                                goes: if *undo { Goes::Bin } else { Goes::Aside },
+                            };
                             Change::Replace(old, Some(name).filter(|n| *n != to.name))
                         }
                         _ => Change::Again,
@@ -134,7 +164,10 @@ impl Engine {
             };
             changes.push((*n, change));
         }
-        self.journal.lock().unwrap().put(id, &[Record::Answered(changes)])
+        self.journal
+            .lock()
+            .unwrap()
+            .put(id, &[Record::Answered(changes)])
     }
     /// Jobs that are not settled, oldest first.
     pub fn open_jobs(&self) -> Vec<JobId> {
@@ -145,25 +178,54 @@ impl Engine {
     }
     /// The job a request with this number became, if it came before.
     pub fn numbered(&self, number: u128) -> Option<JobId> {
-        self.journal.lock().unwrap().jobs.iter().find(|j| j.plan.number == number).map(|j| j.id)
+        self.journal
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .find(|j| j.plan.number == number)
+            .map(|j| j.id)
     }
     /// A settled job, with what went well only counted.
     pub fn report(&self, id: JobId) -> Option<Report> {
         let journal = self.journal.lock().unwrap();
         let job = journal.job(id)?;
         let ends = job.settled.as_ref()?;
-        let shown = |i: &Item| i.from.as_ref().or(i.to.as_ref()).map(|a| job.plan.folders[a.folder as usize].shown.join(a.name.os()));
+        let shown = |i: &Item| {
+            i.from
+                .as_ref()
+                .or(i.to.as_ref())
+                .map(|a| job.plan.folders[a.folder as usize].shown.join(a.name.os()))
+        };
         let plain = |e: &Ended| e.end == End::Done && e.notes.is_empty();
-        let rest = job.plan.items.iter().zip(ends).filter(|(_, e)| !plain(e)).map(|(i, e)| (shown(i).unwrap_or_default(), e.clone())).collect();
-        Some(Report { id, kind: job.plan.kind, done: ends.iter().filter(|e| plain(e)).count() as u32, rest })
+        let rest = job
+            .plan
+            .items
+            .iter()
+            .zip(ends)
+            .filter(|(_, e)| !plain(e))
+            .map(|(i, e)| (shown(i).unwrap_or_default(), e.clone()))
+            .collect();
+        Some(Report {
+            id,
+            kind: job.plan.kind,
+            done: ends.iter().filter(|e| plain(e)).count() as u32,
+            rest,
+        })
     }
     /// Numbers of the open jobs that use the drive this path is on.
     pub fn on_drive(&self, path: &Path) -> Res<Vec<u128>> {
         let volume = self.sys.folder(path, Will::Read)?.volume.id;
         let journal = self.journal.lock().unwrap();
         let open = journal.open_jobs();
-        let uses = |j: &&Job| open.contains(&j.id) && j.plan.folders.iter().any(|f| f.volume == volume);
-        Ok(journal.jobs.iter().filter(uses).map(|j| j.plan.number).collect())
+        let uses =
+            |j: &&Job| open.contains(&j.id) && j.plan.folders.iter().any(|f| f.volume == volume);
+        Ok(journal
+            .jobs
+            .iter()
+            .filter(uses)
+            .map(|j| j.plan.number)
+            .collect())
     }
     #[cfg(test)]
     pub fn jobs(&self) -> Vec<Job> {
@@ -180,8 +242,13 @@ impl Engine {
     /// The last settled jobs, the newest first.
     pub fn past(&self) -> Vec<Past> {
         let journal = self.journal.lock().unwrap();
-        let known = |j: &&Job| j.settled.is_some() && !matches!(j.plan.kind, Kind::Undo | Kind::Redo);
-        let back = |i: &Item| i.act != Act::Delete && i.writer != Writer::Asking && !i.old.is_some_and(|o| o.goes == Goes::Aside);
+        let known =
+            |j: &&Job| j.settled.is_some() && !matches!(j.plan.kind, Kind::Undo | Kind::Redo);
+        let back = |i: &Item| {
+            i.act != Act::Delete
+                && i.writer != Writer::Asking
+                && !i.old.is_some_and(|o| o.goes == Goes::Aside)
+        };
         let past = |j: &Job| {
             let undone = last_about(&journal.jobs, j.id).is_some_and(|l| l.plan.kind == Kind::Undo);
             // A folder that was there before, or that had to stay, is nothing
@@ -191,19 +258,36 @@ impl Engine {
                 Act::Empty => !e.notes.iter().any(|n| matches!(n, Note::Stays(_))),
                 _ => true,
             };
-            let done = |n: usize| j.settled.as_ref().is_some_and(|e| e[n].end == End::Done && changed(n, &e[n]));
-            let first = j.plan.items.iter().find_map(|i| i.from.as_ref().or(i.to.as_ref()));
+            let done = |n: usize| {
+                j.settled
+                    .as_ref()
+                    .is_some_and(|e| e[n].end == End::Done && changed(n, &e[n]))
+            };
+            let first = j
+                .plan
+                .items
+                .iter()
+                .find_map(|i| i.from.as_ref().or(i.to.as_ref()));
             Past {
                 id: j.id,
                 kind: j.plan.kind,
                 time: j.plan.time,
-                what: first.map(|a| j.plan.folders[a.folder as usize].shown.join(a.name.os())).unwrap_or_default(),
+                what: first
+                    .map(|a| j.plan.folders[a.folder as usize].shown.join(a.name.os()))
+                    .unwrap_or_default(),
                 count: j.plan.items.len() as u32,
                 undone,
                 can: (0..j.plan.items.len()).any(done) && j.plan.items.iter().all(back),
             }
         };
-        journal.jobs.iter().rev().filter(known).map(past).take(KEPT).collect()
+        journal
+            .jobs
+            .iter()
+            .rev()
+            .filter(known)
+            .map(past)
+            .take(KEPT)
+            .collect()
     }
     /// The plan that takes a settled job back, or why nothing was changed.
     pub fn undo(&self, number: u128, id: JobId) -> Result<Draft, Vec<(PathBuf, Trouble)>> {
@@ -217,7 +301,9 @@ impl Engine {
         let last = {
             let journal = self.journal.lock().unwrap();
             let last = last_about(&journal.jobs, id).cloned();
-            last.filter(|l| (l.plan.kind == Kind::Undo) == (kind == Kind::Redo) && l.settled.is_some())
+            last.filter(|l| {
+                (l.plan.kind == Kind::Undo) == (kind == Kind::Redo) && l.settled.is_some()
+            })
         };
         match last {
             Some(last) => undo::turned(&*self.sys, number, &last, kind, id),
@@ -227,5 +313,7 @@ impl Engine {
 }
 /// The last settled job that did this one, or took it back.
 fn last_about(jobs: &[Job], id: JobId) -> Option<&Job> {
-    jobs.iter().rev().find(|j| j.settled.is_some() && (j.id == id || j.plan.of == Some(id)))
+    jobs.iter()
+        .rev()
+        .find(|j| j.settled.is_some() && (j.id == id || j.plan.of == Some(id)))
 }

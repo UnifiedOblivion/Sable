@@ -44,8 +44,18 @@ impl Client {
     /// the worker says, also about jobs of other windows, one after the other.
     /// It must not take long: post a message and return. `start` starts a
     /// worker, and is called when there is none and something is asked.
-    pub fn new(home: &Path, start: impl Fn() -> io::Result<()> + Send + Sync + 'static, heard: impl Fn(u128, Hear) + Send + Sync + 'static) -> Self {
-        let inner = Arc::new(Inner { name: name(home), state: Mutex::default(), news: Condvar::new(), heard: Box::new(heard), start: Box::new(start) });
+    pub fn new(
+        home: &Path,
+        start: impl Fn() -> io::Result<()> + Send + Sync + 'static,
+        heard: impl Fn(u128, Hear) + Send + Sync + 'static,
+    ) -> Self {
+        let inner = Arc::new(Inner {
+            name: name(home),
+            state: Mutex::default(),
+            news: Condvar::new(),
+            heard: Box::new(heard),
+            start: Box::new(start),
+        });
         let me = inner.clone();
         std::thread::spawn(move || me.talk());
         Self(inner)
@@ -56,7 +66,9 @@ impl Client {
     }
     /// With a number of its own, by which everything about it is known.
     fn send(&self, say: Say) -> u128 {
-        let number = windows::core::GUID::new().map(|g| g.to_u128()).unwrap_or_else(|_| unique());
+        let number = windows::core::GUID::new()
+            .map(|g| g.to_u128())
+            .unwrap_or_else(|_| unique());
         self.put(number, say);
         number
     }
@@ -119,15 +131,29 @@ impl Drop for Client {
 }
 /// Only for a Windows that cannot make a random number.
 fn unique() -> u128 {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
     now.as_nanos() << 32 | u128::from(std::process::id())
 }
 /// The worker answers this one, so it is asked again when the worker goes.
 fn has_an_answer(say: &Say) -> bool {
-    !matches!(say, Say::Answer(..) | Say::Cancel | Say::Resume | Say::SeenLost)
+    !matches!(
+        say,
+        Say::Answer(..) | Say::Cancel | Say::Resume | Say::SeenLost
+    )
 }
 fn is_the_last_word(hear: &Hear) -> bool {
-    !matches!(hear, Hear::Hello(_) | Hear::Lost(_) | Hear::Queued | Hear::Asked(..) | Hear::Begun(..) | Hear::Progress(_) | Hear::Halted(_))
+    !matches!(
+        hear,
+        Hear::Hello(_)
+            | Hear::Lost(_)
+            | Hear::Queued
+            | Hear::Asked(..)
+            | Hear::Begun(..)
+            | Hear::Progress(_)
+            | Hear::Halted(_)
+    )
 }
 impl Inner {
     /// The thread that connects and writes.
@@ -143,7 +169,11 @@ impl Inner {
                 return;
             }
             drop(state);
-            let pipe = match if breaks < BREAKS { self.connect() } else { Err(io::ErrorKind::BrokenPipe.into()) } {
+            let pipe = match if breaks < BREAKS {
+                self.connect()
+            } else {
+                Err(io::ErrorKind::BrokenPipe.into())
+            } {
                 Ok(pipe) => Arc::new(pipe),
                 Err(e) => {
                     breaks = 0;
@@ -157,7 +187,10 @@ impl Inner {
                 // Again, in the order they were asked. An answer was meant for
                 // the one who asked, and that one is gone.
                 let again: Vec<_> = state.open.iter().map(|(n, s)| (*n, s.clone())).collect();
-                again.into_iter().rev().for_each(|it| state.queue.push_front(it));
+                again
+                    .into_iter()
+                    .rev()
+                    .for_each(|it| state.queue.push_front(it));
                 if state.closed {
                     pipe.close()
                 }
@@ -169,7 +202,11 @@ impl Inner {
             self.write_to(&pipe);
             pipe.close();
             // It says whether anything came to an end meanwhile.
-            breaks = if reader.join().unwrap_or(false) { 0 } else { breaks + 1 };
+            breaks = if reader.join().unwrap_or(false) {
+                0
+            } else {
+                breaks + 1
+            };
             let mut state = self.state.lock().unwrap();
             state.pipe = None;
             state.queue.retain(|(_, s)| !matches!(s, Say::Answer(..)));
@@ -243,11 +280,18 @@ impl Inner {
     fn nobody(&self, e: &io::Error) {
         let mut state = self.state.lock().unwrap();
         let mut all: Vec<u128> = std::mem::take(&mut state.open).into_keys().collect();
-        all.extend(state.queue.drain(..).filter(|(_, s)| has_an_answer(s)).map(|q| q.0));
+        all.extend(
+            state
+                .queue
+                .drain(..)
+                .filter(|(_, s)| has_an_answer(s))
+                .map(|q| q.0),
+        );
         drop(state);
         all.sort();
         all.dedup();
         let code = e.raw_os_error().unwrap_or(0) as u32;
-        all.into_iter().for_each(|n| (self.heard)(n, Hear::NoWorker(code)))
+        all.into_iter()
+            .for_each(|n| (self.heard)(n, Hear::NoWorker(code)))
     }
 }

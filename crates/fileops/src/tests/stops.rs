@@ -18,7 +18,12 @@ pub const PARTS: [Kind; 3] = [Kind::Copy, Kind::Undo, Kind::Redo];
 pub fn parts() -> Vec<(&'static Case, Kind)> {
     let only = std::env::var("SABLE_FILES_CASES").unwrap_or_default();
     let wanted = |c: &&Case| only.is_empty() || only.split(',').any(|o| c.name == o);
-    let of = |c: &'static Case| PARTS.into_iter().filter(|p| *p == Kind::Copy || c.undo).map(move |p| (c, p));
+    let of = |c: &'static Case| {
+        PARTS
+            .into_iter()
+            .filter(|p| *p == Kind::Copy || c.undo)
+            .map(move |p| (c, p))
+    };
     CASES.iter().filter(wanted).flat_map(of).collect()
 }
 /// How many calls the job makes that is cut.
@@ -50,7 +55,12 @@ pub fn set(case: &Case, part: Kind) -> Set {
     if part == Kind::Redo {
         world.turn(id, Kind::Undo).unwrap();
     }
-    Set { room, before, first, id }
+    Set {
+        room,
+        before,
+        first,
+        id,
+    }
 }
 /// The job that is cut. What it answers does not matter: its process is gone.
 pub fn go(case: &Case, part: Kind, set: &Set, rules: Rules) -> Option<World> {
@@ -68,7 +78,9 @@ pub fn all_of<T: Send>(jobs: Vec<T>, f: impl Fn(T) + Sync) {
         // Two, because these tests run beside each other.
         for _ in 0..2 {
             s.spawn(|| loop {
-                let Some(j) = jobs.lock().unwrap().next() else { return };
+                let Some(j) = jobs.lock().unwrap().next() else {
+                    return;
+                };
                 f(j)
             });
         }
@@ -77,8 +89,11 @@ pub fn all_of<T: Send>(jobs: Vec<T>, f: impl Fn(T) + Sync) {
 /// After a new worker has looked after everything: nothing is lost, nothing
 /// of ours is left, every job is settled, and what is said is so.
 pub fn repaired(gone: &[&str], case: &Case, set: &Set) -> Result<(), String> {
-    let world = World::new(&set.room, (case.rules)(&set.room)).map_err(|f| format!("no journal: {f:?}"))?;
-    let reports = world.repair(case.answer).map_err(|t| format!("repair: {t:?}"))?;
+    let world =
+        World::new(&set.room, (case.rules)(&set.room)).map_err(|f| format!("no journal: {f:?}"))?;
+    let reports = world
+        .repair(case.answer)
+        .map_err(|t| format!("repair: {t:?}"))?;
     nothing_lost(gone, &set.room, &set.before)?;
     clean(&set.room)?;
     if !world.engine.open_jobs().is_empty() {
@@ -91,25 +106,76 @@ pub fn repaired(gone: &[&str], case: &Case, set: &Set) -> Result<(), String> {
 }
 /// What a report says about each file is what the disk says.
 fn told_the_truth(engine: &Engine, report: &Report) -> Result<(), String> {
-    let Some(job) = engine.job(report.id) else { return Ok(()) };
-    let path = |at: &At| job.plan.folders[at.folder as usize].shown.join(at.name.os());
-    let there = |at: &Option<At>| at.as_ref().is_some_and(|a| std::fs::symlink_metadata(path(a)).is_ok());
+    let Some(job) = engine.job(report.id) else {
+        return Ok(());
+    };
+    let path = |at: &At| {
+        job.plan.folders[at.folder as usize]
+            .shown
+            .join(at.name.os())
+    };
+    let there = |at: &Option<At>| {
+        at.as_ref()
+            .is_some_and(|a| std::fs::symlink_metadata(path(a)).is_ok())
+    };
     for (n, (item, end)) in job.plan.items.iter().zip(&report.ends).enumerate() {
         let say = |what: &str| Err(format!("item {n} {item:?} ended as {end:?}, and {what}"));
         let stays = end.notes.iter().any(|n| matches!(n, Note::Stays(_)));
         let given = job.plan.items.iter().any(|o| o.to == item.from);
         match (&end.end, item.act) {
-            (End::Done, Act::Folder | Act::Copy | Act::Carry | Act::Rename | Act::Restore) if !there(&item.to) => return say("it is not there"),
-            (End::Done, Act::Carry | Act::Rename | Act::Recycle | Act::Delete | Act::Empty | Act::Unmake) if there(&item.from) && !stays && !given && item.back.is_none() => {
+            (End::Done, Act::Folder | Act::Copy | Act::Carry | Act::Rename | Act::Restore)
+                if !there(&item.to) =>
+            {
+                return say("it is not there")
+            }
+            (
+                End::Done,
+                Act::Carry | Act::Rename | Act::Recycle | Act::Delete | Act::Empty | Act::Unmake,
+            ) if there(&item.from) && !stays && !given && item.back.is_none() => {
                 // A name that differs in case only is still there.
-                if item.to.as_ref().is_none_or(|t| t.name.fold() != item.from.as_ref().unwrap().name.fold()) {
+                if item
+                    .to
+                    .as_ref()
+                    .is_none_or(|t| t.name.fold() != item.from.as_ref().unwrap().name.fold())
+                {
                     return say("its source is there");
                 }
             }
-            (End::Failed(Trouble::Left | Trouble::Changed | Trouble::Busy(_)) | End::Cancelled | End::Skipped, Act::Copy | Act::Carry | Act::Rename | Act::Recycle | Act::Delete) if !there(&item.from) => {
+            (
+                End::Failed(Trouble::Left | Trouble::Changed | Trouble::Busy(_))
+                | End::Cancelled
+                | End::Skipped,
+                Act::Copy | Act::Carry | Act::Rename | Act::Recycle | Act::Delete,
+            ) if !there(&item.from) => {
                 return say("its source is gone");
             }
             _ => {}
+        }
+    }
+    old_files_are_there(engine, report)
+}
+/// A file that was to be replaced by one that never came is at its name, or
+/// the report says where it is.
+pub fn old_files_are_there(engine: &Engine, report: &Report) -> Result<(), String> {
+    let Some(job) = engine.job(report.id) else {
+        return Ok(());
+    };
+    for (n, (item, end)) in job.plan.items.iter().zip(&report.ends).enumerate() {
+        let told =
+            |n: &Note| matches!(n, Note::OldNamed(_) | Note::OldInBin(_) | Note::OldAside(_));
+        let (Some(to), Some(_)) = (&item.to, item.old) else {
+            continue;
+        };
+        let at = job.plan.folders[to.folder as usize]
+            .shown
+            .join(to.name.os());
+        if end.end != End::Done
+            && std::fs::symlink_metadata(at).is_err()
+            && !end.notes.iter().any(told)
+        {
+            return Err(format!(
+                "item {n} {item:?} ended as {end:?}, and its old file went"
+            ));
         }
     }
     Ok(())
@@ -121,11 +187,21 @@ pub fn came_to_its_end(case: &Case, set: &Set, part: Kind) -> Result<(), String>
     if case.name == "for good" {
         return Ok(());
     }
-    let world = World::new(&set.room, (case.rules)(&set.room)).map_err(|f| format!("no journal: {f:?}"))?;
-    let job = world.engine.jobs().into_iter().next_back().filter(|j| part == Kind::Copy || j.plan.kind == part);
+    let world =
+        World::new(&set.room, (case.rules)(&set.room)).map_err(|f| format!("no journal: {f:?}"))?;
+    let job = world
+        .engine
+        .jobs()
+        .into_iter()
+        .next_back()
+        .filter(|j| part == Kind::Copy || j.plan.kind == part);
     let first = shown(&set.first);
     let after: Vec<String> = case.after.iter().map(|s| s.to_string()).collect();
-    let (from, to) = if part == Kind::Undo { (after, first) } else { (first, after) };
+    let (from, to) = if part == Kind::Undo {
+        (after, first)
+    } else {
+        (first, after)
+    };
     // Nothing on record: nothing has begun.
     let mut want = &from;
     if let Some(job) = &job {
@@ -134,18 +210,36 @@ pub fn came_to_its_end(case: &Case, set: &Set, part: Kind) -> Result<(), String>
         if said(End::Failed(Trouble::Unclear)) {
             // Files of one size and time that nothing tells apart. Nothing is
             // lost, and the user was told.
-            let ids = World::new(&set.room, (case.rules)(&set.room)).is_ok_and(|w| w.lab.lasting_ids());
-            return if ids { Err("unclear, where files have IDs".into()) } else { Ok(()) };
+            let ids =
+                World::new(&set.room, (case.rules)(&set.room)).is_ok_and(|w| w.lab.lasting_ids());
+            return if ids {
+                Err("unclear, where files have IDs".into())
+            } else {
+                Ok(())
+            };
         }
         // What nobody could flush is not taken from its place after a cut.
-        if protects(case) && ends.iter().any(|e| e.notes.contains(&Note::Stays(Trouble::Left)) || e.end == End::Failed(Trouble::Left)) {
+        if protects(case)
+            && ends.iter().any(|e| {
+                e.notes.contains(&Note::Stays(Trouble::Left)) || e.end == End::Failed(Trouble::Left)
+            })
+        {
             return Ok(());
         }
         if !said(End::Failed(Trouble::Left)) {
             want = &to
         } else if said(End::Done) {
             let id = if part == Kind::Copy { job.id } else { set.id };
-            let r = world.turn(id, if part == Kind::Undo { Kind::Redo } else { Kind::Undo }).map_err(|w| format!("turned: {w:?}"))?;
+            let r = world
+                .turn(
+                    id,
+                    if part == Kind::Undo {
+                        Kind::Redo
+                    } else {
+                        Kind::Undo
+                    },
+                )
+                .map_err(|w| format!("turned: {w:?}"))?;
             if !r.all_done() {
                 return Err(format!("turned: {r:#?}"));
             }
@@ -153,7 +247,10 @@ pub fn came_to_its_end(case: &Case, set: &Set, part: Kind) -> Result<(), String>
     }
     let now = shown(&seen(&set.room));
     if now != *want {
-        return Err(format!("there is {now:#?}, and not {want:#?}, after {:#?}", job.map(|j| j.settled)));
+        return Err(format!(
+            "there is {now:#?}, and not {want:#?}, after {:#?}",
+            job.map(|j| j.settled)
+        ));
     }
     Ok(())
 }
@@ -166,15 +263,30 @@ fn stops(every: usize) -> u64 {
     let mut jobs = vec![];
     for (case, part) in parts() {
         let all = |n| [Stop::Before(n), Stop::Middle(n), Stop::After(n)];
-        jobs.extend((1..=calls(case, part)).flat_map(all).map(|s| (case, part, s)))
+        jobs.extend(
+            (1..=calls(case, part))
+                .flat_map(all)
+                .map(|s| (case, part, s)),
+        )
     }
     let jobs = some_of(jobs, every);
     let count = AtomicU64::new(0);
     all_of(jobs, |(case, part, stop)| {
         let set = set(case, part);
-        go(case, part, &set, Rules { stop: Some(stop), ..(case.rules)(&set.room) });
-        let r = nothing_lost(case.gone, &set.room, &set.before).map_err(|e| format!("at the stop: {e}"));
-        let r = r.and_then(|()| repaired(case.gone, case, &set)).and_then(|()| came_to_its_end(case, &set, part));
+        go(
+            case,
+            part,
+            &set,
+            Rules {
+                stop: Some(stop),
+                ..(case.rules)(&set.room)
+            },
+        );
+        let r = nothing_lost(case.gone, &set.room, &set.before)
+            .map_err(|e| format!("at the stop: {e}"));
+        let r = r
+            .and_then(|()| repaired(case.gone, case, &set))
+            .and_then(|()| came_to_its_end(case, &set, part));
         if let Err(why) = r {
             panic!("{} ({part:?}), {stop:?}: {why}", case.name)
         }
@@ -204,13 +316,35 @@ fn stops_in_repair(some: usize, every: u64) -> (u64, u64) {
     let begin = AtomicUsize::new(std::process::id() as usize);
     all_of(jobs, |(case, part, n)| {
         first.fetch_add(1, Relaxed);
-        let stop = Rules { stop: Some(if n % 2 == 0 { Stop::Middle(n) } else { Stop::After(n) }), ..Rules::default() };
+        let stop = Rules {
+            stop: Some(if n % 2 == 0 {
+                Stop::Middle(n)
+            } else {
+                Stop::After(n)
+            }),
+            ..Rules::default()
+        };
         // Another part of the second stops each time, all of them in the end.
         let mut second = begin.fetch_add(1, Relaxed) as u64 % every + 1;
         loop {
             let set = set(case, part);
-            go(case, part, &set, Rules { stop: stop.stop, ..(case.rules)(&set.room) });
-            let rules = Rules { stop: Some(if second % 2 == 0 { Stop::Before(second) } else { Stop::Middle(second) }), ..(case.rules)(&set.room) };
+            go(
+                case,
+                part,
+                &set,
+                Rules {
+                    stop: stop.stop,
+                    ..(case.rules)(&set.room)
+                },
+            );
+            let rules = Rules {
+                stop: Some(if second.is_multiple_of(2) {
+                    Stop::Before(second)
+                } else {
+                    Stop::Middle(second)
+                }),
+                ..(case.rules)(&set.room)
+            };
             let stopped = match World::new(&set.room, rules) {
                 Err(_) => true,
                 Ok(world) => {
@@ -218,10 +352,16 @@ fn stops_in_repair(some: usize, every: u64) -> (u64, u64) {
                     world.lab.stopped()
                 }
             };
-            let r = nothing_lost(case.gone, &set.room, &set.before).map_err(|e| format!("at the second stop: {e}"));
-            let r = r.and_then(|()| repaired(case.gone, case, &set)).and_then(|()| came_to_its_end(case, &set, part));
+            let r = nothing_lost(case.gone, &set.room, &set.before)
+                .map_err(|e| format!("at the second stop: {e}"));
+            let r = r
+                .and_then(|()| repaired(case.gone, case, &set))
+                .and_then(|()| came_to_its_end(case, &set, part));
             if let Err(why) = r {
-                panic!("{} ({part:?}), {:?}, then {second}: {why}", case.name, stop.stop)
+                panic!(
+                    "{} ({part:?}), {:?}, then {second}: {why}",
+                    case.name, stop.stop
+                )
             }
             count.fetch_add(1, Relaxed);
             if !stopped {
@@ -250,29 +390,57 @@ fn a_stop_in_the_repair_of_every_stop() {
 fn failures(every: usize) -> u64 {
     let mut jobs = vec![];
     for (case, part) in parts() {
-        jobs.extend((1..=calls(case, part)).flat_map(|n| [112, 5, 32, 1167].map(|c| (case, part, n, c))))
+        jobs.extend(
+            (1..=calls(case, part)).flat_map(|n| [112, 5, 32, 1167].map(|c| (case, part, n, c))),
+        )
     }
     let jobs = some_of(jobs, every);
     let count = AtomicU64::new(0);
     all_of(jobs, |(case, part, n, code)| {
         let set = set(case, part);
-        let world = go(case, part, &set, Rules { fail: Some((n, code)), ..(case.rules)(&set.room) });
+        let world = go(
+            case,
+            part,
+            &set,
+            Rules {
+                fail: Some((n, code)),
+                ..(case.rules)(&set.room)
+            },
+        );
         // Where a look at a file failed, other things were asked and agreed to.
-        let agreed = world.as_ref().map(|w| w.agreed.lock().unwrap().clone()).unwrap_or_default();
-        let gone: Vec<&str> = case.gone.iter().copied().chain(agreed.iter().map(String::as_str)).collect();
+        let agreed = world
+            .as_ref()
+            .map(|w| w.agreed.lock().unwrap().clone())
+            .unwrap_or_default();
+        let gone: Vec<&str> = case
+            .gone
+            .iter()
+            .copied()
+            .chain(agreed.iter().map(String::as_str))
+            .collect();
         // The process goes on, and what is left open it can carry on itself.
-        let r = nothing_lost(&gone, &set.room, &set.before).map_err(|e| format!("after the failure: {e}"));
+        let r = nothing_lost(&gone, &set.room, &set.before)
+            .map_err(|e| format!("after the failure: {e}"));
         let r = r.and_then(|()| match &world {
             None => Ok(()),
             Some(world) => {
-                world.repair(case.answer).map_err(|t| format!("carried on: {t:?}"))?;
+                world
+                    .repair(case.answer)
+                    .map_err(|t| format!("carried on: {t:?}"))?;
                 nothing_lost(&gone, &set.room, &set.before).map_err(|e| format!("carried on: {e}"))
             }
         });
         let log = world.map(|w| w.lab.log()).unwrap_or_default();
         if let Err(why) = r.and_then(|()| repaired(&gone, case, &set)) {
-            let near: Vec<_> = log.iter().filter(|l| l.n.abs_diff(n) < 4).map(|l| (l.n, l.call, &l.at, &l.to, l.ok)).collect();
-            panic!("{} ({part:?}), call {n} says {code}: {why}; {near:#?}", case.name)
+            let near: Vec<_> = log
+                .iter()
+                .filter(|l| l.n.abs_diff(n) < 4)
+                .map(|l| (l.n, l.call, &l.at, &l.to, l.ok))
+                .collect();
+            panic!(
+                "{} ({part:?}), call {n} says {code}: {why}; {near:#?}",
+                case.name
+            )
         }
         count.fetch_add(1, Relaxed);
     });
@@ -301,8 +469,14 @@ fn every_change_has_its_flush_and_its_record_before_it() {
 }
 /// How many changes there were to check.
 fn check_log(log: &[Line]) -> usize {
-    let is = |l: &Line, end: &str| l.at.file_name().is_some_and(|n| n.to_string_lossy().ends_with(end));
-    let ours = |p: &std::path::Path| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".sable-"));
+    let is = |l: &Line, end: &str| {
+        l.at.file_name()
+            .is_some_and(|n| n.to_string_lossy().ends_with(end))
+    };
+    let ours = |p: &std::path::Path| {
+        p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with(".sable-"))
+    };
     let journal = |l: &Line| l.at.to_string_lossy().contains("home");
     let mut changes = 0;
     // The journal has something written that is not on the disk yet.
@@ -335,9 +509,15 @@ fn check_log(log: &[Line]) -> usize {
             },
             Call::Rename => {
                 changes += 1;
-                assert!(!open && records > 0, "a rename without a flushed record: {l:?}");
+                assert!(
+                    !open && records > 0,
+                    "a rename without a flushed record: {l:?}"
+                );
                 if is(l, ".tmp") {
-                    assert!(safe.contains(&l.id), "a name for a file that is not on the disk: {l:?}");
+                    assert!(
+                        safe.contains(&l.id),
+                        "a name for a file that is not on the disk: {l:?}"
+                    );
                     temps.remove(&l.at);
                 }
                 let to = l.to.as_ref().unwrap();
@@ -345,7 +525,11 @@ fn check_log(log: &[Line]) -> usize {
             }
             Call::Remove | Call::Shell | Call::MakeFolder => {
                 changes += 1;
-                assert!(!open && records > 0, "{:?} without a flushed record: {l:?}", l.call);
+                assert!(
+                    !open && records > 0,
+                    "{:?} without a flushed record: {l:?}",
+                    l.call
+                );
             }
             _ => {}
         }
@@ -360,10 +544,15 @@ fn cut_while_it_waits() {
     let room = Room::new("waits");
     files(&room, &[("a/1", "one"), ("a/2", "two"), ("b/", "")]);
     let world = World::new(&room, plain_rules(&room)).unwrap();
-    let draft = world.engine.plan(1, &Ask::Copy(vec![room.at("a/1"), room.at("a/2")], room.at("b"), false));
+    let draft = world.engine.plan(
+        1,
+        &Ask::Copy(vec![room.at("a/1"), room.at("a/2")], room.at("b"), false),
+    );
     let (id, _) = world.engine.begin(draft).unwrap();
     files(&room, &[("b/1", "somebody's")]);
-    let Outcome::Waiting(q) = world.engine.run(id, &Unwatched, false) else { panic!("nothing was asked") };
+    let Outcome::Waiting(q) = world.engine.run(id, &Unwatched, false) else {
+        panic!("nothing was asked")
+    };
     assert_eq!((q.len(), q[0].to.clone()), (1, Some(room.at("b/1"))));
     drop(world);
     // The next worker asks the same, and takes the answer.
@@ -371,8 +560,17 @@ fn cut_while_it_waits() {
     assert_eq!(world.engine.open_jobs(), [id]);
     let reports = world.repair(replace).unwrap();
     assert_eq!(reports[0].asked, q);
-    assert_eq!(shown(&seen(&room)), ["a/", "a/1=one", "a/2=two", "b/", "b/1=one", "b/2=two"]);
-    assert!(world.lab.in_bin().contains_key(&room.at(r"b\1").to_string_lossy().into_owned()));
+    assert_eq!(
+        shown(&seen(&room)),
+        ["a/", "a/1=one", "a/2=two", "b/", "b/1=one", "b/2=two"]
+    );
+    assert!(world
+        .lab
+        .in_bin()
+        .contains_key(&room.at(r"b\1").to_string_lossy().into_owned()));
     assert!(world.turn(id, Kind::Undo).unwrap().all_done());
-    assert_eq!(shown(&seen(&room)), ["a/", "a/1=one", "a/2=two", "b/", "b/1=somebody's"]);
+    assert_eq!(
+        shown(&seen(&room)),
+        ["a/", "a/1=one", "a/2=two", "b/", "b/1=somebody's"]
+    );
 }

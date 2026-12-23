@@ -32,10 +32,13 @@ fn deed(at: &Path, deed: Deed, new: &str) -> (Option<String>, Option<String>) {
     let free = fs::symlink_metadata(at).is_err();
     let ok = match deed {
         // In place, with the same handle all along, or not at all.
-        Deed::Edit if !free => fs::OpenOptions::new().write(true).open(at).is_ok_and(|mut f| {
-            use std::io::Write;
-            f.set_len(0).is_ok() && f.write_all(new.as_bytes()).is_ok()
-        }),
+        Deed::Edit if !free => fs::OpenOptions::new()
+            .write(true)
+            .open(at)
+            .is_ok_and(|mut f| {
+                use std::io::Write;
+                f.set_len(0).is_ok() && f.write_all(new.as_bytes()).is_ok()
+            }),
         Deed::Save if !free => {
             let beside = at.with_extension("saved");
             fs::write(&beside, new).unwrap();
@@ -43,13 +46,19 @@ fn deed(at: &Path, deed: Deed, new: &str) -> (Option<String>, Option<String>) {
             let _ = fs::remove_file(&beside);
             r.is_ok()
         }
-        Deed::Delete if !free => return (None, fs::remove_file(at).is_ok().then_some(old).flatten()),
+        Deed::Delete if !free => {
+            return (None, fs::remove_file(at).is_ok().then_some(old).flatten())
+        }
         Deed::Create if free => {
             let _ = fs::create_dir(at.parent().unwrap());
-            fs::OpenOptions::new().write(true).create_new(true).open(at).is_ok_and(|mut f| {
-                use std::io::Write;
-                f.write_all(new.as_bytes()).is_ok()
-            })
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(at)
+                .is_ok_and(|mut f| {
+                    use std::io::Write;
+                    f.write_all(new.as_bytes()).is_ok()
+                })
         }
         _ => false,
     };
@@ -61,8 +70,16 @@ fn deed(at: &Path, deed: Deed, new: &str) -> (Option<String>, Option<String>) {
 }
 /// Files a deed may be about: those of the case, before and after it.
 fn victims(case: &Case) -> Vec<String> {
-    let before = case.files.iter().filter(|f| !f.0.ends_with('/')).map(|f| f.0.to_owned());
-    let after = case.after.iter().filter_map(|a| a.split_once('=')).map(|a| a.0.to_owned());
+    let before = case
+        .files
+        .iter()
+        .filter(|f| !f.0.ends_with('/'))
+        .map(|f| f.0.to_owned());
+    let after = case
+        .after
+        .iter()
+        .filter_map(|a| a.split_once('='))
+        .map(|a| a.0.to_owned());
     let all: BTreeSet<_> = before.chain(after).filter(|p| !p.contains(':')).collect();
     all.into_iter().collect()
 }
@@ -89,25 +106,50 @@ fn meddled(every: usize) -> u64 {
                 *there.lock().unwrap() = deed(&at, what, "somebody else's")
             }
         });
-        let world = go(case, part, &set, Rules { hook: Some(hook), ..(case.rules)(&set.room) });
+        let world = go(
+            case,
+            part,
+            &set,
+            Rules {
+                hook: Some(hook),
+                ..(case.rules)(&set.room)
+            },
+        );
         let (new, old) = done.lock().unwrap().clone();
         did.fetch_add(u64::from(new.is_some() || old.is_some()), Relaxed);
-        let agreed = world.as_ref().map(|w| w.agreed.lock().unwrap().clone()).unwrap_or_default();
-        let mut gone: Vec<&str> = case.gone.iter().copied().chain(agreed.iter().map(String::as_str)).collect();
+        let agreed = world
+            .as_ref()
+            .map(|w| w.agreed.lock().unwrap().clone())
+            .unwrap_or_default();
+        let mut gone: Vec<&str> = case
+            .gone
+            .iter()
+            .copied()
+            .chain(agreed.iter().map(String::as_str))
+            .collect();
         gone.extend(old.as_deref());
         // A stream goes with the file that somebody replaced or deleted.
-        gone.extend(case.files.iter().filter(|f| old.is_some() && f.0.contains(':')).map(|f| f.1));
+        gone.extend(
+            case.files
+                .iter()
+                .filter(|f| old.is_some() && f.0.contains(':'))
+                .map(|f| f.1),
+        );
         let mut all = set.before.clone();
         all.extend(new.clone());
         let r = nothing_lost(&gone, &set.room, &all).and_then(|()| {
             drop(world);
-            let world = World::new(&set.room, (case.rules)(&set.room)).map_err(|f| format!("{f:?}"))?;
+            let world =
+                World::new(&set.room, (case.rules)(&set.room)).map_err(|f| format!("{f:?}"))?;
             world.repair(case.answer).map_err(|t| format!("{t:?}"))?;
             nothing_lost(&gone, &set.room, &all)?;
             clean(&set.room)
         });
         if let Err(why) = r {
-            panic!("{} ({part:?}), before call {n} {what:?} {file}, left {new:?} took {old:?}: {why}", case.name)
+            panic!(
+                "{} ({part:?}), before call {n} {what:?} {file}, left {new:?} took {old:?}: {why}",
+                case.name
+            )
         }
     });
     did.into_inner()
@@ -147,14 +189,20 @@ fn cancelled(every: usize) -> u64 {
         let world = World::new(&set.room, (case.rules)(&set.room)).unwrap();
         let fail = |why: String| -> ! { panic!("{}, cancelled at call {n}: {why}", case.name) };
         let mut draft = world.engine.plan(1, &(case.ask)(&set.room));
-        let answers: Vec<_> = draft.questions.iter().map(|q| (q.id, (case.answer)(q))).collect();
+        let answers: Vec<_> = draft
+            .questions
+            .iter()
+            .map(|q| (q.id, (case.answer)(q)))
+            .collect();
         draft.answer(&*world.lab, &answers);
         let (id, _) = world.engine.begin(draft).unwrap();
         let ends = match world.engine.run(id, &Until(world.lab.clone(), n), false) {
             Outcome::Settled(ends) => ends,
             other => fail(format!("{other:?}")),
         };
-        nothing_lost(case.gone, &set.room, &set.before).and_then(|()| clean(&set.room)).unwrap_or_else(|e| fail(e));
+        nothing_lost(case.gone, &set.room, &set.before)
+            .and_then(|()| clean(&set.room))
+            .unwrap_or_else(|e| fail(e));
         let done = ends.iter().filter(|e| e.end == End::Done).count();
         let now = shown(&seen(&set.room));
         if done == 0 && now != shown(&set.first) {
@@ -190,7 +238,11 @@ fn cancelled_at_every_call() {
 /// A draft of the case's job with the case's answers, on record.
 pub fn begun(world: &World, case: &Case, room: &Room) -> Result<JobId, Trouble> {
     let mut draft = world.engine.plan(1, &(case.ask)(room));
-    let answers: Vec<_> = draft.questions.iter().map(|q| (q.id, (case.answer)(q))).collect();
+    let answers: Vec<_> = draft
+        .questions
+        .iter()
+        .map(|q| (q.id, (case.answer)(q)))
+        .collect();
     draft.answer(&*world.lab, &answers);
     world.engine.begin(draft).map(|b| b.0)
 }
@@ -203,21 +255,31 @@ fn stopped_after_cancel(every: usize) -> u64 {
             let all = calls(case, part);
             for n in 1..=all {
                 // Later than the last call of the job there is nothing.
-                jobs.extend((n + 1..=all).flat_map(|s| [Stop::Middle(s), Stop::After(s)]).map(|s| (case, n, s)))
+                jobs.extend(
+                    (n + 1..=all)
+                        .flat_map(|s| [Stop::Middle(s), Stop::After(s)])
+                        .map(|s| (case, n, s)),
+                )
             }
         }
     }
     let count = AtomicU64::new(0);
     all_of(some_of(jobs, every), |(case, n, stop)| {
         let set = set(case, Kind::Copy);
-        let rules = Rules { stop: Some(stop), ..(case.rules)(&set.room) };
-        let Ok(world) = World::new(&set.room, rules) else { return };
+        let rules = Rules {
+            stop: Some(stop),
+            ..(case.rules)(&set.room)
+        };
+        let Ok(world) = World::new(&set.room, rules) else {
+            return;
+        };
         if let Ok(id) = begun(&world, case, &set.room) {
             world.engine.run(id, &Until(world.lab.clone(), n), false);
         }
         let stopped = world.lab.stopped();
         drop(world);
-        let r = nothing_lost(case.gone, &set.room, &set.before).map_err(|e| format!("at the stop: {e}"));
+        let r = nothing_lost(case.gone, &set.room, &set.before)
+            .map_err(|e| format!("at the stop: {e}"));
         if let Err(why) = r.and_then(|()| repaired(case.gone, case, &set)) {
             panic!("{}, cancelled at call {n}, {stop:?}: {why}", case.name)
         }
@@ -242,28 +304,57 @@ fn stopped_after_cancel_at_many_calls() {
 fn no_journal(every: usize) -> u64 {
     let mut jobs = vec![];
     for (case, part) in parts() {
-        jobs.extend((1..=calls(case, part)).flat_map(|n| [112, 19, 1167].map(|c| (case, part, n, c))))
+        jobs.extend(
+            (1..=calls(case, part)).flat_map(|n| [112, 19, 1167].map(|c| (case, part, n, c))),
+        )
     }
     let jobs = some_of(jobs, every);
     let count = AtomicU64::new(0);
     all_of(jobs, |(case, part, n, code)| {
         let set = set(case, part);
-        let calls = [Call::Write, Call::Flush, Call::Reserve, Call::Swap, Call::Rename];
+        let calls = [
+            Call::Write,
+            Call::Flush,
+            Call::Reserve,
+            Call::Swap,
+            Call::Rename,
+        ];
         let always = calls.map(|c| (c, r"\home".to_owned(), code)).to_vec();
-        let world = go(case, part, &set, Rules { always, from: n, ..(case.rules)(&set.room) });
+        let world = go(
+            case,
+            part,
+            &set,
+            Rules {
+                always,
+                from: n,
+                ..(case.rules)(&set.room)
+            },
+        );
         // Nothing is changed any more once the journal cannot be written.
         let log = world.as_ref().map(|w| w.lab.log()).unwrap_or_default();
-        let broken = log.iter().position(|l| !l.ok && l.at.to_string_lossy().contains("home") && matches!(l.call, Call::Write | Call::Flush));
+        let broken = log.iter().position(|l| {
+            !l.ok
+                && l.at.to_string_lossy().contains("home")
+                && matches!(l.call, Call::Write | Call::Flush)
+        });
         let after = broken.map_or(&[][..], |b| &log[b..]);
-        let names = after.iter().find(|l| matches!(l.call, Call::Rename | Call::Shell | Call::MakeFolder) || (l.call == Call::Remove && !l.at.to_string_lossy().contains(".tmp")));
+        let names = after.iter().find(|l| {
+            matches!(l.call, Call::Rename | Call::Shell | Call::MakeFolder)
+                || (l.call == Call::Remove && !l.at.to_string_lossy().contains(".tmp"))
+        });
         let r = match names {
             Some(l) => Err(format!("it went on without its journal: {l:?}")),
             None => nothing_lost(case.gone, &set.room, &set.before),
         };
         drop(world);
-        let r = r.and_then(|()| repaired(case.gone, case, &set)).and_then(|()| came_to_its_end(case, &set, part));
+        let r = r
+            .and_then(|()| repaired(case.gone, case, &set))
+            .and_then(|()| came_to_its_end(case, &set, part));
         if let Err(why) = r {
-            panic!("{} ({part:?}), no journal ({code}) from call {n}: {why}", case.name)
+            panic!(
+                "{} ({part:?}), no journal ({code}) from call {n}: {why}",
+                case.name
+            )
         }
         count.fetch_add(1, Relaxed);
     });

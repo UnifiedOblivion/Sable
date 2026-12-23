@@ -5,6 +5,7 @@ mod kills;
 mod kinds;
 mod measure;
 mod random;
+mod speed;
 mod stops;
 mod worker;
 mod world;

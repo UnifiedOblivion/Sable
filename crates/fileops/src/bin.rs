@@ -46,7 +46,12 @@ fn note_says(note: &[u8]) -> Option<PathBuf> {
         }
         _ => return None,
     };
-    let units: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = text
+        .as_chunks()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .collect();
     let end = units.iter().position(|c| *c == 0).unwrap_or(units.len());
     Some(std::ffi::OsString::from_wide(&units[..end]).into())
 }
@@ -79,7 +84,9 @@ pub fn room(root: &Path, volume: &Volume) -> BinRoom {
         return none;
     }
     let guid = windows::core::GUID::from_u128(volume.id.guid);
-    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{{{guid:?}}}");
+    let key = format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{{{guid:?}}}"
+    );
     if number(&key, "NukeOnDelete").is_some_and(|n| n != 0) {
         return none;
     }
@@ -123,7 +130,10 @@ mod tests {
     }
     #[test]
     fn the_note_is_read_in_both_versions() {
-        let text: Vec<u8> = "C:\\a\\é.txt\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let text: Vec<u8> = "C:\\a\\é.txt\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
         let head = |v: u64| [v.to_le_bytes(), [0; 8], [0; 8]].concat();
         let mut one = [head(1), text.clone()].concat();
         one.resize(544, 0);

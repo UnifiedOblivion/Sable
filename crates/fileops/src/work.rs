@@ -3,7 +3,9 @@
 //! It holds `worker.lock`, repairs what was cut, and then does what windows
 //! ask for through the pipe. Each job has a thread of its own, which waits for
 //! answers and for its turn. A minute after the last job the process ends.
-use crate::{engine::Engine, guard::*, job::*, names::*, pipe::*, plan::*, run::*, sys::*, talk::*};
+use crate::{
+    engine::Engine, guard::*, job::*, names::*, pipe::*, plan::*, run::*, sys::*, talk::*,
+};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
@@ -29,7 +31,12 @@ pub fn lock(sys: &dyn Sys, home: &Path) -> Option<Lock> {
     // The guard is asked before anything is made in there.
     let home = sys.folder(home, Will::Change).ok()?;
     let mut open = std::fs::OpenOptions::new();
-    let file = open.write(true).create(true).truncate(false).share_mode(0).open(home.place.join("worker.lock"));
+    let file = open
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(home.place.join("worker.lock"));
     file.ok().map(|f| Lock(f.into()))
 }
 
@@ -49,8 +56,13 @@ fn key(path: &Path) -> Vec<u16> {
 }
 /// This path, or a folder it is in, is one of those.
 fn within(path: &[u16], all: &HashSet<Vec<u16>>, itself: bool) -> bool {
-    let cuts = path.iter().enumerate().filter(|(_, u)| **u == u16::from(b'\\')).map(|(n, _)| n);
-    (itself && all.contains(path)) || (!all.is_empty() && cuts.into_iter().any(|n| all.contains(&path[..n])))
+    let cuts = path
+        .iter()
+        .enumerate()
+        .filter(|(_, u)| **u == u16::from(b'\\'))
+        .map(|(n, _)| n);
+    (itself && all.contains(path))
+        || (!all.is_empty() && cuts.into_iter().any(|n| all.contains(&path[..n])))
 }
 impl Claim {
     fn of_ask(ask: &Ask) -> Self {
@@ -64,9 +76,16 @@ impl Claim {
         match ask {
             Ask::Copy(from, to, _) => bring(from, to, false),
             Ask::Move(from, to) => bring(from, to, true),
-            Ask::Rename(pairs) => c.changes = pairs.iter().flat_map(|(p, n)| [key(p), key(&p.with_file_name(n.os()))]).collect(),
+            Ask::Rename(pairs) => {
+                c.changes = pairs
+                    .iter()
+                    .flat_map(|(p, n)| [key(p), key(&p.with_file_name(n.os()))])
+                    .collect()
+            }
             Ask::NewFolder(at, name) => c.changes = [key(&at.join(name.os()))].into(),
-            Ask::Recycle(what) | Ask::Delete(what) => c.changes = what.iter().map(|p| key(p)).collect(),
+            Ask::Recycle(what) | Ask::Delete(what) => {
+                c.changes = what.iter().map(|p| key(p)).collect()
+            }
         }
         c.short()
     }
@@ -84,7 +103,11 @@ impl Claim {
     /// What lies inside of something else that is named says nothing new.
     fn short(mut self) -> Self {
         for all in [&mut self.reads, &mut self.changes] {
-            let inside: Vec<_> = all.iter().filter(|p| within(p, all, false)).cloned().collect();
+            let inside: Vec<_> = all
+                .iter()
+                .filter(|p| within(p, all, false))
+                .cloned()
+                .collect();
             inside.iter().for_each(|p| {
                 all.remove(p);
             })
@@ -93,8 +116,12 @@ impl Claim {
     }
     /// One changes what the other one uses.
     fn meets(&self, other: &Self) -> bool {
-        let touch = |a: &HashSet<Vec<u16>>, b: &HashSet<Vec<u16>>| a.iter().any(|p| within(p, b, true)) || b.iter().any(|p| within(p, a, true));
-        touch(&self.changes, &other.changes) || touch(&self.changes, &other.reads) || touch(&self.reads, &other.changes)
+        let touch = |a: &HashSet<Vec<u16>>, b: &HashSet<Vec<u16>>| {
+            a.iter().any(|p| within(p, b, true)) || b.iter().any(|p| within(p, a, true))
+        };
+        touch(&self.changes, &other.changes)
+            || touch(&self.changes, &other.reads)
+            || touch(&self.reads, &other.changes)
     }
 }
 
@@ -177,7 +204,16 @@ struct Entry {
 }
 impl Entry {
     fn new(window: Option<u64>) -> Self {
-        Self { window, phase: Phase::Queued, begun: window.is_none(), round: 0, answers: None, again: false, cancel: Arc::default(), said: None }
+        Self {
+            window,
+            phase: Phase::Queued,
+            begun: window.is_none(),
+            round: 0,
+            answers: None,
+            again: false,
+            cancel: Arc::default(),
+            said: None,
+        }
     }
 }
 enum What {
@@ -224,7 +260,12 @@ impl Watch for Watcher<'_> {
     fn progress(&self, p: Progress) {
         let now = self.start.elapsed().as_millis() as u64;
         let last = self.told.load(Relaxed);
-        if now >= last && self.told.compare_exchange(last, now + 50, Relaxed, Relaxed).is_ok() {
+        if now >= last
+            && self
+                .told
+                .compare_exchange(last, now + 50, Relaxed, Relaxed)
+                .is_ok()
+        {
             self.worker.say(self.number, Hear::Progress(p))
         }
     }
@@ -272,11 +313,13 @@ impl Worker {
         let mut told = false;
         loop {
             let e = &state.jobs[&number];
-            if state.closing || (e.cancel.load(Relaxed) && !e.begun) || !self.wanted(&state, number) {
+            if state.closing || (e.cancel.load(Relaxed) && !e.begun) || !self.wanted(&state, number)
+            {
                 return None;
             }
             let before = state.claims.iter().take_while(|c| c.0 != number);
-            let free = before.into_iter().all(|c| !c.1.meets(claim)) && (repair || state.repairs == 0);
+            let free =
+                before.into_iter().all(|c| !c.1.meets(claim)) && (repair || state.repairs == 0);
             if free && state.running < AT_ONCE {
                 state.running += 1;
                 state.jobs.get_mut(&number).expect("it is still here").phase = Phase::Working;
@@ -299,7 +342,12 @@ impl Worker {
         e.begun || e.window.is_some_and(|w| state.windows.contains_key(&w))
     }
     /// Ask, and block until somebody answers. Nothing when nobody will.
-    fn ask(&self, number: u128, questions: Vec<Question>, begun: bool) -> Option<Vec<(u32, Answer)>> {
+    fn ask(
+        &self,
+        number: u128,
+        questions: Vec<Question>,
+        begun: bool,
+    ) -> Option<Vec<(u32, Answer)>> {
         // Another round than any before, also of a worker that is gone.
         let round = self.engine.sys.random() as u64;
         {
@@ -307,7 +355,18 @@ impl Worker {
             let e = state.jobs.get_mut(&number)?;
             (e.round, e.answers, e.phase) = (round, None, Phase::Asking);
         }
-        let give_up: Vec<_> = questions.iter().map(|q| (q.id, *[Answer::Skip, Answer::Both, Answer::Again].iter().find(|a| q.answers.contains(a)).unwrap_or(&Answer::Again))).collect();
+        let give_up: Vec<_> = questions
+            .iter()
+            .map(|q| {
+                (
+                    q.id,
+                    *[Answer::Skip, Answer::Both, Answer::Again]
+                        .iter()
+                        .find(|a| q.answers.contains(a))
+                        .unwrap_or(&Answer::Again),
+                )
+            })
+            .collect();
         self.say(number, Hear::Asked(round, questions, begun));
         let mut state = self.state();
         loop {
@@ -331,16 +390,26 @@ impl Worker {
         let mut rest = vec![];
         let (id, claim, mut turn, mut resumed) = match what {
             What::Repair(id) => {
-                let claim = self.engine.job(id).map(|j| Claim::of_plan(&j.plan)).unwrap_or_default();
+                let claim = self
+                    .engine
+                    .job(id)
+                    .map(|j| Claim::of_plan(&j.plan))
+                    .unwrap_or_default();
                 let turn = self.turn(number, &claim, true);
                 (id, claim, turn, true)
             }
             what => {
                 let claim = match &what {
                     What::Ask(ask) => Claim::of_ask(ask),
-                    What::Turn(_, id) | What::Repair(id) => self.engine.job(*id).map(|j| Claim::of_plan(&j.plan)).unwrap_or_default(),
+                    What::Turn(_, id) | What::Repair(id) => self
+                        .engine
+                        .job(*id)
+                        .map(|j| Claim::of_plan(&j.plan))
+                        .unwrap_or_default(),
                 };
-                let Some(mut turn) = self.turn(number, &claim, false) else { return self.over(number, Hear::Dropped) };
+                let Some(mut turn) = self.turn(number, &claim, false) else {
+                    return self.over(number, Hear::Dropped);
+                };
                 let draft = match &what {
                     What::Ask(ask) => Ok(self.engine.plan(number, ask)),
                     What::Turn(Kind::Redo, id) => self.engine.redo(number, *id),
@@ -354,7 +423,9 @@ impl Worker {
                     // Nothing is changed yet, so nobody has to wait for this.
                     drop(turn);
                     self.let_go(number);
-                    let Some(answers) = self.ask(number, draft.questions.clone(), false) else { return self.over(number, Hear::Dropped) };
+                    let Some(answers) = self.ask(number, draft.questions.clone(), false) else {
+                        return self.over(number, Hear::Dropped);
+                    };
                     turn = match self.turn(number, &claim, false) {
                         Some(turn) => turn,
                         None => return self.over(number, Hear::Dropped),
@@ -364,7 +435,9 @@ impl Worker {
                 let (told, kind) = (draft.told.clone(), draft.plan.kind);
                 let (id, not) = match self.engine.begin(draft) {
                     Ok(it) => it,
-                    Err(why) => return self.over(number, Hear::Refused(vec![(PathBuf::new(), why)])),
+                    Err(why) => {
+                        return self.over(number, Hear::Refused(vec![(PathBuf::new(), why)]))
+                    }
                 };
                 rest = not;
                 if let Some(e) = self.state().jobs.get_mut(&number) {
@@ -378,7 +451,13 @@ impl Worker {
         let mut first = resumed;
         while turn.is_some() {
             let cancel = self.state().jobs[&number].cancel.clone();
-            let watch = Watcher { worker: self, number, cancel, start: Instant::now(), told: AtomicU64::new(0) };
+            let watch = Watcher {
+                worker: self,
+                number,
+                cancel,
+                start: Instant::now(),
+                told: AtomicU64::new(0),
+            };
             let outcome = self.engine.run(id, &watch, resumed);
             drop(turn);
             if std::mem::take(&mut first) {
@@ -387,12 +466,19 @@ impl Worker {
             }
             match outcome {
                 Outcome::Settled(ends) => {
-                    let mut report = self.engine.report(id).unwrap_or(Report { id, kind, done: ends.len() as u32, rest: vec![] });
+                    let mut report = self.engine.report(id).unwrap_or(Report {
+                        id,
+                        kind,
+                        done: ends.len() as u32,
+                        rest: vec![],
+                    });
                     report.rest.append(&mut rest);
                     return self.over(number, Hear::Ended(report));
                 }
                 Outcome::Waiting(questions) => {
-                    let Some(answers) = self.ask(number, questions, true) else { return };
+                    let Some(answers) = self.ask(number, questions, true) else {
+                        return;
+                    };
                     if let Err(f) = self.engine.answer(id, &answers) {
                         self.say(number, Hear::Halted(Trouble::Journal(f.code)))
                     }
@@ -454,7 +540,10 @@ impl Worker {
             }
         };
         // The same number again is the same job, whoever asks.
-        let settled = self.engine.numbered(number).and_then(|id| self.engine.report(id));
+        let settled = self
+            .engine
+            .numbered(number)
+            .and_then(|id| self.engine.report(id));
         let mut state = self.state();
         if let Some(e) = state.jobs.get_mut(&number) {
             if let Some(said) = e.said.clone() {
@@ -478,7 +567,12 @@ impl Worker {
     fn small(&self, window: &Arc<Window>, number: u128, say: Say) {
         match say {
             Say::Answer(round, answers) => {
-                if let Some(e) = self.state().jobs.get_mut(&number).filter(|e| e.round == round && e.phase == Phase::Asking) {
+                if let Some(e) = self
+                    .state()
+                    .jobs
+                    .get_mut(&number)
+                    .filter(|e| e.round == round && e.phase == Phase::Asking)
+                {
                     e.answers = Some(answers)
                 }
             }
@@ -495,17 +589,37 @@ impl Worker {
             }
             Say::Never(drives) => {
                 let failed = drives.and_then(|d| self.engine.set_never(d).err());
-                window.tell(number, &failed.map_or_else(|| Hear::Never(self.engine.never()), |f| Hear::Halted(f.into())))
+                window.tell(
+                    number,
+                    &failed.map_or_else(
+                        || Hear::Never(self.engine.never()),
+                        |f| Hear::Halted(f.into()),
+                    ),
+                )
             }
             // Both ask Windows, which can take a while.
-            Say::Holders(path) => self.aside(window, move |w| w.holders(&path).map(Hear::Holders), number),
-            Say::OnDrive(path) => self.aside(window, move |w| w.engine.on_drive(&path).map(Hear::OnDrive), number),
+            Say::Holders(path) => {
+                self.aside(window, move |w| w.holders(&path).map(Hear::Holders), number)
+            }
+            Say::OnDrive(path) => self.aside(
+                window,
+                move |w| w.engine.on_drive(&path).map(Hear::OnDrive),
+                number,
+            ),
             Say::Ask(_) | Say::Undo(_) | Say::Redo(_) => unreachable!("those are jobs"),
         }
         self.news.notify_all()
     }
-    fn aside(&self, window: &Arc<Window>, f: impl FnOnce(&Worker) -> Res<Hear> + Send + 'static, number: u128) {
-        let (me, window) = (self.me.upgrade().expect("somebody is calling"), window.clone());
+    fn aside(
+        &self,
+        window: &Arc<Window>,
+        f: impl FnOnce(&Worker) -> Res<Hear> + Send + 'static,
+        number: u128,
+    ) {
+        let (me, window) = (
+            self.me.upgrade().expect("somebody is calling"),
+            window.clone(),
+        );
         std::thread::spawn(move || {
             let hear = f(&me).unwrap_or_else(|f| Hear::Refused(vec![(PathBuf::new(), f.into())]));
             window.tell(number, &hear)
@@ -514,14 +628,25 @@ impl Worker {
     fn holders(&self, path: &Path) -> Res<Vec<Holder>> {
         let bad = || Fault::new(Call::Open, 123);
         let path = verbatim(path).ok_or_else(bad)?;
-        let (above, name) = (path.parent().ok_or_else(bad)?, Name::of(&path).ok_or_else(bad)?);
-        Ok(self.engine.sys.holders(&self.engine.sys.folder(above, Will::Read)?, &name))
+        let (above, name) = (
+            path.parent().ok_or_else(bad)?,
+            Name::of(&path).ok_or_else(bad)?,
+        );
+        Ok(self
+            .engine
+            .sys
+            .holders(&self.engine.sys.folder(above, Will::Read)?, &name))
     }
     /// A window has come. One thread reads what it says, one writes to it.
     fn welcome(&self, pipe: Pipe) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Relaxed);
-        let window = Arc::new(Window { id, pipe, queue: Mutex::new(Some(VecDeque::new())), more: Condvar::new() });
+        let window = Arc::new(Window {
+            id,
+            pipe,
+            queue: Mutex::new(Some(VecDeque::new())),
+            more: Condvar::new(),
+        });
         window.tell(0, &Hear::Hello(VERSION));
         let lost = self.engine.lost();
         if !lost.is_empty() {
@@ -589,7 +714,8 @@ pub fn main(data: &Path) -> io::Result<()> {
     // For tests. This can only take rights away: with it, one folder below the
     // temporary one is all there is.
     let guard = match std::env::var_os("SABLE_FILES_ONLY") {
-        Some(room) => Guard::only(Path::new(&room)).map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?,
+        Some(room) => Guard::only(Path::new(&room))
+            .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?,
         None => Guard::owner(vec![]),
     };
     let home = home(data);
@@ -620,9 +746,15 @@ pub fn run(sys: Arc<dyn Sys>, home: &Path, idle: Duration) -> io::Result<Left> {
         }
         std::thread::sleep(Duration::from_millis(50))
     };
-    let engine = Engine::open(sys, home).map_err(|f| io::Error::from_raw_os_error(f.code as i32))?;
+    let engine =
+        Engine::open(sys, home).map_err(|f| io::Error::from_raw_os_error(f.code as i32))?;
     let mut server = Server::new(&name)?;
-    let worker = Arc::new_cyclic(|me| Worker { engine, state: Mutex::default(), news: Condvar::new(), me: me.clone() });
+    let worker = Arc::new_cyclic(|me| Worker {
+        engine,
+        state: Mutex::default(),
+        news: Condvar::new(),
+        me: me.clone(),
+    });
     let open = worker.engine.open_jobs();
     {
         let mut state = worker.state();
@@ -657,14 +789,31 @@ mod tests {
     }
     #[test]
     fn who_gets_in_whose_way() {
-        let copy = |from: &[&str], to: &str| Claim::of_ask(&Ask::Copy(paths(from), to.into(), false));
+        let copy =
+            |from: &[&str], to: &str| Claim::of_ask(&Ask::Copy(paths(from), to.into(), false));
         let bin = |what: &[&str]| Claim::of_ask(&Ask::Recycle(paths(what)));
         let one = copy(&[r"C:\a\x", r"C:\a\d"], r"C:\b");
-        assert!(!one.meets(&copy(&[r"C:\a\x", r"C:\a\d"], r"C:\c")), "both only read");
+        assert!(
+            !one.meets(&copy(&[r"C:\a\x", r"C:\a\d"], r"C:\c")),
+            "both only read"
+        );
         assert!(one.meets(&copy(&[r"C:\z\X"], r"C:\B")), "the same new name");
-        assert!(!one.meets(&copy(&[r"C:\z\y"], r"C:\b")), "another name in the same folder");
-        for used in [r"C:\a\x", r"C:\a\d\in\it", r"C:\a", r"C:\b\d\more", r"C:\b", r"c:\A\X"] {
-            assert!(one.meets(&bin(&[used])) && bin(&[used]).meets(&one), "{used}");
+        assert!(
+            !one.meets(&copy(&[r"C:\z\y"], r"C:\b")),
+            "another name in the same folder"
+        );
+        for used in [
+            r"C:\a\x",
+            r"C:\a\d\in\it",
+            r"C:\a",
+            r"C:\b\d\more",
+            r"C:\b",
+            r"c:\A\X",
+        ] {
+            assert!(
+                one.meets(&bin(&[used])) && bin(&[used]).meets(&one),
+                "{used}"
+            );
         }
         assert!(!one.meets(&bin(&[r"C:\a\xy", r"C:\a2", r"C:\b\x2"])));
         assert_eq!(bin(&[r"C:\a", r"C:\a\x", r"C:\a\d\y"]).changes.len(), 1);

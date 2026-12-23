@@ -70,7 +70,11 @@ impl<T: Wire> Wire for Option<T> {
         }
     }
     fn get(from: &mut &[u8]) -> Option<Self> {
-        Some(if bool::get(from)? { Some(T::get(from)?) } else { None })
+        Some(if bool::get(from)? {
+            Some(T::get(from)?)
+        } else {
+            None
+        })
     }
 }
 impl<T: Wire> Wire for Box<T> {
@@ -190,8 +194,15 @@ mod tests {
     fn everything_comes_back_and_nothing_cut_short_does() {
         // Half of a character is a name all the same.
         let odd = Name::known(&[0xd83d, 0x61]).unwrap();
-        let pair = Pair { a: Some(7), b: vec![(1, odd), (2, Name::text("x").unwrap())] };
-        for it in [Some3::One, Some3::Two(pair), Some3::Three("é".into(), r"C:\a".into())] {
+        let pair = Pair {
+            a: Some(7),
+            b: vec![(1, odd), (2, Name::text("x").unwrap())],
+        };
+        for it in [
+            Some3::One,
+            Some3::Two(pair),
+            Some3::Three("é".into(), r"C:\a".into()),
+        ] {
             let all = bytes(&it);
             assert_eq!(whole::<Some3>(&all), Some(it.clone()));
             for n in 0..all.len() {
