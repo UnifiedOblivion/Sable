@@ -447,6 +447,7 @@ impl App {
     // Keep the desktop hidden until the shell knows which displays, style
     // and accessibility settings to use. Proofs start with the sample layout.
     fn create(live: bool) -> Result<Self> {
+        live::keep_components();
         Ok(Self {
             access: Default::default(),
             agents: Default::default(),

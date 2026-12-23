@@ -35,6 +35,16 @@ impl<T: Send + 'static> Worker<T> {
         done
     }
 }
+/// Keep the code of Windows' own components loaded until the process ends.
+/// What makes them is kept from its first use on, for every thread. Once the
+/// last thread left COM, Windows unloaded that code, and the next worker to
+/// ask ran into nothing: a crash.
+pub fn keep_components() {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        let _ = unsafe { CoIncrementMTAUsage() };
+    })
+}
 fn worker<T: Send + 'static>(
     msg: u32,
     mode: COINIT,
@@ -497,6 +507,11 @@ fn only_the_current_file_request_can_finish_or_add_results() {
 /// and sleeps again. So the work is done by the time the message is there.
 #[test]
 fn a_message_finds_its_own_work_done() {
+    // A thread has no queue until it asks for a message, and one sent before
+    // that is lost. The shell's own thread has windows by then.
+    unsafe {
+        let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
+    }
     for i in 0..300 {
         let work = items::spawn(SETTINGS_READY, move || i);
         let mut m = MSG::default();
@@ -506,6 +521,24 @@ fn a_message_finds_its_own_work_done() {
         assert!(work.is_finished(), "{i}");
         assert_eq!(work.join(), Some(i));
     }
+}
+/// What a worker used is used again after every thread has left COM. Here
+/// that is the end of a test, in the shell it is the moment it closes.
+#[test]
+fn a_component_outlives_the_last_apartment() {
+    let turns = || {
+        worker(WM_NULL, COINIT_MULTITHREADED, || {
+            windows::Devices::Radios::Radio::GetRadiosAsync().is_ok()
+        })
+        .join()
+        .unwrap()
+    };
+    let first = {
+        let _com = events::Apartment::enter();
+        let _app = App::new(false).unwrap();
+        turns()
+    };
+    assert_eq!(turns(), first);
 }
 /// A Windows menu, a drag or a question runs a loop of its own, and drops
 /// what the workers say meanwhile. What they did is taken all the same, and
