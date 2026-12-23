@@ -1338,7 +1338,7 @@ impl Island {
             self.state_view(c, p, to, (w, top), skip_moving)
         } else {
             // The body cuts off what it has no room for yet.
-            let _body = c.clip_scope(MIDDLE - w / 2. + 1., top, w - 2., (h - 1.).max(0.));
+            let _body = self.inside(c, top);
             c.view_change(
                 self.change,
                 (0., 0., 500., 266.),
@@ -1368,21 +1368,8 @@ impl Island {
     ) {
         match state {
             State::Rest => {
-                let _own = c.pale_scope(false);
-                let p = body::night(p);
-                let old = self.lives.views().0;
-                if !self.lives.settled() {
-                    // What was there leaves before what comes is in focus,
-                    // both riding on the ends of the one body.
-                    let share = self.lives.share(self.lives.aim());
-                    c.fade(handover(1. - share, false), || {
-                        self.draw_line(c, p, w, old, false)
-                    });
-                    return c.fade(handover(share, true), || {
-                        self.draw_line(c, p, w, self.lives.aim(), false)
-                    });
-                }
-                self.draw_line(c, p, w, self.lives.aim(), skip_moving)
+                let (_own, p) = body::on_hardware(c, p);
+                self.draw_line(c, p, w, skip_moving)
             }
             State::Glance => c.local(0., top, 1., || self.glance(c, p)),
             State::Active => c.local(0., top, 1., || self.draw_head(c, p)),
@@ -1391,8 +1378,7 @@ impl Island {
     }
     /// A message, or the track that has just started.
     fn glance(&self, c: &Canvas, p: Palette) {
-        let _own = c.pale_scope(false);
-        let p = body::night(p);
+        let (_own, p) = body::on_hardware(c, p);
         let mid = State::Glance.size().1 / 2.;
         let Some(text) = self.notice.as_deref() else {
             if self.player.title.is_empty() {
@@ -1473,12 +1459,12 @@ impl Island {
 }
 /// The strength of one side of a change that is `share` its own. What leaves
 /// clears the way ahead of what arrives, so two lines of text are never read
-/// through each other, and the two never fade out together.
+/// through each other.
 fn handover(share: f32, arriving: bool) -> f32 {
     let q = if arriving {
-        (share - 0.1) / 0.72
+        (share - 0.26) / 0.6
     } else {
-        (share - 0.5) / 0.5
+        (share - 0.58) / 0.42
     }
     .clamp(0., 1.);
     q * q * (3. - 2. * q)

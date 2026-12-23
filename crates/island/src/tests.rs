@@ -16,12 +16,15 @@ pub(super) fn player() -> Player {
 }
 
 #[test]
-fn something_is_always_in_view_through_a_change() {
+fn two_lines_are_never_read_through_each_other() {
     assert_eq!((handover(1., true), handover(1., false)), (1., 1.));
     assert_eq!((handover(0., true), handover(0., false)), (0., 0.));
     for n in 0..=100 {
         let q = n as f32 / 100.;
-        assert!(handover(q, true).max(handover(1. - q, false)) > 0.25, "{q}");
+        let (comes, leaves) = (handover(q, true), handover(1. - q, false));
+        assert!(comes.min(leaves) < 0.1, "{q}");
+        // The place is never quite empty.
+        assert!(comes.max(leaves) > 0.04, "{q}");
     }
 }
 #[test]

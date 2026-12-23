@@ -4,7 +4,7 @@
 //! voice itself and the way out are all there is on it. The words come out
 //! under it on the sheet, and one quiet line at the foot says where they go.
 use super::*;
-use crate::body::night;
+use crate::body::on_hardware;
 use crate::panel::{within, Box4};
 
 /// Characters a line of the text holds before it is measured, and the most
@@ -651,8 +651,7 @@ impl Island {
         true
     }
     pub(super) fn draw_head(&self, c: &Canvas, p: Palette) {
-        let _own = c.pale_scope(false);
-        let p = night(p);
+        let (_own, p) = on_hardware(c, p);
         if self.recording {
             return self.recording_head(c);
         }
@@ -665,7 +664,8 @@ impl Island {
         // One line says what it is doing. The next takes over from it.
         let (from, to, _) = self.moods.views();
         for mood in [from, to] {
-            let arriving = mood == self.moods.aim();
+            // Turned back, it goes the way it came.
+            let arriving = mood == to;
             let share = self.moods.share(mood);
             let y = if mood == Mood::Idle { 23. } else { 19. };
             c.fade(handover(share, arriving), || {
@@ -1145,7 +1145,10 @@ impl Island {
                 return c.text("Hands-free", x + 21., y, 66., 11., 1, quiet);
             }
             Foot::Count => {
-                return c.text_right(&self.preview_count, x, y, w - 8., 11., TAB, quiet);
+                // With nothing after it, it ends under the clock.
+                let last = x + w > TEXT_LEFT + TEXT_WIDE;
+                let wide = if last { w } else { w - 8. };
+                return c.text_right(&self.preview_count, x, y, wide, 11., TAB, quiet);
             }
         };
         let hot = self.heat(k).min(1.);

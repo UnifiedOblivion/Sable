@@ -43,6 +43,14 @@ impl Island {
         let loose = (h * 0.5).min(CORNER);
         docked + (loose - docked) * f
     }
+    /// Keep what is drawn within a body that starts at `top`, clear of its
+    /// round lower corners. A change of view is made of marks and soft edges,
+    /// and they must not show past the outline.
+    pub(super) fn inside<'a>(&self, c: &'a Canvas<'_>, top: f32) -> ClipScope<'a> {
+        let (w, h) = self.surface_size();
+        let inset = (self.corner(h).min(w / 2.) * 0.34).max(1.);
+        c.clip_scope(MIDDLE - w / 2. + inset, top, w - 2. * inset, h - inset)
+    }
     /// The Notch's outline at this size: the radius of its lower corners,
     /// the start point and the closed path.
     ///
@@ -165,8 +173,8 @@ impl Island {
                 c.cast_shadow(&body, (l, top - hang, w, h + hang), r, DEPTH, p)
             })
         }
-        let framed = p.contrast || c.theme().is_some();
-        if open > 0. {
+        let themed = c.theme().is_some();
+        if open > 0. || themed {
             // Docked, the upper edge belongs to the screen, not the sheet.
             // The polished edge waits above the outline and comes into view
             // as the notch floats free.
@@ -176,8 +184,10 @@ impl Island {
             c.material_edge(&body, (l, top - lift, w, h + lift), p);
             self.stage_light(c, p, &body, (l, top, w, h))
         }
-        self.hardware(c, &body, (top, w, bar, h), p, framed);
-        if framed {
+        if !themed {
+            self.hardware(c, &body, (top, w, bar, h), p)
+        }
+        if p.contrast && !themed {
             // Increased contrast frames every sheet, the hardware as well.
             c.material_edge(&body, (l, top, w, h), night(p))
         }
@@ -193,11 +203,10 @@ impl Island {
         body: &Shape,
         (top, w, bar, h): (f32, f32, f32, f32),
         p: Palette,
-        framed: bool,
     ) {
         let _own = c.pale_scope(false);
         // The line of the sheet's own edge must not show against the black.
-        let over = if framed { 0. } else { 1.6 };
+        let over = if p.contrast { 0. } else { 1.6 };
         if bar >= h {
             return c.solid(body, 0, 1., 0.);
         }
@@ -260,6 +269,16 @@ pub(super) fn night(p: Palette) -> Palette {
         glass: false,
         light: false,
         ..p
+    }
+}
+/// Draw on the hardware from here on, until the guard drops. A contrast
+/// theme has no black of its own: there the Notch is one sheet in the
+/// theme's colours, and what stands on it is drawn for that sheet.
+pub(super) fn on_hardware<'a>(c: &'a Canvas<'_>, p: Palette) -> (PaleScope<'a>, Palette) {
+    if c.theme().is_some() {
+        (c.pale_scope(p.light), p)
+    } else {
+        (c.pale_scope(false), night(p))
     }
 }
 

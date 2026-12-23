@@ -86,6 +86,16 @@ enum Piece {
     Report(Activity),
     Second(Activity),
 }
+/// The sky and the temperature beside it as two pieces, so that each can go
+/// its own way while the line changes.
+fn apart((piece, x, w): (Piece, f32, f32)) -> [Option<(Piece, f32, f32)>; 2] {
+    let (sky, temp) = (Piece::Cell(Cell::Sky), Piece::Cell(Cell::Temp));
+    match piece {
+        Piece::Cell(Cell::SkyTemp) => [Some((sky, x, 20.)), Some((temp, x + 23., w - 23.))],
+        Piece::Cell(Cell::TempSky) => [Some((temp, x, w - 23.)), Some((sky, x + w - 20., 20.))],
+        _ => [Some((piece, x, w)), None],
+    }
+}
 /// The pieces at one end, from left to right, each with its width.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Side {
@@ -474,8 +484,9 @@ impl Island {
     /// Draws only the piece that moves, where it stands.
     pub fn draw_ear_overlay(&self, c: &Canvas, p: Palette) {
         if let Some((piece, x, w)) = self.alive().filter(|_| self.ambient_ear_only) {
+            let (_own, p) = body::on_hardware(c, p);
             c.local(0., self.line_top(), 1., || {
-                self.draw_piece(c, body::night(p), piece, x, w)
+                self.draw_piece(c, p, piece, x, w)
             })
         }
     }
@@ -485,15 +496,44 @@ impl Island {
         (self.icon_time * pace) as u32 % ROUND
     }
     /// The resting line on a body `w` wide. `skip` leaves out what moves.
-    pub(super) fn draw_line(&self, c: &Canvas, p: Palette, w: f32, lives: Pair, skip: bool) {
+    pub(super) fn draw_line(&self, c: &Canvas, p: Palette, w: f32, skip: bool) {
         let alive = self.alive().filter(|_| skip).map(|a| a.0);
         c.local(0., self.line_top(), 1., || {
-            for (piece, x, w) in self.places(lives, w) {
+            if !self.lives.settled() {
+                for (piece, x, w, a) in self.changing(w) {
+                    c.fade(a, || self.draw_piece(c, p, piece, x, w))
+                }
+                return;
+            }
+            for (piece, x, w) in self.places(self.lives.aim(), w) {
                 if alive != Some(piece) {
                     self.draw_piece(c, p, piece, x, w)
                 }
             }
         })
+    }
+    /// One line giving way to another: each piece, its left edge, its width
+    /// and how much of it there is. What both have, such as the clock, slides
+    /// to its new place and is there throughout. The rest of the old one is
+    /// gone before what is new comes in.
+    fn changing(&self, w: f32) -> impl Iterator<Item = (Piece, f32, f32, f32)> + '_ {
+        let (from, to, _) = self.lives.views();
+        let come = self.lives.share(to);
+        let soft = |q: f32| {
+            let q = q.clamp(0., 1.);
+            q * q * (3. - 2. * q)
+        };
+        let (leaves, comes) = (soft(1. - come / 0.4), soft((come - 0.4) / 0.5));
+        let line = move |lives| self.places(lives, w).flat_map(apart).flatten();
+        let find = move |lives, piece| line(lives).find(|at| at.0 == piece);
+        let old = line(from)
+            .filter(move |at| find(to, at.0).is_none())
+            .map(move |(piece, x, w)| (piece, x, w, leaves));
+        let new = line(to).map(move |(piece, x, w)| match find(from, piece) {
+            Some((_, was, _)) => (piece, was + (x - was) * come, w, 1.),
+            None => (piece, x, w, comes),
+        });
+        old.chain(new)
     }
     fn draw_piece(&self, c: &Canvas, p: Palette, piece: Piece, x: f32, w: f32) {
         use Activity::*;
@@ -520,7 +560,7 @@ impl Island {
                 let seconds = self.elapsed as u32;
                 let text = &mut [0; 8];
                 let text = figures(seconds, seconds >= 3600, text);
-                Figures::Text.draw(c, text, x + w, WHITE)
+                Figures::new(c, self.readout.matrix).draw(c, text, x + w, WHITE)
             }
             Piece::Sign(Timer) => self.timer_sign(c, p, mid, 8.2, 2.4),
             Piece::Second(Timer) => self.timer_sign(c, p, mid, 6.4, 2.),
@@ -878,6 +918,52 @@ mod tests {
                 }
             }
         }
+    }
+    /// As one line gives way to another the clock and the temperature slide
+    /// and are never away. What only one of the lines has never shows through
+    /// what only the other has, and turned back it all goes the way it came.
+    #[test]
+    fn a_line_changes_round_what_it_keeps() {
+        let mut i = Island {
+            readout: line(),
+            ..Default::default()
+        };
+        i.update(1., true);
+        let mut told = vec![];
+        for playing in [true, false] {
+            i.playing = playing;
+            let mut way = vec![];
+            for _ in 0..12 {
+                i.update(1. / 60., false);
+                if i.lives.settled() {
+                    break;
+                }
+                let now: Vec<_> = i.changing(300.).collect();
+                for kept in [Cell::Clock, Cell::Temp] {
+                    let of = |at: &&(Piece, f32, f32, f32)| at.0 == Piece::Cell(kept);
+                    let here: Vec<_> = now.iter().filter(of).collect();
+                    assert!(here.len() == 1 && here[0].3 == 1., "{kept:?}");
+                }
+                let most = |piece: Piece| {
+                    let of = now.iter().filter(|at| at.0 == piece);
+                    of.map(|at| at.3).fold(0., f32::max)
+                };
+                let (date, art) = (
+                    most(Piece::Cell(Cell::Date)),
+                    most(Piece::Sign(Activity::Music)),
+                );
+                assert!(date.min(art) < 0.01, "{date} {art}");
+                way.push(now)
+            }
+            assert!(way.len() > 6);
+            told.push(way)
+        }
+        // Turned back in the middle, it retraces its steps.
+        let back = &told[1];
+        assert!(told[0].iter().any(|step| step
+            .iter()
+            .zip(&back[0])
+            .all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 0.5)));
     }
     #[test]
     fn figures_read_as_they_are_said() {

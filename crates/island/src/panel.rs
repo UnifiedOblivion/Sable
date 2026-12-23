@@ -4,7 +4,7 @@
 //! the way out opposite. Under them each view has one thing to look at, and
 //! the panel is only as tall as what it holds.
 use super::*;
-use crate::body::{night, CORNER, HEAD};
+use crate::body::{on_hardware, CORNER, HEAD};
 
 /// Left, top, width and height.
 pub(super) type Box4 = (f32, f32, f32, f32);
@@ -373,6 +373,7 @@ impl Island {
             self.view(c, p, to)
         } else {
             let area = (24., HEAD, 452., 228.);
+            let _body = self.inside(c, 0.);
             c.view_change(
                 self.change,
                 area,
@@ -383,8 +384,8 @@ impl Island {
                 p,
             )
         }
-        let _own = c.pale_scope(false);
-        self.nav(c, night(p))
+        let (_own, p) = on_hardware(c, p);
+        self.nav(c, p)
     }
     fn view(&self, c: &Canvas, p: Palette, tab: usize) {
         match tab {
@@ -482,10 +483,7 @@ impl Island {
         let r = concentric(CORNER, 16.);
         self.button(c, k, bounds, r, || {
             self.plate(c, p, bounds, r, self.heat(k));
-            // A tile has a size its words are set for. Three to a row stand
-            // a little smaller.
-            let s = (w / 150.).min(1.);
-            c.local(x, y, s, || (widget.draw)(c, (w / s, h / s), p, self.hue))
+            c.local(x, y, 1., || (widget.draw)(c, (w, h), p, self.hue))
         })
     }
     /// The body of something that can be pressed: a clear pane in Sable, a
@@ -526,24 +524,33 @@ impl Island {
     /// The artwork's own light, thrown on what is around it. It is the light
     /// of the whole card. Left out in increased contrast, where nothing is
     /// tinted for its looks.
-    fn cover_light(&self, c: &Canvas, p: Palette, card: Box4, r: f32, from: (f32, f32)) {
+    fn cover_light(&self, c: &Canvas, p: Palette, card: Box4, r: f32, cover: Box4) {
         let Some(img) = self.player.art.as_ref().filter(|_| !p.contrast) else {
             return;
         };
         let ink = c.image_accent(img);
         let (x, y, w, h) = card;
+        let (left, top, side, _) = cover;
+        let from = (left + side / 2., top + side / 2.);
         let pale = c.is_pale();
         match p.style {
             InterfaceStyle::Dither => {
-                // Printed on the grid, thinning out as it leaves the cover.
+                // Printed on the grid round the cover, rising from its foot as
+                // the light on the tiles does. It ends where the words begin,
+                // and keeps to the card's round corners.
                 let cell = c.grid(4.);
-                let size = ((w / cell) as usize, (h / cell) as usize);
-                // Round what stands low, and long on a card.
-                let (far, deep) = (w * 0.62, (h * 1.1).min(98.));
-                c.print(x, y, size, 4., self.dither.min(1.) * 0.9, |i, j| {
-                    let (cx, cy) = (x + (i as f32 + 0.5) * cell, y + (j as f32 + 0.5) * cell);
-                    let d = ((cx - from.0) / far).hypot((cy - from.1) / deep);
-                    render::Tone::new((1. - d).max(0.).powi(2) * 0.62, ink)
+                let wide = w.min(left + side + 10. - x);
+                let size = ((wide / cell) as usize, (h / cell) as usize);
+                c.print(x, y, size, 4., self.dither.min(1.), |i, j| {
+                    let (u, v) = ((i as f32 + 0.5) * cell, (j as f32 + 0.5) * cell);
+                    let turn = (r - u).max(0.).hypot((r - v).max(v + r - h).max(0.));
+                    if turn > r - 1. && r > 0. {
+                        return render::Tone::NONE;
+                    }
+                    let out = ((x + u - from.0).abs() - side / 2.).max(0.);
+                    let off = ((y + v - from.1).abs() - side / 2.).max(0.);
+                    let near = (1. - out.hypot(off) / 22.).max(0.);
+                    render::Tone::new(near * (0.12 + 0.75 * v / h), ink)
                 })
             }
             InterfaceStyle::Focus => c.fill(x, y, w, h, r, ink, if pale { 0.1 } else { 0.12 }),
@@ -643,8 +650,8 @@ impl Island {
         let k = Control::SwitchHub;
         self.plate(c, p, CARD, r, self.heat(k) * 0.6);
         let inset = (h - CARD_COVER) / 2.;
-        let middle = (x + inset + CARD_COVER / 2., y + h / 2.);
-        self.cover_light(c, p, CARD, r, middle);
+        let cover = (x + inset, y + inset, CARD_COVER, CARD_COVER);
+        self.cover_light(c, p, CARD, r, cover);
         let small = concentric(r, inset).max(5.);
         self.artwork(c, x + inset, y + inset, CARD_COVER, small);
         let left = x + inset + CARD_COVER + 14.;
@@ -661,10 +668,10 @@ impl Island {
     fn full_player(&self, c: &Canvas, p: Palette) {
         let player = &self.player;
         let (x, y, side, _) = COVER;
-        let middle = (x + side / 2., y + side / 2.);
         if p.style == InterfaceStyle::Dither {
-            let stage = (28., HEAD, 444., self.panel_height() - HEAD - 8.);
-            self.cover_light(c, p, stage, 0., middle)
+            // Down to the instruments, which have figures of their own.
+            let stage = (28., HEAD, 444., self.quick_top() - HEAD);
+            self.cover_light(c, p, stage, 0., COVER)
         }
         let r = concentric(CORNER, 16.);
         if p.style == InterfaceStyle::Sable {
@@ -836,17 +843,24 @@ impl Island {
             self.button(c, k, (x - 4., y, w, h), c.pill(h).min(10.), || {
                 let switch = matches!(id, 0..=2 | 12) && matches!(value.as_str(), "On" | "Off");
                 let on = if switch { self.switches[i].x } else { 0. };
-                self.sign(c, p, control_glyph(*id), (x + 11., mid), 11., on);
-                let (words, ink) = match (*id, value.as_str()) {
-                    (7 | 8, device) if !device.is_empty() => (device, WHITE),
-                    _ => (name.as_str(), WHITE),
+                let words = match (*id, value.as_str()) {
+                    (7 | 8, device) if !device.is_empty() => device,
+                    _ => name.as_str(),
                 };
                 let told = if switch || value.is_empty() || words == value {
                     0.
                 } else {
                     c.measure(value, 11., 1).min(58.)
                 };
-                c.text(words, x + 29., mid - 0.5, w - 34. - told, 12., 1, ink);
+                let room = w - 34. - told;
+                // The last of the row ends where all else on the sheet does.
+                let x = if i == 2 && told == 0. {
+                    x + (room + 5. - c.measure(words, 12., 1)).max(0.)
+                } else {
+                    x
+                };
+                self.sign(c, p, control_glyph(*id), (x + 11., mid), 11., on);
+                c.text(words, x + 29., mid - 0.5, room, 12., 1, WHITE);
                 if told > 0. {
                     c.text_right(value, x + w - 8. - told, mid - 0.5, told, 11., 1, quiet)
                 }
