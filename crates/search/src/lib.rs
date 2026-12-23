@@ -695,8 +695,15 @@ impl Search {
                 760
             } else if e.kind.artifact() {
                 // A name may be shortened. A dictation or a note is a whole
-                // sentence, and nearly any letters stand in one in order.
-                continue;
+                // sentence, and nearly any letters stand in one in order. The
+                // words have to be in it. Where they start is not known in a
+                // language that puts no spaces, nor far into a long text. One
+                // plain letter is no word to look for.
+                let inside = |w: &Key| w.len() > 1 && k.contains(w.as_str());
+                if words.len() < 2 || !words.iter().all(inside) {
+                    continue;
+                }
+                610
             } else if hits.is_full() && hits[7].score >= 620 + 80 + 35 + 50 {
                 // Even the maximum personalization boost cannot displace the last result.
                 continue;
@@ -916,10 +923,11 @@ mod tests {
             ),
             (Kind::Transcript, "Standup with the team", 9),
             (Kind::Note, "Blender shortcuts", 8),
+            (Kind::Note, "会議は明日の午後", 10),
             // Not an artifact kind: left out.
             (Kind::File, "report.pdf", 7),
         ]);
-        assert_eq!(s.snapshot.rows.len(), fixed + 5);
+        assert_eq!(s.snapshot.rows.len(), fixed + 6);
         // Every row's id is still its place, so a hit resolves in one step.
         assert!(s
             .snapshot
@@ -953,6 +961,15 @@ mod tests {
             .all(|h| !s.entry(h.id).unwrap().kind.artifact()));
         s.query("due friday");
         assert_eq!(top(&s, 0), (Kind::Capture, "1700000000001".into()));
+        // Both words are in it, and no space says where the second starts.
+        s.query("会議 明日");
+        assert_eq!(top(&s, 0), (Kind::Note, "10".into()));
+        // Two letters are no words.
+        s.query("e m");
+        assert!(s
+            .hits
+            .iter()
+            .all(|h| s.entry(h.id).unwrap().target.as_ref() != "9"));
         s.query("4821");
         assert_eq!(top(&s, 0), (Kind::Capture, "1700000000001".into()));
         // Opening one is not remembered against its row number.
