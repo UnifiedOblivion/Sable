@@ -1541,7 +1541,14 @@ impl Dock {
             waiting: has_waiting.then(|| Signal::Attention.frame_lights(Some(self.icon_time), 0.)),
         })
     }
-    fn animated_badge_bounds(&self, slots: &[Slot]) -> Option<(usize, (f32, f32, f32, f32))> {
+    /// The first slot with a moving badge, and the edges round all of them.
+    /// `px` is the size of a pixel, which the badges are fitted to.
+    #[allow(clippy::type_complexity)]
+    fn animated_badge_bounds(
+        &self,
+        slots: &[Slot],
+        px: f32,
+    ) -> Option<(usize, (f32, f32, f32, f32))> {
         let mut first = None;
         let (mut l, mut t, mut r, mut b) = (WIDTH, HEIGHT, 0.0_f32, 0.0_f32);
         for (pos, s) in slots.iter().enumerate() {
@@ -1558,11 +1565,10 @@ impl Dock {
             if first.is_none() {
                 first = Some(pos);
             }
-            // Within a pixel of where the picture has it.
-            let (bx, by, badge) = self.badge_seat(0.01, (s.left(), s.y, s.size), 1.);
+            let (bx, by, badge) = self.badge_seat(px, (s.left(), s.y, s.size), 1.);
             // Covers both Signal glow (0.83 * badge) and Classic emblem aura (0.82 * badge) + AA.
-            // The picture's own badge is up to half a light's pixel larger.
-            let pad = badge * 0.40 + 5.;
+            // No wider: the smaller the patch, the more of its frames are kept.
+            let pad = badge * 0.34 + 1.;
             l = l.min((bx - pad).max(0.));
             t = t.min((by - pad).max(0.));
             r = r.max((bx + badge + pad).min(WIDTH));
@@ -1575,15 +1581,16 @@ impl Dock {
         let slot_r = (s.x + s.size * 0.7 + 12.).max(s.left() + s.size + 16.);
         slot_r >= pl && slot_l <= pr
     }
-    /// Logical DIP patch covering all animated agent badges when settled.
+    /// Logical DIP patch covering all animated agent badges when settled, on
+    /// a display with this scale.
     /// Pair with [`Self::draw_badge_base`] and [`Self::draw_badge_overlay`] via
     /// [`Renderer::frame_with_overlay`] / [`Renderer::patch_overlay`].
-    pub fn badge_patch(&self) -> Option<(f32, f32, f32, f32)> {
+    pub fn badge_patch(&self, scale: f32) -> Option<(f32, f32, f32, f32)> {
         if !self.ambient_badge_only {
             return None;
         }
         let layout = self.layout();
-        let (_, (l, t, r, b)) = self.animated_badge_bounds(&layout.slots)?;
+        let (_, (l, t, r, b)) = self.animated_badge_bounds(&layout.slots, 1. / scale)?;
         Some((l, t, r - l, b - t))
     }
     fn draw_chrome(&self, c: &Canvas, mut p: Palette, left: f32, right: f32, top: f32) {
@@ -1637,7 +1644,7 @@ impl Dock {
             marker,
         } = self.layout();
         self.draw_chrome(c, p, left, right, top);
-        let Some((first, (pl, _pt, pr, pb))) = self.animated_badge_bounds(&slots) else {
+        let Some((first, (pl, _pt, pr, pb))) = self.animated_badge_bounds(&slots, c.px) else {
             c.inked(p.light, || {
                 self.contents(c, p, time, (&slots, left, divider, right, top, marker))
             });
@@ -1671,7 +1678,7 @@ impl Dock {
     /// and any subsequent slots that overlap the badge patch in exact order.
     pub fn draw_badge_overlay(&self, c: &Canvas, p: Palette) {
         let Layout { slots, top, .. } = self.layout();
-        let Some((first, (pl, _pt, pr, pb))) = self.animated_badge_bounds(&slots) else {
+        let Some((first, (pl, _pt, pr, pb))) = self.animated_badge_bounds(&slots, c.px) else {
             return;
         };
         let ind_in_patch = MARK - 6. <= pb;
@@ -4738,11 +4745,14 @@ fn settled_app_hover_with_a_badge_keeps_the_tooltip_and_only_updates_the_badge()
             d.ambient_badge_only,
             "a stationary pointer is not an animation"
         );
+        // Small enough for `patch_cycle` to keep a whole turn of its lights.
+        let patch = d.badge_patch(1.).unwrap();
+        assert!((patch.2 + 2.) * (patch.3 + 2.) * 4. * 32. < 256. * 1024.);
         r.frame_with_overlay(
             &mut patched,
             bounds,
             1.,
-            d.badge_patch().unwrap(),
+            patch,
             |c| d.draw_badge_base(c, p, "12:45 PM"),
             |c| d.draw_badge_overlay(c, p),
         )
@@ -4843,7 +4853,7 @@ fn ambient_badge_overlay_and_light_skip_are_pixel_identical() {
             d.update(1., true);
             assert!(d.update(1. / 144., false));
             assert!(d.ambient_badge_only);
-            let patch = d.badge_patch().unwrap();
+            let patch = d.badge_patch(scale).unwrap();
             let mut full_cache = None;
             let mut patch_cache = None;
 

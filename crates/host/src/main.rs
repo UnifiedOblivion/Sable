@@ -1513,7 +1513,7 @@ impl App {
                 access::draw_ring(c, palette, hue, ring, None)
             }
         };
-        let lights = if let Some(patch) = dock.badge_patch() {
+        let lights = if let Some(patch) = dock.badge_patch(scale) {
             self.renderer.frame_with_overlay(
                 &mut surface.cache,
                 b,
@@ -1943,7 +1943,7 @@ impl App {
                             && surface.cache.is_some()
                         {
                             painted = true;
-                        } else if dock.badge_patch().is_some() {
+                        } else if dock.badge_patch(surface.scale).is_some() {
                             let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
                             let alpha = (255. * screen.edges.bottom.x).round() as u8;
                             if let Some(dirty) = self.renderer.patch_cycle(

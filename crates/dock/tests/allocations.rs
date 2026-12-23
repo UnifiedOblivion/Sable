@@ -99,7 +99,7 @@ fn warmed_badges_allocate_nothing() {
 
         // Ambient dirty-rect badge overlay patching must also allocate nothing.
         assert!(d.ambient_badge_only);
-        let patch = d.badge_patch().unwrap();
+        let patch = d.badge_patch(2.).unwrap();
         let mut overlay_cache = None;
         renderer
             .frame_with_overlay(
