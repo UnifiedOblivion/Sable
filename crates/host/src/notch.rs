@@ -2,13 +2,40 @@
 //! voice: the widgets in its Hub, a recording for the other displays, and
 //! what is under way or running out.
 use super::*;
-use crate::widgets::{draw_tile, Widget};
+use crate::widgets::{draw_tile, Glance, Widget};
 use island::{Errand, HubWidget};
 use platform_win::vitals::{self, Power};
 
 /// A battery at this charge or less is running out, and one that has come
 /// back over the second is not.
 const LOW: (u8, u8) = (20, 24);
+
+/// A widget's tile needs this much width for words beside its picture. Three
+/// in a row have less, so there the picture is a small sign beside the name,
+/// in a tile of its own this tall, and the words have the whole width.
+const NARROW: f32 = 150.;
+const SIGN: f32 = 54.;
+
+/// What a narrow tile says, under its name and its sign.
+fn under_sign(c: &Canvas, g: &Glance, (w, h): (f32, f32), p: Palette) {
+    const IN: f32 = 12.;
+    let _ink = c.pale_scope(p.light);
+    let wide = w - 2. * IN;
+    if g.figure.is_empty() {
+        return c.excerpt(&g.words, IN, h - 33., wide, 13., 2, WHITE);
+    }
+    let size = [22., 20., 18., 16.]
+        .into_iter()
+        .find(|s| c.measure(&g.figure, *s, 1 | TABULAR) <= wide)
+        .unwrap_or(15.);
+    c.text(&g.figure, IN, h - 36., wide, size, 1 | TABULAR, WHITE);
+    // Two things stand two spaces apart. The second is left out before
+    // either is cut.
+    let first = g.words.split("  ").next().unwrap_or_default();
+    let whole = c.measure(&g.words, 11., 1) <= wide;
+    let words = if whole { &g.words } else { first };
+    c.text(words, IN, h - 16., wide, 11., 1, p.secondary_ink())
+}
 
 #[derive(Default)]
 pub struct Extras {
@@ -71,11 +98,21 @@ impl App {
             .iter()
             .map(|w| {
                 let (kind, glance) = (w.kind, w.glance().clone());
+                let mut sign = glance.clone();
+                sign.figure.clear();
+                sign.words.clear();
                 HubWidget {
                     name: kind.label(),
                     words: w.say().value,
                     draw: std::sync::Arc::new(move |c: &Canvas, size, p, hue| {
-                        draw_tile(c, &glance, kind, size, None, p, hue)
+                        if size.0 >= NARROW {
+                            return draw_tile(c, &glance, kind, size, None, p, hue);
+                        }
+                        // The name and the picture, and the rest under them.
+                        c.local(0., -2., 1., || {
+                            draw_tile(c, &sign, kind, (size.0, SIGN), None, p, hue)
+                        });
+                        under_sign(c, &glance, size, p)
                     }),
                 }
             })
@@ -199,22 +236,66 @@ mod tests {
         assert_eq!(b.read(power(100, true)), (None, false));
         assert_eq!(b.read(None), (None, false));
     }
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { windows::Win32::System::Com::CoUninitialize() }
+        }
+    }
+    /// A shell that shows nothing, after what has to outlive it.
+    fn shell() -> (Com, App) {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+        (Com, App::new(false).unwrap())
+    }
+    /// The Hub with the widgets themselves in it, in `SABLE_STILLS`.
+    #[test]
+    #[ignore = "writes pictures to SABLE_STILLS"]
+    fn hub_widget_stills() {
+        let dir = std::path::PathBuf::from(std::env::var("SABLE_STILLS").unwrap());
+        let (_com, mut app) = shell();
+        app.island_mut().tab = 0;
+        for (name, style, material) in [
+            ("sable", InterfaceStyle::Sable, Material::LiquidGlass),
+            ("light", InterfaceStyle::Sable, Material::LightLiquidGlass),
+            ("dither", InterfaceStyle::Dither, Material::DarkLiquidGlass),
+            ("focus", InterfaceStyle::Focus, Material::PitchObsidian),
+        ] {
+            let prefs = &mut app.bar.prefs;
+            prefs.interface_style = style;
+            prefs.material = material;
+            prefs.looks.notch.inherit = true;
+            app.layout().unwrap();
+            let sets: Vec<Vec<_>> = WidgetKind::ALL.chunks(3).map(|c| c.to_vec()).collect();
+            let hubs: Vec<_> = sets
+                .into_iter()
+                .map(|set| {
+                    app.bar.prefs.hub_widgets = set;
+                    app.island_state(State::Expanded);
+                    app.open_hub_widgets();
+                    app.island_mut().update(1., true);
+                    let p = app.palettes[NOTCH];
+                    let draw = |c: &Canvas| app.island().draw(c, p);
+                    app.renderer.snapshot(500., 266., 1.5, draw).unwrap()
+                })
+                .collect();
+            let ground = if name == "light" { 0xaebfdc } else { 0x3a3560 };
+            let still = app.renderer.snapshot(1000., 532., 1.5, |c| {
+                c.fill(0., 0., 1000., 532., 0., ground, 1.);
+                for (i, hub) in hubs.iter().enumerate() {
+                    let at = ((i % 2) as f32 * 500., (i / 2) as f32 * 266.);
+                    c.image(hub, at.0, at.1, 500., 266.)
+                }
+            });
+            let png = render::encode_png(&still.unwrap()).unwrap();
+            std::fs::write(dir.join(format!("widgets-{name}.png")), png).unwrap()
+        }
+    }
     /// The Hub's widgets are fed while it is open, and cost nothing once it
     /// has closed.
     #[test]
     fn hub_widgets_live_as_long_as_the_hub_is_open() {
-        use windows::Win32::System::Com::{
-            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
-        };
-        struct Com;
-        impl Drop for Com {
-            fn drop(&mut self) {
-                unsafe { CoUninitialize() }
-            }
-        }
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
-        let _com = Com;
-        let mut app = App::new(false).unwrap();
+        let (_com, mut app) = shell();
         app.island_state(State::Rest);
         app.bar.prefs.hub_widgets = vec![WidgetKind::Clock, WidgetKind::Weather];
         app.open_hub_widgets();
