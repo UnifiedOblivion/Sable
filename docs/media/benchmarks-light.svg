@@ -1,116 +1,24 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 524" width="960" height="524" role="img" aria-labelledby="title desc">
-  <title id="title">Sable v0.5.0 Measured Performance and Resource Profile on Windows 11</title>
-  <desc id="desc">Sable v0.5.0 on Windows 11 Pro, Ryzen 7 5800X. The idle test measured 34.0 MiB of resident memory and no CPU ticks in 20 seconds. In a separate five-second rendering test with two simulated displays, full redraws used 3.022 CPU cores with Dark Liquid Glass. Matrix lights with frame reuse used 0.009 cores, including the Side Notch. Both cases ran in the same build.</desc>
-
-  <defs>
-    <linearGradient id="shell-bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#f6f6fa"/>
-    </linearGradient>
-    <radialGradient id="top-bloom" cx="18%" cy="0%" r="52%">
-      <stop offset="0%" stop-color="#6d5bd0" stop-opacity="0.09"/>
-      <stop offset="100%" stop-color="#6d5bd0" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="bar-new" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#5e4cc7"/>
-      <stop offset="100%" stop-color="#8b7af0"/>
-    </linearGradient>
-    <linearGradient id="bar-old" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#b9bccb"/>
-      <stop offset="100%" stop-color="#cfd2df"/>
-    </linearGradient>
-    <linearGradient id="row-hi" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#f0edff"/>
-      <stop offset="100%" stop-color="#f7f6fc"/>
-    </linearGradient>
-  </defs>
-
-  <style>
-    .sans { font-family: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
-    .mono { font-family: "Geist Mono Variable", "Cascadia Mono", "Consolas", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
-  </style>
-
-  <!-- Outer porcelain surface -->
-  <rect x="0.5" y="0.5" width="959" height="523" rx="14" fill="url(#shell-bg)" stroke="#dcdce6" stroke-width="1"/>
-  <rect x="1" y="1" width="958" height="230" rx="13" fill="url(#top-bloom)"/>
-
-  <!-- Heading -->
-  <text x="32" y="42" class="sans" font-size="21" font-weight="600" letter-spacing="-0.4" fill="#12131a">Sable v0.5.0 measured performance</text>
-  <text x="32" y="64" class="sans" font-size="12.5" fill="#525466">Windows 11 Pro (build 26300) · Ryzen 7 5800X · Rust 1.100.0 release build (9.12 MiB EXE, 2.76 MiB recorded sounds)</text>
-
-  <!-- Top KPI strip -->
-  <rect x="32" y="84" width="212" height="78" rx="10" fill="#f3f0ff" stroke="#d5cdf7" stroke-width="1"/>
-  <text x="48" y="116" class="mono" font-size="23" font-weight="700" fill="#4f3cb8">34.0 MiB</text>
-  <text x="48" y="136" class="sans" font-size="12" font-weight="600" fill="#181924">Idle working set</text>
-  <text x="48" y="152" class="sans" font-size="11" fill="#4d4a69">68.6 MiB private commit · 1 proc</text>
-
-  <rect x="260" y="84" width="212" height="78" rx="10" fill="#ffffff" stroke="#e0e1ea" stroke-width="1"/>
-  <text x="276" y="116" class="mono" font-size="23" font-weight="700" fill="#161722">0 ticks</text>
-  <text x="276" y="136" class="sans" font-size="12" font-weight="600" fill="#181924">Idle CPU over 20 s</text>
-  <text x="276" y="152" class="sans" font-size="11" fill="#555769">WebView2 helpers: 5 → 0 on close</text>
-
-  <rect x="488" y="84" width="212" height="78" rx="10" fill="#f3f0ff" stroke="#d5cdf7" stroke-width="1"/>
-  <text x="504" y="116" class="mono" font-size="23" font-weight="700" fill="#4f3cb8">0.009 c</text>
-  <text x="504" y="136" class="sans" font-size="12" font-weight="600" fill="#181924">Indicator rendering</text>
-  <text x="504" y="152" class="sans" font-size="11" fill="#4d4a69">99.7% less than full redraws</text>
-
-  <rect x="716" y="84" width="212" height="78" rx="10" fill="#ffffff" stroke="#e0e1ea" stroke-width="1"/>
-  <text x="732" y="116" class="mono" font-size="23" font-weight="700" fill="#161722">0.008 ms</text>
-  <text x="732" y="136" class="sans" font-size="12" font-weight="600" fill="#181924">Tier-0 search (p95)</text>
-  <text x="732" y="152" class="sans" font-size="11" fill="#555769">462 items · 23.0 ms 32k file scan</text>
-
-  <line x1="32" y1="180" x2="928" y2="180" stroke="#e4e5ee" stroke-width="1"/>
-
-  <!-- Section: Ambient Working-Agent CPU -->
-  <text x="32" y="206" class="sans" font-size="14.5" font-weight="600" fill="#12131a">Rendering agent indicators on two simulated 144 Hz displays</text>
-  <text x="928" y="206" text-anchor="end" class="sans" font-size="11.5" fill="#5b5d70">Lower is better · CPU cores (5.0 s high-res timer)</text>
-
-  <!-- Vertical gridlines -->
-  <line x1="320" y1="220" x2="320" y2="404" stroke="#d5d7e2" stroke-width="1"/>
-  <line x1="476" y1="220" x2="476" y2="404" stroke="#e5e6ef" stroke-width="1" stroke-dasharray="3 4"/>
-  <line x1="632" y1="220" x2="632" y2="404" stroke="#e5e6ef" stroke-width="1" stroke-dasharray="3 4"/>
-  <line x1="789" y1="220" x2="789" y2="404" stroke="#e5e6ef" stroke-width="1" stroke-dasharray="3 4"/>
-
-  <!-- Row 1 -->
-  <text x="36" y="242" class="sans" font-size="13" font-weight="500" fill="#20222f">Dark Liquid Glass · Full redraw</text>
-  <text x="36" y="258" class="sans" font-size="11" fill="#5f6275">2× Dock + 2× Notch · 1,728 full redraws</text>
-  <rect x="320" y="233" width="472" height="18" rx="4" fill="url(#bar-old)"/>
-  <text x="802" y="247" class="mono" font-size="12.5" font-weight="600" fill="#323445">3.022 c</text>
-  <text x="928" y="247" text-anchor="end" class="mono" font-size="11" fill="#65677a">baseline</text>
-
-  <!-- Row 2 -->
-  <text x="36" y="288" class="sans" font-size="13" font-weight="500" fill="#20222f">Pure Obsidian · Full redraw</text>
-  <text x="36" y="304" class="sans" font-size="11" fill="#5f6275">2× Dock + 2× Notch · 1,728 full redraws</text>
-  <rect x="320" y="279" width="249" height="18" rx="4" fill="url(#bar-old)"/>
-  <text x="579" y="293" class="mono" font-size="12.5" font-weight="600" fill="#323445">1.593 c</text>
-  <text x="928" y="293" text-anchor="end" class="mono" font-size="11" fill="#65677a">baseline</text>
-
-  <!-- Row 3 -->
-  <text x="36" y="334" class="sans" font-size="13" font-weight="500" fill="#181924">v0.5.0 Dark Liquid Glass · Classic</text>
-  <text x="36" y="350" class="sans" font-size="11" fill="#585a6e">+ Side Notch · 2,993 dirty-rect patches</text>
-  <rect x="320" y="325" width="16" height="18" rx="4" fill="#7767db"/>
-  <text x="346" y="339" class="mono" font-size="12.5" font-weight="600" fill="#4f3cb8">0.091 c</text>
-  <text x="928" y="339" text-anchor="end" class="mono" font-size="11.5" font-weight="600" fill="#4f3cb8">-97.0%</text>
-
-  <!-- Row 4 -->
-  <rect x="24" y="362" width="912" height="44" rx="9" fill="url(#row-hi)" stroke="#cfc6f5" stroke-width="1"/>
-  <text x="36" y="381" class="sans" font-size="13.5" font-weight="700" fill="#141326">v0.5.0 Dark Liquid Glass · Matrix (default)</text>
-  <text x="36" y="397" class="sans" font-size="11" fill="#48426e">+ Side Notch · 0 full redraws · 1,275 skips · frame reuse</text>
-  <rect x="320" y="375" width="8" height="18" rx="4" fill="url(#bar-new)"/>
-  <text x="338" y="389" class="mono" font-size="13" font-weight="700" fill="#4734b0">0.009 c</text>
-  <text x="412" y="389" class="sans" font-size="11.5" fill="#48426e">(0.003 c WARP pool · 0 heap allocs/frame)</text>
-  <text x="924" y="389" text-anchor="end" class="mono" font-size="12.5" font-weight="700" fill="#4734b0">-99.7%</text>
-
-  <!-- Scale ticks -->
-  <text x="320" y="422" text-anchor="middle" class="mono" font-size="10.5" fill="#636578">0 c</text>
-  <text x="476" y="422" text-anchor="middle" class="mono" font-size="10.5" fill="#636578">1.0 c</text>
-  <text x="632" y="422" text-anchor="middle" class="mono" font-size="10.5" fill="#636578">2.0 c</text>
-  <text x="789" y="422" text-anchor="middle" class="mono" font-size="10.5" fill="#636578">3.0 c</text>
-
-  <!-- Bottom strip -->
-  <line x1="32" y1="438" x2="928" y2="438" stroke="#e4e5ee" stroke-width="1"/>
-  <text x="32" y="462" class="sans" font-size="12" fill="#3a3c4d">Warm Search open: <tspan class="mono" font-weight="600" fill="#12131a">0.45 ms</tspan> · Dock frame: <tspan class="mono" font-weight="600" fill="#12131a">1.21 ms</tspan> · Notch frame: <tspan class="mono" font-weight="600" fill="#12131a">1.38 ms</tspan> · Voice FFT: <tspan class="mono" font-weight="600" fill="#12131a">8.63 µs</tspan> · Cleanup: <tspan class="mono" font-weight="600" fill="#12131a">16.9 µs</tspan></text>
-  <text x="32" y="484" class="sans" font-size="11.5" fill="#54566a">Downloads: Setup <tspan class="mono" fill="#232536">5.98 MiB</tspan> · Standard EXE <tspan class="mono" fill="#232536">9.12 MiB</tspan> · Portable ZIP <tspan class="mono" fill="#232536">5.11 MiB</tspan>. Active speech models, capture, file scans and Settings add workload.</text>
-  <text x="32" y="504" class="sans" font-size="11" fill="#64667a">Idle test with Settings closed. The rendering test compares full redraws and partial updates in the same build. See docs/performance.md.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 496" width="960" height="496" role="img" aria-labelledby="title desc" font-family="'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif">
+<title id="title">Sable v0.5.0 measured performance</title>
+<desc id="desc">Idle working set: 34.0 MiB, 68.6 MiB private commit. Idle CPU over 20 s: 0 ticks, 1 process, no browser. Warm Search open: 0.45 ms, median. Search ranking: 0.008 ms, 95th percentile, 462 items. Drawing agent lights on two simulated 144 Hz displays, in CPU cores: Dark Liquid Glass, full redraw 3.022; Pure Obsidian, full redraw 1.593; Dark Liquid Glass, Classic lights 0.091; Dark Liquid Glass, Matrix lights 0.009.</desc>
+<style>.figure { font-variant-numeric: tabular-nums }</style>
+<rect x="0.5" y="0.5" width="959" height="495" rx="16" fill="#f6f6f8" stroke="#dcdce2"/>
+<text x="40" y="52" font-size="20" fill="#17171c" font-weight="600" letter-spacing="-0.3">Sable v0.5.0 measured performance</text>
+<text x="40" y="74" font-size="13" fill="#5c5c68" >Windows 11 Pro · Ryzen 7 5800X · release build</text>
+<text x="40" y="132" fill="#17171c" font-size="34" font-weight="600" letter-spacing="-0.8">34.0<tspan dx="5" font-size="16" font-weight="500" letter-spacing="0" fill="#5c5c68">MiB</tspan></text><text x="40" y="158" font-size="14" fill="#17171c" font-weight="600">Idle working set</text><text x="40" y="177" font-size="12.5" fill="#5c5c68" >68.6 MiB private commit</text>
+<line x1="240" y1="104" x2="240" y2="180" stroke="#dcdce2"/><text x="260" y="132" fill="#17171c" font-size="34" font-weight="600" letter-spacing="-0.8">0<tspan dx="5" font-size="16" font-weight="500" letter-spacing="0" fill="#5c5c68">ticks</tspan></text><text x="260" y="158" font-size="14" fill="#17171c" font-weight="600">Idle CPU over 20 s</text><text x="260" y="177" font-size="12.5" fill="#5c5c68" >1 process, no browser</text>
+<line x1="460" y1="104" x2="460" y2="180" stroke="#dcdce2"/><text x="480" y="132" fill="#17171c" font-size="34" font-weight="600" letter-spacing="-0.8">0.45<tspan dx="5" font-size="16" font-weight="500" letter-spacing="0" fill="#5c5c68">ms</tspan></text><text x="480" y="158" font-size="14" fill="#17171c" font-weight="600">Warm Search open</text><text x="480" y="177" font-size="12.5" fill="#5c5c68" >median</text>
+<line x1="680" y1="104" x2="680" y2="180" stroke="#dcdce2"/><text x="700" y="132" fill="#17171c" font-size="34" font-weight="600" letter-spacing="-0.8">0.008<tspan dx="5" font-size="16" font-weight="500" letter-spacing="0" fill="#5c5c68">ms</tspan></text><text x="700" y="158" font-size="14" fill="#17171c" font-weight="600">Search ranking</text><text x="700" y="177" font-size="12.5" fill="#5c5c68" >95th percentile, 462 items</text>
+<line x1="40" y1="206" x2="920" y2="206" stroke="#dcdce2"/>
+<text x="40" y="236" font-size="14" fill="#17171c" font-weight="600">Drawing agent lights on two simulated 144 Hz displays</text>
+<text x="920" y="236" font-size="13" fill="#5c5c68" text-anchor="end">CPU cores</text>
+<line x1="330" y1="254" x2="330" y2="422" stroke="#dcdce2"/><text x="330" y="440" font-size="12" fill="#5c5c68" text-anchor="middle" class="figure">0</text>
+<line x1="490" y1="254" x2="490" y2="422" stroke="#dcdce2"/><text x="490" y="440" font-size="12" fill="#5c5c68" text-anchor="middle" class="figure">1</text>
+<line x1="650" y1="254" x2="650" y2="422" stroke="#dcdce2"/><text x="650" y="440" font-size="12" fill="#5c5c68" text-anchor="middle" class="figure">2</text>
+<line x1="810" y1="254" x2="810" y2="422" stroke="#dcdce2"/><text x="810" y="440" font-size="12" fill="#5c5c68" text-anchor="middle" class="figure">3</text>
+<text x="40" y="277.5" font-size="14" fill="#5c5c68" >Dark Liquid Glass, full redraw</text><line x1="330" y1="268" x2="813.5" y2="268" stroke="#6c6c78" stroke-width="1.6"/><line x1="330" y1="272.5" x2="813.5" y2="272.5" stroke="#6c6c78" stroke-width="1.6"/><line x1="330" y1="277" x2="813.5" y2="277" stroke="#6c6c78" stroke-width="1.6"/><rect x="820.52" y="263" width="50" height="19" fill="#f6f6f8"/><text x="825.52" y="277.5" font-size="14" fill="#17171c" font-weight="600" class="figure">3.022</text>
+<text x="40" y="315.5" font-size="14" fill="#5c5c68" >Pure Obsidian, full redraw</text><line x1="330" y1="306" x2="584.9" y2="306" stroke="#6c6c78" stroke-width="1.6"/><line x1="330" y1="310.5" x2="584.9" y2="310.5" stroke="#6c6c78" stroke-width="1.6"/><line x1="330" y1="315" x2="584.9" y2="315" stroke="#6c6c78" stroke-width="1.6"/><rect x="591.88" y="301" width="50" height="19" fill="#f6f6f8"/><text x="596.88" y="315.5" font-size="14" fill="#17171c" font-weight="600" class="figure">1.593</text>
+<text x="40" y="353.5" font-size="14" fill="#5c5c68" >Dark Liquid Glass, Classic lights</text><line x1="330" y1="344" x2="344.6" y2="344" stroke="#6c6c78" stroke-width="1.6"/><line x1="330" y1="348.5" x2="344.6" y2="348.5" stroke="#6c6c78" stroke-width="1.6"/><line x1="330" y1="353" x2="344.6" y2="353" stroke="#6c6c78" stroke-width="1.6"/><rect x="351.56" y="339" width="50" height="19" fill="#f6f6f8"/><text x="356.56" y="353.5" font-size="14" fill="#17171c" font-weight="600" class="figure">0.091</text>
+<text x="40" y="391.5" font-size="14" fill="#17171c" font-weight="600">Dark Liquid Glass, Matrix lights</text><line x1="330" y1="382" x2="335.0" y2="382" stroke="#5f45c4" stroke-width="1.6"/><line x1="330" y1="386.5" x2="335.0" y2="386.5" stroke="#5f45c4" stroke-width="1.6"/><line x1="330" y1="391" x2="335.0" y2="391" stroke="#5f45c4" stroke-width="1.6"/><rect x="342" y="377" width="50" height="19" fill="#f6f6f8"/><text x="347" y="391.5" font-size="14" fill="#17171c" font-weight="600" class="figure">0.009</text>
+<text x="40" y="472" font-size="12.5" fill="#5c5c68" >Settings closed. How it was measured: docs/performance.md</text>
 </svg>
