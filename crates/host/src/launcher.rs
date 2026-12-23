@@ -844,17 +844,19 @@ impl Launcher {
     pub fn persist(&self) {
         if self.writable && self.inventory.apps.is_empty() {
             if let Some(path) = storage::data_dir().map(|p| p.join("state.json")) {
-                let old = std::fs::read(&path).unwrap_or_default();
+                let old = storage::read_state().unwrap_or_default();
                 if let Err(e) = storage::save(&path, &self.prefs.merge(&old)) {
                     eprintln!("Settings: {e}")
                 }
             }
         } else if self.writable {
             if let Some(dir) = storage::data_dir() {
-                if let Err(e) = self.pins.write(
-                    &dir.join("state.json"),
-                    &self.prefs.merge(&self.search.save()),
-                ) {
+                let old = storage::read_state().unwrap_or_default();
+                let state = storage::over(&old, &self.search.save());
+                if let Err(e) = self
+                    .pins
+                    .write(&dir.join("state.json"), &self.prefs.merge(&state))
+                {
                     eprintln!("State: {e}")
                 }
             }

@@ -256,6 +256,8 @@ export type Prefs = {
   search_file_details: boolean
   search_category: typeof SEARCH_GROUPS[number][0]; search_filters: boolean
   dock_screens: Screens; notch_screens: Screens; search_screen: Screens; hide_on_fullscreen: boolean; hide_windows_taskbar: boolean
+  /** Folders that still reach File Explorer go to `Snapshot.file_manager`. */
+  replace_explorer: boolean
   material: string; glass_intensity: number; border_sheen: number; frost: number
   surface_overrides: boolean; looks: Record<SurfaceKey, Look>; accent: Accent
   hover_tint: string; reduced_motion: boolean; balanced_motion: boolean; fades: boolean
@@ -392,6 +394,8 @@ export type Snapshot = {
   everything_running: boolean; hotkey: string; hotkey_status?: Record<string, HotkeyStatus>; writable?: boolean
   /** Windows starts this copy of Sable at sign-in. */
   start_at_sign_in?: boolean
+  /** What Windows calls the program it opens folders with. Nothing when that is File Explorer. */
+  file_manager?: string | null
   player?: {title: string; artist: string; playing: boolean}
   weather: Weather | null; dock_pins: Pin[]; system_reduced: boolean; system_opaque:boolean; clock: string
 }

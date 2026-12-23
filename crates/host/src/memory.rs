@@ -314,7 +314,7 @@ impl Store {
             .unwrap_or_default()
     }
     fn load(path: PathBuf) -> Option<Self> {
-        let book = match std::fs::read(&path) {
+        let book = match storage::read(&path) {
             Ok(bytes) => serde_json::from_slice::<Book>(&protect(&bytes, false)?).ok()?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Book::default(),
             Err(_) => return None,

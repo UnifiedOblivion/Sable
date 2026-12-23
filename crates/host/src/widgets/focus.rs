@@ -43,7 +43,7 @@ pub struct Log {
 impl Log {
     pub fn open(path: PathBuf) -> Self {
         let mut log = Self::default();
-        match std::fs::read(&path) {
+        match platform_win::storage::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Days>(&bytes) {
                 Ok(days) => {
                     let known: Option<_> = days
@@ -224,7 +224,7 @@ impl Focus {
     /// The log and the session in hand, from the shell's own folder.
     pub fn open(dir: &std::path::Path) -> Self {
         let path = dir.join("focus-session.json");
-        let saved: Saved = std::fs::read(&path)
+        let saved: Saved = platform_win::storage::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();

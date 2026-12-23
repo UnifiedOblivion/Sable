@@ -54,6 +54,7 @@ pub fn roots() -> Vec<PathBuf> {
 }
 fn query_root(drive: &Path) -> Option<Bin> {
     let root = root(drive)?;
+    let _own = Apartment::enter();
     let mut info = SHQUERYRBINFO {
         cbSize: size_of::<SHQUERYRBINFO>() as u32,
         ..Default::default()
@@ -78,6 +79,7 @@ fn empty_root(drive: &Path) -> bool {
     let Some(root) = root(drive).filter(|_| hardware::armed()) else {
         return false;
     };
+    let _own = Apartment::enter();
     // No confirmation or progress window of its own: the Dock asked.
     unsafe { SHEmptyRecycleBinW(None, &root, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI).is_ok() }
 }
@@ -306,6 +308,36 @@ mod tests {
             "24 items"
         );
         assert!(!Bin::default().full() && Bin { items: 1, bytes: 0 }.full());
+    }
+    /// A count made on a thread with no apartment of its own, while other
+    /// threads open and close theirs. The last apartment to close unloads
+    /// the shell's libraries, and a count still running in one of them took
+    /// the whole program down.
+    #[test]
+    fn a_count_outlives_the_apartments_of_other_threads() {
+        let drive = roots().into_iter().next().expect("an allowed fixed drive");
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(2000);
+        let more = || std::time::Instant::now() < until;
+        std::thread::scope(|threads| {
+            for _ in 0..3 {
+                threads.spawn(|| {
+                    while more() {
+                        assert!(query_root(&drive).is_some());
+                    }
+                });
+            }
+            threads.spawn(|| {
+                let path = HSTRING::from(std::env::current_exe().unwrap().as_os_str());
+                while more() {
+                    unsafe {
+                        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+                        let item: Result<IShellItem> = SHCreateItemFromParsingName(&path, None);
+                        drop(item);
+                        CoUninitialize();
+                    }
+                }
+            });
+        });
     }
     /// A test process is never armed: emptying and deleting do nothing.
     #[test]

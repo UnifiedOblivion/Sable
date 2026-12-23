@@ -303,7 +303,8 @@ fn fetch(location: &str, cancel: &AtomicBool) -> Option<WeatherReading> {
             encoded(location)
         );
         let mut result = get("geocoding-api.open-meteo.com", &path, cancel)?;
-        (result["results"].get_mut(0)?.take(), "name")
+        // A reply can be JSON and not an object.
+        (result.get_mut("results")?.get_mut(0)?.take(), "name")
     };
     let coord = |k: &str| {
         place[k]
@@ -350,12 +351,23 @@ fn wanted(p: &Preferences) -> bool {
         || p.hub_widgets.contains(&kind)
         || (!p.desk_widgets_hidden && p.desk_widgets.iter().any(|w| w.kind == kind))
 }
+/// Seconds between readings, and until another try after one that failed: a
+/// PC that has just signed in is often not online yet.
+const EVERY: f64 = 1800.;
+const RETRY: f64 = 120.;
 impl Weather {
     fn due(&self, t: f64, manual: bool) -> bool {
         self.pending.is_none()
             && self
                 .last
-                .is_none_or(|last| t - last >= if manual { 10. } else { 1800. })
+                .is_none_or(|last| t - last >= if manual { 10. } else { EVERY })
+    }
+    /// A request has come back, with a reading or without.
+    fn take(&mut self, reading: Option<WeatherReading>, t: f64) {
+        match reading {
+            Some(_) => self.reading = reading,
+            None => self.last = Some(t - EVERY + RETRY),
+        }
     }
     /// A reading is on its way.
     pub fn fetching(&self) -> bool {
@@ -489,14 +501,24 @@ impl App {
         }
         self.desk.stale(WidgetKind::Weather)
     }
+    /// Collect a finished request without waiting for its message.
+    pub fn poll_weather(&mut self) {
+        if self
+            .weather
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.job.is_finished())
+        {
+            self.weather_ready()
+        }
+    }
     pub fn weather_ready(&mut self) {
         let Some(pending) = self.weather.pending.take() else {
             return;
         };
-        if let Ok(Some(reading)) = pending.job.join() {
-            if !pending.cancel.load(Ordering::Acquire) {
-                self.weather.reading = Some(reading)
-            }
+        let reading = pending.job.join().ok().flatten();
+        if !pending.cancel.load(Ordering::Acquire) {
+            self.weather.take(reading, now())
         }
         self.configure_weather();
         self.ui.dirty = true;
@@ -627,5 +649,14 @@ mod tests {
         w.last = Some(10.);
         assert!(!w.due(1809., false) && w.due(1810., false));
         assert!(!w.due(19., true) && w.due(20., true));
+        // Offline, the last reading stays and the next try is soon.
+        w.take(Some(WeatherReading::sample()), 5000.);
+        w.last = Some(5000.);
+        w.take(None, 5010.);
+        assert!(w.reading.is_some());
+        assert!(!w.due(5129., false) && w.due(5130., false));
+        w.last = Some(5000.);
+        w.take(Some(WeatherReading::sample()), 5010.);
+        assert!(!w.due(6799., false) && w.due(6800., false));
     }
 }

@@ -22,7 +22,7 @@
   let pick = $state(0)
   const asked = $derived(query.trim())
   const chosen = $derived(finds[pick])
-  const chosenQuick = $derived(chosen && quickFor(chosen[1], s.prefs))
+  const chosenQuick = $derived(chosen && quickFor(chosen[1], s.prefs, s.snapshot))
   $effect(() => { void query; pick = 0 })
 
   function mark(label: string) {
@@ -78,7 +78,7 @@
         {#each finds as find, i (find[0] + find[1] + find[2])}
           {@const [before, hit, after] = mark(find[2])}
           {@const [on, part] = whereabouts(find)}
-          {@const quick = quickFor(find[1], s.prefs)}
+          {@const quick = quickFor(find[1], s.prefs, s.snapshot)}
           <div class="find" class:picked={i === pick} role="row" tabindex="-1" onpointermove={() => pick = i}>
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <div class="open" role="gridcell" tabindex="-1" id={'find-' + i} aria-selected={i === pick} onpointerdown={e => e.preventDefault()} onclick={() => open(find, false)}>

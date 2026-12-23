@@ -610,6 +610,12 @@ impl App {
             confirmed: true,
         })
     }
+    /// Collect a finished job without waiting for its message.
+    pub fn poll_tray(&mut self) {
+        if self.area.worker.as_ref().is_some_and(|t| t.is_finished()) {
+            self.tray_ready()
+        }
+    }
     pub fn tray_ready(&mut self) {
         let Some(task) = self.area.worker.take() else {
             return;

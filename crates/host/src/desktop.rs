@@ -1036,7 +1036,7 @@ impl App {
         }
         self.undo_setting = (!undo).then_some((prior, patch.clone()));
         if !storage::data_dir()
-            .and_then(|dir| std::fs::read(dir.join("state.json")).ok())
+            .and_then(|dir| storage::read(&dir.join("state.json")).ok())
             .and_then(|bytes| serde_json::from_slice::<Preferences>(&bytes).ok())
             .and_then(|saved| serde_json::to_value(saved).ok())
             .is_some_and(|v| check(&v, &patch))
@@ -1223,7 +1223,8 @@ fn media_files(cmd: Command) -> Option<String> {
             seen += 1;
             if started.elapsed() > Duration::from_secs(14) {
                 return Some(
-                    "The library took too long to search. Try a smaller folder in Explorer.".into(),
+                    "The library took too long to search. Look in a smaller folder yourself."
+                        .into(),
                 );
             }
             if seen > 25000 || matches.len() >= 500 {
@@ -1275,7 +1276,7 @@ fn media_files(cmd: Command) -> Option<String> {
         (
             first.clone(),
             format!(
-                "{} matching photos. Selected {} in Explorer.",
+                "{} matching photos. Showing {} in its folder.",
                 matches.len(),
                 first.file_name()?.to_string_lossy()
             ),
@@ -1303,7 +1304,7 @@ fn media_files(cmd: Command) -> Option<String> {
     Some(if item.reveal() {
         report
     } else {
-        format!("Check {} in Explorer.", target.display())
+        format!("Look for it here: {}", target.display())
     })
 }
 #[test]

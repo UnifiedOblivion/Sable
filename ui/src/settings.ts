@@ -181,6 +181,7 @@ export const INDEX: Find[] = [
   [9, 'updates', 'Software update', 'github version check now install restart download sable'],
   [9, 'check_updates', 'Automatic update checks', 'release github start'],
   [9, 'start_at_sign_in', 'Start with Windows', 'startup boot sign in login launch autostart open automatically'],
+  [9, 'replace_explorer', 'Replace File Explorer', 'file manager folders windows explorer default open redirect show in folder'],
   [9, 'settings_theme', 'Settings appearance', 'theme light dark system'],
   [9, 'settings_density', 'List spacing', 'density compact spacious regular layout'],
   [9, 'preview_layout', 'Desktop preview', 'show expand hide automatic'],

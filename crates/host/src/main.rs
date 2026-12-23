@@ -20,6 +20,7 @@ mod export_avatar;
 mod export_dock;
 mod export_taskbar;
 mod export_voice;
+mod file_manager;
 mod fullscreen;
 mod glass;
 mod installed;
@@ -422,6 +423,7 @@ struct App {
     weather: weather::Weather,
     updates: updates::Updates,
     windows_taskbar: windows_taskbar::Hidden,
+    handover: file_manager::Handover,
 }
 impl App {
     fn new(live: bool) -> Result<Self> {
@@ -546,6 +548,7 @@ impl App {
             weather: Default::default(),
             updates: Default::default(),
             windows_taskbar: Default::default(),
+            handover: Default::default(),
         })
     }
     fn first_layout(&mut self, state: Option<&[u8]>) -> Result<()> {
@@ -2037,6 +2040,11 @@ fn main() -> AnyResult<()> {
     dpi_aware()?;
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? }
     let result = run();
+    // A capture still open holds a graphics device. Left to the end of the
+    // process it goes after DXGI has shut down, which is a crash. A pinned
+    // picture's window would call into a list that is gone.
+    capture::overlay::cancel();
+    capture::pin::close_all();
     unsafe { windows::Win32::System::Ole::OleUninitialize() }
     result
 }
@@ -2097,8 +2105,10 @@ fn run() -> AnyResult<()> {
         }
         _ => {}
     }
-    updates::wait_for_previous();
+    let updated = updates::wait_for_previous();
     installed::refresh_version();
+    // Held until the shell has closed.
+    let mut _only = None;
     if std::env::args_os().nth(1).is_none() {
         if let Err(err) = storage::check_profile() {
             use windows::core::w;
@@ -2112,8 +2122,30 @@ fn run() -> AnyResult<()> {
             }
             return Err(err.into());
         }
+        if let Some(dir) = storage::data_dir() {
+            // One that was just told to close is given the time to.
+            for _ in 0..50 {
+                _only = storage::claim(&dir);
+                if _only.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100))
+            }
+            // After an update there must be a Sable, even beside an old one
+            // that does not end.
+            if _only.is_none() && !updated {
+                eprintln!("Sable is already running with this profile.");
+                return Ok(());
+            }
+        }
     }
-    let keys = Hotkey::register()?;
+    let keys = if std::env::args_os().nth(1).is_none() {
+        // Other apps can hold every shortcut Search would take. Sable starts
+        // all the same: the tray opens Search, and Settings offers another.
+        Hotkey::register_prefs(&HotkeyPrefs::default(), false).unwrap_or_default()
+    } else {
+        Hotkey::register()?
+    };
     println!(
         "Search shortcut {}. Conflicts {:?}",
         keys.name, keys.conflicts

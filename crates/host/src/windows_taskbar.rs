@@ -189,18 +189,35 @@ pub fn show_all() -> bool {
     }
     true
 }
+/// The same as Sable ends without closing: it failed, or Windows is signing
+/// the user out. Where Sable was what told Windows to slide its taskbar
+/// away, that is given back too. A folder window on its way to the file
+/// manager is shown again as well.
+pub fn give_back() {
+    folders::let_go_all();
+    if show_all() && SLID.load(Acquire) {
+        slide_away(false)
+    }
+}
 /// A failure anywhere in Sable gives the Windows taskbar back before the
 /// usual report, so a crash never leaves a PC without one.
 pub fn restore_on_panic() {
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        // Where Sable was what told Windows to slide its taskbar away,
-        // that is given back too.
-        if show_all() && SLID.load(Acquire) {
-            slide_away(false)
-        }
+        give_back();
         usual(info)
     }));
+    // A fault in a driver or a part of Windows is no panic. Declared here:
+    // the binding needs a part of the bindings nothing else uses.
+    type Filter = unsafe extern "system" fn(*const std::ffi::c_void) -> i32;
+    windows_core::link!("kernel32.dll" "system" fn SetUnhandledExceptionFilter(filter: Option<Filter>) -> Option<Filter>);
+    unsafe extern "system" fn failed(_: *const std::ffi::c_void) -> i32 {
+        const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+        give_back();
+        // Windows writes its report as it would have.
+        EXCEPTION_CONTINUE_SEARCH
+    }
+    unsafe { SetUnhandledExceptionFilter(Some(failed)) };
 }
 
 impl App {

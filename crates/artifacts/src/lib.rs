@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashSet, VecDeque},
     fs,
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf, Prefix},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -105,6 +105,30 @@ pub fn allowed(path: &Path) -> bool {
 fn refused(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{what} is refused"))
 }
+/// Add a line to an index of lines, in one write at the end of the file.
+pub fn append_line(index: &Path, mut line: String) -> io::Result<()> {
+    line.push('\n');
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(index)?;
+    // A line the disk had no room for ends nowhere, and would take this one
+    // with it.
+    let mut last = *b"\n";
+    if file.seek(SeekFrom::End(-1)).is_ok() {
+        file.read_exact(&mut last)?
+    }
+    if last != *b"\n" {
+        line.insert(0, '\n')
+    }
+    file.write_all(line.as_bytes())
+}
+/// Whether a line of an index is whole, though this build cannot use it: a
+/// newer one wrote it. Anything else was cut short by a crash.
+pub fn whole(line: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Map<_, serde_json::Value>>(line).is_ok()
+}
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -164,14 +188,7 @@ impl Writer {
         }
     }
     fn append(&self, line: &Line) -> io::Result<()> {
-        let mut text = serde_json::to_string(line)?;
-        text.push('\n');
-        // One write of one whole line, at the end of the file.
-        fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.root.join(INDEX))?
-            .write_all(text.as_bytes())
+        append_line(&self.root.join(INDEX), serde_json::to_string(line)?)
     }
     /// Add a finished record's line to the index.
     pub fn commit(&self, a: &Artifact) -> io::Result<()> {
@@ -304,17 +321,21 @@ impl Store {
         }
         fs::create_dir_all(root)?;
         let index = root.join(INDEX);
-        let text = match fs::read_to_string(&index) {
+        let text = match fs::read(&index) {
             Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
             Err(e) => return Err(e),
         };
         let mut live: Vec<Artifact> = vec![];
+        // Lines of a newer build. They are kept as they are.
+        let mut newer: Vec<&[u8]> = vec![];
         let mut lines = 0;
-        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let split = text.split(|b| *b == b'\n').map(<[u8]>::trim_ascii);
+        for line in split.filter(|l| !l.is_empty()) {
             lines += 1;
             // A line cut short by a crash is skipped, and gone after this.
-            match serde_json::from_str::<Line>(line) {
+            // The cut can fall inside a letter: each line is read alone.
+            match serde_json::from_slice::<Line>(line) {
                 Ok(Line::Add { a }) => {
                     live.retain(|x| x.id != a.id);
                     live.push(a)
@@ -325,16 +346,21 @@ impl Store {
                     }
                 }
                 Ok(Line::Del { id }) => live.retain(|x| x.id != id),
+                Err(_) if whole(line) => newer.push(line),
                 Err(_) => {}
             }
         }
         // A record whose file is somewhere it may not be is not kept.
         live.retain(|a| a.file.as_deref().is_none_or(allowed));
         live.sort_by_key(|a| a.id);
-        if lines != live.len() {
+        if lines != live.len() + newer.len() {
             let mut out = Vec::with_capacity(text.len());
             for a in &live {
                 serde_json::to_writer(&mut out, &Line::Add { a: a.clone() })?;
+                out.push(b'\n')
+            }
+            for line in newer {
+                out.extend_from_slice(line);
                 out.push(b'\n')
             }
             save(&index, &out)?
@@ -591,6 +617,69 @@ mod tests {
             fs::metadata(root.join(INDEX)).unwrap().modified().unwrap(),
             stamp
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+    /// Power goes, or the disk fills, in the middle of a line. What was
+    /// whole is still there, and so is what comes after.
+    #[test]
+    fn a_line_cut_anywhere_costs_only_itself() {
+        let root = root("cut");
+        let mut store = Store::open(&root, save).unwrap();
+        let first = store.add(note("Zürich")).unwrap().id;
+        let whole = fs::read(root.join(INDEX)).unwrap();
+        let letter = whole.iter().position(|b| *b == 0xc3).unwrap();
+        // The disk took a part of the next line, up to half a letter.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(root.join(INDEX))
+            .unwrap()
+            .write_all(&whole[..=letter])
+            .unwrap();
+        // The same session goes on, and its next record is a line of its own.
+        let second = store.add(note("After")).unwrap().id;
+        drop(store);
+        let again = Store::open(&root, save).unwrap();
+        let ids: Vec<u64> = again.rows().rev().map(|a| a.id).collect();
+        assert_eq!(ids, [first, second]);
+        assert_eq!(lines(&root).len(), 2);
+        // Zeros at the end, as a file system can leave after a power cut.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(root.join(INDEX))
+            .unwrap()
+            .write_all(&[0; 300])
+            .unwrap();
+        drop(again);
+        assert_eq!(Store::open(&root, save).unwrap().len(), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+    /// A record of a kind this build does not know is not shown, and is not
+    /// thrown away either: the newer build that made it may come back.
+    #[test]
+    fn records_of_a_newer_build_are_kept() {
+        let root = root("newer");
+        let mut store = Store::open(&root, save).unwrap();
+        let id = store.add(note("Known")).unwrap().id;
+        let newer = [
+            r#"{"op":"add","a":{"id":9,"kind":"Sketch","at":9,"title":"From later"}}"#,
+            r#"{"op":"move","id":9,"to":4}"#,
+        ];
+        fs::OpenOptions::new()
+            .append(true)
+            .open(root.join(INDEX))
+            .unwrap()
+            .write_all(format!("{}\n", newer.join("\n")).as_bytes())
+            .unwrap();
+        // Something to rewrite the index for.
+        store.edit(id, |a| a.pinned = true).unwrap();
+        drop(store);
+        for _ in 0..2 {
+            let store = Store::open(&root, save).unwrap();
+            assert_eq!((store.len(), store.total()), (1, 1));
+            let kept = lines(&root);
+            assert_eq!(kept.len(), 3);
+            assert!(newer.iter().all(|l| kept.iter().any(|k| k == l)));
+        }
         let _ = fs::remove_dir_all(&root);
     }
     /// The failing drive is refused by name, before anything is read: these
