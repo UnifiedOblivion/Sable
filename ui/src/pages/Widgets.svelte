@@ -182,9 +182,9 @@
 </script>
 
 <h2 class="dock-items" id="s-desk_widgets">On your desktop<span class="count">{widgets.length} of {DESK_WIDGETS_MOST}</span>
-  {#if gone}<button class="add" onclick={restore} disabled={full}><Icon name="undo" size={15}/>Undo</button>{/if}
+  <span class="acts">{#if gone}<button class="add" onclick={restore} disabled={full}><Icon name="undo" size={15}/>Undo</button>{/if}
   <button class="add" id="s-desk_widgets_locked" class:found={s.found === 'desk_widgets_locked'} aria-pressed={locked} disabled={!widgets.length && !locked} data-tip="Hold every widget where it is" onclick={() => s.change({ desk_widgets_locked: !locked })}><Icon name={locked ? 'lock' : 'unlock'} size={15}/>Lock all</button>
-  <button class="add" id="s-desk_widgets_hidden" class:found={s.found === 'desk_widgets_hidden'} aria-pressed={hidden} disabled={!widgets.length && !hidden} data-tip="Clear the desktop and keep the widgets" onclick={() => s.change({ desk_widgets_hidden: !hidden })}><Icon name={hidden ? 'hide' : 'eye'} size={15}/>Hide all</button>
+  <button class="add" id="s-desk_widgets_hidden" class:found={s.found === 'desk_widgets_hidden'} aria-pressed={hidden} disabled={!widgets.length && !hidden} data-tip="Clear the desktop and keep the widgets" onclick={() => s.change({ desk_widgets_hidden: !hidden })}><Icon name={hidden ? 'hide' : 'eye'} size={15}/>Hide all</button></span>
 </h2>
 <section class="desk" class:beside bind:this={section} bind:clientWidth={across} class:found={s.found === 'desk_widgets'}>
   <DeskMap {widgets} {ghosts} bind:picked={() => chosen?.id ?? 0, id => picked = id} bind:target={() => on, at => target = at} {wallpaper} {tone} {high} {locked} {hidden} onland={land} onremove={remove}/>
@@ -283,6 +283,7 @@
 </section>
 
 <style>
+  .acts {display:flex;gap:8px;margin-left:auto;font-size:inherit;color:var(--text)}
   .desk {display:grid;gap:16px;padding:16px}
   .desk.beside {grid-template-columns:minmax(0,1fr) 272px;gap:20px}
   /* Under the map in one line, or beside it in one column. */
@@ -302,8 +303,10 @@
   .set.place {grid-template-columns:auto auto;align-items:start;column-gap:12px}
   .set.place :global(select) {min-width:132px}
   .set.place>span {grid-column:1 / -1}
-  .link {padding:0;font-size:12px;line-height:16px;font-weight:520;color:var(--live-2);background:none;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;border-radius:3px}
+  /* As tall as a finger needs, without pushing its line apart. */
+  .link {min-height:24px;margin-block:-4px;padding:0;font-size:12px;line-height:16px;font-weight:520;color:var(--live-2);background:none;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;border-radius:3px}
   :global(.window.light) .link {color:var(--live-deep)}
+  :global(.window.sable:not(.light)) .link {color:color-mix(in oklab,var(--live-2),#fff 24%)}
   .link:hover:not(:disabled) {background:none;text-decoration-color:currentColor}
   .nine {display:grid;grid-template-columns:repeat(3,28px);grid-auto-rows:24px;padding:3px;border-radius:var(--c-md);background:var(--track);box-shadow:inset 0 0 0 1px var(--border)}
   .nine button {border-radius:calc(var(--c-md) - 3px)}
@@ -321,15 +324,20 @@
   .mini>span {position:absolute}
   .what {min-width:0}
   .what b {display:block;font-size:13.5px;font-weight:570}
-  .what small {margin:2px 0 0;font-size:12px;line-height:16px;white-space:normal}
+  .what small {color:var(--text-2);margin:2px 0 0;font-size:12px;line-height:16px;white-space:normal}
 
   .gallery {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
-  .kind {min-width:0;border-radius:var(--r-card);background:var(--pane);box-shadow:var(--well-shadow);overflow:hidden}
+  .kind {container:kind / inline-size;min-width:0;border-radius:var(--r-card);background:var(--pane);box-shadow:var(--well-shadow);overflow:hidden}
   .case {position:relative;display:flex;align-items:center;justify-content:center;gap:28px;padding:28px 20px;background:var(--bg-well) no-repeat 0 0 / 340% 420%}
   /* A widget here is as large as it is on the desktop, wherever the page is wide enough. */
   .life {flex:0 1 var(--most)}
   .foot {display:flex;align-items:center;gap:12px;padding:12px 12px 12px 16px}
   .foot>:global(svg) {flex:none;color:var(--text-2)}
+  /* In a narrow case the faces take a line of their own. */
+  @container kind (max-width:379px) {
+    .foot {flex-wrap:wrap}
+    .foot :global(.faces) {order:1;width:100%}
+  }
   .who {flex:1;min-width:0}
   .who b {display:block;font-size:14px;line-height:19px;font-weight:580;letter-spacing:-.01em;white-space:nowrap}
   .who small {display:flex;flex-wrap:wrap;gap:0 10px;margin:0}
