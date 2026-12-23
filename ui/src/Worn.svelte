@@ -17,9 +17,12 @@
     const picture = data.widget_picture
     if (picture && asked.has(picture.key)) kept.set(picture.key, picture.url)
   })
+  /** Everything the pictures depend on, written out. The window does it once for all of them. */
+  export const describe = (prefs: Prefs, weather: Snapshot['weather'], opaque: boolean) =>
+    JSON.stringify([Object.entries(prefs).filter(([k]) => !APART.has(k)), weather, opaque])
   /** The number of the look the settings describe now. Another look starts the pictures again. */
-  function lookOf(prefs: Prefs, weather: Snapshot['weather'], opaque: boolean, scale: number) {
-    const now = JSON.stringify([Object.entries(prefs).filter(([k]) => !APART.has(k)), weather, opaque, scale])
+  function lookOf(described: string, scale: number) {
+    const now = scale + described
     if (now !== wearing) { wearing = now; look++ }
     return look
   }
@@ -44,7 +47,7 @@
 </script>
 <script lang="ts">
   /** A widget as it really looks, in the style, material and face the user has. Until its picture
-   *  is there its sheet stands in for it, with a drawing of the face. */
+   *  is there its sheet stands in for it, with a drawing of the face where there is room to see one. */
   import { devicePixelRatio } from 'svelte/reactivity/window'
   import { untrack } from 'svelte'
   import Face from './Face.svelte'
@@ -76,7 +79,7 @@
   let tall = $state(280)
   const [w, h] = $derived(tile ? [190, 88] : card ? [CARD_WIDTH, tall] : extent(size))
   const moment = $derived(clocked && (kind === 'Clock' || kind === 'Calendar') ? s.time : '')
-  const key = $derived([lookOf(s.prefs, s.snapshot.weather, s.opaque, scale), kind, card ? 'card' : tile ? 'tile' : size, half ? 'half' : 'whole', worn, moment].join(' '))
+  const key = $derived([lookOf(s.look, scale), kind, card ? 'card' : tile ? 'tile' : size, half ? 'half' : 'whole', worn, moment].join(' '))
   $effect(() => { const order = { key, kind, size, face: worn, tile, half, card }; untrack(() => ask(order, s.snapshot, s.opaque, scale)) })
   const url = $derived(kept.get(key))
   // The picture stays until the next one has come. A new face takes over in the style's own way.
@@ -103,7 +106,7 @@
 <span class="worn" class:tile bind:this={host} style:--w={w} style:--h={h} aria-hidden="true">
   {#if !tile}<i class="body" class:bare={!shown} class:blurred style="{veil ? `background-image:${veil};` : ''}{veilAt}"></i>{/if}
   {#if shown}<img src={shown.url} alt="" draggable="false" style="{tile ? '' : `--p:${PAD};--r:${SHEET}`}"/>
-  {:else}<span class="wait"><Face {kind} face={WIDGET_FACES[kind][worn]} width={size === 'Small' ? 84 : 108}/></span>{/if}
+  {:else if !half || url === null}<span class="wait"><Face {kind} face={WIDGET_FACES[kind][worn]} width={size === 'Small' ? 84 : 108}/></span>{/if}
 </span>
 
 <style>

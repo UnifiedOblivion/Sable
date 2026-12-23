@@ -27,6 +27,7 @@
   import Search from './pages/Search.svelte'
   import General from './pages/General.svelte'
   import Widgets from './pages/Widgets.svelte'
+  import { describe } from './Worn.svelte'
   import Voice from './Voice.svelte'
   import Agents from './Agents.svelte'
   import Connectors from './Connectors.svelte'
@@ -106,6 +107,7 @@
   const low = $derived(tall < 600)
   const still = $derived(calm || !prefs?.fades)
   const opaque = $derived(!!prefs?.reduce_transparency || !!(prefs?.follow_windows_transparency && snapshot?.system_opaque))
+  const look = $derived(prefs && snapshot ? describe(prefs, snapshot.weather, opaque) : '')
   const firm = $derived(opaque || !!prefs?.increase_contrast)
   const light = $derived(prefs?.settings_theme === 'Light' || (prefs?.settings_theme === 'System' && lightSystem))
   const iconStyle = $derived(focus ? prefs?.focus_icons : !prefs?.settings_icons ? 'Outline' : prefs.tint_settings_icons ? 'Accent' : 'Color')
@@ -140,7 +142,7 @@
 
   provideSignals({ get prefs() { return prefs! }, get calm() { return still }, get frames() { return frames } })
   provideSettings({
-    get prefs() { return prefs! }, get snapshot() { return snapshot! }, get found() { return found }, get still() { return still }, get light() { return light }, get opaque() { return opaque },
+    get prefs() { return prefs! }, get snapshot() { return snapshot! }, get found() { return found }, get still() { return still }, get light() { return light }, get opaque() { return opaque }, get look() { return look },
     get icons() { return icons }, get time() { return time }, get shortDate() { return shortDate },
     change, jump, say, show(on, state) { surface = on; scene = state },
   })
