@@ -200,9 +200,31 @@ impl Drop for Pending {
     }
 }
 
+/// A download Sable was closed in the middle of stays behind, half a
+/// gigabyte of it. The next one of the same file clears it away.
+fn clear_abandoned(dir: &Path, name: &str) {
+    let own = std::process::id().to_string();
+    for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let abandoned = file
+            .file_name()
+            .to_str()
+            .and_then(|n| {
+                n.strip_prefix(name)?
+                    .strip_prefix('.')?
+                    .strip_suffix(".tmp")
+            })
+            .is_some_and(|id| id != own && id.bytes().all(|b| b.is_ascii_digit()));
+        if abandoned {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+}
+
 fn pending(dir: &str, name: &str) -> Result<(fs::File, Pending), String> {
     let tmp = path(dir, &format!("{name}.{}.tmp", std::process::id()))?;
-    fs::create_dir_all(tmp.parent().unwrap()).map_err(|e| e.to_string())?;
+    let folder = tmp.parent().unwrap();
+    fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    clear_abandoned(folder, name);
     let file = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
     Ok((file, Pending(tmp)))
 }
@@ -518,6 +540,21 @@ mod tests {
             hash.finish().unwrap(),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
+    }
+    #[test]
+    fn a_download_cut_short_is_cleared_by_the_next() {
+        let dir = std::env::temp_dir().join(platform_win::agents::unique().unwrap());
+        fs::create_dir(&dir).unwrap();
+        let own = format!("a.bin.{}.tmp", std::process::id());
+        for name in ["a.bin", "a.bin.1.tmp", &own, "b.bin.1.tmp", "a.bin.x.tmp"] {
+            fs::write(dir.join(name), b"").unwrap()
+        }
+        clear_abandoned(&dir, "a.bin");
+        assert!(!dir.join("a.bin.1.tmp").exists());
+        for name in ["a.bin", &own, "b.bin.1.tmp", "a.bin.x.tmp"] {
+            assert!(dir.join(name).exists(), "{name}")
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn worker_uses_stdin_and_one_prompt_argument() {

@@ -280,7 +280,25 @@ fn swap(exe: &Path, pending: &Path, launch: impl FnOnce(&Path) -> io::Result<()>
             .map_err(|_| recovery)?;
         return Err("Couldn’t start the update. Your version was restored.");
     }
+    clear_older(exe, &backup);
     Ok(())
+}
+/// Each update leaves the version it replaced beside Sable. Keep the last one
+/// to go back to, and clear away those before it.
+fn clear_older(exe: &Path, last: &Path) {
+    let (Some(dir), Some(name)) = (exe.parent(), exe.file_stem().and_then(|s| s.to_str())) else {
+        return;
+    };
+    let start = format!("{name}.previous-");
+    for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let ours = file
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(&start) && n.ends_with(".exe"));
+        if ours && file.path() != last {
+            let _ = fs::remove_file(file.path());
+        }
+    }
 }
 // Check the actual file at the final path, holding it read-only through
 // CreateProcess. Reject reparse points or any writer between staging and launch.
@@ -323,12 +341,13 @@ fn install(release: &Release, data: &[u8]) -> Outcome<()> {
     result
 }
 /// Wait before registering shortcuts, so the old shell can release them.
-pub fn wait_for_previous() {
+/// Whether this is the first start of an update.
+pub fn wait_for_previous() -> bool {
     let Some(pid) = std::env::var(PARENT)
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
     else {
-        return;
+        return false;
     };
     std::env::remove_var(PARENT);
     unsafe {
@@ -340,6 +359,7 @@ pub fn wait_for_previous() {
             }
         }
     }
+    true
 }
 
 enum Event {
@@ -383,6 +403,11 @@ impl Updates {
             self.checked = None;
         }
         self.error = self.manual.then_some(message);
+    }
+    /// How far an update on its way in has come, in hundredths.
+    pub fn coming(&self) -> Option<u8> {
+        let fetching = self.rx.is_some() && self.release.is_some();
+        fetching.then(|| self.progress.min(100) as u8)
     }
     fn start(&mut self, fetch: bool, manual: bool) {
         if self.rx.is_some()
@@ -495,6 +520,7 @@ impl App {
             }
             _ => return,
         }
+        self.sync_errand();
         self.ui.dirty = true;
     }
     pub fn update_ready(&mut self) {
@@ -536,6 +562,7 @@ impl App {
             self.ui.dirty = true;
             break;
         }
+        self.sync_errand()
     }
 }
 
@@ -713,6 +740,11 @@ mod tests {
         bytes[700] = 0;
         let pending = stage(&exe, &r, &bytes).unwrap();
         assert!(stage(&exe, &r, &bytes).is_err());
+        // An earlier update left its version here, beside a file of the user's.
+        let older = dir.join("sable.previous-0.0.1-1.exe");
+        let theirs = dir.join("sable.previous-notes.txt");
+        fs::write(&older, b"older").unwrap();
+        fs::write(&theirs, b"notes").unwrap();
         assert!(swap(&exe, &pending, |_| Err(io::Error::other(
             "simulated failure"
         )))
@@ -727,6 +759,7 @@ mod tests {
         ))
         .is_err());
         assert_eq!(fs::read(&exe).unwrap(), b"previous");
+        assert!(older.exists());
         bytes[700] = 0;
         fs::write(&pending, &bytes).unwrap();
         swap(&exe, &pending, |path| {
@@ -739,6 +772,8 @@ mod tests {
         .unwrap();
         let previous = exe.with_extension(format!("previous-{CURRENT}-{}.exe", std::process::id()));
         assert_eq!(fs::read(&previous).unwrap(), b"previous");
+        assert!(!older.exists());
+        fs::remove_file(theirs).unwrap();
         fs::remove_file(previous).unwrap();
         fs::remove_file(exe).unwrap();
         fs::remove_dir(dir).unwrap();

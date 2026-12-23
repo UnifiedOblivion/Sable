@@ -2,7 +2,7 @@
 //! No transcript, recording, app identifier or per-session timestamp is stored.
 use platform_win::storage;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, io, path::PathBuf};
+use std::{collections::BTreeMap, io, path::PathBuf};
 use windows::Win32::{
     Foundation::{FILETIME, SYSTEMTIME},
     System::{SystemInformation::GetLocalTime, Time::SystemTimeToFileTime},
@@ -37,7 +37,7 @@ fn valid_day(key: &str) -> bool {
 
 impl Activity {
     pub fn open(path: PathBuf) -> Self {
-        let days = match fs::read(&path) {
+        let days = match storage::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Days>(&bytes) {
                 Ok(days) if days.iter().all(|(day, count)| *count > 0 && valid_day(day)) => days,
                 // Keep an unreadable file intact. Never reset someone's totals
@@ -80,6 +80,7 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     fn file(label: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
             "sable-activity-{label}-{}-{}.json",

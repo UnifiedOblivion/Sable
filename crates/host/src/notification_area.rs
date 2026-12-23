@@ -336,7 +336,7 @@ struct Entry {
 #[derive(Default)]
 pub struct Area {
     entries: Vec<Entry>,
-    worker: Option<std::thread::JoinHandle<Result<IconList>>>,
+    worker: Option<live::Worker<Result<IconList>>>,
 }
 enum Job {
     List,
@@ -610,11 +610,17 @@ impl App {
             confirmed: true,
         })
     }
+    /// Collect a finished job without waiting for its message.
+    pub fn poll_tray(&mut self) {
+        if self.area.worker.as_ref().is_some_and(|t| t.is_finished()) {
+            self.tray_ready()
+        }
+    }
     pub fn tray_ready(&mut self) {
         let Some(task) = self.area.worker.take() else {
             return;
         };
-        let Ok(Ok(keys)) = task.join() else {
+        let Some(Ok(keys)) = task.join() else {
             if self.island().state == State::Expanded && self.island().tab == 4 {
                 self.island_mut().tray.status = "Windows tray unavailable";
                 self.mark_notches();
@@ -708,6 +714,18 @@ fn cached_icons_require_a_word_boundary() {
     assert!(amd.score("AMD Software: Adrenalin Edition") > 0);
     assert_eq!(amd.score("AMD Softwarehouse"), 0);
     assert_eq!(amd.score("Other"), 0);
+}
+/// The message of the last look at the tray comes while the next one runs.
+#[test]
+fn a_late_message_waits_for_no_look() {
+    let _com = events::Apartment::enter();
+    let mut app = App::new(false).unwrap();
+    app.area.worker = Some(items::spawn(WM_NULL, || {
+        std::thread::sleep(Duration::from_secs(2));
+        Ok(vec![])
+    }));
+    let took = events::hand_over(&mut app, &[READY]);
+    assert!(took < 1. && app.area.worker.is_some(), "{took}");
 }
 #[test]
 fn notification_crop_skips_blank_cells() {

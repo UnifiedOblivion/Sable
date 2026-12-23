@@ -6,9 +6,10 @@
 //! arrives on the Storage widget or on This PC. Every read of a disk is of
 //! an allowed drive: the failing `D:` is never named.
 use super::*;
+use live::Worker;
 use menu::Card;
 use native::*;
-use std::{path::PathBuf, thread::JoinHandle};
+use std::path::PathBuf;
 use widgets::Widget;
 
 /// Seconds a reported change of the bin waits for the ones that follow it.
@@ -53,17 +54,17 @@ pub struct Items {
     /// What the bin held when last counted.
     pub bin: recycle::Bin,
     watch: Option<recycle::Watch>,
-    bin_read: Option<JoinHandle<recycle::Bin>>,
+    bin_read: Option<Worker<recycle::Bin>>,
     /// The bin changed again while it was being counted.
     bin_again: bool,
     /// When a reported change is counted.
     pub bin_at: Option<f64>,
     /// Moves to the bin, and emptying it, still running.
-    work: Vec<JoinHandle<bool>>,
+    work: Vec<Worker<bool>>,
     volume: Option<volume::Volume>,
     pub level: volume::Level,
     pub system: Option<System>,
-    system_read: Option<JoinHandle<System>>,
+    system_read: Option<Worker<System>>,
     /// The item the pointer is on: its display and its id.
     pub over: Option<(usize, String)>,
     pub detail_at: Option<f64>,
@@ -229,15 +230,8 @@ fn open_apps_stay_ordered_and_leave_the_live_section_when_pinned() {
 pub(super) fn spawn<T: Send + 'static>(
     msg: u32,
     f: impl FnOnce() -> T + Send + 'static,
-) -> JoinHandle<T> {
-    let id = unsafe { GetCurrentThreadId() };
-    std::thread::spawn(move || {
-        let result = f();
-        unsafe {
-            let _ = PostThreadMessageW(id, msg, WPARAM(0), LPARAM(0));
-        }
-        result
-    })
+) -> Worker<T> {
+    Worker::start(msg, f).expect("Windows gives no thread")
 }
 /// The name the Dock shows under the pointer for the bin.
 pub fn bin_name(bin: recycle::Bin) -> String {
@@ -387,7 +381,7 @@ impl App {
             .as_ref()
             .is_some_and(|t| t.is_finished())
         {
-            if let Some(Ok(bin)) = self.items.bin_read.take().map(JoinHandle::join) {
+            if let Some(bin) = self.items.bin_read.take().and_then(Worker::join) {
                 self.set_bin(bin)
             }
             if std::mem::take(&mut self.items.bin_again) {
@@ -470,7 +464,7 @@ impl App {
         {
             return;
         }
-        if let Some(Ok(system)) = self.items.system_read.take().map(JoinHandle::join) {
+        if let Some(system) = self.items.system_read.take().and_then(Worker::join) {
             self.items.system = Some(system);
             self.desk.stale(WidgetKind::Storage);
             // Show it if the pointer is still where it was asked from.

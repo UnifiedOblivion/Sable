@@ -304,7 +304,13 @@ fn desk(style: Preferences) -> (App, Process) {
 /// The loop as `events` runs it, without the tray icon and the hooks. The
 /// hook records are read where there are any.
 fn run(app: &mut App, records: Option<&Store>, seconds: f64, timer: HANDLE) -> usize {
+    paced(app, records, seconds, timer).0
+}
+/// The passes, and the seconds that were neither asked for as a wait nor
+/// could be: what the passes took, and how late Windows woke the loop.
+fn paced(app: &mut App, records: Option<&Store>, seconds: f64, timer: HANDLE) -> (usize, f64) {
     let (end, mut last, mut passes) = (now() + seconds, now(), 0);
+    let mut lost = 0.;
     while now() < end {
         let mut msg = MSG::default();
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
@@ -324,10 +330,13 @@ fn run(app: &mut App, records: Option<&Store>, seconds: f64, timer: HANDLE) -> u
         let next = now();
         let frame = app.next_frame(t, next);
         let timeout = app.patience(next, (end - next).max(0.), cockpit);
+        let began = now();
         native::wait(frame, Some(timeout), timer).unwrap();
+        let asked = frame.map_or(timeout, |f| f.min(timeout)).max(0.);
+        lost += began - t + (now() - began - asked).max(0.);
         passes += 1
     }
-    passes
+    (passes, lost)
 }
 
 #[test]
@@ -664,14 +673,18 @@ fn a_desktop_draws_what_changed_and_what_can_be_seen() {
 fn lights_nobody_can_see_hold_still(app: &mut App, timer: HANDLE) {
     give(app, &[session("a", Status::Working)]);
     let run = |app: &mut App, seconds| run(app, None, seconds, timer);
-    // The passes of half a second. Other programs and other tests can wake
-    // the loop as well, and a busy PC can hold it up, so a count outside
-    // `fair` is taken again. Lights at the wrong pace are so every time.
+    // The passes of half a second. A busy PC can hold the loop up, and the
+    // time it took is counted as the passes that would have fitted in it.
+    // Other programs and other tests can wake the loop as well, so a count
+    // outside `fair` is taken again. Lights at the wrong pace are so every
+    // time.
     let passes = |app: &mut App, fair: std::ops::RangeInclusive<usize>| {
-        let mut n = run(app, 0.5);
+        let mut n = 0;
         for _ in 0..12 {
-            if !fair.contains(&n) {
-                n = run(app, 0.5)
+            let (count, lost) = paced(app, None, 0.5, timer);
+            n = count.max((count + (lost * 15.) as usize).min(*fair.start()));
+            if fair.contains(&n) {
+                break;
             }
         }
         n

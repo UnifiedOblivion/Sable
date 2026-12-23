@@ -841,20 +841,31 @@ impl Launcher {
         self.aliasing = false;
         self.refresh()
     }
+    /// Go by the pins and by what Search learned in settings that could only
+    /// be read now. Before the first scan of apps there is neither, and the
+    /// scan reads them itself.
+    pub fn adopt(&mut self, state: &[u8]) {
+        if !self.inventory.apps.is_empty() {
+            self.pins = storage::Pins::restore(state, &mut self.inventory.apps);
+            self.search.restore(state)
+        }
+    }
     pub fn persist(&self) {
         if self.writable && self.inventory.apps.is_empty() {
             if let Some(path) = storage::data_dir().map(|p| p.join("state.json")) {
-                let old = std::fs::read(&path).unwrap_or_default();
+                let old = storage::read_state().unwrap_or_default();
                 if let Err(e) = storage::save(&path, &self.prefs.merge(&old)) {
                     eprintln!("Settings: {e}")
                 }
             }
         } else if self.writable {
             if let Some(dir) = storage::data_dir() {
-                if let Err(e) = self.pins.write(
-                    &dir.join("state.json"),
-                    &self.prefs.merge(&self.search.save()),
-                ) {
+                let old = storage::read_state().unwrap_or_default();
+                let state = storage::over(&old, &self.search.save());
+                if let Err(e) = self
+                    .pins
+                    .write(&dir.join("state.json"), &self.prefs.merge(&state))
+                {
                     eprintln!("State: {e}")
                 }
             }

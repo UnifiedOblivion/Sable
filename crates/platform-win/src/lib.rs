@@ -7,6 +7,7 @@ pub mod discovery;
 pub mod dragout;
 pub mod files;
 mod focus;
+pub mod folders;
 pub mod hardware;
 pub mod hotkeys;
 pub mod icons;
@@ -29,7 +30,13 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::{Diagnostics::ToolHelp::*, Performance::*, ProcessStatus::*, Threading::*},
+        System::{
+            Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+            Diagnostics::ToolHelp::*,
+            Performance::*,
+            ProcessStatus::*,
+            Threading::*,
+        },
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
@@ -55,6 +62,25 @@ owner!(Brush, HBRUSH, |v: HBRUSH| DeleteObject(v.into()));
 owner!(Region, HRGN, |v: HRGN| DeleteObject(v.into()));
 owner!(Icon, HICON, DestroyIcon);
 owner!(Process, HANDLE, CloseHandle);
+/// A COM apartment of this thread's own, for as long as it asks the shell
+/// for something. The shell's libraries stay loaded only while some thread
+/// has an apartment. One that asks without any can lose the code it is
+/// running in when another thread closes the last: the whole program ends.
+pub struct Apartment(bool);
+impl Apartment {
+    pub fn enter() -> Self {
+        // A thread that already has one of the other kind keeps it, and is
+        // as safe with that.
+        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+    }
+}
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() }
+        }
+    }
+}
 pub fn dpi_aware() -> Result<()> {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
 }

@@ -1,7 +1,7 @@
 /** The settings that one simple control can change, so search can offer the control itself. A switch
  *  needs no entry: any setting that is on or off has one. */
 import type { Item, Patch } from './settings'
-import type { Prefs } from './shell'
+import type { Prefs, Snapshot } from './shell'
 
 export type Quick =
   | { kind: 'switch' }
@@ -37,6 +37,8 @@ const QUICK: Partial<Record<string, Quick>> = {
   cleanup_strength: pick('Light', 'Balanced', 'Thorough'), dictation_gesture: pick(['DoubleTap', 'Double tap'], ['SingleTap', 'Single tap'], ['Hold', 'Hold only']), waveform_gain: range(40, 220, 5),
 }
 /** The control for a setting search has found, or nothing when it needs its page. */
-export function quickFor(id: string, prefs: Prefs): Quick | undefined {
+export function quickFor(id: string, prefs: Prefs, snapshot: Snapshot): Quick | undefined {
+  // Its page says why it cannot be turned on.
+  if (id === 'replace_explorer' && !snapshot.file_manager) return
   return QUICK[id] ?? (typeof prefs[id as keyof Prefs] === 'boolean' ? { kind: 'switch' } : undefined)
 }

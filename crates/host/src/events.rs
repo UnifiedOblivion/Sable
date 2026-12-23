@@ -6,6 +6,28 @@ use native::*;
 use search::Kind;
 /// Steps of lights this near each other, in seconds, are drawn as one.
 const TOGETHER: f64 = 0.012;
+/// Messages that took this long to handle, in seconds, had a loop of
+/// Windows' own among them, or may as well have.
+const MODAL: f64 = 0.1;
+
+/// Passes of the loop that failed one after another.
+#[derive(Default)]
+struct Trouble(u32);
+impl Trouble {
+    /// One more, after the loop ran for `lasted` seconds. How long to rest
+    /// before the next, or nothing when it is time to give up: Sable that
+    /// shows nothing for half a minute had better close, and give Windows
+    /// its taskbar back. While nobody can see the desktop it only waits.
+    fn met(&mut self, lasted: f64, unseen: bool) -> Option<f64> {
+        if lasted > 10. {
+            self.0 = 0
+        }
+        if !unseen || self.0 < 10 {
+            self.0 += 1
+        }
+        (self.0 <= 30).then(|| (self.0 as f64 * 0.1).min(1.))
+    }
+}
 impl App {
     fn hold_answer(&mut self) {
         if self.reply_until.is_some() {
@@ -64,6 +86,7 @@ impl App {
             if self.island().tab == 4 {
                 self.refresh_tray();
             }
+            self.open_hub_widgets();
             // A Shelf that has just come into view wants its pictures.
             self.shelf_thumbs()
         } else if !self.bar.shelf.cells.is_empty() {
@@ -455,8 +478,8 @@ impl App {
             return self.copy_result(&text, false, true);
         }
         if action == Location && e.file_info.is_some() {
-            if !launch("explorer.exe", &format!(r#"/select,"{}""#, e.target)) {
-                self.bar.status = "Unable to show this file in Explorer".into();
+            if !folders::reveal(std::path::Path::new(&*e.target)) {
+                self.bar.status = "Unable to show this file in its folder".into();
                 return Ok(());
             }
             return self.close(false, false);
@@ -994,7 +1017,13 @@ impl App {
                 if i == 4 {
                     self.refresh_tray();
                 }
+                self.open_hub_widgets()
             }
+            Control::Settings => {
+                self.island_state(State::Rest);
+                return self.show_settings();
+            }
+            Control::Widget(i) => return self.hub_widget(i),
             Control::TrayItem(i, menu) => self.tray_action(Some((i, menu))),
             Control::HiddenIcons => {
                 self.island_mut().tray.power = false;
@@ -1011,7 +1040,6 @@ impl App {
             Control::Decision(at, yes) => self.agent_action(at, Some(yes)),
             Control::WriteDecision(approve) => self.decide_write(approve),
             Control::FocusAgent(at) => self.agent_action(at, None),
-            Control::Shelf => self.island_mut().tab = 1,
             Control::Item(i) => return self.shelf_menu(self.notch_at, i),
             Control::History(back) => {
                 if back {
@@ -1066,12 +1094,12 @@ impl App {
                 // shares itself between the player and the favourites.
                 panel.alternate_hub =
                     (panel.prefer_shortcuts || panel.beside) && !panel.player.title.is_empty();
+                self.open_hub_widgets()
             }
             Control::SwitchHub => {
                 let panel = self.island_mut();
                 panel.alternate_hub = !panel.alternate_hub;
                 panel.hover.target = None;
-                *panel.hub_frame.get_mut() = None;
             }
             Control::HubShortcut(i) => {
                 let action = match self.bar.prefs.hub_items.get(i).cloned() {
@@ -1277,10 +1305,10 @@ impl App {
                     continue;
                 }
                 island.hub = tiles.clone();
-                *island.hub_frame.get_mut() = None;
                 surface.dirty = true
             }
         }
+        self.open_hub_widgets()
     }
     fn mouse(&mut self, role: Role, msg: &MSG) -> Result<()> {
         let id = msg.message;
@@ -1327,6 +1355,7 @@ impl App {
                         self.nudge_volume(notches)
                     }
                 }
+                Role::Side => self.side_wheel(notches),
                 _ => {}
             }
             return Ok(());
@@ -1947,14 +1976,38 @@ impl App {
             let (_seen, seen) = seen::Watch::new(anchor);
             self.seen = seen;
             self.sync_windows_taskbar();
-
+            self.sync_handover();
+            let mut trouble = Trouble::default();
+            loop {
+                let began = now();
+                let Err(e) = self.pump(shell, &mut tray, timer.0) else {
+                    return Ok(());
+                };
+                let Some(wait) = trouble.met(now() - began, self.seen.hidden()) else {
+                    return Err(e);
+                };
+                eprintln!("Sable goes on after: {e}");
+                std::thread::sleep(Duration::from_secs_f64(wait));
+                // All of it is laid out and drawn again.
+                self.reflow_at = Some(now())
+            }
+        }
+    }
+    /// The loop itself, until Sable is to close. An error is one that ended
+    /// a pass: Windows refuses to place or show a picture for a moment while
+    /// the displays change, the session is taken over or a driver starts
+    /// again, and says so to whoever draws just then.
+    fn pump(&mut self, shell: u32, tray: &mut Tray, timer: HANDLE) -> AnyResult<()> {
+        unsafe {
             let mut last = now();
             let mut high = None;
             let mut next_clock = now() + native::next_minute();
             let mut prepare_search = true;
+            let mut told = false;
             loop {
                 let mut windows_changed = false;
                 let mut mouse_told = false;
+                let began = now();
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     let role = self.role(msg.hwnd);
@@ -1969,11 +2022,13 @@ impl App {
                             next_clock = 0.;
                             self.desk.clock_changed()
                         }
-                        native::TASKBAR_CREATED => {
+                        native::TASKBAR_CREATED if native::explorer_restarted() => {
+                            tray.renew();
                             self.sync_windows_taskbar();
                             self.desk_restarted()
                         }
                         SEEN_CHANGED => self.seen_changed(msg.wParam.0),
+                        file_manager::KEPT => windows_changed = true,
                         m if m == shell && shell != 0 => {
                             let code = msg.wParam.0 as u32 & 0x7fff;
                             let window = matches!(
@@ -1993,6 +2048,9 @@ impl App {
                                     self.sync_icons(false)
                                 }
                             }
+                            if code == HSHELL_WINDOWCREATED {
+                                self.handover.appeared(msg.lParam.0)
+                            }
                             // A window arriving, leaving, coming forward or
                             // changing display can change what covers one.
                             if window || code == HSHELL_MONITORCHANGED {
@@ -2007,9 +2065,6 @@ impl App {
                         agents::CHANGED => self.refresh_agents(),
                         EDITOR_EVENT => self.editor_messages()?,
                         RECORD_EVENT => self.record_messages(),
-                        SETTINGS_READY => self.finish_settings(),
-                        CONTROL_READY => self.finish_control(),
-                        CATALOG_READY => self.finish_scan(),
                         RESCAN => self.scan(),
                         ICON_READY => {
                             self.sync_icons(false);
@@ -2017,15 +2072,9 @@ impl App {
                             self.sync_hub()
                         }
                         FILES_READY => self.receive_files(),
-                        HARDWARE_READY => self.finish_hardware(),
-                        HARDWARE_DONE => self.finish_hardware_action(),
                         BIN_CHANGED => self.bin_changed(),
-                        BIN_READY => self.finish_bin(),
-                        WEATHER_READY => self.weather_ready(),
                         UPDATE_READY => self.update_ready(),
                         media::READY => self.media_ready(),
-                        notification_area::READY => self.tray_ready(),
-                        SYSTEM_READY => self.finish_system(),
                         VOLUME_CHANGED => self.volume_changed(),
                         COVER_CHANGED if msg.wParam.0 == widgets::desk::MOVED => self.desk_covers(),
                         COVER_CHANGED => {
@@ -2084,6 +2133,16 @@ impl App {
                         // These wake the loop. What they announce is taken
                         // below, once a pass, so none is lost to a drag.
                         ARTIFACT_READY | CAPTURE_EVENT | VOICE_EVENT => {}
+                        // The same for a worker that is done: see `collect`.
+                        SETTINGS_READY
+                        | CONTROL_READY
+                        | CATALOG_READY
+                        | HARDWARE_READY
+                        | HARDWARE_DONE
+                        | BIN_READY
+                        | SYSTEM_READY
+                        | WEATHER_READY
+                        | notification_area::READY => {}
                         SHELF_OVER => {
                             if let Some(Role::Notch(s)) = role {
                                 self.shelf_over(s, msg.wParam.0 == 1)
@@ -2222,8 +2281,12 @@ impl App {
                                 down(VK_CONTROL),
                                 down(VK_SHIFT),
                                 msg.lParam.0 & (1 << 30) != 0,
-                            )?
+                            )?;
+                            if self.side_typing() {
+                                let _ = TranslateMessage(&msg);
+                            }
                         }
+                        WM_CHAR if role == Some(Role::Side) => self.side_char(msg.wParam.0 as u16),
                         // A key for a window that is not the shell's own,
                         // the capture overlay or a pinned capture, goes to
                         // that window below.
@@ -2264,11 +2327,18 @@ impl App {
                         }
                     }
                 }
+                // Once for each: what is said again can itself take long.
+                told = !told && now() - began > MODAL;
+                if told {
+                    native::say_again()
+                }
                 if windows_changed {
                     self.refresh_windows()
                 }
                 if now() >= next_clock {
                     next_clock = now() + native::next_minute();
+                    tray.keep();
+                    self.check_state();
                     self.scheduled_updates();
                     self.scheduled_dictations();
                     // A taskbar Explorer brought back unseen goes away again.
@@ -2289,6 +2359,7 @@ impl App {
                         }
                     }
                     self.refresh_weather(false);
+                    self.sync_errand();
                     self.ui.dirty = true;
                     self.refresh_windows();
                     self.read_settings();
@@ -2304,8 +2375,9 @@ impl App {
                 }
                 let note_timeout = self
                     .notebook
-                    .tick(&mut tray, &mut self.ui.dirty)
-                    .min(self.sync_countdown());
+                    .tick(tray, &mut self.ui.dirty)
+                    .min(self.sync_countdown())
+                    .min(self.sync_recording());
                 if std::mem::take(&mut self.notebook.rang) {
                     self.announce("Timer finished", false);
                     // Sable's own sound, or the Windows one where that is
@@ -2344,9 +2416,9 @@ impl App {
                 // The wheel over live text comes this way too, and is not
                 // kept waiting.
                 if mouse_told && self.listener().is_none() {
-                    wait_gathering(frame, Some(timeout), timer.0, frame_interval(false))?
+                    wait_gathering(frame, Some(timeout), timer, frame_interval(false))?
                 } else {
-                    wait(frame, Some(timeout), timer.0)?
+                    wait(frame, Some(timeout), timer)?
                 }
             }
         }
@@ -2355,9 +2427,20 @@ impl App {
     /// time to wake at, set by an event and cleared when it runs: nothing
     /// here repeats.
     pub fn due(&mut self, t: f64) -> AnyResult<()> {
+        if self.unread_at.is_some_and(|at| at <= t) {
+            self.ask_again(t)?
+        }
+        self.collect();
+        // Asked for, and the message is gone: see `native::say_again`.
+        if self.reflow_at.is_none() && native::reflow_owed() {
+            self.reflow_at = Some(t + REFLOW_WAIT)
+        }
         if self.reflow_at.is_some_and(|at| at <= t) {
             self.reflow_at = None;
             native::reflowed();
+            // The compositor refused once, perhaps as a driver started
+            // again. It is asked anew, not written off until the next start.
+            self.glass_failed = false;
             self.layout()?;
             self.sync_agents();
             self.ui.dirty = true;
@@ -2374,6 +2457,7 @@ impl App {
             self.count_bin()
         }
         self.agent_clock();
+        self.feed_hub_widgets(t);
         self.hover_tick(t);
         self.shelf_tick(t)?;
         self.voice_tick(t);
@@ -2543,14 +2627,117 @@ impl App {
             self.card_due(),
             self.desk.next(next, self.bar.prefs.light_steps()),
             self.instruments_due(),
+            self.extras.next(),
             self.bar.shelf.notice_until,
             self.side_open_at,
             self.side_close_at,
             self.access.look_at,
+            self.unread_at,
         ]
         .into_iter()
         .chain(self.cover_at)
         .flatten()
         .fold(timeout, |wait, at| wait.min((at - next).max(0.)))
     }
+}
+
+/// The apartment a test makes its windows in.
+#[cfg(test)]
+pub struct Apartment;
+#[cfg(test)]
+impl Apartment {
+    pub fn enter() -> Self {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+        Self
+    }
+}
+#[cfg(test)]
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() }
+    }
+}
+/// Hand the loop these messages of the shell's own, and then its end. How
+/// long it took over them, in seconds.
+#[cfg(test)]
+pub fn hand_over(app: &mut App, messages: &[u32]) -> f64 {
+    // A tray with no window has no icon.
+    let mut tray = Tray::new(HWND::default(), "Alt+Space").unwrap();
+    let began = now();
+    unsafe {
+        for &msg in messages {
+            PostThreadMessageW(GetCurrentThreadId(), msg, WPARAM(0), LPARAM(0)).unwrap();
+        }
+        PostQuitMessage(0);
+    }
+    app.pump(0, &mut tray, HANDLE::default()).unwrap();
+    now() - began
+}
+/// The message that a worker is done can come after its work was taken. The
+/// next worker runs by then, and the loop does not stand still for it.
+#[test]
+fn a_late_message_waits_for_no_worker() {
+    let _com = Apartment::enter();
+    fn slow<T: Default + Send + 'static>() -> Option<live::Worker<T>> {
+        Some(items::spawn(WM_NULL, || {
+            std::thread::sleep(Duration::from_secs(2));
+            T::default()
+        }))
+    }
+    let mut app = App::new(false).unwrap();
+    (app.settings, app.control, app.scan) = (slow(), slow(), slow());
+    (app.hw_read, app.hw_act) = (slow(), slow());
+    let took = hand_over(
+        &mut app,
+        &[
+            SETTINGS_READY,
+            CONTROL_READY,
+            CATALOG_READY,
+            HARDWARE_READY,
+            HARDWARE_DONE,
+        ],
+    );
+    assert!(took < 1., "{took}");
+    assert!(app.settings.is_some() && app.control.is_some() && app.scan.is_some());
+    assert!(app.hw_read.is_some() && app.hw_act.is_some());
+    // Nor does a switch that has turned wait for a reading from before.
+    app.control = Some(items::spawn(WM_NULL, || true));
+    while !app.control.as_ref().unwrap().is_finished() {
+        std::thread::sleep(Duration::from_millis(1))
+    }
+    let began = now();
+    app.collect();
+    assert!(now() - began < 1. && app.control.is_none());
+}
+/// One refused picture is no reason to close. The loop rests a moment and
+/// draws everything again, and only trouble that stays ends it.
+#[test]
+fn a_refused_picture_does_not_end_the_shell() {
+    let mut trouble = Trouble::default();
+    // Now and then, for weeks.
+    for _ in 0..500 {
+        assert_eq!(trouble.met(60., false), Some(0.1));
+    }
+    // All night behind the lock screen, about once a second.
+    for _ in 0..40_000 {
+        let wait = trouble.met(0.01, true).unwrap();
+        assert!((0.1..=1.).contains(&wait));
+    }
+    assert_eq!(trouble.met(0.01, true), Some(1.));
+    // Every time, with the user looking on.
+    let mut trouble = Trouble::default();
+    let mut waited = 0.;
+    while let Some(wait) = trouble.met(0.01, false) {
+        waited += wait
+    }
+    assert!((15.0..40.).contains(&waited), "{waited}");
+}
+/// The icon is asked for again until Explorer takes it, and once more when
+/// Explorer has started anew. None of it is an error.
+#[test]
+fn the_tray_icon_waits_for_explorer() {
+    // Explorer takes no icon for a window that is not there.
+    let mut tray = Tray::new(HWND::default(), "Alt+Space").expect("no icon is no error");
+    tray.keep();
+    tray.renew();
 }

@@ -75,6 +75,7 @@ pub enum Region {
     Notch {
         size: (f32, f32),
         float: f32,
+        shoulders: NotchShoulder,
         chips: Option<island::VoiceTargets>,
     },
     /// The Dock panel, plus a separate hit area over each raised tile.
@@ -110,6 +111,9 @@ thread_local! {
     /// A display change is waiting to be laid out. Every window hears of
     /// one change. Only the first asks for the layout.
     static REFLOWING: Cell<bool> = const { Cell::new(false) };
+    /// Explorer has made its taskbar anew, and the shell has not put its
+    /// own part back. Every window hears of that too.
+    static RESTARTED: Cell<bool> = const { Cell::new(false) };
 }
 pub fn update_dock_hit(win: HWND, bounds: RECT, scale: f32, d: &Dock) {
     let l = d.layout();
@@ -138,6 +142,7 @@ pub fn notch_region(island: &Island) -> Region {
     Region::Notch {
         size: island.surface_size(),
         float: island.float.x,
+        shoulders: island.shoulders,
         chips: island.voice_targets(),
     }
 }
@@ -160,8 +165,15 @@ pub fn update_hit(win: HWND, bounds: RECT, scale: f32, region: Region) {
         let hold = &mut holds[at];
         hold.bounds = bounds;
         hold.scale = scale;
-        if let Region::Notch { size, float, .. } = region {
+        if let Region::Notch {
+            size,
+            float,
+            shoulders,
+            ..
+        } = region
+        {
             let shape = hold.island.get_or_insert_with(Default::default);
+            shape.shoulders = shoulders;
             shape.size.0 = Spring::new(size.0);
             shape.size.1 = Spring::new(size.1);
             shape.float = Spring::new(float)
@@ -172,6 +184,41 @@ pub fn update_hit(win: HWND, bounds: RECT, scale: f32, region: Region) {
 /// The pass has run: the next display change asks for one again.
 pub fn reflowed() {
     REFLOWING.set(false)
+}
+/// A display change has asked for a pass that has not run yet.
+pub fn reflow_owed() -> bool {
+    REFLOWING.get()
+}
+/// Whether Explorer has made its taskbar anew since this was last asked.
+/// Putting the shell's part back is no fresh look: it lowers the widgets
+/// raised over the desktop. So it is done once for each time that happened,
+/// and not because `say_again` asks.
+pub fn explorer_restarted() -> bool {
+    RESTARTED.take()
+}
+/// Say again what the loop may have missed. Windows runs a loop of its own
+/// for the tray's menu, a file being dragged out and a question with two
+/// buttons, and throws away every message to this thread that comes
+/// meanwhile. Each of these only asks for a fresh look, so once too often
+/// does no harm. A worker's result is not among them: see `App::collect`.
+pub fn say_again() {
+    for msg in [
+        CLOCK_CHANGED,
+        TASKBAR_CREATED,
+        COVER_CHANGED,
+        super::agents::CHANGED,
+        super::media::READY,
+        BIN_CHANGED,
+        VOLUME_CHANGED,
+        ICON_READY,
+        FILES_READY,
+        UPDATE_READY,
+        WEB_MESSAGE,
+    ] {
+        unsafe {
+            let _ = PostThreadMessageW(GetCurrentThreadId(), msg, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 fn hit(hwnd: HWND, l: LPARAM) -> Option<bool> {
     HOLDS.with_borrow(|holds| {
@@ -307,7 +354,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             return LRESULT(0);
         }
         WM_ERASEBKGND => return LRESULT(1),
+        // Signing out ends the process with no other word. Windows keeps
+        // how its taskbar stands, and would start the next session with it.
+        WM_ENDSESSION if w.0 != 0 => windows_taskbar::session_ends(),
         m if m == taskbar_created() && m != 0 => {
+            RESTARTED.set(true);
             let _ = PostThreadMessageW(GetCurrentThreadId(), TASKBAR_CREATED, WPARAM(0), LPARAM(0));
         }
         _ => {}
@@ -588,6 +639,8 @@ impl WindowIcons {
 pub struct Tray {
     data: NOTIFYICONDATAW,
     _icon: Icon,
+    /// Explorer has taken it.
+    shown: bool,
 }
 impl Tray {
     pub fn new(hwnd: HWND, name: &str) -> Result<Self> {
@@ -609,9 +662,30 @@ impl Tray {
             {
                 *d = s
             }
-            Shell_NotifyIconW(NIM_ADD, &data).ok()?;
-            Ok(Self { data, _icon: icon })
+            let mut tray = Self {
+                data,
+                _icon: icon,
+                shown: false,
+            };
+            tray.keep();
+            Ok(tray)
         }
+    }
+    /// Put the icon in the notification area where it is not there yet.
+    /// Explorer can be too busy to take it at sign-in, or not run at all,
+    /// and Sable does not depend on it.
+    pub fn keep(&mut self) {
+        // One that Explorer took too late to say so is there already.
+        self.shown = self.shown
+            || unsafe {
+                Shell_NotifyIconW(NIM_MODIFY, &self.data).as_bool()
+                    || Shell_NotifyIconW(NIM_ADD, &self.data).as_bool()
+            }
+    }
+    /// Explorer has started again, and knows of no icons.
+    pub fn renew(&mut self) {
+        self.shown = false;
+        self.keep()
     }
     pub fn reminder(&self, title: &str, body: &str) {
         let mut data = self.data;

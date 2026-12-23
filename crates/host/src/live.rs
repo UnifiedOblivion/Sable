@@ -1,19 +1,51 @@
 use super::*;
 use native::*;
 use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+/// Work on a thread of its own. What it came to is there before the message
+/// that says so: the pass the message wakes always finds it. A thread's own
+/// end comes a moment later, and was missed until something else woke the
+/// loop.
+pub struct Worker<T> {
+    result: Arc<Mutex<Option<T>>>,
+    thread: std::thread::JoinHandle<()>,
+}
+impl<T: Send + 'static> Worker<T> {
+    pub fn start(msg: u32, f: impl FnOnce() -> T + Send + 'static) -> std::io::Result<Self> {
+        let id = unsafe { GetCurrentThreadId() };
+        let result = Arc::new(Mutex::new(None));
+        let slot = result.clone();
+        let thread = std::thread::Builder::new().spawn(move || {
+            let done = f();
+            *slot.lock().unwrap() = Some(done);
+            unsafe {
+                let _ = PostThreadMessageW(id, msg, WPARAM(0), LPARAM(0));
+            }
+        })?;
+        Ok(Self { result, thread })
+    }
+    pub fn is_finished(&self) -> bool {
+        self.thread.is_finished() || self.result.lock().unwrap().is_some()
+    }
+    /// What it came to, waited for if need be. Nothing if it failed.
+    pub fn join(self) -> Option<T> {
+        if !self.is_finished() {
+            let _ = self.thread.join();
+        }
+        let done = self.result.lock().unwrap().take();
+        done
+    }
+}
 fn worker<T: Send + 'static>(
     msg: u32,
     mode: COINIT,
     f: impl FnOnce() -> T + Send + 'static,
-) -> std::thread::JoinHandle<T> {
-    let id = unsafe { GetCurrentThreadId() };
-    std::thread::spawn(move || unsafe {
+) -> Worker<T> {
+    items::spawn(msg, move || unsafe {
         let initialized = CoInitializeEx(None, mode).is_ok();
         let result = f();
         if initialized {
             CoUninitialize()
         }
-        let _ = PostThreadMessageW(id, msg, WPARAM(0), LPARAM(0));
         result
     })
 }
@@ -43,7 +75,7 @@ impl App {
     }
     pub fn finish_scan(&mut self) {
         if let Some(task) = self.scan.take() {
-            if let Ok(data) = task.join() {
+            if let Some(data) = task.join() {
                 self.dismiss_popup();
                 self.bar.install(data);
                 self.ui.invalidate_writing();
@@ -137,6 +169,30 @@ impl App {
             let _ = self.refresh_preview();
         }
     }
+    /// Take what the workers have finished, once a pass. The message that
+    /// says so only wakes the loop. One lost to a loop of Windows' own left
+    /// its worker counted as busy for good: no settings read again, no
+    /// switch that turns, no new app found. And one that came late, after
+    /// its work was taken, waited here for the next worker to end.
+    pub fn collect(&mut self) {
+        fn done<T: Send + 'static>(task: &Option<Worker<T>>) -> bool {
+            task.as_ref().is_some_and(|t| t.is_finished())
+        }
+        if done(&self.settings) {
+            self.finish_settings()
+        }
+        if done(&self.control) {
+            self.finish_control()
+        }
+        if done(&self.scan) {
+            self.finish_scan()
+        }
+        self.poll_hardware();
+        self.finish_bin();
+        self.finish_system();
+        self.poll_tray();
+        self.poll_weather()
+    }
     // OLE drag/drop requires an STA. Radio queries and display I/O run on an
     // MTA worker so that the pointer and the switch spring keep responding.
     pub fn change_control(&mut self, i: usize, value: String) {
@@ -159,7 +215,9 @@ impl App {
             self.bar.status = "Unavailable. Open Settings.".into();
             self.search.dirty = true;
         }
-        self.finish_settings();
+        // A reading that began before the switch turned shows it as it was,
+        // and is not waited for.
+        self.settings = None;
         self.read_settings()
     }
     pub fn read_settings(&mut self) {
@@ -173,7 +231,7 @@ impl App {
     }
     pub fn finish_settings(&mut self) {
         if let Some(task) = self.settings.take() {
-            if let Ok((s, n)) = task.join() {
+            if let Some((s, n)) = task.join() {
                 if s != self.bar.states || n != self.bar.network {
                     self.bar.states = s;
                     self.bar.network = n;
@@ -292,7 +350,7 @@ impl App {
 
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    mpsc, Arc,
+    mpsc, Arc, Mutex,
 };
 pub struct FileWorker {
     epoch: Arc<AtomicU64>,
@@ -440,4 +498,71 @@ fn only_the_current_file_request_can_finish_or_add_results() {
     drop(rx);
     worker.request(search.generation, "offline");
     assert!(!worker.searching(search.generation));
+}
+
+/// The loop wakes for the message that a worker is done, takes what is done
+/// and sleeps again. So the work is done by the time the message is there.
+#[test]
+fn a_message_finds_its_own_work_done() {
+    for i in 0..300 {
+        let work = items::spawn(SETTINGS_READY, move || i);
+        let mut m = MSG::default();
+        unsafe {
+            let _ = GetMessageW(&mut m, None, SETTINGS_READY, SETTINGS_READY);
+        }
+        assert!(work.is_finished(), "{i}");
+        assert_eq!(work.join(), Some(i));
+    }
+}
+/// A Windows menu, a drag or a question runs a loop of its own, and drops
+/// what the workers say meanwhile. What they did is taken all the same, and
+/// a display change asked for in that time is laid out.
+#[test]
+fn what_a_loop_of_windows_own_dropped_is_not_lost() {
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    let _com = Com;
+    // What such a loop does with a message that names no window.
+    let drop_messages = || unsafe {
+        let mut m = MSG::default();
+        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+            DispatchMessageW(&m);
+        }
+    };
+    let mut app = App::new(false).unwrap();
+    native::reflowed();
+    app.settings = Some(worker(SETTINGS_READY, COINIT_MULTITHREADED, || {
+        Default::default()
+    }));
+    app.control = Some(worker(CONTROL_READY, COINIT_MULTITHREADED, || true));
+    app.scan = Some(worker(CATALOG_READY, COINIT_MULTITHREADED, || {
+        Default::default()
+    }));
+    unsafe {
+        SendMessageW(app.search.hwnd(), WM_DISPLAYCHANGE, None, None);
+    }
+    let end = now() + 10.;
+    let running = |app: &App| {
+        app.settings.as_ref().is_some_and(|t| !t.is_finished())
+            || app.control.as_ref().is_some_and(|t| !t.is_finished())
+            || app.scan.as_ref().is_some_and(|t| !t.is_finished())
+    };
+    while running(&app) && now() < end {
+        std::thread::sleep(Duration::from_millis(1))
+    }
+    drop_messages();
+    let layouts = app.layouts;
+    let t = now();
+    app.due(t).unwrap();
+    // A switch that has turned is read again, by a new worker.
+    assert!(app.control.is_none() && app.scan.is_none());
+    app.due(t + REFLOW_WAIT + 0.1).unwrap();
+    assert_eq!(app.layouts, layouts + 1);
+    // The next change is heard as well.
+    assert!(!native::reflow_owed());
 }

@@ -344,6 +344,7 @@ fn sheet(s: &mut Shell, d: &Dress) -> Image {
             detail: "Claude · sable".into(),
             brand: Some(Brand::Claude),
             target: side::Target::Agent(i),
+            ..Default::default()
         })
         .collect();
     let n = &mut app.side_notch;

@@ -3,12 +3,9 @@
 //! What a reading looks like is in `widgets::weather_face`.
 use super::*;
 use serde_json::Value;
-use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    thread::JoinHandle,
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
 };
 use windows::{
     core::{w, HSTRING, PCWSTR},
@@ -303,7 +300,8 @@ fn fetch(location: &str, cancel: &AtomicBool) -> Option<WeatherReading> {
             encoded(location)
         );
         let mut result = get("geocoding-api.open-meteo.com", &path, cancel)?;
-        (result["results"].get_mut(0)?.take(), "name")
+        // A reply can be JSON and not an object.
+        (result.get_mut("results")?.get_mut(0)?.take(), "name")
     };
     let coord = |k: &str| {
         place[k]
@@ -332,7 +330,7 @@ fn fetch(location: &str, cancel: &AtomicBool) -> Option<WeatherReading> {
 
 struct Pending {
     cancel: Arc<AtomicBool>,
-    job: JoinHandle<Option<WeatherReading>>,
+    job: live::Worker<Option<WeatherReading>>,
 }
 #[derive(Default)]
 pub struct Weather {
@@ -350,12 +348,23 @@ fn wanted(p: &Preferences) -> bool {
         || p.hub_widgets.contains(&kind)
         || (!p.desk_widgets_hidden && p.desk_widgets.iter().any(|w| w.kind == kind))
 }
+/// Seconds between readings, and until another try after one that failed: a
+/// PC that has just signed in is often not online yet.
+const EVERY: f64 = 1800.;
+const RETRY: f64 = 120.;
 impl Weather {
     fn due(&self, t: f64, manual: bool) -> bool {
         self.pending.is_none()
             && self
                 .last
-                .is_none_or(|last| t - last >= if manual { 10. } else { 1800. })
+                .is_none_or(|last| t - last >= if manual { 10. } else { EVERY })
+    }
+    /// A request has come back, with a reading or without.
+    fn take(&mut self, reading: Option<WeatherReading>, t: f64) {
+        match reading {
+            Some(_) => self.reading = reading,
+            None => self.last = Some(t - EVERY + RETRY),
+        }
     }
     /// A reading is on its way.
     pub fn fetching(&self) -> bool {
@@ -394,15 +403,10 @@ impl Weather {
         let cancel = Arc::new(AtomicBool::new(false));
         let token = Arc::clone(&cancel);
         let location = self.location.clone();
-        let id = unsafe { GetCurrentThreadId() };
         self.last = Some(t);
-        if let Ok(job) = std::thread::Builder::new().spawn(move || {
-            let result = fetch(&location, &token);
-            unsafe {
-                let _ = PostThreadMessageW(id, native::WEATHER_READY, WPARAM(0), LPARAM(0));
-            }
-            result
-        }) {
+        if let Ok(job) =
+            live::Worker::start(native::WEATHER_READY, move || fetch(&location, &token))
+        {
             self.pending = Some(Pending { cancel, job })
         }
     }
@@ -492,14 +496,24 @@ impl App {
         }
         self.desk.stale(WidgetKind::Weather)
     }
+    /// Collect a finished request without waiting for its message.
+    pub fn poll_weather(&mut self) {
+        if self
+            .weather
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.job.is_finished())
+        {
+            self.weather_ready()
+        }
+    }
     pub fn weather_ready(&mut self) {
         let Some(pending) = self.weather.pending.take() else {
             return;
         };
-        if let Ok(Some(reading)) = pending.job.join() {
-            if !pending.cancel.load(Ordering::Acquire) {
-                self.weather.reading = Some(reading)
-            }
+        let reading = pending.job.join().flatten();
+        if !pending.cancel.load(Ordering::Acquire) {
+            self.weather.take(reading, now())
         }
         self.configure_weather();
         self.ui.dirty = true;
@@ -509,6 +523,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The last request was taken without its message. That comes while the
+    /// next one waits for the network, and the shell does not wait with it.
+    #[test]
+    fn a_late_message_waits_for_no_request() {
+        let _com = events::Apartment::enter();
+        let mut app = App::new(false).unwrap();
+        let job = items::spawn(WM_NULL, || {
+            std::thread::sleep(Duration::from_secs(2));
+            None
+        });
+        let cancel = Default::default();
+        app.weather.pending = Some(Pending { cancel, job });
+        let took = events::hand_over(&mut app, &[native::WEATHER_READY]);
+        assert!(took < 1. && app.weather.fetching(), "{took}");
+    }
     #[test]
     fn conditions_hours_and_units() {
         use WeatherSky::*;
@@ -630,5 +659,14 @@ mod tests {
         w.last = Some(10.);
         assert!(!w.due(1809., false) && w.due(1810., false));
         assert!(!w.due(19., true) && w.due(20., true));
+        // Offline, the last reading stays and the next try is soon.
+        w.take(Some(WeatherReading::sample()), 5000.);
+        w.last = Some(5000.);
+        w.take(None, 5010.);
+        assert!(w.reading.is_some());
+        assert!(!w.due(5129., false) && w.due(5130., false));
+        w.last = Some(5000.);
+        w.take(Some(WeatherReading::sample()), 5010.);
+        assert!(!w.due(6799., false) && w.due(6800., false));
     }
 }
