@@ -74,6 +74,8 @@
     .words {top:12px}
     .state {bottom:12px}
   }
+  /* On a small card the ball sinks clear of the words. */
+  @container(max-width:500px) {.ball {scale:.8;transform-origin:100% 100%}}
   @media(forced-colors:active) {
     button {border:1px solid CanvasText;forced-color-adjust:none}
     button[aria-checked=true] {outline:3px solid Highlight;outline-offset:2px}

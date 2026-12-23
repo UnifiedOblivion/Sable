@@ -120,7 +120,7 @@
 .window nav .plate {position:absolute;left:8px;right:8px;top:0;border-radius:var(--c-md);background:var(--rail-row-selected)}
 .window nav h2 {margin:12px 8px 4px;font-size:12px;line-height:16px;font-weight:550;letter-spacing:.002em;color:var(--text-3)}
 .window nav .group:first-of-type h2 {margin-top:0}
-.window nav button {position:relative;width:100%;height:var(--nav-height);margin:0;justify-content:start;gap:12px;padding:0 8px;white-space:nowrap;text-align:left;
+.window nav button {position:relative;scroll-margin-block:calc(var(--nav-height) + 6px);width:100%;height:var(--nav-height);margin:0;justify-content:start;gap:12px;padding:0 8px;white-space:nowrap;text-align:left;
   color:var(--text-2);font-size:13px;font-weight:480;letter-spacing:-.008em;border-radius:var(--c-md)}
 .window nav button:hover:not(:disabled) {background-color:var(--rail-row-hover)}
 .window nav button:active:not(:disabled) {transform:none}
@@ -218,6 +218,7 @@
 .window article>h2:first-child {margin-top:12px}
 .window .stage.absent {height:0}
 .window .stage.absent+article {padding-top:2px}
+.window .stage:not(.absent)+article>section:first-child {margin-top:12px}
 .window :is(section,.card) {border-radius:var(--r-card);border-color:var(--border);border-top-color:var(--border-lit);box-shadow:var(--well-shadow)}
 .window .row {min-height:var(--line-height);padding:var(--row-pad) var(--row-x);font-size:13.5px;gap:18px;font-weight:505;transition-duration:var(--dur-fast)}
 .window .row small {max-width:72ch;text-wrap:pretty}
@@ -234,7 +235,8 @@
 .window :is(input,textarea)::placeholder {color:var(--text-3)}
 .window small {font-size:12px;line-height:17px;margin-top:2px;color:var(--text-3)}
 .window output {font-size:11.5px;color:var(--text-2)}
-.window kbd {border-radius:var(--c-xs);box-shadow:inset 0 .5px 0 rgb(255 255 255 / .09),0 .5px 1px rgb(0 0 0 / .3)}
+/* Keycaps in the desktop preview are the shell's own, so a page's styles leave them alone. */
+.window kbd:where(:not(.screen *)) {border-radius:var(--c-xs);box-shadow:inset 0 .5px 0 rgb(255 255 255 / .09),0 .5px 1px rgb(0 0 0 / .3)}
 .window .add {border-radius:var(--c-sm);padding:5px 12px;min-height:30px;font-size:12.5px;box-shadow:var(--control-light)}
 /* A push button states itself in three steps: a hairline at rest, a firmer
    line and a lighter face under the pointer, a seated face while held. */
@@ -249,7 +251,7 @@
 .window.light button:hover:not(:disabled,.primary,.close,.dark) {color:var(--text)}
 .window.light :hover::-webkit-scrollbar-thumb {background:#27274439}
 .window.light select {color-scheme:light}
-.window.light kbd {background:var(--bg-raised);color:var(--text-2);border-color:var(--border)}
+.window.light kbd:where(:not(.screen *)) {background:var(--bg-raised);color:var(--text-2);border-color:var(--border)}
 .window.light .error{color:var(--danger)}
 
 .window .seg {border-radius:var(--c-md);background:var(--track);border-color:var(--border)}

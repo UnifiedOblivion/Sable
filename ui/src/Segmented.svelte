@@ -177,6 +177,6 @@
     .seg {border-color:CanvasText}
     i {forced-color-adjust:none;background:Highlight!important;box-shadow:none!important}
     i::after {display:none}
-    button.on {forced-color-adjust:none;color:HighlightText}
+    button.on,button.on :global(svg) {forced-color-adjust:none;color:HighlightText}
   }
 </style>

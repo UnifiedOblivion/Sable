@@ -2,7 +2,7 @@
  *  `print.ts` samples the same text for the halftone and the contour drawing, so one theme has one
  *  place in every style. The box is 800 by 260. */
 export type Scene = {
-  /** `none` stretches the horizon across any width. `slice` keeps a disc round. */
+  /** `none` stretches the horizon across any width. `slice` keeps every proportion. */
   fit: 'none' | 'slice'
   /** The dark, middle and light of the scene, for a surface that only needs its colour. */
   mood: [string, string, string]

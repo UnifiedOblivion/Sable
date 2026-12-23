@@ -9,10 +9,21 @@ type Plate = { w: number; h: number; rgb: Float32Array; light: Float32Array }
 const PW = 400, PH = 130
 const plates = new Map<number, Promise<Plate | null>>()
 
-/** The whole scene as a file of its own, for an image or a canvas. `fit` keeps its proportions
- *  where the scene asks for that, instead of stretching it to the size given. */
-export const picture = (tone: number, w = 800, h = 260, fit = false) => 'data:image/svg+xml,' + encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 800 260" preserveAspectRatio="${fit && SCENES[tone].fit === 'slice' ? 'xMidYMid slice' : 'none'}">${SCENES[tone].body('s')}</svg>`)
+/** The part of a scene that shows in a place of this shape, in shares of the scene. A scene that
+ *  keeps its proportions shows its middle. The others stretch to any width, but in a tall place
+ *  they give only a little before their sides go, so the sun stays round. */
+function crop(tone: number, w: number, h: number) {
+  const shape = (w / h) / (800 / 260), keeps = SCENES[tone].fit === 'slice'
+  const wide = Math.min(1, shape * (keeps ? 1 : 1.25)), tall = keeps ? Math.min(1, 1 / shape) : 1
+  return { left: (1 - wide) / 2, top: (1 - tall) / 2, wide, tall }
+}
+/** The whole scene as a file of its own, for an image or a canvas. `fit` shows the part that suits
+ *  the size given, instead of stretching all of it. */
+export const picture = (tone: number, w = 800, h = 260, fit = false) => {
+  const { left, top, wide, tall } = fit ? crop(tone, w, h) : { left: 0, top: 0, wide: 1, tall: 1 }
+  return 'data:image/svg+xml,' + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="${left * 800} ${top * 260} ${wide * 800} ${tall * 260}" preserveAspectRatio="none">${SCENES[tone].body('s')}</svg>`)
+}
 
 /** The scene drawn once at a size, or null when it cannot be read. */
 export function raster(tone: number, w: number, h: number, fit = false) {
@@ -154,12 +165,7 @@ function compose({ tone, ink, w, h, scale, strength, sweep, paper }: Print, sour
   const square = ink === 'Bayer', cell = pitchOf(ink)
   const W = Math.max(1, Math.round(square ? w / cell : w * scale)), H = Math.max(1, Math.round(square ? h / cell : h * scale))
   const out = new ImageData(W, H), px = out.data
-  // The part of the scene in view: all of it stretched, or its middle at its own proportions.
-  let left = 0, top = 0, wide = 1, tall = 1
-  if (SCENES[tone].fit === 'slice') {
-    const shape = (w / h) / (800 / 260)
-    if (shape > 1) { tall = 1 / shape; top = (1 - tall) / 2 } else { wide = shape; left = (1 - wide) / 2 }
-  }
+  const { left, top, wide, tall } = crop(tone, w, h)
   const { rgb, light, w: sw, h: sh } = source, pale = !!SCENES[tone].paper
   const at = (u: number, v: number) => {
     const x = clamp((left + u * wide) * sw - .5, 0, sw - 1), y = clamp((top + v * tall) * sh - .5, 0, sh - 1)

@@ -87,9 +87,10 @@
   :global(.focus) svg {display:none}
   @media (forced-colors: active) {
     .switch {outline:1px solid CanvasText}
-    .ink {display:none}
-    .thumb {background:CanvasText}
-    .on {background:Highlight}
-    .on .thumb {background:HighlightText}
+    /* Each style colours its own track and thumb, so all of them give way here. */
+    .ink,.switch::after {display:none!important}
+    .thumb {background:CanvasText!important}
+    .switch.on {background:Highlight!important}
+    .on .thumb {background:HighlightText!important}
   }
 </style>

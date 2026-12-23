@@ -93,7 +93,7 @@
 .window.dither select:is(:hover,:open) {background-color:var(--rail-row-hover)}
 .window.dither select::picker(select) {background:var(--bg-menu)}
 .window.dither select:focus-visible {outline-offset:0}
-.window.dither kbd {box-shadow:none;background:none}
+.window.dither kbd:where(:not(.screen *)) {box-shadow:none;background:none}
 .window.dither :is(.filter,.finds,.tools) kbd {border-color:var(--border-control)}
 .window.dither .seg {border-color:var(--border)}
 /* The primary button is the one solid thing on the page. */

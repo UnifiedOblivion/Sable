@@ -187,7 +187,8 @@
     // Only a turn to another page is a journey. A change of spacing moves the plate at once.
     if (plateEl && plated !== page) travel(plateEl, 'y', from, to)
     plated = page
-    if (to[0] < rail.scrollTop || to[0] + to[1] > rail.scrollTop + rail.clientHeight) current.scrollIntoView({ block: 'nearest' })
+    // Its neighbour shows as well, so the list never looks as if it ends at the open page.
+    if (to[0] < rail.scrollTop + to[1] || to[0] + 2 * to[1] > rail.scrollTop + rail.clientHeight) current.scrollIntoView({ block: 'nearest' })
   }
 
   /** What the stage shows when a page or a chapter opens. */

@@ -142,7 +142,7 @@
 </script>
 
 <div class="stage" class:overview class:gallery class:closed class:small class:compact class:side class:voiceDetail class:rested
-  class:instruments class:expanded={prefs.preview_layout==='Expanded'} style={pills} role="region" aria-label="Live desktop preview"
+  class:instruments class:tall={instruments || surface==='side'} class:expanded={prefs.preview_layout==='Expanded'} style={pills} role="region" aria-label="Live desktop preview"
   onpointerenter={() => over = true} onpointerleave={() => over = false}>
   <div class="body">
   <div class="screen {back}" bind:clientWidth={width} style:height="{height}px" style:background-image={back === 'Yours' ? `url(${wallpaper})` : undefined} inert={closed}>
@@ -245,7 +245,8 @@
   .gallery:not(.closed) .tools .fold{width:32px;height:32px}
   .stage.compact {height:179px;background:var(--bg-canvas)}
   .stage.small:not(.closed) .body{box-shadow:0 9px 16px -17px #0007}
-  .stage.compact.voiceDetail:not(.closed) {height:217px}
+  .stage.compact.voiceDetail:not(.closed,.side) {height:217px}
+  .stage.compact.tall:not(.closed,.side) {height:221px}
   .stage.closed {height:58px}
   /* Beside the settings the stage is as tall as its screen and tools, and nothing passes under it. */
   .stage.side,.stage.side.gallery:not(.closed),.stage.side.closed {position:sticky;top:18px;height:auto;pointer-events:auto}
