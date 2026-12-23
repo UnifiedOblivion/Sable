@@ -30,7 +30,7 @@
   }
 </script>
 
-<div class="pictures" role="radiogroup" aria-label={label} tabindex="-1" bind:this={group} onkeydown={key} style:--pw="{width}px" style:--ph="{height}px">
+<div class="pictures" class:many={options.length > 4} role="radiogroup" aria-label={label} tabindex="-1" bind:this={group} onkeydown={key} style:--n={options.length} style:--pw="{width}px" style:--shape={width / height}>
   {#each options as o, i (o.value)}
     <button type="button" role="radio" aria-checked={o.value === value} tabindex={i === stop ? 0 : -1} {disabled} data-tip={o.desc}
       onpointerenter={() => peek(o.value)} onpointerleave={() => peek(null)} onfocus={() => peek(o.value)} onblur={() => peek(null)} onclick={() => onchange?.(o.value)}>
@@ -43,10 +43,14 @@
 <style>
   /* The ring keeps a constant gap from the picture, so its corner is the picture's plus that gap. */
   .pictures {--pr:min(var(--c-lg),12px);display:flex;flex-wrap:wrap;gap:12px;outline:none}
-  button {display:grid;justify-items:center;align-content:start;gap:8px;width:var(--pw);padding:0;font-size:12px;line-height:16px;font-weight:480;color:var(--text-2);background:none;border-radius:var(--pr)}
+  button {display:grid;grid-template-columns:100%;justify-items:center;align-content:start;gap:8px;width:var(--pw);padding:0;font-size:12px;line-height:16px;font-weight:480;color:var(--text-2);background:none;border-radius:var(--pr)}
+  /* A longer set shares one row and gives up size before it leaves one picture behind. */
+  .many {display:grid;grid-template-columns:repeat(var(--n),minmax(0,var(--pw)))}
+  .many button {width:auto}
+  @media(max-width:760px) {.many {grid-template-columns:repeat(3,minmax(0,var(--pw)))}}
   button:hover:not(:disabled) {background:none;color:var(--text)}
   button:active:not(:disabled) {transform:none}
-  .picture {position:relative;display:block;overflow:hidden;width:var(--pw);height:var(--ph);border-radius:var(--pr);isolation:isolate;color:#f1f2f7;background:#08080a;
+  .picture {position:relative;display:block;overflow:hidden;width:100%;aspect-ratio:var(--shape);border-radius:var(--pr);isolation:isolate;color:#f1f2f7;background:#08080a;
     box-shadow:0 0 0 1px var(--border-control);transition:box-shadow var(--dur-std),scale var(--dur-std) var(--ease-out)}
   button:hover:not(:disabled) .picture {box-shadow:0 0 0 1px var(--border-strong)}
   button:active:not(:disabled) .picture {scale:.97}
