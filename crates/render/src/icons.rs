@@ -1,5 +1,5 @@
 use super::*;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Glyph {
     Gear,
     Wifi,
@@ -79,76 +79,287 @@ pub enum Glyph {
     Cloud,
     CloudOff,
     Degrees,
+    // What a widget shows, and what can be done with one.
+    Weather,
+    Calendar,
+    Music,
+    Vitals,
+    SizeSmall,
+    SizeMedium,
+    SizeLarge,
+    Minus,
+    Resize,
+    Unlock,
+    Eye,
+    Hide,
+    Grip,
+    // Prints, view changes, companions and reading.
+    Characters,
+    Cells,
+    ViewChange,
+    Marten,
+    Sphere,
+    Sign,
+    TextSize,
+    Reader,
+    // The other ends of marks that move.
+    Bell,
+    Download,
+    MicOff,
+    Up,
+    Down,
+}
+impl Glyph {
+    /// The mark of a kind of widget, the same on every surface.
+    pub fn of_widget(kind: WidgetKind) -> Self {
+        match kind {
+            WidgetKind::Clock => Self::Clock,
+            WidgetKind::Weather => Self::Weather,
+            WidgetKind::Calendar => Self::Calendar,
+            WidgetKind::Timer => Self::Timer,
+            WidgetKind::Media => Self::Music,
+            WidgetKind::System => Self::Vitals,
+            WidgetKind::Battery => Self::Battery,
+            WidgetKind::Storage => Self::Drive,
+            WidgetKind::Agents => Self::Agents,
+            WidgetKind::Notes => Self::Memo,
+        }
+    }
+    pub fn of_size(size: WidgetSize) -> Self {
+        match size {
+            WidgetSize::Small => Self::SizeSmall,
+            WidgetSize::Medium => Self::SizeMedium,
+            WidgetSize::Large => Self::SizeLarge,
+        }
+    }
+    pub fn of_companion(who: Companion) -> Self {
+        match who {
+            Companion::Marten => Self::Marten,
+            Companion::Sphere => Self::Sphere,
+            Companion::Sign => Self::Sign,
+        }
+    }
+    /// Every mark of the family, in the order above.
+    #[rustfmt::skip]
+    pub const ALL: &'static [Self] = &[
+        Self::Gear, Self::Wifi, Self::Bluetooth, Self::Sun, Self::Moon, Self::Night,
+        Self::BellOff, Self::Airplane, Self::Volume, Self::Headphones, Self::Ethernet,
+        Self::Mic, Self::Display, Self::DisplayOff, Self::Keyboard, Self::Network,
+        Self::Shield, Self::Battery, Self::Sliders, Self::Grid, Self::Folder, Self::File,
+        Self::Image, Self::Code, Self::Terminal, Self::Search, Self::Lasso, Self::Sparkles,
+        Self::Play, Self::Pause, Self::Prev, Self::Next, Self::Copy, Self::External,
+        Self::FolderOpen, Self::Pin, Self::Check, Self::Close, Self::Right, Self::More,
+        Self::Command, Self::Clock, Self::Return, Self::Hub, Self::Camera, Self::Wave,
+        Self::Mark, Self::Left, Self::Plus, Self::Trash, Self::Mute, Self::VolumeLow,
+        Self::Drive, Self::Spacer, Self::Divider, Self::Stop, Self::Pencil, Self::Video,
+        Self::Film, Self::Power, Self::Lock, Self::Restart, Self::SignOut, Self::Agents,
+        Self::Tray, Self::Memo, Self::Reply, Self::Memory, Self::Alarm, Self::Timer,
+        Self::TextScan, Self::Warning, Self::Window, Self::Shelf, Self::Identifier,
+        Self::Cloud, Self::CloudOff, Self::Degrees, Self::Weather, Self::Calendar,
+        Self::Music, Self::Vitals, Self::SizeSmall, Self::SizeMedium, Self::SizeLarge,
+        Self::Minus, Self::Resize, Self::Unlock, Self::Eye, Self::Hide, Self::Grip,
+        Self::Characters, Self::Cells, Self::ViewChange, Self::Marten, Self::Sphere,
+        Self::Sign, Self::TextSize, Self::Reader, Self::Bell, Self::Download, Self::MicOff,
+        Self::Up, Self::Down,
+    ];
 }
 impl Canvas<'_> {
-    /// Draw one mark of the family in `n`. Outlines are built once and kept
-    /// with the renderer, so a warmed glyph allocates nothing.
+    /// Draw one mark of the family in `n`. It is set on whole pixels, or
+    /// drawn as it stands where the canvas is turned or grown. Outlines are
+    /// built once and kept with the renderer, so a warmed glyph allocates
+    /// nothing.
     pub fn glyph(&self, g: Glyph, x: f32, y: f32, size: f32, n: u32) {
-        use family::Part::*;
-        // 1.5 px at 20 px. Small marks gain a little weight and large ones
-        // lose a little, so the set keeps one colour across its sizes.
-        let stroke = (1.8 * (size.max(1.) / 20.).powf(-0.15)).clamp(1.4, 2.1);
-        let (frame, own) = family::parts(g);
-        let kept = |i: usize, build: &dyn Fn() -> ((f32, f32), Vec<Path>), closed: bool| {
-            self.cached(0x1000 + (g as u32) * 32 + i as u32, || {
-                let ((x, y), path) = build();
-                self.outline(x, y, &path, closed)
-            })
-        };
-        self.local(x, y, size / 24., || {
+        let seat = self.glyph_seat(g, x, y, size);
+        let (frame, own) = family::parts(g, seat.size);
+        self.local(seat.at.0, seat.at.1, seat.scale, || {
             for (i, part) in frame.iter().chain(own).enumerate() {
-                let (shape, tone, solid) = match *part {
-                    Pane(x, y, w, h, r) => {
-                        self.fill(x, y, w, h, r, n, TONE);
-                        self.ring(x, y, w, h, r, n, 1., stroke);
-                        continue;
-                    }
-                    Oval(x, y, rx, ry, tone) => {
-                        if tone {
-                            self.disc(x, y, rx, ry, n, TONE)
-                        }
-                        self.circle(x, y, rx, ry, n, 1., stroke);
-                        continue;
-                    }
-                    Dot(x, y, r) => {
-                        self.disc(x, y, r, r, n, 1.);
-                        continue;
-                    }
-                    Block(x, y, w, h, r) => {
-                        self.fill(x, y, w, h, r, n, 1.);
-                        continue;
-                    }
-                    Body(points, r) => (
-                        kept(i, &|| family::soft(points, r, true), true),
-                        true,
-                        false,
-                    ),
-                    Run(points, r) => (
-                        kept(i, &|| family::soft(points, r, false), false),
-                        false,
-                        false,
-                    ),
-                    Arc(x, y, r, a, b) => {
-                        (kept(i, &|| family::arc(x, y, r, a, b), false), false, false)
-                    }
-                    Drawn(x, y, path, closed) => {
-                        (kept(i, &|| ((x, y), path.to_vec()), closed), closed, false)
-                    }
-                    Solid(points, r) => (
-                        kept(i, &|| family::soft(points, r, true), true),
-                        false,
-                        true,
-                    ),
-                    Star(x, y, r) => (kept(i, &|| family::star(x, y, r), true), false, true),
-                };
-                let Some(shape) = shape else { continue };
-                if tone {
-                    self.solid(&shape, n, TONE, 0.)
-                }
-                self.solid(&shape, n, 1., if solid { 0. } else { stroke })
+                self.glyph_part(part, &seat.fit, seat.key + i as u32, n)
             }
         })
     }
+    /// Where a mark lands and how it is fitted there.
+    fn glyph_seat(&self, g: Glyph, x: f32, y: f32, size: f32) -> GlyphSeat {
+        let mut m = Matrix3x2::default();
+        unsafe { self.rt.GetTransform(&mut m) }
+        let pixels = size / self.px;
+        let whole = pixels.round();
+        let still = m.M11 == 1. && m.M22 == 1. && m.M12 == 0. && m.M21 == 0.;
+        if !still || !(8. ..=96.).contains(&whole) {
+            let small = u32::from(family::is_small(g, size));
+            let mut fit = fit::Fit::free(fit::GRID);
+            fit.stroke = fit::weight(size);
+            return GlyphSeat {
+                at: (x, y),
+                scale: size / fit::GRID,
+                size,
+                fit,
+                key: 0x2000_0000 | small << 12 | (g as u32) << 5,
+            };
+        }
+        let fit = fitted(g, whole);
+        // The middle of the mark keeps the place it was asked for in.
+        let set = |v: f32, moved: f32, shift: f32| {
+            (((v + moved) / self.px + (pixels - whole) / 2.).round() + shift) * self.px - moved
+        };
+        GlyphSeat {
+            at: (set(x, m.M31, fit.shift.0), set(y, m.M32, fit.shift.1)),
+            scale: self.px,
+            size: whole,
+            fit,
+            key: 0x4000_0000 | (g as u32) << 12 | (whole as u32) << 5,
+        }
+    }
+    fn glyph_part(&self, part: &family::Part, fit: &fit::Fit, key: u32, n: u32) {
+        use family::Part::*;
+        let (k, stroke) = (fit.k, fit.stroke);
+        let sides = |x: f32, y: f32, w: f32, h: f32| {
+            let ((l, t), (r, b)) = (fit.at((x, y)), fit.at((x + w, y + h)));
+            (l, t, r - l, b - t)
+        };
+        let kept = |build: &dyn Fn(&mut Vec<Path>) -> (f32, f32), closed: bool| {
+            self.cached(key, || {
+                let mut path = Vec::with_capacity(48);
+                let (x, y) = build(&mut path);
+                self.outline(x, y, &path, closed)
+            })
+        };
+        let figure = |points: &[(f32, f32)], r: f32, closed: bool| {
+            kept(
+                &|path| {
+                    let points: Vec<_> = points.iter().map(|p| fit.at(*p)).collect();
+                    family::soften(&points, r * k, closed, |step| path.push(step))
+                },
+                closed,
+            )
+        };
+        let (shape, tone, solid) = match *part {
+            Pane(x, y, w, h, r) => {
+                let (x, y, w, h) = sides(x, y, w, h);
+                self.fill(x, y, w, h, r * k, n, TONE);
+                return self.ring(x, y, w, h, r * k, n, 1., stroke);
+            }
+            Oval(x, y, rx, ry, tone) => {
+                let (l, t, w, h) = sides(x - rx, y - ry, 2. * rx, 2. * ry);
+                let (x, y, rx, ry) = (l + w / 2., t + h / 2., w / 2., h / 2.);
+                if tone {
+                    self.disc(x, y, rx, ry, n, TONE)
+                }
+                return self.circle(x, y, rx, ry, n, 1., stroke);
+            }
+            Dot(x, y, r) => {
+                let (x, y, r) = fit.dot(x, y, r);
+                if r < 1.25 && !fit.is_free() {
+                    return self.fill(x - r, y - r, 2. * r, 2. * r, 0., n, 1.);
+                }
+                return self.disc(x, y, r, r, n, 1.);
+            }
+            Block(x, y, w, h, r) => {
+                let (x, y, w, h) = sides(x, y, w, h);
+                return self.fill(x, y, w, h, (r * k).min(w / 2.).min(h / 2.), n, 1.);
+            }
+            Comb(x, y, pitch, wide, tall) => {
+                return fit.comb((x, y), pitch, wide, tall, |(x, y, w, h)| {
+                    self.fill(x, y, w, h, (1.7 * k).min(w / 2.), n, 1.)
+                })
+            }
+            Points(x, y, across, down, r, cols, rows) => {
+                return fit.points((x, y), (across, down), r, cols, rows, |x, y, d| {
+                    // Two pixels are square, and round corners grey them.
+                    let r = if d < 2.5 && !fit.is_free() {
+                        0.
+                    } else {
+                        d / 2.
+                    };
+                    self.fill(x, y, d, d, r, n, 1.)
+                });
+            }
+            Mesh(x, y, pitch, side, rows) => {
+                return fit.mesh((x, y), pitch, side, rows, |x, y, d, filled| {
+                    let r = d * 0.22;
+                    if filled {
+                        return self.fill(x, y, d, d, r, n, 1.);
+                    }
+                    let line = stroke.min(d / 3.).max(self.px.min(1.));
+                    let line = if fit.is_free() { line } else { line.round() };
+                    self.ring(
+                        x + line / 2.,
+                        y + line / 2.,
+                        d - line,
+                        d - line,
+                        r,
+                        n,
+                        1.,
+                        line,
+                    )
+                });
+            }
+            Body(points, r) => (figure(points, r, true), true, false),
+            Run(points, r) => (figure(points, r, false), false, false),
+            Solid(points, r) => (figure(points, r, true), false, true),
+            Arc(x, y, r, from, to) => (
+                kept(
+                    &|path| {
+                        let circle = fit.arc((x, y, r), from, to);
+                        family::arc(circle, from, to, |step| path.push(step))
+                    },
+                    false,
+                ),
+                false,
+                false,
+            ),
+            Drawn(x, y, steps, closed) => (
+                kept(
+                    &|path| {
+                        path.extend(steps.iter().map(|s| fit.path(*s)));
+                        fit.at((x, y))
+                    },
+                    closed,
+                ),
+                closed,
+                false,
+            ),
+            Star(x, y, r) => (
+                kept(
+                    &|path| {
+                        let (x, y, r) = fit.star(x, y, r);
+                        let (start, steps) = family::star(x, y, r);
+                        path.extend(steps);
+                        start
+                    },
+                    true,
+                ),
+                false,
+                true,
+            ),
+        };
+        let Some(shape) = shape else { return };
+        if tone {
+            self.solid(&shape, n, TONE, 0.)
+        }
+        self.solid(&shape, n, 1., if solid { 0. } else { stroke })
+    }
+}
+struct GlyphSeat {
+    at: (f32, f32),
+    /// Canvas units to one unit of the fit.
+    scale: f32,
+    /// The size the drawing is chosen by.
+    size: f32,
+    fit: fit::Fit,
+    /// Where its outlines are kept. Each part takes the next one.
+    key: u32,
+}
+/// A mark fitted to a whole number of pixels, worked out once for each.
+fn fitted(g: Glyph, size: f32) -> fit::Fit {
+    thread_local! {
+        static FITS: RefCell<HashMap<(Glyph, u8), fit::Fit>> = RefCell::default();
+    }
+    FITS.with_borrow_mut(|fits| {
+        *fits.entry((g, size as u8)).or_insert_with(|| {
+            let (frame, own) = family::parts(g, size);
+            fit::Fit::new(frame.iter().chain(own), size)
+        })
+    })
 }
 /// The breath of tone inside a mark's main body.
 const TONE: f32 = 0.15;
@@ -159,7 +370,10 @@ fn luminance(n: u32) -> f32 {
 }
 
 mod family;
+mod fit;
 mod plates;
+#[cfg(test)]
+mod sheets;
 use plates::*;
 use std::ops::Range;
 
