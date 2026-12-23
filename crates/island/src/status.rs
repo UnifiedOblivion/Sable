@@ -128,7 +128,7 @@ enum Figures {
 impl Figures {
     const TALL: f32 = 10.;
     fn new(c: &Canvas, matrix: bool) -> Self {
-        if matrix && c.matrix_height(Self::TALL) >= 9. {
+        if matrix && c.points_fit(Self::TALL) {
             Self::Points
         } else {
             Self::Text

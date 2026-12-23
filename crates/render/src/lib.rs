@@ -377,6 +377,9 @@ impl Outline {
         }
     }
 }
+/// Add to a text weight for figures of one width: a clock, a count or a
+/// percentage then holds still while it changes. `1 | TABULAR`.
+pub const TABULAR: u8 = 4;
 pub const VIOLET: u32 = 0x8b7af0;
 pub const LIGHT: u32 = 0xd5d5dc;
 pub const WHITE: u32 = 0xf4f4f6;
@@ -979,6 +982,19 @@ impl Renderer {
                 l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, size * 1.4, size * 1.08)
                     .ok()?;
             }
+            if weight & TABULAR != 0 {
+                let even = self.write.CreateTypography().ok()?;
+                even.AddFontFeature(DWRITE_FONT_FEATURE {
+                    nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                    parameter: 1,
+                })
+                .ok()?;
+                let all = DWRITE_TEXT_RANGE {
+                    startPosition: 0,
+                    length: wide.len() as u32,
+                };
+                l.SetTypography(&even, all).ok()?
+            }
             let _ = l.SetTextAlignment(match align {
                 1 => DWRITE_TEXT_ALIGNMENT_CENTER,
                 2 => DWRITE_TEXT_ALIGNMENT_TRAILING,
@@ -1009,6 +1025,7 @@ impl Renderer {
     }
     fn format(&self, size: f32, weight: u8) -> Result<IDWriteTextFormat> {
         unsafe {
+            let weight = weight & !TABULAR;
             let key = (size.to_bits(), weight);
             if let Some(f) = self.formats.borrow().get(&key) {
                 return Ok(f.clone());

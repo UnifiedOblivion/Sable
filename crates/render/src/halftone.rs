@@ -58,24 +58,32 @@ pub(crate) fn threshold(x: usize, y: usize) -> f32 {
     (bayer(x, y) as f32 + 0.5) / 64.
 }
 
-/// What a cell is marked with: one of the four prints, or a whole square.
+/// What a cell is marked with: one of the prints, or a whole square.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Nib {
     Dots,
     Bayer,
     Lines,
     Weave,
+    /// A hollow square that waits, or a filled one that is lit.
+    Cells,
+    /// A typed character, heavier with the light.
+    Glyphs,
     /// One solid square a cell, for figures in the ordered print. A figure
     /// is read, so its points are never broken up.
     Square,
+    /// The same with its corners taken off, for figures in the others.
+    Round,
 }
 impl From<DitherPattern> for Nib {
     fn from(pattern: DitherPattern) -> Self {
         match pattern {
-            DitherPattern::Dots | DitherPattern::Glyphs => Self::Dots,
-            DitherPattern::Bayer | DitherPattern::Cells => Self::Bayer,
+            DitherPattern::Dots => Self::Dots,
+            DitherPattern::Bayer => Self::Bayer,
             DitherPattern::Lines => Self::Lines,
             DitherPattern::Weave => Self::Weave,
+            DitherPattern::Glyphs => Self::Glyphs,
+            DitherPattern::Cells => Self::Cells,
         }
     }
 }
@@ -84,32 +92,126 @@ impl Nib {
     pub(crate) fn figure(pattern: DitherPattern) -> Self {
         match pattern {
             DitherPattern::Bayer | DitherPattern::Cells => Self::Square,
-            _ => Self::Dots,
+            _ => Self::Round,
         }
+    }
+    /// The nib for a line or a ring one or two cells wide. A cell there is
+    /// all of the shape there is, so the soft and the broken marks stand
+    /// aside for whole ones.
+    pub(crate) fn firm(pattern: DitherPattern) -> Self {
+        match pattern {
+            DitherPattern::Dots => Self::Round,
+            DitherPattern::Bayer => Self::Square,
+            _ => pattern.into(),
+        }
+    }
+}
+
+/// The typed print, and the smallest cell a character can be read in. Below
+/// it a cell holds a mark of the same weight, set on whole pixels.
+const TYPED: [&str; 9] = [".", ":", "-", "=", "+", "*", "%", "#", "@"];
+const READ: usize = 8;
+impl Renderer {
+    /// The characters of the typed print, each cut from the mono face to a
+    /// cell of `pitch` pixels as coverage, the lightest first.
+    fn typed(&self, pitch: usize) -> Option<Vec<Vec<u8>>> {
+        let (p, room) = (pitch as f32, pitch * 3);
+        let wide = room * TYPED.len();
+        let sheet = self
+            .snapshot(wide as f32, room as f32, 1., |c| {
+                for (i, sign) in TYPED.iter().enumerate() {
+                    let left = (i * room) as f32;
+                    c.text_center(sign, left, p * 1.5, room as f32, p * 1.3, 2, 0xffffff)
+                }
+            })
+            .ok()?;
+        let ink = |x: usize, y: usize| sheet.pixels[(y * wide + x) * 4 + 3];
+        // Where the ink of a character starts and ends, across and down.
+        let bounds = |i: usize| {
+            let (mut from, mut to) = ((room, room), (0, 0));
+            for (x, y) in (0..room * room).map(|k| (k % room, k / room)) {
+                if ink(i * room + x, y) > 70 {
+                    from = (from.0.min(x), from.1.min(y));
+                    to = (to.0.max(x + 1), to.1.max(y + 1))
+                }
+            }
+            (to.0 > from.0).then_some((from, to))
+        };
+        // Each is centred across by itself. All share one line, so they sit
+        // as they do in type, with the tallest in the middle of the cell.
+        let tall = bounds(TYPED.len() - 2)?;
+        let top = ((tall.0 .1 + tall.1 .1) as f32 / 2. - p / 2.)
+            .round()
+            .max(0.) as usize;
+        let mut set = Vec::with_capacity(TYPED.len());
+        for i in 0..TYPED.len() {
+            let (from, to) = bounds(i)?;
+            let left = ((from.0 + to.0) as f32 / 2. - p / 2.).round().max(0.) as usize;
+            let cell = |k: usize| ink(i * room + left + k % pitch, top + k / pitch);
+            let most = (0..pitch * pitch).map(cell).max()?.max(1) as f32;
+            // A stroke thinner than a pixel is still drawn at full strength.
+            let full = |v: u8| ((v as f32 / most).powf(0.8) * 255.).round() as u8;
+            set.push(
+                (0..pitch * pitch)
+                    .map(|k| full(cell(k)))
+                    .collect::<Vec<_>>(),
+            )
+        }
+        let weight = |mark: &Vec<u8>| mark.iter().map(|v| *v as u32).sum::<u32>();
+        set.sort_by_key(weight);
+        Some(set)
+    }
+}
+/// Five marks that stand in for the characters where a cell is too small to
+/// read one in: a point, a dash, a cross, a hash and a block. `at` runs from
+/// the middle of the cell.
+fn stroke(kind: usize, reach: i32, (x, y): (i32, i32)) -> bool {
+    let (u, v) = (x.abs(), y.abs());
+    let half = (reach + 1) / 2;
+    match kind {
+        0 => u + v == 0,
+        1 => v == 0 && u <= half,
+        2 => u.min(v) == 0 && u.max(v) <= reach,
+        3 if reach > 1 => u == 1 || v == 1,
+        _ => reach < 2 || u + v < 2 * reach,
     }
 }
 
 /// Every mark of one print at one size, as coverage. A print that is not
 /// the same in every cell keeps a set for each place in its tile.
-struct Stamps {
+pub(crate) struct Stamps {
     nib: Nib,
     pitch: usize,
     cover: Vec<u8>,
 }
 impl Stamps {
-    fn variants(nib: Nib) -> usize {
+    pub(crate) fn variants(nib: Nib) -> usize {
         match nib {
-            Nib::Dots | Nib::Lines | Nib::Square => 1,
+            Nib::Dots | Nib::Lines | Nib::Square | Nib::Round | Nib::Glyphs => 1,
             Nib::Weave => 2,
-            Nib::Bayer => 16,
+            Nib::Bayer | Nib::Cells => 16,
         }
     }
-    fn variant(nib: Nib, i: usize, j: usize) -> usize {
+    pub(crate) fn variant(nib: Nib, i: usize, j: usize) -> usize {
         match nib {
-            Nib::Dots | Nib::Lines | Nib::Square => 0,
+            Nib::Dots | Nib::Lines | Nib::Square | Nib::Round | Nib::Glyphs => 0,
             Nib::Weave => (i + j) & 1,
-            Nib::Bayer => (i & 3) | (j & 3) << 2,
+            Nib::Bayer | Nib::Cells => (i & 3) | (j & 3) << 2,
         }
+    }
+    /// Cut a print. The characters come from the renderer's own type.
+    pub(crate) fn cut(r: &Renderer, nib: Nib, pitch: usize) -> Self {
+        let typed = (nib == Nib::Glyphs && pitch >= READ)
+            .then(|| r.typed(pitch))
+            .flatten();
+        let Some(typed) = typed else {
+            return Self::new(nib, pitch);
+        };
+        let mut cover = vec![0; pitch * pitch];
+        for level in 1..=LEVELS {
+            cover.extend(&typed[(level - 1) * typed.len() / LEVELS])
+        }
+        Self { nib, pitch, cover }
     }
     fn new(nib: Nib, pitch: usize) -> Self {
         let mut cover = Vec::with_capacity((LEVELS + 1) * Self::variants(nib) * pitch * pitch);
@@ -135,14 +237,30 @@ impl Stamps {
         let (dx, dy) = (x as f32 + 0.5 - p / 2., y as f32 + 0.5 - p / 2.);
         match nib {
             Nib::Dots => {
+                // A small cell of an even width has no pixel in its middle.
+                // Standing on one beside it keeps the dot from smearing over
+                // four.
+                let off = if pitch < 8 && pitch.is_multiple_of(2) {
+                    0.5
+                } else {
+                    0.
+                };
                 let r = p * (0.16 + 0.27 * tone);
-                (r + 0.5 - dx.hypot(dy)).min(2. * r)
+                (r + 0.5 - (dx + off).hypot(dy + off)).min(2. * r)
             }
-            Nib::Square => {
-                let side = ((p * (0.3 + 0.46 * tone)).round() as usize).clamp(1, pitch - 1);
+            Nib::Square | Nib::Round => {
+                let side = ((p * (0.3 + 0.48 * tone)).round() as usize).clamp(1, pitch - 1);
                 let from = (pitch - side) / 2;
                 let inside = |v: usize| (from..from + side).contains(&v);
-                f32::from(u8::from(inside(x) && inside(y)))
+                if !inside(x) || !inside(y) {
+                    return 0.;
+                }
+                // Two pixels are too few to round.
+                if nib == Nib::Square || side < 3 {
+                    return 1.;
+                }
+                let (half, at) = (side as f32 / 2., |v: usize| (v - from) as f32 + 0.5);
+                half + 0.36 - (at(x) - half).hypot(at(y) - half)
             }
             Nib::Lines => {
                 let half = p * (0.07 + 0.33 * tone);
@@ -167,9 +285,56 @@ impl Stamps {
                 let inside = x - sx * sub < side && y - sy * sub < side;
                 f32::from(u8::from(inside && tone > place))
             }
+            Nib::Cells => {
+                let side = pitch - ((p * 0.24).round() as usize).clamp(1, pitch - 1);
+                let from = (pitch - side) / 2;
+                let (u, v) = (x.wrapping_sub(from), y.wrapping_sub(from));
+                if u >= side || v >= side {
+                    return 0.;
+                }
+                // Each place in the tile fills at its own light, so a tone
+                // is read from how many are full.
+                if tone > 0.14 + 0.78 * threshold(variant & 3, variant >> 2) {
+                    return 1.;
+                }
+                let wall = (side as f32 / 9.).round().max(1.) as usize;
+                let edge = u.min(v).min(side - 1 - u).min(side - 1 - v);
+                // Two pixels have no room for a hollow. They wait fainter.
+                match side {
+                    0..=2 => 0.34 + 0.2 * tone,
+                    _ if edge < wall => 0.5 + 0.3 * tone,
+                    _ => 0.,
+                }
+            }
+            Nib::Glyphs => {
+                let kind = (level - 1) * 5 / LEVELS;
+                // Two or three pixels hold a point, a dash or a block.
+                if pitch < 4 {
+                    let (wide, tall) = [(1, 1), (2, 1), (2, 1), (2, 2), (2, 2)][kind];
+                    return f32::from(u8::from(x < wide.min(pitch - 1) && y < tall.min(pitch - 1)));
+                }
+                // An odd run of pixels has a middle one for the strokes to
+                // cross in. The rest of the cell is the space between.
+                let reach = (pitch as i32 - 2) / 2;
+                let middle = (pitch as i32 - 1) / 2;
+                let at = (x as i32 - middle, y as i32 - middle);
+                let inside = at.0.abs().max(at.1.abs()) <= reach;
+                f32::from(u8::from(inside && stroke(kind, reach, at)))
+            }
         }
     }
-    fn stamp(&self, i: usize, j: usize, level: usize) -> &[u8] {
+    pub(crate) fn pitch(&self) -> usize {
+        self.pitch
+    }
+    /// The size of mark a light is printed with, and how strong it is.
+    pub(crate) fn level(light: f32) -> usize {
+        ((light.min(1.) * LEVELS as f32).round() as usize).clamp(1, LEVELS)
+    }
+    pub(crate) fn strength(nib: Nib, light: f32) -> f32 {
+        let base = body(nib);
+        base + (1. - base) * light.min(1.)
+    }
+    pub(crate) fn stamp(&self, i: usize, j: usize, level: usize) -> &[u8] {
         let area = self.pitch * self.pitch;
         let at = (Self::variant(self.nib, i, j) * (LEVELS + 1) + level) * area;
         &self.cover[at..at + area]
@@ -180,9 +345,10 @@ impl Stamps {
 /// grid already says how bright it is by how many of its points are lit.
 fn body(nib: Nib) -> f32 {
     match nib {
-        Nib::Dots | Nib::Square => 0.3,
+        Nib::Dots | Nib::Square | Nib::Round => 0.3,
         Nib::Lines | Nib::Weave => 0.34,
-        Nib::Bayer => 0.52,
+        Nib::Glyphs => 0.4,
+        Nib::Bayer | Nib::Cells => 0.52,
     }
 }
 
@@ -192,7 +358,7 @@ fn whole(c: u8) -> u32 {
 }
 /// A pixel at `share` of 256 of its strength. Two channels go in each
 /// multiply, since a field sets every one of its pixels on the CPU.
-fn shade(pixel: u32, share: u32) -> u32 {
+pub(crate) fn shade(pixel: u32, share: u32) -> u32 {
     const PAIR: u32 = 0x00ff_00ff;
     let (low, high) = ((pixel & PAIR) * share, ((pixel >> 8) & PAIR) * share);
     ((low >> 8) & PAIR) | (high & !PAIR)
@@ -202,13 +368,15 @@ fn shade(pixel: u32, share: u32) -> u32 {
 /// warm frame allocates nothing.
 #[derive(Default)]
 pub(crate) struct Press {
-    stamps: Vec<Stamps>,
+    pub(crate) stamps: Vec<Stamps>,
     pixels: Vec<u8>,
+    /// The pixels a gauge or a figure of points is set in. See `board`.
+    pub(crate) board: Vec<u32>,
 }
 /// More sizes than a desktop of mixed displays shows at once.
 const SIZES: usize = 24;
 impl Press {
-    fn stamps(&mut self, nib: Nib, pitch: usize) -> usize {
+    pub(crate) fn stamps(&mut self, r: &Renderer, nib: Nib, pitch: usize) -> usize {
         if let Some(at) = self
             .stamps
             .iter()
@@ -219,19 +387,20 @@ impl Press {
         if self.stamps.len() >= SIZES {
             self.stamps.clear()
         }
-        self.stamps.push(Stamps::new(nib, pitch));
+        self.stamps.push(Stamps::cut(r, nib, pitch));
         self.stamps.len() - 1
     }
     /// Set a field in the buffer: one byte a pixel for a mask, four for a
     /// field in colour. Returns whether anything was printed.
     fn set(
         &mut self,
+        r: &Renderer,
         nib: Nib,
         (cols, rows, pitch): (usize, usize, usize),
         colour: bool,
         mut tone: impl FnMut(usize, usize) -> Tone,
     ) -> bool {
-        let at = self.stamps(nib, pitch);
+        let at = self.stamps(r, nib, pitch);
         let bytes = if colour { 4 } else { 1 };
         let stride = cols * pitch * bytes;
         self.pixels.clear();
@@ -276,14 +445,15 @@ impl Press {
     }
 }
 /// The bitmaps of one render target: masks by what they show, and one plate
-/// for each size of field in colour.
+/// for each size of field in colour, to the next `ROOM` pixels.
 #[derive(Default)]
 pub(crate) struct Prints {
     masks: HashMap<u64, Option<ID2D1Bitmap>>,
-    plates: Vec<(usize, usize, ID2D1Bitmap)>,
+    plates: Vec<((usize, usize), ID2D1Bitmap)>,
 }
 const MASKS: usize = 96;
-const PLATES: usize = 6;
+const PLATES: usize = 12;
+const ROOM: usize = 32;
 impl Prints {
     pub(crate) fn clear(&mut self) {
         *self = Self::default()
@@ -291,14 +461,14 @@ impl Prints {
 }
 
 /// Where a field lands: its left upper corner and cell in device pixels.
-struct Seat {
-    x: f32,
-    y: f32,
-    pitch: usize,
+pub(crate) struct Seat {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) pitch: usize,
     /// Set where the canvas is turned, and the field has to turn with it.
-    turned: bool,
+    pub(crate) turned: bool,
 }
-fn hash(parts: &[u32]) -> u64 {
+pub(crate) fn hash(parts: &[u32]) -> u64 {
     parts.iter().fold(0xcbf29ce484222325, |h, v| {
         (h ^ *v as u64).wrapping_mul(0x100000001b3)
     })
@@ -326,7 +496,7 @@ impl Canvas<'_> {
     pub fn pattern_scope(&self, pattern: DitherPattern) -> PatternScope<'_> {
         PatternScope(&self.r.pattern, self.r.pattern.replace(pattern))
     }
-    fn matrix(&self) -> Matrix3x2 {
+    pub(crate) fn matrix(&self) -> Matrix3x2 {
         let mut m = Matrix3x2::default();
         unsafe { self.rt.GetTransform(&mut m) }
         m
@@ -378,7 +548,13 @@ impl Canvas<'_> {
         draw(&box_);
         unsafe { self.rt.SetTransform(&old) }
     }
-    fn plate_of(&self, w: usize, h: usize, format: DXGI_FORMAT) -> Option<ID2D1Bitmap> {
+    pub(crate) fn plate_of(
+        &self,
+        w: usize,
+        h: usize,
+        format: DXGI_FORMAT,
+        dpi: f32,
+    ) -> Option<ID2D1Bitmap> {
         unsafe {
             self.rt
                 .CreateBitmap(
@@ -393,8 +569,8 @@ impl Canvas<'_> {
                             format,
                             alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                         },
-                        dpiX: 96. / self.px,
-                        dpiY: 96. / self.px,
+                        dpiX: dpi,
+                        dpiY: dpi,
                     },
                 )
                 .ok()
@@ -431,46 +607,60 @@ impl Canvas<'_> {
         let seat = self.seat(middle, (cols, rows), pitch);
         let (w, h) = (cols * seat.pitch, rows * seat.pitch);
         let mut press = self.r.press.borrow_mut();
-        if !press.set(nib, (cols, rows, seat.pitch), true, tone) {
+        if press.set(self.r, nib, (cols, rows, seat.pitch), true, tone) {
+            self.lay(&seat, (w, h), &press.pixels, alpha)
+        }
+    }
+    /// Draw `size` pixels set on the CPU, one to one at their seat. The
+    /// bitmaps they pass through are kept with room to grow, so a field that
+    /// changes size does not make one every frame.
+    pub(crate) fn lay(&self, seat: &Seat, (w, h): (usize, usize), pixels: &[u8], alpha: f32) {
+        let alpha = (alpha * unsafe { self.brush.GetOpacity() }).min(1.);
+        if alpha <= 0. {
             return;
         }
-        let kept = {
-            let res = self.res.borrow();
-            let plates = &res.prints.plates;
-            plates
-                .iter()
-                .find(|p| (p.0, p.1) == (w, h))
-                .map(|p| p.2.clone())
+        let Some(plate) = self.pressed((w, h), pixels) else {
+            return;
         };
-        let Some(plate) = kept.or_else(|| {
-            let plate = self.plate_of(w, h, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        self.seated(seat, (w, h), |to| unsafe {
+            self.rt.DrawBitmap(
+                &plate,
+                Some(to),
+                alpha,
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                Some(&rect(0., 0., w as f32, h as f32)),
+            )
+        })
+    }
+    /// A kept bitmap with these pixels in its left upper corner.
+    pub(crate) fn pressed(&self, (w, h): (usize, usize), pixels: &[u8]) -> Option<ID2D1Bitmap> {
+        if pixels.len() < w * h * 4 {
+            return None;
+        }
+        let room = (w.div_ceil(ROOM) * ROOM, h.div_ceil(ROOM) * ROOM);
+        let kept = {
+            let plates = &self.res.borrow().prints.plates;
+            let kept = plates.iter().find(|p| p.0 == room);
+            kept.map(|p| p.1.clone())
+        };
+        let plate = kept.or_else(|| {
+            let plate = self.plate_of(room.0, room.1, DXGI_FORMAT_B8G8R8A8_UNORM, 96.)?;
             let plates = &mut self.res.borrow_mut().prints.plates;
             if plates.len() >= PLATES {
                 plates.remove(0);
             }
-            plates.push((w, h, plate.clone()));
+            plates.push((room, plate.clone()));
             Some(plate)
-        }) else {
-            return;
+        })?;
+        let area = D2D_RECT_U {
+            left: 0,
+            top: 0,
+            right: w as u32,
+            bottom: h as u32,
         };
-        unsafe {
-            if plate
-                .CopyFromMemory(None, press.pixels.as_ptr().cast(), w as u32 * 4)
-                .is_err()
-            {
-                return;
-            }
-            let alpha = (alpha * self.brush.GetOpacity()).min(1.);
-            self.seated(&seat, (w, h), |to| {
-                self.rt.DrawBitmap(
-                    &plate,
-                    Some(to),
-                    alpha,
-                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                    None,
-                )
-            })
-        }
+        // The bitmap takes exactly the pixels checked for above.
+        unsafe { plate.CopyFromMemory(Some(&area), pixels.as_ptr().cast(), w as u32 * 4) }.ok()?;
+        Some(plate)
     }
     /// Print a field that keeps its shape, in one colour that may change.
     /// The numbers in `shape` must say everything `light` goes by.
@@ -499,11 +689,11 @@ impl Canvas<'_> {
         let kept = self.res.borrow().prints.masks.get(&key).cloned();
         let mask = kept.unwrap_or_else(|| {
             let mut press = self.r.press.borrow_mut();
-            let printed = press.set(nib, (cols, rows, seat.pitch), false, |i, j| {
+            let printed = press.set(self.r, nib, (cols, rows, seat.pitch), false, |i, j| {
                 Tone::new(light(i, j), 0)
             });
             let mask = printed
-                .then(|| self.plate_of(w, h, DXGI_FORMAT_A8_UNORM))
+                .then(|| self.plate_of(w, h, DXGI_FORMAT_A8_UNORM, 96. / self.px))
                 .flatten()
                 .filter(|m| unsafe {
                     m.CopyFromMemory(None, press.pixels.as_ptr().cast(), w as u32)
@@ -621,9 +811,19 @@ mod tests {
     /// More light is a larger mark, in every print and at every size.
     #[test]
     fn marks_grow_with_their_tone() {
-        for pattern in [Nib::Dots, Nib::Bayer, Nib::Lines, Nib::Weave, Nib::Square] {
+        let (r, _) = headless(8, 8).unwrap();
+        for pattern in [
+            Nib::Dots,
+            Nib::Bayer,
+            Nib::Lines,
+            Nib::Weave,
+            Nib::Square,
+            Nib::Round,
+            Nib::Cells,
+            Nib::Glyphs,
+        ] {
             for pitch in 2..12 {
-                let s = Stamps::new(pattern, pitch);
+                let s = Stamps::cut(&r, pattern, pitch);
                 let ink = |level| -> u32 {
                     (0..4)
                         .flat_map(|j| (0..4).map(move |i| (i, j)))
@@ -633,11 +833,52 @@ mod tests {
                 assert_eq!(ink(0), 0);
                 assert!((1..=LEVELS).all(|l| ink(l) >= ink(l - 1)), "{pattern:?}");
                 // Two pixels hold one size of square with its gap.
-                if pattern != Nib::Square || pitch > 3 {
+                if !matches!(pattern, Nib::Square | Nib::Round | Nib::Glyphs) || pitch > 3 {
                     assert!(ink(LEVELS) > ink(LEVELS / 4), "{pattern:?} {pitch}")
                 }
             }
         }
+    }
+    /// A cell is empty in the middle while it waits and whole once it is
+    /// lit, on whole pixels with nothing half covered at its edge.
+    #[test]
+    fn cells_wait_hollow_and_light_whole() {
+        for pitch in [4, 5, 6, 8, 11] {
+            let s = Stamps::new(Nib::Cells, pitch);
+            for place in 0..16 {
+                let at = |level| s.stamp(place & 3, place >> 2, level);
+                let middle = pitch / 2 * pitch + pitch / 2 - usize::from(pitch == 4) * (pitch + 1);
+                assert_eq!(at(1)[middle], 0, "{pitch}");
+                assert_eq!(at(LEVELS)[middle], 255, "{pitch}");
+                // One strength in a mark: its edge is a pixel, not a blur.
+                for level in [1, LEVELS] {
+                    let mut seen: Vec<u8> = at(level).iter().copied().filter(|v| *v > 0).collect();
+                    seen.dedup();
+                    assert_eq!(seen.len(), 1, "{pitch} {level}")
+                }
+            }
+        }
+    }
+    /// From eight pixels a cell holds a character of the mono face, and each
+    /// one stands clear of its neighbours.
+    #[test]
+    fn typed_marks_are_characters_from_eight_pixels() {
+        let (r, _) = headless(8, 8).unwrap();
+        for pitch in [8, 10, 14, 18] {
+            let set = r.typed(pitch).unwrap();
+            assert_eq!(set.len(), TYPED.len());
+            for mark in &set {
+                assert!(mark.contains(&255), "{pitch}");
+                // No character fills its cell from side to side.
+                let full = |x: usize| (0..pitch).any(|y| mark[y * pitch + x] > 120);
+                assert!(!(full(0) && full(pitch - 1)), "{pitch}")
+            }
+            assert!(set.windows(2).all(|pair| pair[0] != pair[1]))
+        }
+        assert_eq!(
+            Stamps::cut(&r, Nib::Glyphs, 7).cover,
+            Stamps::new(Nib::Glyphs, 7).cover
+        );
     }
     /// The grid stays on whole pixels wherever the field is asked for, so
     /// the same marks come out at a fraction of a pixel away.
