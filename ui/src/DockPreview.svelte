@@ -17,9 +17,11 @@
   import { dockTools, halftoneWeather, matrixNumerals, temperature, type Weather } from './shell'
   import type { Pin, Prefs } from './shell'
   type Skin = { style: string; light: boolean; glass: boolean; contrast?: boolean }
-  let { prefs, pins, weather, icons, look, tip, time, scene = 'Rest', calm = false }: {
+  let { prefs, pins, weather, icons, look, tip, time, scene = 'Rest', calm = false, wide = $bindable(0) }: {
     prefs: Prefs; pins: Pin[]; weather: Weather | null; icons: Record<string, string>; look: Skin; tip: Skin
     time: string; scene?: string; calm?: boolean
+    /** Set to the width of the Dock at rest, for a stage to know how large it may be drawn. */
+    wide?: number
   } = $props()
 
   const BASE = 152, FLOOR = 172, WEATHER = 83, WELL_INSET = 8, WELL_GAP = 6
@@ -171,6 +173,7 @@
     return { n, mag, clock, s, g, step, center: (i: number) => (W - clock) / 2 + lead +
       (tiles.slice(0, i).reduce((sum, t) => sum + t.weight, 0) + (tiles[i]?.weight ?? 1) / 2 - n / 2) * step }
   })
+  $effect(() => { wide = rest.n * rest.step + 20 + rest.clock })
   const dividerAtRest=$derived((W + rest.n * rest.step + 20 - rest.clock)/2)
   const instrument=$derived(wing>0 && real!==null && (leading?real<=W-dividerAtRest:real>=dividerAtRest))
   const pointer = $derived(instrument?null:real ?? (virtual && actor >= 0 ? rest.center(actor) : null))

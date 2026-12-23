@@ -30,8 +30,10 @@
   import SignalLight from './SignalLight.svelte'
   import WidgetIcon from './WidgetIcon.svelte'
   import { cornerRadius, sideScale, type Prefs, type sheet } from './shell'
-  let { prefs, look, scene, width, height, calm }: {
+  let { prefs, look, scene, width, height, calm, real = false }: {
     prefs: Prefs; look: ReturnType<typeof sheet>; scene: string; width: number; height: number; calm: boolean
+    /** As large as it is on the desktop, where the stage has the room. */
+    real?: boolean
   } = $props()
   const HEAD = 74, ROW = 48, FOOT = 42, SPARE = 34
 
@@ -65,7 +67,7 @@
   const waiting = $derived(agents && view[0] !== 'Live')
   const panel = $derived(prefs.side_notch_width), h = $derived(HEAD + ROW * Math.max(1, lines.length) + FOOT)
   // As large as the screen allows, and still larger or smaller by the scale that is set.
-  const k = $derived(Math.min((height - 20) / (h + 16), (width - 24) / (panel + SPARE), .62 * Math.sqrt(sideScale[prefs.side_notch_scale])))
+  const k = $derived(Math.min((height - 20) / (h + 16), (width - 24) / (panel + SPARE), real ? sideScale[prefs.side_notch_scale] : .62 * Math.sqrt(sideScale[prefs.side_notch_scale])))
   const room = $derived(height / k), W = $derived(panel + SPARE)
   const tabTop = $derived(16 + (room - 32 - tall) * prefs.side_notch_place)
   const panelTop = $derived(Math.min(room - 16 - h, Math.max(16, tabTop + tall / 2 - h / 2)))

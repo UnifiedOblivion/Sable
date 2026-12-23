@@ -75,7 +75,7 @@
   // Ctrl is down: the sidebar shows the number of each page.
   let numbered = $state(false)
   // The page's own size, after Settings text size has scaled it.
-  let room = $state(1040), tall = $state(820)
+  let room = $state(1040), tall = $state(820), view = $state(720)
   let lightSystem = $state(false), stillSystem = $state(false)
   let plate = $state<Span>([0, 0])
 
@@ -572,11 +572,11 @@
   {/if}
   {#if narrow && drawer}<button class="scrim" tabindex="-1" aria-label="Collapse sidebar" onclick={() => drawer = false}></button>{/if}
 
-  <main tabindex="-1" bind:this={main} aria-label={PAGES[page].title} onscroll={() => scrolled = (main?.scrollTop ?? 0) > 40}>
+  <main tabindex="-1" bind:this={main} aria-label={PAGES[page].title} bind:clientHeight={view} onscroll={() => scrolled = (main?.scrollTop ?? 0) > 40}>
     <div class="column" bind:this={column} class:beside={wide && showPreview && !!shown} class:broad={wide && page === WIDGETS}>
       {#if showPreview && shown}
         <Stage overview={page === 0} tone={beside ? tone : trying?.tone ?? tone} trying={!!trying} versus={beside} agentPage={page === 7} connectorPage={page === 8} snapshot={beside && effective ? effective : shown} {icons} {wallpaper} {time} {shortDate} {light}
-          bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout === 'Automatic'} compact={!wide && prefs.preview_layout === 'Automatic' && (page === 4 || low)} side={wide} calm={still}
+          bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout === 'Automatic'} compact={!wide && prefs.preview_layout === 'Automatic' && (page === 4 || low)} side={wide} room={view} calm={still}
           onscene={play} onvoice={page === 4 ? change : undefined}/>
       {:else}<div class="stage absent"></div>{/if}
       {#key page}

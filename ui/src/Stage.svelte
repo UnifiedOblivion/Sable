@@ -17,15 +17,18 @@
   import { REST_AFTER, provideRest } from './rest'
   import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, sideScale, whisperAvailable, hubName, tempo, type Snapshot } from './shell'
 
-  let { overview=false, tone=0, trying=false, versus, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, light = false, onscene, onvoice }: {
+  let { overview=false, tone=0, trying=false, versus, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, room = 0, calm = false, light = false, onscene, onvoice }: {
     overview?:boolean; tone?:number; trying?:boolean
     /** A look to stand beside the desktop as it is: now on the left, this on the right. */
     versus?:{ snapshot:Snapshot; tone:number; name:string }
     connectorPage?: boolean
     agentPage?: boolean; snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string; shortDate: string
     scene?: string; surface?: string; scrolled?: boolean; compact?: boolean; calm?: boolean; onscene?: (scene: string) => void
-    /** Set beside the settings in a wide window: a taller screen that never shrinks. */
+    /** Set beside the settings in a wide window: a part of the desktop as tall as the page, with
+     *  everything on it as large as it is. It never shrinks. */
     side?: boolean
+    /** The height of the page it stands beside. */
+    room?: number
     /** Settings is on a pale page, so a print is ink on paper. */
     light?: boolean
     onvoice?: (patch: Partial<Snapshot['preferences']>) => void
@@ -40,7 +43,9 @@
   const dockPins = $derived(snapshot.dock_pins.filter(p => !p.open_only || prefs.show_open_apps))
   let ground = $state('')
   let closed = $state(false)
-  let width = $state(800)
+  let width = $state(800), shelf = $state(44)
+  /** How wide the Dock lies at rest, in its own units. */
+  let dockWide = $state(0)
   let seenSearch = $state(false)
   $effect(() => { if (scale.search > 0) seenSearch = true })
   const grounds = $derived([['Theme', 'The theme’s'], ...(wallpaper ? [['Yours', 'Your']] : []), ['Bright', 'Bright'], ['Busy', 'Busy']] as [string, string][])
@@ -67,8 +72,8 @@
   // Reserve the space before hover. Moving the Dock under the pointer
   // when a detail opens would immediately dismiss it.
   const instruments = $derived(surface==='dock' && (prefs.show_weather || prefs.show_clock))
-  const height = $derived(closed ? 0 : side ? Math.round(Math.min(340, Math.max(250, width * .6))) : small ? voiceDetail ? 154 : instruments || surface==='side' ? 158 : 116 : gallery?180:216)
-  const edgeScale = $derived((small ? .72 : .9) * sideScale[prefs.side_notch_scale])
+  const height = $derived(closed ? 0 : side ? Math.round(Math.max(250, Math.min(width * 1.7, room - 40 - shelf))) : small ? voiceDetail ? 154 : instruments || surface==='side' ? 158 : 116 : gallery?180:216)
+  const edgeScale = $derived((side ? 1 : small ? .72 : .9) * sideScale[prefs.side_notch_scale])
   const agentMarks=$derived(prefs.monitor_agents && prefs.side_notch_agents)
   let edgeTime=$state(Date.now())
   const timer=$derived(prefs.side_notch_timers ? snapshot.notebook?.filter(n=>!n.done && n.timer_ms && n.due>edgeTime).sort((a,b)=>a.due-b.due)[0] : undefined)
@@ -90,10 +95,16 @@
     const id = window.setTimeout(() => rested = true, REST_AFTER)
     return () => clearTimeout(id)
   })
-  const fitNotch = (other: Snapshot) => Math.min((small ? .42 : .59) * notchScale[other.preferences.notch_scale], (width - 24) / NW)
+  const fitNotch = (other: Snapshot) => Math.min((side ? 1 : small ? .42 : .59) * notchScale[other.preferences.notch_scale], (width - 24) / NW)
   // How large each surface is drawn, by what the switch has brought forward.
   const scale = $derived.by(() => {
     const fit = (k: number, w: number) => Math.min(k, (width - 24) / w)
+    if (side) {
+      const all = surface === 'all', dock = Math.min(1, (width - 40) / dockWide), notch = fit(notchScale[prefs.notch_scale], NW)
+      if (connectorPage) return { dock: 0, notch, search: 0 }
+      if (agentPage) return { dock, notch, search: 0 }
+      return { dock: all || surface === 'dock' ? dock : 0, notch: all || surface === 'notch' ? notch : 0, search: surface === 'search' || all && scene === 'Searching' ? fit(1, SW) : 0 }
+    }
     if (connectorPage) return { dock: 0, notch: fit(small ? .48 : .89, NW), search: 0 }
     if (agentPage) return { dock: fit(small ? .42 : .68, DW), notch: fit(small ? .34 : .68, NW), search: 0 }
     if (surface === 'side') return { dock: 0, notch: 0, search: 0 }
@@ -141,7 +152,7 @@
   }
 </script>
 
-<div class="stage" class:overview class:gallery class:closed class:small class:compact class:side class:voiceDetail class:rested
+<div class="stage" class:overview class:gallery={gallery && !side} class:closed class:small class:compact class:side class:voiceDetail class:rested
   class:instruments class:tall={instruments || surface==='side'} class:expanded={prefs.preview_layout==='Expanded'} style={pills} role="region" aria-label="Live desktop preview"
   onpointerenter={() => over = true} onpointerleave={() => over = false}>
   <div class="body">
@@ -152,7 +163,7 @@
     {:else if back === 'Busy'}
       <div class="clutter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     {/if}
-    {#if surface==='side'}<SidePreview {prefs} look={skin.popups} {scene} {width} {height} {calm}/>{/if}
+    {#if surface==='side'}<SidePreview {prefs} look={skin.popups} {scene} {width} {height} {calm} real={side}/>{/if}
     <div class="slot top" class:away={!scale.notch} inert={!scale.notch} style:--k={scale.notch || .62} style:--w="{NW}px">
       <NotchPreview {mood} {prefs} {icons} {time} {shortDate} weather={snapshot.weather} entries={snapshot.notebook} player={snapshot.player} visible={!closed && scale.notch > 0} style={prefs.notch_style} visual={prefs.visualizer} animate={prefs.animate_avatar && !calm && !closed && scale.notch > 0} peek={prefs.notch_peek}
         onchange={onvoice} fallback={prefs.local_stt_engine === 'Whisper' && !whisperAvailable(snapshot.voice, prefs.local_whisper_model)}
@@ -187,7 +198,7 @@
       {/if}
     </div>
     <div class="slot foot" class:away={!scale.dock} inert={!scale.dock} style:--k={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">
-      <DockPreview {prefs} pins={dockPins} weather={snapshot.weather} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm}/>
+      <DockPreview {prefs} pins={dockPins} weather={snapshot.weather} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm} bind:wide={dockWide}/>
     </div>
     {#if beside && gallery}
       <div class="versus" style:--cut={cut} ontransitionend={slid}>
@@ -197,7 +208,7 @@
       </div>
     {/if}
   </div>
-  <div class="tools">
+  <div class="tools" bind:offsetHeight={shelf}>
     {#if connectorPage}
       <Segmented label="Connector preview" value={scene} onchange={play} options={[{value:'Lookup',label:'Read lookup'},{value:'Write',label:'Confirm write'}]}/>
     {:else if agentPage}
@@ -249,9 +260,9 @@
   .stage.compact.tall:not(.closed,.side) {height:221px}
   .stage.closed {height:58px}
   /* Beside the settings the stage is as tall as its screen and tools, and nothing passes under it. */
-  .stage.side,.stage.side.gallery:not(.closed),.stage.side.closed {position:sticky;top:18px;height:auto;pointer-events:auto}
+  .stage.side,.stage.side.closed {position:sticky;top:18px;height:auto;pointer-events:auto}
   .stage.side .body {padding:0;background:none}
-  .stage.side:not(.gallery) .tools,.stage.side.closed .tools {flex-wrap:wrap;row-gap:8px;padding-bottom:0}
+  .stage.side .tools {flex-wrap:wrap;row-gap:8px;padding-bottom:0}
   .body {pointer-events:auto;padding:5px 0 0;background:var(--bg-canvas)}
   .screen {position:relative;overflow:hidden;border-radius:18px;background-size:cover;background-position:50% 60%;
     box-shadow:inset 0 0 0 1px rgb(255 255 255 / .1),0 9px 18px -13px #0007;transition:height var(--tempo) var(--ease-out)}

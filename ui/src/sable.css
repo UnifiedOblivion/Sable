@@ -73,7 +73,6 @@
 .window.sable nav .plate {background:linear-gradient(180deg,color-mix(in oklab,white 10%,var(--action)),var(--action) 30%);box-shadow:inset 0 .5px 0 rgb(255 255 255 / .38),inset 0 0 0 .5px rgb(255 255 255 / .12),0 4px 12px -6px rgb(var(--live-deep-rgb) / .9)}
 .window.sable nav button {color:var(--text);font-weight:460}
 .window.sable nav button.current {color:var(--action-ink);font-weight:560}
-.window.sable nav h2 {font-weight:590;color:var(--text-2)}
 .window.sable.mono nav button.current .outline {color:var(--action-ink)}
 .window.sable .wearing {border:0;background:rgb(255 255 255 / .06);box-shadow:var(--rim)}
 .window.sable.light .wearing {background:rgb(255 255 255 / .5)}

@@ -118,7 +118,8 @@
 
 .window nav {position:relative;min-height:0;padding:0 8px 16px;overflow-y:auto;scrollbar-width:none;mask:linear-gradient(0deg,transparent,#000 16px)}
 .window nav .plate {position:absolute;left:8px;right:8px;top:0;border-radius:var(--c-md);background:var(--rail-row-selected)}
-.window nav h2 {margin:12px 8px 4px;font-size:12px;line-height:16px;font-weight:550;letter-spacing:.002em;color:var(--text-3)}
+/* Named by its group, or the headings of a page in each style would outweigh it. */
+.window nav .group h2 {margin:12px 8px 4px;font-size:12px;line-height:16px;font-weight:450;letter-spacing:.002em;color:var(--text-3)}
 .window nav .group:first-of-type h2 {margin-top:0}
 .window nav button {position:relative;scroll-margin-block:calc(var(--nav-height) + 6px);width:100%;height:var(--nav-height);margin:0;justify-content:start;gap:12px;padding:0 8px;white-space:nowrap;text-align:left;
   color:var(--text-2);font-size:13px;font-weight:480;letter-spacing:-.008em;border-radius:var(--c-md)}
@@ -203,13 +204,16 @@
 /* A wide window sets the desktop preview beside the settings, where it stays whole while the
    page scrolls. App.svelte reads the same width to stop the preview shrinking. */
 @media(min-width:1500px){
- .window .column.beside {display:grid;grid-template-columns:minmax(0,1fr) clamp(440px,34cqw,560px);column-gap:36px;align-items:start;width:min(100% - 64px,1500px);padding-top:6px}
+ .window .column.beside {display:grid;grid-template-columns:minmax(0,1fr) clamp(440px,34cqw,760px);column-gap:36px;align-items:start;width:min(100% - 64px,1756px);padding-top:6px}
+ /* Folded away it leaves the page its whole width. */
+ .window .column.beside:has(.stage.closed) {display:block;width:min(100% - 64px,960px)}
+ .window.chaptered:has(.stage.closed) .chapters {width:min(100% - 64px,960px)!important}
  /* The widgets are shown as large as they are, so they take the width. */
  .window .column.broad {width:min(100% - 64px,1320px)}
  .window .column.beside > * {grid-column:1}
  .window .column.beside > .stage {grid-column:2;grid-row:1 / span 3}
  .window main:has(.column.beside) {scroll-padding-top:24px}
- .window.chaptered:has(.column.beside) .chapters {width:min(100% - 64px,1500px)}
+ .window.chaptered:has(.column.beside) .chapters {width:min(100% - 64px,1756px)}
 }
 /* How a page arrives is in motion.ts: it depends on which way it lies and on the style. */
 .window article {position:relative;isolation:isolate;margin:0 0 44px}
