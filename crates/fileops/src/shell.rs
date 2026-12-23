@@ -334,7 +334,9 @@ fn perform(items: &[Item], asking: bool, shared: &Arc<Shared>) -> Vec<Option<Sai
             flags |= if items[0].kind == Kind::Recycle {
                 FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE
             } else {
-                FOF_RENAMEONCOLLISION | FOFX_PRESERVEFILEEXTENSIONS
+                // Not FOFX_PRESERVEFILEEXTENSIONS: with it, a rename of `a.txt`
+                // to `a.md` gives `a.txt` again. Measured.
+                FOF_RENAMEONCOLLISION
             };
             if asking {
                 flags |= FOFX_SHOWELEVATIONPROMPT

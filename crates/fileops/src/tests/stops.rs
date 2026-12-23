@@ -15,26 +15,26 @@ const PARTS: [Kind; 3] = [Kind::Copy, Kind::Undo, Kind::Redo];
 
 /// Every case and part, or those whose name has this in it: long runs are
 /// split over several processes.
-fn parts() -> Vec<(&'static Case, Kind)> {
+pub fn parts() -> Vec<(&'static Case, Kind)> {
     let only = std::env::var("SABLE_FILES_CASES").unwrap_or_default();
     let wanted = |c: &&Case| only.is_empty() || only.split(',').any(|o| c.name == o);
     let of = |c: &'static Case| PARTS.into_iter().filter(|p| *p == Kind::Copy || c.undo).map(move |p| (c, p));
     CASES.iter().filter(wanted).flat_map(of).collect()
 }
 /// How many calls the job makes that is cut.
-fn calls(case: &Case, part: Kind) -> u64 {
+pub fn calls(case: &Case, part: Kind) -> u64 {
     let set = set(case, part);
     go(case, part, &set, (case.rules)(&set.room)).unwrap().lab.count()
 }
 /// A case at the point where the job that is cut comes next.
-struct Set {
-    room: Room,
-    before: BTreeSet<String>,
+pub struct Set {
+    pub room: Room,
+    pub before: BTreeSet<String>,
     /// What there was at first.
-    first: BTreeMap<String, String>,
+    pub first: BTreeMap<String, String>,
     id: JobId,
 }
-fn set(case: &Case, part: Kind) -> Set {
+pub fn set(case: &Case, part: Kind) -> Set {
     let room = Room::new("stops");
     files(&room, case.files);
     let world = World::new(&room, (case.rules)(&room)).unwrap();
@@ -50,7 +50,7 @@ fn set(case: &Case, part: Kind) -> Set {
     Set { room, before, first, id }
 }
 /// The job that is cut. What it answers does not matter: its process is gone.
-fn go(case: &Case, part: Kind, set: &Set, rules: Rules) -> Option<World> {
+pub fn go(case: &Case, part: Kind, set: &Set, rules: Rules) -> Option<World> {
     let world = World::new(&set.room, rules).ok()?;
     if part == Kind::Copy {
         let _ = world.job(&(case.ask)(&set.room), case.answer);
@@ -59,7 +59,7 @@ fn go(case: &Case, part: Kind, set: &Set, rules: Rules) -> Option<World> {
     }
     Some(world)
 }
-fn all_of<T: Send>(jobs: Vec<T>, f: impl Fn(T) + Sync) {
+pub fn all_of<T: Send>(jobs: Vec<T>, f: impl Fn(T) + Sync) {
     let jobs = Mutex::new(jobs.into_iter());
     std::thread::scope(|s| {
         // Two, because these tests run beside each other.
@@ -73,10 +73,10 @@ fn all_of<T: Send>(jobs: Vec<T>, f: impl Fn(T) + Sync) {
 }
 /// After a new worker has looked after everything: nothing is lost, nothing
 /// of ours is left, every job is settled, and what is said is so.
-fn repaired(case: &Case, set: &Set) -> Result<(), String> {
+pub fn repaired(gone: &[&str], case: &Case, set: &Set) -> Result<(), String> {
     let world = World::new(&set.room, (case.rules)(&set.room)).map_err(|f| format!("no journal: {f:?}"))?;
     let reports = world.repair(case.answer).map_err(|t| format!("repair: {t:?}"))?;
-    nothing_lost(case, &set.room, &set.before)?;
+    nothing_lost(gone, &set.room, &set.before)?;
     clean(&set.room)?;
     if !world.engine.open_jobs().is_empty() {
         return Err("a job is still open".into());
@@ -114,7 +114,7 @@ fn told_the_truth(engine: &Engine, report: &Report) -> Result<(), String> {
 /// Once a job is on record, its interruption may not change what comes of it.
 /// Only deletes do not go on, those of an Undo included: they are reported,
 /// and turning the job round gives back what had gone.
-fn came_to_its_end(case: &Case, set: &Set, part: Kind) -> Result<(), String> {
+pub fn came_to_its_end(case: &Case, set: &Set, part: Kind) -> Result<(), String> {
     if case.name == "for good" {
         return Ok(());
     }
@@ -128,6 +128,16 @@ fn came_to_its_end(case: &Case, set: &Set, part: Kind) -> Result<(), String> {
     if let Some(job) = &job {
         let ends = job.settled.as_ref().ok_or("it is not settled")?;
         let said = |end: End| ends.iter().any(|e| e.end == end);
+        if said(End::Failed(Trouble::Unclear)) {
+            // Files of one size and time that nothing tells apart. Nothing is
+            // lost, and the user was told.
+            let ids = World::new(&set.room, (case.rules)(&set.room)).is_ok_and(|w| w.lab.lasting_ids());
+            return if ids { Err("unclear, where files have IDs".into()) } else { Ok(()) };
+        }
+        // What nobody could flush is not taken from its place after a cut.
+        if protects(case) && ends.iter().any(|e| e.notes.contains(&Note::Stays(Trouble::Left)) || e.end == End::Failed(Trouble::Left)) {
+            return Ok(());
+        }
         if !said(End::Failed(Trouble::Left)) {
             want = &to
         } else if said(End::Done) {
@@ -146,7 +156,7 @@ fn came_to_its_end(case: &Case, set: &Set, part: Kind) -> Result<(), String> {
 }
 
 /// One in `every` of these. The long runs take them all.
-fn some_of<T>(all: Vec<T>, every: usize) -> Vec<T> {
+pub fn some_of<T>(all: Vec<T>, every: usize) -> Vec<T> {
     all.into_iter().step_by(every).collect()
 }
 fn stops(every: usize) -> u64 {
@@ -160,8 +170,8 @@ fn stops(every: usize) -> u64 {
     all_of(jobs, |(case, part, stop)| {
         let set = set(case, part);
         go(case, part, &set, Rules { stop: Some(stop), ..(case.rules)(&set.room) });
-        let r = nothing_lost(case, &set.room, &set.before).map_err(|e| format!("at the stop: {e}"));
-        let r = r.and_then(|()| repaired(case, &set)).and_then(|()| came_to_its_end(case, &set, part));
+        let r = nothing_lost(case.gone, &set.room, &set.before).map_err(|e| format!("at the stop: {e}"));
+        let r = r.and_then(|()| repaired(case.gone, case, &set)).and_then(|()| came_to_its_end(case, &set, part));
         if let Err(why) = r {
             panic!("{} ({part:?}), {stop:?}: {why}", case.name)
         }
@@ -205,8 +215,8 @@ fn stops_in_repair(some: usize, every: u64) -> (u64, u64) {
                     world.lab.stopped()
                 }
             };
-            let r = nothing_lost(case, &set.room, &set.before).map_err(|e| format!("at the second stop: {e}"));
-            let r = r.and_then(|()| repaired(case, &set)).and_then(|()| came_to_its_end(case, &set, part));
+            let r = nothing_lost(case.gone, &set.room, &set.before).map_err(|e| format!("at the second stop: {e}"));
+            let r = r.and_then(|()| repaired(case.gone, case, &set)).and_then(|()| came_to_its_end(case, &set, part));
             if let Err(why) = r {
                 panic!("{} ({part:?}), {:?}, then {second}: {why}", case.name, stop.stop)
             }
@@ -244,17 +254,20 @@ fn failures(every: usize) -> u64 {
     all_of(jobs, |(case, part, n, code)| {
         let set = set(case, part);
         let world = go(case, part, &set, Rules { fail: Some((n, code)), ..(case.rules)(&set.room) });
+        // Where a look at a file failed, other things were asked and agreed to.
+        let agreed = world.as_ref().map(|w| w.agreed.lock().unwrap().clone()).unwrap_or_default();
+        let gone: Vec<&str> = case.gone.iter().copied().chain(agreed.iter().map(String::as_str)).collect();
         // The process goes on, and what is left open it can carry on itself.
-        let r = nothing_lost(case, &set.room, &set.before).map_err(|e| format!("after the failure: {e}"));
+        let r = nothing_lost(&gone, &set.room, &set.before).map_err(|e| format!("after the failure: {e}"));
         let r = r.and_then(|()| match &world {
             None => Ok(()),
             Some(world) => {
                 world.repair(case.answer).map_err(|t| format!("carried on: {t:?}"))?;
-                nothing_lost(case, &set.room, &set.before).map_err(|e| format!("carried on: {e}"))
+                nothing_lost(&gone, &set.room, &set.before).map_err(|e| format!("carried on: {e}"))
             }
         });
         let log = world.map(|w| w.lab.log()).unwrap_or_default();
-        if let Err(why) = r.and_then(|()| repaired(case, &set)) {
+        if let Err(why) = r.and_then(|()| repaired(&gone, case, &set)) {
             let near: Vec<_> = log.iter().filter(|l| l.n.abs_diff(n) < 4).map(|l| (l.n, l.call, &l.at, &l.to, l.ok)).collect();
             panic!("{} ({part:?}), call {n} says {code}: {why}; {near:#?}", case.name)
         }

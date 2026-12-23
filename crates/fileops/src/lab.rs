@@ -84,8 +84,15 @@ pub struct Rules {
     pub kill: bool,
     /// The call with this number fails with this code.
     pub fail: Option<(u64, u32)>,
-    /// Every call of this kind on a path that contains this fails.
+    /// Every call of this kind on a path that contains this fails, beginning
+    /// with the call of the number in `from`.
     pub always: Vec<(Call, String, u32)>,
+    pub from: u64,
+    /// Copies and renames of Windows' engine are its own. What goes to the bin
+    /// and comes out of it is still as `bin` says.
+    pub windows: bool,
+    /// Folders of the room where only an administrator may write.
+    pub protected: Vec<PathBuf>,
     /// Folders of the room that stand for other volumes.
     pub volumes: Vec<(PathBuf, Volume)>,
     pub never: Vec<VolumeId>,
@@ -105,6 +112,9 @@ impl Default for Rules {
             kill: false,
             fail: None,
             always: vec![],
+            from: 0,
+            windows: false,
+            protected: vec![],
             volumes: vec![],
             never: vec![],
             space: None,
@@ -164,6 +174,10 @@ impl Lab {
     pub fn count(&self) -> u64 {
         self.count.load(SeqCst)
     }
+    /// Whether every drive of the room has them.
+    pub fn lasting_ids(&self) -> bool {
+        self.rules.volumes.iter().all(|v| v.1.lasting_ids())
+    }
     pub fn stopped(&self) -> bool {
         self.dead.load(SeqCst)
     }
@@ -198,7 +212,7 @@ impl Lab {
             _ => {}
         }
         let text = line.at.to_string_lossy();
-        let always = self.rules.always.iter().find(|a| a.0 == call && text.contains(&a.1)).map(|a| a.2);
+        let always = self.rules.always.iter().find(|a| a.0 == call && n >= self.rules.from && text.contains(&a.1)).map(|a| a.2);
         let code = self.rules.fail.filter(|f| f.0 == n).map(|f| f.1).or(always);
         let r = match code {
             Some(code) => Err(Fault::new(call, code)),
@@ -279,12 +293,31 @@ impl Lab {
                 for n in 2.. {
                     match self.real.copy((a, an), (b, &new), &|_| true) {
                         Err(f) if f.why() == Why::Taken => new = bn.again(n, false),
-                        r => return r.map(|()| Arrived::Named(new)),
+                        r => {
+                            r?;
+                            self.poorer(b, &new)?;
+                            break;
+                        }
                     }
                 }
-                unreachable!()
+                Ok(Arrived::Named(new))
             }
         }
+    }
+    /// What a stick or a server cannot hold is lost, and its times are rough.
+    fn poorer(&self, at: &Folder, name: &Name) -> Res<()> {
+        if at.volume.streams() {
+            return Ok(());
+        }
+        let file = self.real.open(at, name, How::Dress)?;
+        for s in self.real.streams(&file)?.iter().filter(|s| !s.main()) {
+            let mut path = at.dos.join(name.os()).into_os_string();
+            path.push(String::from_utf16_lossy(&s.name));
+            std::fs::remove_file(path).unwrap();
+        }
+        let two = 20_000_000;
+        let written = file.look.written.div_ceil(two) * two;
+        self.real.dress(&file, Dress { attrs: None, written: Some(written), created: None })
     }
     /// A rename that takes another name when the first is taken, as Windows'
     /// engine does with the flag it is always given.
@@ -309,6 +342,10 @@ impl Sys for Lab {
             if never {
                 return Err(Fault::new(Call::Folder, REFUSED));
             }
+            let dos = plain(&folder.dos);
+            if will == Will::Change && self.rules.protected.iter().any(|p| dos.starts_with(p)) {
+                return Err(Fault::new(Call::Folder, 5));
+            }
             Ok(folder)
         })
     }
@@ -320,6 +357,9 @@ impl Sys for Lab {
     }
     fn look(&self, file: &File) -> Res<Look> {
         self.go(Self::line(Call::Look, &file.at, file.look.stamp.id), || (), || self.real.look(file))
+    }
+    fn name(&self, file: &File) -> Res<Name> {
+        self.go(Self::line(Call::Look, &file.at, file.look.stamp.id), || (), || self.real.name(file))
     }
     fn list(&self, at: &Folder) -> Res<Vec<Entry>> {
         self.go(Self::line(Call::List, &at.dos, at.stamp.id), || (), || {
@@ -366,19 +406,7 @@ impl Sys for Lab {
         };
         self.go(line, half, || {
             self.real.copy(from, to, told)?;
-            if !to.0.volume.streams() {
-                // What a stick cannot hold is lost, and its times are rough.
-                let file = self.real.open(to.0, to.1, How::Dress)?;
-                for s in self.real.streams(&file)?.iter().filter(|s| !s.main()) {
-                    let mut path = b.clone().into_os_string();
-                    path.push(String::from_utf16_lossy(&s.name));
-                    std::fs::remove_file(path).unwrap();
-                }
-                let two = 20_000_000;
-                let written = file.look.written.div_ceil(two) * two;
-                self.real.dress(&file, Dress { attrs: None, written: Some(written), created: None })?;
-            }
-            Ok(())
+            self.poorer(to.0, to.1)
         })
     }
     fn make_folder(&self, at: &Folder, name: &Name) -> Res<()> {
@@ -427,10 +455,21 @@ impl Sys for Lab {
             Order::Copy { to, .. } | Order::Restore { to, .. } => to.0.dos.join(to.1.os()),
             Order::Rename { from: (at, name), .. } | Order::Recycle { at, name } => at.dos.join(name.os()),
         };
+        let own = self.rules.windows && orders.iter().all(|o| matches!(o, Order::Copy { .. } | Order::Rename { .. }));
         let all = |orders: &[Order]| -> Vec<Res<Arrived>> {
-            if real {
+            if orders.is_empty() {
+                vec![]
+            } else if real || own {
                 // Never with the question for an administrator.
-                self.real.shell(orders, false, told)
+                let said = self.real.shell(orders, false, told);
+                for (order, r) in orders.iter().zip(&said) {
+                    if let (Order::Copy { to: (at, _), .. }, Ok(Arrived::Named(name))) = (order, r) {
+                        if !at.volume.streams() {
+                            self.poorer(at, name).unwrap()
+                        }
+                    }
+                }
+                said
             } else if self.rules.bin == BinIs::Off && matches!(orders.first(), Some(Order::Recycle { .. })) {
                 orders.iter().map(|_| Err(Fault::new(Call::Shell, NO_BIN))).collect()
             } else {

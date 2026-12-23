@@ -55,8 +55,8 @@ pub struct Draft {
     dropped: Vec<Drop>,
     /// Folders this job makes: the one above, and the item that makes it.
     made: Vec<Option<(u32, usize)>>,
-    /// What stands at an item's final name.
-    there: HashMap<usize, Stamp>,
+    /// What stands at an item's final name, and in which letters.
+    there: HashMap<usize, (Stamp, Option<Name>)>,
     names: HashMap<(u32, Vec<u16>), usize>,
 }
 
@@ -96,6 +96,8 @@ struct Maker<'a> {
     sys: &'a dyn Sys,
     draft: Draft,
     index: HashMap<PathBuf, u32>,
+    /// Folders of sources, by the path they were asked with.
+    open: HashMap<(PathBuf, Will), Arc<Folder>>,
     moving: bool,
     both: bool,
     may_link: bool,
@@ -120,6 +122,7 @@ pub fn make(sys: &dyn Sys, number: u128, ask: &Ask) -> Draft {
         sys,
         draft: Draft::new(sys, number, kind),
         index: HashMap::new(),
+        open: HashMap::new(),
         moving: matches!(ask, Ask::Move(..)),
         both: matches!(ask, Ask::Copy(_, _, true)),
         may_link: sys.may_link(),
@@ -216,7 +219,9 @@ impl Draft {
                 }
                 (Answer::Replace, Clash::Taken(_, _, _, undo)) => {
                     let goes = if *undo { Goes::Bin } else { Goes::Aside };
-                    self.plan.items[n].old = self.there.get(&n).map(|stamp| Old { stamp: *stamp, goes });
+                    let (stamp, name) = self.there[&n].clone();
+                    let item = &mut self.plan.items[n];
+                    (item.old, item.old_name) = (Some(Old { stamp, goes }), name);
                 }
                 (Answer::Yes, Clash::NoBin) => self.for_good(sys, n),
                 _ => {}
@@ -230,6 +235,7 @@ impl Draft {
         let mut maker = Maker {
             sys,
             index: HashMap::new(),
+            open: HashMap::new(),
             draft: std::mem::replace(self, Draft::new(sys, 0, Kind::Delete)),
             moving: false,
             both: false,
@@ -306,22 +312,56 @@ impl Maker<'_> {
         let (Some(above), Some(name)) = (path.parent(), Name::of(&path)) else {
             return Err(Trouble::BadName);
         };
-        let folder = Arc::new(self.sys.folder(above, will)?);
+        // Most of a selection lies in one folder.
+        let folder = match self.open.get(&(above.to_owned(), will)) {
+            Some(f) => f.clone(),
+            None => {
+                let f = Arc::new(self.sys.folder(above, will)?);
+                self.open.insert((above.to_owned(), will), f.clone());
+                f
+            }
+        };
         let look = self.sys.open(&folder, &name, How::Look)?.look;
         Ok((Src { n: self.place(&folder), folder }, name, look))
     }
-    /// Sources that lie inside of another one go with it.
-    fn tops(&mut self, from: &[PathBuf], nested_too: bool) -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = vec![];
+    /// Every source there is, once. With `one`, those that lie inside of
+    /// another source are left out: they go with it. Told by the folder they
+    /// really are in, so that two ways to one file are one.
+    fn tops(&mut self, from: &[PathBuf], will: Will, one: bool) -> Vec<(PathBuf, Src, Name, Look)> {
+        let mut all = vec![];
         for path in from {
-            let twice = out.iter().any(|p| fold(&wide(p.as_os_str())) == fold(&wide(path.as_os_str())));
-            let inside = !nested_too && from.iter().any(|p| p != path && p.components().count() < path.components().count() && starts_with(path, p));
-            if twice || inside {
-                self.end(path.clone(), End::Nothing)
-            } else {
-                out.push(path.clone())
+            match self.source(path, will) {
+                Ok((src, name, look)) => all.push((path.clone(), src, name, look)),
+                Err(why) => self.fail(path.clone(), why),
             }
         }
+        // By folded name, and then as the folder tells names apart.
+        let mut known: HashMap<(PathBuf, Vec<u16>), (bool, Vec<Vec<u16>>)> = HashMap::new();
+        let (mut out, mut nothing) = (vec![], vec![]);
+        for it in all {
+            let key = it.1.folder.key(&it.2);
+            let same = known.entry((it.1.folder.place.clone(), it.2.fold())).or_insert((it.1.folder.cased, vec![]));
+            if same.1.contains(&key) {
+                nothing.push(it.0)
+            } else {
+                same.1.push(key);
+                out.push(it)
+            }
+        }
+        if one {
+            let within = |src: &Src| {
+                src.folder.place.ancestors().any(|p| {
+                    let (Some(above), Some(name)) = (p.parent(), Name::of(p)) else { return false };
+                    // The place has the letters of the disk, whatever the
+                    // source was called by.
+                    known.get(&(above.to_owned(), name.fold())).is_some_and(|(cased, all)| !cased || all.iter().any(|k| k == name.units()))
+                })
+            };
+            let (inside, rest): (Vec<_>, Vec<_>) = out.into_iter().partition(|it| within(&it.1));
+            nothing.extend(inside.into_iter().map(|it| it.0));
+            out = rest
+        }
+        nothing.into_iter().for_each(|path| self.end(path, End::Nothing));
         out
     }
 
@@ -345,19 +385,13 @@ impl Maker<'_> {
             folder: Some(folder.clone()),
         };
         let will = if self.moving { Will::Take } else { Will::Read };
-        for path in self.tops(from, !self.moving) {
-            match self.source(&path, will) {
-                Ok((src, name, look)) if asking => self.whole(&src, &name, look, &dst),
-                Ok((src, name, look)) => {
-                    if look.folder() && starts_with(&dst.place, &src.folder.place.join(name.os())) {
-                        self.fail(path, Trouble::Itself);
-                        continue;
-                    }
-                    if let Err(f) = self.bring(&src, &name, look, &dst, &name, None) {
-                        self.fail(path, f)
-                    }
-                }
-                Err(why) => self.fail(path, why),
+        for (path, src, name, look) in self.tops(from, will, self.moving) {
+            if look.folder() && starts_with(&dst.place, &src.folder.place.join(name.os())) {
+                self.fail(path, Trouble::Itself)
+            } else if asking {
+                self.whole(&src, &name, look, &dst)
+            } else if let Err(f) = self.bring(&src, &name, look, &dst, &name, None) {
+                self.fail(path, f)
             }
         }
         // Counted as if nothing were freed on the way.
@@ -512,7 +546,8 @@ impl Maker<'_> {
         if twin.is_some() {
             self.draft.ask(n, Clash::Twin)
         } else if let Some(t) = there {
-            self.draft.there.insert(n, t.stamp);
+            let known = dst.folder.as_ref().and_then(|f| self.sys.name(&self.sys.open(f, name, How::Look).ok()?).ok());
+            self.draft.there.insert(n, (t.stamp, known.filter(|k| k != name)));
             // A folder and a file never replace each other.
             let folder = t.directory() || self.draft.plan.items[n].folder;
             self.draft.ask(n, Clash::Taken(t.stamp.size, t.written, folder, true))
@@ -659,14 +694,7 @@ impl Maker<'_> {
     fn away(&mut self, what: &[PathBuf], forever: bool) -> Res<()> {
         let mut need: HashMap<VolumeId, (u64, BinRoom)> = HashMap::new();
         let mut binned = vec![];
-        for path in self.tops(what, false) {
-            let (src, name, look) = match self.source(&path, Will::Take) {
-                Ok(it) => it,
-                Err(why) => {
-                    self.fail(path, why);
-                    continue;
-                }
-            };
+        for (path, src, name, look) in self.tops(what, Will::Take, true) {
             if forever {
                 let first = self.draft.plan.items.len();
                 match self.forever(&src, &name, look, None) {

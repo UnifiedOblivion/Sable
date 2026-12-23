@@ -176,8 +176,9 @@ impl<'a> Run<'a> {
         if self.resumed {
             self.look_again()?
         }
+        // "Skip" is only offered while the old file stands at its name.
         for n in 0..self.job.state.len() {
-            if self.job.state[n].skip && self.sofar.ends[n].is_none() && !self.forward(n) {
+            if self.job.state[n].skip && self.sofar.ends[n].is_none() && !self.sofar.keep[n] && !self.gone(n) {
                 self.take_back(n, End::Skipped)?;
             }
         }
@@ -360,19 +361,27 @@ impl<'a> Run<'a> {
     /// The old file is in the bin or aside: there is no way back.
     fn gone(&self, n: usize) -> bool {
         let s = &self.job.state[n];
-        s.bin.is_some() || s.aside || self.sofar.parked[n]
+        // What was to be set aside may still be where it was.
+        let left = || {
+            let (Some(old), Some(to)) = (self.item(n).old, &self.item(n).to) else { return false };
+            let at = self.sys.folder(&self.job.plan.folders[to.folder as usize].place, Will::Read);
+            !at.is_ok_and(|at| self.there(&at, &self.first(n)).is_ok_and(|l| l.is_some_and(|l| l.stamp.unchanged(&old.stamp))))
+        };
+        s.bin.is_some() || self.sofar.parked[n] || (s.aside && left())
     }
     fn questions(&self) -> Vec<Question> {
         let shown = |at: &At| self.job.plan.folders[at.folder as usize].shown.join(at.name.os());
         let ask = |n: usize| {
             let clash = self.job.state[n].waiting.clone()?;
             let item = self.item(n);
+            // Windows' engine in a protected folder can add, and not replace.
+            let can = |a: &&Answer| !(item.writer == Writer::Asking && **a == Answer::Replace);
             let to = item.to.as_ref().map(shown);
             Some(Question {
                 id: n as u32,
                 from: item.from.as_ref().map(shown).or(to.clone()).unwrap_or_default(),
                 to,
-                answers: clash.answers(self.gone(n)).to_vec(),
+                answers: clash.answers(self.gone(n)).iter().filter(can).copied().collect(),
                 clash,
             })
         };
@@ -597,9 +606,10 @@ impl<'a> Run<'a> {
         let case = from.folder == to.folder && target.key(&from.name) == target.key(&to.name);
         let at_to = if case { self.shown_as(&target, &to.name) } else { has(Some(&target), &to.name) };
         let is = match (has(source.as_ref(), &from.name) && !(case && at_to), has(source.as_ref(), &parked(self.job.id, n)), at_to) {
+            // Nobody but this job gives this name, and only to this item.
+            (_, true, _) => recover::Where::Parked,
             (false, false, true) => recover::Where::To,
             (true, false, false) => recover::Where::From,
-            (false, true, false) => recover::Where::Parked,
             (false, false, false) => recover::Where::Nowhere,
             _ => recover::Where::Twice,
         };
@@ -622,7 +632,8 @@ impl<'a> Run<'a> {
                 self.end(n, End::Done)
             }
             recover::Step::TakeBack => self.end(n, if self.job.state[n].skip { End::Skipped } else { End::Cancelled }),
-            recover::Step::Lost | recover::Step::Unclear => self.fail(n, Trouble::Lost),
+            recover::Step::Lost => self.fail(n, Trouble::Lost),
+            recover::Step::Unclear => self.fail(n, Trouble::Unclear),
             _ => {}
         }
         Ok(())
@@ -681,6 +692,16 @@ impl<'a> Run<'a> {
         let (Some(a), Some(b)) = (self.folder_for(n, from.folder, Will::Read)?, self.folder_for(n, to.folder, Will::Read)?) else {
             return Ok(());
         };
+        // It was compared, and its source was on its way to the bin.
+        if self.job.state[n].removing && self.there(&a, &from.name).is_ok_and(|l| l.is_none()) {
+            if let Some(at) = self.job.state[n].source.clone().or_else(|| self.in_bin(&a, &self.item(n).was.unwrap_or_default())) {
+                self.put(vec![Record::SourceBinned(vec![(n as u32, at)])])?
+            }
+            self.note(n, Note::Unproven);
+            self.note(n, Note::Binned);
+            self.end(n, End::Done);
+            return Ok(());
+        }
         match prove::same_tree(self.sys, (&a, &from.name), (&b, &to.name)) {
             Ok(true) => {
                 self.note(n, Note::Unproven);
@@ -1036,6 +1057,16 @@ impl<'a> Run<'a> {
         // If this fails, the names are there and may not be on the disk, and
         // nothing that depends on them may follow.
         self.flush_all()?;
+        // A stick keeps no journal. Its source stays unless the file, with the
+        // name it has now, was flushed by itself.
+        for w in &mut placed {
+            if w.held.is_some() && !targets[&w.n].volume.lasting_ids() {
+                if let Err(f) = self.sys.flush(&w.temp, Flush::Disk) {
+                    w.held = None;
+                    self.note(w.n, Note::Stays(f.into()))
+                }
+            }
+        }
         let gone: Vec<u32> = placed.iter().filter(|w| w.held.is_some() && self.item(w.n).act == Act::Carry).map(|w| w.n as u32).collect();
         self.put(vec![Record::InPlace(placed.iter().map(|w| (w.n as u32, w.stamp)).collect()), Record::Removing(gone)])?;
         // 6. Only now a source goes, through the handle it was read by.
@@ -1358,8 +1389,8 @@ impl<'a> Run<'a> {
                     going.push(n)
                 }
                 Ok(Some(l)) if l.stamp.unchanged(&old.stamp) && !self.gone_already(n) => match old.goes {
-                    Goes::Bin => bin.push((n, at, to, old)),
-                    Goes::Aside => aside.push((n, at, to, old)),
+                    Goes::Bin => bin.push((n, at, At { name: self.first(n), ..to }, old)),
+                    Goes::Aside => aside.push((n, at, At { name: self.first(n), ..to }, old)),
                 },
                 // Not what the user said yes to.
                 Ok(Some(_)) => self.late(n, &at, &to.name)?,
@@ -1498,9 +1529,9 @@ impl<'a> Run<'a> {
         }
         Ok(())
     }
-    /// The name an item was to have when its old file was set aside.
+    /// The name of an item's old file, wherever that is now.
     fn first(&self, n: usize) -> Name {
-        self.job.state[n].first.clone().unwrap_or_else(|| self.to(n).name)
+        self.job.old_name(n).expect("only a target has an old file")
     }
     /// When the job is settled, what was set aside goes for good: the user
     /// has said yes to that.
@@ -1533,7 +1564,7 @@ impl<'a> Run<'a> {
                 left |= !matches!(self.there(&home, &self.first(n)), Ok(None));
                 continue;
             }
-            let r = self.patiently(|| self.sys.open(&home, &to.name, How::Remove)).and_then(|f| {
+            let r = self.patiently(|| self.sys.open(&home, &self.first(n), How::Remove)).and_then(|f| {
                 if f.stamp().unchanged(&old.stamp) {
                     return self.sys.remove(f);
                 }
@@ -1683,11 +1714,15 @@ impl<'a> Run<'a> {
         };
         let hidden = parked(self.job.id, n);
         let now = if self.sofar.parked[n] { &hidden } else { &from.name };
-        if self.item(n).writer != Writer::Ours {
-            return self.turn_windows(n, (&a, now), (&b, &to.name));
-        }
-        if turn == Turn::Park(n) {
+        let park = turn == Turn::Park(n);
+        let (place, new) = if park { (&a, &hidden) } else { (&b, &to.name) };
+        if park {
             self.put(vec![Record::Parking(vec![n as u32])])?;
+        }
+        if self.item(n).writer != Writer::Ours {
+            let r = self.turn_windows(n, (&a, now), (place, new))?;
+            self.sofar.parked[n] |= park && r.is_none();
+            return Ok(r);
         }
         let file = match self.patiently(|| self.sys.open(&a, now, How::Rename)) {
             Ok(f) => f,
@@ -1697,11 +1732,9 @@ impl<'a> Run<'a> {
             return Ok(Some(Trouble::Changed));
         }
         self.now.insert(n, file.stamp());
-        let new = if turn == Turn::Park(n) { &hidden } else { &to.name };
-        let place = if turn == Turn::Park(n) { &a } else { &b };
         match self.sys.rename(&file, place, new) {
             Ok(()) => {
-                if turn == Turn::Park(n) {
+                if park {
                     self.sofar.parked[n] = true;
                     drop(file);
                     self.flush_all()?;
@@ -1755,6 +1788,12 @@ impl<'a> Run<'a> {
         // A parked file that went on to its name goes back to where it began.
         let hidden = parked(self.job.id, n);
         let (at, name) = if turn == Turn::Park(n) { (&a, &hidden) } else { (&b, &to.name) };
+        if self.item(n).writer != Writer::Ours {
+            if self.turn_windows(n, (at, name), (&a, &from.name))?.is_none() && self.job.state[n].waiting.is_none() {
+                self.sofar.parked[n] = false
+            }
+            return Ok(());
+        }
         if let Ok(f) = self.sys.open(at, name, How::Rename) {
             if (f.stamp().same_file(&was) || f.stamp().unchanged(&was)) && self.sys.rename(&f, &a, &from.name).is_ok() {
                 self.sofar.parked[n] = false
@@ -1961,10 +2000,11 @@ impl<'a> Run<'a> {
     fn old_files_back(&mut self) -> Go {
         for n in 0..self.job.plan.items.len() {
             let item = self.item(n);
-            let (Some(back), Some(from)) = (item.back.clone(), item.from.clone()) else { continue };
+            let (Some(back), Some(mut from)) = (item.back.clone(), item.from.clone()) else { continue };
             if self.sofar.ends[n] != Some(End::Done) {
                 continue;
             }
+            from.name = item.old_name.clone().unwrap_or(from.name);
             match self.out_of_bin(&from, &back)? {
                 Ok(name) if name != from.name => self.note(n, Note::OldNamed(name)),
                 Ok(_) => {}

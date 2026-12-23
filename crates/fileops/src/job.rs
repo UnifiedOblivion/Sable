@@ -105,6 +105,9 @@ pub struct Item {
     /// Comes out of the bin when this item is done: to `from`, or for
     /// `Restore` to `to`.
     pub back: Option<Binned>,
+    /// The name of what gives way or comes back, where it is not the item's:
+    /// `readme` that makes room for `README`.
+    pub old_name: Option<Name>,
     /// The original of what `Unmake` removes.
     pub first: Option<(At, Stamp)>,
     /// A link, copied as one.
@@ -127,6 +130,7 @@ impl Item {
             to: None,
             old: None,
             back: None,
+            old_name: None,
             first: None,
             link: false,
             folder: false,
@@ -198,7 +202,7 @@ wire! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     Name = 1 (name: Name),
-    Replace = 2 (old: Old),
+    Replace = 2 (old: Old, name: Option<Name>),
     Skip = 3,
     Again = 4,
 }
@@ -248,6 +252,9 @@ pub enum Trouble {
     /// The bin would not take it. It can only go for good, and that has to be
     /// asked for as such.
     NoBin = 23,
+    /// On a stick or a server: more than one file could be it, so nothing was
+    /// touched.
+    Unclear = 24,
 }
 }
 impl From<Fault> for Trouble {
@@ -371,7 +378,7 @@ pub struct State {
     pub skip: bool,
     pub again: Option<Stamp>,
     /// The name it was to have before the user chose another one, when the
-    /// file that had it was to be set aside: that one goes back to it.
+    /// file that had it was on its way out: that one goes back to it.
     pub first: Option<Name>,
 }
 /// One job as the journal knows it.
@@ -441,16 +448,16 @@ impl Job {
                             let Some(to) = &mut item.to else { continue };
                             let first = std::mem::replace(&mut to.name, name);
                             match item.old {
-                                // It is or was on its way there, and returns.
-                                Some(o) if o.goes == Goes::Aside => {
+                                // It stands where it stood.
+                                Some(o) if o.goes == Goes::Bin && s.bin.is_none() => (item.old, item.old_name) = (None, None),
+                                // It is or was on its way, and may return.
+                                Some(_) => {
                                     s.first.get_or_insert(first);
                                 }
-                                // It stands where it stood.
-                                Some(_) if s.bin.is_none() => item.old = None,
-                                _ => {}
+                                None => {}
                             }
                         }
-                        Change::Replace(old) => item.old = Some(old),
+                        Change::Replace(old, name) => (item.old, item.old_name) = (Some(old), name),
                         Change::Skip => s.skip = true,
                         Change::Again => {}
                     }
@@ -472,6 +479,12 @@ impl Job {
     /// It may have a folder of its own beside its targets.
     pub fn sets_aside(&self) -> bool {
         self.plan.items.iter().any(|i| i.old.is_some_and(|o| o.goes == Goes::Aside))
+    }
+    /// The name, in its own letters, of the file that gave way to this item.
+    pub fn old_name(&self, n: usize) -> Option<Name> {
+        let item = &self.plan.items[n];
+        let to = || item.to.as_ref().map(|t| t.name.clone());
+        item.old_name.clone().or_else(|| self.state[n].first.clone()).or_else(to)
     }
     /// The stamp a source has to have, after the last time it was read.
     pub fn was(&self, n: usize) -> Option<Stamp> {

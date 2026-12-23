@@ -92,7 +92,7 @@ impl Engine {
                     let Some(to) = &item.to else { continue };
                     let at = self.sys.folder(&job.plan.folders[to.folder as usize].place, Will::Read)?;
                     let there = |name: &Name| match self.sys.open(&at, name, How::Look) {
-                        Ok(f) => Ok(Some(f.look)),
+                        Ok(f) => Ok(Some((f.look, self.sys.name(&f)?))),
                         Err(f) if f.why() == Why::Missing => Ok(None),
                         Err(f) => Err(f),
                     };
@@ -102,8 +102,9 @@ impl Engine {
                             Change::Name(free.expect("some number is free"))
                         }
                         // Yes was said to this file, not to one that came since.
-                        (_, Some(l), Clash::Taken(size, written, _, undo)) if l.stamp.size == *size && l.written == *written => {
-                            Change::Replace(Old { stamp: l.stamp, goes: if *undo { Goes::Bin } else { Goes::Aside } })
+                        (_, Some((l, name)), Clash::Taken(size, written, _, undo)) if l.stamp.size == *size && l.written == *written => {
+                            let old = Old { stamp: l.stamp, goes: if *undo { Goes::Bin } else { Goes::Aside } };
+                            Change::Replace(old, Some(name).filter(|n| *n != to.name))
                         }
                         _ => Change::Again,
                     }

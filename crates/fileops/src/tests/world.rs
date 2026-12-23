@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 pub fn name(s: &str) -> Name {
@@ -76,6 +76,17 @@ pub fn shown(tree: &BTreeMap<String, String>) -> Vec<String> {
 pub struct World {
     pub lab: Arc<Lab>,
     pub engine: Engine,
+    /// Contents that a yes has given up, as they were when it was said.
+    pub agreed: Mutex<BTreeSet<String>>,
+}
+/// What this answer allows to go.
+fn agrees(q: &Question, answer: Answer) -> Option<String> {
+    let at = match (answer, &q.clash) {
+        (Answer::Replace, Clash::Taken(_, _, _, false)) => q.to.as_ref()?,
+        (Answer::Yes, Clash::NoBin | Clash::Forever) => &q.from,
+        _ => return None,
+    };
+    fs::read_to_string(at).ok()
 }
 impl World {
     pub fn new(room: &Room, rules: Rules) -> Res<Self> {
@@ -83,13 +94,21 @@ impl World {
         let _ = fs::create_dir(&home);
         let lab = Lab::new(room.path(), rules);
         let engine = Engine::open(lab.clone(), &home)?;
-        Ok(Self { lab, engine })
+        Ok(Self { lab, engine, agreed: Mutex::default() })
+    }
+    fn say(&self, all: &[Question], answer: fn(&Question) -> Answer) -> Vec<(u32, Answer)> {
+        let one = |q: &Question| {
+            let a = answer(q);
+            self.agreed.lock().unwrap().extend(agrees(q, a));
+            (q.id, a)
+        };
+        all.iter().map(one).collect()
     }
     /// Plan, answer, begin, and carry out, with answers for what comes late.
     pub fn job(&self, ask: &Ask, answer: fn(&Question) -> Answer) -> Result<Report, Trouble> {
         let mut draft = self.engine.plan(self.lab.random(), ask);
         for _ in 0..3 {
-            let answers: Vec<_> = draft.questions.iter().map(|q| (q.id, answer(q))).collect();
+            let answers = self.say(&draft.questions, answer);
             draft.answer(&*self.lab, &answers);
         }
         self.begin(draft, answer)
@@ -110,7 +129,7 @@ impl World {
                 Outcome::Halted(why) => return Err(why),
                 Outcome::Waiting(questions) => {
                     assert!(round < 5, "asked for ever: {questions:?}");
-                    let answers: Vec<_> = questions.iter().map(|q| (q.id, answer(q))).collect();
+                    let answers = self.say(&questions, answer);
                     report.asked.extend(questions);
                     self.engine.answer(report.id, &answers).map_err(|f| Trouble::Journal(f.code))?;
                 }
@@ -176,6 +195,22 @@ fn a_stick(room: &Room) -> Rules {
 }
 fn from_a_stick(room: &Room) -> Rules {
     Rules { volumes: vec![(room.at("a"), drive(2, Fs::ExFat))], ..Rules::default() }
+}
+fn server(n: u8) -> Volume {
+    Volume { local: false, ..drive(n, Fs::Other) }
+}
+/// Another PC, where Windows' engine writes.
+fn to_a_server(room: &Room) -> Rules {
+    Rules { volumes: vec![(room.at("b"), server(3))], windows: true, ..Rules::default() }
+}
+fn from_a_server(room: &Room) -> Rules {
+    Rules { volumes: vec![(room.at("a"), server(3))], windows: true, ..Rules::default() }
+}
+fn protected(room: &Room) -> Rules {
+    Rules { protected: vec![room.at("b")], windows: true, ..Rules::default() }
+}
+fn protected_elsewhere(room: &Room) -> Rules {
+    Rules { protected: vec![room.at("b")], windows: true, ..two_drives(room) }
 }
 fn no_bin(_: &Room) -> Rules {
     Rules { bin: BinIs::Off, ..Rules::default() }
@@ -370,7 +405,62 @@ pub const CASES: &[Case] = &[
         after: &["a/", "a/New folder (2)/", "a/New folder/"],
         undo: true,
     },
+    Case {
+        name: "to a server",
+        files: &[("a/one.txt", "one"), ("a/dir/two.txt", "!two"), ("a/dir/in/three.txt", "three"), ("b/one.txt", "old one"), ("b/dir/kept.txt", "kept")],
+        rules: to_a_server,
+        ask: |r| Ask::Move(one_and_dir(r), r.at("b")),
+        answer: replace,
+        gone: &["old one"],
+        after: &["a/", "b/", "b/dir/", "b/dir/in/", "b/dir/in/three.txt=three", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one"],
+        undo: false,
+    },
+    Case {
+        name: "from a server",
+        files: &[("a/one.txt", "one"), ("a/dir/two.txt", "!two"), ("b/one.txt", "old one"), ("b/dir/kept.txt", "kept")],
+        rules: from_a_server,
+        ask: |r| Ask::Copy(one_and_dir(r), r.at("b"), false),
+        answer: replace,
+        gone: &[],
+        after: &["a/", "a/dir/", "a/dir/two.txt=!two", "a/one.txt=one", "b/", "b/dir/", "b/dir/kept.txt=kept", "b/dir/two.txt=!two", "b/one.txt=one"],
+        undo: true,
+    },
+    Case {
+        name: "names on a server",
+        files: &[("a/1", "one"), ("a/2", "two"), ("a/d/x", "x"), ("a/f", "f")],
+        rules: from_a_server,
+        ask: |r| rename(r, &[("a/1", "2"), ("a/2", "1"), ("a/d", "e"), ("a/f", "g")]),
+        answer: replace,
+        gone: &[],
+        after: &["a/", "a/1=two", "a/2=one", "a/e/", "a/e/x=x", "a/g=f"],
+        undo: true,
+    },
+    Case {
+        name: "into a protected folder",
+        files: &[("a/one.txt", "one"), ("a/dir/two.txt", "two"), ("b/one.txt", "old one")],
+        rules: protected,
+        ask: |r| Ask::Copy(one_and_dir(r), r.at("b"), false),
+        answer: replace,
+        gone: &[],
+        after: &["a/", "a/dir/", "a/dir/two.txt=two", "a/one.txt=one", "b/", "b/dir/", "b/dir/two.txt=two", "b/one (2).txt=one", "b/one.txt=old one"],
+        undo: false,
+    },
+    Case {
+        name: "moved into a protected folder",
+        files: &[("a/one.txt", "one"), ("a/dir/two.txt", "two"), ("b/one.txt", "old one")],
+        rules: protected_elsewhere,
+        ask: |r| Ask::Move(one_and_dir(r), r.at("b")),
+        answer: replace,
+        gone: &[],
+        after: &["a/", "b/", "b/dir/", "b/dir/two.txt=two", "b/one (2).txt=one", "b/one.txt=old one"],
+        undo: false,
+    },
 ];
+/// Cases where Windows' engine takes part. It cannot promise as much: what it
+/// wrote in a protected folder is compared, not proven.
+pub fn protects(case: &Case) -> bool {
+    case.name.contains("protected")
+}
 
 /// Every content that was there, and may not be gone.
 pub fn contents(tree: &BTreeMap<String, String>) -> BTreeSet<String> {
@@ -379,14 +469,14 @@ pub fn contents(tree: &BTreeMap<String, String>) -> BTreeSet<String> {
 /// The question of all these tests. Every content is somewhere under a name
 /// of the user's or in the bin, whole, and no name of the user's holds
 /// anything else.
-pub fn nothing_lost(case: &Case, room: &Room, before: &BTreeSet<String>) -> Result<(), String> {
+pub fn nothing_lost(gone: &[&str], room: &Room, before: &BTreeSet<String>) -> Result<(), String> {
     let now = tree(room.path());
     let mut found = BTreeSet::new();
     for (path, content) in &now {
         // The journal, notes of the bin, and what is being written.
         let last = path.rsplit('/').next().unwrap();
         let stream = path.ends_with(SIDE);
-        if path.starts_with("home/") || last.starts_with("$I") || last.contains(".tmp") || content.is_empty() {
+        if path.contains("home/") || last.starts_with("$I") || last.contains(".tmp") || content.is_empty() {
             continue;
         }
         if !before.contains(content) {
@@ -395,8 +485,8 @@ pub fn nothing_lost(case: &Case, room: &Room, before: &BTreeSet<String>) -> Resu
         }
         found.insert(content.clone());
     }
-    match before.iter().find(|c| !found.contains(*c) && !case.gone.contains(&c.as_str())) {
-        Some(lost) => Err(format!("{lost:?} is lost; there is {:#?}", shown(&now))),
+    match before.iter().find(|c| !found.contains(*c) && !gone.contains(&c.as_str())) {
+        Some(lost) => Err(format!("{lost:?} is lost; there is {:#?}", shown(&seen(room)))),
         None => Ok(()),
     }
 }

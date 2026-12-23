@@ -88,7 +88,9 @@ pub fn turned(sys: &dyn Sys, number: u128, job: &Job, kind: Kind, of: JobId) -> 
                 Item { from: at, was, back: old, folder: item.folder, writer: Writer::Windows, ..Item::new(Act::Recycle) }
             }
         };
-        draft.push(new, None);
+        // Whatever comes back or gives way again keeps its own letters.
+        let old_name = if item.old.is_some() { job.old_name(n) } else { item.old_name.clone() };
+        draft.push(Item { old_name, ..new }, None);
     }
     if draft.plan.items.is_empty() && bad.is_empty() {
         bad.push((PathBuf::new(), Trouble::Missing))

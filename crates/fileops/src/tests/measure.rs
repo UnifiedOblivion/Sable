@@ -40,6 +40,23 @@ fn a_copy_beside_the_handle_that_will_delete() {
     assert_eq!(beside.is_ok(), super::super::COPIES_BESIDE);
 }
 
+/// Names of ours through Windows' engine: they come back as they were asked.
+#[test]
+fn our_names_through_windows() {
+    let room = Room::new("ours");
+    let sys = real(&room);
+    let home = sys.folder(room.path(), Will::Change).unwrap();
+    for (from, to) in [("1", ".sable-0-1.parked"), ("2.txt", ".sable-0-2.parked"), (".sable-0-1.parked", "3"), (".sable-0-2.parked", "4.txt")] {
+        if !from.starts_with('.') {
+            fs::write(room.at(from), b"x").unwrap();
+        }
+        let r = sys.shell(&[Order::Rename { from: (&home, &name(from)), to: (&home, &name(to)) }], false, GO);
+        println!("{from} to {to}: {r:?}, {:?}", list(room.path()));
+        assert_eq!(r, [Ok(Arrived::Named(name(to)))]);
+        assert!(room.at(to).exists());
+    }
+}
+
 /// Does "take another name when it is taken" hold for more than a copy?
 #[test]
 fn another_name_when_the_first_is_taken() {

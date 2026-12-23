@@ -21,7 +21,7 @@ fn every_kind_there_and_back() {
         assert_eq!((past.len(), past[0].can, past[0].undone), (1, case.undo, false), "{}", case.name);
         if !case.undo {
             let why = world.turn(report.id, Kind::Undo).unwrap_err();
-            assert!(why.iter().any(|w| w.1 == Trouble::NotInBin), "{}: {why:?}", case.name);
+            assert!(why.iter().any(|w| matches!(w.1, Trouble::NotInBin | Trouble::Denied)), "{}: {why:?}", case.name);
             assert_eq!(seen(&room), after, "{}", case.name);
             continue;
         }

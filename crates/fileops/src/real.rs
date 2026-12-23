@@ -273,6 +273,10 @@ impl Sys for Real {
         path.push(OsString::from_wide(&stream.name));
         self.open_at(at, path.into(), how, true)
     }
+    fn name(&self, file: &File) -> Res<Name> {
+        let place = resolved(file.raw(), VOLUME_NAME_GUID);
+        place.and_then(|p| Name::of(&p)).ok_or(Fault::new(Call::Look, ERROR_INVALID_NAME.0))
+    }
     fn look(&self, file: &File) -> Res<Look> {
         // Only the volume's kind and identity are needed, and both are in what
         // was seen when it was opened.
@@ -386,7 +390,13 @@ impl Sys for Real {
         }
     }
     fn flush_folder(&self, at: &Folder) -> Res<()> {
-        unsafe { FlushFileBuffers(at.raw()) }.map_err(|e| from(Call::Flush, &e))
+        match unsafe { FlushFileBuffers(at.raw()) }.map_err(|e| from(Call::Flush, &e)) {
+            // Sticks and servers may not know this for a folder. Nothing is
+            // promised about names there, and a source waits for the flush of
+            // its own file.
+            Err(f) if !at.volume.lasting_ids() && matches!(f.code, 1 | 5 | 6 | 50 | 87) => Ok(()),
+            r => r,
+        }
     }
     fn streams(&self, file: &File) -> Res<Vec<Stream>> {
         let mut block = vec![0u64; 512];

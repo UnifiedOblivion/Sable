@@ -405,6 +405,8 @@ pub trait Sys: Send + Sync {
     fn open_stream(&self, at: &Folder, name: &Name, stream: &Stream, how: How) -> Res<File>;
     /// What the open file is now.
     fn look(&self, file: &File) -> Res<Look>;
+    /// The name it was opened by, in the letters it has on the disk.
+    fn name(&self, file: &File) -> Res<Name>;
     fn list(&self, at: &Folder) -> Res<Vec<Entry>>;
     fn read(&self, file: &File, at: u64, into: &mut [u8]) -> Res<usize>;
     fn write(&self, file: &File, at: u64, from: &[u8]) -> Res<()>;
