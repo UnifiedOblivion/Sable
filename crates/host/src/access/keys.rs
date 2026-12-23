@@ -326,7 +326,7 @@ impl App {
         Ok(())
     }
     /// Only the interactive shell ever takes the keyboard from an app.
-    fn take_front(&self, hwnd: HWND) {
+    pub fn take_front(&self, hwnd: HWND) {
         if self.items.live {
             unsafe {
                 let _ = SetForegroundWindow(hwnd);
