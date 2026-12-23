@@ -179,15 +179,16 @@
           style="transform:translate({b.left}px,{b.top}px);width:{b.w}px;height:{b.h}px;--r:{b.r}px;--i:{i}" aria-pressed={picked === w.id} aria-label={words(w)} aria-roledescription="widget"
           onpointerdown={e => down(e, w)} onpointermove={e => move(e, w)} onpointerup={() => drop(w)} onpointercancel={() => drag = null}
           onclick={() => picked = w.id} onfocus={() => { if (!drag) picked = w.id }} onkeydown={e => key(e, w)}>
-          <span class="card"><Worn kind={w.kind} size={w.size} face={w.face} half clocked veil={glass} veilAt={behind(b)}/></span>
+          <span class="pane"><Worn kind={w.kind} size={w.size} face={w.face} half clocked veil={glass} veilAt={behind(b)}/></span>
         </button>
       {/if}
     {/each}
     {#each ghosts as w (w.id)}
       {@const b = boxOf(w)}
-      {#if b}<span class="stand ghost" style="transform:translate({b.left}px,{b.top}px);width:{b.w}px;height:{b.h}px;--r:{b.r}px"><span class="card"><Worn kind={w.kind} size={w.size} face={w.face} half veil={glass} veilAt={behind(b)}/></span></span>{/if}
+      {#if b}<span class="stand ghost" style="transform:translate({b.left}px,{b.top}px);width:{b.w}px;height:{b.h}px;--r:{b.r}px"><span class="pane"><Worn kind={w.kind} size={w.size} face={w.face} half veil={glass} veilAt={behind(b)}/></span></span>{/if}
     {/each}
   </div>
+  {#if widgets.length}<p class="hint" aria-hidden="true">{hidden ? 'Hidden on your desktop' : locked ? 'Locked in place' : 'Drag a widget to move it. The arrow keys work too.'}</p>{/if}
   <p id="map-keys" class="unseen">Drag a widget, or press the arrow keys to move it. Hold Shift for small steps, or Ctrl to go to the edge. Press Delete to remove it.</p>
 </div>
 
@@ -196,43 +197,44 @@
   .map {position:relative;touch-action:none;user-select:none}
   .display {position:absolute;overflow:hidden;border-radius:10px;background:#08080a;box-shadow:0 0 0 1px var(--border-strong),0 14px 30px -20px #000a}
   .display::after {content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .1);pointer-events:none}
-  .chosen::after {box-shadow:inset 0 0 0 2px var(--selection)}
   .paper {position:absolute;inset:0;background-size:cover;background-position:center}
   /* Where Sable's own surfaces are, so a widget is not put behind them. */
   .notch,.dock {position:absolute;left:50%;translate:-50% 0;background:#0b0b0ee0;box-shadow:0 0 0 .5px #ffffff38}
   .notch {top:0;width:calc(var(--u) * 250);height:calc(var(--u) * 34);border-radius:0 0 calc(var(--u) * 14) calc(var(--u) * 14)}
   .dock {bottom:calc(var(--u) * 8);width:min(60%,calc(var(--u) * 760));height:calc(var(--u) * 64);border-radius:calc(var(--u) * 20)}
   .name {position:absolute;left:8px;bottom:8px;max-width:calc(50% - 30px);padding:2px 7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:560 11px/16px var(--face-ui);color:#fff;background:#0c0c10d9;border-radius:var(--c-xs,5px)}
+  .chosen .name {color:var(--action-ink);background:var(--action)}
   .stand {position:absolute;left:0;top:0;display:block;padding:0;background:none;border-radius:var(--r);cursor:grab;touch-action:none;transition:transform var(--tempo) var(--ease-out),width var(--tempo) var(--ease-out),height var(--tempo) var(--ease-out)}
   .stand:hover:not(:disabled) {background:none}
   /* A widget on a crowded map is still something a finger can find. */
   .stand::before {content:"";position:absolute;inset:min(0px,calc((100% - 24px) / 2))}
   .locked .stand,.hidden .stand {cursor:default}
-  .card {display:block;border-radius:var(--r);transition:scale var(--dur-std) var(--ease-out),filter var(--dur-std),opacity var(--dur-std)}
-  .stand:hover .card {box-shadow:0 0 0 1px #ffffff80}
-  .picked .card,.stand.picked:hover .card {box-shadow:0 0 0 1.5px #000000b0,0 0 0 3.5px var(--map-ring,var(--live-2))}
+  .pane {display:block;border-radius:var(--r);transition:scale var(--dur-std) var(--ease-out),filter var(--dur-std),opacity var(--dur-std)}
+  .stand:hover .pane {box-shadow:0 0 0 1px #ffffff80}
+  .picked .pane,.stand.picked:hover .pane {box-shadow:0 0 0 1.5px #000000b0,0 0 0 3.5px var(--map-ring,var(--live-2))}
   .stand:active:not(:disabled) {transform:none}
   .stand:focus-visible {outline:none}
-  .stand:focus-visible .card {outline:2px solid #fff;outline-offset:4px}
+  .stand:focus-visible .pane {outline:2px solid #fff;outline-offset:4px}
   .lifted {z-index:3;cursor:grabbing;transition:none}
-  .lifted .card {scale:1.05;filter:drop-shadow(0 8px 10px #0009)}
-  .dragging .stand:not(.lifted) .card {opacity:.75}
-  .hidden .card {opacity:.28}
+  .lifted .pane {scale:1.05;filter:drop-shadow(0 8px 10px #0009)}
+  .dragging .stand:not(.lifted) .pane {opacity:.75}
+  .hidden .pane {opacity:.28}
   .ghost {pointer-events:none;z-index:2}
-  .ghost .card {opacity:.72;outline:1px dashed #fff;outline-offset:2px;animation:come var(--dur-std) var(--ease-out)}
+  .ghost .pane {opacity:.72;outline:1px dashed #fff;outline-offset:2px;animation:come var(--dur-std) var(--ease-out)}
   .guide {position:absolute;z-index:2;background:var(--live-2);pointer-events:none}
   @keyframes come {from {opacity:0;scale:.94}}
   /* On the way in each lands after the one before it. */
-  .stand:not(.ghost) .card {animation:come var(--tempo) var(--ease-out) backwards;animation-delay:calc(var(--i) * 28ms)}
+  .stand:not(.ghost) .pane {animation:come var(--tempo) var(--ease-out) backwards;animation-delay:calc(var(--i) * 28ms)}
   :global(.window.dither) .stand {transition-timing-function:steps(6)}
-  :global(.window.dither) .stand:not(.ghost) .card {animation-timing-function:steps(4)}
-  :global(.window.still) .stand,:global(.window.still) .card {transition:none;animation:none!important}
+  :global(.window.dither) .stand:not(.ghost) .pane {animation-timing-function:steps(4)}
+  :global(.window.still) .stand,:global(.window.still) .pane {transition:none;animation:none!important}
+  .hint {margin:10px 0 0;font-size:12px;line-height:16px;color:var(--text-3)}
   .unseen {position:absolute;clip-path:inset(50%);width:1px;height:1px;margin:0;overflow:hidden}
   @media (forced-colors:active) {
     .display {outline:1px solid CanvasText}
-    .card {forced-color-adjust:none;outline:1px solid CanvasText}
-    .picked .card {outline:3px solid Highlight;outline-offset:1px}
-    .stand:focus-visible .card {outline:3px solid CanvasText;outline-offset:4px}
+    .pane {forced-color-adjust:none;outline:1px solid CanvasText}
+    .picked .pane {outline:3px solid Highlight;outline-offset:1px}
+    .stand:focus-visible .pane {outline:3px solid CanvasText;outline-offset:4px}
     .guide {background:Highlight}
   }
 </style>

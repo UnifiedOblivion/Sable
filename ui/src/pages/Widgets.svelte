@@ -28,7 +28,7 @@
   const glyphs: Record<WidgetKind, string> = { Clock: 'clock', Weather: 'weather', Calendar: 'calendar', Timer: 'timer', Media: 'music', System: 'vitals', Battery: 'battery', Storage: 'drive', Agents: 'agents', Notes: 'memo' }
   /** Where the rest of what a kind shows is set. */
   const elsewhere: Partial<Record<WidgetKind, [page: number, id: string, name: string]>> = {
-    Clock: [1, 'clock_format', 'Time format'], Weather: [1, 'weather_location', 'City and units'], Calendar: [10, 'notebook', 'Notes & Alerts'],
+    Clock: [1, 'clock_format', 'Format'], Weather: [1, 'weather_location', 'City and units'], Calendar: [10, 'notebook', 'Notes & Alerts'],
     Timer: [WIDGETS, 'focus_goal_hours', 'Weekly goal'], Agents: [7, 'monitor_agents', 'Agents settings'], Notes: [10, 'notebook', 'Notes & Alerts'],
   }
   const sizes: [Size, string][] = [['Small', 'sizeSmall'], ['Medium', 'sizeMedium'], ['Large', 'sizeLarge']]
@@ -146,15 +146,11 @@
   // ---- The gallery ----
   let size = $state<Size>('Medium')
   let trying = $state<{ kind: WidgetKind; face: number } | null>(null)
+  /** The size beside the chosen one, where a case has room for two. */
+  const other = $derived<Size>(size === 'Medium' ? 'Small' : 'Medium')
   const worn = (kind: WidgetKind) => prefs.widget_faces?.[kind] ?? 0
   const wear = (kind: WidgetKind, face: number) => s.change({ widget_faces: { ...prefs.widget_faces, [kind]: face } })
   const count = (kind: WidgetKind) => widgets.filter(w => w.kind === kind).length
-  function find(kind: WidgetKind) {
-    const list = widgets.filter(w => w.kind === kind), next = list[(list.findIndex(w => w.id === picked) + 1) % list.length]
-    picked = next.id
-    section?.scrollIntoView({ block: 'nearest', behavior: s.still ? 'auto' : 'smooth' })
-    section?.querySelector<HTMLElement>(`[data-widget="${next.id}"]`)?.focus({ preventScroll: true })
-  }
   // The light each widget stands in: the user's own picture, out of focus.
   let light = $state('')
   $effect(() => {
@@ -181,6 +177,7 @@
   // A desktop about as wide as one display leaves room beside it. A row of them takes the whole width.
   const aspect = $derived(displays[0]?.aspect || 16 / 9)
   const beside = $derived(across >= 680 && aspect < 2.4)
+  const broad = $derived(across >= 1100)
   const high = $derived(Math.max(200, Math.min(440, tall * (beside ? .5 : .42))))
 </script>
 
@@ -195,14 +192,13 @@
     {@const w = chosen}
     {@const at = standsOn(w, displays)}
     <div class="about" role="group" aria-label="The chosen widget">
-      <div class="title">
-        <Icon name={glyphs[w.kind]} size={20}/><div><b>{WIDGET_NAMES[w.kind]}</b><small>{at < 0 ? `${w.screen.name || 'Its display'} is unplugged` : hidden ? 'Hidden with the others' : locked ? 'Locked in place' : displays.length > 1 ? displays[at].name : 'Drag it, or use the arrow keys'}</small></div>
+      <div class="who-size"><div class="title">
+        <Icon name={glyphs[w.kind]} size={20}/><div><b>{WIDGET_NAMES[w.kind]}</b><small>{at < 0 ? `${w.screen.name || 'Its display'} is unplugged` : hidden ? 'Hidden with the others' : locked ? 'Locked in place' : displays[at].name}</small></div>
         <button class="out" aria-label="Remove {WIDGET_NAMES[w.kind]}" data-tip="Remove" data-keys="Delete" onclick={() => remove(w.id)}><Icon name="trash" size={16}/></button>
       </div>
-      <div class="set"><span>Size</span><Segmented icons label="Size of {WIDGET_NAMES[w.kind]}" value={w.size} options={sizes.map(([value, icon]) => ({ value, label: value, icon }))} onchange={v => resize(w, v)}/></div>
-      <div class="set face"><span>Face</span>
+      <div class="set"><Segmented icons label="Size of {WIDGET_NAMES[w.kind]}" value={w.size} options={sizes.map(([value, icon]) => ({ value, label: value, icon }))} onchange={v => resize(w, v)}/></div></div>
+      <div class="set face"><span>Face{#if w.face !== null}<button class="link" onclick={() => edit(w.id, { face: null })}>Match the gallery</button>{/if}</span>
         <Faces kind={w.kind} value={w.face ?? worn(w.kind)} label="Face of {WIDGET_NAMES[w.kind]}" width={52} named onpick={face => edit(w.id, { face })}/>
-        {#if w.face !== null}<button class="link" onclick={() => edit(w.id, { face: null })}>Match the gallery</button>{/if}
       </div>
       <div class="set place"><span>Place</span>
         <div class="nine" role="group" aria-label="Place of {WIDGET_NAMES[w.kind]}">
@@ -231,7 +227,7 @@
 <h2 class="dock-items">Gallery<span class="count">Pick a face for each. Every widget of that kind wears it.</span>
   <Segmented icons label="Size in the gallery" value={size} options={sizes.map(([value, icon]) => ({ value, label: value, icon }))} onchange={v => size = v}/>
 </h2>
-<div class="gallery" id="s-widget_faces" class:found={s.found === 'widget_faces'} data-size={size}>
+<div class="gallery" class:broad id="s-widget_faces" class:found={s.found === 'widget_faces'}>
   {#each kinds as kind, i (kind)}
     {@const name = WIDGET_NAMES[kind]}
     {@const face = trying?.kind === kind ? trying.face : worn(kind)}
@@ -239,15 +235,15 @@
     {@const more = elsewhere[kind]}
     <div class="kind" role="group" aria-label={name}>
       <div class="case" style={light ? `background-image:url(${light});background-position:${i % 3 * 50}% ${i * 37 % 100}%` : undefined}>
-        <div class="life"><Worn {kind} {size} {face} clocked/></div>
-        {#if n}<button class="tally" onclick={() => find(kind)} data-tip="Show it on the map">{n} on your desktop</button>{/if}
+        <div class="life" style:--most="{extent(size)[0]}px"><Worn {kind} {size} {face} clocked/></div>
+        {#if broad && (!i || i === kinds.length - 1)}<div class="life" style:--most="{extent(other)[0]}px"><Worn {kind} size={other} {face} clocked/></div>{/if}
       </div>
       <div class="foot">
         <Icon name={glyphs[kind]} size={20}/>
         <div class="who"><b>{name}</b><small>{WIDGET_FACES[kind][face]}{#if more}<button class="link" onclick={() => s.jump(more[0], more[1])}>{more[2]}</button>{/if}</small></div>
         <Faces {kind} value={worn(kind)} label="{name} face" width={40} onpick={face => wear(kind, face)} onpeek={face => trying = face === null ? null : { kind, face }}/>
-        <button class="plus" class:done={fresh === kind} disabled={full} aria-label="Add {name} to your desktop" data-tip={full ? 'The desktop holds sixteen' : 'Add to your desktop'}
-          onclick={() => add(kind)} onpointerenter={() => { if (!full && !hidden) ghosts = [{ ...made(widgets, kind, size, on), id: -1 }] }} onpointerleave={() => ghosts = []}><Icon name={fresh === kind ? 'check' : 'plus'} size={16}/></button>
+        <button class="plus" class:done={fresh === kind} disabled={full} aria-label="Add {name} to your desktop{n ? `, ${n} there now` : ''}" data-tip={full ? 'The desktop holds sixteen' : n ? `Add another. ${n} on your desktop` : 'Add to your desktop'}
+          onclick={() => add(kind)} onpointerenter={() => { if (!full && !hidden) ghosts = [{ ...made(widgets, kind, size, on), id: -1 }] }} onpointerleave={() => ghosts = []}><Icon name={fresh === kind ? 'check' : 'plus'} size={16}/>{#if n}<i aria-hidden="true">{n}</i>{/if}</button>
       </div>
     </div>
   {/each}
@@ -265,7 +261,7 @@
           {#snippet tile(kind)}<span class="instrument"><Icon name={glyphs[kind]} size={20}/>{WIDGET_NAMES[kind]}</span>{/snippet}
         </Arrange>
       {:else}<p class="none">Nothing yet. Choose what stands beside your apps.</p>{/if}
-      <div class="row adds">{@render chips(DOCK_WIDGETS, inDock, false, dockSet)}</div>
+      <div class="more">{@render chips(DOCK_WIDGETS, inDock, false, dockSet)}</div>
     </section>
   </div>
   <div>
@@ -276,7 +272,7 @@
           {#snippet tile(kind)}<span class="hub-tile"><Worn {kind} tile clocked/></span>{/snippet}
         </Arrange>
       {:else}<p class="none">Nothing yet. The Notch's Hub has room for three.</p>{/if}
-      <div class="row adds">{@render chips(HUB_WIDGETS, k => hub.includes(k), hub.length >= HUB_WIDGETS_MOST, (k, show) => s.change({ hub_widgets: show ? [...hub, k] : hub.filter(h => h !== k) }))}</div>
+      <div class="more">{@render chips(HUB_WIDGETS, k => hub.includes(k), hub.length >= HUB_WIDGETS_MOST, (k, show) => s.change({ hub_widgets: show ? [...hub, k] : hub.filter(h => h !== k) }))}</div>
     </section>
   </div>
 </div>
@@ -289,10 +285,12 @@
 <style>
   .desk {display:grid;gap:16px;padding:16px}
   .desk.beside {grid-template-columns:minmax(0,1fr) 272px;gap:20px}
-  .about {display:flex;flex-wrap:wrap;align-items:flex-start;gap:16px 28px;min-width:0}
-  .beside .about {flex-direction:column;flex-wrap:nowrap;gap:14px}
-  .title {display:flex;align-items:center;gap:12px;min-width:190px}
-  .beside .title {align-self:stretch}
+  /* Under the map in one line, or beside it in one column. */
+  .about {display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:16px 24px;min-width:0}
+  .beside .about {flex-direction:column;flex-wrap:nowrap;justify-content:flex-start;gap:14px}
+  .who-size {display:grid;gap:12px}
+  .beside .who-size {align-self:stretch;gap:14px}
+  .title {display:flex;align-items:center;gap:12px}
   .title>:global(svg) {color:var(--text-2)}
   .title>div {flex:1;min-width:0}
   .title b {display:block;font-size:15px;line-height:20px;font-weight:600;letter-spacing:-.012em}
@@ -300,8 +298,9 @@
   .out {width:32px;height:32px;color:var(--text-2);border-radius:var(--c-md)}
   .out:hover:not(:disabled) {color:var(--danger)}
   .set {display:grid;justify-items:start;gap:7px}
-  .set>span {font-size:12px;line-height:16px;color:var(--text-3)}
-  .set.place {grid-template-columns:auto auto;align-items:center;column-gap:14px}
+  .set>span {display:flex;gap:12px;font-size:12px;line-height:16px;color:var(--text-3)}
+  .set.place {grid-template-columns:auto auto;align-items:start;column-gap:12px}
+  .set.place :global(select) {min-width:132px}
   .set.place>span {grid-column:1 / -1}
   .link {padding:0;font-size:12px;line-height:16px;font-weight:520;color:var(--live-2);background:none;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;border-radius:3px}
   :global(.window.light) .link {color:var(--live-deep)}
@@ -326,30 +325,34 @@
 
   .gallery {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
   .kind {min-width:0;border-radius:var(--r-card);background:var(--pane);box-shadow:var(--well-shadow);overflow:hidden}
-  .case {position:relative;display:grid;place-items:center;padding:28px 20px;background:var(--bg-well) no-repeat 0 0 / 340% 420%}
+  .case {position:relative;display:flex;align-items:center;justify-content:center;gap:28px;padding:28px 20px;background:var(--bg-well) no-repeat 0 0 / 340% 420%}
   /* A widget here is as large as it is on the desktop, wherever the page is wide enough. */
-  .life {width:100%;max-width:340px}
-  [data-size=Small] .life {max-width:164px}
-  .tally {position:absolute;left:10px;top:9px;height:24px;padding:0 9px;font-size:11.5px;font-weight:540;color:#fff;background:#0c0c10c4;border-radius:var(--c-sm);box-shadow:inset 0 0 0 1px #ffffff26}
-  .tally:hover:not(:disabled) {background:#0c0c10}
-  .case:has(.tally) {padding-top:44px}
+  .life {flex:0 1 var(--most)}
   .foot {display:flex;align-items:center;gap:12px;padding:12px 12px 12px 16px}
   .foot>:global(svg) {flex:none;color:var(--text-2)}
   .who {flex:1;min-width:0}
   .who b {display:block;font-size:14px;line-height:19px;font-weight:580;letter-spacing:-.01em;white-space:nowrap}
   .who small {display:flex;flex-wrap:wrap;gap:0 10px;margin:0}
-  .plus {flex:none;width:36px;height:36px;border-radius:var(--c-lg);color:var(--text);background:var(--track);box-shadow:var(--control-light)}
+  /* How many of this kind stand on the desktop. */
+  .plus i {position:absolute;right:-5px;top:-5px;min-width:18px;height:18px;padding:0 5px;font:570 11px/18px var(--face-ui);color:var(--action-ink);background:var(--action);border-radius:9px;box-shadow:0 0 0 2px var(--row-ground)}
+  .plus {position:relative;flex:none;width:36px;height:36px;border-radius:var(--c-lg);color:var(--text);background:var(--track);box-shadow:var(--control-light)}
   .plus:hover:not(:disabled) {background:var(--rail-row-active)}
-  .plus.done {color:var(--action-ink,#fff);background:var(--selection)}
+  .plus.done {color:var(--action-ink);background:var(--action)}
 
   .trays {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}
+  :global(.window.focus) .trays {column-gap:48px}
   .trays section {display:flex;flex-direction:column}
   .instrument {display:flex;align-items:center;gap:8px;padding:6px 8px;font-size:13px;font-weight:520;white-space:nowrap}
-  .hub-tile {display:block;border-radius:12px;background:#101014;box-shadow:inset 0 0 0 1px #ffffff1f}
+  .hub-tile {flex:1;min-width:0;border-radius:12px;background:#101014;box-shadow:inset 0 0 0 1px #ffffff1f}
   .none {flex:1;margin:0;padding:22px 16px;font-size:13px;color:var(--text-2)}
-  .adds {min-height:0;margin-top:auto}
+  .more {margin-top:auto;padding:12px 16px 14px;border-top:1px solid var(--border-subtle)}
+  .more :global(svg) {color:var(--text-3)}
+  .more [aria-pressed=true] :global(svg) {color:var(--live-2)}
 
-  @container page (min-width:1500px) {.gallery {grid-template-columns:repeat(3,minmax(0,1fr))}}
+  /* Three to a row, with the first and the last twice as wide, so that ten fill four rows. */
+  .gallery.broad {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .broad .kind:is(:first-child,:last-child) {grid-column:span 2}
+  @media(min-width:1500px) {.desk:not(.beside) .about {justify-content:flex-start;column-gap:64px}}
   @media(max-width:1024px) {.trays {grid-template-columns:minmax(0,1fr)}}
   @media(max-width:760px) {.gallery {grid-template-columns:minmax(0,1fr)}}
 </style>

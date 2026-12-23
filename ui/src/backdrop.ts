@@ -36,6 +36,7 @@ export function veil(source: string, aspect: number): Promise<string> {
       pen.drawImage(image, (image.width - w) / 2, (image.height - h) / 2, w, h, 0, 0, W, H)
       const data = pen.getImageData(0, 0, W, H), px = Float32Array.from(data.data)
       blur(px, 1)
+      for (let i = 3; i < px.length; i += 4) px[i] = 255
       data.data.set(px)
       pen.putImageData(data, 0, 0)
       done(canvas.toDataURL('image/png'))

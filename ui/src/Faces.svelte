@@ -35,7 +35,7 @@
 
 <style>
   .faces {display:flex;gap:8px;outline:none}
-  button {display:grid;justify-items:center;gap:6px;flex:none;width:var(--fw);padding:0;background:none;border-radius:calc(var(--fw) * .146);color:var(--text-2);font-size:12px;line-height:16px}
+  button {display:grid;grid-template-columns:100%;justify-items:center;gap:6px;flex:none;width:var(--fw);padding:0;background:none;border-radius:calc(var(--fw) * .146);color:var(--text-2);font-size:12px;line-height:16px}
   button:hover:not(:disabled) {background:none;color:var(--text)}
   /* The corner is the sheet's own, so the ring runs round it at one distance. */
   .frame {display:block;width:100%;border-radius:calc(var(--fw) * .146);transition:box-shadow var(--dur-std),scale var(--dur-std) var(--ease-out)}
