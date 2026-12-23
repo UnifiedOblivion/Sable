@@ -66,10 +66,11 @@ pub enum Ready {
         failed: Option<String>,
     },
     /// A capture is in the store. `copy` is its picture and PNG where it
-    /// goes to the clipboard too, and `pin` the pinned capture it came from.
+    /// goes to the clipboard too, and the part of the screen it is of. `pin`
+    /// is the pinned capture it came from.
     Saved {
         artifact: Artifact,
-        copy: Option<(Image, Vec<u8>)>,
+        copy: Option<(Image, Vec<u8>, capture::Rect)>,
         pin: Option<isize>,
     },
     /// The PNG of the picture last put on the clipboard.
@@ -655,8 +656,12 @@ impl App {
                     if let Some(store) = &mut self.bar.shelf.store {
                         store.insert(artifact)
                     }
-                    if let Some((image, png)) = copy {
+                    if let Some((image, png, from)) = copy {
                         self.clip_image(&image, Some(&png));
+                        if let Some(to) = self.keeper().filter(|_| self.bar.writable) {
+                            let speed = self.bar.prefs.animation_speed;
+                            capture::flight::send(&self.renderer, &image, from, to, speed)
+                        }
                     }
                     if let Some(pin) = pin {
                         capture::pin::set_source(pin, id)
@@ -892,8 +897,10 @@ impl App {
     // ---- Capturing ----
 
     /// Take everything of the shell's off the screen that a capture should
-    /// not show: Search and any menu, at once and not faded.
+    /// not show: Search and any menu, at once and not faded, and the picture
+    /// before it if that is still on its way.
     pub(crate) fn clear_stage(&mut self) {
+        capture::flight::end();
         self.dismiss_popup();
         self.exiting_popup = None;
         self.card = None;
@@ -916,6 +923,40 @@ impl App {
             let _ = windows::Win32::Graphics::Dwm::DwmFlush();
         }
     }
+    /// What the capture tools wear: the look of the menus, and the accent for
+    /// what is live. They blur a frozen picture of the desktop themselves, so
+    /// no compositor has toned what is behind their glass.
+    pub(crate) fn capture_dress(&self, look: render::Look) -> capture::Dress {
+        let prefs = &self.bar.prefs;
+        let live = prefs.accent.ramp().live;
+        let skin = Palette::untoned(look, prefs, live);
+        let (skin, hue) = match self.theme {
+            Some(theme) => (skin.themed(theme), theme.highlight),
+            None if prefs.desktop_focus() || prefs.increase_contrast => (skin.lifted(), 0xffffff),
+            None => (skin.lifted(), live),
+        };
+        let skin = render::reading(skin);
+        capture::Dress {
+            skin,
+            how: Manner::new(&skin, prefs, self.reduce),
+            hue,
+        }
+    }
+    /// Where a picture goes to be kept, on screen: the Notch that will say
+    /// it has been, as large as it is when it says so.
+    fn keeper(&self) -> Option<capture::Rect> {
+        let s = self.screens.get(self.notice_screen())?;
+        let (surface, _) = s.notch.as_ref().filter(|_| s.connected && s.notch_wanted)?;
+        let (w, h) = State::Glance.size();
+        let (w, h) = (w * surface.scale, (h * surface.scale) as i32);
+        let middle = (surface.bounds.left + surface.bounds.right) / 2;
+        Some(capture::Rect {
+            l: middle - w as i32 / 2,
+            t: surface.bounds.top,
+            r: middle + w as i32 / 2,
+            b: surface.bounds.top + h,
+        })
+    }
     /// Take a capture: 0 a region, 1 the screen under the pointer, 2 text,
     /// 3 select region to record, 4 circle a reference.
     pub fn capture(&mut self, mode: usize) -> Result<()> {
@@ -931,18 +972,10 @@ impl App {
             return Ok(());
         }
         let opened = capture::overlay::open(capture::overlay::Opts {
-            corners: self.bar.prefs.corner_style,
+            renderer: self.renderer.clone(),
             speed: self.bar.prefs.animation_speed,
             fades: self.bar.prefs.fades,
-            contrast: self.bar.prefs.increase_contrast || self.theme.is_some(),
-            dither: self.bar.prefs.dither() > 0.,
-            highlight: if let Some(theme) = self.theme {
-                theme.highlight
-            } else if self.bar.prefs.desktop_focus() || self.bar.prefs.increase_contrast {
-                0xffffff
-            } else {
-                self.bar.prefs.accent.ramp().live
-            },
+            keep: self.keeper(),
             intent: match mode {
                 2 => Intent::Text,
                 3 => Intent::Record,
@@ -990,7 +1023,7 @@ impl App {
                     let (artifact, png) = save_shot(&writer, &image)?;
                     Some(Ready::Saved {
                         artifact,
-                        copy: Some((image, png)),
+                        copy: Some((image, png, area)),
                         pin: None,
                     })
                 })

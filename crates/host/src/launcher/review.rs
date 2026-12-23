@@ -200,7 +200,7 @@ pub(super) fn over_desktop<'a>(
             let dy = (y + r - py).max(py - (y + h - r)).max(0.);
             dx.hypot(dy) < r && (x..x + w).contains(&px) && (y..y + h).contains(&py)
         };
-        for (n, pixel) in desk.pixels.chunks_exact_mut(4).enumerate() {
+        for (n, pixel) in desk.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let at = |v: usize| (v as f32 + 0.5) / scale;
             if inside(at(n % wide), at(n / wide)) {
                 for v in &mut pixel[..3] {
@@ -419,97 +419,6 @@ fn review_menu_motion() {
             }
             frame(&m)
         });
-    }
-}
-/// The capture overlay over a stand-in desktop: aiming, drawing a region
-/// and choosing what to do with it, then a pin at rest and lifted.
-#[test]
-#[ignore]
-fn review_capture() {
-    use capture::overlay::{still, Mods, Scene};
-    let (w, h) = (1180, 720);
-    let rect = capture::Rect {
-        l: 0,
-        t: 0,
-        r: w,
-        b: h,
-    };
-    let window = capture::Rect {
-        l: 120,
-        t: 90,
-        r: 900,
-        b: 560,
-    };
-    let (r, _) = headless(1, 1).unwrap();
-    let desk = r
-        .snapshot(w as f32, h as f32, 1., |c| {
-            desktop(c, w as f32, h as f32);
-            c.fill(120., 90., 780., 470., 0., 0xfafafb, 1.);
-            c.fill(120., 90., 780., 40., 0., 0xe7e7ec, 1.);
-            c.text("Field notes", 140., 110., 300., 14., 1, 0x1a1a20);
-            for i in 0..11 {
-                let w = [620., 580., 640., 420., 0., 600., 630., 560., 0., 610., 380.][i];
-                c.fill(170., 170. + i as f32 * 32., w, 9., 4., 0xb4b4bf, 1.)
-            }
-            c.fill(930., 140., 210., 300., 0., 0x101014, 1.);
-            c.text("cargo test", 950., 170., 180., 13., 2, 0x7ddfa0)
-        })
-        .unwrap()
-        .pixels;
-    let frame = capture::Frame::new(rect, desk).unwrap();
-    let free = Mods {
-        shift: false,
-        alt: true,
-    };
-    let scene = |hue, dither| {
-        let mut s = Scene::new(
-            vec![capture::Monitor {
-                rect,
-                work: rect,
-                scale: 1.,
-                hmon: 0,
-            }],
-            vec![capture::Win {
-                rect: window,
-                title: "Field notes".into(),
-            }],
-            capture::Intent::Capture,
-            420,
-            300,
-        );
-        s.reduce = true;
-        s.highlight = hue;
-        s.dither = dither;
-        s
-    };
-    // Each is also timed, on the CPU target a still is drawn to.
-    let picture = |name: &str, s: &Scene| {
-        let mut all: Vec<f64> = (0..40)
-            .map(|_| {
-                let t = std::time::Instant::now();
-                std::hint::black_box(still(s, &frame).unwrap());
-                t.elapsed().as_secs_f64() * 1000.
-            })
-            .collect();
-        all.sort_by(f64::total_cmp);
-        println!("FRAME {name} {:.3}", all[0]);
-        save(name, &still(s, &frame).unwrap())
-    };
-    let accent = Preferences::default().accent.ramp().live;
-    for (look, hue, dither) in [
-        ("sable", accent, false),
-        ("dither", accent, true),
-        ("focus", 0xffffff, false),
-    ] {
-        let mut s = scene(hue, dither);
-        picture(&format!("capture-aim-{look}"), &s);
-        s.down(240, 160);
-        s.moved(744, 418, free);
-        picture(&format!("capture-draw-{look}"), &s);
-        s.up(744, 418);
-        let (x, y) = s.bar().unwrap().buttons[2].1.center();
-        s.moved(x, y, free);
-        picture(&format!("capture-chosen-{look}"), &s);
     }
 }
 /// Milliseconds to draw one Search frame, less an empty one.

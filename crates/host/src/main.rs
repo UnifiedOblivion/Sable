@@ -53,6 +53,7 @@ use island::{Island, State};
 use launcher::Launcher;
 use platform_win::*;
 use render::*;
+use std::rc::Rc;
 use std::time::Duration;
 use windows::{
     core::Result,
@@ -391,7 +392,8 @@ struct App {
     /// The compositor shows the desktop but will not tone it. The tint
     /// then keeps the floor that carries the ink on its own.
     glass_untoned: bool,
-    renderer: Renderer,
+    /// The capture tools draw with it too, while they are up.
+    renderer: Rc<Renderer>,
     bar: Launcher,
     previews: window_preview::Previews,
     /// What the Dock's shortcuts and widgets show, and the work behind it.
@@ -517,7 +519,7 @@ impl App {
             glass_untoned: false,
             glass: None,
             glass_failed: false,
-            renderer: Renderer::new()?,
+            renderer: Rc::new(Renderer::new()?),
             bar: Launcher::new(live),
             previews: Default::default(),
             items: Default::default(),
@@ -806,6 +808,11 @@ impl App {
         }
         menu::SKIN.set(self.palettes[MENU]);
         menu::HOW.set(Manner::new(&self.palettes[MENU], prefs, self.reduce));
+        let mut look = prefs.look(SURFACES[MENU]);
+        if opaque && look.material.is_glass() {
+            look.material = Material::Graphite;
+        }
+        capture::wear(self.capture_dress(look));
         self.bar.hue = hues[SEARCH];
         let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
         let short_date = if self.bar.writable {

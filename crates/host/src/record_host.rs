@@ -180,6 +180,10 @@ impl App {
             self.notice("Couldn’t start recording. Try again.");
             return Ok(());
         }
+        // A line round what is recorded, open until the first frame is in.
+        if self.bar.writable {
+            capture::rim::show(&self.renderer, area)
+        }
 
         self.aim_notch();
         self.voice_start = started_at;
@@ -227,6 +231,7 @@ impl App {
             return;
         }
         sess.stopping = true;
+        capture::rim::hide();
         let _ = self.recorder.send_cmd(&RecordCmd::Stop { save });
         if let Some((surface, island)) = self.screens[self.notch_at].notch.as_mut() {
             if island.recording {
@@ -246,6 +251,7 @@ impl App {
     }
 
     fn clear_recording_notch(&mut self) {
+        capture::rim::hide();
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
                 if island.recording {
@@ -279,6 +285,7 @@ impl App {
                         session.started = true;
                         session.started_at = now();
                         self.voice_start = session.started_at;
+                        capture::rim::live(&self.renderer)
                     }
                     Ok(RecordEvent::Saved {
                         path, w, h, dur_ms, ..

@@ -517,6 +517,11 @@ pub fn capture_list(
         list.text(0, "help", help, at);
         return list.finish();
     };
+    let r = &bar.region;
+    let at = (r.l as f32, r.t as f32, r.w() as f32, r.h() as f32);
+    let size = format!("Region, {} by {}", r.w(), r.h());
+    let e = list.add(0, Part::Text, "region", size, at);
+    e.help = "Shift and the arrows size it. Alt and the arrows move it.".into();
     let tools = list.group(Part::Toolbar, "Capture tools");
     for (act, r) in bar.buttons.iter().filter(|b| b.1.w() > 0) {
         let at = (r.l as f32, r.t as f32, r.w() as f32, r.h() as f32);
