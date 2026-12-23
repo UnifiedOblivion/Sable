@@ -2300,6 +2300,7 @@ impl App {
                 if now() >= next_clock {
                     next_clock = now() + native::next_minute();
                     tray.keep();
+                    self.check_state();
                     self.scheduled_updates();
                     self.scheduled_dictations();
                     // A taskbar Explorer brought back unseen goes away again.
@@ -2383,6 +2384,9 @@ impl App {
     /// time to wake at, set by an event and cleared when it runs: nothing
     /// here repeats.
     pub fn due(&mut self, t: f64) -> AnyResult<()> {
+        if self.unread_at.is_some_and(|at| at <= t) {
+            self.ask_again(t)?
+        }
         self.collect();
         // Asked for, and the message is gone: see `native::say_again`.
         if self.reflow_at.is_none() && native::reflow_owed() {
@@ -2581,6 +2585,7 @@ impl App {
             self.side_open_at,
             self.side_close_at,
             self.access.look_at,
+            self.unread_at,
         ]
         .into_iter()
         .chain(self.cover_at)
