@@ -174,9 +174,10 @@
   const dockMove = (from: number, to: number) => s.change({ dock_widgets: [...moved(dock, from, to), ...prefs.dock_widgets.filter(k => !inDock(k))] })
 
   let across = $state(800)
-  // A desktop about as wide as one display leaves room beside it. A row of them takes the whole width.
+  // A desktop about as wide as one display leaves room beside it. A row of them takes the whole
+  // width, and an empty one has the sets under it.
   const aspect = $derived(displays[0]?.aspect || 16 / 9)
-  const beside = $derived(across >= 680 && aspect < 2.4)
+  const beside = $derived(across >= 680 && aspect < 2.4 && !!chosen)
   const broad = $derived(across >= 1100)
   const high = $derived(Math.max(200, Math.min(440, tall * (beside ? .5 : .42))))
 </script>
@@ -318,7 +319,6 @@
   .sets p {margin:0;color:var(--text-2);font-size:13px;line-height:19px;text-wrap:pretty}
   .sets p b {display:block;font-size:15px;font-weight:600;color:var(--text);letter-spacing:-.012em}
   .sets>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px}
-  .beside .sets>div {grid-template-columns:1fr}
   .set-card {display:flex;align-items:center;justify-content:flex-start;gap:14px;padding:10px;text-align:left;border-radius:var(--c-lg);background:var(--track)}
   .mini {position:relative;flex:none;width:56px;aspect-ratio:340 / var(--foot)}
   .mini>span {position:absolute}

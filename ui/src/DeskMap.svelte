@@ -131,7 +131,8 @@
   const skin = $derived(lookOf({ ...s.prefs, reduce_transparency: s.opaque }, 'popups'))
   const material = $derived(s.snapshot.materials.find(m => m.id === skin.material) ?? s.snapshot.materials[0])
   $effect(() => {
-    if (!material.glass) return
+    // Contour lines have nothing to blur, so there the glass lies on the lines themselves.
+    if (!material.glass || !wallpaper && s.prefs.interface_style === 'Focus') { soft = ''; return }
     let gone = false
     veil(wallpaper || picture(tone), displays[0] ? displays[0].size[0] / displays[0].size[1] : 16 / 9).then(made => { if (!gone) soft = made })
     return () => { gone = true }
@@ -188,7 +189,7 @@
       {#if b}<span class="stand ghost" style="transform:translate({b.left}px,{b.top}px);width:{b.w}px;height:{b.h}px;--r:{b.r}px"><span class="pane"><Worn kind={w.kind} size={w.size} face={w.face} half veil={glass} veilAt={behind(b)}/></span></span>{/if}
     {/each}
   </div>
-  {#if widgets.length}<p class="hint" aria-hidden="true">{hidden ? 'Hidden on your desktop' : locked ? 'Locked in place' : 'Drag a widget to move it. The arrow keys work too.'}</p>{/if}
+  <p class="hint" aria-hidden="true">{!widgets.length ? 'Point at a set to see it here.' : hidden ? 'Hidden on your desktop' : locked ? 'Locked in place' : 'Drag a widget to move it. The arrow keys work too.'}</p>
   <p id="map-keys" class="unseen">Drag a widget, or press the arrow keys to move it. Hold Shift for small steps, or Ctrl to go to the edge. Press Delete to remove it.</p>
 </div>
 
