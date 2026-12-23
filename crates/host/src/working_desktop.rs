@@ -502,6 +502,37 @@ fn bench_playing_music() {
     }
 }
 
+/// Six instruments on both Docks, with a track that plays and nothing else
+/// at work: the load is read again, and the track goes on bar by bar.
+#[test]
+#[ignore = "runs the shell's loop for most of a minute"]
+fn bench_dock_instruments() {
+    use platform_win::preferences::WidgetKind::*;
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(Preferences {
+        dock_widgets: vec![Weather, Clock, Timer, Media, System, Battery],
+        show_weather: true,
+        show_clock: true,
+        ..style()
+    });
+    let hz = rate();
+    app.weather.reading = Some(weather::WeatherReading::sample());
+    app.media.player = island::Player {
+        title: "Sample".into(),
+        artist: "Sample".into(),
+        duration: 240.,
+        rate: 1.,
+        at: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
+    app.instruments.reset();
+    run(&mut app, None, 2., timer.0);
+    let a = read(&threads());
+    let passes = run(&mut app, None, 30., timer.0);
+    let b = read(&a.threads.keys().copied().collect::<Vec<_>>());
+    report("Six instruments on two Docks", &a, &b, hz, passes)
+}
+
 /// What one opening, one wave and one drag cost, each as whole as the user
 /// sees it: every frame at 144 Hz with its glass and its present. The steps
 /// are counted and not waited for, so a busy PC draws the same frames.
