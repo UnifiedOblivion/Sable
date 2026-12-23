@@ -335,6 +335,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             return LRESULT(0);
         }
         WM_ERASEBKGND => return LRESULT(1),
+        // Signing out ends the process with no other word. Windows keeps
+        // how its taskbar stands, and would start the next session with it.
+        WM_ENDSESSION if w.0 != 0 => windows_taskbar::give_back(),
         m if m == taskbar_created() && m != 0 => {
             let _ = PostThreadMessageW(GetCurrentThreadId(), TASKBAR_CREATED, WPARAM(0), LPARAM(0));
         }
