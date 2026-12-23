@@ -502,6 +502,228 @@ fn bench_playing_music() {
     }
 }
 
+/// Six instruments on both Docks, with a track that plays and nothing else
+/// at work: the load is read again, and the track goes on bar by bar.
+#[test]
+#[ignore = "runs the shell's loop for most of a minute"]
+fn bench_dock_instruments() {
+    use platform_win::preferences::WidgetKind::*;
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(Preferences {
+        dock_widgets: vec![Weather, Clock, Timer, Media, System, Battery],
+        show_weather: true,
+        show_clock: true,
+        ..style()
+    });
+    let hz = rate();
+    app.weather.reading = Some(weather::WeatherReading::sample());
+    app.media.player = island::Player {
+        title: "Sample".into(),
+        artist: "Sample".into(),
+        duration: 240.,
+        rate: 1.,
+        at: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
+    app.instruments.reset();
+    run(&mut app, None, 2., timer.0);
+    let a = read(&threads());
+    let passes = run(&mut app, None, 30., timer.0);
+    let b = read(&a.threads.keys().copied().collect::<Vec<_>>());
+    report("Six instruments on two Docks", &a, &b, hz, passes)
+}
+
+/// What one opening, one wave and one drag cost, each as whole as the user
+/// sees it: every frame at 144 Hz with its glass and its present. The steps
+/// are counted and not waited for, so a busy PC draws the same frames.
+#[test]
+#[ignore = "runs every movement of the shell"]
+fn bench_moves() {
+    let _ole = Ole::start();
+    let (mut app, _timer) = desk(style());
+    let hz = rate();
+    let player = island::Player {
+        title: "Sample".into(),
+        artist: "Sample".into(),
+        duration: 240.,
+        ..Default::default()
+    };
+    give(
+        &mut app,
+        &[session("a", Status::Working), session("b", Status::Waiting)],
+    );
+    app.island_mut().set_player(player);
+    // From here on the clock stands still and only `tick` moves the shell.
+    app.bar.writable = false;
+    const STEP: f32 = 1. / 144.;
+    let notch = |state: State| {
+        move |app: &mut App, n: usize| {
+            if n == 0 {
+                app.island_mut().state = state;
+                app.screens[0].notch_surface_mut().dirty = true
+            }
+            app.tick(STEP).unwrap();
+            // The bars of the music and an agent's lights never end.
+            n < 100
+        }
+    };
+    let dock = |at: fn(usize) -> Option<f32>| {
+        move |app: &mut App, n: usize| {
+            let dock = app.dock_mut();
+            let (from, to) = (dock.center(0), dock.center(11));
+            dock.hover = at(n).map(|k| from + (to - from) * k);
+            app.screens[0].dock_surface_mut().dirty = true;
+            app.tick(STEP).unwrap();
+            n < 143
+        }
+    };
+    let drag = |app: &mut App, n: usize| {
+        let dock = app.dock_mut();
+        let (from, to) = (dock.center(2), dock.center(9));
+        match n {
+            0 => dock.start(from, dock::FLOOR - 20.),
+            143 => dock.cancel(),
+            _ => {
+                let k = n as f32 / 143.;
+                dock.pointer(from + (to - from) * k, dock::FLOOR - 60. * k)
+            }
+        }
+        app.screens[0].dock_surface_mut().dirty = true;
+        app.tick(STEP).unwrap();
+        n < 143
+    };
+    let side = |open: bool| {
+        move |app: &mut App, n: usize| {
+            app.side_notch.open = open;
+            let t = app.side_painted + f64::from(STEP);
+            app.paint_side(t).unwrap();
+            n < 100
+        }
+    };
+    let search = |app: &mut App, n: usize| {
+        if n == 0 {
+            app.open(true).unwrap()
+        }
+        app.tick(STEP).unwrap();
+        n < 60
+    };
+    let typed = |app: &mut App, n: usize| {
+        if n.is_multiple_of(12) {
+            app.bar.set(&"display"[..=n / 12]);
+            app.search.dirty = true
+        }
+        app.tick(STEP).unwrap();
+        n < 83
+    };
+    let shut = |app: &mut App, n: usize| {
+        if n == 0 {
+            app.bar.set("");
+            app.close(false, false).unwrap()
+        }
+        app.tick(STEP).unwrap();
+        app.closing
+    };
+    type Move<'a> = &'a dyn Fn(&mut App, usize) -> bool;
+    let moves: [(&str, Move); 10] = [
+        ("Notch opens", &notch(State::Expanded)),
+        ("Notch shuts", &notch(State::Rest)),
+        (
+            "Dock, a wave from end to end",
+            &dock(|n| Some(n as f32 / 143.)),
+        ),
+        ("Dock settles", &dock(|_| None)),
+        ("Dock, a drag over seven places", &drag),
+        ("Side Notch opens", &side(true)),
+        ("Side Notch shuts", &side(false)),
+        ("Search opens", &search),
+        ("Search, seven letters", &typed),
+        ("Search shuts", &shut),
+    ];
+    let mut costs = vec![vec![]; moves.len()];
+    for round in 0..6 {
+        for (cost, (_, step)) in costs.iter_mut().zip(&moves) {
+            let me = unsafe { GetCurrentThread() };
+            let all = || {
+                let mut n = 0;
+                unsafe { QueryProcessCycleTime(GetCurrentProcess(), &mut n) };
+                n
+            };
+            let (from, main) = (all(), cycles(me));
+            let mut n = 0;
+            while step(&mut app, n) {
+                n += 1
+            }
+            let ms = |cycles: u64| cycles as f64 / hz * 1e3;
+            // The first round fills what the others find ready.
+            if round > 0 {
+                cost.push((ms(all() - from), ms(cycles(me) - main), n + 1))
+            }
+        }
+    }
+    for (mut cost, (name, _)) in costs.into_iter().zip(moves) {
+        cost.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (all, main, frames) = cost[cost.len() / 2];
+        println!(
+            "{name:32} {all:7.1} ms in all, {main:7.1} on the main thread, {frames:3} frames, {:.2} ms each",
+            all / frames as f64
+        )
+    }
+}
+
+/// What Search costs in the shell's own loop, where a frame comes when the
+/// loop says so: opened, typed in and shut, and then left open with nobody
+/// touching it, so that the caret breathes and nothing else moves.
+#[test]
+#[ignore = "runs the shell's loop for a quarter of a minute"]
+fn bench_open_search() {
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(style());
+    let hz = rate();
+    let mut costs = [(0, 0); 3];
+    for round in 0..6 {
+        for (k, cost) in costs.iter_mut().enumerate() {
+            let all = || {
+                let mut n = 0;
+                unsafe { QueryProcessCycleTime(GetCurrentProcess(), &mut n) };
+                n
+            };
+            let (from, mut passes) = (all(), 0);
+            match k {
+                0 => {
+                    app.open(true).unwrap();
+                    passes += run(&mut app, None, 0.45, timer.0)
+                }
+                1 => {
+                    for n in 0..7 {
+                        app.bar.set(&"display"[..=n]);
+                        app.search.dirty = true;
+                        passes += run(&mut app, None, 0.08, timer.0)
+                    }
+                }
+                _ => {
+                    app.close(false, false).unwrap();
+                    passes += run(&mut app, None, 0.3, timer.0)
+                }
+            }
+            // The first round fills what the others find ready.
+            if round > 0 {
+                *cost = (cost.0 + all() - from, cost.1 + passes)
+            }
+        }
+    }
+    let names = ["opens", "takes seven letters", "shuts"];
+    for (name, (spent, passes)) in names.into_iter().zip(costs) {
+        let ms = spent as f64 / hz * 1e3 / 5.;
+        println!("Search {name}: {ms:.0} ms, {} passes", passes / 5)
+    }
+    app.open(true).unwrap();
+    run(&mut app, None, 1.5, timer.0);
+    let a = read(&threads());
+    let passes = run(&mut app, None, 6., timer.0);
+    let b = read(&a.threads.keys().copied().collect::<Vec<_>>());
+    report("Search open, nobody types", &a, &b, hz, passes)
+}
+
 /// Private bytes, and those the process heap has handed out, in MiB.
 fn held() -> (f64, f64) {
     use windows::Win32::System::Memory::{GetProcessHeap, HeapSummary, HEAP_SUMMARY};
@@ -533,13 +755,22 @@ fn bench_memory() {
         last.0, last.1
     );
     let mut stage = |name: &str| {
-        let now = held();
+        let (now, stats) = (held(), Stats::read().unwrap());
         println!(
             "{name:34} {:+6.1} private {:+6.1} in the heap, {:.1} and {:.1} MiB in all",
             now.0 - last.0,
             now.1 - last.1,
             now.0,
             now.1
+        );
+        println!(
+            "{:34} {:.1} MiB in use, {} handles, {} GDI and {} USER objects, {} threads",
+            "",
+            stats.ws_mib,
+            stats.handles,
+            stats.gdi,
+            stats.user,
+            threads().len()
         );
         last = now
     };
@@ -595,9 +826,9 @@ fn bench_memory() {
     app.open(true).unwrap();
     settle(&mut app, 0.6);
     stage("Search opened");
-    app.finish_close();
+    app.close(false, false).unwrap();
+    settle(&mut app, 0.8);
     app.trim_at = None;
-    settle(&mut app, 0.5);
     stage("Search closed");
     let start = now();
     app.trim_idle();

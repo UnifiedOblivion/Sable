@@ -2508,12 +2508,21 @@ impl App {
         }
         self.preview_tick(t, ((t - last) as f32).min(0.05))?;
         let cockpit = self.cockpit_tick(t);
-        if self.visible && !self.reduce && self.bar.argument.is_none() && !self.bar.select_all {
+        if self.breathes() {
             self.bar.blink += (t - last) as f32;
             if self.bar.blink > 1.5 {
-                self.bar.blink = 0.5 + (self.bar.blink - 0.5) % 1.
+                self.bar.blink = 0.5 + (self.bar.blink - 0.5) % 1.;
+                // All of it is drawn again once in each breath, so an age it
+                // tells in words does not stand still.
+                self.search.dirty = true
             }
-            self.search.dirty |= self.bar.blink >= 0.5;
+            // It takes its own steps, however often the loop wakes. Handing
+            // glass a place wakes it too, and a step for each would never
+            // let it rest.
+            if t >= self.caret_at {
+                self.caret = self.bar.blink >= 0.5;
+                self.caret_at = t + self.bar.caret_wait(&self.renderer)
+            }
         }
         // A step the Side Notch may not take is one it never owed. Where it
         // can be seen, a countdown still turns.
@@ -2577,20 +2586,7 @@ impl App {
     }
     /// How long the loop may sleep when no frame is due, at most `longest`.
     pub fn patience(&mut self, next: f64, longest: f64, cockpit: Option<f64>) -> f64 {
-        let timeout = if self.visible
-            && !self.reduce
-            && self.bar.argument.is_none()
-            && !self.bar.select_all
-        {
-            longest.min(if self.bar.blink < 0.5 {
-                0.5 - self.bar.blink as f64
-            } else {
-                1. / 24.
-            })
-        } else {
-            longest
-        };
-        let timeout = self.agent_timeout(timeout);
+        let timeout = self.agent_timeout(longest);
         let timeout = if self.reduce
             && self.playing()
             && self.screens.iter().any(|s| {

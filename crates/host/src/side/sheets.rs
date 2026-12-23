@@ -433,6 +433,74 @@ fn states(sheet: &Sheet) {
         }
     })
 }
+/// The Side Notch for `crate::pixels`, drawn as the shell draws it: at rest
+/// over a picture of what stands still, and whole while it moves.
+pub fn pixels(
+    r: &Renderer,
+    (style, material, scale): (InterfaceStyle, Material, f32),
+    book: &mut crate::pixels::Book,
+) {
+    let (skin, prefs) = skin(material, style);
+    r.set_tools(&prefs);
+    let mut n = sample(busy(), &skin, &prefs);
+    let bounds = RECT {
+        left: 0,
+        top: 0,
+        right: (n.width() * scale).round() as i32,
+        bottom: (n.high * scale).round() as i32,
+    };
+    let hue = n.tint;
+    let mut cache = None;
+    let mut rest = |name: &str, n: &mut Side| {
+        r.frame_with_overlay(
+            &mut cache,
+            bounds,
+            scale,
+            n.overlay_box(),
+            |c| n.draw_base(c, skin, hue),
+            |c| n.draw_overlay(c, skin, hue),
+        )
+        .unwrap();
+        book.still(name, bounds, &cache);
+        for i in 0..6 {
+            n.breathe(1. / 15., false);
+            let key = (!n.open).then(|| n.marks());
+            let draw = |c: &Canvas| n.draw_overlay(c, skin, hue);
+            r.patch_cycle(&mut cache, bounds, scale, key, draw)
+                .unwrap()
+                .unwrap();
+            book.frame(name, i, bounds, &cache)
+        }
+    };
+    rest("side-tab", &mut n);
+    rest(
+        "side-live",
+        &mut opened(sample(busy(), &skin, &prefs), SideView::Live),
+    );
+    let mut whole = None;
+    for &view in SideView::ALL {
+        let n = opened(sample(busy(), &skin, &prefs), view);
+        r.frame(&mut whole, bounds, scale, |c| n.draw(c, skin, hue))
+            .unwrap();
+        book.still(&format!("side-{view:?}").to_lowercase(), bounds, &whole)
+    }
+    if !book.films {
+        return;
+    }
+    let mut film = |name: &str, n: &mut Side| {
+        for i in 0..20 {
+            n.update(1. / 60., false);
+            n.breathe(1. / 60., false);
+            r.frame(&mut whole, bounds, scale, |c| n.draw(c, skin, hue))
+                .unwrap();
+            book.frame(name, i, bounds, &whole)
+        }
+    };
+    n.turn_to(SideView::Live);
+    film("side-opens", &mut n);
+    n.open = false;
+    film("side-shuts", &mut n)
+}
 /// Twelve frames each: the way open, a change of view, a sign that turns into
 /// the next, and rows that change places.
 fn films(sheet: &Sheet) {

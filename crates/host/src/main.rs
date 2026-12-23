@@ -36,6 +36,9 @@ mod native;
 mod notch;
 mod notebook;
 mod notification_area;
+mod page;
+#[cfg(test)]
+mod pixels;
 mod popup;
 mod proof;
 mod record_host;
@@ -99,6 +102,8 @@ pub struct Surface {
     pub dirty: bool,
     /// The window is on screen.
     pub shown: bool,
+    /// For one that keeps no display's clock.
+    pace: edges::Pace,
 }
 impl Surface {
     fn new(focusable: bool) -> Result<Self> {
@@ -110,7 +115,12 @@ impl Surface {
             motion: false,
             dirty: false,
             shown: false,
+            pace: Default::default(),
         })
+    }
+    /// Something on it is still to be drawn.
+    fn owes(&self) -> bool {
+        self.motion || self.dirty
     }
     pub fn hwnd(&self) -> HWND {
         self.win.0
@@ -298,6 +308,9 @@ struct App {
     /// they are opened from. Search also carries the tray icon and the
     /// shell hook: it is never unplugged.
     search: Surface,
+    /// The caret in Search owes a step, and when it owes the next.
+    caret: bool,
+    caret_at: f64,
     menu: Surface,
     /// The Side Notch: its window, what it shows, the hover that opens it,
     /// the wait that closes it, when it last painted, and its timers' mark.
@@ -516,6 +529,8 @@ impl App {
             dock_at: 0,
             notch_at: 0,
             search: Surface::new(true)?,
+            caret: false,
+            caret_at: 0.,
             menu: Surface::new(true)?,
             side: Surface::new(false)?,
             side_notch: Default::default(),
@@ -908,14 +923,21 @@ impl App {
             .reduce(f64::min)
     }
 
+    /// Whether the caret in Search breathes. See `Launcher::caret_wait`.
+    fn breathes(&self) -> bool {
+        self.visible && !self.reduce && self.bar.argument.is_none() && !self.bar.select_all
+    }
     // A skipped Dock paint remains dirty until its own display deadline.
     // Other surfaces can wake earlier without forcing a redundant Dock frame.
     fn next_frame(&self, start: f64, now: f64) -> Option<f64> {
-        let other = self.search.motion
-            || self.menu.motion
-            || self.side.motion
-            || self.screens.iter().any(|s| s.edges.moving);
+        let other = self.screens.iter().any(|s| s.edges.moving);
         let mut delay = other.then(|| native::frame_interval(self.reduce) - (now - start));
+        let paced = [&self.search, &self.menu, &self.side];
+        let paced = paced.into_iter().filter(|s| s.owes());
+        let caret = self.breathes().then_some(self.caret_at - now);
+        for due in paced.map(|s| s.pace.wait(now)).chain(caret) {
+            delay = Some(delay.map_or(due, |d| d.min(due)))
+        }
         for s in &self.screens {
             // The Notch waits for its own display's frame, and longer when
             // only its stepped lights move.
@@ -1804,9 +1826,24 @@ impl App {
             _ => {
                 let (b, scale, h) = (self.search.bounds, self.search.scale, self.search.hwnd());
                 let palette = self.palettes[SEARCH];
-                self.renderer.frame(&mut self.search.cache, b, scale, |c| {
-                    self.bar.draw(c, palette)
-                })?;
+                // While the caret breathes, the rest is kept under it.
+                let breath = self
+                    .bar
+                    .caret_box(&self.renderer)
+                    .filter(|_| self.bar.blink >= 0.5);
+                match breath {
+                    Some(patch) => self.renderer.frame_with_overlay(
+                        &mut self.search.cache,
+                        b,
+                        scale,
+                        patch,
+                        |c| self.bar.draw_still(c, palette),
+                        |c| self.bar.draw_breath(c, palette),
+                    )?,
+                    None => self.renderer.frame(&mut self.search.cache, b, scale, |c| {
+                        self.bar.draw(c, palette)
+                    })?,
+                }
                 let height = self.bar.height();
                 native::update_hit(h, b, scale, native::Region::Search { height });
                 let alpha = (255. * self.bar.light_through(self.closing)).round() as u8;
@@ -1814,6 +1851,59 @@ impl App {
                 self.sync_glass(SEARCH);
                 Ok(())
             }
+        }
+    }
+    /// The next frame of Search, on its way in or out or with news to show.
+    fn paint_search(&mut self, dt: f32) -> Result<()> {
+        self.search.dirty = false;
+        if self.closing {
+            if !self.bar.reveal.fade(
+                false,
+                0.18,
+                0.14,
+                dt * self.bar.prefs.animation_speed.factor(),
+                self.reduce || !self.bar.prefs.fades,
+            ) {
+                self.finish_close()
+            } else {
+                self.rest(SEARCH)?;
+                self.search.motion = true
+            }
+        } else if self.visible {
+            // A capture selected with the preview pane open wants its
+            // picture. It is asked for once.
+            self.shelf_preview();
+            let room = self.bar.room();
+            let moving = self.bar.update(dt, self.reduce);
+            if room != self.bar.room() {
+                // The preview pane has closed: the window keeps no more
+                // room than the panel needs.
+                self.place_search(self.search_home())
+            }
+            self.rest(SEARCH)?;
+            self.search.motion = moving
+        }
+        Ok(())
+    }
+    /// The next step of the caret, over Search as it was last drawn.
+    fn paint_caret(&mut self) -> Result<()> {
+        if self.bar.selection().is_some() {
+            // What is selected has no caret, so nothing moves.
+            return Ok(());
+        }
+        let (b, scale, palette) = (self.search.bounds, self.search.scale, self.palettes[SEARCH]);
+        let drawn = self
+            .renderer
+            .patch_overlay(&mut self.search.cache, b, scale, |c| {
+                self.bar.draw_breath(c, palette)
+            })?;
+        match (drawn, &self.search.cache) {
+            (Some(patch), Some(cache)) => {
+                let alpha = (255. * self.bar.light_through(self.closing)).round() as u8;
+                cache.submit_dirty(self.search.hwnd(), b, alpha, Some(patch))
+            }
+            // Nothing is kept to draw over: it is drawn whole.
+            _ => self.rest(SEARCH),
         }
     }
     fn open(&mut self, proof: bool) -> Result<()> {
@@ -2175,42 +2265,20 @@ impl App {
                 }
             }
         }
-        if self.search.motion || self.search.dirty {
-            self.search.dirty = false;
-            if self.closing {
-                if !self.bar.reveal.fade(
-                    false,
-                    0.18,
-                    0.14,
-                    dt * self.bar.prefs.animation_speed.factor(),
-                    self.reduce || !self.bar.prefs.fades,
-                ) {
-                    self.finish_close()
-                } else {
-                    self.rest(SEARCH)?;
-                    self.search.motion = true
-                }
-            } else if self.visible {
-                // A capture selected with the preview pane open wants its
-                // picture. It is asked for once.
-                self.shelf_preview();
-                let room = self.bar.room();
-                let moving = self.bar.update(dt, self.reduce);
-                if room != self.bar.room() {
-                    // The preview pane has closed: the window keeps no more
-                    // room than the panel needs.
-                    self.place_search(self.search_home())
-                }
-                self.rest(SEARCH)?;
-                self.search.motion = moving
+        let caret = std::mem::take(&mut self.caret);
+        if self.search.owes() {
+            if let Some(dt) = self.search.pace.frame(clock, dt) {
+                self.paint_search(dt)?
             }
+        } else if caret && self.visible {
+            self.paint_caret()?
         }
-        if self.menu.motion || self.menu.dirty {
-            self.paint_popup(dt)?
-        } else {
+        if !self.menu.owes() {
             self.paint_scene()?
+        } else if let Some(dt) = self.menu.pace.frame(clock, dt) {
+            self.paint_popup(dt)?
         }
-        if self.side.motion || self.side.dirty {
+        if self.side.owes() && self.side.pace.frame(clock, dt).is_some() {
             self.paint_side(now())?
         }
         Ok(())

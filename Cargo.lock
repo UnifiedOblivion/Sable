@@ -260,6 +260,7 @@ dependencies = [
  "platform-win",
  "png",
  "windows",
+ "windows-core",
  "windows-numerics",
 ]
 

@@ -110,6 +110,57 @@ fn every_empty_kind() {
         }
     }
 }
+/// Every kind and size for `crate::pixels`, in a window of its own as the
+/// desktop has it, and the lights of those that move.
+pub fn pixels(
+    r: &Renderer,
+    (style, material, scale): (InterfaceStyle, Material, f32),
+    book: &mut crate::pixels::Book,
+) {
+    use super::desk::{draw_sheet, PAD};
+    let old = menu::SKIN.get();
+    let set = Set::new(style);
+    r.set_tools(&set.prefs);
+    let (skin, hue) = dress(&set.prefs, material);
+    let skin = skin.reading_surface();
+    for &kind in WidgetKind::ALL {
+        for size in SIZES {
+            let mut widget = Widget::new(kind, size, None, &set.sources());
+            let side = |v: f32| ((v + 2. * PAD) * scale).round() as i32;
+            let bounds = RECT {
+                left: 0,
+                top: 0,
+                right: side(widget.at.w),
+                bottom: side(widget.at.h),
+            };
+            let name = format!("widget-{}-{size:?}", slug(kind)).to_lowercase();
+            let mut cache = None;
+            let draw = |widget: &Widget, cache: &mut Option<Cache>| {
+                r.frame(cache, bounds, scale, |c| {
+                    c.local(PAD, PAD, 1., || {
+                        draw_sheet(c, widget, skin);
+                        widget.draw_base(c, skin, hue);
+                        widget.draw_live(c, skin, hue)
+                    })
+                })
+                .unwrap()
+            };
+            draw(&widget, &mut cache);
+            book.still(&name, bounds, &cache);
+            // Under the pointer its lights run.
+            widget.point(Some((2., 2.)));
+            for n in 0..if book.films { 4 } else { 1 } {
+                widget.update(1. / 15., Motion::Full, skin);
+                if widget.lit() {
+                    widget.light(1. / 15.)
+                }
+                draw(&widget, &mut cache);
+                book.frame(&name, n, bounds, &cache)
+            }
+        }
+    }
+    menu::SKIN.set(old)
+}
 /// The tiles of the Hub, in every style.
 #[test]
 #[ignore]

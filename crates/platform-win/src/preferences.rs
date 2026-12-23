@@ -2489,10 +2489,17 @@ impl Preferences {
         match state.as_object_mut() {
             Some(map) => map.retain(|key, value| {
                 let one = serde_json::Map::from_iter([(key.clone(), value.clone())]);
-                Self::deserialize(serde_json::Value::Object(one)).is_ok()
+                Self::read(&serde_json::Value::Object(one)).is_ok()
             }),
             None => *state = serde_json::json!({}),
         }
+    }
+
+    /// Settings as JSON has them, none of them checked. Every caller reads
+    /// them this way: each other source serde can read from is all of the
+    /// reader once more, a hundred kilobytes and up.
+    pub fn read(state: &serde_json::Value) -> serde_json::Result<Self> {
+        Self::deserialize(state)
     }
 
     /// Normalize and clamp all fields in-place, matching `Preferences::restore`

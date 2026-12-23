@@ -306,7 +306,7 @@ pub(super) fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
         }
         v[key] = value.clone();
     }
-    let mut p: Preferences = serde_json::from_value(v).ok()?;
+    let mut p = Preferences::read(&v).ok()?;
     // The four shortcuts alone, as an older caller sends them: they are
     // the favourites from here on.
     if patch.get("hub_shortcuts").is_some() && patch.get("hub_items").is_none() {
@@ -2043,12 +2043,12 @@ pub fn host() -> AnyResult<()> {
             let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
         }
     });
-    // Encode the embedded document and compute the status-light preview strip
+    // Unpack the embedded document and compute the status-light preview strip
     // off-thread while WebView2 starts its browser broker and renderer.
     let prep = std::thread::spawn(|| {
-        let html = HSTRING::from(include_str!("../../../ui/dist/index.html"));
+        let html = page::html().map(HSTRING::from)?;
         let frames = HSTRING::from(json!({"signal_frames":render::Signal::previews()}).to_string());
-        (html, frames)
+        windows::core::Result::Ok((html, frames))
     });
     unsafe {
         let options: ICoreWebView2EnvironmentOptions =
@@ -2259,7 +2259,7 @@ pub fn host() -> AnyResult<()> {
         )?;
         let (html, mut signal_frames) = prep
             .join()
-            .map_err(|_| "Settings document preparation failed")?;
+            .map_err(|_| "Settings document preparation failed")??;
         let document = crate::embedded::Document::new(html);
         core.add_WebMessageReceived(
             &wv::WebMessageReceivedEventHandler::create(Box::new(move |from, args| {
