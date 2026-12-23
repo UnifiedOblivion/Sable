@@ -262,60 +262,10 @@ fn style() -> Preferences {
         ..Default::default()
     }
 }
-/// The loop as `events` runs it, without the tray icon and the hooks.
-fn run(app: &mut App, records: &Store, seconds: f64, timer: HANDLE) -> usize {
-    let (end, mut last, mut passes) = (now() + seconds, now(), 0);
-    while now() < end {
-        let mut msg = MSG::default();
-        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-            if msg.message == agents::CHANGED {
-                let moment = platform_win::agents::seconds();
-                let rows = records.snapshot_with(&mut app.agents.records, moment);
-                std::hint::black_box(rows.unwrap());
-                app.refresh_agents()
-            } else {
-                unsafe { DispatchMessageW(&msg) };
-            }
-        }
-        let t = now();
-        app.due(t).unwrap();
-        let cockpit = app.step(t, last).unwrap();
-        last = t;
-        let next = now();
-        let frame = app.next_frame(t, next);
-        let timeout = app.patience(next, (end - next).max(0.), cockpit);
-        native::wait(frame, Some(timeout), timer).unwrap();
-        passes += 1
-    }
-    passes
-}
-
-#[test]
-#[ignore = "runs the shell's loop for most of a minute"]
-fn bench_working_desktop() {
-    dpi_aware().unwrap();
-    unsafe { windows::Win32::System::Ole::OleInitialize(None).unwrap() };
-    let root = std::env::temp_dir().join(platform_win::agents::unique().unwrap());
-    std::fs::create_dir_all(root.join("userdata")).unwrap();
-    let db = Db::make(&root.join("userdata").join("statev2.sqlite"));
-    std::env::set_var("T3CODE_HOME", &root);
-    let records = Store::at(root.join("agents")).unwrap();
-    for i in 0..RECORDS {
-        records
-            .save(&Session {
-                id: format!("record-{i}"),
-                state: if i % 5 < 2 {
-                    Status::Working
-                } else {
-                    Status::Completed
-                },
-                project: r"C:\Work\sample".into(),
-                updated_at: 1_700_000_000,
-                ..Default::default()
-            })
-            .unwrap()
-    }
-
+/// The shell on those displays, and the timer its loop waits on.
+fn desk() -> (App, Process) {
+    // Refused where an earlier test in this process has asked already.
+    let _ = dpi_aware();
     let mut app = App::create(false).unwrap();
     app.displays = Some(displays());
     app.bar.prefs = style();
@@ -340,11 +290,68 @@ fn bench_working_desktop() {
         }
         .unwrap(),
     );
+    (app, timer)
+}
+/// The loop as `events` runs it, without the tray icon and the hooks. The
+/// hook records are read where there are any.
+fn run(app: &mut App, records: Option<&Store>, seconds: f64, timer: HANDLE) -> usize {
+    let (end, mut last, mut passes) = (now() + seconds, now(), 0);
+    while now() < end {
+        let mut msg = MSG::default();
+        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if let Some(records) = records.filter(|_| msg.message == agents::CHANGED) {
+                let moment = platform_win::agents::seconds();
+                let rows = records.snapshot_with(&mut app.agents.records, moment);
+                std::hint::black_box(rows.unwrap());
+                app.refresh_agents()
+            } else {
+                unsafe { DispatchMessageW(&msg) };
+            }
+        }
+        let t = now();
+        app.due(t).unwrap();
+        let cockpit = app.step(t, last).unwrap();
+        last = t;
+        let next = now();
+        let frame = app.next_frame(t, next);
+        let timeout = app.patience(next, (end - next).max(0.), cockpit);
+        native::wait(frame, Some(timeout), timer).unwrap();
+        passes += 1
+    }
+    passes
+}
+
+#[test]
+#[ignore = "runs the shell's loop for most of a minute"]
+fn bench_working_desktop() {
+    let ole = Ole::start();
+    let root = std::env::temp_dir().join(platform_win::agents::unique().unwrap());
+    std::fs::create_dir_all(root.join("userdata")).unwrap();
+    let db = Db::make(&root.join("userdata").join("statev2.sqlite"));
+    std::env::set_var("T3CODE_HOME", &root);
+    let records = Store::at(root.join("agents")).unwrap();
+    for i in 0..RECORDS {
+        records
+            .save(&Session {
+                id: format!("record-{i}"),
+                state: if i % 5 < 2 {
+                    Status::Working
+                } else {
+                    Status::Completed
+                },
+                project: r"C:\Work\sample".into(),
+                updated_at: 1_700_000_000,
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    let (mut app, timer) = desk();
     let hz = rate();
     let measure = |app: &mut App, label: &str, seconds: f64| {
-        run(app, &records, 2., timer.0);
+        run(app, Some(&records), 2., timer.0);
         let a = read(&threads());
-        let passes = run(app, &records, seconds, timer.0);
+        let passes = run(app, Some(&records), seconds, timer.0);
         // The threads known at the start are read first. One that began
         // since then counts under "drawing", from the whole.
         let b = read(&a.threads.keys().copied().collect::<Vec<_>>());
@@ -384,6 +391,13 @@ fn bench_working_desktop() {
     measure(&mut app, "Five agents at work, two displays", 24.);
     assert_eq!(app.agents.rows.len(), 5, "the observer reads the sample");
     assert!(app.side_notch.pulsing() && app.screens.iter().all(|s| s.dock_lights.is_some()));
+    app.seen_changed(seen::Change::Saving(true).code());
+    measure(&mut app, "The same, with energy saver on", 8.);
+    app.seen_changed(seen::Change::Saving(false).code());
+    app.seen_changed(seen::Change::Locked(true).code());
+    measure(&mut app, "The same, with the PC locked", 8.);
+    app.seen_changed(seen::Change::Locked(false).code());
+    run(&mut app, Some(&records), 0.5, timer.0);
 
     // What the pieces cost on the main thread, one at a time.
     let part = |name: &str, work: &mut dyn FnMut()| {
@@ -426,5 +440,174 @@ fn bench_working_desktop() {
     writer.join().unwrap();
     drop(app);
     std::fs::remove_dir_all(root).unwrap();
-    unsafe { windows::Win32::System::Ole::OleUninitialize() };
+    drop(ole)
+}
+
+struct Ole;
+impl Ole {
+    fn start() -> Self {
+        unsafe { windows::Win32::System::Ole::OleInitialize(None).unwrap() };
+        Self
+    }
+}
+impl Drop for Ole {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::Ole::OleUninitialize() }
+    }
+}
+/// A session in T3 Code, whose tile is on the sample Dock.
+fn session(id: &str, state: Status) -> Session {
+    Session {
+        id: id.into(),
+        host: AgentHost::T3Code,
+        state,
+        title: format!("Task {id}"),
+        started_at: 1_700_000_000,
+        updated_at: platform_win::agents::seconds(),
+        ..Default::default()
+    }
+}
+fn give(app: &mut App, rows: &[Session]) {
+    app.agents.rows = rows.into();
+    app.sync_agents()
+}
+/// All that is drawn on the first display, and in the Side Notch.
+fn pictures(app: &App) -> [Vec<u8>; 3] {
+    let screen = &app.screens[0];
+    let pixels = |s: &Surface| s.cache.as_ref().unwrap().pixels().to_vec();
+    [
+        pixels(screen.notch_surface()),
+        pixels(screen.dock_surface()),
+        pixels(&app.side),
+    ]
+}
+
+/// Both checks share one desk: a process has one thread that draws glass,
+/// and the compositor does not start again on a second.
+#[test]
+fn a_desktop_draws_what_changed_and_what_can_be_seen() {
+    let _ole = Ole::start();
+    let (mut app, timer) = desk();
+    lights_nobody_can_see_hold_still(&mut app, timer.0);
+    what_is_not_drawn_again_would_have_been_the_same_picture(&mut app)
+}
+/// Out of sight the lights hold the picture they had and the loop sleeps.
+/// News is drawn all the same, and in sight again the lights go on.
+fn lights_nobody_can_see_hold_still(app: &mut App, timer: HANDLE) {
+    give(app, &[session("a", Status::Working)]);
+    let run = |app: &mut App, seconds| run(app, None, seconds, timer);
+    run(app, 1.5);
+    let steps = run(app, 0.5);
+    assert!((5..=12).contains(&steps), "fifteen a second: {steps}");
+
+    use seen::Change::*;
+    for (hide, show) in [
+        (Locked(true), Locked(false)),
+        (Dark(true), Dark(false)),
+        (Saving(true), Saving(false)),
+    ] {
+        app.seen_changed(hide.code());
+        let held = pictures(app);
+        let passes = run(app, 0.5);
+        assert!(passes <= 2, "{hide:?}: {passes} passes with nothing to do");
+        assert!(pictures(app) == held, "{hide:?}: the picture moved");
+
+        give(app, &[session("a", Status::Waiting)]);
+        run(app, 0.4);
+        let news = pictures(app);
+        for (i, name) in ["Notch", "Dock", "Side Notch"].iter().enumerate() {
+            assert!(news[i] != held[i], "{hide:?}: the {name} kept its news")
+        }
+
+        app.seen_changed(show.code());
+        give(app, &[session("a", Status::Working)]);
+        run(app, 0.8);
+        let on = pictures(app);
+        run(app, 0.5);
+        let later = pictures(app);
+        for (i, name) in ["Notch", "Dock", "Side Notch"].iter().enumerate() {
+            assert!(on[i] != later[i], "{show:?}: the {name} stays still")
+        }
+    }
+}
+
+/// A resting Notch or a Dock is drawn again only when what it shows of the
+/// agents changed. Whatever moves from one list to another and is not drawn
+/// has to be a picture that is the same to the last pixel.
+fn what_is_not_drawn_again_would_have_been_the_same_picture(app: &mut App) {
+    let (a, b) = (session("a", Status::Working), session("b", Status::Working));
+    let step = Session {
+        activity: "Reading part.rs".into(),
+        detail: "In progress".into(),
+        title: "Another name".into(),
+        model: "Sample".into(),
+        ..a.clone()
+    };
+    let busy = Session {
+        children: vec![Default::default(); 3],
+        ..a.clone()
+    };
+    let hook = Session {
+        host: AgentHost::WindowsTerminal,
+        ..a.clone()
+    };
+    let codex = Session {
+        harness: AgentHarness::Codex,
+        ..a.clone()
+    };
+    let lists = [
+        vec![],
+        vec![a.clone()],
+        vec![step.clone()],
+        vec![busy],
+        vec![hook],
+        vec![codex],
+        vec![a.clone(), b.clone()],
+        vec![step, b.clone()],
+        vec![session("a", Status::Waiting), b.clone()],
+        vec![b, session("a", Status::Completed)],
+        vec![session("a", Status::Completed)],
+        vec![session("a", Status::Error)],
+    ];
+    // Drawn whole, with every spring at its end and the lights at the same
+    // moment, so the lists are all that can differ.
+    let drawn = |app: &mut App, rows: &[Session]| {
+        give(app, rows);
+        let screen = &mut app.screens[0];
+        let (surface, island) = screen.notch.as_mut().unwrap();
+        let notch = std::mem::take(&mut surface.dirty);
+        island.update(1., true);
+        island.agents.time = 1.;
+        island.update(0., false);
+        let (surface, dock) = screen.dock.as_mut().unwrap();
+        let bar = std::mem::take(&mut surface.dirty);
+        dock.update(1., true);
+        dock.update(0., false);
+        app.rest_notch(0).unwrap();
+        app.rest_dock(0).unwrap();
+        let screen = &app.screens[0];
+        let pixels = |s: &Surface| s.cache.as_ref().unwrap().pixels().to_vec();
+        (
+            [notch, bar],
+            [
+                pixels(screen.notch_surface()),
+                pixels(screen.dock_surface()),
+            ],
+        )
+    };
+    let mut skipped = [0; 2];
+    for (i, from) in lists.iter().enumerate() {
+        for (j, to) in lists.iter().enumerate() {
+            let (_, before) = drawn(app, from);
+            let (owed, after) = drawn(app, to);
+            for (k, name) in ["Notch", "Dock"].iter().enumerate() {
+                if !owed[k] {
+                    skipped[k] += 1;
+                    assert!(before[k] == after[k], "{name}: list {i} to list {j}")
+                }
+            }
+        }
+    }
+    // Twelve lists stay as they are. More than that were spared a drawing.
+    assert!(skipped.iter().all(|n| *n > 12), "{skipped:?}");
 }

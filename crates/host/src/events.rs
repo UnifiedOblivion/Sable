@@ -1910,6 +1910,8 @@ impl App {
             edges::watch_pointer(anchor)?;
             self.cover = fullscreen::Watch::new();
             self.cover_soon();
+            let (_seen, seen) = seen::Watch::new(anchor);
+            self.seen = seen;
             self.sync_windows_taskbar();
 
             let mut last = now();
@@ -1930,6 +1932,7 @@ impl App {
                     match msg.message {
                         native::CLOCK_CHANGED => next_clock = 0.,
                         native::TASKBAR_CREATED => self.sync_windows_taskbar(),
+                        SEEN_CHANGED => self.seen_changed(msg.wParam.0),
                         m if m == shell && shell != 0 => {
                             let code = msg.wParam.0 as u32 & 0x7fff;
                             let window = matches!(
@@ -2315,6 +2318,11 @@ impl App {
             }
             self.search.dirty |= self.bar.blink >= 0.5;
         }
+        // A step the Side Notch may not take is one it never owed. Where it
+        // can be seen, a countdown still turns.
+        if self.side_holds() && (self.seen.hidden() || !self.side_notch.counting()) {
+            self.side_painted = t
+        }
         self.side_tick(t);
         // The Side Notch counts its own steps. When the other lights take
         // one, it takes its next with them rather than wake the loop again.
@@ -2325,6 +2333,42 @@ impl App {
         }
         self.tick(((t - last) as f32).min(0.05))?;
         Ok(cockpit)
+    }
+    /// A Notch, a Dock or the Side Notch holds its picture when all it owes
+    /// is more of what never ends, and nobody can see that, or energy saver
+    /// or a remote session asks for quiet. News is still drawn, as is a
+    /// voice session, and motion the user began runs to its end where it
+    /// can be seen. The lights go on from where they stood.
+    pub fn notch_holds(&self, s: &Screen) -> bool {
+        s.notch.as_ref().is_some_and(|(surface, island)| {
+            let lights = island.ambient || island.ambient_ear_only;
+            surface.motion
+                && !surface.dirty
+                && island.state != State::Active
+                && (self.seen.hidden() || self.seen.sparing() && lights)
+        })
+    }
+    pub fn dock_holds(&self, s: &Screen) -> bool {
+        s.dock.as_ref().is_some_and(|(surface, dock)| {
+            surface.motion
+                && !surface.dirty
+                && !s.edges.dock_moved
+                && (self.seen.hidden() || self.seen.sparing() && dock.ambient_badge_only)
+        })
+    }
+    fn side_holds(&self) -> bool {
+        !self.side.motion
+            && !self.side.dirty
+            && (self.seen.hidden() || self.seen.sparing() && self.side_notch.pulsing())
+    }
+    /// Windows said that the desktop can or cannot be seen now.
+    pub fn seen_changed(&mut self, code: usize) {
+        let was = self.seen.hidden();
+        if let Some(change) = seen::Change::from_code(code) {
+            self.seen.take(change)
+        }
+        // Its countdown stood still.
+        self.side.dirty |= was && !self.seen.hidden() && self.side.shown
     }
     /// The wait for the Side Notch's next step, while its lights move.
     fn side_light(&self, now: f64) -> Option<f64> {
@@ -2381,7 +2425,13 @@ impl App {
             .next_step(next)
             .zip(self.side_light(next))
             .is_some_and(|(step, side)| step - side < TOGETHER);
-        let timeout = if joined {
+        let timeout = if self.side_holds() {
+            if self.side_notch.counting() && !self.seen.hidden() {
+                timeout.min((self.side_painted + 1. - next).max(0.))
+            } else {
+                timeout
+            }
+        } else if joined {
             timeout
         } else {
             self.side_timeout(timeout, next)

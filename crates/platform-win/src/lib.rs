@@ -13,6 +13,7 @@ pub mod insert;
 pub mod preferences;
 pub mod recycle;
 pub mod screens;
+pub mod seen;
 pub mod settings;
 pub mod shortcuts;
 pub mod storage;

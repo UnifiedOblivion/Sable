@@ -57,6 +57,9 @@ pub const EDITOR_EVENT: u32 = WM_APP + 29;
 pub const CHORD_EVENT: u32 = WM_APP + 30;
 /// Explorer made its taskbar anew: it restarted, or started after Sable.
 pub const TASKBAR_CREATED: u32 = WM_APP + 68;
+/// The desktop went out of sight or came back, or energy saver changed.
+/// `wparam` is the change as `seen::Change::code` gives it.
+pub const SEEN_CHANGED: u32 = WM_APP + 69;
 /// The number Windows gives the message it sends every top-level window
 /// when Explorer has made its taskbar.
 fn taskbar_created() -> u32 {
@@ -250,6 +253,19 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 let _ = PostThreadMessageW(GetCurrentThreadId(), REFLOW, WPARAM(0), LPARAM(0));
             }
         }
+        // Read here, while the notice it points at is still in memory.
+        WM_WTSSESSION_CHANGE | WM_POWERBROADCAST
+            if msg == WM_WTSSESSION_CHANGE || w.0 as u32 == PBT_POWERSETTINGCHANGE =>
+        {
+            if let Some(change) = seen::Change::read(msg, w, l) {
+                let _ = PostThreadMessageW(
+                    GetCurrentThreadId(),
+                    SEEN_CHANGED,
+                    WPARAM(change.code()),
+                    LPARAM(0),
+                );
+            }
+        }
         // A suspended process can miss the minute boundary. Invalidate
         // the wall-clock sample without re-enumerating the displays.
         WM_TIMECHANGE | WM_POWERBROADCAST => {
@@ -434,6 +450,30 @@ fn dock_hit_includes_edge_gap_and_only_the_raised_tiles() {
     assert!(!inside(layout.slots[3].x, layout.top - 5.));
     assert!(!inside(layout.left - 1., dock::FLOOR));
     HOLDS.with_borrow_mut(|holds| holds.retain(|h| h.win != hwnd));
+}
+/// Windows answers a new watch with how the display and energy saver stand,
+/// and those answers reach the loop as changes it can read.
+#[test]
+fn the_loop_hears_whether_the_desktop_is_seen() {
+    let win = window(false).unwrap();
+    let (watch, seen) = seen::Watch::new(win.0);
+    assert!(watch.whole() && !seen.hidden());
+    let mut heard = vec![];
+    let end = now() + 2.;
+    while heard.len() < 2 && now() < end {
+        unsafe {
+            MsgWaitForMultipleObjectsEx(None, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            let mut m = MSG::default();
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                if m.message == SEEN_CHANGED {
+                    heard.extend(seen::Change::from_code(m.wParam.0))
+                }
+            }
+        }
+    }
+    let of = |kind: fn(&seen::Change) -> bool| heard.iter().any(kind);
+    assert!(of(|c| matches!(c, seen::Change::Dark(_))), "{heard:?}");
+    assert!(of(|c| matches!(c, seen::Change::Saving(_))), "{heard:?}");
 }
 #[test]
 fn clock_at_midnight_noon_and_evening() {
