@@ -36,6 +36,9 @@ const CLOSED: u32 = WM_APP + 3;
 const STEP: Duration = Duration::from_millis(30);
 /// How many windows are remembered as having been in front.
 const FRONTS: usize = 8;
+/// How many of them are offered the keyboard of a hidden window. Each may
+/// take a moment to answer.
+const TRIES: usize = 3;
 
 /// What the watch knows about Explorer's windows.
 #[derive(Default)]
@@ -426,11 +429,15 @@ impl Shared {
             return;
         }
         let fronts = self.windows().fronts.clone();
-        let mut before = fronts.iter().rev().filter(|w| **w != window);
-        if let Some(&to) = before.find(|w| takes_keys(**w)) {
-            if source.bring(to) {
-                self.windows().given.insert(window, to);
-            }
+        // One that is just closing may not take it, and then the one that was
+        // in front before that has it.
+        let before = fronts.iter().rev().copied();
+        let to = before
+            .filter(|&w| w != window && takes_keys(w))
+            .take(TRIES)
+            .find(|&w| source.bring(w));
+        if let Some(to) = to {
+            self.windows().given.insert(window, to);
         }
         if source.front() == window {
             veil::lift(window)
@@ -474,8 +481,10 @@ impl Shared {
             self.begin(raw, &hands)
         }
         // Windows reports one too that was refused the front, or never asked
-        // for it. Nobody was working in that.
-        if self.source.front() == raw {
+        // for it. Nobody was working in that, nor in a new tab, which is a
+        // window by itself until Explorer has joined it to its own.
+        let [_, tab] = self.source.classes();
+        if self.source.front() == raw && !is(handle(raw), tab) {
             let clicked = hands.button && hands.over == raw;
             self.windows().comes_forward(raw, clicked, Instant::now());
             // Whoever follows it may be waiting for Explorer to answer, and

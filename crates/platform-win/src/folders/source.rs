@@ -88,7 +88,10 @@ impl Source for Explorer {
     }
     /// Windows gives the keyboard to whom the user is working with, and
     /// refuses a program in the background. This one speaks for the window
-    /// that has it now: the two threads share their input for a moment.
+    /// that has it now: the two threads share their input for a moment. Right
+    /// after a click or a key Windows refuses that too, and listens to the
+    /// program the last input came from. That is this one after an input that
+    /// moves and presses nothing.
     fn bring(&self, window: isize) -> bool {
         let (to, front) = (handle(window), handle(self.front()));
         let given = unsafe {
@@ -98,7 +101,15 @@ impl Source for Explorer {
             }
             let (me, theirs) = (GetCurrentThreadId(), maker(front).0);
             let joined = theirs != 0 && AttachThreadInput(me, theirs, true).as_bool();
-            let given = SetForegroundWindow(to).as_bool();
+            let mut given = SetForegroundWindow(to).as_bool();
+            if !given {
+                let nothing = INPUT {
+                    r#type: INPUT_MOUSE,
+                    ..Default::default()
+                };
+                SendInput(&[nothing], size_of::<INPUT>() as i32);
+                given = SetForegroundWindow(to).as_bool();
+            }
             if joined {
                 let _ = AttachThreadInput(me, theirs, false);
             }

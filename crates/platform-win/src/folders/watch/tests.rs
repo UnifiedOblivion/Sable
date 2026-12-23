@@ -21,6 +21,8 @@ struct Fake {
     /// Who was given the keyboard, in order.
     brought: Mutex<Vec<isize>>,
     refuses: AtomicBool,
+    /// This one alone does not take the keyboard.
+    closing: AtomicIsize,
     distrusts: AtomicBool,
     unsupported: AtomicBool,
     started: Mutex<Vec<(Place, Option<PathBuf>)>>,
@@ -95,7 +97,7 @@ impl Source for Own {
         self.0.front.load(SeqCst)
     }
     fn bring(&self, window: isize) -> bool {
-        let gives = !self.0.refuses.load(SeqCst);
+        let gives = !self.0.refuses.load(SeqCst) && self.0.closing.load(SeqCst) != window;
         if gives {
             self.0.brought.lock().unwrap().push(window);
             self.0.front.store(window, SeqCst)
@@ -391,6 +393,34 @@ fn a_hidden_window_never_keeps_the_keyboard() {
     assert_eq!(desk.end(&told), End::Handed);
     assert_eq!(brought().len(), 3);
     unsafe { DestroyWindow(handle(before)).unwrap() }
+}
+/// A new tab is in front by itself before Explorer joins it to its window,
+/// and a window that is closing may not answer. The keyboard goes back to
+/// where someone was working, and Explorer's window stays hidden.
+#[test]
+fn the_keyboard_goes_back_to_where_someone_was_working() {
+    let desk = Desktop::new();
+    let (before, closing, w) = (window(), window(), window());
+    let tab = make(TAB, WS_POPUP, None);
+    for raw in [before, closing] {
+        desk.shared.keep(raw)
+    }
+    for front in [before, closing, tab] {
+        desk.fake.front.store(front, SeqCst);
+        desk.shared.comes_forward(front)
+    }
+    assert_eq!(desk.shared.windows().fronts, [before, closing]);
+    desk.fake.closing.store(closing, SeqCst);
+    desk.tab(w, Look::Soon);
+    desk.fake.front.store(w, SeqCst);
+    let told = desk.follow(w, None);
+    assert!(until(|| *desk.fake.brought.lock().unwrap() == [before]));
+    assert!(held(w));
+    desk.shared.stopped.store(true, SeqCst);
+    assert_eq!(desk.end(&told), End::Stopped);
+    for raw in [before, closing, tab, w] {
+        unsafe { DestroyWindow(handle(raw)).unwrap() }
+    }
 }
 /// Windows can refuse, and there may be nobody to give it to. Then the window
 /// is in plain sight.
