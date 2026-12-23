@@ -104,7 +104,8 @@
   $effect(() => { void [layout, prefs.interface_style, prefs.accent, prefs.settings_theme, s.icons, w]; paint() })
   $effect(() => () => cancelAnimationFrame(frame))
 
-  const spot = (e: PointerEvent) => { const b = canvas!.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top } }
+  // In the drawing's own pixels, whatever the text size makes of them on screen.
+  const spot = (e: PointerEvent) => { const b = canvas!.getBoundingClientRect(), k = canvas!.offsetWidth / b.width; return { x: (e.clientX - b.left) * k, y: (e.clientY - b.top) * k } }
   function grab(e: PointerEvent, part: 'top' | 'side') {
     if (e.button) return
     e.preventDefault(); e.stopPropagation()

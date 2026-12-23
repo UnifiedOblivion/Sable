@@ -32,7 +32,7 @@
       const paper=document.getElementById('answer-text')
       if(!paper)return
       const match=search.trim()?paper.querySelector('mark'):null
-      paper.scrollTop=match?paper.scrollTop+match.getBoundingClientRect().top-paper.getBoundingClientRect().top-78:0
+      paper.scrollTop=match?paper.scrollTop+(match.getBoundingClientRect().top-paper.getBoundingClientRect().top)*paper.offsetHeight/paper.getBoundingClientRect().height-78:0
     })
     return ()=>cancelAnimationFrame(frame)
   })
@@ -228,7 +228,7 @@
   </div>
 </section>
 <style>
-  .reader{height:clamp(355px,calc(100vh - 190px),850px);display:grid;grid-template-columns:clamp(210px,35%,320px) minmax(0,1fr);margin-top:8px;container-type:inline-size}
+  .reader{height:clamp(355px,calc(var(--vh) * 100 - 190px),850px);display:grid;grid-template-columns:clamp(210px,35%,320px) minmax(0,1fr);margin-top:8px;container-type:inline-size}
   .inbox,.reading{min-width:0;min-height:0;display:grid;grid-template-rows:50px minmax(0,1fr) auto}
   .inbox{border-right:1px solid var(--border);background:var(--bg-well)}
   .tools,.actions,.subject,.signature,.related,.tools label{display:flex;align-items:center;gap:7px}

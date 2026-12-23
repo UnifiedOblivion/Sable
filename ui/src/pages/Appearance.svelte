@@ -19,6 +19,8 @@
   import Pace from '../Pace.svelte'
   import Picture from '../Picture.svelte'
   import Pictures from '../Pictures.svelte'
+  import Orb from '../Orb.svelte'
+  import ViewArt from '../ViewArt.svelte'
   import { options, percent, settings } from '../settings'
   import type { Accent } from '../accent'
   import { GLASS_CHARACTERS, SURFACE_NAMES, characterOf, cornerRadius, lookOf, sharedLook, sheet, tempo, tiles, dockTools, type CornerStyle, type DitherPattern, type GlassCharacter, type Look, type Prefs, type SurfaceKey } from '../shell'
@@ -60,6 +62,13 @@
   const mini = $derived([...dockTools.filter(key => prefs.dock_suite[key]).map(key => 'suite:' + dockTools.indexOf(key)), ...tiles(snapshot.dock_pins).map(a => a.id)].slice(0, 3))
   const firm = $derived(opaque || prefs.increase_contrast)
   const corners: [CornerStyle, string][] = [['Subtle', 'Subtle'], ['Rounded', 'Rounded'], ['Capsule', 'Capsule']]
+  const companions: [Prefs['companion'], string, string][] = [
+    ['Marten', 'Marten', 'The marten that lives in the Notch.'], ['Sphere', 'Sphere', 'A ball of points that turns with your voice.'], ['Sign', 'Sign', 'Only the status light, for a quiet Notch.'],
+  ]
+  const changes: [Prefs['view_change'], string, string][] = [
+    ['Theme', 'The style’s own', 'Sable changes shape, Dither comes apart into points and Focus fades.'], ['Morph', 'Changing shape', 'One shape grows into the other.'],
+    ['Points', 'Points', 'The view comes apart into points and gathers again.'], ['Fade', 'Fading', 'One view fades as the next appears.'],
+  ]
   const examples = ['Listening', 'Searching', 'Thinking', 'Writing', 'Coding', 'Uploading', 'Syncing', 'Done'] as const
   let replay = $state(0)
   function setCharacter(name: string) {
@@ -87,7 +96,7 @@
       onchange={v => s.change({ settings_theme: v as Prefs['settings_theme'] })}/>
   </h2>
   <div class="style-picker" id="s-interface_style" class:found={s.found === 'interface_style'}>
-    <StylePicker value={prefs.interface_style} animate={!still && prefs.icon_micro_animations}
+    <StylePicker value={prefs.interface_style} {tone} pattern={prefs.print_pattern} pale={s.light} animate={!still && prefs.icon_micro_animations}
       balanced={prefs.balanced_motion} duration={tempo[prefs.animation_speed]} onchange={interface_style => s.change({ interface_style })}/>
     {#if dither}
       <div class="tray">
@@ -202,16 +211,26 @@
   <h2>Shape and figures<span>Here and on the desktop</span></h2>
   <section>
     <Row id="corner_style" label="Control corners" hint={prefs.corner_style === 'Capsule' ? 'Fully round ends.' : prefs.corner_style === 'Subtle' ? 'Nearly square, with a small radius.' : 'A rounded rectangle that follows each control’s height.'}>
-      <div class="corners" role="radiogroup" tabindex="-1" onkeydown={choiceKey} aria-label="Control corners">
-        {#each corners as [value, label]}
-          <button role="radio" aria-checked={prefs.corner_style === value} tabindex={prefs.corner_style === value ? 0 : -1} onclick={() => s.change({ corner_style: value })}>
-            <i style:--k="{cornerRadius(value, 18)}px" aria-hidden="true"></i>{label}
-          </button>
-        {/each}
-      </div>
+      <Pictures label="Control corners" value={prefs.corner_style} options={options(corners) as { value: CornerStyle; label: string }[]} width={88} height={48} onchange={corner_style => s.change({ corner_style })}>
+        {#snippet art(value)}<span class="corner" style:--k="{cornerRadius(value, 20)}px"><i></i><i></i></span>{/snippet}
+      </Pictures>
     </Row>
     <Choice field="numerals" label="Large numerals" items={[['Theme', 'Theme'], ['Matrix', 'Dot matrix'], ['Standard', 'Standard']]}
       hint={prefs.numerals === 'Matrix' ? 'The clock, temperature and timers are set in lit points.' : prefs.numerals === 'Standard' ? 'Plain figures everywhere.' : 'Dither uses a dot matrix. Sable and Focus use plain figures.'}/>
+  </section>
+  <h2>Companion<span>In the Notch, while Sable listens, thinks and speaks</span></h2>
+  <section>
+    <Row id="companion" label="Shown as" hint={companions.find(c => c[0] === prefs.companion)?.[2] ?? ''}>
+      <Pictures label="Companion" value={prefs.companion} options={companions.map(([value, label]) => ({ value, label }))} width={88} height={64} onchange={companion => s.change({ companion })}>
+        {#snippet art(value, active)}
+          <span class="companion">
+            {#if value === 'Marten'}<Icon name="brand" size={44}/>
+            {:else if value === 'Sphere'}<Orb style="Dither" size={48} {active} calm={still} balanced={prefs.balanced_motion} speed={tempo[prefs.animation_speed]}/>
+            {:else}<SignalLight state="Listening" size={38} active={active} preview/>{/if}
+          </span>
+        {/snippet}
+      </Pictures>
+    </Row>
   </section>
   <h2>Widget icons</h2>
   <section id="s-widget_icons" class:found={s.found === 'widget_icons'}>
@@ -254,6 +273,23 @@
   <section>
     <MotionAmount label="How much moves"/>
     <Toggle field="icon_micro_animations" label="Icon animations" hint="Animate icons on hover, during playback and while listening."/>
+    <Choice field="icon_motion" label="How icons move" items={[['Lively', 'Lively'], ['Subtle', 'Subtle']]} off={still || !prefs.icon_micro_animations}
+      hint={prefs.icon_motion === 'Lively' ? 'Each icon acts out what it stands for.' : 'Icons only shift a little.'}/>
     <Toggle field="fades" label="Subtle hover and fade animations"/>
   </section>
+  <h2>Change between views<span>When the Notch, Search or a panel turns to something else</span></h2>
+  <section>
+    <Row id="view_change" label="One view becomes the next by" hint={changes.find(c => c[0] === prefs.view_change)?.[2] ?? ''} stack off={still}>
+      <Pictures label="Change between views" value={prefs.view_change} options={changes.map(([value, label]) => ({ value, label }))} width={112} height={72} onchange={view_change => s.change({ view_change })}>
+        {#snippet art(value, active)}<ViewArt kind={value} style={prefs.interface_style} {active} {still}/>{/snippet}
+      </Pictures>
+    </Row>
+  </section>
 {/if}
+
+<style>
+  .corner {position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:6px}
+  .corner i {width:30px;height:20px;border-radius:var(--k);background:var(--selection)}
+  .corner i+i {width:24px;background:#2b2b31;box-shadow:inset 0 0 0 1px #ffffff40}
+  .companion {position:absolute;inset:0;display:grid;place-items:center}
+</style>

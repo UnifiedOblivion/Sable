@@ -40,7 +40,8 @@
   let sweep: { x: number; y?: number; r: number; power: number } | undefined
 
   $effect(() => host && whenNear(host, () => near = true))
-  const sharp = () => Math.min(2, devicePixelRatio || 1)
+  // Settings text size zooms the page, which gives a page pixel more of the screen.
+  const sharp = () => Math.min(2, (devicePixelRatio || 1) * (canvas?.currentCSSZoom ?? 1))
   const make = () => print({ tone, ink, w, h, scale: sharp(), strength: ink === 'Contour' ? 1 : .35 + .65 * strength, sweep, paper })
   async function draw(arriving = false) {
     const mine = ++job, next = await make()

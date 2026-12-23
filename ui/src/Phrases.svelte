@@ -171,7 +171,7 @@
   .columns span:last-child{grid-area:1/2;justify-self:end}
   .columns{min-height:39px;padding:4px 45px 4px 18px;color:var(--text-2);font-size:12px;font-weight:540;border-block:1px solid var(--border);background:rgb(255 255 255 / .018)}
   .columns span:nth-child(2){grid-area:1/2}
-  .list{max-height:clamp(218px,40vh,440px);scrollbar-color:var(--border-strong) transparent;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-width:thin}
+  .list{max-height:clamp(218px,calc(var(--vh) * 40),440px);scrollbar-color:var(--border-strong) transparent;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-width:thin}
   .entry{gap:0;margin:0 5px;border-radius:var(--c-sm)}
   .entry+.entry{border-top:1px solid var(--border-subtle)}
   .entry:hover,.entry:focus-within{background:var(--rail-row-selected)}

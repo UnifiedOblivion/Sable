@@ -15,7 +15,7 @@ export const picture = (tone: number, w = 800, h = 260, fit = false) => 'data:im
   `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 800 260" preserveAspectRatio="${fit && SCENES[tone].fit === 'slice' ? 'xMidYMid slice' : 'none'}">${SCENES[tone].body('s')}</svg>`)
 
 /** The scene drawn once at a size, or null when it cannot be read. */
-function raster(tone: number, w: number, h: number, fit = false) {
+export function raster(tone: number, w: number, h: number, fit = false) {
   return new Promise<ImageData | null>(done => {
     const image = new Image()
     image.onerror = () => done(null)
@@ -49,6 +49,24 @@ function plate(tone: number) {
     plates.set(tone, made)
   }
   return made
+}
+/** A box blur `r` cells to each side, three times each way. Edges repeat. */
+function ease(a: Float32Array, w: number, h: number, r: number) {
+  if (r < 1) return
+  const line = new Float32Array(Math.max(w, h)), size = r * 2 + 1
+  const across = (from: number, n: number, step: number) => {
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0, k = from; i < n; i++, k += step) line[i] = a[k]
+      let sum = line[0] * (r + 1)
+      for (let i = 1; i <= r; i++) sum += line[Math.min(n - 1, i)]
+      for (let i = 0, k = from; i < n; i++, k += step) {
+        a[k] = sum / size
+        sum += line[Math.min(n - 1, i + r + 1)] - line[Math.max(0, i - r)]
+      }
+    }
+  }
+  for (let y = 0; y < h; y++) across(y * w, w, 1)
+  for (let x = 0; x < w; x++) across(x, h, w)
 }
 /** A box blur three cells wide, twice each way. Edges repeat. */
 function soften(a: Float32Array, w: number, h: number) {
@@ -164,7 +182,8 @@ function compose({ tone, ink, w, h, scale, strength, sweep, paper }: Print, sour
     const r = rgb[n], gr = rgb[n + 1], b = rgb[n + 2]
     if (pale) {
       // Paper shows between the marks, and a mark is the scene's own colour, deepened.
-      const bare = .62 * strength * (1 - a), d = a * .46 * strength
+      // A colour is only deepened as far as it is pale, so a red stays red.
+      const bare = .62 * strength * (1 - a), d = a * .46 * strength * (.3 + .7 * Math.min(r, gr, b))
       return put(o, (r + (.985 - r) * bare) * (1 - d * 1.06), (gr + (.98 - gr) * bare) * (1 - d), (b + (.965 - b) * bare) * (1 - d * .8))
     }
     const gain = (.5 + .5 * l) / Math.max(r, gr, b, .02) * 1.12
@@ -177,11 +196,15 @@ function compose({ tone, ink, w, h, scale, strength, sweep, paper }: Print, sour
     const ground = paper ? .955 : .072, line = paper ? .42 : .74, levels = 13
     const row = new Float32Array((W + 1) * (H + 1))
     for (let y = 0; y <= H; y++) for (let x = 0; x <= W; x++) row[y * (W + 1) + x] = smooth(x / W, y / H) * levels
+    // A hard edge in the picture would stack every line in one place. Eased first, it is a slope.
+    ease(row, W + 1, H + 1, Math.round(2.2 * scale))
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const k = y * (W + 1) + x, v = row[k]
       const slope = Math.hypot(row[k + 1] - v, row[k + W + 1] - v) || 1e-6
       const near = Math.abs(v - Math.round(v)) / slope, heavy = Math.round(v) % 4 === 0
-      const a = clamp((heavy ? 1.15 : .8) * scale * .8 - near + .5) * (heavy ? .62 : .32) * clamp(slope * 90 / scale)
+      // On a steep slope the light lines give way, so the heavy ones stay apart.
+      const room = 1 / (slope * scale), open = heavy ? .3 + .7 * clamp(room - .5) : clamp((room - 2.2) / 2)
+      const a = clamp((heavy ? 1.15 : .8) * scale * .8 - near + .5) * (heavy ? .62 : .36) * open * clamp(slope * 90 / scale)
       const c = ground + (line - ground) * a + (paper ? -.03 : .035) * (v / levels - .4)
       put((y * W + x) * 4, c, c, c + (paper ? .006 : .008))
     }

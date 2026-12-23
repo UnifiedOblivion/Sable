@@ -347,7 +347,7 @@
   </div>
 </section>
 <style>
-  .reader{height:clamp(355px,calc(100vh - 250px),820px);display:grid;grid-template-columns:clamp(220px,36%,330px) minmax(0,1fr);margin-top:8px;container-type:inline-size}
+  .reader{height:clamp(355px,calc(var(--vh) * 100 - 250px),820px);display:grid;grid-template-columns:clamp(220px,36%,330px) minmax(0,1fr);margin-top:8px;container-type:inline-size}
   .inbox,.reading{min-width:0;min-height:0;display:grid;grid-template-rows:50px minmax(0,1fr) auto}
   .inbox{border-right:1px solid var(--border);background:var(--bg-well)}
   .tools,.actions,.subject,.tools label,.facts,.chip,.why,.texts h4,.same{display:flex;align-items:center;gap:7px}

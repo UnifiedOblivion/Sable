@@ -3,6 +3,8 @@
    *  below it. It stays pinned while the page scrolls and shrinks out of the way; the switch
    *  brings one surface forward, the chips play its states, and the background chips put it over
    *  a dark, a bright and a busy desktop to check the material holds up. */
+  import { untrack } from 'svelte'
+  import Desk from './Desk.svelte'
   import Segmented from './Segmented.svelte'
   import Vista from './Vista.svelte'
   import Icon from './Icon.svelte'
@@ -15,8 +17,11 @@
   import { REST_AFTER, provideRest } from './rest'
   import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, sideScale, whisperAvailable, hubName, tempo, type Snapshot } from './shell'
 
-  let { overview=false, tone=0, trying=false, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, light = false, onscene, onvoice }: {
-    overview?:boolean; tone?:number; trying?:boolean; connectorPage?: boolean
+  let { overview=false, tone=0, trying=false, versus, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, light = false, onscene, onvoice }: {
+    overview?:boolean; tone?:number; trying?:boolean
+    /** A look to stand beside the desktop as it is: now on the left, this on the right. */
+    versus?:{ snapshot:Snapshot; tone:number; name:string }
+    connectorPage?: boolean
     agentPage?: boolean; snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string; shortDate: string
     scene?: string; surface?: string; scrolled?: boolean; compact?: boolean; calm?: boolean; onscene?: (scene: string) => void
     /** Set beside the settings in a wide window: a taller screen that never shrinks. */
@@ -85,6 +90,7 @@
     const id = window.setTimeout(() => rested = true, REST_AFTER)
     return () => clearTimeout(id)
   })
+  const fitNotch = (other: Snapshot) => Math.min((small ? .42 : .59) * notchScale[other.preferences.notch_scale], (width - 24) / NW)
   // How large each surface is drawn, by what the switch has brought forward.
   const scale = $derived.by(() => {
     const fit = (k: number, w: number) => Math.min(k, (width - 24) / w)
@@ -96,6 +102,27 @@
     if (surface === 'search') return { dock: 0, notch: 0, search: fit(small ? .44 : .84, SW) }
     return { dock: fit(small ? .5 : .64, DW), notch: fit((small ? .42 : .59) * notchScale[prefs.notch_scale], NW), search: !small && scene === 'Searching' ? fit(.45, SW) : 0 }
   })
+  // The other look slides in from the right as far as the middle. When it is chosen it goes on to
+  // cover the rest, and when it is not it goes back the way it came. Then it is taken away.
+  let beside = $state.raw<typeof versus>()
+  let cut = $state(100)
+  $effect(() => {
+    if (versus) {
+      const fresh = !untrack(() => beside)
+      beside = versus
+      // A new layer has to stand at the edge for a moment before it can slide.
+      if (fresh && !calm) requestAnimationFrame(() => requestAnimationFrame(() => { if (versus) cut = 50 }))
+      else cut = 50
+    } else if (untrack(() => beside)) {
+      cut = untrack(() => beside!.tone) === tone ? 0 : 100
+      if (calm) beside = undefined
+    }
+  })
+  function slid(e: TransitionEvent) {
+    if (e.propertyName !== '--cut' || versus) return
+    beside = undefined
+    cut = 100
+  }
   const states = $derived(
     surface === 'side' ? ['Rest',...VIEWS.map(([view]) => view)] :
     surface === 'search' ? ['Rest','Hover','Searching','Files','Actions'] :
@@ -162,6 +189,13 @@
     <div class="slot foot" class:away={!scale.dock} inert={!scale.dock} style:--k={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">
       <DockPreview {prefs} pins={dockPins} weather={snapshot.weather} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm}/>
     </div>
+    {#if beside && gallery}
+      <div class="versus" style:--cut={cut} ontransitionend={slid}>
+        <div class="other"><Desk snapshot={beside.snapshot} tone={beside.tone} {icons} {time} {shortDate} dock={scale.dock} notch={fitNotch(beside.snapshot)} floor={FLOOR} {calm}/></div>
+        <i class="seam"></i>
+        <span class="tag now">Now</span><span class="tag then">{beside.name}</span>
+      </div>
+    {/if}
   </div>
   <div class="tools">
     {#if connectorPage}
@@ -199,6 +233,7 @@
   .stage {position:sticky;top:0;z-index:1;height:279px;pointer-events:none}
   .rested :global(:is(*,::before,::after)) {animation-play-state:paused!important}
   .stage.gallery:not(.closed){height:196px}
+  .stage.gallery.compact:not(.closed){height:132px}
   .stage.gallery:not(.closed) .body{padding-bottom:9px}
   .gallery:not(.closed) .tools {position:absolute;left:12px;right:12px;top:17px;padding:0;pointer-events:none}
   .gallery:not(.closed) .tools :global(.seg),.gallery:not(.closed) .tools .grounds,.gallery:not(.closed) .tools .fold {
@@ -251,7 +286,19 @@
   .mid {top:50%;height:var(--h);margin-top:calc(var(--h) / -2);transform:scale(var(--k))}
   .mid.away {transform:translateY(16px) scale(calc(var(--k) * .94))}
 
-  .tools {display:flex;align-items:center;gap:10px;padding:10px 0 14px}
+  /* Two looks side by side, with a seam between them. */
+  .versus {position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none;transition:--cut var(--tempo) var(--ease-out)}
+  .other {position:absolute;inset:0;clip-path:inset(0 0 0 calc(var(--cut) * 1%))}
+  .seam {position:absolute;top:0;bottom:0;left:calc(var(--cut) * 1%);width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 0 1px #0004,0 0 14px #0006}
+  .tag {position:absolute;bottom:12px;padding:3px 9px;font:570 12px/18px var(--face-ui);color:#fff;background:#0c0c10c9;border-radius:var(--c-sm,6.5px);box-shadow:inset 0 0 0 1px #ffffff2b;opacity:calc((100 - var(--cut)) / 50)}
+  .now {left:12px}
+  .then {right:12px}
+  :global(.window.dither) .versus {transition-timing-function:steps(12)}
+  :global(.window.dither) .seam {width:4px;margin-left:-2px;background:repeating-linear-gradient(#fff 0 2px,transparent 2px 4px)}
+  :global(.window.focus) .seam {width:1px}
+  :global(.window.still) .versus {transition:none}
+
+  .tools {display:flex;align-items:center;gap:8px;padding:12px 0 16px}
   .tools [data-moods] {min-width:0}
   .tools [data-moods] :global(.seg) {display:flex}
   .tools :global(.seg) {flex-shrink:0}

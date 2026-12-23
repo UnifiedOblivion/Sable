@@ -12,6 +12,7 @@
     format,
     width = 240,
     onchange,
+    oninput,
   }: {
     value?: number;
     min: number;
@@ -22,6 +23,8 @@
     format?: (v: number) => string;
     width?: number;
     onchange?: (v: number) => void;
+    /** Hears every step on the way. `onchange` then waits until the slider is let go. */
+    oninput?: (v: number) => void;
   } = $props();
   const share = $derived(max > min ? (value - min) / (max - min) : 0);
 </script>
@@ -36,7 +39,8 @@
     style:--v={share}
     aria-label={label}
     aria-valuetext={format?.(value)}
-    oninput={(e) => onchange?.(e.currentTarget.valueAsNumber)}
+    oninput={(e) => (oninput ?? onchange)?.(e.currentTarget.valueAsNumber)}
+    onchange={(e) => { if (oninput) onchange?.(e.currentTarget.valueAsNumber) }}
   />
   {#if ticks.length}
     <div class="ticks" aria-hidden="true">
@@ -75,8 +79,7 @@
   }
   input:hover::-webkit-slider-thumb {transform:scale(1.1)}
   input:active::-webkit-slider-thumb {transform:scale(1.13,.97);box-shadow:var(--knob-edge),0 0 0 5px var(--live-wash)}
-  input:focus-visible {outline:none}
-  input:focus-visible::-webkit-slider-thumb {box-shadow:0 0 0 2px var(--bg-folio),0 0 0 4px var(--focus-ring)}
+  input:focus-visible {outline:2px solid var(--focus-ring);outline-offset:3px;border-radius:var(--c-xs)}
 
   /* Dither: bars, full height up to the value and short after it. A thin needle stands between. */
   :global(.dither) input {--tw:5px}
@@ -91,8 +94,6 @@
     box-shadow:0 0 0 3px var(--row-ground,var(--panel)),0 0 14px 1px rgb(var(--live-rgb) / .8)}
   :global(.dither) input:hover::-webkit-slider-thumb {transform:scaleY(1.12)}
   :global(.dither) input:active::-webkit-slider-thumb {transform:scale(1.3,1.18);background:var(--live-2)}
-  :global(.dither) input:focus-visible::-webkit-slider-thumb {box-shadow:0 0 0 3px var(--row-ground,var(--panel)),0 0 0 5px var(--focus-ring)}
-
   /* Sable: light gathers at the head of the fill, and the thumb turns to a lens while it is held. */
   :global(.sable) input {--tw:28px}
   :global(.sable) input::-webkit-slider-runnable-track {height:7px;border-radius:var(--c-md);

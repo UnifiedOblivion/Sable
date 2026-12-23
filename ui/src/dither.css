@@ -11,10 +11,17 @@
   --menu-light:0 0 0 .5px #000,0 24px 60px -16px #000,0 4px 14px rgb(0 0 0 / .5);
   --screen-dots:radial-gradient(circle,var(--live) 1.05px,transparent 1.32px) 0 0 / 4px 4px;
   --dot-ink:rgb(var(--live-rgb) / var(--dither-strength));
+  /* The chosen print as a mask, for controls that carry a little of it. */
+  --tile:radial-gradient(circle,#000 1.05px,transparent 1.35px) 0 0 / 3px 3px;
   /* The ground of an instrument: a faint measuring grid of points. */
   --instrument:radial-gradient(circle,rgb(var(--text-rgb) / calc(.05 + .07 * var(--dither-strength))) .7px,transparent 1px) 50% 0 / 10px 10px;
   --r-card:10px; --r-sheet:12px;
 }
+.window.dither[data-pattern=Bayer] {--tile:conic-gradient(#000 25%,transparent 0 50%,#000 0 75%,transparent 0) 0 0 / 4px 4px}
+.window.dither[data-pattern=Cells] {--tile:conic-gradient(at 3px 3px,transparent 270deg,#000 0) 0 0 / 4px 4px}
+.window.dither[data-pattern=Glyphs] {--tile:conic-gradient(at 3px 1px,transparent 270deg,#000 0) 0 0 / 5px 3px}
+.window.dither[data-pattern=Lines] {--tile:linear-gradient(#000 1.5px,transparent 0) 0 0 / 3px 3px}
+.window.dither[data-pattern=Weave] {--tile:repeating-linear-gradient(45deg,#000 0 1px,transparent 1px 2.8px)}
 .window.dither[data-corners=Subtle] {--r-card:6px;--r-sheet:7px}
 .window.dither[data-corners=Capsule] {--r-card:15px;--r-sheet:17px}
 .window.dither.light {
@@ -42,28 +49,28 @@
 .window.dither .filter:focus-within {border-color:var(--border-strong);box-shadow:none;background:var(--bg-well)}
 .window.dither nav button {font-weight:450;letter-spacing:-.004em}
 .window.dither nav button.current {font-weight:520}
-.window.dither nav h3 {font-weight:480}
+.window.dither nav h2 {font-weight:480}
 .window.dither nav .plate {overflow:hidden;box-shadow:inset 0 0 0 1px var(--border)}
 .window.dither nav .plate::after {content:"";position:absolute;inset:1px;pointer-events:none;border-radius:inherit;
-  background:var(--screen-dots);mask:linear-gradient(100deg,transparent 52%,#000);opacity:calc(.62 * var(--dither-strength))}
+  background:var(--live);mask:linear-gradient(100deg,transparent 52%,#000),var(--tile);mask-composite:intersect;opacity:calc(.62 * var(--dither-strength))}
 .window.dither.collapsed nav .plate::after {display:none}
 
 /* The foot of the sidebar is a print of the theme's own place. */
-.window.dither:not(.contrast) .wearing {margin:0;padding:52px 14px 12px;border:0;border-radius:0;align-items:flex-end}
+.window.dither:not(.contrast) .wearing {margin:0;padding:36px 16px 12px;border:0;border-radius:0;align-items:flex-end}
 .window.dither:not(.contrast) .wearing:hover {background:none}
 .window.dither:not(.contrast) .wearing .scene {position:absolute;z-index:-1;inset:0;width:auto;height:auto;border-radius:0;box-shadow:none;
   mask:linear-gradient(0deg,rgb(0 0 0 / .5),#000 26%,rgb(0 0 0 / .7) 55%,transparent);transition:opacity var(--dur-panel)}
-.window.dither:not(.contrast) .wearing::before {content:"";position:absolute;z-index:-1;inset:0;background:linear-gradient(0deg,var(--rail-surface) 6%,transparent 66%);z-index:0}
+.window.dither:not(.contrast) .wearing::before {content:"";position:absolute;z-index:-1;inset:0;background:linear-gradient(0deg,var(--rail-surface) 42%,transparent 78%);z-index:0}
 .window.dither:not(.contrast) .wearing .what {position:relative;z-index:1;width:100%;display:flex;align-items:baseline;gap:8px}
 .window.dither:not(.contrast) .wearing small {margin-left:auto;color:var(--text-2)}
 .window.dither.inset .wearing {border-radius:0 0 var(--r-sheet) var(--r-sheet)}
-.window.dither.collapsed:not(.contrast) .wearing {padding:30px 0}
+.window.dither.collapsed:not(.contrast) .wearing {padding:20px 0}
 
 /* Chapters are plain tabs. The one in use is a key with a printed foot. */
 .window.dither .chapters {padding-bottom:12px;--key-height:28px}
 .window.dither .chapters .seg {border:0;gap:4px;padding:0;background:none}
 .window.dither .chapters .thumb {top:0}
-.window.dither .chapters .seg button[role=radio] {flex:0 0 auto;padding-inline:11px;box-shadow:inset 0 0 0 1px var(--border)}
+.window.dither .chapters .seg button {flex:0 0 auto;padding-inline:12px;box-shadow:inset 0 0 0 1px var(--border)}
 .window.dither .chapters .seg button.on {box-shadow:none}
 .window.dither .chapters .thumb i {margin-left:2px;margin-right:-2px}
 .window.dither.chaptered .chapters::after {content:"";position:absolute;left:-60px;right:-60px;bottom:0;border-bottom:1px solid var(--border);opacity:0;transition:opacity var(--dur-std)}

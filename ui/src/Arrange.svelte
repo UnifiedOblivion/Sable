@@ -54,7 +54,7 @@
     if (!press) return
     // Let go outside, before the drag had the pointer: nothing is held.
     if (!e.buttons) return drop()
-    const dx = e.clientX - press.x, dy = e.clientY - press.y
+    const k = box ? box.offsetWidth / box.getBoundingClientRect().width : 1, dx = (e.clientX - press.x) * k, dy = (e.clientY - press.y) * k
     if (!drag) {
       if (Math.hypot(dx, dy) < 5) return
       box?.setPointerCapture(press.id)

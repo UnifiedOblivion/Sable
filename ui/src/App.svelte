@@ -2,17 +2,20 @@
   /** The Settings window: its frame, its map of pages, and the one copy of the settings that every
    *  page reads. Pages live in `pages/` or in a component of their own; `settings.ts` holds the
    *  map and what search can find. */
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import './atelier.css'
   import './sable.css'
   import './focus.css'
   import './dither.css'
   import { provideSignals } from './SignalLight.svelte'
   import Segmented from './Segmented.svelte'
+  import Finder from './Finder.svelte'
   import Icon from './Icon.svelte'
   import SettingIcon from './SettingIcon.svelte'
   import SectionMenu from './SectionMenu.svelte'
+  import Tip from './Tip.svelte'
   import OpticalPaint from './OpticalPaint.svelte'
+  import { answer, arrive, travel, type Span } from './motion'
   import { soften, type Backdrop } from './backdrop'
   import { picture } from './print'
   import Vista from './Vista.svelte'
@@ -23,6 +26,7 @@
   import Side from './pages/Side.svelte'
   import Search from './pages/Search.svelte'
   import General from './pages/General.svelte'
+  import Widgets from './pages/Widgets.svelte'
   import Voice from './Voice.svelte'
   import Agents from './Agents.svelte'
   import Connectors from './Connectors.svelte'
@@ -35,7 +39,7 @@
   import AskHistory from './AskHistory.svelte'
   import { apply, ramp } from './accent'
   import { patchOf, sceneFor, themeAt, themeOf, worn } from './themes'
-  import { CHAPTERS, GROUPS, ORDER, PAGES, SIDE, chapterFor, lookUp, placeOf, provideSettings, type Find, type Patch } from './settings'
+  import { CHAPTERS, GROUPS, ORDER, PAGES, SIDE, WIDGETS, chapterFor, lookUp, placeOf, provideSettings, type Find, type Patch } from './settings'
   import { DEFAULT_HOTKEYS, clockText, everyMinute, send, tempo, web, type ConnectorJob, type HotkeyCapture, type HotkeyKey, type Incoming, type Prefs, type Snapshot, type VoiceJob } from './shell'
 
   const tints: Record<string, number> = { Whisper: .5, Balanced: 1, Defined: 1.7 }
@@ -59,28 +63,30 @@
   let previousPages = $state<Stop[]>([])
   let nextPages = $state<Stop[]>([])
   let query = $state('')
-  let pick = $state(0)
   let found = $state('')
   let scene = $state('Rest')
   let surface = $state('all')
   let trial = $state<number | null>(null)
   let editingFocus = $state(false)
   let scrolled = $state(false)
-  let collapsed = $state(false)
+  let folded = $state(false), drawer = $state(false)
   // Ctrl is down: the sidebar shows the number of each page.
   let numbered = $state(false)
-  // A wide window sets the desktop preview beside the settings.
-  let wide = $state(false)
-  let lightSystem = $state(false)
-  let plate = $state(0)
+  // The page's own size, after Settings text size has scaled it.
+  let room = $state(1040), tall = $state(820)
+  let lightSystem = $state(false), stillSystem = $state(false)
+  let plate = $state<Span>([0, 0])
 
   let main = $state<HTMLElement>()
   let article = $state<HTMLElement>()
   let field = $state<HTMLInputElement>()
   let rail = $state<HTMLElement>()
+  let plateEl = $state<HTMLElement>()
   let notebook = $state<ReturnType<typeof Notebook>>()
   let reader = $state<ReturnType<typeof AskHistory>>()
-  let flash = 0, toast = 0, captureErrTimer = 0
+  let flash = 0, toast = 0, captureErrTimer = 0, quiet = 0, plated = 0
+  // What a screen reader is told: news in its own time, and trouble at once.
+  let said = $state(''), alarm = $state(''), unsaved = false
   // Settings the user has just moved. The shell's echo of an older value never overrides them.
   const touched = new Map<string, number>()
 
@@ -88,7 +94,14 @@
   const focus = $derived(prefs?.interface_style === 'Focus')
   const dither = $derived(prefs?.interface_style === 'Dither')
   const sable = $derived(!focus && !dither)
-  const calm = $derived(!!prefs?.reduced_motion || !!(prefs?.follow_windows_motion && snapshot?.system_reduced))
+  const calm = $derived(!!prefs?.reduced_motion || !!(prefs?.follow_windows_motion && (snapshot?.system_reduced || stillSystem)))
+  const zoom = $derived((prefs?.settings_text ?? 100) / 100)
+  // With little room the sidebar folds to its glyphs and opens over the page when it is asked for.
+  const narrow = $derived(room < 760)
+  const collapsed = $derived(narrow ? !drawer : folded)
+  // A wide window sets the desktop preview beside the settings: the two-column rule in atelier.css.
+  const wide = $derived(room >= 1500)
+  const low = $derived(tall < 600)
   const still = $derived(calm || !prefs?.fades)
   const opaque = $derived(!!prefs?.reduce_transparency || !!(prefs?.follow_windows_transparency && snapshot?.system_opaque))
   const firm = $derived(opaque || !!prefs?.increase_contrast)
@@ -106,6 +119,11 @@
   const trying = $derived(page === 0 && trial !== null ? themeAt(trial) : undefined)
   const shown = $derived(effective && trying ? { ...effective, preferences: { ...effective.preferences, ...patchOf(trying, effective.preferences) } } : effective)
 
+  // With the whole desktop on stage a look stands beside it. One surface alone wears the look whole.
+  const beside = $derived(trying && shown && surface === 'all' ? { snapshot: shown, tone: trying.tone, name: trying.name } : undefined)
+  /** The page and chapter a step back or forward leads to, for the arrows to name. */
+  const nameOf = (stop?: Stop) => stop && PAGES[stop.page].title + (stop.chapter && stop.page === page ? ', ' + stop.chapter : '')
+  const previous = $derived(nameOf(previousPages.at(-1))), next = $derived(nameOf(nextPages.at(-1)))
   const chapters = $derived(CHAPTERS[page])
   const showPreview = $derived(prefs?.preview_layout !== 'Hidden' && ([0, 1, 2, 6, 7, 8, SIDE].includes(page) || (page === 3 && chapter !== 'Shortcuts')
     || (page === 4 && (chapter === 'Transcript' || prefs?.preview_layout === 'Expanded'))))
@@ -120,14 +138,19 @@
 
   provideSignals({ get prefs() { return prefs! }, get calm() { return still }, get frames() { return frames } })
   provideSettings({
-    get prefs() { return prefs! }, get snapshot() { return snapshot! }, get found() { return found }, get still() { return still },
+    get prefs() { return prefs! }, get snapshot() { return snapshot! }, get found() { return found }, get still() { return still }, get light() { return light },
     get icons() { return icons }, get time() { return time }, get shortDate() { return shortDate },
-    change, jump, show(on, state) { surface = on; scene = state },
+    change, jump, say, show(on, state) { surface = on; scene = state },
   })
+  /** Tell a screen reader something the page shows. The same words twice are still news. */
+  function say(text: string, trouble = false) {
+    if (!prefs?.announce && !trouble) return
+    if (trouble) alarm = alarm === text ? text + '\u00a0' : text
+    else said = said === text ? text + '\u00a0' : text
+  }
 
   $effect(() => { document.documentElement.classList.toggle('calm', still) })
   $effect(() => { if (prefs) apply(prefs.accent) })
-  $effect(() => { void query; pick = 0 })
   // The light behind the window in the Sable style. The last one stays until the next is made.
   let backdrop = $state.raw<Backdrop | null>(null)
   $effect(() => {
@@ -141,23 +164,36 @@
   let ox = $state(0), oy = $state(0)
   $effect(() => {
     if (!sable || !column || !main) return
-    const place = () => { ox = column!.getBoundingClientRect().left; oy = main!.getBoundingClientRect().top }
+    const place = () => { ox = column!.getBoundingClientRect().left / zoom; oy = main!.getBoundingClientRect().top / zoom }
     const watch = new ResizeObserver(place)
     watch.observe(column); watch.observe(main)
     return () => watch.disconnect()
   })
+  $effect(() => { void [page, prefs?.settings_density, prefs?.interface_style]; seat() })
+  // The sidebar folds and opens with the room there is, which moves the rows under the plate.
   $effect(() => {
-    void [page, prefs?.settings_density, prefs?.interface_style, collapsed]
+    if (!rail) return
+    const watch = new ResizeObserver(seat)
+    watch.observe(rail)
+    return () => watch.disconnect()
+  })
+  /** Stand the plate behind the open page. */
+  function seat() {
     const current = rail?.querySelector<HTMLElement>('button.current')
     if (!rail || !current) return
-    plate = current.offsetTop
-    if (plate < rail.scrollTop || plate + current.offsetHeight > rail.scrollTop + rail.clientHeight) current.scrollIntoView({ block: 'nearest' })
-  })
+    const to: Span = [current.offsetTop, current.offsetHeight], from = untrack(() => plate)
+    if (from[0] === to[0] && from[1] === to[1]) return
+    plate = to
+    // Only a turn to another page is a journey. A change of spacing moves the plate at once.
+    if (plateEl && plated !== page) travel(plateEl, 'y', from, to)
+    plated = page
+    if (to[0] < rail.scrollTop || to[0] + to[1] > rail.scrollTop + rail.clientHeight) current.scrollIntoView({ block: 'nearest' })
+  }
 
   /** What the stage shows when a page or a chapter opens. */
   function opening(to: number, part: string) {
     if (to === SIDE) return prefs?.side_notch_view ?? 'Live'
-    if (to === 1 && part === 'Clock & weather' && prefs?.dock_widget_hover) return prefs.show_weather ? 'Weather' : prefs.show_clock ? 'Clock' : 'Rest'
+    if (to === 1 && part === 'Clock & weather' && prefs?.dock_widget_hover) return prefs?.show_weather ? 'Weather' : prefs?.show_clock ? 'Clock' : 'Rest'
     return ({ '1Motion': 'Hover', '1Previews': 'Hover', '2Hub': 'Hub', '2Voice': 'Listening', '3Results': 'Searching', '3Preview': 'Searching', '3Files': 'Files' } as Record<string, string>)[to + part]
       ?? ({ 4: 'Listening', 6: 'Expanded', 7: 'Agents', 8: 'Lookup' } as Record<number, string>)[to] ?? 'Rest'
   }
@@ -175,20 +211,22 @@
     const way = turned ? list.findIndex(c => c.name === destination) - list.findIndex(c => c.name === chapter) : 0
     query = ''
     trial = null
+    const direction = turned ? Math.sign(way) : ORDER.indexOf(to) >= ORDER.indexOf(page) ? 1 : -1
+    // Whoever had the keyboard inside the page that is leaving gets it back on the new one.
+    const inside = active instanceof HTMLElement && !!article?.contains(active)
     if (to !== page) { from = page; surface = PAGES[to].surface }
     page = to
     chapter = destination
     scene = opening(to, destination)
     scrolled = false
+    drawer = false
     if (main) main.scrollTop = 0
-    if (turned) turn(Math.sign(way))
-    else send('page', { tab: to })
-  }
-  /** A new chapter slides in from the side its tab is on. The page itself stays. */
-  function turn(way: number) {
-    if (still || !prefs || !article) return
-    const soft = prefs.balanced_motion || focus
-    article.animate([{ opacity: .2, ...(soft ? {} : { transform: `translateX(${way * 14}px)` }) }, {}], { duration: tempo[prefs.animation_speed] * .76, easing: 'cubic-bezier(.16,1,.3,1)' })
+    if (!turned) send('page', { tab: to })
+    tick().then(() => {
+      if (article) arrive(article, direction, !!turned)
+      if (inside && document.activeElement === document.body) main?.focus({ preventScroll: true })
+      if (!rail?.contains(document.activeElement)) say([PAGES[to].title, destination].filter(Boolean).join(', '))
+    })
   }
   function revisit(forward: boolean) {
     const target = (forward ? nextPages : previousPages).pop()
@@ -212,7 +250,9 @@
     if (has('notch_order', 'notch_sky', 'notch_temp', 'notch_clock', 'notch_date', 'notch_timer', 'notch_width', 'notch_visibility', 'now_playing_side_ears', 'notch_trigger', 'hover_open_delay')) on('notch', 'Rest')
     if (has('dock_widget_style', 'show_clock', 'show_weather')) on('dock', 'Rest')
     if (patch.dock_widget_hover && prefs) on('dock', prefs.show_clock ? 'Clock' : prefs.show_weather ? 'Weather' : 'Rest')
-    if (has('visualizer')) on('notch', 'Listening')
+    if (has('visualizer') || (has('companion') && page === 0)) on('notch', 'Listening')
+    if (has('icon_motion', 'icon_micro_animations') && page === 0) on('dock', 'Hover')
+    if (has('numerals') && page === 0) on('dock', 'Rest')
     if (has('default_expanded_tab', 'hub_prefer_shortcuts', 'hub_player_beside')) on('notch', 'Expanded')
     if (has('hub_items')) on('notch', 'Hub')
     if (patch.side_notch_view) scene = patch.side_notch_view
@@ -240,8 +280,19 @@
     }
     if (patch.search_roots) snapshot.roots = [...patch.search_roots]
     Object.assign(snapshot.preferences, patch)
-    for (const key of Object.keys(patch)) touched.set(key, Date.now())
+    for (const key of Object.keys(patch)) {
+      touched.set(key, Date.now())
+      const row = document.getElementById('s-' + key)
+      if (row) answer(row)
+    }
     send('patch', { patch })
+    unsaved = true
+  }
+  /** The shell has written what was changed here. Said once a run of changes has ended. */
+  function saved() {
+    if (!unsaved) return
+    clearTimeout(quiet)
+    quiet = window.setTimeout(() => { unsaved = false; say('Saved') }, 700)
   }
   /** Play a state on the stage and on the desktop Notch. */
   function play(state: string) {
@@ -250,7 +301,7 @@
     send('preview_notch_state', { state: ({ Hover: 'Rest', Launch: 'Rest', Searching: 'Searching Web', Actions: 'Rest', Recording: 'Rest' } as Record<string, string>)[state] ?? state })
   }
   /** Open the page a setting lives on, bring its row into view and ring it. */
-  async function jump(at: number, id: string) {
+  async function jump(at: number, id: string, keyed = false) {
     query = ''
     field?.blur()
     // A row that shows only for one style or mode gives way to the choice that brings it out.
@@ -273,6 +324,8 @@
     const details = row?.closest('details')
     if (details) details.open = true
     row?.scrollIntoView({ block: ['hotkey', 'app_styles', 'voice_shortcuts'].includes(id) ? 'start' : 'center', behavior: still ? 'auto' : 'smooth' })
+    // Someone who came by keyboard goes on from the control they looked for.
+    if (keyed) (row?.querySelector<HTMLElement>('button:enabled:not([tabindex="-1"]),input:enabled,select:enabled,textarea') ?? main)?.focus({ preventScroll: true })
     found = id
     clearTimeout(flash)
     flash = window.setTimeout(() => found = '', 1900)
@@ -310,13 +363,6 @@
   // Keep IME keys out of those handlers without cancelling native text input.
   function compositionKey(e: KeyboardEvent) {
     if (e.isComposing || e.keyCode === 229) e.stopPropagation()
-  }
-  function filterKey(e: KeyboardEvent) {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault()
-      if (finds.length) pick = (pick + (e.key === 'ArrowDown' ? 1 : finds.length - 1)) % finds.length
-      document.getElementById('find-' + pick)?.scrollIntoView({ block: 'nearest' })
-    } else if (e.key === 'Enter' && finds[pick]) jump(finds[pick][0], finds[pick][1])
   }
   function railKey(e: KeyboardEvent) {
     if (e.altKey || e.ctrlKey || e.metaKey) return
@@ -360,12 +406,6 @@
       navigate(ORDER[e.key === '0' ? 9 : +e.key - 1])
     }
   }
-  function mark(label: string) {
-    const q = query.trim().split(/\s+/)[0] ?? '', at = label.toLowerCase().indexOf(q.toLowerCase())
-    return at < 0 || !q ? [label, '', ''] : [label.slice(0, at), label.slice(at, at + q.length), label.slice(at + q.length)]
-  }
-  /** Where a search result lives: its page, and its chapter on a page that has them. */
-  const whereabouts = ([to, id]: Find) => [PAGES[to].title, ...(CHAPTERS[to] ? [chapterFor(to, id)] : [])]
 
   const bench = {
     get main() { return main }, get field() { return field }, get snapshot() { return snapshot! }, get prefs() { return prefs! },
@@ -387,6 +427,7 @@
     if (data.update && snapshot) snapshot.update = data.update
     if (data.hardware_result && !data.hardware_result.ok) {
       refused = true
+      say('Windows did not accept that change.', true)
       clearTimeout(toast)
       toast = window.setTimeout(() => refused = false, 3200)
     }
@@ -404,6 +445,7 @@
         else touched.delete(key)
       }
       snapshot = data.state
+      saved()
       await tick()
       if (first) send('ready')
     }
@@ -427,10 +469,9 @@
     const system = matchMedia('(prefers-color-scheme: light)'), sync = () => lightSystem = system.matches
     sync()
     system.addEventListener('change', sync)
-    // The same width as the two-column rule in atelier.css.
-    const roomy = matchMedia('(min-width:1500px)'), fit = () => wide = roomy.matches
-    fit()
-    roomy.addEventListener('change', fit)
+    const less = matchMedia('(prefers-reduced-motion: reduce)'), settle = () => stillSystem = less.matches
+    settle()
+    less.addEventListener('change', settle)
     const bootHost = window as unknown as { __sableBoot?: { take: () => Incoming[] } }
     const boot = bootHost.__sableBoot
     const queued = boot?.take() ?? []
@@ -442,14 +483,16 @@
     for (const data of queued) enqueue(data)
     if (!boot) send('hydrate')
     const stop = everyMinute(() => minute = new Date())
-    return () => { system.removeEventListener('change', sync); roomy.removeEventListener('change', fit); web.removeEventListener('message', onMessage); stop() }
+    return () => { system.removeEventListener('change', sync); less.removeEventListener('change', settle); web.removeEventListener('message', onMessage); stop() }
   })
 </script>
 
 <svelte:window onkeydowncapture={compositionKey} onkeydown={keys} onkeyup={e => { if (e.key === 'Control') numbered = false }} onblur={() => numbered = false}/>
 
 {#if snapshot && prefs}
-<div class="window" class:sable class:focus class:dither class:light class:collapsed class:still class:solid={opaque} class:inset={prefs.inset_sidebar}
+<!-- Everything scales as one. The window inside lays itself out for the room that leaves. -->
+<div class="page" style:--zoom={zoom} bind:clientWidth={room} bind:clientHeight={tall}>
+<div class="window" class:sable class:focus class:dither class:light class:collapsed class:narrow class:drawer={narrow && drawer} class:still class:solid={opaque} class:inset={prefs.inset_sidebar}
   class:mono={iconStyle === 'Outline'} class:tint-icons={iconStyle === 'Accent'} class:tinted={prefs.window_tinting} class:contrast={prefs.increase_contrast}
   class:desktop-focus={focus && prefs.focus_desktop} class:balanced={prefs.balanced_motion} class:animated-icons={prefs.icon_micro_animations && !still}
   class:chaptered={!!chapters} class:reading={scrolled} class:lit={sable && !firm && !!backdrop}
@@ -474,48 +517,30 @@
     <div class="brand">
       <div class="drag" role="presentation" onmousedown={e => { if (e.button === 0 && e.detail < 2) send('window_drag') }} ondblclick={() => send('window_maximize')}></div>
       <span class="well"><Icon name="brand" size={24}/></span><span class="name">Sable</span>
-      <button class="rail-toggle" title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        aria-controls="settings-pages" aria-expanded={!collapsed} onclick={() => collapsed = !collapsed}><Icon name="sidebar" size={17}/></button>
+      <button class="rail-toggle" data-tip={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        aria-controls="settings-pages" aria-expanded={!collapsed} onclick={() => { if (narrow) drawer = !drawer; else folded = !folded }}><Icon name="sidebar" size={17}/></button>
     </div>
-    <div class="filter" class:searching={!!query.trim()}>
-      <Icon name="search" size={16}/>
-      <input bind:this={field} type="search" role="combobox" aria-expanded={!!query.trim()} aria-controls="finds" aria-autocomplete="list"
-        aria-activedescendant={finds.length ? 'find-' + pick : undefined} placeholder="Search settings" aria-label="Search settings" bind:value={query}
-        onblur={e => { if (!field?.parentElement?.contains(e.relatedTarget as Node)) query = '' }} onkeydown={filterKey}/>
-      {#if !query && prefs.show_shortcut_hints}<kbd>Ctrl F</kbd>{:else if query}<button aria-label="Clear search" onclick={() => { query = ''; field?.focus() }}><Icon name="close" size={12}/></button>{/if}
-      {#if query.trim()}
-        <div class="finds">
-          <ul id="finds" role="listbox" aria-label="Matching settings">
-            {#each finds as find, i}
-              {@const [before, hit, after] = mark(find[2])}
-              {@const [on, part] = whereabouts(find)}
-              <li id={'find-' + i} role="option" aria-selected={i === pick} tabindex="-1" onpointermove={() => pick = i} onpointerdown={e => { e.preventDefault(); jump(find[0], find[1]) }}>
-                <SettingIcon name={PAGES[find[0]].icon} size={24}/>
-                <span>{before}<mark>{hit}</mark>{after}</span><small>{on}{#if part}<Icon name="right" size={10}/>{part}{/if}</small>
-              </li>
-            {:else}<li class="none" role="option" aria-selected="false" aria-disabled="true">No setting matches “{query.trim()}”</li>{/each}
-          </ul>
-          {#if finds.length}<div class="keys" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd>Move<kbd>↵</kbd>Open<kbd>Esc</kbd>Clear</div>{/if}
-        </div>
-      {/if}
-    </div>
+    <Finder bind:query bind:field {finds} open={(find, keyed) => jump(find[0], find[1], keyed)}/>
     <nav id="settings-pages" bind:this={rail} aria-label="Settings pages">
-      <i class="plate" aria-hidden="true" style:transform="translateY({plate}px)"></i>
+      <i class="plate" aria-hidden="true" bind:this={plateEl} style:transform="translateY({plate[0]}px)" style:height="{plate[1]}px"></i>
       {#each GROUPS as group}
-        <h3>{group.name}</h3>
-        {#each group.pages as i}
-          {@const nth = ORDER.indexOf(i)}
-          <button title={PAGES[i].title + (prefs.show_shortcut_hints && nth < 10 ? '  ·  Ctrl+' + (nth + 1) % 10 : '')} class:current={page === i} aria-current={page === i ? 'page' : undefined}
-            tabindex={page === i ? 0 : -1} onclick={() => navigate(i)} onkeydown={railKey}>
-            <SettingIcon name={PAGES[i].icon}/><span class="destination">{PAGES[i].title}</span>
-            {#if counts[i]}<em>{counts[i]}</em>
-            {:else if numbered && prefs.show_shortcut_hints && nth < 10}<kbd aria-hidden="true">{(nth + 1) % 10}</kbd>
-            {:else if i === 9 && snapshot.update?.available}<em class="available" aria-label="Update available" title="Update available"><Icon name="updates" size={14}/></em>{/if}
-          </button>
-        {/each}
+        <div class="group" role="group" aria-labelledby="group-{group.name}">
+          <h2 id="group-{group.name}">{group.name}</h2>
+          {#each group.pages as i}
+            {@const nth = ORDER.indexOf(i)}
+            {@const reach = prefs.show_shortcut_hints && nth < 10}
+            <button data-tip={collapsed || reach ? PAGES[i].title : undefined} data-keys={reach ? 'Ctrl ' + (nth + 1) % 10 : undefined} aria-keyshortcuts={nth < 10 ? 'Control+' + (nth + 1) % 10 : undefined}
+              class:current={page === i} aria-current={page === i ? 'page' : undefined} tabindex={page === i ? 0 : -1} onclick={() => navigate(i)} onkeydown={railKey}>
+              <SettingIcon name={PAGES[i].icon}/><span class="destination">{PAGES[i].title}</span>
+              {#if counts[i]}<em>{counts[i]}</em>
+              {:else if numbered && reach}<kbd aria-hidden="true">{(nth + 1) % 10}</kbd>
+              {:else if i === 9 && snapshot.update?.available}<em class="available" role="img" aria-label="Update available"><Icon name="updates" size={14}/></em>{/if}
+            </button>
+          {/each}
+        </div>
       {/each}
     </nav>
-    <button class="wearing" title="Change the theme" onclick={() => jump(0, 'presets')}>
+    <button class="wearing" data-tip="Change the theme" aria-label="Theme: {themeName}, {prefs.interface_style}. Change it" onclick={() => jump(0, 'presets')}>
       <span class="scene"><Vista {tone} as={prefs.interface_style} pattern={prefs.print_pattern} strength={prefs.increase_contrast ? 0 : prefs.dither_strength} paper={light} calm/></span>
       <span class="what"><b>{themeName}</b><small>{prefs.interface_style}</small></span>
     </button>
@@ -524,31 +549,33 @@
   <header>
     <div class="drag" role="presentation" onmousedown={e => { if (e.button === 0 && e.detail < 2) send('window_drag') }} ondblclick={() => send('window_maximize')}></div>
     <div class="history">
-      <button title="Back · Alt+Left" aria-label="Back" disabled={!previousPages.length} onclick={() => revisit(false)}><Icon name="previous"/></button>
-      <button title="Forward · Alt+Right" aria-label="Forward" disabled={!nextPages.length} onclick={() => revisit(true)}><Icon name="right"/></button>
+      <button data-tip={previous ? 'Back to ' + previous : 'Back'} data-keys="Alt ←" aria-label={previous ? 'Back to ' + previous : 'Back'} aria-keyshortcuts="Alt+ArrowLeft" disabled={!previousPages.length} onclick={() => revisit(false)}><Icon name="previous"/></button>
+      <button data-tip={next ? 'Forward to ' + next : 'Forward'} data-keys="Alt →" aria-label={next ? 'Forward to ' + next : 'Forward'} aria-keyshortcuts="Alt+ArrowRight" disabled={!nextPages.length} onclick={() => revisit(true)}><Icon name="right"/></button>
     </div>
-    <SectionMenu {article} title={PAGES[page].title} context={GROUPS.find(group => group.pages.includes(page))?.name} {still}/>
+    <SectionMenu {article} title={PAGES[page].title} context={GROUPS.find(group => group.pages.includes(page))?.name} {chapters} {chapter} go={part => navigate(page, part)} {still} {zoom}
+      way={ORDER.indexOf(page) >= ORDER.indexOf(from) ? 1 : -1}/>
     <button class="caption-key" aria-label="Minimize" onclick={() => send('window_minimize')}><Icon name="minimize"/></button>
-    <button class="caption-key" aria-label={maximized ? 'Restore' : 'Maximize'} title={maximized ? 'Restore' : 'Maximize'} onclick={() => send('window_maximize')}><Icon name={maximized ? 'restore' : 'maximize'}/></button>
+    <button class="caption-key" aria-label={maximized ? 'Restore' : 'Maximize'} onclick={() => send('window_maximize')}><Icon name={maximized ? 'restore' : 'maximize'}/></button>
     <button class="caption-key close" aria-label="Close" onclick={() => send('window_close')}><Icon name="close"/></button>
   </header>
   {#if chapters}
     <div class="chapters">
       {#key page}
-        <Segmented icons label={PAGES[page].title + ' sections'} value={chapter} options={chapters.map(({ name, icon }) => ({ value: name, label: name, icon }))} onchange={v => navigate(page, v)}/>
+        <Segmented tabs="settings-page" icons label={PAGES[page].title + ' chapters'} value={chapter} options={chapters.map(({ name, icon }) => ({ value: name, label: name, icon }))} onchange={v => navigate(page, v)}/>
       {/key}
     </div>
   {/if}
+  {#if narrow && drawer}<button class="scrim" tabindex="-1" aria-label="Collapse sidebar" onclick={() => drawer = false}></button>{/if}
 
   <main tabindex="-1" bind:this={main} aria-label={PAGES[page].title} onscroll={() => scrolled = (main?.scrollTop ?? 0) > 40}>
     <div class="column" bind:this={column} class:beside={wide && showPreview && !!shown}>
       {#if showPreview && shown}
-        <Stage overview={page === 0} tone={trying?.tone ?? tone} trying={!!trying} agentPage={page === 7} connectorPage={page === 8} snapshot={shown} {icons} {wallpaper} {time} {shortDate} {light}
-          bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout === 'Automatic'} compact={!wide && prefs.preview_layout === 'Automatic' && page === 4} side={wide} calm={still}
+        <Stage overview={page === 0} tone={beside ? tone : trying?.tone ?? tone} trying={!!trying} versus={beside} agentPage={page === 7} connectorPage={page === 8} snapshot={beside && effective ? effective : shown} {icons} {wallpaper} {time} {shortDate} {light}
+          bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout === 'Automatic'} compact={!wide && prefs.preview_layout === 'Automatic' && (page === 4 || low)} side={wide} calm={still}
           onscene={play} onvoice={page === 4 ? change : undefined}/>
       {:else}<div class="stage absent"></div>{/if}
       {#key page}
-        <article bind:this={article} style:--dir={ORDER.indexOf(page) >= ORDER.indexOf(from) ? 1 : -1}>
+        <article bind:this={article} id="settings-page" role={chapters ? 'tabpanel' : undefined} aria-label={chapters ? chapter : undefined}>
           {#if page === 0}
             <Appearance {chapter} {tone} {opaque} bind:trial bind:editingFocus/>
           {:else if page === 1}
@@ -557,6 +584,8 @@
             <Notch {chapter} {scene} {play} {newTimer}/>
           {:else if page === SIDE}
             <Side/>
+          {:else if page === WIDGETS}
+            <Widgets/>
           {:else if page === 3}
             <Search {chapter} {capture} {startCapture} {cancelCapture} {resetKeys} {resetKey}/>
           {:else if page === 9}
@@ -591,6 +620,10 @@
       {/key}
     </div>
   </main>
-  {#if refused}<div class="toast" role="status">Windows did not accept that change.</div>{/if}
+  {#if refused}<div class="toast"><Icon name="alert" size={16}/>Windows did not accept that change.</div>{/if}
+  <p class="heard" role="status">{said}</p>
+  <p class="heard" role="alert">{alarm}</p>
+  <Tip {zoom}/>
+</div>
 </div>
 {/if}

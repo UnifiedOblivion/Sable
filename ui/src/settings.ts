@@ -13,6 +13,8 @@ export type Settings = {
   readonly found: string
   /** Nothing should move, by choice or because Windows says so. */
   readonly still: boolean
+  /** This window is on a pale page. */
+  readonly light: boolean
   readonly icons: Record<string, string>
   readonly time: string
   readonly shortDate: string
@@ -20,6 +22,8 @@ export type Settings = {
   jump: (page: number, id: string) => void
   /** Show a state on the stage. */
   show: (surface: string, scene: string) => void
+  /** Tell a screen reader what has just happened. `trouble` interrupts. */
+  say: (text: string, trouble?: boolean) => void
 }
 const KEY = Symbol('settings')
 export const provideSettings = (s: Settings) => setContext(KEY, s)
@@ -51,10 +55,11 @@ export const PAGES: Page[] = [
   { title: 'Memory', icon: 'memory', surface: 'all' },
   { title: 'Dictation history', icon: 'dictation', surface: 'all' },
   { title: 'Side Notch', icon: 'side', surface: 'side' },
+  { title: 'Widgets', icon: 'grid', surface: 'dock' },
 ]
-export const SIDE = 14
+export const SIDE = 14, WIDGETS = 15
 export const GROUPS = [
-  { name: 'Desktop', pages: [0, 1, 2, SIDE, 3] },
+  { name: 'Desktop', pages: [0, 1, 2, SIDE, WIDGETS, 3] },
   { name: 'Voice', pages: [4, 13, 11, 12] },
   { name: 'Work', pages: [7, 8, 10] },
   { name: 'System', pages: [5, 6, 9] },
@@ -69,8 +74,8 @@ export const CHAPTERS: Record<number, Chapter[]> = {
     { name: 'Themes', icon: 'sparkle', ids: [] },
     { name: 'Material', icon: 'layers', ids: ['material', 'glass', 'glass_character', 'glass_lens', 'glass_dispersion', 'glass_follow_light', 'glass_intensity', 'frost', 'vibrancy', 'accent_tint', 'border_sheen', 'shadow_depth', 'overrides'] },
     { name: 'Color', icon: 'drop', ids: ['accent'] },
-    { name: 'Details', icon: 'controls', ids: ['corner_style', 'numerals', 'widget_icons', 'signal_mode', 'signal_color', 'signal_glow', 'signal_response'] },
-    { name: 'Motion', icon: 'motion', ids: ['icon_micro_animations', 'animation_speed', 'fades', 'reduced_motion'] },
+    { name: 'Details', icon: 'controls', ids: ['corner_style', 'numerals', 'companion', 'widget_icons', 'signal_mode', 'signal_color', 'signal_glow', 'signal_response'] },
+    { name: 'Motion', icon: 'motion', ids: ['icon_micro_animations', 'icon_motion', 'view_change', 'animation_speed', 'fades', 'reduced_motion'] },
   ],
   1: [
     { name: 'Layout', icon: 'dock', ids: [] },
@@ -107,13 +112,13 @@ export const CHAPTERS: Record<number, Chapter[]> = {
   9: [
     { name: 'Updates', icon: 'download', ids: [] },
     { name: 'This window', icon: 'app', ids: ['settings_theme', 'settings_density', 'preview_layout', 'inset_sidebar', 'window_tinting', 'settings_icons', 'show_shortcut_hints'] },
-    { name: 'Accessibility', icon: 'eye', ids: ['reduced_motion', 'reduce_transparency', 'increase_contrast'] },
+    { name: 'Accessibility', icon: 'eye', ids: ['settings_text', 'announce', 'reduced_motion', 'reduce_transparency', 'increase_contrast'] },
   ],
 }
 /** The chapter a row is in, or the first one of its page. */
 export function chapterFor(page: number, id = '') {
   const list = CHAPTERS[page]
-  return list ? (list.find(c => c.ids.includes(id)) ?? list[0]).name : ''
+  return list ? (list.find(c => c.ids.includes(id) || id === 'chapter:' + c.name) ?? list[0]).name : ''
 }
 /** Where a row lives now, for a caller that still knows its old page. */
 export function placeOf(page: number, id = ''): number {
@@ -150,7 +155,11 @@ export const INDEX: Find[] = [
   [0, 'print_pattern', 'Print pattern', 'dither halftone dots bayer pixels lines weave glyphs characters cells squares texture'],
   [0, 'saved_themes', 'Your looks', 'save theme custom share code import export copy preset'],
   [0, 'numerals', 'Large numerals', 'dot matrix figures digits clock weather temperature font'],
-  [0, 'signal_mode', 'Status lights', 'matrix indicators animated still classic voice agents'],
+  [0, 'companion', 'Companion', 'marten sphere sign character face avatar voice assistant mascot'],
+  [0, 'icon_motion', 'How icons move', 'lively subtle animation bounce wave glyph'],
+  [0, 'view_change', 'Change between views', 'transition morph points fade notch search panel crossfade'],
+  [WIDGETS, 'widget_faces', 'Widget faces', 'clock weather calendar timer media system battery storage agents notes dial digits rings layout desktop dock hub'],
+  [0, 'signal_mode', 'Status lights','matrix indicators animated still classic voice agents'],
   [0, 'widget_icons', 'Widget icons', 'theme color accent outline symbols tools side notch search hub shelf'],
   [0, 'signal_color', 'Light color', 'signal spectrum accent pearl status indicator'],
   [0, 'signal_glow', 'Light glow', 'signal status brightness bloom'],
@@ -168,8 +177,10 @@ export const INDEX: Find[] = [
   [9, 'inset_sidebar', 'Floating sidebar', 'navigation inset rail edge to edge'],
   [9, 'settings_icons', 'Settings icons', 'color colour navigation sidebar monochrome mono accent tinted'],
   [9, 'show_shortcut_hints', 'Keyboard hints', 'shortcut labels'],
+  [9, 'settings_text', 'Text size', 'larger smaller bigger font zoom scale magnify accessibility readable'],
+  [9, 'announce', 'Announce changes', 'screen reader narrator nvda jaws speak saved accessibility'],
   [9, 'reduce_transparency', 'Reduce transparency', 'solid glass accessibility'],
-  [9, 'increase_contrast', 'Increase contrast', 'accessibility borders text legibility keyline thicker glass'],
+  [9, 'increase_contrast', 'Increase contrast', 'accessibility high borders text legibility keyline thicker glass'],
   [9, 'window_tinting', 'Tint window with accent', 'settings color colour neutral black grey wallpaper tinting'],
   [9, 'reduced_motion', 'Motion', 'reduce animation accessibility still reduced balanced calm full windows'],
   [0, 'corner_style', 'Control corners', 'rounded subtle capsule pill radius toggles buttons tabs chips switches square'],
@@ -358,13 +369,16 @@ export const INDEX: Find[] = [
   [6, 'places', 'Control visibility and order', 'expanded notch search quick controls drawer show hide reorder'],
 ]
 
+/** The pages and their chapters by name, after every setting, for someone who knows the place. */
+const PLACES: Find[] = PAGES.flatMap((p, i): Find[] => [[i, 'page', p.title, 'page'], ...(CHAPTERS[i] ?? []).map((c): Find => [i, 'chapter:' + c.name, c.name, 'chapter ' + p.title])])
+
 /** What a search finds, best first. A direct name match always comes before a word that many
  *  controls share in their hints. */
 export function lookUp(query: string, extra: Find[]): Find[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   if (!words.length) return []
   const phrase = words.join(' '), matches: { item: Find; rank: number }[] = []
-  for (const item of [...INDEX, ...extra]) {
+  for (const item of [...INDEX, ...extra, ...PLACES]) {
     const label = item[2].toLowerCase(), hints = item[3].toLowerCase()
     if (!words.every(w => label.includes(w) || hints.includes(w))) continue
     // A style name is a visible choice. Show the picker before settings
