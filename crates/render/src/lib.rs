@@ -26,6 +26,7 @@ pub use matrix::Scatter;
 pub use signals::{Signal, SignalStyle};
 pub use skies::STILL;
 pub use sphere::{Sphere, SphereState};
+pub use theme::reading;
 pub use views::view_change_seconds;
 pub mod icons;
 pub use icons::{clip_width, Brand, Glyph, Manner, Mark, Moving, World, REST_BANDS};
@@ -554,8 +555,11 @@ fn matched_text_stays_legible_on_light_and_dark_sheets() {
                     if light { 0xf5f5fc } else { 0x111118 },
                     1.,
                 );
+                // The matched letters are seen in the colour they are given,
+                // so on a pale sheet that is one with ink in it.
+                let mark = mix(if light { INK } else { WHITE }, VIOLET, 0.39);
                 c.inked(light, || {
-                    c.label("Display", 8., 18., 102., 17., 1, WHITE, "display", VIOLET)
+                    c.label("Display", 8., 18., 102., 17., 1, WHITE, "display", mark)
                 });
             })
             .unwrap();
@@ -1185,6 +1189,21 @@ impl Renderer {
                 theme: self.theme.clone(),
             })
         }
+    }
+    /// What every shape is made with, for a device of the caller's own.
+    pub fn factory(&self) -> Result<ID2D1Factory1> {
+        self.factory.cast()
+    }
+    /// Draw on a target of the caller's own, over what is on it already. The
+    /// target comes from `factory`, and its DPI must be the one `scale`
+    /// stands for. The caller begins the frame and ends it.
+    pub fn canvas<'a>(
+        &'a self,
+        rt: &'a ID2D1RenderTarget,
+        scale: f32,
+        res: &'a RefCell<Resources>,
+    ) -> Result<Canvas<'a>> {
+        self.prepare_canvas(rt, scale, res, true)
     }
     fn paint(
         &self,

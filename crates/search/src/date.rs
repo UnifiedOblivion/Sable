@@ -144,11 +144,11 @@ impl Dated {
 }
 /// The start of a name of at least three letters.
 fn named(word: &str, names: &[&str]) -> Option<usize> {
-    let start = |n: &&str| {
+    let start = |n: &str| {
         n.get(..word.len())
             .is_some_and(|s| s.eq_ignore_ascii_case(word))
     };
-    (word.len() >= 3).then(|| names.iter().position(|n| start(&n)))?
+    (word.len() >= 3).then(|| names.iter().position(|n| start(n)))?
 }
 /// “25 dec”, “dec 25 2027”, “friday” or “christmas”: the next one there is,
 /// or the last one with `past`. A year that is given is kept.

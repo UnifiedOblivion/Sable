@@ -327,9 +327,10 @@ impl Launcher {
     fn name(&self, c: &Canvas, title: &str, (x, y): (f32, f32), w: f32, size: f32, p: Palette) {
         let marked = !self.query.trim().is_empty() && !p.contrast;
         let ink = if marked { LIGHT } else { WHITE };
-        // Accent over ink in glass, plain ink where the page is print.
+        // Accent over ink in glass, plain ink where the page is print. With
+        // a bright desktop behind it, less of the accent still reads.
         let mark = if p.style == InterfaceStyle::Sable {
-            mix(self.hue, p.ink(), 0.72)
+            mix(self.hue, p.ink(), if p.glass { 0.84 } else { 0.72 })
         } else {
             p.ink()
         };

@@ -1,7 +1,7 @@
 //! How a menu is drawn: one body that grows out of what was pressed, a plate
 //! that travels with the pointer and the arrow keys, and the rows over it.
 use super::*;
-use crate::launcher::{keycaps, reading};
+use crate::launcher::keycaps;
 use platform_win::accent::contrast;
 use render::Path;
 

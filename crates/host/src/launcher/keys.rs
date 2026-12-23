@@ -102,24 +102,6 @@ fn depth(name: &str) -> f32 {
         .find(|k| k.key == key && key != 0)
         .map_or(0., |k| k.depth.x)
 }
-/// One key's cap, 20 tall, `down` from nought at rest to one when pressed.
-fn cap(c: &Canvas, x: f32, y: f32, w: f32, down: f32) {
-    let face = [(0., WHITE, 0.11), (1., WHITE, 0.05)];
-    c.linear(x, y, w, 20., 5.5, false, &face);
-    // It is lit while it is held.
-    if down > 0. {
-        c.fill(x, y, w, 20., 5.5, WHITE, 0.14 * down)
-    }
-    let edge = [(0., WHITE, 0.2), (1., WHITE, 0.08)];
-    c.ring_linear(x, y, w, 20., 5.5, &edge, 1. + 0.9 * down, c.px);
-    // The lower lip. Black keeps its colour on a pale sheet, where half
-    // strength would underline the key instead of seating it. A key that is
-    // down has none: it stands level with the sheet.
-    let lip = if c.is_pale() { 0.16 } else { 0.5 };
-    if down < 1. {
-        c.fill(x + 5.5, y + 20., w - 11., c.px, 0., 0, lip * (1. - down))
-    }
-}
 /// A shortcut as one cap for each key, ending at `right`. Keys are parted by
 /// a space or a plus. Enter is its mark. Returns where the first cap starts.
 pub fn keycaps(c: &Canvas, right: f32, y: f32, keys: &str) -> f32 {
@@ -133,12 +115,12 @@ pub fn keycaps(c: &Canvas, right: f32, y: f32, keys: &str) -> f32 {
         let (y, ink) = (y + down, mix(INK, WHITE, down));
         if name == "Enter" {
             x -= 22.;
-            cap(c, x, y, 22., down);
+            c.keycap(x, y, 22., 20., down);
             c.glyph(Glyph::Return, x + 4.5, y + 3.5, 13., ink)
         } else {
             let w = (c.measure(name, 11., 1) + 11.).round().max(20.);
             x -= w;
-            cap(c, x, y, w, down);
+            c.keycap(x, y, w, 20., down);
             c.text_center(name, x, y + 9.5, w, 11., 1, ink)
         }
     }

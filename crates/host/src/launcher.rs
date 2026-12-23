@@ -2838,60 +2838,6 @@ impl Launcher {
         }
     }
 }
-/// The sheet Search is read on. A glass is only as thick as the quietest
-/// words need over the desktop that is hardest on them, and a dark one goes
-/// toward ink for it. The colours behind still come through: thickened in its
-/// own grey it was one flat slab.
-pub fn reading(mut p: Palette) -> Palette {
-    use platform_win::accent::{contrast, over, toned};
-    if p.glass && !p.contrast {
-        let (worst, quiet) = if p.light {
-            (0, render::flip(p.secondary_ink()))
-        } else {
-            p.raised = mix(p.raised, INK, 0.5);
-            p.base = mix(p.base, INK, 0.7);
-            (0xffffff, p.secondary_ink())
-        };
-        let behind = toned(worst, p.tone);
-        while p.alpha < 0.94 && contrast(quiet, over(p.raised, behind, p.alpha as f64)) < 4.6 {
-            p.alpha += 0.02
-        }
-    }
-    p
-}
-#[test]
-fn quiet_words_read_on_smoked_glass_over_any_desktop() {
-    use platform_win::accent::{contrast, over, toned};
-    let prefs = Preferences::default();
-    let live = prefs.accent.ramp().live;
-    for material in [
-        Material::LiquidGlass,
-        Material::DarkLiquidGlass,
-        Material::LightLiquidGlass,
-    ] {
-        let look = render::Look {
-            material,
-            ..Default::default()
-        };
-        for p in [
-            Palette::for_preferences(look, true, &prefs, live),
-            Palette::untoned(look, &prefs, live),
-        ] {
-            let p = reading(p);
-            let behind = toned(if p.light { 0 } else { 0xffffff }, p.tone);
-            let sheet = over(p.raised, behind, p.alpha as f64);
-            let quiet = if p.light {
-                render::flip(p.secondary_ink())
-            } else {
-                p.secondary_ink()
-            };
-            for ink in [p.ink(), quiet] {
-                let found = contrast(ink, sheet);
-                assert!(found >= 4.5, "{material:?} {ink:06x} {found:.2}")
-            }
-        }
-    }
-}
 /// Live rows always refer to regular files, including extensionless ones.
 fn file_type(e: &Entry) -> String {
     std::path::Path::new(e.target.as_ref())
