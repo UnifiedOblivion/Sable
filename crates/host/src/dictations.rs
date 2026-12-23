@@ -194,7 +194,7 @@ fn replay(text: &str) -> (Vec<Take>, Vec<&str>) {
     (takes, other)
 }
 fn read(root: &Path) -> io::Result<String> {
-    match fs::read(root.join(INDEX)) {
+    match storage::read(&root.join(INDEX)) {
         // A crash can cut a line inside a letter. Only that line is lost.
         Ok(text) => Ok(String::from_utf8_lossy(&text).into_owned()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),

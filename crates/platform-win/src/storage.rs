@@ -139,6 +139,10 @@ fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
     attempt()
 }
+/// The whole of a small file of Sable's own.
+pub fn read(path: &Path) -> io::Result<Vec<u8>> {
+    patiently(|| fs::read(path))
+}
 /// What each state file held when it was last read or saved, or nothing for
 /// one that was there and could not be read at the start. That one is not
 /// saved over until Sable starts again: what this session holds are
@@ -211,6 +215,14 @@ pub fn read_state_in(local_app_data: &Path) -> Option<Vec<u8>> {
 }
 pub fn read_state() -> Option<Vec<u8>> {
     profile().as_ref().ok()?.state()
+}
+/// One set of settings laid over another, name by name. What a newer Sable
+/// keeps in the file, and this one has no name for, stays in it.
+pub fn over(kept: &[u8], new: &[u8]) -> Vec<u8> {
+    type Names = serde_json::Map<String, serde_json::Value>;
+    let mut state: Names = serde_json::from_slice(kept).unwrap_or_default();
+    state.extend(serde_json::from_slice::<Names>(new).unwrap_or_default());
+    serde_json::to_vec(&state).unwrap_or_default()
 }
 pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
     if known().iter().any(|k| k.0 == path && k.1.is_none()) {
@@ -723,6 +735,18 @@ fn a_state_file_in_trouble_is_never_replaced_by_defaults() {
         .flatten()
         .all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
     fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn what_a_newer_sable_wrote_stays_in_the_file() {
+    let kept = br#"{"newer":[1],"usage":{"old":1},"aliases":{}}"#;
+    let new = br#"{"usage":{"app":2},"aliases":{"a":"b"}}"#;
+    let read = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
+    assert_eq!(
+        read(&over(kept, new)),
+        serde_json::json!({"newer":[1],"usage":{"app":2},"aliases":{"a":"b"}})
+    );
+    assert_eq!(read(&over(b"", new)), read(new));
+    assert_eq!(read(&over(b"[1]", new)), read(new));
 }
 /// Two copies of Sable never write one folder, and a portable one beside an
 /// installed one is no second copy.

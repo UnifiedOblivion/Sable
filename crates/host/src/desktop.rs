@@ -1036,7 +1036,7 @@ impl App {
         }
         self.undo_setting = (!undo).then_some((prior, patch.clone()));
         if !storage::data_dir()
-            .and_then(|dir| std::fs::read(dir.join("state.json")).ok())
+            .and_then(|dir| storage::read(&dir.join("state.json")).ok())
             .and_then(|bytes| serde_json::from_slice::<Preferences>(&bytes).ok())
             .and_then(|saved| serde_json::to_value(saved).ok())
             .is_some_and(|v| check(&v, &patch))

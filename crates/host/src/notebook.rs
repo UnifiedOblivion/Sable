@@ -34,7 +34,7 @@ impl Notebook {
         else {
             return Self::default();
         };
-        let entries = match std::fs::read(&path) {
+        let entries = match storage::read(&path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(v) => v,
                 Err(_) => return Self::default(),
