@@ -1493,6 +1493,7 @@ fn t19_fat_and_exfat() {
                 .into(),
         )
         .unwrap();
+        super::stops::check_log(&w.lab.log());
     }
 }
 /// The job knows what it was asked with, and takes it once.

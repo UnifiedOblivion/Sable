@@ -1348,13 +1348,19 @@ impl<'a> Run<'a> {
         // If this fails, the names are there and may not be on the disk, and
         // nothing that depends on them may follow.
         self.flush_all()?;
-        // A stick keeps no journal. Its source stays unless the file, with the
-        // name it has now, was flushed by itself.
+        // A stick keeps no journal. The name lasts there when the file was
+        // flushed once more under it, and without that a source stays.
         for w in &mut placed {
-            if w.held.is_some() && !targets[&w.n].volume.lasting_ids() {
-                if let Err(f) = self.sys.flush(&w.temp, Flush::Disk) {
-                    w.held = None;
-                    self.note(w.n, Note::Stays(f.into()))
+            if targets[&w.n].volume.lasting_ids() {
+                continue;
+            }
+            match self.sys.flush(&w.temp, Flush::Disk) {
+                Ok(()) => {}
+                Err(f) if f.why() == Why::Gone => return Err(Halt::Away),
+                Err(f) => {
+                    if w.held.take().is_some() {
+                        self.note(w.n, Note::Stays(f.into()))
+                    }
                 }
             }
         }

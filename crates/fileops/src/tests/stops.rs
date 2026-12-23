@@ -468,7 +468,7 @@ fn every_change_has_its_flush_and_its_record_before_it() {
     }
 }
 /// How many changes there were to check.
-fn check_log(log: &[Line]) -> usize {
+pub fn check_log(log: &[Line]) -> usize {
     let is = |l: &Line, end: &str| {
         l.at.file_name()
             .is_some_and(|n| n.to_string_lossy().ends_with(end))
@@ -485,6 +485,8 @@ fn check_log(log: &[Line]) -> usize {
     // Files by ID: written and not flushed, and flushed once all of the disk was.
     let (mut sent, mut safe): (BTreeSet<u128>, BTreeSet<u128>) = Default::default();
     let mut temps: BTreeMap<std::path::PathBuf, bool> = BTreeMap::new();
+    // New names on a stick, whose files were not flushed again under them.
+    let mut names: BTreeSet<&std::path::Path> = BTreeSet::new();
     for l in log.iter().filter(|l| l.ok) {
         if journal(l) {
             match l.call {
@@ -505,6 +507,7 @@ fn check_log(log: &[Line]) -> usize {
                 _ => {
                     safe.append(&mut sent);
                     safe.insert(l.id);
+                    names.remove(&*l.at);
                 }
             },
             Call::Rename => {
@@ -519,6 +522,9 @@ fn check_log(log: &[Line]) -> usize {
                         "a name for a file that is not on the disk: {l:?}"
                     );
                     temps.remove(&l.at);
+                    if l.id == 0 {
+                        names.insert(&l.at);
+                    }
                 }
                 let to = l.to.as_ref().unwrap();
                 assert!(!to.exists() || l.at.exists() || !ours(to), "{l:?}");
@@ -530,10 +536,15 @@ fn check_log(log: &[Line]) -> usize {
                     "{:?} without a flushed record: {l:?}",
                     l.call
                 );
+                assert!(
+                    l.call != Call::Remove || names.is_empty(),
+                    "{l:?} before {names:?} were flushed"
+                );
             }
             _ => {}
         }
     }
+    assert!(names.is_empty(), "{names:?} were not flushed");
     changes
 }
 
