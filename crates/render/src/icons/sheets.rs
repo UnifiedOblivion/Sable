@@ -180,9 +180,6 @@ fn sheet_optics() {
         AgentStatus::Error,
     ];
     for (paper, tag) in [(NIGHT, "night"), (PAPER, "paper")] {
-        rows(&format!("tiles-{tag}"), 8, paper, |c, i, x, y, w| {
-            c.suite(i, x, y, w)
-        });
         rows(&format!("weather-{tag}"), 9, paper, |c, i, x, y, w| {
             c.inked(paper == PAPER, || {
                 c.weather(WeatherSky::ALL[i], x, y, w, 0., 0.)
@@ -207,6 +204,118 @@ fn sheet_optics() {
         );
     }
 }
+/// Preferences for each style, by name.
+fn styles() -> [(&'static str, Preferences); 3] {
+    [
+        ("sable", InterfaceStyle::Sable),
+        ("dither", InterfaceStyle::Dither),
+        ("focus", InterfaceStyle::Focus),
+    ]
+    .map(|(name, interface_style)| {
+        let prefs = Preferences {
+            interface_style,
+            focus_desktop: true,
+            ..Default::default()
+        };
+        (name, prefs)
+    })
+}
+/// Every tool at every size in each style, then each finish of the tools on
+/// four grounds, then a tool from rest to held.
+#[test]
+#[ignore]
+fn sheet_tiles() {
+    for (tag, prefs) in styles() {
+        for (paper, ground) in [(NIGHT, "night"), (PAPER, "paper")] {
+            rows(
+                &format!("tiles-{tag}-{ground}"),
+                9,
+                paper,
+                |c, i, x, y, w| {
+                    c.r.set_tools(&prefs);
+                    c.inked(paper == PAPER, || c.suite(i, x, y, w))
+                },
+            );
+        }
+    }
+    let (r, _) = headless(1, 1).unwrap();
+    let finishes = [
+        (WidgetIcons::Color, false),
+        (WidgetIcons::Accent, false),
+        (WidgetIcons::Outline, false),
+        (WidgetIcons::Color, true),
+    ];
+    let icons = [Glyph::Wifi, Glyph::Clock, Glyph::Battery, Glyph::Folder];
+    let (across, down) = (40. * 24., 40. * 12.);
+    let image = r
+        .snapshot(across, down, 1., |c| {
+            let half = across / 2.;
+            c.fill(0., 0., half, down / 2., 0., 0, 1.);
+            c.fill(half, 0., half, down / 2., 0., 0x1c1c20, 1.);
+            c.fill(0., down / 2., half, down / 2., 0., PAPER, 1.);
+            c.linear(
+                half,
+                down / 2.,
+                half,
+                down / 2.,
+                0.,
+                true,
+                &[(0., 0x31507a, 1.), (0.5, 0x8d5a78, 1.), (1., 0xc98a5a, 1.)],
+            );
+            for ground in 0..4 {
+                let (gx, gy) = ((ground % 2) as f32 * half, (ground / 2) as f32 * down / 2.);
+                for (s, (_, prefs)) in styles().into_iter().enumerate() {
+                    for (f, (widget_icons, increase_contrast)) in finishes.into_iter().enumerate() {
+                        let prefs = Preferences {
+                            widget_icons,
+                            increase_contrast,
+                            ..prefs.clone()
+                        };
+                        let look = Look {
+                            material: if ground == 2 {
+                                Material::LightLiquidGlass
+                            } else {
+                                Material::PitchObsidian
+                            },
+                            ..Default::default()
+                        };
+                        let p = Palette::for_preferences(look, false, &prefs, VIOLET);
+                        c.r.set_tools(&prefs);
+                        c.inked(p.light, || {
+                            for i in 0..11 {
+                                let x = gx + 20. + i as f32 * 40.;
+                                let y = gy + (s * 4 + f) as f32 * 20. + 1.;
+                                match i {
+                                    0..4 => c.suite(i, x, y, 18.),
+                                    4..8 => c.widget_icon(icons[i - 4], x, y, 18., p, false),
+                                    _ => c.widget_icon(icons[i - 8], x, y, 18., p, true),
+                                }
+                            }
+                        })
+                    }
+                }
+            }
+        })
+        .unwrap();
+    save("tiles-finishes", &magnified(&image, 2));
+    let image = r
+        .snapshot(12. * 60., 27. * 60., 1., |c| {
+            c.fill(0., 0., 720., 1620., 0., NIGHT, 1.);
+            for (s, (_, prefs)) in styles().into_iter().enumerate() {
+                c.r.set_tools(&prefs);
+                for tool in 0..9 {
+                    for frame in 0..12 {
+                        let t = frame as f32 / 11.;
+                        let amp = (t * 2.).min(1.);
+                        let (x, y) = (frame as f32 * 60. + 6., (s * 9 + tool) as f32 * 60. + 6.);
+                        c.suite_pose(tool, x, y, 48., amp, t * 1.2, 1.)
+                    }
+                }
+            }
+        })
+        .unwrap();
+    save("tiles-held", &image)
+}
 fn rows(name: &str, count: usize, paper: u32, draw: impl Fn(&Canvas, usize, f32, f32, f32)) {
     let (r, _) = headless(1, 1).unwrap();
     let w = 72. * count as f32;
@@ -223,5 +332,18 @@ fn rows(name: &str, count: usize, paper: u32, draw: impl Fn(&Canvas, usize, f32,
             }
         })
         .unwrap();
-    save(name, &magnified(&image, if count > 10 { 2 } else { 3 }))
+    save(name, &magnified(&image, if count > 10 { 2 } else { 3 }));
+    // The sizes of a line of text again, large enough to count pixels.
+    let (w, h) = (30. * count as f32, 6. * 30.);
+    let image = r
+        .snapshot(w, h, 1., |c| {
+            c.fill(0., 0., w, h, 0., paper, 1.);
+            for (row, size) in [14., 16., 18., 20., 22., 24.].into_iter().enumerate() {
+                for i in 0..count {
+                    draw(c, i, 30. * i as f32 + 3., 30. * row as f32 + 3., size)
+                }
+            }
+        })
+        .unwrap();
+    save(&format!("{name}-small"), &magnified(&image, 4))
 }

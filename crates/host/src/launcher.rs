@@ -1503,7 +1503,7 @@ impl Launcher {
             .artifact(e)
             .is_some_and(|a| a.kind == artifacts::Kind::Clip)
         {
-            return c.mark(Mark::Clip(amp), x, y, w);
+            return c.suite_pose(7, x, y, w, amp, sheen, 1.);
         }
         if let Some(img) = self
             .app(e)
@@ -1534,20 +1534,7 @@ impl Launcher {
                 "ocr" => return tool(Glyph::TextScan),
                 "recordregion" => return tool(Glyph::Video),
                 "hub" => return tool(Glyph::Hub),
-                "ask" => return c.mark(Mark::Ask(0.42 + amp * 0.52), x, y, w),
                 "editclip" => return tool(Glyph::Pencil),
-                "voiceweb" => return c.mark(Mark::Web(12. + amp * 78.), x, y, w),
-                "record" => {
-                    return c.mark(
-                        Mark::Recording {
-                            elapsed: 0.,
-                            live: false,
-                        },
-                        x,
-                        y,
-                        w,
-                    )
-                }
                 _ => (),
             }
             c.suite_pose(
@@ -1555,6 +1542,9 @@ impl Launcher {
                     "dictate" => 0,
                     "shelf" => 7,
                     "web" => 2,
+                    "ask" => 8,
+                    "voiceweb" => 9,
+                    "record" => 10,
                     _ => 1,
                 },
                 x,

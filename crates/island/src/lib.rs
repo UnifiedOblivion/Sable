@@ -3885,7 +3885,7 @@ impl Island {
             HubIcon::Tool(Dictate) => c.suite(0, l, top, size),
             HubIcon::Tool(Capture) => c.suite(1, l, top, size),
             HubIcon::Tool(Settings) => c.suite(3, l, top, size),
-            HubIcon::Tool(Ask) => c.mark(Mark::Ask(0.72), l, top, size),
+            HubIcon::Tool(Ask) => c.suite(8, l, top, size),
             HubIcon::Tool(other) => plate(match other {
                 ReadText => Glyph::TextScan,
                 Agents => Glyph::Agents,

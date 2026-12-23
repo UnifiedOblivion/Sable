@@ -27,7 +27,8 @@ pub(super) enum Part {
     Arc(f32, f32, f32, f32, f32),
     /// A drawn figure. A closed one carries tone.
     Drawn(f32, f32, &'static [Path], bool),
-    /// Solid parts.
+    /// Solid parts. The first is a drawn figure.
+    Full(f32, f32, &'static [Path]),
     Dot(f32, f32, f32),
     Block(f32, f32, f32, f32, f32),
     Solid(&'static [(f32, f32)], f32),
@@ -1242,5 +1243,19 @@ fn large(g: Glyph) -> &'static [Part] {
         // The same chevron as `Right`, a quarter turn either way.
         Up => &[Run(&[(5.6, 14.8), (12., 8.4), (18.4, 14.8)], 0.8)],
         Down => &[Run(&[(5.6, 9.2), (12., 15.6), (18.4, 9.2)], 0.8)],
+        Record => &[Oval(12., 12., 8.8, 8.8, true), Dot(12., 12., 4.2)],
+        // Two pins to a side at every size, so none of them crowd.
+        Chip => &[
+            Pane(5.2, 5.2, 13.6, 13.6, 3.),
+            Block(9.4, 9.4, 5.2, 5.2, 1.4),
+            Run(&[(9., 2.4), (9., 5.2)], 0.),
+            Run(&[(15., 2.4), (15., 5.2)], 0.),
+            Run(&[(9., 18.8), (9., 21.6)], 0.),
+            Run(&[(15., 18.8), (15., 21.6)], 0.),
+            Run(&[(2.4, 9.), (5.2, 9.)], 0.),
+            Run(&[(2.4, 15.), (5.2, 15.)], 0.),
+            Run(&[(18.8, 9.), (21.6, 9.)], 0.),
+            Run(&[(18.8, 15.), (21.6, 15.)], 0.),
+        ],
     }
 }

@@ -464,6 +464,7 @@ impl Part {
             Run(points, _) => sides(points, false, &mut |v| push(Key::Line(v))),
             Solid(points, _) => sides(points, true, &mut |v| push(Key::Edge(v))),
             Drawn(x, y, path, _) => turns(x, y, path, axis, &mut |v| push(Key::Line(v))),
+            Full(x, y, path) => turns(x, y, path, axis, &mut |v| push(Key::Edge(v))),
             // These stand where the lines around them leave them.
             Arc(..) | Dot(..) | Star(..) | Comb(..) | Points(..) | Mesh(..) => {}
         }

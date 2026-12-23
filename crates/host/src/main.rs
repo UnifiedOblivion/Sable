@@ -713,6 +713,11 @@ impl App {
         capture::set_reduced(self.reduce);
         let prefs = &self.bar.prefs;
         self.renderer.set_icon_accent(prefs.accent);
+        if self.renderer.set_tools(prefs) {
+            // Settings shows pictures of the tools. They are drawn again.
+            self.suite_urls.clear();
+            self.ui.assets = true
+        }
         self.renderer.set_pattern(prefs.print_pattern);
         let live = prefs.accent.ramp().live;
         let backed = !self.glass_failed;

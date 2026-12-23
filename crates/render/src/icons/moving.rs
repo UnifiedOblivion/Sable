@@ -16,6 +16,7 @@ use crate::halftone::{threshold, Nib};
 use crate::*;
 
 mod cells;
+mod held;
 
 /// A mark that can move, and what it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -466,7 +467,7 @@ impl Pose {
                 self.steps(start, |to| path[..len].iter().for_each(|s| to(*s)), 9);
                 self.end(from, false, 0., 1.)
             }
-            Drawn(x, y, steps, closed) => {
+            Drawn(x, y, steps, _) | Full(x, y, steps) => {
                 let start = self.at((x, y));
                 let mut path = [Path::Line(0., 0.); 16];
                 let n = steps.len().min(path.len());
@@ -474,7 +475,11 @@ impl Pose {
                     *to = self.shifted(fit.path(*step))
                 }
                 self.steps(start, |to| path[..n].iter().for_each(|s| to(*s)), 9);
-                self.end(from, closed, if closed { TONE } else { 0. }, 1.)
+                match *part {
+                    Full(..) => self.end(from, true, 1., 0.),
+                    Drawn(.., true) => self.end(from, true, TONE, 1.),
+                    _ => self.end(from, false, 0., 1.),
+                }
             }
             Star(x, y, r) => {
                 let (x, y, r) = fit.star(x, y, r);
@@ -929,7 +934,7 @@ impl Canvas<'_> {
         if t >= 1. {
             return self.glyph(after, x, y, size, n);
         }
-        let seat = self.glyph_seat(rest, x, y, size);
+        let seat = self.glyph_seat(rest, x, y, size, false);
         let fits = if seat.fit.is_free() {
             (seat.fit, seat.fit)
         } else {
