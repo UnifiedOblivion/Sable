@@ -55,6 +55,22 @@ The Hub opens first on a fresh profile and holds one to eight favourites across 
 
 The resting Top Notch exposes four independent parts — **Day and date**, **Clock**, **Weather icon**, and **Temperature** — in any left-to-right order under **Top Notch → Resting line**. Adjacent weather icon and temperature render as one unit; separated parts get a subtle hairline divider.
 
-Clock and weather on the Dock share one layout choice (**Integrated**, **Separate**, **Compact**, or **Dial**) and use a divider-free hover pane with nine optical weather marks (including Partly Cloudy Night), metric glyphs, and local observation time. Right-clicking Dock weather offers **Hide Weather**; right-clicking empty Dock space or the clock restores it with **Show Weather** without affecting the Top Notch.
+An app on the Dock has one mark under its icon, and its form tells its state without its colour:
+
+| State | Mark |
+| --- | --- |
+| Running | a short, quiet bar |
+| Several windows | a second piece beside it |
+| In use | a long, bright bar |
+| Needs you (its taskbar button would flash) | an amber exclamation mark on its side, after one short hop |
+| Starting | a bar that breathes in the accent until the window is there, for eight seconds at most |
+
+Marks stand close under their icons. Dither prints below them and never through them. An agent's badge sits over the upper right corner and out past it, on whole pixels, and keeps its size while the icon grows. A bright ring in the color of its state surrounds an agent that works, waits or failed; one that is done stays quiet. The app's name is one bubble of the Dock's own glass that travels from icon to icon. While something is dragged, the same bubble says what letting go will do.
+
+The Dock shows six instruments, in any order: clock, weather, focus timer, now playing, system and battery (`dock_widgets`). Each wears the face its widget wears on the desktop (`widget_faces`), at the size of the Dock. One with nothing to say folds to its mark. They are read only while a Dock can be seen: the timer once a minute and by the second in its last minute, the system every two seconds, the battery once a minute and when Windows reports a change.
+
+A window preview grows out of its app's icon and points back to it. It travels to the next icon without closing. Windows keep their own shape in it, the one in use has a bar under it, and a minimized one shows its icon and says so.
+
+The instruments share one layout choice (**Integrated**, **Separate**, **Compact**, or **Dial**). Clock and weather use a divider-free hover pane with nine optical weather marks (including Partly Cloudy Night), metric glyphs, and local observation time. Right-clicking Dock weather offers **Hide Weather**; right-clicking empty Dock space or the clock restores it with **Show Weather** without affecting the Top Notch.
 
 Search keeps the current query when switching categories. The order is Apps, Files, Actions, Settings and Shelf, mapped to Ctrl + 1 through Ctrl + 5. Ctrl + 0 removes the filter. A filtered view shows the active category even when the user hides the toolbar. Keep all five choices out of the app picker. Use the same folder, command, slider and stacked-page symbols in Settings and the launcher.
