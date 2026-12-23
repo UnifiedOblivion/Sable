@@ -12,6 +12,8 @@ const TAB: &str = "SableTestTab";
 struct Fake {
     /// What each tab shows.
     looks: Mutex<HashMap<isize, Look>>,
+    /// How often any of them was read.
+    read: AtomicU32,
     hands: Mutex<Hands>,
     front: AtomicIsize,
     /// Who was given the keyboard, in order.
@@ -37,7 +39,7 @@ impl Started for Copy {
         if window == self.0 {
             Tie::Child
         } else {
-            Tie::None
+            Tie::Program
         }
     }
     fn ended(&self) -> bool {
@@ -75,6 +77,7 @@ impl Source for Own {
     fn reader(&self, window: isize, tab: Option<isize>) -> Box<dyn FnMut() -> Look> {
         let fake = self.0.clone();
         Box::new(move || {
+            fake.read.fetch_add(1, SeqCst);
             let looks = fake.looks.lock().unwrap();
             looks
                 .get(&tab.unwrap_or(window))
@@ -399,7 +402,9 @@ fn a_window_that_keeps_the_keyboard_is_not_hidden() {
         desk.fake.front.store(w, SeqCst);
         desk.shared.windows().fronts = fronts;
         let told = desk.follow(w, None);
-        until(|| !desk.shared.windows().busy.is_empty() || is_untouched(w));
+        // By the time it is read, it was hidden and shown again.
+        let read = desk.fake.read.load(SeqCst);
+        assert!(until(|| desk.fake.read.load(SeqCst) > read));
         assert!(is_untouched(w));
         // It goes over all the same.
         desk.shows(tab, at(&format!("plain {refuses}")));
