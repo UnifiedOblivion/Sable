@@ -504,9 +504,9 @@
         {#if tile.weight !== 1}
           {#if tile.rule}<line class="rule" x1={slot.x} x2={slot.x} y1={layout.top + 17} y2={FLOOR - 17}/>{/if}
         {:else if !tile.app}
-          <g transform="translate({x} {slot.y})">
+          <foreignObject {x} y={slot.y} width={slot.w} height={slot.w} overflow="visible">
             <Optic name={'suite'+tile.optic} size={slot.w} active={prefs.icon_micro_animations && !calm && i === hot}/>
-          </g>
+          </foreignObject>
         {:else if previewAgents}
           <g transform="translate({x} {slot.y})" data-attention={prefs.agent_attention_style}>
             <Optic name={['T3Code','Cursor','Orca'][i]} size={slot.w}/>

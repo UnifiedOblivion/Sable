@@ -221,6 +221,7 @@ fn palette(look: Look, prefs: &Preferences) -> Palette {
     Palette::for_preferences(look, true, prefs, prefs.accent.ramp().live)
 }
 fn sample(r: &Renderer, prefs: &Preferences) -> Dock {
+    r.set_tools(prefs);
     let mut d = Dock::default();
     d.restyle(prefs);
     d.accent = prefs.accent.ramp().live;

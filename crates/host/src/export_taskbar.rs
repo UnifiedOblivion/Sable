@@ -273,8 +273,14 @@ pub fn run(dir: &Path) -> AnyResult<()> {
                 p.measurement_system = MeasurementSystem::Metric;
                 p.temperature_unit = TemperatureUnit::Celsius
             }
-            let date = format_date(2026, 12, 14, 1, p.measurement_system);
-            let mut card = weather::card(Some(&weather::WeatherReading::sample()), &p, date, 0);
+            let monday = weather::observation("2026-12-14T20:39").unwrap_or_default();
+            let sample = weather::WeatherReading::sample();
+            let blank = widgets::Blank::default();
+            let sources = widgets::Sources {
+                weather: Some(&sample),
+                ..blank.sources(&p, monday)
+            };
+            let mut card = menu::Card::of(WidgetKind::Weather, &sources, (0, 0));
             card.x = w / 2. - menu::WIDTH - 16. + (menu::WIDTH + 32.) * i as f32;
             card.y = 618.;
             card.reveal = Spring::new(1.);

@@ -71,6 +71,64 @@ fn warmed_plates_allocate_nothing_per_frame() {
         assert_eq!(CALLS.get(), 0);
     }
 }
+/// A tool under the pointer and a mark in motion take no memory in any
+/// style, and neither does a mark on the first frame it is shown.
+#[test]
+fn tools_and_moving_marks_allocate_nothing_per_frame() {
+    let (r, bounds) = headless(600, 200).unwrap();
+    let mut cache = None;
+    for (interface_style, world) in [
+        (InterfaceStyle::Sable, World::Gel),
+        (InterfaceStyle::Dither, World::Cells),
+        (InterfaceStyle::Focus, World::Line),
+    ] {
+        r.set_tools(&Preferences {
+            interface_style,
+            focus_desktop: true,
+            widget_icons: WidgetIcons::Color,
+            ..Default::default()
+        });
+        let how = Manner {
+            world,
+            ..Default::default()
+        };
+        let mut draw = |t: f32| {
+            r.frame(&mut cache, bounds, 1., |c| {
+                for i in 0..11 {
+                    c.suite_pose(i, i as f32 * 52., 2., 48., t, t, t)
+                }
+                for (i, &mark) in Moving::ALL.iter().enumerate() {
+                    c.moving(mark, t, (i as f32 * 34., 60.), 20., WHITE, how);
+                    c.moving(mark, t, (i as f32 * 34., 90.), 32., WHITE, how)
+                }
+                for (i, sky) in WeatherSky::ALL.iter().enumerate() {
+                    c.weather(*sky, i as f32 * 30., 130., 20., t, t)
+                }
+                for (i, state) in [
+                    AgentStatus::Working,
+                    AgentStatus::Waiting,
+                    AgentStatus::Completed,
+                    AgentStatus::Error,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    c.emblem(state, i as f32 * 30., 160., 16., Some(t), false)
+                }
+            })
+            .unwrap()
+        };
+        // Once out and back, so every step of a printed tile has been seen.
+        for i in 0..=60 {
+            draw(i as f32 / 60.)
+        }
+        CALLS.set(0);
+        for i in 0..=60 {
+            draw(1. - i as f32 / 60.)
+        }
+        assert_eq!(CALLS.get(), 0, "{interface_style:?}");
+    }
+}
 #[test]
 fn film_frame_prism_and_aperture_hold_their_rest_poses() {
     let (r, _) = headless(128, 128).unwrap();

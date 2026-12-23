@@ -388,7 +388,7 @@ impl Canvas<'_> {
             }
         };
         for sign in t.chars() {
-            let left = self.edge(&layout, at);
+            let left = self.letter_edge(&layout, at);
             let own = level(left);
             if own != light {
                 flush(from, left, light);
@@ -399,7 +399,7 @@ impl Canvas<'_> {
         flush(from, w, light)
     }
     /// Where the letter at `at` begins, on a whole pixel.
-    fn edge(&self, layout: &IDWriteTextLayout, at: u32) -> f32 {
+    fn letter_edge(&self, layout: &IDWriteTextLayout, at: u32) -> f32 {
         let mut x = 0.;
         unsafe {
             let hit = &mut Default::default();

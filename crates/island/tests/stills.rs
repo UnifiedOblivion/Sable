@@ -414,21 +414,23 @@ fn sheet(
     (columns, count): (usize, usize),
     (w, h): (f32, f32),
     scale: f32,
-    light: bool,
+    s: &Skin,
     draw: impl Fn(&Canvas, usize),
 ) {
-    let desk = |c: &Canvas, w: f32, h: f32| desktop(c, w, h, light);
-    sheet_over(path, (columns, count), (w, h), scale, desk, draw)
+    let desk = |c: &Canvas, w: f32, h: f32| desktop(c, w, h, s.palette.light);
+    sheet_over(path, (columns, count), (w, h), scale, s, desk, draw)
 }
 fn sheet_over(
     path: &std::path::Path,
     (columns, count): (usize, usize),
     (w, h): (f32, f32),
     scale: f32,
+    s: &Skin,
     desk: impl Fn(&Canvas, f32, f32),
     draw: impl Fn(&Canvas, usize),
 ) {
     let (r, _) = headless(16, 16).unwrap();
+    r.set_tools(&s.prefs);
     let rows = count.div_ceil(columns);
     let (tw, th) = (w * columns as f32, h * rows as f32);
     // Punched glass clears what is under it, so the Notch is drawn apart.
@@ -455,13 +457,12 @@ fn states() {
     let Some(dir) = folder() else { return };
     for (name, style, material) in SKINS {
         let s = skin(style, material);
-        let light = s.palette.light;
         sheet(
             &dir.join(format!("voice-{name}.png")),
             (2, 10),
             (500., 256.),
             1.5,
-            light,
+            &s,
             |c, n| voice(n, &s, c).draw(c, s.palette),
         );
         sheet(
@@ -469,7 +470,7 @@ fn states() {
             (2, 8),
             (500., 262.),
             1.5,
-            light,
+            &s,
             |c, n| hub(n, &s).draw(c, s.palette),
         );
         sheet(
@@ -477,7 +478,7 @@ fn states() {
             (2, 8),
             (500., 60.),
             2.,
-            light,
+            &s,
             |c, n| rest(n, &s).draw(c, s.palette),
         );
     }
@@ -491,6 +492,7 @@ fn states() {
         (2, 8),
         (500., 262.),
         1.5,
+        &s,
         |c, w, h| c.fill(0., 0., w, h, 0., floor, 1.),
         |c, n| {
             if n % 2 == 0 {
@@ -515,7 +517,7 @@ fn visualizers() {
             (3, 3 * all.len()),
             (500., 78.),
             1.5,
-            s.palette.light,
+            &s,
             |c, n| {
                 let mut i = Island {
                     state: State::Active,
@@ -600,7 +602,7 @@ fn filmstrips() {
                 (4, 12),
                 (500., 262.),
                 1.,
-                s.palette.light,
+                &s,
                 |c, n| {
                     let mut i = Island {
                         engine_label: "Local",

@@ -589,17 +589,26 @@ fn a_menu_reads_its_shortcuts_and_its_place() {
 }
 #[test]
 fn a_card_and_the_previews_are_read() {
-    let line = |label: &str, value: &str| cards::Line {
-        label: label.into(),
-        value: value.into(),
-        bar: None,
+    let prefs = Preferences::default();
+    let blank = widgets::Blank::default();
+    let drives = items::System {
+        drives: vec![files::Space {
+            root: "C:\\".into(),
+            free: 105 << 30,
+            total: 931 << 30,
+        }],
+        ..Default::default()
     };
-    let lines = vec![line("Free", "105 GB"), line("Used", "820 GB")];
-    let card = menu::Card::new("Storage", lines, (0, 0));
-    let tree = card_list(&card, frame(320., 200.));
+    let now = widgets::Sources {
+        drives: Some(&drives),
+        ..blank.sources(&prefs, widgets::when::now())
+    };
+    let card = menu::Card::of(WidgetKind::Storage, &now, (0, 0));
+    let tree = card_list(&card, frame(320., card.height()));
     sound(&tree);
-    assert_eq!(tree.items[0].name, "Storage");
-    assert!(tree.items.iter().any(|e| e.name.contains("105 GB")));
+    let read: Vec<_> = tree.items.iter().map(|e| e.name.as_str()).collect();
+    assert!(read[0].starts_with("Storage"), "{read:?}");
+    assert!(read.iter().any(|w| w.contains("105")), "{read:?}");
 
     let tiles = ["Draft", "Notes"]
         .iter()
@@ -810,7 +819,6 @@ impl Shell {
 #[test]
 fn the_shortcut_goes_round_the_surfaces_and_esc_goes_back() {
     let mut s = shell(Some(false));
-    let front = unsafe { GetForegroundWindow() };
     let dock = Place::Dock(s.app.dock_at);
     s.app.reach().unwrap();
     assert_eq!(s.at(), Some((dock, What::Tile(0))));
@@ -840,8 +848,11 @@ fn the_shortcut_goes_round_the_surfaces_and_esc_goes_back() {
     assert!(matches!(s.at(), Some((Place::Side, What::Side(_)))));
     s.press(VK_ESCAPE);
     assert!(s.at().is_none() && !s.app.side_notch.open);
-    // Nothing came to the front, and a surface left alone is as it was.
-    assert_eq!(unsafe { GetForegroundWindow() }, front);
+    // Nothing of the shell came to the front, here or in a test beside this
+    // one. Which other window is there is up to whoever uses the PC.
+    let mut owner = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut owner)) };
+    assert_ne!(owner, std::process::id());
 }
 #[test]
 fn a_menu_opens_at_the_keyboard_and_gives_it_back() {
@@ -850,6 +861,8 @@ fn a_menu_opens_at_the_keyboard_and_gives_it_back() {
     let at = s.app.access.keys.as_ref().unwrap().at;
     s.press(VK_APPS);
     assert!(s.app.popup.is_some());
+    // The menu is up, and the user's own window keeps the keyboard.
+    assert_ne!(unsafe { GetForegroundWindow() }, s.app.menu.hwnd());
     let point = s.app.menu_point().unwrap();
     assert!((at.left..at.right).contains(&point.x));
     s.app.dismiss_popup();

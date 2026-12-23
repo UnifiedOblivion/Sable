@@ -1657,6 +1657,9 @@ impl App {
             Role::Menu => {
                 let Some(m) = &mut self.popup else {
                     self.card_pointer((!leave).then_some((x, y)));
+                    if down || up {
+                        self.card_click((x, y), down)?
+                    }
                     return Ok(());
                 };
                 let previous = m.hover;
@@ -1948,8 +1951,14 @@ impl App {
                         _ => {}
                     }
                     match msg.message {
-                        native::CLOCK_CHANGED => next_clock = 0.,
-                        native::TASKBAR_CREATED => self.sync_windows_taskbar(),
+                        native::CLOCK_CHANGED => {
+                            next_clock = 0.;
+                            self.desk.clock_changed()
+                        }
+                        native::TASKBAR_CREATED => {
+                            self.sync_windows_taskbar();
+                            self.desk_restarted()
+                        }
                         SEEN_CHANGED => self.seen_changed(msg.wParam.0),
                         m if m == shell && shell != 0 => {
                             let code = msg.wParam.0 as u32 & 0x7fff;
@@ -2001,6 +2010,7 @@ impl App {
                                 if let Some(cover) = &mut self.cover {
                                     cover.follow(GetForegroundWindow())
                                 }
+                                self.desk_covers();
                                 self.focus_moved()?
                             }
                             self.cover_soon()
@@ -2009,6 +2019,11 @@ impl App {
                             if self.previews.owns(msg.hwnd) =>
                         {
                             self.preview_mouse(&msg)?
+                        }
+                        WM_MOUSEMOVE | LEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
+                            if self.desk.owns(msg.hwnd) =>
+                        {
+                            self.desk_mouse(&msg)?
                         }
                         WM_INPUT => {
                             mouse_told = true;
@@ -2126,7 +2141,7 @@ impl App {
                                 self.side_notch.drag = None;
                                 self.side.dirty = true
                             }
-                            None => {}
+                            None => self.desk_released(msg.hwnd)?,
                         },
                         WM_DROPFILES if matches!(role, Some(Role::Dock(_))) => {
                             self.drop_files(drop_target::legacy(msg.wParam))
@@ -2372,6 +2387,7 @@ impl App {
             self.side_painted = t
         }
         self.side_tick(t);
+        self.desk_tick(t)?;
         // The Side Notch counts its own steps. When the other lights take
         // one, it takes its next with them rather than wake the loop again.
         if self.next_step(t).is_some_and(|wait| wait < 0.0001)
@@ -2497,6 +2513,8 @@ impl App {
             self.items.detail_at,
             self.items.leave_at,
             self.scene_at(),
+            self.card_due(),
+            self.desk.next(next, self.bar.prefs.light_steps()),
             self.bar.shelf.notice_until,
             self.side_open_at,
             self.side_close_at,
