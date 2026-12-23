@@ -721,7 +721,7 @@ impl App {
                     Control::Expand
                     | Control::Command(2)
                     | Control::Tab(_)
-                    | Control::Shelf
+                    | Control::Widget(_)
                     | Control::Item(_)
                     | Control::SwitchHub
                     | Control::CustomizeStrip

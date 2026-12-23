@@ -30,6 +30,7 @@ mod media;
 mod memory;
 mod menu;
 mod native;
+mod notch;
 mod notebook;
 mod notification_area;
 mod popup;
@@ -381,6 +382,8 @@ struct App {
     exiting_card: Option<menu::Card>,
     /// The widgets on the desktop, and the focus session they share.
     desk: widgets::desk::Desk,
+    /// The widgets in an open Hub, and what the Notch says of the battery.
+    extras: notch::Extras,
     /// What each kind of window is drawn with: Notch, Dock, Search, Popups.
     palettes: [Palette; 4],
     /// What the compositor does to the desktop behind each kind of window,
@@ -516,6 +519,7 @@ impl App {
             card: None,
             exiting_card: None,
             desk: Default::default(),
+            extras: Default::default(),
             palettes: [POPUP; 4],
             backdrops: Default::default(),
             glass_untoned: false,
@@ -870,7 +874,7 @@ impl App {
         }
         island.prefer_shortcuts = prefs.hub_prefer_shortcuts;
         island.beside = prefs.hub_player_beside;
-        *island.hub_frame.get_mut() = None;
+        island.wear(prefs);
         island.rest_width = prefs.notch_width as f32;
         island.style = prefs.notch_style;
         island.tint = prefs.hover_tint.strength();

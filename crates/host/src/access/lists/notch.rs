@@ -3,7 +3,7 @@
 use super::*;
 // The Notch has a control of the same name.
 use crate::access::Level as Range;
-use island::{ConnectorCard, Control};
+use island::{ConnectorCard, Control, Errand};
 
 pub fn notch_list(n: &Island, frame: Frame) -> Tree {
     let mut list = List::new(Part::Pane, "Notch", frame);
@@ -12,7 +12,7 @@ pub fn notch_list(n: &Island, frame: Frame) -> Tree {
     // what can be done, and last the way out.
     let rank = |k: Control| match k {
         Control::Tab(_) => 0,
-        Control::Close if n.state == State::Expanded => 2,
+        Control::Settings | Control::Close if n.state == State::Expanded => 2,
         _ => 1,
     };
     for s in found.iter().filter(|s| rank(s.what) == 0) {
@@ -38,6 +38,16 @@ fn resting(n: &Island) -> String {
     } else {
         ""
     };
+    let recording = if n.recording {
+        "Recording the screen"
+    } else {
+        ""
+    };
+    let errand = match n.errand {
+        Some(Errand::Update(share)) => format!("Update {share}% downloaded"),
+        Some(Errand::LowBattery(left)) => format!("Battery low, {left}%"),
+        None => String::new(),
+    };
     joined([
         "Notch",
         n.notice.as_deref().unwrap_or_default(),
@@ -45,7 +55,9 @@ fn resting(n: &Island) -> String {
         &r.date,
         &r.temp,
         r.sky.map_or("", widgets::weather_face::condition),
+        recording,
         left.as_deref().unwrap_or_default(),
+        &errand,
         agent.as_deref().unwrap_or_default(),
         track,
     ])
@@ -95,7 +107,8 @@ fn words(list: &mut List, n: &Island) {
             }
         }
         State::Expanded => {
-            let body = (44., 51., 412., 100.);
+            // What stands under the signs, inside the sides of the panel.
+            let body = (40., 46., 420., (h - 60.).max(0.));
             match n.tab {
                 0 if !n.shortcuts_visible() || n.strip_visible() => {
                     let p = &n.player;
@@ -375,9 +388,13 @@ fn add(list: &mut List, n: &Island, s: &Spot<Control>) {
             };
             button(Some("Commands"), name);
         }
-        Shelf => {
-            let i = button(None, "File Shelf");
-            list.items[i].help = "Drop files here".into()
+        Settings => {
+            button(None, "Settings");
+        }
+        Widget(i) => {
+            let Some(w) = n.widgets.get(i) else { return };
+            let at = button(Some("Widgets"), w.name);
+            list.items[at].value = (!w.words.is_empty()).then(|| w.words.clone())
         }
         Item(i) => {
             let Some(item) = n.shelf.get(i) else { return };

@@ -64,6 +64,7 @@ impl App {
             if self.island().tab == 4 {
                 self.refresh_tray();
             }
+            self.open_hub_widgets();
             // A Shelf that has just come into view wants its pictures.
             self.shelf_thumbs()
         } else if !self.bar.shelf.cells.is_empty() {
@@ -992,7 +993,13 @@ impl App {
                 if i == 4 {
                     self.refresh_tray();
                 }
+                self.open_hub_widgets()
             }
+            Control::Settings => {
+                self.island_state(State::Rest);
+                return self.show_settings();
+            }
+            Control::Widget(i) => return self.hub_widget(i),
             Control::TrayItem(i, menu) => self.tray_action(Some((i, menu))),
             Control::HiddenIcons => {
                 self.island_mut().tray.power = false;
@@ -1009,7 +1016,6 @@ impl App {
             Control::Decision(at, yes) => self.agent_action(at, Some(yes)),
             Control::WriteDecision(approve) => self.decide_write(approve),
             Control::FocusAgent(at) => self.agent_action(at, None),
-            Control::Shelf => self.island_mut().tab = 1,
             Control::Item(i) => return self.shelf_menu(self.notch_at, i),
             Control::History(back) => {
                 if back {
@@ -1064,12 +1070,12 @@ impl App {
                 // shares itself between the player and the favourites.
                 panel.alternate_hub =
                     (panel.prefer_shortcuts || panel.beside) && !panel.player.title.is_empty();
+                self.open_hub_widgets()
             }
             Control::SwitchHub => {
                 let panel = self.island_mut();
                 panel.alternate_hub = !panel.alternate_hub;
                 panel.hover.target = None;
-                *panel.hub_frame.get_mut() = None;
             }
             Control::HubShortcut(i) => {
                 let action = match self.bar.prefs.hub_items.get(i).cloned() {
@@ -1275,10 +1281,10 @@ impl App {
                     continue;
                 }
                 island.hub = tiles.clone();
-                *island.hub_frame.get_mut() = None;
                 surface.dirty = true
             }
         }
+        self.open_hub_widgets()
     }
     fn mouse(&mut self, role: Role, msg: &MSG) -> Result<()> {
         let id = msg.message;
@@ -2263,6 +2269,7 @@ impl App {
                         }
                     }
                     self.refresh_weather(false);
+                    self.sync_errand();
                     self.ui.dirty = true;
                     self.refresh_windows();
                     self.read_settings();
@@ -2279,7 +2286,8 @@ impl App {
                 let note_timeout = self
                     .notebook
                     .tick(&mut tray, &mut self.ui.dirty)
-                    .min(self.sync_countdown());
+                    .min(self.sync_countdown())
+                    .min(self.sync_recording());
                 if std::mem::take(&mut self.notebook.rang) {
                     self.announce("Timer finished", false);
                     // Sable's own sound, or the Windows one where that is
@@ -2348,6 +2356,7 @@ impl App {
             self.count_bin()
         }
         self.agent_clock();
+        self.feed_hub_widgets(t);
         self.hover_tick(t);
         self.shelf_tick(t)?;
         self.voice_tick(t);
@@ -2515,6 +2524,7 @@ impl App {
             self.scene_at(),
             self.card_due(),
             self.desk.next(next, self.bar.prefs.light_steps()),
+            self.extras.next(),
             self.bar.shelf.notice_until,
             self.side_open_at,
             self.side_close_at,

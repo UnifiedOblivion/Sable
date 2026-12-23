@@ -603,8 +603,11 @@ fn resting_notch_switches_to_timer_and_back() {
     let first = app.notebook.timer().unwrap().id;
     assert!(app.sync_countdown() <= 1.);
     app.island_mut().update(1., true);
-    let stop = app.island().control(288., 16.).unwrap();
-    assert_eq!(stop, island::Control::StopTimer(first));
+    // The gauge of the timer stops it. The rest of the line opens the Notch.
+    let stop = island::Control::StopTimer(first);
+    let stops = |x: &i32| app.island().control(*x as f32, 16.) == Some(stop);
+    assert!((0..500).filter(stops).count() >= 24);
+    assert!(!stops(&250));
     app.bar.prefs.notch_timer = false;
     app.sync_countdown();
     assert!(app.island().readout.countdown.is_none() && app.notebook.timer().is_some());

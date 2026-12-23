@@ -75,6 +75,7 @@ pub enum Region {
     Notch {
         size: (f32, f32),
         float: f32,
+        shoulders: NotchShoulder,
         chips: Option<island::VoiceTargets>,
     },
     /// The Dock panel, plus a separate hit area over each raised tile.
@@ -138,6 +139,7 @@ pub fn notch_region(island: &Island) -> Region {
     Region::Notch {
         size: island.surface_size(),
         float: island.float.x,
+        shoulders: island.shoulders,
         chips: island.voice_targets(),
     }
 }
@@ -160,8 +162,15 @@ pub fn update_hit(win: HWND, bounds: RECT, scale: f32, region: Region) {
         let hold = &mut holds[at];
         hold.bounds = bounds;
         hold.scale = scale;
-        if let Region::Notch { size, float, .. } = region {
+        if let Region::Notch {
+            size,
+            float,
+            shoulders,
+            ..
+        } = region
+        {
             let shape = hold.island.get_or_insert_with(Default::default);
+            shape.shoulders = shoulders;
             shape.size.0 = Spring::new(size.0);
             shape.size.1 = Spring::new(size.1);
             shape.float = Spring::new(float)
