@@ -7,6 +7,7 @@ pub mod discovery;
 pub mod dragout;
 pub mod files;
 mod focus;
+pub mod folders;
 pub mod hardware;
 pub mod hotkeys;
 pub mod icons;
