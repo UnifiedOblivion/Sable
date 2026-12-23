@@ -45,6 +45,8 @@ mod weather;
 mod webview_settings;
 mod window_preview;
 mod windows_taskbar;
+#[cfg(test)]
+mod working_desktop;
 use dock::Dock;
 use island::{Island, State};
 use launcher::Launcher;
