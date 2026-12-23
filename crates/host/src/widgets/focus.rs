@@ -563,14 +563,18 @@ pub mod tests {
         assert!(f.add(&mut book));
         assert_eq!(f.now(0).left, 30 * MINUTE);
         // Resumed, the ring goes on from where it was: the whole is kept.
+        let before = artifacts::now_ms();
         assert!(f.resume(&mut book));
+        let after = artifacts::now_ms();
         let entry = book.timer().unwrap().clone();
         assert_eq!(entry.timer_ms, 50 * MINUTE);
         assert!(f.add(&mut book));
         let entry = book.timer().unwrap().clone();
         assert_eq!(entry.timer_ms, 55 * MINUTE);
-        let left = entry.due - artifacts::now_ms();
-        assert!(left.abs_diff(35 * MINUTE) < 2000, "{left}");
+        // It ends 35 minutes after it set out again, however long the disk
+        // took to write that down.
+        let out = entry.due - 35 * MINUTE;
+        assert!((before..=after).contains(&out), "{before} {out} {after}");
         // Ten minutes on it is finished: thirty in all.
         let now = entry.due - 25 * MINUTE;
         assert!(f.finish(&mut book, now));
