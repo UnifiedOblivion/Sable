@@ -82,7 +82,18 @@ impl Side {
             && item.since > 0;
         counts.then(|| lasted((self.now_ms / 1000).saturating_sub(item.since)))?
     }
-    /// The width of a title on one line, before it is drawn.
+    /// What the time takes from the first line of a title. It has the room of
+    /// a longer one from the start, so that no title breaks as a minute goes
+    /// by.
+    fn beside(&self, item: &Item) -> f32 {
+        let counts = matches!(item.tone, Tone::Working | Tone::Waiting) && item.since > 0;
+        match self.elapsed(item) {
+            Some(t) if t.len() > 3 => 52.,
+            _ if counts => 34.,
+            _ => 0.,
+        }
+    }
+    /// The width of a title on one line.
     fn title_room(&self) -> f32 {
         self.panel - TEXT - INSET
     }
@@ -102,7 +113,9 @@ impl Side {
                 kids: 0,
             };
             if Self::asks(item) {
-                slot.more = lines_of(&item.wants, 5.9, self.title_room()).min(WANTS);
+                let room = self.title_room();
+                let lines = self.letters.lines(&item.wants, (12., 0), (room, room));
+                slot.more = lines.min(WANTS);
                 let own = slot.more as f32 * LINE + ANSWER;
                 slot.h += own;
                 more += own
@@ -123,9 +136,10 @@ impl Side {
                     more += KID
                 }
             }
-            let beside = if item.since > 0 { 44. } else { 0. };
-            let timer = item.tone == Tone::Timer;
-            if !timer && item.span() > self.title_room() - beside {
+            let room = self.title_room();
+            let first = room - self.beside(item);
+            let lines = self.letters.lines(&item.title, (13., 1), (first, room));
+            if item.tone != Tone::Timer && lines > 1 {
                 slot.lines = 2;
                 slot.h += LINE;
                 more += LINE
@@ -134,7 +148,7 @@ impl Side {
             page.slots.push(slot)
         }
         page.all = y;
-        page.fit(self.limit as f32 * ROW + more, MOST)
+        page.fit(self.limit as f32 * ROW + more, self.most())
     }
     /// The rows, from the view's own corner at (x, y), which has been moved
     /// by how far it is scrolled.
@@ -159,35 +173,54 @@ impl Side {
         if shuffled && !parts.still() {
             return;
         }
-        // Rows that change places pass over one another, so each is drawn
-        // whole on a plate of its own. What goes up is on top.
-        let stages: [&dyn Fn(f32) -> bool; 3] = [&|w| w == 0., &|w| w > 0., &|w| w < 0.];
-        for stage in stages {
-            for (i, item) in self.items.iter().enumerate().take(count) {
-                let Some(far) = way(i).filter(|w| stage(*w)) else {
-                    continue;
-                };
-                let (slot, seat) = (&page.slots[i], &self.seats[i]);
-                let top = seat.row.x;
-                if top + slot.h < from || top > to {
-                    continue;
-                }
-                // A row that has just arrived rises into its place, and one
-                // that is scrolled out goes as it passes the edge.
-                let rise = 8. * (1. - seat.age);
-                let here = Slot { y: top, ..*slot };
-                let at = (x, y + top + rise);
-                c.fade(seat.age * self.share(page, &here), || {
-                    let row = (i, item, seat, slot);
-                    if !shuffled {
-                        return self.draw_row(c, (skin, hue), row, at, parts);
-                    }
-                    let under = (far.abs() / 12.).min(1.) * 0.95;
-                    self.backing(c, skin, (x + slot.x, at.1, slot.w, slot.h), under);
-                    self.draw_row(c, (skin, hue), row, at, Parts::Still);
-                    self.draw_row(c, (skin, hue), row, at, Parts::Moving)
-                })
+        let draw = |i: usize| {
+            let (Some(far), item) = (way(i), &self.items[i]) else {
+                return;
+            };
+            let (slot, seat) = (&page.slots[i], &self.seats[i]);
+            let top = seat.row.x;
+            if top + slot.h < from || top > to {
+                return;
             }
+            // A row that has just arrived rises into its place, and one that
+            // is scrolled out goes as it passes the edge.
+            let rise = 8. * (1. - seat.age);
+            let here = Slot { y: top, ..*slot };
+            let at = (x, y + top + rise);
+            // On its way it hides what it passes, so it stays whole.
+            let share = if far == 0. {
+                self.share(page, &here)
+            } else {
+                1.
+            };
+            c.fade(seat.age * share, || {
+                let row = (i, item, seat, slot);
+                if !shuffled {
+                    return self.draw_row(c, (skin, hue), row, at, parts);
+                }
+                let under = (far.abs() / 14.).min(1.) * 0.92;
+                self.backing(c, skin, (x + slot.x, at.1, slot.w, slot.h), under);
+                self.draw_row(c, (skin, hue), row, at, Parts::Still);
+                self.draw_row(c, (skin, hue), row, at, Parts::Moving)
+            })
+        };
+        if shuffled {
+            // Rows that change places pass over one another, so each is
+            // drawn whole on a plate of its own. The one with the furthest
+            // to go is over the ones that only make way for it, and one that
+            // needs the owner is over them all.
+            let over = |i: &usize| {
+                let far = way(*i).unwrap_or(0.).abs();
+                (far > 0. && Self::asks(&self.items[*i]), far)
+            };
+            let mut order: Vec<usize> = (0..count).collect();
+            order.sort_by(|a, b| {
+                let ((a, far), (b, wide)) = (over(a), over(b));
+                a.cmp(&b).then(far.total_cmp(&wide))
+            });
+            order.into_iter().for_each(draw)
+        } else {
+            (0..count).for_each(draw)
         }
         for gone in &self.leaving {
             let left = 1. - gone.t;
@@ -245,17 +278,12 @@ impl Side {
             return self.timer_row(c, skin, item, (left, y, wide), due, over, parts);
         }
         // How long it has been at it stands at the end of the title's line.
-        let time = self.elapsed(item);
-        let beside = time.as_ref().map_or(0., |t| {
-            let w = c.measure(t, 11.5, TABULAR);
-            if parts.still() {
-                c.text_right(t, left, y + 14., wide, 11.5, TABULAR, dim);
-            }
-            w + 10.
-        });
         if parts.still() {
-            let room = if slot.lines > 1 { wide } else { wide - beside };
-            let first = wide - beside;
+            if let Some(time) = self.elapsed(item) {
+                c.text_right(&time, left, y + 14., wide, 11.5, TABULAR, dim)
+            }
+            let first = wide - self.beside(item);
+            let room = if slot.lines > 1 { wide } else { first };
             flow(
                 c,
                 &item.title,
@@ -516,12 +544,6 @@ impl Side {
     }
 }
 
-/// How many lines `text` takes at an average width of a letter. Close enough
-/// to give it room before it is drawn.
-pub(super) fn lines_of(text: &str, letter: f32, width: f32) -> u8 {
-    let wide = text.chars().count() as f32 * letter;
-    (wide / width.max(1.)).ceil().min(200.) as u8
-}
 /// Break words into at most `lines` lines, the first of which has a width of
 /// its own, and hand each to `put` with its width. The canvas cuts the last
 /// one short where it has to.

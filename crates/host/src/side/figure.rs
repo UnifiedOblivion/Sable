@@ -24,7 +24,7 @@ impl Side {
         let r = r.min(w - 2.).min(h / 2.).max(1.);
         let (shut, open) = shoulders(self.shoulder);
         // A panel as tall as its window leaves the shoulders less room.
-        let room = y.min(H - y - h);
+        let room = y.min(self.high - y - h);
         let s = blend(shut, open, self.grow.x.clamp(0., 1.))
             .min(w - r)
             .min(room)

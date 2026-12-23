@@ -900,6 +900,62 @@ fn every_side_view_lists_what_can_be_clicked() {
         assert_eq!(named(&tree, "Keep open").on, Some(false));
     }
 }
+#[test]
+fn the_side_notch_is_answered_written_in_and_timed_from_its_list() {
+    let mut s = shell(Some(false));
+    s.app.side_notch.items = vec![side::Item {
+        tone: side::Tone::Waiting,
+        title: "Review".into(),
+        wants: "May I run the tests?".into(),
+        asks: true,
+        ..Default::default()
+    }];
+    let list = |app: &App| {
+        let n = &app.side_notch;
+        side_list(n, frame(n.area().0, n.area().1))
+    };
+    s.app.open_side();
+    s.app.side_press(side::Hit::View(SideView::Live)).unwrap();
+    s.settle();
+    let tree = list(&s.app);
+    for (name, yes) in [("Deny, Review", false), ("Approve, Review", true)] {
+        let what = What::Side(side::Hit::Decide(0, yes));
+        assert_eq!(named(&tree, name).what, Some(what));
+    }
+    // The keyboard goes to the field, and letters are typed there.
+    s.app.side_press(side::Hit::View(SideView::Ask)).unwrap();
+    s.settle();
+    s.app.side_press(side::Hit::Write).unwrap();
+    assert!(s.app.side_typing());
+    for unit in "Which one 🙂".encode_utf16() {
+        s.app.side_char(unit)
+    }
+    s.press(VK_BACK);
+    s.press(VK_HOME);
+    s.press(VK_DELETE);
+    s.settle();
+    let tree = list(&s.app);
+    let field = tree.items.iter().find(|e| e.part == Part::Edit).unwrap();
+    assert_eq!(field.value.as_deref(), Some("hich one "));
+    named(&tree, "Ask");
+    // A question that is not taken stays where it was typed.
+    s.press(VK_RETURN);
+    assert_eq!(s.app.side_notch.typed(), "hich one ");
+    s.app.side_write("What is left?");
+    assert_eq!(s.app.side_notch.typed(), "What is left?");
+    // Esc leaves the field, and the words wait there.
+    s.press(VK_ESCAPE);
+    assert!(!s.app.side_typing());
+    assert_eq!(s.app.side_notch.typed(), "What is left?");
+
+    s.app.open_side();
+    s.app.side_press(side::Hit::View(SideView::Tools)).unwrap();
+    s.settle();
+    named(&list(&s.app), "Start a timer, 5 minutes");
+    s.app.side_notch.clock = Some((1, 90_000, 60_000));
+    s.app.side_notch.now_ms = 30_000;
+    named(&list(&s.app), "Stop the timer, 1:00");
+}
 
 // ---- What the ring and a contrast theme are drawn with ----
 

@@ -1,7 +1,7 @@
 //! The four views of the open panel, its head and its foot. Recent items come
 //! from the existing in-memory indexes. Only the full reader opens an answer
 //! file.
-use super::live::{flow, lines_of, short};
+use super::live::{flow, short};
 use super::*;
 
 /// The views' names, in the order of `SideView::ALL`.
@@ -358,7 +358,7 @@ impl App {
 impl Side {
     /// What `hit` answers within, for reading its targets.
     pub(crate) fn area(&self) -> (f32, f32) {
-        (self.width(), H)
+        (self.width(), self.high)
     }
     fn only_timers(&self) -> bool {
         !self.items.is_empty() && self.items.iter().all(|i| i.tone == Tone::Timer)
@@ -505,8 +505,14 @@ impl Side {
         let wide = self.panel - 2. * INSET;
         let mut y = 0.;
         for link in &self.links {
-            let lines = lines_of(&link.title, 6.9, wide - 34.).clamp(1, 2);
-            let more = lines_of(&link.detail, 6., wide).min(most);
+            // The time, and a pin beside it, stand at the end of the first line.
+            let first = wide - if link.starred { 57. } else { 40. };
+            let lines = self.letters.lines(&link.title, (13., 1), (first, wide));
+            let lines = lines.min(2);
+            let more = match link.detail.as_str() {
+                "" => 0,
+                words => self.letters.lines(words, (12., 0), (wide, wide)).min(most),
+            };
             let h = 2. * AIR + LINE * f32::from(lines + more);
             page.slots.push(Slot {
                 x: PLATE,
@@ -520,14 +526,15 @@ impl Side {
             y += h
         }
         page.all = y;
-        page.fit(self.budget(page), MOST - self.below())
+        page.fit(self.budget(page), self.most() - self.below())
     }
     /// Notes, each on as many rules of the paper as it takes.
     pub(super) fn lay_notes(&self, page: &mut Page) {
         let wide = self.panel - WORDS - INSET;
         let mut y = 0.;
         for link in &self.links {
-            let lines = lines_of(&link.title, 6.6, wide).clamp(1, 3);
+            let lines = self.letters.lines(&link.title, (13., 0), (wide, wide));
+            let lines = lines.min(3);
             let more = u8::from(!link.detail.is_empty());
             let h = RULE * f32::from(lines + more);
             page.slots.push(Slot {
@@ -542,7 +549,7 @@ impl Side {
             y += h
         }
         page.all = y;
-        page.fit(self.budget(page), MOST - self.below())
+        page.fit(self.budget(page), self.most() - self.below())
     }
     /// Tools stand three to a row.
     pub(super) fn lay_tools(&self, page: &mut Page) {
@@ -560,7 +567,8 @@ impl Side {
             })
         }
         page.all = CELL * self.links.len().div_ceil(3) as f32;
-        page.fit(CELL * self.limit.div_ceil(3) as f32, MOST - STRIP)
+        let rows = CELL * self.limit.div_ceil(3) as f32;
+        page.fit(rows, self.most() - STRIP)
     }
     /// The buttons of the countdown under the tools.
     pub(super) fn strip_box(&self, hit: Hit) -> Option<(f32, f32, f32, f32)> {
@@ -695,9 +703,9 @@ impl Side {
                 skin.secondary_ink()
             };
             let play = self.play.filter(|p| p.0 == Hit::Pin);
-            let t_ = play.map_or(0., |p| (p.1 / Moving::Pin.length()).min(1.));
+            let part = play.map_or(0., |p| (p.1 / Moving::Pin.length()).min(1.));
             let at = (l + w / 2. - 8., t + h / 2. - 8.);
-            c.moving(Moving::Pin, t_, at, 16., ink, self.manner)
+            c.moving(Moving::Pin, part, at, 16., ink, self.manner)
         })
     }
     fn draw_view(
@@ -972,7 +980,7 @@ impl Side {
     }
     /// The countdown: what is left on it, or the lengths it can start with.
     fn draw_strip(&self, c: &Canvas, look: (Palette, u32), (x, top): (f32, f32)) {
-        let (skin, hue) = look;
+        let skin = look.0;
         let y = top + self.deep() - FOOT - STRIP;
         let r = self.plate_corner(c);
         let (l, t) = (c.snap(x + PLATE), c.snap(y + 2.));
@@ -1026,7 +1034,6 @@ impl Side {
                 c.glyph(Glyph::Stop, bx + 8., by + 8., 14., WHITE)
             })
         }
-        let _ = hue;
     }
     /// How much of a row is inside the page. One that is only partly there
     /// is on its way in or out, and is as faint.

@@ -10,6 +10,7 @@ use platform_win::agents::Status;
 mod bench;
 mod composer;
 mod figure;
+mod letters;
 mod lights;
 mod live;
 #[cfg(test)]
@@ -18,14 +19,18 @@ mod sheets;
 mod tests;
 mod views;
 use composer::Field;
+use letters::Letters;
 use lights::{MarkKey, Pose, TURN};
 use live::{Kid, Parts};
 pub(crate) use views::VIEWS;
 use views::{Destination, Lack, Link};
 
-/// The box the Side Notch is drawn in, hard against its screen edge.
+/// The box the Side Notch is drawn in, hard against its screen edge. `H` is
+/// what its place on the edge and its size are worked out from. The box is
+/// taller than that, up to `TALLEST`, where the display has the room.
 pub const W: f32 = 268.;
 pub const H: f32 = 440.;
+const TALLEST: f32 = 520.;
 const PANEL: f32 = 236.;
 /// Every view stands on one grid: the margin of its words, the inset of what
 /// is laid under them, the middle of a row's sign and the line its words
@@ -46,8 +51,6 @@ const COUNT: f32 = 14.;
 const HEAD: f32 = 52.;
 const ROW: f32 = 44.;
 const FOOT: f32 = 40.;
-/// The most that stands between the head and the foot.
-const MOST: f32 = H - 30. - HEAD - FOOT;
 /// The most rows the panel lists at once, and the most signs in the tab.
 const ROWS: usize = 6;
 const LIGHTS: usize = 7;
@@ -147,12 +150,6 @@ pub struct Item {
     pub asks: bool,
     /// It has just finished.
     pub fresh: bool,
-}
-impl Item {
-    /// About how wide its title is on one line, before it is drawn.
-    fn span(&self) -> f32 {
-        self.title.chars().count() as f32 * 6.9
-    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
@@ -340,6 +337,10 @@ pub struct Side {
     pull: Spring,
     limit: usize,
     notes_revision: u64,
+    letters: Letters,
+    /// How tall its window is, and where in that the middle of the tab is.
+    high: f32,
+    mid: f32,
     /// The panel's top, held while its height changes.
     top: Option<f32>,
     depth: Spring,
@@ -416,7 +417,7 @@ pub struct Side {
     fields: [Field; 2],
     typing: bool,
     /// The countdown the Tools strip shows: its id, its end and its length.
-    clock: Option<(u64, u64, u64)>,
+    pub clock: Option<(u64, u64, u64)>,
     /// What keeps a view from having anything to show.
     lack: Option<Lack>,
     /// When the next bright one steps back, in seconds.
@@ -445,6 +446,9 @@ impl Default for Side {
             pull: Spring::new(PANEL),
             limit: ROWS,
             notes_revision: 0,
+            letters: Letters::default(),
+            high: TALLEST,
+            mid: TALLEST / 2.,
             top: None,
             depth: Spring::new(0.),
             right: false,
@@ -739,8 +743,13 @@ impl Side {
     /// The panel hangs about the middle of the tab, and keeps its head where
     /// it is while its height changes.
     fn panel_top(&self) -> f32 {
-        let room = H - self.depth.x;
-        self.top.unwrap_or(room / 2.).min(room - 15.).max(15.)
+        let room = self.high - self.depth.x;
+        let about = self.mid - self.depth.x / 2.;
+        self.top.unwrap_or(about).min(room - 15.).max(15.)
+    }
+    /// The most that stands between the head and the foot.
+    fn most(&self) -> f32 {
+        self.high - 30. - HEAD - FOOT
     }
     /// The body as it stands now, measured from the docking edge: how far
     /// it has slid past that edge, its top, width, height and corner.
@@ -750,7 +759,7 @@ impl Side {
         let away = (1. - self.reveal.x) * (RAIL + 10.);
         (
             -away,
-            blend((H - self.tall.x) / 2., self.panel_top(), up),
+            blend(self.mid - self.tall.x / 2., self.panel_top(), up),
             blend(self.tab_width(), self.panel, g),
             blend(self.tall.x, self.depth.x, up),
             blend(blend(7., 12., self.wide.x), 20., g.min(1.)),
@@ -775,10 +784,11 @@ impl Side {
     fn deep(&self) -> f32 {
         self.plate().3
     }
-    /// The left side of the open panel.
+    /// Where what is on the panel starts. On the right edge that rides on the
+    /// side of the body that comes out, so nothing on it is left behind.
     fn left(&self) -> f32 {
         if self.right {
-            self.width() - self.panel
+            self.shape().0
         } else {
             0.
         }
@@ -980,7 +990,11 @@ impl Side {
             .depth
             .step(self.panel_height(), 24., dt, reduce || shut);
         moving |= self.pull.step(self.asked, 26., dt, reduce || shut);
-        self.panel = self.pull.x;
+        if self.panel != self.pull.x {
+            // The rows are as wide as the panel all the way.
+            self.panel = self.pull.x;
+            self.lay()
+        }
         let dragged = self.drag.is_some_and(|d| d.2);
         moving |= self.grab.fade(dragged, 0.14, 0.18, dt, reduce);
         moving
@@ -1157,7 +1171,7 @@ impl Side {
         }
         let count = self.items.len().clamp(1, LIGHTS) as f32;
         let half = MARK / 2. + 4.;
-        let top = H / 2. + self.rail_at(0) - half;
+        let top = self.mid + self.rail_at(0) - half;
         let x = self.rail_x() - half;
         (x, top, half * 2., PITCH * (count - 1.) + half * 2.)
     }
@@ -1243,7 +1257,7 @@ impl Side {
         if least >= 0.995 {
             return 1.;
         }
-        ease((least - 0.3) / 0.66)
+        ease((least - 0.12) / 0.78)
     }
     /// How many signs travel between the tab and their own rows, while the
     /// panel is on its way. The rest go out where they stand.
@@ -1258,20 +1272,24 @@ impl Side {
     /// The travelling signs: each leaves its place in the tab for its row,
     /// and grows to the size it has there.
     fn carry(&self, c: &Canvas, skin: Palette) {
-        let t = ease(self.grow.x);
-        // Down with the height of the body, so none of them leaves it.
-        let down = self.rise.x.clamp(0., 1.);
+        // They are there before the words beside them can be read.
+        let t = ease(self.grow.x / 0.8);
+        let down = ease(self.rise.x / 0.62);
         let row = self.left() + SIGN;
         let from = self.rail_x();
         let top = self.crown() + HEAD;
+        // The foot takes its room as it comes in.
+        let foot = self.crown() + self.deep() - FOOT * self.clarity();
         let rows = self.items.iter().zip(&self.seats);
         for (item, seat) in rows.take(self.carried()) {
-            let start = H / 2. + seat.mark.x;
-            let end = top + seat.row.x + ROW / 2.;
+            let start = self.mid + seat.mark.x;
+            let y = blend(start, top + seat.row.x + ROW / 2., down);
+            // One the body has no room for yet comes up as it gets there.
+            let part = blend(1., (foot - y) / 22., down).clamp(0., 1.);
             let pose = Pose {
-                at: (blend(from, row, t), blend(start, end, down)),
+                at: (blend(from, row, t), y),
                 size: blend(MARK, 27., t),
-                part: seat.age.min(1.),
+                part: seat.age.min(1.) * part,
                 row: false,
                 free: true,
             };
@@ -1301,7 +1319,7 @@ impl Side {
         }
         if n > 0 {
             let words = live::short(format_args!("+{}", n.min(99)));
-            let y = (H + self.stack_height()) / 2. - 3.;
+            let y = self.mid + self.stack_height() / 2. - 3.;
             c.fade(out, || {
                 c.text_center(&words, x - 14., y, 28., 10.5, 1 | TABULAR, LIGHT)
             })
@@ -1310,10 +1328,11 @@ impl Side {
     fn draw_grip(&self, c: &Canvas, skin: Palette, x: f32) {
         let faint = if skin.contrast { 0.8 } else { 0.42 };
         if self.dither <= 0. {
-            return c.fill(c.snap(x - 1.), H / 2. - 8., 2., 16., 1., WHITE, faint);
+            let y = c.snap(self.mid - 8.);
+            return c.fill(c.snap(x - 1.), y, 2., 16., 1., WHITE, faint);
         }
         for i in 0..3 {
-            let y = c.snap(H / 2. - 9. + 7. * i as f32);
+            let y = c.snap(self.mid - 9. + 7. * i as f32);
             c.fill(c.snap(x - 2.), y, 4., 4., 0., WHITE, faint)
         }
     }
@@ -1327,15 +1346,20 @@ impl Side {
         let x = self.rail_x();
         let still = self.grow.x <= 0. && self.reveal.x >= 1.;
         let pose = |seat: &Seat, part: f32| Pose {
-            at: (x, H / 2. + seat.mark.x),
+            at: (x, self.mid + seat.mark.x),
             size: MARK,
             part: part * out,
             row: false,
             free: !still,
         };
         let rows = self.items.iter().zip(&self.seats).take(LIGHTS);
-        for (item, seat) in rows.skip(self.carried()) {
-            self.mark(c, skin, item, seat, pose(seat, seat.age.min(1.)))
+        for (i, (item, seat)) in rows.enumerate().skip(self.carried()) {
+            // One that passes others on its way goes faint until it is by
+            // them, so no two signs are read as one. A move of one place
+            // passes nothing.
+            let far = (self.rail_at(i) - seat.mark.x).abs();
+            let clear = 1. - 0.75 * ((far - PITCH) / 12.).clamp(0., 1.);
+            self.mark(c, skin, item, seat, pose(seat, seat.age.min(1.) * clear))
         }
         if self.grow.x <= 0. {
             for gone in &self.leaving {
@@ -1362,7 +1386,7 @@ impl Side {
         let (x, y, w, h, r) = self.shape();
         if self.grow.x <= 0. {
             if i < LIGHTS {
-                let at = (self.rail_x(), H / 2. + seat.mark.x);
+                let at = (self.rail_x(), self.mid + seat.mark.x);
                 c.success_ripple(at, (x, y, w, h), r, t, hue, skin)
             }
             return;
@@ -1533,23 +1557,40 @@ pub fn items(
 /// Keep a single logical layout for the plate, signs, glass and hit regions.
 /// Apply the requested size before fitting the expanded window to the display.
 /// It hangs on the work area, so a taskbar on the same edge does not cover it.
-fn placement(mut m: Monitor, size: NotchScale, right: bool, place: f32, width: f32) -> (RECT, f32) {
+fn placement(mut m: Monitor, size: NotchScale, right: bool, place: f32, width: f32) -> Placed {
     m.scale *= size.factor();
     let m = App::fitted(m, width, H);
+    let work = m.work.bottom - m.work.top;
     let w = (width * m.scale).round() as i32;
-    let h = (H * m.scale).round() as i32;
+    let least = (H * m.scale).round() as i32;
     let left = if right { m.work.right - w } else { m.work.left };
-    let span = (m.work.bottom - m.work.top - h).max(0) as f32;
-    let top = m.work.top + (span * place).round() as i32;
-    (
-        RECT {
+    let span = (work - least).max(0) as f32;
+    // The middle of the tab, which the taller window is then hung about.
+    let mid = m.work.top + (span * place).round() as i32 + least / 2;
+    let h = ((TALLEST * m.scale).round() as i32).min(work).max(least);
+    let last = (m.work.bottom - h).max(m.work.top);
+    let top = (mid - h / 2).clamp(m.work.top, last);
+    Placed {
+        bounds: RECT {
             left,
             top,
             right: left + w,
             bottom: top + h,
         },
-        m.scale,
-    )
+        scale: m.scale,
+        high: h as f32 / m.scale,
+        mid: (mid - top) as f32 / m.scale,
+        span,
+    }
+}
+/// Where the window is, and where in it the tab is.
+struct Placed {
+    bounds: RECT,
+    scale: f32,
+    high: f32,
+    mid: f32,
+    /// How far the tab can be moved along its edge, in pixels.
+    span: f32,
 }
 impl App {
     /// The display the Side Notch hangs on: the main one.
@@ -1557,16 +1598,25 @@ impl App {
         self.screens.iter().position(|s| s.connected && s.primary)
     }
     pub fn place_side(&mut self) {
-        let Some(s) = self.side_screen() else {
+        let Some(placed) = self.side_placement() else {
             return;
         };
-        (self.side.bounds, self.side.scale) = placement(
-            self.screens[s].monitor(),
+        (self.side.bounds, self.side.scale) = (placed.bounds, placed.scale);
+        let n = &mut self.side_notch;
+        if n.high != placed.high {
+            n.high = placed.high;
+            n.lay()
+        }
+        n.mid = placed.mid
+    }
+    fn side_placement(&self) -> Option<Placed> {
+        Some(placement(
+            self.screens[self.side_screen()?].monitor(),
             self.bar.prefs.side_notch_scale,
             self.side_notch.right,
             self.side_notch.place,
             self.side_notch.width(),
-        );
+        ))
     }
     /// Take the Side Notch's settings, and its place unless it is in hand.
     pub fn style_side(&mut self) {
@@ -1804,6 +1854,7 @@ impl App {
         let n = &mut self.side_notch;
         n.breathe(if n.typing { waited } else { dt }, still);
         let step = if self.side.motion { 0.05 } else { 1. / 60. };
+        n.learn(&self.renderer);
         n.wrap_field(&self.renderer);
         let speed = self.bar.prefs.animation_speed.factor();
         let moving = n.update(dt.min(step) * speed, still);
@@ -1995,12 +2046,8 @@ impl App {
         }
         *dragged = true;
         let (from, place) = (*from, *place);
-        let work = self.side_screen().map_or(1, |s| {
-            let work = self.screens[s].work;
-            work.bottom - work.top
-        });
-        let span = work - (self.side.bounds.bottom - self.side.bounds.top);
-        let moved = (y - from) as f32 / span.max(1) as f32;
+        let span = self.side_placement().map_or(1., |p| p.span.max(1.));
+        let moved = (y - from) as f32 / span;
         self.side_notch.place = (place + moved).clamp(0., 1.);
         self.side_open_at = None;
         self.place_side();

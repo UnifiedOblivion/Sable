@@ -125,6 +125,7 @@ fn sample(items: Vec<Item>, skin: &Palette, prefs: &Preferences) -> Side {
     };
     dress(&mut n, skin, prefs);
     (n.asked, n.room) = (280., 280.);
+    n.learn(&headless(16, 16).unwrap().0);
     n.update(0., true);
     n
 }
@@ -182,7 +183,7 @@ impl Sheet {
 const WIDE: f32 = W + 44.;
 fn put(c: &Canvas, n: &Side, skin: Palette, at: (f32, f32)) {
     c.local(at.0, at.1, 1., || {
-        c.clip(0., 0., WIDE, H, || n.draw(c, skin, n.tint))
+        c.clip(0., 0., WIDE, TALLEST, || n.draw(c, skin, n.tint))
     })
 }
 
@@ -241,13 +242,13 @@ fn side_notch_sheet() {
 }
 /// The four views and the strip at rest, in one style.
 fn views_sheet(sheet: &Sheet, name: &str, style: InterfaceStyle, looks: [(Material, bool); 3]) {
-    let size = (2. * 60. + 4. * WIDE, 3. * H);
+    let size = (2. * 60. + 4. * WIDE, 3. * TALLEST);
     sheet.r.set_tools(&skin(looks[0].0, style).1);
     sheet.save(&format!("{name}.png"), size, |c| {
         for (row, (material, pale)) in looks.into_iter().enumerate() {
             let (skin, prefs) = skin(material, style);
-            let y = H * row as f32;
-            desktop(c, (0., y, size.0, H), pale);
+            let y = TALLEST * row as f32;
+            desktop(c, (0., y, size.0, TALLEST), pale);
             let fresh = || sample(busy(), &skin, &prefs);
             put(c, &fresh(), skin, (0., y));
             put(c, &sample(vec![], &skin, &prefs), skin, (60., y));
@@ -278,7 +279,7 @@ fn rails(sheet: &Sheet) {
                 n.right = j == 2;
                 let left = if n.right { x + w - n.width() } else { x };
                 c.clip(x, 0., w, h, || {
-                    c.local(left, (h - H) / 2., 1., || n.draw(c, skin, n.tint))
+                    c.local(left, h / 2. - n.mid, 1., || n.draw(c, skin, n.tint))
                 })
             }
         }
@@ -286,7 +287,7 @@ fn rails(sheet: &Sheet) {
 }
 /// The states a picture of a good day leaves out.
 fn states(sheet: &Sheet) {
-    let size = (5. * WIDE, 3. * H);
+    let size = (5. * WIDE, 3. * TALLEST);
     let (skin, prefs) = skin(Material::DarkLiquidGlass, InterfaceStyle::Dither);
     sheet.r.set_tools(&prefs);
     sheet.save("states.png", size, |c| {
@@ -375,7 +376,12 @@ fn states(sheet: &Sheet) {
             },
         ];
         for (i, n) in panels.iter().enumerate() {
-            put(c, n, skin, (WIDE * (i % 5) as f32, H * (i / 5) as f32))
+            put(
+                c,
+                n,
+                skin,
+                (WIDE * (i % 5) as f32, TALLEST * (i / 5) as f32),
+            )
         }
     })
 }
@@ -386,7 +392,7 @@ fn films(sheet: &Sheet) {
     sheet.r.set_tools(&prefs);
     let fresh = || sample(busy(), &skin, &prefs);
     let film = |name: &str, mut n: Side, every: usize, start: &dyn Fn(&mut Side)| {
-        let size = (6. * WIDE, 2. * H);
+        let size = (6. * WIDE, 2. * TALLEST);
         sheet.save(&format!("film-{name}.png"), size, |c| {
             desktop(c, (0., 0., size.0, size.1), false);
             start(&mut n);
@@ -395,11 +401,19 @@ fn films(sheet: &Sheet) {
                     n.update(1. / 60., false);
                     n.breathe(1. / 60., false);
                 }
-                put(c, &n, skin, (WIDE * (i % 6) as f32, H * (i / 6) as f32))
+                put(
+                    c,
+                    &n,
+                    skin,
+                    (WIDE * (i % 6) as f32, TALLEST * (i / 6) as f32),
+                )
             }
         })
     };
     film("open", fresh(), 1, &|n| n.turn_to(SideView::Live));
+    let mut right = fresh();
+    right.right = true;
+    film("right", right, 1, &|n| n.turn_to(SideView::Live));
     film("shut", opened(fresh(), SideView::Live), 1, &|n| {
         n.open = false
     });
@@ -428,7 +442,7 @@ fn films(sheet: &Sheet) {
         for i in 0..12 {
             let at = w * i as f32;
             c.clip(at, 0., w, h, || {
-                c.local(at, (h - H) / 2., 1., || n.draw(c, skin, n.tint))
+                c.local(at, h / 2. - n.mid, 1., || n.draw(c, skin, n.tint))
             });
             for _ in 0..3 {
                 n.update(1. / 60., false);

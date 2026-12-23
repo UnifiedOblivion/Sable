@@ -92,7 +92,7 @@ fn bench_ambient_cpu() {
         left: 0,
         top: 0,
         right: W as i32,
-        bottom: H as i32,
+        bottom: TALLEST as i32,
     };
     let icon = Arc::new(
         r.snapshot(48., 48., 1., |c| c.brand(Brand::T3Code, 0., 0., 48.))
@@ -306,7 +306,7 @@ fn bench_open_panel() {
         left: 0,
         top: 0,
         right: W as i32,
-        bottom: H as i32,
+        bottom: TALLEST as i32,
     };
     let (r, _) = headless(16, 16).unwrap();
     for style in [

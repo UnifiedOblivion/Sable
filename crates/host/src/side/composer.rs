@@ -11,7 +11,7 @@ const LINES: usize = 4;
 pub(super) const GAP: f32 = 10.;
 /// The size of what is typed, and the size a caret is measured in.
 const SIZE: f32 = 13.;
-const LARGE: f32 = 21.;
+pub(super) const LARGE: f32 = 21.;
 /// The words' margin, the button that sends them and the most that is taken.
 const PAD: f32 = 13.;
 const SEND: f32 = 28.;
@@ -212,10 +212,7 @@ impl Side {
         self.field().map_or("", |f| &f.text)
     }
     pub(crate) fn write_hint(&self) -> &'static str {
-        match self.view {
-            SideView::Notes => "Write a note",
-            _ => "Ask Sable",
-        }
+        hint(self.view)
     }
     pub(super) fn draw_field(
         &self,
@@ -260,11 +257,7 @@ impl Side {
             self.draw_typed(c, (skin, hue), field, on, (left, first, room))
         });
         if field.text.is_empty() {
-            let hint = match view {
-                SideView::Notes => "Write a note",
-                _ => "Ask Sable",
-            };
-            c.text(hint, left, first, room, SIZE, 0, skin.secondary_ink())
+            c.text(hint(view), left, first, room, SIZE, 0, skin.secondary_ink())
         }
         self.draw_send(
             c,
@@ -334,6 +327,13 @@ impl Side {
             };
             c.glyph(glyph, x + 6., y + 6., 16., ink)
         })
+    }
+}
+/// What an empty field says it is for.
+fn hint(view: SideView) -> &'static str {
+    match view {
+        SideView::Notes => "Write a note",
+        _ => "Ask Sable",
     }
 }
 fn field_of(view: SideView) -> Option<usize> {

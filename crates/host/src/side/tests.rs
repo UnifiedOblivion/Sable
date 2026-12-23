@@ -43,6 +43,11 @@ fn session(id: &str, state: Status, title: &str) -> AgentSession {
         ..Default::default()
     }
 }
+/// All of it as it stands, at 100%.
+fn picture(r: &Renderer, n: &Side, skin: Palette) -> Image {
+    r.snapshot(n.width(), n.high, 1., |c| n.draw(c, skin, VIOLET))
+        .unwrap()
+}
 /// The middle of a target in the window.
 fn middle(n: &Side, hit: Hit) -> (f32, f32) {
     let (x, y, ..) = n.shape();
@@ -67,17 +72,25 @@ fn side_sizes_fit_both_edges_at_display_dpi() {
     for size in [Small, Compact, Balanced, Expansive, Large, Wide] {
         for right in [false, true] {
             for place in [0., 0.5, 1.] {
-                let (r, k) = placement(m, size, right, place, W);
+                let p = placement(m, size, right, place, W);
+                let (r, k) = (p.bounds, p.scale);
                 assert_eq!(k, m.scale * size.factor());
                 assert_eq!(r.right - r.left, (W * k).round() as i32);
-                assert_eq!(r.bottom - r.top, (H * k).round() as i32);
+                assert_eq!(r.bottom - r.top, (p.high * k).round() as i32);
+                assert!(p.high >= H - 0.5 && p.high <= TALLEST + 0.5);
+                assert!(r.top >= m.work.top && r.bottom <= m.work.bottom);
                 assert!(if right {
                     r.right == screen.right
                 } else {
                     r.left == screen.left
                 });
-                let travel = m.work.bottom - m.work.top - (r.bottom - r.top);
-                assert_eq!(r.top - m.work.top, (travel as f32 * place).round() as i32);
+                // The room above and below the panel moves no tab: its middle
+                // is where a window of the least height would have it.
+                let least = (H * k).round() as i32;
+                let travel = (m.work.bottom - m.work.top - least) as f32;
+                assert_eq!(p.span, travel);
+                let tab = m.work.top + (travel * place).round() as i32 + least / 2;
+                assert_eq!(r.top + (p.mid * k).round() as i32, tab);
             }
         }
     }
@@ -90,7 +103,7 @@ fn side_sizes_fit_both_edges_at_display_dpi() {
     };
     (m.screen, m.work) = (small, small);
     for right in [false, true] {
-        let (r, _) = placement(m, NotchScale::Max, right, 1., W);
+        let r = placement(m, NotchScale::Max, right, 1., W).bounds;
         assert!(r.top >= 0 && r.bottom <= 420 && r.left >= 0 && r.right <= 900);
     }
 }
@@ -113,7 +126,7 @@ fn it_stands_beside_a_taskbar_on_its_own_edge() {
             work,
             scale: 1.,
         };
-        let at = |edge| placement(m, NotchScale::default(), edge, 0.5, W).0;
+        let at = |edge| placement(m, NotchScale::default(), edge, 0.5, W).bounds;
         assert_eq!(at(false).left, left);
         assert_eq!(at(true).right, right);
     }
@@ -152,7 +165,7 @@ fn all_views_and_pages_are_reachable_on_both_edges() {
                 let (_, _, w, h) = n.target_box(hit).unwrap();
                 assert!(w >= 24. && h >= 24., "{hit:?} {w}x{h}");
             }
-            assert!(h <= H - 30.);
+            assert!(h <= n.high - 30.);
         }
     }
 }
@@ -175,12 +188,13 @@ fn only_the_pin_pins() {
 }
 #[test]
 fn rows_answer_where_they_are_drawn_in_every_view() {
-    for limit in 2..=ROWS {
+    // On a display with room, and on one with only just enough.
+    for (limit, high) in (2..=ROWS).flat_map(|l| [(l, TALLEST), (l, H)]) {
         for view in [SideView::Ask, SideView::Notes, SideView::Live] {
             let mut n = working(9);
-            n.limit = limit;
+            (n.limit, n.high, n.mid) = (limit, high, high / 2.);
             open(&mut n, view);
-            assert!(n.panel_height() <= H - 30.);
+            assert!(n.panel_height() <= high - 30.);
             let (from, to) = n.page.range();
             assert!(from == 0 && to < n.count());
             for i in from..=to {
@@ -222,9 +236,9 @@ fn the_tab_and_the_panel_both_grow_out_of_the_edge() {
     let mut n = working(2);
     let (x, y, w, h, _) = n.shape();
     let tall = MARK + PITCH + 24.;
-    assert!(x == 0. && w == RAIL && h == tall && y == (H - tall) / 2.);
-    assert_eq!(n.hit(6., H / 2.), Some(Hit::Tab));
-    assert_eq!(n.hit(RAIL + 2., H / 2.), None);
+    assert!(x == 0. && w == RAIL && h == tall && y == n.mid - tall / 2.);
+    assert_eq!(n.hit(6., n.mid), Some(Hit::Tab));
+    assert_eq!(n.hit(RAIL + 2., n.mid), None);
     // With nothing at work it is a slim grip.
     let idle = working(0);
     let (x, _, w, h, _) = idle.shape();
@@ -232,7 +246,7 @@ fn the_tab_and_the_panel_both_grow_out_of_the_edge() {
     n.right = true;
     let (x, _, w, _, _) = n.shape();
     assert!(x == W - RAIL && x + w == W);
-    assert_eq!(n.hit(W - 6., H / 2.), Some(Hit::Tab));
+    assert_eq!(n.hit(W - 6., n.mid), Some(Hit::Tab));
     open(&mut n, SideView::Live);
     let (x, y, w, h, _) = n.shape();
     assert_eq!((x, w), (W - PANEL, PANEL));
@@ -245,6 +259,10 @@ fn the_tab_and_the_panel_both_grow_out_of_the_edge() {
     let (x, y, _, _, _) = n.shape();
     assert_eq!(x, 0.);
     assert_eq!(n.hit(x + PANEL - 24., y + 24.), Some(Hit::Pin));
+    // At the end of its edge the panel stays inside the window.
+    n.mid = n.high - 60.;
+    let (_, y, _, h, _) = n.shape();
+    assert_eq!(y + h, n.high - 15.);
 }
 #[test]
 fn the_shoulders_follow_the_setting_and_stay_in_the_window() {
@@ -260,7 +278,8 @@ fn the_shoulders_follow_the_setting_and_stay_in_the_window() {
             open(&mut n, SideView::Live);
             let wide = n.outline().bounds();
             for (x, y, w, h) in [shut, wide] {
-                assert!(y >= -0.01 && y + h <= H + 0.01, "{shoulder:?} {y} {h}");
+                let foot = y + h;
+                assert!(y >= -0.01 && foot <= n.high + 0.01, "{shoulder:?} {y} {h}");
                 assert!(x >= -0.01 && x + w <= W + 0.01);
             }
         }
@@ -299,7 +318,7 @@ fn it_is_pulled_out_of_its_tab_with_something_always_in_it() {
                     } else {
                         n.rise.x < n.grow.x - 0.05
                     };
-                    let image = r.snapshot(W, H, 1., |c| n.draw(c, skin, VIOLET)).unwrap();
+                    let image = picture(&r, &n, skin);
                     let lit = image.pixels.as_chunks::<4>().0;
                     // Signs or words are far brighter than the body.
                     assert!(
@@ -335,7 +354,7 @@ fn a_view_gives_way_to_the_next_and_then_nothing_moves() {
     let mut steps = 0;
     while n.update(1. / 60., false) {
         steps += 1;
-        r.snapshot(W, H, 1., |c| n.draw(c, skin, VIOLET)).unwrap();
+        picture(&r, &n, skin);
         assert!(steps < 120);
         // The head stays where it was.
         assert!((n.panel_top() - top).abs() < 40.);
@@ -407,7 +426,7 @@ fn it_shows_while_something_runs_and_lists_what_needs_the_owner_first() {
     let mut many = working(9);
     open(&mut many, SideView::Live);
     assert_eq!(many.page.range(), (0, ROWS - 1));
-    assert!(many.panel_height() <= H - 30.);
+    assert!(many.panel_height() <= many.high - 30.);
     let timer = notebook::Entry {
         id: 7,
         due: 90_000,
@@ -631,7 +650,7 @@ fn every_view_and_every_lack_draws_in_every_style() {
                     }
                     n.lay();
                     settle(&mut n);
-                    r.snapshot(W, H, 1., |c| n.draw(c, skin, VIOLET)).unwrap();
+                    picture(&r, &n, skin);
                     let Some(blank) = n.blank() else { continue };
                     // There is always one thing to do: a button, or the field.
                     let todo = if blank.act.is_some() {
@@ -649,8 +668,8 @@ fn every_view_and_every_lack_draws_in_every_style() {
 #[test]
 fn what_moves_is_drawn_over_the_rest_to_the_same_pixels() {
     for scale in [0.82_f32, 1.0, 1.25, 1.36, 1.5, 2.0] {
-        let size = ((W * scale).round() as i32, (H * scale).round() as i32);
-        let (r, bounds) = headless(size.0, size.1).unwrap();
+        let (w, h) = ((W * scale).round(), (TALLEST * scale).round());
+        let (r, bounds) = headless(w as i32, h as i32).unwrap();
         for (material, style) in [
             (Material::PitchObsidian, InterfaceStyle::Sable),
             (Material::DarkLiquidGlass, InterfaceStyle::Dither),
@@ -778,6 +797,7 @@ fn a_width_from_settings_glides_and_the_window_holds_it() {
     assert!(n.panel > PANEL && n.panel < 320.);
     settle(&mut n);
     assert_eq!((n.panel, n.width()), (320., W + 320. - PANEL));
+    assert!(n.page.slots.iter().all(|s| s.w == 320. - 2. * PLATE));
     // On the right edge it stays against the edge all the way.
     n.right = true;
     n.asked = PANEL;
