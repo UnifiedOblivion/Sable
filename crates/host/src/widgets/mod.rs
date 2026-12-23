@@ -22,7 +22,7 @@ pub mod focus;
 #[cfg(test)]
 mod heap;
 mod kit;
-mod media;
+pub mod media;
 mod notes;
 pub mod pictures;
 pub mod place;

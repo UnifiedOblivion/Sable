@@ -15,10 +15,10 @@
   import Sheet from './Sheet.svelte'
   import { sway, wayOf } from './motion'
   import { drawn, type Drawn, type Look } from './drawn.svelte'
-  import { cornerRadius, hoverDelay, hubName, motionRate, type Prefs } from './shell'
+  import { cornerRadius, hoverDelay, hubName, motionRate, type Prefs, type sheet } from './shell'
   let { mood, source, icons, visible, look, hover = false, calm = false, onchange }: {
     mood: string; source: Look; icons: Record<string, string>; visible: boolean
-    look: { style: string; light: boolean; glass: boolean; contrast?: boolean }
+    look: ReturnType<typeof sheet>
     hover?: boolean; calm?: boolean
     onchange?: (patch: Partial<Prefs>) => void
   } = $props()

@@ -295,7 +295,10 @@ fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     let mut v = serde_json::to_value(old).ok()?;
     let mut check_hotkeys = false;
     for (key, value) in patch.as_object()? {
-        if matches!(key.as_str(), "excluded_dirs" | "connectors") || v.get(key).is_none() {
+        if matches!(key.as_str(), "excluded_dirs" | "connectors")
+            || v.get(key).is_none()
+            || !preferences::reads_all(key, value)
+        {
             return None;
         }
         if key == "hotkeys" {

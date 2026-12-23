@@ -457,7 +457,12 @@ impl App {
     /// Open the store in `root` and listen for what captures decide. The
     /// shell keeps the store beside its settings; a proof names its own.
     pub fn shelf_open(&mut self, root: &Path) {
-        match Store::open(root, storage::save) {
+        // The store waits for a list that is held on its own, each time it
+        // is asked. This wait is shared, and over once Sable has started.
+        let held = storage::read_once(&root.join("index.jsonl"))
+            .err()
+            .filter(|e| e.kind() != std::io::ErrorKind::NotFound);
+        match held.map_or_else(|| Store::open(root, storage::save), Err) {
             Ok(store) => self.bar.shelf.store = Some(store),
             Err(e) => eprintln!("Shelf: {e}"),
         }

@@ -32,6 +32,8 @@ pub enum Action {
     AddDivider,
     ToggleClock,
     SetDockWeather(bool),
+    /// Take an instrument off the Dock.
+    HideInstrument(WidgetKind),
     SyncTaskbar,
     ToggleTemp,
     ToggleFormat,
@@ -294,24 +296,45 @@ pub fn utility_items(p: &render::Preferences) -> Vec<Item> {
         "",
     ));
     if p.show_clock || p.show_weather {
-        use DockWidgetStyle::*;
-        for (layout, label, glyph) in [
-            (Integrated, "Integrated", Glyph::Hub),
-            (Separate, "Separate", Glyph::Grid),
-            (Compact, "Compact", Glyph::Spacer),
-            (Dial, "Dial", Glyph::Hub),
-        ] {
-            let row = Item::new(WidgetLayout(layout), label, glyph, "")
-                .one_of(p.dock_widget_style == layout);
-            rows.push(if layout == Integrated {
-                row.group()
-            } else {
-                row
-            });
-        }
+        rows.extend(layouts(p))
     }
     rows.push(Item::new(DockSettings, "Dock Settings…", Glyph::Gear, "").group());
     rows
+}
+/// The ways the Dock lays out its instruments.
+fn layouts(p: &render::Preferences) -> impl Iterator<Item = Item> + '_ {
+    use DockWidgetStyle::*;
+    [
+        (Integrated, "Integrated", Glyph::Hub),
+        (Separate, "Separate", Glyph::Grid),
+        (Compact, "Compact", Glyph::Spacer),
+        (Dial, "Dial", Glyph::Hub),
+    ]
+    .into_iter()
+    .map(|(layout, label, glyph)| {
+        let row =
+            Item::new(WidgetLayout(layout), label, glyph, "").one_of(p.dock_widget_style == layout);
+        if layout == Integrated {
+            row.group()
+        } else {
+            row
+        }
+    })
+}
+/// Right-click on one of the Dock's instruments.
+pub fn instrument_items(p: &render::Preferences, kind: WidgetKind) -> Vec<Item> {
+    if matches!(kind, WidgetKind::Clock | WidgetKind::Weather) {
+        return utility_items(p);
+    }
+    let hide = Item::new(
+        HideInstrument(kind),
+        format!("Hide {}", kind.label()),
+        Glyph::Hide,
+        "",
+    );
+    let settings = Item::new(DockSettings, "Dock Settings…", Glyph::Gear, "").group();
+    let rows = [hide].into_iter().chain(layouts(p));
+    rows.chain([settings]).collect()
 }
 pub fn surface_items(p: &render::Preferences) -> Vec<Item> {
     vec![
@@ -1056,6 +1079,18 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [WidgetLayout(style)]
             );
+            let prefs = render::Preferences {
+                dock_widget_style: style,
+                ..Default::default()
+            };
+            let timer = instrument_items(&prefs, WidgetKind::Timer);
+            assert_eq!(timer[0].label, "Hide Focus timer");
+            assert_eq!(timer[0].action, HideInstrument(WidgetKind::Timer));
+            assert_eq!(timer.iter().filter(|i| i.checked()).count(), 1);
+            assert_eq!(
+                actions(instrument_items(&prefs, WidgetKind::Clock)),
+                actions(utility_items(&prefs))
+            )
         }
     }
     #[test]

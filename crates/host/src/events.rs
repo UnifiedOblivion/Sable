@@ -315,6 +315,8 @@ impl App {
                 item.kind = ItemKind::Folder
             }
             if !self.bar.pins.insert(at, item) {
+                // It is on the Dock already, and shows where.
+                self.dock_mut().nod(&app.id);
                 continue;
             }
             if !self.bar.inventory.apps.iter().any(|a| a.id == app.id) {
@@ -1547,6 +1549,7 @@ impl App {
                 let utility_click = up.then(|| dock.finish_utility(x)).flatten();
                 let over = dock.index();
                 let drag = dock.drag;
+                let held = drag.and_then(|d| Some(dock.apps.get(d.from)?.id.clone()));
                 let click = if up { dock.finish(x, y) } else { None };
                 let tile = |n: usize| {
                     dock.apps
@@ -1564,12 +1567,10 @@ impl App {
                 }
                 self.hover_item(
                     s,
-                    under.map(|t| t.0).filter(|_| !leave && !menu).or_else(|| {
-                        utility.map(|part| match part {
-                            dock::Utility::Clock => items::CLOCK.to_owned(),
-                            dock::Utility::Weather => dock::UTILITY.to_owned(),
-                        })
-                    }),
+                    under
+                        .map(|t| t.0)
+                        .filter(|_| !leave && !menu)
+                        .or_else(|| utility.map(dock::instrument_id)),
                 )?;
                 if let Some(part) = utility_click {
                     self.open_instrument(s, part)?
@@ -1583,7 +1584,14 @@ impl App {
                 }
                 if up {
                     if let Some(d) = drag {
-                        if self.bar.pins.reorder(d.from, d.to) {
+                        let id = held.unwrap_or_default();
+                        let changed = match d.act {
+                            dock::Act::Move => self.bar.pins.reorder(d.from, d.to),
+                            dock::Act::Pin => self.pin_app(&id, d.to),
+                            dock::Act::Remove => self.bar.pins.remove(&id),
+                            dock::Act::Full | dock::Act::Stay => false,
+                        };
+                        if changed {
                             self.pin_changed()
                         }
                     } else if let Some(slot) = tool {
@@ -1721,17 +1729,17 @@ impl App {
         }
         Ok(())
     }
-    /// A press on the Dock's clock or its weather: the card about it.
-    pub fn open_instrument(&mut self, s: usize, part: dock::Utility) -> Result<()> {
+    /// A press on one of the Dock's instruments: the card about it.
+    pub fn open_instrument(&mut self, s: usize, kind: WidgetKind) -> Result<()> {
         self.items.detail_at = None;
-        if part == dock::Utility::Weather {
-            self.refresh_weather(true);
-            return self.show_card(s, dock::UTILITY);
+        if kind == WidgetKind::Weather {
+            self.refresh_weather(true)
         }
-        self.show_card(s, items::CLOCK)
+        self.show_card(s, &dock::instrument_id(kind))
     }
     /// A file is being dragged over display `s`'s Dock, or has left it.
-    /// `what` is 0 for gone, 1 for a place among the pins, 2 for the bin.
+    /// `what` is 0 for gone, 1 for a place among the pins, 2 for the bin, and
+    /// one of the refusals of `drop_target` otherwise.
     fn drag_over(&mut self, s: usize, what: usize, x: isize) {
         let bin = self
             .bar
@@ -1741,8 +1749,14 @@ impl App {
         let Some((surface, dock)) = &mut self.screens[s].dock else {
             return;
         };
-        dock.drop_x = (what == 1 && dock.pinned_count() < storage::MAX_PINS)
-            .then_some((x as i32 - surface.bounds.left) as f32 / surface.scale);
+        let x = (x as i32 - surface.bounds.left) as f32 / surface.scale;
+        dock.drop_x = (what == 1).then_some(x);
+        dock.refused = match what {
+            drop_target::NOT_FILES => Some((x, dock::FILES_ONLY)),
+            drop_target::NOT_BIN => Some((x, dock::BIN_REFUSES)),
+            drop_target::NO_ROOM => Some((x, dock::FULL)),
+            _ => None,
+        };
         dock.drop_on = bin.filter(|_| what == 2);
         surface.dirty = true
     }
@@ -2037,6 +2051,14 @@ impl App {
                             );
                             if window && !self.owns(msg.lParam.0) {
                                 windows_changed = true
+                            }
+                            // A window whose taskbar button flashes is told
+                            // of here too, and again when it stops.
+                            if code == HSHELL_REDRAW {
+                                let flash = msg.wParam.0 as u32 & HSHELL_HIGHBIT != 0;
+                                if self.items.ask(msg.lParam.0 as usize, flash) {
+                                    self.sync_icons(false)
+                                }
                             }
                             if code == HSHELL_WINDOWCREATED {
                                 self.handover.appeared(msg.lParam.0)
@@ -2336,9 +2358,12 @@ impl App {
                     let clock = native::time_formatted(self.bar.prefs.clock_format);
                     let date = native::short_date();
                     let mut dock_time_changed = clock != self.clock;
-                    self.clock = clock;
+                    let old = std::mem::replace(&mut self.clock, clock);
                     for screen in &mut self.screens {
                         if let Some((_, dock)) = &mut screen.dock {
+                            if dock_time_changed {
+                                dock.turn_from(&old)
+                            }
                             if dock.short_date != date {
                                 dock.short_date.clone_from(&date);
                                 dock_time_changed = true;
@@ -2359,6 +2384,15 @@ impl App {
                 if self.tray_dirty {
                     self.tray_dirty = false;
                     tray.set_tip(&self.hotkey);
+                }
+                if tray.shown {
+                    for (what, file) in self.lost.drain(..) {
+                        let file = file.display();
+                        tray.reminder(
+                            "Sable",
+                            &format!("{what} were damaged. The old file: {file}"),
+                        )
+                    }
                 }
                 let note_timeout = self
                     .notebook
@@ -2414,6 +2448,9 @@ impl App {
     /// time to wake at, set by an event and cleared when it runs: nothing
     /// here repeats.
     pub fn due(&mut self, t: f64) -> AnyResult<()> {
+        if self.bar.owed.take() && self.unread_at.is_none() {
+            self.check_state()
+        }
         if self.unread_at.is_some_and(|at| at <= t) {
             self.ask_again(t)?
         }
@@ -2485,6 +2522,7 @@ impl App {
         }
         self.side_tick(t);
         self.desk_tick(t)?;
+        self.read_instruments(t);
         // The Side Notch counts its own steps. When the other lights take
         // one, it takes its next with them rather than wake the loop again.
         if self.next_step(t).is_some_and(|wait| wait < 0.0001)
@@ -2612,6 +2650,7 @@ impl App {
             self.scene_at(),
             self.card_due(),
             self.desk.next(next, self.bar.prefs.light_steps()),
+            self.instruments_due(),
             self.extras.next(),
             self.bar.shelf.notice_until,
             self.side_open_at,

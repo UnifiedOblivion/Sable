@@ -295,6 +295,67 @@ where
         .filter_map(|part| serde_json::from_value(part.clone()).ok())
         .collect())
 }
+/// The same for faces, which are listed by the widget that wears them.
+fn known_faces<'de, D>(d: D) -> Result<std::collections::BTreeMap<WidgetKind, u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let faces = std::collections::BTreeMap::<String, serde_json::Value>::deserialize(d)?;
+    Ok(faces
+        .into_iter()
+        .filter_map(|(kind, face)| {
+            let kind = serde_json::from_value(kind.into()).ok()?;
+            Some((kind, serde_json::from_value(face).ok()?))
+        })
+        .collect())
+}
+fn reads<T: serde::de::DeserializeOwned>(entry: &serde_json::Value) -> bool {
+    serde_json::from_value::<T>(entry.clone()).is_ok()
+}
+type Reads = fn(&serde_json::Value) -> bool;
+/// The lists `known` reads, each with what this build can read of it. What
+/// it cannot is a newer one's, and goes back into the file: see `carry`.
+const LISTS: [(&str, Reads); 9] = [
+    ("saved_themes", reads::<SavedTheme>),
+    ("app_writing_styles", reads::<AppWritingStyle>),
+    ("connectors", reads::<ConnectorConfig>),
+    ("hub_items", reads::<HubItem>),
+    ("controls", reads::<Placement>),
+    ("dock_widgets", reads::<WidgetKind>),
+    ("hub_widgets", reads::<WidgetKind>),
+    ("desk_widgets", reads::<DeskWidget>),
+    ("notch_order", reads::<NotchPart>),
+];
+/// Whether this build can read all of what a preference is to be changed to.
+/// A change comes from this build, so an entry nobody knows is no newer one's
+/// but a mistake, and the list is not to lose it without a word.
+pub fn reads_all(key: &str, value: &serde_json::Value) -> bool {
+    type Faces = std::collections::BTreeMap<WidgetKind, u8>;
+    match LISTS.iter().find(|list| list.0 == key) {
+        Some((_, reads)) => value.as_array().is_some_and(|all| all.iter().all(reads)),
+        None => key != "widget_faces" || reads::<Faces>(value),
+    }
+}
+/// Put what only a newer build can read back into a list this one saves,
+/// behind the nearest entry it stood behind.
+fn carry(old: &[serde_json::Value], new: &mut Vec<serde_json::Value>, reads: Reads) {
+    fn name(entry: &serde_json::Value) -> Option<&str> {
+        let names = ["id", "app", "name"];
+        names.iter().find_map(|key| entry[*key].as_str())
+    }
+    let mut at = 0;
+    for entry in old {
+        // One with a name is the same entry when its choices have changed.
+        let same =
+            |e: &serde_json::Value| e == entry || name(e).is_some() && name(e) == name(entry);
+        if let Some(i) = new.iter().position(same) {
+            at = i + 1
+        } else if !reads(entry) {
+            new.insert(at, entry.clone());
+            at += 1
+        }
+    }
+}
 choices!(SearchCategory: All, Apps, Files, Actions, Settings, Shelf);
 choices!(SearchLayout: Streamlined, Classic);
 choices!(PreviewLight: Icon, Accent, Neutral, Off);
@@ -917,17 +978,16 @@ impl Material {
             // The rim and specular are quiet on purpose: one fine highlight
             // along the upper edge, as on a machined sheet, not a plastic bead.
             //
-            // The three follow Apple's Liquid Glass. Liquid Glass is its
-            // clear variant, which shows the desktop under a dimming layer:
-            // 35% at the default Transparency, the figure Apple gives. Light
-            // and Dark Liquid Glass are its regular variant in each
-            // appearance: a thin tint, with the brightness range of what
-            // shows through narrowed just enough for the ink to read. `tone`
-            // does that narrowing, so the tint no longer has to.
+            // Liquid Glass is the clear one: a tenth of smoke at the default
+            // Transparency and nothing else over a dark or a mid-toned
+            // desktop. Dark Liquid Glass is smoked all the way through and
+            // Light Liquid Glass is porcelain. None of the three carries its
+            // ink by its tint alone. `dim` and `tone` say what is done to
+            // the desktop where the ink would not read.
             Self::LiquidGlass => glass(
                 0x0a0a0a,
-                ((0.66, 0.05), 1.42),
-                (0.04, 0.10),
+                ((0.46, 0.0), 0.52),
+                (0.02, 0.35),
                 (0.58, 0.18),
                 0.12,
                 false,
@@ -950,30 +1010,50 @@ impl Material {
             ),
         }
     }
-    /// What the compositor does to the desktop behind a glass before the
-    /// tint goes over it: each colour channel `v`, from 0 to 1, becomes
+    /// How the compositor dims the desktop behind a dark glass before the
+    /// tint goes over it: `[cap, fall]`. A place of luminance `y` keeps
+    /// `cap * y ^ -fall` of its light, and never more than all of it. White
+    /// is held to `cap`, and whatever is darker than a mid grey comes through
+    /// as it is. Windows works this out for every place under the sheet and
+    /// every frame, so one glass can be clear over a dark photo at its left
+    /// and dimmed over a white page at its right, with no step between.
+    pub fn dim(self, alpha: f32) -> [f32; 2] {
+        // The brightest the finished sheet may be, and how level it runs
+        // up to there.
+        let (most, fall) = match self {
+            // The second line of a label still reads at 4.5:1 on this, with
+            // the light that lies on the sheet.
+            Self::LiquidGlass => (0.365, 0.38),
+            // Darker than its ink needs. That is the point of it: over a
+            // white page it is smoke, where the clear glass is a mid grey.
+            Self::DarkLiquidGlass => (0.28, 0.32),
+            _ => return [1., 0.],
+        };
+        let own = (self.spec().top & 255) as f32 / 255. * alpha;
+        [
+            ((most - own) / (1. - alpha).max(0.01)).clamp(0.05, 1.),
+            fall,
+        ]
+    }
+    /// What the compositor does to the desktop behind a pale glass before
+    /// the tint goes over it: each colour channel `v`, from 0 to 1, becomes
     /// `amplitude * v.powf(exponent) + offset`.
     ///
-    /// A thin tint cannot keep ink readable over every desktop, so the range
-    /// of what shows through is limited instead. Dark Liquid Glass caps the
-    /// brightest it lets through, Light Liquid Glass lifts the darkest, and
-    /// each does only as much as its tint leaves undone: under a thick tint
-    /// this changes nothing. The exponent brings up detail in a dark
-    /// desktop, which a tint would only bury.
+    /// A thin tint cannot keep dark ink readable over a black desktop, so
+    /// the darkest it lets through is lifted. It is lifted only as much as
+    /// the tint leaves undone: under a thick tint this changes nothing. The
+    /// exponent brings up detail in a dark desktop, which a tint would only
+    /// bury.
     pub fn tone(self, alpha: f32) -> [f32; 3] {
         let open = (1. - alpha).max(0.01);
         let past = |from: f32, to: f32| ((from - alpha) / (from - to)).clamp(0., 1.);
         match self {
-            // Pale ink reads at 4.5:1 on nothing brighter than this.
-            Self::DarkLiquidGlass => [(0.43 / open).min(1.), 1. - 0.25 * past(0.57, 0.16), 0.],
             // Dark ink reads at 4.5:1 on nothing darker than 0.48. The
             // white tint supplies part of it and the offset the rest.
             Self::LightLiquidGlass => {
                 let lift = ((0.48 - 0.973 * alpha) / open).clamp(0., 1.);
                 [1. - lift, 1. - 0.2 * past(0.49, 0.1), lift]
             }
-            // A thin smoke that makes no promise over a white desktop.
-            Self::LiquidGlass => [1., 1. - 0.2 * past(0.35, 0.04), 0.],
             _ => [1., 1., 0.],
         }
     }
@@ -999,11 +1079,12 @@ impl Material {
         (base + (frost.clamp(0., 1.) - 0.3) * 0.22).clamp(s.floor, 0.92)
     }
     /// The colour the eye sees where this material covers `backdrop`: the
-    /// backdrop as `tone` leaves it, under the tint.
+    /// backdrop as `dim` and `tone` leave it, under the tint.
     pub fn over(self, backdrop: u32, intensity: f32, frost: f32) -> u32 {
+        use crate::accent::{dimmed, over, toned};
         let alpha = self.tint_alpha(intensity, frost);
-        let toned = crate::accent::toned(backdrop, self.tone(alpha));
-        crate::accent::over(self.spec().top, toned, alpha as f64)
+        let seen = toned(dimmed(backdrop, self.dim(alpha)), self.tone(alpha));
+        over(self.spec().top, seen, alpha as f64)
     }
     /// Contrast of the ink against the material over `backdrop`.
     pub fn ink_contrast(self, backdrop: u32, intensity: f32, frost: f32) -> f64 {
@@ -1189,6 +1270,11 @@ impl Look {
     /// this look: see `Material::tone`.
     pub fn tone(self) -> [f32; 3] {
         self.material.tone(self.tint_alpha())
+    }
+    /// How the compositor dims a bright desktop behind it: see
+    /// `Material::dim`.
+    pub fn dim(self) -> [f32; 2] {
+        self.material.dim(self.tint_alpha())
     }
     /// The tint where the compositor cannot tone what shows through.
     pub fn plain_alpha(self) -> f32 {
@@ -1514,6 +1600,7 @@ pub struct Preferences {
     pub voice_cleanup_model: String,
     pub dictionary: Vec<Phrase>,
     pub built_in_words: Vec<Phrase>,
+    #[serde(deserialize_with = "known")]
     pub app_writing_styles: Vec<AppWritingStyle>,
     pub automatic_styles: bool,
     pub style_instructions: std::collections::BTreeMap<String, String>,
@@ -1551,7 +1638,7 @@ pub struct Preferences {
     pub agent_attention_style: AgentAttentionStyle,
     #[serde(default)]
     pub connector_write_safety: ConnectorWriteSafety,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known")]
     pub connectors: Vec<ConnectorConfig>,
     #[serde(default = "enabled")]
     pub dock_agent_badges: bool,
@@ -1579,6 +1666,7 @@ pub struct Preferences {
     /// favourites read this, so it is kept in step with `hub_items`.
     pub hub_shortcuts: [HubAction; 4],
     /// The Hub's favourites in order, at most eight.
+    #[serde(deserialize_with = "known")]
     pub hub_items: Vec<HubItem>,
     pub hub_prefer_shortcuts: bool,
     /// While something plays, show a compact player with the favourites
@@ -1641,6 +1729,7 @@ pub struct Preferences {
     pub search_roots: Vec<PathBuf>,
     pub excluded_dirs: Vec<String>,
     pub everything: bool,
+    #[serde(deserialize_with = "known")]
     pub controls: Vec<Placement>,
     pub dock_icon_size: DockIconSize,
     pub dock_spacing: DockSpacing,
@@ -1664,6 +1753,7 @@ pub struct Preferences {
     pub desk_widgets_hidden: bool,
     /// The face each kind wears, by its place in `WidgetKind::faces`. A kind
     /// that is not listed wears its first.
+    #[serde(deserialize_with = "known_faces")]
     pub widget_faces: std::collections::BTreeMap<WidgetKind, u8>,
     /// Hours of focus to aim for in a week. Zero sets no aim.
     pub focus_goal_hours: u8,
@@ -2696,13 +2786,20 @@ impl Preferences {
         // Names this build has replaced.
         map.remove("hue");
         map.remove("pinned");
-        map.extend(
-            serde_json::to_value(self)
-                .unwrap()
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
+        let mut new = serde_json::to_value(self).unwrap();
+        for (key, reads) in LISTS {
+            let old = map.get(key).and_then(|v| v.as_array());
+            if let Some((old, new)) = old.zip(new[key].as_array_mut()) {
+                carry(old, new, reads)
+            }
+        }
+        let faces = map.get("widget_faces").and_then(|v| v.as_object());
+        for (kind, face) in faces.into_iter().flatten() {
+            if !reads::<WidgetKind>(&kind.as_str().into()) {
+                new["widget_faces"][kind] = face.clone()
+            }
+        }
+        map.extend(new.as_object().unwrap().clone());
         serde_json::to_vec(&state).unwrap()
     }
     /// The shared look as one value.
@@ -3512,6 +3609,97 @@ mod tests {
             .saved_themes
             .is_empty());
     }
+    /// Going back a version and forward again keeps what only the newer one
+    /// knows, and one such entry takes no other with it.
+    #[test]
+    fn entries_of_a_newer_sable_outlive_a_save() {
+        use serde_json::{json, Value};
+        let theirs = json!({
+            "hub_items": [{"Action": "Ask"}, {"Action": "Fly"}, {"Timer": 15}, {"Moon": 3}],
+            "connectors": [
+                {"id": "mine", "name": "Mine", "url": "https://example.com/mcp", "enabled": true},
+                {"id": "newer", "name": "Newer", "url": "https://example.com/new", "scope": "all"}
+            ],
+            "controls": [
+                {"id": "Lamp", "notch": true, "search": true, "drawer": true},
+                {"id": "DarkMode", "notch": true, "search": false, "drawer": false}
+            ],
+            "dock_widgets": ["Clock", "Tides", "Weather"],
+            "hub_widgets": ["Tides", "Calendar"],
+            "desk_widgets": [
+                {"id": 1, "kind": "Clock", "x": 0.5}, {"id": 2, "kind": "Tides", "x": 0.25}
+            ],
+            "notch_order": ["Tides", "Clock"],
+            "saved_themes": [{"name": "Glow", "material": "Plasma"}, {"name": "Plain"}],
+            "app_writing_styles": [{"app": "a", "style": "Verse"}, {"app": "b", "style": "Code"}],
+            "widget_faces": {"Tides": 2, "Clock": 1}
+        });
+        // Every list of the preferences is one of these, but for those of
+        // plain text or numbers and the four shortcuts, which follow the
+        // favourites.
+        let plain = [
+            "settings_size",
+            "built_in_words",
+            "dictionary",
+            "snippets",
+            "default_style_apps",
+            "search_roots",
+            "excluded_dirs",
+            "screen_context_excluded_apps",
+            "hub_shortcuts",
+        ];
+        for (key, value) in serde_json::to_value(Preferences::default())
+            .unwrap()
+            .as_object()
+            .unwrap()
+        {
+            let covered = plain.contains(&key.as_str()) || LISTS.iter().any(|list| list.0 == key);
+            assert!(!value.is_array() || covered, "{key}")
+        }
+        let mut p = Preferences::restore(&serde_json::to_vec(&theirs).unwrap());
+        let ask = HubItem::Action(HubAction::Ask);
+        assert_eq!(p.hub_items, [ask.clone(), HubItem::Timer(15)]);
+        assert_eq!(p.connectors.len(), 1);
+        assert!(p.controls[0].id == ControlId::DarkMode && !p.controls[0].search);
+        assert_eq!(p.widget_faces.get(&WidgetKind::Clock), Some(&1));
+        assert_eq!((p.desk_widgets.len(), p.saved_themes.len()), (1, 1));
+        assert_eq!(p.app_writing_styles.len(), 1);
+        // The user goes on with this build, and changes most of it.
+        p.hub_items = vec![HubItem::Timer(5), ask];
+        p.connectors[0].enabled = false;
+        p.controls[0].search = true;
+        p.desk_widgets[0].x = 0.75;
+        let mut saved = serde_json::to_vec(&theirs).unwrap();
+        for _ in 0..2 {
+            saved = p.merge(&saved);
+        }
+        assert_eq!(Preferences::restore(&saved), p);
+        let now: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(
+            now["hub_items"],
+            json!([{"Timer": 5}, {"Action": "Ask"}, {"Action": "Fly"}, {"Moon": 3}])
+        );
+        assert_eq!(now["connectors"][0]["enabled"], false);
+        for (key, at) in [
+            ("connectors", 1),
+            ("controls", 0),
+            ("dock_widgets", 1),
+            ("hub_widgets", 0),
+            ("notch_order", 0),
+            ("saved_themes", 0),
+            ("app_writing_styles", 0),
+        ] {
+            assert_eq!(now[key][at], theirs[key][at], "{key}")
+        }
+        let desk = now["desk_widgets"].as_array().unwrap();
+        assert!(desk.len() == 2 && desk.contains(&theirs["desk_widgets"][1]));
+        assert_eq!(now["widget_faces"], theirs["widget_faces"]);
+        // A choice of this build for the same connector is the later one.
+        let again = json!({"connectors": [{"id": "mine", "scope": "all"}]});
+        let now = p.merge(&serde_json::to_vec(&again).unwrap());
+        let now: Value = serde_json::from_slice(&now).unwrap();
+        assert_eq!(now["connectors"].as_array().unwrap().len(), 1);
+    }
     #[test]
     fn a_new_visualizer_leaves_a_name_older_builds_can_read() {
         use VoiceVisual::*;
@@ -3685,7 +3873,7 @@ mod tests {
         // The concept's numbers at the default sliders.
         let d = Look::default();
         for (m, alpha) in [
-            (Material::LiquidGlass, 0.35),
+            (Material::LiquidGlass, 0.101),
             (Material::LightLiquidGlass, 0.333),
             (Material::DarkLiquidGlass, 0.455),
         ] {
@@ -3694,43 +3882,42 @@ mod tests {
         }
         assert!((d.sheen() - 1.).abs() < 0.001);
     }
-    /// Light Liquid Glass carries dark ink and Dark Liquid Glass pale ink,
-    /// and each reads whatever is behind the glass at every setting. Where
-    /// the tint is thick it carries the ink alone. Where Transparency thins
-    /// it, the compositor limits how dark or how bright the desktop may
-    /// show through, and the two together still carry it.
+    /// Light Liquid Glass carries dark ink and the other two pale ink, and
+    /// each reads whatever is behind the glass at every setting. The tint
+    /// does a part of it. The compositor limits how dark or how bright the
+    /// desktop may show through, and the two together carry it.
     #[test]
     fn glass_ink_reads_on_any_backdrop() {
         let light = Material::LightLiquidGlass;
         let dark = Material::DarkLiquidGlass;
+        let clear = Material::LiquidGlass;
         assert_eq!(light.ink(), 0x0a0a0d);
-        assert_eq!(dark.ink(), 0xf4f4f6);
+        assert_eq!((dark.ink(), clear.ink()), (0xf4f4f6, 0xf4f4f6));
         let backdrops = [
             0x000000, 0xffffff, 0x808080, 0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0x17113d,
             0xf6f8fc, 0xf08a3c, 0x07060d, 0xfff3cf,
         ];
         for intensity in [0., 0.25, 0.62, 0.8, 0.9, 1.] {
             for frost in [0., 0.3, 1.] {
-                for m in [light, dark, Material::LiquidGlass] {
+                for m in [light, dark, clear] {
                     let alpha = m.tint_alpha(intensity, frost);
                     let [amplitude, exponent, offset] = m.tone(alpha);
-                    // A thick tint leaves the desktop as it is, as does the
-                    // clear glass at its everyday dimming. Otherwise the
+                    // A thick white tint leaves the desktop as it is, and a
+                    // dark glass is dimmed and never toned. Otherwise the
                     // range is only ever narrowed.
-                    let everyday = intensity <= 0.62 && frost >= 0.3;
-                    if intensity == 0. || (m == Material::LiquidGlass && everyday) {
+                    if intensity == 0. || m != light {
                         assert_eq!([amplitude, exponent, offset], [1., 1., 0.], "{m:?}")
                     }
+                    assert_eq!(m.dim(alpha) == [1., 0.], m == light);
                     assert!((0.3..=1.).contains(&amplitude) && (0.7..=1.).contains(&exponent));
                     assert!((0. ..=0.5).contains(&offset) && amplitude + offset <= 1.0001);
                 }
                 for backdrop in backdrops {
-                    let (l, d) = (
-                        light.ink_contrast(backdrop, intensity, frost),
-                        dark.ink_contrast(backdrop, intensity, frost),
-                    );
+                    let ink = |m: Material| m.ink_contrast(backdrop, intensity, frost);
+                    let (l, d, c) = (ink(light), ink(dark), ink(clear));
                     assert!(l >= 4.5, "light {backdrop:06x} {intensity} {frost} {l}");
                     assert!(d >= 4.5, "dark {backdrop:06x} {intensity} {frost} {d}");
+                    assert!(c >= 4.5, "clear {backdrop:06x} {intensity} {frost} {c}");
                     // The wrong ink would fail on the same sheet.
                     assert!(
                         crate::accent::contrast(0xf4f4f6, light.over(backdrop, intensity, frost))
@@ -3740,21 +3927,21 @@ mod tests {
             }
         }
         // The worst case for dark ink is a black backdrop at full intensity
-        // with no frost, and for pale ink a white one. Each is held just
-        // clear of 4.5:1, so no more of the desktop is given up than the
-        // ink needs.
+        // with no frost, and for pale ink a white one. Neither gives up much
+        // more of the desktop than ink and its quiet second line need. Dark
+        // glass goes further, to be smoke and not a second clear glass.
         let worst = (
             light.ink_contrast(0, 1., 0.),
-            dark.ink_contrast(0xffffff, 1., 0.),
+            clear.ink_contrast(0xffffff, 1., 0.),
         );
         assert!(
-            (4.5..5.).contains(&worst.0) && (4.5..5.).contains(&worst.1),
+            (4.5..5.).contains(&worst.0) && (4.5..6.).contains(&worst.1),
             "{worst:?}"
         );
         // Transparency now shows the desktop: at its top the tint is a
         // fifth of the sheet or less, where it was never under a half.
         let glass = Material::LiquidGlass;
-        for (m, most) in [(glass, 0.06), (light, 0.13), (dark, 0.21)] {
+        for (m, most) in [(glass, 0.03), (light, 0.13), (dark, 0.21)] {
             assert!(m.tint_alpha(1., 0.3) <= most, "{m:?}");
             // Where the compositor cannot tone, the old floor still stands.
             let look = Look {
@@ -3763,25 +3950,49 @@ mod tests {
                 ..Default::default()
             };
             assert!(look.plain_alpha() >= m.spec().plain_floor);
-            assert!(look.plain_alpha() >= if m == glass { 0.1 } else { 0.55 });
+            assert!(look.plain_alpha() >= if m == glass { 0.35 } else { 0.55 });
         }
         // A dark desktop keeps its detail behind dark glass: a deep purple
         // comes through brighter than the flat tint used to leave it.
         let through = dark.over(0x380f38, 1., 0.1);
         assert!(through >> 16 > 0x20, "{through:06x}");
-        // Standard Liquid Glass is a thin smoke. It reads over dark and
-        // mid-tone backdrops. Over a white one it needs more tint.
-        let glass = Material::LiquidGlass;
-        for backdrop in [0x000000, 0x17113d, 0x4330a6, 0x808080] {
-            assert!(glass.ink_contrast(backdrop, 0.62, 0.3) >= 4.5)
-        }
-        assert!(glass.ink_contrast(0xffffff, 0.62, 0.3) < 4.5);
-        assert!(glass.ink_contrast(0xffffff, 0., 1.) > glass.ink_contrast(0xffffff, 1., 0.));
         // More intensity shows more desktop. More frost shows less.
         for m in [glass, light, dark] {
             assert!(m.tint_alpha(1., 0.3) <= m.tint_alpha(0., 0.3));
             assert!(m.tint_alpha(0.5, 1.) >= m.tint_alpha(0.5, 0.))
         }
+    }
+    /// The clear glass is clear wherever it may be: a dark or a middling
+    /// desktop comes through nearly whole, only a bright one is dimmed, and
+    /// a brighter place never ends up darker than its neighbour. Over any
+    /// desktop the three glasses stand well apart.
+    #[test]
+    fn three_glasses_nobody_can_mix_up() {
+        let (clear, dark, light) = (
+            Material::LiquidGlass,
+            Material::DarkLiquidGlass,
+            Material::LightLiquidGlass,
+        );
+        let green = |c: u32| (c >> 8 & 255) as f32;
+        let mut last = -1.;
+        for v in (0..=255u32).step_by(5) {
+            let desk = v * 0x010101;
+            let [c, d, l] = [clear, dark, light].map(|m| green(m.over(desk, 0.62, 0.3)));
+            if v <= 0x50 {
+                assert!(c >= v as f32 * 0.88, "{v} came through as {c}")
+            }
+            assert!(c >= last, "{v} is darker than the one before it");
+            // Near twice the light, as the eye and the screen reckon it.
+            assert!(v < 40 || c > d * 1.28, "{v}: clear {c}, dark {d}");
+            assert!(l > c + 90., "{v}: light {l}, clear {c}");
+            last = c
+        }
+        // A hue keeps its own balance: nothing is clipped on the way down.
+        let [r, g, b] = [16, 8, 0].map(|s| (clear.over(0xf08a3c, 0.62, 0.3) >> s & 255) as f32);
+        assert!(
+            (r / b - 4.).abs() < 0.5 && (r / g - 1.74).abs() < 0.12,
+            "{r} {g} {b}"
+        );
     }
     #[test]
     fn dark_materials_keep_neutral_blacks_and_adjustable_wallpaper_color() {

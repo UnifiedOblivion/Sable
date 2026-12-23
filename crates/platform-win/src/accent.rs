@@ -120,6 +120,22 @@ pub fn toned(colour: u32, [amplitude, exponent, offset]: [f32; 3]) -> u32 {
     })
 }
 
+/// `colour` as a glass's compositor dims it: only where it is bright, by its
+/// luminance `y`, to `cap * y ^ -fall` of itself and never above it. All three
+/// channels give way together, so a colour keeps its hue. See
+/// `Material::dim`.
+pub fn dimmed(colour: u32, [cap, fall]: [f32; 2]) -> u32 {
+    // The compositor weighs light with a plain power, not the sRGB curve.
+    let ch = |s: u32| ((colour >> s & 255) as f32 / 255.).powf(2.2);
+    let y = 0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0);
+    let gain = if y > 0. {
+        (cap * y.powf(-fall)).clamp(0., 1.)
+    } else {
+        1.
+    };
+    over(colour, 0, gain as f64)
+}
+
 /// The text colour that reads on a fill: white on a dark one, the suite's
 /// near-black on a bright one, and plain black in the narrow band between
 /// where near-black falls just short of 4.5:1.

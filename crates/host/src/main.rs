@@ -24,6 +24,7 @@ mod file_manager;
 mod fullscreen;
 mod glass;
 mod installed;
+mod instruments;
 mod items;
 mod launcher;
 mod live;
@@ -386,6 +387,8 @@ struct App {
     exiting_card: Option<menu::Card>,
     /// The widgets on the desktop, and the focus session they share.
     desk: widgets::desk::Desk,
+    /// When the Dock's instruments are read again.
+    instruments: instruments::Instruments,
     /// The widgets in an open Hub, and what the Notch says of the battery.
     extras: notch::Extras,
     /// What each kind of window is drawn with: Notch, Dock, Search, Popups.
@@ -431,13 +434,51 @@ struct App {
     updates: updates::Updates,
     windows_taskbar: windows_taskbar::Hidden,
     handover: file_manager::Handover,
-    /// The start has gone on to what waits for the user's settings.
-    begun: bool,
-    /// When settings that are held are asked for again.
+    /// The steps of the start that waited for the user's settings, as they
+    /// were taken: see `BEGIN`. None as long as those are not known.
+    begun: Vec<&'static str>,
+    /// When files that are held are asked for again.
     unread_at: Option<f64>,
+    /// Whether the user has heard that the settings are held, and that
+    /// other files are.
+    told: (bool, bool),
+    /// What was damaged, and where it was put, for a message with room for
+    /// it.
+    lost: Vec<(&'static str, std::path::PathBuf)>,
 }
-/// Seconds between two looks at settings that are held.
+/// Seconds between two looks at files that are held.
 const AGAIN: f64 = 3.;
+/// How long Sable waits for a held file as it closes.
+const LAST: Duration = Duration::from_secs(1);
+type Step = (&'static str, bool, fn(&mut App));
+/// What the start does once the user's settings are known, in order. The
+/// usual start and one that had to wait for them take the same steps. Those
+/// marked reach outside the data folder, and a test only names them.
+const BEGIN: [Step; 6] = [
+    ("shortcuts", true, |app| {
+        if app.bar.prefs.hotkeys != HotkeyPrefs::default() {
+            app.rebind_hotkeys();
+        } else {
+            app.sync_chord_hook();
+        }
+    }),
+    ("files", true, |app| {
+        app.bar.files = Some(live::FileWorker::new(app.bar.prefs.clone()))
+    }),
+    ("stores", false, App::open_stores),
+    ("dictations", false, |app| {
+        if let Some(dir) = storage::data_dir() {
+            app.open_dictations(&dir.join("dictations"))
+        }
+    }),
+    ("agents", true, |app| {
+        if let Err(err) = platform_win::agents::hooks::upgrade_opencode() {
+            app.agents.notice = Some((false, format!("OpenCode plugin upgrade failed. {err}")));
+        }
+        app.monitor_agents()
+    }),
+    ("updates", true, App::automatic_updates),
+];
 impl App {
     fn new(live: bool) -> Result<Self> {
         let mut app = Self::create(live)?;
@@ -447,6 +488,7 @@ impl App {
     // Keep the desktop hidden until the shell knows which displays, style
     // and accessibility settings to use. Proofs start with the sample layout.
     fn create(live: bool) -> Result<Self> {
+        live::keep_components();
         Ok(Self {
             access: Default::default(),
             agents: Default::default(),
@@ -531,6 +573,7 @@ impl App {
             card: None,
             exiting_card: None,
             desk: Default::default(),
+            instruments: Default::default(),
             extras: Default::default(),
             palettes: [POPUP; 4],
             backdrops: Default::default(),
@@ -563,8 +606,10 @@ impl App {
             updates: Default::default(),
             windows_taskbar: Default::default(),
             handover: Default::default(),
-            begun: false,
+            begun: vec![],
             unread_at: None,
+            told: Default::default(),
+            lost: vec![],
         })
     }
     fn first_layout(&mut self, state: Option<&[u8]>) -> Result<()> {
@@ -585,59 +630,97 @@ impl App {
         }
         state
     }
-    /// The part of the start that goes by the user's settings and reaches
-    /// outside Sable: shortcuts, files, agents and the network.
+    /// The rest of the start, with the first layout in place. Settings that
+    /// are held are asked for again, and it goes on from there.
+    fn start(&mut self, read: bool) {
+        if read || !storage::held() {
+            self.begin()
+        }
+        self.check_state()
+    }
     fn begin(&mut self) {
-        self.begun = true;
-        // A test takes no shortcuts and sets up no agents.
-        if cfg!(test) {
+        for (name, outside, step) in BEGIN {
+            self.begun.push(name);
+            if !(outside && cfg!(test)) {
+                step(self)
+            }
+        }
+    }
+    /// Read what Sable keeps in files of its own, as far as it is still to
+    /// be read. Until then nothing is written to such a file.
+    fn open_stores(&mut self) {
+        self.notebook.reopen();
+        self.reopen_memory();
+        let Some(dir) = storage::data_dir().filter(|_| !self.begun.is_empty()) else {
             return;
+        };
+        if self.activity.unread() {
+            self.activity.reopen(dir.join("dictation-counts.json"))
         }
-        if self.bar.prefs.hotkeys != HotkeyPrefs::default() {
-            self.rebind_hotkeys();
-        } else {
-            self.sync_chord_hook();
+        if self.desk.focus.unread() {
+            let now = artifacts::now_ms();
+            self.desk.focus.reopen(&dir, &mut self.notebook, now)
         }
-        self.bar.files = Some(live::FileWorker::new(self.bar.prefs.clone()));
         // The Shelf's store lives beside the settings, never elsewhere.
-        if let Some(dir) = storage::data_dir() {
-            self.activity = dictation_activity::Activity::open(dir.join("dictation-counts.json"));
-            self.desk.focus = widgets::focus::Focus::open(&dir);
-            self.shelf_open(&dir.join("artifacts"));
-            self.open_dictations(&dir.join("dictations"))
+        if self.bar.shelf.store.is_none() {
+            self.shelf_open(&dir.join("artifacts"))
         }
-        if let Err(err) = platform_win::agents::hooks::upgrade_opencode() {
-            self.agents.notice = Some((false, format!("OpenCode plugin upgrade failed. {err}")));
-        }
-        self.monitor_agents();
-        self.automatic_updates();
+        self.ui.dirty = true
     }
-    /// Say what became of settings in trouble, and see that those which are
-    /// held are asked for again. Looked at after the start and each minute.
+    /// Whether one of those is still to be read. Before the settings are
+    /// known only the notes and the memory are open at all.
+    fn unread_stores(&self) -> bool {
+        let rest =
+            self.activity.unread() || self.desk.focus.unread() || self.bar.shelf.store.is_none();
+        self.notebook.held || self.memory.held || (rest && !self.begun.is_empty())
+    }
+    /// Say what became of files in trouble, once each, and see that those
+    /// which are held are asked for again. Looked at after the start, after
+    /// a save that failed and each minute.
     fn check_state(&mut self) {
-        if storage::held() && self.unread_at.is_none() {
-            self.unread_at = Some(now() + AGAIN);
-            self.notice("Settings busy. Not saving yet")
-        } else if storage::stood_in() {
-            self.notice("Last good settings restored")
+        let (settings, stores) = (storage::held(), self.unread_stores());
+        // One that is free again in a moment is no news.
+        let again = self.unread_at.is_some();
+        let at = self.unread_at.unwrap_or_else(|| now() + AGAIN);
+        self.unread_at = (settings || stores).then_some(at);
+        self.told = (self.told.0 && settings, self.told.1 && stores);
+        if let Some(news) = storage::news() {
+            match news {
+                storage::News::Restored => self.notice("Last good settings restored"),
+                storage::News::Lost(file) => {
+                    self.lost.push(("Your settings", file));
+                    self.notice("Settings were damaged. Sable starts over")
+                }
+            }
+        } else if settings && !self.told.0 {
+            self.told.0 = true;
+            // Before they are known, a change is not kept for later.
+            self.notice(if self.begun.is_empty() {
+                "Settings could not be read. Changes won’t be kept"
+            } else {
+                "Settings not saved. Retrying"
+            })
+        } else if self.bar.shelf.notice_until.is_some() {
+            // One at a time. The rest is said on the next look.
+        } else if let Some(file) = self.notebook.aside.take() {
+            self.lost.push(("Your notes", file));
+            self.notice("Notes were damaged. The old file is kept")
+        } else if stores && again && !self.told.1 {
+            self.told.1 = true;
+            self.notice("Some files could not be read. Retrying")
         }
     }
-    /// Ask once more for settings that are held.
+    /// Ask once more for files that are held.
     fn ask_again(&mut self, t: f64) -> Result<()> {
-        if !storage::read_again() {
-            self.unread_at = Some(t + AGAIN);
-            return Ok(());
-        }
-        self.unread_at = None;
+        self.unread_at = Some(t + AGAIN);
+        let free = storage::read_again(Duration::ZERO);
         let mut shown = Ok(());
-        if self.begun {
-            // The session has gone by them all along, and what the user
-            // changed meanwhile is newer than the file.
-            self.bar.persist()
-        } else {
+        // The copy can stand in for settings before they may be saved again.
+        let late = self.begun.is_empty().then(storage::read_state);
+        if let Some(state) = late.filter(|state| free || state.is_some()) {
             // From here on it is as if they had been there from the start.
             // The pins first: a change of preferences saves them all.
-            let state = storage::read_state().unwrap_or_default();
+            let state = state.unwrap_or_default();
             self.bar.adopt(&state);
             // A picture Windows refuses just now is drawn again by the loop,
             // and keeps nothing below from its start.
@@ -645,10 +728,19 @@ impl App {
             self.begin();
             self.sync_windows_taskbar();
             // Search has no row yet for an app only these settings name.
-            self.scan()
+            self.scan();
+            self.notice("Your settings are back")
+        } else {
+            self.open_stores()
         }
         self.check_state();
         shown
+    }
+    /// What is left to do once the loop has ended.
+    fn end(&mut self) {
+        self.restore_windows_taskbar();
+        // Nobody saves what is owed after this.
+        storage::read_again(LAST);
     }
 
     // ---- The surfaces, by display ----
@@ -781,7 +873,9 @@ impl App {
     /// agent's badge, they step with the Notch's, at the rate the motion
     /// setting names. A drawn emblem turns smoothly and keeps every frame.
     fn dock_stride(&self, s: &Screen, surface: &Surface) -> f64 {
-        if surface.dirty || s.edges.dock_moved || s.dock_lights.is_none() {
+        // The light of an app that is starting steps with them.
+        let launch = s.dock.as_ref().is_some_and(|(_, d)| d.launch_light_only);
+        if surface.dirty || s.edges.dock_moved || s.dock_lights.is_none() && !launch {
             1.
         } else {
             s.dock_clock.stride_at(self.bar.prefs.light_steps())
@@ -892,6 +986,7 @@ impl App {
             self.backdrops[i] = glass::Backdrop {
                 saturation: look.saturation(),
                 blur: look.extra_blur(),
+                dim: self.palettes[i].dim,
                 tone: self.palettes[i].tone,
                 lens: self.palettes[i].lens(),
             };
@@ -905,6 +1000,7 @@ impl App {
         }
         menu::SKIN.set(self.palettes[MENU]);
         self.desk.changed();
+        self.instruments.reset();
         menu::HOW.set(Manner::new(&self.palettes[MENU], prefs, self.reduce));
         let mut look = prefs.look(SURFACES[MENU]);
         if opaque && look.material.is_glass() {
@@ -1092,7 +1188,14 @@ impl App {
         let chrome = (surface.hwnd(), surface.bounds, surface.scale);
         let outline =
             (self.palettes[DOCK].glass && self.screens[s].dock_visible()).then(|| dock.outline());
-        self.set_glass(DOCK, chrome, outline, self.screens[s].edges.bottom.x)
+        let alpha = self.screens[s].edges.bottom.x;
+        let tip = dock.tip_outline().map(|(o, shown)| (o, shown * alpha));
+        self.set_glass(DOCK, chrome, outline, alpha);
+        if let Some(glass) = &mut self.glass {
+            // A label without its glass still reads: it is drawn all the same.
+            let place = (chrome.0, chrome.2);
+            let _ = glass.label(&self.renderer, place, tip, self.backdrops[DOCK]);
+        }
     }
     fn glass_notch(&mut self, s: usize) {
         let Some((surface, island)) = &self.screens[s].notch else {
@@ -1276,6 +1379,7 @@ impl App {
             // A display's first Dock starts in the saved style, settled,
             // with the pins every other Dock shows.
             let mut dock = Dock::default();
+            self.instruments.reset();
             dock.prefs = prefs.clone();
             dock.accent = style.hues[DOCK];
             dock.short_date.clone_from(&style.short_date);
@@ -1599,7 +1703,7 @@ impl App {
                 access::draw_ring(c, palette, hue, ring, None)
             }
         };
-        let lights = if let Some(patch) = dock.badge_patch() {
+        let lights = if let Some(patch) = dock.badge_patch(scale) {
             self.renderer.frame_with_overlay(
                 &mut surface.cache,
                 b,
@@ -2030,7 +2134,7 @@ impl App {
                             && surface.cache.is_some()
                         {
                             painted = true;
-                        } else if dock.badge_patch().is_some() {
+                        } else if dock.badge_patch(surface.scale).is_some() {
                             let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
                             let alpha = (255. * screen.edges.bottom.x).round() as u8;
                             if let Some(dirty) = self.renderer.patch_cycle(
@@ -2154,6 +2258,69 @@ fn main() -> AnyResult<()> {
     unsafe { windows::Win32::System::Ole::OleUninitialize() }
     result
 }
+/// Take the name of the one Sable that writes this data folder. One that was
+/// just told to close is given the time to: so many tenths of a second.
+/// Nothing when another has it, and this start is one too many. After an
+/// update there must be a Sable, so that one goes on beside the `old` copy
+/// for as long as it does not end, and beside no other.
+fn take_name(
+    dir: &std::path::Path,
+    tries: u32,
+    old: impl Fn() -> bool,
+) -> Option<Option<std::os::windows::io::OwnedHandle>> {
+    for _ in 0..tries {
+        if let Some((name, true)) = storage::claim(dir) {
+            return Some(Some(name));
+        }
+        // A claim that failed is let go before the wait. Two starts that kept
+        // theirs would each take the other for a Sable that runs.
+        std::thread::sleep(Duration::from_millis(100))
+    }
+    // Asked first: an old copy that ends just now leaves the name free.
+    let beside = old();
+    match storage::claim(dir) {
+        Some((name, free)) if free || beside => Some(Some(name)),
+        None if beside => Some(None),
+        _ => None,
+    }
+}
+#[test]
+fn of_two_starts_beside_a_closing_sable_one_runs() {
+    let dir = std::env::temp_dir().join(platform_win::agents::unique().unwrap());
+    let closing = storage::claim(&dir).unwrap();
+    assert!(closing.1);
+    // Two starts wait for it to end, and one of them gets the name: soon
+    // after, not once the other has given up.
+    let ran = std::thread::scope(|threads| {
+        // Not in step: each sleeps while the other looks.
+        let starts = [0, 50].map(|late| {
+            let dir = &dir;
+            threads.spawn(move || {
+                std::thread::sleep(Duration::from_millis(late));
+                let name = take_name(dir, 20, || false);
+                name.map(|name| (name, std::time::Instant::now()))
+            })
+        });
+        std::thread::sleep(Duration::from_millis(250));
+        let closed = std::time::Instant::now();
+        drop(closing);
+        let ran = starts.map(|start| start.join().unwrap());
+        for (_, at) in ran.iter().flatten() {
+            assert!(at.duration_since(closed) < Duration::from_millis(1200))
+        }
+        ran
+    });
+    assert_eq!(ran.iter().flatten().count(), 1);
+    // An update goes on without the name while the old copy runs, and holds
+    // on to it: the next start finds it taken. With the old copy gone,
+    // whoever has the name is the Sable there must be.
+    let update = take_name(&dir, 1, || true);
+    assert!(update.is_some());
+    drop(ran);
+    assert!(take_name(&dir, 1, || false).is_none());
+    drop(update);
+    assert!(take_name(&dir, 1, || false).is_some());
+}
 fn run() -> AnyResult<()> {
     match std::env::args_os()
         .nth(1)
@@ -2211,11 +2378,11 @@ fn run() -> AnyResult<()> {
         }
         _ => {}
     }
-    let updated = updates::wait_for_previous();
+    let old = updates::wait_for_previous();
     installed::refresh_version();
     // Held until the shell has closed, also by one that goes on beside an
     // older copy: the next to start must find the profile taken.
-    let mut only = None;
+    let mut _only = None;
     if std::env::args_os().nth(1).is_none() {
         if let Err(err) = storage::check_profile() {
             use windows::core::w;
@@ -2230,24 +2397,12 @@ fn run() -> AnyResult<()> {
             return Err(err.into());
         }
         if let Some(dir) = storage::data_dir() {
-            // One that was just told to close is given the time to.
-            let mut free = false;
-            for _ in 0..50 {
-                // Its own handle would make the name look taken.
-                drop(only.take());
-                only = storage::claim(&dir);
-                free = only.as_ref().is_some_and(|claim| claim.1);
-                if free {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(100))
-            }
-            // After an update there must be a Sable, even beside an old one
-            // that does not end.
-            if !free && !updated {
+            let old = || old.as_ref().is_some_and(|old| updates::runs(old, 0));
+            let Some(name) = take_name(&dir, 50, old) else {
                 eprintln!("Sable is already running with this profile.");
                 return Ok(());
-            }
+            };
+            _only = name
         }
     }
     let keys = if std::env::args_os().nth(1).is_none() {
@@ -2318,14 +2473,11 @@ fn run() -> AnyResult<()> {
             app.read_settings();
             let state = app.settings_at_start();
             app.first_layout(state.as_deref())?;
-            if state.is_some() || !storage::held() {
-                app.begin()
-            }
+            app.start(state.is_some());
             app.take_drops();
-            app.check_state();
             windows_taskbar::restore_on_panic();
             let ran = app.events();
-            app.restore_windows_taskbar();
+            app.end();
             ran
         }
         _ => {

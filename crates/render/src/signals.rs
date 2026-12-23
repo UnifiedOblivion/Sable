@@ -47,6 +47,14 @@ impl SignalStyle {
             },
         }
     }
+    /// The colour of a state's lights, and whether that colour is its
+    /// meaning. Such a state keeps it when the lights take one colour.
+    fn color(&self, kind: Signal) -> (u32, bool) {
+        let own = STATES[kind as usize].1;
+        let semantic = matches!(kind, Signal::Attention | Signal::Error);
+        let one = self.tint.filter(|_| !semantic);
+        (one.unwrap_or(own), semantic)
+    }
 }
 const STATES: [(Signal, u32); 11] = [
     (Signal::Listening, 0xff7353),
@@ -298,15 +306,24 @@ impl Canvas<'_> {
             return;
         }
         let _ink = self.own_colours();
-        let semantic = matches!(kind, Signal::Attention | Signal::Error);
-        let color = if semantic {
-            STATES[kind as usize].1
-        } else {
-            style.tint.unwrap_or(STATES[kind as usize].1)
-        };
+        let (color, semantic) = style.color(kind);
         // Callers advance their own animation clocks at the chosen speed.
         let pixels = kind.lights(time.filter(|_| style.animated), level);
         self.lights(x, y, size, &pixels, color, semantic, style)
+    }
+
+    /// A bright rim in the state's colour, just inside the tile `signal` drew
+    /// there. It sets a small tile apart from a picture behind it.
+    pub fn signal_rim(&self, x: f32, y: f32, size: f32, kind: Signal, style: SignalStyle) {
+        if !style.enabled || size <= 0. {
+            return;
+        }
+        let _ink = self.own_colours();
+        let width = (size * 0.06).max(self.px);
+        let (color, _) = style.color(kind);
+        let (inset, w) = (width * 0.5, size - width);
+        let edge = size * 0.26 - inset;
+        self.ring(x + inset, y + inset, w, w, edge, color, 0.86, width)
     }
 
     /// The tile of the Circle control: a loop being drawn in the same lights

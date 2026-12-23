@@ -16,10 +16,10 @@
   import Sheet from './Sheet.svelte'
   import { sway } from './motion'
   import { drawn, type Drawn, type Look } from './drawn.svelte'
-  import { motionRate, tiles, type Prefs } from './shell'
+  import { motionRate, tiles, type Prefs, type sheet } from './shell'
   let { scene, source, icons, look, visible, tall = TALL, calm = false }: {
     scene: string; source: Look; icons: Record<string, string>
-    look: { style: string; light: boolean; glass: boolean; contrast?: boolean }
+    look: ReturnType<typeof sheet>
     visible: boolean
     /** How much of its height there is room for. A lower panel shows less of its list. */
     tall?: number

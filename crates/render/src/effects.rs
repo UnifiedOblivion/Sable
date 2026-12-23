@@ -37,10 +37,17 @@ fn lens_band(lens: f32, h: f32) -> f32 {
     (3. + 7. * lens).min(h * 0.22)
 }
 /// A band's fall from the rim inwards, as rings inside the outline: how much
-/// of the band's width each covers, and its share of the light. Together
-/// they step from all of the light at the rim to a fifth at the inner edge,
-/// each step too small to see as a line.
-const LENS_FALLOFF: [(f32, f32); 3] = [(1., 0.2), (0.62, 0.32), (0.3, 0.48)];
+/// of the band's width each covers, its share of the light that is there all
+/// the way round, and of the light at the two shoulders. Together they rise
+/// as a curve does, slowly at first and steeply at the rim. At 100% each is
+/// about a pixel wider than the next, so no step shows as a line.
+const LENS_FALLOFF: [(f32, f32, f32); 5] = [
+    (1., 0.06, 0.2),
+    (0.72, 0.13, 0.),
+    (0.5, 0.2, 0.34),
+    (0.32, 0.26, 0.),
+    (0.16, 0.35, 0.46),
+];
 /// The two colours a rim's light splits into. White lies between them, so
 /// where all three meet the rim is still white.
 const SPLIT: (u32, u32) = (0x4fdcff, 0xe07cf0);
@@ -635,6 +642,11 @@ impl Canvas<'_> {
             if p.light {
                 self.porcelain(s, b, p)
             }
+            // The clear glass has a breath of light of its own, or it would
+            // have no body over a black desktop. Smoke has none.
+            if !p.light && p.smoke < 0.5 {
+                self.solid(s, 0xffffff, 0.03, 0.)
+            }
             // A dark glass is a smoked one: open under its upper edge and
             // deeper all the way down, as a thick sheet lit from above is.
             // Over a pale desktop that depth is what stops it from being
@@ -781,15 +793,14 @@ impl Canvas<'_> {
         )
     }
     /// The thickness of a glass sheet, painted where the rim would bend what
-    /// is behind it. A thick sheet ends in a curve. The curve shows as a
-    /// wall all the way round that is lit at the rim and shaded where it
-    /// turns into the flat face, a dark line where the desktop is squeezed
-    /// against the rim, and a band of gathered light under the near shoulder
-    /// that thins into the sheet. The wall lies on the rings the compositor
-    /// lights and deepens. The light is the rim's own, so the band goes where
-    /// `lean` takes it. It is measured from the top of the box, like the
-    /// bevel, so a docked Notch keeps it off screen. Painted with the sheet,
-    /// never on a timer.
+    /// is behind it. A thick sheet ends in a curve, and a curve gathers
+    /// light: all the way round it brightens toward the rim, more and more
+    /// steeply, with no line where it leaves the flat face. Under the near
+    /// shoulder it gathers most, and again at the point opposite. The ramp
+    /// lies on the rings the compositor lights and joins their steps. The
+    /// light is the rim's own, so it goes where `lean` takes it. It is
+    /// measured from the top of the box, like the bevel, so a docked Notch
+    /// keeps it off screen. Painted with the sheet, never on a timer.
     fn thickness(&self, s: &Shape, b: (f32, f32, f32, f32), p: Palette, lens: f32) {
         let (_, _, w, h) = b;
         if lens <= 0. || w <= 0. || h <= 0. {
@@ -799,51 +810,33 @@ impl Canvas<'_> {
         let k = (p.rim.0 / 0.75).min(1.);
         let deep = lens_band(lens, h);
         let (from, to) = slant(b, 0.36);
-        // Shade is deepest on the far side, which the light does not face.
-        for reach in [1.9, 1.2] {
-            if let Some(wall) = self.band(s, b, wall_depth(lens, h) * reach) {
-                let (ink, a) = if p.light { (0x1c2a55, 0.05) } else { (0, 0.13) };
-                let stops = [(0., ink, 0.35), (0.6, ink, 0.8), (1., ink, 1.)];
-                self.lit(&wall, from, to, &stops, lens * a, 0.)
-            }
-        }
-        for (reach, share) in [(1., 0.35), (0.55, 0.65)] {
-            if let Some(wall) = self.band(s, b, wall_depth(lens, h) * reach) {
-                self.lit(
-                    &wall,
-                    from,
-                    to,
-                    &[
-                        (0., 0xffffff, 1.),
-                        (0.4, 0xffffff, 0.42),
-                        (0.7, 0xffffff, 0.34),
-                        (1., 0xffffff, 0.8),
-                    ],
-                    lens * k * share * if p.light { 0.62 } else { 0.22 },
-                    0.,
-                )
-            }
-        }
         // An ellipse of light resting on the upper edge: gone one bevel
         // below it, and still two fifths there at the far end.
         let depth = (h * 0.5).min(18.);
         // A light over the middle gathers there, or it would not seem to move.
         let long = spread(p);
         let spread = (w * (2.1 - 0.4 * long), depth + (near.1 - b.1));
-        if let Some(line) = self.band(s, b, 1. + 0.8 * lens) {
-            self.lit_radial(
-                &line,
-                near,
-                spread,
-                &[(0., 0, 1.), (0.5, 0, 0.45), (1., 0, 0.)],
-                lens * k * if p.light { 0.05 } else { 0.2 },
-            )
-        }
         let light = (p.rim.0 * 0.22 + p.specular * 0.4) * 1.45 * lens;
-        for (reach, share) in LENS_FALLOFF {
+        for (reach, ramp, share) in LENS_FALLOFF {
             let Some(band) = self.band(s, b, deep * reach) else {
                 continue;
             };
+            self.lit(
+                &band,
+                from,
+                to,
+                &[
+                    (0., 0xffffff, 1.),
+                    (0.4, 0xffffff, 0.42),
+                    (0.7, 0xffffff, 0.34),
+                    (1., 0xffffff, 0.8),
+                ],
+                lens * k * ramp * if p.light { 0.7 } else { 0.5 },
+                0.,
+            );
+            if share <= 0. {
+                continue;
+            }
             self.lit_radial(
                 &band,
                 near,
@@ -1230,14 +1223,23 @@ impl Canvas<'_> {
         self.fill(x + r, y, s - 2. * r, self.px, 0., 0xffffff, 0.26);
         self.fill(x + r, y + s - self.px, s - 2. * r, self.px, 0., 0, 0.5)
     }
-    pub fn window_tabs(&self, x: f32, y: f32, twin: f32, hot: f32, p: Palette) {
+    /// A small window under an app that has one. A second slides up behind
+    /// it for `twin`, and the one in use, `front`, has its light on.
+    pub fn window_tabs(
+        &self,
+        (x, y): (f32, f32),
+        (twin, front, hot): (f32, f32, f32),
+        p: Palette,
+        hue: Option<u32>,
+    ) {
+        let ink = hue.unwrap_or(WHITE);
         let edge = if p.contrast { 1.55 } else { 1.18 };
         let left = x - 4. - 1.5 * twin;
         let top = y - 2.5 + twin;
         let alpha = if p.contrast {
             1.
         } else {
-            0.85 + 0.15 * hot.clamp(0., 1.)
+            0.72 + 0.28 * hot.max(front).clamp(0., 1.)
         };
         if twin > 0. {
             self.stroke(
@@ -1247,15 +1249,33 @@ impl Canvas<'_> {
                     Path::Line(left + 10., top - 2.),
                     Path::Line(left + 10., top + 2.),
                 ],
-                WHITE,
+                ink,
                 twin * alpha,
                 edge,
             );
         }
-        self.ring(left, top, 7.6, 4.8, 1.25, WHITE, alpha, edge);
-        self.fill(left + 0.4, top, 6.8, 1.1, 0.5, WHITE, alpha);
+        if front > 0. {
+            self.fill(left, top, 7.6, 4.8, 1.25, ink, front)
+        }
+        self.ring(left, top, 7.6, 4.8, 1.25, ink, alpha, edge);
+        self.fill(left + 0.4, top, 6.8, 1.1, 0.5, ink, alpha);
     }
     pub fn running(&self, x: f32, y: f32, length: f32, vertical: bool, t: f32, p: Palette) {
+        self.running_in(x, y, length, vertical, t, p, None)
+    }
+    /// The same bar in a colour that means something, such as amber for an
+    /// app that asks for its user.
+    #[allow(clippy::too_many_arguments)]
+    pub fn running_in(
+        &self,
+        x: f32,
+        y: f32,
+        length: f32,
+        vertical: bool,
+        t: f32,
+        p: Palette,
+        hue: Option<u32>,
+    ) {
         let t = t.clamp(0., 1.);
         let thickness = 2.5 + 0.7 * t;
         let (w, h) = if vertical {
@@ -1268,7 +1288,7 @@ impl Canvas<'_> {
             let (w, h) = (self.snap(w), self.snap(h.max(2.)));
             let (x, y) = (self.snap(x - w / 2.), self.snap(y - h / 2.));
             // Solid, so the printed light behind it does not show through.
-            return self.fill(x, y, w, h, 0., mix(0xc4c4ca, WHITE, t), 1.);
+            return self.fill(x, y, w, h, 0., hue.unwrap_or(mix(0xc4c4ca, WHITE, t)), 1.);
         }
         if p.glass && !p.light && !p.contrast {
             // What shows through can be as bright as the mark. A thin shade
@@ -1276,7 +1296,8 @@ impl Canvas<'_> {
             let r = thickness / 2. + 1.;
             self.fill(x - w / 2. - 1., y - h / 2. - 1., w + 2., h + 2., r, 0, 0.26)
         } else if !p.contrast && !p.focus {
-            self.glow(x, y, w * 0.72 + 3., h * 0.72 + 3., PEARL, 0.32 + 0.18 * t);
+            let glow = hue.unwrap_or(PEARL);
+            self.glow(x, y, w * 0.72 + 3., h * 0.72 + 3., glow, 0.32 + 0.18 * t);
         }
         self.fill(
             x - w / 2.,
@@ -1284,10 +1305,10 @@ impl Canvas<'_> {
             w,
             h,
             thickness / 2.,
-            PEARL,
-            0.77 + 0.23 * t,
+            hue.unwrap_or(PEARL),
+            if hue.is_some() { 1. } else { 0.77 + 0.23 * t },
         );
-        if t > 0. {
+        if t > 0. && hue.is_none() {
             self.fill(x - w / 2., y - h / 2., w, h, thickness / 2., 0xffffff, t)
         }
     }

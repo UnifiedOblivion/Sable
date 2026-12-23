@@ -145,7 +145,7 @@ fn bench_ambient_cpu() {
             docks[k].update(1. / 144., false);
             notches[k].update(1. / 28.8, false);
             if optimized {
-                let dp = docks[k].badge_patch().unwrap();
+                let dp = docks[k].badge_patch(1.).unwrap();
                 r.frame_with_overlay(
                     &mut dock_c[k],
                     dock_b,
