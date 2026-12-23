@@ -2256,13 +2256,22 @@ fn of_two_starts_beside_a_closing_sable_one_runs() {
     let dir = std::env::temp_dir().join(platform_win::agents::unique().unwrap());
     let closing = storage::claim(&dir).unwrap();
     assert!(closing.1);
-    // Two starts wait for it to end, and one of them gets the name.
+    // Two starts wait for it to end, and one of them gets the name: soon
+    // after, not once the other has given up.
     let ran = std::thread::scope(|threads| {
-        let start = || take_name(&dir, 10, || false);
+        let start = || {
+            let name = take_name(&dir, 20, || false);
+            name.map(|name| (name, std::time::Instant::now()))
+        };
         let starts = [threads.spawn(start), threads.spawn(start)];
         std::thread::sleep(Duration::from_millis(250));
+        let closed = std::time::Instant::now();
         drop(closing);
-        starts.map(|start| start.join().unwrap())
+        let ran = starts.map(|start| start.join().unwrap());
+        for (_, at) in ran.iter().flatten() {
+            assert!(at.duration_since(closed) < Duration::from_millis(1200))
+        }
+        ran
     });
     assert_eq!(ran.iter().flatten().count(), 1);
     // An update goes on without the name while the old copy runs, and holds
