@@ -810,7 +810,6 @@ impl Shell {
 #[test]
 fn the_shortcut_goes_round_the_surfaces_and_esc_goes_back() {
     let mut s = shell(Some(false));
-    let front = unsafe { GetForegroundWindow() };
     let dock = Place::Dock(s.app.dock_at);
     s.app.reach().unwrap();
     assert_eq!(s.at(), Some((dock, What::Tile(0))));
@@ -840,8 +839,11 @@ fn the_shortcut_goes_round_the_surfaces_and_esc_goes_back() {
     assert!(matches!(s.at(), Some((Place::Side, What::Side(_)))));
     s.press(VK_ESCAPE);
     assert!(s.at().is_none() && !s.app.side_notch.open);
-    // Nothing came to the front, and a surface left alone is as it was.
-    assert_eq!(unsafe { GetForegroundWindow() }, front);
+    // Nothing of the shell came to the front, here or in a test beside this
+    // one. Which other window is there is up to whoever uses the PC.
+    let mut owner = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut owner)) };
+    assert_ne!(owner, std::process::id());
 }
 #[test]
 fn a_menu_opens_at_the_keyboard_and_gives_it_back() {
@@ -850,6 +852,8 @@ fn a_menu_opens_at_the_keyboard_and_gives_it_back() {
     let at = s.app.access.keys.as_ref().unwrap().at;
     s.press(VK_APPS);
     assert!(s.app.popup.is_some());
+    // The menu is up, and the user's own window keeps the keyboard.
+    assert_ne!(unsafe { GetForegroundWindow() }, s.app.menu.hwnd());
     let point = s.app.menu_point().unwrap();
     assert!((at.left..at.right).contains(&point.x));
     s.app.dismiss_popup();

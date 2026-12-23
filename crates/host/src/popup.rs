@@ -344,11 +344,14 @@ impl App {
         }
         let hwnd = self.menu.hwnd();
         self.menu.shown = true;
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(hwnd);
-            let _ = SetFocus(Some(hwnd));
-        }
+        // A test shows its menu too, but not over what the user is doing.
+        let how = if self.items.live {
+            SW_SHOW
+        } else {
+            SW_SHOWNOACTIVATE
+        };
+        let _ = unsafe { ShowWindow(hwnd, how) };
+        self.take_front(hwnd)
     }
     pub fn show_popup(&mut self, i: usize) -> Result<()> {
         self.prepare_popup(i)?;
