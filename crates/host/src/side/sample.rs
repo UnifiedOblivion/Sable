@@ -1,6 +1,7 @@
 //! The picture of the Side Notch in Settings. The work and the notes in it
 //! are made up. How they are listed, named and drawn is the shell's own.
 use super::*;
+use crate::notch::sample::Still;
 use platform_win::agents::Session;
 use serde::{Deserialize, Serialize};
 
@@ -24,11 +25,42 @@ pub fn picture(
     (palette, hue): (Palette, u32),
     (shot, now_ms): (&Shot, u64),
     scale: f32,
-) -> Option<(Image, (f32, f32))> {
+) -> Option<Still> {
     let n = sample(r, p, (&palette, hue), shot, now_ms);
     let (x, y, w, h, _) = n.shape();
     let draw = |c: &Canvas| c.local(-x, -y, 1., || n.draw_contents(c, reading(palette), hue));
-    Some((r.snapshot(w, h, scale, draw).ok()?, (w, h)))
+    let spots = n.signs(shot.view).enumerate().map(|(i, (sx, sy, size))| {
+        // A sign that calls stands on a plate, which is a little larger.
+        let half = size * 11. / MARK;
+        let at = [sx - x - half, sy - y - half, 2. * half, 2. * half];
+        (format!("sign{i}"), at)
+    });
+    Some(Still {
+        spots: spots.collect(),
+        image: r.snapshot(w, h, scale, draw).ok()?,
+        size: (w, h),
+        frames: 0,
+        strips: vec![],
+    })
+}
+impl Side {
+    /// The middle and the size of each sign, in the tab or in the rows. The
+    /// page moves them from the one to the other, as `carry` does.
+    fn signs(&self, view: Option<SideView>) -> impl Iterator<Item = (f32, f32, f32)> + '_ {
+        let rows = self.page.slots.iter().filter(|s| s.y < self.page.seen);
+        let count = match view {
+            None => self.items.len(),
+            Some(SideView::Live) => rows.count().min(self.items.len()),
+            Some(_) => 0,
+        };
+        (0..count.min(LIGHTS)).map(move |i| {
+            if view.is_none() {
+                return (self.rail_x(), self.mid + self.rail_at(i), MARK);
+            }
+            let top = self.crown() + HEAD + self.page.slots[i].y;
+            (self.left() + SIGN, top + ROW / 2., LISTED)
+        })
+    }
 }
 /// A Side Notch that has come to rest, set as Settings has it.
 fn sample(

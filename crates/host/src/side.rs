@@ -47,6 +47,8 @@ const RAIL: f32 = 28.;
 /// one stands below the last.
 const MARK: f32 = 18.;
 const PITCH: f32 = 24.;
+/// A sign at the head of its row.
+const LISTED: f32 = 27.;
 /// What the tab adds for the number of those it has no sign for.
 const COUNT: f32 = 14.;
 const HEAD: f32 = 52.;
@@ -1302,7 +1304,7 @@ impl Side {
             let part = blend(1., (foot - y) / 22., down).clamp(0., 1.);
             let pose = Pose {
                 at: (blend(from, row, t), y),
-                size: blend(MARK, 27., t),
+                size: blend(MARK, LISTED, t),
                 part: seat.age.min(1.) * part,
                 row: false,
                 free: true,

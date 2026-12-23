@@ -183,8 +183,7 @@ impl Easel {
             }
             What::Side { side } => {
                 let (prefs, now) = (&self.set.prefs, self.set.ms);
-                let drawn = side::sample::picture(r, prefs, notches, (side, now), scale);
-                drawn.map(|(image, size)| (image, json!({"size":size})))
+                side::sample::picture(r, prefs, notches, (side, now), scale).map(told)
             }
             What::Widget(shot) => Some((self.widget(r, shot, scale)?, json!({}))),
         }
@@ -398,6 +397,14 @@ mod tests {
             |i: usize| -> (f32, f32) { serde_json::from_value(all[i].1["size"].clone()).unwrap() };
         let [rest, hub, voice, lane, tab, live, few, search, files] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
         assert!(all[search].1["spots"]["row0"].is_array());
+        // A sign has its place in the tab and in the row it travels to.
+        for (i, edge) in [(tab, size(tab).0), (live, 54.), (few, 54.)] {
+            for k in 0..3 {
+                let at = &all[i].1["spots"][format!("sign{k}")];
+                let [x, y, w, h]: [f32; 4] = serde_json::from_value(at.clone()).unwrap();
+                assert!(x > 0. && x + w < edge && y > 0. && y + h < size(i).1, "{i}")
+            }
+        }
         assert!(size(rest).0 < size(hub).0 && size(rest).1 < size(hub).1);
         assert!(size(tab).0 < 40. && size(live).0 > 200.);
         assert!(size(few).1 < size(live).1);
