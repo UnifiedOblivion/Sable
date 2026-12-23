@@ -920,18 +920,18 @@ impl<'a> Run<'a> {
             return Ok(());
         };
         // It was compared, and its source was on its way to the bin.
-        if self.job.state[n].removing && self.there(&a, &from.name).is_ok_and(|l| l.is_none()) {
-            if let Some(at) = self.job.state[n]
-                .source
-                .clone()
-                .or_else(|| self.in_bin(&a, &self.item(n).was.unwrap_or_default()))
-            {
-                self.put(vec![Record::SourceBinned(vec![(n as u32, at)])])?
+        if self.job.state[n].removing {
+            let was = self.item(n).was.unwrap_or_default();
+            let source = self.job.state[n].source.clone();
+            let lies = source.or_else(|| self.in_bin(&a, &was));
+            if lies.is_some() || self.there(&a, &from.name).is_ok_and(|l| l.is_none()) {
+                let lies = lies.map(|at| (n as u32, at)).into_iter().collect();
+                self.put(vec![Record::SourceBinned(lies)])?;
+                self.note(n, Note::Unproven);
+                self.note(n, Note::Binned);
+                self.end(n, End::Done);
+                return Ok(());
             }
-            self.note(n, Note::Unproven);
-            self.note(n, Note::Binned);
-            self.end(n, End::Done);
-            return Ok(());
         }
         match prove::same_tree(self.sys, (&a, &from.name), (&b, &to.name)) {
             Ok(true) => {
