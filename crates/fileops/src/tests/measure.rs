@@ -57,33 +57,27 @@ fn our_names_through_windows() {
     }
 }
 
-/// Windows' engine on several threads at once, each new and soon gone again,
-/// as the worker never does it and the tests do.
+/// Windows' engine on threads that are new and soon gone again: one ends as
+/// the next one begins, which is when COM went down below it and took the
+/// whole program along (`shell::apartment`).
 #[test]
-#[ignore = "takes minutes"]
+#[ignore = "takes a minute"]
 fn windows_engine_again_and_again() {
-    // A lab tells of a crash.
-    drop(Lab::new(Room::new("tells").path(), Rules::default()));
-    let until = Instant::now() + std::time::Duration::from_secs(150);
+    let until = Instant::now() + std::time::Duration::from_secs(60);
     let count = std::sync::atomic::AtomicU64::new(0);
     std::thread::scope(|s| {
-        for _ in 0..4 {
+        for _ in 0..2 {
             s.spawn(|| {
                 let room = Room::new("again");
+                fs::write(room.at("1"), b"x").unwrap();
                 while Instant::now() < until {
-                    let sys = real(&room);
-                    let home = sys.folder(room.path(), Will::Change).unwrap();
-                    fs::write(room.at("1"), b"x").unwrap();
-                    for (from, to) in [("1", "2"), ("2", "3")] {
+                    for (from, to) in [("1", "2"), ("2", "1")] {
+                        let sys = real(&room);
+                        let home = sys.folder(room.path(), Will::Change).unwrap();
                         let r = sys.shell(&[Order::Rename { from: (&home, &name(from)), to: (&home, &name(to)) }], false, GO);
                         assert_eq!(r, [Ok(Arrived::Named(name(to)))]);
+                        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
-                    let r = sys.shell(&[Order::Copy { from: (&home, &name("3")), to: (&home, &name("4")) }], false, GO);
-                    assert_eq!(r, [Ok(Arrived::Named(name("4")))]);
-                    for n in ["3", "4"] {
-                        fs::remove_file(room.at(n)).unwrap()
-                    }
-                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             });
         }

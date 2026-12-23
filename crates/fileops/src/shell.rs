@@ -59,6 +59,21 @@ struct Shared {
     stop: AtomicBool,
 }
 
+/// An apartment for this thread, in a COM that stays up as long as the process.
+///
+/// No thread of the worker lives as long as it does. When the last one with an
+/// apartment ended while the next one asked the shell for something, COM
+/// answered that it was stopping, and a library of Windows ended the whole
+/// process over that (measured: within a minute of one after the other).
+pub fn apartment() -> platform_win::Apartment {
+    static UP: std::sync::Once = std::sync::Once::new();
+    // Never given back. Should it fail, all is as it was without it.
+    UP.call_once(|| {
+        let _ = unsafe { CoIncrementMTAUsage() };
+    });
+    platform_win::Apartment::enter()
+}
+
 /// Threads that Windows' engine may run on, kept for the next order. It wants
 /// an apartment of its own, and making one each time would load and unload
 /// the shell's libraries.
@@ -68,7 +83,7 @@ impl Shell {
     fn thread() -> Sender<Task> {
         let (to, tasks) = channel::<Task>();
         std::thread::spawn(move || {
-            let _own = platform_win::Apartment::enter();
+            let _own = apartment();
             for task in tasks {
                 let said = perform(&task.items, task.asking, &task.shared);
                 let _ = task.answer.send(said);

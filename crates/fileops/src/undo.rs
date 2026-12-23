@@ -137,11 +137,11 @@ fn refusals(sys: &dyn Sys, draft: &Draft) -> Vec<(PathBuf, Trouble)> {
             }
             if item.act == Act::Unmake {
                 let (first, stamp) = item.first.as_ref().ok_or(Trouble::Lost)?;
-                let there = folder(first.folder, Will::Read).is_ok_and(|at| prove::is(sys, &at, &first.name, stamp).unwrap_or(false));
                 let from = item.from.as_ref().ok_or(Trouble::Lost)?;
+                let at = folder(from.folder, Will::Take)?;
+                let there = folder(first.folder, Will::Read).is_ok_and(|f| prove::original(sys, (&f, &first.name), stamp, (&at, &from.name)).is_some());
                 if !there {
                     // Then it goes to the bin, if there is one that takes it.
-                    let at = folder(from.folder, Will::Take)?;
                     let room = sys.bin(&at)?;
                     if !room.on || item.was.is_some_and(|w| w.size > room.free) || from.name.shell_gets_wrong() {
                         return Err(Trouble::NoBin);

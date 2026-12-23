@@ -184,7 +184,14 @@ impl Engine {
         let back = |i: &Item| i.act != Act::Delete && i.writer != Writer::Asking && !i.old.is_some_and(|o| o.goes == Goes::Aside);
         let past = |j: &Job| {
             let undone = last_about(&journal.jobs, j.id).is_some_and(|l| l.plan.kind == Kind::Undo);
-            let done = |n: usize| j.settled.as_ref().is_some_and(|e| e[n].end == End::Done);
+            // A folder that was there before, or that had to stay, is nothing
+            // to take back.
+            let changed = |n: usize, e: &Ended| match j.plan.items[n].act {
+                Act::Folder => j.state[n].made.is_some(),
+                Act::Empty => !e.notes.iter().any(|n| matches!(n, Note::Stays(_))),
+                _ => true,
+            };
+            let done = |n: usize| j.settled.as_ref().is_some_and(|e| e[n].end == End::Done && changed(n, &e[n]));
             let first = j.plan.items.iter().find_map(|i| i.from.as_ref().or(i.to.as_ref()));
             Past {
                 id: j.id,

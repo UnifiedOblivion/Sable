@@ -104,6 +104,17 @@ pub fn is(sys: &dyn Sys, at: &Folder, name: &Name, stamp: &Stamp) -> Res<bool> {
         _ => Ok(true),
     }
 }
+/// The original of a copy, held open, if it is there unchanged. Only then may
+/// the copy go for good. Without an ID, another file of its size and time
+/// could stand there, and nobody has its hash: the two are compared.
+pub fn original(sys: &dyn Sys, (at, name): (&Folder, &Name), stamp: &Stamp, (beside, copy): (&Folder, &Name)) -> Option<File> {
+    let file = sys.open(at, name, How::Read).ok().filter(|f| f.stamp().unchanged(stamp))?;
+    if stamp.id == 0 {
+        let copy = sys.open(beside, copy, How::Read).ok()?;
+        same(sys, &file, &copy, &|_| true).ok().filter(|same| *same)?;
+    }
+    Some(file)
+}
 /// Two whole trees, for what Windows' engine wrote and nobody could flush.
 /// Says what differs first.
 pub fn same_tree(sys: &dyn Sys, a: (&Folder, &Name), b: (&Folder, &Name)) -> Result<bool, Trouble> {

@@ -25,6 +25,12 @@ impl Room {
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
+    /// The room of another process, which removes it when it is done.
+    pub fn of_another(path: &Path) -> std::mem::ManuallyDrop<Self> {
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with(MARK) && path.parent() == Some(&std::env::temp_dir()));
+        std::mem::ManuallyDrop::new(Self(path.to_owned()))
+    }
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -135,7 +141,6 @@ pub struct Line {
     /// The file the call was about.
     pub id: u128,
     pub flush: Option<Flush>,
-    pub bytes: Vec<u8>,
     pub ok: bool,
 }
 pub struct Lab {
@@ -270,7 +275,7 @@ impl Lab {
         r
     }
     fn line(call: Call, at: &Path, id: u128) -> Line {
-        Line { n: 0, call, at: at.to_owned(), to: None, id, flush: None, bytes: vec![], ok: false }
+        Line { n: 0, call, at: at.to_owned(), to: None, id, flush: None, ok: false }
     }
     fn pretend(&self, folder: &mut Folder) {
         let dos = plain(&folder.dos);
@@ -418,11 +423,10 @@ impl Sys for Lab {
         self.go(Self::line(Call::Read, &file.at, file.look.stamp.id), || (), || self.real.read(file, at, into))
     }
     fn write(&self, file: &File, at: u64, from: &[u8]) -> Res<()> {
-        let line = Line { bytes: from.to_vec(), ..Self::line(Call::Write, &file.at, file.look.stamp.id) };
         let half = || {
             let _ = self.real.write(file, at, &from[..from.len() / 2]);
         };
-        self.go(line, half, || self.real.write(file, at, from))
+        self.go(Self::line(Call::Write, &file.at, file.look.stamp.id), half, || self.real.write(file, at, from))
     }
     fn reserve(&self, file: &File, size: u64) -> Res<()> {
         self.go(Self::line(Call::Reserve, &file.at, file.look.stamp.id), || (), || self.real.reserve(file, size))

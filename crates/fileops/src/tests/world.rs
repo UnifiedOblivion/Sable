@@ -75,6 +75,25 @@ pub fn shown(tree: &BTreeMap<String, String>) -> Vec<String> {
     tree.iter().map(|(k, v)| if v.is_empty() { k.clone() } else { format!("{k}={v}") }).collect()
 }
 
+/// Chance that can be had again: the same seed throws the same.
+pub struct Dice(pub u64);
+impl Dice {
+    /// A number below this one.
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
+    }
+    pub fn of<'a, T>(&mut self, all: &'a [T]) -> &'a T {
+        &all[self.below(all.len() as u64) as usize]
+    }
+    /// One of these many ones that nobody has thrown yet.
+    pub fn fresh() -> Self {
+        Self(windows::core::GUID::new().unwrap().to_u128() as u64 | 1)
+    }
+}
+
 /// An engine of its own over a room, as a new process would have it.
 pub struct World {
     pub lab: Arc<Lab>,
@@ -193,7 +212,7 @@ pub fn plain_rules(_: &Room) -> Rules {
 pub fn two_drives(room: &Room) -> Rules {
     Rules { volumes: vec![(room.at("b"), drive(2, Fs::Ntfs))], ..Rules::default() }
 }
-fn a_stick(room: &Room) -> Rules {
+pub fn a_stick(room: &Room) -> Rules {
     Rules { volumes: vec![(room.at("b"), drive(2, Fs::ExFat))], ..Rules::default() }
 }
 fn from_a_stick(room: &Room) -> Rules {
@@ -218,7 +237,7 @@ fn protected_elsewhere(room: &Room) -> Rules {
 fn no_bin(_: &Room) -> Rules {
     Rules { bin: BinIs::Off, ..Rules::default() }
 }
-fn two_drives_no_bin(room: &Room) -> Rules {
+pub fn two_drives_no_bin(room: &Room) -> Rules {
     Rules { bin: BinIs::Off, ..two_drives(room) }
 }
 /// Replace what can be replaced, keep both otherwise, and yes to the rest.

@@ -747,6 +747,15 @@ fn t19_fat_and_exfat() {
         fs::File::options().write(true).open(room.at("a/s")).unwrap().set_modified(when).unwrap();
         assert!(w.turn(r.id, Kind::Undo).is_err(), "the same size and time, and another content");
         assert_eq!(fs::read_to_string(room.at("a/s")).unwrap(), "STREAMS");
+        // Nor is a file of its size and time the original of a copy: that one
+        // may be the last of its kind, and goes to the bin.
+        let r = w.job(&Ask::Copy(vec![room.at("a/two")], room.at("b"), false), replace).unwrap();
+        let when = fs::metadata(room.at("a/two")).unwrap().modified().unwrap();
+        fs::write(room.at("a/two"), b"33").unwrap();
+        fs::File::options().write(true).open(room.at("a/two")).unwrap().set_modified(when).unwrap();
+        let r = w.turn(r.id, Kind::Undo).unwrap();
+        assert!(r.all_done() && r.ends[0].notes == [Note::Binned], "{r:#?}");
+        nothing_lost(&[], &room, &["22", "33", "STREAMS", "streams", "side", "1", "!333"].map(String::from).into()).unwrap();
     }
 }
 /// The job knows what it was asked with, and takes it once.

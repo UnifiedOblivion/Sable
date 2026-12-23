@@ -88,7 +88,7 @@ pub fn room(root: &Path, volume: &Volume) -> BinRoom {
     let Some(most) = number(&key, "MaxCapacity") else {
         return none;
     };
-    let _own = platform_win::Apartment::enter();
+    let _own = crate::shell::apartment();
     let mut info = SHQUERYRBINFO {
         cbSize: size_of::<SHQUERYRBINFO>() as u32,
         ..Default::default()

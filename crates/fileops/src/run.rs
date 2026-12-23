@@ -794,9 +794,18 @@ impl<'a> Run<'a> {
                     None => true,
                     Some(made) => {
                         self.unpin();
-                        let above = self.folder(to.folder, Will::Change)?.ok();
-                        let open = above.and_then(|a| self.sys.open(&a, &to.name, How::Remove).ok()).filter(|f| f.stamp().same_file(&made));
-                        open.is_some_and(|f| self.sys.remove(f).is_ok())
+                        let open = match self.folder(to.folder, Will::Change)? {
+                            Ok(above) => self.sys.open(&above, &to.name, How::Remove),
+                            Err(f) => Err(f),
+                        };
+                        match open {
+                            Ok(f) if f.stamp().same_file(&made) => self.sys.remove(f).is_ok(),
+                            // Somebody else's has its name. Without IDs nobody
+                            // can say that, and it stays.
+                            Ok(_) => made.id != 0,
+                            // It went before a cut, or with the one above it.
+                            Err(f) => f.why() == Why::Missing,
+                        }
                     }
                 };
                 if back {
@@ -1925,10 +1934,9 @@ impl<'a> Run<'a> {
                 // The original has to be there, unchanged, and stay there
                 // while its copy goes.
                 let mut held = None;
-                if let Some((at, stamp)) = first {
-                    if let Ok(f) = self.folder(at.folder, Will::Read)? {
-                        let open = self.sys.open(&f, &at.name, How::Read).ok().filter(|o| o.stamp().unchanged(&stamp));
-                        held = open.filter(|_| prove::is(self.sys, &f, &at.name, &stamp).unwrap_or(false))
+                if let Some((old, stamp)) = first {
+                    if let Ok(f) = self.folder(old.folder, Will::Read)? {
+                        held = prove::original(self.sys, (&f, &old.name), &stamp, (&at, &from.name))
                     }
                 }
                 match held {

@@ -11,7 +11,7 @@ use std::{
 
 /// Which job of a case is cut: the first one, the one that takes it back, or
 /// the one that does it again.
-const PARTS: [Kind; 3] = [Kind::Copy, Kind::Undo, Kind::Redo];
+pub const PARTS: [Kind; 3] = [Kind::Copy, Kind::Undo, Kind::Redo];
 
 /// Every case and part, or those whose name has this in it: long runs are
 /// split over several processes.
@@ -34,7 +34,8 @@ pub struct Set {
     pub before: BTreeSet<String>,
     /// What there was at first.
     pub first: BTreeMap<String, String>,
-    id: JobId,
+    /// The job that is taken back or done again.
+    pub id: JobId,
 }
 pub fn set(case: &Case, part: Kind) -> Set {
     let room = Room::new("stops");

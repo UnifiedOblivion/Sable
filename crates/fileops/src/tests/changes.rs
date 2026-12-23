@@ -125,7 +125,7 @@ fn t15_somebody_changes_every_file() {
 // --- Cancel --------------------------------------------------------------
 
 /// Says stop when so many calls have been made.
-struct Until(Arc<Lab>, u64);
+pub struct Until(pub Arc<Lab>, pub u64);
 impl Watch for Until {
     fn stop(&self) -> bool {
         self.0.count() >= self.1
@@ -186,6 +186,53 @@ fn cancelled_at_some_calls() {
 #[ignore = "takes minutes"]
 fn cancelled_at_every_call() {
     println!("{} times cancelled", cancelled(1));
+}
+/// A draft of the case's job with the case's answers, on record.
+pub fn begun(world: &World, case: &Case, room: &Room) -> Result<JobId, Trouble> {
+    let mut draft = world.engine.plan(1, &(case.ask)(room));
+    let answers: Vec<_> = draft.questions.iter().map(|q| (q.id, (case.answer)(q))).collect();
+    draft.answer(&*world.lab, &answers);
+    world.engine.begin(draft).map(|b| b.0)
+}
+/// T3: the user ends the job, and then its process ends as well, at every
+/// call that comes after.
+fn stopped_after_cancel(every: usize) -> u64 {
+    let mut jobs = vec![];
+    for (case, part) in parts() {
+        if part == Kind::Copy {
+            let all = calls(case, part);
+            for n in 1..=all {
+                // Later than the last call of the job there is nothing.
+                jobs.extend((n + 1..=all).flat_map(|s| [Stop::Middle(s), Stop::After(s)]).map(|s| (case, n, s)))
+            }
+        }
+    }
+    let count = AtomicU64::new(0);
+    all_of(some_of(jobs, every), |(case, n, stop)| {
+        let set = set(case, Kind::Copy);
+        let rules = Rules { stop: Some(stop), ..(case.rules)(&set.room) };
+        let Ok(world) = World::new(&set.room, rules) else { return };
+        if let Ok(id) = begun(&world, case, &set.room) {
+            world.engine.run(id, &Until(world.lab.clone(), n), false);
+        }
+        let stopped = world.lab.stopped();
+        drop(world);
+        let r = nothing_lost(case.gone, &set.room, &set.before).map_err(|e| format!("at the stop: {e}"));
+        if let Err(why) = r.and_then(|()| repaired(case.gone, case, &set)) {
+            panic!("{}, cancelled at call {n}, {stop:?}: {why}", case.name)
+        }
+        count.fetch_add(u64::from(stopped), Relaxed);
+    });
+    count.into_inner()
+}
+#[test]
+fn stopped_after_cancel_at_some_calls() {
+    println!("{} times cancelled and stopped", stopped_after_cancel(499));
+}
+#[test]
+#[ignore = "takes minutes"]
+fn stopped_after_cancel_at_many_calls() {
+    println!("{} times cancelled and stopped", stopped_after_cancel(23));
 }
 
 // --- T18 -----------------------------------------------------------------
