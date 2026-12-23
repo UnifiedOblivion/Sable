@@ -34,7 +34,7 @@
   import Memory from './Memory.svelte'
   import AskHistory from './AskHistory.svelte'
   import { apply, ramp } from './accent'
-  import { THEMES, patchOf, sceneFor, themeOf, worn } from './themes'
+  import { patchOf, sceneFor, themeAt, themeOf, worn } from './themes'
   import { CHAPTERS, GROUPS, ORDER, PAGES, SIDE, chapterFor, lookUp, placeOf, provideSettings, type Find, type Patch } from './settings'
   import { DEFAULT_HOTKEYS, clockText, everyMinute, send, tempo, web, type ConnectorJob, type HotkeyCapture, type HotkeyKey, type Incoming, type Prefs, type Snapshot, type VoiceJob } from './shell'
 
@@ -103,7 +103,7 @@
   const theme = $derived(prefs && themeOf(prefs, live))
   const tone = $derived(theme?.tone ?? (prefs ? sceneFor(prefs.accent, prefs.interface_style) : 0))
   const themeName = $derived(theme?.name ?? prefs?.saved_themes?.find(t => worn(t, prefs, live))?.name ?? 'Your own look')
-  const trying = $derived(page === 0 && trial !== null ? THEMES[trial] : undefined)
+  const trying = $derived(page === 0 && trial !== null ? themeAt(trial) : undefined)
   const shown = $derived(effective && trying ? { ...effective, preferences: { ...effective.preferences, ...patchOf(trying, effective.preferences) } } : effective)
 
   const chapters = $derived(CHAPTERS[page])
@@ -255,7 +255,8 @@
     field?.blur()
     // A row that shows only for one style or mode gives way to the choice that brings it out.
     if (id === 'notch_weather') id = 'notch_order'
-    if ((id === 'dither_strength' || id === 'dither_accent' || id === 'dither_pattern') && !dither) id = 'interface_style'
+    if (id === 'dither_pattern') id = 'print_pattern'
+    if ((id === 'dither_strength' || id === 'dither_accent' || id === 'print_pattern') && !dither) id = 'interface_style'
     if (id.startsWith('signal_') && prefs?.signal_mode === 'Classic') id = 'signal_mode'
     // Light response shows with animated lights only.
     if (id === 'signal_response' && (still || !prefs?.icon_micro_animations || prefs?.signal_mode !== 'Matrix')) id = 'signal_mode'
@@ -455,7 +456,7 @@
   style:--backdrop={sable && backdrop ? `url(${backdrop.url})` : undefined} style:--ground={sable && !firm && backdrop ? backdrop.ground : undefined}
   style:--ox="{ox}px" style:--oy="{oy}px"
   data-widget-icons={!prefs.widget_icons || prefs.widget_icons === 'Theme' ? (focus && prefs.focus_desktop ? prefs.focus_icons : 'Color') : prefs.widget_icons}
-  data-tone={focus ? prefs.focus_tone : undefined} data-edges={focus ? prefs.focus_edges : undefined} data-pattern={dither ? prefs.dither_pattern : undefined}
+  data-tone={focus ? prefs.focus_tone : undefined} data-edges={focus ? prefs.focus_edges : undefined} data-pattern={dither ? prefs.print_pattern : undefined}
   data-spacing={prefs.settings_density} data-corners={prefs.corner_style}
   style:--dither-strength={dither && !prefs.increase_contrast ? prefs.dither_strength : 0}
   style:--glass-lens={firm ? 0 : prefs.glass_lens} style:--split={firm ? 0 : prefs.glass_dispersion}
@@ -515,7 +516,7 @@
       {/each}
     </nav>
     <button class="wearing" title="Change the theme" onclick={() => jump(0, 'presets')}>
-      <span class="scene"><Vista {tone} as={prefs.interface_style} pattern={prefs.dither_pattern} strength={prefs.increase_contrast ? 0 : prefs.dither_strength} paper={light} calm/></span>
+      <span class="scene"><Vista {tone} as={prefs.interface_style} pattern={prefs.print_pattern} strength={prefs.increase_contrast ? 0 : prefs.dither_strength} paper={light} calm/></span>
       <span class="what"><b>{themeName}</b><small>{prefs.interface_style}</small></span>
     </button>
   </aside>

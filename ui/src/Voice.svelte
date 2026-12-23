@@ -84,6 +84,8 @@
     ['deepseek/deepseek-v4.1-flash-1214', 'DeepSeek V4.1 Flash · 1214', 'Lowest cost'],
   ]
 
+  const opened = $state<Record<string, boolean>>({})
+  $effect.pre(() => { opened[chapter] = true })
   let draft = $state('')
   let dgDraft = $state('')
   const off = $derived(!voice.writable)
@@ -168,9 +170,9 @@
   </div>
 {/snippet}
 
-<!-- Keep draft credentials, unsaved dictionary entries and open model
-     pickers in memory while navigating within Voice. -->
-<div hidden={chapter!=='Models'} class="voice-section">
+<!-- A chapter is built when it is first opened, then kept: draft credentials, unsaved dictionary
+     entries and open model pickers stay in memory while navigating within Voice. -->
+{#if opened.Models}<div hidden={chapter!=='Models'} class="voice-section">
 <h2>Voice engine</h2>
 <section id="s-voice_mode" class:found={found==='voice_mode'}>
   <div class="row engine">
@@ -382,8 +384,8 @@
 </section>
 {/if}
 
-</div>
-<div hidden={chapter!=='Transcript'} class="voice-section">
+</div>{/if}
+{#if opened.Transcript}<div hidden={chapter!=='Transcript'} class="voice-section">
 <h2>Live transcript</h2>
 <section>
   <div class="row" id="s-voice_live_preview" class:found={found === 'voice_live_preview'}>
@@ -420,14 +422,14 @@
   {/if}
 </section>
 
-</div>
-<div hidden={chapter!=='Writing'} class="voice-section">
+</div>{/if}
+{#if opened.Writing}<div hidden={chapter!=='Writing'} class="voice-section">
 <Writing active={chapter==='Writing'} {icons} suggestions={voice.suggestions??{}} {prefs} {onchange} {found} apps={voice.writing_apps ?? {}} fallback={whisper && !available}/>
-</div>
-<div hidden={chapter!=='Dictionary'} class="voice-section">
+</div>{/if}
+{#if opened.Dictionary}<div hidden={chapter!=='Dictionary'} class="voice-section">
 <Phrases {prefs} {onchange} {found} groups={voice.word_groups}/>
-</div>
-<div hidden={chapter!=='Editing'} class="voice-section">
+</div>{/if}
+{#if opened.Editing}<div hidden={chapter!=='Editing'} class="voice-section">
 <h2>Voice editing</h2>
 <section id="s-review_edits" class:found={found==='review_edits'}>
   <div class="row">
@@ -467,8 +469,8 @@
   </div>
 </section>
 
-</div>
-<div hidden={chapter!=='Context'} class="voice-section">
+</div>{/if}
+{#if opened.Context}<div hidden={chapter!=='Context'} class="voice-section">
 <h2>Circle a reference<span>One question or dictation at a time</span></h2>
 <section id="s-circle" class:found={found==='circle'}>
   <div class="row reference">
@@ -527,11 +529,11 @@
   </div>
 </section>
 
-</div>
-<div hidden={chapter!=='Audio'} class="voice-section">
+</div>{/if}
+{#if opened.Audio}<div hidden={chapter!=='Audio'} class="voice-section">
 <Speech {prefs} {voice} {job} {startJob} {found} {onchange}/>
-</div>
-<div hidden={chapter!=='Shortcuts'} class="voice-section">
+</div>{/if}
+{#if opened.Shortcuts}<div hidden={chapter!=='Shortcuts'} class="voice-section">
 <ShortcutsCard
   hotkeys={prefs.hotkeys}
   statuses={hotkeyStatus}
@@ -589,7 +591,7 @@
     </div>
   {/if}
 </section>
-</div>
+</div>{/if}
 
 {#snippet credential(saved: boolean, empty: string)}
   <span class="pill" class:saved>

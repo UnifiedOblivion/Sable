@@ -4,7 +4,7 @@
   import Vista from './Vista.svelte'
   import Icon from './Icon.svelte'
   import { ramp, hex } from './accent'
-  import { THEMES, capture, freeName, patchOf, sceneFor, share, themeOf, unshare, wear, worn, type Theme } from './themes'
+  import { THEMES, capture, freeName, patchOf, printOf, sceneFor, share, themeOf, unshare, wear, worn, type Theme } from './themes'
   import { percent, settings } from './settings'
   import { THEMES_MOST, copyText, tempo, type SavedTheme } from './shell'
   let { trial = $bindable(null) }: { trial?: number | null } = $props()
@@ -17,8 +17,8 @@
   const speed = $derived(tempo[prefs.animation_speed])
   // A look is shown in its own style. A colour theme takes the style in use.
   const drawn = (t: Theme) => t.look
-    ? { as: t.set.interface_style!, pattern: t.set.dither_pattern ?? 'Dots' as const, strength: t.set.dither_strength ?? 1, paper: t.set.settings_theme === 'Light' }
-    : { as: prefs.interface_style, pattern: prefs.dither_pattern, strength: prefs.increase_contrast ? 0 : prefs.dither_strength, paper: light }
+    ? { as: t.set.interface_style!, pattern: t.set.print_pattern ?? 'Dots' as const, strength: t.set.dither_strength ?? 1, paper: t.set.settings_theme === 'Light' }
+    : { as: prefs.interface_style, pattern: prefs.print_pattern, strength: prefs.increase_contrast ? 0 : prefs.dither_strength, paper: light }
 
   let naming = $state<string | null>(null), importing = $state<string | null>(null), notice = $state(''), renaming = $state<string | null>(null)
   let clear = 0
@@ -108,7 +108,7 @@
         {@const on = worn(t, prefs, live)}
         <div class="card-like" class:on>
           <button class="wear" aria-pressed={on} aria-label="Apply {t.name}" onclick={() => s.change(wear(t))}>
-            <span class="view"><Vista tone={sceneFor(t.accent, t.interface_style)} as={t.interface_style} pattern={t.dither_pattern} strength={t.dither_strength} paper={light} calm/>{@render mini(t.material, hex(ramp(t.accent).live))}</span>
+            <span class="view"><Vista tone={sceneFor(t.accent, t.interface_style)} as={t.interface_style} pattern={printOf(t)} strength={t.dither_strength} paper={light} calm/>{@render mini(t.material, hex(ramp(t.accent).live))}</span>
             {#if on}<span class="tick"><Icon name="check" size={13}/></span>{/if}
           </button>
           <div class="name">

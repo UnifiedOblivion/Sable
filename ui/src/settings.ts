@@ -147,7 +147,7 @@ export const INDEX: Find[] = [
   [4, 'spoken_lists', 'Turn spoken lists into lists', 'dictation bullets numbered steps first second format'],
   [0, 'interface_style', 'Interface style', 'focus sable dither linear minimal quiet navigation appearance layout halftone'],
   [0, 'dither_strength', 'Dither intensity', 'halftone strength dot texture'],
-  [0, 'dither_pattern', 'Print pattern', 'dither halftone dots bayer pixels lines weave texture'],
+  [0, 'print_pattern', 'Print pattern', 'dither halftone dots bayer pixels lines weave glyphs characters cells squares texture'],
   [0, 'saved_themes', 'Your looks', 'save theme custom share code import export copy preset'],
   [0, 'numerals', 'Large numerals', 'dot matrix figures digits clock weather temperature font'],
   [0, 'signal_mode', 'Status lights', 'matrix indicators animated still classic voice agents'],

@@ -13,7 +13,7 @@
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
   import SidePreview, { VIEWS, edgeFigure } from './SidePreview.svelte'
   import { REST_AFTER, provideRest } from './rest'
-  import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, sideScale, whisperAvailable, hubName, type Snapshot } from './shell'
+  import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, sideScale, whisperAvailable, hubName, tempo, type Snapshot } from './shell'
 
   let { overview=false, tone=0, trying=false, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, light = false, onscene, onvoice }: {
     overview?:boolean; tone?:number; trying?:boolean; connectorPage?: boolean
@@ -41,7 +41,7 @@
   const grounds = $derived([['Theme', 'The theme’s'], ...(wallpaper ? [['Yours', 'Your']] : []), ['Bright', 'Bright'], ['Busy', 'Busy']] as [string, string][])
   const back = $derived(trying ? 'Theme' : grounds.some(([g]) => g === ground) ? ground : 'Theme')
   // The desktop is drawn the way the interface style draws.
-  const drawn = $derived({ as: prefs.interface_style, pattern: prefs.dither_pattern, strength: prefs.increase_contrast ? 0 : prefs.dither_strength, paper: light })
+  const drawn = $derived({ as: prefs.interface_style, pattern: prefs.print_pattern, strength: prefs.increase_contrast ? 0 : prefs.dither_strength, paper: light })
   const BRIGHT = 3
   const skin = $derived({
     dock: sheet(snapshot.materials, lookOf(prefs, 'dock'), prefs.accent, prefs.increase_contrast),
@@ -121,9 +121,7 @@
   <div class="screen {back}" bind:clientWidth={width} style:height="{height}px" style:background-image={back === 'Yours' ? `url(${wallpaper})` : undefined} inert={closed}>
     {#if back==='Theme'||back==='Bright'}
       {@const place = back==='Bright' ? BRIGHT : tone}
-      {#key place}
-        <div class="sky"><Vista tone={place} {...drawn} calm={calm || prefs.balanced_motion} follow/></div>
-      {/key}
+      <div class="sky"><Vista tone={place} {...drawn} {calm} follow={!prefs.balanced_motion} turns speed={tempo[prefs.animation_speed]}/></div>
     {:else if back === 'Busy'}
       <div class="clutter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     {/if}
@@ -222,12 +220,11 @@
   .screen {position:relative;overflow:hidden;border-radius:18px;background-size:cover;background-position:50% 60%;
     box-shadow:inset 0 0 0 1px rgb(255 255 255 / .1),0 9px 18px -13px #0007;transition:height var(--tempo) var(--ease-out)}
   .screen::after {content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .12);pointer-events:none}
-  .sky {position:absolute;inset:0;animation:light-change var(--tempo) var(--ease-out)}
+  .sky {position:absolute;inset:0}
   /* Contour lines are a ground, so they stay behind what stands on them. */
   :global(.window.focus) .sky {opacity:.55}
   :global(.window.focus.light) .sky {opacity:.8}
   :global(.window.focus.light) .screen.Theme {background-color:#fbfbfc}
-  @keyframes light-change {from {opacity:.48;transform:scale(1.016)}}
   .Theme {background-color:#050507}
   .Bright {background-image:radial-gradient(80% 120% at 20% 110%,#ffd9b8 0,transparent 60%),radial-gradient(70% 110% at 88% -10%,#bfe0ff 0,transparent 64%),linear-gradient(160deg,#f6f3ee,#e9eef6)}
   .Busy {background-image:linear-gradient(135deg,#19324d,#4a2a59 46%,#7a3b33)}

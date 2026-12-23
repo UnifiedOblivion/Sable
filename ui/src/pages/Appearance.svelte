@@ -18,6 +18,7 @@
   import MotionAmount from '../MotionAmount.svelte'
   import Pace from '../Pace.svelte'
   import Picture from '../Picture.svelte'
+  import Pictures from '../Pictures.svelte'
   import { options, percent, settings } from '../settings'
   import type { Accent } from '../accent'
   import { GLASS_CHARACTERS, SURFACE_NAMES, characterOf, cornerRadius, lookOf, sharedLook, sheet, tempo, tiles, dockTools, type CornerStyle, type DitherPattern, type GlassCharacter, type Look, type Prefs, type SurfaceKey } from '../shell'
@@ -33,7 +34,7 @@
   // What Focus is set to, in words, while its options are folded away.
   const focusSummary = $derived(prefs.focus_tone + ' tone, ' + (prefs.increase_contrast ? 'high-contrast' : prefs.focus_edges.toLowerCase())
     + ' borders, ' + prefs.focus_icons.toLowerCase() + ' icons.' + (prefs.focus_desktop ? ' Also on the desktop.' : ''))
-  const patterns: [DitherPattern, string][] = [['Dots', 'Dots'], ['Bayer', 'Pixels'], ['Lines', 'Lines'], ['Weave', 'Weave']]
+  const patterns: [DitherPattern, string][] = [['Dots', 'Dots'], ['Bayer', 'Pixels'], ['Cells', 'Cells'], ['Glyphs', 'Characters'], ['Lines', 'Lines'], ['Weave', 'Weave']]
   const blurbs: Record<string, string> = {
     PitchObsidian: 'Black with a fine edge. The Notch default.',
     PureObsidian: 'Soft black with a subtle lift. The Dock default.',
@@ -90,14 +91,11 @@
       balanced={prefs.balanced_motion} duration={tempo[prefs.animation_speed]} onchange={interface_style => s.change({ interface_style })}/>
     {#if dither}
       <div class="tray">
-        <Row id="dither_pattern" label="Print pattern" hint="How light turns into ink, here and on the desktop.">
-          <div class="patterns" role="radiogroup" tabindex="-1" aria-label="Print pattern" onkeydown={choiceKey}>
-            {#each patterns as [value, label]}
-              <button role="radio" aria-checked={prefs.dither_pattern === value} tabindex={prefs.dither_pattern === value ? 0 : -1} onclick={() => s.change({ dither_pattern: value })}>
-                <i><Vista tone={5} as="Dither" pattern={value} calm/></i>{label}
-              </button>
-            {/each}
-          </div>
+        <Row id="print_pattern" label="Print pattern" hint="How light turns into ink, here and on the desktop." stack>
+          <Pictures label="Print pattern" value={prefs.print_pattern} options={patterns.map(([value, label]) => ({ value, label }))} width={104} height={64}
+            onchange={print_pattern => s.change({ print_pattern })}>
+            {#snippet art(value)}<Vista tone={tone} as="Dither" pattern={value} calm/>{/snippet}
+          </Pictures>
         </Row>
         <Range field="dither_strength" label="Dither intensity" share off={prefs.increase_contrast}
           hint={prefs.increase_contrast ? 'Increased contrast hides background textures.' : 'Adjust the texture in Settings and on the desktop.'}/>
