@@ -2165,6 +2165,9 @@ pub fn host() -> AnyResult<()> {
         )?);
         let hwnd = window.0;
         icons.install(hwnd);
+        if proof.is_none() {
+            platform_win::rounded(hwnd)
+        }
 
         let env = loop {
             match env_rx.try_recv() {
