@@ -21,6 +21,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice};
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::HMONITOR;
@@ -181,6 +182,42 @@ impl Gpu {
             dc.SetTarget(&target);
             dc.SetDpi(96.0, 96.0);
             Ok(swap)
+        }
+    }
+
+    /// A see-through picture for the desktop's compositor, with what moves
+    /// it. It is the drawing target until the target is taken away.
+    pub fn sheet(&self, w: u32, h: u32) -> Result<(IDXGISwapChain1, IDCompositionDevice)> {
+        let dc = self
+            .dc
+            .as_ref()
+            .ok_or_else(|| Error::from_hresult(E_FAIL))?;
+        unsafe {
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: w,
+                Height: h,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                ..Default::default()
+            };
+            let swap = self
+                .factory
+                .CreateSwapChainForComposition(&self.d3d, &desc, None)?;
+            let back: IDXGISurface = swap.GetBuffer(0)?;
+            let mut own = props(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW);
+            own.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+            dc.SetTarget(&dc.CreateBitmapFromDxgiSurface(&back, Some(&own))?);
+            dc.SetDpi(96.0, 96.0);
+            let mover = DCompositionCreateDevice(&self.d3d.cast::<IDXGIDevice>()?)?;
+            Ok((swap, mover))
         }
     }
 

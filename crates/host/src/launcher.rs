@@ -6,11 +6,19 @@ use render::*;
 use std::sync::Arc;
 pub const HEIGHT: f32 = 484.;
 use crate::menu::{self, Action, Menu};
+mod answers;
 mod cards;
+mod classic;
+pub mod keys;
+mod places;
 #[cfg(test)]
 mod review;
+mod rows;
 mod settle;
+mod stage;
 mod streamlined;
+pub use keys::keycaps;
+use places::{Form, END, TOP};
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum Hit {
     Input,
@@ -79,12 +87,14 @@ pub struct Launcher {
     pub search: Search,
     pub query: String,
     pub answer: Option<Answer>,
-    time: Option<crate::time_query::Conversion>,
+    /// What the answer is about, for the drawing beside it.
+    figure: answers::Figure,
     pub menu: Option<Menu>,
     pub exiting: Option<Menu>,
     pub hover: Hover<Hit>,
     pub pressed: Option<Hit>,
-    pub selected_y: Spring,
+    /// The selection, which travels from one place to the next.
+    pub plate: rows::Plate,
     pub scroll: Spring,
     pub scroll_to: f32,
     knobs: [Spring; 11],
@@ -92,7 +102,9 @@ pub struct Launcher {
     pub writable: bool,
     pub argument: Option<String>,
     pub reveal: Spring,
-    lens: Spring,
+    /// The mark the pointer has come to, and for how many seconds. A mark
+    /// keeps still once its gesture is over.
+    gesture: (Option<Moving>, f32),
     icon_elapsed: f32,
     icon_focus: Option<usize>,
     pub status: String,
@@ -113,6 +125,8 @@ pub struct Launcher {
     pub pinning: Option<usize>,
     /// The Shelf: the store its rows come from, and the work behind it.
     pub shelf: crate::shelf::Shelf,
+    /// The Shelf's cards as they are dealt, carried and put down.
+    deck: cards::Deck,
     /// The preview pane seating what it shows: 0 as a new row is chosen,
     /// 1 once its details stand in place.
     detail_in: Spring,
@@ -126,8 +140,12 @@ pub struct Launcher {
     /// it until it is next closed or cleared.
     peek: bool,
     settle: settle::Settle,
-    /// The selection plate's left edge, which moves only between cards.
-    selected_x: Spring,
+    /// The light over the stage, and where the pointer is in the panel.
+    light: LightField,
+    pointer: Option<(f32, f32)>,
+    /// How far the preview pane still is from where it is going: one when
+    /// it has just been closed, minus one when it has just been opened.
+    pane: Spring,
     /// Where the pointer went down, to tell a drag from a click.
     pub press_at: (f32, f32),
     /// When the selection last moved, to tell a held key from single steps.
@@ -137,6 +155,9 @@ pub struct Launcher {
 const HELD: std::time::Duration = std::time::Duration::from_millis(70);
 /// The height of the field alone, which is the whole of a compact Search.
 const FIELD: f32 = 64.;
+/// The panel's width with the list alone, and with the preview pane open.
+const NARROW: f32 = 700.;
+const WIDE: f32 = 960.;
 /// The buttons under a capture in the preview pane. A text has no picture
 /// to pin, so its two share the width.
 fn artifact_buttons(kind: artifacts::Kind) -> &'static [(Action, &'static str, f32, f32)] {
@@ -223,12 +244,12 @@ impl Launcher {
             search,
             query: String::with_capacity(192),
             answer: None,
-            time: None,
+            figure: Default::default(),
             menu: None,
             exiting: None,
             hover: Hover::default(),
             pressed: None,
-            selected_y: Spring::new(92.),
+            plate: Default::default(),
             scroll: Spring::default(),
             scroll_to: 0.,
             knobs: [Spring::default(); 11],
@@ -236,7 +257,7 @@ impl Launcher {
             writable: false,
             argument: None,
             reveal: Spring::new(1.),
-            lens: Spring::default(),
+            gesture: (None, 0.),
             icon_elapsed: 1.,
             icon_focus: None,
             status: String::new(),
@@ -250,13 +271,16 @@ impl Launcher {
             hue: VIOLET,
             pinning: None,
             shelf: Default::default(),
+            deck: Default::default(),
             detail_in: Spring::new(1.),
             result_in: Spring::new(1.),
             detail_of: None,
             grow: Spring::new(1.),
             peek: false,
             settle: Default::default(),
-            selected_x: Spring::new(12.),
+            light: Default::default(),
+            pointer: None,
+            pane: Spring::default(),
             press_at: (0., 0.),
             stepped: None,
         }
@@ -290,9 +314,58 @@ impl Launcher {
     pub fn expand(&mut self) {
         self.peek = true
     }
-    /// The panel's height as drawn this frame.
+    /// The panel's height as drawn this frame. It grows out of the field as
+    /// Search opens and draws back into it as it closes.
     pub fn height(&self) -> f32 {
-        FIELD + (HEIGHT - FIELD) * self.grow.x.max(0.)
+        FIELD + (HEIGHT - FIELD) * self.grow.x.max(0.) * self.unfolded()
+    }
+    /// How much of the panel has come out of the field: fast at first, and
+    /// slower as it lands.
+    fn unfolded(&self) -> f32 {
+        let left = 1. - self.reveal_time();
+        1. - left * left * left
+    }
+    /// The way through the opening, by the clock: `reveal` eases it.
+    fn reveal_time(&self) -> f32 {
+        if self.reveal.x >= 1. {
+            1.
+        } else {
+            self.reveal.v.clamp(0., 1.)
+        }
+    }
+    /// How much of Search shows. The field is there from the first frame,
+    /// and as it closes it goes once the panel is back in it.
+    pub fn light_through(&self, closing: bool) -> f32 {
+        let t = self.reveal_time();
+        if closing {
+            let t = (t / 0.35).min(1.);
+            t * t * (3. - 2. * t)
+        } else {
+            f32::from(t > 0.)
+        }
+    }
+    /// How far the panel stands in from the left of its window. The window
+    /// keeps the wider size while the preview pane is on its way.
+    pub fn inset(&self) -> f32 {
+        20. + (self.room() - self.width()) / 2.
+    }
+    /// The width the window needs.
+    pub fn room(&self) -> f32 {
+        if self.preview || self.pane.x != 0. {
+            WIDE
+        } else {
+            NARROW
+        }
+    }
+    /// Open the preview pane, or close it, as part of the panel.
+    pub fn toggle_preview(&mut self) {
+        let was = self.pane_share();
+        self.preview = !self.preview;
+        self.pane = Spring::new(was - f32::from(self.preview))
+    }
+    /// How far the preview pane is open.
+    fn pane_share(&self) -> f32 {
+        (f32::from(self.preview) + self.pane.x).clamp(0., 1.)
     }
     /// The artifact a result row stands for.
     pub fn artifact(&self, e: &Entry) -> Option<&artifacts::Artifact> {
@@ -339,6 +412,7 @@ impl Launcher {
     pub fn apply_preview(&mut self) {
         self.resizing = None;
         self.peek = false;
+        self.pane = Spring::default();
         self.grow = Spring::new(f32::from(self.wants_room()));
         if self.live && self.pinning.is_none() {
             self.preview = self.prefs.preview_pane
@@ -391,7 +465,14 @@ impl Launcher {
     /// Title of a result row. The web row names what it will search for.
     pub fn title(&self, e: &Entry) -> String {
         if self.web_row && e.target.as_ref() == "web" {
-            format!("Search the web for “{}”", self.query.trim())
+            let query = self.query.trim();
+            // No dictionary is kept on this PC, so a word is defined there.
+            match query.split_once(' ') {
+                Some((ask, word)) if ask.eq_ignore_ascii_case("define") => {
+                    format!("Define “{}”", word.trim())
+                }
+                _ => format!("Search the web for “{query}”"),
+            }
         } else {
             e.title.to_string()
         }
@@ -417,15 +498,12 @@ impl Launcher {
     }
     /// The panel's outline as drawn this frame, for the glass behind it.
     pub fn outline(&self) -> Outline {
-        let t = self.reveal.x;
-        let s = 0.98 + 0.02 * t;
-        let width = self.width();
         Outline::Round {
-            x: 20. + width / 2. * (1. - s),
-            y: 20. - 8. * (1. - t),
-            w: width * s,
-            h: self.height() * s,
-            r: 24. * s,
+            x: self.inset(),
+            y: 20.,
+            w: self.width(),
+            h: self.height(),
+            r: 24.,
         }
     }
     pub fn home(&mut self) {
@@ -463,6 +541,7 @@ impl Launcher {
             &ids,
             day(),
         );
+        self.set_stage();
         self.search
             .navigate(old.min(self.search.hits.len().saturating_sub(1)) as isize);
         self.follow_selection()
@@ -591,6 +670,9 @@ impl Launcher {
             return;
         }
         self.search.shelf_type = filter;
+        if category == SearchCategory::Shelf && self.category != category {
+            self.deck.stack()
+        }
         self.category = category;
         self.search.scope = category_kinds(category);
         self.refresh();
@@ -662,29 +744,9 @@ impl Launcher {
         self.pressed = None;
         self.scroll = Spring::default();
         self.scroll_to = 0.;
-        self.selected_y = Spring::new(92.);
-        let had_result = self.answer.as_ref().is_some_and(|a| a.rgb.is_none());
-        self.answer = search::evaluate(&self.query);
-        self.time = None;
-        if self.answer.is_none() && self.pinning.is_none() && self.category == SearchCategory::All {
-            self.time = crate::time_query::convert(
-                &self.query,
-                self.prefs.clock_format == ClockFormat::Hour12,
-            );
-            if let Some(t) = &self.time {
-                self.answer = Some(Answer {
-                    text: t.1.clock.as_str().try_into().expect("short clock"),
-                    rgb: None,
-                });
-            }
-        }
-        if self.query.trim().eq_ignore_ascii_case("uuid") {
-            self.answer = search::uuid_answer()
-        }
-        if self.pinning.is_some() || self.category != SearchCategory::All {
-            self.answer = None
-        }
-        if !had_result && self.answer.as_ref().is_some_and(|a| a.rgb.is_none()) {
+        let had_result = self.full_answer();
+        self.work_out();
+        if !had_result && self.full_answer() {
             self.result_in = Spring::default();
         }
         if let Some(kinds) = category_kinds(self.category).filter(|_| self.query.trim().is_empty())
@@ -719,7 +781,7 @@ impl Launcher {
         }
         self.follow_selection();
         self.scroll = Spring::new(self.scroll_to);
-        self.selected_y = Spring::new(self.selected_top());
+        self.plate.seat(self.goal());
         self.queue_icons();
     }
     pub fn set(&mut self, q: &str) {
@@ -873,12 +935,13 @@ impl Launcher {
     }
     pub fn queue_icons(&mut self) {
         let rows: Vec<_> = self
-            .positions()
-            .take_while(|r| r.1 < self.scroll_to + 480.)
-            .filter(|r| r.1 + self.row_height() > self.scroll_to + 35.)
+            .places()
+            .take_while(|p| p.y < self.scroll_to + 480.)
+            .filter(|p| p.y + p.h > self.scroll_to + 35.)
+            .map(|p| p.i)
             .collect();
         if let Some(cache) = &mut self.icons {
-            for (i, _, _) in rows {
+            for i in rows {
                 let hit = &self.search.hits[i];
                 // A program that joined the list after the catalog was built
                 // has no row: its place is not a row's number.
@@ -945,23 +1008,22 @@ impl Launcher {
             .get(e.id as usize)
             .filter(|a| a.id == e.target.as_ref())
     }
+    /// The panel's width as drawn this frame.
     pub fn width(&self) -> f32 {
-        if self.preview {
-            960.
-        } else {
-            700.
-        }
+        NARROW + (WIDE - NARROW) * self.pane_share()
     }
+    /// The width of the list. The preview pane stands at its end.
     pub fn left(&self) -> f32 {
-        if self.preview {
-            self.width() - self.resizing.unwrap_or(self.prefs.preview_width) as f32
-        } else {
-            700.
-        }
+        NARROW + (self.divider() - NARROW) * self.pane_share()
+    }
+    /// Where the pane starts once it is open. Everything in it is placed by
+    /// this, and by `WIDE`, so it is uncovered whole and never squeezed.
+    fn divider(&self) -> f32 {
+        WIDE - self.resizing.unwrap_or(self.prefs.preview_width) as f32
     }
     // Keep fixed-size actions grouped around the centre at every divider position.
     fn control_origin(&self) -> f32 {
-        (self.width() + self.left() - 390.) / 2.
+        (WIDE + self.divider() - 390.) / 2.
     }
     pub fn dismiss_menu(&mut self) {
         if let Some(menu) = self.menu.take() {
@@ -988,17 +1050,33 @@ impl Launcher {
             return;
         };
         let mut menu = Menu::new(items, None, 0);
+        menu.over = true;
+        menu.title = match self.selected().filter(|_| self.answer.is_none()) {
+            Some(e) => self.title(e).into(),
+            None => "Answer".into(),
+        };
+        // The keys open it from the chosen row, over the word beside Enter.
+        let l = &self.plate;
         let mid = if self.answer.is_some() {
             144.
         } else {
-            self.selected_top() - self.scroll_to + self.row_height() / 2.
+            l.y.x - self.scroll_to + l.h.x / 2.
         };
-        let (x, y) = position.unwrap_or((self.left() - menu::WIDTH - 14., mid - 35.));
+        let end = self.left() - 14.;
+        let (x, y) = position.unwrap_or((end - menu::WIDTH, mid - 35.));
+        menu.from = position.or(Some((end - 60., mid)));
         menu.x = x.clamp(10., self.width() - menu::WIDTH - 10.);
         menu.y = y.clamp(9., 430. - menu.height());
         self.expand();
         self.exiting = None;
         self.menu = Some(menu)
+    }
+    /// The same menu, opened from its button in the foot.
+    pub fn show_actions(&mut self) {
+        let button = (0..self.width() as i32 / 8)
+            .map(|i| i as f32 * 8.)
+            .rfind(|&x| self.hit(x, 461.) == Some(Hit::Actions));
+        self.show_menu(button.map(|x| (x, 461.)))
     }
     pub fn action(&self) -> Action {
         self.menu
@@ -1038,56 +1116,33 @@ impl Launcher {
         if self.cards() {
             return self.card_height();
         }
-        match self.prefs.launcher_density {
+        let compact = self.prefs.launcher_density == LauncherDensity::Compact;
+        match (self.streamlined(), compact) {
+            (true, false) => 40.,
+            (true, true) => 32.,
             // Classic sets a path under each name.
-            LauncherDensity::Comfortable if !self.streamlined() => 44.,
-            LauncherDensity::Comfortable => 42.,
-            LauncherDensity::Compact => 34.,
+            (false, false) => 44.,
+            (false, true) => 34.,
         }
     }
-    fn positions(&self) -> impl Iterator<Item = (usize, f32, bool)> + '_ {
-        let mut y = 68.;
-        let mut last = None;
-        let (cards, height) = (self.cards(), self.row_height());
-        self.search.hits.iter().enumerate().map(move |(i, h)| {
-            if cards {
-                return (i, self.card_top(i), false);
-            }
-            let kind = self.search.entry(h.id).unwrap().kind;
-            let header = if self.sections.is_empty() {
-                last != Some(kind)
-            } else {
-                i == 0 || self.sections[i] != self.sections[i - 1]
-            };
-            if header {
-                y += 24.
-            }
-            last = Some(kind);
-            let top = y;
-            y += height;
-            (i, top, header)
-        })
-    }
     pub fn rows(&self) -> Vec<(usize, f32, bool)> {
-        self.visible_rows().collect()
-    }
-    fn visible_rows(&self) -> impl Iterator<Item = (usize, f32, bool)> + '_ {
-        self.positions()
-            .map(|(i, y, h)| (i, y - self.scroll.x, h))
-            .take_while(|r| r.1 < 463.)
-            .filter(|r| r.1 + self.row_height() > 65.)
+        self.visible().map(|p| (p.i, p.y, p.head)).collect()
     }
     fn selected_top(&self) -> f32 {
-        self.positions()
-            .nth(self.search.index())
-            .map_or(92., |r| r.1)
+        self.goal().y
     }
     fn follow_selection(&mut self) {
-        let y = self.selected_top();
+        let to = self.goal();
         let previous = self.scroll_to;
+        // The first of a group is shown with its heading.
+        let head = if self.streamlined() && !self.cards() {
+            96.
+        } else {
+            92.
+        };
         self.scroll_to = self
             .scroll_to
-            .clamp((y + self.row_height() - 439.).max(0.), (y - 92.).max(0.));
+            .clamp((to.y + to.h - END).max(0.), (to.y - head).max(0.));
         if previous != self.scroll_to {
             self.scrollbar = 1.
         }
@@ -1096,57 +1151,53 @@ impl Launcher {
         self.status.clear();
         // A key held down asks for the next row before the plate has reached
         // this one. It then stays on the chosen row and never trails behind.
-        let trailing = (self.selected_y.x - self.selected_top()).abs() > self.row_height() * 0.3
+        let trailing = (self.plate.y.x - self.selected_top()).abs() > self.row_height() * 0.3
             || self.stepped.is_some_and(|t| t.elapsed() < HELD);
         self.stepped = Some(std::time::Instant::now());
         self.search
             .navigate(i as isize - self.search.index() as isize);
         self.follow_selection();
         if trailing {
-            self.selected_y = Spring::new(self.selected_top());
-            self.selected_x = Spring::new(self.selected_left());
+            self.plate.seat(self.goal());
             self.scroll = Spring::new(self.scroll_to)
         }
         self.queue_icons()
-    }
-    fn selected_left(&self) -> f32 {
-        if self.cards() {
-            self.card_left(self.search.index())
-        } else {
-            12.
-        }
     }
     pub fn wheel(&mut self, delta: f32) {
         if self.menu.is_some() || self.answer.is_some() || self.argument.is_some() {
             return;
         }
         let end = self
-            .positions()
+            .places()
             .last()
-            .map_or(0., |r| (r.1 + self.row_height() - 439.).max(0.));
+            .map_or(0., |p| (p.y + p.h - END).max(0.));
         self.scrollbar = 1.;
         self.scroll_to = (self.scroll_to - delta * self.row_height()).clamp(0., end);
         let selected = self.search.index();
         let visible = self
-            .positions()
-            .filter(|r| {
-                r.1 >= 65. + self.scroll_to && r.1 + self.row_height() <= 439. + self.scroll_to
-            })
-            .min_by_key(|r| selected.abs_diff(r.0));
-        if let Some((i, _, _)) = visible {
-            self.search.navigate(i as isize - selected as isize)
+            .places()
+            .filter(|p| p.y >= TOP + self.scroll_to && p.y + p.h <= END + self.scroll_to)
+            .min_by_key(|p| selected.abs_diff(p.i));
+        if let Some(p) = visible {
+            self.search.navigate(p.i as isize - selected as isize)
         }
         self.queue_icons()
     }
     pub fn update(&mut self, dt: f32, reduce: bool) -> bool {
-        let target = self.selected_top();
+        let speed = self.prefs.animation_speed.factor();
+        let pane = self.pane.x != 0.;
+        let sliding = self.pane.step(0., 24. * speed, dt, reduce);
+        let target = self.goal();
+        if pane {
+            // The plate keeps to the edge of the list as the pane moves it.
+            self.plate.w = Spring::new(target.w)
+        }
         self.scrollbar = if reduce {
             0.
         } else {
             (self.scrollbar - dt * 1.5).max(0.)
         };
         let instant = reduce || !self.prefs.fades;
-        let speed = self.prefs.animation_speed.factor();
         let focus = match self.hover.target {
             Some(Hit::Row(i) | Hit::Toggle(i)) => Some(i),
             _ => Some(self.search.index()),
@@ -1172,16 +1223,32 @@ impl Launcher {
         } else {
             (self.icon_elapsed + dt * speed).min(1.)
         };
-        let lens = self.hover.target == Some(Hit::Input)
-            && self.menu.is_none()
-            && !instant
-            && self.prefs.icon_micro_animations;
-        let mut moving = self.lens.sway(if lens {1.}else{0.},20.*speed,0.66,dt,reduce || !self.prefs.icon_micro_animations)
-            | (self.icon_elapsed<1.) | self.reveal.fade(true, 0.18, 0.14, dt*speed, instant)
-            | self.scroll.step(self.scroll_to, 43.*speed, dt, reduce)
-            // The plate slides to the chosen row and settles with a slight give.
-            | self.selected_y.sway(target, 38.*speed, if self.prefs.balanced_motion {0.99} else {0.86}, dt, reduce)
-            | self.selected_x.step(self.selected_left(), 38.*speed, dt, reduce)
+        // A mark makes its gesture once for each visit of the pointer.
+        let plays = self.prefs.icon_micro_animations && !instant && self.menu.is_none();
+        let mark = match self.hover.target.filter(|_| plays) {
+            Some(Hit::Input) => Some(Moving::Search),
+            Some(Hit::Button(Action::Preferences)) => Some(Moving::Gear),
+            _ => None,
+        };
+        if self.gesture.0 != mark {
+            self.gesture = (mark, 0.)
+        }
+        let gesture = mark.is_some_and(|mark| {
+            self.gesture.1 += dt * speed;
+            self.gesture.1 < mark.length()
+        });
+        let give = if self.prefs.balanced_motion {
+            0.99
+        } else {
+            0.86
+        };
+        let mut moving = gesture
+            | sliding
+            | (self.icon_elapsed < 1.)
+            | self.reveal.fade(true, 0.18, 0.14, dt * speed, instant)
+            | self.scroll.step(self.scroll_to, 43. * speed, dt, reduce)
+            | self.plate.step(target, 38. * speed, give, dt, reduce)
+            | self.light_stage(dt, reduce)
             | self.hover.update(dt, instant);
         moving |= self.open_to_fit(dt * speed, reduce);
         // Rows are in place as the panel first appears and only move after.
@@ -1192,7 +1259,7 @@ impl Launcher {
             .hits
             .get(self.search.index())
             .map(|h| h.id)
-            .filter(|_| self.preview && self.answer.is_none());
+            .filter(|_| self.pane_share() > 0. && self.answer.is_none());
         if shown != self.detail_of {
             self.detail_of = shown;
             self.detail_in = Spring::default()
@@ -1204,11 +1271,17 @@ impl Launcher {
         for (s, v) in self.knobs.iter_mut().zip(&self.states) {
             moving |= s.step(if v == "On" { 1. } else { 0. }, 44., dt, reduce)
         }
+        moving |= keys::step(dt * speed, instant);
+        moving |= self.step_deck(dt * speed, instant);
         if let Some(m) = &mut self.menu {
+            m.pressed = match self.pressed {
+                Some(Hit::Menu(i)) => Some(i),
+                _ => None,
+            };
             moving |= m.update(dt * speed, instant)
         }
         if let Some(m) = &mut self.exiting {
-            if m.reveal.fade(false, 0.13, 0.10, dt * speed, instant) {
+            if m.leave(dt * speed, instant) {
                 moving = true
             } else {
                 self.exiting = None
@@ -1264,6 +1337,11 @@ impl Launcher {
         };
         let ink = p.secondary_ink();
         let style = SignalStyle::from_prefs(&self.prefs, self.hue);
+        if self.streamlined() && style.enabled {
+            // The mark in the field is already the light that says so.
+            c.text(text, x, 461., w, 12.5, 0, ink);
+            return true;
+        }
         if style.enabled {
             if self.search.hits.is_empty() {
                 // The empty result pane already carries the larger scanning light.
@@ -1300,18 +1378,17 @@ impl Launcher {
         if let Some(m) = &self.menu {
             return m.hit(x, y).map(Hit::Menu);
         }
-        // Below the field only what the panel has uncovered can be pressed.
-        if y >= FIELD && (self.collapsed() || y >= self.height()) {
+        // Below the field only what the panel has uncovered can be pressed,
+        // and nothing while the preview pane is still on its way.
+        if y >= FIELD && (self.collapsed() || y >= self.height() || self.pane.x != 0.) {
             return None;
         }
         let stream = self.streamlined();
         if self.preview
             && inside(left - 5., 65., 10., 374.)
             && self.pinning.is_none()
-            && self.answer.as_ref().map_or_else(
-                || self.selected().is_some(),
-                |a| a.rgb.is_some() || (!stream && self.time.is_none()),
-            )
+            && !self.full_answer()
+            && (self.answer.is_some() || self.selected().is_some())
         {
             return Some(Hit::Divider);
         }
@@ -1368,7 +1445,7 @@ impl Launcher {
             }
         }
         if let Some(a) = &self.answer {
-            if a.rgb.is_none() && (stream || self.time.is_some()) {
+            if self.full_answer() {
                 return self.result_hit(x, y);
             }
             if inside(14., 106., left - 28., 77.) {
@@ -1391,31 +1468,19 @@ impl Launcher {
             }
             return None;
         }
-        if self.cards() {
-            if let Some(i) = self
-                .card_at(x, y)
-                .filter(|_| inside(0., 65., left - 5., 374.))
-            {
-                return Some(Hit::Row(i));
-            }
-        } else if inside(12., 65., left - 24., 374.) {
-            for (i, top, _) in self.visible_rows() {
-                if (top..top + self.row_height()).contains(&y) {
-                    let e = self.search.entry(self.search.hits[i].id)?;
-                    return Some(
-                        if inside(
-                            self.switch_left() - 7.,
-                            top + self.row_height() / 2. - 17.,
-                            90.,
-                            34.,
-                        ) && self.switch(e).is_some()
-                        {
-                            Hit::Toggle(i)
-                        } else {
-                            Hit::Row(i)
-                        },
-                    );
-                }
+        if inside(0., TOP, left - 5., END - TOP) {
+            if let Some(at) = self.place_at(x, y) {
+                let e = self.search.entry(self.search.hits[at.i].id)?;
+                let pressed = if stream {
+                    self.on_switch(&at, x, y)
+                } else {
+                    inside(self.switch_left() - 7., at.y + at.h / 2. - 17., 90., 34.)
+                };
+                return Some(if pressed && self.switch(e).is_some() {
+                    Hit::Toggle(at.i)
+                } else {
+                    Hit::Row(at.i)
+                });
             }
         }
         if self.preview {
@@ -1497,7 +1562,7 @@ impl Launcher {
             ),
             Hit::Categories => ("Filter results", "Ctrl /"),
             Hit::Esc => ("Close", "Esc"),
-            Hit::Tab => ("Arguments", "Tab"),
+            Hit::Tab => (self.tab_word(), "Tab"),
             Hit::Actions => ("Actions", "Ctrl K"),
             Hit::Preview if self.preview => ("Hide preview", "Ctrl P"),
             Hit::Preview => ("Show preview", "Ctrl P"),
@@ -1541,10 +1606,10 @@ impl Launcher {
         control(e)
             .filter(|&i| matches!(i, 0..=2 | 10) && matches!(self.states[i].as_str(), "On" | "Off"))
     }
-    /// Where a row's switch and its word start. The switch ends on the same
-    /// edge as the words above it. Classic keeps the room of its Enter mark.
+    /// Where a row's switch and its word start in Classic, which keeps the
+    /// room of its Enter mark after them.
     fn switch_left(&self) -> f32 {
-        self.left() - if self.streamlined() { 102. } else { 139. }
+        self.left() - 139.
     }
     fn switch_view(&self, c: &Canvas, i: usize, x: f32, y: f32, hit: Hit) {
         let t = self.knobs[i].x;
@@ -1648,8 +1713,8 @@ impl Launcher {
     /// done with it.
     fn artifact_detail(&self, c: &Canvas, a: &artifacts::Artifact, p: Palette) {
         use artifacts::Kind as Made;
-        let x = self.left();
-        let w = self.width() - x;
+        let x = self.divider();
+        let w = WIDE - x;
         let mid = x + w / 2.;
         let picture = self
             .shelf
@@ -1806,11 +1871,9 @@ impl Launcher {
         c.fill(at, 19., 2., 25., 1., PEARL, alpha)
     }
     pub fn draw(&self, c: &Canvas, p: Palette) {
-        let p = p.reading_surface();
-        let t = self.reveal.x;
-        let s = 0.98 + 0.02 * t;
+        let p = reading(p);
         let width = self.width();
-        c.local(20. + width / 2. * (1. - s), 20. - 8. * (1. - t), s, || {
+        c.local(self.inset(), 20., 1., || {
             let height = self.height();
             c.panel(0., 0., width, height, 24., p);
             let _ink = c.pale_scope(p.light);
@@ -1827,7 +1890,7 @@ impl Launcher {
                 if p.focus { 0.25 } else { 1. },
             );
             self.field(c, p);
-            let open = self.grow.x.clamp(0., 1.);
+            let open = self.uncovered();
             if open >= 1. {
                 self.body(c, p);
                 self.footer(c, p)
@@ -1847,6 +1910,27 @@ impl Launcher {
             }
         })
     }
+    /// The mark at the start of the field. While files stream in, the light
+    /// that says so takes its place.
+    fn field_mark(&self, c: &Canvas, p: Palette) {
+        let style = SignalStyle::from_prefs(&self.prefs, self.hue);
+        if self.show_activity() && style.enabled {
+            let phase = self.file_elapsed * self.prefs.animation_speed.factor();
+            let phase = (self.file_elapsed >= 0.).then_some(phase);
+            return c.signal(23., 20., 24., Signal::Searching, phase, 0., style);
+        }
+        self.gesturing(c, Moving::Search, (24., 21.), 22., p.secondary_ink(), p)
+    }
+    /// A mark that makes its gesture under the pointer.
+    fn gesturing(&self, c: &Canvas, mark: Moving, at: (f32, f32), size: f32, ink: u32, p: Palette) {
+        let manner = Manner::new(&p, &self.prefs, false);
+        let elapsed = if self.gesture.0 == Some(mark) {
+            self.gesture.1
+        } else {
+            0.
+        };
+        c.moving(mark, manner.hover(mark, elapsed), at, size, ink, manner)
+    }
     /// The query, its caret and what stands at the end of its line.
     fn field(&self, c: &Canvas, p: Palette) {
         let stream = self.streamlined();
@@ -1857,7 +1941,7 @@ impl Launcher {
             c.fill(9., 8., width - 18., 48., 16., WHITE, 0.052);
             c.ring(9., 8., width - 18., 48., 16., WHITE, 0.08, c.px);
         }
-        c.suite_pose(2, 20., 17., 30., self.lens.x, 0., 1.);
+        self.field_mark(c, p);
         let focused = self.argument.is_none();
         let offset = if focused {
             self.input_shift(c.renderer())
@@ -2040,10 +2124,13 @@ impl Launcher {
     }
     /// How much of a row shows inside the list. Rows under the field or the
     /// footer dissolve there, so none is cut through its name.
-    fn edge(&self, y: f32) -> f32 {
-        let h = self.row_height();
-        let inside = ((439. - y) / h).min((y + h - 65.) / h).clamp(0., 1.);
+    fn edge(&self, y: f32, h: f32) -> f32 {
+        let inside = ((END - y) / h).min((y + h - TOP) / h).clamp(0., 1.);
         inside * inside * (3. - 2. * inside)
+    }
+    /// How much of the list has come out from under the field.
+    fn uncovered(&self) -> f32 {
+        self.grow.x.clamp(0., 1.) * self.unfolded()
     }
     /// Everything between the field and the footer.
     fn body(&self, c: &Canvas, p: Palette) {
@@ -2057,25 +2144,23 @@ impl Launcher {
             self.stream_light(c)
         }
         let left = self.left();
-        let full_answer = self
-            .answer
-            .as_ref()
-            .is_some_and(|a| a.rgb.is_none() && (stream || self.time.is_some()));
-        let show_detail =
-            self.preview && !full_answer && (self.answer.is_some() || self.selected().is_some());
-        if show_detail {
-            c.fill(
-                left,
-                65.,
-                width - left - 1.,
-                374.,
-                0.,
-                0x060607,
-                if p.glass { 0.13 } else { 0.46 },
-            );
+        let chosen = self.answer.is_some() || self.selected().is_some();
+        let share = self.pane_share();
+        if share > 0. && !self.full_answer() && chosen {
+            // The pane is part of the panel: it stands at the end of the
+            // list, and the panel uncovers it as it grows.
+            c.clip(left, TOP, width - left, END - TOP, || {
+                c.local(left - self.divider(), 0., 1., || self.pane(c, p, share))
+            });
+            let over = if self.resizing.is_some() {
+                1.
+            } else {
+                self.hover.amount(Hit::Divider)
+            };
+            c.fill(left - 1., 235., 2. + over, 30., 1.5, WHITE, 0.38 * over)
         }
         if let Some(answer) = &self.answer {
-            if full_answer {
+            if self.full_answer() {
                 let a = self.result_in.x;
                 c.fade(0.68 + 0.32 * a, || {
                     c.local(0., 4. * (1. - a), 1., || self.result(c, answer, p))
@@ -2136,346 +2221,19 @@ impl Launcher {
             c.text_center(title, 20., 252., width - 40., 17., 1, WHITE);
             c.text_center(hint, 20., 278., width - 40., 13., 0, secondary);
         } else {
-            let open = self.grow.x.clamp(0., 1.);
-            c.clip(0., 65., left, 374., || {
+            let open = self.uncovered();
+            c.clip(0., TOP, left, END - TOP, || {
                 if self.cards() {
                     return self.draw_cards(c, p);
                 }
-                // The plate reaches a little toward the row it is
-                // gliding to, and is whole again as it settles there.
-                let reach = (self.selected_y.v * 0.011).clamp(-7., 7.);
-                let radius = if p.focus { c.pill(29.) } else { 12. };
-                let plate = self.selected_y.x - self.scroll.x;
-                c.fade(self.edge(plate).max(0.12), || {
-                    c.selection(
-                        12.,
-                        plate + 1. + reach.min(0.),
-                        left - 24.,
-                        self.row_height() - 2. + reach.abs(),
-                        radius,
-                        hue,
-                        p,
-                    )
-                });
-                for (i, y, header) in self.visible_rows() {
-                    let id = self.search.hits[i].id;
-                    let e = self.search.entry(id).unwrap();
-                    let app = self.app(e);
-                    let selected = self.search.index() == i;
-                    let (offset, shown) = self.settle.seat(i);
-                    let y = y + offset;
-                    // Each row carries its own light: how far it has
-                    // arrived, and how much of it is inside the list.
-                    c.opacity(open * shown * self.edge(y).max(0.12));
-                    if header {
-                        let label = self.sections.get(i).copied().unwrap_or(match e.kind {
-                            Kind::App => "APPLICATIONS",
-                            // The only files offered to the Dock are folders.
-                            Kind::File if self.pinning.is_some() => "FOLDERS",
-                            Kind::File => "FILES",
-                            Kind::Settings => "WINDOWS SETTINGS",
-                            Kind::Command => "SUITE",
-                            Kind::Toggle => "QUICK CONTROLS",
-                            Kind::Capture => "CAPTURES",
-                            Kind::Transcript => "TRANSCRIPTS",
-                            Kind::Note => "NOTES",
-                        });
-                        if p.focus || stream {
-                            c.text(section_title(label), 26., y - 12., 260., 12., 1, secondary);
-                        } else {
-                            let rule = 36. + c.measure(label, 11.5, 1);
-                            c.text(label, 26., y - 12., 260., 11.5, 1, secondary);
-                            c.linear(
-                                rule,
-                                c.snap(y - 12.),
-                                (left - 26. - rule).max(0.),
-                                c.px,
-                                0.,
-                                true,
-                                &[(0., WHITE, 0.11), (1., WHITE, 0.)],
-                            )
-                        }
-                    }
-                    let h = self.row_height();
-                    let mid = y + h / 2.;
-                    c.wash(
-                        12.,
-                        y + 1.,
-                        left - 24.,
-                        h - 2.,
-                        radius,
-                        self.hover
-                            .amount(Hit::Row(i))
-                            .max(self.hover.amount(Hit::Toggle(i))),
-                    );
-                    if selected && !stream {
-                        c.fill(left - 54., mid - 11., 28., 22., 7., WHITE, 0.085);
-                        c.glyph(Glyph::Return, left - 49., mid - 9., 18., WHITE)
-                    }
-                    let compact = self.prefs.launcher_density == LauncherDensity::Compact;
-                    let size = match (compact, stream) {
-                        (true, _) => 22.,
-                        (false, true) => 26.,
-                        (false, false) => 28.,
-                    };
-                    let web = self.web_row && e.target.as_ref() == "web";
-                    if web {
-                        // The same globe the notch turns into while it searches.
-                        c.meridian_globe(26., mid - size / 2., size, 0.6, hue)
-                    } else {
-                        self.icon(c, e, (26., mid - size / 2., size), self.sheen(i), p)
-                    }
-                    if app.is_some_and(|a| !a.windows.is_empty()) {
-                        c.running(18., mid, 16., true, if selected { 1. } else { 0. }, p)
-                    }
-                    if let Some(info) = e.file_info.as_deref() {
-                        let details = self.prefs.search_file_details;
-                        let tag = stream && self.prefs.search_type_labels;
-                        let reserve = if details {
-                            145.
-                        } else if tag {
-                            50.
-                        } else {
-                            0.
-                        };
-                        let x = title_left(compact, stream);
-                        let edge = left - if stream { 30. } else { 66. };
-                        let size = if compact { 13.5 } else { 15. };
-                        let subtitle = !stream
-                            && !compact
-                            && !self.preview
-                            && self.sections.is_empty()
-                            && self.prefs.preview_paths;
-                        c.label(
-                            &e.title,
-                            x,
-                            if subtitle { mid - 9. } else { mid },
-                            edge - x - reserve,
-                            size,
-                            1,
-                            WHITE,
-                            &self.query,
-                            mix(hue, p.ink(), 0.44),
-                        );
-                        if subtitle {
-                            c.text(
-                                &e.synonym,
-                                x,
-                                mid + 9.,
-                                edge - x - reserve,
-                                12.,
-                                0,
-                                secondary,
-                            )
-                        }
-                        if details {
-                            c.text_right(
-                                &file_type(e),
-                                edge - 136.,
-                                level(mid, size, 12.),
-                                58.,
-                                12.,
-                                1,
-                                secondary,
-                            );
-                            c.text_right(
-                                &platform_win::files::size(info.bytes),
-                                edge - 73.,
-                                level(mid, size, 12.5),
-                                73.,
-                                12.5,
-                                0,
-                                secondary,
-                            );
-                        } else if tag {
-                            let low = level(mid, size, 12.5);
-                            c.text_right("File", edge - 50., low, 50., 12.5, 0, secondary);
-                        }
-                        continue;
-                    }
-                    if stream {
-                        let title = self.title(e);
-                        let x = title_left(compact, stream);
-                        let reserve = if !self.prefs.search_type_labels
-                            && !web
-                            && self.switch(e).is_none()
-                            && self.state(e).is_empty()
-                        {
-                            32.
-                        } else {
-                            162.
-                        };
-                        let max = left - x - reserve;
-                        let size = if compact { 13.5 } else { 15. };
-                        c.label(
-                            &title,
-                            x,
-                            mid,
-                            max,
-                            size,
-                            1,
-                            WHITE,
-                            &self.query,
-                            mix(hue, p.ink(), 0.44),
-                        );
-                        let end = x + c.measure(&title, size, 1) + 10.;
-                        if x + max - end > 70. {
-                            let context = if let Some(a) = self.artifact(e) {
-                                crate::shelf::age(a.at)
-                            } else if let Some(a) = app {
-                                if a.windows.is_empty() {
-                                    String::new()
-                                } else {
-                                    "Running".into()
-                                }
-                            } else if e.kind == Kind::Settings {
-                                description(e)
-                                    .split('›')
-                                    .next()
-                                    .unwrap_or("")
-                                    .trim()
-                                    .to_string()
-                            } else if e.kind == Kind::File {
-                                file_kind(&e.target)
-                            } else {
-                                String::new()
-                            };
-                            if !context.is_empty() && context != title {
-                                let low = level(mid, size, 13.);
-                                c.text(&context, end, low, x + max - end, 13., 0, secondary);
-                            }
-                        }
-                    }
-                    let compact = compact || !self.sections.is_empty();
-                    if !stream {
-                        c.label(
-                            &self.title(e),
-                            if compact { 62. } else { 72. },
-                            if compact { mid } else { mid - 9. },
-                            left - 230.,
-                            if compact { 13. } else { 13.5 },
-                            1,
-                            WHITE,
-                            &self.query,
-                            if p.glass {
-                                render::mix(hue, p.ink(), 0.5)
-                            } else {
-                                hue
-                            },
-                        );
-                        if let Some(a) = self.artifact(e).filter(|_| !compact) {
-                            let (kind, size, age) = crate::shelf::caption(a);
-                            let y = mid + 9.;
-                            c.text(kind, 72., y, 164., 12., 0, secondary);
-                            if !size.is_empty() {
-                                c.text(&size, 154., y, 110., 11.5, 2, LIGHT);
-                            }
-                            c.text_right(&age, left - 234., y, 80., 11.5, 0, secondary);
-                        } else if !compact {
-                            let subtitle = if let Some(a) = app {
-                                if a.source == "MSIX" {
-                                    "Windows  ›  Packaged app".into()
-                                } else {
-                                    std::path::Path::new(&a.target).parent().map_or_else(
-                                        || a.source.to_owned(),
-                                        |p| p.display().to_string(),
-                                    )
-                                }
-                            } else if web {
-                                "Opens in your default browser".into()
-                            } else {
-                                description(e)
-                            };
-                            c.text(&subtitle, 72., mid + 9., left - 205., 12., 0, secondary);
-                        }
-                    }
-                    if let Some(a) = self.artifact(e).filter(|a| a.kind == artifacts::Kind::Clip) {
-                        c.clip_mark(
-                            left - 61.,
-                            mid - 7.,
-                            &Timecode::new(a.dur_ms.div_ceil(1000).max(1)),
-                            1.,
-                            self.sheen(i),
-                        );
-                    } else if let Some(k) = self.switch(e) {
-                        self.switch_view(c, k, self.switch_left(), mid, Hit::Toggle(i))
-                    } else if stream {
-                        let state = self.state(e);
-                        let text = if !state.is_empty() {
-                            state.as_str()
-                        } else if web {
-                            "Web search"
-                        } else if !self.prefs.search_type_labels {
-                            ""
-                        } else if let Some(a) = self.artifact(e) {
-                            crate::shelf::tag(a.kind)
-                        } else {
-                            match e.kind {
-                                Kind::App => "Application",
-                                Kind::Command => "Command",
-                                Kind::Settings => "Windows",
-                                Kind::File => "File",
-                                Kind::Toggle => "Control",
-                                _ => "Shelf",
-                            }
-                        };
-                        let low = level(mid, 15., 12.5);
-                        c.text_right(text, left - 164., low, 134., 12.5, 0, secondary);
-                    } else {
-                        let mut hint = self.state(e);
-                        if self.pinning.is_some() {
-                            // What is on the Dock already says so.
-                            hint = if self.pinned(e) {
-                                "Pinned".into()
-                            } else {
-                                String::new()
-                            }
-                        } else if self.sections.get(i) == Some(&"RECENTLY OPENED") {
-                            let mins = search::timestamp()
-                                .saturating_sub(self.search.last_opened(e.id))
-                                / 60;
-                            hint = match mins {
-                                0 => "Just now".into(),
-                                1..60 => format!("{mins} min ago"),
-                                _ => format!("{} h ago", mins / 60),
-                            };
-                        } else if hint.is_empty()
-                            && e.kind == Kind::Settings
-                            && !p.focus
-                            && self.category == SearchCategory::All
-                        {
-                            hint = "Settings".into()
-                        } else if let Some(a) = self.artifact(e) {
-                            // The word its Shelf cell carries.
-                            hint = crate::shelf::tag(a.kind).into()
-                        } else if web {
-                            hint = "Web".into()
-                        }
-                        if !hint.is_empty() {
-                            let tagged = e.kind.artifact();
-                            if hint == "Settings" || hint == "Pinned" || web || tagged {
-                                let w = if web || tagged { 44. } else { 68. };
-                                c.ring(
-                                    left - 101. - w / 2.,
-                                    mid - 10.,
-                                    w,
-                                    20.,
-                                    5.,
-                                    WHITE,
-                                    0.15,
-                                    c.px,
-                                )
-                            }
-                            c.text_center(&hint, left - 145., mid, 88., 11.5, 1, LIGHT)
-                        }
-                    }
+                self.draw_light(c, p);
+                if stream {
+                    self.draw_list(c, p, open)
+                } else {
+                    self.classic_list(c, p, open)
                 }
-                c.opacity(open);
                 if self.scrollbar > 0. {
-                    let total = self
-                        .positions()
-                        .last()
-                        .map_or(0., |v| v.1 + self.row_height() - 65.);
+                    let total = self.places().last().map_or(0., |p| p.y + p.h - TOP);
                     if total > 374. {
                         let thumb = (374. * 374. / total).max(28.);
                         c.fill(
@@ -2489,28 +2247,34 @@ impl Launcher {
                         );
                     }
                 }
-            });
-            if self.preview {
-                if let Some(e) = self.selected() {
-                    // A touch small and clear at first, then in place.
-                    let a = self.detail_in.x;
-                    let k = 0.985 + 0.015 * a;
-                    c.clip(left, 65., width - left, 374., || {
-                        c.fade(a, || {
-                            c.stretch((left + width) / 2., 252., k, k, || self.detail(c, e, p))
-                        })
-                    })
-                }
-            }
+            })
         }
-        if show_detail {
-            let over = if self.resizing.is_some() {
-                1.
-            } else {
-                self.hover.amount(Hit::Divider)
-            };
-            c.fill(left, 64., c.px, 375., 0., WHITE, 0.078 + 0.1 * over);
-            c.fill(left - 1., 235., 2. + over, 30., 1.5, WHITE, 0.38 * over)
+    }
+    /// The preview pane: an inset plate, concentric with the panel, and what
+    /// is chosen on it. It is `share` of the way open.
+    fn pane(&self, c: &Canvas, p: Palette, share: f32) {
+        let (x, w) = (self.divider() + 2., WIDE - self.divider() - 12.);
+        let r = concentric(24., 10.);
+        let (ground, alpha) = match (p.focus, p.glass) {
+            (true, _) => (WHITE, 0.035),
+            (_, true) => (0x060607, 0.2),
+            _ => (0x060607, 0.5),
+        };
+        c.fill(x, 72., w, 360., r, ground, alpha);
+        if !p.focus || p.contrast {
+            let line = if p.contrast { 0.45 } else { 0.07 };
+            c.ring(x, 72., w, 360., r, WHITE, line, c.px)
+        }
+        if let Some(answer) = &self.answer {
+            return c.fade(share, || self.answer_pane(c, answer));
+        }
+        if let Some(e) = self.selected() {
+            // A touch small and clear at first, then in place.
+            let a = self.detail_in.x;
+            let k = 0.985 + 0.015 * a;
+            c.fade(a * share, || {
+                c.stretch(x + w / 2., 252., k, k, || self.detail(c, e, p))
+            })
         }
     }
     fn footer(&self, c: &Canvas, p: Palette) {
@@ -2580,21 +2344,7 @@ impl Launcher {
         let mut x = width - 451.;
         let picking = self.pinning.is_some();
         for (k, title, advance) in [
-            (
-                "Tab",
-                if self.aliasing {
-                    "Back"
-                } else if self.answer.is_none()
-                    && self
-                        .selected()
-                        .is_some_and(|e| matches!(e.kind, Kind::Settings | Kind::Toggle))
-                {
-                    "Open page"
-                } else {
-                    "Arguments"
-                },
-                117.,
-            ),
+            ("Tab", self.tab_word(), 117.),
             ("Ctrl K", "Actions", 109.),
             ("Ctrl P", "Preview", 110.),
             ("Enter", self.primary(), 110.),
@@ -2654,8 +2404,8 @@ impl Launcher {
     }
     fn preview_row(&self, c: &Canvas, index: usize, label: &str, value: &str, copy: bool) {
         use platform_win::preferences::PreviewRows::*;
-        let x = self.left() + 17.;
-        let w = self.width() - self.left() - 34.;
+        let x = self.divider() + 17.;
+        let w = WIDE - self.divider() - 34.;
         let y = 260. + 35. * index as f32;
         match self.prefs.preview_rows {
             Tinted if index.is_multiple_of(2) => {
@@ -2690,8 +2440,8 @@ impl Launcher {
         if let Some(a) = self.artifact(e) {
             return self.artifact_detail(c, a, p);
         }
-        let x = self.left();
-        let w = self.width() - x;
+        let x = self.divider();
+        let w = WIDE - x;
         let mid = x + w / 2.;
         let web = self.web_row && e.target.as_ref() == "web";
         let size = self.prefs.preview_icon_size as f32 * 1.12;
@@ -3052,9 +2802,9 @@ impl Launcher {
                 c.text(&val.to_string(), 177., y, 41., 13., 2, WHITE)
             }
         }
-        if !self.preview {
-            return;
-        }
+    }
+    /// The answer again in the pane, larger and with what can be copied.
+    fn answer_pane(&self, c: &Canvas, a: &Answer) {
         let left = self.control_origin();
         if let Some(n) = a.rgb {
             self.preview_light(c, left + 195., 163., 112., n);
@@ -3221,10 +2971,26 @@ fn symbol(e: &Entry) -> Glyph {
         ),
     }
 }
+/// The name over a group of one kind.
+fn kind_heading(kind: Kind, pinning: bool) -> &'static str {
+    match kind {
+        Kind::App => "APPLICATIONS",
+        // The only files offered to the Dock are folders.
+        Kind::File if pinning => "FOLDERS",
+        Kind::File => "FILES",
+        Kind::Settings => "WINDOWS SETTINGS",
+        Kind::Command => "SUITE",
+        Kind::Toggle => "QUICK CONTROLS",
+        Kind::Capture => "CAPTURES",
+        Kind::Transcript => "TRANSCRIPTS",
+        Kind::Note => "NOTES",
+    }
+}
 fn section_title(label: &str) -> &str {
     match label {
         "SUGGESTED" => "Suggested",
         "RECENTLY OPENED" => "Recently opened",
+        "RUNNING" => "Running",
         "APPLICATIONS" => "Applications",
         "FOLDERS" => "Folders",
         "FILES" => "Files",
@@ -3236,43 +3002,6 @@ fn section_title(label: &str) -> &str {
         "TRANSCRIPTS" => "Transcripts",
         "NOTES" => "Notes",
         other => other,
-    }
-}
-/// A keycap. Lit from above, with a darker lower edge like a pressed key.
-/// The raised face of one key, 20 high.
-fn cap(c: &Canvas, x: f32, y: f32, w: f32) {
-    c.linear(
-        x,
-        y,
-        w,
-        20.,
-        5.5,
-        false,
-        &[(0., WHITE, 0.11), (1., WHITE, 0.05)],
-    );
-    c.ring_linear(
-        x,
-        y,
-        w,
-        20.,
-        5.5,
-        &[(0., WHITE, 0.2), (1., WHITE, 0.08)],
-        1.,
-        c.px,
-    );
-    // The lower lip. Black keeps its colour on a pale sheet, where half
-    // strength would underline the key instead of seating it.
-    let lip = if c.is_pale() { 0.16 } else { 0.5 };
-    c.fill(x + 5.5, y + 20., w - 11., c.px, 0., 0, lip)
-}
-/// Where a row's name starts: one column after its icon.
-fn title_left(compact: bool, stream: bool) -> f32 {
-    match (compact, stream) {
-        (true, true) => 58.,
-        (false, true) => 64.,
-        // Classic sets every name on one line, files and the rest alike.
-        (true, false) => 62.,
-        (false, false) => 72.,
     }
 }
 /// The middle for text of `size` that shares a baseline with a name of
@@ -3287,28 +3016,6 @@ fn key_room(keys: &str) -> f32 {
         "Tab" => 32.,
         _ => 52.,
     }
-}
-/// A shortcut as one cap for each key, ending at `right`. Keys are parted by
-/// a space or a plus. Enter is its mark. Returns where the first cap starts.
-pub fn keycaps(c: &Canvas, right: f32, y: f32, keys: &str) -> f32 {
-    const INK: u32 = 0xdbdae6;
-    let mut x = right;
-    for name in keys.rsplit([' ', '+']).filter(|k| !k.is_empty()) {
-        if x < right {
-            x -= 3.
-        }
-        if name == "Enter" {
-            x -= 22.;
-            cap(c, x, y, 22.);
-            c.glyph(Glyph::Return, x + 4.5, y + 3.5, 13., INK)
-        } else {
-            let w = (c.measure(name, 11., 1) + 11.).round().max(20.);
-            x -= w;
-            cap(c, x, y, w);
-            c.text_center(name, x, y + 9.5, w, 11., 1, INK)
-        }
-    }
-    x
 }
 #[test]
 fn preview_layout() {
@@ -3555,13 +3262,13 @@ mod interactions {
     #[test]
     fn hover_caret_and_selection() {
         let mut b = populated();
-        let top = b.selected_y.x;
+        let top = b.plate.y.x;
         // Hovering a row washes it and leaves the selection where it was.
         b.hover.target = Some(Hit::Row(3));
         assert!(b.update(0.06, false));
         let wash = b.hover.amount(Hit::Row(3));
         assert!(wash > 0. && wash < 1.);
-        assert_eq!((b.search.index(), b.selected_y.x), (0, top));
+        assert_eq!((b.search.index(), b.plate.y.x), (0, top));
         b.update(1., false);
         assert_eq!(b.hover.amount(Hit::Row(3)), 1.);
         // Leaving fades the wash out instead of dropping it.
@@ -3579,11 +3286,13 @@ mod interactions {
         let mut peak = top;
         let mut frames = 0;
         while b.update(1. / 165., false) {
-            peak = peak.max(b.selected_y.x);
+            peak = peak.max(b.plate.y.x);
             frames += 1;
             assert!(frames < 400)
         }
-        assert_eq!(b.selected_y.x, goal);
+        assert_eq!(b.plate.y.x, goal);
+        // From the tall best match to a row it takes the row's height too.
+        assert_eq!(b.plate.h.x, b.row_height());
         assert!(peak >= goal && peak < goal + 3.);
         // Moving the caret restarts its blink and ends a select-all.
         b.blink = 0.9;
@@ -3678,7 +3387,9 @@ mod interactions {
         assert_eq!(b.hit(200., 407.), Some(Hit::Button(Action::Equation)));
         assert_eq!(b.hit(200., 408.), None);
         assert_eq!(b.hit(65., 459.), Some(Hit::Preview));
-        assert_eq!(b.hit(495., 459.), Some(Hit::Enter));
+        // Enter is on the card, so the foot offers the menu alone.
+        assert_eq!(b.hit(640., 230.), Some(Hit::Answer));
+        assert_eq!(b.hit(495., 459.), None);
         assert_eq!(b.hit(593., 459.), Some(Hit::Actions));
         b.show_filters();
         assert!(b.menu.is_some());
@@ -3807,9 +3518,10 @@ mod interactions {
     fn density_keeps_hits_scroll_and_actions_in_sync() {
         use SearchLayout::*;
         for (layout, density, h) in [
-            (Streamlined, LauncherDensity::Compact, 34.),
-            (Streamlined, LauncherDensity::Comfortable, 42.),
+            (Streamlined, LauncherDensity::Compact, 32.),
+            (Streamlined, LauncherDensity::Comfortable, 40.),
             (Classic, LauncherDensity::Comfortable, 44.),
+            (Classic, LauncherDensity::Compact, 34.),
         ] {
             let mut b = populated();
             b.prefs.search_layout = layout;
@@ -3888,11 +3600,11 @@ mod interactions {
     fn a_held_key_never_leaves_the_plate_behind() {
         let mut b = populated();
         b.select(1);
-        assert!(b.selected_y.x < b.selected_top());
+        assert!(b.plate.y.x < b.selected_top());
         b.update(1. / 60., false);
         for i in 2..9 {
             b.select(i);
-            assert_eq!(b.selected_y.x, b.selected_top());
+            assert_eq!(b.plate.y.x, b.selected_top());
             assert_eq!(b.scroll.x, b.scroll_to);
             b.update(1. / 60., false);
         }
@@ -3902,7 +3614,8 @@ mod interactions {
         let mut b = populated();
         b.select(1);
         assert!(b.update(1. / 165., false));
-        assert!(b.selected_y.x > 92. && b.selected_y.x < 146.);
+        // On its way from the best match to the row under it.
+        assert!(b.plate.y.x > 72. && b.plate.y.x < b.selected_top());
         b.wheel(-3.);
         assert!(b.update(1. / 165., false));
         assert!(b.scroll.x > 0. && b.scroll.x < b.scroll_to);

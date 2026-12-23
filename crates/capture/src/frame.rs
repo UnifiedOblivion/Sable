@@ -59,6 +59,17 @@ impl Rect {
     pub fn center(&self) -> (i32, i32) {
         ((self.l + self.r) / 2, (self.t + self.b) / 2)
     }
+    /// The same size a little way off, but never past the edge of `area`.
+    pub fn shifted(&self, dx: i32, dy: i32, area: &Rect) -> Rect {
+        let dx = dx.min(area.r - self.r).max(area.l - self.l);
+        let dy = dy.min(area.b - self.b).max(area.t - self.t);
+        Rect {
+            l: self.l + dx,
+            t: self.t + dy,
+            r: self.r + dx,
+            b: self.b + dy,
+        }
+    }
     fn from_win(r: RECT) -> Rect {
         Rect {
             l: r.left,

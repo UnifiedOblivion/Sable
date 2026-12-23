@@ -4,9 +4,16 @@
 use super::*;
 use artifacts::Kind as Made;
 
-/// The card's inset round its picture, and the caption under it.
+/// The card's corners, its inset round its picture, and the caption under it.
+const ROUND: f32 = 12.;
 const INSET: f32 = 5.;
 const CAPTION: f32 = 41.;
+/// How a card lies in the stack before it is dealt, in degrees.
+const LIES: [f32; 5] = [-2., 5., -6., 3., -4.];
+/// Seconds a card takes to come to rest where it was put down.
+const SETTLES: f32 = 0.34;
+/// Clear space around the picture of a card that is carried.
+const AROUND: f32 = 22.;
 const GAP: f32 = 10.;
 const EDGE: f32 = 16.;
 /// A picture's height against its width. `shelf::CARD` is cut to it.
@@ -14,7 +21,92 @@ const SHAPE: f32 = 0.5;
 /// How far the pointer moves with a card held before the card lifts.
 const LIFT: f32 = 6.;
 
+/// The cards in motion.
+pub(super) struct Deck {
+    /// The stack opening: nought while it is one, and one once every card is
+    /// in its place.
+    fan: Spring,
+    /// A card that was just put down, for how long, and whether it is new.
+    landed: Option<(u64, f32, bool)>,
+    /// The newest thing the cards have shown, so a newer one is seen to land.
+    newest: Option<u64>,
+    /// The card that is being carried. Its place waits for it.
+    carried: Option<u64>,
+}
+impl Default for Deck {
+    fn default() -> Self {
+        Self {
+            fan: Spring::new(1.),
+            landed: None,
+            newest: None,
+            carried: None,
+        }
+    }
+}
+impl Deck {
+    /// Gather the cards into a stack, to be dealt out of it.
+    pub(super) fn stack(&mut self) {
+        self.fan = Spring::default()
+    }
+    pub(super) fn pick_up(&mut self, id: u64) {
+        self.carried = Some(id);
+        self.landed = None
+    }
+    /// The card is let go of. It settles back where it is still kept.
+    pub(super) fn put_down(&mut self) {
+        self.landed = self.carried.take().map(|id| (id, 0., false))
+    }
+    /// How far card `i` is from its place in the stack to its own.
+    fn dealt(&self, i: usize) -> f32 {
+        if self.fan.x >= 1. {
+            return 1.;
+        }
+        // They leave the stack one after another, and all are down by the end.
+        let late = 0.045 * i.min(8) as f32;
+        let t = ((self.fan.x - late) / (1. - late)).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+}
 impl Launcher {
+    /// Move the deck on. True while a card is on its way.
+    pub(super) fn step_deck(&mut self, dt: f32, instant: bool) -> bool {
+        let shown = self.cards();
+        let newest = self
+            .shelf
+            .store
+            .as_ref()
+            .and_then(|s| s.rows().find(|a| a.kind != Made::File))
+            .map(|a| a.id);
+        let deck = &mut self.deck;
+        let mut moving = deck.fan.x < 1. && deck.fan.step(1., 17., dt, instant);
+        // The last hundredth of the way is less than a pixel.
+        if deck.fan.x > 0.99 {
+            deck.fan = Spring::new(1.)
+        }
+        if shown && deck.fan.x >= 1. && newest != deck.newest {
+            // What was taken off the Shelf leaves an older one the newest.
+            let came = deck.newest.is_some_and(|was| newest > Some(was));
+            deck.landed = newest.filter(|_| came && !instant).map(|id| (id, 0., true));
+            deck.newest = newest
+        }
+        if let Some((_, age, new)) = &mut deck.landed {
+            *age += dt;
+            let whole = if *new { RIPPLE } else { SETTLES };
+            if instant || *age >= whole {
+                deck.landed = None
+            } else {
+                moving = true
+            }
+        }
+        moving
+    }
+    /// The card of `id` leaves its place, or is back from wherever it was.
+    pub fn carry_card(&mut self, id: Option<u64>) {
+        match id {
+            Some(id) => self.deck.pick_up(id),
+            None => self.deck.put_down(),
+        }
+    }
     /// Whether the Shelf shows as cards: it is the chosen type and nothing
     /// has been typed. A search of the Shelf is a list like any other.
     pub fn cards(&self) -> bool {
@@ -27,7 +119,7 @@ impl Launcher {
     pub fn columns(&self) -> usize {
         (((self.left() - 2. * EDGE + GAP) / 176.) as usize).clamp(2, 4)
     }
-    fn card_width(&self) -> f32 {
+    pub(super) fn card_width(&self) -> f32 {
         let n = self.columns() as f32;
         (self.left() - 2. * EDGE - (n - 1.) * GAP) / n
     }
@@ -39,15 +131,6 @@ impl Launcher {
     }
     pub(super) fn card_top(&self, i: usize) -> f32 {
         92. + (i / self.columns()) as f32 * (self.card_height() + GAP)
-    }
-    pub(super) fn card_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.visible_rows()
-            .find(|&(i, top, _)| {
-                let left = self.card_left(i);
-                (left..left + self.card_width()).contains(&x)
-                    && (top..top + self.card_height()).contains(&y)
-            })
-            .map(|r| r.0)
     }
     /// Move the selection by `by` cards, and stay on the Shelf at its ends.
     pub fn step(&mut self, by: isize) {
@@ -68,13 +151,16 @@ impl Launcher {
         let (dx, dy) = (x - self.press_at.0, y - self.press_at.1);
         (dx.hypot(dy) > LIFT).then_some(i)
     }
-    /// The things on show whose pictures the cards want.
+    /// The things on show whose pictures are wanted: every card, or the best
+    /// match alone while something is typed.
     pub fn card_wants(&self) -> Vec<u64> {
-        if !self.cards() {
+        let all = self.cards();
+        if !all && !self.leads() {
             return vec![];
         }
-        self.visible_rows()
-            .filter_map(|(i, ..)| self.artifact(self.search.entry(self.search.hits[i].id)?))
+        self.visible()
+            .filter(|p| all || p.form == Form::Lead)
+            .filter_map(|p| self.artifact(self.search.entry(self.search.hits[p.i].id)?))
             .filter(|a| matches!(a.kind, Made::Shot | Made::Clip))
             .map(|a| a.id)
             .collect()
@@ -91,45 +177,144 @@ impl Launcher {
             1,
             secondary,
         );
-        for (i, y, _) in self.visible_rows() {
+        let one = |i: usize, y: f32| {
             let Some(a) = self
                 .search
                 .entry(self.search.hits[i].id)
                 .and_then(|e| self.artifact(e))
             else {
-                continue;
+                return;
             };
-            let hot = self.hover.amount(Hit::Row(i));
+            let (x, t) = (self.card_left(i), self.deck.dealt(i));
+            let hot = self.hover.amount(Hit::Row(i)) * t;
+            if self.deck.carried == Some(a.id) {
+                return self.gap(c, a, (x, y, w, h), p);
+            }
+            // A card rises to the pointer and gives a little while it is held.
             let held = self.pressed == Some(Hit::Row(i));
-            // A card rises to the pointer and sits back while it is held.
-            let rise = if held { 0. } else { 2. * hot };
-            c.fade(self.edge(y).max(0.12), || {
-                c.local(self.card_left(i), y - rise, 1., || {
-                    self.card(c, a, (w, h), hot, p)
+            let (mut rise, mut size) = (3. * hot, if held { 0.985 } else { 1. });
+            let landed = self.deck.landed.filter(|l| l.0 == a.id);
+            if let Some((_, age, _)) = landed {
+                // It comes down the last of the way, and is still.
+                let left = 1. - (age / SETTLES).min(1.);
+                rise += 10. * left * left * left;
+                size += 0.035 * left * left * left
+            }
+            let (dx, dy) = (
+                (self.card_left(0) - x) * (1. - t),
+                (self.card_top(0) - self.scroll.x - y) * (1. - t),
+            );
+            let turn = LIES[i % LIES.len()] * (1. - t);
+            let (cx, cy) = (x + w / 2., y + h / 2.);
+            // On its way it may lie over another, and has a sheet of its own.
+            let loose = ((1. - t) * 4.).min(1.);
+            let draw = || {
+                c.stretch(cx, cy, size, size, || {
+                    c.local(x, y - rise, 1., || {
+                        self.ground(c, (w, h), hot.max(0.8 * loose), loose, p);
+                        self.card(c, a, (w, h), hot, p);
+                        if let Some((_, age, true)) = landed {
+                            let at = (w / 2., h / 2.);
+                            let area = (0., 0., w, h);
+                            c.success_ripple(at, area, ROUND, age / RIPPLE, self.hue, p)
+                        }
+                    })
                 })
+            };
+            // The ones under the first few of a stack cannot be told apart.
+            let depth = if i < 4 { 1. } else { (t * 3.).min(1.) };
+            c.fade(self.edge(y, h).max(0.12) * depth, || {
+                if t < 1. {
+                    c.local(dx, dy, 1., || c.rotated(turn, cx, cy, draw))
+                } else {
+                    draw()
+                }
             })
+        };
+        if self.deck.fan.x < 1. {
+            // The first card lies on top of the stack.
+            let places: Vec<_> = self.visible().map(|p| (p.i, p.y)).collect();
+            places.into_iter().rev().for_each(|(i, y)| one(i, y))
+        } else {
+            self.visible().for_each(|p| one(p.i, p.y))
         }
         // One ring for the selection, which glides from card to card.
-        let (x, y) = (self.selected_x.x, self.selected_y.x - self.scroll.x);
+        let (x, y) = (self.plate.x.x, self.plate.y.x - self.scroll.x);
         let ink = if p.contrast { WHITE } else { self.hue };
-        c.fade(self.edge(y).max(0.12), || {
-            c.ring(x - 2., y - 2., w + 4., h + 4., 14., ink, 0.24, 2.);
-            c.ring(x, y, w, h, 12., ink, 1., 1.5)
+        let whole = self.deck.fan.x * self.deck.fan.x;
+        c.fade(self.edge(y, h).max(0.12) * whole, || {
+            c.ring(x - 2., y - 2., w + 4., h + 4., ROUND + 2., ink, 0.24, 2.);
+            c.ring(x, y, w, h, ROUND, ink, 1., 1.5)
         })
+    }
+    /// What a card stands on: its shadow as it rises, and a sheet of its own
+    /// where another card may lie under it.
+    fn ground(&self, c: &Canvas, (w, h): (f32, f32), rise: f32, sheet: f32, p: Palette) {
+        if p.style == InterfaceStyle::Sable && !p.contrast && rise > 0. {
+            c.fade(0.55 * rise, || c.shadow(0., 0., w, h, ROUND, 9.))
+        }
+        if sheet > 0. {
+            let face = if p.light { 0xeeeef4 } else { 0x1a1a20 };
+            c.inked(false, || c.fill(0., 0., w, h, ROUND, face, sheet))
+        }
+    }
+    /// The place of a card that is being carried: its outline, and what it is.
+    fn gap(
+        &self,
+        c: &Canvas,
+        a: &artifacts::Artifact,
+        (x, y, w, h): (f32, f32, f32, f32),
+        p: Palette,
+    ) {
+        let (half, quiet) = (c.px / 2., p.secondary_ink());
+        let (l, t) = (x + half, y + half);
+        c.dashed(l, t, w - c.px, h - c.px, ROUND, WHITE, 0.55, 0.);
+        let base = y + h - CAPTION;
+        c.text(&a.title, x + 11., base + 14., w - 22., 12.5, 1, quiet)
+    }
+    /// Card `i` as it looks in the hand, with clear space around it, and
+    /// where in the picture the pointer holds it.
+    pub fn card_in_hand(
+        &self,
+        r: &Renderer,
+        i: usize,
+        scale: f32,
+        p: Palette,
+    ) -> Option<(Arc<Image>, (i32, i32))> {
+        let a = self.artifact(self.search.entry(self.search.hits.get(i)?.id)?)?;
+        let (w, h) = (self.card_width(), self.card_height());
+        let (x, y) = (self.card_left(i), self.card_top(i) - self.scroll.x);
+        let size = (w + 2. * AROUND, h + 2. * AROUND);
+        let image = r.snapshot(size.0, size.1, scale, |c| {
+            // Only a sheet of glass is turned: print and plain faces keep to
+            // their grid.
+            let turn = if p.style == InterfaceStyle::Sable {
+                -2.
+            } else {
+                0.
+            };
+            c.rotated(turn, size.0 / 2., size.1 / 2., || {
+                c.local(AROUND, AROUND, 1., || {
+                    c.fade(0.8, || c.shadow(0., 0., w, h, ROUND, 14.));
+                    let _own = c.pale_scope(p.light);
+                    self.ground(c, (w, h), 0., 1., p);
+                    self.card(c, a, (w, h), 1., p)
+                })
+            })
+        });
+        let at =
+            |press: f32, card: f32, long: f32| ((press - card).clamp(0., long) + AROUND) * scale;
+        let grip = (
+            at(self.press_at.0, x, w).round() as i32,
+            at(self.press_at.1, y, h).round() as i32,
+        );
+        Some((Arc::new(image.ok()?), grip))
     }
     fn card(&self, c: &Canvas, a: &artifacts::Artifact, (w, h): (f32, f32), hot: f32, p: Palette) {
         let secondary = p.secondary_ink();
-        c.fill(0., 0., w, h, 12., WHITE, 0.05 + 0.035 * hot);
-        c.ring(
-            0.,
-            0.,
-            w,
-            h,
-            12.,
-            WHITE,
-            if p.contrast { 0.45 } else { 0.09 },
-            c.px,
-        );
+        c.fill(0., 0., w, h, ROUND, WHITE, 0.05 + 0.035 * hot);
+        let edge = if p.contrast { 0.45 } else { 0.09 + 0.09 * hot };
+        c.ring(0., 0., w, h, ROUND, WHITE, edge, c.px);
         let (pw, ph) = (w - 2. * INSET, (w - 2. * INSET) * SHAPE);
         c.local(INSET, INSET, 1., || self.card_face(c, a, pw, ph));
         let base = INSET + ph;
@@ -155,13 +340,15 @@ impl Launcher {
     /// A card's picture, or the first lines of its text, under its mark.
     fn card_face(&self, c: &Canvas, a: &artifacts::Artifact, w: f32, h: f32) {
         let picture = self.shelf.cards.get(&a.id);
+        // The picture's corners follow the card's.
+        let r = concentric(ROUND, INSET);
         if let Some(img) = picture {
             c.inked(false, || {
-                c.rounded_image_arc(img, 0., 0., w, h, 8., false);
-                c.ring(0., 0., w, h, 8., WHITE, 0.14, c.px)
+                c.rounded_image_arc(img, 0., 0., w, h, r, false);
+                c.ring(0., 0., w, h, r, WHITE, 0.14, c.px)
             })
         } else {
-            c.well(0., 0., w, h, 8.);
+            c.well(0., 0., w, h, r);
             if a.text.trim().is_empty() {
                 c.glyph(
                     crate::shelf::glyph(a.kind),
@@ -195,20 +382,22 @@ impl Launcher {
     pub(super) fn empty_shelf(&self, c: &Canvas, p: Palette) {
         let mid = self.width() / 2.;
         c.glow(mid, 178., 150., 70., self.hue, 0.13);
+        let open = self.deck.fan.x;
         for (turn, dx, glyph) in [
-            (-11., -66., Glyph::Wave),
-            (11., 66., Glyph::Reply),
+            (-11. * open, -66. * open, Glyph::Wave),
+            (11. * open, 66. * open, Glyph::Reply),
             (0., 0., Glyph::Image),
         ] {
             c.rotated(turn, mid + dx, 250., || {
-                let (x, y) = (mid + dx - 48., 138. - if dx == 0. { 10. } else { 0. });
+                let front = glyph == Glyph::Image;
+                let (x, y) = (mid + dx - 48., 138. - if front { 10. } else { 0. });
                 let skin = p.lifted();
                 c.inked(skin.light, || {
                     c.shadow(x, y, 96., 74., 11., 9.);
                     let face = if skin.light { 0xf6f6fa } else { 0x212128 };
                     c.inked(false, || c.fill(x, y, 96., 74., 11., face, 1.));
                     c.ring(x, y, 96., 74., 11., WHITE, 0.2, c.px);
-                    let ink = if dx == 0. { WHITE } else { p.secondary_ink() };
+                    let ink = if front { WHITE } else { p.secondary_ink() };
                     c.glyph(glyph, x + 34., y + 17., 28., ink);
                     c.fill(x + 12., y + 57., 44., 4., 2., WHITE, 0.2);
                     c.fill(x + 60., y + 57., 20., 4., 2., WHITE, 0.1)
@@ -238,6 +427,13 @@ impl Launcher {
     }
 }
 
+#[cfg(test)]
+impl Launcher {
+    /// Show the newest card as if it had just come.
+    pub(super) fn shelf_lands(&mut self) {
+        self.deck.newest = Some(0)
+    }
+}
 #[cfg(test)]
 pub(super) fn stocked(root: &std::path::Path) -> Launcher {
     let mut b = Launcher::new(true);
@@ -315,6 +511,28 @@ fn cards_keep_hits_selection_and_drags_in_step() {
         b.step(1);
         assert_eq!(b.search.index(), b.search.hits.len() - 1);
     }
+    // The first look at the Shelf shows nothing landing. What comes after it
+    // does, once, and then the cards keep still.
+    let first = b.shelf.store.as_ref().unwrap().rows().next().unwrap().id;
+    assert!(b.deck.landed.is_none() && b.deck.newest == Some(first));
+    b.deck.newest = Some(first - 1);
+    assert!(b.update(1. / 60., false));
+    assert_eq!(b.deck.landed.map(|l| (l.0, l.2)), Some((first, true)));
+    let frames = (0..200).take_while(|_| b.update(1. / 60., false)).count();
+    assert!(frames < 60 && b.deck.landed.is_none(), "{frames}");
+    // Every card has left the stack when it is open, whatever its number.
+    b.deck.stack();
+    assert_eq!(b.deck.dealt(0), 0.);
+    while b.update(1. / 60., false) {}
+    assert_eq!((b.deck.dealt(0), b.deck.dealt(40)), (1., 1.));
+    // A card in the hand is held where it was pressed.
+    let (r, _) = headless(1, 1).unwrap();
+    b.press_at = (b.card_left(1) + 30., b.card_top(1) - b.scroll.x + 12.);
+    let p = Palette::of(Look::default(), true);
+    let (image, grip) = b.card_in_hand(&r, 1, 2., p).unwrap();
+    assert_eq!(grip, (104, 68));
+    let wide = (b.card_width() + 2. * AROUND) * 2.;
+    assert!((image.width as f32 - wide).abs() < 1.);
     // A press that stays put is a click. One that travels lifts the card.
     b.pressed = Some(Hit::Row(1));
     b.press_at = (200., 120.);

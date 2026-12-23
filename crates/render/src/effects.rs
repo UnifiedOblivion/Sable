@@ -248,6 +248,11 @@ impl Canvas<'_> {
         draw();
         self.opacity(old)
     }
+    /// How much of what is drawn now is seen, for a brush of the caller's
+    /// own: `fade` only reaches the ones made here.
+    pub fn faded(&self) -> f32 {
+        unsafe { self.brush.GetOpacity() }
+    }
     pub fn clip(&self, x: f32, y: f32, w: f32, h: f32, draw: impl FnOnce()) {
         unsafe {
             self.rt
