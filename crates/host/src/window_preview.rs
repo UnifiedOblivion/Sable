@@ -366,7 +366,7 @@ pub struct Card {
 }
 impl Card {
     /// The box of what the keyboard is on.
-    fn ring(&self) -> Option<crate::access::Ring> {
+    pub fn ring(&self) -> Option<crate::access::Ring> {
         let r = match self.hover.filter(|_| self.keyed)? {
             Spot::Tile(i) => self.tile(i).0,
             Spot::Close(i) => self.close(i),

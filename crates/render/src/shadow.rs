@@ -169,7 +169,7 @@ impl Canvas<'_> {
     /// part reaches about that far past it, and a third further below.
     pub fn shadow(&self, x: f32, y: f32, w: f32, h: f32, r: f32, d: f32) {
         let opacity = unsafe { self.brush.GetOpacity() };
-        if opacity <= 0. || w <= 0. || h <= 0. || d <= 0. {
+        if opacity <= 0. || w <= 0. || h <= 0. || d <= 0. || self.theme().is_some() {
             return;
         }
         let r = r.min(w * 0.5).min(h * 0.5).max(0.);

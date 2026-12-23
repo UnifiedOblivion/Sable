@@ -1156,7 +1156,9 @@ impl App {
             n.pinned = false;
             n.open = false;
         }
-        let hue = if self.palettes[NOTCH].light {
+        let hue = if let Some(theme) = self.theme {
+            theme.highlight
+        } else if self.palettes[NOTCH].light {
             p.accent_on(SurfaceId::Notch)
         } else {
             p.accent.ramp().live

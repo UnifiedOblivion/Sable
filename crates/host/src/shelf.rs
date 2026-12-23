@@ -924,9 +924,11 @@ impl App {
             corners: self.bar.prefs.corner_style,
             speed: self.bar.prefs.animation_speed,
             fades: self.bar.prefs.fades,
-            contrast: self.bar.prefs.increase_contrast,
+            contrast: self.bar.prefs.increase_contrast || self.theme.is_some(),
             dither: self.bar.prefs.dither() > 0.,
-            highlight: if self.bar.prefs.desktop_focus() || self.bar.prefs.increase_contrast {
+            highlight: if let Some(theme) = self.theme {
+                theme.highlight
+            } else if self.bar.prefs.desktop_focus() || self.bar.prefs.increase_contrast {
                 0xffffff
             } else {
                 self.bar.prefs.accent.ramp().live

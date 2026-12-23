@@ -402,7 +402,9 @@ impl App {
         // A frame drawn for something else takes a due step with it.
         self.step_scene();
         let (b, scale, hwnd) = (self.menu.bounds, self.menu.scale, self.menu.hwnd());
-        let hue = if self.palettes[MENU].light {
+        let hue = if let Some(theme) = self.theme {
+            theme.highlight
+        } else if self.palettes[MENU].light {
             self.bar.prefs.accent_on(SurfaceId::Popups)
         } else {
             self.bar.prefs.accent.ramp().live

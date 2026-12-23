@@ -315,6 +315,8 @@ struct App {
     /// The display the next opening of Search goes to, whatever the
     /// setting: the one a Dock asked from.
     search_on: Option<usize>,
+    /// The Windows contrast theme in use. Tests set one of their own.
+    theme: Option<ContrastTheme>,
     /// Layout passes run, for the proofs.
     layouts: u32,
     /// Docks take dropped files. Only the interactive shell and the proof
@@ -465,6 +467,7 @@ impl App {
             cover: None,
             active: 0,
             search_on: None,
+            theme: None,
             layouts: 0,
             drops: false,
 
@@ -725,6 +728,11 @@ impl App {
         // it is the darker step that still reads there.
         let mut hues = [live; 4];
         render::set_corners(prefs.corner_style);
+        if self.bar.writable {
+            self.theme = ContrastTheme::current()
+        }
+        self.renderer.set_theme(self.theme);
+        capture::gfx::set_theme(self.theme);
         for (i, surface) in SURFACES.into_iter().enumerate() {
             let mut look = prefs.look(surface);
             if opaque && look.material.is_glass() {
@@ -735,6 +743,9 @@ impl App {
             } else {
                 Palette::for_preferences(look, backed, prefs, live)
             };
+            if let Some(theme) = self.theme {
+                self.palettes[i] = self.palettes[i].themed(theme)
+            }
             // What the compositor does to the desktop behind this surface.
             self.backdrops[i] = glass::Backdrop {
                 saturation: look.saturation(),
@@ -746,7 +757,10 @@ impl App {
                 hues[i] = prefs.accent_on(surface)
             }
         }
-        self.palettes[MENU] = self.palettes[MENU].lifted();
+        match self.theme {
+            Some(theme) => hues = [theme.highlight; 4],
+            None => self.palettes[MENU] = self.palettes[MENU].lifted(),
+        }
         menu::SKIN.set(self.palettes[MENU]);
         self.bar.hue = hues[SEARCH];
         let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));

@@ -856,6 +856,10 @@ impl Painter<'_> {
             None => self.rt.FillRoundedRectangle(&body, self.b),
         }
         let edge = rrect(x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5, r);
+        if gfx::theme().is_some() {
+            self.b.SetColor(&hex(0xffffff, 1.0));
+            return self.rt.DrawRoundedRectangle(&edge, self.b, 1.0, None);
+        }
         self.b.SetColor(&hex(0xffffff, 0.16));
         match down(&[
             (0.0, 0xffffff, 0.27),

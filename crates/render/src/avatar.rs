@@ -113,7 +113,7 @@ impl Canvas<'_> {
         let (s, lift) = pose(m, t, level);
         // Ink inversion belongs to the controls, never to the dark coat or ivory throat.
         let pale = self.is_pale();
-        let _ink = self.pale_scope(false);
+        let _ink = self.own_colours();
         self.local(x, y, size / 32., || {
             let glow = 0.16 + 0.06 * f + 0.1 * m.speaking * level;
             self.glow(16., 16., 15.4, 15.4, hue, glow);
@@ -366,7 +366,7 @@ impl Canvas<'_> {
     }
     /// The globe alone, for the web search row.
     pub fn meridian_globe(&self, x: f32, y: f32, size: f32, t: f32, hue: u32) {
-        let _ink = self.pale_scope(false);
+        let _ink = self.own_colours();
         self.local(x, y, size / 32., || {
             self.glow(16., 16.5, 17., 17., hue, 0.22);
             self.globe(t, hue)

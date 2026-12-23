@@ -7,6 +7,7 @@ mod print;
 mod shadow;
 mod signals;
 mod skies;
+mod theme;
 pub use halftone::{PatternScope, Tone};
 pub use matrix::Scatter;
 pub use signals::{Signal, SignalStyle};
@@ -17,6 +18,7 @@ pub use platform_win::accent;
 pub use platform_win::agents::{
     Child as AgentChild, Session as AgentSession, Status as AgentStatus,
 };
+pub use platform_win::contrast::ContrastTheme;
 pub use platform_win::icons::Image;
 pub use platform_win::storage::{ItemKind, SpacerStyle, MAX_PINS};
 mod gpu;
@@ -783,6 +785,8 @@ pub struct Renderer {
     /// The mark dithered light is printed with, on every surface. Set from
     /// the preferences, so no drawing call has to carry it.
     pattern: std::cell::Cell<DitherPattern>,
+    /// The Windows contrast theme everything is drawn in, if one is on.
+    theme: std::cell::Cell<Option<ContrastTheme>>,
     press: RefCell<halftone::Press>,
 }
 impl Renderer {
@@ -826,6 +830,7 @@ impl Renderer {
                 dashed: Default::default(),
                 accents: Default::default(),
                 pattern: Default::default(),
+                theme: Default::default(),
                 press: Default::default(),
             };
             renderer.optics = icons::prewarm(&renderer)?;
@@ -1078,6 +1083,7 @@ impl Renderer {
                 px: 1. / scale,
                 res,
                 pale: Default::default(),
+                theme: self.theme.clone(),
             })
         }
     }
@@ -1109,6 +1115,8 @@ pub struct Canvas<'a> {
     res: &'a RefCell<Resources>,
     /// Set while drawing content on a pale sheet. See `tone`.
     pale: std::cell::Cell<bool>,
+    /// The contrast theme it is drawn in. None while drawing a picture.
+    theme: std::cell::Cell<Option<ContrastTheme>>,
 }
 /// Device resources that outlive one frame on a render target. Creating a
 /// gradient costs about fifteen solid fills on the CPU surface, so each
@@ -1180,6 +1188,19 @@ impl Canvas<'_> {
         // radius inset by the 2 px between them so the two stay concentric.
         let r = self.pill(19.);
         let knob = (r - 2.).max(1.5);
+        if let Some(theme) = self.theme() {
+            // On is a filled track. The thumb is on the other side as well.
+            let (track, ink) = if t > 0.5 {
+                (theme.highlight, theme.chosen)
+            } else {
+                (theme.window, theme.text)
+            };
+            return self.inked(false, || {
+                self.fill(x, y, 34., 19., r, track, 1.);
+                self.ring(x + 0.5, y + 0.5, 33., 18., r, theme.text, 1., 1.);
+                self.fill(x + 3. + 13. * t, y + 3., 15., 13., knob, ink, 1.)
+            });
+        }
         self.fill(x, y, 34., 19., r, WHITE, if hot { 0.32 } else { 0.21 });
         self.ring(x, y, 34., 19., r, WHITE, 0.11, self.px);
         self.inked(false, || {
@@ -1213,7 +1234,7 @@ impl Canvas<'_> {
         unsafe { self.brush.SetOpacity(alpha) }
     }
     fn ink(&self, n: u32, a: f32) -> &ID2D1SolidColorBrush {
-        unsafe { self.brush.SetColor(&color(self.tone(n), a)) };
+        unsafe { self.brush.SetColor(&self.shown(n, a)) };
         &self.brush
     }
     /// Draw content for a pale sheet. The surfaces are written for obsidian:
@@ -1233,6 +1254,10 @@ impl Canvas<'_> {
         PaleScope(&self.pale, self.pale.replace(pale))
     }
     pub(crate) fn tone(&self, n: u32) -> u32 {
+        let n = self.flipped(n);
+        self.theme.get().map_or(n, |t| t.stand_in(n))
+    }
+    fn flipped(&self, n: u32) -> u32 {
         if self.pale.get() {
             flip(n)
         } else {
@@ -1251,7 +1276,8 @@ impl Canvas<'_> {
                         radiusY: r,
                     },
                     self.ink(n, a),
-                )
+                );
+                self.frame_face(x, y, w, h, r, n, a)
             }
         }
     }
@@ -1263,17 +1289,15 @@ impl Canvas<'_> {
                     radiusX: r,
                     radiusY: r,
                 },
-                self.ink(n, a),
+                self.ink(n, self.firm(a, width)),
                 width,
                 None,
             )
         }
     }
     pub fn line(&self, x: f32, y: f32, u: f32, v: f32, width: f32, n: u32, a: f32) {
-        unsafe {
-            self.rt
-                .DrawLine(pt(x, y), pt(u, v), self.ink(n, a), width, None)
-        }
+        let ink = self.ink(n, self.firm(a, width));
+        unsafe { self.rt.DrawLine(pt(x, y), pt(u, v), ink, width, None) }
     }
     pub fn dot(&self, x: f32, y: f32, r: f32, n: u32, a: f32) {
         self.fill(x - r, y - r, r * 2., r * 2., r, n, a)
@@ -1352,6 +1376,11 @@ impl Canvas<'_> {
         }
     }
     pub fn solid(&self, s: &Shape, n: u32, a: f32, stroke: f32) {
+        let a = if stroke == 0. {
+            a
+        } else {
+            self.firm(a, stroke)
+        };
         self.paint_shape(s, self.ink(n, a), stroke)
     }
     pub fn lit(
@@ -1468,7 +1497,7 @@ impl Canvas<'_> {
                 self.rt.DrawTextLayout(
                     pt(x, y - size * 0.9),
                     &layout,
-                    self.ink(n, 1.),
+                    self.words(n),
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 )
             }
@@ -1485,7 +1514,7 @@ impl Canvas<'_> {
                 self.rt.DrawTextLayout(
                     pt(x, y - size * 0.75),
                     &layout,
-                    self.ink(n, 1.),
+                    self.words(n),
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 )
             }
@@ -1513,7 +1542,10 @@ impl Canvas<'_> {
             let h = size * 1.8;
             // Drawing effects bypass the normal ink brush. Resolve the
             // surface and fade first, then introduce a little accent.
-            let colour = mix(self.tone(n), hue, 0.39);
+            let colour = match self.theme.get() {
+                Some(t) => t.highlight,
+                None => mix(self.tone(n), hue, 0.39),
+            };
             let opacity = self.brush.GetOpacity();
             let (w_bits, size_bits, opacity_bits) =
                 (w.to_bits(), size.to_bits(), opacity.to_bits());
@@ -1603,13 +1635,13 @@ impl Canvas<'_> {
             self.rt.DrawTextLayout(
                 pt(x, y - h / 2.),
                 &layout,
-                self.ink(n, 1.),
+                self.words(n),
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
             )
         }
     }
     pub fn panel(&self, x: f32, y: f32, w: f32, h: f32, r: f32, p: Palette) {
-        if p.glass || p.focus {
+        if p.glass || p.focus || self.theme().is_some() {
             return self.sheet(x, y, w, h, r, p, 18.);
         }
         // The panel is its own surface, whatever it is drawn on top of.

@@ -36,6 +36,21 @@ pub struct Keys {
     pub preview: Option<usize>,
 }
 impl Keys {
+    /// The keyboard on an element of a surface that no app shows.
+    #[cfg(test)]
+    pub fn on_element(place: Place, tree: &Tree, e: &Element) -> Self {
+        Self {
+            place,
+            id: e.id,
+            what: e.what.expect("the keyboard can be on it"),
+            at: ringed(tree, e),
+            back: 0,
+            target: None,
+            opened: false,
+            menu: false,
+            preview: None,
+        }
+    }
     pub fn back(&self) -> HWND {
         HWND(self.back as _)
     }
@@ -149,6 +164,19 @@ fn entry(tree: &Tree, group: usize) -> Option<usize> {
         .filter(|i| tree.items[*i].parent == group && tree.items[*i].reachable());
     let chosen = inside.clone().find(|i| tree.items[*i].chosen == Some(true));
     chosen.or_else(|| inside.next())
+}
+/// The box that is ringed for an element. A level and the icon before it are
+/// two controls drawn as one pill, and the level's ring goes round all of it.
+fn ringed(tree: &Tree, e: &Element) -> RECT {
+    let Some(What::Notch(Control::Level(i))) = e.what else {
+        return e.bounds;
+    };
+    let icon = Some(What::Notch(Control::Quick(i)));
+    let icon = tree.items.iter().find(|e| e.what == icon);
+    RECT {
+        left: icon.map_or(e.bounds.left, |icon| icon.bounds.left),
+        ..e.bounds
+    }
 }
 /// How far one box is from another in a direction. None where it is not that
 /// way. What is out of line counts double, so a row is walked to its end
@@ -334,16 +362,16 @@ impl App {
                 .or_else(|| all.next().filter(|_| !tabbed))
         };
         if let Some(i) = to.and_then(|id| tree.find(id)).or_else(start) {
-            self.keys_to(&tree.items[i])
+            self.keys_to(&tree, &tree.items[i])
         }
         self.keys_told()
     }
     /// The keyboard is on an element. It lights up as under the pointer.
-    fn keys_to(&mut self, e: &Element) {
+    fn keys_to(&mut self, tree: &Tree, e: &Element) {
         let (Some(what), Some(k)) = (e.what, &mut self.access.keys) else {
             return;
         };
-        (k.id, k.what, k.at) = (e.id, what, e.bounds);
+        (k.id, k.what, k.at) = (e.id, what, ringed(tree, e));
         match (k.place, what) {
             (Place::Dock(s), What::Tile(i)) => {
                 self.hide_card();
@@ -412,8 +440,8 @@ impl App {
                 .min_by_key(|i| far(&tree.items[*i].bounds))
         });
         if let Some(e) = to.map(|i| &tree.items[i]) {
-            if e.id != id || e.bounds != was {
-                self.keys_to(e)
+            if e.id != id || ringed(&tree, e) != was {
+                self.keys_to(&tree, e)
             }
         }
     }
@@ -594,7 +622,7 @@ impl App {
         let to = way(key, shift).and_then(|way| step(&tree, from, way));
         if let Some(to) = to.map(|i| &tree.items[i]) {
             let along = e.part == Part::Tab && to.part == Part::Tab;
-            self.keys_to(to);
+            self.keys_to(&tree, to);
             // Going along the tabs shows each, as tabs do everywhere.
             if along {
                 self.press(k_place(self), to.what, false)?;
@@ -641,7 +669,7 @@ impl App {
         let Some(tree) = self.keys_tree() else { return };
         let what = self.access.keys.as_ref().map(|k| k.what);
         if let Some(e) = tree.items.iter().find(|e| e.what == what) {
-            self.keys_to(e)
+            self.keys_to(&tree, e)
         }
         self.keys_told()
     }

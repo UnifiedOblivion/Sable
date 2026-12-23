@@ -60,11 +60,13 @@ pub fn draw_ring(c: &Canvas, skin: Palette, hue: u32, ring: Ring, within: Option
     };
     c.inked(false, || {
         if skin.contrast {
-            c.ring(x, y, w, h, r, shade, 1., 5.);
-            return c.ring(x, y, w, h, r, bright, 1., 3.);
+            // A contrast theme marks what is chosen with its highlight.
+            let line = c.theme().map_or(bright, |t| t.highlight);
+            c.ring(x, y, w, h, r, shade, 1., 6.);
+            return c.ring(x, y, w, h, r, line, 1., 3.);
         }
         if skin.focus {
-            c.ring(x, y, w, h, r, shade, 0.75, 4.);
+            c.ring(x, y, w, h, r, shade, 0.9, 4.);
             return c.ring(x, y, w, h, r, bright, 0.95, 2.);
         }
         if skin.dither > 0. {
@@ -75,7 +77,7 @@ pub fn draw_ring(c: &Canvas, skin: Palette, hue: u32, ring: Ring, within: Option
         // The accent lights the ring from both sides. The line keeps enough
         // of the bright end to read on any material.
         c.ring(x, y, w, h, r, hue, 0.22, 9.);
-        c.ring(x, y, w, h, r, shade, 0.8, 4.5);
+        c.ring(x, y, w, h, r, shade, 0.9, 4.5);
         c.ring(x, y, w, h, r, mix(hue, bright, 0.45), 1., 2.)
     })
 }

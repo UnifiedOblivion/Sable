@@ -2160,7 +2160,7 @@ impl Island {
             return;
         };
         let span = ((0., top), (0., top + h));
-        if p.glass || p.focus {
+        if p.glass || p.focus || c.theme().is_some() {
             // The sheet is see-through, so its shadow stays outside it.
             if p.glass {
                 c.punch(&body);

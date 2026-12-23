@@ -82,7 +82,7 @@ impl Side {
         };
         c.cast_shadow(&body, cast, r, 18., skin);
         let bounds = (bounds.0, bounds.1, bounds.2, bounds.3);
-        if skin.glass || skin.focus {
+        if skin.glass || skin.focus || c.theme().is_some() {
             c.keyline(&rim, skin);
             c.material(&body, bounds, skin);
             return c.material_edge(&rim, bounds, skin);

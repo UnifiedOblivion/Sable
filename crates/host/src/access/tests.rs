@@ -22,6 +22,8 @@ use windows::{
     },
 };
 
+mod review;
+
 thread_local! {
     /// Stands in for UI Automation's own answer, so no test depends on what
     /// else runs on this PC.
@@ -278,7 +280,8 @@ fn the_dock_lists_what_can_be_clicked() {
     }
 }
 
-const NOTCH: (f32, f32) = (500., 420.);
+/// The Notch's window, with room for its tallest view.
+const NOTCH_AREA: (f32, f32) = (500., 420.);
 fn settled(mut n: Island) -> Island {
     for _ in 0..120 {
         n.update(1. / 60., true);
@@ -286,7 +289,7 @@ fn settled(mut n: Island) -> Island {
     n
 }
 fn notch(n: &Island) -> Tree {
-    let f = frame(NOTCH.0, NOTCH.1);
+    let f = frame(NOTCH_AREA.0, NOTCH_AREA.1);
     let tree = notch_list(n, f);
     let hit = |x: f32, y: f32| n.control(x, y).map(What::Notch);
     agrees(&tree, f, 0., hit, never);
@@ -416,8 +419,8 @@ fn a_number_stays_with_its_thing() {
         assert_eq!(named(&one, name).id, named(&two, name).id)
     }
 }
-#[test]
-fn the_voice_views_list_their_words_and_their_buttons() {
+/// Dictation, an answer, an edit to review, a write to approve, a recording.
+fn voices() -> [Island; 5] {
     let said = |label: &str, text: &str, streaming| {
         Some(LivePreview {
             label: label.into(),
@@ -433,43 +436,54 @@ fn the_voice_views_list_their_words_and_their_buttons() {
         elapsed: 4.,
         ..Default::default()
     };
-    let mut n = active();
-    n.live_preview = said("Live dictation", "Send the review to the team.", true);
-    let tree = notch(&settled(n));
-    named(&tree, "Send the review to the team.");
-    named(&tree, "Cancel");
-    named(&tree, "Finish");
-
-    let mut n = active();
-    n.live_preview = said("Assistant reply", "It is in Settings.", false);
-    n.reply_question = "Where is it?".into();
-    let tree = notch(&settled(n));
-    named(&tree, "You asked, Where is it?");
-    named(&tree, "It is in Settings.");
-    named(&tree, "Copy answer");
-    named(&tree, "Close answer");
-
-    let mut n = active();
-    n.reviewing = true;
-    n.live_preview = said("Edited", "A shorter line.", false);
-    let tree = notch(&settled(n));
-    named(&tree, "Apply");
-    named(&tree, "Cancel");
-
-    let mut n = active();
-    n.live_preview = said("GitHub", "Print samples are late", false);
-    n.connector = Some(ConnectorCard::Write {
+    let mut heard = active();
+    heard.live_preview = said("Live dictation", "Send the review to the team.", true);
+    let mut answer = active();
+    answer.live_preview = said("Assistant reply", "It is in Settings.", false);
+    answer.reply_question = "Where is it?".into();
+    let mut edit = active();
+    edit.reviewing = true;
+    edit.live_preview = said("Edited", "A shorter line.", false);
+    let mut write = active();
+    write.live_preview = said("Confirm Write", "Print samples are late", false);
+    write.connector = Some(ConnectorCard::Write {
         brand: Brand::GitHub,
         name: "Create an issue".into(),
         summary: "Print samples are late".into(),
     });
-    let tree = notch(&settled(n));
-    named(&tree, "Create an issue, Print samples are late");
-    named(&tree, "Approve");
-
-    let mut n = active();
-    n.recording = true;
-    named(&notch(&settled(n)), "Stop and save");
+    let mut record = active();
+    record.recording = true;
+    [heard, answer, edit, write, record].map(settled)
+}
+#[test]
+fn the_voice_views_list_their_words_and_their_buttons() {
+    let want: [&[&str]; 5] = [
+        &[
+            "Listening",
+            "Send the review to the team.",
+            "Cancel",
+            "Finish",
+        ],
+        &[
+            "You asked, Where is it?",
+            "It is in Settings.",
+            "Copy answer",
+            "Close answer",
+        ],
+        &["Apply", "Copy", "Cancel"],
+        &[
+            "Create an issue, Print samples are late",
+            "Approve",
+            "Cancel",
+        ],
+        &["Recording the screen", "Stop and save", "Discard recording"],
+    ];
+    for (n, want) in voices().iter().zip(want) {
+        let tree = notch(n);
+        for name in want {
+            named(&tree, name);
+        }
+    }
 }
 #[test]
 fn the_resting_notch_reads_its_line() {
@@ -865,7 +879,7 @@ fn every_side_view_lists_what_can_be_clicked() {
     assert_eq!(count(&shut, Part::Button), 1);
     named(&shut, "Side Notch, 1 working");
     s.app.open_side();
-    for (i, view) in SideView::ALL.into_iter().enumerate() {
+    for (i, view) in SideView::ALL.iter().enumerate() {
         s.app.side_press(side::Hit::View(*view)).unwrap();
         s.settle();
         let tree = check(&s.app.side_notch);
@@ -873,6 +887,105 @@ fn every_side_view_lists_what_can_be_clicked() {
         assert_eq!((tab.part, tab.place), (Part::Tab, Some((i as i32 + 1, 4))));
         assert_eq!(named(&tree, "Keep open").on, Some(false));
     }
+}
+
+// ---- What the ring and a contrast theme are drawn with ----
+
+/// A shell that never starts the compositor. That keeps a queue on this
+/// thread, which would outlast the COM of one test and break the next.
+fn without_glass() -> Shell {
+    let mut s = shell(Some(false));
+    s.app.glass_failed = true;
+    s
+}
+/// Pixels of the ring that stand out from one flat colour behind it.
+fn standing_out(app: &App, i: usize, hue: u32, ground: u32) -> usize {
+    let around = Ring {
+        x: 12.,
+        y: 12.,
+        w: 40.,
+        h: 24.,
+    };
+    let image = app
+        .renderer
+        .snapshot(64., 48., 1., |c| {
+            c.inked(false, || c.fill(0., 0., 64., 48., 0., ground, 1.));
+            draw_ring(c, app.palettes[i], hue, around, None)
+        })
+        .unwrap();
+    let rgb = |px: &[u8]| (px[2] as u32) << 16 | (px[1] as u32) << 8 | px[0] as u32;
+    let own = rgb(&image.pixels[..4]);
+    image
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| platform_win::accent::contrast(rgb(*px), own) >= 3.)
+        .count()
+}
+#[test]
+fn the_ring_stands_out_from_anything_behind_it() {
+    let mut s = without_glass();
+    let greys = (0..=15).map(|i| i * 0x111111);
+    let hues = [0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0x00ffff, 0xff00ff];
+    let grounds: Vec<u32> = greys.chain(hues).collect();
+    for &style in InterfaceStyle::ALL {
+        for material in [
+            Material::PitchObsidian,
+            Material::DarkLiquidGlass,
+            Material::LightLiquidGlass,
+            Material::LiquidGlass,
+        ] {
+            for turn in 0..6 {
+                let prefs = &mut s.app.bar.prefs;
+                prefs.interface_style = style;
+                prefs.material = material;
+                prefs.accent.hue = turn as f32 * 60.;
+                s.app.layout().unwrap();
+                let hue = s.app.dock().accent;
+                for &ground in &grounds {
+                    // The box is 46 by 30, so half of its outline is 76.
+                    let n = standing_out(&s.app, DOCK, hue, ground);
+                    assert!(
+                        n >= 76,
+                        "{style:?} {material:?} {hue:06x} on {ground:06x}: {n}"
+                    )
+                }
+            }
+        }
+    }
+    for theme in [review::NIGHT, review::DESERT] {
+        s.app.theme = Some(theme);
+        s.app.layout().unwrap();
+        for ground in [theme.window, theme.text, theme.highlight] {
+            let n = standing_out(&s.app, DOCK, theme.highlight, ground);
+            assert!(n >= 76, "{theme:?} on {ground:06x}: {n}")
+        }
+    }
+    s.app.theme = None;
+    s.app.layout().unwrap();
+}
+#[test]
+fn a_contrast_theme_reaches_every_surface_and_leaves_no_trace() {
+    let mut s = without_glass();
+    s.app.bar.prefs.material = Material::LiquidGlass;
+    s.app.layout().unwrap();
+    let hues = |app: &App| [app.bar.hue, app.dock().accent, app.island().hue];
+    let before = (s.app.palettes, hues(&s.app));
+    for theme in [review::NIGHT, review::DESERT] {
+        s.app.theme = Some(theme);
+        s.app.layout().unwrap();
+        for p in s.app.palettes {
+            assert!(p.contrast && !p.glass && p.alpha == 1.);
+            assert_eq!((p.base, p.light), (theme.window, theme.light()))
+        }
+        assert_eq!(hues(&s.app), [theme.highlight; 3]);
+        assert_eq!(capture::gfx::theme(), Some(theme));
+    }
+    s.app.theme = None;
+    s.app.layout().unwrap();
+    assert!((s.app.palettes, hues(&s.app)) == before);
+    assert_eq!(capture::gfx::theme(), None);
 }
 
 // ---- What it costs with no client ----
