@@ -6,7 +6,7 @@
 //! column and a glance down it is enough.
 use super::*;
 use crate::body::CORNER;
-use crate::panel::{within, Box4, LEFT, TOP, WIDE};
+use crate::panel::{past_corner, within, Box4, LEFT, TOP, WIDE};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -673,8 +673,11 @@ impl Island {
                 let cell = c.grid(4.);
                 let size = (((WORDS - 4. - x) / cell) as usize, (h / cell) as usize);
                 c.print(x, y, size, 4., self.dither.min(1.) * 0.9, |i, j| {
-                    let (cx, cy) = ((i as f32 + 0.5) * cell, y + (j as f32 + 0.5) * cell);
-                    let d = (cx / (WORDS - x)).hypot((cy - from.1) / (h * 1.2));
+                    let (u, v) = ((i as f32 + 0.5) * cell, (j as f32 + 0.5) * cell);
+                    if past_corner((u, v), h, r) {
+                        return render::Tone::NONE;
+                    }
+                    let d = (u / (WORDS - x)).hypot((y + v - from.1) / (h * 1.2));
                     render::Tone::new((1. - d).max(0.) * 0.6, ink)
                 })
             }

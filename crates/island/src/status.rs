@@ -78,6 +78,8 @@ enum Cell {
     SkyTemp,
     TempSky,
 }
+/// A piece and the width it takes.
+type Wide = (Cell, f32);
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Piece {
     Cell(Cell),
@@ -224,7 +226,7 @@ fn meter(step: u32) -> [f32; 5] {
 
 impl Readout {
     /// The pieces in order, each with its width, and how many there are.
-    fn cells(&self) -> ([(Cell, f32); 4], usize) {
+    fn cells(&self) -> ([Wide; 4], usize) {
         // Room for the figures: the icon takes 20 and stands 3 away.
         let figures = if self.temp.len() > 5 { 44. } else { 32. };
         let mut cells = [(Cell::Date, 0.); 4];
@@ -262,7 +264,7 @@ impl Readout {
         let (cells, n) = self.cells();
         let cells = &cells[..n];
         let (mut lead, mut trail) = (Side::new(), Side::new());
-        let weigh = |cells: &[(Cell, f32)]| cells.iter().map(|c| c.1).sum::<f32>();
+        let weigh = |cells: &[Wide]| cells.iter().map(|c| c.1).sum::<f32>();
         let uneven = |at: &usize| (weigh(&cells[..*at]) - weigh(&cells[*at..])).abs();
         let at = (1..n)
             .min_by(|a, b| uneven(a).total_cmp(&uneven(b)))
@@ -279,7 +281,7 @@ impl Readout {
     }
     /// Beside an activity there is room for the time, or what stands first
     /// without one, and for the temperature.
-    fn brief(&self) -> (Option<(Cell, f32)>, Option<(Cell, f32)>) {
+    fn brief(&self) -> (Option<Wide>, Option<Wide>) {
         let (cells, n) = self.cells();
         let cells = &cells[..n];
         let clock = cells.iter().find(|c| c.0 == Cell::Clock);
@@ -552,7 +554,7 @@ impl Island {
             }
             Piece::Sign(Recording) | Piece::Second(Recording) => {
                 // It beats once a second, with the figures beside it.
-                let on = self.elapsed as u32 % 2 == 0 || self.reduced;
+                let on = (self.elapsed as u32).is_multiple_of(2) || self.reduced;
                 c.dot(mid, MID, 4., CRIMSON, if on { 1. } else { 0.5 });
                 c.ring(mid - 6.5, MID - 6.5, 13., 13., 6.5, CRIMSON, 0.5, 1.)
             }

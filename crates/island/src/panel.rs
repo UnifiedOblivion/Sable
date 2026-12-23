@@ -56,6 +56,11 @@ const PLATE: f32 = 42.;
 pub(super) fn within((l, t, w, h): Box4, x: f32, y: f32) -> bool {
     (l..l + w).contains(&x) && (t..t + h).contains(&y)
 }
+/// Whether a mark at `(u, v)` in a card `h` tall would stand out past one of
+/// its round leading corners.
+pub(super) fn past_corner((u, v): (f32, f32), h: f32, r: f32) -> bool {
+    r > 0. && (r - u).max(0.).hypot((r - v).max(v + r - h).max(0.)) > r - 1.
+}
 /// What has the Hub: the player on its own, a card of what plays, the user's
 /// widgets, or the favourites alone.
 #[derive(Clone, Copy, PartialEq)]
@@ -543,8 +548,7 @@ impl Island {
                 let size = ((wide / cell) as usize, (h / cell) as usize);
                 c.print(x, y, size, 4., self.dither.min(1.), |i, j| {
                     let (u, v) = ((i as f32 + 0.5) * cell, (j as f32 + 0.5) * cell);
-                    let turn = (r - u).max(0.).hypot((r - v).max(v + r - h).max(0.));
-                    if turn > r - 1. && r > 0. {
+                    if past_corner((u, v), h, r) {
                         return render::Tone::NONE;
                     }
                     let out = ((x + u - from.0).abs() - side / 2.).max(0.);
@@ -949,7 +953,7 @@ impl Island {
                 c.dot(x + w * v, mid, size.max(r), WHITE, 1.)
             }
         }
-        let mut figure = [b' ', b' ', b'0', b'%'];
+        let mut figure = *b"  0%";
         let n = (v * 100.).round() as u32;
         for (at, unit) in [(0, 100), (1, 10), (2, 1)] {
             if n >= unit {
@@ -1060,10 +1064,9 @@ impl Island {
             let bounds @ (x, y, w, _) = Self::cell(i);
             let k = Control::Item(i);
             let hot = self.hover.amount(k);
-            let r = concentric(CORNER, 16.).min(10.);
             let s = 1. - 0.04 * self.press.amount(k);
             c.stretch(x + w / 2., y + PICTURE / 2., s, s, || {
-                self.shelf_picture(c, p, i, item, (x, y, w, PICTURE), r, hot)
+                self.shelf_picture(c, p, i, item, (x, y, w, PICTURE))
             });
             // Its name, and its kind where the name has room to spare.
             let ink = mix(quiet, WHITE, hot);
@@ -1089,9 +1092,9 @@ impl Island {
         i: usize,
         item: &ShelfItem,
         (x, y, w, h): Box4,
-        r: f32,
-        hot: f32,
     ) {
+        let hot = self.hover.amount(Control::Item(i));
+        let r = concentric(CORNER, 16.).min(10.);
         match &item.thumb {
             Some(img) => c.inked(false, || c.rounded_image_arc(img, x, y, w, h, r, false)),
             None => {
