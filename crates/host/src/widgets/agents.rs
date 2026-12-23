@@ -247,7 +247,7 @@ impl Part for Agents {
             None => v.empty(
                 Glyph::Agents,
                 "Agents are off",
-                "Turn them on in Settings, Agents",
+                "Turn them on in Agents settings",
             ),
             Some(rows) if rows.is_empty() => v.empty(
                 Glyph::Agents,

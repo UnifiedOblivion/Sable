@@ -1308,7 +1308,7 @@ impl App {
     /// Stand a new widget on the desktop, where there is room for it.
     pub fn add_widget(&mut self, kind: WidgetKind, near: Option<usize>) -> Result<()> {
         if self.bar.prefs.desk_widgets.len() >= DESK_WIDGETS {
-            self.notice("The desktop holds sixteen widgets");
+            self.notice("Only 16 widgets fit. Remove one to add another.");
             return Ok(());
         }
         let at = near

@@ -347,7 +347,7 @@ fn add_instruments(list: &mut List, found: &[Spot<WidgetKind>], around: &Around)
                 joined([kind.label(), said.map_or("", |(_, words)| words)])
             }
         };
-        let group = list.group(Part::Group, "Instruments");
+        let group = list.group(Part::Group, "Widgets");
         list.spot(group, Part::Button, What::Instrument(s.what), name, s);
     }
 }
@@ -417,7 +417,7 @@ pub fn side_list(n: &side::Side, frame: Frame) -> Tree {
             }
             Hit::Send => {
                 let ask = n.view == SideView::Ask;
-                let name = if ask { "Ask" } else { "Keep the note" };
+                let name = if ask { "Ask" } else { "Save note" };
                 list.spot(0, Part::Button, what, name.into(), &s);
             }
             Hit::Start(minutes) => {
@@ -456,9 +456,13 @@ fn side_summary(n: &side::Side) -> String {
         (side::Tone::Failed, "failed"),
         (side::Tone::Working, "working"),
         (side::Tone::Done, "done"),
-        (side::Tone::Timer, "on a timer"),
+        (side::Tone::Timer, "timers running"),
     ] {
         let n = count(tone);
+        let word = match (tone, n) {
+            (side::Tone::Timer, 1) => "timer running",
+            _ => word,
+        };
         if n > 0 {
             line = joined([line.as_str(), format!("{n} {word}").as_str()])
         }
@@ -552,7 +556,7 @@ pub fn capture_list(
     // desktop's.
     list.shift = (-window.left as f32, -window.top as f32);
     let Some(bar) = bar else {
-        let help = "Drag to choose a region, or press Tab for a window and Enter to take it";
+        let help = "Drag to choose a region, or press Tab for a window and Enter to capture it";
         let size = (
             (window.right - window.left) as f32,
             (window.bottom - window.top) as f32,
@@ -565,7 +569,7 @@ pub fn capture_list(
     let at = (r.l as f32, r.t as f32, r.w() as f32, r.h() as f32);
     let size = format!("Region, {} by {}", r.w(), r.h());
     let e = list.add(0, Part::Text, "region", size, at);
-    e.help = "Shift and the arrows size it. Alt and the arrows move it.".into();
+    e.help = "Shift and arrows resize it. Alt and arrows move it.".into();
     let tools = list.group(Part::Toolbar, "Capture tools");
     for (act, r) in bar.buttons.iter().filter(|b| b.1.w() > 0) {
         let at = (r.l as f32, r.t as f32, r.w() as f32, r.h() as f32);

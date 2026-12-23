@@ -672,7 +672,7 @@ impl App {
         let Some(root) = d.root.clone() else {
             self.ui.send(
                 json!({"dictations":{"rows":[],"total":0,"failed":0,"matching":0,"more":false,
-                "message":"Dictation history is unavailable in this session."}}),
+                "message":"Dictation history is unavailable right now."}}),
             );
             return;
         };

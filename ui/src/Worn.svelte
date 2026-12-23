@@ -1,3 +1,17 @@
+<script lang="ts" module>
+  /** What to do once a node comes near the part of the page that can be seen. One watch for all. */
+  const waiting = new Map<Element, () => void>()
+  let watch: IntersectionObserver | undefined
+  function nears(node: Element, then: () => void) {
+    const leave = () => { waiting.delete(node); watch!.unobserve(node) }
+    watch ??= new IntersectionObserver(seen => {
+      for (const { target, isIntersecting } of seen) if (isIntersecting) { waiting.get(target)?.(); waiting.delete(target); watch!.unobserve(target) }
+    }, { scrollMargin: '480px' } as IntersectionObserverInit)
+    waiting.set(node, then)
+    watch.observe(node)
+    return leave
+  }
+</script>
 <script lang="ts">
   /** A widget as it really looks, in the style, material and face the user has. Until its picture
    *  is there its sheet stands in for it, with a drawing of the face where there is room to see one. */
@@ -32,11 +46,13 @@
   const [w, h] = $derived(tile ? [190, 88] : card ? [CARD_WIDTH, tall] : extent(size))
   // The time is a part of the order, so that a new minute is a new picture.
   const moment = $derived(clocked && (kind === 'Clock' || kind === 'Calendar') ? s.time : '')
-  const picture = drawn(() => ({ kind, size, face: worn, tile, half, card, moment }), () => ({ text: s.look, snapshot: s.snapshot, opaque: s.opaque }))
+  // Nothing is asked for until it is about to come into view.
+  let host = $state<HTMLElement>(), near = $state(false)
+  $effect(() => host && nears(host, () => near = true))
+  const picture = drawn(() => near ? { kind, size, face: worn, tile, half, card, moment } : undefined, () => ({ text: s.look, snapshot: s.snapshot, opaque: s.opaque }))
   const url = $derived(picture.now?.url)
   // The picture stays until the next one has come. A new face takes over in the style's own way.
   let shown = $state.raw<{ url: string; face: string; w: number; h: number }>()
-  let host = $state<HTMLElement>()
   $effect(() => {
     if (!url || url === untrack(() => shown?.url)) return
     const was = untrack(() => shown), next = { url, face: [kind, size, worn].join(), w, h }

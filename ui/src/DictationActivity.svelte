@@ -69,7 +69,7 @@
     </div>
   </div>
   {#if activity.sessionOnly || activity.unsaved}
-    <p class="issue" role="status">{activity.sessionOnly ? 'Saved counts are unavailable. Showing this session only.' : 'Some counts haven’t been saved. Sable will retry after your next dictation.'}</p>
+    <p class="issue" role="status">{activity.sessionOnly ? 'Saved counts are unavailable. Showing activity since Sable started.' : 'Some counts haven’t been saved. Sable will retry after your next dictation.'}</p>
   {/if}
 </section>
 

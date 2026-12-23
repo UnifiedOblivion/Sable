@@ -1,9 +1,10 @@
 /** Pictures the shell's own code has drawn for this window (`crates/host/src/widgets/pictures.rs`):
- *  the widgets and both Notches as they really look, one at a time. */
+ *  the widgets, both Notches, Search and the Dock as they really look, one at a time. */
 import { untrack } from 'svelte'
 import { SvelteMap } from 'svelte/reactivity'
 import { devicePixelRatio } from 'svelte/reactivity/window'
 import { send, web, type Prefs, type Snapshot } from './shell'
+import type { Part, Row } from './row'
 
 type Box = [x: number, y: number, w: number, h: number]
 export type Drawn = {
@@ -14,6 +15,8 @@ export type Drawn = {
   spots?: Record<string, Box>
   /** Frames of what moves, stacked under the picture from `from` down. */
   frames?: number; strips?: { at: Box; from: number }[]
+  /** The Dock comes in layers, each `frames` times over, with where its row stands. */
+  parts?: Record<string, Part>; row?: Row; image?: HTMLImageElement
 }
 /** What a picture is to look like. `beside` is a second look next to the page's own. */
 export type Look = { text: string; snapshot: Snapshot; opaque: boolean; beside?: boolean }
@@ -27,6 +30,8 @@ export const describe = (prefs: Prefs, weather: Snapshot['weather'], opaque: boo
 const MOST = 160
 const kept = new SvelteMap<string, Drawn | null>()
 const asked = new Set<string>()
+/** The newest picture of each thing with a clock in it. */
+const minutes = new Map<string, string>()
 /** The looks of late, each with its number, and the number each place on the page wears. */
 const looks = new Map<string, number>()
 const worn: [number, number] = [0, 0]
@@ -40,12 +45,18 @@ if (web) web.addEventListener('message', ({ data }) => {
   const picture = data.widget_picture
   if (!picture || !asked.has(picture.key)) return
   const { key, url, ...more } = picture
-  const keep = () => { kept.set(key, url ? { url, ...more } : null) }
+  const keep = (image?: HTMLImageElement) => {
+    kept.set(key, url ? { url, ...more, image: more.parts && image } : null)
+    // The minute before is over, and its picture with it.
+    const plain = key.replace(/"moment":"[^"]*"/, ''), old = minutes.get(plain)
+    if (old && old !== key) drop(old)
+    if (plain !== key) minutes.set(plain, key)
+  }
   if (!more.size || !url) return keep()
   // A Notch takes the size of what it shows, so it waits until that can be painted.
   const image = new Image()
   image.src = url
-  image.decode().then(keep, keep)
+  image.decode().then(() => keep(image), () => keep(image))
 })
 /** The number of a look. One seen lately keeps its number, and with it its pictures. */
 function numberOf(text: string) {
@@ -57,7 +68,7 @@ function numberOf(text: string) {
   return n
 }
 const lookOf = (key: string) => parseInt(key)
-const drop = (key: string) => { kept.delete(key); asked.delete(key) }
+const drop = (key: string) => { kept.delete(key); asked.delete(key); minutes.delete(key.replace(/"moment":"[^"]*"/, '')) }
 
 /** Ask for everything wanted in this turn at once. */
 function ask(key: string, order: object, look: Look, scale: number) {

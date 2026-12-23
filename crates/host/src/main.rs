@@ -10,6 +10,7 @@ mod cockpit;
 mod desktop;
 mod dictation_activity;
 mod dictations;
+mod dock_sample;
 mod drop_target;
 mod edges;
 mod editor_host;
@@ -688,28 +689,30 @@ impl App {
         self.told = (self.told.0 && settings, self.told.1 && stores);
         if let Some(news) = storage::news() {
             match news {
-                storage::News::Restored => self.notice("Last good settings restored"),
+                storage::News::Restored => self.notice("Settings restored from backup"),
                 storage::News::Lost(file) => {
                     self.lost.push(("Your settings", file));
-                    self.notice("Settings were damaged. Sable starts over")
+                    self.notice(
+                        "Couldn’t read your settings. Using defaults. Your old file is kept.",
+                    )
                 }
             }
         } else if settings && !self.told.0 {
             self.told.0 = true;
             // Before they are known, a change is not kept for later.
             self.notice(if self.begun.is_empty() {
-                "Settings could not be read. Changes won’t be kept"
+                "Couldn’t read your settings. Retrying. Changes made now won’t be kept."
             } else {
-                "Settings not saved. Retrying"
+                "Couldn’t save your settings. Trying again in a moment."
             })
         } else if self.bar.shelf.notice_until.is_some() {
             // One at a time. The rest is said on the next look.
         } else if let Some(file) = self.notebook.aside.take() {
             self.lost.push(("Your notes", file));
-            self.notice("Notes were damaged. The old file is kept")
+            self.notice("Couldn’t read your notes. Starting fresh. Your old file is kept.")
         } else if stores && again && !self.told.1 {
             self.told.1 = true;
-            self.notice("Some files could not be read. Retrying")
+            self.notice("Couldn’t read some files. Trying again in a moment.")
         }
     }
     /// Ask once more for files that are held.
@@ -740,6 +743,7 @@ impl App {
     }
     /// What is left to do once the loop has ended.
     fn end(&mut self) {
+        folders::let_go_all();
         self.restore_windows_taskbar();
         // Nobody saves what is owed after this.
         storage::read_again(LAST);

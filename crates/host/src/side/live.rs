@@ -266,7 +266,7 @@ impl Side {
         if parts.moving() && i >= self.carried() {
             let pose = Pose {
                 at: (x + SIGN, y + ROW / 2.),
-                size: 27.,
+                size: LISTED,
                 part: 1.,
                 row: true,
                 free: false,

@@ -13,6 +13,24 @@ export function sway(x: number, v: number, to: number, rate: number, zeta: numbe
   const e = Math.exp(-zeta * rate * dt), s = Math.sin(wd * dt), c = Math.cos(wd * dt)
   return [to + e * (d * c + b * s), e * ((b * wd - zeta * rate * d) * c - (d * wd + zeta * rate * b) * s)]
 }
+/** A value on its way, and how fast it goes. */
+export type Spring = { x: number; v: number }
+/** `render::Spring::step`: straight to its end, without passing it. False once it is there. */
+export function step(s: Spring, to: number, rate: number, dt: number) {
+  const d = s.x - to, b = s.v + rate * d, e = Math.exp(-rate * dt)
+  s.v = (s.v - rate * b * dt) * e
+  s.x = to + (d + b * dt) * e
+  if (Math.abs(s.x - to) >= .002 || Math.abs(s.v) >= .1) return true
+  s.x = to; s.v = 0
+  return false
+}
+/** `render::Spring::fade`: on or off in a set time, slow at both ends. */
+export function fade(s: Spring, on: boolean, enter: number, exit: number, dt: number) {
+  const end = on ? 1 : 0
+  s.v = Math.min(1, Math.max(0, s.v + (on ? dt / enter : -dt / exit)))
+  s.x = s.v * s.v * (3 - 2 * s.v)
+  return s.v !== end
+}
 type Frame = { world: 'sable' | 'dither' | 'focus'; ms: number; soft: boolean; root: HTMLElement }
 /** The window a node stands in, or nothing when it should hold still. */
 function frameOf(node: Element): Frame | undefined {

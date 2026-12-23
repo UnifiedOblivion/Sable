@@ -123,7 +123,7 @@ fn words(list: &mut List, n: &Island) {
                     let empty = if n.agents.paused {
                         "Monitoring is paused"
                     } else {
-                        "No active sessions"
+                        "No active agents"
                     };
                     list.text(0, "empty", empty, body)
                 }
@@ -278,7 +278,7 @@ fn add(list: &mut List, n: &Island, s: &Spot<Control>) {
                 .live_preview
                 .as_ref()
                 .is_some_and(|p| p.label == "Original");
-            let i = button(None, "Show the text before the edit");
+            let i = button(None, "Show original text");
             list.items[i].on = Some(before)
         }
         VoiceEngine => {
