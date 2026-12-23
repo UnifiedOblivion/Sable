@@ -43,7 +43,7 @@ pub struct Log {
 impl Log {
     pub fn open(path: PathBuf) -> Self {
         let mut log = Self::default();
-        match platform_win::storage::read(&path) {
+        match platform_win::storage::read_once(&path) {
             Ok(bytes) => match serde_json::from_slice::<Days>(&bytes) {
                 Ok(days) => {
                     let known: Option<_> = days
@@ -221,27 +221,64 @@ impl Default for Focus {
     }
 }
 impl Focus {
-    /// The log and the session in hand, from the shell's own folder.
+    /// The one of a test's own folder.
+    #[cfg(test)]
     pub fn open(dir: &std::path::Path) -> Self {
-        let path = dir.join("focus-session.json");
-        let saved: Saved = platform_win::storage::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        Self {
-            minutes: if saved.minutes == 0 {
-                25
-            } else {
-                saved.minutes.min(MOST)
-            },
-            // A session longer than a day, or of no length, was never one.
-            session: saved
-                .session
-                .filter(|s| s.total >= MINUTE && s.total <= when::DAY_MS && s.left <= s.total),
-            path: Some(path),
-            log: Log::open(dir.join("focus.json")),
-            ..Self::default()
+        let mut focus = Self::default();
+        focus.reopen(dir, &mut notebook::Notebook::default(), 0);
+        focus
+    }
+    /// Whether one of its files is still to be read.
+    pub fn unread(&self) -> bool {
+        self.path.is_none() || self.log.path.is_none()
+    }
+    /// Read the log and the session in hand from the shell's own folder, as
+    /// far as they are still to be read. What was begun or logged meanwhile
+    /// goes on from here.
+    pub fn reopen(&mut self, dir: &std::path::Path, book: &mut notebook::Notebook, now: u64) {
+        if self.log.path.is_none() {
+            let meanwhile =
+                std::mem::replace(&mut self.log, Log::open(dir.join("focus.json"))).days;
+            for (day, v) in &meanwhile {
+                self.log.add(*day, v.minutes, v.sessions)
+            }
+            if !meanwhile.is_empty() {
+                self.log.save()
+            }
         }
+        if self.path.is_some() {
+            return;
+        }
+        let path = dir.join("focus-session.json");
+        let saved: Saved = match platform_win::storage::read_once(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Saved::default(),
+            // Written over now, the session in it would be lost.
+            Err(_) => return,
+        };
+        self.path = Some(path);
+        self.revision += 1;
+        if saved.minutes != 0 {
+            self.minutes = saved.minutes.min(MOST)
+        }
+        // A session longer than a day, or of no length, was never one.
+        let before = saved
+            .session
+            .filter(|s| s.total >= MINUTE && s.total <= when::DAY_MS && s.left <= s.total);
+        let Some(begun) = self.session.take() else {
+            self.session = before;
+            return;
+        };
+        // There is one session at a time. The one from before is logged as
+        // far as it ran, and the one begun meanwhile goes on.
+        self.session = before;
+        let (timer, done) = (self.timer(), self.done.take());
+        self.finish(book, now);
+        if let Some(id) = timer {
+            book.forget(id)
+        }
+        (self.session, self.done) = (Some(begun), done);
+        self.changed()
     }
     fn changed(&mut self) {
         self.revision += 1;
@@ -440,6 +477,10 @@ impl Focus {
     /// the Notch. Returns seconds until this has to be asked again.
     pub fn tick(&mut self, book: &mut notebook::Notebook, now: u64) -> f64 {
         if let Some((id, due)) = self.timer().zip(self.session.as_ref().map(|s| s.due)) {
+            // Its timer has not been read yet. It was not stopped.
+            if book.held {
+                return 1.;
+            }
             if book.entries.iter().any(|e| e.id == id && !e.done) {
                 if now >= due {
                     // The notebook rings first, and says it is over.
@@ -691,6 +732,13 @@ pub mod tests {
         assert_eq!(f.stage(), Stage::Running);
         let now = f.now(due - 5 * MINUTE);
         assert_eq!((now.name.as_str(), now.left), ("Reading", 5 * MINUTE));
+        // While the notes cannot be read its timer is not there. That is no
+        // reason to end it.
+        let entries = std::mem::take(&mut book.entries);
+        book.held = true;
+        assert_eq!(f.tick(&mut book, due - 5 * MINUTE), 1.);
+        assert_eq!(f.stage(), Stage::Running);
+        (book.entries, book.held) = (entries, false);
         // Asleep past the end: the notebook rings, and it ended when it was
         // due and not when the PC woke.
         assert_eq!(f.tick(&mut book, due + 200 * MINUTE), 0.05);

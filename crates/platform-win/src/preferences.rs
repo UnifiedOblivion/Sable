@@ -295,6 +295,67 @@ where
         .filter_map(|part| serde_json::from_value(part.clone()).ok())
         .collect())
 }
+/// The same for faces, which are listed by the widget that wears them.
+fn known_faces<'de, D>(d: D) -> Result<std::collections::BTreeMap<WidgetKind, u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let faces = std::collections::BTreeMap::<String, serde_json::Value>::deserialize(d)?;
+    Ok(faces
+        .into_iter()
+        .filter_map(|(kind, face)| {
+            let kind = serde_json::from_value(kind.into()).ok()?;
+            Some((kind, serde_json::from_value(face).ok()?))
+        })
+        .collect())
+}
+fn reads<T: serde::de::DeserializeOwned>(entry: &serde_json::Value) -> bool {
+    serde_json::from_value::<T>(entry.clone()).is_ok()
+}
+type Reads = fn(&serde_json::Value) -> bool;
+/// The lists `known` reads, each with what this build can read of it. What
+/// it cannot is a newer one's, and goes back into the file: see `carry`.
+const LISTS: [(&str, Reads); 9] = [
+    ("saved_themes", reads::<SavedTheme>),
+    ("app_writing_styles", reads::<AppWritingStyle>),
+    ("connectors", reads::<ConnectorConfig>),
+    ("hub_items", reads::<HubItem>),
+    ("controls", reads::<Placement>),
+    ("dock_widgets", reads::<WidgetKind>),
+    ("hub_widgets", reads::<WidgetKind>),
+    ("desk_widgets", reads::<DeskWidget>),
+    ("notch_order", reads::<NotchPart>),
+];
+/// Whether this build can read all of what a preference is to be changed to.
+/// A change comes from this build, so an entry nobody knows is no newer one's
+/// but a mistake, and the list is not to lose it without a word.
+pub fn reads_all(key: &str, value: &serde_json::Value) -> bool {
+    type Faces = std::collections::BTreeMap<WidgetKind, u8>;
+    match LISTS.iter().find(|list| list.0 == key) {
+        Some((_, reads)) => value.as_array().is_some_and(|all| all.iter().all(reads)),
+        None => key != "widget_faces" || reads::<Faces>(value),
+    }
+}
+/// Put what only a newer build can read back into a list this one saves,
+/// behind the nearest entry it stood behind.
+fn carry(old: &[serde_json::Value], new: &mut Vec<serde_json::Value>, reads: Reads) {
+    fn name(entry: &serde_json::Value) -> Option<&str> {
+        let names = ["id", "app", "name"];
+        names.iter().find_map(|key| entry[*key].as_str())
+    }
+    let mut at = 0;
+    for entry in old {
+        // One with a name is the same entry when its choices have changed.
+        let same =
+            |e: &serde_json::Value| e == entry || name(e).is_some() && name(e) == name(entry);
+        if let Some(i) = new.iter().position(same) {
+            at = i + 1
+        } else if !reads(entry) {
+            new.insert(at, entry.clone());
+            at += 1
+        }
+    }
+}
 choices!(SearchCategory: All, Apps, Files, Actions, Settings, Shelf);
 choices!(SearchLayout: Streamlined, Classic);
 choices!(PreviewLight: Icon, Accent, Neutral, Off);
@@ -1539,6 +1600,7 @@ pub struct Preferences {
     pub voice_cleanup_model: String,
     pub dictionary: Vec<Phrase>,
     pub built_in_words: Vec<Phrase>,
+    #[serde(deserialize_with = "known")]
     pub app_writing_styles: Vec<AppWritingStyle>,
     pub automatic_styles: bool,
     pub style_instructions: std::collections::BTreeMap<String, String>,
@@ -1576,7 +1638,7 @@ pub struct Preferences {
     pub agent_attention_style: AgentAttentionStyle,
     #[serde(default)]
     pub connector_write_safety: ConnectorWriteSafety,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known")]
     pub connectors: Vec<ConnectorConfig>,
     #[serde(default = "enabled")]
     pub dock_agent_badges: bool,
@@ -1604,6 +1666,7 @@ pub struct Preferences {
     /// favourites read this, so it is kept in step with `hub_items`.
     pub hub_shortcuts: [HubAction; 4],
     /// The Hub's favourites in order, at most eight.
+    #[serde(deserialize_with = "known")]
     pub hub_items: Vec<HubItem>,
     pub hub_prefer_shortcuts: bool,
     /// While something plays, show a compact player with the favourites
@@ -1666,6 +1729,7 @@ pub struct Preferences {
     pub search_roots: Vec<PathBuf>,
     pub excluded_dirs: Vec<String>,
     pub everything: bool,
+    #[serde(deserialize_with = "known")]
     pub controls: Vec<Placement>,
     pub dock_icon_size: DockIconSize,
     pub dock_spacing: DockSpacing,
@@ -1689,6 +1753,7 @@ pub struct Preferences {
     pub desk_widgets_hidden: bool,
     /// The face each kind wears, by its place in `WidgetKind::faces`. A kind
     /// that is not listed wears its first.
+    #[serde(deserialize_with = "known_faces")]
     pub widget_faces: std::collections::BTreeMap<WidgetKind, u8>,
     /// Hours of focus to aim for in a week. Zero sets no aim.
     pub focus_goal_hours: u8,
@@ -2721,13 +2786,20 @@ impl Preferences {
         // Names this build has replaced.
         map.remove("hue");
         map.remove("pinned");
-        map.extend(
-            serde_json::to_value(self)
-                .unwrap()
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
+        let mut new = serde_json::to_value(self).unwrap();
+        for (key, reads) in LISTS {
+            let old = map.get(key).and_then(|v| v.as_array());
+            if let Some((old, new)) = old.zip(new[key].as_array_mut()) {
+                carry(old, new, reads)
+            }
+        }
+        let faces = map.get("widget_faces").and_then(|v| v.as_object());
+        for (kind, face) in faces.into_iter().flatten() {
+            if !reads::<WidgetKind>(&kind.as_str().into()) {
+                new["widget_faces"][kind] = face.clone()
+            }
+        }
+        map.extend(new.as_object().unwrap().clone());
         serde_json::to_vec(&state).unwrap()
     }
     /// The shared look as one value.
@@ -3536,6 +3608,97 @@ mod tests {
         assert!(Preferences::restore(br#"{"saved_themes":null}"#)
             .saved_themes
             .is_empty());
+    }
+    /// Going back a version and forward again keeps what only the newer one
+    /// knows, and one such entry takes no other with it.
+    #[test]
+    fn entries_of_a_newer_sable_outlive_a_save() {
+        use serde_json::{json, Value};
+        let theirs = json!({
+            "hub_items": [{"Action": "Ask"}, {"Action": "Fly"}, {"Timer": 15}, {"Moon": 3}],
+            "connectors": [
+                {"id": "mine", "name": "Mine", "url": "https://example.com/mcp", "enabled": true},
+                {"id": "newer", "name": "Newer", "url": "https://example.com/new", "scope": "all"}
+            ],
+            "controls": [
+                {"id": "Lamp", "notch": true, "search": true, "drawer": true},
+                {"id": "DarkMode", "notch": true, "search": false, "drawer": false}
+            ],
+            "dock_widgets": ["Clock", "Tides", "Weather"],
+            "hub_widgets": ["Tides", "Calendar"],
+            "desk_widgets": [
+                {"id": 1, "kind": "Clock", "x": 0.5}, {"id": 2, "kind": "Tides", "x": 0.25}
+            ],
+            "notch_order": ["Tides", "Clock"],
+            "saved_themes": [{"name": "Glow", "material": "Plasma"}, {"name": "Plain"}],
+            "app_writing_styles": [{"app": "a", "style": "Verse"}, {"app": "b", "style": "Code"}],
+            "widget_faces": {"Tides": 2, "Clock": 1}
+        });
+        // Every list of the preferences is one of these, but for those of
+        // plain text or numbers and the four shortcuts, which follow the
+        // favourites.
+        let plain = [
+            "settings_size",
+            "built_in_words",
+            "dictionary",
+            "snippets",
+            "default_style_apps",
+            "search_roots",
+            "excluded_dirs",
+            "screen_context_excluded_apps",
+            "hub_shortcuts",
+        ];
+        for (key, value) in serde_json::to_value(Preferences::default())
+            .unwrap()
+            .as_object()
+            .unwrap()
+        {
+            let covered = plain.contains(&key.as_str()) || LISTS.iter().any(|list| list.0 == key);
+            assert!(!value.is_array() || covered, "{key}")
+        }
+        let mut p = Preferences::restore(&serde_json::to_vec(&theirs).unwrap());
+        let ask = HubItem::Action(HubAction::Ask);
+        assert_eq!(p.hub_items, [ask.clone(), HubItem::Timer(15)]);
+        assert_eq!(p.connectors.len(), 1);
+        assert!(p.controls[0].id == ControlId::DarkMode && !p.controls[0].search);
+        assert_eq!(p.widget_faces.get(&WidgetKind::Clock), Some(&1));
+        assert_eq!((p.desk_widgets.len(), p.saved_themes.len()), (1, 1));
+        assert_eq!(p.app_writing_styles.len(), 1);
+        // The user goes on with this build, and changes most of it.
+        p.hub_items = vec![HubItem::Timer(5), ask];
+        p.connectors[0].enabled = false;
+        p.controls[0].search = true;
+        p.desk_widgets[0].x = 0.75;
+        let mut saved = serde_json::to_vec(&theirs).unwrap();
+        for _ in 0..2 {
+            saved = p.merge(&saved);
+        }
+        assert_eq!(Preferences::restore(&saved), p);
+        let now: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(
+            now["hub_items"],
+            json!([{"Timer": 5}, {"Action": "Ask"}, {"Action": "Fly"}, {"Moon": 3}])
+        );
+        assert_eq!(now["connectors"][0]["enabled"], false);
+        for (key, at) in [
+            ("connectors", 1),
+            ("controls", 0),
+            ("dock_widgets", 1),
+            ("hub_widgets", 0),
+            ("notch_order", 0),
+            ("saved_themes", 0),
+            ("app_writing_styles", 0),
+        ] {
+            assert_eq!(now[key][at], theirs[key][at], "{key}")
+        }
+        let desk = now["desk_widgets"].as_array().unwrap();
+        assert!(desk.len() == 2 && desk.contains(&theirs["desk_widgets"][1]));
+        assert_eq!(now["widget_faces"], theirs["widget_faces"]);
+        // A choice of this build for the same connector is the later one.
+        let again = json!({"connectors": [{"id": "mine", "scope": "all"}]});
+        let now = p.merge(&serde_json::to_vec(&again).unwrap());
+        let now: Value = serde_json::from_slice(&now).unwrap();
+        assert_eq!(now["connectors"].as_array().unwrap().len(), 1);
     }
     #[test]
     fn a_new_visualizer_leaves_a_name_older_builds_can_read() {

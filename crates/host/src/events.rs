@@ -2385,6 +2385,15 @@ impl App {
                     self.tray_dirty = false;
                     tray.set_tip(&self.hotkey);
                 }
+                if tray.shown {
+                    for (what, file) in self.lost.drain(..) {
+                        let file = file.display();
+                        tray.reminder(
+                            "Sable",
+                            &format!("{what} were damaged. The old file: {file}"),
+                        )
+                    }
+                }
                 let note_timeout = self
                     .notebook
                     .tick(tray, &mut self.ui.dirty)
@@ -2439,6 +2448,9 @@ impl App {
     /// time to wake at, set by an event and cleared when it runs: nothing
     /// here repeats.
     pub fn due(&mut self, t: f64) -> AnyResult<()> {
+        if self.bar.owed.take() && self.unread_at.is_none() {
+            self.check_state()
+        }
         if self.unread_at.is_some_and(|at| at <= t) {
             self.ask_again(t)?
         }

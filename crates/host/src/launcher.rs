@@ -150,6 +150,8 @@ pub struct Launcher {
     pub press_at: (f32, f32),
     /// When the selection last moved, to tell a held key from single steps.
     stepped: Option<std::time::Instant>,
+    /// The last save failed, and the loop has not looked at it yet.
+    pub owed: std::cell::Cell<bool>,
 }
 /// Steps closer together than this come from a key held down.
 const HELD: std::time::Duration = std::time::Duration::from_millis(70);
@@ -283,6 +285,7 @@ impl Launcher {
             pane: Spring::default(),
             press_at: (0., 0.),
             stepped: None,
+            owed: Default::default(),
         }
     }
     /// Whether the list and footer belong on screen. A compact Search shows
@@ -912,11 +915,14 @@ impl Launcher {
             self.search.restore(state)
         }
     }
+    /// Save the settings. The storage keeps those it could not save, and the
+    /// loop has it try again: see `App::check_state`.
     pub fn persist(&self) {
         if self.writable && self.inventory.apps.is_empty() {
             if let Some(path) = storage::data_dir().map(|p| p.join("state.json")) {
                 let old = storage::read_state().unwrap_or_default();
                 if let Err(e) = storage::save(&path, &self.prefs.merge(&old)) {
+                    self.owed.set(true);
                     eprintln!("Settings: {e}")
                 }
             }
@@ -928,6 +934,7 @@ impl Launcher {
                     .pins
                     .write(&dir.join("state.json"), &self.prefs.merge(&state))
                 {
+                    self.owed.set(true);
                     eprintln!("State: {e}")
                 }
             }
