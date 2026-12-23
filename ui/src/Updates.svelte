@@ -1,5 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte'
+  import Notice from './Notice.svelte'
+  import Progress from './Progress.svelte'
   import SignalLight from './SignalLight.svelte'
   import { send, type UpdateInfo } from './shell'
   let { update:u, writable }:{ update:UpdateInfo;writable:boolean }=$props()
@@ -34,7 +36,7 @@
       {#if !u.ready && !u.busy}<button onclick={()=>act('check')}>Check again</button>{/if}
     </div>
     {#if u.busy}
-      <progress value={u.progress} max="100" aria-label="Update download"></progress>
+      <Progress value={u.progress} label="Update download"/>
     {:else if u.ready}
       <div class="line">
         <small>{confirming ? 'Sable will close and reopen. A backup stays beside the app.' : 'SHA-256 verified against the GitHub release.'}</small>
@@ -55,7 +57,7 @@
     {/if}
   </div>
 {/if}
-{#if u.error}<p role="alert">{u.error}</p>{/if}
+<Notice text={u.error} tone="bad"/>
 <style>
   .software,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
   .software{padding:21px;gap:18px;border-bottom:1px solid var(--border-subtle)}
@@ -66,13 +68,11 @@
   h2{margin:0;font-size:17px;letter-spacing:-.022em}
   .release{padding:18px 21px;border-bottom:1px solid var(--border-subtle)}
   small{margin:0}
-  .links {display:flex;align-items:center;gap:18px;margin:8px 0 17px}
-  .links button{color:var(--live-2);font:500 12.5px var(--face-ui);gap:2px}
+  .links {display:flex;align-items:center;gap:18px;margin:4px 0 13px}
+  .links button{min-height:24px;color:var(--live-2);font:500 12.5px var(--face-ui);gap:2px}
   .links button:hover {text-decoration:underline}
   .notes .heading {font-weight:610;color:var(--text);margin-block:6px 2px}
   .notes{white-space:pre-line;overflow-wrap:anywhere;user-select:text;max-height:230px;overflow:auto;font-size:13px;line-height:1.55;color:var(--text-2);margin:12px 0 18px}
-  p{font-size:13px;color:var(--danger);margin:0;padding:0 20px 16px}
-  progress{width:100%;accent-color:var(--selection)}
   button span{display:flex}
   .busy{animation:revolve 1.5s linear infinite}
   @keyframes revolve{to{rotate:360deg}}

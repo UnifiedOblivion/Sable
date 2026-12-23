@@ -76,6 +76,13 @@
   .row>div small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   em {font:500 11px var(--face-ui);font-style:normal;color:var(--text-3)}
   .order {display:flex;gap:2px;justify-content:flex-end;color:var(--text-2)}
-  .order button {width:32px;height:30px}
+  .order button {width:32px;height:32px}
+  /* With little room the three places keep their columns and the name takes a line above them. */
+  @media(max-width:760px) {
+    .grid {grid-template-columns:repeat(3,minmax(0,1fr)) 68px;gap:8px 12px;padding-inline:var(--row-x,16px)}
+    .head>span:nth-child(-n+2) {display:none}
+    .row>:global(.setting-symbol) {display:none}
+    .row>div {grid-column:1 / -1}
+  }
   p {margin:12px 2px 0;font-size:12.5px;line-height:19px;color:var(--text-2);max-width:74ch}
 </style>

@@ -269,7 +269,7 @@
   textarea.brief{resize:none;field-sizing:content;min-height:40px;max-height:110px}
   /* The sheet is the field: it takes the ring its textarea would. */
   .composer{transition:border-color .16s,box-shadow .16s}
-  .composer:has(textarea:focus-visible){border-color:var(--live-border);box-shadow:0 0 0 3px var(--live-wash)}
+  .composer:has(textarea:focus-visible){border-color:var(--focus-ring);box-shadow:0 0 0 1px var(--focus-ring)}
   .when,.actions{display:flex;align-items:center;gap:10px;padding-top:10px;border-top:1px solid var(--border-subtle)}
   .when{flex-wrap:wrap;padding-bottom:10px}
   .when label{font-size:12.5px;color:var(--text-2)}
@@ -283,7 +283,7 @@
   .duration .chips button[aria-pressed=true]{background:var(--live-wash);box-shadow:inset 0 0 0 1px var(--live-border)}
   .remaining{font-size:15px;font-weight:550;font-variant-numeric:tabular-nums;margin-top:9px}
   .remaining svg{transform:rotate(-90deg);stroke:#e99424;stroke-width:2.3;fill:none;stroke-linecap:round}
-  .when input:focus-visible,.find input:focus-visible{outline:none;border-color:var(--live);box-shadow:0 0 0 3px var(--live-wash)}
+  .when input:focus-visible,.find input:focus-visible{outline:2px solid var(--focus-ring);outline-offset:-1px}
   .actions small{flex:1;min-width:0;margin:0}
   .actions .add{flex:none}
   .error{margin-top:10px;color:var(--danger)}

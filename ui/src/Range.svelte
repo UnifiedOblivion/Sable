@@ -1,5 +1,6 @@
 <script lang="ts">
   /** A setting along a scale. `share` marks one stored from 0 to 1 and shown as a percentage. */
+  import Figure from './Figure.svelte'
   import Row from './Row.svelte'
   import Slider from './Slider.svelte'
   import { percent, settings } from './settings'
@@ -16,5 +17,5 @@
 </script>
 
 <Row id={field} {label} {hint} {off}>
-  <div class="range"><Slider {label} value={shown} {min} {max} {format} {step} onchange={v => set ? set(v) : s.change({ [field]: share ? v / 100 : v })}/><output>{format(shown)}</output></div>
+  <div class="range"><Slider {label} value={shown} {min} {max} {format} {step} onchange={v => set ? set(v) : s.change({ [field]: share ? v / 100 : v })}/><Figure text={format(shown)} value={shown}/></div>
 </Row>

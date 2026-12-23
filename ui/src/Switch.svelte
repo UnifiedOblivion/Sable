@@ -58,14 +58,16 @@
   :global(.dither) .switch {background:var(--bg-well);box-shadow:inset 0 0 0 1px var(--border-control)}
   :global(.dither) .switch::after {content:"";position:absolute;inset:3px;border-radius:inherit;pointer-events:none;
     background:radial-gradient(circle,rgb(var(--text-rgb) / .2) .8px,transparent 1.1px) 0 0 / 3px 3px}
-  :global(.dither) .ink {opacity:1;background:radial-gradient(circle,var(--live-2) 1.15px,transparent 1.45px) 1.5px 1.5px / 3px 3px,rgb(var(--live-rgb) / .3);
+  :global(.dither) .ink {opacity:1;background:rgb(var(--live-rgb) / .3);
     box-shadow:inset 0 0 0 1px rgb(var(--live-rgb) / .6);clip-path:inset(0 100% 0 0);transition:clip-path var(--dur-panel) var(--ease-out)}
+  :global(.dither) .ink::before {content:"";position:absolute;inset:1px;border-radius:inherit;background:var(--live-2);mask:var(--tile)}
   :global(.dither) .on .ink {clip-path:inset(0)}
   :global(.dither) .thumb {z-index:1;color:#26262c}
   :global(.dither) .on .thumb {color:#0b0b0e}
   :global(.dither:not(.still,.balanced)) .moved circle {animation:scatter var(--tempo) var(--ease-out)}
   @keyframes scatter {35% {r:.5px;translate:calc((var(--i) - 2) * 1.5px) calc((var(--i) * 7 - 14) * .22px);opacity:.75}}
   :global(.dither.contrast) .ink {background:var(--selection)}
+  :global(.dither.contrast) .ink::before {display:none}
 
   /* Sable: a lens rides in a channel. While it is held it swells past the rim and clears, so the
      channel's colour shows through it. */
@@ -85,9 +87,10 @@
   :global(.focus) svg {display:none}
   @media (forced-colors: active) {
     .switch {outline:1px solid CanvasText}
-    .ink {display:none}
-    .thumb {background:CanvasText}
-    .on {background:Highlight}
-    .on .thumb {background:HighlightText}
+    /* Each style colours its own track and thumb, so all of them give way here. */
+    .ink,.switch::after {display:none!important}
+    .thumb {background:CanvasText!important}
+    .switch.on {background:Highlight!important}
+    .on .thumb {background:HighlightText!important}
   }
 </style>

@@ -274,7 +274,7 @@ async function memoryList(b: Bench) {
 }
 /** Voice is reached the same way by keyboard, by history and by search. */
 async function voiceChapters(b: Bench) {
-  const at = () => document.querySelector('.chapters [aria-checked=true]')
+  const at = () => document.querySelector('.chapters [aria-selected=true]')
   const current = () => at()?.textContent?.trim()
   const alt = async (key: string) => { window.dispatchEvent(new KeyboardEvent('keydown', { key, altKey: true, cancelable: true })); await tick() }
   at()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))

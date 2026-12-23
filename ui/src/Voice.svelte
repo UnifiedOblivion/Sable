@@ -12,6 +12,8 @@
   import Writing from './Writing.svelte'
   import {send, whisperAvailable, type VoiceJob, type WhisperModel} from './shell'
   import Segmented from './Segmented.svelte'
+  import Notice from './Notice.svelte'
+  import Progress from './Progress.svelte'
   import Icon from './Icon.svelte'
   import ShortcutsCard from './ShortcutsCard.svelte'
   import type { HotkeyCapture, HotkeyKey, HotkeyStatus, ImportStatus, Prefs, VoiceStatus } from './shell'
@@ -84,6 +86,8 @@
     ['deepseek/deepseek-v4.1-flash-1214', 'DeepSeek V4.1 Flash · 1214', 'Lowest cost'],
   ]
 
+  const opened = $state<Record<string, boolean>>({})
+  $effect.pre(() => { opened[chapter] = true })
   let draft = $state('')
   let dgDraft = $state('')
   const off = $derived(!voice.writable)
@@ -168,9 +172,9 @@
   </div>
 {/snippet}
 
-<!-- Keep draft credentials, unsaved dictionary entries and open model
-     pickers in memory while navigating within Voice. -->
-<div hidden={chapter!=='Models'} class="voice-section">
+<!-- A chapter is built when it is first opened, then kept: draft credentials, unsaved dictionary
+     entries and open model pickers stay in memory while navigating within Voice. -->
+{#if opened.Models}<div hidden={chapter!=='Models'} class="voice-section">
 <h2>Voice engine</h2>
 <section id="s-voice_mode" class:found={found==='voice_mode'}>
   <div class="row engine">
@@ -224,7 +228,7 @@
           <div class="fields">
             {#if downloading}
               <SignalLight state="Syncing"/>
-              <progress aria-label="Download progress" max={job?.total ?? 1} value={job?.received ?? 0}></progress>
+              <div class="coming"><Progress label="Download progress" max={job?.total ?? 1} value={job?.received ?? 0}/></div>
               <span>{Math.floor((job?.received ?? 0)*100/(job?.total ?? 1))}%</span>
               <button class="add" onclick={()=>send('voice_cancel')}>Cancel</button>
             {:else if entry.installed}
@@ -243,7 +247,7 @@
         </div>
       {/each}
       {#if !available}<div class="row"><small>Using Windows Offline until the runtime and {models[prefs.local_whisper_model]} are installed.</small></div>{/if}
-      {#if job?.done && !job.kind && job.stt===undefined}<div class="row status" role="status" class:err={job.error}>{job.message}</div>{/if}
+      <Notice text={job?.done && !job.kind && job.stt===undefined ? job.message : ''} tone={job?.error ? 'bad' : 'good'} inset/>
     </section>
   {/if}
   <h2>Local AI cleanup &amp; Ask</h2>
@@ -295,11 +299,7 @@
       </button>
     </div>
   {/if}
-  {#if voice.notice}
-    <div class="row status" class:err={!voice.notice.ok} role="status">
-      <Icon name={voice.notice.ok ? 'check' : 'close'} size={14}/>{voice.notice.message}
-    </div>
-  {/if}
+  <Notice text={voice.notice?.message} tone={voice.notice?.ok ? 'good' : 'bad'} inset/>
 </section>
 
 {/if}
@@ -382,8 +382,8 @@
 </section>
 {/if}
 
-</div>
-<div hidden={chapter!=='Transcript'} class="voice-section">
+</div>{/if}
+{#if opened.Transcript}<div hidden={chapter!=='Transcript'} class="voice-section">
 <h2>Live transcript</h2>
 <section>
   <div class="row" id="s-voice_live_preview" class:found={found === 'voice_live_preview'}>
@@ -420,14 +420,14 @@
   {/if}
 </section>
 
-</div>
-<div hidden={chapter!=='Writing'} class="voice-section">
+</div>{/if}
+{#if opened.Writing}<div hidden={chapter!=='Writing'} class="voice-section">
 <Writing active={chapter==='Writing'} {icons} suggestions={voice.suggestions??{}} {prefs} {onchange} {found} apps={voice.writing_apps ?? {}} fallback={whisper && !available}/>
-</div>
-<div hidden={chapter!=='Dictionary'} class="voice-section">
+</div>{/if}
+{#if opened.Dictionary}<div hidden={chapter!=='Dictionary'} class="voice-section">
 <Phrases {prefs} {onchange} {found} groups={voice.word_groups}/>
-</div>
-<div hidden={chapter!=='Editing'} class="voice-section">
+</div>{/if}
+{#if opened.Editing}<div hidden={chapter!=='Editing'} class="voice-section">
 <h2>Voice editing</h2>
 <section id="s-review_edits" class:found={found==='review_edits'}>
   <div class="row">
@@ -440,7 +440,7 @@
     <button class="add" onclick={()=>jump(context?'voice_shortcuts':'screen_context')}>{context?'Shortcuts':'Screen context'}<Icon name="external" size={13}/></button>
   </div>
   <div class="row lead">
-    <Icon name="copy" size={21}/>
+    <Icon name="copy" size={24}/>
     <div>Edit clipboard<small>Copy text, choose “Edit clipboard” in Sable Search and speak. Press the checkmark to copy the revision back. Applies to plain text up to 8,000 characters.</small></div>
   </div>
   <div class="row status"><Icon name="lock" size={15}/>{local ? 'Edit requires a local language server.' : 'Cloud Edit sends the chosen text and your instruction to the cleanup model.'}</div>
@@ -467,8 +467,8 @@
   </div>
 </section>
 
-</div>
-<div hidden={chapter!=='Context'} class="voice-section">
+</div>{/if}
+{#if opened.Context}<div hidden={chapter!=='Context'} class="voice-section">
 <h2>Circle a reference<span>One question or dictation at a time</span></h2>
 <section id="s-circle" class:found={found==='circle'}>
   <div class="row reference">
@@ -527,11 +527,11 @@
   </div>
 </section>
 
-</div>
-<div hidden={chapter!=='Audio'} class="voice-section">
+</div>{/if}
+{#if opened.Audio}<div hidden={chapter!=='Audio'} class="voice-section">
 <Speech {prefs} {voice} {job} {startJob} {found} {onchange}/>
-</div>
-<div hidden={chapter!=='Shortcuts'} class="voice-section">
+</div>{/if}
+{#if opened.Shortcuts}<div hidden={chapter!=='Shortcuts'} class="voice-section">
 <ShortcutsCard
   hotkeys={prefs.hotkeys}
   statuses={hotkeyStatus}
@@ -583,13 +583,9 @@
       <Icon name="download" size={14}/>Import Vellum
     </button>
   </div>
-  {#if historyImport?.notice}
-    <div class="row status" class:err={!historyImport.notice.ok} role="status">
-      <Icon name={historyImport.notice.ok ? 'check' : 'close'} size={14}/>{historyImport.notice.message}
-    </div>
-  {/if}
+  <Notice text={historyImport?.notice?.message} tone={historyImport?.notice?.ok ? 'good' : 'bad'} inset/>
 </section>
-</div>
+</div>{/if}
 
 {#snippet credential(saved: boolean, empty: string)}
   <span class="pill" class:saved>
@@ -603,7 +599,6 @@
   .reference svg {color:var(--live);flex:none}
   .reference button {flex:none}
   #s-circle kbd {min-width:25px;padding:4px 6px;text-align:center}
-  #s-circle .lead>div {margin-left:0;flex:1}
   .trace {stroke-dasharray:1;animation:draw-loop 1s cubic-bezier(.18,.6,.24,1) both}
   .reference:hover .trace {animation-name:draw-again}
   @keyframes draw-loop {from{stroke-dashoffset:1;fill:transparent}}
@@ -627,7 +622,7 @@
   .model-row small span {margin-left:10px;padding-left:10px;border-left:1px solid var(--border-control);white-space:nowrap}
   .privacy {justify-content:flex-start;font-size:12.5px}
   .err {color:var(--danger)}
-  progress {accent-color:var(--live);height:6px;width:100px}
+  .coming {width:112px}
   @media (max-width:870px) {.engine,.fields {flex-wrap:wrap}}
   .shead {display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
   .shead small {margin:0}
@@ -654,7 +649,6 @@
     background:var(--bg-raised);border:1px solid var(--border-control);border-radius:var(--r-soft)}
   .danger:hover:not(:disabled) {background:var(--danger-wash);border-color:rgb(var(--danger-rgb) / .45);color:var(--danger)}
 
-  .status.err {color:var(--danger)}
 
   .voice-section:not([hidden]){animation:section-in var(--tempo) var(--ease-out)}
   .voice-section :global(h2:first-child){margin-top:12px}

@@ -7,7 +7,7 @@
   --n-raised:color-mix(in srgb,white 13%,rgb(var(--ground))); --n-pressed:color-mix(in srgb,white 21%,rgb(var(--ground)));
   --sheet-fill:rgb(255 255 255 / .062); --pane:var(--sheet-fill);
   --bg-well:rgb(0 0 0 / .2); --bg-menu:color-mix(in srgb,white 9%,rgb(var(--ground)));
-  --text:#fff; --text-2:#d3d3dc; --text-3:#b3b3bf; --text-4:#a2a2ae; --text-rgb:255 255 255;
+  --text:#fff; --text-2:#d8d8e0; --text-3:#bdbdc8; --text-4:#a8a8b4; --text-rgb:255 255 255;
   --border-subtle:rgb(255 255 255 / .07); --border:rgb(255 255 255 / .1); --border-control:rgb(255 255 255 / .15); --border-strong:rgb(255 255 255 / .27); --border-lit:rgb(255 255 255 / .2);
   --rail-row-hover:rgb(255 255 255 / .055); --rail-row-selected:rgb(255 255 255 / .13); --rail-row-active:rgb(255 255 255 / .16);
   --track:rgb(255 255 255 / .085);
@@ -20,7 +20,7 @@
   --control-light:inset 0 .5px 0 rgb(255 255 255 / calc(.2 + .22 * var(--glass-lens))),inset 0 0 0 .5px rgb(255 255 255 / .1),0 2px 6px -3px rgb(0 0 0 / .5);
   --menu-light:var(--rim),0 0 0 .5px rgb(0 0 0 / .4),0 24px 54px -14px rgb(0 0 0 / .66),0 4px 12px rgb(0 0 0 / .22);
   --menu-hover:var(--action); --menu-ink:var(--action-ink); --menu-mark:var(--action-ink);
-  --r-card:18px; --r-sheet:22px; --line-height:54px;
+  --r-card:18px; --r-sheet:22px; --line-height:54px; --menu-pad:6px;
   letter-spacing:-.01em;
 }
 .window.sable[data-corners=Subtle] {--r-card:12px;--r-sheet:15px}
@@ -51,8 +51,8 @@
 
 /* The light behind everything. Anything pinned over the page repeats the same patch of it, so
    a page slides under without a seam. */
-.window.sable.lit {background:var(--backdrop) 0 0 / 100vw 100vh no-repeat,rgb(var(--ground))}
-.window.sable.lit .stage:not(.side) .body,.window.sable.lit .stage.compact {background:var(--backdrop) calc(-1 * var(--ox,0px)) calc(-1 * var(--oy,0px)) / 100vw 100vh no-repeat,rgb(var(--ground))}
+.window.sable.lit {background:var(--backdrop) 0 0 / 100cqw calc(var(--vh) * 100) no-repeat,rgb(var(--ground))}
+.window.sable.lit .stage:not(.side) .body,.window.sable.lit .stage.compact {background:var(--backdrop) calc(-1 * var(--ox,0px)) calc(-1 * var(--oy,0px)) / 100cqw calc(var(--vh) * 100) no-repeat,rgb(var(--ground))}
 
 /* The sidebar is a thicker sheet than the page: brighter rim, a real shadow, a sheen across its
    shoulder. Floating or against the edge, it stays above the page. */
@@ -67,13 +67,13 @@
 .window.sable .brand .name {font-weight:660;font-size:15.5px}
 .window.sable .filter {border-color:transparent;background:rgb(0 0 0 / .18);box-shadow:inset 0 1px 2px rgb(0 0 0 / .22),0 .5px 0 rgb(255 255 255 / .09);border-radius:var(--c-lg)}
 .window.sable.light .filter {background:rgb(30 32 60 / .07);box-shadow:inset 0 1px 2px rgb(30 32 60 / .08),0 .5px 0 #fff}
-.window.sable .filter:focus-within {box-shadow:0 0 0 2px var(--selection)}
+.window.sable:not(.collapsed) .filter:focus-within {box-shadow:0 0 0 1px var(--focus-ring)}
 .window.sable.collapsed .filter:focus-within {background:var(--bg-menu)}
 .window.sable nav button,.window.sable nav .plate {border-radius:var(--c-lg)}
-.window.sable nav .plate {background:linear-gradient(180deg,color-mix(in oklab,white 10%,var(--action)),var(--action));box-shadow:inset 0 .5px 0 rgb(255 255 255 / .38),inset 0 0 0 .5px rgb(255 255 255 / .12),0 4px 12px -6px rgb(var(--live-deep-rgb) / .9)}
+.window.sable nav .plate {background:linear-gradient(180deg,color-mix(in oklab,white 10%,var(--action)),var(--action) 30%);box-shadow:inset 0 .5px 0 rgb(255 255 255 / .38),inset 0 0 0 .5px rgb(255 255 255 / .12),0 4px 12px -6px rgb(var(--live-deep-rgb) / .9)}
 .window.sable nav button {color:var(--text);font-weight:460}
 .window.sable nav button.current {color:var(--action-ink);font-weight:560}
-.window.sable nav h3 {font-weight:590;color:var(--text-3)}
+.window.sable nav h2 {font-weight:590;color:var(--text-2)}
 .window.sable.mono nav button.current .outline {color:var(--action-ink)}
 .window.sable .wearing {border:0;background:rgb(255 255 255 / .06);box-shadow:var(--rim)}
 .window.sable.light .wearing {background:rgb(255 255 255 / .5)}
@@ -87,17 +87,18 @@
 .window.sable .chapters .seg {flex:0 1 auto;padding:3px;background:linear-gradient(180deg,rgb(255 255 255 / .1),rgb(255 255 255 / .055));box-shadow:var(--rim),var(--fringe),0 12px 26px -18px rgb(0 0 0 / .8)}
 .window.sable .chapters .thumb {top:3px}
 .window.sable.light .chapters .seg {background:rgb(255 255 255 / .55)}
-.window.sable .chapters .seg button[role=radio] {padding-inline:13px}
+.window.sable .chapters .seg button {padding-inline:12px}
 .window.sable .chapters .seg button.on {font-weight:590}
 /* Eight names in one capsule. */
-.window.sable .chapters .seg:has(button:nth-of-type(7)) button[role=radio] {padding-inline:8.5px;gap:5px}
+.window.sable .chapters .seg:has(button:nth-of-type(7)) button {padding-inline:8px;gap:5px}
+@media(max-width:760px) {.window.sable.chaptered .chapters .seg:has(button:nth-of-type(7)) button {padding-inline:5px}}
 /* The switch over the picture stays smoked glass on a pale page. */
-.window.sable .stage.gallery .tools .seg .thumb i {background:rgb(255 255 255 / .24);box-shadow:inset 0 1px 0 #ffffff70,inset 0 0 0 .5px #ffffff3d}
+.window.sable .stage.gallery .tools .seg .thumb i {background:rgb(255 255 255 / .19);box-shadow:inset 0 1px 0 #ffffff70,inset 0 0 0 .5px #ffffff3d}
 .window.sable .seg {border-radius:var(--c-lg)}
-.window.sable .seg .thumb i,.window.sable .seg button[role=radio] {border-radius:calc(var(--c-lg) - 2px)}
-.window.sable .chapters .seg,.window.sable .chapters .seg :is(i,button[role=radio]) {border-radius:var(--c-lens)}
+.window.sable .seg .thumb i,.window.sable .seg button {border-radius:calc(var(--c-lg) - 2px)}
+.window.sable .chapters .seg,.window.sable .chapters .seg :is(i,button) {border-radius:var(--c-lens)}
 .window.sable[data-corners=Rounded] .chapters .seg {border-radius:13px}
-.window.sable[data-corners=Rounded] .chapters .seg :is(i,button[role=radio]) {border-radius:10.5px}
+.window.sable[data-corners=Rounded] .chapters .seg :is(i,button) {border-radius:10px}
 
 /* Sheets have no outline, only the light on their edge. */
 .window.sable :is(section,.card,.tray) {border:0}
@@ -111,24 +112,20 @@
 .window.sable .add:hover:not(:disabled) {background-color:rgb(255 255 255 / .18)}
 .window.sable.light .add {background:var(--control-face)}
 .window.sable.light .add:hover:not(:disabled) {background-color:#fff;box-shadow:0 0 0 .5px rgb(30 32 60 / .18),0 3px 8px -2px rgb(30 32 60 / .3)}
-.window.sable .add.primary:not(:disabled) {background:linear-gradient(180deg,color-mix(in oklab,white 12%,var(--action)),var(--action))}
+.window.sable .add.primary:not(:disabled) {background:linear-gradient(180deg,color-mix(in oklab,white 5%,var(--action)),var(--action))}
 .window.sable select {border:0;border-radius:var(--c-lg);background:var(--control-face),rgb(255 255 255 / .1)}
 .window.sable select:is(:hover,:open) {background-color:rgb(255 255 255 / .18)}
 .window.sable.light select {background:var(--control-face)}
 .window.sable select::picker(select) {border:0;padding:6px;border-radius:min(var(--r-card),18px)}
 .window.sable select option {border-radius:min(var(--c-lg),12px)}
-.window.sable .finds {border:0;padding:6px}
-.window.sable #finds li {border-radius:min(var(--c-lg),13px)}
-.window.sable .finds .keys {margin:5px -6px -6px}
+.window.sable .finds {border:0}
 .window.sable .chips button {border:0;border-radius:var(--c-lg);background:var(--track);height:29px;padding-inline:9px 12px}
 .window.sable .chips :is([aria-pressed=true],[aria-checked=true]) {background:color-mix(in srgb,var(--live) 34%,transparent);box-shadow:inset 0 .5px 0 rgb(255 255 255 / .3),inset 0 0 0 .5px rgb(var(--live-2-rgb) / .5)}
 .window.sable .card:hover:not(:disabled) {background-color:rgb(255 255 255 / .1)}
 .window.sable.light .card:hover:not(:disabled) {background-color:rgb(255 255 255 / .8)}
 .window.sable .card[aria-pressed=true] {box-shadow:inset 0 0 0 2px var(--selection),var(--rim)}
-.window.sable .corners button {border:0;box-shadow:var(--rim)}
-.window.sable .corners button[aria-checked=true] {box-shadow:var(--rim),0 0 0 2px var(--selection)}
-.window.sable kbd {border:0;background:rgb(255 255 255 / .1);box-shadow:inset 0 .5px 0 rgb(255 255 255 / .2)}
-.window.sable.light kbd {background:#fff;box-shadow:0 0 0 .5px rgb(30 32 60 / .14),0 1px 2px rgb(30 32 60 / .12)}
+.window.sable kbd:where(:not(.screen *)) {border:0;background:rgb(255 255 255 / .1);box-shadow:inset 0 .5px 0 rgb(255 255 255 / .2)}
+.window.sable.light kbd:where(:not(.screen *)) {background:#fff;box-shadow:0 0 0 .5px rgb(30 32 60 / .14),0 1px 2px rgb(30 32 60 / .12)}
 .window.sable :is(.location input,#s-phrases input) {border-color:transparent;box-shadow:inset 0 1px 2px rgb(0 0 0 / .2),0 .5px 0 rgb(255 255 255 / .09)}
 .window.sable .stage .screen {box-shadow:0 18px 34px -24px #000}
 .window.sable .toast {border:0}

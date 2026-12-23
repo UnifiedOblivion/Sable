@@ -1659,7 +1659,7 @@ pub const AGENTS_PAGE: usize = 7;
 /// The Side Notch's own page.
 pub const SIDE_PAGE: usize = 14;
 /// Settings pages in stable capture order.
-pub const PAGES: [&str; 15] = [
+pub const PAGES: [&str; 16] = [
     "appearance",
     "dock",
     "notch",
@@ -1675,6 +1675,7 @@ pub const PAGES: [&str; 15] = [
     "memory",
     "dictations",
     "side",
+    "widgets",
 ];
 /// The variable the shell names the window's size in: `1040x820`.
 const WINDOW_SIZE: &str = "SABLE_SETTINGS_SIZE";
@@ -3345,8 +3346,9 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Message>(bad).is_err(), "{bad}")
         }
-        assert_eq!(PAGES.len(), 15);
+        assert_eq!(PAGES.len(), 16);
         assert_eq!(PAGES[SIDE_PAGE], "side");
+        assert_eq!(PAGES[15], "widgets");
         assert_eq!(PAGES[dictations::PAGE], "dictations");
         // The history's requests reach the shell, and nothing else of that shape does.
         for (text, ok) in [

@@ -3,6 +3,7 @@
   import {send,web,type Incoming,type MemoryEntry,type MemoryState} from './shell'
   import Switch from './Switch.svelte'
   import Segmented from './Segmented.svelte'
+  import Empty from './Empty.svelte'
   import Icon from './Icon.svelte'
 
   let {found,cloudAsk,hasTools}:{found:string;cloudAsk:boolean;hasTools:boolean}=$props()
@@ -152,10 +153,8 @@
             {/if}
           </div>
         {:else}
-          <div class="empty">
-            <strong>{book.rows.length?'No matching memories':'Give Ask a little context'}</strong>
-            <p>{book.rows.length?'Try another word or topic.':'Add a project, a routine or how you like answers written. You can also say “Remember that…” in Ask and review the draft here.'}</p>
-          </div>
+          <Empty label={book.rows.length?'No matching memories':'Give Ask a little context'}
+            hint={book.rows.length?'Try another word or topic.':'Add a project, a routine or how you like answers written. You can also say “Remember that…” in Ask and review the draft here.'}/>
         {/each}
       </section>
     {/if}
@@ -233,8 +232,6 @@
   .context i{width:1px;height:10px;background:currentColor;opacity:.4;margin:0 2px}
   .quiet{color:var(--text-2);min-height:28px;padding:0 7px;border-radius:var(--c-sm);font-size:12.5px}
   .quiet:hover:enabled{background:var(--rail-row-selected);color:var(--text)}
-  .empty{padding:26px 18px;text-align:center}
-  .empty p{margin:6px auto 0;max-width:48ch;text-wrap:balance}
   .editor{margin-bottom:10px;padding:16px}
   .write{margin-bottom:6px;font-weight:560}
   .write span{font-weight:410}

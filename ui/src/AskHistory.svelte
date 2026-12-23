@@ -1,6 +1,7 @@
 <script lang="ts">
   import {onMount,tick} from 'svelte'
   import {send,web,everyMinute,type Incoming,type Turn,type Prefs} from './shell'
+  import Empty from './Empty.svelte'
   import Icon from './Icon.svelte'
   import Switch from './Switch.svelte'
   import {plain,read,structured,type Inline} from './report'
@@ -32,7 +33,7 @@
       const paper=document.getElementById('answer-text')
       if(!paper)return
       const match=search.trim()?paper.querySelector('mark'):null
-      paper.scrollTop=match?paper.scrollTop+match.getBoundingClientRect().top-paper.getBoundingClientRect().top-78:0
+      paper.scrollTop=match?paper.scrollTop+(match.getBoundingClientRect().top-paper.getBoundingClientRect().top)*paper.offsetHeight/paper.getBoundingClientRect().height-78:0
     })
     return ()=>cancelAnimationFrame(frame)
   })
@@ -112,6 +113,7 @@
   {#if pattern}{#each text.split(pattern) as bit,i}{#if i%2}<mark>{bit}</mark>{:else}{bit}{/if}{/each}{:else}{text}{/if}
 {/snippet}
 {#snippet run(parts:Inline[])}{#each parts as part}{#if part.t==='cite'}{@const cited=source(part.n)}<button class="cite" title={cited?cited.title+' · '+cited.domain:''} aria-label={'Open source '+part.n+(cited?': '+cited.title:'')} onclick={()=>openSource(part.n)}>{part.n}</button>{:else if part.t==='b'}<strong>{@render matched(part.s)}</strong>{:else if part.t==='i'}<em>{@render matched(part.s)}</em>{:else if part.t==='code'}<code>{@render matched(part.s)}</code>{:else}{@render matched(part.s)}{/if}{/each}{/snippet}
+<h2 class="heard">Questions and answers</h2>
 <section class="reader" style:--reading-size="{prefs.answer_text_size}px" id="s-answers" class:found={found==='answers'} class:motion={!prefs.reduced_motion}>
   <div class="inbox">
     <div class="tools">
@@ -211,13 +213,10 @@
         {/if}
       </div>
     {:else}
-      <div class="blank">
-        <Icon name="ask" size={38}/>
-        <h3>{!rows?'Opening history…':rows.length?'No matching answers':prefs.keep_answers?'Your first answer will appear here':'History is paused'}</h3>
-        {#if notice}<p role="status">{notice}</p>
-        {:else if rows?.length}<button class="add" onclick={()=>choose(0,true)}>Clear filters</button>
-        {:else if rows}<p>{prefs.keep_answers?'Use '+prefs.hotkeys.ask+' to ask a question.':'Turn on saving to keep new questions and answers here.'}</p>{/if}
-      </div>
+      <Empty tall label={!rows?'Opening history…':rows.length?'No matching answers':prefs.keep_answers?'Your first answer will appear here':'History is paused'}
+        hint={notice||(!rows||rows.length?'':prefs.keep_answers?'Use '+prefs.hotkeys.ask+' to ask a question.':'Turn on saving to keep new questions and answers here.')}>
+        {#if !notice&&rows?.length}<button class="add" onclick={()=>choose(0,true)}>Clear filters</button>{/if}
+      </Empty>
     {/if}
   </div>
 </section>
@@ -228,13 +227,13 @@
   </div>
 </section>
 <style>
-  .reader{height:clamp(355px,calc(100vh - 190px),850px);display:grid;grid-template-columns:clamp(210px,35%,320px) minmax(0,1fr);margin-top:8px;container-type:inline-size}
+  .reader{height:clamp(355px,calc(var(--vh) * 100 - 190px),850px);display:grid;grid-template-columns:clamp(210px,35%,320px) minmax(0,1fr);margin-top:8px;container-type:inline-size}
   .inbox,.reading{min-width:0;min-height:0;display:grid;grid-template-rows:50px minmax(0,1fr) auto}
   .inbox{border-right:1px solid var(--border);background:var(--bg-well)}
   .tools,.actions,.subject,.signature,.related,.tools label{display:flex;align-items:center;gap:7px}
   .tools{gap:3px;padding:0 10px;color:var(--text-2);border-bottom:1px solid var(--border-subtle)}
   .tools label{padding:6px;min-width:0;flex:1;border-radius:var(--c-sm)}
-  .tools label:focus-within{box-shadow:0 0 0 2px var(--live-border)}
+  .tools label:focus-within{box-shadow:inset 0 0 0 2px var(--focus-ring)}
   .tools input{font:inherit;font-size:13px;outline:0;min-width:0;width:100%;color:var(--text);background:none;border:none;user-select:text;caret-color:var(--live)}
   .reader :global(svg){flex:none}
   .tools time,.count,.date,.none,.actions span{color:var(--text-2);font-size:12px}
@@ -307,8 +306,6 @@
   .related.next{margin:18px 0 0;text-align:left;max-width:100%;overflow-wrap:anywhere;color:var(--live-pale)}
   .actions{border-top:1px solid var(--border);padding:12px 16px;justify-content:flex-end;flex-wrap:wrap}
   .actions span{flex:1}
-  .actions p,.blank p{width:100%;font-size:13px;color:var(--text-2);line-height:1.5;margin:0 0 6px;overflow-wrap:anywhere}
-  .blank{grid-row:1/-1;align-self:center;justify-self:center;text-align:center;padding:20px;max-width:340px}
-  .blank h3{margin:12px 0;font-size:18px}
+  .actions p{width:100%;font-size:13px;color:var(--text-2);line-height:1.5;margin:0 0 6px;overflow-wrap:anywhere}
   @container (max-width:530px){.tools{padding:0 4px}.tools time{font-size:11px;padding:0}.tools .tool{width:25px}.actions{padding:10px}.reading .tools{gap:1px}}
 </style>

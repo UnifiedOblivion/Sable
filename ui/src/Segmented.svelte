@@ -1,11 +1,15 @@
 <script lang="ts" generics="T extends string">
+  /** A few choices side by side with one thumb that travels between them. With `tabs` it is the
+   *  chapter bar of a page: the same control, read out as tabs. */
   import Icon from './Icon.svelte'
+  import { travel, type Span } from './motion'
   let {
     value = $bindable(),
     options,
     label,
     onchange,
     icons = false,
+    tabs,
   }: {
     value: T;
     /** `hint` is a plain tooltip, such as why an option is off. `desc` says what the option does. */
@@ -14,30 +18,33 @@
     onchange?: (v: T) => void;
     /** Draw each option's glyph before its name. */
     icons?: boolean;
+    /** The id of the panel these choices open. */
+    tabs?: string;
   } = $props();
 
   let el = $state<HTMLDivElement>();
-  let x = $state(0);
-  let w = $state(0);
-  let ready = $state(false);
-  // Counts the thumb's journeys, so each one plays its stretch once.
-  let trips = $state(0);
+  let thumb = $state<HTMLElement>();
+  let place = $state<Span>([0, 0]);
+  // The option the thumb stands on. A resize moves it at once and only a new choice is a journey.
+  let stands = -1;
 
   const index = $derived(options.findIndex((o) => o.value === value));
   const tabStop = $derived(index>=0 && !options[index].disabled ? index : options.findIndex(o=>!o.disabled));
 
   // One thumb slides to the chosen option, measured from the buttons themselves so labels of any
-  // length line up. The first placement is instant; only changes animate.
+  // length line up.
   function measure(i: number) {
     const end = el?.querySelectorAll<HTMLButtonElement>("button")[i];
-    if (!end) return;
-    if (ready && end.offsetLeft !== x) trips++;
-    x = end.offsetLeft;
-    w = end.offsetWidth;
-    if (!ready && w > 0) requestAnimationFrame(() => (ready = true));
+    if (!end || !el) return;
+    const from = place, to: Span = [end.offsetLeft - 2, end.offsetWidth];
+    if (from[0] === to[0] && from[1] === to[1]) return void (stands = i);
+    place = to;
+    if (thumb && stands >= 0 && stands !== i) travel(thumb, 'x', from, to, !!tabs && !!el.closest('.focus'));
+    stands = to[1] > 0 ? i : -1;
     // A row of tabs too narrow for all of them keeps the chosen one in view.
-    if (el && el.scrollWidth > el.clientWidth + 1 && (x < el.scrollLeft || x + w > el.scrollLeft + el.clientWidth))
-      el.scrollTo({ left: x - (el.clientWidth - w) / 2, behavior: el.closest('.still') || !ready ? 'instant' : 'smooth' });
+    const [x, w] = to;
+    if (el.scrollWidth > el.clientWidth + 1 && (x < el.scrollLeft || x + w > el.scrollLeft + el.clientWidth))
+      el.scrollTo({ left: x - (el.clientWidth - w) / 2, behavior: el.closest('.still') || from[1] === 0 ? 'instant' : 'smooth' });
   }
   $effect(() => measure(index));
   // A control that mounts hidden (inside a closed dialog or a collapsed section) measures zero;
@@ -68,20 +75,20 @@
 </script>
 
 <!-- "short" (two options) lets a narrow settings row keep the control beside its label. -->
-<div class="seg" class:short={options.length <= 2} role="radiogroup" aria-label={label} tabindex="-1" onkeydown={key} bind:this={el}>
-  <span class="thumb" class:ready class:shown={w > 0 && index >= 0} style:transform="translateX({x - 2}px)" style:width="{w}px" aria-hidden="true">
-    {#key trips}<i class:trip={trips > 0}></i>{/key}
-  </span>
+<div class="seg" class:short={options.length <= 2} role={tabs ? 'tablist' : 'radiogroup'} aria-label={label} tabindex="-1" onkeydown={key} bind:this={el}>
+  <span class="thumb" class:shown={place[1] > 0 && index >= 0} bind:this={thumb} style:transform="translateX({place[0]}px)" style:width="{place[1]}px" aria-hidden="true"><i></i></span>
   {#each options as o, i (o.value)}
     <button
       type="button"
-      role="radio"
-      aria-checked={o.value === value}
+      role={tabs ? 'tab' : 'radio'}
+      aria-checked={tabs ? undefined : o.value === value}
+      aria-selected={tabs ? o.value === value : undefined}
+      aria-controls={tabs && o.value === value ? tabs : undefined}
       disabled={o.disabled}
       tabindex={i === tabStop ? 0 : -1}
       class:on={i === index}
       class:muted={o.disabled}
-      title={o.hint ?? o.desc}
+      data-tip={o.hint ?? o.desc}
       onclick={() => pick(o.value)}
       >{#if icons && o.icon}<Icon name={o.icon} size={15}/>{/if}{o.label}</button
     >
@@ -106,7 +113,6 @@
   }
   .thumb {position:absolute;top:2px;left:2px;height:var(--key-height,24px);opacity:0;pointer-events:none}
   .thumb.shown {opacity:1}
-  .thumb.ready {transition:transform var(--dur-panel) var(--ease-snap),width var(--dur-panel) var(--ease-out)}
   /* The chosen segment is a raised key: lit along its top edge, a hairline
      all round, and a short shadow that seats it in the track. */
   i {
@@ -118,10 +124,6 @@
       0 1px 2px rgb(0 0 0 / 0.36),
       0 0 0 0.5px rgb(0 0 0 / 0.3);
   }
-  /* The key stretches along its way and settles, as something with weight does. */
-  .trip {animation:stretch var(--dur-panel) var(--ease-out)}
-  @keyframes stretch {30% {transform:scale(1.1,.82)} 68% {transform:scale(.985,1.03)}}
-  :global(.balanced) .trip {animation:none}
   button {
     position: relative;
     appearance: none;
@@ -131,6 +133,7 @@
     font: 500 12.5px / 1 var(--face-ui);
     letter-spacing: -0.005em;
     height: var(--key-height,24px);
+    min-width: 24px;
     padding: 0 10px;
     gap: 7px;
     border-radius: var(--r-sm);
@@ -140,28 +143,31 @@
       color var(--dur-std) var(--ease-std);
     white-space: nowrap;
   }
-  button:hover:not(.on) {color:var(--text);background:rgb(var(--text-rgb) / 0.055)}
-  button:active:not(.on):not(:disabled) {background:rgb(var(--text-rgb) / 0.1)}
-  button.on {color:var(--text);font-weight:550}
+  button:hover:not(.on,:disabled) {color:var(--text);background:rgb(var(--text-rgb) / 0.055)}
+  button:active:not(.on,:disabled) {background:rgb(var(--text-rgb) / 0.1)}
+  button:active:not(:disabled) {transform:none}
+  button.on {color:var(--text)}
+  button.on:hover {background:none}
   button.on :global(svg) {color:var(--live-2)}
   button.muted:not(.on) {opacity:0.45}
   button:focus-visible {outline-offset:0}
 
-  /* Sable: a lens slides over the names. Its rim splits a little light, and it swells as it goes. */
+  /* Sable: a lens slides over the names. Its rim splits a little light, and it gives under the finger. */
   :global(.sable) .seg {border-color:transparent;background:rgb(var(--text-rgb) / .085);box-shadow:inset 0 1px 2px rgb(0 0 0 / .26),inset 0 0 0 .5px rgb(255 255 255 / .09),0 .5px 0 rgb(255 255 255 / .07)}
   :global(.sable) i {
     background:linear-gradient(180deg,rgb(255 255 255 / calc(.2 + .1 * var(--glass-lens))),rgb(255 255 255 / .09) 48%,rgb(255 255 255 / calc(.13 + .08 * var(--glass-lens))));
     box-shadow:inset 0 1px .5px rgb(255 255 255 / calc(.26 + .4 * var(--glass-lens))),inset 0 -.5px .5px rgb(255 255 255 / calc(.1 + .26 * var(--glass-lens))),inset 0 0 0 .5px rgb(255 255 255 / .16),
-      inset 4px 0 5px -4.5px rgb(from var(--fringe-a,#9ae8ff) r g b / var(--split,.4)),inset -4px 0 5px -4.5px rgb(from var(--fringe-b,#ffb3e6) r g b / var(--split,.4)),0 3px 8px -2px rgb(0 0 0 / .42)}
-  :global(.sable:not(.balanced)) .trip {animation-name:swell}
-  @keyframes swell {32% {transform:scale(1.13,1.12)} 70% {transform:scale(.98,.985)}}
+      inset 4px 0 5px -4.5px rgb(from var(--fringe-a,#9ae8ff) r g b / var(--split,.4)),inset -4px 0 5px -4.5px rgb(from var(--fringe-b,#ffb3e6) r g b / var(--split,.4)),0 3px 8px -2px rgb(0 0 0 / .42);
+    transition:scale var(--dur-std) var(--ease-out)}
+  :global(.sable) .seg:has(button.on:active) i {scale:1.03 1.1}
+  :global(.sable.light) .seg {box-shadow:inset 0 1px 2px rgb(30 32 60 / .08),inset 0 0 0 .5px rgb(30 32 60 / .06),0 .5px 0 #fff}
   :global(.sable.light) i {background:linear-gradient(180deg,#fff,#ffffffd9);box-shadow:inset 0 0 0 .5px #ffffff,0 0 0 .5px #1b1c3a1a,0 3px 8px -2px #1b1c3a33}
 
   /* Dither: a flat key with a printed edge on the side it is lit from. */
   :global(.dither) .seg {background:var(--bg-well);box-shadow:none}
   :global(.dither) i {overflow:hidden;background:var(--segment);box-shadow:inset 0 0 0 1px var(--border-control)}
   :global(.dither) i::after {content:"";position:absolute;inset:1px;border-radius:inherit;opacity:var(--dither-strength);
-    background:radial-gradient(circle,var(--live-2) .95px,transparent 1.25px) 0 0 / 3px 3px;-webkit-mask:linear-gradient(0deg,#000,transparent 44%);mask:linear-gradient(0deg,#000,transparent 44%)}
+    background:var(--live-2);mask:linear-gradient(0deg,#000,transparent 44%),var(--tile);mask-composite:intersect}
 
   :global(.focus) .seg {box-shadow:none}
   :global(.focus) i {background:var(--segment);box-shadow:inset 0 0 0 1px var(--border),0 1px 2px #0002}
@@ -171,6 +177,6 @@
     .seg {border-color:CanvasText}
     i {forced-color-adjust:none;background:Highlight!important;box-shadow:none!important}
     i::after {display:none}
-    button.on {forced-color-adjust:none;color:HighlightText}
+    button.on,button.on :global(svg) {forced-color-adjust:none;color:HighlightText}
   }
 </style>

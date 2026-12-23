@@ -1,8 +1,8 @@
-/** The twelve landscapes behind the themes, as plain SVG text. The glass style shows them as they
- *  are. `print.ts` samples the same text for the halftone and the contour drawing, so one theme
- *  has one place in every style. The box is 800 by 260. */
+/** The places behind the themes, as plain SVG text. The glass style shows them as they are.
+ *  `print.ts` samples the same text for the halftone and the contour drawing, so one theme has one
+ *  place in every style. The box is 800 by 260. */
 export type Scene = {
-  /** `none` stretches the horizon across any width. `slice` keeps a disc round. */
+  /** `none` stretches the horizon across any width. `slice` keeps every proportion. */
   fit: 'none' | 'slice'
   /** The dark, middle and light of the scene, for a surface that only needs its colour. */
   mood: [string, string, string]
@@ -94,6 +94,14 @@ const fold = (id: string, i: number, d: string, top: string, foot: string) =>
   defs(linear(id + 's' + i, [[0, top], [1, foot]], 'x1=".2" x2=".72" y2="1"'))
   + path(d, 'fill="#4b5268" opacity=".1" transform="translate(0 -9)"') + path(d, 'fill="#4b5268" opacity=".12" transform="translate(0 -4)"')
   + path(d, `fill="url(#${id}s${i})"`)
+
+/** A bent sheet of glass: colour gathered along its length, light caught on its near edge and a
+ *  darker line where it turns away. */
+const ribbon = (id: string, i: number, d: string, [a, b, c]: string[], rim: string, strength: number) => defs(
+    linear(id + 'r' + i, [[0, a, strength], [.48, b, strength * .92], [1, c, strength]], 'x2="1" y2=".34"'),
+    linear(id + 'w' + i, [[0, '#fff', .34], [.34, '#fff', .06], [.7, '#000', .02], [1, '#000', .16]]),
+    linear(id + 'e' + i, [[0, rim, .16], [.3, rim, .95], [.56, rim, .3], [.8, rim, .9], [1, rim, .12]], 'x2="1" y2="0"'))
+  + path(d, `fill="url(#${id}r${i})"`) + path(d, `fill="url(#${id}w${i})"`) + path(d, `fill="none" stroke="url(#${id}e${i})" stroke-width="1.6"`)
 
 export const SCENES: Scene[] = [
   { fit: 'none', mood: ['#101630', '#6a5aa6', '#ffc3a7'], body: lake(['#23245f', '#8470c0', '#ffc3a7', '#423775', '#27204d', '#101630', '#f0cee8'], 561, false) },
@@ -189,4 +197,62 @@ export const SCENES: Scene[] = [
     + fold(id, 1, 'M0 116C150 86 236 168 372 176S640 84 800 96V260H0Z', '#fffefb', '#d5dbe8')
     + fold(id, 2, 'M800 138C690 118 590 196 452 204S150 142 0 184V260H800Z', '#ffffff', '#ccd4e4')
     + fold(id, 3, 'M0 204C130 176 262 236 412 238S690 190 800 196V260H0Z', '#fdfdfd', '#c3ccdf') },
+  // Solarium: sheets of pale glass with the morning behind them.
+  { fit: 'none', mood: ['#9db6e6', '#dfe6fb', '#fff6ea'], body: id => defs(
+      linear(id + 'air', [[0, '#c9d8fa'], [.5, '#eef0fd'], [1, '#ffe9da']], 'x2=".9" y2="1"'),
+      radial(id + 'dawn', [[0, '#fffaf0'], [.4, '#ffe3cf', .75], [1, '#ffd3c4', 0]]))
+    + `<rect width="800" height="260" fill="url(#${id}air)"/><ellipse cx="590" cy="60" rx="330" ry="170" fill="url(#${id}dawn)"/>`
+    + ribbon(id, 0, 'M-40 210C120 60 300 30 470 96S720 210 860 96V-20C700 90 620 20 470 -10S110 -10 -40 90Z', ['#b9ccff', '#e9e4ff', '#ffe2da'], '#ffffff', .8)
+    + ribbon(id, 1, 'M-40 262C90 250 210 92 392 92S640 232 860 168V96C700 190 560 60 410 56S130 150 -40 190Z', ['#8fb0f7', '#c8c6ff', '#ffd2cf'], '#ffffff', .82)
+    + ribbon(id, 2, 'M-40 300C140 300 260 164 420 158S660 268 860 226V168C680 240 560 118 410 112S120 250 -40 244Z', ['#7ea2f2', '#b2b7fb', '#ffc3c0'], '#ffffff', .86)
+    + ribbon(id, 3, 'M-40 320C170 330 300 230 450 220S690 300 860 280V226C680 280 560 176 420 170S150 300 -40 292Z', ['#86aaf3', '#a9b4f6', '#f6bcc6'], '#fffdf8', .9) },
+  // Nocturne: the same glass at night, lit from inside.
+  { fit: 'none', mood: ['#05060f', '#2b2a86', '#ff9d7a'], body: id => defs(
+      linear(id + 'dark', [[0, '#04050c'], [.55, '#0a0b22'], [1, '#120a24']], 'x2=".7" y2="1"'),
+      radial(id + 'core', [[0, '#ff8f6b', .9], [.3, '#c23b8f', .55], [.7, '#3f2fc4', .28], [1, '#1a1a6a', 0]]))
+    + `<rect width="800" height="260" fill="url(#${id}dark)"/><ellipse cx="500" cy="150" rx="330" ry="170" fill="url(#${id}core)"/>`
+    + ribbon(id, 0, 'M-40 60C140 -30 330 40 470 120S720 190 860 40V-30C700 80 620 40 500 0S120 -90 -40 -10Z', ['#1b2f9e', '#4a34c9', '#0d0f3a'], '#9db4ff', .8)
+    + ribbon(id, 1, 'M-40 190C110 60 280 40 440 128S700 262 860 120V40C710 170 600 90 470 40S120 -10 -40 90Z', ['#2743d6', '#8a35c9', '#1b1454'], '#b9c6ff', .86)
+    + ribbon(id, 2, 'M-40 262C90 230 230 110 400 158S680 300 860 196V120C700 236 560 130 430 88S120 140 -40 184Z', ['#1f62ea', '#d8418f', '#3a1a78'], '#ffd1c2', .9)
+    + ribbon(id, 3, 'M-40 320C150 320 280 190 440 210S690 320 860 280V196C700 280 560 196 420 158S140 260 -40 252Z', ['#10268a', '#5a1f86', '#12082e'], '#ff9d7a', .95) },
+  // Lattice: a lit sphere, big enough for a coarse grid to hold it.
+  { fit: 'slice', mood: ['#060805', '#5b8a1e', '#dcff8f'], body: id => defs(
+      radial(id + 'orb', [[0, '#f6ffd9'], [.26, '#c9f56a'], [.58, '#6ea323'], [.84, '#1f330b'], [1, '#080c05']], 'cx=".36" cy=".26" r=".84"'),
+      radial(id + 'dust', [[0, '#0a1005', .94], [.62, '#0a1005', .7], [1, '#0a1005', 0]]),
+      linear(id + 'floor', [[0, '#8fcb33', .5], [.3, '#33510f', .5], [1, '#060805', 0]]))
+    + `<rect width="800" height="260" fill="#050704"/><circle cx="412" cy="138" r="112" fill="url(#${id}orb)"/>`
+    + `<g fill="url(#${id}dust)"><ellipse cx="386" cy="172" rx="62" ry="24" transform="rotate(-24 386 172)"/><ellipse cx="452" cy="112" rx="50" ry="20" transform="rotate(-32 452 112)"/><ellipse cx="352" cy="110" rx="26" ry="15" transform="rotate(-20 352 110)"/><ellipse cx="470" cy="184" rx="40" ry="17" transform="rotate(-30 470 184)"/></g>`
+    + `<rect y="226" width="800" height="34" fill="url(#${id}floor)"/>`
+    + many(9, i => `<rect x="${i * 97 % 780}" y="${26 + i * 53 % 150}" width="7" height="7" fill="#c9f56a" opacity="${(.28 + i % 3 * .16).toFixed(2)}"/>`) },
+  // Cipher: slow shapes of light in a dark room, for characters to fill.
+  { fit: 'slice', mood: ['#0b0405', '#8c1f33', '#ffb3ad'], body: id => defs(
+      radial(id + 'warm', [[0, '#ffc9c0'], [.3, '#ff5d6c', .84], [.66, '#7a1c30', .5], [1, '#2a0a12', 0]]),
+      radial(id + 'cool', [[0, '#ff7d86', .8], [.5, '#8c2136', .5], [1, '#2a0a12', 0]]),
+      radial(id + 'hush', [[0, '#070203'], [.6, '#070203', .92], [1, '#070203', 0]]))
+    + `<rect width="800" height="260" fill="#090304"/><ellipse cx="300" cy="96" rx="190" ry="78" fill="url(#${id}warm)" transform="rotate(-14 300 96)"/>`
+    + `<ellipse cx="520" cy="176" rx="176" ry="54" fill="url(#${id}warm)" transform="rotate(18 520 176)"/><ellipse cx="640" cy="60" rx="170" ry="60" fill="url(#${id}cool)" transform="rotate(24 640 60)"/>`
+    + `<ellipse cx="140" cy="214" rx="180" ry="46" fill="url(#${id}cool)" transform="rotate(-8 140 214)"/>`
+    + `<ellipse cx="384" cy="112" rx="64" ry="42" fill="url(#${id}hush)"/><ellipse cx="236" cy="150" rx="86" ry="30" fill="url(#${id}hush)" transform="rotate(-20 236 150)"/><ellipse cx="600" cy="140" rx="70" ry="26" fill="url(#${id}hush)" transform="rotate(20 600 140)"/>` },
+  // Vesper: three hills on a map, last light on the tallest.
+  { fit: 'none', mood: ['#14110c', '#6b5530', '#f0d49a'], body: id => defs(
+      radial(id + 'high', [[0, '#fff1cf'], [.22, '#e6c07c', .92], [.6, '#6b5530', .52], [1, '#2a2116', 0]]),
+      radial(id + 'low', [[0, '#d9b26a', .85], [.5, '#5c4928', .5], [1, '#2a2116', 0]]))
+    + '<rect width="800" height="260" fill="#17130d"/>'
+    + `<ellipse cx="560" cy="110" rx="330" ry="170" fill="url(#${id}high)" transform="rotate(-10 560 110)"/><ellipse cx="190" cy="180" rx="260" ry="128" fill="url(#${id}low)" transform="rotate(14 190 180)"/>`
+    + `<ellipse cx="330" cy="40" rx="190" ry="74" fill="url(#${id}low)"/><ellipse cx="700" cy="236" rx="210" ry="76" fill="url(#${id}low)"/>` },
+  // Beacon: one lamp and its beam, in flat shapes with hard edges.
+  { fit: 'slice', mood: ['#000000', '#6b5a00', '#ffe14d'], body: id => defs(
+      radial(id + 'lamp', [[0, '#fffbe0'], [.2, '#ffe14d'], [.5, '#8a7400', .7], [1, '#000', 0]]), linear(id + 'beam', [[0, '#ffe14d', .95], [1, '#ffe14d', .04]], ''))
+    + `<rect width="800" height="260" fill="#000"/><circle cx="318" cy="112" r="150" fill="url(#${id}lamp)"/>`
+    + path('M318 112 800 -30V236Z', `fill="url(#${id}beam)"`) + `<circle cx="318" cy="112" r="24" fill="#fff"/>`
+    + path('M0 222H800V260H0Z', 'fill="#161300"') },
+  // Newsprint: a big sun over hills, two inks on warm paper.
+  { fit: 'slice', paper: true, mood: ['#e8e2d4', '#7f95e8', '#fbf8f0'], body: id => defs(
+      linear(id + 'sheet', [[0, '#f7f3e8'], [1, '#efe9da']]), linear(id + 'sun', [[0, '#ff6a4d'], [1, '#ffb59b']]),
+      linear(id + 'a', [[0, '#a9b8f0'], [1, '#d9dff6']]), linear(id + 'b', [[0, '#6d86ea'], [1, '#b6c3f3']]), linear(id + 'c', [[0, '#2f52d8'], [1, '#6f88e8']]))
+    + `<rect width="800" height="260" fill="url(#${id}sheet)"/><circle cx="452" cy="104" r="66" fill="url(#${id}sun)"/>`
+    + path('M0 168C120 118 230 128 330 158S560 128 660 142 760 158 800 150V260H0Z', `fill="url(#${id}a)"`)
+    + path('M0 190C90 176 190 204 300 194S470 150 580 168 730 206 800 188V260H0Z', `fill="url(#${id}b)"`)
+    + path('M0 226C140 196 260 212 380 226S640 212 800 224V260H0Z', `fill="url(#${id}c)"`)
+    + path('M250 74q14 -12 26 0q12 -12 26 0M312 96q9 -8 17 0q8 -8 17 0', 'fill="none" stroke="#2f52d8" stroke-width="3"') },
 ]

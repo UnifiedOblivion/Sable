@@ -1,59 +1,98 @@
-/** Prints a scene with ink: a halftone in one of four patterns for Dither, contour lines for Focus.
- *  Settings runs without a GPU, so every picture is made once on the CPU and kept as pixels. */
+/** Prints a scene with ink: a halftone in one of six patterns for Dither, contour lines for Focus,
+ *  and the scene as it is for Sable. Settings runs without a GPU, so every picture is made once on
+ *  the CPU and kept as pixels. */
 import { SCENES } from './scenes'
 import type { DitherPattern } from './shell'
 
-export type Ink = DitherPattern | 'Contour'
+export type Ink = DitherPattern | 'Contour' | 'Plain'
 type Plate = { w: number; h: number; rgb: Float32Array; light: Float32Array }
 const PW = 400, PH = 130
 const plates = new Map<number, Promise<Plate | null>>()
 
-/** The whole scene as a file of its own, for an image or a canvas. */
-export const picture = (tone: number, w = 800, h = 260) => 'data:image/svg+xml,' + encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 800 260" preserveAspectRatio="none">${SCENES[tone].body('s')}</svg>`)
+/** The part of a scene that shows in a place of this shape, in shares of the scene. A scene that
+ *  keeps its proportions shows its middle. The others stretch to any width, but in a tall place
+ *  they give only a little before their sides go, so the sun stays round. */
+function crop(tone: number, w: number, h: number) {
+  const shape = (w / h) / (800 / 260), keeps = SCENES[tone].fit === 'slice'
+  const wide = Math.min(1, shape * (keeps ? 1 : 1.25)), tall = keeps ? Math.min(1, 1 / shape) : 1
+  return { left: (1 - wide) / 2, top: (1 - tall) / 2, wide, tall }
+}
+/** The whole scene as a file of its own, for an image or a canvas. `fit` shows the part that suits
+ *  the size given, instead of stretching all of it. */
+export const picture = (tone: number, w = 800, h = 260, fit = false) => {
+  const { left, top, wide, tall } = fit ? crop(tone, w, h) : { left: 0, top: 0, wide: 1, tall: 1 }
+  return 'data:image/svg+xml,' + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="${left * 800} ${top * 260} ${wide * 800} ${tall * 260}" preserveAspectRatio="none">${SCENES[tone].body('s')}</svg>`)
+}
+
+/** The scene drawn once at a size, or null when it cannot be read. */
+export function raster(tone: number, w: number, h: number, fit = false) {
+  return new Promise<ImageData | null>(done => {
+    const image = new Image()
+    image.onerror = () => done(null)
+    image.onload = () => {
+      const canvas = document.createElement('canvas')
+      canvas.width = w; canvas.height = h
+      const g = canvas.getContext('2d', { willReadFrequently: true })
+      if (!g) return done(null)
+      g.drawImage(image, 0, 0, w, h)
+      done(g.getImageData(0, 0, w, h))
+    }
+    image.src = picture(tone, w, h, fit)
+  })
+}
 
 /** A scene's colour and light at a coarse size, softened a little so contours run clean. */
 function plate(tone: number) {
   let made = plates.get(tone)
   if (!made) {
-    made = new Promise<Plate | null>(done => {
-      const image = new Image()
-      image.onerror = () => done(null)
-      image.onload = () => {
-        const canvas = document.createElement('canvas')
-        canvas.width = PW; canvas.height = PH
-        const g = canvas.getContext('2d', { willReadFrequently: true })
-        if (!g) return done(null)
-        g.drawImage(image, 0, 0, PW, PH)
-        const px = g.getImageData(0, 0, PW, PH).data, n = PW * PH
-        const rgb = new Float32Array(n * 3), light = new Float32Array(n)
-        for (let i = 0; i < n; i++) {
-          const r = px[i * 4] / 255, gr = px[i * 4 + 1] / 255, b = px[i * 4 + 2] / 255
-          rgb[i * 3] = r; rgb[i * 3 + 1] = gr; rgb[i * 3 + 2] = b
-          light[i] = .3 * r + .55 * gr + .15 * b
-        }
-        done({ w: PW, h: PH, rgb, light: soften(light, PW, PH) })
+    made = raster(tone, PW, PH).then(image => {
+      if (!image) return null
+      const px = image.data, n = PW * PH, rgb = new Float32Array(n * 3), light = new Float32Array(n)
+      for (let i = 0; i < n; i++) {
+        const r = px[i * 4] / 255, gr = px[i * 4 + 1] / 255, b = px[i * 4 + 2] / 255
+        rgb[i * 3] = r; rgb[i * 3 + 1] = gr; rgb[i * 3 + 2] = b
+        light[i] = .3 * r + .55 * gr + .15 * b
       }
-      image.src = picture(tone, PW, PH)
+      soften(light, PW, PH)
+      return { w: PW, h: PH, rgb, light }
     })
     plates.set(tone, made)
   }
   return made
 }
-/** A box blur three cells wide, twice. */
-function soften(from: Float32Array, w: number, h: number) {
-  let a = from, b = new Float32Array(from.length)
-  for (let pass = 0; pass < 2; pass++) {
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      let sum = 0
-      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++)
-        sum += a[Math.min(h - 1, Math.max(0, y + j)) * w + Math.min(w - 1, Math.max(0, x + i))]
-      b[y * w + x] = sum / 9
+/** A box blur `r` cells to each side, three times each way. Edges repeat. */
+function ease(a: Float32Array, w: number, h: number, r: number) {
+  if (r < 1) return
+  const line = new Float32Array(Math.max(w, h)), size = r * 2 + 1
+  const across = (from: number, n: number, step: number) => {
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0, k = from; i < n; i++, k += step) line[i] = a[k]
+      let sum = line[0] * (r + 1)
+      for (let i = 1; i <= r; i++) sum += line[Math.min(n - 1, i)]
+      for (let i = 0, k = from; i < n; i++, k += step) {
+        a[k] = sum / size
+        sum += line[Math.min(n - 1, i + r + 1)] - line[Math.max(0, i - r)]
+      }
     }
-    const spare = pass ? new Float32Array(from.length) : new Float32Array(from.length)
-    ;[a, b] = [b, spare]
   }
-  return a
+  for (let y = 0; y < h; y++) across(y * w, w, 1)
+  for (let x = 0; x < w; x++) across(x, h, w)
+}
+/** A box blur three cells wide, twice each way. Edges repeat. */
+function soften(a: Float32Array, w: number, h: number) {
+  const across = (from: number, n: number, step: number) => {
+    let before = a[from]
+    for (let i = 0, k = from; i < n; i++, k += step) {
+      const here = a[k]
+      a[k] = (before + here + (i + 1 < n ? a[k + step] : here)) / 3
+      before = here
+    }
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    for (let y = 0; y < h; y++) across(y * w, w, 1)
+    for (let x = 0; x < w; x++) across(x, h, w)
+  }
 }
 
 const BAYER = (() => {
@@ -65,6 +104,18 @@ const BAYER = (() => {
   }
   return Float32Array.from(m.flat(), v => (v + .5) / 64)
 })()
+/** When the cell at a column and row changes hands, from 0 to 1. Neighbours are far apart in it, so
+ *  a change arrives evenly and never as a wipe. */
+export const turn = (col: number, row: number) => BAYER[(row & 7) * 8 + (col & 7)]
+
+/** The small characters of the Glyphs print, faintest first: five rows of three bits. They run by
+ *  how much of their cell they light, so a page of them reads as tone. */
+const SIGNS = [
+  [0, 0, 0, 0, 0], [0, 0, 2, 0, 0], [0, 0, 0, 2, 2], [0, 2, 0, 2, 0], [0, 0, 7, 0, 0], [1, 0, 2, 0, 4], [0, 2, 7, 2, 0], [1, 1, 2, 4, 4],
+  [0, 7, 0, 7, 0], [7, 1, 2, 2, 2], [5, 5, 2, 5, 5], [7, 1, 7, 4, 7], [7, 5, 5, 5, 7], [7, 5, 7, 1, 7], [5, 7, 5, 7, 5], [7, 5, 7, 5, 7],
+]
+/** The page pixels one mark takes up. */
+export const pitchOf = (ink: Ink) => ({ Dots: 4, Bayer: 3, Lines: 4, Weave: 5, Glyphs: 5, Cells: 6, Contour: 4, Plain: 4 })[ink]
 
 export type Print = {
   tone: number; ink: Ink
@@ -74,39 +125,47 @@ export type Print = {
   strength: number
   /** A light passing over the print: where it stands from 0 to 1, how wide it is and how strong. */
   sweep?: { x: number; y?: number; r: number; power: number }
-  /** How far the print has developed, from nothing to all of it. */
-  shown?: number
   /** Ink on paper, for a light window. */
   paper?: boolean
 }
 const clamp = (v: number, lo = 0, hi = 1) => v < lo ? lo : v > hi ? hi : v
 
-/** Draw one print. Resolves to false when the scene could not be read. */
-export async function print(canvas: HTMLCanvasElement, order: Print) {
+/** Make one print. Resolves to null when the scene could not be read. */
+export async function print(order: Print): Promise<ImageData | null> {
+  if (order.ink === 'Plain') return raster(order.tone, Math.max(1, Math.round(order.w * order.scale)), Math.max(1, Math.round(order.h * order.scale)), true)
   const source = await plate(order.tone)
-  if (!source) return false
-  draw(canvas, order, source)
-  return true
+  return source && compose(order, source)
 }
-/** Draw again without waiting, once a scene has been read. */
-export function redraw(canvas: HTMLCanvasElement, order: Print, source: Plate) { draw(canvas, order, source) }
-export const ready = (tone: number) => plate(tone)
-
-function draw(canvas: HTMLCanvasElement, { tone, ink, w, h, scale, strength, sweep, shown = 1, paper }: Print, source: Plate) {
-  // Square dots are drawn one pixel to a cell and enlarged by the page. Round ones and lines need the
-  // device's own pixels.
-  const square = ink === 'Bayer', cell = square ? 3 : ink === 'Dots' ? 4 : ink === 'Lines' ? 4 : 5
-  const W = Math.max(1, Math.round(square ? w / cell : w * scale)), H = Math.max(1, Math.round(square ? h / cell : h * scale))
-  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H }
-  const g = canvas.getContext('2d')
-  if (!g) return
-  const out = g.createImageData(W, H), px = out.data
-  // The part of the scene in view: all of it stretched, or its middle at its own proportions.
-  let left = 0, top = 0, wide = 1, tall = 1
-  if (SCENES[tone].fit === 'slice') {
-    const shape = (w / h) / (800 / 260)
-    if (shape > 1) { tall = 1 / shape; top = (1 - tall) / 2 } else { wide = shape; left = (1 - wide) / 2 }
+/** Put a print on its canvas. */
+export function lay(canvas: HTMLCanvasElement, image: ImageData) {
+  if (canvas.width !== image.width || canvas.height !== image.height) { canvas.width = image.width; canvas.height = image.height }
+  canvas.getContext('2d')?.putImageData(image, 0, 0)
+}
+/** One picture giving way to another of the same size, `u` of the way through. In a print each mark
+ *  changes at its own moment, and `cell` is its size in the canvas's own pixels. A picture without
+ *  marks has no cell, and melts. */
+export function between(from: ImageData, to: ImageData, u: number, cell: number) {
+  const out = new ImageData(to.width, to.height), W = to.width
+  if (!cell) {
+    const a = from.data, b = to.data, o = out.data, k = Math.round(u * 256)
+    for (let i = 0; i < o.length; i++) o[i] = a[i] + ((b[i] - a[i]) * k >> 8)
+    return out
   }
+  const a = new Uint32Array(from.data.buffer), b = new Uint32Array(to.data.buffer), o = new Uint32Array(out.data.buffer)
+  for (let y = 0, k = 0; y < to.height; y++) {
+    const row = (Math.floor(y / cell) & 7) * 8
+    for (let x = 0; x < W; x++, k++) o[k] = BAYER[row + (Math.floor(x / cell) & 7)] < u ? b[k] : a[k]
+  }
+  return out
+}
+
+function compose({ tone, ink, w, h, scale, strength, sweep, paper }: Print, source: Plate) {
+  // Square dots are drawn one pixel to a cell and enlarged by the page. The others need the
+  // device's own pixels.
+  const square = ink === 'Bayer', cell = pitchOf(ink)
+  const W = Math.max(1, Math.round(square ? w / cell : w * scale)), H = Math.max(1, Math.round(square ? h / cell : h * scale))
+  const out = new ImageData(W, H), px = out.data
+  const { left, top, wide, tall } = crop(tone, w, h)
   const { rgb, light, w: sw, h: sh } = source, pale = !!SCENES[tone].paper
   const at = (u: number, v: number) => {
     const x = clamp((left + u * wide) * sw - .5, 0, sw - 1), y = clamp((top + v * tall) * sh - .5, 0, sh - 1)
@@ -123,17 +182,35 @@ function draw(canvas: HTMLCanvasElement, { tone, ink, w, h, scale, strength, swe
     return sweep.power * Math.exp(-(dx * dx + dy * dy))
   }
   const put = (o: number, r: number, gr: number, b: number) => { px[o] = r * 255; px[o + 1] = gr * 255; px[o + 2] = b * 255; px[o + 3] = 255 }
+  /** One pixel of ink over a scene's colour. Ink takes the scene's own colour, brought up to full
+   *  strength against the dark ground between the marks. On paper it darkens instead. */
+  const mark = (o: number, n: number, l: number, a: number, dim = .2) => {
+    const r = rgb[n], gr = rgb[n + 1], b = rgb[n + 2]
+    if (pale) {
+      // Paper shows between the marks, and a mark is the scene's own colour, deepened.
+      // A colour is only deepened as far as it is pale, so a red stays red.
+      const bare = .62 * strength * (1 - a), d = a * .46 * strength * (.3 + .7 * Math.min(r, gr, b))
+      return put(o, (r + (.985 - r) * bare) * (1 - d * 1.06), (gr + (.98 - gr) * bare) * (1 - d), (b + (.965 - b) * bare) * (1 - d * .8))
+    }
+    const gain = (.5 + .5 * l) / Math.max(r, gr, b, .02) * 1.12
+    const pr = r * dim + (Math.min(1, r * gain) - r * dim) * a, pg = gr * dim + (Math.min(1, gr * gain) - gr * dim) * a, pb = b * dim + (Math.min(1, b * gain) - b * dim) * a
+    put(o, r + (pr - r) * strength, gr + (pg - gr) * strength, b + (pb - b) * strength)
+  }
 
   if (ink === 'Contour') {
     // Lines of equal light, as on a map. Every fourth is heavier.
     const ground = paper ? .955 : .072, line = paper ? .42 : .74, levels = 13
     const row = new Float32Array((W + 1) * (H + 1))
     for (let y = 0; y <= H; y++) for (let x = 0; x <= W; x++) row[y * (W + 1) + x] = smooth(x / W, y / H) * levels
+    // A hard edge in the picture would stack every line in one place. Eased first, it is a slope.
+    ease(row, W + 1, H + 1, Math.round(2.2 * scale))
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const k = y * (W + 1) + x, v = row[k]
       const slope = Math.hypot(row[k + 1] - v, row[k + W + 1] - v) || 1e-6
       const near = Math.abs(v - Math.round(v)) / slope, heavy = Math.round(v) % 4 === 0
-      const a = clamp((heavy ? 1.15 : .8) * scale * .8 - near + .5) * (heavy ? .62 : .32) * clamp(slope * 90 / scale) * shown
+      // On a steep slope the light lines give way, so the heavy ones stay apart.
+      const room = 1 / (slope * scale), open = heavy ? .3 + .7 * clamp(room - .5) : clamp((room - 2.2) / 2)
+      const a = clamp((heavy ? 1.15 : .8) * scale * .8 - near + .5) * (heavy ? .62 : .36) * open * clamp(slope * 90 / scale)
       const c = ground + (line - ground) * a + (paper ? -.03 : .035) * (v / levels - .4)
       put((y * W + x) * 4, c, c, c + (paper ? .006 : .008))
     }
@@ -142,16 +219,41 @@ function draw(canvas: HTMLCanvasElement, { tone, ink, w, h, scale, strength, swe
     // the dark parts fall to a clean black.
     const steps = pale ? 6 : 4
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const u = (x + .5) / W, v = (y + .5) / H, at0 = at(u, v), k = at0 * 3, t = BAYER[(y & 7) * 8 + (x & 7)], o = (y * W + x) * 4
-      const l = light[at0], bright = clamp(l * (1 + lit(u, v)) + lit(u, v) * .05)
+      const u = (x + .5) / W, v = (y + .5) / H, at0 = at(u, v), k = at0 * 3, t = turn(x, y), o = (y * W + x) * 4
+      const l = light[at0], glow = lit(u, v), bright = clamp(l * (1 + glow) + glow * .05)
       const seen = pale ? clamp((bright - .72) / .28) : clamp((bright - .05) * 1.08)
-      const step = Math.min(1, Math.floor(seen * steps + t) / steps) * (shown >= 1 || t < shown ? 1 : 0)
+      const step = Math.min(1, Math.floor(seen * steps + t) / steps)
       const to = pale ? .74 + .26 * step : step
       for (let c = 0; c < 3; c++) {
         const s = rgb[k + c], ink = Math.min(1, s / Math.max(l, .04) * to)
         px[o + c] = (s + (ink - s) * strength) * 255
       }
       px[o + 3] = 255
+    }
+  } else if (ink === 'Cells' || ink === 'Glyphs') {
+    // One sample to a cell, and every edge on a whole pixel. A cell is hollow while it waits and
+    // filled once it is lit. A character is chosen by how much light its cell holds.
+    const signs = ink === 'Glyphs', wideCell = Math.round(cell * scale), tallCell = signs ? Math.round(7 * scale) : wideCell
+    const dot = Math.max(1, Math.round(scale)), side = Math.round((signs ? 3 : 4) * scale), edge = dot
+    for (let j = 0; j * tallCell < H; j++) for (let i = 0; i * wideCell < W; i++) {
+      const u = (i + .5) * wideCell / W, v = (j + .5) * tallCell / H, k = at(Math.min(1, u), Math.min(1, v)), n = k * 3
+      const shade = pale ? clamp((1 - light[k]) * 3.4 + .04) : light[k], glow = lit(u, v)
+      const l = clamp(shade * (1 + glow) + glow * .06), t = turn(i, j)
+      const sign = signs ? SIGNS[Math.min(SIGNS.length - 1, Math.floor(clamp((l - .03) * 1.12) * (SIGNS.length - 1) + t * .9))] : SIGNS[0]
+      const full = l * 1.06 > .1 + t * .74, waits = l > .035 + t * .09
+      for (let y = 0; y < tallCell; y++) for (let x = 0; x < wideCell; x++) {
+        const X = i * wideCell + x, Y = j * tallCell + y
+        if (X >= W || Y >= H) continue
+        let a = 0
+        if (signs) {
+          const col = Math.floor((x - dot) / dot), line = Math.floor((y - dot) / dot)
+          if (col >= 0 && col < 3 && line >= 0 && line < 5 && sign[line] >> (2 - col) & 1) a = .42 + .58 * l
+        } else if (x < side && y < side) {
+          const rim = x < edge || y < edge || x >= side - edge || y >= side - edge
+          a = full ? .5 + .5 * l : waits && rim ? .3 : 0
+        }
+        mark((Y * W + X) * 4, n, l, a, .13)
+      }
     }
   } else {
     const pitch = cell * scale, half = pitch / 2, soft = .75
@@ -160,34 +262,24 @@ function draw(canvas: HTMLCanvasElement, { tone, ink, w, h, scale, strength, swe
       for (let x = 0; x < W; x++) {
         const i = Math.floor(x / pitch), u = (i + .5) * pitch / W, fx = x + .5 - (i + .5) * pitch
         // Dots take one sample each. Threads and lines follow the scene along their length.
-        const k = ink === 'Dots' ? at(u, v) : at((x + .5) / W, ink === 'Lines' ? v : (y + .5) / H), n = k * 3, o = (y * W + x) * 4
-        const shade = pale ? clamp((1 - light[k]) * 3.4 + .04) : light[k]
-        const l = clamp(shade * (1 + lit(u, v)) + lit(u, v) * .06)
+        const k = ink === 'Dots' ? at(u, v) : at((x + .5) / W, ink === 'Lines' ? v : (y + .5) / H)
+        const shade = pale ? clamp((1 - light[k]) * 3.4 + .04) : light[k], glow = lit(u, v)
+        const l = clamp(shade * (1 + glow) + glow * .06)
         // The dot's edge in device pixels, from its share of the light.
         let edge: number
-        if (ink === 'Dots') edge = Math.sqrt(l) * half * 1.24 * shown - Math.hypot(fx, fy)
+        if (ink === 'Dots') edge = Math.sqrt(l) * half * 1.24 - Math.hypot(fx, fy)
         else if (ink === 'Lines') {
           const m = smooth((x + .5) / W, v)
-          edge = ((pale ? clamp((1 - m) * 3.2) : m) * 1.02 + lit(x / W, v) * .3) * half * shown - Math.abs(fy)
+          edge = ((pale ? clamp((1 - m) * 3.2) : m) * 1.02 + lit(x / W, v) * .3) * half - Math.abs(fy)
         } else {
           // Two crossed threads. Shade shows one, and light brings the other in over it.
           const a = Math.abs((((x + y) / scale) % cell + cell) % cell - cell / 2) * scale * .72
           const b = Math.abs((((x - y) / scale) % cell + cell) % cell - cell / 2) * scale * .72
-          edge = Math.max(clamp(l * 1.5) * half * .8 - a, clamp(l * 1.7 - .52) * half * .8 - b) * shown
+          edge = Math.max(clamp(l * 1.5) * half * .8 - a, clamp(l * 1.7 - .52) * half * .8 - b)
         }
-        const a = clamp(edge / soft + .5)
-        const r = rgb[n], gr = rgb[n + 1], b = rgb[n + 2], most = Math.max(r, gr, b, .02)
-        if (pale) {
-          const d = a * .42 * strength
-          put(o, r * (1 - d * 1.1), gr * (1 - d), b * (1 - d * .72))
-          continue
-        }
-        // Ink takes the scene's own colour, brought up to full strength between the dots' dark ground.
-        const gain = (.5 + .5 * l) / most, dim = .2
-        const pr = r * dim + (Math.min(1, r * gain * 1.12) - r * dim) * a, pg = gr * dim + (Math.min(1, gr * gain * 1.12) - gr * dim) * a, pb = b * dim + (Math.min(1, b * gain * 1.12) - b * dim) * a
-        put(o, r + (pr - r) * strength, gr + (pg - gr) * strength, b + (pb - b) * strength)
+        mark((y * W + x) * 4, k * 3, l, clamp(edge / soft + .5))
       }
     }
   }
-  g.putImageData(out, 0, 0)
+  return out
 }

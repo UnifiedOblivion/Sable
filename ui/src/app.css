@@ -74,7 +74,7 @@ select {
   select:open::picker-icon {rotate:225deg;margin-top:3px}
   select::picker(select) {padding:5px;border-radius:var(--r-card,13px);border:1px solid var(--border-control);
     background:var(--bg-menu);box-shadow:var(--menu-light,var(--shadow-menu));
-    color:var(--text);min-width:max(174px,anchor-size(width));max-height:min(380px,56vh);margin-block:6px;
+    color:var(--text);min-width:max(174px,anchor-size(width));max-height:min(380px,calc(var(--vh,1vh) * 56));margin-block:6px;
     font:480 13px/1.45 var(--face-ui);scrollbar-width:thin;overscroll-behavior:contain;transform-origin:top;
     position-area:block-end span-inline-start;position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline}
   /* Choices that say what they do get room for the sentence. */
@@ -105,6 +105,8 @@ section+section,.cards+section {margin-top:12px}
 .row.off {opacity:.42}
 .lead {justify-content:flex-start}
 .lead>:last-child {margin-left:auto}
+/* A sign and its words, with no control after them. */
+.lead>:nth-child(2):last-child {margin-left:0}
 .grow {flex:1;min-width:0}
 small {display:block;font-size:12.5px;line-height:18px;margin:3px 0 0;font-weight:400}
 .range {display:flex;align-items:center;gap:12px}
@@ -179,7 +181,9 @@ h2>.count {margin:0 auto 0 10px;padding-left:0}
 @media(max-width:940px){
  .row {flex-wrap:wrap}
  .seg {max-width:100%;overflow-x:auto}
- .range .slider {max-width:32vw}
+ .range .slider {max-width:32cqw}
  .cards {grid-template-columns:repeat(2,minmax(0,1fr))}
  #s-search_scope,#s-dock_shape,#s-notch_style {grid-template-columns:repeat(3,minmax(0,1fr))}
+ .own {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+@media(max-width:640px){.own {grid-template-columns:minmax(0,1fr)}}

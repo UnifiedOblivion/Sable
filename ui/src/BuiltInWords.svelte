@@ -231,7 +231,7 @@
   .spoken{padding:4px 8px;min-height:26px;min-width:0;overflow-wrap:anywhere;color:var(--text)}
   .spoken span{color:var(--live-pale);font-size:11px}
   .remove{border-left:1px solid var(--border);border-start-start-radius:0;border-end-start-radius:0}
-  .index{max-height:clamp(200px,36vh,390px);overflow:auto;overscroll-behavior:contain;scrollbar-color:var(--border-strong) transparent;scrollbar-width:thin}
+  .index{max-height:clamp(200px,calc(var(--vh) * 36),390px);overflow:auto;overscroll-behavior:contain;scrollbar-color:var(--border-strong) transparent;scrollbar-width:thin}
   details+details{border-top:1px solid var(--border)}
   summary{list-style:none;cursor:pointer;color:var(--text);font-weight:550;font-size:12.5px;padding:10px 17px}
   summary:hover{background:var(--rail-row-hover)}

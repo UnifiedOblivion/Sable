@@ -45,8 +45,9 @@
   $effect(() => () => { cancelAnimationFrame(frame); clearTimeout(wait) })
 
   function nearest(e: PointerEvent | MouseEvent): Speed | null {
-    const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    const x = (e.clientX - box.left - LEFT) / plotted * SPAN, y = e.clientY - box.top
+    // The plot is drawn in its own pixels. Text size may show them larger or smaller.
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect(), k = w / box.width
+    const x = ((e.clientX - box.left) * k - LEFT) / plotted * SPAN, y = (e.clientY - box.top) * k
     if (x < .02 || x > SPAN || y < TOP - 16 || y > FLOOR + 10) return null
     return names.reduce((best, name) => Math.abs(at(name, x) - y) < Math.abs(at(best, x) - y) ? name : best)
   }

@@ -345,8 +345,8 @@
   .find>:global(svg){position:absolute;left:10px;pointer-events:none}
   .find input{width:100%;min-height:32px;padding:6px 30px 6px 32px;font-size:13px;color:var(--text);caret-color:var(--live);user-select:text;
     background:var(--bg-well);border:1px solid var(--border-control);border-radius:var(--c-md);box-shadow:var(--recess);transition:border-color .16s,box-shadow .16s}
-  .find input:focus-visible{outline:none;border-color:var(--live);box-shadow:0 0 0 3px var(--live-wash)}
-  .find button{position:absolute;right:6px;width:20px;height:20px;border-radius:var(--c-xs);background:var(--rail-row-selected)}
+  .find input:focus-visible{outline:2px solid var(--focus-ring);outline-offset:-1px}
+  .find button{position:absolute;right:4px;width:24px;height:24px;border-radius:var(--c-xs);background:var(--rail-row-selected)}
   input[hidden]{display:none!important}
   .findApp>.add,.manual>.add{flex:none}
   .manual{flex-wrap:wrap;background:var(--bg-well)}
@@ -354,7 +354,7 @@
 
   /* The styles stay in reach while the list scrolls, so a drag always has somewhere to land. */
   .targets{position:sticky;top:46px;z-index:1;display:grid;gap:8px;padding:10px 16px;background:var(--panel);border-block:1px solid var(--border)}
-  .targets b,.shelf b{font:500 11px var(--face-mono);color:var(--text-3)}
+  .targets b,.shelf b{font:500 11px var(--face-mono);color:var(--text-2)}
   .more{margin:4px auto;padding:6px 12px;gap:6px;color:var(--live-pale);font-size:12px}
   .targets .chips{display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
   .targets .chips button{justify-content:flex-start;min-width:0}

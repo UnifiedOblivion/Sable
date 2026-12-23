@@ -143,7 +143,7 @@
   .state,.mode,.actions {font-size:12px;color:var(--text-2)}
   .state {width:100px}
   .mode {margin-right:10px}
-  .add-server {color:var(--live)}
+  .add-server {color:var(--live-2)}
   form {display:grid;padding:5px 18px 20px 65px;gap:13px;font-size:13px}
   label,.field {justify-content:space-between;gap:14px}
   input,textarea {width:76%;font:12.5px/18px var(--face-mono);user-select:text;caret-color:var(--live);resize:vertical}

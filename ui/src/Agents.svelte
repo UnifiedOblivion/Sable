@@ -221,7 +221,7 @@
 </div>
 
 <style>
-  .agent-settings {margin-top:-8px}
+  .agent-settings {margin-top:4px}
   .lead,.actions,.pair,button {display:flex;align-items:center;gap:8px}
   .lead,h2 {justify-content:space-between}
   .lead>small {flex:1}

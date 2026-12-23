@@ -4,6 +4,7 @@
    *  one is kept. The list is read from disk by the shell while this page is open. */
   import {onMount,tick} from 'svelte'
   import {send,web,everyMinute,type Incoming,type Take,type TakeCounts,type Prefs} from './shell'
+  import Empty from './Empty.svelte'
   import Icon from './Icon.svelte'
   import Switch from './Switch.svelte'
   import Segmented from './Segmented.svelte'
@@ -201,6 +202,7 @@
 {#snippet body(text:string,pieces:Piece[]|undefined,kind:'cut'|'new')}
   {#if pieces}{#each pieces as piece}{#if piece.changed}<span class={kind}>{piece.s}</span>{:else}{piece.s}{/if}{/each}{:else}{@render matched(text)}{/if}
 {/snippet}
+<h2 class="heard">Dictations</h2>
 <section class="reader" id="s-dictations" class:found={found==='dictations'} class:motion={!prefs.reduced_motion}>
   <div class="inbox">
     <div class="tools">
@@ -220,7 +222,7 @@
             <b class:none={!take.text}>{@render matched(headline(take))}</b>
             <time>{clock(take.at)}</time>
           </span>
-          <span class="excerpt">{length(take.dur_ms)}{#if take.words} · {many(take.words,'word')}{/if}{#if take.app} · {program(take.app)}{/if}{#if take.audio}<span class="rec" class:live={take.id===playing} title="Recording kept"><i></i><i></i><i></i></span>{/if}</span>
+          <span class="excerpt">{[length(take.dur_ms),take.words&&many(take.words,'word'),program(take.app)].filter(Boolean).join(' · ')}{#if take.audio}<span class="rec" class:live={take.id===playing} title="Recording kept"><i></i><i></i><i></i></span>{/if}</span>
         </button>
       {:else}
         <div class="none">{!rows?'Loading dictations…':query?'No matches':show==='Failed'?'No failed dictations':show==='Recorded'?'No recordings kept':'No dictations yet'}</div>
@@ -259,12 +261,12 @@
           {#if active.text}
             <div class="texts" class:pair={both}>
               <article>
-                <h4>{both?'Written':'Text'}<button class="tool" aria-label="Copy the written text" title="Copy" onclick={()=>act('copy')}><Icon name="copy" size={14}/></button></h4>
+                <h3>{both?'Written':'Text'}<button class="tool" aria-label="Copy the written text" title="Copy" onclick={()=>act('copy')}><Icon name="copy" size={14}/></button></h3>
                 <p>{@render body(active.text,changes?.text,'new')}</p>
               </article>
               {#if both}
-                <article class="heard">
-                  <h4>Heard<button class="tool" aria-label="Copy the raw text" title="Copy the raw text" onclick={()=>act('copy_raw')}><Icon name="copy" size={14}/></button></h4>
+                <article class="raw">
+                  <h3>Heard<button class="tool" aria-label="Copy the raw text" title="Copy the raw text" onclick={()=>act('copy_raw')}><Icon name="copy" size={14}/></button></h3>
                   <p>{@render body(active.raw,changes?.raw,'cut')}</p>
                 </article>
               {/if}
@@ -300,13 +302,10 @@
         {/if}
       </div>
     {:else}
-      <div class="blank">
-        <Icon name="dictation" size={38}/>
-        <h3>{!rows?'Opening history…':query||show!=='All'?'No matching dictations':prefs.keep_dictations?'Your next dictation will appear here':'History is paused'}</h3>
-        {#if notice}<p role="status">{notice}</p>
-        {:else if rows&&(query||show!=='All')}<button class="add" onclick={()=>{query='';show='All';limit=STEP;ask()}}>Clear filters</button>
-        {:else if rows}<p>{prefs.keep_dictations?'Hold '+prefs.hotkeys.dictate+' and speak. Each dictation is kept here with what was heard and what was written.':'Turn on saving to keep new dictations here.'}</p>{/if}
-      </div>
+      <Empty tall label={!rows?'Opening history…':query||show!=='All'?'No matching dictations':prefs.keep_dictations?'Your next dictation will appear here':'History is paused'}
+        hint={notice||(!rows||query||show!=='All'?'':prefs.keep_dictations?'Hold '+prefs.hotkeys.dictate+' and speak. Each dictation is kept here with what was heard and what was written.':'Turn on saving to keep new dictations here.')}>
+        {#if !notice&&rows&&(query||show!=='All')}<button class="add" onclick={()=>{query='';show='All';limit=STEP;ask()}}>Clear filters</button>{/if}
+      </Empty>
     {/if}
   </div>
 </section>
@@ -325,7 +324,7 @@
     <Segmented label="Delete recordings after" value={prefs.dictation_audio_keep} options={[{value:'Week',label:'1 week'},{value:'TwoWeeks',label:'2 weeks'},{value:'Month',label:'1 month'},{value:'Forever',label:'Never'}]} onchange={v=>onchange({dictation_audio_keep:v as Prefs['dictation_audio_keep']})}/>
   </div>
   <div class="row" id="s-dictation_delete" class:found={found==='dictation_delete'}>
-    <div>On this PC<small>{#if counts}{many(counts.All.entries,'dictation')}{#if counts.All.recordings} · {many(counts.All.recordings,'recording')}, {size(counts.All.bytes)}{:else} · no recordings{/if}{:else}Reading…{/if}</small></div>
+    <div>On this PC<small>{counts?many(counts.All.entries,'dictation')+' · '+(counts.All.recordings?many(counts.All.recordings,'recording')+', '+size(counts.All.bytes):'no recordings'):'Reading…'}</small></div>
     <button class="add" bind:this={opener} aria-expanded={purging} aria-controls="dictation-purge" disabled={!counts?.All.entries} onclick={toggleSheet}><Icon name="trash" size={15}/>Delete…</button>
   </div>
   <div class="purge" id="dictation-purge" bind:this={sheet} class:open={purging} inert={!purging}>
@@ -347,13 +346,13 @@
   </div>
 </section>
 <style>
-  .reader{height:clamp(355px,calc(100vh - 250px),820px);display:grid;grid-template-columns:clamp(220px,36%,330px) minmax(0,1fr);margin-top:8px;container-type:inline-size}
+  .reader{height:clamp(355px,calc(var(--vh) * 100 - 250px),820px);display:grid;grid-template-columns:clamp(220px,36%,330px) minmax(0,1fr);margin-top:8px;container-type:inline-size}
   .inbox,.reading{min-width:0;min-height:0;display:grid;grid-template-rows:50px minmax(0,1fr) auto}
   .inbox{border-right:1px solid var(--border);background:var(--bg-well)}
-  .tools,.actions,.subject,.tools label,.facts,.chip,.why,.texts h4,.same{display:flex;align-items:center;gap:7px}
+  .tools,.actions,.subject,.tools label,.facts,.chip,.why,.texts h3,.same{display:flex;align-items:center;gap:7px}
   .tools{gap:3px;padding:0 10px;color:var(--text-2);border-bottom:1px solid var(--border-subtle)}
   .tools label{padding:6px;min-width:0;flex:1;border-radius:var(--c-sm)}
-  .tools label:focus-within{box-shadow:0 0 0 2px var(--live-border)}
+  .tools label:focus-within{box-shadow:inset 0 0 0 2px var(--focus-ring)}
   .tools input{font:inherit;font-size:13px;outline:0;min-width:0;width:100%;color:var(--text);background:none;border:none;user-select:text;caret-color:var(--live)}
   .reader :global(svg){flex:none}
   .tools time,.count,.date,.none,.actions span{color:var(--text-2);font-size:12px}
@@ -406,11 +405,11 @@
   .why :global(svg){margin-top:2px}
   /* What was written beside what was heard, once the page is wide enough for two columns. */
   .texts{display:grid;align-items:start;gap:18px 26px;margin-top:20px}
-  .texts article{min-width:0}
-  .texts h4{justify-content:space-between;margin:0 0 4px;font-size:12.5px;font-weight:600;letter-spacing:-.005em;color:var(--text-2)}
-  .texts h4 .tool{width:26px;height:26px;margin:-4px -5px -4px 0}
+  .texts article{min-width:0;margin:0}
+  .texts h3{justify-content:space-between;margin:0 0 4px;font-size:12.5px;font-weight:600;letter-spacing:-.005em;color:var(--text-2)}
+  .texts h3 .tool{width:26px;height:26px;margin:-4px -5px -4px 0}
   .texts p{margin:0;font-size:14.5px;line-height:1.62;white-space:pre-wrap;user-select:text;max-width:68ch}
-  .heard p{color:var(--text-2)}
+  .raw p{color:var(--text-2)}
   @container (min-width:760px){.texts.pair{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
   .new{background:color-mix(in srgb,var(--ok) 15%,transparent);box-shadow:inset 0 -1px color-mix(in srgb,var(--ok) 62%,transparent);border-radius:2px}
   .cut{color:var(--text-2);background:color-mix(in srgb,var(--danger) 13%,transparent);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--danger) 70%,transparent);border-radius:2px}
@@ -423,9 +422,7 @@
   @keyframes turn{to{transform:rotate(360deg)}}
   .actions{border-top:1px solid var(--border);padding:12px 16px;justify-content:flex-end;flex-wrap:wrap;min-height:54px}
   .actions span[role=status]{flex:1;min-width:0;font-variant-numeric:tabular-nums}
-  .actions p,.blank p{width:100%;font-size:13px;color:var(--text-2);line-height:1.5;margin:0 0 6px;overflow-wrap:anywhere}
-  .blank{grid-row:1/-1;align-self:center;justify-self:center;text-align:center;padding:20px;max-width:360px;color:var(--text-2)}
-  .blank h3{margin:12px 0;font-size:18px;font-weight:620;letter-spacing:-.02em;color:var(--text);text-transform:none}
+  .actions p{width:100%;font-size:13px;color:var(--text-2);line-height:1.5;margin:0 0 6px;overflow-wrap:anywhere}
   /* The Delete sheet opens in place under its row. */
   .purge{display:grid;grid-template-rows:0fr;scroll-margin-bottom:20px;transition:grid-template-rows min(.26s,var(--tempo)) var(--ease-out)}
   .purge.open{grid-template-rows:1fr}

@@ -3,6 +3,8 @@
    *  below it. It stays pinned while the page scrolls and shrinks out of the way; the switch
    *  brings one surface forward, the chips play its states, and the background chips put it over
    *  a dark, a bright and a busy desktop to check the material holds up. */
+  import { untrack } from 'svelte'
+  import Desk from './Desk.svelte'
   import Segmented from './Segmented.svelte'
   import Vista from './Vista.svelte'
   import Icon from './Icon.svelte'
@@ -13,10 +15,13 @@
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
   import SidePreview, { VIEWS, edgeFigure } from './SidePreview.svelte'
   import { REST_AFTER, provideRest } from './rest'
-  import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, sideScale, whisperAvailable, hubName, type Snapshot } from './shell'
+  import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, sideScale, whisperAvailable, hubName, tempo, type Snapshot } from './shell'
 
-  let { overview=false, tone=0, trying=false, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, light = false, onscene, onvoice }: {
-    overview?:boolean; tone?:number; trying?:boolean; connectorPage?: boolean
+  let { overview=false, tone=0, trying=false, versus, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, calm = false, light = false, onscene, onvoice }: {
+    overview?:boolean; tone?:number; trying?:boolean
+    /** A look to stand beside the desktop as it is: now on the left, this on the right. */
+    versus?:{ snapshot:Snapshot; tone:number; name:string }
+    connectorPage?: boolean
     agentPage?: boolean; snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string; shortDate: string
     scene?: string; surface?: string; scrolled?: boolean; compact?: boolean; calm?: boolean; onscene?: (scene: string) => void
     /** Set beside the settings in a wide window: a taller screen that never shrinks. */
@@ -41,7 +46,7 @@
   const grounds = $derived([['Theme', 'The theme’s'], ...(wallpaper ? [['Yours', 'Your']] : []), ['Bright', 'Bright'], ['Busy', 'Busy']] as [string, string][])
   const back = $derived(trying ? 'Theme' : grounds.some(([g]) => g === ground) ? ground : 'Theme')
   // The desktop is drawn the way the interface style draws.
-  const drawn = $derived({ as: prefs.interface_style, pattern: prefs.dither_pattern, strength: prefs.increase_contrast ? 0 : prefs.dither_strength, paper: light })
+  const drawn = $derived({ as: prefs.interface_style, pattern: prefs.print_pattern, strength: prefs.increase_contrast ? 0 : prefs.dither_strength, paper: light })
   const BRIGHT = 3
   const skin = $derived({
     dock: sheet(snapshot.materials, lookOf(prefs, 'dock'), prefs.accent, prefs.increase_contrast),
@@ -85,6 +90,7 @@
     const id = window.setTimeout(() => rested = true, REST_AFTER)
     return () => clearTimeout(id)
   })
+  const fitNotch = (other: Snapshot) => Math.min((small ? .42 : .59) * notchScale[other.preferences.notch_scale], (width - 24) / NW)
   // How large each surface is drawn, by what the switch has brought forward.
   const scale = $derived.by(() => {
     const fit = (k: number, w: number) => Math.min(k, (width - 24) / w)
@@ -96,6 +102,27 @@
     if (surface === 'search') return { dock: 0, notch: 0, search: fit(small ? .44 : .84, SW) }
     return { dock: fit(small ? .5 : .64, DW), notch: fit((small ? .42 : .59) * notchScale[prefs.notch_scale], NW), search: !small && scene === 'Searching' ? fit(.45, SW) : 0 }
   })
+  // The other look slides in from the right as far as the middle. When it is chosen it goes on to
+  // cover the rest, and when it is not it goes back the way it came. Then it is taken away.
+  let beside = $state.raw<typeof versus>()
+  let cut = $state(100)
+  $effect(() => {
+    if (versus) {
+      const fresh = !untrack(() => beside)
+      beside = versus
+      // A new layer has to stand at the edge for a moment before it can slide.
+      if (fresh && !calm) requestAnimationFrame(() => requestAnimationFrame(() => { if (versus) cut = 50 }))
+      else cut = 50
+    } else if (untrack(() => beside)) {
+      cut = untrack(() => beside!.tone) === tone ? 0 : 100
+      if (calm) beside = undefined
+    }
+  })
+  function slid(e: TransitionEvent) {
+    if (e.propertyName !== '--cut' || versus) return
+    beside = undefined
+    cut = 100
+  }
   const states = $derived(
     surface === 'side' ? ['Rest',...VIEWS.map(([view]) => view)] :
     surface === 'search' ? ['Rest','Hover','Searching','Files','Actions'] :
@@ -115,15 +142,13 @@
 </script>
 
 <div class="stage" class:overview class:gallery class:closed class:small class:compact class:side class:voiceDetail class:rested
-  class:instruments class:expanded={prefs.preview_layout==='Expanded'} style={pills} role="region" aria-label="Live desktop preview"
+  class:instruments class:tall={instruments || surface==='side'} class:expanded={prefs.preview_layout==='Expanded'} style={pills} role="region" aria-label="Live desktop preview"
   onpointerenter={() => over = true} onpointerleave={() => over = false}>
   <div class="body">
   <div class="screen {back}" bind:clientWidth={width} style:height="{height}px" style:background-image={back === 'Yours' ? `url(${wallpaper})` : undefined} inert={closed}>
     {#if back==='Theme'||back==='Bright'}
       {@const place = back==='Bright' ? BRIGHT : tone}
-      {#key place}
-        <div class="sky"><Vista tone={place} {...drawn} calm={calm || prefs.balanced_motion} follow/></div>
-      {/key}
+      <div class="sky"><Vista tone={place} {...drawn} {calm} follow={!prefs.balanced_motion} turns speed={tempo[prefs.animation_speed]}/></div>
     {:else if back === 'Busy'}
       <div class="clutter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     {/if}
@@ -164,6 +189,13 @@
     <div class="slot foot" class:away={!scale.dock} inert={!scale.dock} style:--k={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">
       <DockPreview {prefs} pins={dockPins} weather={snapshot.weather} {icons} look={skin.dock} tip={skin.popups} {time} {scene} {calm}/>
     </div>
+    {#if beside && gallery}
+      <div class="versus" style:--cut={cut} ontransitionend={slid}>
+        <div class="other"><Desk snapshot={beside.snapshot} tone={beside.tone} {icons} {time} {shortDate} dock={scale.dock} notch={fitNotch(beside.snapshot)} floor={FLOOR} {calm}/></div>
+        <i class="seam"></i>
+        <span class="tag now">Now</span><span class="tag then">{beside.name}</span>
+      </div>
+    {/if}
   </div>
   <div class="tools">
     {#if connectorPage}
@@ -201,18 +233,20 @@
   .stage {position:sticky;top:0;z-index:1;height:279px;pointer-events:none}
   .rested :global(:is(*,::before,::after)) {animation-play-state:paused!important}
   .stage.gallery:not(.closed){height:196px}
+  .stage.gallery.compact:not(.closed){height:132px}
   .stage.gallery:not(.closed) .body{padding-bottom:9px}
   .gallery:not(.closed) .tools {position:absolute;left:12px;right:12px;top:17px;padding:0;pointer-events:none}
   .gallery:not(.closed) .tools :global(.seg),.gallery:not(.closed) .tools .grounds,.gallery:not(.closed) .tools .fold {
-    pointer-events:auto;color:white;--text:white;--text-2:#eeeeff;--text-rgb:255 255 255;--segment:#ffffff30;--border-lit:#ffffff2b;background:#1414149c;
-    backdrop-filter:blur(18px) saturate(1.5);border-radius:var(--c-md,8.5px);border:1px solid #ffffff2e;box-shadow:inset 0 1px 0 #ffffff14,0 1px 5px #0002}
-  .gallery:not(.closed) .grounds {padding:4px 5px;gap:5px}
-  .gallery:not(.closed) .grounds button {width:22px;height:22px;border-radius:calc(var(--c-md,8.5px) - 3px)}
+    pointer-events:auto;color:white;--text:white;--text-2:#eeeeff;--text-rgb:255 255 255;--segment:#ffffff2b;--border-lit:#ffffff2b;background:#101014c4;
+    border-radius:var(--c-md,8.5px);border:1px solid #ffffff2e;box-shadow:inset 0 1px 0 #ffffff14,0 1px 5px #0002}
+  .gallery:not(.closed) .grounds {padding:4px;gap:4px}
+  .gallery:not(.closed) .grounds button {width:24px;height:24px;border-radius:calc(var(--c-md,8.5px) - 3px)}
   .gallery:not(.closed) .grounds button[aria-checked=true]{box-shadow:none;outline-color:white!important}
   .gallery:not(.closed) .tools .fold{width:32px;height:32px}
   .stage.compact {height:179px;background:var(--bg-canvas)}
   .stage.small:not(.closed) .body{box-shadow:0 9px 16px -17px #0007}
-  .stage.compact.voiceDetail:not(.closed) {height:217px}
+  .stage.compact.voiceDetail:not(.closed,.side) {height:217px}
+  .stage.compact.tall:not(.closed,.side) {height:221px}
   .stage.closed {height:58px}
   /* Beside the settings the stage is as tall as its screen and tools, and nothing passes under it. */
   .stage.side,.stage.side.gallery:not(.closed),.stage.side.closed {position:sticky;top:18px;height:auto;pointer-events:auto}
@@ -222,12 +256,11 @@
   .screen {position:relative;overflow:hidden;border-radius:18px;background-size:cover;background-position:50% 60%;
     box-shadow:inset 0 0 0 1px rgb(255 255 255 / .1),0 9px 18px -13px #0007;transition:height var(--tempo) var(--ease-out)}
   .screen::after {content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .12);pointer-events:none}
-  .sky {position:absolute;inset:0;animation:light-change var(--tempo) var(--ease-out)}
+  .sky {position:absolute;inset:0}
   /* Contour lines are a ground, so they stay behind what stands on them. */
   :global(.window.focus) .sky {opacity:.55}
   :global(.window.focus.light) .sky {opacity:.8}
   :global(.window.focus.light) .screen.Theme {background-color:#fbfbfc}
-  @keyframes light-change {from {opacity:.48;transform:scale(1.016)}}
   .Theme {background-color:#050507}
   .Bright {background-image:radial-gradient(80% 120% at 20% 110%,#ffd9b8 0,transparent 60%),radial-gradient(70% 110% at 88% -10%,#bfe0ff 0,transparent 64%),linear-gradient(160deg,#f6f3ee,#e9eef6)}
   .Busy {background-image:linear-gradient(135deg,#19324d,#4a2a59 46%,#7a3b33)}
@@ -254,20 +287,32 @@
   .mid {top:50%;height:var(--h);margin-top:calc(var(--h) / -2);transform:scale(var(--k))}
   .mid.away {transform:translateY(16px) scale(calc(var(--k) * .94))}
 
-  .tools {display:flex;align-items:center;gap:10px;padding:10px 0 14px}
+  /* Two looks side by side, with a seam between them. */
+  .versus {position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none;transition:--cut var(--tempo) var(--ease-out)}
+  .other {position:absolute;inset:0;clip-path:inset(0 0 0 calc(var(--cut) * 1%))}
+  .seam {position:absolute;top:0;bottom:0;left:calc(var(--cut) * 1%);width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 0 1px #0004,0 0 14px #0006}
+  .tag {position:absolute;bottom:12px;padding:3px 9px;font:570 12px/18px var(--face-ui);color:#fff;background:#0c0c10c9;border-radius:var(--c-sm,6.5px);box-shadow:inset 0 0 0 1px #ffffff2b;opacity:calc((100 - var(--cut)) / 50)}
+  .now {left:12px}
+  .then {right:12px}
+  :global(.window.dither) .versus {transition-timing-function:steps(12)}
+  :global(.window.dither) .seam {width:4px;margin-left:-2px;background:repeating-linear-gradient(#fff 0 2px,transparent 2px 4px)}
+  :global(.window.focus) .seam {width:1px}
+  :global(.window.still) .versus {transition:none}
+
+  .tools {display:flex;align-items:center;gap:8px;padding:12px 0 16px}
   .tools [data-moods] {min-width:0}
   .tools [data-moods] :global(.seg) {display:flex}
   .tools :global(.seg) {flex-shrink:0}
   .closed .tools {padding-top:0}
-  .grounds {display:flex;flex:none;gap:5px;margin-left:auto}
-  .grounds button {position:relative;overflow:hidden;width:26px;height:23px;border-radius:var(--c-sm,6.5px);background-size:cover;background-position:center;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .2)}
+  .grounds {display:flex;flex:none;gap:6px;margin-left:auto}
+  .grounds button {position:relative;overflow:hidden;width:28px;height:24px;border-radius:var(--c-sm,6.5px);background-size:cover;background-position:center;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .2)}
   .grounds button:hover:not(:disabled) {background-color:transparent;transform:scale(1.08)}
   .grounds [aria-checked=true] {box-shadow:inset 0 0 0 1px rgb(0 0 0 / .3),0 0 0 2px var(--bg-canvas),0 0 0 3.5px var(--primary-bg)}
   .fold {width:28px;height:28px;color:var(--text-2);border:1px solid var(--border);border-radius:var(--c-md,8.5px)}
   @media(max-width:1180px){
     .tools {gap:7px;flex-wrap:wrap}
-    .tools :global(.seg button[role=radio]) {padding-inline:5px}
-    .grounds button {width:21px;height:21px}
+    .tools :global(.seg button[role=radio]) {padding-inline:6px}
+    .grounds button {width:24px}
   }
   @media(max-width:1024px){
     .stage.overview:not(.gallery,.closed) {height:319px}

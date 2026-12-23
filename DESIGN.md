@@ -21,7 +21,7 @@ Three styles share one layout and one set of controls. Each has its own source a
 
 A new profile starts in Dither. A profile from before the styles keeps Sable.
 
-**Dither** prints with one of four patterns: `Dots`, `Bayer` (squares), `Lines` or `Weave`. The pattern and its strength are shared by Settings and the desktop. Large figures on the clock, the weather card and timers can be set in lit points (`Numerals`), but only where a point is at least one whole pixel; a 100% display keeps the interface face.
+**Dither** prints with one of six patterns: `Dots`, `Bayer` (squares), `Cells` (LED cells), `Glyphs` (small characters), `Lines` or `Weave`. The pattern and its strength are shared by Settings and the desktop. Large figures on the clock, the weather card and timers can be set in lit points (`Numerals`), but only where a point is at least one whole pixel; a 100% display keeps the interface face.
 
 **Focus** uses quieter navigation, sentence-case search headings, neutral selection fills and a single edge on desktop materials. App artwork, Sable’s marten, keyboard hints and motion keep their existing roles.
 
@@ -33,9 +33,15 @@ A **color theme** sets a material and an accent and leaves the style alone. **Ec
 
 ## Settings window
 
-- **Structure:** Fifteen pages in four groups. A long page is split into chapters across the top, so no page is one long scroll. Page numbers are part of the bridge with the shell and never change; a new page takes the next number.
+- **Structure:** Sixteen pages in four groups. A long page is split into chapters across the top, so no page is one long scroll. The page's name opens a list of its chapters and headings. Page numbers are part of the bridge with the shell and never change; a new page takes the next number.
+- **Search:** Results name the page they are on. A setting with a switch, a slider or a short choice can be changed in the result itself (`ui/src/quick.ts`).
 - **Stage:** The desktop preview is drawn with the shell's own springs, sizes and materials. It answers the setting being changed. It plays for 12 seconds after the last change, then holds its frame until the pointer returns (`ui/src/rest.ts`). Nothing in the window runs at rest.
-- **Choices:** Two to five short options sit side by side. Longer lists use a drop-down whose rows carry a glyph and a line that says what the choice does. A choice about looks is a picture of the result.
+- **Looks:** Resting on a look, or reaching it by keyboard, splits the stage: today's desktop on the left, the look on the right. Nothing is saved until the look is pressed.
+- **Choices:** Two to five short options sit side by side. Longer lists use a drop-down whose rows carry a glyph and a line that says what the choice does. A choice about looks is a picture of the result (`Pictures`, or `Select` with `art`).
+- **Shared controls:** `Row`, `Toggle`, `Choice`, `Range`, `Segmented`, `Select`, `Pictures`, `Notice`, `Empty` and `Progress`. A tooltip comes from `data-tip` or a plain `title`; `Tip.svelte` draws them all. Use these before drawing a new one.
+- **Motion:** One event has one place in `ui/src/motion.ts` and three ways of happening: glass stretches in Sable, cells arrive in threshold order in Dither, a line is drawn in Focus. Everything runs once and ends. Balanced drops the overshoot and steps cells at half rate. Reduced plays none of it.
+- **Text size:** `settings_text` zooms the whole window from 90% to 140%. Width rules answer the room left at that size, so write `@media (max-width: …)` as usual and Vite turns it into a container rule. Inside the window use `cqw` and `var(--vh)`, never `vw` or `vh`, and divide a measured rectangle by the zoom.
+- **Announcements:** Two live regions in `App.svelte` speak for every page through `say()`. Trouble is always spoken; the rest follows `announce`.
 - **Drawing without a GPU:** WebView2 runs in software here. Pictures are made once on the CPU and kept. Do not use WebGL, large CSS blurs or animated filters.
 - **High contrast:** Under Windows high contrast the system colors draw every choice, slider and focus ring. Only pictures of a look keep their own colors.
 

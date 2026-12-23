@@ -221,6 +221,7 @@
   .icon.lit {color:var(--text-inv);background:var(--primary-bg);border-color:transparent}
   .dim {opacity:.45}
   .range :global(svg) {color:var(--text-2);flex:none}
+  .range .icon.lit :global(svg) {color:inherit}
   .name {flex:1;min-width:0}
   .name em {margin-left:8px;font:600 10.5px var(--face-mono);font-style:normal;color:var(--text-2);padding:1px 6px;border:1px solid var(--border-control);border-radius:5px}
   .app {flex:none;width:26px;height:26px}
