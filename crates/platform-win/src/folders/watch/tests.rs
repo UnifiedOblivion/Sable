@@ -301,6 +301,18 @@ fn only_an_explorer_window_that_stays_counts_as_worked_in() {
     (10..30).for_each(|i| w.comes_forward(i, false, now));
     assert_eq!(w.fronts.len(), FRONTS);
 }
+#[test]
+fn a_window_that_was_refused_the_front_is_not_worked_in() {
+    let desk = Desktop::new();
+    let shared = &desk.shared;
+    shared.keep(1);
+    desk.fake.front.store(2, SeqCst);
+    shared.comes_forward(1);
+    assert_eq!(shared.windows().made_from(5), None);
+    desk.fake.front.store(1, SeqCst);
+    shared.comes_forward(1);
+    assert_eq!(shared.windows().made_from(5), Some(1));
+}
 
 /// A program opens one folder, and another right after it. Explorer puts the
 /// second into the hidden window as a tab.
@@ -445,9 +457,10 @@ fn a_window_on_its_way_is_back_when_the_watch_ends() {
 fn the_end_waits_for_a_window_that_is_about_to_be_hidden() {
     let desk = Desktop::new();
     let watch = desk.watch();
+    // Windows may report the window by itself as soon as it is made.
+    let gate = desk.fake.gate.lock().unwrap();
     let w = window();
     desk.tab(w, at("late"));
-    let gate = desk.fake.gate.lock().unwrap();
     watch.appeared(w);
     assert!(until(|| desk.fake.asked.load(SeqCst) == 1));
     let shared = watch.shared.clone();

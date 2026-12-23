@@ -440,8 +440,12 @@ impl Shared {
         if self.is_folder_window(handle(raw)) {
             self.begin(raw, &hands)
         }
-        let clicked = hands.button && hands.over == raw;
-        self.windows().comes_forward(raw, clicked, Instant::now());
+        // Windows reports one too that was refused the front, or never asked
+        // for it. Nobody was working in that.
+        if self.source.front() == raw {
+            let clicked = hands.button && hands.over == raw;
+            self.windows().comes_forward(raw, clicked, Instant::now())
+        }
         self.moved.notify_all()
     }
     /// A tab was made. In a window that is open already, it may be a folder
