@@ -87,6 +87,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fileops"
+version = "0.7.0"
+dependencies = [
+ "platform-win",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "flate2"
 version = "1.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"

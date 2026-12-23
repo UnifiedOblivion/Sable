@@ -1,0 +1,375 @@
+//! The bridge to Windows' own engine, `IFileOperation`.
+//!
+//! What it is known to get wrong is caught here (research/shell.md 2.3): names
+//! it would take for others never reach it, a delete that would destroy is
+//! refused in the sink, a taken name is never overwritten, and the result of
+//! each item is what counts, not the one of the whole.
+use crate::{
+    names::*,
+    sys::{Arrived, Binned, Call, Fault, Folder, Order, Res, Told, NO_BIN},
+};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering::*},
+        mpsc::*,
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+use windows::{
+    core::{implement, Ref, Result, HRESULT, HSTRING, PCWSTR, PWSTR},
+    Win32::{
+        Foundation::*,
+        System::Com::*,
+        UI::Shell::{PropertiesSystem::*, *},
+    },
+};
+
+/// One order, with nothing borrowed, for the thread that runs it.
+#[derive(Clone)]
+struct Item {
+    kind: Kind,
+    from: PathBuf,
+    /// The folder it goes to, and the name there.
+    to: Option<PathBuf>,
+    name: Vec<u16>,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Copy,
+    Move,
+    Rename,
+    Recycle,
+}
+/// What the sink was told about one item: a result, and what it became.
+type Said = (HRESULT, Option<PathBuf>);
+struct Task {
+    items: Vec<Item>,
+    shared: Arc<Shared>,
+    answer: Sender<Vec<Option<Said>>>,
+}
+#[derive(Default)]
+struct Shared {
+    done: AtomicU64,
+    stop: AtomicBool,
+}
+
+/// Threads that Windows' engine may run on, kept for the next order. It wants
+/// an apartment of its own, and making one each time would load and unload
+/// the shell's libraries.
+#[derive(Default)]
+pub struct Shell(Mutex<Vec<Sender<Task>>>);
+impl Shell {
+    fn thread() -> Sender<Task> {
+        let (to, tasks) = channel::<Task>();
+        std::thread::spawn(move || {
+            let _own = platform_win::Apartment::enter();
+            for task in tasks {
+                let said = perform(&task.items, &task.shared);
+                let _ = task.answer.send(said);
+            }
+        });
+        to
+    }
+    /// One result for each order. `seen` opens what the bin's report names.
+    pub fn run(&self, orders: &[Order], told: Told, seen: &dyn Fn(&Folder, &Path) -> Option<Binned>) -> Vec<Res<Arrived>> {
+        let fault = |code| Fault::new(Call::Shell, code);
+        let mut results: Vec<Option<Res<Arrived>>> = orders.iter().map(|_| None).collect();
+        let mut items = vec![];
+        for (n, order) in orders.iter().enumerate() {
+            let join = |f: &Folder, n: &Name| plain(&f.dos.join(n.os()));
+            let (item, wrong) = match order {
+                Order::Copy { from: (f, n), to: (t, new) } => (
+                    Item { kind: Kind::Copy, from: join(f, n), to: Some(plain(&t.dos)), name: new.units().into() },
+                    n.shell_gets_wrong() || new.shell_gets_wrong(),
+                ),
+                Order::Rename { at, from, to } => (
+                    Item { kind: Kind::Rename, from: join(at, from), to: None, name: to.units().into() },
+                    from.shell_gets_wrong() || to.shell_gets_wrong(),
+                ),
+                Order::Recycle { at, name } => (
+                    Item { kind: Kind::Recycle, from: join(at, name), to: None, name: vec![] },
+                    name.shell_gets_wrong(),
+                ),
+                Order::Restore { bin, to: (t, name) } => {
+                    // The bin lies on the drive of the folder it goes back to.
+                    let drive: PathBuf = t.dos.components().take(2).collect();
+                    let rest: PathBuf = bin.components().skip(2).collect();
+                    (
+                        Item { kind: Kind::Move, from: plain(&drive.join(rest)), to: Some(plain(&t.dos)), name: name.units().into() },
+                        name.shell_gets_wrong(),
+                    )
+                }
+            };
+            if wrong {
+                results[n] = Some(Err(fault(ERROR_INVALID_NAME.0)));
+            } else {
+                items.push((n, item));
+            }
+        }
+        let mut again = items;
+        // A refusal ends the queue, so the rest is queued again, as long as
+        // each round brings at least one answer.
+        while !again.is_empty() {
+            // One kind at a time: the flags are for all of a queue.
+            let kind = again[0].1.kind;
+            let (now, later): (Vec<_>, Vec<_>) = again.into_iter().partition(|i| i.1.kind == kind);
+            let (said, stopped) = self.once(now.iter().map(|i| i.1.clone()).collect(), told);
+            again = later;
+            let stuck = stopped || said.iter().all(Option::is_none);
+            for ((n, item), said) in now.into_iter().zip(said) {
+                results[n] = match said {
+                    Some((hr, _)) if hr.is_err() => Some(Err(fault(hr.0 as u32))),
+                    Some((_, at)) => Some(arrived(&orders[n], at, seen).ok_or(fault(ERROR_FILE_NOT_FOUND.0))),
+                    None if stuck => Some(Err(fault(COPYENGINE_E_USER_CANCELLED.0 as u32))),
+                    None => {
+                        again.push((n, item));
+                        continue;
+                    }
+                };
+            }
+        }
+        results.into_iter().map(|r| r.expect("every order has an answer")).collect()
+    }
+    /// The answers, and whether the user stopped it.
+    fn once(&self, items: Vec<Item>, told: Told) -> (Vec<Option<Said>>, bool) {
+        let count = items.len();
+        let thread = self.0.lock().unwrap().pop().unwrap_or_else(Self::thread);
+        let shared = Arc::new(Shared::default());
+        let (answer, wait) = channel();
+        let sent = thread.send(Task { items, shared: shared.clone(), answer });
+        if sent.is_err() {
+            return (vec![None; count], false);
+        }
+        loop {
+            match wait.recv_timeout(Duration::from_millis(50)) {
+                Ok(said) => {
+                    self.0.lock().unwrap().push(thread);
+                    return (said, shared.stop.load(Relaxed));
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if !told(shared.done.load(Relaxed)) {
+                        shared.stop.store(true, Relaxed)
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => return (vec![None; count], false),
+            }
+        }
+    }
+}
+fn arrived(order: &Order, at: Option<PathBuf>, seen: &dyn Fn(&Folder, &Path) -> Option<Binned>) -> Option<Arrived> {
+    match order {
+        Order::Recycle { at: folder, .. } => seen(folder, &at?).map(Arrived::Binned),
+        _ => Name::of(&at?).map(Arrived::Named),
+    }
+}
+
+fn text(it: Option<&IShellItem>, form: SIGDN) -> Option<PathBuf> {
+    unsafe {
+        let p: PWSTR = it?.GetDisplayName(form).ok()?;
+        let s: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(p.as_wide());
+        CoTaskMemFree(Some(p.0.cast()));
+        Some(s.into())
+    }
+}
+struct Log {
+    /// Items still to be told of, by their path.
+    wait: HashMap<Vec<u16>, Vec<usize>>,
+    said: Vec<Option<Said>>,
+}
+impl Log {
+    fn key(path: &Path) -> Vec<u16> {
+        fold(&wide(path.as_os_str()))
+    }
+    fn say(&mut self, item: &Ref<IShellItem>, hr: HRESULT, new: Option<PathBuf>) {
+        let Some(path) = text(item.as_ref(), SIGDN_FILESYSPATH) else { return };
+        // What lies inside of an item is told of too, and is not asked about.
+        if let Some(n) = self.wait.get_mut(&Self::key(&path)).and_then(Vec::pop) {
+            if let Some(said) = self.said.get_mut(n) {
+                *said = Some((hr, new))
+            }
+        }
+    }
+}
+#[implement(IFileOperationProgressSink)]
+struct Sink(Rc<RefCell<Log>>);
+impl Sink {
+    fn post(&self, item: &Ref<IShellItem>, hr: HRESULT, new: &Ref<IShellItem>) -> Result<()> {
+        let new = text(new.as_ref(), SIGDN_FILESYSPATH);
+        self.0.borrow_mut().say(item, hr, new);
+        Ok(())
+    }
+}
+type R<'a> = Ref<'a, IShellItem>;
+impl IFileOperationProgressSink_Impl for Sink_Impl {
+    fn StartOperations(&self) -> Result<()> {
+        Ok(())
+    }
+    fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: R, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostRenameItem(&self, _: u32, i: R, _: &PCWSTR, hr: HRESULT, new: R) -> Result<()> {
+        self.post(&i, hr, &new)
+    }
+    fn PreMoveItem(&self, _: u32, _: R, _: R, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostMoveItem(&self, _: u32, i: R, _: R, _: &PCWSTR, hr: HRESULT, new: R) -> Result<()> {
+        self.post(&i, hr, &new)
+    }
+    fn PreCopyItem(&self, _: u32, _: R, _: R, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(&self, _: u32, i: R, _: R, _: &PCWSTR, hr: HRESULT, new: R) -> Result<()> {
+        self.post(&i, hr, &new)
+    }
+    /// The last moment to say no. Without this mark the item would not go to
+    /// the bin but be destroyed, whatever was asked for.
+    fn PreDeleteItem(&self, flags: u32, i: R) -> Result<()> {
+        if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+            self.0.borrow_mut().say(&i, HRESULT(NO_BIN as i32), None);
+            return Err(E_ABORT.into());
+        }
+        Ok(())
+    }
+    fn PostDeleteItem(&self, _: u32, i: R, hr: HRESULT, new: R) -> Result<()> {
+        self.post(&i, hr, &new)
+    }
+    fn PreNewItem(&self, _: u32, _: R, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(&self, _: u32, _: R, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: R) -> Result<()> {
+        Ok(())
+    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> Result<()> {
+        Ok(())
+    }
+}
+/// A progress window that is never shown. It is how Windows' engine can be
+/// asked to stop in the middle of a file.
+#[implement(IOperationsProgressDialog)]
+struct Unseen(Arc<Shared>);
+impl IOperationsProgressDialog_Impl for Unseen_Impl {
+    fn StartProgressDialog(&self, _: HWND, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn StopProgressDialog(&self) -> Result<()> {
+        Ok(())
+    }
+    fn SetOperation(&self, _: SPACTION) -> Result<()> {
+        Ok(())
+    }
+    fn SetMode(&self, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn UpdateProgress(&self, _: u64, _: u64, size: u64, _: u64, _: u64, _: u64) -> Result<()> {
+        self.0.done.store(size, Relaxed);
+        Ok(())
+    }
+    fn UpdateLocations(&self, _: R, _: R, _: R) -> Result<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn GetMilliseconds(&self, a: *mut u64, b: *mut u64) -> Result<()> {
+        unsafe {
+            for p in [a, b] {
+                if !p.is_null() {
+                    *p = 0
+                }
+            }
+        }
+        Ok(())
+    }
+    fn GetOperationStatus(&self) -> Result<PDOPSTATUS> {
+        Ok(if self.0.stop.load(Relaxed) { PDOPS_CANCELLED } else { PDOPS_RUNNING })
+    }
+}
+
+/// One queue on this thread. No answer for an item means it was never begun.
+fn perform(items: &[Item], shared: &Arc<Shared>) -> Vec<Option<Said>> {
+    let mut wait: HashMap<_, Vec<usize>> = HashMap::new();
+    for (n, item) in items.iter().enumerate().rev() {
+        wait.entry(Log::key(&item.from)).or_default().push(n);
+    }
+    let log = Rc::new(RefCell::new(Log { wait, said: vec![None; items.len()] }));
+    let run = || -> Result<()> {
+        unsafe {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            // No window, no question, and no code of other programs. A taken
+            // name gets another one: without that flag it would be replaced.
+            let mut flags = FOF_SILENT | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR | FOF_NOCONFIRMATION | FOFX_NOCOPYHOOKS;
+            flags |= if items[0].kind == Kind::Recycle {
+                FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE
+            } else {
+                FOF_RENAMEONCOLLISION | FOFX_PRESERVEFILEEXTENSIONS
+            };
+            op.SetOperationFlags(flags)?;
+            let sink: IFileOperationProgressSink = Sink(log.clone()).into();
+            op.Advise(&sink)?;
+            let unseen: IOperationsProgressDialog = Unseen(shared.clone()).into();
+            op.SetProgressDialog(&unseen)?;
+            let parse = |p: &Path| SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(p.as_os_str()), None);
+            let mut folders: HashMap<&Path, IShellItem> = HashMap::new();
+            for (n, item) in items.iter().enumerate() {
+                let name = HSTRING::from_wide(&item.name);
+                let mut queue = || -> Result<()> {
+                    let from = parse(&item.from)?;
+                    let to = match &item.to {
+                        Some(to) if !folders.contains_key(&**to) => folders.entry(to).or_insert(parse(to)?).clone(),
+                        Some(to) => folders[&**to].clone(),
+                        None => from.clone(),
+                    };
+                    match item.kind {
+                        Kind::Copy => op.CopyItem(&from, &to, &name, None),
+                        Kind::Move => op.MoveItem(&from, &to, &name, None),
+                        Kind::Rename => op.RenameItem(&from, &name, None),
+                        Kind::Recycle => op.DeleteItem(&from, None),
+                    }
+                };
+                if let Err(e) = queue() {
+                    log.borrow_mut().said[n] = Some((e.code(), None));
+                }
+            }
+            op.PerformOperations()
+        }
+    };
+    let ended = run();
+    let mut said = log.take_said();
+    // Nothing was begun at all: that is the answer for every item.
+    if let (Err(e), true) = (&ended, said.iter().all(Option::is_none)) {
+        said.fill(Some((e.code(), None)));
+    }
+    said
+}
+trait TakeSaid {
+    fn take_said(&self) -> Vec<Option<Said>>;
+}
+impl TakeSaid for Rc<RefCell<Log>> {
+    fn take_said(&self) -> Vec<Option<Said>> {
+        std::mem::take(&mut self.borrow_mut().said)
+    }
+}
