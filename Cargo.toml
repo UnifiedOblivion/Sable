@@ -79,6 +79,7 @@ windows = { version = "0.62", features = [
     "Devices_Radios",
     "Win32_System_Shutdown",
     "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Composition",
     "Win32_System_WinRT_Direct3D11",

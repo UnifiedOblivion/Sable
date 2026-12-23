@@ -6,9 +6,10 @@
 //! arrives on the Storage widget or on This PC. Every read of a disk is of
 //! an allowed drive: the failing `D:` is never named.
 use super::*;
-use menu::{Card, Line};
+use menu::Card;
 use native::*;
 use std::{path::PathBuf, thread::JoinHandle};
+use widgets::Widget;
 
 /// Seconds a reported change of the bin waits for the ones that follow it.
 /// Deleting a folder is reported once for each file in it.
@@ -37,24 +38,6 @@ impl System {
             None if self.network.has_wifi => ("Wi-Fi".into(), "Wireless".into()),
             None => ("Network".into(), "Not connected".into()),
         }
-    }
-    /// The card's lines: the network where asked for, then each drive.
-    pub fn lines(&self, network: bool) -> Vec<Line> {
-        let mut lines = vec![];
-        if network {
-            let (label, value) = self.link();
-            lines.push(Line {
-                label,
-                value,
-                bar: None,
-            })
-        }
-        lines.extend(self.drives.iter().map(|d| Line {
-            label: d.label(),
-            value: format!("{} free of {}", files::size(d.free), files::size(d.total)),
-            bar: Some(d.used()),
-        }));
-        lines
     }
 }
 
@@ -438,6 +421,7 @@ impl App {
         }
         if let Some(Ok(system)) = self.items.system_read.take().map(JoinHandle::join) {
             self.items.system = Some(system);
+            self.desk.stale(WidgetKind::Storage);
             // Show it if the pointer is still where it was asked from.
             if let Some((s, id)) = self
                 .items
@@ -462,6 +446,9 @@ impl App {
     pub fn show_due_detail(&mut self, t: f64) -> Result<()> {
         if self.items.leave_at.is_some_and(|deadline| deadline <= t) {
             self.hide_card()
+        }
+        if self.card_due().is_some_and(|due| due <= t) {
+            self.renew_card()
         }
         if self.items.detail_at.is_some_and(|deadline| deadline <= t) {
             self.items.detail_at = None;
@@ -542,41 +529,28 @@ impl App {
         }
         Ok(())
     }
-    /// The card for an item on display `s`, from what was last read.
+    /// The card for an item on display `s`, from what the shell knows now.
     fn card(&self, s: usize, id: &str) -> Option<Card> {
-        if id == CLOCK && self.bar.prefs.show_clock {
-            let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-            let p = &self.bar.prefs;
-            return Some(
-                Card::calendar(
-                    t,
-                    &native::clock_text(t.wHour, t.wMinute, p.clock_format),
-                    p.measurement_system,
-                    s,
-                )
-                .in_points(p.matrix_numerals()),
-            );
-        }
-        if id == dock::UTILITY {
-            let p = &self.bar.prefs;
-            if !p.show_weather {
-                return None;
+        let p = &self.bar.prefs;
+        let chrome = (s, menu::CHROME);
+        match id {
+            CLOCK if p.show_clock => {
+                return Some(Card::of(WidgetKind::Calendar, &self.sources(), chrome))
             }
-            return Some(weather::card(
-                self.weather.reading.as_ref(),
-                p,
-                native::date(p.measurement_system),
-                s,
-            ));
+            dock::UTILITY if p.show_weather => {
+                return Some(Card::of(WidgetKind::Weather, &self.sources(), chrome))
+            }
+            shortcuts::THIS_PC | dock::SYSTEM => {}
+            _ => return None,
         }
         let system = self.items.system.as_ref()?;
         let index = self.screens[s].dock().suite_count() + self.bar.pins.position(id)?;
-        let (title, lines) = match id {
-            shortcuts::THIS_PC => ("This PC", system.lines(false)),
-            dock::SYSTEM => ("Storage & Network", system.lines(true)),
-            _ => return None,
-        };
-        (!lines.is_empty()).then(|| Card::new(title, lines, (s, index)))
+        if id == shortcuts::THIS_PC {
+            // This PC speaks of its drives alone.
+            return (!system.drives.is_empty())
+                .then(|| Card::new(Widget::this_pc(menu::WIDTH, &self.sources()), (s, index)));
+        }
+        Some(Card::of(WidgetKind::Storage, &self.sources(), (s, index)))
     }
     /// Hang the card above its tile. It takes no pointer and no focus.
     pub fn show_card(&mut self, s: usize, id: &str) -> Result<()> {
@@ -586,12 +560,16 @@ impl App {
         let Some(mut card) = self.card(s, id) else {
             return Ok(());
         };
-        if let Some(old) = &self.card {
-            // The same card with fresh numbers: no second entrance.
-            if old.at == card.at {
-                card.carry(old)
-            }
+        if let Some(mut old) = self
+            .card
+            .take_if(|old| old.at == card.at && old.widget.kind == card.widget.kind)
+        {
+            // The same card with fresh numbers: no second entrance, and
+            // nothing the pointer rests on is let go.
+            old.widget.renew(&self.sources());
+            card = old
         }
+        card.due = now() + card.widget.due() + 0.01;
         let h = card.height();
         if matches!(id, dock::UTILITY | CLOCK) {
             let utility = if id == CLOCK {
@@ -629,13 +607,48 @@ impl App {
         self.items.leave_at = at.is_none().then_some(self.items.touched + REACH);
         self.menu.dirty |= card.point(at);
     }
+    /// The button went down or came up on the card on show.
+    pub fn card_click(&mut self, at: (f32, f32), down: bool) -> Result<()> {
+        let Some(card) = self.card.as_mut().filter(|c| c.reachable()) else {
+            return Ok(());
+        };
+        let action = card.click(at, down);
+        let kind = card.widget.kind;
+        self.menu.dirty = true;
+        let Some(action) = action else {
+            return Ok(());
+        };
+        self.widget_action(kind, action)?;
+        // What it asked for shows on it at once.
+        self.renew_card();
+        Ok(())
+    }
+    /// Give the card on show what the shell knows now.
+    fn renew_card(&mut self) {
+        let Some(mut card) = self.card.take() else {
+            return;
+        };
+        let t = now();
+        if card.widget.kind == WidgetKind::System {
+            self.desk.vitals.read(t);
+        }
+        self.menu.dirty |= card.widget.renew(&self.sources());
+        card.due = t + card.widget.due() + 0.01;
+        self.card = Some(card)
+    }
+    /// When the card on show has something else to say.
+    pub fn card_due(&self) -> Option<f64> {
+        self.card
+            .as_ref()
+            .map(|c| c.due)
+            .filter(|due| due.is_finite())
+    }
     /// When the scene of the card on show takes its next step. None while
     /// nothing on it moves by itself, and once the pointer has rested for a
     /// while: the scene then stands as it is.
     pub fn scene_at(&self) -> Option<f64> {
         let card = self.card.as_ref().filter(|_| self.menu.shown)?;
-        let alive = card.weather.as_ref().is_some_and(|face| face.alive());
-        (alive && !self.reduce && self.items.stepped - self.items.touched < WATCH)
+        (card.widget.lit() && !self.reduce && self.items.stepped - self.items.touched < WATCH)
             .then(|| self.items.stepped + 1. / self.bar.prefs.light_steps())
     }
     /// Move the scene on if its step is due. True when it moved.
@@ -647,11 +660,8 @@ impl App {
         // A card just opened has no last step to count from.
         let dt = (t - self.items.stepped).clamp(0., 0.1);
         self.items.stepped = t;
-        // It slows to a stop where the pointer rests, and never halts dead.
-        let left = WATCH - (t - self.items.touched);
-        let dt = (dt * (left / 1.6).clamp(0., 1.)) as f32;
-        if let Some(face) = self.card.as_mut().and_then(|c| c.weather.as_mut()) {
-            face.advance(dt)
+        if let Some(card) = &mut self.card {
+            card.widget.light(dt as f32)
         }
         true
     }
@@ -705,18 +715,20 @@ mod tests {
                 }),
             },
         };
-        let lines = system.lines(true);
-        assert_eq!(
-            (lines[0].label.as_str(), lines[0].value.as_str()),
-            ("Ethernet 2", "2.5 Gbps")
-        );
-        assert_eq!(lines[0].bar, None);
-        assert_eq!(lines[1].label, "C:");
-        assert_eq!(lines[1].bar, Some(0.75));
-        assert_eq!(lines.len(), 3);
-        // This PC lists the drives alone.
-        assert_eq!(system.lines(false).len(), 2);
-        assert!(system.lines(false).iter().all(|l| l.bar.is_some()));
+        assert_eq!(system.link(), ("Ethernet 2".into(), "2.5 Gbps".into()));
+        assert_eq!(system.drives[0].label(), "C:");
+        assert_eq!(system.drives[0].used(), 0.75);
+        // This PC lists the drives alone, so its card is the shorter one.
+        let prefs = Preferences::default();
+        let blank = widgets::Blank::default();
+        let s = widgets::Sources {
+            drives: Some(&system),
+            ..blank.sources(&prefs, widgets::when::now())
+        };
+        let all = Card::of(WidgetKind::Storage, &s, (0, 0));
+        let own = Card::new(Widget::this_pc(menu::WIDTH, &s), (0, 0));
+        assert_eq!(all.height() - own.height(), 32.);
+        assert!(!all.reachable() && !own.reachable());
         assert_eq!(
             System::default().link(),
             ("Network".into(), "Not connected".into())

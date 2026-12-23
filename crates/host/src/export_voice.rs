@@ -581,6 +581,8 @@ fn instruments_review(app: &App, dir: &Path) -> AnyResult<()> {
         wMonth: 12,
         wDay: 17,
         wDayOfWeek: 4,
+        wHour: 9,
+        wMinute: 41,
         ..Default::default()
     };
     for (mode, material) in [
@@ -599,13 +601,14 @@ fn instruments_review(app: &App, dir: &Path) -> AnyResult<()> {
         );
         let old = menu::SKIN.replace(skin.lifted());
         let still = app.renderer.snapshot(860., 684., 1.5, |c| {
-            let mut clock = menu::Card::calendar(date, "9:41 AM", MeasurementSystem::Us, 0);
-            let mut forecast = weather::card(
-                Some(&weather::WeatherReading::sample()),
-                &prefs,
-                "Thu, Dec 17".into(),
-                0,
-            );
+            let sample = weather::WeatherReading::sample();
+            let blank = widgets::Blank::default();
+            let sources = widgets::Sources {
+                weather: Some(&sample),
+                ..blank.sources(&prefs, date)
+            };
+            let mut clock = menu::Card::of(WidgetKind::Calendar, &sources, (0, 0));
+            let mut forecast = menu::Card::of(WidgetKind::Weather, &sources, (0, 0));
             for (x, card) in [(100., &mut clock), (456., &mut forecast)] {
                 card.x = x;
                 card.y = 24.;
@@ -716,7 +719,7 @@ fn instruments_review(app: &App, dir: &Path) -> AnyResult<()> {
         config["preview_layout"] = "Expanded".into();
         config["dock_widget_style"] = "Dial".into();
         config["dock_suite"] = json!(prefs.dock_suite);
-        state["state"]["weather"] = json!({"city":"New York","sky":"PartlyCloudy","c":22.,"metrics":weather::WeatherReading::sample().details(&prefs).into_iter().skip(1).map(|l|(l.label,l.value)).collect::<Vec<_>>()});
+        state["state"]["weather"] = json!({"city":"New York","sky":"PartlyCloudy","c":22.,"metrics":weather::WeatherReading::sample().details(&prefs).into_iter().skip(1).collect::<Vec<_>>()});
         if tab == 10 {
             state["state"]["notebook"] = json!([{"id":1,"timer_ms":1500000,"body":"Reading","due":artifacts::now_ms()+832000,"alarm":true,"done":false}]);
         }

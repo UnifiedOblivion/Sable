@@ -99,6 +99,7 @@ impl App {
             || picture(&self.media.player) != picture(&player)
             || was != (player.rate > 0.);
         self.media.player = player;
+        self.desk.stale(WidgetKind::Media);
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
                 island.set_player(self.media.player.clone());

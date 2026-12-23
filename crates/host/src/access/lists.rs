@@ -459,7 +459,7 @@ pub fn menu_list(m: &menu::Menu, frame: Frame) -> Tree {
 }
 /// A card to read: the date, the weather, the drives.
 pub fn card_list(card: &menu::Card, frame: Frame) -> Tree {
-    let mut list = List::new(Part::Pane, &card.title, frame);
+    let mut list = List::new(Part::Pane, card.widget.say().name, frame);
     for (i, (words, at)) in card.words().into_iter().enumerate() {
         list.text(0, &format!("line {i}"), &words, at)
     }
@@ -602,7 +602,7 @@ impl App {
             .iter()
             .find(|a| a.windows.iter().any(|w| w.0 == front));
         let weather = self.weather.reading.as_ref().map(|r| {
-            let sky = weather::condition(r.sky);
+            let sky = widgets::weather_face::condition(r.sky);
             joined([sky, format_temp(r.c, p.temperature_unit).as_str()])
         });
         Around {

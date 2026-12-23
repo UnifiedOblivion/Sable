@@ -12,6 +12,8 @@ pub enum Owner {
     Pin(isize),
     Strip,
     Shortcut(usize),
+    /// A widget on the desktop, by its id.
+    Widget(u32),
 }
 // Preserve the shared control order unless the user explicitly promotes a
 // new control in a full strip. Hiding a control affects only the Notch.
@@ -234,29 +236,32 @@ impl App {
             Page::Shortcuts => menu::shortcut_items(pinned),
             Page::Widgets => menu::widget_items(pinned),
             Page::ConfirmEmpty => menu::confirm_empty_items(&self.items.bin.count()),
+            Page::Faces | Page::FocusOn | Page::Desktop => self.widget_page(page),
         }
     }
-    /// Build the menu and draw its first frame, without showing the window.
-    /// `x` is where on the Dock it hangs, and `slot` where a new item goes.
-    fn open_menu(&mut self, rows: Vec<Item>, tile: usize, count: usize, x: f32, slot: usize) {
-        let mut m = Menu::new(rows, Some(tile), count);
-        m.slot = slot;
-        // The window is made for the tallest page once. A shorter page
-        // sits on the same lower edge.
-        m.room = m
-            .rows
+    /// The height of the tallest page of a menu. Its window is made for that
+    /// page once, and a shorter one sits on the same lower edge.
+    fn tallest(&self, m: &Menu) -> f32 {
+        m.rows
             .iter()
             .filter_map(|r| match r.action {
                 Action::Sub(page) => Some(m.height_of(&self.page_rows(page))),
                 _ => None,
             })
-            .fold(m.height(), f32::max);
+            .fold(m.height(), f32::max)
+    }
+    /// Build the menu and draw its first frame, without showing the window.
+    /// `x` is where on the Dock it hangs, and `slot` where a new item goes.
+    fn open_menu(&mut self, rows: Vec<Item>, tile: usize, count: usize, x: f32, slot: usize) {
+        self.popup_owner = Owner::Dock;
+        let mut m = Menu::new(rows, Some(tile), count);
+        m.slot = slot;
+        m.room = self.tallest(&m);
         m.x = PAD;
         m.y = PAD + m.room - m.height();
         let s = self.dock_at;
         self.place_popup_at(s, x, m.room);
         self.popup_on = s;
-        self.popup_owner = Owner::Dock;
         self.exiting_popup = None;
         self.card = None;
         self.exiting_card = None;
@@ -295,9 +300,11 @@ impl App {
     /// pinned capture's.
     pub fn prepare_menu_at(&mut self, rows: Vec<Item>, owner: Owner, x: i32, y: i32) -> Result<()> {
         self.dismiss_popup();
+        self.popup_owner = owner;
         let mut m = Menu::new(rows, Some(CHROME), 0);
+        m.room = self.tallest(&m);
         m.x = PAD;
-        m.y = PAD;
+        m.y = PAD + m.room - m.height();
         // The display the point is on, else the one in use.
         let s = self
             .screens
@@ -316,8 +323,9 @@ impl App {
         let h = ((m.room + 2. * PAD) * scale).round() as i32;
         // The card's corner sits at the point, moved in where the display ends.
         let pad = (PAD * scale).round() as i32;
+        let over = (m.y * scale).round() as i32;
         let left = (x - pad).clamp(work.left, (work.right - w).max(work.left));
-        let top = (y - pad).clamp(work.top, (work.bottom - h).max(work.top));
+        let top = (y - over).clamp(work.top, (work.bottom - h).max(work.top));
         self.menu.scale = scale;
         self.menu.bounds = RECT {
             left,
@@ -325,7 +333,6 @@ impl App {
             right: left + w,
             bottom: top + h,
         };
-        self.popup_owner = owner;
         self.exiting_popup = None;
         self.card = None;
         self.exiting_card = None;
@@ -376,6 +383,7 @@ impl App {
         self.menu.dirty = false;
         let dt = dt * self.bar.prefs.animation_speed.factor();
         let instant = self.reduce || !self.bar.prefs.fades;
+        let motion = Motion::of(&self.bar.prefs, instant);
         // A menu comes before a card, and what is arriving before what is
         // leaving. One window shows one of them.
         let moving = if let Some(m) = &mut self.popup {
@@ -387,9 +395,9 @@ impl App {
             }
             moving
         } else if let Some(c) = &mut self.card {
-            c.update(true, dt, instant)
+            c.update(true, dt, motion)
         } else if let Some(c) = &mut self.exiting_card {
-            let moving = c.update(false, dt, instant) && c.reveal.x > 0.;
+            let moving = c.update(false, dt, motion) && c.reveal.x > 0.;
             if !moving {
                 self.exiting_card = None
             }
@@ -427,7 +435,7 @@ impl App {
                     scale,
                     patch,
                     |c| card.draw_base(c, hue),
-                    |c| card.draw_scene(c),
+                    |c| card.draw_scene(c, hue),
                 )?,
                 None => self
                     .renderer
@@ -455,13 +463,19 @@ impl App {
         if !self.step_scene() {
             return Ok(());
         }
-        let Some(card) = &self.card else {
-            return Ok(());
+        let hue = if self.palettes[MENU].light {
+            self.bar.prefs.accent_on(SurfaceId::Popups)
+        } else {
+            self.bar.prefs.accent.ramp().live
+        };
+        let Some(card) = self.card.as_ref().filter(|c| c.scene_box().is_some()) else {
+            // Its lights are all over it: the card is drawn whole.
+            return self.paint_popup(0.);
         };
         let (b, scale) = (self.menu.bounds, self.menu.scale);
         let drawn = self
             .renderer
-            .patch_overlay(&mut self.menu.cache, b, scale, |c| card.draw_scene(c))?;
+            .patch_overlay(&mut self.menu.cache, b, scale, |c| card.draw_scene(c, hue))?;
         match (drawn, &self.menu.cache) {
             (Some(patch), Some(cache)) => cache.submit_dirty(self.menu.hwnd(), b, 255, Some(patch)),
             // Nothing is kept to draw over: the card is drawn whole again.
@@ -525,6 +539,10 @@ impl App {
             return match owner {
                 Owner::Shelf(id) => self.shelf_action(id, action),
                 Owner::Pin(pin) => self.pin_action(pin, action),
+                Owner::Widget(id) => match action {
+                    Action::Widget(ask) => self.widget_menu(id, ask),
+                    _ => Ok(()),
+                },
                 Owner::Shortcut(slot) => match action {
                     Action::Settings => self.show_settings_tab(Some(2)),
                     Action::SetShortcut(action) => {
@@ -576,6 +594,7 @@ impl App {
         self.dismiss_popup();
         match action {
             Action::Suite(n) => self.suite(n),
+            Action::Widget(ask) => self.widget_menu(0, ask),
             Action::Preferences => self.show_settings(),
             Action::AddApp => self.add_app(slot),
             Action::AddItem(id) => {

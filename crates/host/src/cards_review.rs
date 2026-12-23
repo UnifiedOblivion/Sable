@@ -5,7 +5,7 @@
 //! `SABLE_CARDS_OUT=<dir> cargo test -p sable --bin sable cards_review -- --ignored`
 use super::*;
 use menu::Card;
-use windows::Win32::Foundation::SYSTEMTIME;
+use widgets::tests::Set;
 
 const PAGE: (f32, f32) = (344., 400.);
 
@@ -58,46 +58,17 @@ pub fn ground(c: &Canvas, skin: Palette, (w, h): (f32, f32)) {
     };
     c.linear(0., 0., w, h, 0., false, &[(0., a, 1.), (1., b, 1.)]);
 }
-fn system() -> items::System {
-    let drive = |root: &str, free: u64, total: u64| files::Space {
-        root: root.into(),
-        free: free << 30,
-        total: total << 30,
-    };
-    items::System {
-        drives: vec![
-            drive(r"C:\", 132, 931),
-            drive(r"E:\", 1204, 1863),
-            drive(r"F:\", 18, 476),
-        ],
-        network: settings::Network {
-            has_wifi: true,
-            ethernet: Some(settings::EthernetInfo {
-                name: "Ethernet 2".into(),
-                connected: true,
-                speed: "2.5 Gbps".into(),
-            }),
-        },
-    }
-}
 pub fn cards(p: &Preferences) -> Vec<Card> {
-    let today = SYSTEMTIME {
-        wYear: 2026,
-        wMonth: 12,
-        wDay: 21,
-        wDayOfWeek: 1,
-        ..Default::default()
-    };
-    vec![
-        weather::card(
-            Some(&weather::WeatherReading::sample()),
-            p,
-            "Mon, Dec 21".into(),
-            0,
-        ),
-        Card::calendar(today, "8:39 PM", p.measurement_system, 0).in_points(p.matrix_numerals()),
-        Card::new("Storage & Network", system().lines(true), (0, 0)),
+    let mut set = Set::new(p.interface_style);
+    set.prefs = p.clone();
+    [
+        WidgetKind::Weather,
+        WidgetKind::Calendar,
+        WidgetKind::Storage,
     ]
+    .into_iter()
+    .map(|kind| Card::of(kind, &set.sources(), (0, 0)))
+    .collect()
 }
 pub fn save(name: &str, image: &Image) {
     if let Some(dir) = std::env::var_os("SABLE_CARDS_OUT") {
@@ -167,9 +138,9 @@ fn cards_in_motion() {
                     })
                 }
                 for card in &mut cards {
-                    card.update(true, 0.05, false);
-                    if let Some(face) = &mut card.weather {
-                        face.advance(0.05)
+                    card.update(true, 0.05, Motion::Full);
+                    if card.widget.lit() {
+                        card.widget.light(0.05)
                     }
                 }
             }
@@ -193,9 +164,11 @@ fn card_cost() {
         (times[times.len() / 2], times[times.len() * 19 / 20])
     };
     for sky in WeatherSky::ALL {
-        let mut reading = weather::WeatherReading::sample();
-        reading.sky = *sky;
-        let mut card = weather::card(Some(&reading), &p, "Mon, Dec 21".into(), 0);
+        let mut set = Set::new(p.interface_style);
+        if let Some(reading) = &mut set.weather {
+            reading.sky = *sky
+        }
+        let mut card = Card::of(WidgetKind::Weather, &set.sources(), (0, 0));
         (card.x, card.y) = (menu::PAD, menu::PAD);
         card.reveal = Spring::new(1.);
         let mut cache = None;
@@ -208,16 +181,16 @@ fn card_cost() {
                 1.5,
                 card.scene_box().unwrap(),
                 |c| card.draw_base(c, hue),
-                |c| card.draw_scene(c),
+                |c| card.draw_scene(c, hue),
             )
             .unwrap();
             whole.push(t.elapsed().as_secs_f64() * 1000.)
         }
         for _ in 0..200 {
-            card.weather.as_mut().unwrap().advance(1. / 30.);
+            card.widget.light(1. / 30.);
             let t = std::time::Instant::now();
             assert!(r
-                .patch_overlay(&mut cache, bounds, 1.5, |c| card.draw_scene(c))
+                .patch_overlay(&mut cache, bounds, 1.5, |c| card.draw_scene(c, hue))
                 .unwrap()
                 .is_some());
             step.push(t.elapsed().as_secs_f64() * 1000.)

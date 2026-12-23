@@ -589,17 +589,26 @@ fn a_menu_reads_its_shortcuts_and_its_place() {
 }
 #[test]
 fn a_card_and_the_previews_are_read() {
-    let line = |label: &str, value: &str| cards::Line {
-        label: label.into(),
-        value: value.into(),
-        bar: None,
+    let prefs = Preferences::default();
+    let blank = widgets::Blank::default();
+    let drives = items::System {
+        drives: vec![files::Space {
+            root: "C:\\".into(),
+            free: 105 << 30,
+            total: 931 << 30,
+        }],
+        ..Default::default()
     };
-    let lines = vec![line("Free", "105 GB"), line("Used", "820 GB")];
-    let card = menu::Card::new("Storage", lines, (0, 0));
-    let tree = card_list(&card, frame(320., 200.));
+    let now = widgets::Sources {
+        drives: Some(&drives),
+        ..blank.sources(&prefs, widgets::when::now())
+    };
+    let card = menu::Card::of(WidgetKind::Storage, &now, (0, 0));
+    let tree = card_list(&card, frame(320., card.height()));
     sound(&tree);
-    assert_eq!(tree.items[0].name, "Storage");
-    assert!(tree.items.iter().any(|e| e.name.contains("105 GB")));
+    let read: Vec<_> = tree.items.iter().map(|e| e.name.as_str()).collect();
+    assert!(read[0].starts_with("Storage"), "{read:?}");
+    assert!(read.iter().any(|w| w.contains("105")), "{read:?}");
 
     let tiles = ["Draft", "Notes"]
         .iter()

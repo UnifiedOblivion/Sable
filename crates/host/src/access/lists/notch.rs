@@ -44,7 +44,7 @@ fn resting(n: &Island) -> String {
         &r.time,
         &r.date,
         &r.temp,
-        r.sky.map_or("", weather::condition),
+        r.sky.map_or("", widgets::weather_face::condition),
         left.as_deref().unwrap_or_default(),
         agent.as_deref().unwrap_or_default(),
         track,
