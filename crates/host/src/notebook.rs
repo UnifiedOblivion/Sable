@@ -106,6 +106,51 @@ impl Notebook {
         }
         self.edit(id, String::new(), 0, false, true)
     }
+    /// Run a timer that is `left` from its end out of `total`, as a paused
+    /// one goes on. Returns its id and when it ends.
+    pub fn run_timer(&mut self, body: String, total: u64, left: u64) -> Option<(u64, u64)> {
+        let known = 1_000..=86_400_000;
+        if !known.contains(&total) || !(1..=total).contains(&left) {
+            return None;
+        }
+        let due = artifacts::now_ms() + left;
+        // A new entry goes first.
+        self.store_entry(0, body, due, true, false, total)
+            .then(|| (self.entries[0].id, due))
+    }
+    /// Give a running timer longer to go. Returns when it ends now.
+    pub fn extend_timer(&mut self, id: u64, more: u64) -> Option<u64> {
+        let mut next = self.entries.clone();
+        let entry = next
+            .iter_mut()
+            .find(|n| n.id == id && n.timer_ms > 0 && !n.done)?;
+        entry.due += more;
+        entry.timer_ms += more;
+        let due = entry.due;
+        self.commit(next).then_some(due)
+    }
+    /// Take away an entry that is over.
+    pub fn forget(&mut self, id: u64) {
+        let mut next = self.entries.clone();
+        next.retain(|n| n.id != id);
+        if next.len() != self.entries.len() {
+            self.commit(next);
+        }
+    }
+    /// A notebook in a file of the test's own.
+    #[cfg(test)]
+    pub fn at(path: PathBuf) -> Self {
+        let entries = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let mut book = Self {
+            path: Some(path),
+            ..Self::default()
+        };
+        assert!(book.commit(entries));
+        book
+    }
     fn deadline(entries: &[Entry]) -> Option<u64> {
         entries
             .iter()

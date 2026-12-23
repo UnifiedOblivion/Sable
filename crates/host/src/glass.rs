@@ -572,6 +572,24 @@ impl Glass {
     pub fn remove(&mut self, chrome: HWND) {
         self.plates.retain(|(win, _)| *win != chrome.0 as isize)
     }
+    /// Move a surface's glass back to right under it, after the surface has
+    /// taken another place in the window order.
+    pub fn reseat(&self, chrome: HWND) {
+        let key = chrome.0 as isize;
+        for (_, plate) in self.plates.iter().filter(|(win, _)| *win == key) {
+            unsafe {
+                let _ = SetWindowPos(
+                    plate.win.0,
+                    Some(chrome),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
     /// Put glass behind a surface, shaped to `outline` in the surface's own
     /// units, or take it away with `None`. `chrome` is the surface's window,
     /// `bounds` its place on screen and `scale` its pixels per unit.

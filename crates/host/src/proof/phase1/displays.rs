@@ -340,11 +340,9 @@ pub(super) fn displays(app: &mut App) -> AnyResult<Value> {
     let system = app.items.system.clone().unwrap_or_default();
     let card_lines: Vec<_> = app
         .card
-        .as_ref()
-        .map(|c| c.lines.clone())
-        .unwrap_or_default()
         .iter()
-        .map(|l| json!({"label":l.label,"value":l.value}))
+        .map(|c| c.widget.say())
+        .map(|said| json!({"label":said.name,"value":said.value}))
         .collect();
     let card_shown = app.card.is_some() && shown(&app.menu);
     app.hover_item(s, None)?;
@@ -565,11 +563,11 @@ pub(super) fn items_showcase(app: &mut App, out: &Path, bg: &Image) -> AnyResult
         (label, m)
     })
     .collect::<Vec<_>>();
-    let system = app.items.system.clone().unwrap_or_default();
-    let mut card = menu::Card::new("Storage & Network", system.lines(true), (k, 0));
+    let mut card = menu::Card::of(WidgetKind::Storage, &app.sources(), (k, 0));
     (card.x, card.y) = (1032., 96.);
     card.reveal = Spring::new(1.);
-    let mut this_pc = menu::Card::new("This PC", system.lines(false), (k, 0));
+    let this_pc = widgets::Widget::this_pc(menu::WIDTH, &app.sources());
+    let mut this_pc = menu::Card::new(this_pc, (k, 0));
     (this_pc.x, this_pc.y) = (1356., 96.);
     this_pc.reveal = Spring::new(1.);
     let hue = app.bar.hue;

@@ -43,6 +43,7 @@ mod voice_frames;
 mod voice_host;
 mod weather;
 mod webview_settings;
+mod widgets;
 mod window_preview;
 mod windows_taskbar;
 use dock::Dock;
@@ -368,6 +369,8 @@ struct App {
     /// A card to read, in the menu's window: the drives and the network.
     card: Option<menu::Card>,
     exiting_card: Option<menu::Card>,
+    /// The widgets on the desktop, and the focus session they share.
+    desk: widgets::desk::Desk,
     /// What each kind of window is drawn with: Notch, Dock, Search, Popups.
     palettes: [Palette; 4],
     /// What the compositor does to the desktop behind each kind of window,
@@ -499,6 +502,7 @@ impl App {
             voice_last_insert: None,
             card: None,
             exiting_card: None,
+            desk: Default::default(),
             palettes: [POPUP; 4],
             backdrops: Default::default(),
             glass_untoned: false,
@@ -743,6 +747,7 @@ impl App {
         }
         self.palettes[MENU] = self.palettes[MENU].lifted();
         menu::SKIN.set(self.palettes[MENU]);
+        self.desk.changed();
         self.bar.hue = hues[SEARCH];
         let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
         let short_date = if self.bar.writable {
@@ -1306,6 +1311,7 @@ impl App {
                 self.reveal(s)?
             }
         }
+        self.desk_covers();
         Ok(())
     }
     /// Bring one display's surfaces in line with what should show there,
@@ -2077,6 +2083,7 @@ fn run() -> AnyResult<()> {
             // The Shelf's store lives beside the settings, never elsewhere.
             if let Some(dir) = storage::data_dir() {
                 app.activity = dictation_activity::Activity::open(dir.join("dictation-counts.json"));
+                app.desk.focus = widgets::focus::Focus::open(&dir);
                 app.shelf_open(&dir.join("artifacts"));
                 app.open_dictations(&dir.join("dictations"))
             }

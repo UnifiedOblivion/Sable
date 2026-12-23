@@ -77,6 +77,8 @@ pub enum Action {
     VoiceSettings,
     /// Read a transcript or note aloud via SpeechSynthesizer.
     SpeakItem,
+    /// Something about the widgets on the desktop.
+    Widget(crate::widgets::desk::Do),
 }
 /// The pages a Dock menu can show. One replaces another in the same card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +86,12 @@ pub enum Page {
     Shortcuts,
     Widgets,
     ConfirmEmpty,
+    /// The faces of the desktop widget the menu is for.
+    Faces,
+    /// What the focus timer can be for.
+    FocusOn,
+    /// The widgets the desktop can hold.
+    Desktop,
 }
 use std::borrow::Cow;
 use Action::*;
@@ -165,7 +173,7 @@ impl Item {
         self.divider = true;
         self
     }
-    fn more(mut self) -> Self {
+    pub(super) fn more(mut self) -> Self {
         self.trail = Trail::More;
         self
     }
@@ -175,7 +183,7 @@ impl Item {
         }
         self
     }
-    fn danger(mut self) -> Self {
+    pub(super) fn danger(mut self) -> Self {
         self.danger = true;
         self
     }
@@ -197,7 +205,7 @@ impl Item {
 pub fn add_app() -> Item {
     Item::new(AddApp, "Add App…", Glyph::Plus, "").group()
 }
-fn back() -> Item {
+pub fn back() -> Item {
     Item::new(Back, "Back", Glyph::Left, "")
 }
 fn remove(label: &'static str) -> Item {
@@ -292,6 +300,7 @@ pub fn surface_items(p: &render::Preferences) -> Vec<Item> {
         Item::new(AddApp, "Add App…", Glyph::Plus, ""),
         Item::new(Sub(Page::Shortcuts), "Add Shortcut", Glyph::FolderOpen, "").more(),
         Item::new(Sub(Page::Widgets), "Add Widget", Glyph::Sliders, "").more(),
+        Item::new(Sub(Page::Desktop), "Desktop Widgets", Glyph::Window, "").more(),
         Item::new(AddSpacer, "Add Spacer", Glyph::Spacer, "").group(),
         Item::new(AddDivider, "Add Divider", Glyph::Divider, ""),
         Item::new(ToggleClock, "Show Clock", Glyph::Clock, "")
@@ -1138,7 +1147,7 @@ fn layout_mark(c: &Canvas, layout: DockWidgetStyle, mid: f32) {
     }
 }
 // What the menu's window shows when it shows no menu.
-pub use super::cards::{Card, Line};
+pub use super::cards::Card;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1208,6 +1217,7 @@ mod tests {
                 AddApp,
                 Sub(Page::Shortcuts),
                 Sub(Page::Widgets),
+                Sub(Page::Desktop),
                 AddSpacer,
                 AddDivider,
                 ToggleClock,
@@ -1226,6 +1236,7 @@ mod tests {
                 "Add App…",
                 "Add Shortcut",
                 "Add Widget",
+                "Desktop Widgets",
                 "Add Spacer",
                 "Add Divider",
                 "Show Clock",
@@ -1234,9 +1245,9 @@ mod tests {
                 "Dock Settings…"
             ]
         );
-        assert!(surface_items(&prefs)[5].checked());
+        assert!(surface_items(&prefs)[6].checked());
         prefs.show_clock = false;
-        assert!(!surface_items(&prefs)[5].checked());
+        assert!(!surface_items(&prefs)[6].checked());
         // Every stored shortcut and widget has a row, after Back.
         let shortcuts = shortcut_items(|id| id == platform_win::shortcuts::RECYCLE_BIN);
         assert_eq!(shortcuts[0].action, Back);

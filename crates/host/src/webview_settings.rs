@@ -1044,7 +1044,7 @@ impl App {
             "dock_shortcuts":shortcuts,"dock_widgets":widgets,"max_pins":storage::MAX_PINS,
             "displays":self.displays_json(),
             "weather":self.weather.reading.as_ref().map(|r|json!({"sky":r.sky,"c":r.c,"city":r.city,
-                "metrics":r.details(&b.prefs).into_iter().skip(1).map(|l|(l.label,l.value)).collect::<Vec<_>>()})),
+                "metrics":r.details(&b.prefs).into_iter().skip(1).collect::<Vec<_>>()})),
             "catalog":connector_catalog(),
             "has_token":has_token_json,
             "agents":{"tools":self.agents.inventory.tools,"notice":self.agents.notice,"draft":self.agents.draft,

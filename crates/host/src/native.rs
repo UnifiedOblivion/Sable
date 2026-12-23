@@ -401,10 +401,6 @@ pub fn clock_text(hour: u16, minute: u16, format: ClockFormat) -> String {
         ),
     }
 }
-pub fn date(sys: MeasurementSystem) -> String {
-    let t = unsafe { GetLocalTime() };
-    format_date(t.wYear, t.wMonth, t.wDay, t.wDayOfWeek, sys)
-}
 #[test]
 fn dock_hit_includes_edge_gap_and_only_the_raised_tiles() {
     let mut dock = Dock::default();
