@@ -1347,6 +1347,7 @@ impl App {
                         self.nudge_volume(notches)
                     }
                 }
+                Role::Side => self.side_wheel(notches),
                 _ => {}
             }
             return Ok(());
@@ -2251,8 +2252,12 @@ impl App {
                                 down(VK_CONTROL),
                                 down(VK_SHIFT),
                                 msg.lParam.0 & (1 << 30) != 0,
-                            )?
+                            )?;
+                            if self.side_typing() {
+                                let _ = TranslateMessage(&msg);
+                            }
                         }
+                        WM_CHAR if role == Some(Role::Side) => self.side_char(msg.wParam.0 as u16),
                         // A key for a window that is not the shell's own,
                         // the capture overlay or a pinned capture, goes to
                         // that window below.

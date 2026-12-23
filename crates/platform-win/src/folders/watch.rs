@@ -586,6 +586,7 @@ mod tests {
     /// own, one point wide and off every display.
     #[test]
     fn a_window_on_its_way_is_back_when_the_watch_ends() {
+        let _alone = veil::alone();
         let style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let made = unsafe {
             let class = windows::core::w!("STATIC");
@@ -651,6 +652,7 @@ mod tests {
     /// thread behind.
     #[test]
     fn the_watch_leaves_nothing_behind() {
+        let _alone = veil::alone();
         for _ in 0..3 {
             let watch = Watch::new(|| {}).unwrap();
             watch.appeared(0);
@@ -664,6 +666,7 @@ mod tests {
     #[test]
     #[ignore = "Takes ten seconds, in which no window may come to the front"]
     fn the_watch_costs_nothing_at_rest() {
+        let _alone = veil::alone();
         windows_core::link!("kernel32.dll" "system" fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> windows::core::BOOL);
         let watch = Watch::new(|| {}).unwrap();
         let used = || unsafe {

@@ -30,7 +30,7 @@ impl Canvas<'_> {
     }
     /// Draw a picture: an app's mark, a tool's icon, the marten. It keeps
     /// its own colours on every surface and under every theme.
-    pub(crate) fn own_colours(&self) -> OwnColours<'_> {
+    pub fn own_colours(&self) -> OwnColours<'_> {
         OwnColours(self, self.theme.take(), self.pale.replace(false))
     }
     /// A colour as it is put on the surface.

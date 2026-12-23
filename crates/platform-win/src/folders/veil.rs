@@ -131,6 +131,13 @@ impl Drop for Veil {
     }
 }
 
+/// There is one list of what is held, and the end of any watch empties it.
+/// Tests that hold a window or run a watch do so one at a time.
+#[cfg(test)]
+pub fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ALONE.lock().unwrap_or_else(|e| e.into_inner())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +171,7 @@ mod tests {
     }
     #[test]
     fn a_window_is_shown_again_however_it_ends() {
+        let _alone = alone();
         let w = made();
         let raw = w.0 .0 as isize;
         let before = unsafe { GetWindowLongPtrW(w.0, GWL_EXSTYLE) };
@@ -199,6 +207,7 @@ mod tests {
     }
     #[test]
     fn a_window_that_is_already_see_through_is_left_alone() {
+        let _alone = alone();
         let w = made();
         unsafe {
             SetWindowLongPtrW(w.0, GWL_EXSTYLE, WS_EX_LAYERED.0 as isize);
