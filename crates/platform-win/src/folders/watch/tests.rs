@@ -23,6 +23,8 @@ struct Fake {
     refuses: AtomicBool,
     /// This one alone does not take the keyboard.
     closing: AtomicIsize,
+    /// This one takes it later. Until then nobody is in front.
+    late: AtomicIsize,
     distrusts: AtomicBool,
     unsupported: AtomicBool,
     started: Mutex<Vec<(Place, Option<PathBuf>)>>,
@@ -98,11 +100,13 @@ impl Source for Own {
     }
     fn bring(&self, window: isize) -> bool {
         let gives = !self.0.refuses.load(SeqCst) && self.0.closing.load(SeqCst) != window;
+        let late = self.0.late.load(SeqCst) == window;
         if gives {
             self.0.brought.lock().unwrap().push(window);
-            self.0.front.store(window, SeqCst)
+            let front = if late { 0 } else { window };
+            self.0.front.store(front, SeqCst)
         }
-        gives
+        gives && !late
     }
     fn typing(&self, _: isize) -> bool {
         false
@@ -419,6 +423,33 @@ fn the_keyboard_goes_back_to_where_someone_was_working() {
     desk.shared.stopped.store(true, SeqCst);
     assert_eq!(desk.end(&told), End::Stopped);
     for raw in [before, closing, tab, w] {
+        unsafe { DestroyWindow(handle(raw)).unwrap() }
+    }
+}
+/// On a busy PC a program takes the keyboard a moment late, and until then
+/// Windows names nobody. Another program is not asked in its place, and the
+/// file manager still comes forward in the end.
+#[test]
+fn a_program_that_is_late_is_not_passed_over() {
+    let desk = Desktop::new();
+    let (before, browser, w) = (window(), window(), window());
+    desk.shared.windows().fronts = vec![before, browser];
+    desk.fake.late.store(browser, SeqCst);
+    let tab = desk.tab(w, Look::Soon);
+    desk.fake.front.store(w, SeqCst);
+    let told = desk.follow(w, None);
+    let brought = || desk.fake.brought.lock().unwrap().clone();
+    let read = || desk.fake.read.load(SeqCst);
+    assert!(until(|| !brought().is_empty()));
+    let from = read();
+    assert!(until(|| read() > from + 1));
+    assert_eq!(brought(), [browser]);
+    assert!(held(w));
+    desk.fake.front.store(browser, SeqCst);
+    desk.shows(tab, at("late"));
+    assert_eq!(desk.end(&told), End::Handed);
+    assert_eq!(brought(), [browser, MANAGER]);
+    for raw in [before, browser] {
         unsafe { DestroyWindow(handle(raw)).unwrap() }
     }
 }

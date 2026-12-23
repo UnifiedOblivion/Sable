@@ -430,12 +430,14 @@ impl Shared {
         }
         let fronts = self.windows().fronts.clone();
         // One that is just closing may not take it, and then the one that was
-        // in front before that has it.
+        // in front before that has it. Once the hidden window is no longer in
+        // front nobody else is asked: on a busy PC a program takes the
+        // keyboard a moment late, and someone may have gone on by themselves.
         let before = fronts.iter().rev().copied();
         let to = before
             .filter(|&w| w != window && takes_keys(w))
             .take(TRIES)
-            .find(|&w| source.bring(w));
+            .find(|&w| source.bring(w) || source.front() != window);
         if let Some(to) = to {
             self.windows().given.insert(window, to);
         }
