@@ -225,6 +225,7 @@ In v0.5.0, minimizing Settings hides WebView2 cleanly while preserving valid inp
 | --- | --- |
 | Search · Open Settings from Search | `Alt+Space` · `Ctrl+,` |
 | Toggle Top Notch & File Shelf | <kbd>Alt</kbd> + <kbd>&#96;</kbd> |
+| Go to the Dock, then the Notches ([keyboard and screen readers](docs/accessibility.md)) | <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>&#96;</kbd> |
 | Dictate · Ask · Edit selection | `Ctrl+Win` · `Ctrl+Win+Shift` · `Ctrl+Alt+E` |
 | Circle reference · Copy text (OCR) | `Ctrl+Shift+1` · `Ctrl+Shift+2` |
 | Capture screen · Capture region | `Ctrl+Shift+3` · `Ctrl+Shift+4` |
