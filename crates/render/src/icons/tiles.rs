@@ -98,13 +98,36 @@ impl Canvas<'_> {
     /// Sable's small tool icons. App artwork and provider marks retain their
     /// own silhouettes. The symbol stays the same when the finish changes.
     pub fn widget_icon(&self, glyph: Glyph, x: f32, y: f32, size: f32, p: Palette, lit: bool) {
+        self.widget_tile(glyph, (x, y, size), p, lit, (0., 0.))
+    }
+    /// The same tile with its glyph held in a pose: how far out it is, and
+    /// the clock it moves on while it is held.
+    pub fn widget_pose(
+        &self,
+        glyph: Glyph,
+        x: f32,
+        y: f32,
+        size: f32,
+        p: Palette,
+        pose: (f32, f32),
+    ) {
+        self.widget_tile(glyph, (x, y, size), p, false, pose)
+    }
+    fn widget_tile(
+        &self,
+        glyph: Glyph,
+        (x, y, size): (f32, f32, f32),
+        p: Palette,
+        lit: bool,
+        pose: (f32, f32),
+    ) {
         let r = self.pill(size).min(size * 0.34);
         let finish = ToolFinish::of(&p);
         // Among text an outline stands alone, without a tile.
         if finish.icons == FocusIcons::Outline {
             return self.bare(glyph, (x, y, size, r), finish, lit);
         }
-        self.tool(glyph, (x, y, size, r), finish, lit, (0., 0.))
+        self.tool(glyph, (x, y, size, r), finish, lit, pose)
     }
     /// A mark with no tile, and a plain plate under it while it is on.
     fn bare(
