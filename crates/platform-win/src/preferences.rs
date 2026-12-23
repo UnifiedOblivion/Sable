@@ -326,6 +326,16 @@ const LISTS: [(&str, Reads); 9] = [
     ("desk_widgets", reads::<DeskWidget>),
     ("notch_order", reads::<NotchPart>),
 ];
+/// Whether this build can read all of what a preference is to be changed to.
+/// A change comes from this build, so an entry nobody knows is no newer one's
+/// but a mistake, and the list is not to lose it without a word.
+pub fn reads_all(key: &str, value: &serde_json::Value) -> bool {
+    type Faces = std::collections::BTreeMap<WidgetKind, u8>;
+    match LISTS.iter().find(|list| list.0 == key) {
+        Some((_, reads)) => value.as_array().is_some_and(|all| all.iter().all(reads)),
+        None => key != "widget_faces" || reads::<Faces>(value),
+    }
+}
 /// Put what only a newer build can read back into a list this one saves,
 /// behind the nearest entry it stood behind.
 fn carry(old: &[serde_json::Value], new: &mut Vec<serde_json::Value>, reads: Reads) {
