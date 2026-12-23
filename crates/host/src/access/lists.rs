@@ -348,14 +348,13 @@ pub fn side_list(n: &side::Side, frame: Frame) -> Tree {
     let mut words = false;
     for s in spots(n.area(), (6., 6.), |x, y| n.hit(x, y)) {
         let what = What::Side(s.what);
-        let row = matches!(s.what, Hit::Row(_) | Hit::Act | Hit::Foot);
+        let row = matches!(s.what, Hit::Row(_) | Hit::Act | Hit::Write | Hit::Foot);
         if row && !std::mem::replace(&mut words, true) {
             // What the view says stands between its tabs and its rows.
             let at = (x, y, w, 38.);
             list.text(0, "heading", n.page_heading(), at);
-            if n.listed() == 0 {
-                let (_, title, line, _, _) = n.empty();
-                list.text(0, "empty", &joined([title, line]), at)
+            if let Some(blank) = n.blank() {
+                list.text(0, "empty", &joined([blank.title, blank.line]), at)
             }
         }
         match s.what {
@@ -387,12 +386,39 @@ pub fn side_list(n: &side::Side, frame: Frame) -> Tree {
                     e.help = joined([e.help.as_str(), "Press to stop"])
                 }
             }
+            Hit::Decide(i, yes) => {
+                let title = n.items.get(i).map_or("", |i| &i.title);
+                let rows = list.group(Part::List, VIEWS[n.view as usize]);
+                let word = if yes { "Approve" } else { "Deny" };
+                let name = joined([word, title]);
+                list.spot(rows, Part::Button, what, name, &s);
+            }
             Hit::Act => {
-                let name = n.empty().4.into();
+                // In the field of Ask it is the voice.
+                let act = n.blank().and_then(|b| b.act);
+                let name = act.map_or("Ask by voice", |a| a.1).into();
+                list.spot(0, Part::Button, what, name, &s);
+            }
+            Hit::Write => {
+                let e = list.spot(0, Part::Edit, what, n.write_hint().into(), &s);
+                e.value = Some(n.typed().into())
+            }
+            Hit::Send => {
+                let ask = n.view == SideView::Ask;
+                let name = if ask { "Ask" } else { "Keep the note" };
+                list.spot(0, Part::Button, what, name.into(), &s);
+            }
+            Hit::Start(minutes) => {
+                let name = format!("Start a timer, {minutes} minutes");
+                list.spot(0, Part::Button, what, name, &s);
+            }
+            Hit::Halt => {
+                let left = n.clock_left().unwrap_or_default();
+                let name = joined(["Stop the timer", left.as_str()]);
                 list.spot(0, Part::Button, what, name, &s);
             }
             Hit::Foot => {
-                let name = n.footer().0.into();
+                let name = n.footer().into();
                 list.spot(0, Part::Button, what, name, &s);
             }
             Hit::Previous => {

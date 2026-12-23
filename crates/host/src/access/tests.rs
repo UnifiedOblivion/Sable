@@ -876,8 +876,7 @@ fn every_side_view_lists_what_can_be_clicked() {
         tone: side::Tone::Working,
         title: "Write the notes".into(),
         detail: "sable".into(),
-        brand: None,
-        target: side::Target::Agent(0),
+        ..Default::default()
     }];
     let check = |n: &side::Side| {
         let f = frame(n.area().0, n.area().1);

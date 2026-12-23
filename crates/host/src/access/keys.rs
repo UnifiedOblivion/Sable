@@ -224,6 +224,17 @@ impl App {
     pub fn keyed(&self, place: Place) -> bool {
         self.access.keys.as_ref().is_some_and(|k| k.place == place)
     }
+    /// The keyboard is on this target.
+    pub fn keyed_to(&self, what: What) -> bool {
+        let keys = self.access.keys.as_ref();
+        keys.is_some_and(|k| k.id != 0 && k.what == what)
+    }
+    /// Bring the keyboard to one target of a surface.
+    pub fn keys_on(&mut self, place: Place, what: What) -> Result<()> {
+        let tree = self.place_window(place).map(|hwnd| self.list_of(hwnd));
+        let to = tree.and_then(|t| Some(t.items.iter().find(|e| e.what == Some(what))?.id));
+        self.keys_enter(place, to)
+    }
     /// The surfaces that can be gone to now, on the display being used.
     fn places(&self) -> Vec<Place> {
         let order = self.connected();
@@ -566,6 +577,9 @@ impl App {
         shift: bool,
         held: bool,
     ) -> Result<()> {
+        if self.side_typing() && self.side_key(key, ctrl, shift)? {
+            return Ok(());
+        }
         let Some(k) = &self.access.keys else {
             return Ok(());
         };
@@ -743,7 +757,16 @@ impl App {
                 }
             }
             (_, What::Side(hit)) => match hit {
-                Hit::View(_) | Hit::Previous | Hit::Next | Hit::Pin | Hit::Tab => true,
+                Hit::View(_)
+                | Hit::Previous
+                | Hit::Next
+                | Hit::Pin
+                | Hit::Tab
+                | Hit::Write
+                | Hit::Send
+                | Hit::Start(_)
+                | Hit::Halt
+                | Hit::Decide(..) => true,
                 Hit::Row(i) => {
                     let n = &self.side_notch;
                     let timer = |t: &side::Item| matches!(t.target, side::Target::Timer(..));
@@ -897,6 +920,10 @@ impl App {
                 (Some(place), Some(what)) => self.set_level(place, what, to),
                 _ => Ok(()),
             },
+            Verb::Write(text) if place == Some(Place::Side) => {
+                self.side_write(&text);
+                Ok(())
+            }
             Verb::Write(text) => {
                 match &mut self.bar.argument {
                     Some(argument) => *argument = text,

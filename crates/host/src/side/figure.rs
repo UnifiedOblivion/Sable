@@ -6,6 +6,15 @@ use render::Path::{self, Curve, Line};
 
 type Point = (f32, f32);
 
+/// How far the shoulders run along the edge, closed and open.
+fn shoulders(curve: NotchShoulder) -> (f32, f32) {
+    match curve {
+        NotchShoulder::Tight => (4., 7.),
+        NotchShoulder::Natural => (9., 14.),
+        NotchShoulder::Broad => (15., 22.),
+    }
+}
+
 impl Side {
     /// Where the outline starts, at the screen edge above the body, and the
     /// eight parts that lead round to the edge below it. Left open, it is the
@@ -13,7 +22,13 @@ impl Side {
     fn figure(&self) -> (Point, [Path; 8]) {
         let (x, y, w, h, r) = self.plate();
         let r = r.min(w - 2.).min(h / 2.).max(1.);
-        let s = mix(8., 14., self.grow.x.clamp(0., 1.)).min(w - r).max(0.);
+        let (shut, open) = shoulders(self.shoulder);
+        // A panel as tall as its window leaves the shoulders less room.
+        let room = y.min(H - y - h);
+        let s = blend(shut, open, self.grow.x.clamp(0., 1.))
+            .min(w - r)
+            .min(room)
+            .max(0.);
         let (far, foot) = (x + w, y + h);
         // The far corners start to turn early where there is room, so they
         // ease into the sides.
@@ -62,8 +77,8 @@ impl Side {
             path,
         }
     }
-    /// The body with nothing on it: its shadow, its material and the light on
-    /// its free sides. The side at the screen edge carries none.
+    /// The body with nothing on it: its shadow, its material, the light on
+    /// its free sides and the black it leaves the display from.
     pub(super) fn draw_body(&self, c: &Canvas, skin: Palette) {
         let (start, path) = self.figure();
         let (Some(body), Some(rim)) = (
@@ -85,21 +100,52 @@ impl Side {
         if skin.glass || skin.focus || c.theme().is_some() {
             c.keyline(&rim, skin);
             c.material(&body, bounds, skin);
-            return c.material_edge(&rim, bounds, skin);
+            c.material_edge(&rim, bounds, skin);
+            return self.root(c, &body, &rim, skin);
         }
         c.inked(false, || {
             let foot = (0., y + h);
             c.solid(&body, skin.base, 1., 0.);
             let fill = [(0., skin.raised, 1.), (1., skin.base, 1.)];
             c.lit(&body, (0., y), foot, &fill, 1., 0.);
-            // The far edge catches the light, and the light thins toward the
+            // The far edge catches the light, and the light is gone by the
             // screen edge the body comes out of.
             let (near, far) = if self.right { (x + w, x) } else { (x, x + w) };
             let edge = (skin.rim.0 / 0.24).clamp(0.2, 2.2);
-            let light = [(0., WHITE, 0.05), (0.6, WHITE, 0.16), (1., WHITE, 0.26)];
+            let light = [(0., WHITE, 0.), (0.5, WHITE, 0.12), (1., WHITE, 0.26)];
             c.lit(&rim, (near, 0.), (far, 0.), &light, edge, c.px);
             if skin.contrast {
                 c.solid(&rim, 0xffffff, 0.4, 1.)
+            }
+        });
+        self.root(c, &body, &rim, skin)
+    }
+    /// The body belongs to the display, so it is true black where it leaves
+    /// the edge and turns into its material on the way out. A pale sheet
+    /// comes out of a dark slot instead: its ink needs it pale.
+    fn root(&self, c: &Canvas, body: &Shape, rim: &Shape, skin: Palette) {
+        if skin.contrast || c.theme().is_some() {
+            return;
+        }
+        let g = self.grow.x.clamp(0., 1.);
+        let (reach, shade) = if skin.light {
+            (7., [(0., 0, 0.9), (0.25, 0, 0.34), (1., 0, 0.)])
+        } else {
+            // Closed, it is black nearly all the way across.
+            let far = 0.72 * (1. - g);
+            let near = 1. - 0.12 * g;
+            (
+                blend(RAIL, 72., g),
+                [(0., 0, 1.), (0.3, 0, near), (1., 0, far)],
+            )
+        };
+        let edge = if self.right { self.width() } else { 0. };
+        let far = if self.right { edge - reach } else { reach };
+        c.inked(false, || {
+            c.lit(body, (edge, 0.), (far, 0.), &shade, 1., 0.);
+            if !skin.light {
+                let fade = [(0., 0, 1.), (0.45, 0, 0.5), (1., 0, 0.)];
+                c.lit(rim, (edge, 0.), (far, 0.), &fade, 1., c.px * 2.)
             }
         })
     }
