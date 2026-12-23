@@ -420,13 +420,7 @@ impl App {
         // A frame drawn for something else takes a due step with it.
         self.step_scene();
         let (b, scale, hwnd) = (self.menu.bounds, self.menu.scale, self.menu.hwnd());
-        let hue = if let Some(theme) = self.theme {
-            theme.highlight
-        } else if self.palettes[MENU].light {
-            self.bar.prefs.accent_on(SurfaceId::Popups)
-        } else {
-            self.bar.prefs.accent.ramp().live
-        };
+        let hue = self.popup_hue();
         let region = if let Some(m) = self.popup.as_ref().or(self.exiting_popup.as_ref()) {
             self.renderer
                 .frame(&mut self.menu.cache, b, scale, |c| m.draw_accent(c, hue))?;
@@ -467,17 +461,23 @@ impl App {
         self.sync_glass(MENU);
         Ok(())
     }
+    /// The accent of menus and cards. A contrast theme has its own.
+    fn popup_hue(&self) -> u32 {
+        if let Some(theme) = self.theme {
+            theme.highlight
+        } else if self.palettes[MENU].light {
+            self.bar.prefs.accent_on(SurfaceId::Popups)
+        } else {
+            self.bar.prefs.accent.ramp().live
+        }
+    }
     /// Draw the next step of the scene on the card, if one is due, over the
     /// card as it was last drawn.
     pub fn paint_scene(&mut self) -> Result<()> {
         if !self.step_scene() {
             return Ok(());
         }
-        let hue = if self.palettes[MENU].light {
-            self.bar.prefs.accent_on(SurfaceId::Popups)
-        } else {
-            self.bar.prefs.accent.ramp().live
-        };
+        let hue = self.popup_hue();
         let Some(card) = self.card.as_ref().filter(|c| c.scene_box().is_some()) else {
             // Its lights are all over it: the card is drawn whole.
             return self.paint_popup(0.);

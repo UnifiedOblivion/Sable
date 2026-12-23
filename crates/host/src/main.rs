@@ -863,14 +863,20 @@ impl App {
             }
         }
     }
+    /// Whether a Dock or a Notch is on its way in or out where that can be
+    /// seen. A slide has no end on a display that is gone, nor on a locked
+    /// PC, where the pointer cannot be read. It ends when they are back.
+    fn sliding(&self) -> bool {
+        !self.seen.hidden() && self.screens.iter().any(|s| s.connected && s.edges.moving)
+    }
     /// Whether anything is in motion and wants another frame.
     pub fn moving(&self) -> bool {
         self.search.motion
             || self.menu.motion
             || self.side.motion
+            || self.sliding()
             || self.screens.iter().any(|s| {
-                s.edges.moving
-                    || s.dock.as_ref().is_some_and(|d| d.0.motion)
+                s.dock.as_ref().is_some_and(|d| d.0.motion)
                     || s.notch.as_ref().is_some_and(|n| n.0.motion)
             })
     }
@@ -925,13 +931,18 @@ impl App {
 
     /// Whether the caret in Search breathes. See `Launcher::caret_wait`.
     fn breathes(&self) -> bool {
-        self.visible && !self.reduce && self.bar.argument.is_none() && !self.bar.select_all
+        self.visible
+            && !self.reduce
+            && !self.seen.hidden()
+            && self.bar.argument.is_none()
+            && !self.bar.select_all
     }
     // A skipped Dock paint remains dirty until its own display deadline.
     // Other surfaces can wake earlier without forcing a redundant Dock frame.
     fn next_frame(&self, start: f64, now: f64) -> Option<f64> {
-        let other = self.screens.iter().any(|s| s.edges.moving);
-        let mut delay = other.then(|| native::frame_interval(self.reduce) - (now - start));
+        let mut delay = self
+            .sliding()
+            .then(|| native::frame_interval(self.reduce) - (now - start));
         let paced = [&self.search, &self.menu, &self.side];
         let paced = paced.into_iter().filter(|s| s.owes());
         let caret = self.breathes().then_some(self.caret_at - now);
@@ -1471,6 +1482,9 @@ impl App {
                 dock.cancel();
                 hidden.push(surface.hwnd())
             }
+            // One that comes back is drawn again: that is what starts its
+            // lights, which stood still with it.
+            surface.dirty |= dock_on && !surface.shown;
             surface.show(dock_on);
             if !dock_on {
                 screen.edges.dock_moved = false;
@@ -1487,6 +1501,7 @@ impl App {
                 island.pressed = None;
                 hidden.push(surface.hwnd())
             }
+            surface.dirty |= notch_on && !surface.shown;
             surface.show(notch_on);
             if !notch_on {
                 surface.motion = false;

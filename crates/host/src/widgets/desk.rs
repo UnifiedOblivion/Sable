@@ -345,6 +345,10 @@ struct Stand {
     hold: Spring,
 }
 impl Stand {
+    /// Whether its lights run where someone can see them.
+    fn lit(&self) -> bool {
+        self.widget.lit() && (self.here || !self.hidden)
+    }
     /// A window for it, not yet on any display.
     fn new(id: u32, widget: Widget) -> Result<Self> {
         Ok(Self {
@@ -513,7 +517,7 @@ impl Desk {
                 if s.moving || s.dirty {
                     at = at.min(s.painted + FRAME)
                 }
-                if s.widget.lit() {
+                if s.lit() {
                     at = at.min(s.stepped + 1. / steps)
                 }
                 at
@@ -743,8 +747,9 @@ impl App {
                 .screen
                 .is_some_and(|at| self.screens[at].connected && !self.screens[at].fullscreen);
             let s = &mut self.desk.stands[i];
-            // What was put off is looked at again now.
-            s.stale |= std::mem::take(&mut s.hidden);
+            // What was put off is looked at again now, and so is one whose
+            // lights run: they may have nothing else to say for minutes.
+            s.stale |= std::mem::take(&mut s.hidden) || s.widget.lit();
             if s.shown != show {
                 s.shown = show;
                 s.dirty = true;
@@ -828,12 +833,13 @@ impl App {
                 // Whatever it was to show, it shows when it is seen.
                 return Ok(());
             }
+            self.desk.stands[i].hidden = false;
             self.feed_widget(i, t)
         }
         let steps = self.bar.prefs.light_steps();
         let s = &mut self.desk.stands[i];
         let mut patch = false;
-        if s.widget.lit() && t - s.stepped >= 1. / steps - 0.001 {
+        if s.lit() && t - s.stepped >= 1. / steps - 0.001 {
             s.widget.light((t - s.stepped).min(0.1) as f32);
             s.stepped = t;
             patch = !s.dirty && !s.moving && s.cache.as_ref().is_some_and(Cache::has_overlay);

@@ -285,11 +285,11 @@ impl App {
         !self.search.motion
             && !self.menu.motion
             && !self.side.motion
+            && !self.sliding()
             && self.screens.iter().all(|s| {
                 let dock = s.dock.as_ref();
                 let notch = s.notch.as_ref();
-                !s.edges.moving
-                    && dock.is_none_or(|(win, dock)| !win.motion || dock.ambient_badge_only)
+                dock.is_none_or(|(win, dock)| !win.motion || dock.ambient_badge_only)
                     && notch.is_none_or(|(win, island)| {
                         !win.motion || island.ambient || island.ambient_ear_only
                     })

@@ -681,7 +681,7 @@ impl App {
         Ok(())
     }
     /// Give the card on show what the shell knows now.
-    fn renew_card(&mut self) {
+    pub fn renew_card(&mut self) {
         let Some(mut card) = self.card.take() else {
             return;
         };

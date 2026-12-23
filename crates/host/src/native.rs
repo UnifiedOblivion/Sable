@@ -114,6 +114,14 @@ thread_local! {
     /// Explorer has made its taskbar anew, and the shell has not put its
     /// own part back. Every window hears of that too.
     static RESTARTED: Cell<bool> = const { Cell::new(false) };
+    /// What Windows has told of the display, the lock and energy saver, and
+    /// the loop has not taken yet.
+    static TOLD: std::cell::RefCell<Vec<seen::Change>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// The changes behind `SEEN_CHANGED`, oldest first. They wait here and not in
+/// the message, which a menu's own loop may throw away.
+pub fn told() -> Vec<seen::Change> {
+    TOLD.take()
 }
 pub fn update_dock_hit(win: HWND, bounds: RECT, scale: f32, d: &Dock) {
     let l = d.layout();
@@ -205,6 +213,7 @@ pub fn say_again() {
     for msg in [
         CLOCK_CHANGED,
         TASKBAR_CREATED,
+        SEEN_CHANGED,
         COVER_CHANGED,
         super::agents::CHANGED,
         super::media::READY,
@@ -313,12 +322,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             if msg == WM_WTSSESSION_CHANGE || w.0 as u32 == PBT_POWERSETTINGCHANGE =>
         {
             if let Some(change) = seen::Change::read(msg, w, l) {
-                let _ = PostThreadMessageW(
-                    GetCurrentThreadId(),
-                    SEEN_CHANGED,
-                    WPARAM(change.code()),
-                    LPARAM(0),
-                );
+                TOLD.with_borrow_mut(|told| told.push(change));
+                let _ =
+                    PostThreadMessageW(GetCurrentThreadId(), SEEN_CHANGED, WPARAM(0), LPARAM(0));
             }
         }
         // A suspended process can miss the minute boundary. Invalidate
@@ -563,7 +569,7 @@ fn the_loop_hears_whether_the_desktop_is_seen() {
             let mut m = MSG::default();
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 if m.message == SEEN_CHANGED {
-                    heard.extend(seen::Change::from_code(m.wParam.0))
+                    heard.extend(told())
                 }
             }
         }

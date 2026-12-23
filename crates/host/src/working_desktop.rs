@@ -409,12 +409,12 @@ fn bench_working_desktop() {
     measure(&mut app, "Five agents at work, two displays", 24.);
     assert_eq!(app.agents.rows.len(), 5, "the observer reads the sample");
     assert!(app.side_notch.pulsing() && app.screens.iter().all(|s| s.dock_lights.is_some()));
-    app.seen_changed(seen::Change::Saving(true).code());
+    app.seen_changed(seen::Change::Saving(true));
     measure(&mut app, "The same, with energy saver on", 8.);
-    app.seen_changed(seen::Change::Saving(false).code());
-    app.seen_changed(seen::Change::Locked(true).code());
+    app.seen_changed(seen::Change::Saving(false));
+    app.seen_changed(seen::Change::Locked(true));
     measure(&mut app, "The same, with the PC locked", 8.);
-    app.seen_changed(seen::Change::Locked(false).code());
+    app.seen_changed(seen::Change::Locked(false));
     run(&mut app, Some(&records), 0.5, timer.0);
 
     // What the pieces cost on the main thread, one at a time.
@@ -428,14 +428,14 @@ fn bench_working_desktop() {
         println!("  one {name}: {ms:.3} ms")
     };
     // What every report of the mouse costs, wherever on the desktop it is.
-    app.seen_changed(seen::Change::Locked(true).code());
+    app.seen_changed(seen::Change::Locked(true));
     part("pass of the loop with nothing due", &mut || {
         let t = now();
         app.due(t).unwrap();
         let cockpit = app.step(t, t).unwrap();
         std::hint::black_box((app.next_frame(t, t), app.patience(t, 60., cockpit)));
     });
-    app.seen_changed(seen::Change::Locked(false).code());
+    app.seen_changed(seen::Change::Locked(false));
     let moment = platform_win::agents::seconds();
     let seen = &mut app.agents.records;
     part("look at the hook records", &mut || {
@@ -949,7 +949,7 @@ fn lights_nobody_can_see_hold_still(app: &mut App, timer: HANDLE) {
         (Saving(true), Saving(false)),
     ] {
         settle(app);
-        app.seen_changed(hide.code());
+        app.seen_changed(hide);
         let held = pictures(app);
         let woke = passes(app, 0..=2);
         assert!(woke <= 2, "{hide:?}: {woke} passes with nothing to do");
@@ -965,7 +965,7 @@ fn lights_nobody_can_see_hold_still(app: &mut App, timer: HANDLE) {
             assert!(news[i] != held[i], "{hide:?}: the {name} kept its news")
         }
 
-        app.seen_changed(show.code());
+        app.seen_changed(show);
         give(app, &[session("a", Status::Working)]);
         run(app, 0.8);
         let on = pictures(app);
@@ -974,6 +974,149 @@ fn lights_nobody_can_see_hold_still(app: &mut App, timer: HANDLE) {
         for (i, name) in ["Notch", "Dock", "Side Notch"].iter().enumerate() {
             assert!(on[i] != later[i], "{show:?}: the {name} stays still")
         }
+    }
+}
+
+/// An agent at work keeps its lights, also on a display that a full-screen
+/// app covered for a while or that was away.
+#[test]
+fn lights_go_on_where_the_shell_comes_back() {
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(Preferences {
+        material: Material::Graphite,
+        side_notch: false,
+        ..style()
+    });
+    let run = |app: &mut App, seconds| run(app, None, seconds, timer.0);
+    let moves = |app: &mut App, s: usize, when: &str| {
+        let shot = |app: &App| {
+            let of = |s: &Surface| s.cache.as_ref().unwrap().pixels().to_vec();
+            let s = &app.screens[s];
+            [of(s.notch_surface()), of(s.dock_surface())]
+        };
+        // What the return itself set in motion comes to its end first.
+        run(app, 1.2);
+        let held = shot(app);
+        let mut seen = [false; 2];
+        for _ in 0..60 {
+            run(app, 0.05);
+            let now = shot(app);
+            (0..2).for_each(|i| seen[i] |= now[i] != held[i]);
+            if seen == [true; 2] {
+                return;
+            }
+        }
+        panic!("{when}: the lights of Notch and Dock move: {seen:?}")
+    };
+    let cover = |app: &mut App, covers: Vec<bool>| {
+        app.covers = Some(covers);
+        app.check_covers().unwrap()
+    };
+    give(&mut app, &[session("a", Status::Working)]);
+    cover(&mut app, vec![false, false]);
+    moves(&mut app, 0, "at work");
+    cover(&mut app, vec![true, false]);
+    run(&mut app, 1.);
+    assert!(!app.screens[0].notch_surface().shown);
+    cover(&mut app, vec![false, false]);
+    moves(&mut app, 0, "after full screen");
+
+    let all = app.displays.clone().unwrap();
+    app.displays.as_mut().unwrap().truncate(1);
+    app.covers = Some(vec![false]);
+    app.layout().unwrap();
+    run(&mut app, 0.5);
+    app.displays = Some(all);
+    app.covers = Some(vec![false, false]);
+    app.layout().unwrap();
+    moves(&mut app, 1, "after it was plugged in again")
+}
+/// A slide that cannot end does not keep the loop awake: on a display that
+/// was unplugged meanwhile, or on a locked PC. It ends once it can.
+#[test]
+fn a_slide_nobody_can_see_wakes_nothing() {
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(Preferences {
+        material: Material::Graphite,
+        side_notch: false,
+        ..style()
+    });
+    app.covers = Some(vec![false, false]);
+    run(&mut app, None, 1.5, timer.0);
+    let due = |app: &mut App| {
+        run(app, None, 0.3, timer.0);
+        let t = now();
+        app.next_frame(t, t)
+    };
+    app.displays.as_mut().unwrap().truncate(1);
+    app.covers = Some(vec![false]);
+    app.layout().unwrap();
+    assert!(due(&mut app).is_none());
+    app.screens[1].edges.moving = true;
+    assert!(due(&mut app).is_none() && !app.moving());
+
+    app.seen_changed(seen::Change::Locked(true));
+    app.screens[0].edges.moving = true;
+    let t = now();
+    assert!(app.next_frame(t, t).is_none() && !app.moving());
+    app.seen_changed(seen::Change::Locked(false));
+    assert!(app.next_frame(t, t).is_some() && app.moving());
+    assert!(due(&mut app).is_none() && !app.screens[0].edges.moving)
+}
+/// The Music card above the Dock says what plays now, and its window is as
+/// tall as that needs.
+#[test]
+fn the_music_card_follows_what_plays() {
+    use platform_win::preferences::WidgetKind;
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(Preferences {
+        material: Material::Graphite,
+        side_notch: false,
+        dock_widgets: vec![WidgetKind::Media],
+        ..style()
+    });
+    run(&mut app, None, 0.5, timer.0);
+    let id = dock::instrument_id(WidgetKind::Media);
+    let song = |rate: f32| island::Player {
+        title: "Song".into(),
+        artist: "Band".into(),
+        duration: 200.,
+        position: 20.,
+        rate,
+        buttons: [true; 3],
+        ..Default::default()
+    };
+    let none = island::Player::default;
+    let look = |app: &App| {
+        let b = app.menu.bounds;
+        let card = app.card.as_ref().unwrap().height();
+        let pixels = app.menu.cache.as_ref().unwrap().pixels().to_vec();
+        (card, b.bottom - b.top, pixels)
+    };
+    for (from, to, what) in [
+        (song(0.), song(1.), "paused, then playing"),
+        (none(), song(1.), "nothing, then playing"),
+        (song(1.), none(), "playing, then nothing"),
+    ] {
+        app.hide_card();
+        run(&mut app, None, 0.5, timer.0);
+        app.media.tell(from);
+        app.media_ready();
+        app.show_card(0, &id).unwrap();
+        run(&mut app, None, 0.6, timer.0);
+        app.media.tell(to);
+        app.media_ready();
+        run(&mut app, None, 0.6, timer.0);
+        let followed = look(&app);
+        app.show_card(0, &id).unwrap();
+        run(&mut app, None, 0.3, timer.0);
+        let anew = look(&app);
+        assert_eq!((followed.0, followed.1), (anew.0, anew.1), "{what}");
+        // While it plays the time runs on between the two.
+        assert!(
+            what != "playing, then nothing" || followed.2 == anew.2,
+            "{what}"
+        )
     }
 }
 

@@ -1685,6 +1685,8 @@ impl App {
         if !p.side_notch {
             n.pinned = false;
             n.open = false;
+            // Nothing opens or closes one that is off, so nothing waits to.
+            (self.side_open_at, self.side_close_at) = (None, None)
         }
         let palette = self.palettes[NOTCH];
         let hue = if let Some(theme) = self.theme {

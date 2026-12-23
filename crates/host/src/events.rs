@@ -2039,7 +2039,11 @@ impl App {
                             self.sync_windows_taskbar();
                             self.desk_restarted()
                         }
-                        SEEN_CHANGED => self.seen_changed(msg.wParam.0),
+                        SEEN_CHANGED => {
+                            for change in native::told() {
+                                self.seen_changed(change)
+                            }
+                        }
                         file_manager::KEPT => windows_changed = true,
                         m if m == shell && shell != 0 => {
                             let code = msg.wParam.0 as u32 & 0x7fff;
@@ -2571,11 +2575,9 @@ impl App {
             && (self.seen.hidden() || self.seen.sparing() && self.side_notch.pulsing())
     }
     /// Windows said that the desktop can or cannot be seen now.
-    pub fn seen_changed(&mut self, code: usize) {
+    pub fn seen_changed(&mut self, change: seen::Change) {
         let was = self.seen.hidden();
-        if let Some(change) = seen::Change::from_code(code) {
-            self.seen.take(change)
-        }
+        self.seen.take(change);
         // Its countdown stood still.
         self.side.dirty |= was && !self.seen.hidden() && self.side.shown
     }
