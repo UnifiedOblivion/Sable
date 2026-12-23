@@ -20,8 +20,6 @@ use std::{
     },
 };
 
-/// Seconds a notice stays on the Notch.
-const NOTICE: f64 = 2.4;
 /// The largest a Shelf cell is drawn, in pixels: its size at twice scale.
 const CELL: (u32, u32) = (197, 96);
 /// A card's picture in Search: the widest the kept one can fill at the
@@ -739,7 +737,7 @@ impl App {
                         self.notice(if made.is_some() {
                             "Pinned"
                         } else {
-                            "Unable to pin"
+                            "Couldn’t pin the capture. Try again."
                         })
                     }
                     Then::Read => self.read_text(image, Some(id)),
@@ -759,7 +757,7 @@ impl App {
                             None,
                         ) {
                             eprintln!("Editor: {e}");
-                            self.notice("Editor unavailable");
+                            self.notice("Couldn’t open the editor. Try again.");
                         }
                     }
                 },
@@ -771,10 +769,10 @@ impl App {
                         }
                         self.clip_text(&text)
                     }
-                    Ok(_) => self.notice("No text found"),
+                    Ok(_) => self.notice("No text found. Capture a closer view and try again."),
                     Err(e) => {
                         eprintln!("Text: {e}");
-                        self.notice("Text could not be read")
+                        self.notice("Couldn’t read the text. Capture it again.")
                     }
                 },
                 Ready::Failed(why) => self.notice(why),
@@ -797,19 +795,19 @@ impl App {
                         self.notice(if made.is_some() {
                             "Pinned"
                         } else {
-                            "Unable to pin"
+                            "Couldn’t pin the capture. Try again."
                         })
                     }
                     Act::Annotate => {
                         if let Err(e) = self.open_editor_image(&image, None, "Capture", None) {
                             eprintln!("Editor: {e}");
-                            self.notice("Editor unavailable");
+                            self.notice("Couldn’t open the editor. Try again.");
                         }
                     }
                     Act::Record => {
                         if let Err(e) = self.start_recording(rect, true) {
                             eprintln!("Record: {e}");
-                            self.notice("Recording unavailable");
+                            self.notice("Couldn’t start recording. Try again.");
                         }
                     }
                     Act::AskImage { cloud } => {
@@ -947,7 +945,7 @@ impl App {
             Ok(opened) => self.bar.shelf.opened = Some(opened),
             Err(e) => {
                 eprintln!("Capture: {e}");
-                self.notice("Capture unavailable")
+                self.notice("Couldn’t capture the screen. Try again.")
             }
         }
         Ok(())
@@ -964,14 +962,14 @@ impl App {
             .map(|m| m.rect)
         {
             Some(area) => self.capture_area(area),
-            None => self.notice("No display to capture"),
+            None => self.notice("No display found. Connect one and try again."),
         }
     }
     /// Take a rectangle of the desktop at once, with no overlay: kept on
     /// the Shelf and copied.
     pub fn capture_area(&mut self, area: capture::Rect) {
         let Some(writer) = self.bar.shelf.writer() else {
-            return self.notice("The Shelf is unavailable");
+            return self.notice("Couldn’t open the Shelf. Restart Sable and try again.");
         };
         self.bar.shelf.spawn(move |tx| unsafe {
             let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
@@ -984,7 +982,7 @@ impl App {
                         pin: None,
                     })
                 })
-                .unwrap_or(Ready::Failed("Capture unavailable"));
+                .unwrap_or(Ready::Failed("Couldn’t capture the screen. Try again."));
             if initialized {
                 CoUninitialize()
             }
@@ -994,7 +992,7 @@ impl App {
     /// Keep a picture on the Shelf. `pin` is the pinned capture it is.
     pub fn keep_shot(&mut self, image: Image, pin: Option<isize>) {
         let Some(writer) = self.bar.shelf.writer() else {
-            return self.notice("The Shelf is unavailable");
+            return self.notice("Couldn’t open the Shelf. Restart Sable and try again.");
         };
         self.bar.shelf.spawn(move |tx| {
             let ready = match save_shot(&writer, &image) {
@@ -1003,7 +1001,7 @@ impl App {
                     copy: None,
                     pin,
                 },
-                None => Ready::Failed("Unable to save to the Shelf"),
+                None => Ready::Failed("Couldn’t save to the Shelf. Check your free disk space."),
             };
             let _ = tx.send(ready);
         })
@@ -1024,7 +1022,7 @@ impl App {
             }
         });
         if started.is_err() {
-            self.notice("Text could not be read")
+            self.notice("Couldn’t read the text. Capture it again.")
         }
     }
     /// Read a capture's picture back from the store, for `then`.
@@ -1036,7 +1034,7 @@ impl App {
             .and_then(|a| a.file.clone())
             .filter(|f| files::allowed(f));
         let Some(path) = path else {
-            return self.notice("Picture unavailable");
+            return self.notice("Couldn’t open the picture. It may have been moved or deleted.");
         };
         self.bar.shelf.spawn(move |tx| {
             let ready = std::fs::read(&path)
@@ -1050,7 +1048,9 @@ impl App {
                         then,
                     })
                 })
-                .unwrap_or(Ready::Failed("Picture unavailable"));
+                .unwrap_or(Ready::Failed(
+                    "Couldn’t open the picture. It may have been moved or deleted.",
+                ));
             let _ = tx.send(ready);
         })
     }
@@ -1067,11 +1067,11 @@ impl App {
                 // A proof opens nothing.
                 Some(f) if self.bar.writable => {
                     if !launch(&f.to_string_lossy(), "") {
-                        self.notice("Unable to open")
+                        self.notice("Couldn’t open the file. Choose an app for it in Explorer.")
                     }
                 }
                 Some(_) => {}
-                None => self.notice("Nothing to open"),
+                None => self.notice("Couldn’t find the file. It may have been moved or deleted."),
             },
             Action::Location => {
                 if let Some(f) = file.filter(|_| self.bar.writable) {
@@ -1085,10 +1085,13 @@ impl App {
                     if let Some(f) = file {
                         let list = [f];
                         self.bar.shelf.copied = Some(Copied::Files(list.to_vec()));
-                        if !self.bar.writable || clipboard::files(self.search.hwnd(), &list).is_ok()
-                        {
-                            self.notice("Copied")
-                        }
+                        let busy = self.bar.writable
+                            && clipboard::files(self.search.hwnd(), &list).is_err();
+                        self.notice(if busy {
+                            "Clipboard busy. Try again."
+                        } else {
+                            "Copied"
+                        })
                     }
                 }
             },
@@ -1119,9 +1122,15 @@ impl App {
             }
             Action::Delete => {
                 let shelf = &mut self.bar.shelf;
+                let mut said = if a.kind == Made::File {
+                    "Removed from Shelf"
+                } else {
+                    "Deleted"
+                };
                 if let Some(store) = &mut shelf.store {
                     if let Err(e) = store.delete(id) {
-                        eprintln!("Shelf: {e}")
+                        eprintln!("Shelf: {e}");
+                        said = "Couldn’t delete it. Try again."
                     }
                 }
                 shelf.cells.remove(&id);
@@ -1129,7 +1138,8 @@ impl App {
                 if shelf.preview.as_ref().is_some_and(|p| p.0 == id) {
                     shelf.drop_preview()
                 }
-                self.shelf_changed()
+                self.shelf_changed();
+                self.notice(said)
             }
             _ => {}
         }
@@ -1147,7 +1157,7 @@ impl App {
                     let parent = capture::pin::source(pin);
                     if let Err(e) = self.open_editor_image(&image, parent, "Pinned Capture", None) {
                         eprintln!("Editor: {e}");
-                        self.notice("Editor unavailable");
+                        self.notice("Couldn’t open the editor. Try again.");
                     }
                 }
             }
@@ -1365,7 +1375,7 @@ impl App {
     /// what it shows.
     pub fn notice(&mut self, text: impl Into<String>) {
         let text = text.into();
-        self.announce(&text, false);
+        self.announce(&island::notice::spoken(&text), false);
         let s = self.notice_screen();
         if self.bar.shelf.notice_on.is_some_and(|on| on.0 != s) {
             self.end_notice()
@@ -1380,8 +1390,9 @@ impl App {
         if shelf.notice_on.is_none() {
             shelf.notice_on = Some((s, island.state))
         }
-        shelf.notice_until = Some(now() + NOTICE);
+        shelf.notice_until = Some(now() + island::notice::seconds(&text));
         island.notice = Some(text);
+        island.notice_age = 0.;
         island.state = State::Glance;
         island.hover.target = None;
         surface.dirty = true;

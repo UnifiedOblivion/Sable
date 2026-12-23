@@ -312,7 +312,7 @@ impl App {
             || !self.voice_engine.is_recording()
             || self.voice_engine.mode() != Some(Mode::Dictate)
         {
-            self.notice("Finish the current voice session first");
+            self.notice("Voice is already in use. Finish that session first.");
             return false;
         }
         self.voice_hold = None;
@@ -331,14 +331,14 @@ impl App {
                 && self.bar.prefs.voice_mode == VoiceMode::Local
                 && self.bar.prefs.local_llm_mode == LocalLlmMode::Off
             {
-                self.notice("Enable Local Server for Ask. Still dictating.");
+                self.notice("Still dictating. To ask, turn on Local Server in Voice Settings.");
                 return;
             }
             self.voice_engine.reference_mode(ask);
             let mode = self.voice_engine.mode().unwrap();
             if !self.prepare_crop(image, mode) {
                 self.cancel_voice_inner(false);
-                self.notice("Couldn’t prepare the selection");
+                self.notice("Couldn’t use the selection. Select the area again.");
                 return;
             }
             // Keep the live transcript and microphone. The eventual request uses
@@ -354,7 +354,7 @@ impl App {
             return;
         }
         if self.voice_engine.is_active() {
-            self.notice("Finish the current voice session first");
+            self.notice("Voice is already in use. Finish that session first.");
             return;
         }
         let mode = if ask {
@@ -374,14 +374,14 @@ impl App {
         previous: Option<(String, String)>,
     ) {
         if mode == Mode::Edit && self.bar.prefs.screen_context_mode == ScreenContextMode::Off {
-            self.notice("Enable screen context to edit");
+            self.notice("Edit needs screen context. Turn it on in Voice Settings.");
             return;
         }
         if self.bar.writable
             && self.bar.prefs.voice_mode == VoiceMode::Cloud
             && !voice::secrets::has_key()
         {
-            self.notice("Add OpenRouter key in Voice Settings");
+            self.notice("No OpenRouter key yet. Add one in Voice Settings.");
             return;
         }
         if self.bar.prefs.voice_mode == VoiceMode::Local
@@ -391,7 +391,7 @@ impl App {
                 && reference.is_none())
             && self.bar.prefs.local_llm_mode == LocalLlmMode::Off
         {
-            self.notice("Enable Local Server for Ask and Edit");
+            self.notice("Ask and Edit need Local Server. Turn it on in Voice Settings.");
             return;
         }
         if self.write_reply.is_some() || self.edit_review.is_some() {
@@ -408,7 +408,7 @@ impl App {
                 if let Some(image) = reference {
                     if !self.prepare_crop(image, mode) {
                         self.cancel_voice_inner(false);
-                        self.notice("Couldn’t prepare the selection");
+                        self.notice("Couldn’t use the selection. Select the area again.");
                         return;
                     }
                 }
@@ -640,7 +640,7 @@ impl App {
                 self.notice(if clipboard::sequence() != seq {
                     "Clipboard changed. Edit cancelled."
                 } else {
-                    "Copy up to 8,000 characters first"
+                    "Nothing to edit. Copy up to 8,000 characters first."
                 });
                 return;
             };
@@ -693,7 +693,7 @@ impl App {
     pub fn speak_text(&mut self, text: String) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
-            self.notice("Nothing to speak");
+            self.notice("Nothing to read aloud. This item has no text.");
             return;
         }
         if self.write_reply.is_some() || self.edit_review.is_some() {
@@ -1113,7 +1113,9 @@ impl App {
                             self.notice("Revision copied");
                         }
                         Ok(false) => self.notice("Clipboard changed. Edit cancelled."),
-                        Err(_) => self.notice("Clipboard busy. Couldn’t copy edit."),
+                        Err(_) => {
+                            self.notice("Couldn’t copy the edit. The clipboard is busy. Try again.")
+                        }
                     }
                 }
                 VoiceEvent::TakeFailed {

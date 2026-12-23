@@ -619,7 +619,7 @@ impl App {
                 self.island_mut().tray.status = "Windows tray unavailable";
                 self.mark_notches();
             } else if self.island().state == State::Rest {
-                self.notice("Tray command unavailable");
+                self.notice("Couldn’t reach that tray icon. Try again.");
             }
             return;
         };

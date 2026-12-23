@@ -8,6 +8,7 @@ pub use tray::{TrayApp, TrayPanel, POWER};
 mod connectors;
 mod edge;
 mod lane;
+pub mod notice;
 pub mod paper;
 pub use agents::Agents;
 pub use connectors::ConnectorCard;
@@ -120,17 +121,18 @@ impl Tone {
         if text.starts_with("Copied (") {
             return Self::Fallback;
         }
-        const TROUBLE: [&str; 8] = [
+        const TROUBLE: [&str; 6] = [
             "unavailable",
             "could not",
+            "ouldn’t",
             "Unable",
             "busy",
             "Nothing to",
-            "No text",
-            "No display",
-            "Add OpenRouter",
         ];
-        if TROUBLE.iter().any(|t| text.contains(t)) {
+        // What goes on to say what to do could not be done. Only a write
+        // called off says more after it went as asked.
+        let more = text.contains(". ") && !text.starts_with("Write cancelled");
+        if more || TROUBLE.iter().any(|t| text.contains(t)) {
             Self::Trouble
         } else {
             Self::Done
@@ -494,8 +496,8 @@ pub struct Island {
     /// The Shelf grid, newest first. Only the first `SHELF` have a cell.
     pub shelf: Vec<ShelfItem>,
     /// A short confirmation, such as `Saved to Shelf`, shown in the glance
-    /// pill in place of the track. It does not animate: once the pill has
-    /// opened the notch is still until the caller clears it.
+    /// pill in place of the track. Its icon acts once: after that the notch
+    /// is still until the caller clears it.
     pub notice: Option<String>,
     /// A file is being dragged over the notch.
     pub dropping: bool,
@@ -546,6 +548,8 @@ pub struct Island {
     pub edit_age: f32,
     /// A notice seating itself in the glance pill: 0 away, 1 in place.
     pub notice_pop: Spring,
+    /// Seconds its icon has been acting for. Start it again for a new one.
+    pub notice_age: f32,
     /// Reduced motion, as the last update was given it. What pulses on
     /// its own holds still at full strength.
     pub reduced: bool,
@@ -697,6 +701,7 @@ impl Default for Island {
             preview_fresh: usize::MAX,
             edit_age: 1.,
             notice_pop: Spring::default(),
+            notice_age: 0.,
             reduced: false,
             calm: false,
             ambient: false,
@@ -1190,10 +1195,10 @@ impl Island {
     }
     /// Size the notch is heading for.
     fn target(&self) -> (f32, f32) {
-        if self.state == State::Rest {
-            self.rest_size()
-        } else {
-            self.state.size()
+        match &self.notice {
+            _ if self.state == State::Rest => self.rest_size(),
+            Some(text) if self.state == State::Glance => notice::size(text),
+            _ => self.state.size(),
         }
     }
     fn rest_size(&self) -> (f32, f32) {
@@ -1549,12 +1554,7 @@ impl Island {
                 self.preview_seat = Spring::default()
             }
         }
-        // A notice seats itself once, then is read, not watched: the pill
-        // holds still under it.
-        let noticed = self.state == State::Glance && self.notice.is_some();
-        moving |= self
-            .notice_pop
-            .sway(if noticed { 1. } else { 0. }, 19., 0.62, dt, instant);
+        moving |= self.step_notice(dt, instant);
         let glance = self.state == State::Glance && self.playing && self.notice.is_none();
         let reply = show_preview
             && self
@@ -2925,7 +2925,10 @@ impl Island {
                 .filter(|l| l.0 == state)
                 .map(|l| l.3)
                 .sum();
-            let (mut sw, sh) = state.size();
+            let (mut sw, sh) = match &self.notice {
+                Some(text) if state == State::Glance => notice::size(text),
+                _ => state.size(),
+            };
             if state == State::Rest && self.readout.width() > 0. {
                 sw = self.readout.width() + 36. + 64. * self.ear_reveal.x;
             }
@@ -3104,61 +3107,7 @@ impl Island {
                 )
             }
             State::Glance if self.notice.is_some() => {
-                let text = self.notice.as_deref().unwrap_or_default();
-                // Glyph and text together, centred in the pill. The glyph
-                // says how it went: a tick in the accent for done, in amber
-                // for a safe fallback, and a rose cross for what failed.
-                let tone = Tone::of(text);
-                let tint = tone.tint(self.hue, c.is_pale());
-                let (title, duration) = match text.strip_prefix("Saved recording ") {
-                    Some(time) => ("Saved recording", time),
-                    None => (text, ""),
-                };
-                let badge = if duration.is_empty() {
-                    0.
-                } else {
-                    c.measure(duration, 11., 2) + 20.
-                };
-                let wide = c.measure(title, 13., 1).min(190. - badge);
-                let left = 250. - (wide + badge + 24.) / 2.;
-                // It lands with a little spring, and its light settles.
-                let pop = self.notice_pop.x;
-                let s = 0.72 + 0.28 * pop;
-                c.glow(
-                    left + 9.,
-                    18.,
-                    13.,
-                    11.,
-                    tint,
-                    (0.2 * pop.clamp(0., 1.) * self.tint).min(0.5),
-                );
-                c.stretch(left + 9., 18., s, s, || {
-                    c.glyph(
-                        if tone == Tone::Trouble {
-                            Glyph::Close
-                        } else {
-                            Glyph::Check
-                        },
-                        left,
-                        9.,
-                        18.,
-                        tint,
-                    )
-                });
-                c.text(
-                    title,
-                    left + 24. + 3. * (1. - pop.min(1.)),
-                    17.,
-                    wide + 2.,
-                    13.,
-                    1,
-                    WHITE,
-                );
-                if !duration.is_empty() {
-                    let x = left + 32. + wide;
-                    c.fill(x, 8., badge - 8., 20., 6., WHITE, 0.08);
-                    c.text_center(duration, x, 17., badge - 8., 11., 2, LIGHT);
-                }
+                self.draw_notice(c, self.notice.as_deref().unwrap_or_default(), skin)
             }
             State::Glance => {
                 if self.player.title.is_empty() {
@@ -5391,7 +5340,10 @@ fn craft_stills() {
         ("Shelf, first cell hovered", hovered),
         ("Done", notice("Saved to Shelf")),
         ("Fallback", notice("Copied (elevated app)")),
-        ("Trouble", notice("Recording could not be saved")),
+        (
+            "Trouble",
+            notice("Couldn’t save the recording. Check your free disk space."),
+        ),
     ];
     for (_, island) in &mut cells {
         island.update(1., true);

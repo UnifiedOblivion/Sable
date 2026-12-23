@@ -96,7 +96,7 @@ impl App {
             self.cancel_voice();
         }
         let Some(writer) = self.bar.shelf.writer() else {
-            self.notice("The Shelf is unavailable");
+            self.notice("Couldn’t open the Shelf. Restart Sable and try again.");
             return Ok(());
         };
         let (artifact_id, dir) = writer.reserve()?;
@@ -177,7 +177,7 @@ impl App {
         };
         if !self.recorder.send_cmd(&cmd) {
             self.abort_recording();
-            self.notice("Recording could not start");
+            self.notice("Couldn’t start recording. Try again.");
             return Ok(());
         }
 
@@ -208,12 +208,12 @@ impl App {
             .or(screens.first())
             .map(|m| m.rect)
         else {
-            self.notice("No display to record");
+            self.notice("No display found. Connect one and try again.");
             return Ok(());
         };
         if let Err(e) = self.start_recording(area, true) {
             eprintln!("Record screen: {e}");
-            self.notice("Recording unavailable");
+            self.notice("Couldn’t start recording. Try again.");
         }
         Ok(())
     }
@@ -341,7 +341,7 @@ impl App {
                 } else {
                     let _ = std::fs::remove_dir_all(&sess.dir);
                     self.recorder.last_error = Some("Could not index recording".into());
-                    self.notice("Recording could not be saved");
+                    self.notice("Couldn’t save the recording. Check your free disk space.");
                 }
             }
             Outcome::Cancelled => {

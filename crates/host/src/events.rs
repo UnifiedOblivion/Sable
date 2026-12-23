@@ -514,7 +514,7 @@ impl App {
                     self.bar.remember();
                     self.close(true, false)?;
                     if seq == 0 {
-                        self.notice("Copy some text first");
+                        self.notice("Nothing copied yet. Copy some text first.");
                     } else {
                         self.toggle_voice_click(voice::pipeline::Mode::EditClipboard(seq));
                     }
@@ -916,7 +916,9 @@ impl App {
                 let address = self.island().sources.get(i).map(|s| s.1.clone());
                 if let Some(url) = address.filter(|url| answers::safe_address(url)) {
                     if !launch(&url, "") {
-                        self.notice("Couldn’t open your browser")
+                        self.notice(
+                            "Couldn’t open your browser. Choose a default one in Windows Settings.",
+                        )
                     }
                 }
             }
@@ -975,7 +977,7 @@ impl App {
                     self.ui.dirty = true;
                     self.sync_countdown();
                 } else if self.notebook.timer().is_some_and(|n| n.id == id) {
-                    self.notice("Couldn’t stop the timer")
+                    self.notice("Couldn’t stop the timer. Try again.")
                 }
             }
             Control::Tab(i) => {
