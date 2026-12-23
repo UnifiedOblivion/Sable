@@ -1,6 +1,7 @@
 /** What the shell sends the page, what the page sends back, and the look arithmetic the two
  *  share (`crates/platform-win/src/preferences.rs`). */
 import { contrast, hex, on, over, ramp, type Accent } from './accent'
+import type { Drawn } from './drawn.svelte'
 
 export type Look = {
   inherit: boolean; material: string; glass_intensity: number; border_sheen: number; frost: number
@@ -409,7 +410,7 @@ export type MemoryState = {
 export type Incoming = {
   signal_frames?: [string, number, string][]
   /** A picture of a widget the page asked for, or null where it could not be drawn. */
-  widget_picture?: {key: string; url: string|null}
+  widget_picture?: {key: string; url: string|null} & Omit<Drawn,'url'>
   /** From the Settings window itself: it fills the display, so its sizing edges are off. */
   window?: {maximized: boolean}
   memory?:MemoryState
@@ -577,8 +578,6 @@ export function temperature(c: number, unit: Prefs['temperature_unit']) {
   const value = us ? c * 1.8 + 32 : c
   return Math.sign(value) * Math.round(Math.abs(value)) + (us ? '°F' : '°C')
 }
-/** Whether clocks and temperatures are set in lit points: `Preferences::matrix_numerals`. */
-export const matrixNumerals = (p: Prefs) => p.numerals === 'Matrix' || (p.numerals === 'Theme' && p.interface_style === 'Dither' && !p.increase_contrast && p.dither_strength > 0)
 /** Call `tick` now and again at the top of every minute. Returns the stop function. */
 export function everyMinute(tick: () => void) {
   let id = 0

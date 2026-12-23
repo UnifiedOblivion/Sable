@@ -27,7 +27,7 @@
   import Search from './pages/Search.svelte'
   import General from './pages/General.svelte'
   import Widgets from './pages/Widgets.svelte'
-  import { describe } from './Worn.svelte'
+  import { describe } from './drawn.svelte'
   import Voice from './Voice.svelte'
   import Agents from './Agents.svelte'
   import Connectors from './Connectors.svelte'
@@ -577,7 +577,7 @@
   <main tabindex="-1" bind:this={main} aria-label={PAGES[page].title} bind:clientHeight={view} onscroll={() => scrolled = (main?.scrollTop ?? 0) > 40}>
     <div class="column" bind:this={column} class:beside={wide && showPreview && !!shown} class:broad={wide && page === WIDGETS}>
       {#if showPreview && shown}
-        <Stage overview={page === 0} tone={beside ? tone : trying?.tone ?? tone} trying={!!trying} versus={beside} agentPage={page === 7} connectorPage={page === 8} snapshot={beside && effective ? effective : shown} {icons} {wallpaper} {time} {shortDate} {light}
+        <Stage overview={page === 0} tone={beside ? tone : trying?.tone ?? tone} trying={!!trying} versus={beside} agentPage={page === 7} connectorPage={page === 8} snapshot={beside && effective ? effective : shown} {icons} {wallpaper} {time} {light}
           bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout === 'Automatic'} compact={!wide && prefs.preview_layout === 'Automatic' && (page === 4 || low)} side={wide} room={view} calm={still}
           onscene={play} onvoice={page === 4 ? change : undefined}/>
       {:else}<div class="stage absent"></div>{/if}

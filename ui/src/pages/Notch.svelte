@@ -5,7 +5,7 @@
   import Icon from '../Icon.svelte'
   import Optic from '../Optic.svelte'
   import Pictures from '../Pictures.svelte'
-  import Preview from '../Preview.svelte'
+  import Lane from '../Lane.svelte'
   import Segmented from '../Segmented.svelte'
   import Select from '../Select.svelte'
   import SpringCurve from '../SpringCurve.svelte'
@@ -66,10 +66,9 @@
       <button aria-pressed={chosen} class="card" data-set={'notch_style:' + key} onclick={() => s.change({ notch_style: key })}>
         <div class="model">
           <svg viewBox="0 0 200 76" aria-hidden="true">
-            <defs><linearGradient id={'rest' + i} x2="0" y2="1"><stop stop-color="#26262c"/><stop offset="1" stop-color="#0c0c10"/></linearGradient></defs>
-            <path d="M0 9.5H200" stroke="#ffffff38" stroke-dasharray="1 5"/>
-            <path d={key === 'HardwareNotch' ? 'M42 10C50 10 54 13 54 21V35Q54 53 72 53H128Q146 53 146 35V21C146 13 150 10 158 10Z' : key === 'FloatingPill' ? 'M70 17H130A18 18 0 0 1 130 53H70A18 18 0 0 1 70 17Z' : 'M76 18H124A2.5 2.5 0 0 1 124 23H76A2.5 2.5 0 0 1 76 18Z'} fill={'url(#rest' + i + ')'} stroke="#ffffff52"/>
-            {#if key !== 'MinimalHairline'}<rect x="92" y="39" width="16" height="2.4" rx="1.2" fill="#f4f4f6" opacity=".5"/>{/if}
+            <defs><linearGradient id={'desk' + i} x2="0" y2="1"><stop stop-color="#5b6f9e"/><stop offset="1" stop-color="#2b3355"/></linearGradient></defs>
+            <rect x="8" y="9" width="184" height="60" rx="7" fill={'url(#desk' + i + ')'}/>
+            <path d={key === 'HardwareNotch' ? 'M46 9C54 9 58 12 58 18V25Q58 35 68 35H132Q142 35 142 25V18C142 12 146 9 154 9Z' : key === 'FloatingPill' ? 'M71 15H129A12 12 0 0 1 129 39H71A12 12 0 0 1 71 15Z' : 'M76 15H124A2.5 2.5 0 0 1 124 20H76A2.5 2.5 0 0 1 76 15Z'}/>
           </svg>
         </div>
         <div class="caption">{title}{#if chosen}<Icon name="check" size={16}/>{/if}</div>
@@ -81,7 +80,7 @@
     <Row id="notch_shoulder" label="Shoulders" hint={prefs.notch_style === 'HardwareNotch' ? 'How the Notch curves into the edge of the screen.' : 'For the hardware notch, which hangs from the edge.'} off={prefs.notch_style !== 'HardwareNotch'}>
       <Pictures label="Notch shoulders" value={prefs.notch_shoulder} options={shoulders} width={104} height={56} onchange={notch_shoulder => s.change({ notch_shoulder })}>
         {#snippet art(value)}
-          {@const e = SHOULDERS[value] * 1.5}
+          {@const e = SHOULDERS[value][0] * 1.5}
           <svg viewBox="0 0 104 56" class="shoulder"><path class="glow" d="M0 .5H104"/><path d="M{28 - e} 0H{76 + e}C{76 + e * .36} 0 76 {e * .27} 76 {e}V24Q76 38 62 38H42Q28 38 28 24V{e}C28 {e * .27} {28 - e * .36} 0 {28 - e} 0Z"/></svg>
         {/snippet}
       </Pictures>
@@ -89,7 +88,7 @@
   </section>
   <h2>Where and when</h2>
   <section>
-    <Choice field="notch_visibility" label="Show Top Notch" items={[['Always', 'Always'], ['Edge', 'On hover'], ['Activity', 'Activity only']]} hint="On hover reveals it at the top center. Activity only includes active agents and running timers."/>
+    <Choice field="notch_visibility" label="Show Top Notch" items={[['Always', 'Always'], ['Edge', 'On hover'], ['Activity', 'Activity only']]} hint="On hover reveals it at the top center. Activity only shows it for an agent, a timer, a recording, an update on its way or a low battery. Music alone does not bring it up."/>
     {#if many}<DisplayRow id="s-notch_screens" what="Top Notch" value={prefs.notch_screens} displays={snapshot.displays} found={s.found === 'notch_screens'} onchange={v => s.change({ notch_screens: v })}/>{/if}
     <Range field="notch_width" label="Resting width" min={92} max={340} step={2} format={px} hint="The listening view expands to fit your transcript."/>
     <Choice field="notch_scale" label="Notch scale" items={scales} hint={prefs.notch_scale + '. Sizes the Notch and its panels together.'}/>
@@ -98,7 +97,7 @@
   <section>
     <Choice field="notch_trigger" label="Notch trigger" items={[['HoverAndClick', 'Hover & Click'], ['ClickOnly', 'Click only']]}/>
     <Choice field="hover_open_delay" label="Hover open delay" items={delays} off={prefs.notch_trigger === 'ClickOnly'} hint={prefs.hover_open_delay + '. How long the pointer rests before the Notch opens.'}/>
-    <Toggle field="notch_peek" label="Notch hover peek" hint="The resting Notch widens and breathes under the pointer."/>
+    <Toggle field="notch_peek" label="Notch hover peek" hint="The resting Notch grows a little as the pointer comes near."/>
   </section>
 {:else if chapter === 'Resting line'}
   <h2>What it shows at rest<button class="add" disabled={restDefault} onclick={() => s.change({ notch_order: NOTCH_ORDER })}>Reset order</button></h2>
@@ -124,8 +123,8 @@
   </section>
   <h2>While something runs</h2>
   <section>
-    <Toggle field="now_playing_side_ears" label="Now playing side ears" hint="Show cover art and levels while playing. Swipe sideways to skip tracks."/>
-    <Toggle field="notch_timer" label="Timer countdown" hint="Show the next timer due with a Stop button. Your usual view returns when it ends."/>
+    <Toggle field="now_playing_side_ears" label="Now playing side ears" hint="Show the cover and a small meter while music plays. Swipe sideways to skip tracks."/>
+    <Toggle field="notch_timer" label="Timer countdown" hint="Show the next timer due as a ring with the time left. Click the ring to stop it."/>
     <Row label="Timers" hint={prefs.desktop_actions ? 'Ask “Start a timer for 15 minutes” or set one in Notes & Alerts.' : 'Start a countdown in Notes & Alerts.'}><button class="add" onclick={newTimer}>Set a timer…</button></Row>
   </section>
 {:else if chapter === 'Hub'}
@@ -159,7 +158,7 @@
     <Row id="default_expanded_tab" label="Open Notch to" hint="Choose the first tab you see when the Notch expands.">
       <Select id="first-panel" label="Open Notch to" value={prefs.default_expanded_tab} onchange={v => s.change({ default_expanded_tab: v as Prefs['default_expanded_tab'] })} options={[
         { value: 'Hub', label: 'Hub', icon: 'grid', desc: 'Favorites and what is playing' }, { value: 'Shelf', label: 'Shelf', icon: 'shelf', desc: 'Captures and files you set aside' },
-        { value: 'Controls', label: 'Controls', icon: 'control', desc: 'Volume, brightness and quick switches' }, { value: 'Agents', label: 'Agents', icon: 'agents', desc: 'Sessions at work and waiting' },
+        { value: 'Controls', label: 'Controls', icon: 'control', desc: 'Switches, levels, and the voice engine and writing style' }, { value: 'Agents', label: 'Agents', icon: 'agents', desc: 'Sessions at work and waiting' },
         { value: 'Tray', label: 'Tray', icon: 'tray', desc: 'Background apps and the power menu' }, { value: 'RememberLast', label: 'Last used tab', icon: 'history', desc: 'Wherever you left it' }]}/>
     </Row>
     <Toggle field="hub_player_beside" label="Player with favorites" hint="While something plays, playback controls sit above one row of favorites. Turn off to have the two take turns."/>
@@ -172,7 +171,7 @@
       {@const chosen = prefs.visualizer === key}
       <button aria-pressed={chosen} class="card" data-set={'visualizer:' + key} onclick={() => { s.change({ visualizer: key }); play('Listening') }}
         onpointerenter={() => over = key} onpointerleave={() => over = ''} onfocus={() => over = key} onblur={() => over = ''}>
-        <div class="model"><Preview kind={key} zoom={.72} height={26} live={over === key && !s.still} tint={JSON.stringify(prefs.accent)}/></div>
+        <div class="model voice"><Lane kind={key} live={over === key && !s.still}/></div>
         <div class="caption">{title}{#if chosen}<Icon name="check" size={16}/>{/if}</div>
         <small>{detail}</small>
       </button>
@@ -180,7 +179,7 @@
   </div>
   <h2>Around it</h2>
   <section>
-    <Choice field="edge_light" label="Edge light while listening" items={[['Off', 'Off'], ['Subtle', 'Subtle'], ['Vivid', 'Vivid']]} hint={prefs.edge_light === 'Off' ? 'The screen edge stays dark.' : 'A thin light runs along the top of the screen and rises with your voice.'}/>
+    <Choice field="edge_light" label="Edge light while listening" items={[['Off', 'Off'], ['Subtle', 'Subtle'], ['Vivid', 'Vivid']]} hint={prefs.edge_light === 'Off' ? 'The rim of the Notch stays dark.' : 'A light travels the rim of the Notch while Sable listens, thinks and answers.'}/>
     <Row id="states" label="More Notch states" hint="Shown on the stage and on the desktop Notch.">
       <Segmented label="More Notch states" value={scene} options={options([['Glance', 'Glance'], ['Thinking', 'Thinking'], ['Speaking', 'Speaking'], ['Expanded', 'Expanded']])} onchange={play}/>
     </Row>

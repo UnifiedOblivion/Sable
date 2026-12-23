@@ -1,63 +1,13 @@
-<script lang="ts" module>
-  /** The pictures of widgets the window has been sent, by what they show. They come from the
-   *  shell's own widget code (`crates/host/src/widgets/pictures.rs`), one at a time. */
-  import { SvelteMap } from 'svelte/reactivity'
-  import { send, web, type Prefs, type Snapshot, type WidgetKind } from './shell'
-  import type { Size } from './place'
-
-  /** What a widget's look does not depend on: where widgets stand, and faces, which are asked for
-   *  by name. */
-  const APART = new Set<string>(['desk_widgets', 'desk_widgets_locked', 'desk_widgets_hidden', 'dock_widgets', 'hub_widgets', 'widget_faces', 'saved_themes', 'connectors', 'hub_items', 'dictionary', 'snippets', 'search_roots'])
-  type Order = { key: string; kind: WidgetKind; size: Size; face: number; tile: boolean; half: boolean; card: boolean }
-  const kept = new SvelteMap<string, string | null>()
-  const asked = new Set<string>()
-  let look = 0, wearing = '', orders: Order[] = [], due = false
-
-  // The clock's picture is due each minute, but not in a window nobody can see.
-  let seen = $state(!document.hidden)
-  document.addEventListener('visibilitychange', () => seen = !document.hidden)
-  if (web) web.addEventListener('message', ({ data }) => {
-    const picture = data.widget_picture
-    if (picture && asked.has(picture.key)) kept.set(picture.key, picture.url)
-  })
-  /** Everything the pictures depend on, written out. The window does it once for all of them. */
-  export const describe = (prefs: Prefs, weather: Snapshot['weather'], opaque: boolean) =>
-    JSON.stringify([Object.entries(prefs).filter(([k]) => !APART.has(k)), weather, opaque])
-  /** The number of the look the settings describe now. Another look starts the pictures again. */
-  function lookOf(described: string, scale: number) {
-    const now = scale + described
-    if (now !== wearing) { wearing = now; look++ }
-    return look
-  }
-  /** Ask for everything wanted in this turn at once. */
-  function ask(order: Order, from: Snapshot, opaque: boolean, scale: number) {
-    if (asked.has(order.key)) return
-    asked.add(order.key)
-    orders.push(order)
-    if (due) return
-    due = true
-    queueMicrotask(() => {
-      due = false
-      const { weather, glass, writable, preferences } = from
-      send('widget_pictures', { ask: { look, scale, orders, glass: glass.available, fixed: writable === false,
-        preferences: { ...$state.snapshot(preferences), reduce_transparency: opaque },
-        weather: weather && { sky: weather.sky, c: weather.c, city: weather.city } } })
-      orders = []
-      // Pictures of a look nobody can see any more.
-      for (const key of [...kept.keys()]) if (parseInt(key) < look - 1) { kept.delete(key); asked.delete(key) }
-    })
-  }
-</script>
 <script lang="ts">
   /** A widget as it really looks, in the style, material and face the user has. Until its picture
    *  is there its sheet stands in for it, with a drawing of the face where there is room to see one. */
-  import { devicePixelRatio } from 'svelte/reactivity/window'
   import { untrack } from 'svelte'
   import Face from './Face.svelte'
   import { change } from './motion'
-  import { extent, SHEET } from './place'
+  import { drawn } from './drawn.svelte'
+  import { extent, SHEET, type Size } from './place'
   import { settings } from './settings'
-  import { CARD_WIDTH, WIDGET_FACES } from './shell'
+  import { CARD_WIDTH, WIDGET_FACES, type WidgetKind } from './shell'
   let { kind, size = 'Medium', face, tile = false, half = false, card = false, clocked = false, blurred = false, veil = '', veilAt = '' }: {
     kind: WidgetKind; size?: Size
     /** Without one it wears the face of its kind. */
@@ -78,13 +28,12 @@
   const s = settings()
   const PAD = 14
   const worn = $derived(face ?? s.prefs.widget_faces?.[kind] ?? 0)
-  const scale = $derived(Math.round(Math.min(3, Math.max(1, (devicePixelRatio.current ?? 1) * s.prefs.settings_text / 100)) * 100) / 100)
   let tall = $state(280)
   const [w, h] = $derived(tile ? [190, 88] : card ? [CARD_WIDTH, tall] : extent(size))
+  // The time is a part of the order, so that a new minute is a new picture.
   const moment = $derived(clocked && (kind === 'Clock' || kind === 'Calendar') ? s.time : '')
-  const key = $derived([lookOf(s.look, scale), kind, card ? 'card' : tile ? 'tile' : size, half ? 'half' : 'whole', worn, moment].join(' '))
-  $effect(() => { if (!seen) return; const order = { key, kind, size, face: worn, tile, half, card }; untrack(() => ask(order, s.snapshot, s.opaque, scale)) })
-  const url = $derived(kept.get(key))
+  const picture = drawn(() => ({ kind, size, face: worn, tile, half, card, moment }), () => ({ text: s.look, snapshot: s.snapshot, opaque: s.opaque }))
+  const url = $derived(picture.now?.url)
   // The picture stays until the next one has come. A new face takes over in the style's own way.
   let shown = $state.raw<{ url: string; face: string; w: number; h: number }>()
   let host = $state<HTMLElement>()
@@ -102,14 +51,18 @@
       return
     }
     shown = next
-    if (host && was && was.face !== next.face && was.w === w && was.h === h) change(host, was.url)
+    const now = host?.querySelector('img')
+    if (!now || !was || was.face === next.face || was.w !== w || was.h !== h) return
+    const gone = now.cloneNode() as HTMLImageElement
+    gone.src = was.url
+    change(now, gone)
   })
 </script>
 
 <span class="worn" class:tile bind:this={host} style:--w={w} style:--h={h} aria-hidden="true">
   {#if !tile}<i class="body" class:bare={!shown} class:blurred style="{veil ? `background-image:${veil};` : ''}{veilAt}"></i>{/if}
   {#if shown}<img src={shown.url} alt="" draggable="false" style="{tile ? '' : `--p:${PAD};--r:${SHEET}`}"/>
-  {:else if !half || url === null}<span class="wait"><Face {kind} face={WIDGET_FACES[kind][worn]} width={size === 'Small' ? 84 : 108}/></span>{/if}
+  {:else if !half || picture.now === null}<span class="wait"><Face {kind} face={WIDGET_FACES[kind][worn]} width={size === 'Small' ? 84 : 108}/></span>{/if}
 </span>
 
 <style>

@@ -8,21 +8,19 @@
   import Segmented from './Segmented.svelte'
   import Vista from './Vista.svelte'
   import Icon from './Icon.svelte'
-  import Sheet from './Sheet.svelte'
-  import SignalLight from './SignalLight.svelte'
   import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import SearchPreview, { W as SW, H as SH } from './SearchPreview.svelte'
-  import SidePreview, { VIEWS, edgeFigure } from './SidePreview.svelte'
+  import SidePreview, { VIEWS } from './SidePreview.svelte'
   import { REST_AFTER, provideRest } from './rest'
-  import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, sideScale, whisperAvailable, hubName, tempo, type Snapshot } from './shell'
+  import { brief, cornerRadius, lookOf, sheet, tiles, notchScale, tempo, type Snapshot } from './shell'
 
-  let { overview=false, tone=0, trying=false, versus, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, shortDate, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, room = 0, calm = false, light = false, onscene, onvoice }: {
+  let { overview=false, tone=0, trying=false, versus, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, scene = $bindable('Rest'), surface = $bindable('all'), scrolled = false, compact = false, side = false, room = 0, calm = false, light = false, onscene, onvoice }: {
     overview?:boolean; tone?:number; trying?:boolean
     /** A look to stand beside the desktop as it is: now on the left, this on the right. */
     versus?:{ snapshot:Snapshot; tone:number; name:string }
     connectorPage?: boolean
-    agentPage?: boolean; snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string; shortDate: string
+    agentPage?: boolean; snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string
     scene?: string; surface?: string; scrolled?: boolean; compact?: boolean; calm?: boolean; onscene?: (scene: string) => void
     /** Set beside the settings in a wide window: a part of the desktop as tall as the page, with
      *  everything on it as large as it is. It never shrinks. */
@@ -58,14 +56,15 @@
     notch: sheet(snapshot.materials, lookOf(prefs, 'notch'), prefs.accent, prefs.increase_contrast),
     search: sheet(snapshot.materials, lookOf(prefs, 'search'), prefs.accent, prefs.increase_contrast, true),
     popups: sheet(snapshot.materials, lookOf(prefs, 'popups'), prefs.accent, prefs.increase_contrast),
+    side: sheet(snapshot.materials, lookOf(prefs, 'notch'), prefs.accent, prefs.increase_contrast, true),
   })
   // The radius the shell gives a control of each height drawn on the stage, so the small
   // desktop rounds its tabs and buttons exactly as the real one does.
   const pills = $derived([19, 22, 24, 26, 27, 29, 30, 32, 34, 35].map(h => `--p${h}:${cornerRadius(prefs.corner_style, h)}px`).join(';'))
   const mood = $derived(({ Actions: 'Rest', Rest: 'Rest', Hover: 'Rest', Launch: 'Rest', Searching: 'Searching Web' } as Record<string, string>)[scene] ?? scene)
-  const placed = (where: 'notch' | 'search') => prefs.controls.filter(c => c[where])
+  const placed = $derived(prefs.controls.filter(c => c.search)
     .map(c => snapshot.controls.find(x => x.id === c.id)).filter(c => c?.status != null)
-    .map(c => [c!.label, brief(c!.status!)] as [string, string])
+    .map(c => [c!.label, brief(c!.status!)] as [string, string]))
   const voiceDetail = $derived(surface === 'notch' && ['Listening','Thinking','Speaking','Searching Web'].includes(mood))
   const gallery=$derived(overview && surface==='all')
   // Beside the settings the screen takes the shape of a display, within what the column allows.
@@ -73,16 +72,6 @@
   // when a detail opens would immediately dismiss it.
   const instruments = $derived(surface==='dock' && (prefs.show_weather || prefs.show_clock))
   const height = $derived(closed ? 0 : side ? Math.round(Math.max(250, Math.min(width * 1.7, room - 40 - shelf))) : small ? voiceDetail ? 154 : instruments || surface==='side' ? 158 : 116 : gallery?180:216)
-  const edgeScale = $derived((side ? 1 : small ? .72 : .9) * sideScale[prefs.side_notch_scale])
-  const agentMarks=$derived(prefs.monitor_agents && prefs.side_notch_agents)
-  let edgeTime=$state(Date.now())
-  const timer=$derived(prefs.side_notch_timers ? snapshot.notebook?.filter(n=>!n.done && n.timer_ms && n.due>edgeTime).sort((a,b)=>a.due-b.due)[0] : undefined)
-  $effect(()=>{
-    if(!prefs.side_notch || closed || surface!=='notch' || agentPage || connectorPage || onvoice || !timer)return
-    edgeTime=Date.now()
-    const id=window.setInterval(()=>edgeTime=Date.now(),1000)
-    return ()=>clearInterval(id)
-  })
   // A state plays for as long as someone is likely to be watching it. After that the screen holds
   // its last frame, and the pointer or any change sets it going again.
   let over = $state(false), rested = $state(false)
@@ -163,38 +152,15 @@
     {:else if back === 'Busy'}
       <div class="clutter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     {/if}
-    {#if surface==='side'}<SidePreview {prefs} look={skin.popups} {scene} {width} {height} {calm} real={side}/>{/if}
-    <div class="slot top" class:away={!scale.notch} inert={!scale.notch} style:--k={scale.notch || .62} style:--w="{NW}px">
-      <NotchPreview {mood} {prefs} {icons} {time} {shortDate} weather={snapshot.weather} entries={snapshot.notebook} player={snapshot.player} visible={!closed && scale.notch > 0} style={prefs.notch_style} visual={prefs.visualizer} animate={prefs.animate_avatar && !calm && !closed && scale.notch > 0} peek={prefs.notch_peek}
-        onchange={onvoice} fallback={prefs.local_stt_engine === 'Whisper' && !whisperAvailable(snapshot.voice, prefs.local_whisper_model)}
-        look={skin.notch} hover={scene === 'Hover'} {calm} quick={placed('notch')} hub={prefs.hub_items.map(item => ({item, label: hubName(item, snapshot)}))}/>
-    </div>
-    {#if prefs.side_notch && surface==='notch' && !onvoice && !agentPage && !connectorPage && !closed}
-      {@const right = prefs.side_notch_edge==='Right'}
-      {@const moving = !calm && prefs.icon_micro_animations}
-      {@const showAgents = agentMarks}
-      {@const marked = showAgents || !!timer}
-      {@const w = marked ? 26 : 14}
-      {@const h = showAgents ? timer ? 81 : 60 : timer ? 39 : 48}
-      <!-- Sample sessions or idle grip, on the shape side/figure.rs grows out of the edge. -->
-      <div class="edge-tab" class:right class:calm aria-hidden="true" style="{skin.notch.style};width:{w}px;height:{h}px;top:{8 + (height - 16 - h * edgeScale) * prefs.side_notch_place}px;transform:scale({edgeScale})">
-        <Sheet d={edgeFigure(0, w, h, marked ? 11 : 8, 8, 0, right ? w : undefined)} {w} {h} look={skin.notch}/>
-        {#if marked}
-          <div class="marks" data-attention={prefs.agent_attention_style}>
-            {#if showAgents}
-              <SignalLight state="Attention" size={16} active={moving && prefs.agent_attention_style!=='Quiet'} preview/>
-              <SignalLight state="Coding" size={16} active={moving} preview/>
-            {/if}
-            {#if timer}<SignalLight state="Timer" size={16} share={Math.min(1,(timer.due-edgeTime)/(timer.timer_ms||1))}/>{/if}
-          </div>
-        {:else}
-          <i class="edge-grip"></i>
-        {/if}
-      </div>
+    {#if surface==='side' || prefs.side_notch && surface==='notch' && !onvoice && !agentPage && !connectorPage && !closed}
+      <SidePreview {prefs} {snapshot} look={skin.side} scene={surface==='side' ? scene : 'Rest'} {width} {height} {calm} real={side}/>
     {/if}
+    <div class="slot top" class:away={!scale.notch} inert={!scale.notch} style:--k={scale.notch || .62} style:--w="{NW}px">
+      <NotchPreview {mood} {snapshot} {icons} visible={!closed && scale.notch > 0} look={skin.notch} hover={scene === 'Hover'} {calm} onchange={onvoice}/>
+    </div>
     <div class="slot mid" class:away={!scale.search} style:--k={scale.search || .5} style:--w="{SW}px" style:--h="{SH}px">
       {#if scale.search > 0 || seenSearch}
-        <SearchPreview {prefs} look={skin.search} {pins} {icons} {scene} quick={placed('search')} pane={surface === 'search' && (prefs.preview_pane || scene === 'Searching' || scene === 'Files')}/>
+        <SearchPreview {prefs} look={skin.search} {pins} {icons} {scene} quick={placed} pane={surface === 'search' && (prefs.preview_pane || scene === 'Searching' || scene === 'Files')}/>
       {/if}
     </div>
     <div class="slot foot" class:away={!scale.dock} inert={!scale.dock} style:--k={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">
@@ -202,7 +168,7 @@
     </div>
     {#if beside && gallery}
       <div class="versus" style:--cut={cut} ontransitionend={slid}>
-        <div class="other"><Desk snapshot={beside.snapshot} tone={beside.tone} {icons} {time} {shortDate} dock={scale.dock} notch={fitNotch(beside.snapshot)} floor={FLOOR} {calm}/></div>
+        <div class="other"><Desk snapshot={beside.snapshot} tone={beside.tone} {icons} {time} dock={scale.dock} notch={fitNotch(beside.snapshot)} floor={FLOOR} {calm}/></div>
         <i class="seam"></i>
         <span class="tag now">Now</span><span class="tag then">{beside.name}</span>
       </div>
@@ -285,11 +251,6 @@
      away slides off its edge, so a glass never fades over nothing. */
   .slot {position:absolute;left:50%;width:var(--w);margin-left:calc(var(--w) / -2);display:grid;justify-items:center;
     transition:transform var(--tempo) var(--ease-out),visibility 0s}
-  .edge-tab {position:absolute;left:0;transform-origin:0 0;pointer-events:none}
-  .edge-tab:not(.calm) {transition:transform var(--tempo) var(--ease-out),top var(--tempo) var(--ease-out)}
-  .edge-tab.right {left:auto;right:0;transform-origin:100% 0}
-  .edge-grip {position:absolute;top:15px;left:5.5px;width:3px;height:18px;border-radius:1.5px;background:var(--ink);opacity:.3}
-  .marks {position:absolute;top:10px;left:5px;display:grid;grid-auto-rows:16px;gap:5px}
   .slot.away {visibility:hidden;transition:transform var(--tempo) var(--ease-out),visibility 0s var(--tempo)}
   .top {top:0;transform-origin:50% 0;transform:scale(var(--k))}
   .top.away {transform:translateY(-110%) scale(var(--k))}

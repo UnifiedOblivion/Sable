@@ -280,7 +280,7 @@
 .window .materials .card small {min-height:0}
 .window .visuals {grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
 .window .visuals .card {padding:11px 12px;font-size:13px}
-.window .visuals .model {height:74px;margin:-4px -5px 9px;border-radius:calc(var(--r-card) - 5px);background:#060608;color:#f1f2f7;box-shadow:inset 0 0 0 1px #ffffff14}
+.window .visuals .model {height:74px;margin:-4px -5px 9px;border-radius:calc(var(--r-card) - 5px);background:#000;color:#f1f2f7;box-shadow:inset 0 0 0 1px #ffffff14}
 .window .pairs {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
 .window .pairs>.row:nth-child(2)::before {border-top:0}
 .window .pairs>.row:nth-child(odd)::after {content:"";position:absolute;inset:12px 0 12px auto;border-right:1px solid var(--border-subtle)}
@@ -340,8 +340,6 @@
 
 /* The desktop on stage. */
 .window .stage .screen {border-radius:var(--r-sheet)}
-.window.light .stage .screen .light .waiting strong{color:#834600}
-.window.light .stage :is(.voice,.tray-summary,.headline) {color:var(--ink)}
 .window .stage .tools .grounds button {isolation:isolate}
 .window .stage .tools .grounds button[aria-checked=true] {outline:1px solid var(--text);outline-offset:2px}
 .window .stage .tools .grounds button:focus-visible {outline:2px solid var(--selection)}

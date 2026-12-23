@@ -86,10 +86,6 @@ export function part(boxes: Box[], room: Pair): Box[] {
   }
   return out
 }
-/** The size whose corner is nearest to where the corner is held. */
-export const sized = (w: number, h: number): Size =>
-  (['Small', 'Medium', 'Large'] as const).reduce((best, size) => { const away = (s: Size) => (extent(s)[0] - w) ** 2 + (extent(s)[1] - h) ** 2; return away(size) < away(best) ? size : best }, 'Small' as Size)
-
 const NOWHERE: MonitorKey = { edid: '', path: '', name: '' }
 /** The display a widget stands on. One that was never given a display stands on the main one, and
  *  one whose display is unplugged waits for it: -1. */

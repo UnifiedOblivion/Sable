@@ -4,9 +4,9 @@
   import DockPreview, { W as DW, H as DH } from './DockPreview.svelte'
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import Vista from './Vista.svelte'
-  import { cornerRadius, hubName, lookOf, sheet, tempo, tiles, type Snapshot } from './shell'
-  let { snapshot, tone, icons, time, shortDate, dock, notch, floor, calm }: {
-    snapshot: Snapshot; tone: number; icons: Record<string, string>; time: string; shortDate: string
+  import { cornerRadius, lookOf, sheet, tempo, tiles, type Snapshot } from './shell'
+  let { snapshot, tone, icons, time, dock, notch, floor, calm }: {
+    snapshot: Snapshot; tone: number; icons: Record<string, string>; time: string
     /** How large the Dock and the Notch are drawn, and how much of the Dock's box stands on the screen. */
     dock: number; notch: number; floor: number
     calm: boolean
@@ -22,8 +22,7 @@
     <Vista {tone} as={prefs.interface_style} pattern={prefs.print_pattern} strength={prefs.increase_contrast ? 0 : prefs.dither_strength} {paper} {calm} turns speed={tempo[prefs.animation_speed]}/>
   </div>
   <div class="top" style:width="{NW}px" style:margin-left="{-NW / 2}px" style:transform="scale({notch})">
-    <NotchPreview mood="Rest" {prefs} {icons} {time} {shortDate} weather={snapshot.weather} entries={snapshot.notebook} player={snapshot.player} visible style={prefs.notch_style} visual={prefs.visualizer}
-      animate={false} peek={false} look={skin('notch')} calm hub={prefs.hub_items.map(item => ({ item, label: hubName(item, snapshot) }))}/>
+    <NotchPreview mood="Rest" {snapshot} {icons} visible look={skin('notch')} calm beside/>
   </div>
   <div class="foot" style:width="{DW}px" style:margin-left="{-DW / 2}px" style:bottom="{-(DH - floor) * dock}px" style:transform="scale({dock})">
     <DockPreview {prefs} pins={tiles(snapshot.dock_pins)} weather={snapshot.weather} {icons} look={skin('dock')} tip={skin('popups')} {time} calm/>

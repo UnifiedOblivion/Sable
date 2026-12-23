@@ -85,7 +85,7 @@
 .window.dither .card {background:var(--panel)}
 .window.dither .card .caption {font-weight:530}
 .window.dither .card[aria-pressed=true] {border-color:var(--live-2);box-shadow:none}
-.window.dither .card .model:not(.swatch) {background:var(--instrument)}
+.window.dither .card .model:not(.swatch,.voice) {background:var(--instrument)}
 .window.dither .add {background:none}
 .window.dither .add:hover:not(:disabled) {background-color:var(--rail-row-hover)}
 .window.dither select {background:none}

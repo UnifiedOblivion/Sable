@@ -15,7 +15,7 @@
 <h2>Side Notch</h2>
 <section>
   <Toggle field="side_notch" label="Show the Side Notch" hint="Click the tab on your main display to open it. Drag it along the edge to reposition it, or pin the panel to keep it open."/>
-  <Row id="side_notch_view" label="Opening view" hint={VIEWS.find(([v]) => v === prefs.side_notch_view)?.[3]} off={!prefs.side_notch}>
+  <Row id="side_notch_view" label="Opening view" hint={VIEWS.find(([v]) => v === prefs.side_notch_view)?.[2]} off={!prefs.side_notch}>
     <Segmented icons label="Side Notch opening view" value={prefs.side_notch_view} options={VIEWS.map(([value, icon]) => ({ value, label: value, icon }))} onchange={side_notch_view => s.change({ side_notch_view })}/>
   </Row>
 </section>
