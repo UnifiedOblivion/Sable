@@ -34,8 +34,8 @@ pub(super) struct Link {
     pub title: String,
     pub detail: String,
     /// A tool's glyph, or what a note rings with.
-    icon: Option<Glyph>,
-    starred: bool,
+    pub icon: Option<Glyph>,
+    pub starred: bool,
     /// When an answer was given, in milliseconds.
     pub at: u64,
 }

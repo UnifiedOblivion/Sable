@@ -1,4 +1,4 @@
-//! Pictures of widgets, and of the Side Notch, for the Settings page: the
+//! Pictures of widgets and of the two Notches for the Settings page: the
 //! things themselves, drawn in the user's own style, material and faces, so
 //! the page never shows a copy that has gone its own way.
 //!
@@ -28,6 +28,7 @@ pub struct Order {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(untagged)]
 pub enum What {
+    Notch { notch: Box<notch::sample::Shot> },
     Side { side: side::sample::Shot },
     Widget(Shot),
 }
@@ -62,6 +63,9 @@ pub struct Ask {
     /// Counts up each time the look changes. Pictures of an older look are
     /// not worth finishing.
     pub look: u32,
+    /// A second look that the page shows next to its own. Neither puts an
+    /// end to the other.
+    pub beside: bool,
     pub preferences: Value,
     pub weather: Option<Reading>,
     /// Pixels of the screen to a unit of the page.
@@ -104,6 +108,7 @@ impl Ask {
 
 /// A look, ready to draw with.
 struct Easel {
+    look: u32,
     set: Set,
     /// What the popups wear, as the desktop's widgets do, and the Notch, as
     /// the Side Notch does.
@@ -137,20 +142,42 @@ impl Easel {
                 None => (skin, hue),
             }
         });
-        Self { set, skins }
+        Self {
+            look: ask.look,
+            set,
+            skins,
+        }
     }
-    fn draw(&mut self, r: &Renderer, order: &Order, scale: f32) -> Option<Image> {
+    /// The answer to one order: a picture, and what the page has to know of
+    /// it. Without a picture there is nothing to know.
+    fn answer(&mut self, r: &Renderer, order: &Order, scale: f32) -> Value {
+        let (image, more) = self.draw(r, order, scale).unzip();
+        let mut answer = more.unwrap_or_else(|| json!({}));
+        answer["key"] = json!(order.key);
+        answer["url"] = json!(image.as_ref().and_then(data_url));
+        json!({"widget_picture":answer})
+    }
+    fn draw(&mut self, r: &Renderer, order: &Order, scale: f32) -> Option<(Image, Value)> {
         let scale = if scale.is_finite() {
             scale.clamp(1., 3.)
         } else {
             1.
         };
         match &order.what {
-            What::Side { side } => {
-                let shot = (side, self.set.ms);
-                side::sample::picture(r, &self.set.prefs, self.skins[1], shot, scale)
+            What::Notch { notch } => {
+                let still = notch::sample::picture(r, &self.set, self.skins[1], notch, scale)?;
+                let more = json!({
+                    "size":still.size,"spots":still.spots,
+                    "frames":still.frames,"strips":still.strips
+                });
+                Some((still.image, more))
             }
-            What::Widget(shot) => self.widget(r, shot, scale),
+            What::Side { side } => {
+                let (prefs, now) = (&self.set.prefs, self.set.ms);
+                let drawn = side::sample::picture(r, prefs, self.skins[1], (side, now), scale);
+                drawn.map(|(image, size)| (image, json!({"size":size})))
+            }
+            What::Widget(shot) => Some((self.widget(r, shot, scale)?, json!({}))),
         }
     }
     fn widget(&mut self, r: &Renderer, order: &Shot, scale: f32) -> Option<Image> {
@@ -202,19 +229,26 @@ pub fn open(deliver: impl Fn(Value) + Send + 'static) -> mpsc::Sender<Ask> {
     });
     sender
 }
-fn work(mut ask: Ask, asks: &mpsc::Receiver<Ask>, r: &Renderer, deliver: &impl Fn(Value)) {
-    let mut easel = Easel::new(&ask, r);
-    while let Some(order) = ask.orders.pop_front() {
-        let url = easel
-            .draw(r, &order, ask.scale)
-            .and_then(|image| data_url(&image));
-        deliver(json!({"widget_picture":{"key":order.key,"url":url}}));
+fn work(first: Ask, asks: &mpsc::Receiver<Ask>, r: &Renderer, deliver: &impl Fn(Value)) {
+    // The page's own look, and one beside it.
+    let mut open = vec![first];
+    let mut easel: Option<Easel> = None;
+    while let Some(ask) = open.first_mut() {
+        let Some(order) = ask.orders.pop_front() else {
+            open.remove(0);
+            continue;
+        };
+        if easel.as_ref().is_none_or(|e| e.look != ask.look) {
+            easel = Some(Easel::new(ask, r))
+        }
+        if let Some(easel) = &mut easel {
+            deliver(easel.answer(r, &order, ask.scale))
+        }
         for next in asks.try_iter() {
-            if next.look == ask.look {
-                ask.orders.extend(next.orders)
-            } else {
-                easel = Easel::new(&next, r);
-                ask = next
+            match open.iter_mut().find(|a| a.beside == next.beside) {
+                Some(ask) if ask.look == next.look => ask.orders.extend(next.orders),
+                Some(ask) => *ask = next,
+                None => open.push(next),
             }
         }
     }
@@ -282,7 +316,7 @@ mod tests {
         let weather = set.weather.as_ref().unwrap();
         assert_eq!((weather.city.as_str(), weather.c), ("Oslo", 7.));
         assert_eq!(weather.sky, WeatherSky::Rain);
-        let image = Easel::new(&one, &r).draw(&r, &one.orders[0], 1.).unwrap();
+        let (image, _) = Easel::new(&one, &r).draw(&r, &one.orders[0], 1.).unwrap();
         let side = (SIDE + 2. * PAD) as u32;
         assert_eq!((image.width, image.height), (side, side));
         assert!(image.pixels.iter().any(|p| *p > 0));
@@ -292,7 +326,7 @@ mod tests {
             json!([{"key":"a","kind":"Weather","card":true},{"key":"b","kind":"Weather","card":true,"face":2}]),
         );
         let mut easel = Easel::new(&cards, &r);
-        let [now, gauge] = [0, 1].map(|i| easel.draw(&r, &cards.orders[i], 1.).unwrap());
+        let [now, gauge] = [0, 1].map(|i| easel.draw(&r, &cards.orders[i], 1.).unwrap().0);
         let wide = (menu::WIDTH + 2. * PAD) as u32;
         assert_eq!((now.width, gauge.width), (wide, wide));
         assert_ne!(now.pixels, gauge.pixels);
@@ -312,7 +346,81 @@ mod tests {
                 .push(picture["key"].as_str().unwrap().to_owned())
         });
         assert_eq!(*drawn.borrow(), ["b", "e"]);
+
+        // A look beside the page's own ends nothing, and is not ended.
+        drawn.borrow_mut().clear();
+        let mut other = ask(3, json!([{"key":"y","kind":"Clock"}]));
+        other.beside = true;
+        send.send(other).unwrap();
+        let many = json!([{"key":"f","kind":"Clock"},{"key":"g","kind":"Clock"}]);
+        work(ask(2, many), &asks, &r, &|v| {
+            let key = v["widget_picture"]["key"].as_str().unwrap().to_owned();
+            drawn.borrow_mut().push(key)
+        });
+        assert_eq!(*drawn.borrow(), ["f", "g", "y"]);
         menu::SKIN.set(old)
+    }
+    /// The page lays its own buttons and frames over the pictures of the two
+    /// Notches, by the places that come with them.
+    #[test]
+    fn a_picture_of_a_notch_says_where_things_are() {
+        let (r, _) = headless(16, 16).unwrap();
+        let ask = ask(
+            1,
+            json!([
+                {"key":"rest","notch":{"scene":"Rest"}},
+                {"key":"hub","notch":{"scene":"Open","tab":0}},
+                {"key":"voice","notch":{"scene":"Listening","film":true}},
+                {"key":"lane","notch":{"scene":"Listening","lane":"Ripple","film":true}},
+                {"key":"tab","side":{"view":null,"few":true}},
+                {"key":"live","side":{"view":"Live","few":false}},
+                {"key":"few","side":{"view":"Live","few":true}}
+            ]),
+        );
+        let mut easel = Easel::new(&ask, &r);
+        let all: Vec<_> = ask
+            .orders
+            .iter()
+            .map(|o| easel.draw(&r, o, 2.).unwrap())
+            .collect();
+        let size =
+            |i: usize| -> (f32, f32) { serde_json::from_value(all[i].1["size"].clone()).unwrap() };
+        let [rest, hub, voice, lane, tab, live, few] = [0, 1, 2, 3, 4, 5, 6];
+        assert!(size(rest).0 < size(hub).0 && size(rest).1 < size(hub).1);
+        assert!(size(tab).0 < 40. && size(live).0 > 200.);
+        assert!(size(few).1 < size(live).1);
+        for (i, (image, more)) in all.iter().enumerate() {
+            // At rest there may be nothing on it.
+            assert!(i == rest || image.pixels.iter().any(|p| *p > 0), "{i}");
+            // The picture itself, and every frame under it.
+            let strips = more["strips"].as_array().cloned().unwrap_or_default();
+            let frames = more["frames"].as_f64().unwrap_or(0.) as f32;
+            let tall = strips.iter().fold(size(i).1, |tall, strip| {
+                assert_eq!(strip["from"], json!(tall));
+                tall + strip["at"][3].as_f64().unwrap() as f32 * frames
+            });
+            assert_eq!(image.width, (size(i).0 * 2.).ceil() as u32, "{i}");
+            assert_eq!(image.height, (tall * 2.).ceil() as u32, "{i}");
+            assert_eq!(
+                strips.len(),
+                [(voice, 2), (lane, 1)]
+                    .iter()
+                    .find(|s| s.0 == i)
+                    .map_or(0, |s| s.1)
+            );
+        }
+        // Five tabs side by side, inside the panel, each large enough to hit.
+        let spots = &all[hub].1["spots"];
+        let mut left = 0.;
+        for tab in 0..5 {
+            let at: [f32; 4] = serde_json::from_value(spots[format!("tab{tab}")].clone()).unwrap();
+            assert!(
+                at[0] >= left && at[2] >= 24. && at[3] >= 24.,
+                "{tab} {at:?}"
+            );
+            left = at[0] + at[2]
+        }
+        assert!(left < size(hub).0)
     }
     /// The pictures the page would be sent, for looking at the page without
     /// a shell: `SABLE_ASKS=<file>` holds a list of asks, each with the
@@ -331,10 +439,10 @@ mod tests {
             std::fs::create_dir_all(&folder).unwrap();
             let mut easel = Easel::new(&ask, &r);
             for order in &ask.orders {
-                let image = easel.draw(&r, order, ask.scale).unwrap();
-                let name = format!("{}.png", order.key);
-                let to = std::path::Path::new(&folder).join(name);
-                std::fs::write(to, encode_png(&image).unwrap()).unwrap()
+                let (image, more) = easel.draw(&r, order, ask.scale).unwrap();
+                let to = std::path::Path::new(&folder).join(&order.key);
+                std::fs::write(to.with_extension("png"), encode_png(&image).unwrap()).unwrap();
+                std::fs::write(to.with_extension("json"), more.to_string()).unwrap()
             }
         }
         menu::SKIN.set(old)

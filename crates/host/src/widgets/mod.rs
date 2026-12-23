@@ -28,7 +28,7 @@ pub mod pictures;
 pub mod place;
 #[cfg(test)]
 mod review;
-mod sample;
+pub mod sample;
 mod storage;
 mod system;
 #[cfg(test)]

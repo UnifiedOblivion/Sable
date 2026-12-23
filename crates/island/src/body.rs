@@ -359,6 +359,24 @@ mod tests {
             assert!(i.hit(left + 1., 13.) && !i.hit(left - 1., 14.5));
         }
     }
+    /// The page draws the body of its preview itself, with these numbers.
+    #[test]
+    fn settings_draws_the_same_shoulders() {
+        let page = include_str!("../../../ui/src/NotchPreview.svelte");
+        for shoulders in [
+            NotchShoulder::Tight,
+            NotchShoulder::Natural,
+            NotchShoulder::Broad,
+        ] {
+            let i = Island {
+                shoulders,
+                ..Default::default()
+            };
+            let pair = format!("{shoulders:?}: [{}, {}]", i.shoulder(24.), i.shoulder(104.));
+            assert!(page.contains(&pair), "{pair}")
+        }
+        assert!(page.contains(&format!("const GAP = {GAP}, HEAD = {HEAD}, ")))
+    }
     /// The shoulders and the shadow of the largest panel stay in the window.
     #[test]
     fn an_open_panel_keeps_inside_its_window() {
