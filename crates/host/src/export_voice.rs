@@ -870,8 +870,9 @@ fn reader_review(app: &App, dir: &Path) -> AnyResult<()> {
                 );
                 let y = i as f32 * 227. + 14.;
                 let x = (570. - card.layout.w) / 2.;
-                card.draw_base(c, p, x, y);
-                card.draw_over(c, p, x, y, None);
+                let pose = window_preview::Pose::rest(&card, x, y, card.layout.w / 2.);
+                card.draw_base(c, p, pose);
+                card.draw_over(c, p, pose, None);
             }
         })?;
         fs::write(

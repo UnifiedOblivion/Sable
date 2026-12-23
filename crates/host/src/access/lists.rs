@@ -317,7 +317,13 @@ fn tile_name(d: &Dock, tile: &dock::Tile, front: bool) -> String {
         Some(Status::Error) => "agent failed",
         None => "",
     };
-    let front = if front { "in front" } else { "" };
+    let front = if front {
+        "in front"
+    } else if tile.asks {
+        "needs you"
+    } else {
+        ""
+    };
     joined([tile.name.as_str(), windows.as_str(), front, badge])
 }
 /// The clock, the weather and the others beside them. The Dock's hit test
@@ -495,6 +501,8 @@ pub fn preview_list(card: &window_preview::Card, frame: Frame) -> Tree {
         let e = list.spot(0, Part::ListItem, what, title.clone(), &s);
         if facts.minimized {
             e.help = "Minimized".into()
+        } else if card.tiles[i].front {
+            e.help = "In front".into()
         }
         e.chosen = Some(card.hover == Some(s.what));
         e.place = Some((i as i32 + 1, card.tiles.len() as i32));

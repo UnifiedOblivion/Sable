@@ -281,6 +281,17 @@ fn the_dock_lists_what_can_be_clicked() {
             d.hover = None
         }
     }
+    // An app that flashes for its user says so, until it is the one in use.
+    let mut asking = tiles();
+    for tile in &mut asking {
+        tile.asks = tile.windows > 0
+    }
+    let mut d = dock_with(&Preferences::default());
+    d.set_apps(asking);
+    d.update(1., true);
+    let tree = dock_list(&d, frame(dock::WIDTH, dock::HEIGHT), &around);
+    named(&tree, "Editor, 1 window open, needs you");
+    named(&tree, "Files, 3 windows open, in front");
     // The other instruments are read by what they say, in their order.
     let d = dock_with(&Preferences {
         show_clock: true,

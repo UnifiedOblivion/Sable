@@ -385,11 +385,12 @@ fn sheet(s: &mut Shell, d: &Dress) -> Image {
     let f = plain(card.layout.w + 24., card.layout.h + 24.);
     let ring = card.ring().unwrap();
     paint(20., 520., f, &|c| {
-        card.draw_base(c, p[MENU], 12., 12.);
+        let pose = window_preview::Pose::rest(&card, 12., 12., card.layout.w / 2.);
+        card.draw_base(c, p[MENU], pose);
         let picture = |c: &Canvas, _: usize, r: window_preview::Rect| {
             c.fill(r.x, r.y, r.w, r.h, 0., 0x3f6ea8, 1.)
         };
-        card.draw_over(c, p[MENU], 12., 12., Some(&picture));
+        card.draw_over(c, p[MENU], pose, Some(&picture));
         c.local(12., 12., 1., || {
             let (w, h) = (card.layout.w, card.layout.h);
             let within = Ring { x: 0., y: 0., w, h };

@@ -3,7 +3,7 @@
 //! blur, saturation, tone and rim bands a live plate has. Run with
 //! `SABLE_REVIEW=dir cargo test -p sable -- --ignored dock_review`.
 use super::*;
-use window_preview::{Card, Spot};
+use window_preview::{Card, Pose, Spot};
 
 const SCALE: f32 = 2.;
 const MATERIALS: [(&str, Material); 6] = [
@@ -797,35 +797,80 @@ fn preview_review() {
             }
         })
         .unwrap();
-    stage.save("previews.png", |c| {
-        for (i, (_, material)) in [1, 3, 4, 5].map(|i| MATERIALS[i]).into_iter().enumerate() {
-            let prefs = prefs(InterfaceStyle::Sable);
-            let p = palette(look(material), &prefs).lifted();
-            let p = Palette {
-                alpha: if p.glass { p.alpha.max(0.92) } else { p.alpha },
-                ..p
+    let card = |skin: Material, style, windows: &[(&str, (i32, i32), bool)]| {
+        let prefs = prefs(style);
+        let p = palette(look(skin), &prefs).lifted();
+        let p = Palette {
+            alpha: if p.glass { p.alpha.max(0.92) } else { p.alpha },
+            ..p
+        };
+        let icon = sample(&stage.r, &prefs).apps[2].icon.clone();
+        let tiles = windows
+            .iter()
+            .map(|(title, size, away)| window_preview::Tile::sample(title, *size, *away));
+        let edges = (240., 184., 148.);
+        let mut card = Card::new("Claude".into(), icon, tiles.collect(), edges, 860.);
+        card.tiles[0].front = true;
+        (card, p)
+    };
+    let draw = |c: &Canvas, card: &Card, p, pose| {
+        card.draw_base(c, p, pose);
+        let paint = |c: &Canvas, _, r: window_preview::Rect| c.image(&shot, r.x, r.y, r.w, r.h);
+        card.draw_over(c, p, pose, Some(&paint))
+    };
+    let wide = ("Release notes for the dock", (1600, 1000), false);
+    for (name, style) in styles() {
+        stage.save(&format!("previews-{name}.png"), |c| {
+            for (i, (_, material)) in [1, 3, 4, 5].map(|i| MATERIALS[i]).into_iter().enumerate() {
+                let second = if i % 2 == 1 {
+                    ("A second window", (1600, 1000), true)
+                } else {
+                    ("A tall window", (700, 1000), false)
+                };
+                let (mut card, p) = card(material, style, &[wide, second]);
+                card.hover = [
+                    Some(Spot::Tile(1)),
+                    None,
+                    Some(Spot::Close(0)),
+                    Some(Spot::Tile(1)),
+                ][i];
+                let (x, y) = (20. + (i % 2) as f32 * 440., 30. + (i / 2) as f32 * 300.);
+                draw(c, &card, p, Pose::rest(&card, x, y, 120. + 60. * i as f32))
+            }
+        });
+    }
+    // Growing out of an icon, then on the way from it to the next.
+    let strip = Stage::new(1500., 470., Desk::Dark);
+    strip.save("previews-motion.png", |c| {
+        let (one, p) = card(Material::DarkLiquidGlass, InterfaceStyle::Sable, &[wide]);
+        for (i, grown) in [0., 0.35, 0.7, 1.].into_iter().enumerate() {
+            let pose = Pose {
+                grown,
+                ..Pose::rest(&one, 30. + 350. * i as f32, 20., 133.)
             };
-            let icon = sample(&stage.r, &prefs).apps[2].icon.clone();
-            let mut card = Card::new(
-                "Claude".into(),
-                icon,
-                vec![
-                    window_preview::Tile::sample("Release notes for the dock", (1600, 1000), false),
-                    window_preview::Tile::sample("A second window", (1600, 1000), i % 2 == 1),
-                ],
-                (240., 184., 148.),
-                860.,
-            );
-            card.hover = Some(if i < 2 { Spot::Tile(0) } else { Spot::Close(0) });
-            let (x, y) = (20. + (i % 2) as f32 * 440., 30. + (i / 2) as f32 * 300.);
-            card.draw_base(c, p, x, y);
-            card.draw_over(
-                c,
-                p,
-                x,
-                y,
-                Some(&|c, _, r| c.image(&shot, r.x, r.y, r.w, r.h)),
-            )
+            draw(c, &one, p, pose)
+        }
+        let (two, p) = card(
+            Material::DarkLiquidGlass,
+            InterfaceStyle::Sable,
+            &[wide, wide],
+        );
+        let end = Pose::rest(&two, 0., 250., 206.);
+        for (i, left) in [1., 0.6, 0.25, 0.].into_iter().enumerate() {
+            let w = end.panel.w - (end.panel.w - one.layout.w) * left;
+            let h = end.panel.h - (end.panel.h - one.layout.h) * left;
+            let pose = Pose {
+                panel: window_preview::Rect {
+                    x: 20. + 350. * i as f32 + 40. * (1. - left) - 30. * (i as f32 / 3.),
+                    y: 250. + end.panel.h - h,
+                    w,
+                    h,
+                },
+                icon: 133. + (206. - 133.) * (1. - left),
+                grown: 1.,
+                ink: ((0.7 - left) / 0.7_f32).clamp(0., 1.),
+            };
+            draw(c, &two, p, pose)
         }
     })
 }

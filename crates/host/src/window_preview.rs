@@ -25,9 +25,22 @@ const TITLE: f32 = 24.;
 const TOP: f32 = 5.;
 /// The middle of the title row: halfway from the tile's edge to the picture.
 const HEAD: f32 = (TOP + TITLE) / 2.;
+/// Under the picture: room for the bar of the window in use.
+const FOOT: f32 = 9.;
 /// The plate under a chosen tile: its share of ink, then of the accent.
 const PLATE: (f32, f32) = (0.055, 0.1);
 const RADIUS: f32 = 14.;
+/// The corners of a picture.
+const CORNER: f32 = 7.;
+/// The point at the card's foot that reaches for its icon: how far, and half
+/// its width where it leaves the card.
+const TAIL: f32 = 6.;
+const TAIL_HALF: f32 = 10.;
+/// The size the card has as it leaves its icon, as a share of its own.
+const SEED: f32 = 0.86;
+/// How quickly it grows, and how quickly it travels to another icon.
+const GROW: f32 = 26.;
+const TRAVEL: f32 = 22.;
 /// Muted rose of the close button.
 const ROSE: u32 = 0xe87c86;
 /// Space kept between the card and the edges of the screen.
@@ -245,7 +258,7 @@ pub fn layout(sizes: &[(i32, i32)], edges: (f32, f32, f32), room: f32) -> Layout
         (fit.clamp(edges.2, edges.1), 16. / 10.)
     };
     let picture = edge / shape;
-    let tile_h = TOP + TITLE + picture + SIDE;
+    let tile_h = TOP + TITLE + picture + FOOT;
     let tiles = (0..n)
         .map(|i| {
             let x = PAD + i as f32 * (edge + 2. * SIDE + GAP);
@@ -303,6 +316,8 @@ pub struct Tile {
     pub pid: u32,
     pub facts: WindowFacts,
     pub source: Option<(i32, i32)>,
+    /// It is the window in use.
+    pub front: bool,
     thumbnail: Option<isize>,
     private: bool,
 }
@@ -332,6 +347,7 @@ impl Tile {
                 cloaked: false,
             },
             source: Some(size),
+            front: false,
             thumbnail: None,
             private: false,
         }
@@ -353,6 +369,104 @@ pub enum Spot {
 }
 /// Paints a picture into tile `usize` where a still has no compositor.
 pub type StandIn<'a> = &'a dyn Fn(&Canvas, usize, Rect);
+/// How the card stands in its window while it grows out of its icon, or
+/// travels from one icon to another. All of it is in the card's units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    /// The panel. It has the card's own size once it rests.
+    pub panel: Rect,
+    /// Where the icon is, from the panel's left edge.
+    pub icon: f32,
+    /// How far the card has grown, and how far what is on it has come.
+    pub grown: f32,
+    pub ink: f32,
+}
+impl Pose {
+    pub fn rest(card: &Card, x: f32, y: f32, icon: f32) -> Self {
+        let (w, h) = (card.layout.w, card.layout.h);
+        Self {
+            panel: Rect { x, y, w, h },
+            icon,
+            grown: 1.,
+            ink: 1.,
+        }
+    }
+    /// The point it grows from: the tip that reaches for the icon.
+    fn root(self) -> (f32, f32) {
+        let far = RADIUS + TAIL_HALF;
+        let at = self.icon.clamp(far, (self.panel.w - far).max(far));
+        (self.panel.x + at, self.panel.y + self.panel.h + TAIL)
+    }
+    fn scale(self) -> f32 {
+        SEED + (1. - SEED) * self.grown
+    }
+    /// Where what is on the card starts on the panel. It keeps to the middle
+    /// and to the foot while the panel has another size.
+    fn origin(self, card: &Card) -> (f32, f32) {
+        (
+            self.panel.x + (self.panel.w - card.layout.w) / 2.,
+            self.panel.y + self.panel.h - card.layout.h,
+        )
+    }
+    /// The part of the panel that shows what is on it.
+    fn within(self) -> Rect {
+        Rect {
+            x: self.panel.x + PAD - 2.,
+            w: (self.panel.w - 2. * PAD + 4.).max(0.),
+            ..self.panel
+        }
+    }
+    /// A box of the window as it is before the card has grown, where it is
+    /// now.
+    fn now(self, r: Rect) -> Rect {
+        let ((px, py), k) = (self.root(), self.scale());
+        Rect {
+            x: px + (r.x - px) * k,
+            y: py + (r.y - py) * k,
+            w: r.w * k,
+            h: r.h * k,
+        }
+    }
+    /// Draw on the panel, as large as it is now. `on` starts at the panel's
+    /// corner and `over` at the corner of what is on it, inside its edges.
+    fn draw(self, c: &Canvas, card: &Card, on: impl FnOnce(), over: impl FnOnce()) {
+        let ((px, py), k) = (self.root(), self.scale());
+        c.stretch(px, py, k, k, || {
+            c.local(self.panel.x, self.panel.y, 1., on);
+            let (x, y) = self.origin(card);
+            let r = self.within();
+            c.clip(r.x, r.y, r.w, r.h, || c.local(x, y, 1., over))
+        })
+    }
+}
+/// The panel's outline, with the point that reaches for the icon.
+fn outline(w: f32, h: f32, at: f32) -> [Path; 11] {
+    use Path::*;
+    let (r, q) = (RADIUS, RADIUS * 0.42);
+    let (half, foot) = (TAIL_HALF, h + TAIL);
+    [
+        Line(w - r, 0.),
+        Curve(w - q, 0., w, q, w, r),
+        Line(w, h - r),
+        Curve(w, h - q, w - q, h, w - r, h),
+        Line(at + half, h),
+        Curve(at + half * 0.5, h, at + half * 0.3, foot, at, foot),
+        Curve(at - half * 0.3, foot, at - half * 0.5, h, at - half, h),
+        Line(r, h),
+        Curve(q, h, 0., h - q, 0., h - r),
+        Line(0., r),
+        Curve(0., q, q, 0., r, 0.),
+    ]
+}
+/// The part of a box that is inside another. None where nothing of it is.
+fn common(a: Rect, b: Rect) -> Option<Rect> {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let (w, h) = (
+        (a.x + a.w).min(b.x + b.w) - x,
+        (a.y + a.h).min(b.y + b.h) - y,
+    );
+    (w >= 1. && h >= 1.).then_some(Rect { x, y, w, h })
+}
 /// The card as drawn: its tiles, their layout and what the pointer is on.
 pub struct Card {
     pub name: String,
@@ -406,10 +520,31 @@ impl Card {
         // Its right edge is the picture's, and it is centred on the title.
         let tile = self.tile(i).0;
         Rect {
-            x: tile.x + tile.w - SIDE - 20.,
-            y: tile.y + HEAD - 10.,
-            w: 20.,
-            h: 20.,
+            x: tile.x + tile.w - SIDE - 22.,
+            y: tile.y + HEAD - 11.,
+            w: 22.,
+            h: 22.,
+        }
+    }
+    /// The corner of a tile that closes its window: all of it, from the
+    /// tile's edges to the picture, so the button is hard to miss.
+    fn corner(&self, i: usize) -> Rect {
+        let tile = self.tile(i).0;
+        Rect {
+            x: tile.x + tile.w - SIDE - 26.,
+            y: tile.y,
+            w: SIDE + 26.,
+            h: TOP + TITLE,
+        }
+    }
+    /// What a tile's picture covers: a live window keeps its own shape, and
+    /// a tile without one takes the whole box.
+    fn picture(&self, i: usize) -> Rect {
+        let tile = &self.tiles[i];
+        let whole = self.tile(i).1;
+        match tile.source.filter(|_| tile.fallback() == Fallback::Live) {
+            Some((w, h)) => letterbox(w, h, whole),
+            None => whole,
         }
     }
     fn chosen(&self, i: usize) -> bool {
@@ -419,7 +554,7 @@ impl Card {
     /// chosen tile on it. Both layers use it: the upper one cuts a picture's
     /// square corners back with the colour the lower one has there.
     fn ground(&self, skin: Palette, y: f32, chosen: bool) -> u32 {
-        let panel = mix(skin.raised, skin.base, y / self.layout.h);
+        let panel = mix(skin.raised, skin.base, y / (self.layout.h + TAIL));
         if !chosen {
             return panel;
         }
@@ -434,7 +569,7 @@ impl Card {
     /// What is at a point of the card, in the card's own units.
     pub fn hit(&self, x: f32, y: f32) -> Option<Spot> {
         (0..self.tiles.len()).find_map(|i| {
-            if self.close(i).contains(x, y) {
+            if self.corner(i).contains(x, y) {
                 Some(Spot::Close(i))
             } else if self.tile(i).0.contains(x, y) {
                 Some(Spot::Tile(i))
@@ -444,70 +579,85 @@ impl Card {
         })
     }
     /// The panel and everything under the pictures.
-    pub fn draw_base(&self, c: &Canvas, skin: Palette, x: f32, y: f32) {
-        c.local(x, y, 1., || {
-            c.sheet(0., 0., self.layout.w, self.layout.h, RADIUS, skin, 14.);
+    pub fn draw_base(&self, c: &Canvas, skin: Palette, pose: Pose) {
+        let panel = || {
+            let (w, h) = (pose.panel.w, pose.panel.h);
+            let path = outline(w, h, pose.root().0 - pose.panel.x);
+            let Some(body) = c.path_shape(RADIUS, 0., &path, true) else {
+                return;
+            };
+            let b = (0., 0., w, h + TAIL);
+            c.inked(false, || {
+                c.cast_shadow(&body, (0., 0., w, h), RADIUS, 14., skin);
+                c.keyline(&body, skin);
+                c.material(&body, b, skin);
+                c.material_edge(&body, b, skin)
+            })
+        };
+        let tiles = || {
             let _ink = c.pale_scope(skin.light);
-            c.clip(
-                PAD - 2.,
-                0.,
-                self.layout.w - 2. * PAD + 4.,
-                self.layout.h,
-                || {
-                    for i in 0..self.tiles.len() {
-                        let (tile, picture) = self.tile(i);
-                        if self.chosen(i) {
-                            let (x, y, w, h) = (tile.x, tile.y, tile.w, tile.h);
-                            if !skin.focus {
-                                c.fill(x, y, w, h, 10., skin.widget_accent, PLATE.1)
-                            }
-                            c.fill(x, y, w, h, 10., WHITE, PLATE.0)
-                        }
-                        // A well under the picture: the bars of a letterboxed
-                        // window, and the whole tile of one with no surface.
-                        let state = self.tiles[i].fallback();
-                        let well = if skin.light {
-                            0xeff0f2
-                        } else {
-                            mix(skin.base, 0xffffff, if skin.focus { 0.045 } else { 0.065 })
-                        };
-                        c.inked(false, || {
-                            c.fill(
-                                picture.x,
-                                picture.y,
-                                picture.w,
-                                picture.h,
-                                7.,
-                                if state == Fallback::Live {
-                                    0x060607
-                                } else {
-                                    well
-                                },
-                                1.,
-                            )
-                        });
-                        if state != Fallback::Live {
-                            let s = (picture.h * 0.4).min(44.);
-                            let (ix, iy) = (
-                                picture.x + (picture.w - s) / 2.,
-                                picture.y + (picture.h - s) / 2. - 9.,
-                            );
-                            match &self.icon {
-                                Some(icon) => c.image_arc(icon, ix, iy, s, s),
-                                None => c.widget_icon(Glyph::Window, ix, iy, s, skin, false),
-                            }
-                            let label = state.label();
-                            let w = c.measure(label, 10.5, 1) + 16.;
-                            let (bx, by) = (picture.x + (picture.w - w) / 2., iy + s + 6.);
-                            if state != Fallback::Private {
-                                c.fill(bx, by, w, 17., c.pill(17.), WHITE, 0.08);
-                            }
-                            c.text_center(label, bx, by + 8.5, w, 10.5, 1, LIGHT)
-                        }
-                    }
-                },
-            )
-        })
+            c.fade(pose.ink, || {
+                for i in 0..self.tiles.len() {
+                    self.draw_well(c, skin, i)
+                }
+            })
+        };
+        pose.draw(c, self, panel, tiles)
+    }
+    /// The plate of a chosen tile, and what stands where a picture will be.
+    fn draw_well(&self, c: &Canvas, skin: Palette, i: usize) {
+        if self.chosen(i) {
+            let Rect { x, y, w, h } = self.tile(i).0;
+            if !skin.focus {
+                c.fill(x, y, w, h, 10., skin.widget_accent, PLATE.1)
+            }
+            c.fill(x, y, w, h, 10., WHITE, PLATE.0)
+        }
+        let Rect { x, y, w, h } = self.picture(i);
+        let state = self.tiles[i].fallback();
+        if state == Fallback::Live {
+            // Dark until the compositor has the picture.
+            return c.inked(false, || c.fill(x, y, w, h, CORNER, 0x060607, 1.));
+        }
+        // A window that is put away left its place: a hollow, not a card.
+        let shade: &[(f32, u32, f32)] = if skin.light {
+            &[(0., 0, 0.1), (0.35, 0, 0.045), (1., 0, 0.03)]
+        } else {
+            &[(0., 0, 0.42), (0.35, 0, 0.24), (1., 0, 0.16)]
+        };
+        c.linear(x, y, w, h, CORNER, false, shade);
+        if skin.dither > 0. {
+            // It thins out from the foot, where the window went.
+            let pitch = c.grid(4.);
+            let (cols, rows) = ((w / pitch) as usize, (h * 0.13 / pitch) as usize);
+            let left = x + (w - cols as f32 * pitch) / 2.;
+            let top = y + h - (rows as f32 + 1.) * pitch;
+            c.print(left, top, (cols.max(1), rows), pitch, 1., |i, j| {
+                let across = (i as f32 + 0.5) / cols.max(1) as f32 * 2. - 1.;
+                let up = (j + 1) as f32 / rows.max(1) as f32;
+                Tone::new(0.5 * up * up * (1. - across * across), skin.ink())
+            })
+        }
+        let s = (h * 0.4).min(44.);
+        let (ix, iy) = (c.snap(x + (w - s) / 2.), c.snap(y + (h - s) / 2. - 9.));
+        c.fade(if self.chosen(i) { 1. } else { 0.82 }, || {
+            match &self.icon {
+                Some(icon) => c.image_arc(icon, ix, iy, s, s),
+                None => c.widget_icon(Glyph::Window, ix, iy, s, skin, false),
+            }
+        });
+        let label = state.label();
+        let mark = state == Fallback::Minimized;
+        let lead = if mark { 14. } else { 0. };
+        let wide = c.measure(label, 10.5, 1) + 16. + lead;
+        let (bx, by) = (c.snap(x + (w - wide) / 2.), c.snap(iy + s + 6.));
+        if state != Fallback::Private {
+            c.fill(bx, by, wide, 18., c.pill(18.), WHITE, 0.09);
+        }
+        if mark {
+            c.glyph(Glyph::Minus, bx + 7., by + 3.5, 11., LIGHT)
+        }
+        c.text_center(label, bx + lead, by + 9., wide - lead, 10.5, 1, LIGHT)
     }
     /// The edges of the chosen tile. Its plate has the rim its card has, and
     /// the picture is framed in the accent: that is the window a click opens.
@@ -533,142 +683,118 @@ impl Card {
             (mix(skin.widget_accent, WHITE, 0.25), 0.85)
         };
         let (x, y, w, h) = (picture.x, picture.y, picture.w, picture.h);
-        c.ring(x - 0.25, y - 0.25, w + 0.5, h + 0.5, 7.25, ink, alpha, 1.5)
+        let r = CORNER + 0.25;
+        c.ring(x - 0.25, y - 0.25, w + 0.5, h + 0.5, r, ink, alpha, 1.5)
+    }
+    /// The bar under the window in use, as the Dock has one under its app.
+    fn mark(c: &Canvas, skin: Palette, tile: Rect, hot: bool) {
+        let (x, y) = (tile.x + tile.w / 2., tile.y + tile.h - FOOT / 2.);
+        let ink = if skin.focus {
+            WHITE
+        } else if skin.light || skin.contrast {
+            skin.widget_accent
+        } else {
+            mix(skin.widget_accent, WHITE, 0.45)
+        };
+        let r = if skin.dither > 0. { 0. } else { 1.25 };
+        let wide = if hot { 28. } else { 22. };
+        c.fill(c.snap(x - wide / 2.), c.snap(y - 1.), wide, 2.5, r, ink, 1.)
     }
     /// What goes over the pictures: rounded corners, rings, titles and the
     /// close button. `stand_in` paints a picture where a still has no
     /// compositor to do it.
-    pub fn draw_over(&self, c: &Canvas, skin: Palette, x: f32, y: f32, stand_in: Option<StandIn>) {
-        c.local(x, y, 1., || {
-            c.clip(
-                PAD - 2.,
-                0.,
-                self.layout.w - 2. * PAD + 4.,
-                self.layout.h,
-                || {
-                    for (i, t) in self.tiles.iter().enumerate() {
-                        let (tile, picture) = self.tile(i);
-                        let on_tile = self.chosen(i);
-                        if t.fallback() == Fallback::Live {
-                            let (top, foot) = (picture.y, picture.y + picture.h);
-                            let back = |y| self.ground(skin, y, on_tile);
-                            c.inked(false, || match stand_in {
-                                // A still has one layer and no compositor:
-                                // paint the picture where the hole would
-                                // be, then round its corners with the
-                                // panel's colour.
-                                Some(paint) => {
-                                    let (sw, sh) = t.source.unwrap_or((16, 10));
-                                    paint(c, i, letterbox(sw, sh, picture));
-                                    c.ring(
-                                        picture.x - 1.5,
-                                        picture.y - 1.5,
-                                        picture.w + 3.,
-                                        picture.h + 3.,
-                                        8.5,
-                                        back((top + foot) / 2.),
-                                        1.,
-                                        3.,
-                                    )
-                                }
-                                None => {
-                                    // Only the corners outlast the hole. The
-                                    // panel is darker at the lower two.
-                                    let half = picture.h / 2.;
-                                    let (x, w) = (picture.x, picture.w);
-                                    c.fill(x, top, w, half, 0., back(top), 1.);
-                                    c.fill(x, top + half, w, half, 0., back(foot), 1.);
-                                    if let Some(hole) =
-                                        c.round(picture.x, picture.y, picture.w, picture.h, 7.)
-                                    {
-                                        c.punch(&hole)
-                                    }
-                                }
-                            })
-                        }
-                        let _ink = c.pale_scope(skin.light);
-                        c.ring(
-                            picture.x + 0.5,
-                            picture.y + 0.5,
-                            picture.w - 1.,
-                            picture.h - 1.,
-                            6.5,
-                            WHITE,
-                            0.11,
-                            1.,
-                        );
-                        if on_tile {
-                            Self::choose(c, skin, tile, picture)
-                        }
-                        let ty = tile.y + HEAD;
-                        if let Some(icon) = &self.icon {
-                            c.image_arc(icon, tile.x + SIDE + 1., ty - 7.5, 15., 15.)
-                        }
-                        let title = if t.facts.title.is_empty() {
-                            &self.name
-                        } else {
-                            &t.facts.title
-                        };
-                        // The chosen window's title leads. The rest step back.
-                        let quiet = self.hover.is_some() && !on_tile && !skin.contrast;
-                        c.fade(if quiet { 0.74 } else { 1. }, || {
-                            c.text(
-                                title,
-                                tile.x + SIDE + 22.,
-                                ty,
-                                tile.w - 2. * SIDE - if on_tile { 46. } else { 22. },
-                                12.,
-                                1,
-                                WHITE,
-                            )
-                        });
-                        // The close button shows on the tile under the pointer.
-                        if on_tile {
-                            let b = self.close(i);
-                            let hot = self.hover == Some(Spot::Close(i));
-                            let radius = c.pill(b.h);
-                            let fill = if hot { ROSE } else { WHITE };
-                            c.fill(
-                                b.x,
-                                b.y,
-                                b.w,
-                                b.h,
-                                radius,
-                                fill,
-                                if hot { 0.24 } else { 0.08 },
-                            );
-                            // At rest it is only a face. The edge comes with
-                            // the pointer, and with increased contrast.
-                            if hot || skin.contrast {
-                                c.ring(
-                                    b.x + 0.5,
-                                    b.y + 0.5,
-                                    b.w - 1.,
-                                    b.h - 1.,
-                                    radius - 0.5,
-                                    fill,
-                                    0.52,
-                                    1.,
-                                )
-                            }
-                            c.glyph(
-                                Glyph::Close,
-                                b.x + 4.,
-                                b.y + 4.,
-                                12.,
-                                if !hot {
-                                    LIGHT
-                                } else if skin.light {
-                                    0x982432
-                                } else {
-                                    0xffd5d9
-                                },
-                            )
-                        }
-                    }
-                },
-            )
+    pub fn draw_over(&self, c: &Canvas, skin: Palette, pose: Pose, stand_in: Option<StandIn>) {
+        let tiles = || {
+            for i in 0..self.tiles.len() {
+                self.draw_window(c, skin, i, stand_in);
+                let _ink = c.pale_scope(skin.light);
+                c.fade(pose.ink, || self.draw_head(c, skin, i))
+            }
+        };
+        pose.draw(c, self, || {}, tiles)
+    }
+    /// Round the corners of a live picture with the colour that is round it.
+    fn draw_window(&self, c: &Canvas, skin: Palette, i: usize, stand_in: Option<StandIn>) {
+        if self.tiles[i].fallback() != Fallback::Live {
+            return;
+        }
+        let p = self.picture(i);
+        let (Rect { x, y, w, h }, foot) = (p, p.y + p.h);
+        let back = |y| self.ground(skin, y, self.chosen(i));
+        c.inked(false, || match stand_in {
+            // A still has one layer and no compositor: paint the picture
+            // where the hole would be, then round its corners.
+            Some(paint) => {
+                paint(c, i, p);
+                let (r, ink) = (CORNER + 1.5, back((y + foot) / 2.));
+                c.ring(x - 1.5, y - 1.5, w + 3., h + 3., r, ink, 1., 3.)
+            }
+            None => {
+                // Only the corners outlast the hole. The panel is darker at
+                // the lower two.
+                let half = h / 2.;
+                c.fill(x, y, w, half, 0., back(y), 1.);
+                c.fill(x, y + half, w, half, 0., back(foot), 1.);
+                if let Some(hole) = c.round(x, y, w, h, CORNER) {
+                    c.punch(&hole)
+                }
+            }
         })
+    }
+    /// A tile's rings, its title, its mark and its close button.
+    fn draw_head(&self, c: &Canvas, skin: Palette, i: usize) {
+        let t = &self.tiles[i];
+        let (tile, on_tile) = (self.tile(i).0, self.chosen(i));
+        let picture = self.picture(i);
+        let Rect { x, y, w, h } = picture;
+        let r = CORNER - 0.5;
+        c.ring(x + 0.5, y + 0.5, w - 1., h - 1., r, WHITE, 0.11, 1.);
+        if on_tile {
+            Self::choose(c, skin, tile, picture)
+        }
+        if t.front {
+            Self::mark(c, skin, tile, on_tile)
+        }
+        let ty = tile.y + HEAD;
+        if let Some(icon) = &self.icon {
+            c.image_arc(icon, tile.x + SIDE + 1., ty - 7.5, 15., 15.)
+        }
+        let title = if t.facts.title.is_empty() {
+            &self.name
+        } else {
+            &t.facts.title
+        };
+        // The chosen window's title leads, and without one the title of the
+        // window in use. The rest step back.
+        let led = match self.hover {
+            Some(_) => !on_tile,
+            None => !t.front && self.tiles.iter().any(|t| t.front),
+        };
+        c.fade(if led && !skin.contrast { 0.74 } else { 1. }, || {
+            let room = tile.w - 2. * SIDE - if on_tile { 48. } else { 22. };
+            c.text(title, tile.x + SIDE + 22., ty, room, 12., 1, WHITE)
+        });
+        // The close button shows on the tile under the pointer.
+        if !on_tile {
+            return;
+        }
+        let b = self.close(i);
+        let hot = self.hover == Some(Spot::Close(i));
+        let radius = c.pill(b.h);
+        let (fill, alpha) = if hot { (ROSE, 0.24) } else { (WHITE, 0.08) };
+        c.fill(b.x, b.y, b.w, b.h, radius, fill, alpha);
+        // At rest it is only a face. The edge comes with the pointer, and
+        // with increased contrast.
+        if hot || skin.contrast {
+            let (x, y, r) = (b.x + 0.5, b.y + 0.5, radius - 0.5);
+            c.ring(x, y, b.w - 1., b.h - 1., r, fill, 0.52, 1.)
+        }
+        let ink = match (hot, skin.light) {
+            (false, _) => LIGHT,
+            (true, true) => 0x982432,
+            (true, false) => 0xffd5d9,
+        };
+        c.glyph(Glyph::Close, b.x + 5., b.y + 5., 12., ink)
     }
 }
 fn flip_if(pale: bool, n: u32) -> u32 {
@@ -689,26 +815,116 @@ struct Shown {
     /// Top centre of the icon on screen, in pixels.
     icon: (f32, f32),
     closing: bool,
+    /// The work area it was placed in, which tells one display from another.
+    work: RECT,
+    /// Where its panel comes from, if it is on its way from another icon,
+    /// and whether it brings other windows with it.
+    from: Option<Panel>,
+    fresh: bool,
+}
+/// A panel on screen, in pixels, and where along the screen its icon is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Panel {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    icon: f32,
+}
+impl Panel {
+    /// The way from `self` to another, `t` of it still to go.
+    fn toward(self, to: Self, t: f32) -> Self {
+        let mix = |a: f32, b: f32| b + (a - b) * t;
+        Self {
+            left: mix(self.left, to.left),
+            top: mix(self.top, to.top),
+            right: mix(self.right, to.right),
+            bottom: mix(self.bottom, to.bottom),
+            icon: mix(self.icon, to.icon),
+        }
+    }
+}
+impl Shown {
+    fn rest(&self) -> Panel {
+        Panel {
+            left: self.place.left as f32,
+            top: self.place.top as f32,
+            right: self.place.right as f32,
+            bottom: self.place.bottom as f32,
+            icon: self.icon.0,
+        }
+    }
+    /// The panel with `t` of its way still to go.
+    fn panel(&self, t: f32) -> Panel {
+        let to = self.rest();
+        self.from.map_or(to, |from| from.toward(to, t))
+    }
+    /// The window that holds the panel all the way, with the tip under it.
+    fn bounds(&self, t: f32) -> RECT {
+        let mut b = self.place;
+        if let Some(from) = self.from.filter(|_| t != 0.) {
+            b.left = b.left.min(from.left.floor() as i32);
+            b.top = b.top.min(from.top.floor() as i32);
+            b.right = b.right.max(from.right.ceil() as i32);
+            b.bottom = b.bottom.max(from.bottom.ceil() as i32)
+        }
+        b.bottom += (TAIL * self.scale).ceil() as i32;
+        b
+    }
+    fn pose(&self, b: RECT, grown: f32, t: f32) -> Pose {
+        let (p, k) = (self.panel(t), self.scale);
+        Pose {
+            panel: Rect {
+                x: (p.left - b.left as f32) / k,
+                y: (p.top - b.top as f32) / k,
+                w: (p.right - p.left) / k,
+                h: (p.bottom - p.top) / k,
+            },
+            icon: (p.icon - p.left) / k,
+            grown,
+            // What it brings comes in once the panel is well on its way.
+            ink: if self.fresh {
+                ((0.7 - t) / 0.7).clamp(0., 1.)
+            } else {
+                1.
+            },
+        }
+    }
 }
 pub struct Previews {
     pub phase: Phase,
     pub private: bool,
+    /// The window in use, marked on its tile.
+    pub front: usize,
     wins: Option<[Window; 2]>,
     cache: [Option<Cache>; 2],
     shown: Option<Shown>,
     reveal: Spring,
+    /// How far the card has grown out of its icon, and how much of the way
+    /// to another icon is still to go.
+    grow: Spring,
+    travel: Spring,
+    /// Something on it changed, it is on its way somewhere, and the skin it
+    /// was last drawn in.
     dirty: bool,
+    moving: bool,
+    skin: Option<Palette>,
 }
 impl Default for Previews {
     fn default() -> Self {
         Self {
             phase: Phase::Idle,
             private: false,
+            front: 0,
             wins: None,
             cache: Default::default(),
             shown: None,
             reveal: Spring::default(),
+            grow: Spring::default(),
+            travel: Spring::default(),
             dirty: false,
+            moving: false,
+            skin: None,
         }
     }
 }
@@ -853,7 +1069,12 @@ impl Previews {
         }
         let base = self.wins.as_ref().unwrap()[0].0;
         // Drop the previous card's thumbnails before registering new ones.
-        let was_open = self.shown.take().is_some_and(|s| !s.closing);
+        // The new card goes on from where that one was, on the same display.
+        let last = self
+            .shown
+            .take()
+            .filter(|s| s.work == work && s.scale == scale)
+            .map(|s| (s.panel(self.travel.x), s.tile));
         let tiles: Vec<Tile> = windows
             .iter()
             .enumerate()
@@ -870,6 +1091,7 @@ impl Previews {
                     pid,
                     facts,
                     source: None,
+                    front: raw == self.front,
                     thumbnail: None,
                     private: false,
                 };
@@ -912,10 +1134,18 @@ impl Previews {
             scale,
             icon: anchor,
             closing: false,
+            work,
+            from: last.map(|(panel, _)| panel),
+            fresh: last.is_some_and(|(_, was)| was != tile),
         });
-        // A sideways switch swaps the card in place. A first open fades in.
-        if !was_open {
-            self.reveal = Spring::default()
+        // Over another icon the card travels there and takes its windows in
+        // on the way. A first one grows out of its icon.
+        if last.is_some() {
+            self.travel = Spring::new(1.)
+        } else {
+            self.travel = Spring::default();
+            self.reveal = Spring::default();
+            self.grow = Spring::default()
         }
         self.dirty = true;
         Ok(true)
@@ -933,7 +1163,9 @@ impl Previews {
     fn finish(&mut self) {
         self.shown = None;
         self.reveal = Spring::default();
-        self.dirty = false;
+        self.grow = Spring::default();
+        self.travel = Spring::default();
+        (self.dirty, self.moving, self.skin) = (false, false, None);
         if let Some(wins) = &self.wins {
             for w in wins {
                 unsafe {
@@ -1007,60 +1239,79 @@ impl Previews {
             },
             ..skin
         };
-        let moving = self.reveal.fade(!s.closing, FADE_IN, FADE_OUT, dt, instant);
+        // At rest the compositor keeps the pictures live by itself.
+        if !self.dirty && !self.moving && self.skin == Some(skin) {
+            return Ok(false);
+        }
+        let (dt, open) = (dt.min(0.05), !s.closing);
+        let mut moving = self.reveal.fade(open, FADE_IN, FADE_OUT, dt, instant);
         if s.closing && !moving {
             self.finish();
             return Ok(false);
         }
-        self.dirty = false;
-        let t = self.reveal.x;
-        // The card rises six pixels into place as it fades in.
-        let rise = (6. * s.scale * (1. - t)).round() as i32;
-        let b = RECT {
-            top: s.place.top + rise,
-            bottom: s.place.bottom + rise,
-            ..s.place
-        };
-        let alpha = (255. * t).round() as u8;
+        let grown = if open { 1. } else { 0. };
+        moving |= self.grow.step(grown, GROW, dt, instant);
+        moving |= self.travel.step(0., TRAVEL, dt, instant);
+        (self.dirty, self.moving, self.skin) = (false, moving, Some(skin));
+        let b = s.bounds(self.travel.x);
+        let pose = s.pose(b, self.grow.x, self.travel.x);
+        let alpha = (255. * self.reveal.x).round() as u8;
         let card = &s.card;
         renderer.frame(&mut self.cache[0], b, s.scale, |c| {
-            card.draw_base(c, skin, 0., 0.)
+            card.draw_base(c, skin, pose)
         })?;
         renderer.frame(&mut self.cache[1], b, s.scale, |c| {
-            card.draw_over(c, skin, 0., 0., None);
+            card.draw_over(c, skin, pose, None);
             if let Some(ring) = card.ring() {
                 let (w, h) = (card.layout.w, card.layout.h);
                 let within = crate::access::Ring { x: 0., y: 0., w, h };
-                crate::access::draw_ring(c, skin, skin.widget_accent, ring, Some(within))
+                let (x, y) = pose.origin(card);
+                c.local(x, y, 1., || {
+                    crate::access::draw_ring(c, skin, skin.widget_accent, ring, Some(within))
+                })
             }
         })?;
+        let (left, top) = pose.origin(card);
         unsafe {
             for (i, tile) in card.tiles.iter().enumerate() {
                 let Some(thumb) = tile.thumbnail else {
                     continue;
                 };
-                let (_, picture) = card.tile(i);
+                let mut whole = card.picture(i);
+                (whole.x, whole.y) = (whole.x + left, whole.y + top);
                 let (sw, sh) = tile.source.unwrap_or((16, 10));
-                let fit = letterbox(sw, sh, picture);
+                // The compositor does not cut a picture at the edges of the
+                // card. Of one that lies partly past them it is asked for
+                // the part that shows.
+                let shows = common(whole, pose.within());
+                let part = shows.unwrap_or(whole);
+                let cut = |at: f32, from: f32, whole: f32, size: i32| {
+                    ((at - from) / whole.max(1.) * size as f32).round() as i32
+                };
+                let dest = pose.now(part);
                 let px = |v: f32| (v * s.scale).round() as i32;
-                // A picture that has scrolled partly off the card is hidden
-                // whole: a thumbnail cannot be clipped to the card.
-                let visible = fit.x >= PAD - 1. && fit.x + fit.w <= card.layout.w - PAD + 1.;
                 let _ = DwmUpdateThumbnailProperties(
                     thumb,
                     &DWM_THUMBNAIL_PROPERTIES {
                         dwFlags: DWM_TNP_RECTDESTINATION
+                            | DWM_TNP_RECTSOURCE
                             | DWM_TNP_OPACITY
                             | DWM_TNP_VISIBLE
                             | DWM_TNP_SOURCECLIENTAREAONLY,
                         rcDestination: RECT {
-                            left: px(fit.x),
-                            top: px(fit.y),
-                            right: px(fit.x + fit.w),
-                            bottom: px(fit.y + fit.h),
+                            left: px(dest.x),
+                            top: px(dest.y),
+                            right: px(dest.x + dest.w),
+                            bottom: px(dest.y + dest.h),
                         },
-                        opacity: alpha,
-                        fVisible: visible.into(),
+                        rcSource: RECT {
+                            left: cut(part.x, whole.x, whole.w, sw),
+                            top: cut(part.y, whole.y, whole.h, sh),
+                            right: cut(part.x + part.w, whole.x, whole.w, sw),
+                            bottom: cut(part.y + part.h, whole.y, whole.h, sh),
+                        },
+                        opacity: (f32::from(alpha) * pose.ink).round() as u8,
+                        fVisible: shows.is_some().into(),
                         fSourceClientAreaOnly: false.into(),
                         ..Default::default()
                     },
@@ -1274,6 +1525,106 @@ mod tests {
         );
         assert_eq!(card.hit(3., 3.), None)
     }
+    /// From one icon to the next the panel is one body: it keeps its foot,
+    /// goes one way, and its window holds it and its tip all along.
+    #[test]
+    fn a_card_travels_as_one_body() {
+        let work = RECT {
+            right: 1920,
+            bottom: 1080,
+            ..Default::default()
+        };
+        let shown = |sizes: &[(i32, i32)], left: i32, icon: f32| {
+            let tiles = sizes.iter().map(|s| Tile::sample("One", *s, false));
+            let card = Card::new("App".into(), None, tiles.collect(), EDGES, 1800.);
+            let (w, h) = (card.layout.w as i32, card.layout.h as i32);
+            Shown {
+                card,
+                tile: 0,
+                place: RECT {
+                    left,
+                    top: 900 - h,
+                    right: left + w,
+                    bottom: 900,
+                },
+                scale: 1.,
+                icon: (icon, 910.),
+                closing: false,
+                work,
+                from: None,
+                fresh: true,
+            }
+        };
+        let old = shown(&[(1600, 1000)], 400, 533.);
+        let mut new = shown(&[(1600, 1000); 3], 380, 690.);
+        assert_eq!(new.bounds(0.).bottom, 906);
+        new.from = Some(old.rest());
+        let (mut width, mut icon) = (0., 0.);
+        for step in (0..=10).rev() {
+            let t = step as f32 / 10.;
+            let (b, p) = (new.bounds(t), new.panel(t));
+            let pose = new.pose(b, 1., t);
+            assert_eq!(p.bottom, 900.);
+            assert!(p.right - p.left >= width && p.icon >= icon);
+            (width, icon) = (p.right - p.left, p.icon);
+            let (x, y) = pose.root();
+            assert!((y - (906 - b.top) as f32).abs() < 0.01, "{y}");
+            assert!((x + b.left as f32 - p.icon).abs() < 0.01);
+            assert!(pose.panel.x >= 0. && pose.panel.y >= 0.);
+            assert!(pose.panel.x + pose.panel.w <= (b.right - b.left) as f32 + 0.01)
+        }
+        let b = new.bounds(0.);
+        let rest = Pose::rest(&new.card, 0., 0., 310.);
+        let end = new.pose(b, 1., 0.);
+        assert_eq!((end.icon, end.grown, end.ink), (310., 1., 1.));
+        assert!((end.panel.w - rest.panel.w).abs() < 1.);
+        assert_eq!(new.pose(b, 1., 1.).ink, 0.);
+        // It grows from the tip that touches the icon.
+        let small = Pose { grown: 0., ..rest };
+        let far = small.now(rest.panel);
+        let foot = far.y + far.h;
+        assert!(far.w < rest.panel.w && foot > rest.panel.h - 1.);
+        assert_eq!(rest.now(rest.panel), rest.panel)
+    }
+    /// A window keeps its own shape, and the corner that closes it is large
+    /// enough for any hand.
+    #[test]
+    fn pictures_keep_their_shape_and_the_close_corner_is_large() {
+        let tiles = [(1600, 1000), (600, 1200)].map(|s| Tile::sample("One", s, false));
+        let card = Card::new("App".into(), None, tiles.into(), EDGES, 1800.);
+        let (whole, tall) = (card.picture(0), card.picture(1));
+        assert_eq!(whole, card.tile(0).1);
+        assert!((tall.w / tall.h - 0.5).abs() < 0.001 && tall.h == whole.h);
+        for i in 0..2 {
+            let (tile, corner) = (card.tile(i).0, card.corner(i));
+            assert!(corner.w >= 28. && corner.h >= 28.);
+            assert_eq!(corner.x + corner.w, tile.x + tile.w);
+            let close = card.close(i);
+            for (x, y) in [
+                (corner.x + 0.5, corner.y + 0.5),
+                (corner.x + corner.w - 0.5, corner.y + 0.5),
+                (close.x + 0.5, close.y + close.h - 0.5),
+            ] {
+                assert_eq!(card.hit(x, y), Some(Spot::Close(i)))
+            }
+            assert_eq!(
+                card.hit(corner.x + 5., corner.y + corner.h + 2.),
+                Some(Spot::Tile(i))
+            )
+        }
+    }
+    #[test]
+    fn a_picture_past_the_edge_shows_the_part_that_is_on_the_card() {
+        let r = |x, w| Rect {
+            x,
+            y: 10.,
+            w,
+            h: 50.,
+        };
+        assert_eq!(common(r(-40., 100.), r(5., 300.)), Some(r(5., 55.)));
+        assert_eq!(common(r(20., 100.), r(5., 300.)), Some(r(20., 100.)));
+        assert_eq!(common(r(400., 100.), r(5., 300.)), None)
+    }
     #[test]
     fn the_bridge_joins_icon_and_card() {
         let card = Rect {
@@ -1346,8 +1697,9 @@ mod tests {
             )
             .lifted();
             r.frame(&mut cache, bounds, 1., |c| {
-                card.draw_base(c, skin, 10., 10.);
-                card.draw_over(c, skin, 10., 10., None)
+                let pose = Pose::rest(&card, 10., 10., 90.);
+                card.draw_base(c, skin, pose);
+                card.draw_over(c, skin, pose, None)
             })
             .unwrap()
         }

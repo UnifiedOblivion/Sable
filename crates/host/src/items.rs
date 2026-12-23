@@ -150,6 +150,10 @@ impl Items {
         }
         true
     }
+    /// The window in use.
+    pub fn front(&self) -> usize {
+        self.front
+    }
     fn in_use(&self, app: &discovery::Application) -> bool {
         app.windows.iter().any(|w| w.0 == self.front)
     }
@@ -500,9 +504,11 @@ impl App {
         if self.items.detail_at.is_some_and(|deadline| deadline <= t) {
             self.items.detail_at = None;
             if self.bar.prefs.dock_widget_hover == DockWidgetHover::Detail {
-                if let Some((s, id)) = self.items.over.clone().filter(|(s, id)| {
-                    *s < self.screens.len() && dock::instrument_of(id).is_some()
-                }) {
+                if let Some((s, id)) =
+                    self.items.over.clone().filter(|(s, id)| {
+                        *s < self.screens.len() && dock::instrument_of(id).is_some()
+                    })
+                {
                     self.show_card(s, &id)?;
                 }
             }
