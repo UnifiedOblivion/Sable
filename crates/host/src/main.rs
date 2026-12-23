@@ -273,9 +273,9 @@ struct App {
     memory: memory::Store,
     undo_setting: Option<(serde_json::Value, serde_json::Value)>,
 
-    settings: Option<std::thread::JoinHandle<(settings::States, settings::Network)>>,
-    control: Option<std::thread::JoinHandle<bool>>,
-    scan: Option<std::thread::JoinHandle<discovery::Inventory>>,
+    settings: Option<live::Worker<(settings::States, settings::Network)>>,
+    control: Option<live::Worker<bool>>,
+    scan: Option<live::Worker<discovery::Inventory>>,
     rescan: bool,
     trim_at: Option<f64>,
 
@@ -402,8 +402,8 @@ struct App {
 
     /// What the Hardware page last read from this PC, and the work in hand.
     hw: hardware::Hardware,
-    hw_read: Option<std::thread::JoinHandle<hardware::Hardware>>,
-    hw_act: Option<std::thread::JoinHandle<bool>>,
+    hw_read: Option<live::Worker<hardware::Hardware>>,
+    hw_act: Option<live::Worker<bool>>,
     hw_next: Option<hardware::Action>,
     hw_at: f64,
     mic: Option<settings::VoiceMeter>,

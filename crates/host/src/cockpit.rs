@@ -26,19 +26,14 @@ const PAGES: [&str; 5] = [
     "ms-settings:powersleep",
 ];
 
-fn worker<T: Send + 'static>(
-    msg: u32,
-    f: impl FnOnce() -> T + Send + 'static,
-) -> std::thread::JoinHandle<T> {
-    let id = unsafe { GetCurrentThreadId() };
-    std::thread::spawn(move || unsafe {
+fn worker<T: Send + 'static>(msg: u32, f: impl FnOnce() -> T + Send + 'static) -> live::Worker<T> {
+    items::spawn(msg, move || unsafe {
         // Device and display calls block. Keep them off the render thread.
         let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         let result = f();
         if initialized {
             CoUninitialize()
         }
-        let _ = PostThreadMessageW(id, msg, WPARAM(0), LPARAM(0));
         result
     })
 }
@@ -324,7 +319,7 @@ impl App {
     }
     pub fn finish_hardware(&mut self) {
         if let Some(task) = self.hw_read.take() {
-            if let Ok(hw) = task.join() {
+            if let Some(hw) = task.join() {
                 if hw != self.hw {
                     self.hw = hw;
                     self.ui.assets = true;
