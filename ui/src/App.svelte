@@ -169,8 +169,9 @@
     watch.observe(column); watch.observe(main)
     return () => watch.disconnect()
   })
-  $effect(() => { void [page, prefs?.settings_density, prefs?.interface_style]; seat() })
-  // The sidebar folds and opens with the room there is, which moves the rows under the plate.
+  $effect(() => { void [page, prefs?.settings_density, prefs?.interface_style]; if (untrack(() => plate[1])) seat() })
+  // The sidebar folds and opens with the room there is, which moves the rows under the plate. The
+  // first seat comes from here too, once the page has been laid out and before it is painted.
   $effect(() => {
     if (!rail) return
     const watch = new ResizeObserver(seat)

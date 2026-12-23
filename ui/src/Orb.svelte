@@ -16,20 +16,21 @@
     [-8,50,-6,59,1,53],
     [45,-24,49,-13,50,-21],
   ]
-  // Whether each two-degree square is land, worked out once.
+  // Whether each two-degree square is land, worked out once: each row is filled between the coasts it
+  // crosses.
   let map: Uint8Array | undefined
   function land() {
     if (map) return map
     map = new Uint8Array(180 * 90)
-    for (let j = 0; j < 90; j++) for (let i = 0; i < 180; i++) {
-      const px = i * 2 - 179, py = 89 - j * 2
-      let winding = 0
-      for (const pts of LANDS) for (let k = 0, x1 = pts[pts.length - 2], y1 = pts[pts.length - 1]; k < pts.length; k += 2) {
-        const x2 = pts[k], y2 = pts[k + 1], side = (x2 - x1) * (py - y1) - (px - x1) * (y2 - y1)
-        if (y1 <= py) { if (y2 > py && side > 0) winding++ } else if (y2 <= py && side < 0) winding--
+    for (let j = 0; j < 90; j++) for (const pts of LANDS) {
+      const y = 89 - j * 2, coasts: number[] = []
+      for (let k = 0, x1 = pts[pts.length - 2], y1 = pts[pts.length - 1]; k < pts.length; k += 2) {
+        const x2 = pts[k], y2 = pts[k + 1]
+        if (y1 <= y !== y2 <= y) coasts.push(x1 + (y - y1) / (y2 - y1) * (x2 - x1))
         x1 = x2; y1 = y2
       }
-      if (winding) map[j * 180 + i] = 1
+      coasts.sort((a, b) => a - b)
+      for (let k = 0; k < coasts.length; k += 2) map.fill(1, j * 180 + Math.ceil((coasts[k] + 179) / 2), j * 180 + Math.floor((coasts[k + 1] + 179) / 2) + 1)
     }
     return map
   }
