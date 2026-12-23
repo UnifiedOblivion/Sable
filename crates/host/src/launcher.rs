@@ -125,6 +125,8 @@ pub struct Launcher {
     pub pinning: Option<usize>,
     /// The Shelf: the store its rows come from, and the work behind it.
     pub shelf: crate::shelf::Shelf,
+    /// The Shelf's cards as they are dealt, carried and put down.
+    deck: cards::Deck,
     /// The preview pane seating what it shows: 0 as a new row is chosen,
     /// 1 once its details stand in place.
     detail_in: Spring,
@@ -269,6 +271,7 @@ impl Launcher {
             hue: VIOLET,
             pinning: None,
             shelf: Default::default(),
+            deck: Default::default(),
             detail_in: Spring::new(1.),
             result_in: Spring::new(1.),
             detail_of: None,
@@ -667,6 +670,9 @@ impl Launcher {
             return;
         }
         self.search.shelf_type = filter;
+        if category == SearchCategory::Shelf && self.category != category {
+            self.deck.stack()
+        }
         self.category = category;
         self.search.scope = category_kinds(category);
         self.refresh();
@@ -1255,6 +1261,7 @@ impl Launcher {
             moving |= s.step(if v == "On" { 1. } else { 0. }, 44., dt, reduce)
         }
         moving |= keys::step(dt * speed, instant);
+        moving |= self.step_deck(dt * speed, instant);
         if let Some(m) = &mut self.menu {
             m.pressed = match self.pressed {
                 Some(Hit::Menu(i)) => Some(i),

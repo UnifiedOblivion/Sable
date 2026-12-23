@@ -507,26 +507,38 @@ impl App {
         let Some(store) = &shelf.store else {
             return;
         };
-        let wanted: Vec<(u64, PathBuf)> = store
+        // A capture has a small picture of its own beside it. A file that is a
+        // picture is read where it lies.
+        let wanted: Vec<(u64, PathBuf, bool)> = store
             .rows()
             .take(island::SHELF)
-            .filter(|a| {
-                matches!(a.kind, Made::Shot | Made::Clip)
-                    && !shelf.cells.contains_key(&a.id)
-                    && !shelf.asked.contains(&a.id)
+            .filter(|a| !shelf.cells.contains_key(&a.id) && !shelf.asked.contains(&a.id))
+            .filter_map(|a| match a.kind {
+                Made::Shot | Made::Clip => {
+                    let own = store.root().join(a.id.to_string()).join("thumb.png");
+                    Some((a.id, own, true))
+                }
+                Made::File => {
+                    let file = a.file.clone().filter(|f| is_picture(f))?;
+                    Some((a.id, file, false))
+                }
+                _ => None,
             })
-            .map(|a| (a.id, store.root().join(a.id.to_string()).join("thumb.png")))
             .collect();
         if wanted.is_empty() {
             return;
         }
         shelf.asked.extend(wanted.iter().map(|w| w.0));
         shelf.spawn(move |tx| {
-            for (id, path) in wanted {
-                let image = std::fs::read(&path)
-                    .ok()
-                    .and_then(|bytes| render::decode_png(&bytes))
-                    .map(|image| cover(&image, CELL.0, CELL.1));
+            for (id, path, own) in wanted {
+                let image = if own {
+                    let bytes = std::fs::read(&path).ok();
+                    bytes
+                        .and_then(|bytes| render::decode_png(&bytes))
+                        .map(|image| cover(&image, CELL.0, CELL.1))
+                } else {
+                    local_picture(&path).map(|p| cover(&p.image, CELL.0, CELL.1))
+                };
                 let _ = tx.send(Ready::Cell { id, image });
             }
         })
@@ -1249,6 +1261,10 @@ impl App {
         surface.dirty = true;
         let hwnd = surface.hwnd();
         let card = self.bar.shelf.cells.get(&id).cloned();
+        let card = card.map(|c| {
+            let middle = (c.width as i32 / 2, c.height as i32 / 2);
+            (c, middle)
+        });
         self.carry(hwnd, id, file, card)
     }
     /// Drag card `i` out of Search, the same way as a cell of a Notch.
@@ -1264,27 +1280,32 @@ impl App {
         else {
             return Ok(());
         };
-        let card = self.bar.shelf.cards.get(&id).cloned();
-        self.carry(self.search.hwnd(), id, file, card)
+        let (scale, look) = (self.search.scale, self.palettes[SEARCH]);
+        let card = self.bar.card_in_hand(&self.renderer, i, scale, look);
+        // Nothing is drawn while the drag lasts, so its place is left empty
+        // before it goes.
+        self.bar.carry_card(Some(id));
+        self.rest(SEARCH)?;
+        let done = self.carry(self.search.hwnd(), id, file, card);
+        self.bar.carry_card(None);
+        self.search.dirty = true;
+        done
     }
-    /// Hand `file` to the drag, with `card` under the pointer.
+    /// Hand `file` to the drag, with `card` under the pointer: its picture,
+    /// and where in that the pointer holds it.
     fn carry(
         &mut self,
         hwnd: HWND,
         id: u64,
         file: PathBuf,
-        card: Option<Arc<Image>>,
+        card: Option<(Arc<Image>, (i32, i32))>,
     ) -> Result<()> {
         unsafe {
             let _ = ReleaseCapture();
         }
         drop_target::set_outbound(true);
-        let outcome = dragout::drag(
-            hwnd,
-            &file,
-            card.as_deref()
-                .map(|c| (c, (c.width as i32 / 2, c.height as i32 / 2))),
-        );
+        let card = card.as_ref().map(|(image, grip)| (&**image, *grip));
+        let outcome = dragout::drag(hwnd, &file, card);
         drop_target::set_outbound(false);
         // A file moved away is no longer the Shelf's to show.
         if outcome == dragout::Outcome::Moved && !file.exists() {

@@ -650,6 +650,33 @@ fn review_shelf() {
         b.hover.target = Some(Hit::Row(2));
         b.update(1., true);
         save(&format!("shelf-{}", look.0), &shoot(&b, p, 1.));
+        // One card in the hand, over the place it left.
+        b.press_at = (b.card_left(2) + 60., 150.);
+        let (r, _) = headless(1, 1).unwrap();
+        r.set_tools(&b.prefs);
+        let (hand, _) = b.card_in_hand(&r, 2, 1., p).unwrap();
+        let id = b.card_wants()[1];
+        b.carry_card(Some(id));
+        let under = Arc::new(shoot(&b, p, 1.));
+        let img = r.snapshot(under.width as f32, under.height as f32, 1., |c| {
+            c.image_arc(&under, 0., 0., under.width as f32, under.height as f32);
+            c.image_arc(&hand, 400., 190., hand.width as f32, hand.height as f32)
+        });
+        save(&format!("shelf-hand-{}", look.0), &img.unwrap());
+        b.carry_card(None);
+        b.update(1., true);
+        if look.0 != "sable-obsidian" {
+            b.choose_category(SearchCategory::All);
+            b.choose_category(SearchCategory::Shelf);
+            let name = format!("film-shelf-{}", look.0);
+            film(&name, (6, 2), (20., 85., 700., 375.), |i| {
+                if i == 7 {
+                    b.shelf_lands()
+                }
+                b.update(if i == 0 { 0. } else { 1. / 24. }, false);
+                shoot(&b, p, 1.)
+            })
+        }
         drop(b);
         let _ = std::fs::remove_dir_all(root);
         let mut b = catalogue();
