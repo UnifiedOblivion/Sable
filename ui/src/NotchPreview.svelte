@@ -152,7 +152,7 @@
 {#snippet emblem(status:string,size=18)}
   {@const quiet=status==='Waiting' && prefs.agent_attention_style==='Quiet'}
   {#if prefs.signal_mode==='Classic'}
-    <Optic name={'Agent'+status} {size} active={live && !quiet}/>
+    <Optic name={'Agent'+status} {size} active={live && !quiet} paper={look.light}/>
   {:else}
     <SignalLight state={status==='Working'?'Coding':status==='Completed'?'Done':status==='Error'?'Error':'Attention'} {size} active={live && !quiet} preview/>
   {/if}
@@ -247,7 +247,7 @@
     {#if phase === 'Expanded' || seenHub}
     <div class="tabs">
       {#each ['Hub','Shelf','Controls','Agents','Tray'] as title, i}
-        <button aria-pressed={tab === title} onclick={() => {tab = title; remembered = title}}><Icon name={['dock','suite7','control','agents','tray'][i]} size={16}/>{title}</button>
+        <button aria-pressed={tab === title} onclick={() => {tab = title; remembered = title}}><Icon name={['hub','shelf','controls','agents','tray'][i]} size={16}/>{title}</button>
       {/each}
       <Icon name="close" size={15}/>
     </div>
@@ -339,7 +339,7 @@
       {:else}<span class="none"><Icon name="plus" size={15}/>Add quick controls</span>{/each}
     </div>
     <div class="utility">
-      <div class="shelf"><Icon name="suite7" size={20}/><b>File Shelf</b><span>Drop files here</span></div>
+      <div class="shelf"><Icon name="shelf" size={16}/><b>File Shelf</b><span>Drop files here</span></div>
       {#if tab === 'Hub'}<VoiceControls {prefs} {fallback} {onchange} light={look.light} compact/>{/if}
     </div>
     {/if}

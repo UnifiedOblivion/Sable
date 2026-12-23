@@ -28,7 +28,7 @@ pub use skies::STILL;
 pub use sphere::{Sphere, SphereState};
 pub use views::view_change_seconds;
 pub mod icons;
-pub use icons::{clip_width, Brand, Glyph, Mark, REST_BANDS};
+pub use icons::{clip_width, Brand, Glyph, Manner, Mark, Moving, World, REST_BANDS};
 pub use platform_win::accent;
 pub use platform_win::agents::{
     Child as AgentChild, Session as AgentSession, Status as AgentStatus,
@@ -855,6 +855,8 @@ pub struct Renderer {
     pen: ID2D1StrokeStyle,
     optics: Vec<icons::Cut>,
     finish: std::cell::Cell<[u32; 5]>,
+    /// How Sable's own tools are finished. See `set_tools`.
+    tools: std::cell::Cell<icons::ToolFinish>,
     formats: RefCell<HashMap<(u32, u8), IDWriteTextFormat>>,
     layouts: RefCell<HashMap<u64, IDWriteTextLayout>>,
     layouts_epoch: std::cell::Cell<u32>,
@@ -902,12 +904,14 @@ impl Renderer {
                 geist: found.as_bool(),
                 optics: Vec::new(),
                 finish: std::cell::Cell::new(icons::VIOLET_FINISH),
+                tools: Default::default(),
                 formats: Default::default(),
                 layouts: Default::default(),
                 layouts_epoch: std::cell::Cell::new(1),
                 clock_warmed: std::cell::Cell::new(0),
                 input_layout: Default::default(),
-                shapes: Default::default(),
+                // Room for a desktop's worth, so a new one takes no memory.
+                shapes: RefCell::new(HashMap::with_capacity(800)),
                 dashed: Default::default(),
                 accents: Default::default(),
                 pattern: Default::default(),

@@ -166,13 +166,6 @@ impl Part {
     }
 }
 
-// Close quickly, linger for an instant, then let the lids rise more slowly.
-fn blink(t: f32, focus: f32) -> f32 {
-    let cycle = 4.7 - 1.4 * focus;
-    let u = ((t - 0.09).rem_euclid(cycle)) / (1. + 1.55 * focus);
-    1. - 0.92 * smooth(0., 0.056, u) * (1. - smooth(0.086, 0.185, u))
-}
-
 type Stops<'a> = &'a [(f32, u32, f32)];
 type Point = (f32, f32);
 
@@ -192,23 +185,44 @@ impl Canvas<'_> {
         let speak = e.speaking;
         let voice = speak * level;
         let harmonic = voice * (0.8 + 0.2 * (TAU * 2.4 * t).sin());
+        let change = e.change();
+        // Up to the size of a voice view a gleam is thinner than a pixel, and
+        // several side by side turn to grain. The rim is one whole pixel there
+        // and keeps to the coat's own colours.
         let small = size <= 26.;
-        let width = (200. / size * 0.72).clamp(2.4, 8.);
+        let fine = size > 80.;
+        let width = if fine {
+            (200. / size * 0.72).max(2.4)
+        } else {
+            (200. / size).min(8.)
+        };
         let deep = mix(hue, 0x120928, 0.31);
         let shade = mix(hue, 0x090817, 0.76);
         let lit = mix(hue, 0xffffff, 0.39);
         let pearl = mix(hue, 0xfffaf5, 0.77);
         let cool = mix(hue, 0x95efff, 0.77);
         let warm = mix(hue, 0xffb998, 0.72);
-        let rim = [
-            (0., 0xfaf6ff, 1.),
-            (0.14, 0xe0f9ff, 1.),
-            (0.28, cool, 1.),
-            (0.45, deep, 1.),
-            (0.64, hue, 1.),
-            (0.82, warm, 1.),
-            (1., 0xfff0d8, 1.),
-        ];
+        let rim = if fine {
+            [
+                (0., 0xfaf6ff, 1.),
+                (0.14, 0xe0f9ff, 1.),
+                (0.28, cool, 1.),
+                (0.45, deep, 1.),
+                (0.64, hue, 1.),
+                (0.82, warm, 1.),
+                (1., 0xfff0d8, 1.),
+            ]
+        } else {
+            [
+                (0., pearl, 1.),
+                (0.14, pearl, 1.),
+                (0.28, lit, 1.),
+                (0.45, deep, 1.),
+                (0.64, deep, 1.),
+                (0.82, hue, 1.),
+                (1., pearl, 1.),
+            ]
+        };
         let ivory = [
             (0., 0xffffff, 1.),
             (0.34, 0xfffaf3, 1.),
@@ -258,7 +272,7 @@ impl Canvas<'_> {
             self.rotated(tilt, 74., 112., || {
                 self.local(
                     0.,
-                    6. * voice + 6. * turn - 2.8 * lift - 4. * listen * level,
+                    6. * voice + 6. * turn - 2.8 * lift - 4. * listen * level + 3. * change,
                     1.,
                     paint,
                 )
@@ -270,13 +284,19 @@ impl Canvas<'_> {
                     self.stretch(0., 0., side, 1., || self.rotated(angle, 0., 0., paint))
                 })
             };
-            ear(37., 45. - 2. * cadence, 1., -9. + 5. * lift);
+            // Both flick back as the face changes, the near one further.
+            ear(
+                37.,
+                45. - 2. * cadence + 3. * change,
+                1.,
+                -9. + 5. * lift - 13. * change,
+            );
             // The ear facing the waveform lifts and turns independently of RMS.
             ear(
                 112. + 3. * listen,
-                44. - 10. * listen,
+                44. - 10. * listen + 3. * change,
                 -1.,
-                -9. - listen * (22. + 9. * cadence + 7. * level) - 6. * think,
+                -9. - listen * (22. + 9. * cadence + 7. * level) - 6. * think - 21. * change,
             );
         };
         if pale {
@@ -317,7 +337,7 @@ impl Canvas<'_> {
             fill(Silk, (141., 128.), (175., 55.), &silk, 1.);
             fill(Tip, (182., 47.), (141., 141.), &tip, 1.);
             fill(TipLight, (152., 51.), (163., 123.), &ivory, 0.88);
-            if !small {
+            if fine {
                 fill(Underside, (173., 90.), (84., 173.), &tip, 0.84);
                 fill(TailLight, (97., 126.), (176., 150.), &gleam, 1.);
             }
@@ -444,7 +464,7 @@ impl Canvas<'_> {
                     self.disc(71., 107.4, 3.4, 1.1, 0xa7a4af, 1.);
                 }
             }
-            let open = blink(t, think) * (1. + 0.1 * listen - 0.21 * think);
+            let open = lids(change) * (1. + 0.1 * listen - 0.21 * think);
             for x in [48., 98.] {
                 let x = x + (73. - x) * 0.09 * think + 2. * listen;
                 let y = 84. - 4. * think - 1.6 * listen;
@@ -492,6 +512,8 @@ impl Canvas<'_> {
             );
         }
         fill(Tuft, (170., 100.), (60., 177.), &tip, 1.);
-        fill(BrushLight, (42., 132.), (137., 145.), &gleam, 1.);
+        if fine {
+            fill(BrushLight, (42., 132.), (137., 145.), &gleam, 1.);
+        }
     }
 }

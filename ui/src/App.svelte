@@ -496,7 +496,7 @@
 <div class="page" style:--zoom={zoom} bind:clientWidth={room} bind:clientHeight={tall}>
 <div class="window" class:sable class:focus class:dither class:light class:collapsed class:narrow class:drawer={narrow && drawer} class:still class:solid={opaque} class:inset={prefs.inset_sidebar}
   class:mono={iconStyle === 'Outline'} class:tint-icons={iconStyle === 'Accent'} class:tinted={prefs.window_tinting} class:contrast={prefs.increase_contrast}
-  class:desktop-focus={focus && prefs.focus_desktop} class:balanced={prefs.balanced_motion} class:animated-icons={prefs.icon_micro_animations && !still}
+  class:desktop-focus={focus && prefs.focus_desktop} class:balanced={prefs.balanced_motion} class:animated-icons={prefs.icon_micro_animations && !still} class:steady={prefs.icon_motion === 'Subtle'}
   class:chaptered={!!chapters} class:reading={scrolled} class:lit={sable && !firm && !!backdrop}
   style:--backdrop={sable && backdrop ? `url(${backdrop.url})` : undefined} style:--ground={sable && !firm && backdrop ? backdrop.ground : undefined}
   style:--ox="{ox}px" style:--oy="{oy}px"

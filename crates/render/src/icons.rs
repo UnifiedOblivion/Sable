@@ -1,5 +1,5 @@
 use super::*;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Glyph {
     Gear,
     Wifi,
@@ -79,76 +79,318 @@ pub enum Glyph {
     Cloud,
     CloudOff,
     Degrees,
+    // What a widget shows, and what can be done with one.
+    Weather,
+    Calendar,
+    Music,
+    Vitals,
+    SizeSmall,
+    SizeMedium,
+    SizeLarge,
+    Minus,
+    Resize,
+    Unlock,
+    Eye,
+    Hide,
+    Grip,
+    // Prints, view changes, companions and reading.
+    Characters,
+    Cells,
+    ViewChange,
+    Marten,
+    Sphere,
+    Sign,
+    TextSize,
+    Reader,
+    // The other ends of marks that move.
+    Bell,
+    Download,
+    MicOff,
+    Up,
+    Down,
+    // What a small optical mark is drawn as, where no other glyph says it.
+    Record,
+    Chip,
+}
+impl Glyph {
+    /// The mark of a kind of widget, the same on every surface.
+    pub fn of_widget(kind: WidgetKind) -> Self {
+        match kind {
+            WidgetKind::Clock => Self::Clock,
+            WidgetKind::Weather => Self::Weather,
+            WidgetKind::Calendar => Self::Calendar,
+            WidgetKind::Timer => Self::Timer,
+            WidgetKind::Media => Self::Music,
+            WidgetKind::System => Self::Vitals,
+            WidgetKind::Battery => Self::Battery,
+            WidgetKind::Storage => Self::Drive,
+            WidgetKind::Agents => Self::Agents,
+            WidgetKind::Notes => Self::Memo,
+        }
+    }
+    pub fn of_size(size: WidgetSize) -> Self {
+        match size {
+            WidgetSize::Small => Self::SizeSmall,
+            WidgetSize::Medium => Self::SizeMedium,
+            WidgetSize::Large => Self::SizeLarge,
+        }
+    }
+    pub fn of_companion(who: Companion) -> Self {
+        match who {
+            Companion::Marten => Self::Marten,
+            Companion::Sphere => Self::Sphere,
+            Companion::Sign => Self::Sign,
+        }
+    }
+    /// Every mark of the family, in the order above.
+    #[rustfmt::skip]
+    pub const ALL: &'static [Self] = &[
+        Self::Gear, Self::Wifi, Self::Bluetooth, Self::Sun, Self::Moon, Self::Night,
+        Self::BellOff, Self::Airplane, Self::Volume, Self::Headphones, Self::Ethernet,
+        Self::Mic, Self::Display, Self::DisplayOff, Self::Keyboard, Self::Network,
+        Self::Shield, Self::Battery, Self::Sliders, Self::Grid, Self::Folder, Self::File,
+        Self::Image, Self::Code, Self::Terminal, Self::Search, Self::Lasso, Self::Sparkles,
+        Self::Play, Self::Pause, Self::Prev, Self::Next, Self::Copy, Self::External,
+        Self::FolderOpen, Self::Pin, Self::Check, Self::Close, Self::Right, Self::More,
+        Self::Command, Self::Clock, Self::Return, Self::Hub, Self::Camera, Self::Wave,
+        Self::Mark, Self::Left, Self::Plus, Self::Trash, Self::Mute, Self::VolumeLow,
+        Self::Drive, Self::Spacer, Self::Divider, Self::Stop, Self::Pencil, Self::Video,
+        Self::Film, Self::Power, Self::Lock, Self::Restart, Self::SignOut, Self::Agents,
+        Self::Tray, Self::Memo, Self::Reply, Self::Memory, Self::Alarm, Self::Timer,
+        Self::TextScan, Self::Warning, Self::Window, Self::Shelf, Self::Identifier,
+        Self::Cloud, Self::CloudOff, Self::Degrees, Self::Weather, Self::Calendar,
+        Self::Music, Self::Vitals, Self::SizeSmall, Self::SizeMedium, Self::SizeLarge,
+        Self::Minus, Self::Resize, Self::Unlock, Self::Eye, Self::Hide, Self::Grip,
+        Self::Characters, Self::Cells, Self::ViewChange, Self::Marten, Self::Sphere,
+        Self::Sign, Self::TextSize, Self::Reader, Self::Bell, Self::Download, Self::MicOff,
+        Self::Up, Self::Down, Self::Record, Self::Chip,
+    ];
 }
 impl Canvas<'_> {
-    /// Draw one mark of the family in `n`. Outlines are built once and kept
-    /// with the renderer, so a warmed glyph allocates nothing.
+    /// Draw one mark of the family in `n`. It is set on whole pixels, or
+    /// drawn as it stands where the canvas is turned or grown. Outlines are
+    /// built once and kept with the renderer, so a warmed glyph allocates
+    /// nothing.
     pub fn glyph(&self, g: Glyph, x: f32, y: f32, size: f32, n: u32) {
-        use family::Part::*;
-        // 1.5 px at 20 px. Small marks gain a little weight and large ones
-        // lose a little, so the set keeps one colour across its sizes.
-        let stroke = (1.8 * (size.max(1.) / 20.).powf(-0.15)).clamp(1.4, 2.1);
-        let (frame, own) = family::parts(g);
-        let kept = |i: usize, build: &dyn Fn() -> ((f32, f32), Vec<Path>), closed: bool| {
-            self.cached(0x1000 + (g as u32) * 32 + i as u32, || {
-                let ((x, y), path) = build();
-                self.outline(x, y, &path, closed)
-            })
-        };
-        self.local(x, y, size / 24., || {
+        self.glyph_seated(g, x, y, size, n, false)
+    }
+    /// `free` draws it as it stands on a canvas that is only moved too, for
+    /// a mark that is growing with what holds it.
+    fn glyph_seated(&self, g: Glyph, x: f32, y: f32, size: f32, n: u32, free: bool) {
+        let seat = self.glyph_seat(g, x, y, size, free);
+        let (frame, own) = family::parts(g, seat.size);
+        self.local(seat.at.0, seat.at.1, seat.scale, || {
             for (i, part) in frame.iter().chain(own).enumerate() {
-                let (shape, tone, solid) = match *part {
-                    Pane(x, y, w, h, r) => {
-                        self.fill(x, y, w, h, r, n, TONE);
-                        self.ring(x, y, w, h, r, n, 1., stroke);
-                        continue;
-                    }
-                    Oval(x, y, rx, ry, tone) => {
-                        if tone {
-                            self.disc(x, y, rx, ry, n, TONE)
-                        }
-                        self.circle(x, y, rx, ry, n, 1., stroke);
-                        continue;
-                    }
-                    Dot(x, y, r) => {
-                        self.disc(x, y, r, r, n, 1.);
-                        continue;
-                    }
-                    Block(x, y, w, h, r) => {
-                        self.fill(x, y, w, h, r, n, 1.);
-                        continue;
-                    }
-                    Body(points, r) => (
-                        kept(i, &|| family::soft(points, r, true), true),
-                        true,
-                        false,
-                    ),
-                    Run(points, r) => (
-                        kept(i, &|| family::soft(points, r, false), false),
-                        false,
-                        false,
-                    ),
-                    Arc(x, y, r, a, b) => {
-                        (kept(i, &|| family::arc(x, y, r, a, b), false), false, false)
-                    }
-                    Drawn(x, y, path, closed) => {
-                        (kept(i, &|| ((x, y), path.to_vec()), closed), closed, false)
-                    }
-                    Solid(points, r) => (
-                        kept(i, &|| family::soft(points, r, true), true),
-                        false,
-                        true,
-                    ),
-                    Star(x, y, r) => (kept(i, &|| family::star(x, y, r), true), false, true),
-                };
-                let Some(shape) = shape else { continue };
-                if tone {
-                    self.solid(&shape, n, TONE, 0.)
-                }
-                self.solid(&shape, n, 1., if solid { 0. } else { stroke })
+                self.glyph_part(part, &seat.fit, seat.key + i as u32, n)
             }
         })
     }
+    /// Where a mark lands and how it is fitted there.
+    fn glyph_seat(&self, g: Glyph, x: f32, y: f32, size: f32, free: bool) -> GlyphSeat {
+        let mut m = Matrix3x2::default();
+        unsafe { self.rt.GetTransform(&mut m) }
+        let pixels = size / self.px;
+        let whole = pixels.round();
+        let still = m.M11 == 1. && m.M22 == 1. && m.M12 == 0. && m.M21 == 0.;
+        if free || !still || !(8. ..=96.).contains(&whole) {
+            let small = u32::from(family::is_small(g, size));
+            let mut fit = fit::Fit::free(fit::GRID);
+            fit.stroke = fit::weight(size);
+            return GlyphSeat {
+                at: (x, y),
+                scale: size / fit::GRID,
+                size,
+                fit,
+                key: 0x2000_0000 | small << 12 | (g as u32) << 5,
+            };
+        }
+        let fit = fitted(g, whole);
+        // The middle of the mark keeps the place it was asked for in.
+        let set = |v: f32, moved: f32, shift: f32| {
+            (((v + moved) / self.px + (pixels - whole) / 2.).round() + shift) * self.px - moved
+        };
+        GlyphSeat {
+            at: (set(x, m.M31, fit.shift.0), set(y, m.M32, fit.shift.1)),
+            scale: self.px,
+            size: whole,
+            fit,
+            key: 0x4000_0000 | (g as u32) << 12 | (whole as u32) << 5,
+        }
+    }
+    fn glyph_part(&self, part: &family::Part, fit: &fit::Fit, key: u32, n: u32) {
+        use family::Part::*;
+        /// Hands over the steps of a path and says where it starts.
+        type Trace<'a> = &'a dyn Fn(&mut dyn FnMut(Path)) -> (f32, f32);
+        let (k, stroke) = (fit.k, fit.stroke);
+        let sides = |x: f32, y: f32, w: f32, h: f32| {
+            let ((l, t), (r, b)) = (fit.at((x, y)), fit.at((x + w, y + h)));
+            (l, t, r - l, b - t)
+        };
+        let kept = |build: Trace, closed: bool| {
+            self.cached(key, || {
+                // On the stack, so not even the first draw takes memory.
+                let mut path = [Path::Line(0., 0.); 72];
+                let mut len = 0;
+                let (x, y) = build(&mut |step| {
+                    path[len] = step;
+                    len += 1
+                });
+                self.outline(x, y, &path[..len], closed)
+            })
+        };
+        let figure = |points: &[(f32, f32)], r: f32, closed: bool| {
+            kept(
+                &|path| {
+                    let mut set = [(0., 0.); 32];
+                    for (to, p) in set.iter_mut().zip(points) {
+                        *to = fit.at(*p)
+                    }
+                    family::soften(&set[..points.len()], r * k, closed, path)
+                },
+                closed,
+            )
+        };
+        let (shape, tone, solid) = match *part {
+            Pane(x, y, w, h, r) => {
+                let (x, y, w, h) = sides(x, y, w, h);
+                self.fill(x, y, w, h, r * k, n, TONE);
+                return self.ring(x, y, w, h, r * k, n, 1., stroke);
+            }
+            Oval(x, y, rx, ry, tone) => {
+                let (l, t, w, h) = sides(x - rx, y - ry, 2. * rx, 2. * ry);
+                let (x, y, rx, ry) = (l + w / 2., t + h / 2., w / 2., h / 2.);
+                if tone {
+                    self.disc(x, y, rx, ry, n, TONE)
+                }
+                return self.circle(x, y, rx, ry, n, 1., stroke);
+            }
+            Dot(x, y, r) => {
+                let (x, y, r) = fit.dot(x, y, r);
+                if r < 1.25 && !fit.is_free() {
+                    return self.fill(x - r, y - r, 2. * r, 2. * r, 0., n, 1.);
+                }
+                return self.disc(x, y, r, r, n, 1.);
+            }
+            Block(x, y, w, h, r) => {
+                let (x, y, w, h) = sides(x, y, w, h);
+                return self.fill(x, y, w, h, (r * k).min(w / 2.).min(h / 2.), n, 1.);
+            }
+            Comb(x, y, pitch, wide, tall) => {
+                return fit.comb((x, y), pitch, wide, tall, |(x, y, w, h)| {
+                    self.fill(x, y, w, h, (1.7 * k).min(w / 2.), n, 1.)
+                })
+            }
+            Points(x, y, across, down, r, cols, rows) => {
+                return fit.points((x, y), (across, down), r, cols, rows, |x, y, d| {
+                    // Two pixels are square, and round corners grey them.
+                    let r = if d < 2.5 && !fit.is_free() {
+                        0.
+                    } else {
+                        d / 2.
+                    };
+                    self.fill(x, y, d, d, r, n, 1.)
+                });
+            }
+            Mesh(x, y, pitch, side, rows) => {
+                return fit.mesh((x, y), pitch, side, rows, |x, y, d, filled| {
+                    let r = d * 0.22;
+                    if filled {
+                        return self.fill(x, y, d, d, r, n, 1.);
+                    }
+                    let line = stroke.min(d / 3.).max(self.px.min(1.));
+                    let line = if fit.is_free() { line } else { line.round() };
+                    self.ring(
+                        x + line / 2.,
+                        y + line / 2.,
+                        d - line,
+                        d - line,
+                        r,
+                        n,
+                        1.,
+                        line,
+                    )
+                });
+            }
+            Body(points, r) => (figure(points, r, true), true, false),
+            Run(points, r) => (figure(points, r, false), false, false),
+            Solid(points, r) => (figure(points, r, true), false, true),
+            Arc(x, y, r, from, to) => (
+                kept(
+                    &|path| {
+                        let circle = fit.arc((x, y, r), from, to);
+                        family::arc(circle, from, to, path)
+                    },
+                    false,
+                ),
+                false,
+                false,
+            ),
+            Drawn(x, y, steps, closed) => (
+                kept(
+                    &|path| {
+                        steps.iter().for_each(|s| path(fit.path(*s)));
+                        fit.at((x, y))
+                    },
+                    closed,
+                ),
+                closed,
+                false,
+            ),
+            Full(x, y, steps) => (
+                kept(
+                    &|path| {
+                        steps.iter().for_each(|s| path(fit.path(*s)));
+                        fit.at((x, y))
+                    },
+                    true,
+                ),
+                false,
+                true,
+            ),
+            Star(x, y, r) => (
+                kept(
+                    &|path| {
+                        let (x, y, r) = fit.star(x, y, r);
+                        let (start, steps) = family::star(x, y, r);
+                        steps.into_iter().for_each(path);
+                        start
+                    },
+                    true,
+                ),
+                false,
+                true,
+            ),
+        };
+        let Some(shape) = shape else { return };
+        if tone {
+            self.solid(&shape, n, TONE, 0.)
+        }
+        self.solid(&shape, n, 1., if solid { 0. } else { stroke })
+    }
+}
+struct GlyphSeat {
+    at: (f32, f32),
+    /// Canvas units to one unit of the fit.
+    scale: f32,
+    /// The size the drawing is chosen by.
+    size: f32,
+    fit: fit::Fit,
+    /// Where its outlines are kept. Each part takes the next one.
+    key: u32,
+}
+/// A mark fitted to a whole number of pixels, worked out once for each.
+fn fitted(g: Glyph, size: f32) -> fit::Fit {
+    thread_local! {
+        // Room for more than a desktop shows, so a new one takes no memory.
+        static FITS: RefCell<HashMap<(Glyph, u8), fit::Fit>> =
+            RefCell::new(HashMap::with_capacity(400));
+    }
+    FITS.with_borrow_mut(|fits| {
+        *fits.entry((g, size as u8)).or_insert_with(|| {
+            let (frame, own) = family::parts(family::basis(g), size);
+            fit::Fit::new(frame.iter().chain(own), size)
+        })
+    })
 }
 /// The breath of tone inside a mark's main body.
 const TONE: f32 = 0.15;
@@ -159,9 +401,19 @@ fn luminance(n: u32) -> f32 {
 }
 
 mod family;
+mod fit;
+mod moving;
 mod plates;
+#[cfg(test)]
+mod settings;
+#[cfg(test)]
+pub(crate) mod sheets;
+mod small;
+mod tiles;
+pub use moving::{Manner, Moving, World};
 use plates::*;
 use std::ops::Range;
+pub(crate) use tiles::ToolFinish;
 
 type Stops = &'static [(f32, u32, f32)];
 #[derive(Clone, Copy)]
@@ -179,30 +431,6 @@ enum Geometry {
 }
 struct Plate(Geometry, Paint, Paint, f32, f32);
 pub(super) const VIOLET_FINISH: [u32; 5] = [0x997bff, 0xd7cdff, 0xaaeeff, 0x5334b8, 0xffc8db];
-// Finishes the suite tiles are painted with directly. Their stops never
-// move, so each makes one brush that every pose and size shares.
-const TILE_BODY: Stops = &[(0., 0x3a3a49, 1.), (0.46, 0x1c1b28, 1.), (1., 0x0c0c13, 1.)];
-const TILE_LIGHT: Stops = &[
-    (0., 0xffffff, 0.6),
-    (0.55, 0xffffff, 0.2),
-    (1., 0xffffff, 0.07),
-];
-const TILE_BOUNCE: Stops = &[(0., 0xd7cdff, 0.46), (1., 0xd7cdff, 0.)];
-#[rustfmt::skip]
-const WAVE: Stops = &[(0., 0xaaeeff, 1.), (0.24, 0xffffff, 1.), (0.5, 0xd7cdff, 1.), (0.78, 0x997bff, 1.), (1., 0x5334b8, 1.)];
-const GLASS: Stops = &[(0., 0x4c4967, 1.), (0.5, 0x1d1b2e, 1.), (1., 0x0c0b15, 1.)];
-const CAUSTIC: Stops = &[
-    (0., 0x997bff, 0.62),
-    (0.55, 0x997bff, 0.2),
-    (1., 0x997bff, 0.),
-];
-#[rustfmt::skip]
-const LOUPE: Stops = &[(0., 0xfffff8, 1.), (0.36, 0xfffaff, 1.), (0.7, 0xd7cdff, 1.), (1., 0x997bff, 1.)];
-const BORE: Stops = &[
-    (0., 0x05050a, 0.8),
-    (0.5, 0x05050a, 0.3),
-    (1., 0xd7cdff, 0.85),
-];
 impl Renderer {
     pub fn set_icon_accent(&self, accent: Accent) {
         let ramp = accent.ramp();
@@ -410,153 +638,16 @@ impl Canvas<'_> {
             self.stretch(0., 0., 1., sy.max(0.12), || self.cut(range))
         })
     }
-    /// Sable's small tool icons. App artwork and provider marks retain their
-    /// own silhouettes. The symbol stays the same when the finish changes.
-    pub fn widget_icon(&self, glyph: Glyph, x: f32, y: f32, size: f32, p: Palette, lit: bool) {
-        use Glyph::*;
-        let accent = p.widget_accent;
-        let ink = if p.contrast || !lit || p.light {
-            WHITE
-        } else {
-            accent
-        };
-        let outline = p.widget_icons == FocusIcons::Outline;
-        if outline || size < 16. {
-            if lit {
-                self.fill(x, y, size, size, self.pill(size), ink, 0.15);
-                self.ring(x, y, size, size, self.pill(size), ink, 0.8, self.px);
-            }
-            let w = if size < 16. { size } else { size * 0.81 };
-            return self.glyph(glyph, x + (size - w) / 2., y + (size - w) / 2., w, ink);
-        }
-        // One hue for each kind of thing: connections blue, sound teal, light
-        // and time amber, the screen indigo, files sky. The rest are Sable's
-        // own and wear the accent.
-        let dye = match glyph {
-            Wifi | Bluetooth | Network | Ethernet | Airplane | External => 0x3d9bff,
-            Volume | VolumeLow | Mute | Headphones | Mic | Wave | Agents | TextScan | Shield => {
-                0x2fc9b5
-            }
-            Sun | Night | Clock | Timer | Alarm | Memo => 0xffb23e,
-            Moon | Display | DisplayOff | BellOff | Window | Keyboard | Sliders => 0x7d86ff,
-            Folder | FolderOpen | File | Image | Drive | Copy | Shelf | Tray | Search => 0x58b4ff,
-            _ => accent,
-        };
-        let hue = if p.widget_icons == FocusIcons::Accent || lit {
-            accent
-        } else {
-            mix(dye, accent, 0.06)
-        };
-        let r = self.pill(size).min(size * 0.34);
-        let unit = (size / 32.).max(self.px * 0.8);
-        if p.contrast {
-            if lit {
-                self.fill(x, y, size, size, r, WHITE, 1.);
-                self.glyph(glyph, x + size * 0.16, y + size * 0.16, size * 0.68, INK);
-                return;
-            }
-            // A magnified tile stands over the desktop, where a mark with
-            // nothing behind it is lost.
-            self.fill(x, y, size, size, r, INK, 1.);
-            self.ring(
-                x + unit,
-                y + unit,
-                size - 2. * unit,
-                size - 2. * unit,
-                r,
-                WHITE,
-                1.,
-                unit * 1.6,
-            );
-            self.glyph(glyph, x + size * 0.16, y + size * 0.16, size * 0.68, WHITE);
-            return;
-        }
-        if p.focus {
-            self.fill(x, y, size, size, r, hue, if lit { 0.34 } else { 0.14 });
-            self.ring(
-                x,
-                y,
-                size,
-                size,
-                r,
-                hue,
-                if lit { 0.95 } else { 0.32 },
-                unit,
-            );
-            let tone = if p.light {
-                mix(hue, INK, 0.48)
-            } else {
-                mix(hue, WHITE, 0.36)
-            };
-            self.inked(false, || {
-                self.glyph(glyph, x + size * 0.15, y + size * 0.15, size * 0.7, tone)
-            });
-            return;
-        }
-        // The opaque inlay owns its light even on pale glass. Keep the
-        // reflected edge narrow so the centre reads at 18 logical pixels.
-        self.inked(false, || {
-            let w = size * 0.66;
-            let l = x + (size - w) / 2.;
-            let t = y + (size - w) / 2.;
-            self.fill(x, y + unit * 0.85, size, size, r, 0x05060c, 0.4);
-            if lit {
-                // On: the whole tile is the light, and the mark is cut in
-                // whichever ink reads against it.
-                self.linear(
-                    x,
-                    y,
-                    size,
-                    size,
-                    r,
-                    false,
-                    &[(0., mix(hue, WHITE, 0.14), 1.), (1., hue, 1.)],
-                );
-                self.ring(x, y, size, size, r, WHITE, 0.4, unit);
-                let bright = luminance(hue) > 0.3;
-                return self.glyph(glyph, l, t, w, if bright { INK } else { WHITE });
-            }
-            // Off: neutral graphite, so a hue never has to be darkened to mud.
-            // Colour lives in the mark and in a low pool of its own light.
-            self.linear(
-                x,
-                y,
-                size,
-                size,
-                r,
-                false,
-                &[(0., 0x2e2e37, 1.), (0.5, 0x1d1d24, 1.), (1., 0x131318, 1.)],
-            );
-            self.radial(
-                x,
-                y,
-                size,
-                size,
-                r,
-                (x + size * 0.5, y + size * 1.1),
-                (size * 0.85, size * 0.8),
-                &[(0., hue, 0.34), (0.6, hue, 0.1), (1., hue, 0.)],
-                1.,
-            );
-            self.ring(x, y, size, size, r, mix(hue, WHITE, 0.55), 0.2, unit);
-            self.linear(
-                x + r * 0.85,
-                y,
-                size - 1.7 * r,
-                unit,
-                0.,
-                true,
-                &[(0., WHITE, 0.), (0.4, WHITE, 0.5), (1., WHITE, 0.)],
-            );
-            self.glyph(glyph, l, t, w, mix(hue, WHITE, 0.42));
-        });
-    }
+    /// A provider's own mark on a neutral tile of the tool family. A small
+    /// tile gives more of itself to the mark.
     pub fn brand(&self, brand: Brand, x: f32, y: f32, size: f32) {
         let _scope = self.own_colours();
         self.prepare_optics();
+        let (x, y) = self.brand_tile(x, y, size);
+        let share = (1.42 - size / self.px * 0.0106).clamp(1.06, 1.25);
+        let inset = 50. * (1. - share);
         self.local(x, y, size / 100., || {
-            self.cut(BRAND_FRAME);
-            self.cut(match brand {
+            let logo = match brand {
                 Brand::Claude => LOGO_CLAUDE,
                 Brand::Codex => LOGO_CODEX,
                 Brand::OpenCode => LOGO_OPENCODE,
@@ -573,7 +664,8 @@ impl Canvas<'_> {
                 Brand::Notion => LOGO_NOTION,
                 Brand::Calendar => LOGO_CALENDAR,
                 Brand::CustomMcp => LOGO_CUSTOMMCP,
-            })
+            };
+            self.local(inset, inset, share, || self.cut(logo))
         })
     }
     /// Time is absent at rest or with reduced motion. Quiet suppresses the beacon aura.
@@ -586,9 +678,11 @@ impl Canvas<'_> {
         time: Option<f32>,
         quiet: bool,
     ) {
+        if self.is_small(size) {
+            return self.small_emblem(state, (x, y, size), time, quiet);
+        }
         let _scope = self.own_colours();
         self.prepare_optics();
-        let micro = size <= 20.;
         self.local(x, y, size / 100., || match state {
             AgentStatus::Working => {
                 self.cut(ORBIT_SOCKET);
@@ -606,26 +700,25 @@ impl Canvas<'_> {
                     )
                 }
                 self.cut(WAITING_RIM);
-                self.cut(if micro { WAITING_MICRO } else { WAITING_SIGN })
+                self.cut(WAITING_SIGN)
             }
             AgentStatus::Completed => {
                 if let Some(t) = time.filter(|t| *t < 0.78) {
                     self.fade(0.5 * (1. - t / 0.78), || self.cut(DONE_FLASH))
                 }
                 self.cut(COMPLETED_RIM);
-                self.cut(if micro {
-                    COMPLETED_MICRO
-                } else {
-                    COMPLETED_SIGN
-                })
+                self.cut(COMPLETED_SIGN)
             }
             AgentStatus::Error => {
                 self.cut(ERROR_RIM);
-                self.cut(if micro { ERROR_MICRO } else { ERROR_SIGN })
+                self.cut(ERROR_SIGN)
             }
         })
     }
     pub fn mark(&self, mark: Mark, x: f32, y: f32, size: f32) {
+        if self.is_small(size) {
+            return self.small_mark(mark, (x, y, size));
+        }
         let light = self.is_pale();
         let _scope = self.own_colours();
         self.prepare_optics();
@@ -809,6 +902,9 @@ impl Canvas<'_> {
         dither: f32,
     ) {
         use WeatherSky::*;
+        if self.is_small(size) {
+            return self.small_sky(sky, (x, y, size), amp, t);
+        }
         let paper = self.is_pale();
         let _scope = self.own_colours();
         self.prepare_optics();
@@ -956,181 +1052,6 @@ impl Canvas<'_> {
                     }
                 }
             }
-        })
-    }
-    pub fn suite(&self, i: usize, x: f32, y: f32, w: f32) {
-        self.suite_pose(i, x, y, w, 0., 0., 1.)
-    }
-    /// The tile under every suite glyph: one obsidian body lit from the
-    /// upper left. Its edge catches that light and, opposite it, a little
-    /// of the accent, so no bright ring runs all the way round.
-    fn housing(&self) {
-        let Cut(shape, _) = &self.r.optics[HOUSING_PLATE.start];
-        let mut mapped = [(0., 0, 0.); 7];
-        self.lit_radial(shape, (34., 2.), (98., 106.), TILE_BODY, 1.);
-        self.cut(HOUSING_PLATE.end - 1..HOUSING_PLATE.end);
-        self.lit_radial_edge(shape, (36., 0.), (110., 60.), TILE_LIGHT, 1., 1.5);
-        self.lit_radial_edge(
-            shape,
-            (78., 100.),
-            (50., 32.),
-            self.optic_stops(TILE_BOUNCE, &mut mapped),
-            1.,
-            1.5,
-        )
-    }
-    pub fn suite_pose(&self, i: usize, x: f32, y: f32, w: f32, amp: f32, t: f32, level: f32) {
-        let _scope = self.own_colours();
-        self.prepare_optics();
-        self.local(x, y, w / 100., || {
-            self.housing();
-            // Each tool keeps one silhouette of its own: bars, a frame, a
-            // ring on a handle, a toothed wheel. Only Dictate is all accent.
-            self.local(8., 8., 0.84, || match i {
-                0 => {
-                    // Five bars cut from one sheet of light. Each is drawn at
-                    // its own height, so its caps stay round.
-                    let mut bars = [(0., 0., 0., 0.); 5];
-                    for (m, bar) in bars.iter_mut().enumerate() {
-                        let m = m as f32;
-                        let h = 58.
-                            * (0.38
-                                + (0.87 - 0.4 * (m - 2.).abs()) * (0.82 + 0.18 * amp)
-                                + amp * 0.36 * (t * 8.1 - m * 1.2).sin())
-                            .clamp(0.24, 1.55);
-                        *bar = (13. + m * 16., 50. - h / 2., 10., h)
-                    }
-                    let mut mapped = [(0., 0, 0.); 7];
-                    self.bars(
-                        &bars,
-                        5.,
-                        (40., 8.),
-                        (60., 110.),
-                        self.optic_stops(WAVE, &mut mapped),
-                        1.,
-                    );
-                    for (left, top, ..) in bars {
-                        self.local(left + 5., top + 24.2, 1., || {
-                            self.cut(RIBBON_PLATE.end - 1..RIBBON_PLATE.end)
-                        })
-                    }
-                }
-                1 => {
-                    for j in 0..4 {
-                        self.rotated(90. * j as f32, 50., 50., || {
-                            self.local(amp * 5.7, amp * 5.7, 1., || {
-                                self.cut(ARM_PLATE.start..ARM_PLATE.start + 1)
-                            })
-                        })
-                    }
-                    // A shutter button in the frame. The lens belongs to Search.
-                    self.stretch(50., 50., 1.28, 1.28, || {
-                        self.cut(FOCUS_PLATE.end - 1..FOCUS_PLATE.end)
-                    });
-                    // The glint keeps its travel, at the size of the button.
-                    self.fade(0.3 + amp * 0.72, || {
-                        self.local(9. * amp, -1.3 * amp, 1., || {
-                            self.stretch(44., 42., 0.62, 0.62, || self.cut(GLINT_PLATE))
-                        })
-                    })
-                }
-                2 => self.rotated(-12. * amp, 47., 47., || {
-                    let mut mapped = [(0., 0, 0.); 7];
-                    self.cut(LENS_PLATE.start..LENS_PLATE.start + 2);
-                    // Clear glass in one bold ring, so the loupe reads by its
-                    // outline. The accent pools where the glass focuses it.
-                    self.disc_radial(42., 42., 30., 30., (33., 29.), (46., 46.), GLASS, 1.);
-                    self.disc_radial(
-                        42.,
-                        42.,
-                        27.,
-                        27.,
-                        (55., 57.),
-                        (27., 24.),
-                        self.optic_stops(CAUSTIC, &mut mapped),
-                        1.,
-                    );
-                    self.circle_linear(
-                        42.,
-                        42.,
-                        30.,
-                        30.,
-                        (22., 14.),
-                        (60., 72.),
-                        self.optic_stops(LOUPE, &mut mapped),
-                        8.5,
-                    );
-                    self.cut(LENS_PLATE.end - 1..LENS_PLATE.end);
-                    self.local(12. * amp, -10. * amp, 1., || self.cut(REFLECTION_PLATE))
-                }),
-                3 => self.rotated(45. * amp, 50., 50., || {
-                    for j in 0..8 {
-                        self.rotated(45. * j as f32, 50., 50., || self.cut(TOOTH_PLATE))
-                    }
-                    self.cut(GEAR_PLATE.start..GEAR_PLATE.start + 1);
-                    // One bore through plain metal: shaded under its upper
-                    // lip, lit along the lower one.
-                    let mut mapped = [(0., 0, 0.); 7];
-                    self.disc(50., 50., 15., 15., 0x0d0c16, 1.);
-                    self.circle_linear(
-                        50.,
-                        50.,
-                        15.,
-                        15.,
-                        (50., 35.),
-                        (50., 65.),
-                        self.optic_stops(BORE, &mut mapped),
-                        2.2,
-                    )
-                }),
-                4 => {
-                    self.cut(DRIVE_PLATE);
-                    self.fade(0.6 + amp * (0.1 + 0.32 * (t * 7.).sin()), || {
-                        self.cut(LED_PLATE)
-                    });
-                    for (m, n) in SIGNAL_PLATE.enumerate() {
-                        self.fade(0.83 + amp * 0.17 * (t * 9. - m as f32 * 1.4).sin(), || {
-                            self.cut(n..n + 1)
-                        })
-                    }
-                    self.cut(SLOT_PLATE)
-                }
-                5 => {
-                    self.cut(SPEAKER_PLATE);
-                    if level <= 0. {
-                        self.line(65., 38., 86., 62., 6., 0xff9eac, 1.);
-                        self.line(86., 38., 65., 62., 6., 0xff9eac, 1.);
-                    } else {
-                        for (m, n) in SOUND_PLATE.enumerate() {
-                            let m = m as f32;
-                            let shift =
-                                (m + 1.) * (amp * (1.5 + 1.5 * (t * 5.).sin()) - 3. * (1. - level));
-                            self.fade(
-                                if m == 1. && level < 0.4 {
-                                    0.24
-                                } else {
-                                    0.9 + amp * 0.1 * (t * 5. - m).sin()
-                                },
-                                || self.local(shift, 0., 1., || self.cut(n..n + 1)),
-                            )
-                        }
-                    }
-                }
-                6 => {
-                    self.cut(ALBUM_PLATE);
-                    for j in 0..5 {
-                        let m = j as f32;
-                        let n = EQUALIZER_PLATE.start + j % 2;
-                        self.filament(
-                            27. + m * 11.5,
-                            53.,
-                            0.7 + 0.27 * (m * 2.1).sin() + amp * 0.24 * (9. * t - m * 1.7).sin(),
-                            n..n + 1,
-                        )
-                    }
-                }
-                _ => self.mark(Mark::Clip(amp), 7., 7., 86.),
-            })
         })
     }
 }

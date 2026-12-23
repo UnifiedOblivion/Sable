@@ -58,7 +58,7 @@ impl Canvas<'_> {
             _ if p.contrast => self.framed(l, p),
             InterfaceStyle::Sable => self.thumb(l.seat(), press, hue, p),
             InterfaceStyle::Dither => self.lit_cell(l, press, hue, p),
-            InterfaceStyle::Focus => self.face(l, press, p),
+            InterfaceStyle::Focus => self.quiet_face(l, press, p),
         }
     }
     /// Increased contrast: a plain fill inside a firm edge.
@@ -168,7 +168,7 @@ impl Canvas<'_> {
         self.edge_line(seat, 0.4 + 0.25 * press)
     }
     /// A neutral face with one edge. It darkens while it is held.
-    fn face(&self, l: Lozenge, press: f32, p: Palette) {
+    fn quiet_face(&self, l: Lozenge, press: f32, p: Palette) {
         let _own = self.pale_scope(p.light);
         let fill = if p.light { 0.075 } else { 0.105 };
         self.fill(l.x, l.y, l.w, l.h, l.r, WHITE, fill + 0.05 * press);

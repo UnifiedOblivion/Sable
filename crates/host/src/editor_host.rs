@@ -273,6 +273,7 @@ impl App {
                 "dither": self.bar.prefs.dither(),
                 "contrast": self.bar.prefs.increase_contrast,
                 "animateIcons": self.bar.prefs.icon_micro_animations,
+                "iconMotion": self.bar.prefs.icon_motion,
                 // The editor's own eases follow the same two switches the
                 // settings window does.
                 "calm": self.reduce || !self.bar.prefs.fades,

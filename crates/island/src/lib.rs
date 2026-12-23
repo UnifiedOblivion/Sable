@@ -3893,7 +3893,7 @@ impl Island {
             HubIcon::Tool(Dictate) => c.suite(0, l, top, size),
             HubIcon::Tool(Capture) => c.suite(1, l, top, size),
             HubIcon::Tool(Settings) => c.suite(3, l, top, size),
-            HubIcon::Tool(Ask) => c.mark(Mark::Ask(0.72), l, top, size),
+            HubIcon::Tool(Ask) => c.suite(8, l, top, size),
             HubIcon::Tool(other) => plate(match other {
                 ReadText => Glyph::TextScan,
                 Agents => Glyph::Agents,
@@ -4159,7 +4159,7 @@ impl Island {
                 ("Start dictation", "Dictate", 0),
                 ("Open Search", "Search", 2),
                 if self.player.title.is_empty() {
-                    ("Hub shortcuts", "Shortcuts", 6)
+                    ("Hub shortcuts", "Shortcuts", 11)
                 } else {
                     ("Now playing", "Playing", 6)
                 },
