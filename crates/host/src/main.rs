@@ -429,13 +429,51 @@ struct App {
     updates: updates::Updates,
     windows_taskbar: windows_taskbar::Hidden,
     handover: file_manager::Handover,
-    /// The start has gone on to what waits for the user's settings.
-    begun: bool,
-    /// When settings that are held are asked for again.
+    /// The steps of the start that waited for the user's settings, as they
+    /// were taken: see `BEGIN`. None as long as those are not known.
+    begun: Vec<&'static str>,
+    /// When files that are held are asked for again.
     unread_at: Option<f64>,
+    /// Whether the user has heard that the settings are held, and that
+    /// other files are.
+    told: (bool, bool),
+    /// What was damaged, and where it was put, for a message with room for
+    /// it.
+    lost: Vec<(&'static str, std::path::PathBuf)>,
 }
-/// Seconds between two looks at settings that are held.
+/// Seconds between two looks at files that are held.
 const AGAIN: f64 = 3.;
+/// How long Sable waits for a held file as it closes.
+const LAST: Duration = Duration::from_secs(1);
+type Step = (&'static str, bool, fn(&mut App));
+/// What the start does once the user's settings are known, in order. The
+/// usual start and one that had to wait for them take the same steps. Those
+/// marked reach outside the data folder, and a test only names them.
+const BEGIN: [Step; 6] = [
+    ("shortcuts", true, |app| {
+        if app.bar.prefs.hotkeys != HotkeyPrefs::default() {
+            app.rebind_hotkeys();
+        } else {
+            app.sync_chord_hook();
+        }
+    }),
+    ("files", true, |app| {
+        app.bar.files = Some(live::FileWorker::new(app.bar.prefs.clone()))
+    }),
+    ("stores", false, App::open_stores),
+    ("dictations", false, |app| {
+        if let Some(dir) = storage::data_dir() {
+            app.open_dictations(&dir.join("dictations"))
+        }
+    }),
+    ("agents", true, |app| {
+        if let Err(err) = platform_win::agents::hooks::upgrade_opencode() {
+            app.agents.notice = Some((false, format!("OpenCode plugin upgrade failed. {err}")));
+        }
+        app.monitor_agents()
+    }),
+    ("updates", true, App::automatic_updates),
+];
 impl App {
     fn new(live: bool) -> Result<Self> {
         let mut app = Self::create(live)?;
@@ -561,8 +599,10 @@ impl App {
             updates: Default::default(),
             windows_taskbar: Default::default(),
             handover: Default::default(),
-            begun: false,
+            begun: vec![],
             unread_at: None,
+            told: Default::default(),
+            lost: vec![],
         })
     }
     fn first_layout(&mut self, state: Option<&[u8]>) -> Result<()> {
@@ -583,59 +623,97 @@ impl App {
         }
         state
     }
-    /// The part of the start that goes by the user's settings and reaches
-    /// outside Sable: shortcuts, files, agents and the network.
+    /// The rest of the start, with the first layout in place. Settings that
+    /// are held are asked for again, and it goes on from there.
+    fn start(&mut self, read: bool) {
+        if read || !storage::held() {
+            self.begin()
+        }
+        self.check_state()
+    }
     fn begin(&mut self) {
-        self.begun = true;
-        // A test takes no shortcuts and sets up no agents.
-        if cfg!(test) {
+        for (name, outside, step) in BEGIN {
+            self.begun.push(name);
+            if !(outside && cfg!(test)) {
+                step(self)
+            }
+        }
+    }
+    /// Read what Sable keeps in files of its own, as far as it is still to
+    /// be read. Until then nothing is written to such a file.
+    fn open_stores(&mut self) {
+        self.notebook.reopen();
+        self.reopen_memory();
+        let Some(dir) = storage::data_dir().filter(|_| !self.begun.is_empty()) else {
             return;
+        };
+        if self.activity.unread() {
+            self.activity.reopen(dir.join("dictation-counts.json"))
         }
-        if self.bar.prefs.hotkeys != HotkeyPrefs::default() {
-            self.rebind_hotkeys();
-        } else {
-            self.sync_chord_hook();
+        if self.desk.focus.unread() {
+            let now = artifacts::now_ms();
+            self.desk.focus.reopen(&dir, &mut self.notebook, now)
         }
-        self.bar.files = Some(live::FileWorker::new(self.bar.prefs.clone()));
         // The Shelf's store lives beside the settings, never elsewhere.
-        if let Some(dir) = storage::data_dir() {
-            self.activity = dictation_activity::Activity::open(dir.join("dictation-counts.json"));
-            self.desk.focus = widgets::focus::Focus::open(&dir);
-            self.shelf_open(&dir.join("artifacts"));
-            self.open_dictations(&dir.join("dictations"))
+        if self.bar.shelf.store.is_none() {
+            self.shelf_open(&dir.join("artifacts"))
         }
-        if let Err(err) = platform_win::agents::hooks::upgrade_opencode() {
-            self.agents.notice = Some((false, format!("OpenCode plugin upgrade failed. {err}")));
-        }
-        self.monitor_agents();
-        self.automatic_updates();
+        self.ui.dirty = true
     }
-    /// Say what became of settings in trouble, and see that those which are
-    /// held are asked for again. Looked at after the start and each minute.
+    /// Whether one of those is still to be read. Before the settings are
+    /// known only the notes and the memory are open at all.
+    fn unread_stores(&self) -> bool {
+        let rest =
+            self.activity.unread() || self.desk.focus.unread() || self.bar.shelf.store.is_none();
+        self.notebook.held || self.memory.held || (rest && !self.begun.is_empty())
+    }
+    /// Say what became of files in trouble, once each, and see that those
+    /// which are held are asked for again. Looked at after the start, after
+    /// a save that failed and each minute.
     fn check_state(&mut self) {
-        if storage::held() && self.unread_at.is_none() {
-            self.unread_at = Some(now() + AGAIN);
-            self.notice("Settings busy. Not saving yet")
-        } else if storage::stood_in() {
-            self.notice("Last good settings restored")
+        let (settings, stores) = (storage::held(), self.unread_stores());
+        // One that is free again in a moment is no news.
+        let again = self.unread_at.is_some();
+        let at = self.unread_at.unwrap_or_else(|| now() + AGAIN);
+        self.unread_at = (settings || stores).then_some(at);
+        self.told = (self.told.0 && settings, self.told.1 && stores);
+        if let Some(news) = storage::news() {
+            match news {
+                storage::News::Restored => self.notice("Last good settings restored"),
+                storage::News::Lost(file) => {
+                    self.lost.push(("Your settings", file));
+                    self.notice("Settings damaged and reset")
+                }
+            }
+        } else if settings && !self.told.0 {
+            self.told.0 = true;
+            // Before they are known, a change is not kept for later.
+            self.notice(if self.begun.is_empty() {
+                "Settings could not be read"
+            } else {
+                "Settings not saved. Retrying"
+            })
+        } else if self.bar.shelf.notice_until.is_some() {
+            // One at a time. The rest is said on the next look.
+        } else if let Some(file) = self.notebook.aside.take() {
+            self.lost.push(("Your notes", file));
+            self.notice("Damaged notes set aside")
+        } else if stores && again && !self.told.1 {
+            self.told.1 = true;
+            self.notice("Some files could not be read")
         }
     }
-    /// Ask once more for settings that are held.
+    /// Ask once more for files that are held.
     fn ask_again(&mut self, t: f64) -> Result<()> {
-        if !storage::read_again() {
-            self.unread_at = Some(t + AGAIN);
-            return Ok(());
-        }
-        self.unread_at = None;
+        self.unread_at = Some(t + AGAIN);
+        let free = storage::read_again(Duration::ZERO);
         let mut shown = Ok(());
-        if self.begun {
-            // The session has gone by them all along, and what the user
-            // changed meanwhile is newer than the file.
-            self.bar.persist()
-        } else {
+        // The copy can stand in for settings before they may be saved again.
+        let late = self.begun.is_empty().then(storage::read_state);
+        if let Some(state) = late.filter(|state| free || state.is_some()) {
             // From here on it is as if they had been there from the start.
             // The pins first: a change of preferences saves them all.
-            let state = storage::read_state().unwrap_or_default();
+            let state = state.unwrap_or_default();
             self.bar.adopt(&state);
             // A picture Windows refuses just now is drawn again by the loop,
             // and keeps nothing below from its start.
@@ -643,10 +721,19 @@ impl App {
             self.begin();
             self.sync_windows_taskbar();
             // Search has no row yet for an app only these settings name.
-            self.scan()
+            self.scan();
+            self.notice("Your settings are back")
+        } else {
+            self.open_stores()
         }
         self.check_state();
         shown
+    }
+    /// What is left to do once the loop has ended.
+    fn end(&mut self) {
+        self.restore_windows_taskbar();
+        // Nobody saves what is owed after this.
+        storage::read_again(LAST);
     }
 
     // ---- The surfaces, by display ----
@@ -2340,14 +2427,11 @@ fn run() -> AnyResult<()> {
             app.read_settings();
             let state = app.settings_at_start();
             app.first_layout(state.as_deref())?;
-            if state.is_some() || !storage::held() {
-                app.begin()
-            }
+            app.start(state.is_some());
             app.take_drops();
-            app.check_state();
             windows_taskbar::restore_on_panic();
             let ran = app.events();
-            app.restore_windows_taskbar();
+            app.end();
             ran
         }
         _ => {
