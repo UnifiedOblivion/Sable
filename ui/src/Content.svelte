@@ -1,9 +1,9 @@
 <script lang="ts">
-  /** What stands on one of the two Notches, as the shell drew it. Another view takes over in the
-   *  style's own way. What moves there plays its frames to and fro on the compositor. */
+  /** What stands on one of the two Notches or on Search, as the shell drew it. Another view takes
+   *  over in the style's own way. What moves there plays its frames to and fro on the compositor. */
   import { turnView, type Way } from './motion'
   import type { Drawn } from './drawn.svelte'
-  let { picture, view, at, way = 'Morph', head = 0, playing = false }: {
+  let { picture, view, at, way = 'Morph', head = 0, playing = false, flush = false }: {
     picture: Drawn
     /** What it shows. The same view drawn again replaces itself without a change. */
     view: string
@@ -13,6 +13,8 @@
     /** How much of it is the row of tabs, which stays where it is while the rest changes. */
     head?: number
     playing?: boolean
+    /** What leaves keeps to the same left edge, and not to the same middle. */
+    flush?: boolean
   } = $props()
   const PACE = 24
   const [w, h] = $derived(picture.size ?? [0, 0]), strips = $derived(playing && picture.strips || [])
@@ -26,7 +28,7 @@
     void view
     const now = host?.querySelector<HTMLElement>(':scope > .now')
     if (now && gone) {
-      gone.style.left = (w - wide) / 2 + 'px'
+      gone.style.left = (flush ? 0 : (w - wide) / 2) + 'px'
       turnView(now, gone, way)
     }
     gone = undefined; wide = w

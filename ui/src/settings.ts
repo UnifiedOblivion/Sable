@@ -17,7 +17,7 @@ export type Settings = {
   readonly light: boolean
   /** Glass is drawn solid, by choice or because Windows says so. */
   readonly opaque: boolean
-  /** What the pictures of widgets depend on, as one text: `describe` in Worn.svelte. */
+  /** What the pictures of widgets depend on, as one text: `describe` in drawn.svelte.ts. */
   readonly look: string
   readonly icons: Record<string, string>
   readonly time: string

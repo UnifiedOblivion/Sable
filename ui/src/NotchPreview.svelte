@@ -14,20 +14,16 @@
   import Content from './Content.svelte'
   import Sheet from './Sheet.svelte'
   import { sway, wayOf } from './motion'
-  import { describe, drawn, type Drawn } from './drawn.svelte'
-  import { settings } from './settings'
-  import { hoverDelay, hubName, motionRate, type Behind, type Prefs, type Snapshot } from './shell'
-  let { mood, snapshot, icons, visible, look, hover = false, calm = false, beside = false, onchange }: {
-    mood: string; snapshot: Snapshot; icons: Record<string, string>; visible: boolean
-    look: { style: string; light: boolean; glass: boolean; contrast?: boolean; back: Behind }
+  import { drawn, type Drawn, type Look } from './drawn.svelte'
+  import { cornerRadius, hoverDelay, hubName, motionRate, type Prefs, type sheet } from './shell'
+  let { mood, source, icons, visible, look, hover = false, calm = false, onchange }: {
+    mood: string; source: Look; icons: Record<string, string>; visible: boolean
+    look: ReturnType<typeof sheet>
     hover?: boolean; calm?: boolean
-    /** It wears a second look, next to the desktop's own. */
-    beside?: boolean
     onchange?: (patch: Partial<Prefs>) => void
   } = $props()
   const GAP = 6, HEAD = 38, FACE = 64
-  const s = settings()
-  const prefs = $derived(snapshot.preferences), player = $derived(snapshot.player?.title ? snapshot.player : undefined)
+  const snapshot = $derived(source.snapshot), prefs = $derived(snapshot.preferences), player = $derived(snapshot.player?.title ? snapshot.player : undefined)
   let opened = $state(false), over = $state(false), turned = $state(false)
   let remembered = $state('Controls'), tab = $state('Controls')
   let hoverTimer: ReturnType<typeof setTimeout>
@@ -67,9 +63,8 @@
     hub: hub ? prefs.hub_items : [], widgets: hub ? prefs.hub_widgets.map(k => [k, prefs.widget_faces?.[k] ?? 0]) : [],
     pins: hub ? prefs.hub_items.flatMap(i => 'Pin' in i ? [{ id: i.Pin, name: hubName(i, snapshot), icon: icons[i.Pin] ?? null }] : []) : [],
   })
-  const source = () => ({ text: describe(prefs, snapshot.weather, s.opaque), snapshot, opaque: s.opaque, beside })
-  const still = drawn(() => visible ? { notch: shot } : undefined, source)
-  const film = drawn(() => visible && voice && !calm ? { notch: { ...shot, film: true } } : undefined, source)
+  const still = drawn(() => visible ? { notch: shot } : undefined, () => source)
+  const film = drawn(() => visible && voice && !calm ? { notch: { ...shot, film: true } } : undefined, () => source)
   // The last picture stays until the next has come, and the body with it.
   let shown = $state.raw<{ picture: Drawn; view: string; open: boolean; voice: boolean }>()
   $effect(() => {
@@ -129,7 +124,7 @@
   const local = $derived(prefs.voice_mode === 'Local'), next = $derived(STYLES[(STYLES.indexOf(prefs.voice_cleanup_style) + 1) % STYLES.length])
 </script>
 
-<div class="native" class:light={look.light} style="{look.style};width:{W}px;height:{H}px" role="group" aria-label="Notch preview, {mood}" onpointerleave={leave}>
+<div class="native" class:light={look.light} style="{look.style};width:{W}px;height:{H}px;--tab:{cornerRadius(prefs.corner_style, 27)}px" role="group" aria-label="Notch preview, {mood}" onpointerleave={leave}>
   {#if out}<Sheet d={outline} w={W} h={H} {look} box={[250 - w / 2, top, w, h]} lift={18 * (1 - float)}/>{/if}
   <svg viewBox="0 0 {W} {H}" aria-hidden="true">
     <linearGradient id="{uid}fall" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1={top + bar * .62} y2={top + bar + 34}>
@@ -159,7 +154,7 @@
   .loose {filter:drop-shadow(0 4px 7px #0007)}
   .frame {fill:none;stroke:#ffffffa6}
   .light .frame {stroke:#000000b3}
-  button {position:absolute;padding:0;border-radius:var(--p27,8.1px)}
+  button {position:absolute;padding:0;border-radius:var(--tab)}
   button:hover:not(:disabled) {background:#ffffff14}
   .rest:hover:not(:disabled) {background:none}
 </style>

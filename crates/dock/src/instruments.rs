@@ -249,7 +249,7 @@ impl Dock {
         moving
     }
     /// Whether the picture of this kind has something in it that moves.
-    fn runs(&self, kind: WidgetKind) -> bool {
+    pub(crate) fn runs(&self, kind: WidgetKind) -> bool {
         let (r, face) = (&self.readings[kind as usize], self.prefs.face(kind));
         match kind {
             WidgetKind::Timer => r.on && face != DOTS,

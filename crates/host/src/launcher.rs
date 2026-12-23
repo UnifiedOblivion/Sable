@@ -14,6 +14,7 @@ mod places;
 #[cfg(test)]
 mod review;
 mod rows;
+pub mod sample;
 mod settle;
 mod stage;
 mod streamlined;
@@ -1879,43 +1880,46 @@ impl Launcher {
     }
     pub fn draw(&self, c: &Canvas, p: Palette) {
         let p = reading(p);
-        let width = self.width();
         c.local(self.inset(), 20., 1., || {
-            let height = self.height();
-            c.panel(0., 0., width, height, 24., p);
-            let _ink = c.pale_scope(p.light);
-            // Light falls on the surface from above the search field.
-            c.radial(
-                0.,
-                0.,
-                width,
-                height,
-                24.,
-                (width / 2., 0.),
-                (width * 0.62, 190.),
-                &[(0., WHITE, 0.055), (1., WHITE, 0.)],
-                if p.focus { 0.25 } else { 1. },
-            );
-            self.field(c, p);
-            let open = self.uncovered();
-            if open >= 1. {
-                self.body(c, p);
-                self.footer(c, p)
-            } else if open > 0. {
-                // The panel is on its way: the list is uncovered from the
-                // top and the footer rides on the lower edge, never over it.
-                let foot = (height - HEIGHT + 439.).max(FIELD);
-                c.fade(open, || {
-                    c.clip(0., FIELD, width, foot - FIELD, || self.body(c, p));
-                    c.clip(0., foot, width, height - foot, || {
-                        c.local(0., height - HEIGHT, 1., || self.footer(c, p))
-                    })
-                })
-            }
-            if let Some(menu) = self.menu.as_ref().or(self.exiting.as_ref()) {
-                menu.draw_accent(c, self.hue)
-            }
+            c.panel(0., 0., self.width(), self.height(), 24., p);
+            self.draw_content(c, p)
         })
+    }
+    /// What stands on the panel, from its own corner.
+    fn draw_content(&self, c: &Canvas, p: Palette) {
+        let (width, height) = (self.width(), self.height());
+        let _ink = c.pale_scope(p.light);
+        // Light falls on the surface from above the search field.
+        c.radial(
+            0.,
+            0.,
+            width,
+            height,
+            24.,
+            (width / 2., 0.),
+            (width * 0.62, 190.),
+            &[(0., WHITE, 0.055), (1., WHITE, 0.)],
+            if p.focus { 0.25 } else { 1. },
+        );
+        self.field(c, p);
+        let open = self.uncovered();
+        if open >= 1. {
+            self.body(c, p);
+            self.footer(c, p)
+        } else if open > 0. {
+            // The panel is on its way: the list is uncovered from the
+            // top and the footer rides on the lower edge, never over it.
+            let foot = (height - HEIGHT + 439.).max(FIELD);
+            c.fade(open, || {
+                c.clip(0., FIELD, width, foot - FIELD, || self.body(c, p));
+                c.clip(0., foot, width, height - foot, || {
+                    c.local(0., height - HEIGHT, 1., || self.footer(c, p))
+                })
+            })
+        }
+        if let Some(menu) = self.menu.as_ref().or(self.exiting.as_ref()) {
+            menu.draw_accent(c, self.hue)
+        }
     }
     /// The mark at the start of the field. While files stream in, the light
     /// that says so takes its place.

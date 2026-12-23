@@ -1,674 +1,439 @@
 <script lang="ts" module>
-  /** The box the Dock is drawn in. The stage scales it to fit. */
-  export const W = 748, H = 204
+  /** The window the Dock is drawn in, and how far down in it the Dock stands: `dock::WIDTH`, `HEIGHT`
+   *  and `FLOOR`. The stage scales it to fit. */
+  export const W = 1180, H = 240, FLOOR = 216
+  /** What the tiles stand on: `dock::SHELF`. */
+  const SHELF = 196
+  /** When the window of an app that was launched is there, when it is closed again, and when a state
+   *  of the stage launches it once more. */
+  const OPENS = 1.7, SHUTS = 3.9, AGAIN = 4.6
+  const PACE = 24
 </script>
 <script lang="ts">
-  /** The Dock, drawn from the same numbers as the native one: icon size, spacing, the pointer-centred
-   *  wave and its reach, the launch hop, the return time and the three shapes,
-   *  with the real icons of the pinned apps. It moves only while the pointer is over it, a state
-   *  chip is playing, or a setting is easing to a new value. */
-  import {untrack} from 'svelte'
+  /** The Dock: the layers the shell drew of it, where the shell's own row puts them for the pointer
+   *  (`crates/host/src/dock_sample.rs`). The panel is drawn here, so that it can widen with the wave.
+   *  It moves only while the pointer is over it, a state is playing or a setting eases to a new value. */
+  import { onDestroy, untrack } from 'svelte'
   import Sheet from './Sheet.svelte'
-  import WidgetIcon from './WidgetIcon.svelte'
-  import Optic from './Optic.svelte'
-  import SignalLight, { type State } from './SignalLight.svelte'
   import Worn from './Worn.svelte'
-  import { CARD_WIDTH, dockTools, temperature, type Weather } from './shell'
+  import { drawn, type Drawn, type Look } from './drawn.svelte'
+  import { fade, step, sway, type Spring } from './motion'
+  import { balloon, between, corner, panel, place, type Row } from './row'
   import { LONG, SIDE } from './place'
-  import type { Behind, Pin, Prefs } from './shell'
-  type Skin = { style: string; light: boolean; glass: boolean; contrast?: boolean; back: Behind }
-  let { prefs, pins, weather, icons, look, tip, time, scene = 'Rest', calm = false, wide = $bindable(0), view = [W, H] }: {
-    prefs: Prefs; pins: Pin[]; weather: Weather | null; icons: Record<string, string>; look: Skin; tip: Skin
-    time: string; scene?: string; calm?: boolean
-    /** Set to the width of the Dock at rest, for a stage to know how large it may be drawn. */
+  import { restOf } from './rest'
+  import { CARD_WIDTH, type sheet as sheetOf, type WidgetKind } from './shell'
+  type Skin = ReturnType<typeof sheetOf>
+  let { source, icons, look, tip, card, time, scene = 'Rest', visible = true, calm = false, wide = $bindable(0), view = [W, H] }: {
+    source: Look; icons: Record<string, string>; look: Skin; tip: Skin
+    /** What a window preview is laid on: a sheet that carries its titles over anything. */
+    card: Skin
+    time: string; scene?: string; visible?: boolean; calm?: boolean
+    /** Set to the width of the Dock with its wave up, for a stage to know how large it may be drawn. */
     wide?: number
     /** How much of the desktop is in sight round it, from the floor up, in the Dock's own units. */
     view?: [number, number]
   } = $props()
+  const snapshot = $derived(source.snapshot), prefs = $derived(snapshot.preferences)
+  const agents = $derived(scene === 'Agents' || scene === 'Ears')
+  const pins = $derived(agents ? [] : snapshot.dock_pins.filter(p => !p.open_only || prefs.show_open_apps))
+  const clocked = $derived(prefs.show_clock && prefs.dock_widgets.includes('Clock'))
 
-  const BASE = 152, FLOOR = 172, MARK = BASE + 6, WEATHER = 83, WELL_INSET = 8, WELL_GAP = 6
-  // The plate the pointer lays under an instrument that has no well, and the Dial's own spacing:
-  // dock::PLATE_INSET, PLATE_GAP, DIAL_PAD, DIAL_GAP and DIAL_READING.
-  const PLATE_INSET = 6, PLATE_GAP = 4, DIAL_PAD = 11, DIAL_GAP = 8, DIAL_READING = [40, 58]
-  const SIZE: Record<string, number> = { Compact: 40, Standard: 46, Large: 54 }
-  const GAP: Record<string, number> = { Tight: 8, Balanced: 12, Airy: 17 }
-  const TINT: Record<string, number> = { Whisper: .5, Balanced: 1, Defined: 1.7 }
-  const HOPS: Record<string, number> = { Lively: 1, Subtle: .5, Off: 0 }
-  const EXIT:Record<string,[number,number]> = { Gentle:[.11,6.2*1.56], Balanced:[.07,10.5*1.56], Crisp:[.035,18*1.56] }
-  // Native render::Spring::step, including velocity across reversals.
-  const velocity={focus:0,engage:0,icon:0,gap:0,wing:0,lead:0}
-  function step(k:keyof typeof velocity,x:number,to:number,w:number,dt:number){
-    const delta=x-to, b=velocity[k]+w*delta, e=Math.exp(-w*dt)
-    velocity[k]=(velocity[k]-w*b*dt)*e
-    const next=to+(delta+b*dt)*e
-    if(Math.abs(next-to)<.002 && Math.abs(velocity[k])<.1){velocity[k]=0;return to}
-    return next
+  // ---- What is asked for ----
+  const shot = $derived({
+    agents, widgets: prefs.dock_widgets.map(kind => [kind, prefs.widget_faces?.[kind] ?? 0]),
+    tiles: pins.map(p => ({ id: p.id, name: p.name, windows: p.windows ?? 0, kind: p.kind ?? 'App', style: p.style ?? null, open_only: !!p.open_only, icon: icons[p.id] ?? null })),
+  })
+  const bare = $derived({ ...shot, tiles: shot.tiles.map(t => ({ ...t, icon: null })) })
+  // The time is a part of the order, so that a new minute is a new picture.
+  const still = drawn(() => visible ? { dock: { ...shot, moment: clocked ? time : '' } } : undefined, () => source)
+  const rest = restOf()
+  const playing = $derived(visible && !calm && !rest.on)
+  /** The tile or the instrument under the pointer, by its place in the row or by its kind. */
+  let under = $state('')
+  /** A launch that is under way. */
+  let opening = $state(false)
+  const lively = $derived.by(() => {
+    const tile = row?.tiles[+under], cell = row?.cells.find(([kind]) => kind === under)
+    if (!playing || !prefs.icon_micro_animations || !under) return
+    return cell?.[3] ? { Cell: under } : tile && (tile.tool || tile.loops) ? { Tile: +under } : undefined
+  })
+  const film = drawn(() => lively && { dock: { ...bare, film: lively } }, () => source)
+  const long = drawn(() => playing && (agents ? prefs.icon_micro_animations : opening || scene === 'Launch') ? { dock: { ...bare, film: agents ? 'Agents' : 'Launch' } } : undefined, () => source)
+
+  let sheet: Drawn | undefined
+  let row = $state.raw<Row>()
+  /** Frames that play in place of a layer, by its name, and for how long they have. */
+  const reels = new Map<string, { of: Drawn; at: number; loops: boolean; round: boolean }>()
+  $effect(() => {
+    for (const of of [film.now, long.now]) if (of?.parts) for (const name in of.parts) if (reels.get(name)?.of !== of)
+      reels.set(name, { of, at: 0, loops: !name.startsWith('lit') || !!untrack(() => row)?.tiles[+name.slice(3)]?.loops, round: name === 'wait' })
+    untrack(kick)
+  })
+  // The last pictures stay until the next have come.
+  $effect(() => {
+    const now = still.now
+    if (now?.row && now !== sheet) untrack(() => {
+      // A size or a spacing that changed goes over to its new value.
+      if (row && row.rest.length === now.row!.rest.length) { was = at.map((v, i) => v - place(now.row!, focus.x, engage.x)[i]); morph.x = 1; morph.v = 0 }
+      sheet = now; row = now.row
+      wide = Math.max(...row!.up.map(([l, , r]) => r - l)) + (prefs.dock_shape === 'Nook' ? 40 : 0)
+      for (const [name, { of }] of reels) if (of !== film.now && of !== long.now) reels.delete(name)
+      kick()
+    })
+  })
+
+  // ---- The pointer ----
+  const tools = $derived(row?.tiles.filter(t => t.tool).length ?? 0)
+  const wing = $derived(row?.cells.reduce((sum, [, , w]) => sum + w, 0) ?? 0)
+  const start = (p: number[]) => row!.leading ? p[0] : p[1]
+  /** The app a state of the stage is about: for a launch one that does not run, else one that does. */
+  const actor = $derived.by(() => {
+    const apps = (row?.tiles ?? []).map((t, i) => ({ ...t, i })).filter(t => t.hops)
+    return (apps.find(t => scene === 'Launch' ? !t.windows : t.windows) ?? apps[0])?.i ?? (tools ? 0 : -1)
+  })
+  let real = $state<number | null>(null)
+  const pointer = $derived.by(() => {
+    if (!row || real !== null) return real
+    if (['Hover', 'Launch', 'Preview'].includes(scene) && actor >= 0) return row.rest[3 + 3 * actor]
+    const cell = row.cells.find(([kind]) => kind === scene)
+    return cell ? start(row.rest) + cell[1] + cell[2] / 2 : null
+  })
+  function find(p: number[], x: number) {
+    const d = x - start(p)
+    if (wing && d >= 0 && d <= wing) return (row!.cells.find(([, from, w]) => d < from + w) ?? row!.cells.at(-1)!)[0]
+    const i = row!.tiles.findIndex((t, i) => t.wide && Math.abs(p[3 + 3 * i] - x) <= (p[5 + 3 * i] + row!.gap) / 2)
+    return i < 0 ? '' : '' + i
   }
-  const EDGE: Record<string, number> = { Compact: 100, Standard: 120, Large: 144 }
-  const HOP = [.34, .56, .31]
-  const hops = $derived(prefs.balanced_motion ? 1 : prefs.bounce_count)
-  const hopTime = $derived(HOP[0] * (1 - HOP[1] ** hops) / (1 - HOP[1]))
-  const suite = ['Dictate', 'Capture', 'Search', 'Settings']
-  const widgets: Record<string,number> = { 'widget:system':4, 'widget:volume':5, 'widget:media':6 }
-  const previewAgents = $derived(scene === 'Agents' || scene === 'Ears')
-  // The three agents the scene shows: one done, one at work, one waiting. Each has its emblem,
-  // its status light, and whether the Dock's clock runs for it. A finished agent holds its still glyph.
-  const AGENTS: [emblem: string, light: State, live: boolean][] =
-    [['AgentCompleted', 'Done', false], ['AgentWorking', 'Coding', true], ['AgentWaiting', 'Attention', true]]
-  // The LED tile stands in for the emblem, as dock::Dock::signal decides: Quiet and Classic keep the emblem.
-  const lights = $derived(prefs.signal_mode !== 'Classic' && prefs.agent_attention_style !== 'Quiet')
-  // How strong the Dither halftone is. Zero leaves it out, as increased contrast always does.
-  const dither = $derived(prefs.interface_style === 'Dither' && !prefs.increase_contrast && !look.contrast
-    ? Math.min(1, Math.max(0, prefs.dither_strength)) : 0)
-  // render::Canvas::halftone: the same columns, crests and end fades. Each dot is its place in
-  // the box, its radius and its share of the strength.
-  function halftone(w: number, h: number) {
-    const dots: [number, number, number, number][] = []
-    if (w < 3 || h < 3) return dots
-    const pitch = Math.min(Math.max(4.5, w / 86, h / 10), w, h), cols = Math.floor(w / pitch)
-    for (let i = 0; i < cols; i++) {
-      const t = (i + .5) / cols
-      const crest = .49 + .2 * Math.sin(t * 2 * Math.PI - 1) + .18 * Math.cos(t * 4 * Math.PI + 1)
-      const count = Math.max(1, Math.round(h / pitch * crest)), fade = Math.min(1, Math.min(t, 1 - t) * 7)
-      for (let j = 0; j < count; j++) {
-        const a = (j + 1) / count
-        dots.push([pitch * (i + .5), h - pitch * (j + .5), Math.min(.46 + a * .76, pitch * .38), a * a * fade * .53])
+
+  // ---- How it moves: `Dock::update` ----
+  const EXIT: Record<string, [number, number]> = { Gentle: [.11, 6.2 * 1.56], Balanced: [.07, 10.5 * 1.56], Crisp: [.035, 18 * 1.56] }
+  const spring = (x = 0): Spring => ({ x, v: 0 })
+  const focus = spring(W / 2), engage = spring(), caught = spring(), over = spring(), morph = spring()
+  const hot = new Map<string, Spring>(), press = new Map<number, Spring>()
+  const label = { x: spring(), w: spring(), alpha: spring(), pass: spring(1), now: -1, was: -1, way: 1 }
+  /** The tile that was clicked, how long ago, and whether it was launched by that. */
+  let click: { i: number; at: number; fresh: boolean } | undefined
+  let held = -1, tracked = false, left = 0, was: number[] = []
+  let raf = 0, last = 0
+  /** Where everything stands now. */
+  let at = $state.raw<number[]>([0, 0, 0])
+  let bubble = $state.raw({ x: 0, w: 60, alpha: 0 })
+
+  function advance(dt: number) {
+    const x = pointer, r = row!, onWing = x !== null && wing > 0 && (r.leading ? x <= r.rest[1] : x >= r.rest[1])
+    let moving = step(morph, 0, 20, dt)
+    moving = fade(over, x !== null, .19, .38, dt) || moving
+    if (x !== null) {
+      const from = focus.x, smooth = prefs.dock_tracking_ms
+      if (!smooth || !engage.x) { focus.x = x; focus.v = 0 } else moving = step(focus, x, 3890 / smooth, dt) || moving
+      // Come back while the row is up and the wave travels to the pointer.
+      if (!smooth && !tracked && engage.x > 0) { caught.x = from - x; caught.v = 0 }
+      moving = step(caught, 0, 26, dt) || moving
+      focus.x += caught.x
+    } else caught.x = caught.v = 0
+    tracked = x !== null
+    const rise = 3890 / prefs.hover_ms
+    if (!prefs.magnification) engage.x = engage.v = 0
+    else if (onWing) { left = 1; step(engage, 0, rise, dt) }
+    else if (x !== null) { left = 0; step(engage, 1, rise, dt) }
+    else if (engage.x > 0) {
+      const seconds = prefs.exit_smoothness === 'UltraGentle' ? .72 : prefs.return_ms / 1000, delay = Math.min(.16, Math.max(.03, seconds * .215))
+      const [hold, rate] = EXIT[prefs.exit_smoothness] ?? [delay, 3.89 / (seconds - delay)]
+      const wait = Math.min(dt, Math.max(0, hold - left))
+      left += dt
+      if (wait > 0) step(engage, 1, rise, wait)
+      if (dt > wait) step(engage, 0, rate, dt - wait)
+    }
+    const end = x !== null && !onWing && prefs.magnification ? 1 : 0
+    if (Math.abs(engage.x - end) < .003 && Math.abs(engage.v) < .35) { engage.x = end; engage.v = 0 } else moving = true
+    const stands = place(r, focus.x, engage.x)
+    at = morph.x ? stands.map((v, i) => v + was[i] * morph.x) : stands
+
+    under = x === null ? '' : find(at, x)
+    const target = r.cells.some(([kind]) => kind === under) && prefs.dock_widget_hover === 'Off' ? '' : under
+    if (target && !hot.has(target)) hot.set(target, spring())
+    for (const [key, s] of hot) {
+      if (fade(s, key === target, .125, .195, dt)) moving = true
+      else if (!s.x) hot.delete(key)
+    }
+    for (const [i, s] of press) {
+      if (i === held) moving = step(s, 1, 52, dt) || moving
+      else {
+        if (prefs.balanced_motion) step(s, 0, 30, dt)
+        else [s.x, s.v] = sway(s.x, s.v, 0, 27, .45, dt)
+        if (Math.abs(s.x) < .002 && Math.abs(s.v) < .1) press.delete(i); else moving = true
       }
     }
-    return dots
-  }
-  // render::Canvas::dither_fade: square points on a 3 px grid, each lit when the light there
-  // passes its place in a 4 × 4 threshold matrix. Full along the foot at the middle, thinning
-  // upward and toward both ends.
-  const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
-  function ditherFade(w: number, h: number) {
-    const points: [number, number, number][] = []
-    if (w < 6 || h < 3) return points
-    const pitch = 3, cols = Math.floor(w / pitch), rows = Math.min(6, Math.max(1, Math.floor(h / pitch)))
-    const left = Math.round((w - cols * pitch) / 2)
-    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
-      const across = (i + .5) / cols * 2 - 1
-      const light = (1 - j / rows) * Math.max(0, 1 - across * across) ** .7
-      if (light >= .14 && light * 16 > bayer[j % 4 * 4 + i % 4] + .5) points.push([left + i * pitch, Math.round(h) - (j + 1) * pitch, .3 + .7 * light])
+    if (click) {
+      click.at += dt
+      const over = click.fresh ? scene === 'Launch' && real === null ? AGAIN : SHUTS + .3 : r.switch.length / 60
+      if (click.at >= over) { click = undefined; opening = false }
+      moving = true
     }
-    return points
+    for (const [name, reel] of reels) {
+      // What the pointer has left keeps its last frame until its light is out.
+      if (name.startsWith('lit') ? !hot.has(name.slice(3)) : r.cells.some(([kind]) => kind === name) && !hot.has(name)) { reels.delete(name); continue }
+      if (!playing) continue
+      reel.at += dt
+      if (reel.loops || reel.at * PACE < reel.of.frames!) moving = true
+    }
+    // The label of the tile under the pointer, unless its windows are shown there.
+    const named = showing < 0 && /\d/.test(under) ? +under : -1
+    if (named >= 0) {
+      const to = at[3 + 3 * named], w = Math.max(44, r.tiles[named].wide!), fresh = !label.alpha.x
+      if (named !== label.now) {
+        label.was = label.now; label.now = named; label.way = Math.sign(to - label.x.x) || 1
+        label.pass = spring(fresh ? 1 : 0)
+      }
+      const jump = fresh || Math.abs(to - label.x.x) > (at[5 + 3 * named] + r.gap) * 1.8
+      if (jump) { label.x = spring(to); label.w = spring(w) }
+      else moving = [step(label.x, to, 78, dt), step(label.w, w, 46, dt)].includes(true) || moving
+      moving = step(label.pass, 1, 24, dt) || moving
+    }
+    moving = fade(label.alpha, named >= 0, .15, .22, dt) || moving
+    if (!label.alpha.x) label.now = label.was = -1
+    const w = label.w.x, mid = Math.min(Math.max(label.x.x, (W - view[0] + w) / 2 + 8), (W + view[0] - w) / 2 - 8)
+    if (bubble.x !== mid - w / 2 || bubble.w !== w || bubble.alpha !== label.alpha.x) bubble = { x: mid - w / 2, w, alpha: label.alpha.x }
+    return moving
   }
-  const tiles = $derived(previewAgents ? ['T3 Code', 'Cursor', 'Orca'].map(name =>
-    ({key:name, name, windows:1, app:true, optic:0, weight:1, rule:false})) : [
-    ...suite.flatMap((name, i) => prefs.dock_suite[dockTools[i]]
-      ? [{ key: 'suite:' + i, name, windows: 0, app: false, optic: i, weight: 1, rule: false }] : []),
-    ...pins.map(p => ({ key: p.id, name: p.name, windows: p.windows ?? 0, app: p.kind !== 'Spacer' && !(p.id in widgets),
-      optic: widgets[p.id], weight: p.kind === 'Spacer' ? p.style === 'Divider' ? .36 : .5 : 1, rule: p.style === 'Divider' })),
-  ])
-  const span = $derived(Math.min(4, Math.max(0, prefs.hover_reach)) + 1)
-  const bounce = $derived(calm ? 0 : Math.min(prefs.balanced_motion ? .5 : 1, HOPS[prefs.launch_bounce] ?? 1))
-
-  const conditions = {ClearDay:'Clear',ClearNight:'Clear',PartlyCloudy:'Mixed',PartlyCloudyNight:'Mixed',Cloudy:'Cloudy',Rain:'Rain',Storm:'Storm',Snow:'Snow',Fog:'Fog'}
-  const date = $derived.by(()=>{ void time; const d=new Date();return d.toLocaleDateString('en-US',{weekday:'short'})+' '+d.getDate() })
-  // Widths the weather and the clock take from the row, as dock::Dock::cells has them. Integrated
-  // sits on the panel, Separate adds a well's margins, Compact is one line scaled to the icons, and
-  // Dial gives each a face and a reading.
-  const compactScale = $derived(.5 + .5 * SIZE[prefs.dock_icon_size] / 46)
-  const dialSize = $derived(Math.round(SIZE[prefs.dock_icon_size] * .5 + 15))
-  const cells = $derived.by(() => {
-    const twelve = prefs.clock_format === 'Hour12', style = prefs.dock_widget_style
-    const margins = (paired: boolean) => WELL_INSET + (paired ? WELL_GAP / 2 : WELL_INSET)
-    const own = dialSize + 2 * DIAL_PAD + DIAL_GAP
-    const [weather, clock] = style === 'Separate' ? [80 + margins(prefs.show_clock), (twelve ? 76 : 64) + margins(prefs.show_weather)]
-      : style === 'Compact' ? [Math.round(62 * compactScale), Math.round((twelve ? 68 : 52) * compactScale)]
-      : style === 'Dial' ? [own + DIAL_READING[0], own + DIAL_READING[twelve ? 1 : 0]]
-      : [WEATHER, twelve ? 88 : 65]
-    return { weather: prefs.show_weather ? weather : 0, clock: prefs.show_clock ? clock : 0 }
-  })
-  const wing = $derived(cells.weather + cells.clock)
-  // Two rounded boxes set into the wing, the weather's then the clock's: left edge and width from
-  // the start of the wing. Separate's wells are always there. The other styles lay a plate inside
-  // each cell while the pointer is on it.
-  const insets = (inset: number, gap: number): ([number, number] | null)[] => {
-    const lead = (paired: boolean) => paired ? gap / 2 : inset
-    const x = cells.weather + lead(prefs.show_weather)
-    return [prefs.show_weather ? [inset, cells.weather - inset - lead(prefs.show_clock)] : null,
-      prefs.show_clock ? [x, wing - inset - x] : null]
-  }
-  const separate = $derived(prefs.dock_widget_style === 'Separate')
-  const wells = $derived(separate ? insets(WELL_INSET, WELL_GAP) : [null, null])
-  const plates = $derived(separate ? wells : insets(PLATE_INSET, PLATE_GAP))
-  // Where the Dial's hands point, read from the time as written.
-  const hands = $derived.by(() => {
-    const m = time.match(/(\d+):(\d+)/)
-    return !m || +m[1] > 23 || +m[2] > 59 ? null : { hour: +m[1] % 12 * 30 + +m[2] * .5, minute: +m[2] * 6 }
-  })
-  // Focus keeps one quiet edge on a well, as the native Dock does.
-  const quiet = $derived(prefs.interface_style === 'Focus' && prefs.focus_desktop)
-  const leading = $derived(prefs.clock_position === 'Left')
-  let box = $state<HTMLDivElement>()
-  let icon = $state(46), gap = $state(12), engage = $state(0), focus = $state(W / 2), wingWidth = $state(171), lead = $state(0)
-  let hopAt = $state(-1), hopT = $state(0)
-  let real = $state<number | null>(null)
-  let raf = 0, last = 0, left = 0
-
-  // A state chip stands in for the pointer: Hover rests it on a running app, Launch on the app
-  // that is opening.
-  const actor = $derived.by(() => {
-    const running = tiles.findIndex(t => t.windows > 0)
-    return running >= 0 ? running : Math.min(tiles.length - 1, 5)
-  })
-  const virtual = $derived(scene === 'Hover' || scene === 'Launch')
-  const rest = $derived.by(() => {
-    const n = tiles.reduce((sum, t) => sum + t.weight, 0), mag = prefs.magnification, clock = wingWidth
-    const margin = prefs.dock_shape === 'Nook' ? 36 : 15
-    const k = Math.min(1, (W - 2 * margin - 21 - clock) / (n * (icon + gap) + span * icon * mag))
-    const s = icon * k, g = gap * k, step = s + g
-    return { n, mag, clock, s, g, step, center: (i: number) => (W - clock) / 2 + lead +
-      (tiles.slice(0, i).reduce((sum, t) => sum + t.weight, 0) + (tiles[i]?.weight ?? 1) / 2 - n / 2) * step }
-  })
-  $effect(() => { wide = rest.n * rest.step + 20 + rest.clock })
-  const dividerAtRest=$derived((W + rest.n * rest.step + 20 - rest.clock)/2)
-  const instrument=$derived(wing>0 && real!==null && (leading?real<=W-dividerAtRest:real>=dividerAtRest))
-  const pointer = $derived(instrument?null:real ?? (virtual && actor >= 0 ? rest.center(actor) : null))
-
   function frame(now: number) {
-    const dt = Math.min((now - last) / 1000, .05); last = now
-    icon=step('icon',icon,SIZE[prefs.dock_icon_size],20,dt)
-    gap=step('gap',gap,GAP[prefs.dock_spacing],20,dt)
-    wingWidth=step('wing',wingWidth,wing,22,dt)
-    lead=step('lead',lead,leading?wing:0,22,dt)
-    const rise=3890/prefs.hover_ms
-    if (pointer !== null) {
-      left=0
-      if (!prefs.dock_tracking_ms || !engage){focus=pointer;velocity.focus=0}
-      else focus=step('focus',focus,pointer,3890/prefs.dock_tracking_ms,dt)
-    }
-    if (!prefs.magnification){engage=0;velocity.engage=0}
-    else if (instrument) {left=1;engage=step('engage',engage,0,rise,dt)}
-    else if (pointer!==null) engage=step('engage',engage,1,rise,dt)
-    else if (engage>0){
-      const seconds=prefs.exit_smoothness==='UltraGentle' ? .72 : prefs.return_ms/1000
-      const delay=Math.min(.16,Math.max(.03,seconds*.215))
-      const [hold,rate]=EXIT[prefs.exit_smoothness]??[delay,3.89/(seconds-delay)]
-      const held=Math.min(dt,Math.max(0,hold-left))
-      left+=dt
-      if(held>0)engage=step('engage',engage,1,rise,held)
-      if(dt>held)engage=step('engage',engage,0,rate,dt-held)
-    }
-    const end=pointer!==null && prefs.magnification>0?1:0
-    const travel=rest.s*rest.mag*Math.max(span/2,1+prefs.hover_lift/100)
-    if(Math.abs(engage-end)*travel<.16 && Math.abs(velocity.engage)<.35){engage=end;velocity.engage=0}
-    let moving=engage!==end || (pointer!==null && focus!==pointer) || icon!==SIZE[prefs.dock_icon_size] || gap!==GAP[prefs.dock_spacing] || wingWidth!==wing || lead!==(leading?wing:0)
-    if (hopAt >= 0) { hopT += dt; if (hopT >= hopTime) hopAt = -1; else moving = true }
+    const dt = Math.min((now - last) / 1000, .05)
+    last = now
+    const moving = advance(dt)
+    paint()
     raf = moving ? requestAnimationFrame(frame) : 0
   }
+  /** Set it going, or straight to its end where nothing should move. */
   function kick() {
-    if (calm) {
-      cancelAnimationFrame(raf); raf=0; left=0
-      for(const k of Object.keys(velocity) as (keyof typeof velocity)[])velocity[k]=0
-      icon = SIZE[prefs.dock_icon_size]; gap = GAP[prefs.dock_spacing]; wingWidth = wing; lead = leading ? wing : 0
-      engage = pointer !== null && prefs.magnification > 0 ? 1 : 0; if (pointer !== null) focus = pointer; hopAt = -1
-    } else if (!raf) { last = performance.now(); raf = requestAnimationFrame(frame) }
+    if (!row || !canvas) return
+    if (calm || !visible) { cancelAnimationFrame(raf); raf = 0; click = undefined; opening = false; advance(9); advance(9); paint() }
+    else if (!raf) { last = performance.now(); raf = requestAnimationFrame(frame) }
   }
-  $effect(() => { void [prefs.dock_icon_size, prefs.dock_spacing, wing, leading, prefs.magnification, prefs.hover_reach, prefs.hover_ms, prefs.dock_tracking_ms, prefs.exit_smoothness, prefs.return_ms, pointer, calm]; untrack(kick) })
-  $effect(() => () => cancelAnimationFrame(raf))
-  // Launch plays the hop again every few seconds for as long as its chip is on.
+  $effect(() => { void [canvas, pointer, showing, calm, playing, view, shot]; untrack(kick) })
+  onDestroy(() => cancelAnimationFrame(raf))
+  /** A click on a tile. One that does not run is launched. */
+  function tap(i: number) {
+    const tile = row?.tiles[i]
+    if (!tile?.hops || calm) return
+    // A pointer has been there for a moment before it clicks.
+    click = { i, at: engage.x < 1 && prefs.magnification ? -.3 : 0, fresh: !tile.windows }
+    opening = click.fresh
+    press.delete(i)
+    kick()
+  }
+  // The state goes on launching for as long as someone may be watching.
   $effect(() => {
-    if (scene !== 'Launch' || bounce === 0) return
-    const go = () => { hopAt = actor; hopT = 0; kick() }
-    go()
-    const id = setInterval(go, 2600)
-    return () => clearInterval(id)
+    if (scene !== 'Launch' || !playing || real !== null || actor < 0 || opening) return
+    untrack(() => tap(actor))
   })
 
-  function hop(t: number) {
-    let stretch = HOP[0], height = 1
-    for (let i = 0; i < hops; i++) {
-      if (t < stretch) { const u = t / stretch; return 4 * u * (1 - u) * height }
-      t -= stretch; stretch *= HOP[1]; height *= HOP[2]
+  // ---- How it is drawn: `Dock::contents`, layer by layer ----
+  let canvas = $state<HTMLCanvasElement>(), words = $state<HTMLCanvasElement>()
+  let g: CanvasRenderingContext2D
+  const clamp = (v: number, a: number, b: number) => Math.min(Math.max(v, a), b)
+  /** Lay a part of the sheet in a box. */
+  function lay(name: string, box: (part: number[]) => number[], alpha = 1) {
+    const reel = reels.get(name), from = reel?.of ?? sheet!, part = from.parts?.[name]
+    if (!part || alpha <= 0) return
+    const [sx, sy, w, h] = part, k = from.image!.naturalWidth / W, count = from.frames!
+    let n = reel ? Math.floor(reel.at * PACE) : 0
+    if (n >= count) {
+      const back = Math.floor(count / 3), span = count - 1 - back
+      if (reel!.round) n %= count
+      else if (!reel!.loops) n = count - 1
+      // To and fro between the last frame and the one where it had come up.
+      else n = count - 1 - Math.abs((n - back) % (2 * span) - span)
     }
-    return 0
+    const [x, y, wide, tall] = box(part)
+    g.globalAlpha = Math.min(1, alpha)
+    g.drawImage(from.image!, sx * k, (sy + n * h) * k, w * k, h * k, x, y, wide, tall)
   }
-  const layout = $derived.by(() => {
-    const { mag, clock, s, g, step, center } = rest
-    const wave = (d: number) => {
-      const t = Math.min(Math.abs(d) / (span * step), 1)
-      if (prefs.hover_curve === 'Linear') return 1 - t
-      const u = .5 * (1 + Math.cos(t * Math.PI))
-      return prefs.hover_curve === 'Steep' ? u*u*(3-2*u) : u
+  /** At its own size, held at a point. */
+  const put = (name: string, x: number, y: number, alpha = 1, k = 1) => lay(name, ([, , w, h, dx, dy]) => [x + dx * k, y + dy * k, w * k, h * k], alpha)
+  function paint() {
+    if (!sheet?.image || !row || !canvas) return
+    const k = sheet.image.naturalWidth / W, wide = sheet.image.naturalWidth, tall = Math.round(H * k)
+    if (canvas.width !== wide || canvas.height !== tall) { canvas.width = wide; canvas.height = tall }
+    g = canvas.getContext('2d')!
+    g.setTransform(k, 0, 0, k, 0, 0)
+    g.clearRect(0, 0, W, H)
+    g.imageSmoothingQuality = 'high'
+    const slots = row.tiles.map((t, i) => ({ ...t, i, x: at[3 + 3 * i], y: at[4 + 3 * i], size: at[5 + 3 * i], hot: hot.get('' + i)?.x ?? 0 }))
+    const badge = (s: { i: number; x: number; y: number; size: number }) => put('badge' + s.i, s.x + s.size / 2, s.y)
+    if (!engage.x && !over.x && !morph.x && !hot.size && !press.size && !click) {
+      put('row', 0, 0)
+      slots.forEach(badge)
+      return write()
     }
-    const boundary=(cells:number)=>span*.5*Math.sin(Math.max(-Math.PI/2,Math.min(Math.PI/2,cells*2*Math.asin(1/span))))
-    let cursor = 0, growth = 0
-    const slots = tiles.map(({ weight }, i) => {
-      const d=(center(i)-focus)/step
-      const amount=prefs.hover_curve==='Dock'?(boundary(d+weight/2)-boundary(d-weight/2))/weight:wave(d*step)
-      const zoom=mag*engage*amount, w=s*(1+zoom)*weight
-      const lift = i === hopAt ? hop(hopT) * s * .36 * bounce * (scene!=='Launch' && tiles[i].windows ? .45 : 1) : 0
-      const slot = { x: cursor + (w + g * weight) / 2, y: BASE - w - zoom * s * prefs.hover_lift / 100 - lift, w }
-      cursor += w + g * weight; growth += s * zoom * weight
-      return slot
-    })
-    const still = cursor - growth, origin = (W - still - 20 - clock) / 2
-    let shift = 0
-    if (growth>0 && prefs.hover_curve==='Dock'){
-      const start=(center(0)-focus)/step-tiles[0].weight/2
-      shift=Math.max(-growth,Math.min(0,s*mag*engage*boundary(start)))
-    }else if (growth > 0) {
-      let before = 0
-      for (let j = 1; j <= span + 2; j++) before += wave(center(0) - j * step - focus)
-      shift = Math.max(-growth, Math.min(0, s * mag * engage * (before - span / 2)))
+    const [l, , r] = at, top = row.top, lights = [...hot]
+    lay('glow', ([, , , h, , y]) => [l, y, r - l, h], over.x)
+    // Near an end the light on the rim draws in.
+    const inset = corner(prefs.dock_shape, FLOOR - top), a = l + inset, b = r - inset, x = clamp(focus.x, Math.min(a, b), Math.max(a, b))
+    const reach = clamp(Math.min(x - a, b - x), 48, 126), mid = clamp(x, Math.min(a + reach, b - reach), Math.max(a + reach, b - reach))
+    lay('spot', ([, , w, h, , y]) => [mid - w * reach / 252, y, w * reach / 126, h], over.x)
+    // Two pictures of one thing are added up in their shares, so nothing dims on the way.
+    const sum = lights.reduce((sum, [, s]) => sum + s.x, 0)
+    g.globalCompositeOperation = 'lighter'
+    put('shelf', 0, 0, 1 - sum)
+    for (const [key, s] of lights) put('shelf' + key, 0, 0, s.x / Math.max(1, sum))
+    const from = start(at), lit = row.cells.filter(([kind]) => hot.has(kind))
+    const within = (boxes: [number, number][], draw: () => void) => {
+      g.save(); g.beginPath()
+      for (const [x, w] of boxes) g.rect(from + x, top - 1, w, FLOOR - top + 2)
+      g.clip('evenodd'); draw(); g.restore()
     }
-    for (const slot of slots) slot.x += origin + 10 + shift + lead
-    const l = origin + shift, right = l + still + 20 + growth + clock
-    const divider = leading ? l + clock : right - clock
-    return { slots, left: l, divider, right, start: leading ? l : divider, top: BASE - s - 10, s }
-  })
-  const hot = $derived(pointer === null ? -1 : layout.slots.findIndex((s,i) => tiles[i].weight === 1 && Math.abs(s.x - pointer!) <= (s.w + rest.g) / 2))
-  // Where the foot of the panel is clear of its corners, a dot's height above the edge, as
-  // dock::Dock::contents has it. A Nook's foot flares outward instead.
-  const clear = $derived.by(() => {
-    if (prefs.dock_shape === 'Nook') return 0
-    const h = FLOOR - layout.top, q = prefs.dock_shape === 'Pill' ? h / 2 : Math.min(20, Math.max(11, h * .245))
-    return q - 2 * Math.sqrt(Math.max(0, q - 1)) + 1
-  })
-  // The instrument under the pointer, as dock::Dock::utility_at finds it: 0 the weather, 1 the
-  // clock. Off lights neither, and then the sky keeps still too.
-  const instrumentIndex = $derived.by(() => {
-    if (!wing) return -1
-    if (real === null) return scene==='Clock'&&prefs.show_clock?1:scene==='Weather'&&prefs.show_weather?0:-1
-    const x = real - layout.start
-    return x < 0 || x > wing ? -1 : prefs.show_weather && (x < cells.weather || !prefs.show_clock) ? 0 : 1
-  })
-  const over=$derived(prefs.dock_widget_hover==='Off'?-1:instrumentIndex)
-  const hasPointer=$derived(real!==null)
-  let held = $state(-1), detail=$state(-1)
-  $effect(()=>{
-    const index=instrumentIndex, wait=prefs.dock_widget_delay_ms
-    detail=-1
-    if(index<0||prefs.dock_widget_hover!=='Detail')return
-    if(!hasPointer||!wait){detail=index;return}
-    const timer=setTimeout(()=>detail=index,wait)
-    return ()=>clearTimeout(timer)
-  })
-  function release(){
-    if(held>=0 && held===instrumentIndex)detail=held
-    held=-1
+    within([[-2, wing + 4], ...lit.map(([, x, w]): [number, number] => [x, w])], () => put('wing', from, 0))
+    for (const [kind, x, w] of lit) { const h = hot.get(kind)!.x; within([[x, w]], () => { put('wing', from, 0, 1 - h); put(kind, from, 0, h) }) }
+    g.globalCompositeOperation = 'source-over'
+    for (const s of slots) {
+      const { i, hot: h } = s, name = (part: string) => part + i
+      if (!s.wide) { put(name('icon'), s.x, 0); continue }
+      const own = (part: string) => sheet!.parts![part]?.[6] || 1, clicked = click?.i === i ? click : undefined
+      const [lift, give] = clicked ? between(clicked.fresh ? row.launch : row.switch, clicked.at * 60) : [0, 0]
+      const foot = s.y + s.size - lift, pressed = clamp((press.get(i)?.x ?? 0) + give, -.6, 1.2)
+      put('light', s.x, foot, h, s.size / own('light'))
+      // The shadow stays on the shelf, and draws in as the icon rises.
+      const up = (SHELF - foot) / s.size, near = 1 / (1 + 14 * up * up + 1.6 * up), full = s.size / own(name('shadow'))
+      const kx = full * (.3 + .32 * near) / .62, ky = full * (.45 + .55 * near)
+      lay(name('shadow'), ([, , w, h]) => [s.x - w * kx / 2, SHELF - 2 - h * ky / 2, w * kx, h * ky], near)
+      g.save()
+      g.translate(s.x, foot); g.scale(1 + .045 * pressed, 1 - .1 * pressed)
+      put(name('icon'), 0, 0, 1, s.size / own(name('icon')))
+      put(name('lit'), 0, 0, h, s.size / own(name('lit')))
+      g.restore()
+      badge({ ...s, y: s.y - lift })
+      if (!clicked?.fresh) { put(name('mark'), s.x, 0, h < 1 ? 1 : 0); put(name('hot'), s.x, 0, h); continue }
+      // Its place glows until the window is there.
+      const open = clamp((clicked.at - OPENS) / .22, 0, 1) * clamp((SHUTS + .3 - clicked.at) / .3, 0, 1)
+      if (clicked.at < OPENS + .22) put('wait', s.x, 0, Math.min(1, clicked.at / .2) * (1 - open))
+      put('open', s.x, 0, h < 1 ? open : 0); put('openhot', s.x, 0, h * open)
+    }
+    write()
   }
-  const activeSky = $derived(prefs.icon_micro_animations && !calm && over === 0)
-  const plate = $derived.by(() => {
-    const { left: l, right: r, top: t } = layout, b = FLOOR
-    if (prefs.dock_shape === 'Nook') {
-      const k = 20, q = 18
-      return `M${l - k} ${b}C${l - k * .38} ${b} ${l} ${b - k * .38} ${l} ${b - k}L${l} ${t + q}C${l} ${t + q * .38} ${l + q * .38} ${t} ${l + q} ${t}L${r - q} ${t}C${r - q * .38} ${t} ${r} ${t + q * .38} ${r} ${t + q}L${r} ${b - k}C${r} ${b - k * .38} ${r + k * .38} ${b} ${r + k} ${b}Z`
-    }
-    const q = prefs.dock_shape === 'Pill' ? (b - t) / 2 : Math.min(20,Math.max(11,(b-t)*.245))
-    return `M${l + q} ${t}L${r - q} ${t}A${q} ${q} 0 0 1 ${r} ${t + q}L${r} ${b - q}A${q} ${q} 0 0 1 ${r - q} ${b}L${l + q} ${b}A${q} ${q} 0 0 1 ${l} ${b - q}L${l} ${t + q}A${q} ${q} 0 0 1 ${l + q} ${t}Z`
+  /** The names on the label: one leaves as the next arrives. */
+  function write() {
+    const image = sheet?.image
+    if (!words || !image || label.now < 0) return
+    const k = image.naturalWidth / W, w = Math.ceil(bubble.w * k), h = Math.ceil(28 * k)
+    if (words.width !== w || words.height !== h) { words.width = w; words.height = h }
+    g = words.getContext('2d')!
+    g.setTransform(k, 0, 0, k, 0, 0)
+    g.clearRect(0, 0, bubble.w, 28)
+    const p = label.pass.x, name = (i: number, dx: number, alpha: number) => lay('name' + i, ([, , w, h]) => [(bubble.w - w) / 2 + dx * label.way, 0, w, h], alpha)
+    g.save(); g.beginPath(); g.rect(5, 0, bubble.w - 10, 28); g.clip()
+    name(label.was, -16 * p, 1 - 2.6 * p)
+    name(label.now, 16 * (1 - p), (p - .38) / .62)
+    g.restore()
+  }
+  $effect(() => { if (words) untrack(write) })
+
+  // ---- What hangs above it ----
+  // A running app shows its windows in place of its name, when previews are on.
+  const target = $derived(prefs.window_previews && (real !== null || scene === 'Preview') && row?.tiles[+under]?.windows && under && !opening ? +under : -1)
+  let showing = $state(-1)
+  $effect(() => {
+    const next = target
+    // A state of the stage is at rest already. A real pointer tries the selected delay.
+    if (next < 0 || real === null) { showing = next; return }
+    const first = prefs.preview_delay_ms
+    const wait = untrack(() => showing) < 0 || prefs.preview_switch === 'Full' ? first : prefs.preview_switch === 'Instant' ? 0 : clamp(first / 2, 90, 180)
+    const timer = setTimeout(() => showing = next, wait)
+    return () => clearTimeout(timer)
   })
-  const tint = $derived(TINT[prefs.hover_tint] ?? 1)
+  const windows = drawn(() => visible && showing >= 0 ? { dock: { ...shot, card: showing - tools, tiles: shot.tiles.map((t, i) => i === showing - tools ? t : { ...t, icon: null }) } } : undefined, () => source)
+  let peek = $state.raw<{ of: Drawn; i: number }>()
+  $effect(() => { const of = windows.now; if (showing < 0) peek = undefined; else if (of) peek = { of, i: showing } })
+  /** The most of the desktop above the Dock that is in sight, up from a height on it. */
+  const above = (y: number) => y - (FLOOR - view[1]) - floor - 8
+  const hung = $derived.by(() => {
+    if (!peek || !row) return
+    const [w, h] = peek.of.size!, foot = row.label + 26, k = Math.min(1, above(foot) / h), icon = at[3 + 3 * peek.i]
+    const left = clamp(icon - w * k / 2, (W - view[0]) / 2 + 8, (W + view[0]) / 2 - 8 - w * k)
+    return { w, h, k, left, top: foot - h * k, at: clamp((icon - left) / k, 24, w - 24) }
+  })
+  // The card of an instrument, once the pointer has been on it for as long as the setting says.
+  const instrument = $derived(row?.cells.find(([kind]) => kind === under))
+  let detail = $state<WidgetKind>(), down = $state('')
+  $effect(() => {
+    const kind = instrument?.[0], wait = prefs.dock_widget_delay_ms
+    detail = undefined
+    if (!kind || prefs.dock_widget_hover !== 'Detail') return
+    if (real === null || !wait) { detail = kind; return }
+    const timer = setTimeout(() => detail = kind, wait)
+    return () => clearTimeout(timer)
+  })
+
   const floor = $derived(prefs.dock_shape === 'Nook' ? 0 : Math.min(prefs.bottom_offset, 24))
-  // A running app shows its window instead of its name, when previews are on.
-  const direct=$derived(real!==null)
-  const target=$derived(hot>=0 && prefs.window_previews && tiles[hot]?.windows>0 && hopAt<0?hot:-1)
-  let showing=$state(-1)
-  $effect(()=>{
-    const next=target
-    // The Hover pose is already at rest. A real pointer tries the selected delay.
-    if(next<0 || !direct){showing=next;return}
-    const first=prefs.preview_delay_ms
-    const wait=untrack(()=>showing)<0||prefs.preview_switch==='Full'?first:
-      prefs.preview_switch==='Instant'?0:Math.max(90,Math.min(180,first/2))
-    if(!wait){showing=next;return}
-    const timer=setTimeout(()=>showing=next,wait)
-    return ()=>clearTimeout(timer)
-  })
-  const card=$derived(target>=0 && showing>=0 && !!tiles[showing]?.windows)
-  const index=$derived(card?showing:hot)
-  const edge = $derived(EDGE[prefs.preview_size] ?? 120)
-  const round = (x: number, y: number, w: number, h: number, r: number) =>
-    `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1 ${-r} ${r}h${-(w - 2 * r)}a${r} ${r} 0 0 1 ${-r} ${-r}v${-(h - 2 * r)}a${r} ${r} 0 0 1 ${r} ${-r}Z`
-
+  let box = $state<HTMLDivElement>()
   function move(e: PointerEvent) {
-    const b = box!.getBoundingClientRect()
-    const x = (e.clientX - b.left) * W / b.width, y = (e.clientY - b.top) * H / b.height
-    const over=layout.slots.some(slot=>Math.abs(slot.x-x)<=(slot.w+rest.g)/2 && y+floor>=slot.y)
-    real=x>=layout.left && x<=layout.right && (y+floor>=layout.top || over) && y<=FLOOR?x:null
+    if (!row) return
+    const b = box!.getBoundingClientRect(), x = (e.clientX - b.left) * W / b.width, y = (e.clientY - b.top) * H / b.height + floor
+    const raised = row.tiles.some((t, i) => t.wide && Math.abs(at[3 + 3 * i] - x) <= (at[5 + 3 * i] + row!.gap) / 2 && y >= at[4 + 3 * i])
+    real = x >= at[0] && x <= at[2] && (y >= row.top || raised) && y <= FLOOR + floor ? x : null
   }
-  function press() {
-    held = instrumentIndex
-    if (hot >= 0 && tiles[hot].app && bounce > 0) { hopAt = hot; hopT = 0; kick() }
+  function hold() {
+    down = instrument?.[0] ?? ''
+    if (!prefs.dock_press || calm || !/\d/.test(under)) return
+    held = +under
+    if (!press.has(held)) press.set(held, spring())
+    kick()
   }
+  function release() {
+    if (down && down === instrument?.[0]) detail = instrument[0]
+    if (held >= 0 && under === '' + held) {
+      const s = press.get(held)
+      // A quick click is over before the icon has gone in. It still gives.
+      if (s) s.x = Math.max(s.x, .7)
+      tap(held)
+    }
+    let_go()
+  }
+  function let_go() { down = ''; held = -1; kick() }
 </script>
 
-<div bind:this={box} class="dock" class:calm={calm || !prefs.fades} style="{look.style};width:{W}px;height:{H}px;--lift:{-floor}px;--dither:{dither}" role="img"
-  aria-label="Dock preview. Move the pointer over it to try the magnification." onpointermove={move} onpointerleave={() => { real = null; held = -1 }}
-  onpointerdown={press} onpointerup={release} onpointercancel={()=>held=-1}>
-  <div class="floating">
-    <Sheet d={plate} w={W} h={H} {look} box={[layout.left, layout.top, layout.right - layout.left, FLOOR - layout.top]}/>
-    <svg viewBox="0 0 {W} {H}" aria-hidden="true">
-      <defs>
-        <linearGradient id="dp-suite" x2="0" y2="1"><stop stop-color="#e9e9ee"/><stop offset=".3" stop-color="#4b4d57"/><stop offset=".7" stop-color="#23232a"/><stop offset="1" stop-color="#55555e"/></linearGradient>
-        <linearGradient id="dp-well" x2="0" y2="1"><stop stop-color="#1c1c21"/><stop offset="1" stop-color="#0f0f12"/></linearGradient>
-        <radialGradient id="dp-halo"><stop stop-color="var(--live)"/><stop offset=".46" stop-color="var(--live)" stop-opacity=".46"/><stop offset="1" stop-color="var(--live)" stop-opacity="0"/></radialGradient>
-        <radialGradient id="dp-shade"><stop stop-opacity=".9"/><stop offset=".5" stop-opacity=".4"/><stop offset="1" stop-opacity="0"/></radialGradient>
-        <linearGradient id="dp-rim"><stop stop-color="var(--ink)" stop-opacity="0"/><stop offset=".5" stop-color="var(--ink)" stop-opacity=".7"/><stop offset="1" stop-color="var(--ink)" stop-opacity="0"/></linearGradient>
-        <!-- An instrument well: shaded under its upper lip, lit along the lower one. -->
-        <linearGradient id="dp-inset-shade" x2="0" y2="1"><stop stop-opacity={look.light ? .09 : .5}/><stop offset=".3" stop-opacity="0"/></linearGradient>
-        <linearGradient id="dp-inset-edge" x2="0" y2="1"><stop stop-color="var(--ink)" stop-opacity={look.contrast ? .3 : .035}/><stop offset="1" stop-color="var(--ink)" stop-opacity={look.contrast ? .42 : .12}/></linearGradient>
-        <!-- Drawn at its lit strength. At rest the lip shows five eighths of it. -->
-        <linearGradient id="dp-inset-lip"><stop stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity={look.light ? .96 : .224}/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
-        <!-- Under the pointer: the lit edge of a well or a plate, and the accent pooled at its foot. -->
-        <linearGradient id="dp-lit-edge" x2="0" y2="1"><stop stop-color="var(--ink)" stop-opacity={look.contrast ? .46 : quiet ? .13 : .2}/><stop offset="1" stop-color="var(--ink)" stop-opacity={look.contrast ? .3 : quiet ? .13 : .06}/></linearGradient>
-        <linearGradient id="dp-foot"><stop stop-color="var(--live)" stop-opacity="0"/><stop offset=".5" style="stop-color:color-mix(in srgb,var(--live),#f4f4f6 56%)"/><stop offset="1" stop-color="var(--live)" stop-opacity="0"/></linearGradient>
-        <!-- The Dial's face: an instrument well cut round. -->
-        <radialGradient id="dp-face-shade" cx=".5" cy=".05" r=".65"><stop stop-opacity={look.light ? .1 : .44}/><stop offset=".45" stop-opacity={look.light ? .035 : .154}/><stop offset=".8" stop-opacity="0"/></radialGradient>
-        <linearGradient id="dp-face-rim" x2="0" y2="1"><stop stop-color="var(--ink)" stop-opacity={look.contrast ? .4 : quiet ? .16 : .1}/><stop offset="1" stop-color="var(--ink)" stop-opacity={look.contrast ? .52 : quiet ? .16 : .26}/></linearGradient>
-      </defs>
-      <!-- Dither: one field in a box w by h, as the native Dock draws it: a dithered fade of square
-           points, the earlier row of dots, or nothing. -->
-      {#snippet ridge(w: number, h: number)}
-        {#if prefs.dither_accent === 'Dots'}
-          {#each halftone(w, h) as [cx, cy, r, a]}<circle {cx} {cy} {r} opacity={a}/>{/each}
-        {:else if prefs.dither_accent !== 'Off'}
-          {#each ditherFade(w, h) as [x, y, a]}<rect {x} {y} width="1.5" height="1.5" opacity={a}/>{/each}
-        {/if}
-      {/snippet}
-      <rect x={focus - 110} y={layout.top - .5} width="220" height="1" fill="url(#dp-rim)" opacity={engage * .9}/>
-      {#if wing > 0}
-        {@const h = FLOOR - layout.top}
-        {@const mid = (layout.top + FLOOR) / 2 - 1}
-        {@const style = prefs.dock_widget_style}
-        {@const compact = style === 'Compact'}
-        {@const dial = style === 'Dial'}
-        {@const k = compact ? compactScale : 1}
-        <!-- Compact is one line whatever the setting says. -->
-        {@const split = prefs.dock_details && !compact && h >= 48}
-        {@const line = split ? mid - 1 : mid + 5 * k}
-        <!-- A face never outgrows a panel that a full row has scaled down. -->
-        {@const face = Math.max(12, Math.min(dialSize, h - 24))}
-        <!-- Dither sets a halftone ridge at the foot of each instrument, in the room left under its
-             reading: this far below the middle line. A row scaled down until the reading fills its
-             cell has none. -->
-        {@const reach = dial ? Math.max(face / 2 + 1.5, split ? 16 : 8) : split ? 16 : compact ? 9.5 * k : 13.5}
-        {@const strip = Math.min(10, (h - 2 * (separate ? WELL_INSET : PLATE_INSET)) / 2 - reach - 2)}
-        <g opacity={Math.max(0, 1 - (Math.abs(lead - (leading ? wing : 0)) + Math.abs(wingWidth - wing)) / 20)}>
-          <!-- The ground under each instrument. A well is always there and rises under the pointer.
-               A plate is laid only under the pointer. Nothing changes place or size. -->
-          {#each plates as plate, i}
-            {#if plate}
-              {@const inset = separate ? WELL_INSET : PLATE_INSET}
-              {@const tall = h - 2 * inset}
-              <!-- Corners concentric with the panel's. -->
-              {@const r = Math.min(prefs.dock_shape === 'Pill' ? tall / 2 : prefs.dock_shape === 'Nook' ? 18 - inset : Math.min(20, Math.max(11, h * .245)) - inset, tall / 2, plate[1] / 2)}
-              {@const half = Math.min(plate[1] * .32, Math.max(8, plate[1] * .5 - r * .6))}
-              <g class="ground" class:well={separate} class:hot={over === i} class:held={held===i && over===i} transform="translate({layout.start + plate[0]} {layout.top + inset})">
-                <rect class="wash" width={plate[1]} height={tall} rx={r}/>
-                {#if separate}
-                  {#if !quiet}<rect class="shade" width={plate[1]} height={tall} rx={r} fill="url(#dp-inset-shade)"/>{/if}
-                  <rect width={plate[1]} height={tall} rx={r} fill="none" stroke="url(#dp-inset-edge)"/>
-                  {#if !quiet && plate[1] > 2 * r + 1}<rect class="lip" x={r} y={tall} width={plate[1] - 2 * r} height="1" fill="url(#dp-inset-lip)"/>{/if}
-                {/if}
-                <rect class="lit" width={plate[1]} height={tall} rx={r} fill="none" stroke="url(#dp-lit-edge)"/>
-                <!-- The accent pools at the foot, as under an icon. Dial carries it on its instruments, and Focus stays neutral. -->
-                {#if !dial && !quiet}
-                  <svg class="foot" x={plate[1] / 2 - half} width={2 * half} height={tall}>
-                    <ellipse cx={half} cy={tall} rx={half} ry="9" fill="url(#dp-halo)" opacity={Math.min(.3 * tint, .6)}/>
-                    <rect y={tall - 1.5} width={2 * half} height="1.5" rx=".75" fill="url(#dp-foot)" opacity={Math.min(.55 * tint, .9)}/>
-                  </svg>
-                {/if}
-                <!-- The ridge keeps to the straight run between the corners. It is ink at rest and
-                     takes the accent under the pointer, as the foot does. Dial stays ink. -->
-                {#if dither > 0 && strip >= 5}
-                  <g class="ridge" transform="translate({plate[1] / 2 - half} {tall - 2 - strip})" style:--take={dial ? 0 : Math.min(tint, 1)}>
-                    <g class="ink">{@render ridge(2 * half, strip)}</g>
-                    {#if !dial}<g class="live" class:paper={look.light}>{@render ridge(2 * half, strip)}</g>{/if}
-                  </g>
-                {/if}
-              </g>
-            {/if}
-          {/each}
-          <!-- Wells set the instruments apart on their own. The other styles share the panel across a hairline. -->
-          {#if !separate}<line class="rule" x1={layout.divider} x2={layout.divider} y1={layout.top + 14} y2={FLOOR - 14}/>{/if}
-          {#if prefs.show_weather}
-            {@const cell = wells[0] ?? [0, cells.weather]}
-            <!-- How large the sky is drawn, and how far its reading stands from it. -->
-            {@const [sky, gap] = dial ? [face, DIAL_GAP] : separate ? [23, 6] : compact ? [17 * k, 5 * k] : [25, 7]}
-            {#if weather}
-              {@const reading = temperature(weather.c, prefs.temperature_unit)}
-              {@const shown = compact ? reading.replace(/[A-Za-z]+$/, '') : reading}
-              <!-- The sky and its reading are one block, with both lines on one left edge. Dial starts
-                   it at the cell's edge, in step with the clock. The others centre it, on widths
-                   close to the ones the native Dock measures. -->
-              {@const text = Math.max(shown.length * 7.8 * k, split ? conditions[weather.sky].length * 5.6 : 0)}
-              {@const from = layout.start + cell[0] + (dial ? DIAL_PAD : Math.max(4, (cell[1] - sky - gap - text) / 2))}
-              {#if dial && !quiet}<circle class="halo" class:hot={over === 0} cx={from + sky / 2} cy={mid + .5} r={sky * .74} fill="url(#dp-halo)" style:--glow={Math.min(.34 * tint, .6)}/>{/if}
-              <g transform="translate({from} {mid + .5 - sky / 2})"><Optic name={weather.sky} size={sky} active={activeSky} {dither} paper={look.light}/></g>
-              <text class="clock start" style:font-size="{13 * k}px" x={from + sky + gap} y={line}>{shown}</text>
-              {#if split}<text class="clock detail start" class:lifted={over === 0} x={from + sky + gap} y={mid + 13}>{conditions[weather.sky]}</text>{/if}
-            {:else}<text class="clock" style:font-size="{13 * k}px" x={layout.start + cell[0] + cell[1] / 2} y={mid + 5 * k}>—°</text>{/if}
-          {/if}
-          {#if prefs.show_clock}
-            {@const cell = wells[1] ?? [cells.weather, cells.clock]}
-            {@const x = layout.start + cell[0]}
-            <!-- The digits carry the time. AM or PM is set small beside them. -->
-            {@const parts = time.match(/^(.+) ([A-Za-z]{1,3})$/)}
-            <!-- Dial sets the time beside its face, on one left edge with the day. The other styles centre both. -->
-            {@const at = dial ? x + DIAL_PAD + face + DIAL_GAP : x + cell[1] / 2}
-            {#if dial}
-              {@const r = face / 2}
-              <!-- A tick at each hour and two hands. Under the pointer the rim lights, and the accent
-                   traces the hour so far round to the minute hand. -->
-              <g class="face" class:hot={over === 1} class:quiet transform="translate({x + DIAL_PAD + r} {mid + .5})"
-                style:--turn={hands?.minute ?? 0} style:--arc={quiet ? .85 : Math.min(.55 + .4 * tint, 1)}>
-                <circle class="dish" {r}/>
-                {#if !quiet}<circle class="shade" {r} fill="url(#dp-face-shade)"/>{/if}
-                <circle {r} fill="none" stroke="url(#dp-face-rim)"/>
-                <circle class="rim" {r}/>
-                {#each { length: 12 } as _, hour}
-                  {@const quarter = hour % 3 === 0}
-                  <line class="tick" class:quarter y1={2.5 - r} y2={2.5 - r + (quarter ? Math.max(2, r * .17) : Math.max(1.25, r * .09))} transform="rotate({hour * 30})"/>
-                {/each}
-                {#if hands}
-                  <rect class="hand" x="-1" y={-r * .5} width="2" height={r * .64} rx="1" transform="rotate({hands.hour})"/>
-                  <rect class="hand" x="-.75" y={-r * .76} width="1.5" height={r * .9} rx=".75" transform="rotate({hands.minute})"/>
-                  <circle class="hand" r="2.2"/><circle r=".9" fill={look.light ? '#f6f6f4' : '#09090b'}/>
-                  {#if hands.minute > 0}<circle class="arc" {r} pathLength="360" transform="rotate(-90)"/>{/if}
-                {:else}<circle class="hand" r="1.6" opacity=".6"/>{/if}
-              </g>
-            {/if}
-            <text class="clock" class:start={dial} style:font-size="{13 * k}px" x={at} y={line}>{parts ? parts[1] : time}{#if parts}<tspan class="half" class:lifted={over === 1} dx={3 * k} style:font-size="{9.5 * k}px">{parts[2]}</tspan>{/if}</text>
-            {#if split}<text class="clock detail" class:start={dial} class:lifted={over === 1} x={at} y={mid + 13}>{date}</text>{/if}
-          {/if}
-        </g>
+<div bind:this={box} class="dock" class:calm={calm || !prefs.fades} style="{look.style};width:{W}px;height:{H}px;--lift:{-floor}px" role="img"
+  aria-label="Dock preview. Move the pointer over it to try the magnification." onpointermove={move} onpointerleave={() => { real = null; let_go() }}
+  onpointerdown={hold} onpointerup={release} onpointercancel={let_go}>
+  {#if row}
+    <div class="floating">
+      <Sheet d={panel(prefs.dock_shape, at[0], at[2], row.top, FLOOR)} w={W} h={H} {look} box={[at[0], row.top, at[2] - at[0], FLOOR - row.top]}/>
+      <canvas bind:this={canvas} aria-hidden="true"></canvas>
+      <!-- The card the shell hangs there, drawn by the shell. Where the stage is too short for it the
+           same face stands in at the size it has on the desktop. -->
+      {#if detail && instrument && detail === instrument[0]}
+        {@const kind = detail === 'Clock' ? 'Calendar' : detail}
+        {@const over = view[1] - (FLOOR - row.top) - 18}
+        {@const whole = over >= 330}
+        {@const w = whole ? CARD_WIDTH : Math.min(LONG, over * LONG / SIDE)}
+        <div class="detail" style="{tip.style};width:{w}px;left:{clamp(start(at) + instrument[1] + instrument[2] / 2, (W - view[0] + w) / 2 + 8, (W + view[0] - w) / 2 - 8) - w / 2}px;bottom:{H - row.top + 10}px"><Worn {kind} card={whole} clocked blurred={tip.glass}/></div>
       {/if}
-      {#each layout.slots as slot, i}
-        {@const tile = tiles[i]}
-        {@const url = icons[tile.key]}
-        {@const x = slot.x - slot.w / 2}
-        {#if i === hot}
-          {#if prefs.dock_hover_light !== 'Off'}<ellipse cx={slot.x} cy={slot.y + slot.w * .5} rx={slot.w * .9} ry={slot.w * .9} fill="url(#dp-halo)" opacity={Math.min(.34 * tint * engage, .7)}/>{/if}
-          <!-- Dither sets one row of halftone at the foot of the panel, under the icon and clear of
-               its running mark. It comes and goes with the light above it. -->
-          {#if dither > 0}
-            {@const from = Math.max(slot.x - slot.w * .6, layout.left + clear)}
-            {@const to = Math.min(slot.x + slot.w * .6, layout.right - clear)}
-            <g class="spill" class:paper={look.light} transform="translate({from} {FLOOR - 8})" opacity={dither * Math.min(tint * engage, 1)}>{@render ridge(to - from, 7)}</g>
-          {/if}
-        {/if}
-        {#if tile.app}
-          <ellipse cx={slot.x} cy={BASE - 2} rx={slot.w * .58} ry={slot.w * .17} fill="url(#dp-shade)" opacity={(look.light ? .42 : 1) / (1 + Math.max(0, BASE - slot.y - slot.w) * .05)}/>
-        {/if}
-        {#if tile.weight !== 1}
-          {#if tile.rule}<line class="rule" x1={slot.x} x2={slot.x} y1={layout.top + 17} y2={FLOOR - 17}/>{/if}
-        {:else if !tile.app}
-          <foreignObject {x} y={slot.y} width={slot.w} height={slot.w} overflow="visible">
-            <Optic name={'suite'+tile.optic} size={slot.w} active={prefs.icon_micro_animations && !calm && i === hot}/>
-          </foreignObject>
-        {:else if previewAgents}
-          <g transform="translate({x} {slot.y})" data-attention={prefs.agent_attention_style}>
-            <Optic name={['T3Code','Cursor','Orca'][i]} size={slot.w}/>
-            {#if prefs.monitor_agents && prefs.dock_agent_badges && !lights}
-              <g transform="translate({slot.w * .68} {-slot.w * .08})">
-                <Optic name={AGENTS[i][0]} size={slot.w * .42} active={prefs.icon_micro_animations && !calm && prefs.signal_mode!=='Still' && AGENTS[i][2] && (i!==2 || prefs.agent_attention_style!=='Quiet')}/>
-              </g>
-            {/if}
-          </g>
-        {:else if !url}
-          {@const kind=pins.find(p=>p.id===tile.key)?.kind}
-          <foreignObject {x} y={slot.y} width={slot.w} height={slot.w} overflow="visible">
-            <WidgetIcon name={kind==='Folder'?'folder':kind==='Shortcut'?'external':'app'} size={slot.w}/>
-          </foreignObject>
-        {:else if prefs.icon_style === 'Porcelain' || prefs.icon_style === 'Carbon'}
-          <rect {x} y={slot.y} width={slot.w} height={slot.w} rx={slot.w*.24} fill={prefs.icon_style==='Carbon'?'#222327':'#dde1e7'} stroke="#ffffff40"/>
-          <image href={url} x={x+slot.w*.105} y={slot.y+slot.w*.105} width={slot.w*.79} height={slot.w*.79}/>
-        {:else if prefs.icon_style === 'SquircleGlass'}
-          <rect {x} y={slot.y} width={slot.w} height={slot.w} rx={slot.w * .27} fill="url(#dp-suite)"/>
-          <rect x={x + slot.w * .028} y={slot.y + slot.w * .028} width={slot.w * .944} height={slot.w * .944} rx={slot.w * .25} fill="url(#dp-well)"/>
-          <image href={url} x={x + slot.w * .15} y={slot.y + slot.w * .15} width={slot.w * .7} height={slot.w * .7}/>
-        {:else}
-          <image href={url} {x} y={slot.y} width={slot.w} height={slot.w} class:mono={prefs.icon_style === 'Monochrome'}/>
-        {/if}
-        {#if tile.windows > 0 || (scene === 'Launch' && i === actor)}
-          {@const twin = tile.windows > 1}
-          <!-- dock::Dock::mark: a short bar for an app that runs, a long bright one for the app in use,
-               and a second piece for more windows. The first running app stands for the one in use. -->
-          {@const front = i === actor && scene !== 'Launch'}
-          {@const near = i === hot ? engage : 0}
-          {@const first = (front ? twin ? 13 : 18 : 7) + 2 * near}
-          {@const second = twin ? front ? 5 : 7 : 0}
-          {@const from = slot.x - (first + second + (twin ? 3 : 0)) / 2}
-          {@const pieces = [[from, first, front ? 1 : near], ...twin ? [[from + first + 3, second, near]] : []]}
-          <g opacity={Math.min(1,prefs.indicator_intensity/100)} style:filter={!quiet&&!prefs.increase_contrast&&prefs.indicator_intensity>100?'drop-shadow(0 0 '+(prefs.indicator_intensity-100)/18+'px white)':'none'}>
-          {#if prefs.running_indicator === 'LuminousBar'}
-            {#each pieces as [x, w, t]}
-              {@const tall = 2.5 + .7 * t}
-              <rect class="mark" class:glow={!quiet&&!prefs.increase_contrast&&!dither} {x} y={MARK - tall / 2} width={w} height={tall} rx={dither ? 0 : tall / 2} opacity={prefs.increase_contrast ? 1 : .6 + .4 * t}/>
-            {/each}
-          {:else if prefs.running_indicator === 'SubtleDot'}
-            <g class="window-tabs" transform="translate({slot.x-(twin?5.5:4)} {MARK-(twin?1.5:2.5)})" fill="none" stroke="var(--ink)" stroke-width={prefs.increase_contrast?1.55:1.18} stroke-linejoin="round" opacity={prefs.increase_contrast || front ? 1 : .72 + .28 * near}>
-              {#if twin}<path d="M3-2h7v4"/>{/if}
-              <rect width="7.6" height="4.8" rx="1.25" fill={front ? 'var(--ink)' : 'none'}/><path d="M.4.6h6.8"/>
-            </g>
-          {:else}
-            {@const tall = front || near > .5 ? 2 : 1}
-            {#each pieces as [x, w, t]}<rect class="mark" {x} y={MARK - tall / 2 + .5} width={w} height={tall} opacity={.6 + .4 * t}/>{/each}
-          {/if}
-          </g>
-        {/if}
-      {/each}
-    </svg>
-    <!-- Status lights: the LED tile the Dock sets in place of an agent's emblem, in the emblem's
-         place and at its size, played from the frames the native renderer sends. -->
-    {#if previewAgents && lights && prefs.monitor_agents && prefs.dock_agent_badges}
-      {#each layout.slots as slot, i}
-        {@const badge = Math.min(22, Math.max(14, slot.w * .42))}
-        <div class="light" style:transform="translate({slot.x + slot.w / 2 - badge * .76}px,{slot.y - badge * .2}px)">
-          <SignalLight state={AGENTS[i][1]} size={badge} active={!calm && AGENTS[i][2]} preview/>
-        </div>
-      {/each}
-    {/if}
-    <!-- The card the shell hangs there, drawn by the shell. Where the stage is too short for it the
-         same face stands in at the size it has on the desktop. -->
-    {#if detail >= 0 && detail===instrumentIndex && plates[detail]}
-      {@const [x, span] = plates[detail]!}
-      {@const kind = detail === 1 ? 'Calendar' : 'Weather'}
-      {@const over = view[1] - (FLOOR - layout.top) - 18}
-      {@const card = over >= 330}
-      {@const w = card ? CARD_WIDTH : Math.min(LONG, over * LONG / SIDE)}
-      {@const [least, most] = [(W - view[0] + w) / 2 + 8, (W + view[0] - w) / 2 - 8]}
-      <div class="detail" style="{tip.style};width:{w}px;left:{Math.max(least, Math.min(most, layout.start + x + span / 2)) - w / 2}px;bottom:{H - layout.top + 10}px"><Worn {kind} {card} clocked blurred={tip.glass}/></div>
-    {/if}
-    {#if hot >= 0}
-      {@const slot = layout.slots[index]}
-      {@const name = tiles[index].name}
-      {@const label = name.length > 21 ? name.slice(0, 21) + '…' : name}
-      {@const above = BASE - layout.s * (1 + prefs.magnification * (1 + prefs.hover_lift / 100))}
-      {#if card}
-        {@const w = edge}
-        {@const h = Math.min(edge * 9 / 16 + 30,Math.max(68,above + 20))}
-        <div class="tip peek" style="{tip.style};width:{w}px;height:{h}px;opacity:{prefs.magnification?engage:1};transform:translate({Math.min(Math.max(slot.x, w / 2 + 8), W - w / 2 - 8) - w / 2}px,{Math.max(-36,above - h - 12)}px)">
-          <Sheet d={round(0, 0, w, h, 11)} {w} {h} look={tip}/>
-          <b>{prefs.preview_private?'Window 1':label}</b><i class="x" aria-hidden="true"></i>
-          <span class="shot" class:private={prefs.preview_private} style:height="{h-34}px">
-            {#if icons[tiles[index].key]}<img src={icons[tiles[index].key]} alt=""/>{/if}
-          </span>
-        </div>
-      {:else}
-        {@const w = Math.max(58, label.length * 7.1 + 26)}
-        <div class="tip" style="{tip.style};width:{w}px;height:28px;opacity:{prefs.magnification?engage:1};transform:translate({Math.min(Math.max(slot.x, w / 2 + 8), W - w / 2 - 8) - w / 2}px,{above - 36}px)">
-          <Sheet d={round(0, 0, w, 28, 8)} {w} h={28} look={tip}/>
-          <b>{label}</b>
+      {#if hung && peek}
+        <div class="peek" style="{card.style};width:{hung.w}px;height:{hung.h}px;transform:translate({hung.left}px,{hung.top}px) scale({hung.k})">
+          <Sheet d={balloon(hung.w, hung.h, hung.at, 14, 10, 6)} w={hung.w} h={hung.h + 6} look={card} box={[0, 0, hung.w, hung.h + 6]}/>
+          <img src={peek.of.url} alt="" draggable="false" style="width:{hung.w}px;height:{hung.h}px"/>
         </div>
       {/if}
-    {/if}
-  </div>
+      {#if bubble.alpha > 0}
+        {@const point = clamp(label.x.x - bubble.x, 17, bubble.w - 17)}
+        <div class="tip" style="{look.style};width:{bubble.w}px;opacity:{bubble.alpha};transform-origin:{point}px 33.5px;transform:translate({bubble.x}px,{row.label}px) scale({.9 + .1 * bubble.alpha})">
+          <Sheet d={balloon(bubble.w, 28, point, 9, 7.5, 5.5)} w={bubble.w} h={34} {look} box={[0, 0, bubble.w, 33.5]}/>
+          <canvas bind:this={words} aria-hidden="true"></canvas>
+        </div>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <style>
-  .dock {position:relative;flex:none;touch-action:none;cursor:default;color:var(--ink)}
+  .dock {position:relative;flex:none;touch-action:none;cursor:default}
   .floating {position:absolute;inset:0;transform:translateY(var(--lift));transition:transform 240ms var(--ease-out)}
-  .floating > svg {position:absolute;inset:0;width:100%;height:100%;overflow:visible}
-  .rule {stroke:var(--ink);stroke-opacity:.18}
-  /* What the pointer lights comes up in an eighth of a second and leaves in a fifth, as
-     render::Hover fades it on the desktop. */
-  .ground .wash {fill:var(--ink);fill-opacity:0;transition:fill-opacity 195ms ease-in-out}
-  .ground.well .wash {fill-opacity:.05}
-  .ground.hot .wash {fill-opacity:.07}
-  .ground.hot.held .wash {fill-opacity:.105}
-  .ground.well.hot .wash {fill-opacity:.1}
-  .ground.well.hot.held .wash {fill-opacity:.135}
-  .ground :is(.lit,.foot,.lip,.shade) {transition:opacity 195ms ease-in-out}
-  .ground :is(.lit,.foot) {opacity:0}
-  .ground .lip {opacity:.625}
-  .ground.hot :is(.lit,.foot,.lip) {opacity:1}
-  .ground.hot .shade {opacity:.28}
-  .halo {opacity:0;transition:opacity 195ms ease-in-out}
-  .halo.hot {opacity:var(--glow)}
-  .face .dish {fill:var(--ink);fill-opacity:.07}
-  .face .rim {fill:none;stroke:var(--ink);stroke-opacity:0}
-  .face .tick {stroke:var(--ink);stroke-opacity:.36}
-  .face .tick.quarter {stroke-width:1.25;stroke-opacity:.74}
-  .face .hand {fill:var(--ink)}
-  .face .arc {fill:none;stroke:color-mix(in srgb,var(--live),#f4f4f6 30%);stroke-width:1.75;stroke-linecap:round;stroke-dasharray:0 360;opacity:0}
-  .face.quiet .arc {stroke:var(--ink)}
-  .face :is(.dish,.rim,.tick,.shade,.arc) {transition:fill-opacity 195ms ease-in-out,stroke-opacity 195ms ease-in-out,opacity 195ms ease-in-out,stroke-dasharray 195ms ease-in-out}
-  .face.hot .dish {fill-opacity:.105}
-  .face.hot .rim {stroke-opacity:.3}
-  .face.hot .tick:not(.quarter) {stroke-opacity:.5}
-  .face.hot .shade {opacity:.5}
-  .face.hot .arc {stroke-dasharray:var(--turn) 360;opacity:var(--arc)}
-  /* Dither. A ridge is ink at rest, at three fifths of its strength. Under the pointer it comes
-     up to full and gives the accent the share its tint asks for. */
-  .ridge :is(.ink,.live) {transition:opacity 195ms ease-in-out}
-  .ridge .ink {fill:var(--ink);opacity:calc(var(--dither) * .6)}
-  .ridge .live, .spill {fill:color-mix(in srgb,var(--live),#f4f4f6 35%)}
-  .ridge .live.paper, .spill.paper {fill:var(--live)}
-  .ridge .live {opacity:0}
-  .ground.hot .ridge .ink {opacity:calc(var(--dither) * (1 - var(--take)))}
-  .ground.hot .ridge .live {opacity:calc(var(--dither) * var(--take))}
-  .light {position:absolute;left:0;top:0;pointer-events:none}
-  .ground.hot *, .halo.hot, .face.hot *, .clock.detail.lifted, .half.lifted {transition-duration:125ms}
-  .clock {fill:var(--ink);font:600 13px var(--face-ui);font-variant-numeric:tabular-nums;text-anchor:middle}
-  .clock.start {text-anchor:start}
-  .clock.detail {font:500 10.5px var(--face-ui);opacity:.81;transition:opacity 195ms ease-in-out}
-  .clock.detail.lifted {opacity:1}
-  .half {font-family:var(--face-ui);font-weight:600;fill-opacity:.78;transition:fill-opacity 195ms ease-in-out}
-  .half.lifted {fill-opacity:1}
-  /* Reduced motion and fades turned off show the same light with no fade. */
-  .calm :is(.ground *,.halo,.face *,.clock,.half) {transition:none}
-  .calm .detail {animation:none}
-  .mono {filter:grayscale(1) brightness(1.14) contrast(1.05)}
-  .mark {fill:var(--ink)}
-  .glow {filter:drop-shadow(0 0 3px rgb(var(--ink-rgb) / .55))}
-  .tip {position:absolute;left:0;top:0;display:grid;place-items:center;color:var(--ink);transition:transform 56ms var(--ease-out)}
-  .tip.peek {transition-duration:130ms}
-  .tip b {position:relative;font:600 13px var(--face-ui);white-space:nowrap}
-  .detail {position:absolute;pointer-events:none;animation:dp-detail 125ms ease-out}
-  @keyframes dp-detail {from {opacity:0}}
-  .peek {grid-template:22px 1fr / minmax(0,1fr) 16px;padding:2px 6px 6px;place-items:center start}
-  .peek b {font-size:10.75px;font-weight:550;padding-left:3px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
-  .x {position:relative;width:14px;height:14px;border-radius:var(--c-xs);background:rgb(var(--ink-rgb) / .065);box-shadow:inset 0 0 0 1px rgb(var(--ink-rgb) / .1)}
-  .x::before,.x::after {content:'';position:absolute;left:3px;top:6.5px;width:8px;height:1px;background:var(--ink);opacity:.84;transform:rotate(45deg)}
-  .x::after {transform:rotate(-45deg)}
-  .shot {position:relative;grid-column:1/-1;width:100%;border-radius:6px;display:grid;place-items:center;overflow:hidden;
-    background:linear-gradient(180deg,#3e424c 0 13%,transparent 13%),linear-gradient(90deg,#282a31 0 20%,#202126 20%);box-shadow:inset 0 0 0 1px #ffffff18}
-  .shot:not(.private)::before {content:'';position:absolute;top:24%;left:4%;width:11%;height:3px;border-radius:2px;background:#a4a7b650;box-shadow:0 6px #a4a7b630,0 12px #a4a7b630}
-  .shot img {position:absolute;left:60%;top:56%;transform:translate(-50%,-50%);height:58%;width:auto;aspect-ratio:1}
-  .shot.private {background:rgb(var(--ink-rgb) / .055);box-shadow:inset 0 0 0 1px rgb(var(--ink-rgb) / .08)}
-  .shot.private img {left:50%;top:50%}
+  .floating > canvas {position:absolute;left:0;top:0;width:100%;height:100%}
+  .tip,.peek {position:absolute;left:0;top:0;pointer-events:none}
+  .tip {height:28px}
+  .tip canvas {position:absolute;left:0;top:0;width:100%;height:100%}
+  .peek {transform-origin:0 0;transition:transform 180ms var(--ease-out);animation:hang 160ms ease-out}
+  .peek img {position:absolute;left:0;top:0}
+  .detail {position:absolute;pointer-events:none;animation:hang 125ms ease-out}
+  @keyframes hang {from {opacity:0}}
+  .calm :is(.peek,.detail) {animation:none;transition:none}
 </style>

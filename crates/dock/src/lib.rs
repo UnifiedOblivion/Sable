@@ -1,8 +1,10 @@
 use render::*;
 use std::{cell::RefCell, f32::consts::PI, sync::Arc};
 mod instruments;
+mod parts;
 use instruments::KINDS;
 pub use instruments::{instrument_id, instrument_of, Reading};
+pub use parts::{Part, SHELF};
 const MAX_TOOLS: usize = 4;
 
 /// Separate: how far an instrument well sits from the panel's edges and from
@@ -252,15 +254,28 @@ struct SlotContext {
 }
 #[derive(Clone, Copy)]
 struct SlotParts {
-    body: bool,
+    /// The light round the tile under the pointer.
+    light: bool,
+    /// The shadow it throws on the shelf.
+    shadow: bool,
+    icon: bool,
     badge: bool,
     indicator: bool,
 }
 impl SlotParts {
     const ALL: Self = Self {
-        body: true,
+        light: true,
+        shadow: true,
+        icon: true,
         badge: true,
         indicator: true,
+    };
+    const NONE: Self = Self {
+        light: false,
+        shadow: false,
+        icon: false,
+        badge: false,
+        indicator: false,
     };
 }
 #[derive(Default)]
@@ -1663,9 +1678,9 @@ impl Dock {
                         s,
                         ctx,
                         SlotParts {
-                            body: true,
                             badge: false,
                             indicator: !ind_in_patch,
+                            ..SlotParts::ALL
                         },
                     );
                 } else if !Self::slot_overlaps_x(s, pl, pr) {
@@ -1692,9 +1707,9 @@ impl Dock {
                         s,
                         ctx,
                         SlotParts {
-                            body: false,
                             badge: true,
                             indicator: ind_in_patch,
+                            ..SlotParts::NONE
                         },
                     );
                 } else if pos > first && Self::slot_overlaps_x(s, pl, pr) {
@@ -2254,12 +2269,7 @@ impl Dock {
         let h = FLOOR - top;
         // A shadow on a pale sheet is a soft grey, not a pool of black.
         let shade = if p.light { 0.42 } else { 1. };
-        // How far in from each end the panel's corners reach.
-        let inset = match shape {
-            DockShape::Pill => h / 2.,
-            DockShape::Nook => 18.,
-            DockShape::Rectangular => (h * 0.245).clamp(11., 20.),
-        };
+        let inset = self.corner(h);
         let dither = self.dither(p);
         // Where the foot of the panel is clear of its corners, a dot's
         // height above the edge. A Nook's foot flares outward instead.
@@ -2312,30 +2322,68 @@ impl Dock {
         (left, divider, right, top): (f32, f32, f32, f32),
     ) -> SlotContext {
         let ctx = self.slot_context(p, top);
-        let SlotContext { h, hue, tint, .. } = ctx;
-        let shape = self.prefs.dock_shape;
-        let hover = self.dock_hover_alpha.x;
-        let inset = match shape {
+        self.rim_glow(c, (left, right, top), &ctx);
+        self.rim_spot(c, p, (left, right, top), &ctx);
+        if self.prints(p) {
+            self.shelf_light(c, p, slots, (left, divider, right), &ctx)
+        }
+        self.draw_wing(c, p, time, (left, divider, top), &ctx);
+        for (tile, slot, scale) in &self.departures {
+            if let Some(icon) = &tile.icon {
+                let w = slot.size * scale.x;
+                // On the shelf it sinks to its foot. In the air it closes on
+                // its middle.
+                let foot = slot.y + slot.size;
+                let share = if foot < BASE - 4. { 0.5 } else { 1. };
+                let y = slot.y + (slot.size - w) * share;
+                c.fade(scale.x, || self.icon(c, icon, slot.x - w / 2., y, w));
+            }
+        }
+        ctx
+    }
+    /// How far in from each end the panel's corners reach.
+    fn corner(&self, h: f32) -> f32 {
+        match self.prefs.dock_shape {
             DockShape::Pill => h / 2.,
             DockShape::Nook => 18.,
             DockShape::Rectangular => (h * 0.245).clamp(11., 20.),
-        };
+        }
+    }
+    /// The light along the upper edge while the pointer is on the Dock.
+    fn rim_glow(
+        &self,
+        c: &Canvas,
+        (left, right, top): (f32, f32, f32),
+        &SlotContext { hue, tint, .. }: &SlotContext,
+    ) {
+        let alpha = 0.1 * self.dock_hover_alpha.x * tint;
+        if alpha > 0. {
+            let (x, w) = ((left + right) * 0.5, (right - left) * 0.49);
+            c.glow(x, top + 1., w, 26., hue, alpha)
+        }
+    }
+    /// Where that light is on an edge from `a` to `b`, and how far it reaches.
+    /// Near an end it draws in, so nothing ever cuts it.
+    fn spot_seat(&self, a: f32, b: f32) -> (f32, f32) {
+        let x = self.focus.x.clamp(a.min(b), b.max(a));
+        let reach = (x - a).min(b - x).clamp(48., 126.);
+        let at = x.clamp((a + reach).min(b - reach), (b - reach).max(a + reach));
+        (at, reach)
+    }
+    /// The rim catches a light that follows the pointer.
+    fn rim_spot(
+        &self,
+        c: &Canvas,
+        p: Palette,
+        (left, right, top): (f32, f32, f32),
+        &SlotContext { h, hue, tint, .. }: &SlotContext,
+    ) {
+        let hover = self.dock_hover_alpha.x;
         if hover > 0. {
+            let inset = self.corner(h);
             let (a, b) = (left + inset, right - inset);
-            c.glow(
-                (left + right) * 0.5,
-                top + 1.,
-                (right - left) * 0.49,
-                26.,
-                hue,
-                0.1 * hover * tint,
-            );
-            // The rim catches a light that follows the pointer.
-            let x = self.focus.x.clamp(a.min(b), b.max(a));
+            let (at, reach) = self.spot_seat(a, b);
             c.clip(a, top - 26., b - a, 52., || {
-                // Near an end it draws in, so the clip never cuts it.
-                let reach = (x - a).min(b - x).clamp(48., 126.);
-                let at = x.clamp((a + reach).min(b - reach), (b - reach).max(a + reach));
                 c.glow(
                     at,
                     top + 1.,
@@ -2358,9 +2406,16 @@ impl Dock {
                 }
             })
         }
-        if self.prints(p) {
-            self.shelf_light(c, p, slots, (left, divider, right), &ctx)
-        }
+    }
+    /// The instruments, and the line that parts them from the icons.
+    fn draw_wing(
+        &self,
+        c: &Canvas,
+        p: Palette,
+        time: &str,
+        (left, divider, top): (f32, f32, f32),
+        &SlotContext { h, hue, tint, .. }: &SlotContext,
+    ) {
         let width = self.utility_width();
         if width > 1. {
             let start = if self.leading() { left } else { divider };
@@ -2375,18 +2430,6 @@ impl Dock {
                 self.utilities(c, p, time, (start, top, h), (hue, tint))
             })
         }
-        for (tile, slot, scale) in &self.departures {
-            if let Some(icon) = &tile.icon {
-                let w = slot.size * scale.x;
-                // On the shelf it sinks to its foot. In the air it closes on
-                // its middle.
-                let foot = slot.y + slot.size;
-                let share = if foot < BASE - 4. { 0.5 } else { 1. };
-                let y = slot.y + (slot.size - w) * share;
-                c.fade(scale.x, || self.icon(c, icon, slot.x - w / 2., y, w));
-            }
-        }
-        ctx
     }
     /// Draw a tile as its press leaves it: lower and a little wider about the
     /// point it stands on, so its foot never leaves the shelf.
@@ -2419,7 +2462,7 @@ impl Dock {
             .get(i.wrapping_sub(self.suite_count()))
             .filter(|t| t.spacer())
         {
-            if parts.body {
+            if parts.icon {
                 self.spacer(
                     c,
                     p,
@@ -2431,7 +2474,7 @@ impl Dock {
             }
             return;
         }
-        if parts.body {
+        if parts.light {
             let light = self.prefs.dock_hover_light;
             if hot > 0. && light != DockHoverLight::Off {
                 c.glow(
@@ -2491,7 +2534,9 @@ impl Dock {
                     );
                 }
             }
-            if let Some(tool) = self.suite_slot_at(i) {
+        }
+        if let Some(tool) = self.suite_slot_at(i) {
+            if parts.icon {
                 self.squashed(c, i, (s.x, y + w), || {
                     c.suite_pose(tool, x, y, w, self.optics[i].x, self.icon_time, 1.);
                     if hot > 0. {
@@ -2506,14 +2551,12 @@ impl Dock {
                             1.,
                         )
                     }
-                });
-                return;
+                })
             }
-        } else if self.suite_slot_at(i).is_some() {
             return;
         }
         let tile = &self.apps[i - self.suite_count()];
-        if parts.body {
+        if parts.shadow {
             if lifted {
                 c.glow(s.x, y + w - 2., w * 0.62, w * 0.19, 0, 0.91 * shade);
                 if self.away.x > 0. {
@@ -2535,6 +2578,8 @@ impl Dock {
                     0.91 * near * shade,
                 )
             }
+        }
+        if parts.icon {
             // A file held over a tile that takes drops lights it.
             let taking = self.drop_glow.x * if self.drop_on == Some(i) { 1. } else { 0. };
             if taking > 0. {
@@ -2830,13 +2875,7 @@ impl Dock {
         if alpha <= 0. {
             return;
         }
-        {
-            let mut fit = self.tip_fit.borrow_mut();
-            if fit.0 != self.tooltip {
-                *fit = (self.tooltip.clone(), c.measure(&self.tooltip, 13., 1) + 26.)
-            }
-        }
-        self.grid.set(1. / c.px);
+        self.fit_tip(c);
         let ((x, y, w, h), at, grown) = self.tip_frame();
         let mut p = p.lifted();
         // Its walls would be a pixel deep, for five more shapes a frame. The
@@ -2862,30 +2901,41 @@ impl Dock {
             });
             // It grows out of the point that touches the icon.
             c.stretch(at, foot, grown, grown, || {
-                let mid = x + w / 2.;
-                let pass = self.tip_pass.x.clamp(0., 1.);
-                let ink = match (self.warn.x > 0.5, p.light) {
-                    (false, _) => WHITE,
-                    (true, false) => 0xffa3ab,
-                    (true, true) => 0xa3283a,
-                };
-                let name = |label: &str, dx: f32, alpha: f32| {
-                    if alpha > 0. {
-                        let left = mid - 150. + dx * self.tip_way;
-                        c.fade(alpha, || {
-                            c.text_center(label, left, y + 13.5, 300., 13., 1, ink)
-                        })
-                    }
-                };
-                c.clip(x + 5., y, w - 10., h, || {
-                    name(&self.tip_was, -16. * pass, 1. - 2.6 * pass);
-                    name(
-                        &self.tooltip,
-                        16. * (1. - pass),
-                        ((pass - 0.38) / 0.62).max(0.),
-                    )
-                })
+                self.tip_words(c, p, (x, y, w, h))
             })
+        })
+    }
+    /// Measure the label's name, for the body that is drawn round it.
+    fn fit_tip(&self, c: &Canvas) {
+        let mut fit = self.tip_fit.borrow_mut();
+        if fit.0 != self.tooltip {
+            *fit = (self.tooltip.clone(), c.measure(&self.tooltip, 13., 1) + 26.)
+        }
+        self.grid.set(1. / c.px)
+    }
+    fn tip_words(&self, c: &Canvas, p: Palette, (x, y, w, h): (f32, f32, f32, f32)) {
+        let mid = x + w / 2.;
+        let pass = self.tip_pass.x.clamp(0., 1.);
+        let ink = match (self.warn.x > 0.5, p.light) {
+            (false, _) => WHITE,
+            (true, false) => 0xffa3ab,
+            (true, true) => 0xa3283a,
+        };
+        let name = |label: &str, dx: f32, alpha: f32| {
+            if alpha > 0. {
+                let left = mid - 150. + dx * self.tip_way;
+                c.fade(alpha, || {
+                    c.text_center(label, left, y + 13.5, 300., 13., 1, ink)
+                })
+            }
+        };
+        c.clip(x + 5., y, w - 10., h, || {
+            name(&self.tip_was, -16. * pass, 1. - 2.6 * pass);
+            name(
+                &self.tooltip,
+                16. * (1. - pass),
+                ((pass - 0.38) / 0.62).max(0.),
+            )
         })
     }
 }

@@ -109,21 +109,6 @@
 .window.focus .card[aria-pressed=true] {border-color:var(--selection);box-shadow:none}
 .window.focus.contrast .card[aria-pressed=true] {box-shadow:0 0 0 1px var(--selection)}
 
-/* Match Canvas::selection in the Search preview. The ink
-   follows the material even when the Settings window is the other tone. */
-.window.desktop-focus .stage .search {--row-fill:.105}
-.window.desktop-focus .stage .search.light {--row-fill:.085}
-.window.desktop-focus .stage :is(.search .rail,.search .panel div:first-of-type) {
-  background:rgb(var(--ink-rgb) / var(--row-fill));box-shadow:none
-}
-.window.desktop-focus.contrast .stage :is(.search .rail,.search .panel div:first-of-type) {
-  box-shadow:inset 0 0 0 1px rgb(var(--ink-rgb) / .45)
-}
-.window.desktop-focus .stage .search .rail {border-radius:var(--p29)}
-.window.desktop-focus .stage .search .panel div {border-radius:var(--p24)}
-.window.desktop-focus:not(.contrast) .stage .search .bar {
-  border-color:transparent;background:none;border-radius:0;border-bottom-color:rgb(var(--ink-rgb) / .09)
-}
 @media(max-width:1000px) {
   .window:is(.focus,.dither) header .context {display:none}
   .window.focus .chapters .seg {gap:10px}
