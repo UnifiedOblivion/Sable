@@ -239,7 +239,7 @@ impl Island {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const SOME: [&str; 24] = [
+    const SOME: [&str; 26] = [
         "Copied",
         "Pinned",
         "Saved to Shelf",
@@ -264,6 +264,8 @@ mod tests {
         "No OpenRouter key yet. Add one in Voice & Assistant.",
         "Local Server is off. Turn it on in Voice & Assistant.",
         "Only 16 widgets fit. Remove one to add another.",
+        "Add OpenRouter key in Voice & Assistant",
+        "Enable Local Server in Voice & Assistant for Ask",
     ];
     #[test]
     fn a_failure_is_never_shown_with_a_check() {

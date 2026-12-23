@@ -269,7 +269,7 @@ impl App {
             return false;
         }
         if p.voice_mode == VoiceMode::Cloud && !voice::secrets::has_key() {
-            self.notice("Add OpenRouter key in Voice Settings");
+            self.notice("Add OpenRouter key in Voice & Assistant");
             return false;
         }
         if p.voice_mode == VoiceMode::Local

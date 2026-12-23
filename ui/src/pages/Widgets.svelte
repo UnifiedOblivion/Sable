@@ -243,7 +243,7 @@
         <Icon name={glyphs[kind]} size={20}/>
         <div class="who"><b>{name}</b><small>{WIDGET_FACES[kind][face]}{#if more}<button class="link" onclick={() => s.jump(more[0], more[1])}>{more[2]}</button>{/if}</small></div>
         <Faces {kind} value={worn(kind)} label="{name} face" width={40} onpick={face => wear(kind, face)} onpeek={face => trying = face === null ? null : { kind, face }}/>
-        <button class="plus" class:done={fresh === kind} disabled={full} aria-label="Add {name} to your desktop{n ? `, ${n} there now` : ''}" data-tip={full ? 'The desktop holds sixteen' : n ? `Add another. ${n} on your desktop` : 'Add to your desktop'}
+        <button class="plus" class:done={fresh === kind} disabled={full} aria-label="Add {name} to your desktop{n ? `, ${n} there now` : ''}" data-tip={full ? 'Only 16 widgets fit' : n ? `Add another. ${n} on your desktop` : 'Add to your desktop'}
           onclick={() => add(kind)} onpointerenter={() => { if (!full && !hidden) ghosts = [{ ...made(widgets, kind, size, on), id: -1 }] }} onpointerleave={() => ghosts = []}><Icon name={fresh === kind ? 'check' : 'plus'} size={16}/>{#if n}<i aria-hidden="true">{n}</i>{/if}</button>
       </div>
     </div>

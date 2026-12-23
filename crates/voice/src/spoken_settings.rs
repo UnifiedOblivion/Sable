@@ -281,7 +281,9 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         "side notch visibility" => ("side_notch_show", "Always|Active"),
         "agent side ears" | "agent ears" => ("agent_ear_priority", "AttentionFirst|AlwaysShow|Off"),
         "agent attention style" | "attention style" => ("agent_attention_style", "SoftTint|Quiet"),
-        "agent rows" | "sessions per page" => ("agent_rows", "Comfortable|Compact"),
+        "agent rows" | "agents per page" | "sessions per page" => {
+            ("agent_rows", "Comfortable|Compact")
+        }
         "hover open delay" | "hover delay" => (
             "hover_open_delay",
             "Instant|Quick|Natural|Deliberate|Patient",
@@ -292,7 +294,9 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
             "Native|SquircleGlass|Porcelain|Carbon|Monochrome",
         ),
         "running indicator" => ("running_indicator", "LuminousBar|SubtleDot|MinimalLine"),
-        "widget icons" | "widget icon style" => ("widget_icons", "Theme|Color|Accent|Outline"),
+        "tool icons" | "widget icons" | "widget icon style" => {
+            ("widget_icons", "Theme|Color|Accent|Outline")
+        }
         "dock shape" => ("dock_shape", "Pill|Nook|Rectangular"),
         "dock size" | "dock icon size" => ("dock_icon_size", "Compact|Standard|Large"),
         "dock spacing" => ("dock_spacing", "Tight|Balanced|Airy"),
@@ -467,6 +471,7 @@ fn only_known_settings_are_writable() {
         "set the running indicator to luminous bar",
         "set the running indicator to window tabs",
         "set widget icons to outline",
+        "set tool icons to outline",
         "set the interface style to dither",
         "set status indicators to still",
         "set indicator color to pearl",
@@ -477,6 +482,7 @@ fn only_known_settings_are_writable() {
         "set agent side ears to always show",
         "set agent attention style to quiet",
         "set sessions per page to five",
+        "set agents per page to five",
         "set sound palette to studio",
         "set notch weather to symbol",
         "set notch weather to temperature",

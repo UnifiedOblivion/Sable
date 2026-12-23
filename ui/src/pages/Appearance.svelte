@@ -280,7 +280,7 @@
   <h2>Change between views<span>When the Notch, Search or a panel switches views</span></h2>
   <section>
     <Row id="view_change" label="View transition" hint={changes.find(c => c[0] === prefs.view_change)?.[2] ?? ''} stack off={still}>
-      <Pictures label="Change between views" value={prefs.view_change} options={changes.map(([value, label]) => ({ value, label }))} width={112} height={72} onchange={view_change => s.change({ view_change })}>
+      <Pictures label="View transition" value={prefs.view_change} options={changes.map(([value, label]) => ({ value, label }))} width={112} height={72} onchange={view_change => s.change({ view_change })}>
         {#snippet art(value, active)}<ViewArt kind={value} style={prefs.interface_style} {active} {still}/>{/snippet}
       </Pictures>
     </Row>
