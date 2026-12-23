@@ -134,9 +134,10 @@ impl Source for Explorer {
 }
 
 /// Whether a window that was given the keyboard has it. Its program has to
-/// take it first, and until then Windows names no window in front at all.
+/// take it first, and until then Windows names no window in front at all. On
+/// a busy PC that is a while.
 fn lands(window: isize, front: impl Fn() -> isize) -> bool {
-    let end = Instant::now() + Duration::from_millis(60);
+    let end = Instant::now() + Duration::from_millis(250);
     loop {
         if front() == window {
             return true;
@@ -185,7 +186,7 @@ fn a_program_takes_a_moment_to_get_the_keyboard() {
     let looks = std::cell::Cell::new(0);
     let nobody_yet = || {
         looks.set(looks.get() + 1);
-        if looks.get() > 5 {
+        if looks.get() > 2 {
             7
         } else {
             0

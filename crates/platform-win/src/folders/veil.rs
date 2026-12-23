@@ -46,7 +46,7 @@ fn tidy(h: HWND) {
 }
 /// Let go of one and show it. It is no longer held from here on, so nothing
 /// closes it any more.
-fn lift(raw: isize) {
+pub fn lift(raw: isize) {
     for slot in &HELD {
         let _ = slot.compare_exchange(raw, 0, SeqCst, SeqCst);
     }

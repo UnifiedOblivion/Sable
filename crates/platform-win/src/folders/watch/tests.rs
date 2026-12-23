@@ -14,6 +14,8 @@ struct Fake {
     looks: Mutex<HashMap<isize, Look>>,
     /// How often any of them was read.
     read: AtomicU32,
+    /// Explorer does not answer as long as this is held.
+    answer: Mutex<()>,
     hands: Mutex<Hands>,
     front: AtomicIsize,
     /// Who was given the keyboard, in order.
@@ -78,6 +80,7 @@ impl Source for Own {
         let fake = self.0.clone();
         Box::new(move || {
             fake.read.fetch_add(1, SeqCst);
+            drop(fake.answer.lock());
             let looks = fake.looks.lock().unwrap();
             looks
                 .get(&tab.unwrap_or(window))
@@ -215,6 +218,7 @@ impl Desktop {
         let _alone = veil::alone();
         let fake = Arc::new(Fake::default());
         let shared = Shared::new(Box::new(Own(fake.clone())), 0);
+        shared.follows.store(true, SeqCst);
         Self {
             fake,
             shared,
@@ -233,8 +237,7 @@ impl Desktop {
     fn follow(&self, window: isize, tab: Option<isize>) -> mpsc::Receiver<End> {
         let (tell, told) = mpsc::channel();
         assert!(self.shared.apart(move |me| {
-            let manager = me.source.manager().unwrap();
-            let _ = tell.send(me.follow(manager, window, tab));
+            let _ = tell.send(me.follow(window, tab));
         }));
         told
     }
@@ -405,7 +408,8 @@ fn a_window_that_keeps_the_keyboard_is_not_hidden() {
         // By the time it is read, it was hidden and shown again.
         let read = desk.fake.read.load(SeqCst);
         assert!(until(|| desk.fake.read.load(SeqCst) > read));
-        assert!(is_untouched(w));
+        assert!(!held(w));
+        assert!(until(|| is_untouched(w)));
         // It goes over all the same.
         desk.shows(tab, at(&format!("plain {refuses}")));
         assert_eq!(desk.end(&told), End::Handed);
@@ -447,6 +451,7 @@ fn a_window_on_its_way_is_back_when_the_watch_ends() {
     // Giving it back does not wait for the window, which is not answering
     // now.
     let start = Instant::now();
+    desk.shared.stopped.store(true, SeqCst);
     veil::lift_all();
     assert!(!held(w) && !clear());
     assert!(start.elapsed() < Duration::from_millis(100));
@@ -456,10 +461,71 @@ fn a_window_on_its_way_is_back_when_the_watch_ends() {
     assert!(is_untouched(w));
     unsafe { DestroyWindow(handle(w)).unwrap() }
 }
-/// The switch goes off, or Sable closes, while a window is about to be
-/// hidden. The end waits for that thread, and it hides nothing.
+/// Explorer shows a new window within milliseconds, and to ask Windows for the
+/// file manager takes as long. Where the last answer was that there is none
+/// that can be followed, it is the other way round.
 #[test]
-fn the_end_waits_for_a_window_that_is_about_to_be_hidden() {
+fn a_window_is_hidden_before_anything_is_asked() {
+    let desk = Desktop::new();
+    let watch = desk.watch();
+    let asked = || desk.fake.asked.load(SeqCst);
+    assert_eq!(asked(), 1);
+    let gate = desk.fake.gate.lock().unwrap();
+    let w = window();
+    desk.tab(w, at("hidden first"));
+    watch.appeared(w);
+    assert!(until(|| asked() == 2));
+    assert!(held(w));
+    // The answer is no: it is in sight again.
+    desk.fake.unsupported.store(true, SeqCst);
+    drop(gate);
+    assert!(until(|| is_untouched(w)));
+    let gate = desk.fake.gate.lock().unwrap();
+    let next = window();
+    watch.appeared(next);
+    assert!(until(|| asked() == 3));
+    assert!(is_untouched(next));
+    drop(gate);
+    drop(watch);
+    for raw in [w, next] {
+        unsafe { DestroyWindow(handle(raw)).unwrap() }
+    }
+}
+/// Explorer takes its time to answer, and shows the window meanwhile. The
+/// keyboard is not left with it for that long.
+#[test]
+fn the_keyboard_does_not_wait_for_explorer() {
+    let desk = Desktop::new();
+    let before = window();
+    desk.shared.windows().fronts = vec![before];
+    for refuses in [false, true] {
+        let answer = desk.fake.answer.lock().unwrap();
+        let w = window();
+        desk.tab(w, at(&format!("no answer {refuses}")));
+        desk.shared.windows().busy.insert(w);
+        let read = desk.fake.read.load(SeqCst);
+        let told = desk.follow(w, None);
+        assert!(until(|| desk.fake.read.load(SeqCst) > read));
+        assert!(held(w));
+        desk.fake.refuses.store(refuses, SeqCst);
+        desk.fake.front.store(w, SeqCst);
+        desk.shared.comes_forward(w);
+        if refuses {
+            assert!(until(|| !held(w)));
+        } else {
+            assert!(until(|| *desk.fake.brought.lock().unwrap() == [before]));
+            assert!(held(w));
+        }
+        drop(answer);
+        assert_eq!(desk.end(&told), End::Handed);
+    }
+    unsafe { DestroyWindow(handle(before)).unwrap() }
+}
+/// The switch goes off, or Sable closes, while a window has only just been
+/// hidden. It is seen again at once, and the end waits for the thread that
+/// follows it.
+#[test]
+fn the_end_waits_for_whoever_follows_a_window() {
     let desk = Desktop::new();
     let watch = desk.watch();
     // Windows may report the window by itself as soon as it is made.
@@ -467,10 +533,10 @@ fn the_end_waits_for_a_window_that_is_about_to_be_hidden() {
     let w = window();
     desk.tab(w, at("late"));
     watch.appeared(w);
-    assert!(until(|| desk.fake.asked.load(SeqCst) == 1));
+    assert!(until(|| desk.fake.asked.load(SeqCst) == 2));
     let shared = watch.shared.clone();
     let ended = std::thread::spawn(move || drop(watch));
-    assert!(until(|| shared.stopped()));
+    assert!(until(|| shared.stopped() && !held(w)));
     assert!(!until_soon(|| ended.is_finished()));
     drop(gate);
     assert!(until(|| ended.is_finished()));
@@ -481,8 +547,7 @@ fn the_end_waits_for_a_window_that_is_about_to_be_hidden() {
     // The same without the end having waited: it sees that it is over.
     let told = {
         let (tell, told) = mpsc::channel();
-        let manager = FileManager::sample(r"C:\nowhere\fpilot.exe");
-        shared.apart(move |me| tell.send(me.follow(manager, w, None)).unwrap());
+        shared.apart(move |me| tell.send(me.follow(w, None)).unwrap());
         told
     };
     assert_eq!(desk.end(&told), End::Stopped);

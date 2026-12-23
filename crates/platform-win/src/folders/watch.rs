@@ -49,6 +49,8 @@ struct Windows {
     /// The windows that were in front, the latest last. None of them was on
     /// its way at that time.
     fronts: Vec<isize>,
+    /// Which window was given the keyboard in place of each hidden one.
+    given: HashMap<isize, isize>,
 }
 struct Kept {
     /// The thread that made it. A window's number is used again once it has
@@ -123,6 +125,9 @@ struct Shared {
     moved: Condvar,
     /// New windows of the file manager's that were counted for a folder.
     claimed: Mutex<HashSet<isize>>,
+    /// Whether there was a file manager that can be followed, when that was
+    /// last asked.
+    follows: AtomicBool,
     stopped: AtomicBool,
     /// How many threads follow a window now.
     followers: AtomicU32,
@@ -136,6 +141,7 @@ impl Shared {
             windows: Default::default(),
             moved: Default::default(),
             claimed: Default::default(),
+            follows: Default::default(),
             stopped: Default::default(),
             followers: Default::default(),
             thread,
@@ -205,7 +211,9 @@ fn takes_keys(raw: isize) -> bool {
 /// An Explorer window, or a tab in one, on its way to the file manager.
 struct OnItsWay {
     shared: Arc<Shared>,
-    manager: FileManager,
+    /// Nothing until it has been asked for, which is after the window is
+    /// hidden.
+    manager: Option<FileManager>,
     window: isize,
     /// The tab that is read. One window may hold several folders, and each
     /// goes by itself.
@@ -213,8 +221,6 @@ struct OnItsWay {
     /// Only that tab goes, and the window stays.
     only: bool,
     veil: Option<Veil>,
-    /// The window that was given the keyboard in place of the hidden one.
-    given: Option<isize>,
     reader: Option<Box<dyn FnMut() -> Look>>,
     /// Explorer has shown the window, seen or not.
     shown: bool,
@@ -230,24 +236,15 @@ impl OnItsWay {
         let all = tabs(handle(self.window), class);
         all.iter().map(|h| h.0 as isize).collect()
     }
-    /// A hidden window must not have the keyboard. Delete, meant for another
-    /// program, would take the file that is selected in this one. Where it
-    /// cannot be given to anyone else, the window is not hidden.
-    fn quiet(&mut self) {
-        let source = &self.shared.source;
-        if self.veil.is_none() || source.front() != self.window {
+    /// A window that is already open stays in sight: only its tab goes.
+    fn hide(&mut self) {
+        if self.only || self.veil.is_some() {
             return;
         }
-        let fronts = self.shared.windows().fronts.clone();
-        let mut before = fronts.iter().rev().filter(|w| **w != self.window);
-        if let Some(&to) = before.find(|w| takes_keys(**w)) {
-            if source.bring(to) {
-                self.given = Some(to)
-            }
-        }
-        if source.front() == self.window {
-            self.veil = None
-        }
+        self.veil = Veil::new(handle(self.window));
+        // The thread that listens counts from here how long it is hidden.
+        self.shared.tell(WM_NULL);
+        self.shared.quiet(self.window)
     }
     /// The next folder in the same window, once one of them is through.
     fn next(&mut self) -> bool {
@@ -260,13 +257,16 @@ impl OnItsWay {
     }
     /// The window is seen again, if it is still there. Where it stays, it has
     /// the keyboard as it would have had, unless someone went on meanwhile.
-    fn finish(mut self, end: End) {
-        let hidden = self.veil.take().is_some();
+    fn finish(mut self, end: End) -> End {
+        let hidden = !self.in_sight();
+        self.veil = None;
+        let given = self.shared.windows().given.remove(&self.window);
         let source = &self.shared.source;
         let stays = end != End::Handed && hidden && !self.shared.stopped();
-        if stays && self.given.is_some_and(|w| w == source.front()) {
+        if stays && given.is_some_and(|w| w == source.front()) {
             source.bring(self.window);
         }
+        end
     }
 }
 impl Desk for OnItsWay {
@@ -276,12 +276,14 @@ impl Desk for OnItsWay {
     fn rest(&mut self) -> bool {
         let moved = &self.shared.moved;
         drop(moved.wait_timeout(self.shared.windows(), STEP));
-        self.quiet();
+        self.shared.quiet(self.window);
+        // One that was given back is left as Explorer made it.
+        drop(self.veil.take_if(|veil| !veil.holds()));
         self.shown |= unsafe { IsWindowVisible(handle(self.window)) }.as_bool();
         self.holds()
     }
     fn holds(&self) -> bool {
-        !self.shared.stopped() && self.veil.as_ref().is_none_or(Veil::holds)
+        !self.shared.stopped()
     }
     fn look(&mut self) -> Look {
         if self.tab.is_none() {
@@ -300,15 +302,18 @@ impl Desk for OnItsWay {
         self.only
     }
     fn in_sight(&self) -> bool {
-        self.veil.is_none()
+        !self.veil.as_ref().is_some_and(Veil::holds)
     }
     fn typing(&self) -> bool {
         self.shared.source.typing(self.window)
     }
     fn start(&mut self, place: &Place, chosen: Option<&Path>) -> bool {
+        let Some(manager) = &self.manager else {
+            return false;
+        };
         let source = &self.shared.source;
         let (before, front) = (source.shown(), source.front());
-        let started = source.start(&self.manager, place, chosen);
+        let started = source.start(manager, place, chosen);
         self.coming = started.map(|started| Coming::new(place, before, front, started));
         self.folder = *place != Place::Home;
         self.coming.is_some()
@@ -327,7 +332,8 @@ impl Desk for OnItsWay {
         };
         // It comes forward in place of the window it stands for, but not in
         // front of anything the user has turned to since.
-        if front == self.window || self.given == Some(front) {
+        let given = self.shared.windows().given.get(&self.window).copied();
+        if front == self.window || given == Some(front) {
             source.bring(came.window);
         }
         true
@@ -363,44 +369,72 @@ impl Desk for OnItsWay {
 }
 impl Shared {
     /// Follow a window, or only one tab of it, to its end.
-    fn follow(self: &Arc<Self>, manager: FileManager, window: isize, tab: Option<isize>) -> End {
+    fn follow(self: &Arc<Self>, window: isize, tab: Option<isize>) -> End {
         if self.stopped() {
             return End::Stopped;
         }
-        // A window that is already open stays in sight: only its tab goes.
-        let veil = tab.is_none().then(|| Veil::new(handle(window))).flatten();
         let mut way = OnItsWay {
             shared: self.clone(),
-            manager,
+            manager: None,
             window,
             tab,
             only: tab.is_some(),
-            veil,
-            given: None,
+            veil: None,
             reader: None,
             shown: false,
             coming: None,
             closing: None,
             folder: false,
         };
+        // Explorer shows it any moment now. It is hidden first and shown
+        // again when the answer is no, unless that was the last one too.
+        if self.follows.load(SeqCst) {
+            way.hide()
+        }
+        way.manager = self.manager();
         // The watch may have ended just before the window was hidden.
         if self.stopped() {
-            return End::Stopped;
+            return way.finish(End::Stopped);
         }
-        // The thread that listens counts from here how long it is hidden.
-        self.tell(WM_NULL);
-        way.quiet();
+        let Some(manager) = way.manager.clone() else {
+            return way.finish(End::NotStarted);
+        };
+        way.hide();
         let end = loop {
             let end = rules::hand_over(&mut way, &GUARD);
             if way.folder && matches!(end, End::Handed | End::NoWindow) {
-                way.manager.came(end == End::Handed)
+                manager.came(end == End::Handed)
             }
             if end != End::Handed || !way.next() {
                 break end;
             }
         };
-        way.finish(end);
-        end
+        way.finish(end)
+    }
+    /// The file manager, where it can be followed.
+    fn manager(&self) -> Option<FileManager> {
+        let manager = self.source.manager().filter(|m| m.follows);
+        self.follows.store(manager.is_some(), SeqCst);
+        manager
+    }
+    /// A hidden window must not have the keyboard. Delete, meant for another
+    /// program, would take the file that is selected in this one. Where it
+    /// cannot be given to anyone else, the window is not hidden any longer.
+    fn quiet(&self, window: isize) {
+        let source = &self.source;
+        if !held(window) || source.front() != window {
+            return;
+        }
+        let fronts = self.windows().fronts.clone();
+        let mut before = fronts.iter().rev().filter(|w| **w != window);
+        if let Some(&to) = before.find(|w| takes_keys(**w)) {
+            if source.bring(to) {
+                self.windows().given.insert(window, to);
+            }
+        }
+        if source.front() == window {
+            veil::lift(window)
+        }
     }
     fn is_folder_window(&self, h: HWND) -> bool {
         is(h, self.source.classes()[0]) && self.source.trusts(maker(h).1)
@@ -418,11 +452,10 @@ impl Shared {
             return;
         }
         let started = self.apart(move |me| {
-            let manager = me.source.manager().filter(|m| m.follows);
-            let end = manager.map(|m| me.follow(m, raw, None));
+            let end = me.follow(raw, None);
             // One that Windows only made ready is looked at when it is shown.
             let seen = unsafe { IsWindowVisible(handle(raw)) }.as_bool();
-            if end != Some(End::Handed) && seen {
+            if end != End::Handed && seen {
                 me.keep(raw)
             } else {
                 me.windows().busy.remove(&raw);
@@ -444,7 +477,12 @@ impl Shared {
         // for it. Nobody was working in that.
         if self.source.front() == raw {
             let clicked = hands.button && hands.over == raw;
-            self.windows().comes_forward(raw, clicked, Instant::now())
+            self.windows().comes_forward(raw, clicked, Instant::now());
+            // Whoever follows it may be waiting for Explorer to answer, and
+            // that can take a second. The keyboard cannot wait for that.
+            if held(raw) {
+                self.apart(move |me| me.quiet(raw));
+            }
         }
         self.moved.notify_all()
     }
@@ -474,9 +512,7 @@ impl Shared {
                 return;
             };
             if !hands.made_tab(window, Front { minimized, ..front }) {
-                if let Some(manager) = me.source.manager().filter(|m| m.follows) {
-                    me.follow(manager, window, Some(raw));
-                }
+                me.follow(window, Some(raw));
             }
         });
     }
@@ -646,6 +682,7 @@ fn listen(source: Box<dyn Source>, tell: &mpsc::Sender<Arc<Shared>>, kept: &dyn 
         GetCurrentThreadId()
     };
     let shared = Shared::new(source, thread);
+    shared.manager();
     LISTENS.set(Some(shared.clone()));
     // Whatever is in front now has been there for a while.
     let front = shared.source.front();

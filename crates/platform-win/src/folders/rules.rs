@@ -165,7 +165,7 @@ pub trait Desk {
     fn now(&self) -> Instant;
     /// Let a moment pass. False when `holds` is.
     fn rest(&mut self) -> bool;
-    /// False once the watch has ended or the window has been given back.
+    /// False once the watch has ended.
     fn holds(&self) -> bool;
     fn look(&mut self) -> Look;
     /// Only a tab, in a window that stays.
