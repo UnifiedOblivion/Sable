@@ -291,7 +291,7 @@ pub(super) fn material_samples(prefs: &Preferences) -> Vec<Value> {
         .collect()
 }
 
-fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
+pub(super) fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     let mut v = serde_json::to_value(old).ok()?;
     let mut check_hotkeys = false;
     for (key, value) in patch.as_object()? {

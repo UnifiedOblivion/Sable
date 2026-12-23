@@ -29,6 +29,30 @@ impl Shot {
     pub fn save(&self, path: &std::path::Path) {
         std::fs::write(path, encode_png(&self.image()).unwrap()).unwrap()
     }
+    /// One that nothing is on yet, so that a page shows through it.
+    pub fn clear(w: usize, h: usize) -> Self {
+        let px = vec![0; w * h * 4];
+        Self { w, h, px }
+    }
+    /// Take its corners off.
+    pub fn round(&mut self, r: f32) {
+        let (w, h) = (self.w as f32, self.h as f32);
+        for (i, point) in self.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = ((i % self.w) as f32 + 0.5, (i / self.w) as f32 + 0.5);
+            let (dx, dy) = ((r - x.min(w - x)).max(0.), (r - y.min(h - y)).max(0.));
+            let there = (r - dx.hypot(dy) + 0.5).clamp(0., 1.);
+            if there < 1. {
+                *point = point.map(|v| (f32::from(v) * there).round() as u8)
+            }
+        }
+    }
+    /// Set a smaller picture into this one, its left upper corner here.
+    pub fn set(&mut self, part: &Shot, (x, y): (usize, usize)) {
+        for (row, line) in part.px.chunks(part.w * 4).enumerate() {
+            let from = ((y + row) * self.w + x) * 4;
+            self.px[from..from + line.len()].copy_from_slice(line)
+        }
+    }
     /// Leave this much of the light.
     pub fn dim(&mut self, light: f32) {
         let light = light.clamp(0., 1.);
@@ -201,8 +225,10 @@ pub struct Stage {
 impl Stage {
     pub fn new(prefs: &Preferences) -> Self {
         let (r, _) = headless(8, 8).unwrap();
+        r.set_icon_accent(prefs.accent);
         r.set_tools(prefs);
         r.set_pattern(prefs.print_pattern);
+        render::set_corners(prefs.corner_style);
         Self {
             r,
             windows: Default::default(),

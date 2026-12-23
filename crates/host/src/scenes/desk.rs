@@ -34,10 +34,75 @@ impl World {
         }
     }
 }
+/// The light one of the app's looks lies in, as the picture it is chosen by
+/// has it. The lake takes it on, and stays the same lake.
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct Light {
+    /// The dark, the middle and the brightest of it.
+    mood: [u32; 3],
+    /// Its second colour. A print on paper has the sun in it.
+    hot: u32,
+    /// It is a pale sheet that takes ink.
+    paper: bool,
+}
+impl Light {
+    /// Where a place is between the dark and the brightest. The sun is well
+    /// apart from the light round it, or it would be lost in few colours.
+    fn share(s: Spot) -> f32 {
+        ((s.light - 0.15) / 0.8).clamp(0., 1.).powf(1.8)
+    }
+    /// The lake's own light in these colours.
+    fn graded(&self, s: Spot) -> [f32; 3] {
+        let v = Self::share(s) * 2.;
+        let (from, to) = if v < 1. { (0, 1) } else { (1, 2) };
+        let [a, b] = [from, to].map(|i| rgb(self.mood[i]));
+        [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * (v - from as f32))
+    }
+    /// What Dither prints at a place, and what it prints on.
+    fn printed(&self, s: Spot, hue: u32) -> Tone {
+        if !self.paper {
+            return Tone::new(lit(s), mix(self.mood[1], self.mood[2], Self::share(s)));
+        }
+        if sunny(s) > 0.5 {
+            return Tone::new(1., self.hot);
+        }
+        // Ink is where the light is not.
+        let dark = 1. - lit(s);
+        let land = 1. - s.kind.min(1.);
+        Tone::new(
+            (0.72 * dark + 0.28 * land).powf(1.3),
+            mix(self.mood[1], hue, dark * dark),
+        )
+    }
+    fn sheet(&self) -> u32 {
+        if self.paper {
+            mix(self.mood[0], self.mood[2], 0.6)
+        } else {
+            self.mood[0]
+        }
+    }
+    /// Focus's in the dark: a line is as bright as what it runs across, and
+    /// the sun is the one thing that is filled.
+    fn penned(&self, s: Spot, ink: f32) -> [f32; 3] {
+        let (sheet, sun) = (rgb(self.mood[0]), sunny(s));
+        let line = rgb(mix(self.mood[1], self.mood[2], shine(s)));
+        let ink = (1.3 * ink).min(1.);
+        let bright = rgb(self.mood[2]);
+        [0, 1, 2].map(|k| {
+            let drawn = sheet[k] + (line[k] - sheet[k]) * ink;
+            drawn + (bright[k] - drawn) * sun
+        })
+    }
+}
+fn rgb(n: u32) -> [f32; 3] {
+    [16, 8, 0].map(|shift| (n >> shift & 255) as f32)
+}
+
 /// How a world's surfaces are dressed, as the shell dresses them.
 #[derive(Clone)]
 pub struct Skin {
     pub world: World,
+    light: Option<Light>,
     pub prefs: Preferences,
     pub palette: Palette,
     pub hue: u32,
@@ -49,10 +114,6 @@ impl Skin {
     }
     /// A world in another material than its own.
     pub fn of(world: World, material: Material) -> Self {
-        let look = Look {
-            material,
-            ..Default::default()
-        };
         let mut looks = Looks::default();
         looks.notch.inherit = true;
         let prefs = Preferences {
@@ -71,10 +132,25 @@ impl Skin {
             agent_approvals: true,
             ..Default::default()
         };
+        Self::wearing(prefs, world, None)
+    }
+    /// What a desktop wears once one of the app's looks is chosen: `set` is
+    /// what Settings then posts, and the shell takes it as it does there.
+    pub fn chosen(set: serde_json::Value, light: Light) -> Self {
+        let before = Self::new(World::Sable).prefs;
+        let prefs = webview_settings::patched(&before, set).expect("a look the shell takes");
+        let world = WORLDS
+            .into_iter()
+            .find(|w| w.style() == prefs.interface_style);
+        Self::wearing(prefs, world.unwrap(), Some(light))
+    }
+    fn wearing(prefs: Preferences, world: World, light: Option<Light>) -> Self {
+        // No surface has a look of its own here, so any of them will do.
+        let look = prefs.look(SurfaceId::Dock);
         let live = prefs.accent.ramp().live;
         let palette = Palette::for_preferences(look, true, &prefs, live);
         let hue = if palette.light {
-            prefs.accent.on(material.accent_surface()).1
+            prefs.accent_on(SurfaceId::Dock)
         } else {
             live
         };
@@ -87,6 +163,7 @@ impl Skin {
         };
         Self {
             world,
+            light,
             prefs,
             palette,
             hue,
@@ -117,17 +194,38 @@ impl Skin {
     }
 }
 
-/// How large a point of Dither's desktop is, in units of the desktop.
-const PITCH: f32 = 3.6;
-/// The desktop of a world, `desk` units large, as `view` shows it.
+/// How large a point of Dither's desktop is, in units of the desktop. A mark
+/// with a shape of its own has to be larger, or the shape is lost.
+fn pitch(pattern: DitherPattern) -> f32 {
+    match pattern {
+        DitherPattern::Cells => 8.,
+        DitherPattern::Glyphs => 9.,
+        _ => 3.6,
+    }
+}
+/// How large a desktop is, how large the lake is behind it, and which place
+/// of the lake is in its left upper corner.
+#[derive(Clone, Copy)]
+pub struct Room {
+    pub size: (f32, f32),
+    pub lake: (f32, f32),
+    pub from: (f32, f32),
+}
+/// The desktop of a world as `view` shows it.
 pub fn paint(
     land: &Land,
-    world: World,
+    skin: &Skin,
     view: View,
-    desk: (f32, f32),
+    room: Room,
     (w, h): (usize, usize),
     r: &Renderer,
 ) -> Shot {
+    let desk = room.lake;
+    let view = View {
+        x: view.x + room.from.0,
+        y: view.y + room.from.1,
+        ..view
+    };
     let place = |x: usize, y: usize| {
         let at = |v: usize, from: f32, long: f32| (from + (v as f32 + 0.5) / view.k) / long;
         (at(x, view.x, desk.0), at(y, view.y, desk.1))
@@ -138,11 +236,13 @@ pub fn paint(
     };
     let mut shot = Shot::new(w, h);
     let points = shot.px.as_chunks_mut::<4>().0;
-    match world {
+    match skin.world {
         World::Sable => in_rows(points, w, |x, y, point| {
-            put(point, seen(x, y).color.map(|v| v * 255.), grain(x, y))
+            let s = seen(x, y);
+            let own = s.color.map(|v| v * 255.);
+            put(point, skin.light.map_or(own, |l| l.graded(s)), grain(x, y))
         }),
-        World::Dither => return printed(land, view, desk, (w, h), r),
+        World::Dither => return printed(land, skin, view, desk, (w, h), r),
         World::Focus => {
             let px = 1. / (view.k * desk.1);
             in_rows(points, w, |x, y, point| {
@@ -151,7 +251,13 @@ pub fn paint(
                 let ink = [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]
                     .map(|(i, j)| (u + i * px * desk.1 / desk.0, v + j * px))
                     .map(|at| drawn(land, at, desk.0 / desk.1, px));
-                put(point, paper(v, ink.iter().sum::<f32>() / 4.), grain(x, y))
+                let ink = ink.iter().sum::<f32>() / 4.;
+                let drawn = |l: Light| l.penned(land.at(u, v), ink);
+                put(
+                    point,
+                    skin.light.map_or_else(|| paper(v, ink), drawn),
+                    grain(x, y),
+                )
             })
         }
     }
@@ -164,22 +270,28 @@ fn put(point: &mut [u8; 4], [r, g, b]: [f32; 3], noise: f32) {
 /// by the shell's own press.
 fn printed(
     land: &Land,
+    skin: &Skin,
     view: View,
     desk: (f32, f32),
     (w, h): (usize, usize),
     r: &Renderer,
 ) -> Shot {
+    let sheet = skin.light.map_or(0x08080a, |l| l.sheet());
+    let pitch = pitch(skin.prefs.print_pattern);
     let image = r.snapshot(w as f32 / view.k, h as f32 / view.k, view.k, |c| {
-        c.fill(0., 0., desk.0, desk.1, 0., 0x08080a, 1.);
-        let cell = c.grid(PITCH);
+        c.fill(0., 0., desk.0, desk.1, 0., sheet, 1.);
+        let cell = c.grid(pitch);
         let (cols, rows) = (
             (w as f32 / view.k / cell).ceil() as usize + 1,
             (h as f32 / view.k / cell).ceil() as usize + 1,
         );
-        c.print(0., 0., (cols, rows), PITCH, 1., |i, j| {
+        c.print(0., 0., (cols, rows), pitch, 1., |i, j| {
             let at = |n: usize, from: f32, long: f32| (from + (n as f32 + 0.5) * cell) / long;
             let s = land.at(at(i, view.x, desk.0), at(j, view.y, desk.1));
-            Tone::new(lit(s), ink(s))
+            match skin.light {
+                Some(l) => l.printed(s, skin.hue),
+                None => Tone::new(lit(s), ink(s)),
+            }
         })
     });
     // A picture is rounded up to whole pixels, and may be one wider.
@@ -192,14 +304,20 @@ fn printed(
 /// the land is held back, so that its ridges stand against the sky.
 fn lit(s: Spot) -> f32 {
     let land = 1. - s.kind.min(1.);
-    let sun = ((s.light - 0.85) / 0.05).clamp(0., 1.);
     let v = ((s.light * (1. - 0.36 * land) - 0.18) / 0.62).clamp(0., 1.);
     let v = 0.8 * v.powf(1.35);
-    v + (1. - v) * sun
+    v + (1. - v) * sunny(s)
+}
+/// How much of a place is the sun itself.
+fn sunny(s: Spot) -> f32 {
+    ((s.light - 0.85) / 0.05).clamp(0., 1.)
+}
+/// Where a place is between the shade and the light round the sun.
+fn shine(s: Spot) -> f32 {
+    ((s.light - 0.25) / 0.5).clamp(0., 1.)
 }
 fn ink(s: Spot) -> u32 {
-    let t = ((s.light - 0.25) / 0.5).clamp(0., 1.);
-    mix(0x5d5b72, 0xf3f1ff, t)
+    mix(0x5d5b72, 0xf3f1ff, shine(s))
 }
 /// Focus's: a pale sheet, a little darker toward its foot, and pencil.
 fn paper(v: f32, ink: f32) -> [f32; 3] {

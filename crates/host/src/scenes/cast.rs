@@ -6,7 +6,7 @@ use crate::side::{actor, Hit, Item, Side};
 use crate::widgets::sample::{moment, Set};
 use crate::widgets::{desk::draw_sheet, focus, focus::Focus, Widget};
 use crate::window_preview::{self, Card, Pose, Rect};
-use desk::{Skin, World};
+use desk::{Room, Skin, World};
 use island::Player;
 use land::Land;
 use stage::{Backs, Sheet, Shot, Stage, View};
@@ -17,6 +17,11 @@ pub const FRAME: f32 = 1. / 60.;
 /// The desktop in the pictures, in its own units. It is a small one, so that
 /// what stands on it can be read where a page shows it at half its size.
 pub const DESK: (f32, f32) = (1280., 720.);
+const WHOLE: Room = Room {
+    size: DESK,
+    lake: DESK,
+    from: (0., 0.),
+};
 /// The day it all happens on: a Thursday, a quarter to five.
 const DAY: (u16, u16, u16) = (2026, 12, 17);
 const HOUR: (u16, u16) = (16, 41);
@@ -34,6 +39,7 @@ pub struct Desktop {
     pub set: Set,
     pub stage: Stage,
     pub view: View,
+    room: Room,
     /// The empty desktop, and what a glass shows of it.
     wall: Shot,
     backs: Backs,
@@ -65,9 +71,13 @@ impl Desktop {
         Self::dressed(land, Skin::new(world), view, size)
     }
     pub fn dressed(land: &Land, skin: Skin, view: View, size: (usize, usize)) -> Self {
+        Self::within(land, skin, WHOLE, view, size)
+    }
+    /// One that may be smaller, for a piece of a desktop with all its parts.
+    pub fn within(land: &Land, skin: Skin, room: Room, view: View, size: (usize, usize)) -> Self {
         menu::SKIN.set(skin.popup());
         let stage = Stage::new(&skin.prefs);
-        let wall = desk::paint(land, skin.world, view, DESK, size, &stage.r);
+        let wall = desk::paint(land, &skin, view, room, size, &stage.r);
         let backs = Backs::of(&wall, skin.back, view.k);
         let mut set = Set::of(skin.prefs.clone(), moment(DAY, HOUR));
         fill(&mut set, land);
@@ -84,6 +94,7 @@ impl Desktop {
             set,
             stage,
             view,
+            room,
             wall,
             backs,
             dock,
@@ -130,13 +141,14 @@ impl Desktop {
         }
     }
     pub fn dock_at(&self) -> (f32, f32) {
-        ((DESK.0 - dock::WIDTH) / 2., DESK.1 - dock::FLOOR)
+        let (w, h) = self.room.size;
+        ((w - dock::WIDTH) / 2., h - dock::FLOOR)
     }
     pub fn notch_at(&self) -> (f32, f32) {
-        (DESK.0 / 2. - 250., 0.)
+        (self.room.size.0 / 2. - 250., 0.)
     }
     pub fn side_at(&self) -> (f32, f32) {
-        (0., (DESK.1 - actor::ROOM.1) / 2.)
+        (0., (self.room.size.1 - actor::ROOM.1) / 2.)
     }
     /// The middle of an icon on the Dock, on the desktop.
     pub fn icon(&self, i: usize) -> (f32, f32) {
@@ -261,6 +273,38 @@ impl Desktop {
         self.stage
             .put(shot, self.view, &self.skin, &self.backs, &sheet)
     }
+    /// Write a name on a strip `h` high under the desktop, which is made of
+    /// what the surfaces are, with a point of the accent before it.
+    pub fn label(&mut self, shot: &mut Shot, name: &str, h: f32) {
+        const SIZE: f32 = 26.;
+        let ((w, top), p, hue) = (self.room.size, self.skin.palette, self.skin.hue);
+        let middle = h / 2.;
+        let draw = |c: &Canvas| {
+            c.fill(0., 0., w + 1., h + 1., 0., p.base, 1.);
+            let long = c.measure(name, SIZE, 1);
+            let x = (w - long - 20.) / 2.;
+            c.dot(x + 5., middle, 5., hue, 1.);
+            c.text(
+                name,
+                x + 20.,
+                middle - SIZE * 0.09,
+                long + 4.,
+                SIZE,
+                1,
+                p.ink(),
+            )
+        };
+        let sheet = Sheet {
+            key: "label",
+            at: (0., top),
+            size: (w, h),
+            alpha: 1.,
+            plates: &[],
+            draw: &draw,
+        };
+        self.stage
+            .put(shot, self.view, &self.skin, &self.backs, &sheet)
+    }
     /// The Notch has heard enough, and goes back to rest.
     pub fn heard(&mut self) {
         let n = &mut self.notch;
@@ -288,7 +332,7 @@ impl Desktop {
     pub fn look(&mut self, land: &Land, view: View) {
         let size = (self.wall.w, self.wall.h);
         self.view = view;
-        self.wall = desk::paint(land, self.skin.world, view, DESK, size, &self.stage.r);
+        self.wall = desk::paint(land, &self.skin, view, self.room, size, &self.stage.r);
         self.backs = Backs::of(&self.wall, self.skin.back, view.k)
     }
     /// Move everything on by one display frame, and the clocks with it.
@@ -746,7 +790,7 @@ fn apps(r: &Renderer) -> Vec<dock::Tile> {
 fn dock(r: &Renderer, skin: &Skin, set: &Set) -> Dock {
     let mut d = Dock::default();
     d.restyle(&skin.prefs);
-    d.accent = skin.prefs.accent.ramp().live;
+    d.accent = skin.hue;
     d.weather = set.weather.as_ref().map(|w| {
         let unit = skin.prefs.temperature_unit;
         (w.sky, preferences::format_temp(w.c, unit))
