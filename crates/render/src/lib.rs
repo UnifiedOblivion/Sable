@@ -7,10 +7,13 @@ mod field;
 mod fit;
 mod gauges;
 mod grains;
+mod ground;
 mod halftone;
 mod lozenge;
 mod matrix;
+mod page;
 mod print;
+mod reach;
 mod shadow;
 mod signals;
 mod skies;
@@ -1199,6 +1202,8 @@ impl Renderer {
                 res,
                 pale: Default::default(),
                 theme: self.theme.clone(),
+                bare: Default::default(),
+                broken: Default::default(),
             })
         }
     }
@@ -1231,9 +1236,11 @@ impl Renderer {
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             rt.Clear(Some(&color(0, 0.)));
             c.transform(0., 0., 1.);
+            c.begin();
             draw(&c);
-            rt.EndDraw(None, None)
+            rt.EndDraw(None, None)?
         }
+        c.outcome()
     }
 }
 pub struct Canvas<'a> {
@@ -1247,6 +1254,10 @@ pub struct Canvas<'a> {
     pale: std::cell::Cell<bool>,
     /// The contrast theme it is drawn in. None while drawing a picture.
     theme: std::cell::Cell<Option<ContrastTheme>>,
+    /// Nothing is drawn yet on a surface that can keep its sheet, and what
+    /// went wrong in the middle of the frame. See `ground`.
+    bare: std::cell::Cell<bool>,
+    broken: std::cell::Cell<windows::core::HRESULT>,
 }
 /// Device resources that outlive one frame on a render target. Creating a
 /// gradient costs about fifteen solid fills on the CPU surface, so each
@@ -1267,6 +1278,8 @@ pub struct Resources {
     prints: halftone::Prints,
     /// What a change between two views is drawn through. See `views`.
     veils: views::Veils,
+    /// The sheet the rest stands on, while it stays the same. See `ground`.
+    ground: ground::Ground,
 }
 impl Resources {
     pub(crate) fn trim(&mut self) {
@@ -1274,6 +1287,7 @@ impl Resources {
         self.labels.clear();
         self.prints.clear();
         self.veils = Default::default();
+        self.ground.drop_picture()
     }
 }
 pub(crate) struct CachedBitmap {
@@ -1526,7 +1540,9 @@ impl Canvas<'_> {
         stroke: f32,
     ) {
         if let Some(b) = self.linear_brush(from, to, stops, alpha) {
-            self.paint_shape(s, &b, stroke)
+            self.within_shape(reach::fall(from, to, stops), s, || {
+                self.paint_shape(s, &b, stroke)
+            })
         }
     }
     pub fn lit_radial(
@@ -1537,9 +1553,7 @@ impl Canvas<'_> {
         stops: &[(f32, u32, f32)],
         alpha: f32,
     ) {
-        if let Some(b) = self.radial_brush(center, radius, stops, alpha) {
-            self.paint_shape(s, &b, 0.)
-        }
+        self.lit_radial_edge(s, center, radius, stops, alpha, 0.)
     }
     /// The same light along an outline: a glint that stays at one corner.
     pub fn lit_radial_edge(
@@ -1552,7 +1566,9 @@ impl Canvas<'_> {
         stroke: f32,
     ) {
         if let Some(b) = self.radial_brush(center, radius, stops, alpha) {
-            self.paint_shape(s, &b, stroke)
+            self.within_shape(reach::pool(center, radius, stops), s, || {
+                self.paint_shape(s, &b, stroke)
+            })
         }
     }
     /// Many round dots in one fill, for the halftone grid.

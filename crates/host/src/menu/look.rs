@@ -58,13 +58,16 @@ impl Menu {
             skin.alpha = skin.alpha.max(0.97)
         }
         let how = HOW.get();
-        let (x, y, w, h, r) = self.body();
+        let body @ (x, y, w, h, _) = self.body();
         c.opacity(self.reveal.x);
-        c.panel(x, y, w, h, r, skin);
+        c.ground((body, skin), |c, ((x, y, w, h, r), skin)| {
+            c.panel(x, y, w, h, r, skin);
+            let _own = c.pale_scope(skin.light);
+            let light = [(0., WHITE, 0.05), (1., WHITE, 0.)];
+            let k = if skin.focus { 0.25 } else { 1. };
+            c.radial(x, y, w, h, r, (x + w / 2., y), (w * 0.7, 120.), &light, k)
+        });
         let _own = c.pale_scope(skin.light);
-        let light = [(0., WHITE, 0.05), (1., WHITE, 0.)];
-        let k = if skin.focus { 0.25 } else { 1. };
-        c.radial(x, y, w, h, r, (x + w / 2., y), (w * 0.7, 120.), &light, k);
         // While the card's edge is still on its way, nothing is drawn past
         // it, and the rows are carried along by its near side.
         c.clip(x, y, w, h, || {

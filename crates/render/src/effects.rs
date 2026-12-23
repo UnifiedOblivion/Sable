@@ -464,7 +464,10 @@ impl Canvas<'_> {
         alpha: f32,
     ) {
         if let Some(b) = self.radial_brush(center, radius, values, alpha) {
-            unsafe { self.rt.FillRoundedRectangle(&rounded(x, y, w, h, r), &b) }
+            let lit = reach::pool(center, radius, values);
+            self.within(lit, rect(x, y, w, h), || unsafe {
+                self.rt.FillRoundedRectangle(&rounded(x, y, w, h, r), &b)
+            })
         }
     }
     pub fn glow(&self, x: f32, y: f32, rx: f32, ry: f32, n: u32, a: f32) {
