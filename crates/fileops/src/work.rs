@@ -199,6 +199,8 @@ struct Entry {
     answers: Option<Vec<(u32, Answer)>>,
     again: bool,
     cancel: Arc<AtomicBool>,
+    /// Its questions were answered once for a user who ended it.
+    left_out: bool,
     /// The last thing said about it, for one who asks with the same number.
     said: Option<Hear>,
 }
@@ -212,6 +214,7 @@ impl Entry {
             answers: None,
             again: false,
             cancel: Arc::default(),
+            left_out: false,
             said: None,
         }
     }
@@ -374,10 +377,14 @@ impl Worker {
                 return None;
             }
             let e = state.jobs.get_mut(&number)?;
-            if e.cancel.load(Relaxed) {
-                // Whoever ends a job that has begun leaves out what waits. What
-                // cannot be left out any more is kept beside.
-                return begun.then_some(give_up);
+            if e.cancel.load(Relaxed) && !begun {
+                return None;
+            }
+            // Whoever ends a job that has begun leaves out what waits. What
+            // cannot be left out any more is kept beside. When it is asked
+            // again after that, only the user can say how to go on.
+            if e.cancel.load(Relaxed) && !std::mem::replace(&mut e.left_out, true) {
+                return Some(give_up);
             }
             if let Some(answers) = e.answers.take() {
                 return Some(answers);
@@ -579,7 +586,7 @@ impl Worker {
             Say::Cancel => {
                 if let Some(e) = self.state().jobs.get_mut(&number) {
                     e.cancel.store(true, Relaxed);
-                    e.again = true
+                    (e.again, e.left_out) = (true, false)
                 }
             }
             Say::Resume => self.state().jobs.values_mut().for_each(|e| e.again = true),

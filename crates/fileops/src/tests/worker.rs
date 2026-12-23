@@ -1,7 +1,7 @@
 //! The worker and its windows, over the real pipe: T16, one lock, the number
 //! that is accepted once, and what happens when either side goes.
 use super::world::{
-    both, clean, contents, files, nothing_lost, replace, seen, shown, tree, two_drives, World,
+    both, clean, contents, files, name, nothing_lost, replace, seen, shown, tree, two_drives, World,
 };
 use crate::{client::*, job::*, lab::*, plan::*, sys::*, talk::*, work};
 use std::{
@@ -198,6 +198,44 @@ fn t16_the_same_files_from_everywhere() {
         }
         assert_eq!(w.join().unwrap().unwrap(), work::Left::Idle);
     }
+}
+/// A file that waits under its parked name cannot be left out. The worker does
+/// not answer for a user who said stop, again and again, while it is stuck.
+#[test]
+fn what_cannot_be_left_out_waits_for_the_user() {
+    let room = Room::new("circle");
+    files(&room, &[("a/1", "one"), ("a/2", "two")]);
+    let before = contents(&seen(&room));
+    let stuck = Rules {
+        always: vec![(Call::Rename, ".parked".into(), 5)],
+        ..rules()
+    };
+    let (lab, w) = worker(&room, stuck, 300);
+    let window = Window::of(&room);
+    let n = window.client.ask(Ask::Rename(vec![
+        (room.at("a/1"), name("2")),
+        (room.at("a/2"), name("1")),
+    ]));
+    let asked = || loop {
+        match window.next(n) {
+            Hear::Asked(..) => return,
+            Hear::Begun(..) => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    asked();
+    window.client.cancel(n);
+    asked();
+    let calls = lab.count();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(lab.count(), calls, "nothing happens until somebody answers");
+    drop(window);
+    assert_eq!(w.join().unwrap().unwrap(), work::Left::Idle);
+    // The next one finds it, and nothing is in its way any more.
+    let world = World::new(&room, rules()).unwrap();
+    world.repair(both).unwrap();
+    nothing_lost(&[], &room, &before).unwrap();
+    clean(&room).unwrap();
 }
 /// The same request again, from any window, is the same job.
 #[test]
