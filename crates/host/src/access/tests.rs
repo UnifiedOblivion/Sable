@@ -28,7 +28,9 @@ thread_local! {
     /// Stands in for UI Automation's own answer, so no test depends on what
     /// else runs on this PC.
     pub static LISTENING: Cell<Option<bool>> = const { Cell::new(None) };
-    static CALLS: Cell<usize> = const { Cell::new(0) };
+    /// Times this thread asked for memory. A program has one allocator, so
+    /// every test that counts reads this.
+    pub static CALLS: Cell<usize> = const { Cell::new(0) };
 }
 struct Counter;
 // SAFETY: all calls are forwarded unchanged to the system allocator.
@@ -587,6 +589,42 @@ fn a_menu_reads_its_shortcuts_and_its_place() {
     assert_eq!(at.name, "Copy Name");
     assert_eq!((at.keys.as_str(), at.place), ("Ctrl C", Some((2, 3))));
 }
+/// Every button of every widget is listed where a click finds it, under the
+/// words it shows.
+#[test]
+fn every_widget_is_read_and_pressed() {
+    let set = widgets::tests::Set::new(InterfaceStyle::Sable);
+    let s = set.sources();
+    let pad = widgets::desk::PAD;
+    for (kind, size, face) in widgets::tests::all() {
+        let w = widgets::Widget::new(kind, size, Some(face), &s);
+        let f = frame(w.at.w + 2. * pad, w.at.h + 2. * pad);
+        let tree = widget_list(&w, (pad, pad), f);
+        let hit = |x, y| w.hit(x, y).map(What::Widget);
+        let aside = |what| !matches!(what, What::Widget(a) if a.presses());
+        agrees(&tree, f, pad, hit, aside);
+        assert_eq!(tree.items[0].name, kind.label());
+        assert_eq!(tree.items[1].name, w.value());
+        let mut names = HashSet::new();
+        for e in &tree.items[2..] {
+            assert!(names.insert(&e.name), "{kind:?} says {} twice", e.name)
+        }
+    }
+    // Agents and notes are told apart by what they are about.
+    let list = |kind| {
+        let w = widgets::Widget::new(kind, WidgetSize::Large, Some(0), &s);
+        let f = frame(w.at.w + 2. * pad, w.at.h + 2. * pad);
+        let tree = widget_list(&w, (pad, pad), f);
+        tree.items.into_iter().map(|e| e.name).collect::<Vec<_>>()
+    };
+    let agents = list(WidgetKind::Agents);
+    assert!(
+        agents.iter().any(|n| n.ends_with(", Waiting for you")),
+        "{agents:?}"
+    );
+    let notes = list(WidgetKind::Notes);
+    assert!(notes.iter().any(|n| n == "Send the invoice"), "{notes:?}");
+}
 #[test]
 fn a_card_and_the_previews_are_read() {
     let prefs = Preferences::default();
@@ -604,7 +642,7 @@ fn a_card_and_the_previews_are_read() {
         ..blank.sources(&prefs, widgets::when::now())
     };
     let card = menu::Card::of(WidgetKind::Storage, &now, (0, 0));
-    let tree = card_list(&card, frame(320., card.height()));
+    let tree = widget_list(&card.widget, (0., 0.), frame(320., card.height()));
     sound(&tree);
     let read: Vec<_> = tree.items.iter().map(|e| e.name.as_str()).collect();
     assert!(read[0].starts_with("Storage"), "{read:?}");

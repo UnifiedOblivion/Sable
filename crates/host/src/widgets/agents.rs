@@ -62,7 +62,7 @@ impl Agents {
     fn tiles(at: &Plan) -> (usize, usize) {
         match at.size {
             WidgetSize::Small => (2, 2),
-            WidgetSize::Medium => (4, 2),
+            WidgetSize::Medium => (3, 2),
             WidgetSize::Large => (3, 3),
         }
     }
@@ -150,25 +150,17 @@ impl Agents {
                 );
                 continue;
             }
-            let size = if at.large() { 32. } else { 26. };
-            self.signal(v, (x + 10., y + 10., size), row.state);
-            v.text(
-                &row.title,
-                x + 10.,
-                y + h - if at.large() { 28. } else { 14. },
-                w - 18.,
-                (TINY, 1),
-                WHITE,
-            );
+            let (x, w) = (x + 8., w - 14.);
             if at.large() {
-                v.text(
-                    word(row.state),
-                    x + 10.,
-                    y + h - 13.,
-                    w - 18.,
-                    (TINY, 1),
-                    v.quiet(),
-                )
+                // The tiles of a card are lower than those of a widget.
+                let size = if h < 96. { 26. } else { 32. };
+                self.signal(v, (x, y + 7., size), row.state);
+                v.lines(&row.title, x, y + h - 45., w, TINY, 2);
+                let y = y + h - 12.;
+                v.text(word(row.state), x, y, w, (TINY, 1), v.quiet())
+            } else {
+                self.signal(v, (x, y + 6., 24.), row.state);
+                v.lines(&row.title, x, y + 40., w, TINY, 2)
             }
         }
     }
@@ -235,6 +227,17 @@ impl Part for Agents {
             action: Action::Open,
             at: (0., 0., at.w, at.h),
         })
+    }
+    fn called(&self, action: Action) -> Option<String> {
+        let Action::Agent(i) = action else {
+            return None;
+        };
+        let row = self
+            .rows
+            .as_ref()?
+            .iter()
+            .find(|r| r.index == usize::from(i))?;
+        Some(format!("{}, {}", row.title, word(row.state)))
     }
     fn lights(&self) -> (bool, bool) {
         (self.count != (0, 0), false)

@@ -156,10 +156,7 @@ impl Load {
             _ => {
                 self.ring(v, (82., 82., 58.), 7., cpu, v.hue);
                 self.ring(v, (82., 82., 43.), 7., memory, self.second(v));
-                let text = Percent::new(self.now.cpu);
-                let height = 14.;
-                let wide = v.figure_width(&text, height);
-                v.figure(&text, (82. - wide / 2.).round(), 75., height);
+                self.inside(v, (82., 82.), self.now.cpu, "Processor", 14.)
             }
         }
     }
@@ -184,17 +181,17 @@ impl Load {
                 }
             }
             _ => {
-                self.ring(v, (72., 76., 46.), 8., self.seen.0.x, v.hue);
-                self.inside(v, (72., 76.), self.now.cpu, "Processor", 14.);
+                self.ring(v, (70., 82., 46.), 8., self.seen.0.x, v.hue);
+                self.inside(v, (70., 82.), self.now.cpu, "Processor", 14.);
                 let hue = self.second(v);
-                self.ring(v, (192., 76., 46.), 8., self.seen.1.x, hue);
-                self.inside(v, (192., 76.), self.now.memory, "Memory", 14.);
+                self.ring(v, (190., 82., 46.), 8., self.seen.1.x, hue);
+                self.inside(v, (190., 82.), self.now.memory, "Memory", 14.);
                 let x = 260.;
                 let w = at.right() - x;
-                v.text("In use", x, 48., w, (TINY, 1), v.quiet());
-                v.text(&self.used, x, 66., w, (BODY, 1), WHITE);
-                v.text("Of", x, 90., w, (TINY, 1), v.quiet());
-                v.text(&self.whole, x, 108., w, (BODY, 1), WHITE)
+                v.text("In use", x, 54., w, (TINY, 1), v.quiet());
+                v.text(&self.used, x, 71., w, (BODY, 1), WHITE);
+                v.text("Of", x, 95., w, (TINY, 1), v.quiet());
+                v.text(&self.whole, x, 112., w, (BODY, 1), WHITE)
             }
         }
     }
@@ -288,7 +285,7 @@ impl Part for Load {
         if self.now.memory_total == 0 {
             return v.empty(
                 Glyph::Sliders,
-                "Reading",
+                "Measuring",
                 "The first reading takes two seconds",
             );
         }

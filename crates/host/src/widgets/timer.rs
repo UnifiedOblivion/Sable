@@ -17,6 +17,8 @@ struct Facts {
     /// What the line under the name says: when it ends, or how it stands.
     says: String,
     today: String,
+    /// How long the session is.
+    length: String,
     week: [f32; 7],
     /// The column of today, and the weekday the week starts on.
     day: usize,
@@ -24,6 +26,17 @@ struct Facts {
     total: String,
     /// The share of the week's aim that is done, where there is an aim.
     aim: Option<f32>,
+}
+impl Facts {
+    /// The line beside a session under way. The large one says what today
+    /// holds with the week, so there it is the length of the session.
+    fn beside(&self, at: &Plan) -> (&'static str, &str) {
+        if at.large() {
+            ("Session", &self.length)
+        } else {
+            ("Today", &self.today)
+        }
+    }
 }
 pub struct Timer {
     facts: Option<Facts>,
@@ -60,7 +73,23 @@ const BESIDE: f32 = 160.;
 /// The size of a button, and of the first one in a small widget.
 const BUTTON: f32 = 32.;
 
+/// The length after this one, round to the first.
+fn following(minutes: u16) -> u16 {
+    LENGTHS
+        .into_iter()
+        .find(|n| *n > minutes)
+        .unwrap_or(LENGTHS[0])
+}
+
 impl Timer {
+    /// Where the figure of a small one can be clicked.
+    fn figure_box(at: &Plan) -> Box4 {
+        match at.face {
+            TICKS => (M - 6., 32., at.room() + 12., 46.),
+            POINTS => (M - 6., 114., 92., 36.),
+            _ => (40., 46., 84., 36.),
+        }
+    }
     fn value(now: &Now) -> f32 {
         match now.stage {
             Stage::Idle => 0.,
@@ -158,11 +187,31 @@ impl Timer {
                 v.round(Action::Finish, Glyph::Check, false);
                 v.round(Action::Discard, Glyph::Trash, false)
             }
-            Stage::Done => {}
+            // The ring closes into a check of its own. Elsewhere one takes
+            // the place of the first button.
+            Stage::Done => {
+                let at = v.at;
+                let (x, y) = match (at.face, at.small()) {
+                    (TICKS, true) => (at.right() - 36., 112.),
+                    (TICKS, false) => (at.right() - 36., 40.),
+                    (POINTS, true) => (at.right() - 36., 114.),
+                    (POINTS, false) => (BESIDE, 110.),
+                    _ => return,
+                };
+                v.c.fade(self.close.x, || {
+                    v.c.disc(x + 18., y + 18., 18., 18., v.hue, 1.);
+                    let ink = calendar::on_accent(v.hue);
+                    v.c.inked(false, || v.c.glyph(Glyph::Check, x + 9., y + 9., 18., ink))
+                })
+            }
         }
     }
     fn small(&self, v: &View, f: &Facts) {
         let at = v.at;
+        if f.now.stage == Stage::Idle {
+            let next = Action::Length(following(f.chosen));
+            v.lit(next, Self::figure_box(&at), 10.)
+        }
         match at.face {
             TICKS => {
                 v.text(&f.name, M, M + 6., at.room(), (LABEL, 1), v.quiet());
@@ -170,11 +219,14 @@ impl Timer {
                 self.figure.draw(v, M, 38., height);
                 self.ticks(v, f, (M, 86., at.room(), 12.));
                 if f.now.stage == Stage::Done {
-                    v.text(&f.says, M, 132., at.room(), (LABEL, 1), WHITE)
+                    v.text(&f.says, M, 130., 92., (LABEL, 1), WHITE)
                 }
             }
             POINTS => {
                 self.points(v, f, (M, M, at.room(), 88.));
+                if f.now.stage == Stage::Done {
+                    return v.text(&f.says, M, 132., 92., (LABEL, 1), WHITE);
+                }
                 let height = v.fit(&self.figure.text, 90., 21.);
                 self.figure.draw(v, M, 122., height);
             }
@@ -203,7 +255,8 @@ impl Timer {
             self.figure.draw(v, M, 38. + (42. - height) / 2., height);
             self.ticks(v, f, (M, 94., at.room(), 14.));
             if f.now.stage != Stage::Idle {
-                self.today(v, f, 138.)
+                let (name, reads) = f.beside(&at);
+                v.pair(name, reads, 138.)
             }
             return;
         }
@@ -219,13 +272,11 @@ impl Timer {
         v.text(&f.name, BESIDE, 26., w, (HEAD, 1), WHITE);
         v.text(self.says(v, f), BESIDE, 46., w, (LABEL, 1), v.quiet());
         if f.now.stage != Stage::Idle {
-            v.text("Today", BESIDE, 80., 60., (LABEL, 1), v.quiet());
-            let x = BESIDE + v.wide("Today", (LABEL, 1)) + 8.;
-            v.text(&f.today, x, 80., right - x, (LABEL, 1 | TABULAR), WHITE)
+            let (name, reads) = f.beside(&at);
+            v.text(name, BESIDE, 80., 60., (LABEL, 1), v.quiet());
+            let x = BESIDE + v.wide(name, (LABEL, 1)) + 8.;
+            v.text(reads, x, 80., right - x, (LABEL, 1 | TABULAR), WHITE)
         }
-    }
-    fn today(&self, v: &View, f: &Facts, y: f32) {
-        v.pair("Today", &f.today, y)
     }
     /// The week under it: a bar for each day, and the aim where there is one.
     fn week(&self, v: &View, f: &Facts) {
@@ -249,7 +300,7 @@ impl Timer {
             let ink = if col == f.day { WHITE } else { quiet };
             v.centre(name, x, foot - 32., step, (TINY, 1), ink)
         }
-        self.today(v, f, foot - 7.)
+        v.pair("Today", &f.today, foot - 7.)
     }
 }
 /// The columns, the rows and the pitch in which `count` points fill the box
@@ -303,6 +354,7 @@ impl Part for Timer {
                 }
             },
             today: day_text(s.focus.log.day(today)),
+            length: length(now.total.div_ceil(MINUTE) as u32),
             week: week.map(|d| d.minutes as f32 / most),
             day: (today - start) as usize,
             start: when::weekday(start),
@@ -374,12 +426,18 @@ impl Part for Timer {
             Stage::Done => None,
         };
         let going = matches!(f.now.stage, Stage::Running | Stage::Paused);
+        if at.small() && f.now.stage == Stage::Idle {
+            // There is no room for the four lengths, so the figure turns
+            // through them.
+            let (x, y, w, h) = Self::figure_box(at);
+            put(Action::Length(following(f.chosen)), x, y, w, h)
+        }
         match (at.size, at.face, first) {
             (_, _, None) => {}
             (WidgetSize::Small, TICKS, Some(first)) => {
                 put(first, M, 112., 36., 36.);
                 if going {
-                    put(Action::AddFive, 60., 116., 40., 28.);
+                    put(Action::AddFive, 60., 114., 44., BUTTON);
                     put(Action::Finish, 112., 112., 36., 36.)
                 }
             }
@@ -389,9 +447,9 @@ impl Part for Timer {
             (WidgetSize::Small, _, Some(first)) => put(first, 64., 86., 36., 36.),
             (_, TICKS, Some(first)) => {
                 if going {
-                    let x = at.right() - 4. * BUTTON - 20.;
+                    let x = at.right() - 4. * BUTTON - 24.;
                     put(first, x, 42., BUTTON, BUTTON);
-                    put(Action::AddFive, x + 36., 44., 44., 28.);
+                    put(Action::AddFive, x + 36., 42., 44., BUTTON);
                     put(Action::Finish, x + 84., 42., BUTTON, BUTTON);
                     put(Action::Discard, x + 120., 42., BUTTON, BUTTON)
                 } else {
@@ -405,7 +463,7 @@ impl Part for Timer {
             (_, _, Some(first)) => {
                 if going {
                     put(first, BESIDE, 110., 36., 36.);
-                    put(Action::AddFive, BESIDE + 44., 114., 44., 28.);
+                    put(Action::AddFive, BESIDE + 44., 112., 44., BUTTON);
                     put(Action::Finish, BESIDE + 96., 112., BUTTON, BUTTON);
                     put(Action::Discard, BESIDE + 132., 112., BUTTON, BUTTON)
                 } else {
@@ -495,6 +553,13 @@ mod tests {
             assert!(pitch >= 6., "{count}: {pitch}")
         }
         assert_eq!(grid(25, 88., 88.).0, 5)
+    }
+    #[test]
+    fn the_lengths_follow_each_other_round() {
+        let round: Vec<_> = LENGTHS.into_iter().map(following).collect();
+        assert_eq!(round, [25, 45, 60, 15]);
+        // A length from elsewhere joins them.
+        assert_eq!((following(20), following(240)), (25, 15))
     }
     #[test]
     fn countdowns_read_the_second_they_are_in() {

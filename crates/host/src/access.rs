@@ -21,7 +21,7 @@ mod provider;
 mod ring;
 mod scan;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 pub use keys::{Keys, Place};
 pub use lists::agent_name;
@@ -82,6 +82,8 @@ pub enum What {
     Menu(usize),
     Preview(window_preview::Spot),
     Capture(capture::Act),
+    /// On a card above the Dock or a widget on the desktop.
+    Widget(widgets::Action),
 }
 /// One thing on a surface.
 #[derive(Clone, Debug)]

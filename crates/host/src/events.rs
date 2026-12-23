@@ -2005,6 +2005,7 @@ impl App {
                         notification_area::READY => self.tray_ready(),
                         SYSTEM_READY => self.finish_system(),
                         VOLUME_CHANGED => self.volume_changed(),
+                        COVER_CHANGED if msg.wParam.0 == widgets::desk::MOVED => self.desk_covers(),
                         COVER_CHANGED => {
                             if msg.wParam.0 == fullscreen::FRONT {
                                 if let Some(cover) = &mut self.cover {
