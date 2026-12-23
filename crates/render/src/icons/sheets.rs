@@ -87,6 +87,53 @@ fn sheet_glyphs() {
         |c, i, x, y| c.glyph(all[i], x, y, 20., 0x16161a),
     )
 }
+/// Every moving mark, twelve frames from left to right, in each world.
+#[test]
+#[ignore]
+fn sheet_motion() {
+    let worlds = [
+        ("gel", World::Gel, false),
+        ("gel-calm", World::Gel, true),
+        ("cells", World::Cells, false),
+        ("line", World::Line, false),
+    ];
+    let (r, _) = headless(1, 1).unwrap();
+    let marks = Moving::ALL;
+    let half = marks.len().div_ceil(2);
+    for (tag, world, calm) in worlds {
+        let how = Manner {
+            world,
+            calm,
+            plays: Some(IconMotion::Lively),
+        };
+        for size in [20f32, 32., 48.] {
+            let cell = size * 1.4;
+            let (w, h) = (cell * 25., cell * half as f32);
+            let image = r
+                .snapshot(w, h, 1., |c| {
+                    c.fill(0., 0., w, h, 0., NIGHT, 1.);
+                    for (i, &mark) in marks.iter().enumerate() {
+                        let left = (i / half) as f32 * 13. * cell;
+                        for frame in 0..12 {
+                            let x = left + frame as f32 * cell + cell * 0.2;
+                            let y = (i % half) as f32 * cell + cell * 0.2;
+                            c.moving(
+                                mark,
+                                frame as f32 / 11.,
+                                (x.round(), y.round()),
+                                size,
+                                WHITE,
+                                how,
+                            )
+                        }
+                    }
+                })
+                .unwrap();
+            let by = if size < 30. { 3 } else { 2 };
+            save(&format!("motion-{tag}-{size}"), &magnified(&image, by))
+        }
+    }
+}
 /// The optical marks at every size, a row to a size.
 #[test]
 #[ignore]

@@ -196,6 +196,21 @@ pub(super) fn is_small(g: Glyph, size: f32) -> bool {
         _ => 17.5,
     }
 }
+/// The mark whose lines this one keeps to. Two states of one thing stand on
+/// the same pixels, so what they share does not jump when one replaces the
+/// other.
+pub(super) fn basis(g: Glyph) -> Glyph {
+    match g {
+        Glyph::Unlock => Glyph::Lock,
+        Glyph::MicOff => Glyph::Mic,
+        Glyph::BellOff => Glyph::Bell,
+        Glyph::Hide => Glyph::Eye,
+        Glyph::CloudOff => Glyph::Cloud,
+        Glyph::DisplayOff => Glyph::Display,
+        Glyph::Mute | Glyph::VolumeLow => Glyph::Volume,
+        _ => g,
+    }
+}
 /// The parts of a mark, back to front, for one shown `size` pixels wide. The
 /// box each one is drawn in is the 24-unit grid, so the size a caller gives
 /// includes the clear margin.
@@ -1224,7 +1239,8 @@ fn large(g: Glyph) -> &'static [Part] {
             Run(&[(12., 18.), (12., 21.2)], 0.),
             SLASH,
         ],
-        Up => &[Run(&[(5.6, 15.2), (12., 8.8), (18.4, 15.2)], 0.8)],
-        Down => &[Run(&[(5.6, 8.8), (12., 15.2), (18.4, 8.8)], 0.8)],
+        // The same chevron as `Right`, a quarter turn either way.
+        Up => &[Run(&[(5.6, 14.8), (12., 8.4), (18.4, 14.8)], 0.8)],
+        Down => &[Run(&[(5.6, 9.2), (12., 15.6), (18.4, 9.2)], 0.8)],
     }
 }

@@ -356,7 +356,7 @@ fn fitted(g: Glyph, size: f32) -> fit::Fit {
     }
     FITS.with_borrow_mut(|fits| {
         *fits.entry((g, size as u8)).or_insert_with(|| {
-            let (frame, own) = family::parts(g, size);
+            let (frame, own) = family::parts(family::basis(g), size);
             fit::Fit::new(frame.iter().chain(own), size)
         })
     })
@@ -371,9 +371,11 @@ fn luminance(n: u32) -> f32 {
 
 mod family;
 mod fit;
+mod moving;
 mod plates;
 #[cfg(test)]
 mod sheets;
+pub use moving::{Manner, Moving, World};
 use plates::*;
 use std::ops::Range;
 
