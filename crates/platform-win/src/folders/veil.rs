@@ -11,6 +11,9 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 
 /// More at once than this are handed over in plain sight.
 const ROOM: usize = 8;
+/// In place of a window: someone has taken this place and is about to write
+/// down since when. The time that is there belongs to the window before.
+const TAKEN: isize = -1;
 static HELD: [AtomicIsize; ROOM] = [const { AtomicIsize::new(0) }; ROOM];
 static SINCE: [AtomicU64; ROOM] = [const { AtomicU64::new(0) }; ROOM];
 /// Sable is ending. From here on nothing is hidden any more.
@@ -56,7 +59,7 @@ pub fn lift(raw: isize) {
 pub fn lift_all() {
     for slot in &HELD {
         let raw = slot.load(SeqCst);
-        if raw != 0 {
+        if raw != 0 && raw != TAKEN {
             lift(raw)
         }
     }
@@ -84,7 +87,7 @@ pub fn let_go_late() -> Option<u32> {
     let mut next = None;
     for (slot, since) in HELD.iter().zip(&SINCE) {
         let raw = slot.load(SeqCst);
-        if raw == 0 {
+        if raw == 0 || raw == TAKEN {
             continue;
         }
         let age = now.saturating_sub(since.load(SeqCst));
@@ -113,6 +116,19 @@ pub fn recover(h: HWND) {
     }
 }
 
+/// Write down that a window is held, where there is a place left. `between`
+/// runs where the place is taken and nothing is in it yet, for the tests.
+fn take(raw: isize, between: impl FnOnce()) -> bool {
+    let now = unsafe { GetTickCount64() };
+    let free = |s: &AtomicIsize| s.compare_exchange(0, TAKEN, SeqCst, SeqCst).is_ok();
+    let Some(slot) = HELD.iter().position(free) else {
+        return false;
+    };
+    between();
+    SINCE[slot].store(now, SeqCst);
+    HELD[slot].store(raw, SeqCst);
+    true
+}
 /// One hidden window. It is shown again when this is dropped.
 pub struct Veil(isize);
 impl Veil {
@@ -132,11 +148,9 @@ impl Veil {
         if raw == 0 || style & WS_EX_LAYERED.0 as isize != 0 || ended() {
             return None;
         }
-        let now = unsafe { GetTickCount64() };
-        let slot = HELD
-            .iter()
-            .position(|s| s.compare_exchange(0, raw, SeqCst, SeqCst).is_ok())?;
-        SINCE[slot].store(now, SeqCst);
+        if !take(raw, || {}) {
+            return None;
+        }
         let veil = Self(raw);
         unsafe {
             SetWindowLongPtrW(h, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
@@ -244,6 +258,23 @@ mod tests {
         assert_eq!(alpha(w.0), Some(0));
         recover(w.0);
         assert_eq!(alpha(w.0), Some(255));
+    }
+    /// Another thread looks for what was held too long while a window is only
+    /// just being hidden, in the place of one from long ago.
+    #[test]
+    fn a_window_is_not_as_old_as_the_one_before_it() {
+        let _alone = alone();
+        let w = made();
+        let raw = w.0 .0 as isize;
+        SINCE.iter().for_each(|since| since.store(0, SeqCst));
+        assert!(take(raw, || assert_eq!(let_go_late(), None)));
+        assert!(held(raw));
+        assert!(let_go_late().is_some_and(|ms| ms > 1000));
+        lift(raw);
+        // Nor does someone who gives everything back free the place.
+        assert!(take(raw, lift_all));
+        assert!(held(raw));
+        lift(raw)
     }
     /// Ended between the two steps of hiding: no longer drawn, and nothing
     /// says how opaque it is.

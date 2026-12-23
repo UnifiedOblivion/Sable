@@ -582,7 +582,17 @@ fn the_watch_leaves_nothing_behind() {
     // Closed by the user: there is nothing to listen to any more.
     unsafe { DestroyWindow(handle(open)).unwrap() }
     assert!(until(|| !kept(open)));
-    assert!(held_by(5), "{}", Arc::strong_count(&shared));
+    let left = || {
+        let windows = shared.windows();
+        let kept: Vec<_> = windows.kept.keys().collect();
+        let followers = shared.followers.load(SeqCst);
+        format!(
+            "{} hold it, {followers} follow, kept {kept:x?}, busy {:x?}, open {open:x}, w {w:x}",
+            Arc::strong_count(&shared),
+            windows.busy
+        )
+    };
+    assert!(held_by(5), "{}", left());
     // One is still on its way when the watch ends.
     let last = window();
     watch.appeared(last);

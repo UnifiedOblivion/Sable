@@ -494,16 +494,20 @@ impl Shared {
             return;
         }
         self.apart(move |me| {
-            // It is made apart from the window and joined to it.
-            let window = (0..60).find_map(|_| {
+            // It is made apart from the window and joined to it, unless it is
+            // gone again by then.
+            let end = made + Duration::from_millis(500);
+            let window = loop {
                 let root = unsafe { GetAncestor(handle(raw), GA_ROOT) };
                 if is(root, me.source.classes()[0]) {
-                    return Some(root.0 as isize);
+                    break root.0 as isize;
                 }
-                std::thread::sleep(Duration::from_millis(8));
-                None
-            });
-            let Some(window) = window else { return };
+                let there = unsafe { IsWindow(Some(handle(raw))) }.as_bool();
+                if !there || me.stopped() || Instant::now() >= end {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(8))
+            };
             let minimized = unsafe { IsIconic(handle(window)) }.as_bool();
             // Coming to the front is part of the same request. Give it time
             // to be reported.
