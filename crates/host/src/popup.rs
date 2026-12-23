@@ -76,20 +76,20 @@ fn dock_weather_can_be_restored_without_the_clock() -> Result<()> {
             "weather_location": "Berlin", "temperature_unit": "Celsius"
         }))?;
         app.dock_mut().update(1., true);
-        let weather = app.dock().utility_anchor(dock::Utility::Weather);
-        assert_eq!(app.dock().utility_at(weather), Some(dock::Utility::Weather));
+        let weather = app.dock().utility_anchor(WidgetKind::Weather);
+        assert_eq!(app.dock().utility_at(weather), Some(WidgetKind::Weather));
         choose(&mut app, weather, false)?;
         assert_eq!(app.dock().utility_width() > 0., clock);
         assert_eq!(app.weather.reading.is_some(), notch);
         // With no instruments left, the Dock's outer margin still answers.
         let restore = if clock {
-            app.dock().utility_anchor(dock::Utility::Clock)
+            app.dock().utility_anchor(WidgetKind::Clock)
         } else {
             app.dock().layout().left + 4.
         };
         choose(&mut app, restore, true)?;
-        let weather = app.dock().utility_anchor(dock::Utility::Weather);
-        assert_eq!(app.dock().utility_at(weather), Some(dock::Utility::Weather));
+        let weather = app.dock().utility_anchor(WidgetKind::Weather);
+        assert_eq!(app.dock().utility_at(weather), Some(WidgetKind::Weather));
         assert_eq!(app.bar.prefs.show_clock, clock);
         assert_eq!(app.bar.prefs.notch_sky, notch);
         assert_eq!(app.bar.prefs.weather_location, "Berlin");
@@ -293,10 +293,9 @@ impl App {
     /// clock, the space around its tiles.
     pub fn prepare_surface_popup(&mut self, x: f32) -> Result<()> {
         self.dismiss_popup();
-        let rows = if self.dock().utility_at(x).is_some() {
-            menu::utility_items(&self.bar.prefs)
-        } else {
-            menu::surface_items(&self.bar.prefs)
+        let rows = match self.dock().utility_at(x) {
+            Some(kind) => menu::instrument_items(&self.bar.prefs, kind),
+            None => menu::surface_items(&self.bar.prefs),
         };
         let slot = self.dock().insertion(x);
         self.open_menu(rows, CHROME, 0, x, slot);
@@ -631,6 +630,11 @@ impl App {
             }
             Action::SetDockWeather(show) => {
                 self.patch_settings(serde_json::json!({"show_weather": show}))
+            }
+            Action::HideInstrument(kind) => {
+                let mut kept = self.bar.prefs.dock_widgets.clone();
+                kept.retain(|k| *k != kind);
+                self.patch_settings(serde_json::json!({"dock_widgets": kept}))
             }
             Action::ToggleClock
             | Action::ToggleTemp

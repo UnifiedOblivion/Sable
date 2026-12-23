@@ -9,11 +9,11 @@
   import SignalLight from './SignalLight.svelte'
   import WidgetIcon from './WidgetIcon.svelte'
   import Icon, { glyphFor } from './Icon.svelte'
-  import { SEARCH_GROUPS, type Pin, type Prefs } from './shell'
+  import { SEARCH_GROUPS, type Behind, type Pin, type Prefs } from './shell'
   import Optic from './Optic.svelte'
   let { look, prefs, pins, icons, scene = 'Rest', quick = [], pane = false }: {
     prefs: Prefs
-    look: { style: string; light: boolean; glass: boolean }
+    look: { style: string; light: boolean; glass: boolean; back: Behind }
     pins: Pin[]; icons: Record<string, string>; scene?: string; quick?: [string, string][]; pane?: boolean
   } = $props()
   const searching = $derived(scene === 'Searching' || scene === 'Files')

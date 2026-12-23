@@ -24,6 +24,7 @@ mod file_manager;
 mod fullscreen;
 mod glass;
 mod installed;
+mod instruments;
 mod items;
 mod launcher;
 mod live;
@@ -386,6 +387,8 @@ struct App {
     exiting_card: Option<menu::Card>,
     /// The widgets on the desktop, and the focus session they share.
     desk: widgets::desk::Desk,
+    /// When the Dock's instruments are read again.
+    instruments: instruments::Instruments,
     /// The widgets in an open Hub, and what the Notch says of the battery.
     extras: notch::Extras,
     /// What each kind of window is drawn with: Notch, Dock, Search, Popups.
@@ -532,6 +535,7 @@ impl App {
             card: None,
             exiting_card: None,
             desk: Default::default(),
+            instruments: Default::default(),
             extras: Default::default(),
             palettes: [POPUP; 4],
             backdrops: Default::default(),
@@ -782,7 +786,9 @@ impl App {
     /// agent's badge, they step with the Notch's, at the rate the motion
     /// setting names. A drawn emblem turns smoothly and keeps every frame.
     fn dock_stride(&self, s: &Screen, surface: &Surface) -> f64 {
-        if surface.dirty || s.edges.dock_moved || s.dock_lights.is_none() {
+        // The light of an app that is starting steps with them.
+        let launch = s.dock.as_ref().is_some_and(|(_, d)| d.launch_light_only);
+        if surface.dirty || s.edges.dock_moved || s.dock_lights.is_none() && !launch {
             1.
         } else {
             s.dock_clock.stride_at(self.bar.prefs.light_steps())
@@ -893,6 +899,7 @@ impl App {
             self.backdrops[i] = glass::Backdrop {
                 saturation: look.saturation(),
                 blur: look.extra_blur(),
+                dim: self.palettes[i].dim,
                 tone: self.palettes[i].tone,
                 lens: self.palettes[i].lens(),
             };
@@ -906,6 +913,7 @@ impl App {
         }
         menu::SKIN.set(self.palettes[MENU]);
         self.desk.changed();
+        self.instruments.reset();
         menu::HOW.set(Manner::new(&self.palettes[MENU], prefs, self.reduce));
         let mut look = prefs.look(SURFACES[MENU]);
         if opaque && look.material.is_glass() {
@@ -1093,7 +1101,14 @@ impl App {
         let chrome = (surface.hwnd(), surface.bounds, surface.scale);
         let outline =
             (self.palettes[DOCK].glass && self.screens[s].dock_visible()).then(|| dock.outline());
-        self.set_glass(DOCK, chrome, outline, self.screens[s].edges.bottom.x)
+        let alpha = self.screens[s].edges.bottom.x;
+        let tip = dock.tip_outline().map(|(o, shown)| (o, shown * alpha));
+        self.set_glass(DOCK, chrome, outline, alpha);
+        if let Some(glass) = &mut self.glass {
+            // A label without its glass still reads: it is drawn all the same.
+            let place = (chrome.0, chrome.2);
+            let _ = glass.label(&self.renderer, place, tip, self.backdrops[DOCK]);
+        }
     }
     fn glass_notch(&mut self, s: usize) {
         let Some((surface, island)) = &self.screens[s].notch else {
@@ -1277,6 +1292,7 @@ impl App {
             // A display's first Dock starts in the saved style, settled,
             // with the pins every other Dock shows.
             let mut dock = Dock::default();
+            self.instruments.reset();
             dock.prefs = prefs.clone();
             dock.accent = style.hues[DOCK];
             dock.short_date.clone_from(&style.short_date);
@@ -1600,7 +1616,7 @@ impl App {
                 access::draw_ring(c, palette, hue, ring, None)
             }
         };
-        let lights = if let Some(patch) = dock.badge_patch() {
+        let lights = if let Some(patch) = dock.badge_patch(scale) {
             self.renderer.frame_with_overlay(
                 &mut surface.cache,
                 b,
@@ -2031,7 +2047,7 @@ impl App {
                             && surface.cache.is_some()
                         {
                             painted = true;
-                        } else if dock.badge_patch().is_some() {
+                        } else if dock.badge_patch(surface.scale).is_some() {
                             let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
                             let alpha = (255. * screen.edges.bottom.x).round() as u8;
                             if let Some(dirty) = self.renderer.patch_cycle(

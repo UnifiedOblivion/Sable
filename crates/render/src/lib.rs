@@ -4,6 +4,7 @@ mod board;
 mod clocks;
 mod effects;
 mod field;
+mod fit;
 mod gauges;
 mod grains;
 mod halftone;
@@ -56,6 +57,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 pub mod avatar;
 pub use platform_win::preferences::*;
+pub use platform_win::widgets::WidgetKind;
 /// Short, tabular minutes and seconds without allocating a String while drawing.
 pub struct Timecode([u8; 12], usize);
 impl Timecode {
@@ -136,14 +138,17 @@ pub struct Palette {
     pub widget_accent: u32,
     /// Dot intensity after interface style and contrast have been applied.
     pub dither: f32,
+    /// How the compositor dims the desktop under a dark glass where it is
+    /// bright: cap and fall. See `Material::dim`. Left alone on any other.
+    pub dim: [f32; 2],
     /// What the compositor does to the brightness of the desktop under a
-    /// glass before the tint: amplitude, exponent, offset. See
-    /// `Material::tone`. Left alone on a solid.
+    /// pale glass before the tint: amplitude, exponent, offset. See
+    /// `Material::tone`. Left alone on any other.
     pub tone: [f32; 3],
     /// How far the body of a glass deepens below its upper edge: fully on
-    /// Dark Liquid Glass, less on Liquid Glass, and nought on any other
-    /// sheet. Over a pale desktop either would be one flat grey without it.
-    /// It only darkens, so ink gains by it.
+    /// Dark Liquid Glass, by a breath on Liquid Glass, whose middle stays
+    /// clear, and nought on any other sheet. It only darkens, so ink gains
+    /// by it.
     pub smoke: f32,
 }
 /// What a glass has behind it.
@@ -166,6 +171,7 @@ impl Behind {
     }
 }
 const UNTONED: [f32; 3] = [1., 1., 0.];
+const UNDIMMED: [f32; 2] = [1., 0.];
 impl Palette {
     pub const fn solid(raised: u32, base: u32) -> Self {
         Self {
@@ -189,9 +195,15 @@ impl Palette {
             widget_icons: FocusIcons::Color,
             widget_accent: VIOLET,
             dither: 0.,
+            dim: UNDIMMED,
             tone: UNTONED,
             smoke: 0.,
         }
+    }
+    /// A colour of the desktop as the compositor leaves it under this sheet,
+    /// before the tint goes over it.
+    pub fn seen(&self, desktop: u32) -> u32 {
+        accent::toned(accent::dimmed(desktop, self.dim), self.tone)
     }
     /// The palette of a surface's look. `backed` says the compositor is
     /// blurring the desktop behind the window. Without it a glass thickens,
@@ -244,6 +256,11 @@ impl Palette {
                 Behind::Plain => look.plain_alpha(),
                 Behind::Nothing => alpha.max(0.9),
             },
+            dim: if spec.glass && behind == Behind::Toned {
+                look.dim()
+            } else {
+                UNDIMMED
+            },
             tone: if spec.glass && behind == Behind::Toned {
                 look.tone()
             } else {
@@ -269,30 +286,23 @@ impl Palette {
             // The clearest setting keeps half of it.
             smoke: match look.material {
                 Material::DarkLiquidGlass => (alpha / 0.3).clamp(0.5, 1.),
-                Material::LiquidGlass => 0.3,
+                Material::LiquidGlass => 0.1,
                 _ => 0.,
             },
         };
         // A Focus tone recolours the tint. The glass still keeps the
-        // promise its material makes in its own colour.
+        // promise its material makes in its own colour. Every glass makes
+        // it where the compositor has its say.
         if spec.glass && palette.reads(look.material.spec().top) {
             palette.carry(spec.top, behind)
-        } else if spec.glass && behind == Behind::Toned {
-            // The clear glass has too thin a tint to carry ink over a white
-            // desktop, so there the desktop itself is dimmed instead,
-            // with a little room for the light on the sheet. Its exponent is
-            // left alone: each channel is toned on its own, and lifting the
-            // middle of them turns a blue desktop green.
-            palette.carry(spec.top, behind);
-            palette.tone[0] *= 0.95
         }
         palette
     }
     /// The ink clears 4.5:1 where a tint of `colour` covers the desktop
     /// that is hardest on it, as the compositor leaves that desktop.
     fn reads(&self, colour: u32) -> bool {
-        use platform_win::accent::{contrast, over, toned};
-        let worst = toned(if self.light { 0x000000 } else { 0xffffff }, self.tone);
+        use platform_win::accent::{contrast, over};
+        let worst = self.seen(if self.light { 0x000000 } else { 0xffffff });
         contrast(self.ink(), over(colour, worst, self.alpha as f64)) >= 4.5
     }
     /// Make a tint of `colour` readable. Where the compositor tones the
@@ -301,11 +311,12 @@ impl Palette {
     fn carry(&mut self, colour: u32, behind: Behind) {
         while !self.reads(colour) {
             let [amplitude, _, offset] = &mut self.tone;
+            let [cap, _] = &mut self.dim;
             if behind == Behind::Toned && self.light && *offset < 1. {
                 *offset = (*offset + 0.01).min(1.);
                 *amplitude = amplitude.min(1. - *offset)
-            } else if behind == Behind::Toned && !self.light && *amplitude > 0. {
-                *amplitude = (*amplitude - 0.01).max(0.)
+            } else if behind == Behind::Toned && !self.light && *cap > 0. {
+                *cap = (*cap - 0.01).max(0.)
             } else if self.alpha < 0.94 {
                 self.alpha += 0.01
             } else {
@@ -703,7 +714,7 @@ fn lens_depth_is_limited_to_glass_without_increased_contrast() {
 }
 #[test]
 fn focus_preserves_original_finishes_and_glass_legibility() {
-    use platform_win::accent::{contrast, over, toned};
+    use platform_win::accent::{contrast, over};
     for &material in Material::ALL {
         let look = Look {
             material,
@@ -737,10 +748,7 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
                 assert_eq!(palette(&prefs), expected);
                 prefs.interface_style = InterfaceStyle::Focus;
                 let p = palette(&prefs);
-                if matches!(
-                    material,
-                    Material::LightLiquidGlass | Material::DarkLiquidGlass
-                ) {
+                if material.is_glass() {
                     let backdrop = if p.light { 0 } else { 0xffffff };
                     for tint in [0, VIOLET, 0xffffff] {
                         let accented = Look {
@@ -751,8 +759,12 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
                         // The accent narrows what shows through and leaves
                         // the tint as thin as the sliders set it.
                         assert_eq!(tinted.alpha, look.tint_alpha());
-                        for tinted in [tinted, Palette::untoned(accented, &prefs, tint)] {
-                            let seen = toned(backdrop, tinted.tone);
+                        // The clear glass makes its promise where the
+                        // compositor dims the desktop for it.
+                        let alone = (material != Material::LiquidGlass)
+                            .then(|| Palette::untoned(accented, &prefs, tint));
+                        for tinted in std::iter::once(tinted).chain(alone) {
+                            let seen = tinted.seen(backdrop);
                             let paint = over(tinted.raised, seen, tinted.alpha as f64);
                             assert!(
                                 contrast(tinted.ink(), paint) >= 4.5,

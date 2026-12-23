@@ -617,13 +617,15 @@ fn resting_notch_switches_to_timer_and_back() {
     assert!(app.notebook.timer().is_none());
     assert!(app.island().readout == before);
     let s = app.dock_at;
-    app.hover_item(s, Some(items::CLOCK.into())).unwrap();
+    app.hover_item(s, Some(dock::instrument_id(WidgetKind::Clock)))
+        .unwrap();
     assert!(app.items.detail_at.is_some() && app.card.is_none());
     app.hover_item(s, None).unwrap();
     app.show_due_detail(f64::INFINITY).unwrap();
     assert!(app.card.is_none());
     app.bar.prefs.dock_widget_hover = DockWidgetHover::Highlight;
-    app.hover_item(s, Some(items::CLOCK.into())).unwrap();
+    app.hover_item(s, Some(dock::instrument_id(WidgetKind::Clock)))
+        .unwrap();
     assert!(app.items.detail_at.is_none());
     std::fs::remove_file(path).unwrap()
 }

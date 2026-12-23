@@ -18,7 +18,14 @@ type Files = (i32, Vec<PathBuf>);
 /// `wparam` of `PIN_OVER` and `PIN_DROP` when the files are over, or were
 /// let go on, the Recycle Bin's tile.
 pub const BIN: usize = 2;
+/// `wparam` of `PIN_OVER` when the Dock takes nothing of what is held over
+/// it: it is no file, the bin will not have it, or no pin is free.
+pub const NOT_FILES: usize = 3;
+pub const NOT_BIN: usize = 4;
+pub const NO_ROOM: usize = 5;
 thread_local! {
+    /// Every place on the Dock is taken.
+    static FULL: Cell<bool> = const { Cell::new(false) };
     static DROPS:RefCell<VecDeque<Files>>=const{RefCell::new(VecDeque::new())};
     /// Files let go on the Recycle Bin's tile, one drop at a time.
     static BIN_DROPS: RefCell<VecDeque<Vec<PathBuf>>> = const { RefCell::new(VecDeque::new()) };
@@ -58,6 +65,10 @@ pub fn take() -> Option<Files> {
 }
 pub fn take_bin() -> Option<Vec<PathBuf>> {
     BIN_DROPS.with_borrow_mut(|q| q.pop_front())
+}
+/// Say whether the Dock has room for another pin.
+pub fn set_full(full: bool) {
+    FULL.set(full)
 }
 /// Say where a Dock shows the Recycle Bin, or that it shows none.
 pub fn set_bin(win: HWND, rect: Option<RECT>) {
@@ -140,13 +151,18 @@ impl Target_Impl {
     fn over(&self, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         unsafe {
             let bin = over_bin(self.win, pt.x, pt.y);
-            *effect = effect_at(self.valid.get(), bin, self.binnable.get(), (*effect).0);
-            let what = if *effect == DROPEFFECT_NONE {
-                0
-            } else if bin {
-                BIN
+            let full = FULL.get() && !bin && self.valid.get();
+            *effect = if full {
+                DROPEFFECT_NONE
             } else {
-                1
+                effect_at(self.valid.get(), bin, self.binnable.get(), (*effect).0)
+            };
+            let what = match (*effect == DROPEFFECT_NONE, bin) {
+                (false, true) => BIN,
+                (false, false) => 1,
+                _ if full => NO_ROOM,
+                (true, true) if self.valid.get() => NOT_BIN,
+                _ => NOT_FILES,
             };
             PostMessageW(
                 Some(self.win),

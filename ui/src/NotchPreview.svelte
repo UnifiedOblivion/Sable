@@ -16,10 +16,10 @@
   import { sway, wayOf } from './motion'
   import { describe, drawn, type Drawn } from './drawn.svelte'
   import { settings } from './settings'
-  import { hoverDelay, hubName, motionRate, type Prefs, type Snapshot } from './shell'
+  import { hoverDelay, hubName, motionRate, type Behind, type Prefs, type Snapshot } from './shell'
   let { mood, snapshot, icons, visible, look, hover = false, calm = false, beside = false, onchange }: {
     mood: string; snapshot: Snapshot; icons: Record<string, string>; visible: boolean
-    look: { style: string; light: boolean; glass: boolean; contrast?: boolean }
+    look: { style: string; light: boolean; glass: boolean; contrast?: boolean; back: Behind }
     hover?: boolean; calm?: boolean
     /** It wears a second look, next to the desktop's own. */
     beside?: boolean

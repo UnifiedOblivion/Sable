@@ -223,7 +223,7 @@ fn check_search_ink(prefs: Preferences) {
             menu::SKIN.set(previous);
             let panel = panel.unwrap();
             // The desktop as the compositor leaves it under this glass.
-            let backdrop = platform_win::accent::toned(backdrop, palette.tone);
+            let backdrop = palette.seen(backdrop);
             let still = renderer
                 .snapshot(740., 240., 2., |c| {
                     c.fill(0., 0., 740., 240., 0., backdrop, 1.);
@@ -633,9 +633,9 @@ fn instruments_review(app: &App, dir: &Path) -> AnyResult<()> {
                 desk.update(1., true);
                 if i == 1 || i == 3 {
                     let target = if i == 1 {
-                        dock::Utility::Weather
+                        WidgetKind::Weather
                     } else {
-                        dock::Utility::Clock
+                        WidgetKind::Clock
                     };
                     desk.pointer(desk.utility_anchor(target), dock::FLOOR - 26.);
                     desk.update(1., true);
@@ -879,8 +879,9 @@ fn reader_review(app: &App, dir: &Path) -> AnyResult<()> {
                 );
                 let y = i as f32 * 227. + 14.;
                 let x = (570. - card.layout.w) / 2.;
-                card.draw_base(c, p, x, y);
-                card.draw_over(c, p, x, y, None);
+                let pose = window_preview::Pose::rest(&card, x, y, card.layout.w / 2.);
+                card.draw_base(c, p, pose);
+                card.draw_over(c, p, pose, None);
             }
         })?;
         fs::write(
@@ -1497,7 +1498,7 @@ fn notch_review(app: &App, dir: &Path) -> AnyResult<()> {
             desk.weather = Some((WeatherSky::PartlyCloudy, "44°F".into()));
             desk.update(1., true);
             let x = if i == 3 {
-                desk.utility_anchor(dock::Utility::Clock)
+                desk.utility_anchor(WidgetKind::Clock)
             } else {
                 dock::WIDTH / 2. - 60.
             };

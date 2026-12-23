@@ -93,6 +93,7 @@ impl App {
                     self.ui.dirty = true;
                 }
                 self.sync_items();
+                self.note_front();
                 self.sync_icons(false)
             }
         }
@@ -160,8 +161,14 @@ impl App {
             self.trim_at = Some(now() + 3.)
         }
     }
+    /// Which window is in use, for the marks on the Dock.
+    fn note_front(&mut self) {
+        let front = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) };
+        self.items.brought_forward(front.0 as usize)
+    }
     pub fn refresh_windows(&mut self) {
         if self.bar.icons.is_some() {
+            self.note_front();
             self.bar.inventory.correlated_windows =
                 discovery::running(&mut self.bar.inventory.apps);
             if self.bar.writable && self.bar.prefs.show_open_apps {
