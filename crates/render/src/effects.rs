@@ -308,7 +308,8 @@ impl Canvas<'_> {
                 0x9e3779b97f4a7c15
             } else {
                 0
-            };
+            }
+            ^ self.theme_key();
         match res.gradients.entry(k) {
             std::collections::hash_map::Entry::Occupied(mut slot) => f(slot.get_mut()),
             std::collections::hash_map::Entry::Vacant(slot) => {
@@ -317,7 +318,7 @@ impl Canvas<'_> {
                     for (dst, &(position, n, a)) in buf.iter_mut().zip(values) {
                         *dst = D2D1_GRADIENT_STOP {
                             position,
-                            color: color(self.tone(n), a),
+                            color: self.shown(n, a),
                         };
                     }
                     unsafe {
@@ -333,7 +334,7 @@ impl Canvas<'_> {
                         .iter()
                         .map(|&(position, n, a)| D2D1_GRADIENT_STOP {
                             position,
-                            color: color(self.tone(n), a),
+                            color: self.shown(n, a),
                         })
                         .collect();
                     unsafe {
@@ -386,7 +387,8 @@ impl Canvas<'_> {
         alpha: f32,
     ) -> Option<ID2D1Brush> {
         let opacity = alpha * unsafe { self.brush.GetOpacity() };
-        if opacity <= 0. {
+        // These are pools of light. A contrast theme has none.
+        if opacity <= 0. || self.theme().is_some() {
             return None;
         }
         self.gradient(values, |g| unsafe {
@@ -477,9 +479,10 @@ impl Canvas<'_> {
         unsafe { self.rt.FillEllipse(&ellipse(x, y, rx, ry), self.ink(n, a)) }
     }
     pub fn circle(&self, x: f32, y: f32, rx: f32, ry: f32, n: u32, a: f32, width: f32) {
+        let ink = self.ink(n, self.firm(a, width));
         unsafe {
             self.rt
-                .DrawEllipse(&ellipse(x, y, rx, ry), self.ink(n, a), width, None)
+                .DrawEllipse(&ellipse(x, y, rx, ry), ink, width, None)
         }
     }
     /// An ellipse filled with a radial gradient. `center` and `radius` place
@@ -537,6 +540,9 @@ impl Canvas<'_> {
     /// Edge light for a raised surface. The hairline is brightest along the
     /// top, where the specular rim sits, and falls away down the sides.
     pub fn lip(&self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        if self.theme().is_some() {
+            return;
+        }
         self.ring_linear(
             x,
             y,
@@ -550,6 +556,9 @@ impl Canvas<'_> {
         self.rim(x + r, y, w - r * 2.)
     }
     pub fn rim(&self, x: f32, y: f32, w: f32) {
+        if self.theme().is_some() {
+            return;
+        }
         self.linear(
             x,
             y,
@@ -910,6 +919,9 @@ impl Canvas<'_> {
         let h = b.3;
         let (top, foot) = p.rim;
         self.inked(false, || {
+            if let Some(theme) = self.theme() {
+                return self.solid(s, theme.text, 1., 2.);
+            }
             if p.contrast {
                 // Replace the decorative rim. A white glint crossing the
                 // dark keyline splits the edge on pale glass at 100% DPI.
@@ -1057,6 +1069,12 @@ impl Canvas<'_> {
     /// An inset selection moves with the caller's spring. The darkest
     /// point is under the trailing accessories to keep shortcut hints legible.
     pub fn selection(&self, x: f32, y: f32, w: f32, h: f32, r: f32, hue: u32, skin: Palette) {
+        if let Some(theme) = self.theme() {
+            // A frame, so the words on it keep the colour they are read in.
+            return self.inked(false, || {
+                self.ring(x + 1., y + 1., w - 2., h - 2., r, theme.highlight, 1., 2.)
+            });
+        }
         if skin.focus {
             // A neutral face leaves the accent for matched text and actions.
             // The canvas maps white to dark ink on pale sheets.
@@ -1292,7 +1310,7 @@ impl Canvas<'_> {
         }
     }
     pub fn grain(&self, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        if let Some(brush) = self.grain_brush(0.008) {
+        if let Some(brush) = self.grain_brush(0.008).filter(|_| self.theme().is_none()) {
             unsafe {
                 self.rt
                     .FillRoundedRectangle(&rounded(x, y, w, h, r), &brush)
@@ -1557,8 +1575,12 @@ impl Canvas<'_> {
         };
         if let Some(style) = style {
             unsafe {
-                self.rt
-                    .DrawRoundedRectangle(&rounded(x, y, w, h, r), self.ink(n, a), 1., &style)
+                self.rt.DrawRoundedRectangle(
+                    &rounded(x, y, w, h, r),
+                    self.ink(n, self.firm(a, 1.)),
+                    1.,
+                    &style,
+                )
             }
         }
     }

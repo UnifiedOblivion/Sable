@@ -2,6 +2,7 @@ pub mod accent;
 pub mod agents;
 pub mod chord;
 pub mod clipboard;
+pub mod contrast;
 pub mod discovery;
 pub mod dragout;
 pub mod files;

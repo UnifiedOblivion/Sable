@@ -187,7 +187,7 @@ impl Canvas<'_> {
     /// The same for a sheet that is dark or `pale`.
     pub(crate) fn fall(&self, (x, y, w, h): (f32, f32, f32, f32), r: f32, d: f32, pale: bool) {
         let opacity = unsafe { self.brush.GetOpacity() };
-        if opacity <= 0. || w <= 0. || h <= 0. || d <= 0. {
+        if opacity <= 0. || w <= 0. || h <= 0. || d <= 0. || self.theme().is_some() {
             return;
         }
         let r = r.min(w * 0.5).min(h * 0.5).max(0.);

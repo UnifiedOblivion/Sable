@@ -174,18 +174,23 @@ impl App {
                 .then(b.updated_at.cmp(&a.updated_at))
                 .then(a.id.cmp(&b.id))
         });
-        if self.bar.prefs.agent_attention_chime
-            && rows.iter().any(|s| {
-                s.state == AgentStatus::Waiting
-                    && !self.agents.rows.iter().any(|old| {
-                        old.id == s.id
-                            && old.state == s.state
-                            && old.approval_id == s.approval_id
-                            && old.attention_key == s.attention_key
-                    })
-            })
-        {
-            self.cue(voice::tts::Cue::Alert);
+        let asks = rows.iter().find(|s| {
+            s.state == AgentStatus::Waiting
+                && !self.agents.rows.iter().any(|old| {
+                    old.id == s.id
+                        && old.state == s.state
+                        && old.approval_id == s.approval_id
+                        && old.attention_key == s.attention_key
+                })
+        });
+        if let Some(s) = asks {
+            if self.bar.prefs.agent_attention_chime {
+                self.cue(voice::tts::Cue::Alert);
+            }
+            if access::listening() {
+                let name = access::agent_name(s);
+                self.announce(&format!("{name} needs you"), true)
+            }
         }
         // A session that was at work and has now finished or failed. One
         // seen for the first time already in that state says nothing new.

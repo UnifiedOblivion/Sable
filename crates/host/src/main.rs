@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod access;
 mod agents;
 mod answers;
 mod cards;
@@ -218,7 +219,7 @@ impl Screen {
     pub fn dock_visible(&self) -> bool {
         self.connected
             && self.dock_wanted
-            && (!self.fullscreen || self.edges.exiting)
+            && (!self.fullscreen || self.edges.exiting || self.edges.keyed)
             && self.edges.bottom.x > 0.
     }
     /// The Notch stays through a full-screen app while it is doing
@@ -256,6 +257,9 @@ struct DesktopStyle {
 }
 
 struct App {
+    /// The keyboard on the shell's surfaces, and what a screen reader is
+    /// told of them.
+    access: access::Access,
     agents: agents::Monitor,
     media: media::Monitor,
     area: notification_area::Area,
@@ -315,6 +319,8 @@ struct App {
     /// The display the next opening of Search goes to, whatever the
     /// setting: the one a Dock asked from.
     search_on: Option<usize>,
+    /// The Windows contrast theme in use. Tests set one of their own.
+    theme: Option<ContrastTheme>,
     /// Layout passes run, for the proofs.
     layouts: u32,
     /// Docks take dropped files. Only the interactive shell and the proof
@@ -424,6 +430,7 @@ impl App {
     // and accessibility settings to use. Proofs start with the sample layout.
     fn create(live: bool) -> Result<Self> {
         Ok(Self {
+            access: Default::default(),
             agents: Default::default(),
             media: Default::default(),
             area: Default::default(),
@@ -465,6 +472,7 @@ impl App {
             seen: Default::default(),
             active: 0,
             search_on: None,
+            theme: None,
             layouts: 0,
             drops: false,
 
@@ -758,6 +766,11 @@ impl App {
         // it is the darker step that still reads there.
         let mut hues = [live; 4];
         render::set_corners(prefs.corner_style);
+        if self.bar.writable {
+            self.theme = ContrastTheme::current()
+        }
+        self.renderer.set_theme(self.theme);
+        capture::gfx::set_theme(self.theme);
         for (i, surface) in SURFACES.into_iter().enumerate() {
             let mut look = prefs.look(surface);
             if opaque && look.material.is_glass() {
@@ -768,6 +781,9 @@ impl App {
             } else {
                 Palette::for_preferences(look, backed, prefs, live)
             };
+            if let Some(theme) = self.theme {
+                self.palettes[i] = self.palettes[i].themed(theme)
+            }
             // What the compositor does to the desktop behind this surface.
             self.backdrops[i] = glass::Backdrop {
                 saturation: look.saturation(),
@@ -779,7 +795,10 @@ impl App {
                 hues[i] = prefs.accent_on(surface)
             }
         }
-        self.palettes[MENU] = self.palettes[MENU].lifted();
+        match self.theme {
+            Some(theme) => hues = [theme.highlight; 4],
+            None => self.palettes[MENU] = self.palettes[MENU].lifted(),
+        }
         menu::SKIN.set(self.palettes[MENU]);
         self.bar.hue = hues[SEARCH];
         let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
@@ -1459,19 +1478,31 @@ impl App {
             return Ok(());
         };
         let (b, scale) = (surface.bounds, surface.scale);
+        let keys = self.access.keys.as_ref();
+        let ring = keys.and_then(|k| k.ring(access::Place::Dock(s), (b, scale), Some(&*dock)));
+        let hue = self.bar.prefs.accent_on(SurfaceId::Dock);
+        let ringed = |c: &Canvas| {
+            if let Some(ring) = ring {
+                access::draw_ring(c, palette, hue, ring, None)
+            }
+        };
         let lights = if let Some(patch) = dock.badge_patch() {
             self.renderer.frame_with_overlay(
                 &mut surface.cache,
                 b,
                 scale,
                 patch,
-                |c| dock.draw_badge_base(c, palette, &self.clock),
+                |c| {
+                    dock.draw_badge_base(c, palette, &self.clock);
+                    ringed(c)
+                },
                 |c| dock.draw_badge_overlay(c, palette),
             )?;
             dock.badge_lights()
         } else {
             self.renderer.frame(&mut surface.cache, b, scale, |c| {
-                dock.draw(c, palette, &self.clock)
+                dock.draw(c, palette, &self.clock);
+                ringed(c)
             })?;
             None
         };
@@ -1499,6 +1530,15 @@ impl App {
             return Ok(());
         };
         let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
+        let keys = self.access.keys.as_ref();
+        let ring = keys.and_then(|k| k.ring(access::Place::Notch(s), (b, scale), None));
+        let hue = self.bar.prefs.accent_on(SurfaceId::Notch);
+        let ringed = |c: &Canvas, island: &Island| {
+            if let Some(ring) = ring {
+                let within = access::notch_shape(island);
+                access::draw_ring(c, palette, hue, ring, Some(within))
+            }
+        };
         if let Some(patch) = (!island.needs_measure)
             .then(|| island.ear_patch())
             .flatten()
@@ -1508,13 +1548,17 @@ impl App {
                 b,
                 scale,
                 patch,
-                |c| island.draw_ear_base(c, palette),
+                |c| {
+                    island.draw_ear_base(c, palette);
+                    ringed(c, island)
+                },
                 |c| island.draw_ear_overlay(c, palette),
             )?;
         } else {
             self.renderer.frame(&mut surface.cache, b, scale, |c| {
                 island.measure_preview(c);
-                island.draw(c, palette)
+                island.draw(c, palette);
+                ringed(c, island)
             })?;
         }
         let lights = island.ambient_lights();
@@ -2109,6 +2153,7 @@ fn run() -> AnyResult<()> {
         }
         None => {
             app.items.live = true;
+            capture::overlay::describe_with(access::object, access::gone);
             // Only the interactive shell may change a Windows setting. A
             // proof never reaches this line.
             hardware::arm();

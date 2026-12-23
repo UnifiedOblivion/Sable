@@ -597,11 +597,17 @@ impl Canvas<'_> {
         (cols, rows): (usize, usize),
         pitch: f32,
         alpha: f32,
-        tone: impl FnMut(usize, usize) -> Tone,
+        mut tone: impl FnMut(usize, usize) -> Tone,
     ) {
         if cols == 0 || rows == 0 || alpha <= 0. {
             return;
         }
+        let theme = self.theme();
+        let tone = |i, j| {
+            let Tone { light, color } = tone(i, j);
+            let color = theme.map_or(color, |t| t.stand_in(color));
+            Tone { light, color }
+        };
         let half = self.grid(pitch) / 2.;
         let middle = (x + half * cols as f32, y + half * rows as f32);
         let seat = self.seat(middle, (cols, rows), pitch);
@@ -727,7 +733,7 @@ impl Canvas<'_> {
     /// at its middle and thins upward and toward both ends, where its points
     /// drop out one by one in the order of an 8 × 8 tile.
     pub fn dither_fade(&self, x: f32, y: f32, w: f32, h: f32, color: u32, strength: f32) {
-        if strength <= 0. || w < 6. || h < 3. {
+        if strength <= 0. || w < 6. || h < 3. || self.theme().is_some() {
             return;
         }
         let pitch = 3.;
@@ -758,7 +764,7 @@ impl Canvas<'_> {
     /// sinking into the surface below it. It has no motion of its own.
     pub fn halftone(&self, x: f32, y: f32, w: f32, h: f32, color: u32, strength: f32) {
         use std::f32::consts::TAU;
-        if strength <= 0. || w < 3. || h < 3. {
+        if strength <= 0. || w < 3. || h < 3. || self.theme().is_some() {
             return;
         }
         let pitch = 4.5_f32.max(w / 86.).max(h / 10.).min(w.min(h));

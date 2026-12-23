@@ -553,8 +553,7 @@ impl App {
             // The app's own menu opens beside the Notch, which stays as it
             // is. Most apps open it at the pointer; one that opens it at its
             // hidden taskbar icon is brought to where the click was.
-            let mut at = POINT::default();
-            let anchor = unsafe { GetCursorPos(&mut at) }.is_ok().then_some(at);
+            let anchor = self.menu_point();
             self.area.worker = Some(items::spawn(READY, move || {
                 run(job)?;
                 if let Some(at) = anchor {

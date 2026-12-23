@@ -292,6 +292,7 @@ impl Canvas<'_> {
             px,
             res: self.res,
             pale: std::cell::Cell::new(self.pale.get()),
+            theme: self.theme.clone(),
         };
         unsafe {
             let opacity = self.brush.GetOpacity();

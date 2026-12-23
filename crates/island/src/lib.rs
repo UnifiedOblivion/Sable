@@ -351,7 +351,7 @@ fn lines_before(preview: &Option<LivePreview>) -> bool {
     preview.as_ref().is_some_and(|lp| lp.label == "Original")
 }
 /// Space between the screen edge and a floating notch.
-const GAP: f32 = 6.;
+pub const GAP: f32 = 6.;
 /// Tiles the Controls drawer has room for.
 pub const DRAWER: usize = 6;
 /// One favourite as the Hub draws it. The host says what it stands for.
@@ -1155,8 +1155,31 @@ impl Island {
         let (i, v, _) = self.level.as_ref()?;
         Some((self.controls.get(*i)?.0, format!("{}%", (v * 100.).round())))
     }
+    /// What the Active head calls a state of the voice.
+    pub fn mood_label(&self, m: Mood) -> &'static str {
+        match m {
+            Mood::Idle if self.is_reply() => "Sable",
+            Mood::Idle => "Ready",
+            Mood::Listening if self.clipboard_edit => "Edit clipboard",
+            Mood::Listening if self.editing => "Edit selection",
+            Mood::Listening if self.asking => "Ask Sable",
+            Mood::Listening if self.hands_free && self.live_preview.is_none() => "Hands-free",
+            Mood::Listening => "Listening",
+            // Names the speaker, so it is not read as the user's turn.
+            Mood::Speaking => "Sable speaking",
+            Mood::Searching => "Searching web",
+            Mood::Thinking if self.transcribing.is_some() => "Transcribing",
+            Mood::Thinking if self.editing => "Editing",
+            Mood::Thinking if !self.asking => "Finishing text",
+            Mood::Thinking => "Thinking",
+        }
+    }
+    /// The name of a tab, by its place in the bar.
+    pub fn tab_name(i: usize) -> &'static str {
+        TABS.get(i).map_or("", |t| t.0)
+    }
     /// A quick control's level from 0 to 1, if its value is a percentage.
-    fn shown(&self, i: usize) -> Option<f32> {
+    pub fn shown(&self, i: usize) -> Option<f32> {
         if let Some((slot, v, _)) = &self.level {
             if *slot == i {
                 return Some(*v);
@@ -2137,7 +2160,7 @@ impl Island {
             return;
         };
         let span = ((0., top), (0., top + h));
-        if p.glass || p.focus {
+        if p.glass || p.focus || c.theme().is_some() {
             // The sheet is see-through, so its shadow stays outside it.
             if p.glass {
                 c.punch(&body);
@@ -3255,22 +3278,7 @@ impl Island {
         }
         let (left, width) = self.lane_bounds();
         for &(_, m, _, a) in group {
-            let label = match m {
-                Mood::Idle if self.is_reply() => "Sable",
-                Mood::Idle => "Ready",
-                Mood::Listening if self.clipboard_edit => "Edit clipboard",
-                Mood::Listening if self.editing => "Edit selection",
-                Mood::Listening if self.asking => "Ask Sable",
-                Mood::Listening if self.hands_free && self.live_preview.is_none() => "Hands-free",
-                Mood::Listening => "Listening",
-                // Names the speaker, so it is not read as the user's turn.
-                Mood::Speaking => "Sable speaking",
-                Mood::Searching => "Searching web",
-                Mood::Thinking if self.transcribing.is_some() => "Transcribing",
-                Mood::Thinking if self.editing => "Editing",
-                Mood::Thinking if !self.asking => "Finishing text",
-                Mood::Thinking => "Thinking",
-            };
+            let label = self.mood_label(m);
             let tile = if self.signal.enabled {
                 self.head_signal(m)
             } else {

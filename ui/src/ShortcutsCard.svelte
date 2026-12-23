@@ -15,6 +15,7 @@
   const ALL_ROWS: RowDef[] = [
     { key: 'search', label: 'Search / Command Bar', hint: 'Open the unified command bar from anywhere.' },
     { key: 'shelf', label: 'Notch Hub / File Shelf', hint: 'One-hand toggle straight to the Expanded Notch Shelf.' },
+    { key: 'reach', label: 'Dock and Notch', hint: 'Go to the Dock with the keyboard. Press it again for the Notch, then the Side Notch. Esc goes back.' },
     { key: 'dictate', label: 'Voice Dictate', hint: 'Hold while speaking. Choose a hands-free gesture under Voice, Transcript.' },
     { key: 'edit', label: 'Edit selection', hint: 'Select text, then speak a change. Edit uses the cleanup model and skips web search.' },
     { key: 'ask', label: 'Voice Ask / Assistant', hint: 'Spoken question with optional web grounding & speech reply.' },

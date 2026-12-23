@@ -455,6 +455,9 @@ impl Canvas<'_> {
                 self.glyph(glyph, x + size * 0.16, y + size * 0.16, size * 0.68, INK);
                 return;
             }
+            // A magnified tile stands over the desktop, where a mark with
+            // nothing behind it is lost.
+            self.fill(x, y, size, size, r, INK, 1.);
             self.ring(
                 x + unit,
                 y + unit,
@@ -549,7 +552,7 @@ impl Canvas<'_> {
         });
     }
     pub fn brand(&self, brand: Brand, x: f32, y: f32, size: f32) {
-        let _scope = self.pale_scope(false);
+        let _scope = self.own_colours();
         self.prepare_optics();
         self.local(x, y, size / 100., || {
             self.cut(BRAND_FRAME);
@@ -583,7 +586,7 @@ impl Canvas<'_> {
         time: Option<f32>,
         quiet: bool,
     ) {
-        let _scope = self.pale_scope(false);
+        let _scope = self.own_colours();
         self.prepare_optics();
         let micro = size <= 20.;
         self.local(x, y, size / 100., || match state {
@@ -624,7 +627,7 @@ impl Canvas<'_> {
     }
     pub fn mark(&self, mark: Mark, x: f32, y: f32, size: f32) {
         let light = self.is_pale();
-        let _scope = self.pale_scope(false);
+        let _scope = self.own_colours();
         self.prepare_optics();
         self.local(x, y, size / 100., || match mark {
             Mark::FocusEye => self.cut(FOCUS_EYE),
@@ -750,7 +753,7 @@ impl Canvas<'_> {
     }
     /// Right-aligned, variable-width tabular timecode, with one glint per hover.
     pub fn clip_mark(&self, right: f32, y: f32, time: &str, scale: f32, sheen: f32) {
-        let _scope = self.pale_scope(false);
+        let _scope = self.own_colours();
         self.prepare_optics();
         let width = clip_width(time);
         self.local(right - width * scale, y, scale, || {
@@ -768,7 +771,7 @@ impl Canvas<'_> {
         })
     }
     pub fn taskbar_sync(&self, x: f32, y: f32, size: f32) {
-        let _scope = self.pale_scope(false);
+        let _scope = self.own_colours();
         self.prepare_optics();
         self.local(x, y, size / 100., || {
             self.cut(SYNC_ARC);
@@ -777,7 +780,7 @@ impl Canvas<'_> {
         })
     }
     pub fn timepiece(&self, x: f32, y: f32, size: f32, move_left: Option<bool>) {
-        let _scope = self.pale_scope(false);
+        let _scope = self.own_colours();
         self.prepare_optics();
         self.local(x, y, size / 100., || {
             if let Some(left) = move_left {
@@ -807,7 +810,7 @@ impl Canvas<'_> {
     ) {
         use WeatherSky::*;
         let paper = self.is_pale();
-        let _scope = self.pale_scope(false);
+        let _scope = self.own_colours();
         self.prepare_optics();
         self.local(x, y, size / 100., || {
             let amp = amp.clamp(0., 1.);
@@ -977,7 +980,7 @@ impl Canvas<'_> {
         )
     }
     pub fn suite_pose(&self, i: usize, x: f32, y: f32, w: f32, amp: f32, t: f32, level: f32) {
-        let _scope = self.pale_scope(false);
+        let _scope = self.own_colours();
         self.prepare_optics();
         self.local(x, y, w / 100., || {
             self.housing();

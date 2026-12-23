@@ -297,7 +297,7 @@ impl Canvas<'_> {
         if !style.enabled || size <= 0. {
             return;
         }
-        let _ink = self.pale_scope(false);
+        let _ink = self.own_colours();
         let semantic = matches!(kind, Signal::Attention | Signal::Error);
         let color = if semantic {
             STATES[kind as usize].1
@@ -324,7 +324,7 @@ impl Canvas<'_> {
         if !style.enabled || size <= 0. {
             return;
         }
-        let _ink = self.pale_scope(false);
+        let _ink = self.own_colours();
         let pen = time
             .filter(|_| style.animated)
             .map(|s| (s / (PERIOD * 1.5)).rem_euclid(1.) * TAU - TAU / 8.);
@@ -370,7 +370,7 @@ impl Canvas<'_> {
         if !style.enabled || size <= 0. {
             return;
         }
-        let _ink = self.pale_scope(false);
+        let _ink = self.own_colours();
         let pixels = std::array::from_fn(|i| {
             let (px, py) = ((i % SIDE) as f32 - 4., (i / SIDE) as f32 - 4.);
             let r = (px * px + py * py).sqrt();

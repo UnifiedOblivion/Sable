@@ -1456,6 +1456,76 @@ impl Launcher {
         }
         None
     }
+    /// What the empty field asks for.
+    fn placeholder(&self) -> &'static str {
+        if self.pinning.is_some() {
+            return "Find an app or folder";
+        }
+        match self.category {
+            SearchCategory::All => "Search apps, files or actions",
+            SearchCategory::Apps => "Find an app",
+            SearchCategory::Files => "Find files and folders",
+            SearchCategory::Actions => "Find an action or control",
+            SearchCategory::Settings => "Find a Windows setting",
+            SearchCategory::Shelf => "Search your Shelf",
+        }
+    }
+    /// What a target of `hit` is called and the keys that do the same, for
+    /// a screen reader. A row and a menu's line say their own names.
+    pub fn target_words(&self, hit: Hit) -> (String, &'static str) {
+        let (name, keys) = match hit {
+            Hit::Input => (self.placeholder(), ""),
+            Hit::ClearQuery => ("Clear", ""),
+            Hit::Filter(group) => (
+                streamlined::category_name(group),
+                FILTERS
+                    .iter()
+                    .find(|f| f.0 == group)
+                    .and_then(|f| f.2.split_once("  "))
+                    .map_or("", |f| f.1),
+            ),
+            Hit::Categories => ("Filter results", "Ctrl /"),
+            Hit::Esc => ("Close", "Esc"),
+            Hit::Tab => ("Arguments", "Tab"),
+            Hit::Actions => ("Actions", "Ctrl K"),
+            Hit::Preview if self.preview => ("Hide preview", "Ctrl P"),
+            Hit::Preview => ("Show preview", "Ctrl P"),
+            Hit::Enter => (self.primary(), "Enter"),
+            Hit::Button(action) => self.button_words(action),
+            Hit::Answer => (
+                self.answer.as_ref().map_or("", |a| a.text.as_str()),
+                "Enter",
+            ),
+            Hit::Row(_) | Hit::Toggle(_) | Hit::PreviewToggle | Hit::Divider | Hit::Menu(_) => {
+                ("", "")
+            }
+        };
+        (name.into(), keys)
+    }
+    fn button_words(&self, action: Action) -> (&'static str, &'static str) {
+        let kind = self
+            .selected()
+            .and_then(|e| self.artifact(e))
+            .map(|a| a.kind);
+        let under = kind.and_then(|k| artifact_buttons(k).iter().find(|b| b.0 == action));
+        if let Some(button) = under.filter(|_| self.answer.is_none()) {
+            return (button.1, "");
+        }
+        match action {
+            Action::Preferences => ("Settings", "Ctrl ,"),
+            Action::Primary => (self.primary(), "Enter"),
+            Action::New => ("New Window", "Ctrl Enter"),
+            Action::Pin if self.selected().is_some_and(|e| self.pinned(e)) => ("Pinned", ""),
+            Action::Pin => ("Pin to Dock", ""),
+            Action::Path => ("Copy Path", "Ctrl Shift C"),
+            Action::Location => ("Show in folder", ""),
+            Action::Settings => ("Open Settings", ""),
+            Action::Hex => ("Copy HEX", ""),
+            Action::Rgb => ("Copy RGB", ""),
+            Action::Hsl => ("Copy HSL", ""),
+            other => streamlined::action_words(other),
+        }
+    }
     fn switch(&self, e: &Entry) -> Option<usize> {
         control(e)
             .filter(|&i| matches!(i, 0..=2 | 10) && matches!(self.states[i].as_str(), "On" | "Off"))
@@ -1890,18 +1960,7 @@ impl Launcher {
             }
             if self.query.is_empty() {
                 c.text(
-                    if self.pinning.is_some() {
-                        "Find an app or folder"
-                    } else {
-                        match self.category {
-                            SearchCategory::All => "Search apps, files or actions",
-                            SearchCategory::Apps => "Find an app",
-                            SearchCategory::Files => "Find files and folders",
-                            SearchCategory::Actions => "Find an action or control",
-                            SearchCategory::Settings => "Find a Windows setting",
-                            SearchCategory::Shelf => "Search your Shelf",
-                        }
-                    },
+                    self.placeholder(),
                     66.,
                     31.,
                     width - 160.,
@@ -3110,7 +3169,7 @@ pub fn control(e: &Entry) -> Option<usize> {
             .position(|(name, _, _)| *name == e.title.as_ref()),
     }
 }
-fn description(e: &Entry) -> String {
+pub fn description(e: &Entry) -> String {
     if e.kind == Kind::File {
         return e.synonym.to_string();
     }

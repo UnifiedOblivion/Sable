@@ -104,6 +104,8 @@ pub const CHROME: usize = usize::MAX;
 /// Two clicks closer together than this are one double click, and answer a
 /// question that has not been read yet.
 pub const ONE_PRESS: f64 = 0.45;
+/// What a row that cannot be undone reads once it has been pressed.
+const ARMED: &str = "Press again to delete";
 thread_local! {
     /// What menus and cards are drawn with: the Popups surface's look.
     pub static SKIN: std::cell::Cell<Palette> = const { std::cell::Cell::new(POPUP) };
@@ -188,6 +190,10 @@ impl Item {
     }
     pub fn checked(&self) -> bool {
         self.trail == Trail::On
+    }
+    /// It opens another page of the menu.
+    pub fn opens(&self) -> bool {
+        self.trail == Trail::More
     }
     pub fn destructive(&self) -> bool {
         self.danger
@@ -901,6 +907,12 @@ impl Menu {
         (0..self.rows.len())
             .find(|i| (0. ..Self::pitch(&self.rows)).contains(&(y - self.y - self.top(*i))))
     }
+    /// A row's name as it reads now, and its keys, for a screen reader.
+    pub fn row_words(&self, i: usize) -> Option<(&str, &str)> {
+        let (name, keys) = self.rows.get(i)?.split();
+        let armed = self.armed == Some(i);
+        Some((if armed { ARMED } else { name }, keys))
+    }
     pub fn navigate(&mut self, d: isize) {
         self.selected = (self.selected as isize + d).rem_euclid(self.rows.len() as isize) as usize;
         self.hover = None
@@ -1090,7 +1102,7 @@ impl Menu {
             }
         }
         let (name, keys) = item.split();
-        let name = if armed { "Press again to delete" } else { name };
+        let name = if armed { ARMED } else { name };
         let mut right = WIDTH - 17.;
         match item.trail {
             Trail::More => {

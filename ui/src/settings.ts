@@ -330,7 +330,7 @@ export const INDEX: Find[] = [
   [3, 'max_depth', 'Max folder depth', 'levels subfolders unlimited reset depth limit'],
   [3, 'roots', 'Indexed folders and drives', 'add folder index paths'],
   [3, 'everything', 'Everything integration', 'voidtools index'],
-  [3, 'hotkey', 'Keyboard shortcuts', 'global shortcut hotkey rebind alt space grave shelf capture record ctrl shift win'],
+  [3, 'hotkey', 'Keyboard shortcuts', 'global shortcut hotkey rebind alt space grave shelf capture record ctrl shift win dock notch focus screen reader narrator accessibility'],
   [4, 'voice_mode', 'Voice engine', 'cloud local on-device openrouter windows offline sapi dictation stt'],
   [4, 'whisper', 'Whisper model library', 'local runtime install download ggml tiny base small turbo'],
   [4, 'local_llm', 'Local AI cleanup and Ask', 'server localhost ollama lm studio models detect url'],

@@ -36,7 +36,7 @@ export function displayOf(key: MonitorKey, displays: Display[]) {
 export type HotkeyPrefs = {
   search: string; shelf: string; dictate: string; ask: string; edit: string
   capture_ocr: string; capture_screen: string; capture_region: string
-  record_region: string; record_screen: string; circle: string
+  record_region: string; record_screen: string; circle: string; reach: string
 }
 export type HotkeyKey = keyof HotkeyPrefs
 export const DEFAULT_HOTKEYS: HotkeyPrefs = {
@@ -51,6 +51,7 @@ export const DEFAULT_HOTKEYS: HotkeyPrefs = {
   record_region: 'Ctrl+Shift+5',
   record_screen: 'Ctrl+Shift+6',
   circle: 'Ctrl+Shift+1',
+  reach: 'Alt+Shift+`',
 }
 export type HotkeyStatus = {
   configured: string; active: string; fallback: boolean; chord: boolean

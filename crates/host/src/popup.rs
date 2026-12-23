@@ -99,8 +99,7 @@ impl App {
         if !self.bar.writable {
             return Ok(());
         }
-        let mut point = POINT::default();
-        unsafe { GetCursorPos(&mut point)? };
+        let point = self.menu_point().unwrap_or_default();
         self.show_menu_at(
             menu::hub_shortcut_items(&self.bar.prefs.hub_items, slot),
             Owner::Shortcut(slot),
@@ -129,8 +128,7 @@ impl App {
             .take(3)
             .map(|c| c.id)
             .collect();
-        let mut point = POINT::default();
-        unsafe { GetCursorPos(&mut point)? };
+        let point = self.menu_point().unwrap_or_default();
         self.show_menu_at(
             menu::strip_items(&choices, &shown),
             Owner::Strip,
@@ -404,7 +402,9 @@ impl App {
         // A frame drawn for something else takes a due step with it.
         self.step_scene();
         let (b, scale, hwnd) = (self.menu.bounds, self.menu.scale, self.menu.hwnd());
-        let hue = if self.palettes[MENU].light {
+        let hue = if let Some(theme) = self.theme {
+            theme.highlight
+        } else if self.palettes[MENU].light {
             self.bar.prefs.accent_on(SurfaceId::Popups)
         } else {
             self.bar.prefs.accent.ramp().live
@@ -476,14 +476,16 @@ impl App {
         match key {
             VK_ESCAPE => self.dismiss_popup(),
             VK_UP => m.navigate(-1),
-            VK_DOWN => m.navigate(1),
+            VK_DOWN | VK_TAB => m.navigate(1),
+            VK_HOME => (m.selected, m.hover) = (0, None),
+            VK_END => (m.selected, m.hover) = (m.rows.len().saturating_sub(1), None),
             VK_LEFT | VK_BACK => {
                 m.back();
             }
             VK_RIGHT if matches!(m.rows[m.selected].action, Action::Sub(_)) => {
                 return self.popup_action()
             }
-            VK_RETURN => return self.popup_action(),
+            VK_RETURN | VK_SPACE => return self.popup_action(),
             _ => {}
         }
         Ok(())

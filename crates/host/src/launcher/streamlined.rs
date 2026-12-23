@@ -9,7 +9,7 @@ const TYPES: [(ShelfType, &str, Glyph); 5] = [
     (ShelfType::Note, "Assistant notes", Glyph::Reply),
 ];
 
-fn category_name(group: SearchCategory) -> &'static str {
+pub(super) fn category_name(group: SearchCategory) -> &'static str {
     use SearchCategory::*;
     match group {
         All => "All types",
@@ -46,6 +46,13 @@ const ACTIONS: [(Action, Glyph, &str, &str); 3] = [
         "Ctrl Shift C",
     ),
 ];
+/// The name of an answer's action and its keys.
+pub(super) fn action_words(action: Action) -> (&'static str, &'static str) {
+    ACTIONS
+        .iter()
+        .find(|a| a.0 == action)
+        .map_or(("", ""), |a| (a.2, a.3))
+}
 impl Launcher {
     pub(super) fn streamlined(&self) -> bool {
         self.pinning.is_none() && self.prefs.search_layout == SearchLayout::Streamlined

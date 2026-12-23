@@ -2,7 +2,8 @@
 //! text formats and the shell's colours. One `Gfx` lives exactly as long as
 //! the overlay that made it, so nothing of it is resident between captures.
 
-use std::cell::RefCell;
+use platform_win::contrast::ContrastTheme;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use windows::core::{w, Result, BOOL};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -209,7 +210,20 @@ impl Gfx {
     }
 }
 
+thread_local! {
+    static THEME: Cell<Option<ContrastTheme>> = const { Cell::new(None) };
+}
+/// Draw in the colours of a Windows contrast theme from here on, or in the
+/// overlay's own again. For the thread that draws.
+pub fn set_theme(theme: Option<ContrastTheme>) {
+    THEME.set(theme)
+}
+pub fn theme() -> Option<ContrastTheme> {
+    THEME.get()
+}
+/// A colour as it is drawn. Every one passes through here.
 pub fn hex(rgb: u32, a: f32) -> D2D1_COLOR_F {
+    let rgb = THEME.get().map_or(rgb, |t| t.on_dark(rgb));
     D2D1_COLOR_F {
         r: ((rgb >> 16) & 0xff) as f32 / 255.0,
         g: ((rgb >> 8) & 0xff) as f32 / 255.0,
@@ -298,7 +312,8 @@ pub fn soft_shadow(
     dy: f32,
     alpha: f32,
 ) {
-    let steps = 10;
+    // A contrast theme has no shade. Its edges are drawn in full instead.
+    let steps = if theme().is_some() { 0 } else { 10 };
     for i in 0..steps {
         let t = i as f32 / steps as f32;
         let grow = spread * (1.0 - t);

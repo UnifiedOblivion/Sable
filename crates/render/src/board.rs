@@ -74,6 +74,8 @@ pub(crate) struct Board<'a> {
     origin: (f32, f32),
     /// The print in use, cut to this patch's grid. See `printed`.
     marks: Option<(&'a Stamps, Nib)>,
+    /// The contrast theme it is set in, whose colours stand in for its own.
+    theme: Option<ContrastTheme>,
 }
 impl Board<'_> {
     /// A place on the canvas as a place on the patch.
@@ -143,6 +145,7 @@ impl Board<'_> {
         if share == 0 {
             return;
         }
+        let color = self.theme.map_or(color, |t| t.stand_in(color));
         let under = &mut self.pixels[j as usize * self.w + i as usize];
         *under = shade(color | 0xff00_0000, share) + shade(*under, 256 - share)
     }
@@ -316,6 +319,7 @@ impl Canvas<'_> {
             k,
             origin: (dx - left, dy - top),
             marks: cut.map(|(at, nib)| (&stamps[at], nib)),
+            theme: self.theme(),
         });
         let seat = Seat {
             x: left,

@@ -8,6 +8,7 @@ use super::*;
 use platform_win::agents::Status;
 mod figure;
 mod views;
+pub(crate) use views::VIEWS;
 use views::{Destination, Link};
 
 /// The box the Side Notch is drawn in, hard against its screen edge.
@@ -1155,7 +1156,9 @@ impl App {
             n.pinned = false;
             n.open = false;
         }
-        let hue = if self.palettes[NOTCH].light {
+        let hue = if let Some(theme) = self.theme {
+            theme.highlight
+        } else if self.palettes[NOTCH].light {
             p.accent_on(SurfaceId::Notch)
         } else {
             p.accent.ramp().live
@@ -1258,7 +1261,7 @@ impl App {
         }
         if self.side_close_at.is_some_and(|at| at <= t) {
             self.side_close_at = None;
-            if !self.side_notch.pinned {
+            if !self.side_notch.pinned && !self.keyed(access::Place::Side) {
                 self.side_notch.open = false;
                 self.side.dirty = true
             }
@@ -1324,7 +1327,9 @@ impl App {
         let hue = self.side_notch.tint;
         self.side_notch.now_ms = artifacts::now_ms();
         let side = &self.side_notch;
-        if !moving && side.tab_overlay_ready() {
+        let keys = self.access.keys.as_ref();
+        let ring = keys.and_then(|k| k.ring(access::Place::Side, (b, scale), None));
+        if !moving && ring.is_none() && side.tab_overlay_ready() {
             let key = OverlayKey {
                 base: BaseKey {
                     bounds: b,
@@ -1381,8 +1386,14 @@ impl App {
             self.side_overlay = Some(key);
         } else {
             self.side_overlay = None;
-            self.renderer
-                .frame(&mut self.side.cache, b, scale, |c| side.draw(c, skin, hue))?;
+            self.renderer.frame(&mut self.side.cache, b, scale, |c| {
+                side.draw(c, skin, hue);
+                if let Some(ring) = ring {
+                    let (x, y, w, h, _) = side.shape();
+                    let within = access::Ring { x, y, w, h };
+                    access::draw_ring(c, skin, hue, ring, Some(within))
+                }
+            })?;
         }
         let (x, y, w, h, _) = side.shape();
         native::update_hit(hwnd, b, scale, native::Region::Side { x, y, w, h });
@@ -1457,44 +1468,56 @@ impl App {
                 self.patch_settings(serde_json::json!({ "side_notch_place": place }))?;
                 return Ok(false);
             }
-            if pressed.is_some() && pressed == hit {
+            if let Some(hit) = pressed.filter(|_| pressed == hit) {
                 dirty = true;
                 self.side_open_at = None;
-                match pressed {
-                    Some(Hit::Tab) => {
-                        if n.open {
-                            n.open = false;
-                            n.pinned = false
-                        } else {
-                            let home = n.home;
-                            self.open_side_page(home)
-                        }
-                    }
-                    Some(Hit::View(view)) => self.open_side_page(view),
-                    Some(Hit::Previous | Hit::Next) => n.page_by(pressed == Some(Hit::Next)),
-                    Some(Hit::Pin) => n.pinned = !n.pinned,
-                    Some(Hit::Act) => {
-                        let view = n.view;
-                        n.open = n.pinned;
-                        self.side_action(view)?
-                    }
-                    Some(Hit::Row(i)) if n.view == SideView::Live => self.side_row(i),
-                    Some(Hit::Row(i)) => {
-                        if let Some(link) = n.links.get(i) {
-                            let target = link.destination;
-                            self.follow_side_link(target)?
-                        }
-                    }
-                    Some(Hit::Foot) => {
-                        let (_, tab) = n.footer();
-                        self.follow_side_link(Destination::Page(tab, None))?
-                    }
-                    _ => {}
-                }
+                self.side_press(hit)?
             }
         }
         self.side.dirty |= dirty;
         Ok(hit.is_some() && hit != Some(Hit::Panel))
+    }
+    /// Do what a target of the Side Notch does, from the pointer, the keys
+    /// or a screen reader.
+    pub fn side_press(&mut self, hit: Hit) -> Result<()> {
+        let n = &mut self.side_notch;
+        self.side.dirty = true;
+        match hit {
+            Hit::Tab => {
+                if n.open {
+                    n.open = false;
+                    n.pinned = false
+                } else {
+                    let home = n.home;
+                    self.open_side_page(home)
+                }
+            }
+            Hit::View(view) => self.open_side_page(view),
+            Hit::Previous | Hit::Next => n.page_by(hit == Hit::Next),
+            Hit::Pin => n.pinned = !n.pinned,
+            Hit::Act => {
+                let view = n.view;
+                n.open = n.pinned;
+                self.side_action(view)?
+            }
+            Hit::Row(i) if n.view == SideView::Live => self.side_row(i),
+            Hit::Row(i) => {
+                if let Some(link) = n.links.get(i) {
+                    let target = link.destination;
+                    self.follow_side_link(target)?
+                }
+            }
+            Hit::Foot => {
+                let (_, tab) = n.footer();
+                self.follow_side_link(Destination::Page(tab, None))?
+            }
+            Hit::Panel => {}
+        }
+        Ok(())
+    }
+    /// Open the Side Notch on its first view, for the keyboard.
+    pub fn open_side(&mut self) {
+        self.open_side_page(self.side_notch.home)
     }
     fn side_row(&mut self, i: usize) {
         match self.side_notch.items.get(i).map(|item| item.target.clone()) {

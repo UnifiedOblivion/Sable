@@ -150,6 +150,9 @@ impl App {
                 })
                 .map(|i| tile_key(s, i))
         });
+        // Opened with the keyboard, it stays until the keyboard leaves it.
+        let keyed = self.access.keys.as_ref().and_then(|k| k.preview);
+        let over = keyed.or(over);
         let inside = quiet && self.previews.inside(pt.x, pt.y);
         match self.previews.phase.step(
             t,
@@ -174,7 +177,7 @@ impl App {
         Ok(())
     }
     /// Open the preview above a tile. `key` names the display and the tile.
-    fn open_preview(&mut self, key: usize) -> Result<()> {
+    pub fn open_preview(&mut self, key: usize) -> Result<()> {
         let (at, tile) = tile_of(key);
         if self
             .previews
@@ -277,26 +280,31 @@ impl App {
                 let Some(spot) = self.previews.hover(Some((pt.x, pt.y))) else {
                     return Ok(());
                 };
-                let Some((raw, pid)) = self.previews.target(spot) else {
-                    return Ok(());
-                };
-                // A proof never brings a window forward and never closes one.
-                if !self.bar.writable {
-                    return Ok(());
-                }
-                match spot {
-                    Spot::Tile(_) => {
-                        discovery::focus_window(raw, pid);
-                        self.close_preview(true)
-                    }
-                    Spot::Close(_) => {
-                        // The shell hook reports the window going, and the
-                        // card is rebuilt from what is left.
-                        discovery::close_window(raw, pid);
-                    }
-                }
+                self.preview_press(spot)?
             }
             _ => {}
+        }
+        Ok(())
+    }
+    /// Go to a window from its preview, or close it.
+    pub fn preview_press(&mut self, spot: Spot) -> Result<()> {
+        let Some((raw, pid)) = self.previews.target(spot) else {
+            return Ok(());
+        };
+        // A proof never brings a window forward and never closes one.
+        if !self.bar.writable {
+            return Ok(());
+        }
+        match spot {
+            Spot::Tile(_) => {
+                discovery::focus_window(raw, pid);
+                self.close_preview(true)
+            }
+            Spot::Close(_) => {
+                // The shell hook reports the window going, and the card is
+                // rebuilt from what is left.
+                discovery::close_window(raw, pid);
+            }
         }
         Ok(())
     }

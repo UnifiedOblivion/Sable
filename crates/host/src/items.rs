@@ -405,6 +405,13 @@ impl App {
             volume.toggle_mute();
         }
     }
+    /// Set the volume, from 0 to 1.
+    pub fn set_volume(&mut self, to: f32) {
+        if let Some(volume) = &mut self.items.volume {
+            let now = volume.level().level;
+            volume.nudge(to - now);
+        }
+    }
     /// The wheel over the volume widget.
     pub fn nudge_volume(&mut self, notches: f32) {
         if let Some(volume) = &mut self.items.volume {

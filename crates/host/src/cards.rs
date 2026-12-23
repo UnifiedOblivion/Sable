@@ -412,6 +412,31 @@ impl Card {
             LINE
         }
     }
+    /// What the card says and where each line stands in its window, for a
+    /// screen reader. A drawn face is read as a whole.
+    pub fn words(&self) -> Vec<(String, (f32, f32, f32, f32))> {
+        let whole = (self.x, self.y, WIDTH, self.height());
+        if let Some(m) = &self.calendar {
+            let today = format!("{} {} {}", m.today, self.title, m.year);
+            let time = format!("{} {}", m.time.text, m.half);
+            return vec![(today, whole), (time.trim_end().into(), whole)];
+        }
+        let mut words = vec![(self.title.clone(), (self.x, self.y, WIDTH, HEADER))];
+        let mut top = self.y + HEADER;
+        for line in &self.lines {
+            let place = if self.weather.is_some() {
+                whole
+            } else {
+                (self.x, top, WIDTH, Self::row(line))
+            };
+            words.push((format!("{}, {}", line.label, line.value), place));
+            top += Self::row(line)
+        }
+        if let Some(face) = &self.weather {
+            words.extend(face.words().map(|w| (w, whole)))
+        }
+        words
+    }
     pub fn height(&self) -> f32 {
         if let Some(m) = &self.calendar {
             return 100. + m.rows() as f32 * ROW;
