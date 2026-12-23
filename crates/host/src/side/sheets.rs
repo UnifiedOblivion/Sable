@@ -102,6 +102,8 @@ fn busy() -> Vec<Item> {
     items[4].brand = Some(Brand::Codex);
     items[4].detail = "Codex · storefront".into();
     items[5].fresh = true;
+    // What has failed is listed before what goes well.
+    items[1..5].rotate_right(1);
     items
 }
 fn timer() -> Item {
@@ -363,6 +365,7 @@ fn states(sheet: &Sheet) {
         };
         let research = |step| {
             let mut n = sample(busy(), &skin, &prefs);
+            n.items.remove(1);
             n.items.truncate(2);
             n.items.push(research_item("Which paper folds best?", step));
             n.items.push(timer());
@@ -469,13 +472,14 @@ fn films(sheet: &Sheet) {
     });
     let change = |n: &mut Side| {
         let mut items = n.items.clone();
-        items[1].tone = Tone::Done;
-        items[1].fresh = true;
-        items[1].kids.clear();
-        items[2].tone = Tone::Waiting;
-        items[2].wants = "Which drive is slow?".into();
-        let done = items.remove(1);
+        items[2].tone = Tone::Done;
+        items[2].fresh = true;
+        items[2].kids.clear();
+        items[3].tone = Tone::Waiting;
+        items[3].wants = "Which drive is slow?".into();
+        let done = items.remove(2);
         items.insert(4, done);
+        items.swap(1, 2);
         n.set_items(items);
     };
     film("change", opened(fresh(), SideView::Live), 3, &change);
