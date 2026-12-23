@@ -283,7 +283,7 @@ fn the_only_copy_is_never_taken_away() {
     };
     // The first call after which it is on record.
     let n = (1..).find(|n| cut(*n).1.is_some()).unwrap();
-    for answer in [Answer::Again, Answer::Both, Answer::Skip] {
+    for answer in [Answer::Again, Answer::Skip] {
         let (room, temp) = cut(n);
         let temp = temp.unwrap();
         fs::remove_file(room.at("a/one")).unwrap();
@@ -295,7 +295,10 @@ fn the_only_copy_is_never_taken_away() {
         let w = World::new(&room, Rules::default()).unwrap();
         let id = w.engine.open_jobs()[0];
         let asked = |outcome| match outcome {
-            Outcome::Waiting(q) => assert_eq!(q[0].clash, Clash::Stuck(32)),
+            Outcome::Waiting(q) => {
+                assert_eq!(q[0].clash, Clash::Stuck(32));
+                assert_eq!(q[0].answers, [Answer::Again, Answer::Skip])
+            }
             other => panic!("{answer:?}: {other:?}"),
         };
         asked(w.engine.run(id, &Unwatched, true));
@@ -319,8 +322,7 @@ fn the_only_copy_is_never_taken_away() {
         w.engine.answer(id, &[(0, Answer::Again)]).unwrap();
         let ended = w.engine.run(id, &Unwatched, false);
         assert!(matches!(&ended, Outcome::Settled(e) if e[0].end == End::Done));
-        let name = ["b/one", "b/one (2)"][usize::from(answer == Answer::Both)];
-        assert_eq!(fs::read_to_string(room.at(name)).unwrap(), "one");
+        assert_eq!(fs::read_to_string(room.at("b/one")).unwrap(), "one");
         clean(&room).unwrap();
     }
     let (room, _) = cut(n);

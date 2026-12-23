@@ -112,6 +112,8 @@ pub struct Run<'a> {
     all_bytes: u64,
     /// Which items copy a file, by its folder and name.
     readers: HashMap<(u32, Vec<u16>), Vec<usize>>,
+    /// Which item renames a file, by the same.
+    movers: HashMap<(u32, Vec<u16>), usize>,
 }
 
 /// A source that is open, with every stream that has to go along.
@@ -170,14 +172,21 @@ impl<'a> Run<'a> {
             .filter(|s| s.ends.len() == count)
             .unwrap_or_else(|| Sofar::new(count));
         let mut readers: HashMap<_, Vec<usize>> = HashMap::new();
+        let mut movers = HashMap::new();
         for (n, item) in job.plan.items.iter().enumerate() {
-            if let (Act::Copy, Some(from)) = (item.act, &item.from) {
-                let key = (from.folder, from.name.fold());
-                readers.entry(key).or_default().push(n)
+            let Some(from) = &item.from else { continue };
+            let key = (from.folder, from.name.fold());
+            match item.act {
+                Act::Copy => readers.entry(key).or_default().push(n),
+                Act::Rename => {
+                    movers.insert(key, n);
+                }
+                _ => {}
             }
         }
         Some(Self {
             readers,
+            movers,
             now: HashMap::new(),
             all_bytes: job.plan.items.iter().map(|i| i.size).sum(),
             sys,
@@ -468,7 +477,12 @@ impl<'a> Run<'a> {
             let clash = self.job.state[n].waiting.clone()?;
             let item = self.item(n);
             // Windows' engine in a protected folder can add, and not replace.
-            let can = |a: &&Answer| !(item.writer == Writer::Asking && **a == Answer::Replace);
+            // And what may have its name already gets no other one.
+            let can = |a: &&Answer| match a {
+                Answer::Replace => item.writer != Writer::Asking,
+                Answer::Both => !self.sofar.unseen[n],
+                _ => true,
+            };
             let to = item.to.as_ref().map(shown);
             Some(Question {
                 id: n as u32,
@@ -708,7 +722,7 @@ impl<'a> Run<'a> {
         let link = self.item(n).link;
         let sys = self.sys;
         let was = self.job.was(n).unwrap_or_default();
-        let proven = || -> Result<Held, Trouble> {
+        let proven = || -> Result<(Held, File), Trouble> {
             let held = self
                 .hold(&source, &from.name, How::Take, !link)
                 .map_err(|f| self.who(f, &source, &from.name))?;
@@ -717,18 +731,28 @@ impl<'a> Run<'a> {
             }
             // Open elsewhere: then the folder's flush has to do, and the
             // content is read from the disk in any case. A stick has only the
-            // flush of the file itself.
-            match self.ours(target, &to.name) {
-                Ok(f) => sys.flush(&f, Flush::Disk)?,
-                Err(_) if target.volume.lasting_ids() => sys.flush_folder(target)?,
+            // flush of the file itself. Either way it stays open, so that
+            // nobody removes it before its source has gone.
+            let new = match self.ours(target, &to.name) {
+                Ok(f) => {
+                    sys.flush(&f, Flush::Disk)?;
+                    f
+                }
+                Err(_) if target.volume.lasting_ids() => {
+                    let f = sys
+                        .open(target, &to.name, How::Read)
+                        .map_err(|f| self.who(f, target, &to.name))?;
+                    sys.flush_folder(target)?;
+                    f
+                }
                 Err(f) => return Err(self.who(f, target, &to.name)),
-            }
+            };
             let same = self.proven(n, &held, target, &to.name)?;
-            same.then_some(held).ok_or(Trouble::Differs)
+            same.then_some((held, new)).ok_or(Trouble::Differs)
         };
         match proven() {
             Err(why) => self.note(n, Note::Stays(why)),
-            Ok(held) => {
+            Ok((held, _new)) => {
                 self.put(vec![Record::Removing(vec![n as u32])])?;
                 if let Err(f) = sys.remove(held.file) {
                     self.note(n, Note::Stays(f.into()))
@@ -1037,15 +1061,20 @@ impl<'a> Run<'a> {
                     None => None,
                 };
                 let dress = self.item(n).dress;
-                let r = match (source, target) {
-                    (Some(Ok(s)), Ok(t)) => {
-                        let name = &from.as_ref().expect("it has a source").name;
-                        self.folder_streams((&s, name), (&t, &to.name))
-                            .and_then(|()| self.dress_folder(&t, &to.name, dress))
-                    }
-                    (None, Ok(t)) => self.dress_folder(&t, &to.name, dress),
-                    (Some(Err(f)), _) | (_, Err(f)) => Err(f),
+                let source = match (source, &from) {
+                    (Some(s), Some(from)) => s
+                        .and_then(|s| Ok(self.there(&s, &from.name)?.map(|_| (s, &from.name))))
+                        // A source that is gone has given its streams before.
+                        .or_else(|f| (f.why() == Why::Missing).then_some(None).ok_or(f)),
+                    _ => Ok(None),
                 };
+                let r = source.and_then(|source| {
+                    let t = target?;
+                    if let Some((s, name)) = source {
+                        self.folder_streams((&s, name), (&t, &to.name))?
+                    }
+                    self.dress_folder(&t, &to.name, dress)
+                });
                 if let Err(f) = r {
                     // The source of a move stays for the sake of what is
                     // written on it.
@@ -1898,12 +1927,18 @@ impl<'a> Run<'a> {
 
     // --- old files -------------------------------------------------------
 
+    /// The item that is still to rename the file at the name this one wants.
+    fn moves_away(&self, n: usize) -> Option<usize> {
+        let to = self.item(n).to.as_ref()?;
+        let m = *self.movers.get(&(to.folder, to.name.fold()))?;
+        (m != n && self.sofar.ends[m].is_none() && !self.sofar.parked[m]).then_some(m)
+    }
     /// See that the names of these items are free. What the user agreed to
     /// replace goes out, up to a hundred at once. The items that can go on.
     fn make_way(&mut self, all: Vec<usize>) -> Go<Vec<usize>> {
         let mut going = vec![];
         let (mut bin, mut aside) = (vec![], vec![]);
-        for n in all {
+        for n in all.iter().copied() {
             let Some(old) = self.item(n).old else {
                 going.push(n);
                 continue;
@@ -1919,6 +1954,21 @@ impl<'a> Run<'a> {
                     going.push(n)
                 }
                 Ok(Some(l)) if l.stamp.unchanged(&old.stamp) && !self.gone_already(n) => {
+                    // Another item is to move that file. It is not replaced,
+                    // it leaves by itself, or both wait for the user.
+                    match self.moves_away(n) {
+                        Some(m) if all.contains(&m) => {
+                            let same = Change::Name(to.name.clone());
+                            self.put(vec![Record::Answered(vec![(n as u32, same)])])?;
+                            going.push(n);
+                            continue;
+                        }
+                        Some(_) => {
+                            self.late(n, &at, &to.name)?;
+                            continue;
+                        }
+                        None => {}
+                    }
                     match old.goes {
                         Goes::Bin => bin.push((
                             n,
@@ -2417,6 +2467,7 @@ impl<'a> Run<'a> {
                     Err(f) => return Ok(Some(f.into())),
                 }
             }
+            (Ok(_), Err(f)) if f.why() == Why::Missing => return Ok(Some(Trouble::Folder)),
             (Err(f), _) | (_, Err(f)) => return Ok(Some(f.into())),
         };
         let hidden = parked(self.job.id, n);
@@ -2797,8 +2848,11 @@ impl<'a> Run<'a> {
             Ok(_) => return Ok(Err(Trouble::Lost)),
             Err(f) => return Ok(Err(f.into())),
         };
-        let there = self.there(&at, &name).ok().flatten();
-        if !there.is_some_and(|l| l.stamp.same_file(&back.stamp)) {
+        // Windows has said that it came. Only another file, or none, says no.
+        if self
+            .there(&at, &name)
+            .is_ok_and(|l| !l.is_some_and(|l| l.stamp.same_file(&back.stamp)))
+        {
             return Ok(Err(Trouble::Lost));
         }
         self.flush_all()?;

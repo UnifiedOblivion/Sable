@@ -178,6 +178,9 @@ fn told_the_truth(engine: &Engine, report: &Report) -> Result<(), String> {
             ) if !there(&item.from) => {
                 return say("its source is gone");
             }
+            (End::Failed(Trouble::Missing | Trouble::Lost), _) => {
+                return say("nobody has taken anything away")
+            }
             _ => {}
         }
     }
@@ -195,9 +198,9 @@ pub fn old_files_are_there(engine: &Engine, report: &Report) -> Result<(), Strin
         let (Some(to), Some(_)) = (&item.to, item.old) else {
             continue;
         };
-        let at = job.plan.folders[to.folder as usize]
-            .shown
-            .join(to.name.os());
+        // Its own name, and not the one the new file was to have later.
+        let name = job.old_name(n).unwrap_or(to.name.clone());
+        let at = job.plan.folders[to.folder as usize].shown.join(name.os());
         if end.end != End::Done
             && std::fs::symlink_metadata(at).is_err()
             && !end.notes.iter().any(told)
