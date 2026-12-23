@@ -43,6 +43,7 @@ $media = @(
     @{ File = 'styles-dither.webp'; Scene = 'stills::styles';    From = 'styles-dither.png';  How = $still; Quality = 83; Most = 400 }
     @{ File = 'styles-focus.webp';  Scene = 'stills::styles';    From = 'styles-focus.png';   How = $still; Quality = 95; Most = 400 }
     @{ File = 'looks.webp';         Scene = 'stills::looks';     From = 'looks.png';          How = $still; Quality = 95; Most = 500 }
+    @{ File = 'named-looks.webp';   Scene = 'stills::named_looks'; From = 'named-looks.png';  How = $still; Quality = 90; Most = 500 }
     @{ File = 'widget-faces.webp';  Scene = 'stills::faces';     From = 'widget-faces.png';   How = $still; Quality = 95; Most = 500 }
     @{ File = 'dock-marks.webp';    Scene = 'stills::marks';     From = 'dock-marks.png';     How = $still; Quality = 95; Most = 500 }
     @{ File = 'files.webp';         Scene = 'stills::files';     From = 'files.png';          How = $still; Quality = 95; Most = 500 }

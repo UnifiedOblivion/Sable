@@ -73,10 +73,10 @@ fn social() {
     all.blend(&focus, &seams[1]);
     all.save(&out().join("social-preview.png"))
 }
-/// The seven looks: the three styles, and Sable in each of its materials.
+/// The three styles, and Sable in each of its materials.
 /// Each has a strip of the desktop with the same two widgets on it.
 #[test]
-#[ignore = "Writes the picture of the seven looks"]
+#[ignore = "Writes the picture of the materials"]
 fn looks() {
     use Material::*;
     const ALL: [(World, Material); 7] = [
@@ -108,6 +108,71 @@ fn looks() {
         }
     }
     all.unwrap().save(&out().join("looks.png"))
+}
+/// One of the app's looks, as `scripts/looks.mjs` reads it from Settings.
+#[derive(serde::Deserialize)]
+struct Named {
+    name: String,
+    set: serde_json::Value,
+    light: desk::Light,
+}
+fn app_looks() -> Vec<Named> {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/looks.mjs");
+    let told = std::process::Command::new("node").arg(script).output();
+    let told = told.expect("node reads the looks");
+    assert!(
+        told.status.success(),
+        "{}",
+        String::from_utf8_lossy(&told.stderr)
+    );
+    serde_json::from_slice(&told.stdout).unwrap()
+}
+/// The looks 0.8 came with, each as it is once it is chosen in Appearance:
+/// the Notch, a session of focus and Sable's own tools on the Dock, over the
+/// lake in the light of that look.
+#[test]
+#[ignore = "Writes the picture of the looks with a name"]
+fn named_looks() {
+    const ROWS: [&[&str]; 2] = [
+        &["Solarium", "Nocturne", "Lattice", "Cipher"],
+        &["Newsprint", "Vesper", "Beacon"],
+    ];
+    /// The height of a piece, and of the strip with its name.
+    const HIGH: f32 = 292.;
+    const STRIP: f32 = 48.;
+    const K: f32 = 1.75;
+    /// Pixels between two of them, where the page shows.
+    const GAP: usize = 18;
+    let (land, looks) = (lake(), app_looks());
+    let (wide, high) = (2240, ((HIGH + STRIP) * K) as usize);
+    let mut all = Shot::clear(wide, high * 2 + GAP);
+    for (row, names) in ROWS.into_iter().enumerate() {
+        let edge = |i: usize| (wide + GAP) * i / names.len();
+        for (i, name) in names.iter().enumerate() {
+            let look = looks.iter().find(|l| l.name == *name).unwrap();
+            let mut skin = desk::Skin::chosen(look.set.clone(), look.light);
+            (skin.prefs.show_weather, skin.prefs.show_clock) = (false, false);
+            let size = (edge(i + 1) - GAP - edge(i), high);
+            let w = size.0 as f32 / K;
+            let left = w - widgets::SIDE - 14.;
+            // The sun stands in the middle of what is free beside the widget.
+            let room = desk::Room {
+                size: (w, HIGH),
+                lake: (1000., 562.5),
+                from: (548. - (left + 22.) / 2., 168.),
+            };
+            let mut d = Desktop::within(&land, skin, room, View::whole(K), size);
+            d.notch.set_player(d.set.player.clone());
+            d.dock.set_apps(vec![]);
+            d.widget(WidgetKind::Timer, WidgetSize::Small, 0, (left, 46.));
+            d.settle(2.);
+            let mut shot = d.draw();
+            d.label(&mut shot, name, STRIP);
+            shot.round(26.);
+            all.set(&shot, (edge(i), row * (high + GAP)))
+        }
+    }
+    all.save(&out().join("named-looks.png"))
 }
 fn region(at: (f32, f32), size: (f32, f32), k: f32) -> (View, (usize, usize)) {
     let view = View {
