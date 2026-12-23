@@ -286,6 +286,26 @@ struct Turned {
     /// All of it was done, and each time it was turned. What was gone by then
     /// does not come again.
     whole: bool,
+    /// It put things into the bin, which gives each back as it went in.
+    binned: bool,
+}
+impl Turned {
+    /// It was turned, among these files and to these.
+    fn turn(&mut self, was: Files, now: &Files, all: bool) {
+        // A folder can hold more by now than the first time. What went into
+        // the bin just now is what comes back. Of the other jobs one that was
+        // turned among other files says nothing about the next time.
+        let (from, to) = if self.undone {
+            (&mut self.before, &mut self.after)
+        } else {
+            (&mut self.after, &mut self.before)
+        };
+        self.whole &= all && (self.binned || *from == was);
+        if self.binned {
+            (*from, *to) = (was, now.clone());
+        }
+        self.undone = !self.undone;
+    }
 }
 impl Model {
     fn content(&mut self) -> String {
@@ -832,6 +852,7 @@ impl<'a> Life<'a> {
                 after: self.model.files.clone(),
                 undone: false,
                 whole: report.all_done(),
+                binned: matches!(ask, Ask::Recycle(_)),
             });
             let old = old_files_are_there(&self.world().engine, &report);
             return old
@@ -854,6 +875,7 @@ impl<'a> Life<'a> {
                 after: want,
                 undone: false,
                 whole: true,
+                binned: matches!(ask, Ask::Recycle(_)),
             });
             self.model.fresh = true;
         }
@@ -974,9 +996,8 @@ impl<'a> Life<'a> {
                         self.steps(&report)
                     ));
                 }
-                self.model.files = now;
-                self.model.jobs[n].undone = !undone;
-                self.model.jobs[n].whole &= report.all_done();
+                let was = std::mem::replace(&mut self.model.files, now);
+                self.model.jobs[n].turn(was, &self.model.files, report.all_done());
                 self.model.fresh = last;
                 self.holds([])
                     .map_err(|e| format!("{kind:?}: {e}; {report:#?}"))
