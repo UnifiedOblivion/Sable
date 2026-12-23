@@ -39,6 +39,8 @@ mod popup;
 mod proof;
 mod record_host;
 #[cfg(test)]
+mod scenes;
+#[cfg(test)]
 mod settings_held;
 mod shelf;
 mod side;

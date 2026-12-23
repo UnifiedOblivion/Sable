@@ -7,6 +7,8 @@
 use super::*;
 use platform_win::agents::Status;
 #[cfg(test)]
+pub mod actor;
+#[cfg(test)]
 mod bench;
 mod composer;
 mod figure;
