@@ -428,7 +428,7 @@ impl Canvas<'_> {
                     time.unwrap_or_default(),
                 );
                 return self.inked(false, || {
-                    self.held(Glyph::Wave, pose, (x, y, size), ink, (false, true))
+                    self.held(Glyph::Wave, pose, (x, y, size), ink, (false, true), 0.)
                 });
             }
         };

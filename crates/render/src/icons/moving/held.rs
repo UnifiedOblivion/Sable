@@ -112,7 +112,8 @@ fn held(g: Glyph, (amp, t): (f32, f32), size: f32, fit: Fit, whole: bool) -> Pos
 
 impl Canvas<'_> {
     /// Draw a mark held at `amp` and `t`. `free` lets it pass between pixels
-    /// while the tile under it grows.
+    /// while the tile under it grows. `drop` is how far below it its shadow
+    /// falls, or nought for none.
     pub(in crate::icons) fn held(
         &self,
         g: Glyph,
@@ -120,8 +121,14 @@ impl Canvas<'_> {
         (x, y, size): (f32, f32, f32),
         n: u32,
         (free, whole): (bool, bool),
+        drop: f32,
     ) {
         if amp.abs() < 0.004 {
+            if drop > 0. {
+                self.fade(SHADOW.1, || {
+                    self.glyph_seated(g, x, y + drop, size, SHADOW.0, free)
+                })
+            }
             return self.glyph_seated(g, x, y, size, n, free);
         }
         let seat = self.glyph_seat(g, x, y, size, free);
@@ -133,7 +140,7 @@ impl Canvas<'_> {
         );
         let pose = held(g, (amp, t), seat.size, seat.fit, whole);
         self.local(at.0, at.1, seat.scale, || {
-            self.posed(&pose, seat.fit.stroke, n)
+            self.posed(&pose, seat.fit.stroke, n, drop / seat.scale)
         })
     }
 }

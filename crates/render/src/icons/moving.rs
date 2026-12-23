@@ -200,6 +200,8 @@ struct Figure {
 }
 const POINTS: usize = 720;
 const FIGURES: usize = 32;
+/// What a mark that stands off its tile casts on it.
+const SHADOW: (u32, f32) = (0x05060c, 0.4);
 /// The parts of a mark as they stand at one moment, in pixels from the
 /// corner of its box.
 struct Pose {
@@ -970,17 +972,22 @@ impl Canvas<'_> {
                     old.trimmed(trim, |p| p.all(family::parts(rest, seat.size)));
                     new.trimmed((0., come), |p| p.all(family::parts(after, seat.size)))
                 }
-                self.posed(&old, fits.0.stroke, n);
-                self.posed(&new, fits.1.stroke, n)
+                self.posed(&old, fits.0.stroke, n, 0.);
+                self.posed(&new, fits.1.stroke, n, 0.)
             }),
             _ => self.local(at.0, at.1, seat.scale, || {
-                self.posed(&set(mark, t), fits.0.stroke, n)
+                self.posed(&set(mark, t), fits.0.stroke, n, 0.)
             }),
         }
     }
-    fn posed(&self, p: &Pose, stroke: f32, n: u32) {
+    /// Paint a pose, over a shadow of itself `drop` pixels below when that is
+    /// not nought. Building the shapes is most of the cost, so both share
+    /// them.
+    fn posed(&self, p: &Pose, stroke: f32, n: u32, drop: f32) {
         let mut path = [Path::Line(0., 0.); 200];
-        for figure in &p.figures[..p.count] {
+        let mut shapes = [const { None }; FIGURES];
+        let figures = &p.figures[..p.count];
+        for (to, figure) in shapes.iter_mut().zip(figures) {
             let points = &p.points[figure.from..figure.to];
             let Some((first, rest)) = points.split_first() else {
                 continue;
@@ -989,16 +996,23 @@ impl Canvas<'_> {
             for (to, q) in path.iter_mut().zip(rest) {
                 *to = Path::Line(q.0, q.1)
             }
-            let Some(shape) = self.outline(first.0, first.1, &path[..len], figure.closed) else {
-                continue;
-            };
-            if figure.fill > 0. {
-                self.solid(&shape, n, figure.fill.min(1.), 0.)
-            }
-            if figure.line > 0. {
-                self.solid(&shape, n, figure.line.min(1.), stroke)
-            }
+            *to = self.outline(first.0, first.1, &path[..len], figure.closed)
         }
+        let paint = |n: u32| {
+            for (shape, figure) in shapes.iter().zip(figures) {
+                let Some(shape) = shape else { continue };
+                if figure.fill > 0. {
+                    self.solid(shape, n, figure.fill.min(1.), 0.)
+                }
+                if figure.line > 0. {
+                    self.solid(shape, n, figure.line.min(1.), stroke)
+                }
+            }
+        };
+        if drop > 0. {
+            self.local(0., drop, 1., || self.fade(SHADOW.1, || paint(SHADOW.0)))
+        }
+        paint(n)
     }
 }
 

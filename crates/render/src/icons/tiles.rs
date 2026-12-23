@@ -181,10 +181,12 @@ impl Canvas<'_> {
         // Small tiles give more of themselves to the mark.
         let m = (size * 0.235 - 1.8).max(1.);
         let m = (if free { m } else { m.round() }) * self.px;
-        let mark = |n: u32| {
+        let cast = |n: u32, drop: f32| {
+            let at = (x + m, y + m, w - 2. * m);
             let whole = finish.world == World::Cells;
-            self.held(glyph, pose, (x + m, y + m, w - 2. * m), n, (free, whole))
+            self.held(glyph, pose, at, n, (free, whole), drop)
         };
+        let mark = |n: u32| cast(n, 0.);
         let tile = Tile {
             x,
             y,
@@ -227,8 +229,7 @@ impl Canvas<'_> {
             }
             self.gel_tile(&tile);
             // The mark stands a little off the glass.
-            self.local(0., tile.line, 1., || self.fade(0.4, || mark(0x05060c)));
-            mark(mix(tile.hue, WHITE, 0.9))
+            cast(mix(tile.hue, WHITE, 0.9), tile.line)
         })
     }
     /// The tile under a provider's mark: the same body with its lamp off, so
