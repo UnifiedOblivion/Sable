@@ -1,0 +1,465 @@
+//! What a job is, and what is written down about it.
+use crate::{names::*, sys::*, wire::wire};
+use std::path::PathBuf;
+
+/// A random number, and part of every name this job gives.
+pub type JobId = u128;
+
+wire! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Copy = 1,
+    Move = 2,
+    Rename = 3,
+    NewFolder = 4,
+    Recycle = 5,
+    Delete = 6,
+    Undo = 7,
+    Redo = 8,
+}
+}
+wire! {
+/// A folder a job works in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// By volume, so that it is found again whatever its letter is by then.
+    pub place: PathBuf,
+    /// As the user knows it.
+    pub shown: PathBuf,
+    pub volume: VolumeId,
+}
+}
+wire! {
+/// A name in one of the plan's folders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct At {
+    pub folder: u32,
+    pub name: Name,
+}
+}
+wire! {
+/// What is done with one item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// Make the folder `to`, and dress it like `from`, if there is one.
+    Folder = 1,
+    /// `to` becomes a copy of `from`.
+    Copy = 2,
+    /// The same, and when it is proven `from` goes. To another drive.
+    Carry = 3,
+    /// `from` gets the name `to`. On the same drive.
+    Rename = 4,
+    /// `from` goes to the bin.
+    Recycle = 5,
+    /// `from` goes for good.
+    Delete = 6,
+    /// The folder `from` goes, if there is nothing in it.
+    Empty = 7,
+    /// `from` is a copy of ours: it goes for good while `first` is there
+    /// unchanged, and to the bin otherwise.
+    Unmake = 8,
+    /// `back` comes out of the bin to `to`.
+    Restore = 9,
+}
+}
+wire! {
+/// Where an old file goes that gives way to a new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goes {
+    Bin = 1,
+    /// Into `.sable-<job>` beside it, where there is no bin. It is gone when
+    /// the job is settled, and the user has said yes to that.
+    Aside = 2,
+}
+}
+wire! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Old {
+    pub stamp: Stamp,
+    pub goes: Goes,
+}
+}
+wire! {
+/// Who writes the new file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writer {
+    Ours = 1,
+    Windows = 2,
+    /// Windows' engine, under the final name at once, with the question for an
+    /// administrator. Never proven.
+    Asking = 3,
+}
+}
+wire! {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub act: Act,
+    pub writer: Writer,
+    pub from: Option<At>,
+    /// What `from` was when the plan was made.
+    pub was: Option<Stamp>,
+    pub to: Option<At>,
+    /// What stands at `to` and gives way.
+    pub old: Option<Old>,
+    /// Comes out of the bin when this item is done: to `from`, or for
+    /// `Restore` to `to`.
+    pub back: Option<Binned>,
+    /// The original of what `Unmake` removes.
+    pub first: Option<(At, Stamp)>,
+    /// A link, copied as one.
+    pub link: bool,
+    /// Bytes, for the progress.
+    pub size: u64,
+}
+}
+impl Item {
+    pub fn new(act: Act) -> Self {
+        Self {
+            act,
+            writer: Writer::Ours,
+            from: None,
+            was: None,
+            to: None,
+            old: None,
+            back: None,
+            first: None,
+            link: false,
+            size: 0,
+        }
+    }
+}
+wire! {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// The number the request came with. The same number is the same job.
+    pub number: u128,
+    pub kind: Kind,
+    pub time: u64,
+    pub folders: Vec<Place>,
+    pub items: Vec<Item>,
+    /// The job this one takes back, or does again.
+    pub of: Option<JobId>,
+}
+}
+wire! {
+/// Something only the user can decide.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Clash {
+    /// The name is taken by this. `undo` is false where replacing it cannot
+    /// be taken back.
+    Taken = 1 (size: u64, written: u64, folder: bool, undo: bool),
+    /// Two sources of one job would get the same name.
+    Twin = 2,
+    /// It cannot go to the bin: only for good.
+    NoBin = 3,
+    /// The target cannot keep these streams, and the source would go.
+    Streams = 4 (names: Vec<String>),
+    /// Something stands in the way that is not a name. The number is Windows'.
+    Stuck = 5 (code: u32),
+    /// The user asked for it to go for good.
+    Forever = 6,
+}
+}
+wire! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Answer {
+    Both = 1,
+    Replace = 2,
+    Skip = 3,
+    /// Do it, though it cannot be taken back.
+    Yes = 4,
+    /// Try once more.
+    Again = 5,
+}
+}
+impl Clash {
+    /// What can be answered. `gone` when the old file is in the bin already:
+    /// from there the only way is forward.
+    pub fn answers(&self, gone: bool) -> &'static [Answer] {
+        match self {
+            Self::Taken(..) if gone => &[Answer::Both],
+            Self::Taken(_, _, true, _) | Self::Twin => &[Answer::Both, Answer::Skip],
+            Self::Taken(..) => &[Answer::Both, Answer::Replace, Answer::Skip],
+            Self::NoBin | Self::Streams(_) | Self::Forever => &[Answer::Yes, Answer::Skip],
+            Self::Stuck(_) if gone => &[Answer::Again, Answer::Both],
+            Self::Stuck(_) => &[Answer::Again, Answer::Both, Answer::Skip],
+        }
+    }
+}
+wire! {
+/// What an answer changed in the plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Name = 1 (name: Name),
+    Replace = 2 (old: Old),
+    Skip = 3,
+    Again = 4,
+}
+}
+wire! {
+/// Why something was not done. What it was about stays where it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// Somebody has it open.
+    Busy = 1 (who: Vec<Holder>),
+    Denied = 2,
+    Full = 3,
+    /// The drive is no longer there.
+    Gone = 4,
+    /// It is not the file any more that the user chose.
+    Changed = 5,
+    Missing = 6,
+    Taken = 7,
+    /// A folder into itself.
+    Itself = 8,
+    /// "Never change this drive", or outside of what may be touched.
+    Never = 9,
+    BadName = 10,
+    /// The drive cannot hold a file of this size.
+    TooLarge = 11,
+    /// This user may not make such a link.
+    Link = 12,
+    /// Its folder could not be made.
+    Folder = 13,
+    NotEmpty = 14,
+    /// Windows' engine would take the name for another one.
+    Name = 15,
+    /// The copy differs from what was read.
+    Differs = 16,
+    /// Half a file is left under this name, and its source is gone.
+    Half = 17 (name: Name),
+    /// It is neither where it was nor where it was going.
+    Lost = 18,
+    /// The program ended before this one's turn, and deletes do not go on.
+    Left = 19,
+    /// Windows' number for anything else.
+    Other = 20 (code: u32),
+    /// The journal could not be written.
+    Journal = 21 (code: u32),
+    /// The old file is still in the bin.
+    InBin = 22,
+}
+}
+impl From<Fault> for Trouble {
+    fn from(f: Fault) -> Self {
+        match f.why() {
+            Why::Missing => Self::Missing,
+            Why::Taken => Self::Taken,
+            Why::Busy => Self::Busy(vec![]),
+            Why::Denied => Self::Denied,
+            Why::Full => Self::Full,
+            Why::Gone => Self::Gone,
+            Why::NotEmpty => Self::NotEmpty,
+            Why::Refused => Self::Never,
+            Why::OtherDrive | Why::Cancelled | Why::NoBin | Why::Other => Self::Other(f.code),
+        }
+    }
+}
+wire! {
+/// Said about something that was done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// Somebody was writing to it, so the copy may be incomplete.
+    InUse = 1,
+    /// Changed since the job began. The newer content was taken.
+    Newer = 2,
+    /// The internet mark did not fit on the drive.
+    Mark = 3,
+    /// Other streams did not fit on the drive.
+    Streams = 4,
+    /// It went to the bin: it could not be proven, or its original changed.
+    Binned = 5,
+    /// The source stays, and why.
+    Stays = 6 (why: Trouble),
+    /// The old file came back under this name, because its own was taken.
+    OldNamed = 7 (name: Name),
+    /// The old file is still set aside, in the folder of this name.
+    OldAside = 8 (name: Name),
+    /// It took this name, because its own was taken.
+    Named = 9 (name: Name),
+    /// Written by Windows' engine and not proven.
+    Unproven = 10,
+    /// The old file stays in the bin, and why.
+    OldInBin = 11 (why: Trouble),
+}
+}
+wire! {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    Done = 1,
+    /// Source and target are the same file.
+    Nothing = 2,
+    Skipped = 3,
+    Cancelled = 4,
+    Failed = 5 (why: Trouble),
+}
+}
+wire! {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub end: End,
+    pub notes: Vec<Note>,
+}
+}
+wire! {
+/// Written down and flushed before the next step. The numbers are the items'.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Record {
+    Plan = 1 (plan: Box<Plan>),
+    /// The temporary file is whole, on the disk, and has this stamp.
+    Safe = 2 (items: Vec<(u32, Stamp)>),
+    /// Read back from the disk and the same as its source.
+    Proven = 3 (items: Vec<u32>),
+    /// The old file goes to the bin. From here the only way is forward.
+    ToBin = 4 (items: Vec<u32>),
+    InBin = 5 (items: Vec<(u32, Binned)>),
+    /// Gets a parked name, because its own is not free yet.
+    Parking = 6 (items: Vec<u32>),
+    /// The old file is set aside.
+    Aside = 7 (items: Vec<u32>),
+    InPlace = 8 (items: Vec<(u32, Stamp)>),
+    /// The source is about to be removed.
+    Removing = 9 (items: Vec<u32>),
+    /// Folders that were not there before.
+    Made = 10 (items: Vec<(u32, Stamp)>),
+    /// Written under its final name by Windows' engine, not proven.
+    Direct = 11 (items: Vec<u32>),
+    Waiting = 12 (items: Vec<(u32, Clash)>),
+    Answered = 13 (items: Vec<(u32, Change)>),
+    Cancelled = 14,
+    /// The source had changed and was read again: this is its stamp now.
+    Again = 15 (items: Vec<(u32, Stamp)>),
+    Settled = 16 (items: Vec<Ended>),
+    /// What was set aside is gone, or back.
+    Cleared = 17,
+    /// What a damaged journal still named, for the user to look at.
+    Lost = 18 (files: Vec<PathBuf>),
+}
+}
+
+/// What the records say about one item so far.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct State {
+    pub safe: Option<Stamp>,
+    pub proven: bool,
+    pub to_bin: bool,
+    pub bin: Option<Binned>,
+    pub parking: bool,
+    pub aside: bool,
+    pub placed: Option<Stamp>,
+    pub removing: bool,
+    pub made: Option<Stamp>,
+    pub direct: bool,
+    pub waiting: Option<Clash>,
+    pub skip: bool,
+    pub again: Option<Stamp>,
+}
+/// One job as the journal knows it.
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub id: JobId,
+    pub plan: Plan,
+    pub state: Vec<State>,
+    pub cancelled: bool,
+    pub settled: Option<Vec<Ended>>,
+    pub cleared: bool,
+}
+impl Job {
+    pub fn new(id: JobId, plan: Plan) -> Self {
+        Self {
+            id,
+            state: vec![State::default(); plan.items.len()],
+            plan,
+            cancelled: false,
+            settled: None,
+            cleared: false,
+        }
+    }
+    /// Take in one record. False when it cannot be about this job.
+    pub fn take(&mut self, record: Record) -> bool {
+        let state = &mut self.state;
+        let mut fits = true;
+        macro_rules! each {
+            ($items:expr, |$s:ident, $v:pat_param| $do:expr) => {
+                for (n, $v) in $items {
+                    match state.get_mut(n as usize) {
+                        Some($s) => $do,
+                        None => fits = false,
+                    }
+                }
+            };
+        }
+        let alone = |items: Vec<u32>| items.into_iter().map(|n| (n, ()));
+        match record {
+            Record::Plan(_) | Record::Lost(_) => return false,
+            Record::Safe(i) => each!(i, |s, stamp| s.safe = Some(stamp)),
+            Record::Proven(i) => each!(alone(i), |s, ()| s.proven = true),
+            Record::ToBin(i) => each!(alone(i), |s, ()| s.to_bin = true),
+            Record::InBin(i) => each!(i, |s, at| s.bin = Some(at)),
+            Record::Parking(i) => each!(alone(i), |s, ()| s.parking = true),
+            Record::Aside(i) => each!(alone(i), |s, ()| s.aside = true),
+            Record::InPlace(i) => each!(i, |s, stamp| s.placed = Some(stamp)),
+            Record::Removing(i) => each!(alone(i), |s, ()| s.removing = true),
+            Record::Made(i) => each!(i, |s, stamp| s.made = Some(stamp)),
+            Record::Direct(i) => each!(alone(i), |s, ()| s.direct = true),
+            Record::Waiting(i) => each!(i, |s, clash| s.waiting = Some(clash)),
+            Record::Again(i) => each!(i, |s, stamp| {
+                s.again = Some(stamp);
+                // What was copied before is not a copy of this.
+                (s.safe, s.proven) = (None, false);
+            }),
+            Record::Answered(i) => {
+                for (n, change) in i {
+                    let (Some(s), Some(item)) = (state.get_mut(n as usize), self.plan.items.get_mut(n as usize)) else {
+                        fits = false;
+                        continue;
+                    };
+                    s.waiting = None;
+                    match change {
+                        Change::Name(name) => {
+                            if let Some(to) = &mut item.to {
+                                to.name = name
+                            }
+                        }
+                        Change::Replace(old) => item.old = Some(old),
+                        Change::Skip => s.skip = true,
+                        Change::Again => {}
+                    }
+                }
+            }
+            Record::Cancelled => self.cancelled = true,
+            Record::Settled(ends) => {
+                fits = ends.len() == self.plan.items.len();
+                self.settled = Some(ends)
+            }
+            Record::Cleared => self.cleared = true,
+        }
+        fits
+    }
+    /// Nothing of it has to be looked after any more.
+    pub fn closed(&self) -> bool {
+        self.settled.is_some() && (self.cleared || !self.state.iter().any(|s| s.aside))
+    }
+    /// The stamp a source has to have, after the last time it was read.
+    pub fn was(&self, n: usize) -> Option<Stamp> {
+        self.state[n].again.or(self.plan.items[n].was)
+    }
+}
+
+fn mark(job: JobId, n: Option<usize>, end: &str) -> Name {
+    let n = n.map(|n| format!("-{n}")).unwrap_or_default();
+    Name::text(&format!(".sable-{job:032x}{n}{end}")).expect("a name of plain letters")
+}
+/// The name an item is written under. Only ever something of ours.
+pub fn temporary(job: JobId, n: usize) -> Name {
+    mark(job, Some(n), ".tmp")
+}
+/// The name an item waits under while its own is not free. The one time a
+/// file of the user's has a name of ours, and it is never removed.
+pub fn parked(job: JobId, n: usize) -> Name {
+    mark(job, Some(n), ".parked")
+}
+/// The folder an old file waits in where there is no bin.
+pub fn aside(job: JobId) -> Name {
+    mark(job, None, "")
+}

@@ -1,0 +1,600 @@
+//! What was planned and how far it came, on the disk before the next step.
+//!
+//! One file. Each record has a mark, a length, a checksum, a version and the
+//! number of its job, so one that was cut can be told, and one of a newer
+//! Sable is kept without being understood. Room for a job is reserved when it
+//! begins, as zeros, which are the end and not damage.
+use crate::{job::*, names::*, sys::*, wire};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+const HEAD: &[u8; 16] = b"Sable Files log\n";
+const MARK: u32 = 0x5ab1_e0f5;
+const VERSION: u16 = 1;
+/// Mark, length, checksum, version, job.
+const FRAME: usize = 4 + 4 + 4 + 2 + 16;
+/// Settled jobs that Undo still knows.
+pub const KEPT: usize = 50;
+
+fn file() -> Name {
+    Name::text("journal").unwrap()
+}
+fn fresh() -> Name {
+    Name::text("journal.new").unwrap()
+}
+
+fn checksum(parts: &[&[u8]]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut n = 0;
+        while n < 256 {
+            let mut c = n as u32;
+            let mut bit = 0;
+            while bit < 8 {
+                c = if c & 1 == 1 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 };
+                bit += 1;
+            }
+            table[n] = c;
+            n += 1;
+        }
+        table
+    };
+    let step = |c: u32, b: &u8| c >> 8 ^ TABLE[(c as u8 ^ b) as usize];
+    !parts.iter().flat_map(|p| p.iter()).fold(!0, step)
+}
+fn framed(job: JobId, version: u16, body: &[u8]) -> Vec<u8> {
+    let (len, version, job) = ((body.len() as u32).to_le_bytes(), version.to_le_bytes(), job.to_le_bytes());
+    let sum = checksum(&[&len, &version, &job, body]);
+    [&MARK.to_le_bytes()[..], &len, &sum.to_le_bytes(), &version, &job, body].concat()
+}
+/// One record as it lies in the file.
+struct Raw<'a> {
+    job: JobId,
+    version: u16,
+    body: &'a [u8],
+    whole: &'a [u8],
+}
+/// The record that starts here, if a whole one does.
+fn raw(from: &[u8]) -> Option<Raw<'_>> {
+    let four = |at: usize| Some(u32::from_le_bytes(from.get(at..at + 4)?.try_into().ok()?));
+    if four(0)? != MARK {
+        return None;
+    }
+    let len = four(4)? as usize;
+    let version = u16::from_le_bytes(from.get(12..14)?.try_into().ok()?);
+    let job = JobId::from_le_bytes(from.get(14..30)?.try_into().ok()?);
+    let whole = from.get(..FRAME.checked_add(len)?)?;
+    let body = &whole[FRAME..];
+    (checksum(&[&from[4..8], &from[12..14], &from[14..30], body]) == four(8)?).then_some(Raw { job, version, body, whole })
+}
+
+/// Everything a journal file says.
+#[derive(Default)]
+struct Read {
+    jobs: Vec<Job>,
+    /// Jobs with a record this version does not know. Left alone.
+    foreign: Vec<JobId>,
+    lost: Vec<PathBuf>,
+    /// Which bytes belong to which job, in order.
+    bytes: Vec<(JobId, Vec<u8>)>,
+    /// Where the next record goes.
+    end: usize,
+    damage: Damage,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Damage {
+    #[default]
+    None,
+    /// Something at the end that is not a record: one that was cut.
+    End,
+    Middle,
+}
+fn read(all: &[u8]) -> Read {
+    let mut out = Read::default();
+    let mut at = HEAD.len();
+    if !all.starts_with(HEAD) {
+        if all.iter().all(|b| *b == 0) {
+            // Made, and cut before the first flush: it never held anything.
+            out.damage = Damage::End;
+            return out;
+        }
+        out.damage = Damage::Middle;
+        at = 0;
+    }
+    out.end = at;
+    while at < all.len() {
+        if let Some(r) = raw(&all[at..]) {
+            out.take(&r);
+            at += r.whole.len();
+            out.end = at;
+            continue;
+        }
+        let rest = &all[at..];
+        if rest.iter().all(|b| *b == 0) {
+            break;
+        }
+        // A whole record after this place means that this place was one too.
+        let mark = MARK.to_le_bytes();
+        let next = (1..rest.len()).find(|n| rest[*n..].starts_with(&mark) && raw(&rest[*n..]).is_some());
+        match next {
+            Some(n) => {
+                out.damage = Damage::Middle;
+                at += n;
+            }
+            None => {
+                if out.damage == Damage::None {
+                    out.damage = Damage::End;
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+impl Read {
+    fn take(&mut self, r: &Raw) {
+        self.bytes.push((r.job, r.whole.to_vec()));
+        let record = (r.version == VERSION).then(|| wire::whole::<Record>(r.body)).flatten();
+        let known = match record {
+            Some(Record::Lost(files)) => {
+                self.lost = files;
+                true
+            }
+            Some(Record::Plan(plan)) => {
+                let new = self.jobs.iter().all(|j| j.id != r.job);
+                self.jobs.push(Job::new(r.job, *plan));
+                new
+            }
+            Some(record) => self.jobs.iter_mut().find(|j| j.id == r.job).is_some_and(|j| j.take(record)),
+            None => false,
+        };
+        if !known && !self.foreign.contains(&r.job) {
+            self.foreign.push(r.job)
+        }
+    }
+    /// Files that wait under a name of ours, for a user who has to be told.
+    fn waiting(&self) -> Vec<PathBuf> {
+        let mut out = self.lost.clone();
+        for job in &self.jobs {
+            let path = |at: &At, name: Name| {
+                let shown = job.plan.folders.get(at.folder as usize).map(|f| &f.shown);
+                shown.map(|f| f.join(name.os()))
+            };
+            for (n, (item, s)) in job.plan.items.iter().zip(&job.state).enumerate() {
+                let Some(to) = &item.to else { continue };
+                if s.parking && s.placed.is_none() {
+                    out.extend(item.from.as_ref().and_then(|f| path(f, parked(job.id, n))))
+                }
+                if s.aside && !job.cleared {
+                    out.extend(path(to, aside(job.id)).map(|p| p.join(to.name.os())))
+                }
+                if s.safe.is_some() && s.placed.is_none() && job.settled.is_none() {
+                    out.extend(path(to, temporary(job.id, n)))
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+/// Whether a journal has a job that somebody has to look after. For
+/// `sable.exe`, which starts a worker then and never repairs anything itself.
+/// Reads one file.
+pub fn has_open_jobs(home: &Path) -> bool {
+    let Ok(all) = std::fs::read(home.join("journal")) else {
+        return false;
+    };
+    let read = read(&all);
+    let open = |j: &Job| !j.closed() && !read.foreign.contains(&j.id);
+    read.damage == Damage::Middle || read.jobs.iter().any(open)
+}
+
+pub struct Journal {
+    sys: Arc<dyn Sys>,
+    home: Folder,
+    file: Option<File>,
+    end: u64,
+    reserved: u64,
+    /// A write that failed left something behind the end.
+    torn: bool,
+    pub jobs: Vec<Job>,
+    foreign: Vec<JobId>,
+    bytes: Vec<(JobId, Vec<u8>)>,
+    /// What a damaged journal still named. Kept until the user has seen it.
+    pub lost: Vec<PathBuf>,
+}
+impl Journal {
+    /// Only for whoever holds the lock.
+    pub fn open(sys: Arc<dyn Sys>, home: &Path) -> Res<Self> {
+        let home = sys.folder(home, crate::guard::Will::Change)?;
+        let mut journal = Self {
+            sys,
+            home,
+            file: None,
+            end: 0,
+            reserved: 0,
+            torn: false,
+            jobs: vec![],
+            foreign: vec![],
+            bytes: vec![],
+            lost: vec![],
+        };
+        // Half a new journal is nothing: the old one is still in its place.
+        if let Ok(half) = journal.sys.open(&journal.home, &fresh(), How::Remove) {
+            journal.sys.remove(half)?;
+        }
+        let file = match journal.sys.open(&journal.home, &file(), How::Ours) {
+            Ok(file) => file,
+            Err(f) if f.why() == Why::Missing => {
+                journal.rewrite()?;
+                return Ok(journal);
+            }
+            Err(f) => return Err(f),
+        };
+        let mut all = vec![0; file.look.stamp.size as usize];
+        let mut at = 0;
+        while at < all.len() {
+            match journal.sys.read(&file, at as u64, &mut all[at..])? {
+                0 => break,
+                n => at += n,
+            }
+        }
+        let read = read(&all[..at]);
+        journal.lost = read.lost.clone();
+        if read.damage == Damage::Middle {
+            // Kept beside the new one, whole, before anything replaces it.
+            journal.lost = read.waiting();
+            let name = Name::text(&format!("journal-damaged-{:08x}", journal.sys.random() as u32)).unwrap();
+            let copy = journal.sys.open(&journal.home, &name, How::New)?;
+            journal.sys.write(&copy, 0, &all[..at])?;
+            journal.sys.flush(&copy, Flush::Disk)?;
+            drop(file);
+            journal.rewrite()?;
+            return Ok(journal);
+        }
+        journal.torn = read.damage == Damage::End;
+        journal.end = read.end as u64;
+        journal.reserved = at as u64;
+        (journal.jobs, journal.foreign, journal.bytes) = (read.jobs, read.foreign, read.bytes);
+        journal.file = Some(file);
+        if journal.end == 0 {
+            // It was cut before it held anything.
+            journal.file = None;
+            journal.rewrite()?;
+        }
+        Ok(journal)
+    }
+    pub fn job(&self, id: JobId) -> Option<&Job> {
+        self.jobs.iter().find(|j| j.id == id)
+    }
+    /// Jobs that somebody has to look after, oldest first.
+    pub fn open_jobs(&self) -> Vec<JobId> {
+        self.jobs.iter().filter(|j| !j.closed() && !self.foreign.contains(&j.id)).map(|j| j.id).collect()
+    }
+    /// Write a plan down and keep room for all that its job may have to say.
+    pub fn begin(&mut self, id: JobId, plan: &Plan) -> Res<()> {
+        let body = wire::bytes(&Record::Plan(Box::new(plan.clone())));
+        // Every record once more than it can come, with the longest places.
+        let room = body.len() as u64 + plan.items.len() as u64 * 1200 + 16 * 1024;
+        self.whole_again()?;
+        let file = self.file.as_ref().expect("a journal that is open");
+        if self.end + room > self.reserved {
+            self.sys.reserve(file, self.end + room)?;
+            self.reserved = self.end + room;
+        }
+        self.write(id, vec![framed(id, VERSION, &body)])?;
+        self.jobs.push(Job::new(id, plan.clone()));
+        Ok(())
+    }
+    /// On the disk when this returns. If it fails, the job goes no further.
+    pub fn put(&mut self, id: JobId, records: &[Record]) -> Res<()> {
+        self.whole_again()?;
+        self.write(id, records.iter().map(|r| framed(id, VERSION, &wire::bytes(r))).collect())?;
+        if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
+            for r in records {
+                let fits = job.take(r.clone());
+                debug_assert!(fits, "{r:?}");
+            }
+        }
+        Ok(())
+    }
+    fn write(&mut self, id: JobId, records: Vec<Vec<u8>>) -> Res<()> {
+        let file = self.file.as_ref().ok_or(Fault::new(Call::Write, 6))?;
+        let all = records.concat();
+        let r = self.sys.write(file, self.end, &all).and_then(|()| self.sys.flush(file, Flush::Disk));
+        if r.is_err() {
+            self.torn = true;
+            return r;
+        }
+        self.end += all.len() as u64;
+        self.reserved = self.reserved.max(self.end);
+        self.bytes.extend(records.into_iter().map(|b| (id, b)));
+        Ok(())
+    }
+    /// Cut off what a write that failed left behind the end, or the next
+    /// record would be followed by the rest of it.
+    fn whole_again(&mut self) -> Res<()> {
+        if self.file.is_none() {
+            return self.rewrite();
+        }
+        if self.torn {
+            let file = self.file.as_ref().expect("checked above");
+            self.sys.reserve(file, self.end)?;
+            self.sys.reserve(file, self.reserved.max(self.end))?;
+            self.torn = false;
+        }
+        Ok(())
+    }
+    /// What the user was told about is forgotten.
+    pub fn seen_lost(&mut self) -> Res<()> {
+        self.lost.clear();
+        self.rewrite()
+    }
+    /// Smaller, when it has grown: open jobs, jobs of a newer Sable, and the
+    /// last settled ones stay. Between jobs only.
+    pub fn tidy(&mut self) -> Res<()> {
+        let foreign = self.foreign.clone();
+        let done = |j: &&Job| j.closed() && !foreign.contains(&j.id);
+        let settled = self.jobs.iter().filter(done).count();
+        if settled <= KEPT && self.reserved < 4 * 1024 * 1024 {
+            return Ok(());
+        }
+        let too_many = settled.saturating_sub(KEPT);
+        if too_many < 10 && self.reserved < self.end * 2 && self.end < 64 * 1024 * 1024 {
+            return Ok(());
+        }
+        let old: Vec<JobId> = self.jobs.iter().filter(done).take(too_many).map(|j| j.id).collect();
+        self.jobs.retain(|j| !old.contains(&j.id));
+        self.bytes.retain(|b| !old.contains(&b.0));
+        self.rewrite()
+    }
+    /// A new file, flushed, and then swapped in with one rename.
+    fn rewrite(&mut self) -> Res<()> {
+        let mut all = HEAD.to_vec();
+        if !self.lost.is_empty() {
+            all.extend(framed(0, VERSION, &wire::bytes(&Record::Lost(self.lost.clone()))))
+        }
+        self.bytes.retain(|b| b.0 != 0);
+        self.bytes.iter().for_each(|b| all.extend(&b.1));
+        if let Ok(half) = self.sys.open(&self.home, &fresh(), How::Remove) {
+            self.sys.remove(half)?;
+        }
+        let new = self.sys.open(&self.home, &fresh(), How::New)?;
+        self.sys.write(&new, 0, &all)?;
+        self.sys.flush(&new, Flush::Disk)?;
+        // Nobody else has it open: this is the one who holds the lock.
+        self.file = None;
+        // Whichever of the two is in its place after this is whole.
+        self.sys.swap(&new, &self.home, &file())?;
+        self.sys.flush(&new, Flush::Disk)?;
+        self.end = all.len() as u64;
+        self.reserved = self.end;
+        self.torn = false;
+        self.file = Some(new);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lab::*;
+
+    fn plan(n: usize) -> Plan {
+        let at = |i: usize| At { folder: 0, name: Name::text(&format!("file {i}.txt")).unwrap() };
+        let item = |i| Item { from: Some(at(i)), to: Some(at(i + 1000)), ..Item::new(Act::Copy) };
+        Plan {
+            number: 1,
+            kind: Kind::Copy,
+            time: 2,
+            folders: vec![Place { place: r"\\?\C:\x".into(), shown: r"C:\x".into(), volume: VolumeId::default() }],
+            items: (0..n).map(item).collect(),
+            of: None,
+        }
+    }
+    fn stamp(id: u128) -> Stamp {
+        Stamp { id, ..Default::default() }
+    }
+    fn end() -> Record {
+        Record::Settled(vec![Ended { end: End::Done, notes: vec![] }; 2])
+    }
+    fn open(room: &Room, rules: Rules) -> (Arc<Lab>, Res<Journal>) {
+        let lab = Lab::new(room.path(), rules);
+        (lab.clone(), Journal::open(lab, room.path()))
+    }
+    fn work(j: &mut Journal, id: JobId) -> Res<()> {
+        j.begin(id, &plan(2))?;
+        j.put(id, &[Record::Safe(vec![(0, stamp(5)), (1, stamp(6))])])?;
+        j.put(id, &[Record::InPlace(vec![(0, stamp(5))]), Record::Removing(vec![0])])?;
+        j.put(id, &[end()])
+    }
+    #[test]
+    fn what_was_put_is_there_after_a_restart() {
+        let room = Room::new("journal");
+        let (_, j) = open(&room, Rules::default());
+        let mut j = j.unwrap();
+        work(&mut j, 7).unwrap();
+        j.begin(8, &plan(2)).unwrap();
+        j.put(8, &[Record::Safe(vec![(1, stamp(9))])]).unwrap();
+        drop(j);
+        assert!(has_open_jobs(room.path()));
+        let (_, j) = open(&room, Rules::default());
+        let mut j = j.unwrap();
+        assert_eq!(j.open_jobs(), [8]);
+        assert_eq!(j.job(8).unwrap().state[1].safe, Some(stamp(9)));
+        let done = j.job(7).unwrap();
+        assert!(done.closed() && done.state[0].removing && done.state[1].safe == Some(stamp(6)));
+        j.put(8, &[end()]).unwrap();
+        drop(j);
+        assert!(!has_open_jobs(room.path()));
+    }
+    /// Stopped before, in and after every call, with half a record on the
+    /// disk where a write was cut: what was put before is always there.
+    #[test]
+    fn cut_at_every_call() {
+        let calls = {
+            let room = Room::new("journal-count");
+            let (lab, j) = open(&room, Rules::default());
+            let mut j = j.unwrap();
+            work(&mut j, 7).unwrap();
+            lab.count()
+        };
+        assert!(calls > 12);
+        for n in 1..=calls {
+            for stop in [Stop::Before(n), Stop::Middle(n), Stop::After(n)] {
+                let room = Room::new("journal-cut");
+                let mut put = 0;
+                let (_, j) = open(&room, Rules { stop: Some(stop), ..Rules::default() });
+                if let Ok(mut j) = j {
+                    let mut go = || -> Res<()> {
+                        j.begin(7, &plan(2))?;
+                        put = 1;
+                        j.put(7, &[Record::Safe(vec![(0, stamp(5))])])?;
+                        put = 2;
+                        j.put(7, &[end()])?;
+                        put = 3;
+                        Ok(())
+                    };
+                    let _ = go();
+                }
+                let (_, j) = open(&room, Rules::default());
+                let mut j = j.unwrap_or_else(|f| panic!("{stop:?} {f:?}"));
+                let job = j.job(7).cloned();
+                assert!(put < 1 || job.is_some(), "{stop:?}");
+                assert!(put < 2 || job.as_ref().unwrap().state[0].safe.is_some(), "{stop:?}");
+                assert!(put < 3 || job.unwrap().closed(), "{stop:?}");
+                assert!(j.lost.is_empty(), "a cut end is not damage: {stop:?}");
+                // And it can be written to again.
+                work(&mut j, 9).unwrap();
+                drop(j);
+                let (_, j) = open(&room, Rules::default());
+                assert!(j.unwrap().job(9).unwrap().closed(), "{stop:?}");
+            }
+        }
+    }
+    /// A write that failed leaves nothing that could be taken for a record.
+    #[test]
+    fn a_failure_at_every_call_loses_nothing_that_was_put() {
+        for n in 1..60 {
+            let room = Room::new("journal-fail");
+            let (lab, j) = open(&room, Rules { fail: Some((n, 112)), ..Rules::default() });
+            let Ok(mut j) = j else { continue };
+            let first = work(&mut j, 7);
+            let before = j.job(7).map(|j| j.state.clone());
+            let second = work(&mut j, 8);
+            assert!(second.is_ok() || lab.count() >= n, "{n}");
+            drop(j);
+            let (_, j) = open(&room, Rules::default());
+            let j = j.unwrap();
+            assert!(j.lost.is_empty() && j.foreign.is_empty(), "{n}");
+            if first.is_ok() {
+                assert!(j.job(7).unwrap().closed(), "{n}");
+            } else if let Some(before) = before {
+                assert_eq!(j.job(7).unwrap().state, before, "{n}");
+            }
+            // When only the last flush failed, the record may be found all the
+            // same. It is true. What was confirmed may never be missing.
+            assert!(second.is_err() || j.job(8).unwrap().closed(), "{n}");
+        }
+    }
+    #[test]
+    fn it_is_made_smaller_and_keeps_what_counts() {
+        let room = Room::new("journal-tidy");
+        let (_, j) = open(&room, Rules::default());
+        let mut j = j.unwrap();
+        j.begin(1, &plan(2)).unwrap();
+        for id in 100..170 {
+            work(&mut j, id).unwrap();
+        }
+        // One of a Sable to come.
+        let odd = framed(5, 2, b"whatever it says");
+        j.write(5, vec![odd]).unwrap();
+        let before = j.end;
+        // Cut at every call on the way.
+        let copy = std::fs::read(room.at("journal")).unwrap();
+        for n in 1..12 {
+            for stop in [Stop::Before(n), Stop::Middle(n), Stop::After(n)] {
+                let other = Room::new("journal-tidy-cut");
+                std::fs::write(other.at("journal"), &copy).unwrap();
+                let (lab, j) = open(&other, Rules::default());
+                let calls = lab.count();
+                drop(j);
+                let stop = match stop {
+                    Stop::Before(n) => Stop::Before(n + calls),
+                    Stop::Middle(n) => Stop::Middle(n + calls),
+                    Stop::After(n) => Stop::After(n + calls),
+                };
+                let (_, j) = open(&other, Rules { stop: Some(stop), ..Rules::default() });
+                let _ = j.unwrap().tidy();
+                let (_, j) = open(&other, Rules::default());
+                let j = j.unwrap();
+                assert!(j.job(1).is_some() && j.job(169).unwrap().closed() && j.foreign == [5], "{stop:?}");
+            }
+        }
+        j.tidy().unwrap();
+        assert!(j.end < before);
+        drop(j);
+        let (_, j) = open(&room, Rules::default());
+        let j = j.unwrap();
+        assert_eq!(j.jobs.len(), 1 + KEPT);
+        assert!(j.job(119).is_none() && j.job(120).is_some());
+        assert_eq!((j.open_jobs(), &j.foreign[..]), (vec![1], &[5][..]));
+    }
+    #[test]
+    fn damage_in_the_middle_is_set_aside_and_its_files_are_named() {
+        let room = Room::new("journal-damage");
+        let (_, j) = open(&room, Rules::default());
+        let mut j = j.unwrap();
+        j.begin(7, &plan(2)).unwrap();
+        j.put(7, &[Record::Safe(vec![(0, stamp(5))])]).unwrap();
+        let place = j.end as usize + 40;
+        j.put(7, &[Record::Aside(vec![0])]).unwrap();
+        j.put(7, &[Record::Aside(vec![1])]).unwrap();
+        drop(j);
+        let mut all = std::fs::read(room.at("journal")).unwrap();
+        all[place - 12] ^= 0xff;
+        std::fs::write(room.at("journal"), &all).unwrap();
+        assert!(has_open_jobs(room.path()));
+        for _ in 0..2 {
+            let (_, j) = open(&room, Rules::default());
+            let j = j.unwrap();
+            assert!(j.jobs.is_empty());
+            let base = Path::new(r"C:\x");
+            assert_eq!(j.lost, [base.join(aside(7).os()).join("file 1001.txt"), base.join(temporary(7, 0).os())]);
+        }
+        let kept = std::fs::read_dir(room.path()).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("journal-damaged-"));
+        assert_eq!(std::fs::read(kept.unwrap().path()).unwrap(), all);
+        let (_, j) = open(&room, Rules::default());
+        let mut j = j.unwrap();
+        j.seen_lost().unwrap();
+        drop(j);
+        assert!(open(&room, Rules::default()).1.unwrap().lost.is_empty());
+    }
+    /// Any single byte that turns, anywhere: nothing panics, and no record is
+    /// ever read as something it was not.
+    #[test]
+    fn no_byte_can_turn_unseen() {
+        let room = Room::new("journal-byte");
+        let (_, j) = open(&room, Rules::default());
+        let mut j = j.unwrap();
+        work(&mut j, 7).unwrap();
+        let end = j.end as usize;
+        drop(j);
+        let all = std::fs::read(room.at("journal")).unwrap();
+        let good = read(&all).jobs[0].clone();
+        for n in 0..end {
+            let mut bad = all.clone();
+            bad[n] ^= 0x41;
+            let r = read(&bad);
+            assert_ne!(r.damage, Damage::None, "{n}");
+            for job in &r.jobs {
+                let same = |a: &State, b: &State| a.safe.is_none() || a.safe == b.safe;
+                assert!(job.plan == good.plan && job.state.iter().zip(&good.state).all(|(a, b)| same(a, b)), "{n}");
+            }
+        }
+    }
+}

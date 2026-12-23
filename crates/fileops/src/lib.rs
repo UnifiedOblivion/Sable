@@ -11,11 +11,14 @@
 //! 5. What is checked and what is removed are the same open handle.
 pub mod bin;
 pub mod guard;
+pub mod job;
+pub mod journal;
 #[cfg(test)]
 mod lab;
 mod links;
 pub mod names;
 mod real;
+mod recover;
 mod shell;
 pub mod sys;
 #[cfg(test)]
