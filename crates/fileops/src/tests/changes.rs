@@ -15,7 +15,7 @@ use std::{
 
 /// What somebody else does to one file, in the middle of a job.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Deed {
+pub enum Deed {
     /// Write something else into it.
     Edit,
     /// Another file under its name, as most programs save.
@@ -27,7 +27,7 @@ enum Deed {
 const DEEDS: [Deed; 4] = [Deed::Edit, Deed::Save, Deed::Delete, Deed::Create];
 /// Do it as another program would. What it left and what it took, if Windows
 /// allowed it.
-fn deed(at: &Path, deed: Deed, new: &str) -> (Option<String>, Option<String>) {
+pub fn deed(at: &Path, deed: Deed, new: &str) -> (Option<String>, Option<String>) {
     let old = fs::read_to_string(at).ok();
     let free = fs::symlink_metadata(at).is_err();
     let ok = match deed {

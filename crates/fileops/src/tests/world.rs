@@ -813,7 +813,17 @@ pub fn nothing_lost(gone: &[&str], room: &Room, before: &BTreeSet<String>) -> Re
 }
 /// Nothing of ours is left behind once every job is settled.
 pub fn clean(room: &Room) -> Result<(), String> {
-    match tree(room.path()).keys().find(|k| k.contains(".sable-")) {
+    clean_but_for(room, &[])
+}
+/// The same, but for what a report has told the user about.
+pub fn clean_but_for(room: &Room, ends: &[Ended]) -> Result<(), String> {
+    let told = |k: &str| {
+        ends.iter().any(|e| {
+            matches!(&e.end, End::Failed(Trouble::Half(n)) if k.ends_with(&*n.os().to_string_lossy()))
+        })
+    };
+    let all = tree(room.path());
+    match all.keys().find(|k| k.contains(".sable-") && !told(k)) {
         Some(left) => Err(format!("{left} is left behind")),
         None => Ok(()),
     }

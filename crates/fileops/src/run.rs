@@ -806,7 +806,12 @@ impl<'a> Run<'a> {
         let found = at_to.and_then(|at_to| {
             Ok((
                 has(source.as_ref(), &from.name)? && !(case && at_to),
-                has(source.as_ref(), &parked(self.job.id, n))?,
+                // Whatever was written into it since: only this job gives that
+                // name, and only to this item.
+                match &source {
+                    Some(f) => self.there(f, &parked(self.job.id, n))?.is_some(),
+                    None => false,
+                },
                 at_to,
             ))
         });
@@ -815,7 +820,6 @@ impl<'a> Run<'a> {
             Err(f) => return self.not_seen(n, f),
         };
         let is = match found {
-            // Nobody but this job gives this name, and only to this item.
             (_, true, _) => recover::Where::Parked,
             (false, false, true) => recover::Where::To,
             (true, false, false) => recover::Where::From,
@@ -1736,7 +1740,9 @@ impl<'a> Run<'a> {
             let from = self.from(n);
             match source.map(|s| self.hold(s, &from.name, How::Take, !self.item(n).link)) {
                 Some(Ok(h)) if h.file.stamp().unchanged(&self.job.was(n)?) => held = Some(h),
-                Some(Ok(_)) => return None,
+                Some(Ok(h)) if h.file.stamp().same_file(&self.job.was(n)?) => return None,
+                // Another file has its name, so the source is gone.
+                Some(Ok(_)) => {}
                 Some(Err(f)) if f.why() != Why::Missing => {
                     return Some(Err(self.who(f, source?, &from.name)))
                 }
@@ -2535,9 +2541,13 @@ impl<'a> Run<'a> {
     ) -> Go<Option<Trouble>> {
         let asking = self.item(n).writer == Writer::Asking;
         let was = self.item(n).was.unwrap_or_default();
+        let ours = *from.1 == parked(self.job.id, n);
         match self.there(from.0, from.1) {
-            Ok(Some(l)) if l.stamp.same_file(&was) || l.stamp.unchanged(&was) => {}
-            Ok(_) => return Ok(Some(Trouble::Changed)),
+            Ok(Some(l)) if ours || l.stamp.same_file(&was) || l.stamp.unchanged(&was) => {
+                self.now.insert(n, l.stamp);
+            }
+            Ok(Some(_)) => return Ok(Some(Trouble::Changed)),
+            Ok(None) => return Ok(Some(Trouble::Missing)),
             Err(f) => return Ok(Some(f.into())),
         }
         match self
@@ -2597,11 +2607,9 @@ impl<'a> Run<'a> {
                 .is_none()
                 && self.job.state[n].waiting.is_none()
         } else {
+            let known = |s: Stamp| *name == hidden || s.same_file(&was) || s.unchanged(&was);
             self.patiently(|| self.sys.open(at, name, How::Rename))
-                .is_ok_and(|f| {
-                    (f.stamp().same_file(&was) || f.stamp().unchanged(&was))
-                        && self.sys.rename(&f, &a, &from.name).is_ok()
-                })
+                .is_ok_and(|f| known(f.stamp()) && self.sys.rename(&f, &a, &from.name).is_ok())
         };
         if back {
             self.sofar.parked[n] = false

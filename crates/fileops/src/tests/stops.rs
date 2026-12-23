@@ -112,7 +112,8 @@ pub fn looked_after(gone: &[&str], case: &Case, set: &Set, told: bool) -> Result
         .chain(agreed.iter().map(String::as_str))
         .collect();
     nothing_lost(&gone, &set.room, &set.before).map_err(said)?;
-    clean(&set.room).map_err(said)?;
+    let ends = last.as_ref().and_then(|j| j.settled.clone());
+    clean_but_for(&set.room, &ends.unwrap_or_default()).map_err(said)?;
     if !world.engine.open_jobs().is_empty() {
         return Err("a job is still open".into());
     }

@@ -1,7 +1,7 @@
 //! What gets in the way of a job, and of the repair of one that was cut:
 //! somebody holds a file for as long as it runs, the user says stop, a call
 //! fails, or a file is removed that was there twice.
-use super::{changes::victims, stops::*, world::*};
+use super::{changes::*, stops::*, world::*};
 use crate::{job::*, lab::*, plan::Ask, run::*};
 use std::{
     fs,
@@ -23,8 +23,12 @@ enum Bother {
     Fail(u32),
     /// Somebody removes a file whose content is under another name as well.
     Remove,
+    /// Somebody writes something else into a file.
+    Write(Deed),
 }
-const KINDS: [Bother; 7] = [
+const KINDS: [Bother; 9] = [
+    Bother::Write(Deed::Edit),
+    Bother::Write(Deed::Save),
     // Nobody else gets at it, or only to read it.
     Bother::Hold(0),
     Bother::Hold(1),
@@ -95,7 +99,7 @@ struct Plan {
 }
 /// Whether the job came as far as that call.
 fn bothered(case: &Case, plan: &Plan) -> Result<bool, String> {
-    let set = set(case, plan.part);
+    let mut set = set(case, plan.part);
     let all = victims(case);
     if plan.cut.is_some() {
         let stop = Rules {
@@ -110,12 +114,14 @@ fn bothered(case: &Case, plan: &Plan) -> Result<bool, String> {
             .for_each(|f| remove_double(&set.room, f, &all, &whole))
     }
     let held = Arc::new(Mutex::new(vec![]));
+    // What somebody wrote, and what they wrote over.
+    let wrote = Arc::new(Mutex::new((None, None)));
     let mut rules = (case.rules)(&set.room);
     match plan.what {
         Bother::Cancel => {}
         Bother::Fail(code) => rules.fail = Some((plan.n, code)),
         what => {
-            let (held, plan) = (held.clone(), plan.clone());
+            let (held, wrote, plan) = (held.clone(), wrote.clone(), plan.clone());
             let room = Room::of_another(set.room.path());
             rules.hook = Some(Box::new(move |n, _, _| {
                 if n != plan.n {
@@ -131,6 +137,9 @@ fn bothered(case: &Case, plan: &Plan) -> Result<bool, String> {
                         let mut found = vec![];
                         ours(room.path(), &mut found);
                         found.into_iter().for_each(|f| hold(f, 0))
+                    }
+                    Bother::Write(what) => {
+                        *wrote.lock().unwrap() = deed(&room.at(&plan.file), what, "somebody else's")
                     }
                     _ => remove_double(&room, &plan.file, &all, &[]),
                 }
@@ -152,15 +161,22 @@ fn bothered(case: &Case, plan: &Plan) -> Result<bool, String> {
         came = world.lab.count() >= plan.n
     }
     held.lock().unwrap().clear();
-    let gone: Vec<&str> = case
+    let (new, old) = std::mem::take(&mut *wrote.lock().unwrap());
+    let mut gone: Vec<&str> = case
         .gone
         .iter()
         .copied()
-        .chain(agreed.iter().map(String::as_str))
+        .chain(agreed.iter().chain(&old).map(String::as_str))
         .collect();
-    // What somebody removed is not where a report says it is.
-    let removed = plan.alone || plan.what == Bother::Remove;
-    looked_after(&gone, case, &set, !removed)?;
+    if old.is_some() {
+        // The streams of a file go with it when another one takes its place.
+        let streams = case.files.iter().filter(|f| f.0.contains(':'));
+        gone.extend(streams.map(|f| f.1))
+    }
+    set.before.extend(new);
+    // What somebody else has changed is not where a report says it is.
+    let changed = plan.alone || matches!(plan.what, Bother::Remove | Bother::Write(_));
+    looked_after(&gone, case, &set, !changed)?;
     Ok(came)
 }
 /// Each kind of trouble at the calls of the job itself.
@@ -171,7 +187,7 @@ fn in_the_job(every: usize) -> u64 {
         for n in 1..=calls(case, part) {
             for what in KINDS {
                 let about = match what {
-                    Bother::Hold(_) | Bother::Remove => files.clone(),
+                    Bother::Hold(_) | Bother::Remove | Bother::Write(_) => files.clone(),
                     _ => vec![String::new()],
                 };
                 jobs.extend(about.into_iter().map(|file| {
