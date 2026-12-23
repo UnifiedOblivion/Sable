@@ -1920,6 +1920,7 @@ impl App {
             let mut prepare_search = true;
             loop {
                 let mut windows_changed = false;
+                let mut mouse_told = false;
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     let role = self.role(msg.hwnd);
@@ -1993,6 +1994,7 @@ impl App {
                             self.preview_mouse(&msg)?
                         }
                         WM_INPUT => {
+                            mouse_told = true;
                             if let Some(s) = self.listener() {
                                 let surface = self.screens[s].notch_surface();
                                 if self.screens[s].island().live_preview.is_some()
@@ -2258,7 +2260,13 @@ impl App {
                 }
                 let clock_deadline = self.trim_at.map_or(next_clock, |t| t.min(next_clock)) - next;
                 let timeout = self.patience(next, clock_deadline.min(note_timeout), cockpit);
-                wait(frame, Some(timeout), timer.0)?;
+                // The wheel over live text comes this way too, and is not
+                // kept waiting.
+                if mouse_told && self.listener().is_none() {
+                    wait_gathering(frame, Some(timeout), timer.0, frame_interval(false))?
+                } else {
+                    wait(frame, Some(timeout), timer.0)?
+                }
             }
         }
     }

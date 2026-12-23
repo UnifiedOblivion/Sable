@@ -222,7 +222,11 @@ mod tests {
         );
         // Signing in says nothing about who can see the desktop.
         assert_eq!(Change::session(5), None);
-        for change in [Change::Dark(true), Change::Away(false), Change::Saving(true)] {
+        for change in [
+            Change::Dark(true),
+            Change::Away(false),
+            Change::Saving(true),
+        ] {
             assert_eq!(Change::from_code(change.code()), Some(change));
         }
         assert_eq!(Change::from_code(99), None);

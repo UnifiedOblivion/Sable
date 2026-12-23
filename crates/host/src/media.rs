@@ -92,11 +92,17 @@ impl App {
         {
             self.ui.dirty = true;
         }
+        // An app that plays says every few seconds how far it is. A resting
+        // Notch shows the picture and that something plays, not how far.
+        let picture = |p: &Player| p.art.as_ref().map(Arc::as_ptr);
+        let shown = self.media.player.title != player.title
+            || picture(&self.media.player) != picture(&player)
+            || was != (player.rate > 0.);
         self.media.player = player;
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
                 island.set_player(self.media.player.clone());
-                surface.dirty = true;
+                surface.dirty |= shown || island.state != State::Rest;
             }
         }
         if was != self.playing() && self.bar.pins.position(dock::MEDIA).is_some() {

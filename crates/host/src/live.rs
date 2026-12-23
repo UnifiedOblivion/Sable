@@ -204,6 +204,22 @@ impl App {
         self.bar.place_web_row();
         self.bar.queue_icons()
     }
+    /// Nothing moves but the lights of agents at work. They can go on for
+    /// hours, and between two of their steps there is time to spare.
+    fn quiet(&self) -> bool {
+        !self.search.motion
+            && !self.menu.motion
+            && !self.side.motion
+            && self.screens.iter().all(|s| {
+                let dock = s.dock.as_ref();
+                let notch = s.notch.as_ref();
+                !s.edges.moving
+                    && dock.is_none_or(|(win, dock)| !win.motion || dock.ambient_badge_only)
+                    && notch.is_none_or(|(win, island)| {
+                        !win.motion || island.ambient || island.ambient_ear_only
+                    })
+            })
+    }
     pub fn trim_idle(&mut self) {
         self.trim_at = None;
         if !self.visible && !self.ui.visible() && !self.previews.open() {
@@ -250,12 +266,13 @@ impl App {
                 }
             }
         }
+        let _ = release_free_heap();
         if !self.visible
             && !self.ui.visible()
             && !self.editor.visible()
             && !self.recorder.is_active()
-            && !self.moving()
-            && Stats::read().is_ok_and(|s| s.ws_mib > 45.)
+            && self.quiet()
+            && working_set_mib().is_ok_and(|mib| mib > 45.)
         {
             // Relinquish cold shell extension and rendering pages only on a quiet desktop.
             unsafe {

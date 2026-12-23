@@ -70,8 +70,15 @@ impl Db {
     fn run(&self, sql: &str) {
         let sql = CString::new(sql).unwrap();
         let mut error = ptr::null_mut();
-        let rc =
-            unsafe { sqlite3_exec(self.0, sql.as_ptr(), ptr::null(), ptr::null_mut(), &mut error) };
+        let rc = unsafe {
+            sqlite3_exec(
+                self.0,
+                sql.as_ptr(),
+                ptr::null(),
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
         assert_eq!(rc, 0, "{:?}", unsafe {
             (!error.is_null()).then(|| CStr::from_ptr(error))
         });
@@ -245,9 +252,11 @@ fn tiles(renderer: &Renderer) -> Vec<dock::Tile> {
         })
         .collect()
 }
-/// The owner's look: Dark Liquid Glass, Dither, Balanced motion.
+/// The owner's look: Dark Liquid Glass, Dither, Balanced motion, and a Dock
+/// and a Notch on every display.
 fn style() -> Preferences {
     Preferences {
+        notch_screens: platform_win::preferences::Screens::All,
         material: Material::DarkLiquidGlass,
         interface_style: InterfaceStyle::Dither,
         balanced_motion: true,
@@ -409,6 +418,15 @@ fn bench_working_desktop() {
         let ms = (cycles(me) - from) as f64 / hz * 1e3 / 20.;
         println!("  one {name}: {ms:.3} ms")
     };
+    // What every report of the mouse costs, wherever on the desktop it is.
+    app.seen_changed(seen::Change::Locked(true).code());
+    part("pass of the loop with nothing due", &mut || {
+        let t = now();
+        app.due(t).unwrap();
+        let cockpit = app.step(t, t).unwrap();
+        std::hint::black_box((app.next_frame(t, t), app.patience(t, 60., cockpit)));
+    });
+    app.seen_changed(seen::Change::Locked(false).code());
     let moment = platform_win::agents::seconds();
     let seen = &mut app.agents.records;
     part("look at the hook records", &mut || {
@@ -441,6 +459,151 @@ fn bench_working_desktop() {
     drop(app);
     std::fs::remove_dir_all(root).unwrap();
     drop(ole)
+}
+
+/// Music playing with no agent at work, so the bars dance in both Notches.
+#[test]
+#[ignore = "runs the shell's loop for a quarter of a minute"]
+fn bench_playing_music() {
+    let _ole = Ole::start();
+    let (mut app, timer) = desk();
+    let hz = rate();
+    let player = island::Player {
+        title: "Sample".into(),
+        artist: "Sample".into(),
+        duration: 240.,
+        rate: 1.,
+        at: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
+    for calm in [true, false] {
+        app.bar.prefs.balanced_motion = calm;
+        app.layout().unwrap();
+        for screen in &mut app.screens {
+            let (surface, island) = screen.notch.as_mut().unwrap();
+            island.set_player(player.clone());
+            surface.dirty = true
+        }
+        run(&mut app, None, 1.5, timer.0);
+        let a = read(&threads());
+        let passes = run(&mut app, None, 5., timer.0);
+        let b = read(&a.threads.keys().copied().collect::<Vec<_>>());
+        let name = if calm { "Balanced" } else { "Full" };
+        report(&format!("Music, {name} motion"), &a, &b, hz, passes)
+    }
+}
+
+/// Private bytes, and those the process heap has handed out, in MiB.
+fn held() -> (f64, f64) {
+    use windows::Win32::System::Memory::{GetProcessHeap, HeapSummary, HEAP_SUMMARY};
+    let mut heap = HEAP_SUMMARY {
+        cb: size_of::<HEAP_SUMMARY>() as u32,
+        ..Default::default()
+    };
+    unsafe { HeapSummary(GetProcessHeap().unwrap(), 0, &mut heap).unwrap() };
+    let private = Stats::read().unwrap().private_mib;
+    (private, heap.cbAllocated as f64 / 1048576.)
+}
+/// What the shell holds at rest, by the part that brought it, in the order
+/// the shell starts. It reads this PC's installed apps and their icons.
+///
+/// Copy the test program into an empty folder beside a `sable.portable`
+/// file and run it there with `--ignored --nocapture bench_memory`, twice:
+/// the second run finds its icons saved, as a second start does.
+#[test]
+#[ignore = "reads installed applications, from an isolated portable directory"]
+fn bench_memory() {
+    assert!(
+        storage::portable(),
+        "run from an isolated portable directory"
+    );
+    let _ole = Ole::start();
+    let mut last = held();
+    println!(
+        "at the start: {:.1} private, {:.1} in the heap",
+        last.0, last.1
+    );
+    let mut stage = |name: &str| {
+        let now = held();
+        println!(
+            "{name:34} {:+6.1} private {:+6.1} in the heap, {:.1} and {:.1} MiB in all",
+            now.0 - last.0,
+            now.1 - last.1,
+            now.0,
+            now.1
+        );
+        last = now
+    };
+    // The loop, with the messages that bring a worker's result.
+    let settle = |app: &mut App, seconds: f64| {
+        let (end, mut last) = (now() + seconds, now());
+        while now() < end {
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                match msg.message {
+                    native::CATALOG_READY => app.finish_scan(),
+                    native::SETTINGS_READY => app.finish_settings(),
+                    native::ICON_READY => app.sync_icons(false),
+                    native::FILES_READY => app.receive_files(),
+                    _ => unsafe {
+                        DispatchMessageW(&msg);
+                    },
+                }
+            }
+            let t = now();
+            app.due(t).unwrap();
+            app.step(t, last).unwrap();
+            last = t;
+            unsafe { MsgWaitForMultipleObjectsEx(None, 5, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        }
+    };
+    let start = now();
+    let mut app = App::create(true).unwrap();
+    app.displays = Some(displays());
+    app.bar.prefs = style();
+    let made = now() - start;
+    stage("windows and the renderer");
+    let start = now();
+    app.first_layout(None).unwrap();
+    let first = now() - start;
+    app.step(now(), now()).unwrap();
+    stage("Docks, Notches and glass");
+    println!(
+        "first Dock and Notch frames {:.1} ms after the start, {:.1} of them in the layout",
+        (made + first) * 1e3,
+        first * 1e3
+    );
+    app.bar.files = Some(live::FileWorker::new(app.bar.prefs.clone()));
+    app.watch(None);
+    app.scan();
+    settle(&mut app, 6.);
+    stage("installed apps and their icons");
+    app.read_settings();
+    settle(&mut app, 2.);
+    stage("Windows settings for Search");
+    app.rest(SEARCH).unwrap();
+    stage("Search made ready");
+    app.open(true).unwrap();
+    settle(&mut app, 0.6);
+    stage("Search opened");
+    app.finish_close();
+    app.trim_at = None;
+    settle(&mut app, 0.5);
+    stage("Search closed");
+    let start = now();
+    app.trim_idle();
+    let took = (now() - start) * 1e3;
+    stage("trimmed");
+    println!("the trim took {took:.2} ms");
+    let icons = app.bar.icons.as_ref().unwrap();
+    println!(
+        "{} apps, {} icons in use at {:.1} MiB, {} on disk",
+        app.bar.inventory.apps.len(),
+        icons.images.len(),
+        icons.counts.decoded_bytes as f64 / 1048576.,
+        icons.counts.persisted
+    );
+    drop(app)
 }
 
 struct Ole;

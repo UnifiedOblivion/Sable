@@ -451,6 +451,35 @@ fn dock_hit_includes_edge_gap_and_only_the_raised_tiles() {
     assert!(!inside(layout.left - 1., dock::FLOOR));
     HOLDS.with_borrow_mut(|holds| holds.retain(|h| h.win != hwnd));
 }
+/// Gathering the mouse keeps nothing else waiting: a message for the shell
+/// ends it at once, a frame that is due comes on time, and with neither the
+/// sleep goes on to its own end.
+#[test]
+fn gathering_the_mouse_delays_nothing_else() {
+    let timer = platform_win::Process(
+        unsafe {
+            CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )
+        }
+        .unwrap(),
+    );
+    let mut m = MSG::default();
+    while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {}
+    let slept = |frame, release, gather| {
+        let start = now();
+        wait_gathering(frame, release, timer.0, gather).unwrap();
+        now() - start
+    };
+    assert!((0.004..0.030).contains(&slept(Some(0.005), Some(1.), 0.5)));
+    assert!((0.049..0.090).contains(&slept(Some(0.05), Some(1.), 0.01)));
+    assert!((0.049..0.090).contains(&slept(None, Some(0.05), 0.01)));
+    unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(0), LPARAM(0)).unwrap() };
+    assert!(slept(None, Some(1.), 0.5) < 0.1);
+}
 /// Windows answers a new watch with how the display and energy saver stand,
 /// and those answers reach the loop as changes it can read.
 #[test]
@@ -669,7 +698,13 @@ pub fn frame_interval(reduced: bool) -> f64 {
         1. / 165.
     }
 }
-pub fn wait(frame: Option<f64>, release: Option<f64>, timer: HANDLE) -> Result<()> {
+/// Sleep until the frame, the release or a message of these kinds.
+fn sleep(
+    frame: Option<f64>,
+    release: Option<f64>,
+    timer: HANDLE,
+    kinds: QUEUE_STATUS_FLAGS,
+) -> Result<WAIT_EVENT> {
     unsafe {
         let mut handles = None;
         let timers = [timer];
@@ -679,11 +714,37 @@ pub fn wait(frame: Option<f64>, release: Option<f64>, timer: HANDLE) -> Result<(
             handles = Some(timers.as_slice())
         }
         let timeout = release.map_or(INFINITE, |s| (s * 1000.).ceil() as u32);
-        if MsgWaitForMultipleObjectsEx(handles, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
-            == WAIT_FAILED
-        {
+        let woke = MsgWaitForMultipleObjectsEx(handles, timeout, kinds, MWMO_INPUTAVAILABLE);
+        if woke == WAIT_FAILED {
             return Err(windows::core::Error::from_thread());
         }
-        Ok(())
+        Ok(woke)
     }
+}
+pub fn wait(frame: Option<f64>, release: Option<f64>, timer: HANDLE) -> Result<()> {
+    sleep(frame, release, timer, QS_ALLINPUT).map(|_| ())
+}
+/// The same just after a report of the mouse from anywhere on the desktop.
+/// A fast mouse sends a thousand a second, and all that came within one
+/// frame of the display are looked at together. Whatever is meant for the
+/// shell's own windows, a move over the Dock too, still wakes it at once.
+pub fn wait_gathering(
+    mut frame: Option<f64>,
+    mut release: Option<f64>,
+    timer: HANDLE,
+    gather: f64,
+) -> Result<()> {
+    let others = QUEUE_STATUS_FLAGS(QS_ALLINPUT.0 & !QS_RAWINPUT.0);
+    if [frame, release].iter().flatten().any(|t| *t <= gather) {
+        return sleep(frame, release, timer, others).map(|_| ());
+    }
+    let start = super::now();
+    if sleep(Some(gather), None, timer, others)? != WAIT_OBJECT_0 {
+        return Ok(());
+    }
+    let spent = super::now() - start;
+    for left in [&mut frame, &mut release].into_iter().flatten() {
+        *left = (*left - spent).max(0.)
+    }
+    wait(frame, release, timer)
 }

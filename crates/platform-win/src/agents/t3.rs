@@ -1285,10 +1285,7 @@ mod tests {
             sqlite3_exec(db, sql.as_ptr(), None, ptr::null_mut(), ptr::null_mut())
         };
         unsafe {
-            assert_eq!(
-                sqlite3_open_v2(name.as_ptr(), &mut db, 6, ptr::null()),
-                0
-            );
+            assert_eq!(sqlite3_open_v2(name.as_ptr(), &mut db, 6, ptr::null()), 0);
             let sample = CString::new(include_str!("t3-sample.sql")).unwrap();
             assert_eq!(run(db, &sample), 0);
             for sql in [QUERY, SUBAGENTS, SUBAGENT_OWNERS, ACTIVITY] {

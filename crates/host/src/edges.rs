@@ -54,12 +54,6 @@ impl DockClock {
             ..Default::default()
         };
     }
-    pub fn wait(&self, now: f64) -> f64 {
-        self.next - now
-    }
-    pub fn frame(&mut self, now: f64, animating: bool) -> Option<f32> {
-        self.frame_every(now, animating, 1.)
-    }
     /// How many of this display's frames one step of stepped lights spans:
     /// the whole number that comes nearest thirty steps a second, so the
     /// steps land evenly on the display's own frames.
@@ -165,13 +159,46 @@ fn dock_clock_coalesces_mouse_reports_and_recovers_after_idle() {
         let mut c = DockClock::default();
         c.set_rate(hz);
         let count = (0..1000)
-            .filter(|n| c.frame(10. + *n as f64 / 1000., true).is_some())
+            .filter(|n| c.frame_every(10. + *n as f64 / 1000., true, 1.).is_some())
             .count();
         assert!((count as f64 - hz).abs() <= 1.);
-        assert!((c.frame(15., true).unwrap() as f64 - hz.recip()).abs() < 1e-6);
-        assert!(c.frame(15.001, true).is_none());
-        assert!(c.wait(15.001) > 0.);
-        assert!((c.frame(15.046, false).unwrap() as f64 - hz.recip()).abs() < 1e-6);
+        assert!((c.frame_every(15., true, 1.).unwrap() as f64 - hz.recip()).abs() < 1e-6);
+        assert!(c.frame_every(15.001, true, 1.).is_none());
+        assert!(c.wait_every(15.001, 1.) > 0.);
+        assert!((c.frame_every(15.046, false, 1.).unwrap() as f64 - hz.recip()).abs() < 1e-6);
+    }
+}
+/// Two displays that began at different moments step their lights in the
+/// same wakes, and the lights turn by the clock: a step is as long as the
+/// time it stands for. A hover that follows a step starts one frame long.
+#[test]
+fn lights_of_two_displays_step_together_and_keep_time() {
+    for (hz, steps) in [(60., 15.), (144., 15.), (165., 15.), (144., 30.)] {
+        let mut clocks = [DockClock::default(), DockClock::default()];
+        clocks.iter_mut().for_each(|c| c.set_rate(hz));
+        let stride = clocks[0].stride_at(steps);
+        clocks[0].frame_every(50.0013, true, 1.);
+        clocks[1].frame_every(50.0301, true, 1.);
+        let (mut wakes, mut played) = (0, 0.);
+        let mut t = 50.0301;
+        while t < 60. {
+            t += clocks
+                .iter()
+                .map(|c| c.wait_every(t, stride))
+                .fold(1., f64::min);
+            let took: Vec<_> = clocks
+                .iter_mut()
+                .map(|c| c.frame_every(t, true, stride))
+                .collect();
+            wakes += 1;
+            played += took[1].unwrap_or(0.) as f64;
+        }
+        assert!(
+            (wakes as f64 - 10. * hz / stride).abs() <= 2.,
+            "{hz}: {wakes}"
+        );
+        assert!((played - 10.).abs() < 0.1, "{hz}: {played} of 10 seconds");
+        assert!(clocks[0].first(0.066) as f64 <= hz.recip() + 1e-6);
     }
 }
 

@@ -397,9 +397,7 @@ fn write_atomic(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
 /// The hook records as last read, by session. Every record is replaced whole
 /// by a new file, so one whose stamp has not moved says what it said before.
 #[derive(Default)]
-pub struct Records(
-    std::collections::HashMap<String, (Stamp, Option<std::sync::Arc<Session>>)>,
-);
+pub struct Records(std::collections::HashMap<String, (Stamp, Option<std::sync::Arc<Session>>)>);
 /// What the folder's list says of a file: written, created and its length.
 #[derive(Clone, Copy, PartialEq)]
 struct Stamp(u64, u64, u64);

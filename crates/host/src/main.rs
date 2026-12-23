@@ -725,9 +725,7 @@ impl App {
                     && (surface.motion || surface.dirty || s.edges.dock_moved)
                     && !self.dock_holds(s)
             }) {
-                let due = s
-                    .dock_clock
-                    .wait_every(now, self.dock_stride(s, surface));
+                let due = s.dock_clock.wait_every(now, self.dock_stride(s, surface));
                 delay = Some(delay.map_or(due, |d| d.min(due)));
             }
         }
@@ -1837,17 +1835,15 @@ impl App {
                 }
             }
             let dock_palette = self.palettes[DOCK];
-            let stride = self.screens[s]
-                .dock
-                .as_ref()
-                .map_or(1., |(surface, _)| self.dock_stride(&self.screens[s], surface));
+            let stride = self.screens[s].dock.as_ref().map_or(1., |(surface, _)| {
+                self.dock_stride(&self.screens[s], surface)
+            });
             let holds = self.dock_holds(&self.screens[s]);
             let screen = &mut self.screens[s];
             if let Some((surface, dock)) = screen.dock.as_mut().filter(|_| !holds) {
                 if surface.shown && (surface.motion || surface.dirty || screen.edges.dock_moved) {
                     let elapsed = if let Some(t) = clock {
-                        let Some(delta) =
-                            screen.dock_clock.frame_every(t, surface.motion, stride)
+                        let Some(delta) = screen.dock_clock.frame_every(t, surface.motion, stride)
                         else {
                             continue;
                         };
