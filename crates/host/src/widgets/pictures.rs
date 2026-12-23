@@ -1,6 +1,6 @@
-//! Pictures of widgets for the Settings page: the widgets themselves, drawn
-//! in the user's own style, material and faces, so the page never shows a
-//! copy that has gone its own way.
+//! Pictures of widgets, and of the Side Notch, for the Settings page: the
+//! things themselves, drawn in the user's own style, material and faces, so
+//! the page never shows a copy that has gone its own way.
 //!
 //! The Settings window draws them on a thread of its own. The shell takes no
 //! part in it. The thread ends once nothing has been asked for a while.
@@ -22,6 +22,17 @@ const IDLE: Duration = Duration::from_secs(15);
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Order {
     pub key: String,
+    #[serde(flatten)]
+    pub what: What,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(untagged)]
+pub enum What {
+    Side { side: side::sample::Shot },
+    Widget(Shot),
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct Shot {
     pub kind: WidgetKind,
     #[serde(default)]
     pub size: WidgetSize,
@@ -94,7 +105,8 @@ impl Ask {
 /// A look, ready to draw with.
 struct Easel {
     set: Set,
-    /// What the popups wear, as the desktop's widgets do, and the Notch.
+    /// What the popups wear, as the desktop's widgets do, and the Notch, as
+    /// the Side Notch does.
     skins: [(Palette, u32); 2],
 }
 impl Easel {
@@ -114,10 +126,15 @@ impl Easel {
                 look.material = Material::Graphite
             }
             let skin = Palette::for_preferences(look, ask.glass, prefs, live);
+            let hue = if skin.light {
+                prefs.accent_on(surface)
+            } else {
+                live
+            };
             match theme {
                 Some(theme) => (skin.themed(theme), theme.highlight),
-                None if skin.light => (skin.lifted(), prefs.accent_on(surface)),
-                None => (skin.lifted(), live),
+                None if surface == SurfaceId::Popups => (skin.lifted(), hue),
+                None => (skin, hue),
             }
         });
         Self { set, skins }
@@ -128,6 +145,15 @@ impl Easel {
         } else {
             1.
         };
+        match &order.what {
+            What::Side { side } => {
+                let shot = (side, self.set.ms);
+                side::sample::picture(r, &self.set.prefs, self.skins[1], shot, scale)
+            }
+            What::Widget(shot) => self.widget(r, shot, scale),
+        }
+    }
+    fn widget(&mut self, r: &Renderer, order: &Shot, scale: f32) -> Option<Image> {
         let scale = if order.half { scale / 2. } else { scale };
         let [(sheet, hue), (tile, tile_hue)] = self.skins;
         let sheet = sheet.reading_surface();
