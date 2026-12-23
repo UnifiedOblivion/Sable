@@ -21,10 +21,7 @@ fn something_is_always_in_view_through_a_change() {
     assert_eq!((handover(0., true), handover(0., false)), (0., 0.));
     for n in 0..=100 {
         let q = n as f32 / 100.;
-        assert!(
-            handover(q, true).max(handover(1. - q, false)) > 0.25,
-            "{q}"
-        );
+        assert!(handover(q, true).max(handover(1. - q, false)) > 0.25, "{q}");
     }
 }
 #[test]
@@ -440,7 +437,8 @@ fn the_patch_and_the_skip_are_pixel_identical() {
                 assert!(i.ambient_ear_only, "{what}");
                 let patch = i.ear_patch().unwrap();
                 let (mut whole, mut parts) = (None, None);
-                r.frame(&mut whole, bounds, scale, |c| i.draw(c, p)).unwrap();
+                r.frame(&mut whole, bounds, scale, |c| i.draw(c, p))
+                    .unwrap();
                 r.frame_with_overlay(
                     &mut parts,
                     bounds,
@@ -458,7 +456,8 @@ fn the_patch_and_the_skip_are_pixel_identical() {
                 for step in 0..32 {
                     assert!(i.update(1. / 60., false));
                     assert!(i.ambient_ear_only);
-                    r.frame(&mut whole, bounds, scale, |c| i.draw(c, p)).unwrap();
+                    r.frame(&mut whole, bounds, scale, |c| i.draw(c, p))
+                        .unwrap();
                     let lights = i.ambient_lights();
                     if lights.is_none() || lights != last {
                         last = lights;

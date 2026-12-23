@@ -153,6 +153,15 @@ impl Island {
             && !matches!(self.mood, Mood::Idle))
         .then_some(self.mood)
     }
+    /// The rim runs round a pale sheet where there is one under the head, and
+    /// round black hardware where there is not.
+    fn edge_hue(&self, c: &Canvas) -> u32 {
+        if c.is_pale() {
+            self.hue
+        } else {
+            self.lamp()
+        }
+    }
     /// The light on the rim, in the hand of the current style: a glint that
     /// splits into colour, a run of lit points, or one soft line.
     pub(super) fn draw_edge(&self, c: &Canvas, body: &Shape, path: &[Path; 9], p: Palette) {
@@ -187,9 +196,9 @@ impl Island {
                     rim.at(s, 0.),
                     (reach, reach),
                     &[
-                        (0., self.hue, 1.),
-                        (0.35, self.hue, 0.6),
-                        (1., self.hue, 0.),
+                        (0., self.edge_hue(c), 1.),
+                        (0.35, self.edge_hue(c), 0.6),
+                        (1., self.edge_hue(c), 0.),
                     ],
                     a * if vivid { 1.4 } else { 1.05 },
                     if vivid { 2.6 } else { 1.8 },
@@ -203,7 +212,8 @@ impl Island {
     }
     fn edge_glint(&self, c: &Canvas, body: &Shape, rim: &Rim, s: f32, a: f32, vivid: bool) {
         let swell = self.edge.swell;
-        let (hue, core) = (self.hue, c.hot(self.hue, 0.94));
+        let hue = self.edge_hue(c);
+        let core = c.hot(hue, 0.94);
         let (warm, cool) = (turn(hue, -52.), turn(hue, 44.));
         let part = |ds: f32, reach: f32, ink: u32, alpha: f32, stroke: f32| {
             c.lit_radial_edge(
@@ -268,10 +278,11 @@ impl Island {
                 }
             }
         }
+        let hue = self.edge_hue(c);
         for (n, (r, ink, alpha)) in [
-            (0.75, self.hue, 0.62),
-            (1.05, c.hot(self.hue, 0.3), 0.9),
-            (1.3, c.hot(self.hue, 0.8), 1.),
+            (0.75, hue, 0.62),
+            (1.05, c.hot(hue, 0.3), 0.9),
+            (1.3, c.hot(hue, 0.8), 1.),
         ]
         .into_iter()
         .enumerate()

@@ -14,8 +14,19 @@ pub enum ConnectorCard {
 const LEFT: f32 = 32.;
 const WIDE: f32 = 436.;
 const KEY: f32 = 30.;
+/// The most lines of text on it, how far apart they are, and where they
+/// start under what is being read.
+const LINES: usize = 3;
+const PITCH: f32 = 17.;
+const READ: f32 = 58.;
 
 impl Island {
+    /// How tall the card is while something is read: its sources, what came
+    /// of them, and the line at the foot.
+    pub(super) fn reading_height(&self) -> f32 {
+        let lines = self.preview_lines.len().clamp(1, LINES);
+        7. + READ + lines as f32 * PITCH + 34.
+    }
     /// The top of the card in the Notch's window.
     pub(super) fn connector_top(&self) -> f32 {
         GAP * self.float.x + self.size.1.x + 7.
@@ -36,33 +47,27 @@ impl Island {
                         summary,
                     } => self.confirming(c, p, (*brand, name, summary), time),
                 }
-                let ink = if matches!(card, ConnectorCard::Read(_)) {
-                    WHITE
+                let (from, ink) = if matches!(card, ConnectorCard::Read(_)) {
+                    (READ, WHITE)
                 } else {
-                    p.secondary_ink()
+                    (82., p.secondary_ink())
                 };
-                for (i, line) in self.preview_lines.iter().take(3).enumerate() {
-                    let y = 82. + i as f32 * 17.;
+                for (i, line) in self.preview_lines.iter().take(LINES).enumerate() {
+                    let y = from + i as f32 * PITCH;
                     c.text(line, LEFT, y, WIDE, 12.5, 0, ink)
                 }
             })
         })
     }
-    fn reading(
-        &self,
-        c: &Canvas,
-        p: Palette,
-        sources: &[(Brand, String)],
-        time: Option<f32>,
-    ) {
+    fn reading(&self, c: &Canvas, p: Palette, sources: &[(Brand, String)], time: Option<f32>) {
         let live = self.live_preview.as_ref().is_some_and(|lp| lp.streaming);
         let mut x = LEFT;
         for (brand, label) in sources.iter().take(2) {
             let wide = c.measure(label, 13., 1).min(150.);
-            c.brand(*brand, x, 14., 30.);
-            c.text(label, x + 40., 28.5, wide + 1., 13., 1, WHITE);
+            c.brand(*brand, x, 6., 30.);
+            c.text(label, x + 40., 20.5, wide + 1., 13., 1, WHITE);
             // A source is read, then it is in.
-            let at = (x + 48. + wide, 20.);
+            let at = (x + 48. + wide, 12.);
             if self.signal.enabled {
                 let (kind, time) = if live {
                     (Signal::Syncing, self.signal_time(self.icon_time))
@@ -81,10 +86,15 @@ impl Island {
             x = at.0 + 34.
         }
         let quiet = p.secondary_ink();
-        c.glyph(Glyph::Shield, LEFT, 146., 14., quiet);
-        c.text("Automatic read", LEFT + 21., 152.5, 160., 11.5, 1, quiet);
-        let count = if live { "Reading…" } else { &self.preview_count };
-        c.text_right(count, LEFT + WIDE - 160., 152.5, 160., 11.5, 1, quiet)
+        let foot = self.reading_height() - 7. - 22.;
+        c.glyph(Glyph::Shield, LEFT, foot - 6.5, 14., quiet);
+        c.text("Automatic read", LEFT + 21., foot, 160., 11.5, 1, quiet);
+        let count = if live {
+            "Reading…"
+        } else {
+            &self.preview_count
+        };
+        c.text_right(count, LEFT + WIDE - 160., foot, 160., 11.5, 1, quiet)
     }
     fn confirming(
         &self,

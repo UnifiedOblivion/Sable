@@ -187,7 +187,12 @@ fn figures(seconds: u32, long: bool, out: &mut [u8; 8]) -> &str {
 /// A share in hundredths, with its sign.
 fn percent(share: u8, out: &mut [u8; 4]) -> &str {
     let share = share.min(100);
-    *out = [b'0' + share / 100, b'0' + share / 10 % 10, b'0' + share % 10, b'%'];
+    *out = [
+        b'0' + share / 100,
+        b'0' + share / 10 % 10,
+        b'0' + share % 10,
+        b'%',
+    ];
     let from = match share {
         100 => 0,
         10.. => 1,
@@ -458,10 +463,7 @@ impl Island {
             w * 0.4 + 2.
         };
         let top = self.line_top();
-        let (t, b) = (
-            (top + MID - w / 2. - pad).max(0.),
-            top + MID + w / 2. + pad,
-        );
+        let (t, b) = ((top + MID - w / 2. - pad).max(0.), top + MID + w / 2. + pad);
         Some((x - pad, t, w + 2. * pad, b - t))
     }
     /// Draws everything except the piece that moves.
@@ -573,7 +575,7 @@ impl Island {
                     value: f32::from(n) / 100.,
                     done: 0.,
                 };
-                c.ring_gauge(gauge, None, self.hue, p);
+                c.ring_gauge(gauge, None, self.lamp(), p);
                 c.glyph(Glyph::Down, x - w * 0.26, MID - w * 0.26, w * 0.52, WHITE)
             }
             Some(status::Errand::LowBattery(_)) => {
@@ -607,7 +609,7 @@ impl Island {
                             foot - (row + 1) as f32 * step,
                         );
                         let (ink, a) = if row < lit {
-                            (mix(self.hue, WHITE, row as f32 / rows * 0.7), 1.)
+                            (mix(self.lamp(), WHITE, row as f32 / rows * 0.7), 1.)
                         } else {
                             (WHITE, 0.16)
                         };
@@ -618,14 +620,14 @@ impl Island {
             style => {
                 let focus = style == InterfaceStyle::Focus;
                 let (thick, tall) = if focus { (1.5, 12.) } else { (2.2, 15.) };
-                let step = (w - thick) / 4.;
+                let (step, hue) = ((w - thick) / 4., self.lamp());
                 for (i, bar) in bars.iter().enumerate() {
                     let h = (bar * tall).max(thick);
                     let (at, y) = (x + i as f32 * step, MID - h / 2.);
                     if focus || p.contrast {
                         c.fill(at, y, thick, h, thick / 2., WHITE, 0.9)
                     } else {
-                        let light = [(0., mix(self.hue, WHITE, 0.78), 1.), (1., self.hue, 1.)];
+                        let light = [(0., mix(hue, WHITE, 0.78), 1.), (1., hue, 1.)];
                         c.linear(at, y, thick, h, thick / 2., false, &light)
                     }
                 }

@@ -8,7 +8,7 @@ use super::*;
 use render::avatar::{Voice, RING_LIFE};
 
 /// Cells of a printed lane from top to bottom. The middle one is the axis.
-const ROWS: usize = 9;
+const ROWS: usize = 7;
 const CELL: f32 = 3.;
 /// How far a drawn line leaves the axis, and the pieces it is made of.
 const TALL: f32 = 12.;
@@ -199,7 +199,7 @@ fn each_style_draws_each_visualizer_in_its_lane() {
             let (still, loud) = (draw(0.), draw(1.));
             let (a, b) = (still.as_chunks::<4>().0, loud.as_chunks::<4>().0);
             let moved = a.iter().zip(b).filter(|(a, b)| a != b).count();
-            assert!(moved > 200, "{style:?} {voice:?} {moved}");
+            assert!(moved > 120, "{style:?} {voice:?} {moved}");
             let at = |x: usize, y: usize| loud[(y * 240 + x) * 4 + 3];
             assert!(
                 (0..240).all(|x| at(x, 4) == 0 && at(x, 55) == 0),

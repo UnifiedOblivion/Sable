@@ -13,6 +13,8 @@ const ROOM: f32 = 24.;
 /// The roundest a lower corner gets. What stands inside takes its own
 /// corners from this one.
 pub(super) const CORNER: f32 = 28.;
+/// The lower corners of the hardware where a pale sheet shows behind it.
+const BAR: f32 = 16.;
 /// How high the open sheet stands over the desktop, and how far its sides
 /// run on past the edge of the display, where their shadow has no end.
 const DEPTH: f32 = 15.;
@@ -48,14 +50,27 @@ impl Island {
     /// arc's end, and the foot is two curves that meet in the middle, so it
     /// can hang while the Notch is still falling into its height.
     pub(super) fn figure(&self, w: f32, h: f32) -> (f32, (f32, f32), [Path; 9]) {
+        let b = self.corner(h).min(w / 2.);
+        let (start, path) = self.cut((w, h), b, (self.shoulder(h), b), self.sag());
+        (b, start, path)
+    }
+    /// An outline with lower corners of `b`, whose upper ones run from a
+    /// shoulder of `upper.0` on the display's edge to a round corner of
+    /// `upper.1` once it floats. The middle of its foot hangs by `sag`.
+    fn cut(
+        &self,
+        (w, h): (f32, f32),
+        b: f32,
+        upper: (f32, f32),
+        sag: f32,
+    ) -> ((f32, f32), [Path; 9]) {
         let f = self.float.x.clamp(0., 1.);
         let (l, r) = (MIDDLE - w / 2., MIDDLE + w / 2.);
         let (top, bottom) = (f * GAP, GAP * f + h);
-        let b = self.corner(h).min(w / 2.);
         // Above zero the top corners are concave shoulders that meet the
         // screen edge. Below zero they are the round corners of a pill.
-        let e = (self.shoulder(h) * (1. - 2. * f).max(0.) - b * (2. * f - 1.).max(0.))
-            .clamp(b - h, h - b);
+        let e =
+            (upper.0 * (1. - 2. * f).max(0.) - upper.1 * (2. * f - 1.).max(0.)).clamp(b - h, h - b);
         let (k, j) = if e >= 0. { (0.36, 0.27) } else { (0.4, 0.4) };
         let rise = e.abs();
         // How far along each side a corner starts to turn. With room it
@@ -64,10 +79,9 @@ impl Island {
         let reach = (1.528 * b).min(h - rise).min((r - l) / 2.).max(b);
         let near = reach * (2.343 * b / reach.max(0.01) - 1.) / 3.;
         let mid = (l + r) / 2.;
-        let low = bottom + self.sag();
+        let low = bottom + sag;
         let run = (mid - l - reach) * 0.45;
         (
-            b,
             (l - e, top),
             [
                 Line(r + e, top),
@@ -159,9 +173,10 @@ impl Island {
             let lift = 18. * (1. - f);
             c.keyline(&body, p);
             c.material(&body, (l, top - lift, w, h + lift), p);
-            c.material_edge(&body, (l, top - lift, w, h + lift), p)
+            c.material_edge(&body, (l, top - lift, w, h + lift), p);
+            self.stage_light(c, p, &body, (l, top, w, h))
         }
-        self.hardware(c, &body, (top, bar, h), p, framed);
+        self.hardware(c, &body, (top, w, bar, h), p, framed);
         if framed {
             // Increased contrast frames every sheet, the hardware as well.
             c.material_edge(&body, (l, top, w, h), night(p))
@@ -170,12 +185,13 @@ impl Island {
         Some((body, path))
     }
     /// The black part, down to `bar`. Over a dark sheet it runs out like
-    /// smoke in glass. A pale sheet comes out from under it.
+    /// smoke in glass. A pale sheet comes out from behind it, so there it
+    /// keeps the round lower corners it has at rest.
     fn hardware(
         &self,
         c: &Canvas,
         body: &Shape,
-        (top, bar, h): (f32, f32, f32),
+        (top, w, bar, h): (f32, f32, f32, f32),
         p: Palette,
         framed: bool,
     ) {
@@ -186,18 +202,28 @@ impl Island {
             return c.solid(body, 0, 1., 0.);
         }
         if p.light {
-            let foot = c.snap(top + bar);
-            c.clip(0., 0., 2. * MIDDLE, foot, || {
-                c.solid(body, 0, 1., 0.);
-                if over > 0. {
-                    c.solid(body, 0, 1., over)
-                }
+            // The sheet has just begun to show where the two are as tall.
+            let open = ((h - bar) / 24.).clamp(0., 1.);
+            let bar = c.snap(top + bar) - top;
+            let own = self.corner(h);
+            let b = own + (BAR - own) * open;
+            let upper = (self.shoulder(h), self.corner(h));
+            let (start, path) = self.cut((w, bar), b.min(bar * 0.5), upper, 0.);
+            let Some(black) = c.outline(start.0, start.1, &path, true) else {
+                return;
+            };
+            // It stands over the sheet, inside the sheet's own sides.
+            let left = MIDDLE - w / 2.;
+            c.clip(left, top + bar - BAR, w, BAR + 14., || {
+                c.fade(0.55 * open, || {
+                    c.shadow(left, top - BEYOND, w, bar + BEYOND, b, 7.)
+                })
             });
-            // The hardware stands over the sheet.
-            let shade = [(0., 0x101a3c, 0.2), (0.4, 0x101a3c, 0.07), (1., 0, 0.)];
-            return c.clip(0., foot, 2. * MIDDLE, 14., || {
-                c.lit(body, (0., foot), (0., foot + 14.), &shade, 1., 0.)
-            });
+            c.solid(&black, 0, 1., 0.);
+            if over > 0. {
+                c.solid(&black, 0, 1., over)
+            }
+            return;
         }
         let fall = [(0., 0, 1.), (0.36, 0, 0.72), (0.7, 0, 0.22), (1., 0, 0.)];
         let (from, to) = ((0., top + bar * 0.62), (0., top + bar + 34.));
@@ -300,8 +326,12 @@ mod tests {
             let (_, start, _) = i.figure(w, h);
             MIDDLE - w / 2. - start.0
         };
-        let [natural, tight, broad] =
-            [NotchShoulder::Natural, NotchShoulder::Tight, NotchShoulder::Broad].map(at);
+        let [natural, tight, broad] = [
+            NotchShoulder::Natural,
+            NotchShoulder::Tight,
+            NotchShoulder::Broad,
+        ]
+        .map(at);
         assert!(reach(&tight) < reach(&natural) && reach(&natural) < reach(&broad));
         for i in [&natural, &tight, &broad] {
             let left = MIDDLE - i.surface_size().0 / 2.;

@@ -14,8 +14,8 @@ pub(super) const WRAP: (usize, usize) = (57, 4);
 pub(super) const TEXT: f32 = 15.;
 pub(super) const LEAD: f32 = 22.;
 /// From the head to the first line, and the line at the foot.
-const OVER: f32 = 8.;
-pub(super) const FOOT: f32 = 36.;
+const OVER: f32 = 10.;
+pub(super) const FOOT: f32 = 42.;
 /// A note under the foot, when there is one.
 pub(super) const NOTE: f32 = 18.;
 /// The text's left edge and width, once the Notch has opened over it.
@@ -95,8 +95,10 @@ impl Island {
     }
     /// How tall what hangs under the head is once it has settled.
     pub(super) fn text_target(&self) -> f32 {
-        if self.connector.is_some() {
-            return CARD;
+        match &self.connector {
+            Some(ConnectorCard::Write { .. }) => return CARD,
+            Some(ConnectorCard::Read(_)) => return self.reading_height(),
+            None => {}
         }
         text_height(self.preview_lines.len().min(self.transcript_lines))
             + if self.fallback_hint { NOTE } else { 0. }
@@ -199,7 +201,8 @@ impl Island {
         [
             action.map(Foot::Action),
             reply.then_some(Foot::Action(Control::AskHistory)),
-            self.pages().then_some(Foot::Action(Control::History(false))),
+            self.pages()
+                .then_some(Foot::Action(Control::History(false))),
             self.pages().then_some(Foot::Action(Control::History(true))),
             (self.hands_free && self.mood == Mood::Listening).then_some(Foot::HandsFree),
             // An answer is counted in the head, where its clock has gone.
@@ -243,12 +246,17 @@ impl Island {
         }
         let open = self.preview_reveal.x > 0.9;
         if open && self.reviewing {
-            let key = self.edit_actions().find(|(_, _, l, w)| at((*l, 14., *w, 36.)));
+            let key = self
+                .edit_actions()
+                .find(|(_, _, l, w)| at((*l, 14., *w, 36.)));
             if let Some((key, ..)) = key {
                 return Some(key);
             }
         }
-        if let Some(hit) = self.voice_targets().and_then(|t| t.control(x, y + self.drop())) {
+        if let Some(hit) = self
+            .voice_targets()
+            .and_then(|t| t.control(x, y + self.drop()))
+        {
             return Some(hit);
         }
         if open && self.connector.is_none() && self.live_preview.is_some() {
@@ -344,7 +352,9 @@ impl Island {
         }
         let end = self.last_line();
         let steps = (delta.signum() * delta.abs().ceil()) as isize;
-        let at = self.first_line().saturating_add_signed(steps.saturating_neg());
+        let at = self
+            .first_line()
+            .saturating_add_signed(steps.saturating_neg());
         self.scroll = (at < end).then_some(at);
     }
     /// Use the same DirectWrite advances as the word painter. Keep the start
@@ -381,7 +391,9 @@ impl Island {
     }
     /// The first line of the last page.
     fn last_line(&self) -> usize {
-        self.preview_lines.len().saturating_sub(self.transcript_lines)
+        self.preview_lines
+            .len()
+            .saturating_sub(self.transcript_lines)
     }
     /// The first line in view: the newest ones, unless the reader scrolled.
     pub(super) fn first_line(&self) -> usize {
@@ -461,7 +473,10 @@ impl Island {
         if self.preview_last.as_ref() == Some(lp) {
             return;
         }
-        let was = self.preview_last.as_ref().map(|last| last.header() == lp.header());
+        let was = self
+            .preview_last
+            .as_ref()
+            .map(|last| last.header() == lp.header());
         if lp.header() == "Assistant reply" && was != Some(true) {
             self.reply_age = 0.;
             self.scroll = Some(0);
@@ -535,9 +550,11 @@ impl Island {
     fn companion(&self, c: &Canvas, p: Palette, x: f32, y: f32, size: f32) {
         let live = self.animate && !self.reduced;
         let (from, to, t) = self.moods.views();
-        let hue = self.avatar_hue.unwrap_or(self.hue);
+        let hue = self.lamp();
         match self.company {
             Companion::Sphere => {
+                // It is round to its edge, where the marten has air.
+                let (x, y, size) = (x + 3., y + 3., size - 6.);
                 let state = |mood| match mood {
                     Mood::Listening => SphereState::Listening,
                     Mood::Speaking => SphereState::Speaking,
@@ -572,13 +589,11 @@ impl Island {
                 }
             }
             // The lights are off, so the sign is the state's drawn mark.
-            Companion::Sign => {
-                c.local(x + size / 2., y + size / 2., 1.6, || {
-                    if !self.head_mark(c, self.mood, 0., 0.) {
-                        c.mark(Mark::Ask(0.42), -10., -10., 20.)
-                    }
-                })
-            }
+            Companion::Sign => c.local(x + size / 2., y + size / 2., 1.6, || {
+                if !self.head_mark(c, self.mood, 0., 0.) {
+                    c.mark(Mark::Ask(0.42), -10., -10., 20.)
+                }
+            }),
             Companion::Marten => {
                 let mut face = avatar::Expression::default();
                 if live {
@@ -626,7 +641,7 @@ impl Island {
                         4. + 8. * REST_BANDS[i]
                     };
                     let left = x - 9. + i as f32 * 4.;
-                    c.fill(left, y - h / 2., 2.2, h, 1.1, self.hue, 1.)
+                    c.fill(left, y - h / 2., 2.2, h, 1.1, self.lamp(), 1.)
                 }
                 return true;
             }
@@ -676,7 +691,7 @@ impl Island {
             }
             return c.local(offset, 0., 1., || {
                 self.dismiss(c);
-                self.primary(c, self.copy_glyph(), self.hue, INK);
+                self.primary(c, self.copy_glyph(), self.lamp(), INK);
             });
         }
         if self.can_circle() {
@@ -696,7 +711,7 @@ impl Island {
     }
     /// The lane under the state's name: the voice, or work in progress.
     fn lane(&self, c: &Canvas, p: Palette, width: f32) {
-        let t = self.phase / 6.;
+        let (t, hue) = (self.phase / 6., self.lamp());
         // With the status lights on, text being finished runs a lane of the
         // same lights. Otherwise a comet crosses the voice's line.
         let lights = if self.signal.enabled {
@@ -711,7 +726,7 @@ impl Island {
                 &avatar::Voice {
                     t,
                     level: self.level().powf(0.72),
-                    hue: self.hue,
+                    hue,
                     width,
                     bands: &self.ribbon(),
                     peaks: &self.peaks,
@@ -722,21 +737,19 @@ impl Island {
         });
         if lights > 0. {
             c.fade(lights, || {
-                c.led_lane(width, self.signal_time(t), self.hue, self.signal)
+                c.led_lane(width, self.signal_time(t), hue, self.signal)
             })
         } else if self.mood == Mood::Thinking {
-            c.clip(0., -9., width, 18., || {
-                c.horizon(t, self.mood, self.hue, width)
-            })
+            c.clip(0., -9., width, 18., || c.horizon(t, self.mood, hue, width))
         } else if self.mood == Mood::Searching {
-            c.horizon(t, self.mood, self.hue, width)
+            c.horizon(t, self.mood, hue, width)
         }
     }
     fn head_actions(&self, c: &Canvas) {
         let show = self.actions.x;
         if self.is_reply() {
             self.dismiss(c);
-            return self.primary(c, self.copy_glyph(), self.hue, INK);
+            return self.primary(c, self.copy_glyph(), self.lamp(), INK);
         }
         // Read aloud, an answer can only be stopped. The `×` stands where
         // the primary would.
@@ -747,7 +760,7 @@ impl Island {
             let s = 0.75 + 0.25 * show;
             c.stretch(379., 32., s, s, || {
                 self.dismiss(c);
-                self.primary(c, Glyph::Check, self.hue, INK)
+                self.primary(c, Glyph::Check, self.lamp(), INK)
             })
         })
     }
@@ -815,11 +828,12 @@ impl Island {
         let now = if self.mood == Mood::Searching { 1 } else { 2 };
         let steps = [true, self.searched, true];
         let count = steps.iter().filter(|s| **s).count();
+        let hue = self.lamp();
         let mut x = right - (count as f32 * 24. - 14.);
         for n in (0..steps.len()).filter(|n| steps[*n]) {
             let (done, current) = (n < now, n == now);
             if done {
-                c.glyph(Glyph::Check, x, 14., 10., self.hue)
+                c.glyph(Glyph::Check, x, 14., 10., hue)
             } else {
                 let beat = if self.reduced || !current {
                     0.5
@@ -827,7 +841,7 @@ impl Island {
                     0.5 + 0.5 * (self.phase * 0.9).sin()
                 };
                 let (ink, r) = if current {
-                    (self.hue, 2.4 + 0.6 * beat)
+                    (hue, 2.4 + 0.6 * beat)
                 } else {
                     (DIM, 1.8)
                 };
@@ -835,7 +849,7 @@ impl Island {
             }
             x += 10.;
             if n < 2 {
-                let (ink, a) = if done { (self.hue, 0.6) } else { (WHITE, 0.2) };
+                let (ink, a) = if done { (hue, 0.6) } else { (WHITE, 0.2) };
                 c.fill(x + 3., c.snap(19.), 8., c.px.max(1.), 0., ink, a);
                 x += 14.
             }
@@ -911,10 +925,7 @@ impl Island {
         let (lp, lines): (&LivePreview, Cow<[String]>) =
             match (&self.live_preview, &self.preview_last) {
                 (Some(lp), Some(last)) if lp == last => (lp, Cow::Borrowed(&self.preview_lines)),
-                (Some(lp), _) => (
-                    lp,
-                    Cow::Owned(wrap_preview(&lp.combined(), WRAP.0, WRAP.1)),
-                ),
+                (Some(lp), _) => (lp, Cow::Owned(wrap_preview(&lp.combined(), WRAP.0, WRAP.1))),
                 (None, Some(last)) => (last, Cow::Borrowed(&self.preview_lines)),
                 (None, None) => return,
             };
@@ -1019,9 +1030,8 @@ impl Island {
                         if x == x0 || !marked(index - 1) {
                             let more = words.clone().zip(index + 1..);
                             let more = more.take_while(|(_, i)| marked(*i));
-                            let w = more.fold(w, |w, (word, _)| {
-                                w + space + c.measure(word, TEXT, 0)
-                            });
+                            let w =
+                                more.fold(w, |w, (word, _)| w + space + c.measure(word, TEXT, 0));
                             self.review_mark(c, (x, y, w), old, p)
                         }
                     } else if edited && !self.reviewing {
@@ -1046,9 +1056,7 @@ impl Island {
                 let end = first + i + 1 == lines.len() && self.scroll.is_none();
                 if end && lp.streaming {
                     let x = match self.caret_to {
-                        Some((line, _)) if line == self.caret_line && !settled => {
-                            x0 + self.caret.x
-                        }
+                        Some((line, _)) if line == self.caret_line && !settled => x0 + self.caret.x,
                         _ => x,
                     };
                     self.draw_caret(c, x.min(x0 + TEXT_WIDE - 3.), y, live)
@@ -1109,11 +1117,11 @@ impl Island {
     /// Where the words go, and what can be done with them: one line without
     /// a rule over it.
     fn draw_foot(&self, c: &Canvas, p: Palette, lp: &LivePreview, top: f32) {
-        let y = top + FOOT / 2. - 1.;
+        let y = top + FOOT / 2. + 1.;
         if self.fallback_hint {
             let hint = "Using Windows Offline. Download Whisper in Settings > Voice.";
             let quiet = p.secondary_ink();
-            c.text(hint, TEXT_LEFT, top + FOOT + 3., TEXT_WIDE, 11., 0, quiet)
+            c.text(hint, TEXT_LEFT, top + FOOT + 1., TEXT_WIDE, 11., 0, quiet)
         }
         if self.reviewing {
             return self.review_foot(c, lp, y);
@@ -1209,7 +1217,15 @@ impl Island {
                 }
                 let text = std::str::from_utf8(&digits[usize::from(more < 10)..]);
                 let (left, w) = Self::source_cell(shown - 1);
-                c.text(text.unwrap_or_default(), left + w + 4., y - 0.5, 30., 11., 1, quiet)
+                c.text(
+                    text.unwrap_or_default(),
+                    left + w + 4.,
+                    y - 0.5,
+                    30.,
+                    11.,
+                    1,
+                    quiet,
+                )
             }
             return;
         }
@@ -1226,7 +1242,15 @@ impl Island {
             0.
         };
         let room = room - offset;
-        c.text(&self.context_badge, x + offset, y - 0.5, room, 11.5, 1, quiet)
+        c.text(
+            &self.context_badge,
+            x + offset,
+            y - 0.5,
+            room,
+            11.5,
+            1,
+            quiet,
+        )
     }
     /// What an edit changed, and both sides of it in one switch.
     fn review_foot(&self, c: &Canvas, lp: &LivePreview, y: f32) {
@@ -1254,7 +1278,15 @@ impl Island {
         c.fill(x, y - 13., w, 26., r, WHITE, 0.07 + 0.04 * heat);
         let inner = (r - 2.).max(0.);
         let left = x + 2. + half * at;
-        c.fill(left, y - 11., half - 4., 22., inner, WHITE, 0.17 + 0.05 * heat);
+        c.fill(
+            left,
+            y - 11.,
+            half - 4.,
+            22.,
+            inner,
+            WHITE,
+            0.17 + 0.05 * heat,
+        );
         for (label, x, lit) in [("Before", x, 1. - at), ("After", x + half, at)] {
             c.text_center(label, x, y - 0.5, half, 12., 1, mix(LIGHT, WHITE, lit))
         }
@@ -1272,7 +1304,11 @@ impl Island {
                     if current {
                         self.plate(c, p, bounds, c.pill(26.), 1.)
                     }
-                    let ink = mix(p.secondary_ink(), WHITE, hot.max(f32::from(u8::from(current))));
+                    let ink = mix(
+                        p.secondary_ink(),
+                        WHITE,
+                        hot.max(f32::from(u8::from(current))),
+                    );
                     c.text_center(style.label(), x, y - 0.5, w, 11.5, 1, ink)
                 })
             }
@@ -1564,7 +1600,10 @@ mod tests {
             style: "Clean".into(),
             streaming: true,
         };
-        assert_eq!((words.word_count(), words.count_label()), (10, "10 words".into()));
+        assert_eq!(
+            (words.word_count(), words.count_label()),
+            (10, "10 words".into())
+        );
         assert!(wrap_preview(&words.combined(), 24, 4).len() >= 2);
         let mut i = voice("", "");
         i.live_preview = Some(words);

@@ -506,9 +506,7 @@ impl Island {
             92.
         };
         let piece = |text: &str, x: f32| {
-            let w = c
-                .measure(text, 11.5, 0)
-                .min((end - x - reserve).max(0.));
+            let w = c.measure(text, 11.5, 0).min((end - x - reserve).max(0.));
             if w >= 12. {
                 c.text(text, x, mid, w + 1., 11.5, 0, quiet);
                 w
@@ -630,7 +628,10 @@ impl Island {
             self.call_light(c, p, card, r)
         }
         let (above, below) = (slot.y + 20., slot.y + 39.);
-        c.brand(brand(s), LEFT + 10., slot.y + 12., 34.);
+        c.brand(brand(s), LEFT + 10., slot.y + 11., 34.);
+        // Its state stands on its mark, so the whole of the line beside it
+        // is for what is asked.
+        self.agent_emblem(c, s.state, LEFT + 29., slot.y + 32., 18.);
         let asks = s.request().is_some();
         let end = if asks {
             let answers = self.agents.answers(slot);
@@ -652,17 +653,13 @@ impl Island {
             self.agent_place(c, s, (after, above, end - after), quiet)
         }
         // What it asks for is the line to read. Without one, its state is.
-        self.agent_emblem(c, s.state, WORDS + 1., below - 7., 14.);
         let (word, ink) = self.agent_word(c, s);
         let ask = s.pending_prompt.as_deref().unwrap_or(&s.detail);
-        let x = WORDS + 22.;
-        if ask.is_empty() {
-            c.text(word, x, below, end - x, 12.5, 1, ink)
-        } else {
-            c.text(ask, x, below, end - x, 12.5, 1, ink)
-        }
+        let line = if ask.is_empty() { word } else { ask };
+        c.text(line, WORDS, below, room, 12.5, 1, ink)
     }
-    /// The amber of the session that waits, thrown from its mark.
+    /// The amber of the session that waits, thrown from its mark. It is spent
+    /// before the middle of the card, and its marks stop short of the words.
     fn call_light(&self, c: &Canvas, p: Palette, (x, y, w, h): Box4, r: f32) {
         let ink = 0xffb647;
         let from = (x + 27., y + h / 2.);
@@ -670,15 +667,15 @@ impl Island {
             InterfaceStyle::Sable => {
                 let light = [(0., ink, 1.), (0.4, ink, 0.45), (1., ink, 0.)];
                 let a = if c.is_pale() { 0.36 } else { 0.24 };
-                c.radial(x, y, w, h, r, from, (w * 0.5, h * 1.5), &light, a)
+                c.radial(x, y, w, h, r, from, (w * 0.4, h * 1.5), &light, a)
             }
             InterfaceStyle::Dither => {
                 let cell = c.grid(4.);
-                let size = ((w / cell) as usize, (h / cell) as usize);
+                let size = (((WORDS - 4. - x) / cell) as usize, (h / cell) as usize);
                 c.print(x, y, size, 4., self.dither.min(1.) * 0.9, |i, j| {
-                    let (cx, cy) = (x + (i as f32 + 0.5) * cell, y + (j as f32 + 0.5) * cell);
-                    let d = ((cx - from.0) / (w * 0.42)).hypot((cy - from.1) / (h * 1.2));
-                    render::Tone::new((1. - d).max(0.).powi(2) * 0.42, ink)
+                    let (cx, cy) = ((i as f32 + 0.5) * cell, y + (j as f32 + 0.5) * cell);
+                    let d = (cx / (WORDS - x)).hypot((cy - from.1) / (h * 1.2));
+                    render::Tone::new((1. - d).max(0.) * 0.6, ink)
                 })
             }
             // Focus says it in words and with the light of the state.
@@ -758,7 +755,7 @@ impl Island {
         let left = LEFT + 40.;
         let asks = s.request().is_some();
         // Where the state starts. A request has its buttons there instead.
-        let state = if asks { 304. } else { 296. };
+        let state = if asks { 299. } else { 296. };
         let wide = c.measure(s.heading(), 12.5, 1).min(130.);
         c.text(s.heading(), left, mid, wide + 1., 12.5, 1, WHITE);
         let x = left + wide + 10.;
@@ -907,10 +904,7 @@ fn elapsed_rollovers_and_arbitration() {
     list.now = 16;
     assert_eq!(list.badge_count(), 3);
     let line = list.foot() + FOOT / 2.;
-    assert_eq!(
-        list.control(NEXT.0 + 20., line),
-        Some(Control::AgentPage)
-    );
+    assert_eq!(list.control(NEXT.0 + 20., line), Some(Control::AgentPage));
     assert_eq!(
         list.control(DISPATCH.0 + 20., line),
         Some(Control::Dispatch)

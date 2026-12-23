@@ -90,7 +90,7 @@ fn skin(style: InterfaceStyle, material: Material) -> Skin {
 }
 /// What the host sets on a Notch from the preferences.
 fn dress(i: &mut Island, s: &Skin) {
-    i.wear(&s.prefs, false);
+    i.wear(&s.prefs);
     i.signal = SignalStyle::from_prefs(&s.prefs, s.hue);
     i.dither = s.prefs.dither();
     i.edge.mode = s.prefs.edge_light;
@@ -321,7 +321,11 @@ fn stand_in(name: &'static str) -> HubWidget {
 fn agents() -> Arc<[AgentSession]> {
     [
         (AgentStatus::Waiting, "Review the search results", ""),
-        (AgentStatus::Working, "Improve voice editing", "Editing voice.rs"),
+        (
+            AgentStatus::Working,
+            "Improve voice editing",
+            "Editing voice.rs",
+        ),
         (AgentStatus::Completed, "Write release notes", ""),
         (AgentStatus::Error, "Deploy preview", ""),
     ]

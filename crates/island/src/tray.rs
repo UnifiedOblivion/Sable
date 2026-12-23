@@ -197,7 +197,15 @@ impl Island {
             let (y, room) = (if told { mid - 8. } else { mid - 0.5 }, w - 44. - MENU);
             c.text(&row.name, x + 42., y, room, 12.5, 1, WHITE);
             if told {
-                c.text(&row.status, x + 42., mid + 8., room, 11., 0, p.secondary_ink())
+                c.text(
+                    &row.status,
+                    x + 42.,
+                    mid + 8.,
+                    room,
+                    11.,
+                    0,
+                    p.secondary_ink(),
+                )
             }
         });
         let near = self.heat(k).max(self.heat(menu)).min(1.);
@@ -244,10 +252,7 @@ fn tray_hit_tests_follow_the_page_and_separate_native_menus() {
     assert_eq!(tray.control(x, y), Some(Control::TrayItem(0, false)));
     assert_eq!(tray.control(menu, y), Some(Control::TrayItem(0, true)));
     let line = tray.foot() + LINE / 2.;
-    assert_eq!(
-        tray.control(NEXT.0 + 9., line),
-        Some(Control::TrayPage)
-    );
+    assert_eq!(tray.control(NEXT.0 + 9., line), Some(Control::TrayPage));
     tray.next();
     assert_eq!(tray.control(x, y), Some(Control::TrayItem(PAGE, false)));
     assert_eq!(tray.control(mid(1, APP).0, y), None);

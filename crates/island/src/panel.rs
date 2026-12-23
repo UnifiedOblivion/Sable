@@ -211,7 +211,12 @@ impl Island {
         if self.lead() == Lead::Card {
             (326. + 42. * i as f32, 62., 36., 36.)
         } else {
-            (RAIL.0 + RAIL.1 / 2. - 17. + 46. * (i as f32 - 1.), 120., 34., 34.)
+            (
+                RAIL.0 + RAIL.1 / 2. - 17. + 46. * (i as f32 - 1.),
+                120.,
+                34.,
+                34.,
+            )
         }
     }
     /// The control behind a quick cell or a switch: slot, name, value.
@@ -408,7 +413,7 @@ impl Island {
             press: self.press.amount(Control::Tab(self.tab)),
             pull: (pull, 0.),
         };
-        c.lozenge(seat, self.hue, p);
+        c.lozenge(seat, self.lamp(), p);
         let mut x = NAV;
         for (i, (name, sign, room)) in TABS.into_iter().enumerate() {
             let k = Control::Tab(i);
@@ -442,11 +447,11 @@ impl Island {
                     Some(glyph) => c.glyph(glyph, at.0, at.1, 15., ink),
                     None => {
                         let t = if self.hover.target == Some(k) {
-                            self.manner.hover(Moving::Gear, self.attended)
+                            self.marks().hover(Moving::Gear, self.attended)
                         } else {
                             0.
                         };
-                        c.moving(Moving::Gear, t, at, 15., ink, self.manner)
+                        c.moving(Moving::Gear, t, at, 15., ink, self.marks())
                     }
                 }
             })
@@ -480,9 +485,7 @@ impl Island {
             // A tile has a size its words are set for. Three to a row stand
             // a little smaller.
             let s = (w / 150.).min(1.);
-            c.local(x, y, s, || {
-                (widget.draw)(c, (w / s, h / s), p, self.hue)
-            })
+            c.local(x, y, s, || (widget.draw)(c, (w / s, h / s), p, self.hue))
         })
     }
     /// The body of something that can be pressed: a clear pane in Sable, a
@@ -535,19 +538,65 @@ impl Island {
                 // Printed on the grid, thinning out as it leaves the cover.
                 let cell = c.grid(4.);
                 let size = ((w / cell) as usize, (h / cell) as usize);
-                let far = w * 0.62;
+                // Round what stands low, and long on a card.
+                let (far, deep) = (w * 0.62, (h * 1.1).min(98.));
                 c.print(x, y, size, 4., self.dither.min(1.) * 0.9, |i, j| {
                     let (cx, cy) = (x + (i as f32 + 0.5) * cell, y + (j as f32 + 0.5) * cell);
-                    let d = ((cx - from.0) / far).hypot((cy - from.1) / (h * 1.1));
+                    let d = ((cx - from.0) / far).hypot((cy - from.1) / deep);
                     render::Tone::new((1. - d).max(0.).powi(2) * 0.62, ink)
                 })
             }
             InterfaceStyle::Focus => c.fill(x, y, w, h, r, ink, if pale { 0.1 } else { 0.12 }),
             InterfaceStyle::Sable => {
                 let a = if pale { 0.42 } else { 0.62 };
-                let light = [(0., ink, 1.), (0.34, ink, 0.52), (0.7, ink, 0.15), (1., ink, 0.)];
+                let light = [
+                    (0., ink, 1.),
+                    (0.34, ink, 0.52),
+                    (0.7, ink, 0.15),
+                    (1., ink, 0.),
+                ];
                 c.radial(x, y, w, h, r, from, (w * 0.7, h * 1.5), &light, a)
             }
+        }
+    }
+    /// The full player's cover lights the whole sheet it stands on. The light
+    /// comes and goes with the view.
+    pub(super) fn stage_light(&self, c: &Canvas, p: Palette, body: &Shape, on: Box4) {
+        let share = self.views.share(State::Expanded) * self.tabs.share(0);
+        if share <= 0. || self.lead() != Lead::Player || p.contrast {
+            return;
+        }
+        let Some(img) = &self.player.art else {
+            return;
+        };
+        let ink = c.image_accent(img);
+        let (_, top, w, h) = on;
+        let (x, y, side, _) = COVER;
+        let from = (x + side / 2., top + y + side / 2.);
+        match p.style {
+            InterfaceStyle::Sable => {
+                let light = [
+                    (0., ink, 1.),
+                    (0.34, ink, 0.56),
+                    (0.7, ink, 0.16),
+                    (1., ink, 0.),
+                ];
+                let a = if p.light { 0.4 } else { 0.7 };
+                c.lit_radial(body, from, (w * 0.78, h * 0.72), &light, a * share)
+            }
+            InterfaceStyle::Focus => {
+                let (from, to) = ((0., top + HEAD), (0., top + h));
+                c.lit(
+                    body,
+                    from,
+                    to,
+                    &[(0., ink, 1.), (1., ink, 0.)],
+                    0.16 * share,
+                    0.,
+                )
+            }
+            // The print is a part of the view, on the view's own grid.
+            InterfaceStyle::Dither => {}
         }
     }
     pub(super) fn artwork(&self, c: &Canvas, x: f32, y: f32, size: f32, r: f32) {
@@ -563,10 +612,10 @@ impl Island {
     }
     /// Play turns into pause, and back, as one drawn mark.
     fn play_key(&self, c: &Canvas, (x, y, w, h): Box4, size: f32) {
-        let t = self.manner.change(Moving::PlayPause, self.play_age);
+        let t = self.marks().change(Moving::PlayPause, self.play_age);
         let t = if self.playing { t } else { 1. - t };
         let at = (x + (w - size) / 2., y + (h - size) / 2.);
-        c.moving(Moving::PlayPause, t, at, size, WHITE, self.manner)
+        c.moving(Moving::PlayPause, t, at, size, WHITE, self.marks())
     }
     fn media_keys(&self, c: &Canvas, size: (f32, f32)) {
         for (i, shown) in self.player.buttons.into_iter().enumerate() {
@@ -613,8 +662,10 @@ impl Island {
         let player = &self.player;
         let (x, y, side, _) = COVER;
         let middle = (x + side / 2., y + side / 2.);
-        let stage = (24., HEAD, 452., side + 26.);
-        self.cover_light(c, p, stage, 0., middle);
+        if p.style == InterfaceStyle::Dither {
+            let stage = (28., HEAD, 444., self.panel_height() - HEAD - 8.);
+            self.cover_light(c, p, stage, 0., middle)
+        }
         let r = concentric(CORNER, 16.);
         if p.style == InterfaceStyle::Sable {
             c.shadow(x, y, side, side, r, 9.)
@@ -729,7 +780,11 @@ impl Island {
     /// until the pointer is there.
     fn tiles(&self, c: &Canvas, p: Palette) {
         let small = self.small_tiles();
-        let (size, down, name) = if small { (26., 5., 40.) } else { (46., 10., 73.) };
+        let (size, down, name) = if small {
+            (26., 5., 40.)
+        } else {
+            (46., 10., 73.)
+        };
         let text = if small { 11. } else { 12.5 };
         let count = self.favourites();
         for slot in 0..self.tile_count() {
@@ -741,7 +796,7 @@ impl Island {
                 Control::SwitchHub
             };
             self.button(c, k, bounds, concentric(CORNER, 16.), || {
-                let lift = if self.manner.plays == Some(IconMotion::Lively) && self.fades {
+                let lift = if self.marks().plays == Some(IconMotion::Lively) && self.fades {
                     self.hover.amount(k) * if self.calm { 0. } else { 1.4 }
                 } else {
                     0.
@@ -817,7 +872,15 @@ impl Island {
         let (x, y, size) = (at.0 - r, at.1 - r, r * 2.);
         let round = c.pill(size);
         let dither = p.style == InterfaceStyle::Dither;
-        c.fill(x, y, size, size, round, WHITE, if dither { 0.03 } else { 0.09 } * (1. - on));
+        c.fill(
+            x,
+            y,
+            size,
+            size,
+            round,
+            WHITE,
+            if dither { 0.03 } else { 0.09 } * (1. - on),
+        );
         if dither || p.contrast {
             c.ring(x, y, size, size, round, WHITE, 0.24, c.px)
         }
@@ -879,7 +942,9 @@ impl Island {
                 figure[at] = b'0' + (n / unit % 10) as u8
             }
         }
-        let figure = std::str::from_utf8(&figure).unwrap_or_default().trim_start();
+        let figure = std::str::from_utf8(&figure)
+            .unwrap_or_default()
+            .trim_start();
         let ink = mix(quiet, WHITE, hot);
         let from = x + w + 2.;
         c.text_right(
@@ -1023,7 +1088,14 @@ impl Island {
                 } else {
                     item.glyph
                 };
-                c.widget_icon(glyph, x + (w - size) / 2., y + (h - size) / 2., size, p, false)
+                c.widget_icon(
+                    glyph,
+                    x + (w - size) / 2.,
+                    y + (h - size) / 2.,
+                    size,
+                    p,
+                    false,
+                )
             }
         }
         if item.tag == "Clip" && !item.detail.is_empty() {
@@ -1033,7 +1105,9 @@ impl Island {
                 None if self.clip_hover == Some(i) => self.clip_sheen,
                 None => 1.,
             };
-            c.inked(false, || c.clip_mark(x + w - 5., y + h - 19., &item.detail, 1., sheen))
+            c.inked(false, || {
+                c.clip_mark(x + w - 5., y + h - 19., &item.detail, 1., sheen)
+            })
         }
         let half = c.px / 2.;
         c.ring(
@@ -1133,7 +1207,11 @@ mod tests {
                 })
             }),
             glyph: Glyph::File,
-            detail: if tag == "Clip" { "0:02".into() } else { String::new() },
+            detail: if tag == "Clip" {
+                "0:02".into()
+            } else {
+                String::new()
+            },
         }
     }
 
@@ -1446,7 +1524,7 @@ mod tests {
                 let p = Palette::for_preferences(look, true, &prefs, VIOLET);
                 for tab in 0..VIEWS {
                     let mut i = open(tab);
-                    i.wear(&prefs, false);
+                    i.wear(&prefs);
                     i.dither = prefs.dither();
                     i.controls = strip();
                     i.drawer = strip();

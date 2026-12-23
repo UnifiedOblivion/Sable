@@ -742,8 +742,7 @@ impl Default for Island {
 }
 impl Island {
     /// What the preferences say of how views, marks and the body move here.
-    /// `reduce` is the shell's own answer, which counts Windows' setting.
-    pub fn wear(&mut self, prefs: &Preferences, reduce: bool) {
+    pub fn wear(&mut self, prefs: &Preferences) {
         let p = Palette {
             style: match prefs.interface_style {
                 InterfaceStyle::Focus if !prefs.desktop_focus() => InterfaceStyle::Sable,
@@ -755,9 +754,17 @@ impl Island {
             ..Palette::solid(0, 0)
         };
         self.change = p.view_change(prefs.view_change);
-        self.manner = Manner::new(&p, prefs, reduce);
+        self.manner = Manner::new(&p, prefs, false);
         self.shoulders = prefs.notch_shoulder;
         self.company = prefs.companion
+    }
+    /// How small marks move now. With motion reduced, which each update is
+    /// told, they are only where they end.
+    fn marks(&self) -> Manner {
+        Manner {
+            plays: self.manner.plays.filter(|_| !self.reduced),
+            ..self.manner
+        }
     }
     pub fn shortcuts_visible(&self) -> bool {
         self.player.title.is_empty()
@@ -905,7 +912,11 @@ impl Island {
     pub fn update(&mut self, dt: f32, reduce: bool) -> bool {
         let instant = reduce || !self.fades;
         self.reduced = reduce;
-        if self.hover.target.is_some_and(|k| self.hover.amount(k) == 0.) {
+        if self
+            .hover
+            .target
+            .is_some_and(|k| self.hover.amount(k) == 0.)
+        {
             self.attended = 0.
         }
         let mut moving = self.hover.update(dt, instant);
@@ -957,7 +968,10 @@ impl Island {
             instant,
         );
         moving |= self.grow(motion, reduce);
-        moving |= self.ease_levels(dt, instant || !(open || self.views.share(State::Expanded) > 0.));
+        moving |= self.ease_levels(
+            dt,
+            instant || !(open || self.views.share(State::Expanded) > 0.),
+        );
         self.searched = match self.mood {
             Mood::Searching => true,
             Mood::Thinking => self.searched && active,
@@ -1036,7 +1050,7 @@ impl Island {
             let gear = self.hover.target == Some(Control::Settings);
             moving |= run(&mut self.attended, Moving::Gear.length()) && gear
         }
-        moving && self.manner.plays.is_some()
+        moving && self.marks().plays.is_some()
     }
     /// Run the agents' lights where one is on show. Returns whether they
     /// move in steps, and whether a drawn mark turns smoothly.
@@ -1397,7 +1411,7 @@ impl Island {
         // it went: a tick in the accent for done, in amber for a safe
         // fallback, and a rose cross for what failed.
         let tone = Tone::of(text);
-        let tint = tone.tint(self.hue, false);
+        let tint = tone.tint(self.lamp(), false);
         let (title, duration) = match text.strip_prefix("Saved recording ") {
             Some(time) => ("Saved recording", time),
             None => (text, ""),
@@ -1425,6 +1439,11 @@ impl Island {
         if !duration.is_empty() {
             c.text(duration, x + wide + 9., mid - 0.5, badge, 12., 1, DIM)
         }
+    }
+    /// The accent as it is lit on the hardware, which is black under every
+    /// sheet. `hue` is the step of it that reads on the sheet.
+    fn lamp(&self) -> u32 {
+        self.avatar_hue.unwrap_or(self.hue)
     }
     fn heat(&self, k: Control) -> f32 {
         self.hover.amount(k) + 0.9 * self.press.amount(k)
