@@ -196,6 +196,8 @@ pub struct Scene {
     hl_t0: Option<Instant>,
     snapped: (bool, bool),
     hot: Option<Act>,
+    /// `hot` was reached with the keyboard, so Enter does that.
+    keyed: bool,
     armed: Option<Act>,
     dragged: bool,
     square: bool,
@@ -224,6 +226,7 @@ impl Scene {
             hl_t0: None,
             snapped: (false, false),
             hot: None,
+            keyed: false,
             armed: None,
             dragged: false,
             square: false,
@@ -280,6 +283,9 @@ impl Scene {
                     .position(|m| m.rect.contains(self.cx, self.cy))
                     .map(Target::Monitor)
             });
+        self.aim(t, instant)
+    }
+    fn aim(&mut self, t: Option<Target>, instant: bool) {
         if t == self.target {
             return;
         }
@@ -414,9 +420,14 @@ impl Scene {
             Mode::Drag { .. } => (self.cx, self.cy) = self.snap(x, y, mods.alt || self.circle()),
             Mode::Chosen(_) => {
                 (self.cx, self.cy) = (x, y);
-                self.hot = self.act_at(x, y);
+                let over = self.act_at(x, y);
+                let keyed = self.keyed;
+                // A pointer that is off the bar leaves the keyboard's place.
+                if over.is_some() || !keyed {
+                    (self.hot, self.keyed) = (over, false)
+                }
                 // Nothing follows the pointer once a region is chosen.
-                return if self.hot == before.2 {
+                return if (self.hot, self.keyed) == (before.2, keyed) {
                     Step::Nothing
                 } else {
                     Step::Redraw
@@ -486,9 +497,57 @@ impl Scene {
         self.retarget(true);
         Step::Redraw
     }
+    /// The keys that go from one thing to the next: Tab through the windows
+    /// and displays there are to take, then Tab or the arrows along the bar,
+    /// where Enter does what the keyboard is on.
+    fn walk(&mut self, key: VIRTUAL_KEY, mods: Mods) -> Option<Step> {
+        let back = key == VK_LEFT || (key == VK_TAB && mods.shift);
+        let next = |at: Option<usize>, n: usize| match at {
+            None if back => n - 1,
+            None => 0,
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+        };
+        match self.mode {
+            Mode::Chosen(_) if matches!(key, VK_TAB | VK_LEFT | VK_RIGHT) => {
+                let acts = self.bar()?.buttons.map(|b| b.0);
+                let at = acts.iter().position(|a| Some(*a) == self.hot);
+                self.hot = Some(acts[next(at, acts.len())]);
+                self.keyed = true;
+                Some(Step::Redraw)
+            }
+            Mode::Chosen(_) if self.keyed && matches!(key, VK_RETURN | VK_SPACE) => {
+                Some(self.act(self.hot?))
+            }
+            Mode::Hover if key == VK_TAB && !self.circle() => {
+                let windows = self.wins.len();
+                let all = windows + self.mons.len();
+                if all == 0 {
+                    return None;
+                }
+                let at = self.target.map(|t| match t {
+                    Target::Window(i) => i,
+                    Target::Monitor(i) => windows + i,
+                });
+                let i = next(at, all);
+                let to = if i < windows {
+                    Target::Window(i)
+                } else {
+                    Target::Monitor(i - windows)
+                };
+                (self.cx, self.cy) = self.target_rect(to).center();
+                self.aim(Some(to), false);
+                Some(Step::Redraw)
+            }
+            _ => None,
+        }
+    }
     pub fn key(&mut self, vk: u16, mods: Mods) -> Step {
         if vk == VK_ESCAPE.0 {
             return Step::Cancel;
+        }
+        if let Some(step) = self.walk(VIRTUAL_KEY(vk), mods) {
+            return step;
         }
         let letter = |c: char| vk == c as u16;
         if self.circle() {
@@ -542,7 +601,7 @@ impl Scene {
         self.mode = Mode::Chosen(r);
         self.bar_t0 = (!self.reduce).then(Instant::now);
         self.snapped = (false, false);
-        self.hot = self.act_at(self.cx, self.cy);
+        (self.hot, self.keyed) = (self.act_at(self.cx, self.cy), false);
         Step::Redraw
     }
     fn act(&self, a: Act) -> Step {
@@ -1292,6 +1351,20 @@ impl Painter<'_> {
                     None,
                 );
             }
+            if hot && scene.keyed {
+                // The keyboard's own ring: a light line in a dark one, which
+                // reads on the pearl key and on the bar alike.
+                let off = 1.5 * s;
+                for (ink, width) in [(0x0a0a0d, 5.0 * s), (0xffffff, 2.0 * s)] {
+                    self.b.SetColor(&hex(ink, 1.0));
+                    self.rt.DrawRoundedRectangle(
+                        &rrect(l - off, t - off, r + off, b + off, round + off),
+                        self.b,
+                        width,
+                        None,
+                    );
+                }
+            }
             let lit = hot || armed;
             let (ink, key, cap, rim) = match (primary, *act) {
                 (true, _) => (gfx::INK, 0x45454d, (gfx::INK, 0.07), (gfx::INK, 0.17)),
@@ -1880,6 +1953,36 @@ pub fn mode() -> Option<Mode> {
 pub fn bar() -> Option<Bar> {
     OV.with(|o| o.try_borrow().ok()?.as_ref().and_then(|o| o.scene.bar()))
 }
+/// The button the keyboard is on.
+pub fn keyed() -> Option<Act> {
+    OV.with(|o| {
+        let slot = o.try_borrow().ok()?;
+        let scene = &slot.as_ref()?.scene;
+        scene.hot.filter(|_| scene.keyed)
+    })
+}
+/// Do what a button does, for a screen reader.
+pub fn press(act: Act) {
+    let step = OV.with(|o| {
+        let slot = o.try_borrow().ok()?;
+        Some(slot.as_ref()?.scene.act(act))
+    });
+    match step {
+        Some(Step::Done(r, act)) => finish(Some((r, act))),
+        Some(Step::Cancel) => finish(None),
+        _ => {}
+    }
+}
+/// What the overlay's window says of itself to a screen reader, and what is
+/// told when that window is destroyed.
+type Describe = (fn(HWND, WPARAM, LPARAM) -> Option<LRESULT>, fn(HWND));
+thread_local! {
+    static DESCRIBE: std::cell::Cell<Option<Describe>> = const { std::cell::Cell::new(None) };
+}
+/// Set by the shell, which knows how to describe every surface of its own.
+pub fn describe_with(object: fn(HWND, WPARAM, LPARAM) -> Option<LRESULT>, gone: fn(HWND)) {
+    DESCRIBE.set(Some((object, gone)))
+}
 
 pub struct Opts {
     pub intent: Intent,
@@ -2164,6 +2267,15 @@ fn point(l: LPARAM) -> (i32, i32) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match (msg, DESCRIBE.get()) {
+        (WM_GETOBJECT, Some((object, _))) => {
+            if let Some(answer) = object(hwnd, wp, lp) {
+                return answer;
+            }
+        }
+        (WM_DESTROY, Some((_, gone))) => gone(hwnd),
+        _ => {}
+    }
     let step = OV.with(|o| {
         // A call made while handling a message (ReleaseCapture, ShowWindow)
         // can send another straight back; that one takes the default.
@@ -2297,6 +2409,51 @@ mod tests {
         shift: false,
         alt: false,
     };
+
+    /// Without a pointer: Tab picks a window, then a display, Enter takes it,
+    /// and Tab or the arrows walk the tools that then stand under it.
+    #[test]
+    fn a_capture_can_be_made_from_the_keyboard() {
+        let mut s = scene(Intent::Capture);
+        let press =
+            |s: &mut Scene, key: VIRTUAL_KEY, shift| s.key(key.0, Mods { shift, alt: false });
+        assert_eq!(s.target, Some(Target::Monitor(0)));
+        for want in [
+            Target::Monitor(1),
+            Target::Window(0),
+            Target::Window(1),
+            Target::Monitor(0),
+        ] {
+            assert_eq!(press(&mut s, VK_TAB, false), Step::Redraw);
+            assert_eq!(s.target, Some(want));
+        }
+        press(&mut s, VK_TAB, true);
+        press(&mut s, VK_TAB, true);
+        assert_eq!(s.target, Some(Target::Window(0)));
+        press(&mut s, VK_RETURN, false);
+        assert_eq!(s.selection(), Some(s.wins[0].rect));
+        // No tool has the keyboard until a key goes to one.
+        assert!(!s.keyed);
+        press(&mut s, VK_RIGHT, false);
+        assert_eq!((s.hot, s.keyed), (Some(Act::ALL[0]), true));
+        press(&mut s, VK_LEFT, false);
+        assert_eq!(s.hot, Some(Act::Cancel));
+        press(&mut s, VK_TAB, false);
+        assert_eq!(s.hot, Some(Act::ALL[0]));
+        press(&mut s, VK_TAB, false);
+        let act = s.hot.unwrap();
+        let mut other = scene(Intent::Capture);
+        other.mode = s.mode;
+        assert_eq!(press(&mut s, VK_SPACE, false), other.act(act));
+        // A nudged mouse leaves the keyboard its place. The pointer takes
+        // over once it is on a tool, even on the same one.
+        assert_eq!(s.moved(10, 10, NONE), Step::Nothing);
+        assert_eq!((s.hot, s.keyed), (Some(act), true));
+        let bar = s.bar().unwrap();
+        let (x, y) = bar.buttons.iter().find(|b| b.0 == act).unwrap().1.center();
+        assert_eq!(s.moved(x, y, NONE), Step::Redraw);
+        assert_eq!((s.hot, s.keyed), (Some(act), false));
+    }
 
     /// The overlay covers both displays, and what is under the pointer is
     /// what a click takes: the front window, then the one behind, then the
