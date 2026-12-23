@@ -1,6 +1,7 @@
 /** What the shell sends the page, what the page sends back, and the look arithmetic the two
  *  share (`crates/platform-win/src/preferences.rs`). */
 import { contrast, hex, on, over, ramp, type Accent } from './accent'
+import type { Drawn } from './drawn.svelte'
 
 export type Look = {
   inherit: boolean; material: string; glass_intensity: number; border_sheen: number; frost: number
@@ -23,6 +24,10 @@ export type Screens = 'All' | 'Primary' | 'Active' | { Monitor: { key: MonitorKe
 export type Display = {
   name: string; key: MonitorKey; primary: boolean; active: boolean
   x: number; y: number; w: number; h: number; aspect: number
+  /** In the display's own units: all of it, its work area, and where that begins. */
+  size: [number, number]; room: [number, number]; at: [number, number]
+  /** Whether it carries the Dock and the Notch now. */
+  dock?: boolean; notch?: boolean
 }
 /** The connected display a saved key names, by connector, then model, then name. An empty
  *  field never matches. -1 while that display is unplugged. */
@@ -144,6 +149,8 @@ export const DOCK_WIDGETS: WidgetKind[] = ['Clock', 'Weather', 'Timer', 'Media',
 export const HUB_WIDGETS: WidgetKind[] = ['Clock', 'Weather', 'Calendar', 'Timer', 'System', 'Battery', 'Storage', 'Notes']
 export const HUB_WIDGETS_MOST = 3
 export const DESK_WIDGETS_MOST = 16
+/** How wide a card above the Dock is. */
+export const CARD_WIDTH = 304
 /** A widget on the desktop. `x` and `y` are shares of the room it can move in. A null face is the one its kind wears. */
 export type DeskWidget = { id:number; kind:WidgetKind; size:'Small'|'Medium'|'Large'; face:number|null; screen:MonitorKey; x:number; y:number }
 /** A whole look under a name: `SavedTheme` in the shell. */
@@ -402,6 +409,8 @@ export type MemoryState = {
 }
 export type Incoming = {
   signal_frames?: [string, number, string][]
+  /** A picture of a widget the page asked for, or null where it could not be drawn. */
+  widget_picture?: {key: string; url: string|null} & Omit<Drawn,'url'>
   /** From the Settings window itself: it fills the display, so its sizing edges are off. */
   window?: {maximized: boolean}
   memory?:MemoryState
@@ -569,10 +578,6 @@ export function temperature(c: number, unit: Prefs['temperature_unit']) {
   const value = us ? c * 1.8 + 32 : c
   return Math.sign(value) * Math.round(Math.abs(value)) + (us ? '°F' : '°C')
 }
-/** Whether clocks and temperatures are set in lit points: `Preferences::matrix_numerals`. */
-export const matrixNumerals = (p: Prefs) => p.numerals === 'Matrix' || (p.numerals === 'Theme' && p.interface_style === 'Dither' && !p.increase_contrast && p.dither_strength > 0)
-/** Whether the weather card carries the printed sky: `Preferences::halftone_weather`. */
-export const halftoneWeather = (p: Prefs) => p.weather_art === 'Halftone' || (p.weather_art === 'Theme' && p.interface_style === 'Dither')
 /** Call `tick` now and again at the top of every minute. Returns the stop function. */
 export function everyMinute(tick: () => void) {
   let id = 0

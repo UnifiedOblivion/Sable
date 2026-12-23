@@ -248,6 +248,11 @@ enum Message {
     Captured {
         tab: usize,
     },
+    /// The Widgets page wants pictures of widgets. The window draws them
+    /// itself and never asks the shell.
+    WidgetPictures {
+        ask: Box<widgets::pictures::Ask>,
+    },
     Closed,
 }
 
@@ -790,7 +795,13 @@ impl App {
             .map(|&s| {
                 let screen = &self.screens[s];
                 let r = screen.rect;
+                // The room widgets stand in, in the display's own units, and
+                // where it begins there.
+                let (wide, high) = widgets::desk::room(screen.work, screen.scale);
+                let from = |work: i32, edge: i32| (work - edge) as f32 / screen.scale;
                 json!({"name":screen.name,"key":screen.key,"primary":screen.primary,
+                    "room":[wide,high],"at":[from(screen.work.left, r.left),from(screen.work.top, r.top)],
+                    "size":[from(r.right, r.left),from(r.bottom, r.top)],
                     "active":s == self.active,
                     "x":(r.left - left) as f32 / w,"y":(r.top - top) as f32 / h,
                     "w":(r.right - r.left) as f32 / w,"h":(r.bottom - r.top) as f32 / h,
@@ -1681,6 +1692,7 @@ const TO_PAGE: [&str; 14] = [
 pub const AGENTS_PAGE: usize = 7;
 /// The Side Notch's own page.
 pub const SIDE_PAGE: usize = 14;
+pub const WIDGETS_PAGE: usize = 15;
 /// Settings pages in stable capture order.
 pub const PAGES: [&str; 16] = [
     "appearance",
@@ -2273,6 +2285,8 @@ pub fn host() -> AnyResult<()> {
             std::sync::Arc<std::sync::atomic::AtomicBool>,
             std::thread::JoinHandle<()>,
         )> = None;
+        // Where the pictures of widgets are drawn, while the page wants any.
+        let mut easel: Option<mpsc::Sender<widgets::pictures::Ask>> = None;
         let mut hydrated = false;
         let mut pre_hydrate: Vec<HSTRING> = Vec::new();
         let mut capturing = false;
@@ -2734,6 +2748,30 @@ pub fn host() -> AnyResult<()> {
                             core.PostWebMessageAsJson(&msg)?;
                         }
                         emit(event)
+                    }
+                    WidgetPictures { ask } => {
+                        let ask = match easel.take() {
+                            Some(open) => match open.send(*ask) {
+                                Ok(()) => {
+                                    easel = Some(open);
+                                    continue;
+                                }
+                                // It has ended for want of work.
+                                Err(back) => back.0,
+                            },
+                            None => *ask,
+                        };
+                        let queue = jobs.clone();
+                        let open = widgets::pictures::open(move |picture| {
+                            let _ = queue.send(HostCommand::Worker {
+                                connector_job: false,
+                                voice_job_done: false,
+                                payload: HSTRING::from(picture.to_string()),
+                            });
+                            let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
+                        });
+                        let _ = open.send(ask);
+                        easel = Some(open)
                     }
                     event if event.forwards() => emit(event),
                     _ => {}
@@ -3371,6 +3409,7 @@ mod tests {
         }
         assert_eq!(PAGES.len(), 16);
         assert_eq!(PAGES[SIDE_PAGE], "side");
+        assert_eq!(PAGES[WIDGETS_PAGE], "widgets");
         assert_eq!(PAGES[15], "widgets");
         assert_eq!(PAGES[dictations::PAGE], "dictations");
         // The history's requests reach the shell, and nothing else of that shape does.

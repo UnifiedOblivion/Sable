@@ -462,7 +462,9 @@ pub fn next_minute() -> f64 {
     60. - t.wSecond as f64 - t.wMilliseconds as f64 / 1000.
 }
 pub fn short_date() -> String {
-    let t = unsafe { GetLocalTime() };
+    date_text(&unsafe { GetLocalTime() })
+}
+pub fn date_text(t: &SYSTEMTIME) -> String {
     let name = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][t.wDayOfWeek as usize];
     format!("{name} {}", t.wDay)
 }

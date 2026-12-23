@@ -28,6 +28,44 @@ impl Trouble {
         (self.0 <= 30).then(|| (self.0 as f64 * 0.1).min(1.))
     }
 }
+/// One of the Hub's favourites as a Notch draws it. `state` says how a
+/// control stands, and `pin` gives the name and the icon of a Dock item.
+pub fn hub_tile(
+    item: &HubItem,
+    state: impl Fn(ControlId) -> Option<String>,
+    pin: impl Fn(&str) -> (Option<String>, island::HubIcon),
+) -> island::HubTile {
+    use island::{HubIcon, HubTile};
+    match item {
+        HubItem::Action(action) => HubTile::tool(*action),
+        HubItem::Pin(id) => {
+            let (name, icon) = pin(id);
+            HubTile {
+                label: name.unwrap_or_else(|| "Unavailable".into()),
+                icon,
+                on: None,
+            }
+        }
+        HubItem::Control(id) => HubTile {
+            label: id.label().into(),
+            icon: HubIcon::Glyph(menu::control_glyph(*id)),
+            on: match state(*id).as_deref() {
+                Some("On") => Some(true),
+                Some("Off") => Some(false),
+                _ => None,
+            },
+        },
+        HubItem::Timer(minutes) => HubTile {
+            label: if minutes % 60 == 0 {
+                format!("{} h timer", minutes / 60)
+            } else {
+                format!("{minutes} min")
+            },
+            icon: HubIcon::Glyph(Glyph::Timer),
+            on: None,
+        },
+    }
+}
 impl App {
     fn hold_answer(&mut self) {
         if self.reply_until.is_some() {
@@ -537,7 +575,7 @@ impl App {
                     self.bar.remember();
                     self.close(true, false)?;
                     if seq == 0 {
-                        self.notice("Copy some text first");
+                        self.notice("Nothing copied yet. Copy some text first.");
                     } else {
                         self.toggle_voice_click(voice::pipeline::Mode::EditClipboard(seq));
                     }
@@ -664,7 +702,7 @@ impl App {
     fn preview(&mut self) -> Result<()> {
         self.bar.expand();
         self.bar.dismiss_menu();
-        self.bar.preview = !self.bar.preview;
+        self.bar.toggle_preview();
         self.place_search(self.search_home());
         self.rest(SEARCH)?;
 
@@ -743,7 +781,7 @@ impl App {
         // screen reader reads whichever it is.
         self.access.in_results = match key {
             VK_UP | VK_DOWN => true,
-            VK_LEFT | VK_RIGHT => self.bar.cards(),
+            VK_LEFT | VK_RIGHT => self.bar.sideways(),
             VK_CONTROL | VK_SHIFT | VK_MENU | VK_RETURN => self.access.in_results,
             _ => false,
         };
@@ -777,9 +815,10 @@ impl App {
                 self.bar.select_all = true;
                 self.bar.reset_blink()
             }
-            // The Shelf's cards stand side by side.
-            VK_LEFT | VK_RIGHT if self.bar.cards() && self.bar.menu.is_none() => {
-                self.bar.step(if key == VK_LEFT { -1 } else { 1 })
+            // The Shelf's cards stand side by side, and so do the tiles and
+            // controls of the empty state.
+            VK_LEFT | VK_RIGHT if self.bar.sideways() && self.bar.menu.is_none() => {
+                self.bar.go(if key == VK_LEFT { -1 } else { 1 }, 0)
             }
             VK_LEFT | VK_RIGHT | VK_HOME | VK_END if self.bar.argument.is_none() => {
                 let b = &mut self.bar;
@@ -842,15 +881,8 @@ impl App {
                 let dir = if key == VK_UP { -1 } else { 1 };
                 if let Some(m) = &mut self.bar.menu {
                     m.navigate(dir)
-                } else if self.bar.cards() {
-                    self.bar.step(dir * self.bar.columns() as isize)
-                } else if self.bar.argument.is_none()
-                    && self.bar.answer.is_none()
-                    && !self.bar.search.hits.is_empty()
-                {
-                    let i = (self.bar.search.index() as isize + dir)
-                        .rem_euclid(self.bar.search.hits.len() as isize);
-                    self.bar.select(i as usize);
+                } else if self.bar.argument.is_none() && self.bar.answer.is_none() {
+                    self.bar.go(0, dir)
                 }
             }
             VK_RETURN => {
@@ -921,7 +953,7 @@ impl App {
             }
             Hit::Button(a) => return self.invoke(a),
             Hit::Tab => return self.tab(),
-            Hit::Actions => self.bar.show_menu(None),
+            Hit::Actions => self.bar.show_actions(),
             Hit::Divider => (),
             Hit::Preview => return self.preview(),
             Hit::Enter | Hit::Answer | Hit::PreviewToggle => return self.invoke(self.bar.action()),
@@ -945,7 +977,9 @@ impl App {
                 let address = self.island().sources.get(i).map(|s| s.1.clone());
                 if let Some(url) = address.filter(|url| answers::safe_address(url)) {
                     if !launch(&url, "") {
-                        self.notice("Couldn’t open your browser")
+                        self.notice(
+                            "Couldn’t open your browser. Choose a default one in Windows Settings.",
+                        )
                     }
                 }
             }
@@ -1004,7 +1038,7 @@ impl App {
                     self.ui.dirty = true;
                     self.sync_countdown();
                 } else if self.notebook.timer().is_some_and(|n| n.id == id) {
-                    self.notice("Couldn’t stop the timer")
+                    self.notice("Couldn’t stop the timer. Try again.")
                 }
             }
             Control::Tab(i) => {
@@ -1235,63 +1269,34 @@ impl App {
     /// The Hub's favourites as each Notch draws them: a name, a picture
     /// and, for a switch, whether it is on.
     pub fn hub_tiles(&self) -> Vec<island::HubTile> {
-        use island::{HubIcon, HubTile};
+        use island::HubIcon;
         let images = self.bar.icons.as_ref().map(|c| &c.images);
-        self.bar
-            .prefs
-            .hub_items
-            .iter()
-            .map(|item| match item {
-                HubItem::Action(action) => HubTile::tool(*action),
-                HubItem::Pin(id) => {
-                    let kind = self.bar.pins.0.iter().find(|p| p.id == *id).map(|p| p.kind);
-                    let name = match kind {
-                        Some(ItemKind::App | ItemKind::Folder) => self
-                            .bar
-                            .inventory
-                            .apps
-                            .iter()
-                            .find(|a| a.id == *id)
-                            .map(|a| a.name.clone()),
-                        Some(_) => shortcuts::find(id).map(|s| s.name.to_owned()),
-                        None => None,
-                    };
-                    HubTile {
-                        label: name.unwrap_or_else(|| "Unavailable".into()),
-                        icon: images.and_then(|i| i.get(id.as_str()).cloned()).map_or(
-                            HubIcon::Glyph(if kind == Some(ItemKind::Folder) {
-                                Glyph::Folder
-                            } else {
-                                Glyph::External
-                            }),
-                            HubIcon::Image,
-                        ),
-                        on: None,
-                    }
-                }
-                HubItem::Control(id) => {
-                    let state = self.bar.network.available(&self.bar.states, *id);
-                    HubTile {
-                        label: id.label().into(),
-                        icon: HubIcon::Glyph(menu::control_glyph(*id)),
-                        on: match state.as_deref() {
-                            Some("On") => Some(true),
-                            Some("Off") => Some(false),
-                            _ => None,
-                        },
-                    }
-                }
-                HubItem::Timer(minutes) => HubTile {
-                    label: if minutes % 60 == 0 {
-                        format!("{} h timer", minutes / 60)
-                    } else {
-                        format!("{minutes} min")
-                    },
-                    icon: HubIcon::Glyph(Glyph::Timer),
-                    on: None,
-                },
-            })
-            .collect()
+        let state = |id| self.bar.network.available(&self.bar.states, id);
+        let pin = |id: &str| {
+            let kind = self.bar.pins.0.iter().find(|p| p.id == id).map(|p| p.kind);
+            let name = match kind {
+                Some(ItemKind::App | ItemKind::Folder) => self
+                    .bar
+                    .inventory
+                    .apps
+                    .iter()
+                    .find(|a| a.id == id)
+                    .map(|a| a.name.clone()),
+                Some(_) => shortcuts::find(id).map(|s| s.name.to_owned()),
+                None => None,
+            };
+            let icon = images.and_then(|i| i.get(id).cloned()).map_or(
+                HubIcon::Glyph(if kind == Some(ItemKind::Folder) {
+                    Glyph::Folder
+                } else {
+                    Glyph::External
+                }),
+                HubIcon::Image,
+            );
+            (name, icon)
+        };
+        let items = self.bar.prefs.hub_items.iter();
+        items.map(|item| hub_tile(item, state, pin)).collect()
     }
     /// Hand every Notch the favourites as they stand: after a setting, an
     /// icon, a switch or the Dock's items changed.
@@ -1602,10 +1607,8 @@ impl App {
                 }
             }
             Role::Search => {
-                let t = self.bar.reveal.x;
-                let s = 0.98 + 0.02 * t;
-                let x = (x - 20. - self.bar.width() / 2. * (1. - s)) / s;
-                let y = (y - 20. + 8. * (1. - t)) / s;
+                let (x, y) = (x - self.bar.inset(), y - 20.);
+                dirty |= self.bar.point((!leave).then_some((x, y)));
                 if right {
                     self.bar.dismiss_menu()
                 }
@@ -2002,6 +2005,15 @@ impl App {
                         Some(Role::Dock(s)) => self.dock_at = s,
                         Some(Role::Notch(s)) => self.notch_at = s,
                         _ => {}
+                    }
+                    // A cap that names a key goes down with it.
+                    let pressed = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+                    if (pressed || matches!(msg.message, WM_KEYUP | WM_SYSKEYUP))
+                        && (self.visible || self.popup.is_some())
+                        && launcher::keys::note(msg.wParam.0 as u16, pressed)
+                    {
+                        self.search.dirty |= self.visible;
+                        self.menu.dirty |= self.popup.is_some()
                     }
                     match msg.message {
                         native::CLOCK_CHANGED => {

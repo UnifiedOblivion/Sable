@@ -27,6 +27,7 @@ const QUICK: Partial<Record<string, Quick>> = {
   reduced_motion: { kind: 'choice', items: [['Windows', 'Windows'], ['Full', 'Full'], ['Balanced', 'Balanced'], ['Reduced', 'Reduced']],
     get: p => p.reduced_motion ? 'Reduced' : p.follow_windows_motion ? 'Windows' : p.balanced_motion ? 'Balanced' : 'Full',
     set: v => ({ follow_windows_motion: v === 'Windows', reduced_motion: v === 'Reduced', balanced_motion: v === 'Balanced' }) },
+  notch_shoulder: pick('Tight', 'Natural', 'Broad'),
   dock_visibility: pick('Always', 'Smart', ['Edge', 'On hover']), dock_icon_size: pick('Compact', 'Standard', 'Large'), dock_spacing: pick('Tight', 'Balanced', 'Airy'),
   dock_hover_light: pick(['Glow', 'Soft glow'], ['Line', 'Glow and line'], 'Off'), hover_tint: pick('Whisper', 'Balanced', 'Defined'), launch_bounce: pick('Off', 'Subtle', 'Lively'),
   dock_widget_style: pick('Integrated', 'Separate', 'Compact', 'Dial'), clock_format: pick(['Hour12', '12-hour'], ['Hour24', '24-hour']), clock_position: pick('Left', 'Right'),
@@ -34,7 +35,7 @@ const QUICK: Partial<Record<string, Quick>> = {
   notch_visibility: pick('Always', ['Edge', 'On hover'], ['Activity', 'Activity only']), notch_trigger: pick(['HoverAndClick', 'Hover & Click'], ['ClickOnly', 'Click only']), edge_light: pick('Off', 'Subtle', 'Vivid'),
   side_notch_show: pick('Always', ['Active', 'While something runs']), side_notch_edge: pick('Left', 'Right'), side_notch_width: range(236, 396, 4, ' px'), side_notch_rows: range(2, 6, 1, ''),
   search_layout: pick('Streamlined', 'Classic'), launcher_density: pick('Comfortable', 'Compact'), preview_light: pick('Off', 'Neutral', ['Icon', 'Icon color'], 'Accent'), preview_rows: pick('Plain', ['Rules', 'Lines'], 'Tinted'),
-  cleanup_strength: pick('Light', 'Balanced', 'Thorough'), dictation_gesture: pick(['DoubleTap', 'Double tap'], ['SingleTap', 'Single tap'], ['Hold', 'Hold only']), waveform_gain: range(40, 220, 5),
+  focus_goal_hours: range(0, 80, 1, ' h'), cleanup_strength: pick('Light', 'Balanced', 'Thorough'), dictation_gesture: pick(['DoubleTap', 'Double tap'], ['SingleTap', 'Single tap'], ['Hold', 'Hold only']), waveform_gain: range(40, 220, 5),
 }
 /** The control for a setting search has found, or nothing when it needs its page. */
 export function quickFor(id: string, prefs: Prefs, snapshot: Snapshot): Quick | undefined {

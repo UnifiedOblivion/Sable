@@ -328,7 +328,7 @@ impl App {
             // Text length does not predict clipping with a proportional font.
             if yes {
                 let Some(p) = &s.pending_prompt else {
-                    self.notice("Review this request in its host");
+                    self.notice("Couldn’t show all of it here. Review it in its own app.");
                     return;
                 };
                 if p.len() > 1000
@@ -336,7 +336,7 @@ impl App {
                     || s.project.contains('\0')
                     || p.trim().is_empty()
                 {
-                    self.notice("Review this request in its host");
+                    self.notice("Couldn’t show all of it here. Review it in its own app.");
                     return;
                 }
                 let body = windows::core::HSTRING::from(format!(
@@ -360,7 +360,7 @@ impl App {
                 .and_then(|store| store.decide(s, yes))
                 .is_err()
             {
-                self.notice("Request changed or unavailable")
+                self.notice("The request has changed. Review it in its own app.")
             }
             self.refresh_agents()
         } else if (s.observed() && transport::t3::open_thread(s))
@@ -375,7 +375,7 @@ impl App {
                 self.island_state(State::Rest)
             }
         } else {
-            self.notice("Host window unavailable")
+            self.notice("Couldn’t find its window. Open the app and try again.")
         }
     }
     pub fn open_dispatch(&mut self, h: AgentHarness) -> Result<()> {

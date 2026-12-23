@@ -512,7 +512,6 @@ impl Focus {
     }
 }
 
-#[cfg(test)]
 impl Focus {
     /// A week with some focus in it, and a session at this stage.
     pub fn sample(stage: Stage, now: u64) -> Self {

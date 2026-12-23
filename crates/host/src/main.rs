@@ -58,6 +58,7 @@ use island::{Island, State};
 use launcher::Launcher;
 use platform_win::*;
 use render::*;
+use std::rc::Rc;
 use std::time::Duration;
 use windows::{
     core::Result,
@@ -400,7 +401,8 @@ struct App {
     /// The compositor shows the desktop but will not tone it. The tint
     /// then keeps the floor that carries the ink on its own.
     glass_untoned: bool,
-    renderer: Renderer,
+    /// The capture tools draw with it too, while they are up.
+    renderer: Rc<Renderer>,
     bar: Launcher,
     previews: window_preview::Previews,
     /// What the Dock's shortcuts and widgets show, and the work behind it.
@@ -573,7 +575,7 @@ impl App {
             glass_untoned: false,
             glass: None,
             glass_failed: false,
-            renderer: Renderer::new()?,
+            renderer: Rc::new(Renderer::new()?),
             bar: Launcher::new(live),
             previews: Default::default(),
             items: Default::default(),
@@ -990,6 +992,12 @@ impl App {
         }
         menu::SKIN.set(self.palettes[MENU]);
         self.desk.changed();
+        menu::HOW.set(Manner::new(&self.palettes[MENU], prefs, self.reduce));
+        let mut look = prefs.look(SURFACES[MENU]);
+        if opaque && look.material.is_glass() {
+            look.material = Material::Graphite;
+        }
+        capture::wear(self.capture_dress(look));
         self.bar.hue = hues[SEARCH];
         let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
         let short_date = if self.bar.writable {
@@ -1143,7 +1151,8 @@ impl App {
             DOCK => self.glass_dock(self.dock_at),
             SEARCH => {
                 let chrome = (self.search.hwnd(), self.search.bounds, self.search.scale);
-                self.set_glass(SEARCH, chrome, Some(self.bar.outline()), self.bar.reveal.x)
+                let light = self.bar.light_through(self.closing);
+                self.set_glass(SEARCH, chrome, Some(self.bar.outline()), light)
             }
             _ => {
                 let chrome = (self.menu.hwnd(), self.menu.bounds, self.menu.scale);
@@ -1493,7 +1502,7 @@ impl App {
         }
     }
     fn place_search(&mut self, m: Monitor) {
-        let (w, h) = (self.bar.width() + 40., 524.);
+        let (w, h) = (self.bar.room() + 40., 524.);
         let m = Self::fitted(m, w, h);
         self.search.scale = m.scale;
         self.search.bounds = m.rect(w, h, 0.34)
@@ -1777,7 +1786,7 @@ impl App {
                 })?;
                 let height = self.bar.height();
                 native::update_hit(h, b, scale, native::Region::Search { height });
-                let alpha = (255. * self.bar.reveal.x).round() as u8;
+                let alpha = (255. * self.bar.light_through(self.closing)).round() as u8;
                 self.search.cache.as_ref().unwrap().submit(h, b, alpha)?;
                 self.sync_glass(SEARCH);
                 Ok(())
@@ -1886,6 +1895,7 @@ impl App {
         self.bar.hover = Hover::default();
         self.bar.pressed = None;
         self.bar.exiting = None;
+        launcher::keys::release();
         self.bar.reveal = Spring::default();
     }
     /// Put every Notch back as it starts. The next layout styles it again.
@@ -2161,7 +2171,13 @@ impl App {
                 // A capture selected with the preview pane open wants its
                 // picture. It is asked for once.
                 self.shelf_preview();
+                let room = self.bar.room();
                 let moving = self.bar.update(dt, self.reduce);
+                if room != self.bar.room() {
+                    // The preview pane has closed: the window keeps no more
+                    // room than the panel needs.
+                    self.place_search(self.search_home())
+                }
                 self.rest(SEARCH)?;
                 self.search.motion = moving
             }

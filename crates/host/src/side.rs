@@ -13,6 +13,7 @@ mod figure;
 mod letters;
 mod lights;
 mod live;
+pub mod sample;
 #[cfg(test)]
 mod sheets;
 #[cfg(test)]
@@ -1217,6 +1218,19 @@ impl Side {
             self.draw_lights(c, skin)
         }
     }
+    /// What stands on the body of a settled one, without the body.
+    fn draw_contents(&self, c: &Canvas, skin: Palette, hue: u32) {
+        let _ink = c.pale_scope(skin.light);
+        let (x, y, w, h, _) = self.shape();
+        let _edge = c.clip_scope(x, y, w, h);
+        if self.grow.x > 0. {
+            self.draw_panel(c, (skin, hue), Parts::Still);
+            self.draw_panel(c, (skin, hue), Parts::Moving)
+        } else {
+            self.draw_rail(c, skin);
+            self.draw_lights(c, skin)
+        }
+    }
     pub fn draw(&self, c: &Canvas, skin: Palette, hue: u32) {
         if self.reveal.x <= 0. {
             return;
@@ -1411,6 +1425,32 @@ impl Side {
 /// desktop.
 fn reading(notch: Palette) -> Palette {
     island::paper::reading(notch.reading_surface(), DIM)
+}
+impl Side {
+    /// Take its edge, its lights and its motion from Settings.
+    fn wear(&mut self, p: &Preferences, palette: &Palette, hue: u32, still: bool) {
+        self.right = p.side_notch_edge == SideEdge::Right;
+        self.calm = p.balanced_motion;
+        self.signal = SignalStyle::from_prefs(p, hue);
+        self.lamp = match p.signal_color {
+            SignalColor::Spectrum => None,
+            SignalColor::Accent => Some(hue),
+            SignalColor::Pearl => Some(0xdce6f4),
+        };
+        self.shine = if p.increase_contrast {
+            0.
+        } else {
+            p.signal_glow
+        };
+        self.micro = p.icon_micro_animations && p.fades;
+        self.manner = Manner::new(palette, p, still);
+        self.quiet = p.agent_attention_style == AgentAttentionStyle::Quiet;
+        self.dither = p.dither();
+        self.points = p.matrix_numerals();
+        self.shoulder = p.notch_shoulder;
+        self.change = palette.view_change(p.view_change);
+        self.tint = hue
+    }
 }
 /// A number for something that is named by words.
 fn number(words: &str) -> u64 {
@@ -1648,30 +1688,10 @@ impl App {
         } else {
             p.accent.ramp().live
         };
-        n.right = p.side_notch_edge == SideEdge::Right;
         // Leave a grip for saved items when both live sources are off.
         n.always = p.side_notch_show == SideShow::Always
             || !(p.monitor_agents && p.side_notch_agents || p.side_notch_timers);
-        n.calm = p.balanced_motion;
-        n.signal = SignalStyle::from_prefs(p, hue);
-        n.lamp = match p.signal_color {
-            SignalColor::Spectrum => None,
-            SignalColor::Accent => Some(hue),
-            SignalColor::Pearl => Some(0xdce6f4),
-        };
-        n.shine = if p.increase_contrast {
-            0.
-        } else {
-            p.signal_glow
-        };
-        n.micro = p.icon_micro_animations && p.fades;
-        n.manner = Manner::new(&palette, p, self.reduce || !p.fades);
-        n.quiet = p.agent_attention_style == AgentAttentionStyle::Quiet;
-        n.dither = p.dither();
-        n.points = p.matrix_numerals();
-        n.shoulder = p.notch_shoulder;
-        n.change = palette.view_change(p.view_change);
-        n.tint = hue;
+        n.wear(p, &palette, hue, self.reduce || !p.fades);
         if n.drag.is_none() {
             n.place = p.side_notch_place
         }
