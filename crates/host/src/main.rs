@@ -2130,7 +2130,13 @@ fn run() -> AnyResult<()> {
             }
         }
     }
-    let keys = Hotkey::register()?;
+    let keys = if std::env::args_os().nth(1).is_none() {
+        // Other apps can hold every shortcut Search would take. Sable starts
+        // all the same: the tray opens Search, and Settings offers another.
+        Hotkey::register_prefs(&HotkeyPrefs::default(), false).unwrap_or_default()
+    } else {
+        Hotkey::register()?
+    };
     println!(
         "Search shortcut {}. Conflicts {:?}",
         keys.name, keys.conflicts
