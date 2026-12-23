@@ -557,6 +557,8 @@ fn sqlite_file_uri(path: &Path, immutable: bool) -> String {
             b'#' => encoded.push_str("%23"),
             b'%' => encoded.push_str("%25"),
             b' ' => encoded.push_str("%20"),
+            // A byte of a longer letter is no letter by itself.
+            0x80.. => encoded.push_str(&format!("%{b:02X}")),
             _ => encoded.push(b as char),
         }
     }
@@ -1024,7 +1026,8 @@ mod tests {
     fn vellum_import_via_winsqlite3_is_readonly_idempotent_and_refuses_d_drive() {
         let base = temp_dir("vellum");
         let store_dir = base.join("store");
-        let vellum_dir = base.join("vellum");
+        // A folder as a Windows user name can make it.
+        let vellum_dir = base.join("Jörg 山田 #1 50%");
         let db_path = vellum_dir.join("history.db");
 
         create_vellum_fixture_db(

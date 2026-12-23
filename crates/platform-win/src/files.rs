@@ -649,9 +649,16 @@ fn breadcrumb_for_dir(root: &Path, dir: &Path) -> String {
 pub const HIT_LIMIT: usize = 128;
 const CACHE_BYTES: usize = 96 * 1024 * 1024;
 pub const CACHE_TTL: Duration = Duration::from_secs(60);
-const DIR_BUF_WORDS: usize = 8192; // 64 KiB aligned buffer per worker
+/// The aligned buffer of each worker, 48 KiB. From 64 KiB on Windows takes
+/// twice as long over a large folder: 25 ms against 13 ms for 39,000 names,
+/// measured with the folder in memory. Up to 63 KiB is fast, so this keeps
+/// clear of the edge.
+const DIR_BUF_WORDS: usize = 6144;
 const SHALLOW3_QUEUE_CAP: usize = 2048;
 const DEEP_QUEUE_CAP: usize = 4096;
+/// Folders this near a root are read before any below them, and what they
+/// hold is listed first. The root itself is 1.
+const NEAR: usize = 3;
 const MAX_OPEN_DEPTH: usize = 48;
 const MAX_SHARED_PARENT_HANDLES: usize = 64;
 const SLAB_FLUSH_BYTES: usize = 1024 * 1024; // 1 MiB contiguous ASCII slabs
@@ -1257,14 +1264,21 @@ unsafe fn lookup_ascii_slabs_avx2<F: FnMut(Vec<Match>)>(
     }
 }
 
+/// Answer from the kept listings, those near a root first. Each thread kept
+/// what it read, so the listings of either kind are in no order.
 fn lookup_all_cached<F: FnMut(Vec<Match>)>(walk: &Walk, q: &Query<'_, F>) {
+    for kept in &walk.kept {
+        lookup_cached(kept, q)
+    }
+}
+fn lookup_cached<F: FnMut(Vec<Match>)>(kept: &Listings, q: &Query<'_, F>) {
     if let Some(ref ascii) = q.matcher.ascii {
         #[cfg(target_arch = "x86_64")]
         if ascii.avx2 {
             // SAFETY: AVX2 was detected at runtime in AsciiMatcher::new.
-            unsafe { lookup_ascii_slabs_avx2(&walk.ascii_slabs, q, ascii) };
+            unsafe { lookup_ascii_slabs_avx2(&kept.ascii, q, ascii) };
         } else {
-            for slab in &walk.ascii_slabs {
+            for slab in &kept.ascii {
                 if q.stopped() {
                     return;
                 }
@@ -1272,14 +1286,14 @@ fn lookup_all_cached<F: FnMut(Vec<Match>)>(walk: &Walk, q: &Query<'_, F>) {
             }
         }
         #[cfg(not(target_arch = "x86_64"))]
-        for slab in &walk.ascii_slabs {
+        for slab in &kept.ascii {
             if q.stopped() {
                 return;
             }
             slab.lookup_scalar(q, ascii);
         }
     }
-    for listing in &walk.unicode_cached {
+    for listing in &kept.unicode {
         if q.stopped() {
             break;
         }
@@ -1289,6 +1303,12 @@ fn lookup_all_cached<F: FnMut(Vec<Match>)>(walk: &Walk, q: &Query<'_, F>) {
 
 struct Batch<F> {
     rows: Vec<Match>,
+    /// Found below the near folders while one of those was still being
+    /// read. They wait, so that they neither come first nor use up the
+    /// limit.
+    held: Vec<Match>,
+    /// Nothing near is left to read.
+    open: bool,
     count: usize,
     last: Instant,
     send: F,
@@ -1350,6 +1370,8 @@ impl<'a, F: FnMut(Vec<Match>)> Query<'a, F> {
             full: AtomicBool::new(false),
             batch: Mutex::new(Batch {
                 rows: vec![],
+                held: vec![],
+                open: false,
                 count: 0,
                 last: Instant::now(),
                 send,
@@ -1390,7 +1412,26 @@ impl<'a, F: FnMut(Vec<Match>)> Query<'a, F> {
         false
     }
     fn add(&self, row: Match) {
+        self.put(&mut self.batch.lock().unwrap(), row)
+    }
+    /// Add a row found in a folder this deep, in its turn.
+    fn add_at(&self, depth: usize, row: Match) {
         let mut b = self.batch.lock().unwrap();
+        if depth <= NEAR || b.open {
+            self.put(&mut b, row)
+        } else if b.held.len() < HIT_LIMIT {
+            b.held.push(row)
+        }
+    }
+    /// Every near folder has been read: what was found below them may follow.
+    fn open(&self) {
+        let mut b = self.batch.lock().unwrap();
+        b.open = true;
+        for row in std::mem::take(&mut b.held) {
+            self.put(&mut b, row)
+        }
+    }
+    fn put(&self, b: &mut Batch<F>, row: Match) {
         if self.stopped() {
             return;
         }
@@ -1406,11 +1447,15 @@ impl<'a, F: FnMut(Vec<Match>)> Query<'a, F> {
             b.last = Instant::now();
         }
     }
-    fn finish(self) {
+    /// Send what is left. Whether it looked everywhere and found nothing.
+    fn finish(self) -> bool {
+        self.open();
         let mut b = self.batch.into_inner().unwrap();
-        if !b.rows.is_empty() && !(self.cancelled)() {
+        let cancelled = (self.cancelled)();
+        if !b.rows.is_empty() && !cancelled {
             (b.send)(b.rows)
         }
+        b.count == 0 && !cancelled
     }
 }
 
@@ -1441,6 +1486,8 @@ struct SharedQueue {
     depth3: VecDeque<WorkItem>,
     deep: VecDeque<WorkItem>,
     active: usize,
+    /// How many of the active ones are near folders.
+    near: usize,
     done: bool,
 }
 impl SharedQueue {
@@ -1498,25 +1545,33 @@ impl WorkerScratch {
     }
 }
 
+/// The names read in some folders, kept to answer the next query.
+#[derive(Default)]
+struct Listings {
+    ascii: Vec<AsciiSlab>,
+    unicode: Vec<UnicodeListing>,
+}
+
 struct WorkerOutput {
-    slab_builder: AsciiSlabBuilder,
-    ascii_slabs: Vec<AsciiSlab>,
-    unicode_cached: Vec<UnicodeListing>,
+    /// One for the near folders and one for those below them, as `kept`.
+    slab_builders: [AsciiSlabBuilder; 2],
+    kept: [Listings; 2],
     spill: Vec<Folder>,
     unvisited: Vec<Folder>,
 }
 impl WorkerOutput {
     fn new() -> Self {
         Self {
-            slab_builder: AsciiSlabBuilder::new(),
-            ascii_slabs: Vec::new(),
-            unicode_cached: Vec::new(),
+            slab_builders: [AsciiSlabBuilder::new(), AsciiSlabBuilder::new()],
+            kept: Default::default(),
             spill: Vec::new(),
             unvisited: Vec::new(),
         }
     }
     fn finish(mut self) -> Self {
-        self.slab_builder.flush(&mut self.ascii_slabs);
+        for (builder, kept) in self.slab_builders.iter_mut().zip(&mut self.kept) {
+            builder.flush(&mut kept.ascii)
+        }
         self
     }
 }
@@ -1549,10 +1604,15 @@ fn emit_matched_in_raw<F: FnMut(Vec<Match>)>(
     q: &Query<'_, F>,
     raw: &[u64],
     bytes_read: usize,
-    dir_path: &Path,
-    root: usize,
+    dir: ScanDir<'_>,
     breadcrumb: &mut Option<String>,
 ) -> bool {
+    let ScanDir {
+        path: dir_path,
+        root,
+        depth,
+        ..
+    } = dir;
     let mut tmp = String::with_capacity(256);
     for (entry, name_u16) in nt::records(raw, bytes_read) {
         if (entry.file_attributes & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0))
@@ -1588,12 +1648,13 @@ fn emit_matched_in_raw<F: FnMut(Vec<Match>)>(
                 if matched {
                     let crumb = breadcrumb
                         .get_or_insert_with(|| breadcrumb_for_dir(&q.roots[root], dir_path));
-                    q.add(Match {
+                    let row = Match {
                         path: dir_path.join(&tmp),
                         breadcrumb: crumb.clone(),
                         bytes: entry.end_of_file.max(0) as u64,
                         modified_ms: filetime_to_unix_ms(entry.last_write_time),
-                    });
+                    };
+                    q.add_at(depth, row);
                     if q.stopped() {
                         return false;
                     }
@@ -1710,12 +1771,13 @@ fn read_dir_handle<F: FnMut(Vec<Match>)>(
                                     let crumb = breadcrumb.get_or_insert_with(|| {
                                         breadcrumb_for_dir(&q.roots[root], dir_path)
                                     });
-                                    q.add(Match {
+                                    let row = Match {
                                         path: dir_path.join(name_str),
                                         breadcrumb: crumb.clone(),
                                         bytes: entry.end_of_file.max(0) as u64,
                                         modified_ms: filetime_to_unix_ms(entry.last_write_time),
-                                    });
+                                    };
+                                    q.add_at(depth, row);
                                     if q.stopped() {
                                         return ReadOutcome::Interrupted;
                                     }
@@ -1739,14 +1801,7 @@ fn read_dir_handle<F: FnMut(Vec<Match>)>(
                 true
             };
             if need_emit
-                && !emit_matched_in_raw(
-                    q,
-                    &scratch.dir_buf,
-                    bytes_read,
-                    dir_path,
-                    root,
-                    &mut breadcrumb,
-                )
+                && !emit_matched_in_raw(q, &scratch.dir_buf, bytes_read, dir, &mut breadcrumb)
             {
                 return ReadOutcome::Interrupted;
             }
@@ -1782,13 +1837,13 @@ fn commit_directory(
     if names_buf.is_empty() {
         return false;
     }
+    let far = usize::from(depth > NEAR);
     if all_ascii {
         let cost = std::mem::size_of::<SlabDir>()
             + dir.as_os_str().as_encoded_bytes().len()
             + names_buf.len();
         if try_reserve_budget(used_bytes, cost, budget) {
-            out.slab_builder
-                .push_dir(root, dir, names_buf, &mut out.ascii_slabs);
+            out.slab_builders[far].push_dir(root, dir, names_buf, &mut out.kept[far].ascii);
             false
         } else {
             used_bytes.store(budget, Ordering::Relaxed);
@@ -1810,7 +1865,7 @@ fn commit_directory(
             + names_str.len()
             + lowercase.len();
         if try_reserve_budget(used_bytes, cost, budget) {
-            out.unicode_cached.push(UnicodeListing {
+            out.kept[far].unicode.push(UnicodeListing {
                 root,
                 dir: Box::<Path>::from(dir),
                 names: Box::<str>::from(names_str),
@@ -1910,17 +1965,23 @@ fn build_child_items(
 #[derive(Default)]
 struct Walk {
     todo: VecDeque<Folder>,
-    ascii_slabs: Vec<AsciiSlab>,
-    unicode_cached: Vec<UnicodeListing>,
+    /// What the near folders hold, then what those below them do.
+    kept: [Listings; 2],
     // Once the budget is exhausted keep only the frontier. These subtrees
     // are streamed again next time, never omitted from a deep query.
     spill: Vec<Folder>,
     bytes: usize,
+    /// Terms that a whole search found nowhere. Past the budget each one
+    /// costs a walk of the disk, so it is made once while the listings last.
+    nowhere: Vec<String>,
 }
 impl Walk {
     #[cfg(test)]
     fn cached_dirs(&self) -> usize {
-        self.ascii_slabs.iter().map(|s| s.dirs.len()).sum::<usize>() + self.unicode_cached.len()
+        self.kept
+            .iter()
+            .map(|k| k.ascii.iter().map(|s| s.dirs.len()).sum::<usize>() + k.unicode.len())
+            .sum()
     }
     fn new(p: &Preferences, roots: &[PathBuf]) -> Self {
         let mut todo = VecDeque::new();
@@ -1953,6 +2014,9 @@ impl Walk {
             let Some(item) = queue.pop() else {
                 return;
             };
+            if item.folder.depth > NEAR {
+                q.open()
+            }
             let Some(handle) = open_work_item(&item, &mut scratch.nt_path) else {
                 continue;
             };
@@ -2033,6 +2097,7 @@ impl Walk {
                     }
                     if let Some(it) = g.pop() {
                         g.active += 1;
+                        g.near += usize::from(it.folder.depth <= NEAR);
                         break it;
                     }
                     if g.active == 0 {
@@ -2047,6 +2112,7 @@ impl Walk {
             };
 
             let mut exited_early = false;
+            let near = item.folder.depth <= NEAR;
             if let Some(handle) = open_work_item(&item, &mut scratch.nt_path) {
                 let want_cache = !item.streaming && used_bytes.load(Ordering::Relaxed) < budget;
                 let scan = ScanDir {
@@ -2182,6 +2248,17 @@ impl Walk {
                             }
                         }
                     }
+                }
+            }
+
+            if near {
+                let last = {
+                    let mut g = queue.lock().unwrap();
+                    g.near -= 1;
+                    g.near == 0 && !g.has_shallow()
+                };
+                if last {
+                    q.open()
                 }
             }
 
@@ -2400,7 +2477,8 @@ impl Index {
                         }
                     }
                 }
-                return q.finish();
+                q.finish();
+                return;
             }
         }
         let fresh = self.built.is_some_and(|t| t.elapsed() < CACHE_TTL)
@@ -2412,6 +2490,9 @@ impl Index {
             self.walk = Walk::new(p, &roots);
             self.built = Some(Instant::now());
             self.scope = Some((roots.clone(), p.max_depth, p.excluded_dirs.clone()));
+        } else if self.walk.nowhere.iter().any(|t| q.matcher.term.contains(t)) {
+            // Every name with this term in it has the shorter one in it too.
+            return;
         } else {
             lookup_all_cached(&self.walk, &q);
             self.walk.todo.extend(self.walk.spill.drain(..));
@@ -2438,6 +2519,10 @@ impl Index {
                     &mut scratch,
                     &mut seed_out,
                 );
+            }
+
+            if !sq.has_shallow() {
+                q.open()
             }
 
             let mut outputs = vec![seed_out.finish()];
@@ -2516,8 +2601,10 @@ impl Index {
                 }
             }
             for out in outputs {
-                self.walk.ascii_slabs.extend(out.ascii_slabs);
-                self.walk.unicode_cached.extend(out.unicode_cached);
+                for (all, kept) in self.walk.kept.iter_mut().zip(out.kept) {
+                    all.ascii.extend(kept.ascii);
+                    all.unicode.extend(kept.unicode);
+                }
                 self.walk.spill.extend(out.spill);
                 for folder in out.unvisited {
                     if folder.depth <= 1 {
@@ -2528,7 +2615,10 @@ impl Index {
                 }
             }
         }
-        q.finish();
+        let term = q.matcher.term.clone();
+        if q.finish() {
+            self.walk.nowhere.push(term)
+        }
     }
 }
 #[test]
@@ -2977,6 +3067,26 @@ mod focused_tests {
             36
         );
 
+        // A name found nowhere is not walked for again while the listings
+        // last, nor is a longer one that holds it. A search that was stopped
+        // has not found that out.
+        let late = tight.walk.spill[0].path.join("Late__MISS__.dat");
+        fs::write(late, b"new").unwrap();
+        assert_eq!(collect_sorted(&mut tight, &p, "late_", tight_cap).len(), 1);
+        assert!(collect_sorted(&mut tight, &p, "late__miss__", tight_cap).is_empty());
+        let asked = AtomicUsize::new(0);
+        let stopped = || asked.fetch_add(1, Ordering::Relaxed) > 3;
+        tight.search_bounded(&p, "deephit-4-", stopped, |_| {}, tight_cap);
+        assert_eq!(
+            collect_sorted(&mut tight, &p, "deephit-4-", tight_cap).len(),
+            36
+        );
+        tight.built = Some(Instant::now() - CACHE_TTL - Duration::from_secs(1));
+        assert_eq!(
+            collect_sorted(&mut tight, &p, "late__miss__", tight_cap).len(),
+            1
+        );
+
         // Force TTL expiration and confirm newly added file is picked up on refresh.
         fs::write(root.join("fresh-after-ttl.dat"), b"new").unwrap();
         assert!(collect_sorted(&mut index, &p, "fresh-after-ttl", CACHE_BYTES).is_empty());
@@ -3017,13 +3127,21 @@ mod focused_tests {
             everything: false,
             ..Default::default()
         };
-        let mut order = Vec::new();
-        Index::default().search(&p, "needle", || false, |batch| order.extend(batch));
-        assert_eq!(order.len(), 14);
-        // Root file (depth 1) must be emitted first, and all shallow depth-2 files
-        // must arrive before the depth-9 deep match.
-        assert_eq!(order[0].path, root.join("top-needle.txt"));
-        assert_eq!(order.last().unwrap().path, deep_target);
+        // The first query reads the folders and the second answers from what
+        // the first one kept. Several threads share both, so ask often: a
+        // folder one of them is slow over may not lose its place.
+        for _ in 0..40 {
+            let mut index = Index::default();
+            for source in ["read", "kept"] {
+                let mut order = Vec::new();
+                index.search(&p, "needle", || false, |batch| order.extend(batch));
+                assert_eq!(order.len(), 14);
+                // Root file (depth 1) must be emitted first, and all shallow
+                // depth-2 files must arrive before the depth-9 deep match.
+                assert_eq!(order[0].path, root.join("top-needle.txt"), "{source}");
+                assert_eq!(order.last().unwrap().path, deep_target, "{source}");
+            }
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

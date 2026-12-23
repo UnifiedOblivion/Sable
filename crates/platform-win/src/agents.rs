@@ -570,6 +570,9 @@ impl Store {
             unsafe { CreateEventW(None, true, false, None) }?
         };
         let event = Process(cancel);
+        // A hook still waiting keeps the event the last monitor ended with,
+        // and that one is set. It would end this monitor as it starts.
+        unsafe { ResetEvent(cancel)? }
         let raw = cancel.0 as usize;
         let handle = dir;
         let join = std::thread::Builder::new()

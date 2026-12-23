@@ -43,7 +43,7 @@ impl Profile {
 
     fn state(&self) -> Option<Vec<u8>> {
         match self {
-            Self::Portable(dir) => fs::read(dir.join("state.json")).ok(),
+            Self::Portable(dir) => state_of(dir).ok().flatten(),
             Self::Standard => read_state_in(Path::new(&std::env::var_os("LOCALAPPDATA")?)),
         }
     }
@@ -73,6 +73,39 @@ pub fn check_profile() -> io::Result<()> {
     Ok(())
 }
 
+/// The right to write a data folder, held while the handle is, or nothing
+/// while another Sable has it. Each keeps the whole of the settings in
+/// memory, so of two the last to save undoes what the other was told.
+pub fn claim(dir: &Path) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::FromRawHandle;
+    use windows::{
+        core::HSTRING,
+        Win32::{
+            Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+            System::Threading::CreateMutexW,
+        },
+    };
+    // The name may hold no separators, and must be the same in any version.
+    let id = dir
+        .to_string_lossy()
+        .to_lowercase()
+        .bytes()
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x100000001b3)
+        });
+    unsafe {
+        // One that may not be opened belongs to a Sable run as administrator.
+        let mutex = CreateMutexW(
+            None,
+            false,
+            &HSTRING::from(format!("Local\\Sable-{id:016x}")),
+        );
+        let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+        let handle = std::os::windows::io::OwnedHandle::from_raw_handle(mutex.ok()?.0);
+        (!taken).then_some(handle)
+    }
+}
+
 pub fn data_dir() -> Option<PathBuf> {
     match profile().as_ref().ok()? {
         Profile::Portable(dir) => Some(dir.clone()),
@@ -92,15 +125,85 @@ pub fn inflate_entry(bytes: &[u8], expected: usize) -> io::Result<Vec<u8>> {
     }
     Ok(result)
 }
+/// Try again while another program holds the file: a virus scanner, a backup
+/// or a sync has it for a moment, and it is not gone.
+fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const HELD: [i32; 3] = [5, 32, 33];
+    for _ in 0..20 {
+        match attempt() {
+            Err(e) if e.raw_os_error().is_some_and(|code| HELD.contains(&code)) => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            done => return done,
+        }
+    }
+    attempt()
+}
+/// What each state file held when it was last read or saved, or nothing for
+/// one that was there and could not be read at the start. That one is not
+/// saved over until Sable starts again: what this session holds are
+/// defaults, not the user's choices.
+type Known = Vec<(PathBuf, Option<Vec<u8>>)>;
+static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(vec![]);
+fn known() -> std::sync::MutexGuard<'static, Known> {
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// The saved state of one profile, or nothing for a new one. A copy of the
+/// last whole one is kept beside it. It stands in for a file that is cut
+/// short or was edited by hand into something else, and that file is set
+/// aside, not lost.
+fn state_of(dir: &Path) -> io::Result<Option<Vec<u8>>> {
+    let path = dir.join("state.json");
+    let backup = dir.join("state.backup.json");
+    let whole = |bytes: &[u8]| {
+        serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(bytes).is_ok()
+    };
+    let bytes = match patiently(|| fs::read(&path)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            let mut known = known();
+            let Some((_, last)) = known.iter().find(|k| k.0 == path) else {
+                known.push((path, None));
+                return Err(e);
+            };
+            return last.clone().map(Some).ok_or(e);
+        }
+    };
+    {
+        let mut known = known();
+        match known.iter_mut().find(|k| k.0 == path) {
+            Some((_, Some(last))) => last.clone_from(&bytes),
+            Some(_) => {}
+            None => known.push((path.clone(), Some(bytes.clone()))),
+        }
+    }
+    let kept = fs::read(&backup).ok();
+    if whole(&bytes) {
+        if kept.as_ref() != Some(&bytes) {
+            let _ = save(&backup, &bytes);
+        }
+        return Ok(Some(bytes));
+    }
+    let _ = save(&dir.join("state.damaged.json"), &bytes);
+    let Some(kept) = kept.filter(|k| whole(k)) else {
+        return Ok(Some(bytes));
+    };
+    let _ = save(&path, &kept);
+    Ok(Some(kept))
+}
 /// Read `state.json` from `%LOCALAPPDATA%\Sable`, falling back once to
 /// `%LOCALAPPDATA%\ObsidianShell\state.json` (and copying it into `Sable`)
 /// if the legacy file exists and `Sable\state.json` does not yet exist.
 /// Strictly refuses `D:`.
 pub fn read_state_in(local_app_data: &Path) -> Option<Vec<u8>> {
-    let primary = data_dir_in(local_app_data)?.join("state.json");
-    if let Ok(bytes) = fs::read(&primary) {
+    let dir = data_dir_in(local_app_data)?;
+    // One that cannot be read is not one that does not exist: an old
+    // profile must never be copied over it.
+    if let Some(bytes) = state_of(&dir).ok()? {
         return Some(bytes);
     }
+    let primary = dir.join("state.json");
     let legacy = legacy_data_dir_in(local_app_data)?.join("state.json");
     let bytes = fs::read(&legacy).ok()?;
     let _ = save(&primary, &bytes);
@@ -110,15 +213,27 @@ pub fn read_state() -> Option<Vec<u8>> {
     profile().as_ref().ok()?.state()
 }
 pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
+    if known().iter().any(|k| k.0 == path && k.1.is_none()) {
+        return Err(io::Error::other("it could not be read at the start"));
+    }
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?
     }
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = fs::File::create(&tmp)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(tmp, path)
+    let done = (|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        patiently(|| fs::rename(&tmp, path))
+    })();
+    if done.is_err() {
+        // Half a file on a full disk only takes more of it.
+        let _ = fs::remove_file(&tmp);
+    } else if let Some((_, last)) = known().iter_mut().find(|k| k.0 == path) {
+        *last = Some(data.to_vec())
+    }
+    done
 }
 use crate::discovery::{self, Application};
 /// The most items one Dock holds: apps, folders, shortcuts, spacers and
@@ -527,12 +642,100 @@ fn portable_marker_is_exe_relative_and_data_errors_never_select_standard() {
         Profile::detect(&exe).unwrap().state().unwrap(),
         b"portable settings"
     );
-    fs::remove_file(state).unwrap();
-    fs::remove_file(marker).unwrap();
-    fs::remove_dir(data).unwrap();
-    fs::remove_dir(root).unwrap();
+    // What is not a state file is set aside before anything replaces it.
+    assert_eq!(
+        fs::read(data.join("state.damaged.json")).unwrap(),
+        b"portable settings"
+    );
+    fs::remove_dir_all(root).unwrap();
 }
 
+/// The settings outlive a program that holds the file, a file cut short and
+/// a disk with no room. None of these may end in defaults saved over them.
+#[test]
+fn a_state_file_in_trouble_is_never_replaced_by_defaults() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = std::env::temp_dir().join(crate::agents::unique().unwrap());
+    let sable = root.join("Sable");
+    let state = sable.join("state.json");
+    let mine = br#"{"dock_pins":[{"id":"Mine"}],"fades":false}"#;
+    save(
+        &root.join("ObsidianShell").join("state.json"),
+        br#"{"fades":true}"#,
+    )
+    .unwrap();
+    save(&state, mine).unwrap();
+    let hold = || {
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&state)
+            .unwrap()
+    };
+    // Held for a moment at the start, it is waited for.
+    let held = hold();
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(held)
+        });
+        assert_eq!(read_state_in(&root).unwrap(), mine);
+    });
+    // Held for longer later on, what was saved last is known.
+    save(&state, br#"{"fades":true,"later":1}"#).unwrap();
+    let held = hold();
+    assert_eq!(
+        read_state_in(&root).unwrap(),
+        br#"{"fades":true,"later":1}"#
+    );
+    drop(held);
+    save(&state, mine).unwrap();
+    assert_eq!(read_state_in(&root).unwrap(), mine);
+    // Held for longer at the start: no settings this time, and nothing in
+    // their place until the next start, not from the old profile either.
+    let other = root.join("Other");
+    let theirs = other.join("Sable").join("state.json");
+    save(&other.join("ObsidianShell").join("state.json"), b"{}").unwrap();
+    save(&theirs, mine).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&theirs)
+        .unwrap();
+    assert!(read_state_in(&other).is_none());
+    drop(held);
+    assert_eq!(read_state_in(&other).unwrap(), mine);
+    assert!(save(&theirs, b"{}").is_err());
+    assert_eq!(fs::read(&theirs).unwrap(), mine);
+    // Cut short, the last whole one stands in and the broken one is kept.
+    for broken in [&mine[..20], b"", b"[1]", &[0; 40]] {
+        fs::write(&state, broken).unwrap();
+        assert_eq!(read_state_in(&root).unwrap(), mine);
+        assert_eq!(fs::read(&state).unwrap(), mine);
+        assert_eq!(fs::read(sable.join("state.damaged.json")).unwrap(), broken);
+    }
+    // What cannot be saved leaves nothing half written behind.
+    let folder = sable.join("taken");
+    fs::create_dir_all(folder.join("inside")).unwrap();
+    assert!(save(&folder, b"{}").is_err());
+    assert!(fs::read_dir(&sable)
+        .unwrap()
+        .flatten()
+        .all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
+    fs::remove_dir_all(root).unwrap();
+}
+/// Two copies of Sable never write one folder, and a portable one beside an
+/// installed one is no second copy.
+#[test]
+fn a_data_folder_has_one_writer() {
+    let root = std::env::temp_dir().join(crate::agents::unique().unwrap());
+    let first = claim(&root).unwrap();
+    let same = PathBuf::from(root.to_string_lossy().to_uppercase());
+    assert!(claim(&root).is_none() && claim(&same).is_none());
+    assert!(claim(&root.join("Data")).is_some());
+    drop(first);
+    assert!(claim(&same).is_some());
+}
 #[test]
 fn sable_data_dir_and_legacy_fallback() {
     assert!(data_dir_in(Path::new(r"D:\Users\me\AppData\Local")).is_none());

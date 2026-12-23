@@ -1313,8 +1313,14 @@ mod tests {
         let mut take =
             || unsafe { PeekMessageW(&mut msg, None, message, message, PM_REMOVE).as_bool() };
         let _ = take();
+        // A hook that waits for an answer still holds the event the last
+        // watch ended with.
+        let mut _hook = None;
         for _ in 0..4 {
             let watch = store.watch(thread, message).unwrap();
+            _hook = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &store.event_name()) }
+                .ok()
+                .map(Process);
             let mut receive = || {
                 let start = std::time::Instant::now();
                 while !take() {

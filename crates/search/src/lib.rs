@@ -177,6 +177,9 @@ fn fingerprint(key: &str) -> u64 {
 pub struct Search {
     aliases: std::collections::HashMap<String, String>,
     usage: std::collections::HashMap<u32, Usage>,
+    /// Use of what the catalog does not hold now: an app on a drive that is
+    /// away, or one a scan missed. It is saved again, not forgotten.
+    absent: std::collections::HashMap<String, Usage>,
     context: u64,
     pub catalog: ArcSwap<CatalogSnapshot>,
     matcher: Matcher,
@@ -252,6 +255,7 @@ impl Search {
         Self {
             aliases: Default::default(),
             usage: Default::default(),
+            absent: Default::default(),
             context: 0,
             catalog: ArcSwap::new(snapshot.clone()),
             snapshot,
@@ -284,11 +288,12 @@ impl Search {
         self.usage.get(&id).map_or(0, |u| u.visits)
     }
     pub fn save(&self) -> Vec<u8> {
-        let usage: std::collections::HashMap<_, _> = self
-            .usage
-            .iter()
-            .filter_map(|(id, u)| self.entry(*id).map(|e| (e.identity(), *u)))
-            .collect();
+        let mut usage = self.absent.clone();
+        usage.extend(
+            self.usage
+                .iter()
+                .filter_map(|(id, u)| self.entry(*id).map(|e| (e.identity(), *u))),
+        );
         serde_json::to_vec_pretty(&serde_json::json!({"usage":usage,"aliases":self.aliases}))
             .unwrap_or_default()
     }
@@ -296,22 +301,37 @@ impl Search {
         #[derive(serde::Deserialize, Default)]
         #[serde(default)]
         struct State {
-            usage: std::collections::HashMap<String, Usage>,
-            aliases: std::collections::HashMap<String, String>,
+            usage: std::collections::HashMap<String, serde_json::Value>,
+            aliases: std::collections::HashMap<String, serde_json::Value>,
+        }
+        // One entry this build cannot read costs only itself.
+        fn known<T: serde::de::DeserializeOwned>(
+            all: std::collections::HashMap<String, serde_json::Value>,
+        ) -> std::collections::HashMap<String, T> {
+            all.into_iter()
+                .filter_map(|(k, v)| Some((k, serde_json::from_value(v).ok()?)))
+                .collect()
         }
         let state: State = serde_json::from_slice(bytes).unwrap_or_default();
-        self.aliases = state.aliases;
+        self.aliases = known(state.aliases);
+        let mut usage = known::<Usage>(state.usage);
         self.usage.clear();
+        let mut found = vec![];
         let mut data = self.catalog.load_full();
         for e in &mut Arc::make_mut(&mut data).rows {
             let key = e.identity();
-            if let Some(u) = state.usage.get(&key) {
-                self.usage.insert(e.id, *u);
-            }
             if let Some(alias) = self.aliases.get(&key) {
                 e.alias = fold(alias).as_str().into()
             }
+            if let Some(u) = usage.get(&key) {
+                self.usage.insert(e.id, *u);
+                found.push(key)
+            }
         }
+        for key in found {
+            usage.remove(&key);
+        }
+        self.absent = usage;
         self.snapshot = data.clone();
         self.catalog.store(data);
     }
@@ -760,6 +780,31 @@ mod tests {
         assert_eq!(second.visits(id + 1), 1);
         second.restore(b"{bad");
         assert_eq!(second.visits(id + 1), 0)
+    }
+    /// A drive is away when Sable starts, and comes back later. What Search
+    /// learned of its apps outlives the saves in between, and one damaged
+    /// entry takes no other with it.
+    #[test]
+    fn use_of_an_absent_app_is_not_forgotten() {
+        let foo = || Entry::new(0, "Foo", Kind::App, "", "foo", "");
+        let catalog = |rows| Search::new(CatalogSnapshot::live(rows));
+        let mut search = catalog(vec![foo()]);
+        search.query("foo");
+        search.remember("foo", 7);
+        let mut saved: serde_json::Value = serde_json::from_slice(&search.save()).unwrap();
+        saved["usage"]["App:bad:"] = "damaged".into();
+        saved["aliases"]["App:bad:"] = 7.into();
+        let mut away = catalog(vec![]);
+        away.restore(&serde_json::to_vec(&saved).unwrap());
+        away.restore(&away.save());
+        let mut back = catalog(vec![foo()]);
+        back.restore(&away.save());
+        assert_eq!(back.visits(0), 1);
+        // Counted once more, not twice.
+        back.query("foo");
+        back.remember("foo", 8);
+        back.restore(&back.save());
+        assert_eq!(back.visits(0), 2)
     }
     /// While Search picks an app to pin it ranks apps and folders only: no
     /// setting, toggle or command takes one of the eight places, however

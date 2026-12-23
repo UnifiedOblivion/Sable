@@ -489,6 +489,17 @@ impl App {
         }
         self.desk.stale(WidgetKind::Weather)
     }
+    /// Collect a finished request without waiting for its message.
+    pub fn poll_weather(&mut self) {
+        if self
+            .weather
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.job.is_finished())
+        {
+            self.weather_ready()
+        }
+    }
     pub fn weather_ready(&mut self) {
         let Some(pending) = self.weather.pending.take() else {
             return;
