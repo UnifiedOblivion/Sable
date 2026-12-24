@@ -30,6 +30,8 @@ pub mod tools;
 #[cfg(test)]
 mod attacks;
 #[cfg(test)]
+mod review;
+#[cfg(test)]
 mod tests;
 
 /// Offered after a failure, and never taken by itself: it costs many times
