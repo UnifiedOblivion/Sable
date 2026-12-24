@@ -140,7 +140,7 @@ impl Clip {
             let _done = done;
             let is_last = || last.load(SeqCst) == number;
             if !keep(&post, files, cut, (&putting, &is_last), &thread) {
-                post.send(News::NotGiven(window))
+                post.send(News::Note(window, said_as::NOT_COPIED))
             }
         })
     }

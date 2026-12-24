@@ -83,7 +83,16 @@ pub fn may_go_on(why: &Trouble) -> bool {
             | Trouble::Journal(_)
             | Trouble::Needed
             | Trouble::Unknown
+            | Trouble::Unconfirmed
+            | Trouble::InJob(_)
     )
+}
+/// The job that needs what this one could not have, while it is not over.
+pub fn in_the_way(job: &Job, board: &jobs::Board) -> Option<u128> {
+    troubles(job).iter().find_map(|t| match t.why? {
+        Trouble::InJob(n) => board.job(*n).filter(|j| !j.is_over()).map(|j| j.number),
+        _ => None,
+    })
 }
 /// The programs that have a file open, with a name to go by.
 pub fn holders(why: Option<&Trouble>) -> Vec<(u32, String)> {
@@ -261,14 +270,25 @@ impl Manager {
         let mut kinds = Kinds::default();
         let row = |q: &Question| {
             let there = found.there.get(&q.id);
-            let own = q.to.as_deref().unwrap_or(&q.from);
-            let name = said_as::name(own);
+            // One that comes from elsewhere is known by the name it comes with.
+            let to = q.to.as_deref().unwrap_or(&q.from);
+            let own = match to.parent() == q.from.parent() {
+                true => to,
+                false => &q.from,
+            };
+            let bin = matches!(q.clash, Clash::EmptyBin(..));
+            let name = match bin {
+                true => said_as::BIN.into(),
+                false => said_as::name(own),
+            };
             // A short name, or other letters: the person has to know which
             // file that is.
             let other = there.filter(|t| **t != name).map(String::as_str);
             let mut acts: Vec<_> = q
                 .answers
                 .iter()
+                // About the bin that is what Cancel says.
+                .filter(|a| !bin || **a != Answer::Skip)
                 .map(|a| {
                     (
                         Act::Pick(pick(*a)),
@@ -298,7 +318,7 @@ impl Manager {
         };
         self.say(i, say)
     }
-    fn say(&mut self, i: usize, say: Sayings) {
+    pub(super) fn say(&mut self, i: usize, say: Sayings) {
         let w = &mut self.windows[i];
         w.files.now = now();
         w.files.say(say);
@@ -339,13 +359,15 @@ impl Manager {
             return self.put_away(number);
         }
         let all = (again > 1).then(|| (Step::Again, said_as::AGAIN_ALL.to_owned()));
+        let other = in_the_way(job, &moving.jobs.board);
+        let other = other.map(|_| (Step::Other, said_as::OTHER.to_owned()));
         let say = Sayings {
             number,
             title: said_as::over(job),
             rows,
             asks: false,
             begun: true,
-            steps: all.into_iter().collect(),
+            steps: other.into_iter().chain(all).collect(),
             ..Default::default()
         };
         self.say(i, say)

@@ -10,7 +10,15 @@
 //! [`Jobs`] is made on the thread that shows them. What the worker says is
 //! kept until that thread calls [`Jobs::take_up`], which it does when it was
 //! rung. A process at rest has one thread asleep for this and no worker.
-use fileops::{client::Client, engine::Past, names, sys::Holder, talk::*, work};
+use fileops::{
+    client::Client,
+    engine::Past,
+    guard::{Guard, Will},
+    job as talked, names,
+    sys::{Holder, Sys, VolumeId},
+    talk::*,
+    work,
+};
 use std::{
     collections::{HashMap, VecDeque},
     io,
@@ -42,8 +50,7 @@ const KNOWN: usize = 64;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct About {
     /// The first of the files. Empty while nobody has said it: a job that
-    /// another process has asked for tells its files only when it asks or is
-    /// over.
+    /// another process has asked for tells its files when it asks or begins.
     pub first: PathBuf,
     /// How many were named. What lies in a folder is not counted.
     pub count: usize,
@@ -55,29 +62,30 @@ pub struct About {
 /// The same for two paths that lead to one file: the worker answers in the
 /// letters of the disk, whichever it was asked with.
 pub fn key(path: &Path) -> Vec<u16> {
-    names::fold(&names::wide(names::plain(path).as_os_str()))
+    // Other programs and people also write a path the other way.
+    let mut wide = names::wide(names::plain(path).as_os_str());
+    let slashes = wide.iter_mut().filter(|u| **u == u16::from(b'/'));
+    slashes.for_each(|u| *u = u16::from(b'\\'));
+    names::fold(&wide)
 }
 impl About {
-    fn of(ask: &Ask) -> Self {
-        let some = |all: &[PathBuf], to: Option<&PathBuf>| Self {
-            first: all.first().cloned().unwrap_or_default(),
-            count: all.len(),
-            to: to.cloned(),
+    /// As the engine says it, and that is the last word: it knows what had
+    /// been where the bin has only a number for a name.
+    fn know(&mut self, about: talked::About) {
+        // Before the plan is made there may be nothing to say.
+        if about.count > 0 {
+            (self.first, self.count) = (about.first, about.count as usize);
+            self.to = about.to
+        }
+    }
+}
+impl From<talked::About> for About {
+    fn from(about: talked::About) -> Self {
+        Self {
+            first: about.first,
+            count: about.count as usize,
+            to: about.to,
             of: None,
-        };
-        match ask {
-            Ask::Copy(from, to, _) | Ask::Move(from, to) => some(from, Some(to)),
-            Ask::Rename(pairs) => Self {
-                first: pairs.first().map(|p| p.0.clone()).unwrap_or_default(),
-                count: pairs.len(),
-                ..Default::default()
-            },
-            Ask::NewFolder(at, name) => Self {
-                first: at.join(name.os()),
-                count: 1,
-                ..Default::default()
-            },
-            Ask::Recycle(what) | Ask::Delete(what) => some(what, None),
         }
     }
 }
@@ -98,6 +106,8 @@ pub enum State {
     Looks,
     /// Another job uses the same files. This one comes after it.
     Waits,
+    /// Windows does something for another job, and this one comes after it.
+    WaitsForWindows,
     /// Somebody has to decide. While `Job::begun` is false nothing at all was
     /// changed, and otherwise all else is done and only these wait.
     Asks(Vec<Question>),
@@ -105,6 +115,12 @@ pub enum State {
     /// It stays on record and goes on when its drive is back, or when the
     /// journal can be written again. [`Jobs::again`] tries it at once.
     Halted(Trouble),
+    /// Sable is being replaced, or the user signs out. It stops at the next
+    /// safe place, and the next worker goes on with it.
+    Leaves,
+    /// It is on record, and there is nobody who could go on with it.
+    /// [`Jobs::again`] looks for somebody.
+    Alone,
     Over(Over),
 }
 /// How it came to its end.
@@ -116,8 +132,8 @@ pub enum Over {
     Refused(Vec<(PathBuf, Trouble)>),
     /// Ended by the user before it began. Nothing was changed.
     Dropped,
-    /// There is nobody who changes files. What had begun is on record, and
-    /// whatever had not is forgotten. The number is Windows'.
+    /// There is nobody who changes files, and it had not begun, so it is
+    /// forgotten. The number is Windows'.
     Nobody(u32),
 }
 pub struct Job {
@@ -157,7 +173,14 @@ impl Job {
     }
     /// Something goes on just now, or is about to by itself.
     pub fn is_at_work(&self) -> bool {
-        matches!(self.state, State::Looks | State::Waits | State::Works(_))
+        matches!(
+            self.state,
+            State::Looks | State::Waits | State::WaitsForWindows | State::Works(_) | State::Leaves
+        )
+    }
+    /// It stays as it is until somebody says that it should go on.
+    pub fn is_halted(&self) -> bool {
+        matches!(self.state, State::Halted(_) | State::Alone)
     }
     pub fn questions(&self) -> &[Question] {
         match &self.state {
@@ -193,8 +216,7 @@ impl Job {
         match &self.state {
             State::Over(Over::Done(report)) => report.rest.iter().any(|r| is_told(&r.1)),
             State::Over(Over::Refused(_) | Over::Nobody(_)) => true,
-            State::Halted(_) => true,
-            _ => false,
+            _ => self.is_halted(),
         }
     }
 }
@@ -205,6 +227,10 @@ impl Job {
 pub fn is_told(e: &Ended) -> bool {
     let word = |n: &Note| !matches!(n, Note::Named(_));
     matches!(e.end, End::Failed(_)) || e.notes.iter().any(word)
+}
+/// The worker tells of this one until somebody says that it was seen.
+fn is_kept(report: &Report) -> bool {
+    !report.rest.iter().all(|r| r.1.well())
 }
 
 /// A step back, or forward again.
@@ -247,9 +273,13 @@ pub enum Said {
     OnDrive(u128, Vec<u128>),
     /// Files that a damaged journal still named. [`Jobs::seen_lost`].
     Lost(Vec<PathBuf>),
-    /// The list of drives that are never changed cannot be read. Nothing at
-    /// all is changed before the user has said it once more.
-    DrivesUnknown,
+    /// Whether the list of drives that are never changed can be read. When
+    /// not, nothing at all is changed before the user has said it once more
+    /// with [`Jobs::never`].
+    Drives { known: bool },
+    /// Jobs that had begun go on later: Sable is being replaced, or the user
+    /// signs out.
+    Leaving,
 }
 /// A question that is no job.
 enum Small {
@@ -276,6 +306,12 @@ impl Board {
     }
     fn job_mut(&mut self, number: u128) -> Option<&mut Job> {
         self.jobs.iter_mut().find(|j| j.number == number)
+    }
+    /// What the first of its files is called, before the worker has said it.
+    pub fn is_about(&mut self, number: u128, first: PathBuf) {
+        if let Some(job) = self.job_mut(number) {
+            job.about.first = first
+        }
     }
     /// Jobs that wait for an answer, the oldest first.
     pub fn asking(&self) -> impl Iterator<Item = &Job> {
@@ -340,12 +376,15 @@ impl Board {
         // What nobody asked for by a number.
         match hear {
             Hear::Lost(files) => return Some(Said::Lost(files)),
-            Hear::Never(_, false) => return Some(Said::DrivesUnknown),
-            Hear::Hello(_)
-            | Hear::Never(..)
-            | Hear::Past(_)
-            | Hear::Holders(_)
-            | Hear::OnDrive(_) => return None,
+            Hear::Never(_, known) => return Some(Said::Drives { known }),
+            Hear::Leaving => {
+                let begun = |j: &&mut Job| j.begun && j.is_at_work();
+                for job in self.jobs.iter_mut().filter(begun) {
+                    job.state = State::Leaves
+                }
+                return Some(Said::Leaving);
+            }
+            Hear::Hello(_) | Hear::Past(_) | Hear::Holders(_) | Hear::OnDrive(_) => return None,
             _ => {}
         }
         if self.known.contains(&number) {
@@ -369,6 +408,7 @@ impl Board {
         }
         job.state = match hear {
             Hear::Queued => State::Waits,
+            Hear::Waits => State::WaitsForWindows,
             Hear::Asked(round, questions, begun) => {
                 if job.about.count == 0 {
                     let first = questions.first().map(|q| q.from.clone());
@@ -377,15 +417,17 @@ impl Board {
                 (job.round, job.begun) = (round, begun);
                 State::Asks(questions)
             }
-            Hear::Begun(_, kind, told) => {
+            Hear::Begun(_, kind, about, told) => {
                 (job.begun, job.kind, job.told) = (true, Some(kind), told);
+                job.about.know(about);
                 // One that was begun before may already have said more.
                 match &job.state {
                     State::Works(far) => State::Works(*far),
                     _ => State::Works(Far::default()),
                 }
             }
-            Hear::Progress(p) => {
+            Hear::Progress(p, about) => {
+                job.about.know(about);
                 let far = Far {
                     items: p.items,
                     all_items: p.all_items,
@@ -407,10 +449,12 @@ impl Board {
             }
             Hear::Refused(why) => State::Over(Over::Refused(why)),
             Hear::Dropped => State::Over(Over::Dropped),
+            Hear::NoWorker(_) if job.begun => State::Alone,
             Hear::NoWorker(code) => State::Over(Over::Nobody(code)),
             // It is older than this program, and cannot do what was asked.
             Hear::Unknown => State::Over(Over::Nobody(0)),
             Hear::Hello(_)
+            | Hear::Leaving
             | Hear::Lost(_)
             | Hear::Never(..)
             | Hear::Past(_)
@@ -512,13 +556,13 @@ impl Jobs {
     pub fn join(&self) {
         self.client.resume()
     }
-    /// Hear of jobs of before, when the first who shows them has just come.
+    /// Hear of what was before, when the first who shows it has just come.
     /// Reads one file, on a thread of its own, and starts a worker only when
-    /// something is open.
+    /// something is open or was told to nobody.
     pub fn look(&self) {
         let (client, home) = (self.client.clone(), self.home.clone());
         let look = move || {
-            if fileops::journal::has_open_jobs(&home) {
+            if fileops::journal::has_news(&home) {
                 client.resume()
             }
         };
@@ -530,6 +574,12 @@ impl Jobs {
     pub fn take_up(&mut self, now: f64) -> Vec<Said> {
         let mut out = vec![];
         for (number, hear) in all_of(&self.inbox) {
+            if let Hear::Ended(report) = &hear {
+                // It was shown here, and is told once more.
+                if self.board.known.contains(&number) && is_kept(report) {
+                    self.client.seen(report.id)
+                }
+            }
             let said = self.board.hear(number, hear, now);
             // Only the last of many steps of one job is worth a look.
             if said.is_some() && out.last() == said.as_ref() {
@@ -576,8 +626,10 @@ impl Jobs {
             Ask::NewFolder(..) => Kind::NewFolder,
             Ask::Recycle(_) => Kind::Recycle,
             Ask::Delete(_) => Kind::Delete,
+            Ask::Restore(_) => Kind::Restore,
+            Ask::EmptyBin(_) => Kind::EmptyBin,
         };
-        let about = About::of(&ask);
+        let about = talked::About::of(&ask).into();
         let number = self.client.ask(ask);
         self.board.asked(number, kind, about);
         number
@@ -646,15 +698,39 @@ impl Jobs {
         self.board.small.insert(number, Small::OnDrive);
         number
     }
-    /// The user was shown how it ended. It leaves the board.
+    /// The user was shown how it ended. It leaves the board, and no other
+    /// window tells of it.
     pub fn seen(&mut self, number: u128) {
-        if self.board.job(number).is_some_and(Job::is_over) {
-            self.board.forget(number)
+        let Some(State::Over(over)) = self.board.job(number).map(|j| &j.state) else {
+            return;
+        };
+        if let Over::Done(report) = over {
+            if is_kept(report) {
+                self.client.seen(report.id)
+            }
         }
+        self.board.forget(number)
     }
     /// The user has read which files a damaged journal still named.
-    #[expect(dead_code, reason = "the window shows them with the engine's repairs")]
     pub fn seen_lost(&self) {
         self.client.seen_lost()
+    }
+    /// The drives that are never changed from now on, each by its top. It is
+    /// all of them or none: with one that cannot be read, nobody would know
+    /// that it is left out, so `failed` is called and the last list stays.
+    pub fn never(&self, tops: Vec<PathBuf>, failed: impl FnOnce() + Send + 'static) {
+        let client = self.client.clone();
+        let say = move || {
+            // Reads, and could not change anything here.
+            let real = fileops::Real::new(Guard::owner(vec![]));
+            let id = |top: &PathBuf| Some(real.folder(top, Will::Read).ok()?.volume.id);
+            match tops.iter().map(id).collect::<Option<Vec<VolumeId>>>() {
+                Some(all) => drop(client.never(Some(all))),
+                None => failed(),
+            }
+        };
+        let _ = std::thread::Builder::new()
+            .name("files-drives".into())
+            .spawn(say);
     }
 }

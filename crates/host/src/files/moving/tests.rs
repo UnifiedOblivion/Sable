@@ -5,6 +5,7 @@ use ::files::{Button, Key, Mods};
 use std::sync::atomic::Ordering::SeqCst;
 
 pub mod apart;
+mod bin;
 mod clip;
 
 const PLAIN: Mods = Mods {
@@ -217,7 +218,6 @@ fn make_folder() {
 }
 /// The worker gives a number, and says which name came of it.
 #[test]
-#[ignore = "The engine does not say yet which number it gave"]
 fn what_got_a_number_is_chosen_by_its_new_name() {
     on_stage(|| {
         let room = Room::new("number");
@@ -229,7 +229,8 @@ fn what_got_a_number_is_chosen_by_its_new_name() {
         assert_eq!(manager(chosen).unwrap(), ["New folder (2)"]);
         key(Key::Escape, PLAIN);
         bring(Ask::Copy(from, room.at("here"), true));
-        assert!(until(8000, |m| chosen(m) == ["a (2).txt"]));
+        let there = until(8000, |m| chosen(m) == ["a (2).txt"]);
+        assert!(there, "{}", manager(how_it_is).unwrap());
         leave();
         room.end()
     })

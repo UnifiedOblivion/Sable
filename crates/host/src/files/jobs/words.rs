@@ -19,6 +19,33 @@ pub const SEE: &str = "Show";
 pub const CLOSE: &str = "Close";
 /// What a folder is called until somebody says otherwise.
 pub const NEW_FOLDER: &str = "New folder";
+/// What the sheet about the bin has as a name.
+pub const BIN: &str = "Recycle Bin";
+/// Leads to the job that is in the way of this one.
+pub const OTHER: &str = "Show that job";
+/// Nobody goes on with a job that has begun.
+const ALONE: &str = "Sable can’t go on with this just now. It is not lost";
+/// The list of drives that are never changed was damaged.
+pub const DRIVES: &str =
+    "Sable can’t read which drives are never to be changed, so it changes nothing";
+/// Beside that line, and over the sheet it opens.
+pub const CHOOSE: &str = "Choose drives";
+pub const WHICH: &str = "Which drives may Sable change?";
+pub const MAY: &str = "May be changed";
+pub const NEVER: &str = "Never change it";
+/// One of the drives that were chosen went away before it was read.
+pub const NO_DRIVE: &str = "A drive could not be read. Connect it and choose again";
+/// Files that a damaged record still named: over their list, and beside each.
+pub fn lost(n: usize) -> String {
+    format!(
+        "Sable’s record of a change was damaged. Look at {}",
+        items(n)
+    )
+}
+pub const LOST: &str = "It was being changed. See if it is as you want it";
+pub const LOST_RECORD: &str = "This is the record itself. Nobody can say which changes were open";
+/// Leads to where a file is.
+pub const WHERE: &str = "Show in its folder";
 /// Brings the program to the front that has a file open.
 pub fn go_to(program: &str) -> String {
     format!("Go to {program}")
@@ -88,6 +115,8 @@ pub fn doing(job: &Job) -> String {
         Some(Kind::NewFolder) => "Making a folder".into(),
         Some(Kind::Recycle) => format!("Moving {what} to the Recycle Bin"),
         Some(Kind::Delete) => format!("Deleting {what}"),
+        Some(Kind::Restore) => format!("Restoring {what}"),
+        Some(Kind::EmptyBin) => "Emptying the Recycle Bin".into(),
         Some(Kind::Undo) => "Undoing the last change".into(),
         Some(Kind::Redo) => "Doing the last change again".into(),
         None => "Changing files".into(),
@@ -110,7 +139,10 @@ pub fn how_far(job: &Job, now: f64) -> String {
         _ if job.stopping && !job.is_over() => return "Stopping".into(),
         State::Looks => return "Looking at the files".into(),
         State::Waits => return "Waiting for another job with the same files".into(),
-        State::Asks(all) => return questions(all.len()),
+        State::WaitsForWindows => return "Waiting for Windows to finish another job".into(),
+        State::Leaves => return "Stops here, and goes on when Sable is back".into(),
+        State::Alone => return ALONE.into(),
+        State::Asks(all) => return waits(all),
         State::Halted(why) => return trouble(why),
         State::Over(_) => return over(job),
         State::Works(far) => far,
@@ -133,7 +165,14 @@ pub fn how_far(job: &Job, now: f64) -> String {
     }
     parts.join(", ")
 }
-pub fn questions(n: usize) -> String {
+/// That a job waits for an answer. About the bin there is one for all of it.
+pub fn waits(all: &[Question]) -> String {
+    match all {
+        [one] if matches!(one.clash, Clash::EmptyBin(..)) => question(one),
+        _ => questions(all.len()),
+    }
+}
+fn questions(n: usize) -> String {
     match n {
         1 => "1 file needs an answer".into(),
         n => format!("{} files need an answer", counted(n)),
@@ -157,7 +196,16 @@ pub fn over(job: &Job) -> String {
     let count = |is: fn(&End) -> bool| report.rest.iter().filter(|r| is(&r.1.end)).count();
     let failed = count(|e| matches!(e, End::Failed(_)));
     let ended = count(|e| *e == End::Cancelled);
-    let done = report.done as usize + count(|e| *e == End::Done);
+    // Those with only another name are counted by the engine already.
+    let more = report.rest.iter().filter(|r| r.1.end == End::Done);
+    let done = report.done as usize + more.filter(|r| !r.1.well()).count();
+    // The engine also counts what lies in a folder, and folders it has made
+    // on the way. Where all of it went well, that many were chosen.
+    let whole = report.rest.iter().all(|r| r.1.end == End::Done);
+    let done = match (job.about.count, whole) {
+        (0, _) | (_, false) => done,
+        (named, true) => done.min(named),
+    };
     let mut out = match (done, failed, ended) {
         (0, 0, 0) => return "Nothing to do".into(),
         (0, ..) => String::new(),
@@ -186,6 +234,8 @@ fn did(job: &Job, done: usize) -> String {
         Some(Kind::NewFolder) => "Folder made".into(),
         Some(Kind::Recycle) => format!("{what} moved to the Recycle Bin"),
         Some(Kind::Delete) => format!("{what} deleted"),
+        Some(Kind::Restore) => format!("{what} restored"),
+        Some(Kind::EmptyBin) => format!("{} deleted for good", items(done)),
         Some(Kind::Undo) => "Undone".into(),
         Some(Kind::Redo) => "Done again".into(),
         None => "Done".into(),
@@ -203,7 +253,8 @@ pub fn turn(turn: &Turn) -> String {
         Kind::Rename => format!("renaming {what}"),
         Kind::NewFolder => format!("making {what}"),
         Kind::Recycle => format!("deleting {what}"),
-        Kind::Delete | Kind::Undo | Kind::Redo => what,
+        Kind::Restore => format!("restoring {what}"),
+        Kind::Delete | Kind::EmptyBin | Kind::Undo | Kind::Redo => what,
     };
     format!("{} {did}", if turn.redo { REDO } else { UNDO })
 }
@@ -251,11 +302,12 @@ pub fn trouble(why: &Trouble) -> String {
         Trouble::Needed => "The file it was to replace could not be copied first".into(),
         Trouble::Unknown => "Windows didn’t say what became of it. It is still there".into(),
         Trouble::Streams => "Something kept with the file would be lost".into(),
-        Trouble::Unconfirmed => {
-            "Sable can’t read which drives are never to be changed. Set them again in Settings"
-                .into()
-        }
+        Trouble::Unconfirmed => DRIVES.into(),
         Trouble::Encryption => "It is encrypted, and the copy would not be".into(),
+        Trouble::InJob(_) => {
+            "Another job that is not done needs this file. Let it finish, or cancel it".into()
+        }
+        Trouble::NoNote => "Windows kept no note of where it was. You can move it out".into(),
     }
 }
 /// Said about a file that was done.
@@ -276,6 +328,7 @@ pub fn note(note: &Note) -> String {
         }
         Note::Fetched => "It was downloaded first".into(),
         Note::Left(name) => format!("What was written of it is kept as “{name}”"),
+        Note::Day => "The drive did not keep the day it was made".into(),
     }
 }
 /// Over a list of questions.
@@ -300,6 +353,9 @@ fn question(q: &Question) -> String {
         Clash::Streams(_) => "Something kept with the file would be lost".into(),
         Clash::Stuck(_) => "Windows doesn’t get past this file".into(),
         Clash::Encryption => "The copy would not be encrypted".into(),
+        Clash::EmptyBin(count, _) => {
+            format!("Delete {} for good?", items(count as usize))
+        }
     }
 }
 /// What is asked about one file. `there` is the true name of the file that
@@ -328,6 +384,12 @@ pub fn asks(q: &Question, there: Option<&str>) -> String {
         (Clash::Stuck(32 | 33), _) => "Another program is using it".into(),
         (Clash::Stuck(code), _) => format!("Windows gives error {code}"),
         (Clash::Encryption, _) => format!("Whoever has the drive of “{into}” could read it"),
+        (Clash::EmptyBin(_, bytes), _) => {
+            let mut text = String::new();
+            size(*bytes, &mut text);
+            text.push_str(". This can’t be undone");
+            text
+        }
     }
 }
 pub fn answer(clash: &Clash, answer: Answer) -> &'static str {
@@ -336,6 +398,7 @@ pub fn answer(clash: &Clash, answer: Answer) -> &'static str {
         (Answer::Replace, _) => "Replace",
         (Answer::Skip, _) => "Skip",
         (Answer::Again, _) => AGAIN,
+        (Answer::Yes, Clash::EmptyBin(..)) => "Empty the Recycle Bin",
         (Answer::Yes, Clash::NoBin | Clash::Forever) => "Delete for good",
         (Answer::Yes, Clash::Encryption) => "Copy anyway",
         (Answer::Yes, _) => "Go on without it",

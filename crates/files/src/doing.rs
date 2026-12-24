@@ -24,6 +24,8 @@ pub enum Step {
     Holder(usize),
     /// It was read, and goes.
     Close,
+    /// Show the job that is in the way of this one.
+    Other,
 }
 /// A job as the window shows it.
 #[derive(Clone, Debug, Default, PartialEq)]

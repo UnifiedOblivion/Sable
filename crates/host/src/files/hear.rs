@@ -34,8 +34,8 @@ pub enum News {
     Worker,
     /// What is known of the files a job asks about.
     Found(Box<moving::Found>),
-    /// Another program held the clipboard, so a window has copied nothing.
-    NotGiven(isize),
+    /// Something was not done that a window wanted. It says this at its foot.
+    Note(isize, &'static str),
     /// The files that are cut, by the number the clipboard had then.
     Cut(u32, moving::clip::Cut),
     /// Files another program has pasted as moved, and that are still here.
@@ -179,7 +179,7 @@ impl Manager {
                 }
             }
             News::Found(found) => self.found(*found),
-            News::NotGiven(window) => self.not_given(window),
+            News::Note(window, text) => self.note(HWND(window as _), text.into()),
             News::Cut(seq, cut) => self.cut_is(seq, cut),
             News::Taken(left) => self.are_taken(left),
             News::Pasted(pasted) => {

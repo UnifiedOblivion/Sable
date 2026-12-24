@@ -515,7 +515,7 @@ pub(crate) mod tests {
     fn a_press_that_moves_drags_what_is_chosen() {
         let mut s = stage();
         let drags = |s: &mut Stage, b, from: usize| {
-            let at = row(&s, from);
+            let at = row(s, from);
             s.f.down(b, at, 1, NONE);
             s.f.moved((at.0 + 2., at.1), NONE);
             assert!(s.f.wants().is_empty(), "it only shook");
@@ -528,11 +528,11 @@ pub(crate) mod tests {
             (picked.paths(), right)
         };
         // One that was not chosen is chosen with the press.
-        let a = PathBuf::from(r"C:\work\a.txt");
-        assert_eq!(drags(&mut s, Button::Left, 2), (vec![a.clone()], false));
+        let a = [PathBuf::from(r"C:\work\a.txt")];
+        assert_eq!(drags(&mut s, Button::Left, 2), (a.to_vec(), false));
         assert_eq!(s.chosen(), ["a.txt"]);
         // On the name of the one that is chosen, too.
-        assert_eq!(drags(&mut s, Button::Left, 2).0, [a.clone()]);
+        assert_eq!(drags(&mut s, Button::Left, 2).0, a);
         s.key(crate::Key::Letter('A'), CTRL);
         assert_eq!(drags(&mut s, Button::Left, 3).0.len(), 4);
         assert_eq!(s.chosen().len(), 4);

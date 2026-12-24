@@ -19,11 +19,13 @@ enum Rank {
     Works,
     /// Somebody has to decide or to read something.
     Calls,
+    /// Somebody has asked for just this one.
+    First,
 }
 fn rank(job: &Job, mine: &Mine, at: f64) -> Option<Rank> {
     match &job.state {
-        State::Asks(_) | State::Halted(_) => Some(Rank::Calls),
-        State::Over(_) if job.has_trouble() => Some(Rank::Calls),
+        State::Asks(_) => Some(Rank::Calls),
+        _ if job.has_trouble() => Some(Rank::Calls),
         State::Over(_) => (at < mine.over? + SAID).then_some(Rank::Done),
         _ => (at >= mine.since + QUIET).then_some(Rank::Works),
     }
@@ -37,22 +39,25 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
     let mut step = |step: Step, name: &str| d.steps.push((step, name.into()));
     match &job.state {
         State::Asks(all) => {
-            d.what = said_as::questions(all.len());
+            d.what = said_as::waits(all);
             d.loud = true;
             step(Step::Decide, said_as::DECIDE)
         }
-        State::Halted(why) => {
+        State::Halted(_) | State::Alone => {
             step(Step::Again, said_as::AGAIN);
             if !job.stopping {
                 step(Step::Cancel, said_as::CANCEL)
             }
-            d.what = format!("{}. {}", d.what, said_as::trouble(why));
+            d.what = format!("{}. {}", d.what, said_as::how_far(job, at));
             d.loud = true
         }
         State::Over(_) if job.has_trouble() => {
             let left = asks::troubles(job);
             let mine = moving.mine.get(&job.number);
             let asked = mine.is_some_and(|m| m.ask.is_some());
+            if asks::in_the_way(job, &moving.jobs.board).is_some() {
+                step(Step::Other, said_as::OTHER)
+            }
             match &left[..] {
                 [one] => {
                     let who = asks::holders(one.why);
@@ -127,6 +132,9 @@ impl Manager {
         }
         moving.lined = at;
         let mut best: Vec<Option<(Rank, bool, Doing)>> = vec![None; self.windows.len()];
+        let board = &moving.jobs.board;
+        let is_there = |n: &u128| board.job(*n).is_some_and(|j| !j.is_over());
+        moving.first = moving.first.filter(is_there);
         let Some(moving) = &self.moving else { return };
         for job in &moving.jobs.board.jobs {
             let Some(mine) = moving.mine.get(&job.number) else {
@@ -134,6 +142,10 @@ impl Manager {
             };
             let Some(rank) = rank(job, mine, at) else {
                 continue;
+            };
+            let rank = match moving.first == Some(job.number) {
+                true => Rank::First,
+                false => rank,
             };
             // What Sable itself asked for is shown there, for as long as it
             // runs and wants nothing.
@@ -165,9 +177,14 @@ impl Manager {
                 best[i] = Some((rank, true, take.line()))
             }
         }
-        for (w, best) in self.windows.iter_mut().zip(best) {
+        // What is about no job is said in the window in use.
+        let told = moving.told.line();
+        let front = self.windows.iter().position(|w| w.files.active);
+        let front = front.unwrap_or(0);
+        for (i, (w, best)) in self.windows.iter_mut().zip(best).enumerate() {
+            let told = told.clone().filter(|_| i == front);
             w.files.now = at;
-            w.dirty |= w.files.set_doing(best.map(|b| b.2))
+            w.dirty |= w.files.set_doing(told.or(best.map(|b| b.2)))
         }
     }
     /// When a line looks otherwise although nothing is heard.
@@ -179,8 +196,8 @@ impl Manager {
         let of = |job: &Job| {
             let mine = moving.mine.get(&job.number)?;
             match &job.state {
-                State::Asks(_) | State::Halted(_) => None,
-                State::Over(_) if job.has_trouble() => None,
+                State::Asks(_) => None,
+                _ if job.has_trouble() => None,
                 State::Over(_) => Some(mine.over? + SAID),
                 _ if moving.lined < mine.since + QUIET => Some(mine.since + QUIET),
                 _ => Some(moving.lined + TICK),
