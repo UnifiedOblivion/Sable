@@ -132,7 +132,10 @@ impl Island {
             c.stroke(at.0, at.1, &path[..n], ink, alpha, width)
         };
         // The edge goes round its ends as well.
-        let edges = |a: f32, b: f32| trace(a - edge, b + edge, 0., INK, alpha, wide + 2. * edge);
+        // In a contrast theme it is what the highlight stands out from. Ink
+        // would become the theme's text, and be as dark as the core beside it.
+        let ink = c.theme().map_or(INK, |t| t.window);
+        let edges = |a: f32, b: f32| trace(a - edge, b + edge, 0., ink, alpha, wide + 2. * edge);
         let plain = p.contrast || c.theme().is_some();
         match p.style {
             InterfaceStyle::Dither if !plain => {
@@ -333,5 +336,45 @@ fn an_open_line_has_a_gap_as_wide_as_its_foot() {
             let apart = (ends.0 .0 - ends.1 .0).abs();
             assert_eq!(apart < 0.1, float > 0., "{apart}")
         }
+    }
+}
+/// On any app one of its two colours stands out from what is under it, in a
+/// contrast theme as well: dark or pale, the core never has its like beside
+/// it.
+#[test]
+fn the_edge_stands_out_from_the_core_in_every_theme() {
+    use render::accent::contrast;
+    let theme = |window, text, highlight, chosen| ContrastTheme {
+        window,
+        text,
+        highlight,
+        chosen,
+    };
+    let (r, _) = headless(16, 16).unwrap();
+    for t in [
+        None,
+        Some(theme(0, 0xffffff, 0x1aebff, 0)),
+        Some(theme(0xffffff, 0, 0x37006e, 0xffffff)),
+    ] {
+        r.set_theme(t);
+        let mut i = Island::default();
+        i.steps.step(steps::Step::default());
+        i.steps.hold(Grip::Closed);
+        i.update(1., true);
+        let p = Palette::solid(0, 0);
+        let p = t.map_or(p, |t| p.themed(t));
+        let image = r.snapshot(500., 80., 1., |c| i.draw(c, p)).unwrap();
+        // Down through the middle of the foot, from the last row that is
+        // drawn at all: the outer edge, and then the core.
+        let at = |y: u32| {
+            let n = ((y * image.width + MIDDLE as u32 + 9) * 4) as usize;
+            let [b, g, r, a] = image.pixels[n..n + 4] else {
+                unreachable!()
+            };
+            (u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b), a)
+        };
+        let last = (0..80).rev().find(|y| at(*y).1 == 255).unwrap();
+        let (edge, core) = (at(last).0, at(last - 2).0);
+        assert!(contrast(edge, core) >= 9., "{edge:06x} {core:06x} {t:?}")
     }
 }

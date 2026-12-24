@@ -642,15 +642,15 @@ fn asks_row_shows_all_of_a_question_and_every_button_is_where_it_is_drawn() {
             assert_eq!(slot.lines.max(1), lines.max(1), "{name} at {width}");
             let words = &item.choices.words;
             let mut below = 0.;
-            for k in 0..words.len() {
+            for (k, word) in words.iter().enumerate() {
                 let hit = Hit::Choose(0, k as u8);
                 let (x, y) = middle(&n, hit);
                 assert_eq!(n.hit(x, y), Some(hit), "{name} at {width}");
                 let (_, y, w, h) = n.target_box(hit).unwrap();
                 assert!(w >= 44. && h >= 28. && y >= below, "{name} at {width}");
                 // Its word fits in it.
-                let all = n.letters.lines(&words[k], (12.5, 1), (w - 12., w - 12.));
-                assert!(all <= 1, "{name}: {} at {width}", words[k]);
+                let all = n.letters.lines(word, (12.5, 1), (w - 12., w - 12.));
+                assert!(all <= 1, "{name}: {word} at {width}");
                 below = below.max(y);
             }
             let ends = HEAD + slot.y + slot.h;

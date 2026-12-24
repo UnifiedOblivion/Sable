@@ -278,18 +278,7 @@ fn review_line() {
                             out[i..i + 4].copy_from_slice(&(n | 0xff << 24).to_le_bytes())
                         }
                     }
-                    let mut lay = |p: &Plan, look: &Look, pose| {
-                        let px = p.paint(look, pose, p.at);
-                        for (n, c) in px.as_chunks::<4>().0.iter().enumerate() {
-                            let (x, y) =
-                                (n as i32 % p.at.w() + p.at.l, n as i32 / p.at.w() + p.at.t);
-                            let i = ((y * w + x) * 4) as usize;
-                            for k in 0..3 {
-                                let under = out[i + k] as u32 * (255 - c[3] as u32) / 255;
-                                out[i + k] = (under + c[k] as u32).min(255) as u8
-                            }
-                        }
-                    };
+                    let mut lay = |p: &Plan, look: &Look, pose| lay(&mut out, w, p, look, pose);
                     let p = Plan::window(window, cell, (cell.l + cell.r) / 2, s, look).unwrap();
                     let pose =
                         [Pose::Stroke(1.), Pose::Run(0.46), CLOSED, OPEN, OPEN][col as usize];
@@ -301,13 +290,79 @@ fn review_line() {
                     }
                 }
             }
-            let image = render::Image {
-                width: w as u32,
-                height: h as u32,
-                pixels: out,
-            };
-            let path = std::path::Path::new(&folder).join(format!("line-{name}-{s}.png"));
-            std::fs::write(path, crate::encode_png(&image).unwrap()).unwrap()
+            save(&folder, &format!("line-{name}-{s}.png"), (w, h), out)
         }
+    }
+}
+/// Lay the line over a picture that is `wide`.
+fn lay(out: &mut [u8], wide: i32, p: &Plan, look: &Look, pose: Pose) {
+    let px = p.paint(look, pose, p.at);
+    for (n, c) in px.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (n as i32 % p.at.w() + p.at.l, n as i32 / p.at.w() + p.at.t);
+        let i = ((y * wide + x) * 4) as usize;
+        for k in 0..3 {
+            let under = out[i + k] as u32 * (255 - c[3] as u32) / 255;
+            out[i + k] = (under + c[k] as u32).min(255) as u8
+        }
+    }
+}
+fn save(folder: &str, name: &str, (w, h): (i32, i32), pixels: Vec<u8>) {
+    let (width, height) = (w as u32, h as u32);
+    let image = render::Image {
+        width,
+        height,
+        pixels,
+    };
+    let path = std::path::Path::new(folder).join(name);
+    std::fs::write(path, crate::encode_png(&image).unwrap()).unwrap()
+}
+/// The movements, as the compositor is told of them: the line closes, opens
+/// at a touch, closes again and runs home. Seven moments of each.
+#[test]
+#[ignore = "Draws pictures into SABLE_REVIEW"]
+fn review_line_moves() {
+    use super::super::sheet::Curve;
+    let folder = std::env::var("SABLE_REVIEW").expect("SABLE_REVIEW names a folder");
+    const TIMES: [f32; 7] = [0., 25., 60., 110., 180., 280., 420.];
+    for (look, name) in looks().iter().zip(["sable", "dither", "focus", "contrast"]) {
+        let (cw, ch) = (300, 200);
+        let (w, h) = (cw * TIMES.len() as i32, ch * 4);
+        let desk = |n: i32| {
+            if n / ch % 2 == 0 {
+                0xd9dde6u32
+            } else {
+                0x2a2d3a
+            }
+        };
+        let mut out: Vec<u8> = (0..w * h)
+            .flat_map(|n| (desk(n / w) | 0xff << 24).to_le_bytes())
+            .collect();
+        for row in 0..4 {
+            for (col, t) in TIMES.iter().enumerate() {
+                let (l, t0) = (col as i32 * cw, row * ch);
+                let cell = Rect {
+                    l,
+                    t: t0,
+                    r: l + cw,
+                    b: t0 + ch,
+                };
+                let window = cell.grown(-28);
+                for y in window.t..window.b {
+                    for x in window.l..window.r {
+                        let i = ((y * w + x) * 4) as usize;
+                        out[i..i + 3].fill(if row % 2 == 0 { 0xfa } else { 0x18 })
+                    }
+                }
+                let p = Plan::window(window, cell, l + cw / 2, 1., look).unwrap();
+                let pose = match row {
+                    0 => Pose::Run(Curve::Out.at(t / 420.)),
+                    1 => Pose::Open(Curve::Out.at(t / 240.)),
+                    2 => Pose::Open(1. - Curve::Out.at(t / 240.)),
+                    _ => Pose::Run(1. - Curve::Soft.at(t / 320.)),
+                };
+                lay(&mut out, w, &p, look, pose)
+            }
+        }
+        save(&folder, &format!("moves-{name}.png"), (w, h), out)
     }
 }

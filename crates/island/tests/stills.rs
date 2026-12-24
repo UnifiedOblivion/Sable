@@ -48,17 +48,41 @@ const FRAME: f32 = 1. / 60.;
 fn skins(most: usize) -> impl Iterator<Item = (&'static str, Skin)> {
     let asked = std::env::var("SABLE_SKIN").unwrap_or_default();
     let most = if asked.is_empty() { most } else { SKINS.len() };
-    SKINS
+    let own = SKINS
         .into_iter()
         .take(most)
-        .filter(move |s| s.0.contains(&asked))
-        .map(|(name, style, material)| (name, skin(style, material)))
+        .map(|(name, style, material)| (name, skin(style, material)));
+    // The two contrast themes that differ most, only by their name.
+    let theme = |window, text, highlight, chosen| ContrastTheme {
+        window,
+        text,
+        highlight,
+        chosen,
+    };
+    let themes = [
+        ("theme-night", theme(0, 0xffffff, 0x1aebff, 0)),
+        ("theme-day", theme(0xffffff, 0, 0x37006e, 0xffffff)),
+    ];
+    let named = asked.contains("theme");
+    let themes = themes.into_iter().filter(move |_| named).map(|(name, t)| {
+        let plain = skin(InterfaceStyle::Sable, Material::Graphite);
+        let palette = plain.palette.themed(t);
+        let skin = Skin {
+            palette,
+            hue: t.highlight,
+            theme: Some(t),
+            ..plain
+        };
+        (name, skin)
+    });
+    own.chain(themes).filter(move |s| s.0.contains(&asked))
 }
 
 struct Skin {
     prefs: Preferences,
     palette: Palette,
     hue: u32,
+    theme: Option<ContrastTheme>,
 }
 fn skin(style: InterfaceStyle, material: Material) -> Skin {
     let prefs = Preferences {
@@ -86,6 +110,7 @@ fn skin(style: InterfaceStyle, material: Material) -> Skin {
         prefs,
         palette,
         hue,
+        theme: None,
     }
 }
 /// What the host sets on a Notch from the preferences.
@@ -643,7 +668,7 @@ fn deed(n: usize, s: &Skin) -> Island {
         1 => i
             .steps
             .end(done("Discord closed", of(&a.chat), undo), now, 10.),
-        2 | 3 | 4 => {
+        2..=4 => {
             if n == 3 {
                 i.set_player(track("Evening Walk"))
             }
@@ -1117,6 +1142,7 @@ fn sheet_over(
 ) {
     let (r, _) = headless(16, 16).unwrap();
     r.set_tools(&s.prefs);
+    r.set_theme(s.theme);
     let rows = count.div_ceil(columns);
     let (tw, th) = (w * columns as f32, h * rows as f32);
     // Punched glass clears what is under it, so the Notch is drawn apart.
