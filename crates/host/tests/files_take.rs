@@ -10,8 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::HSTRING,
-    Win32::{Foundation::*, System::Registry::*, UI::WindowsAndMessaging::*},
+    core::{w, HSTRING, PCWSTR},
+    Win32::{
+        Foundation::*,
+        Security::{Authorization::*, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR},
+        System::{Registry::*, Threading::*},
+        UI::WindowsAndMessaging::*,
+    },
 };
 
 const DONE: i32 = 0;
@@ -25,6 +30,14 @@ fn a_sable_that_runs() {
     let Ok(way) = std::env::var("SABLE_TEST_RUNS") else {
         return;
     };
+    // One that has no window and copies files. It leaves when it is asked to.
+    if let Some(name) = way.strip_prefix("leaves ") {
+        let asked = leaving(name);
+        std::process::exit(match unsafe { WaitForSingleObject(asked, 60_000) } {
+            WAIT_OBJECT_0 => 0,
+            _ => 1,
+        })
+    }
     let pipe = (way == "answers").then(|| {
         let folder = std::env::current_exe().unwrap();
         let name = platform_win::pipe::name("open", folder.parent().unwrap());
@@ -33,6 +46,12 @@ fn a_sable_that_runs() {
     });
     let _ = std::io::stdin().read(&mut [0]);
     drop(pipe);
+}
+
+/// What Setup sets while everybody should leave: `files/leaving.rs`.
+fn leaving(name: &str) -> HANDLE {
+    let name = format!(r"Local\Software-SableTest-{name}-Sable-is-leaving");
+    unsafe { CreateEventW(None, true, false, &HSTRING::from(name)) }.unwrap()
 }
 
 /// A PC with one key and one folder.
@@ -328,6 +347,279 @@ fn a_portable_copy_gives_folders_back_when_it_ends() {
     );
     assert_eq!(pc.classes(), before);
     assert!(holds.wait().unwrap().success());
+    // Setup asks everybody to leave.
+    assert_eq!(pc.run(&sable, &["--take-folders", "again"]), DONE);
+    let mut holds = holder(runs.id());
+    assert!(within(5, || window_of(holds.id()).is_some()));
+    let asked = leaving(&pc.name);
+    unsafe { SetEvent(asked) }.unwrap();
+    assert!(holds.wait().unwrap().success());
+    assert_eq!(pc.classes(), before);
+    unsafe { CloseHandle(asked) }.unwrap();
     drop(runs.stdin.take());
     runs.wait().unwrap();
+}
+
+/// A Setup with the code that `installer.iss` has for folders and for closing
+/// Sable. It does one step of that and ends before it would install anything.
+struct Setup(PathBuf);
+impl Setup {
+    /// `since` is the first version that is asked to give folders back.
+    fn new(pc: &Pc, name: &str, since: &str) -> Self {
+        let (folder, key) = (pc.folder.display(), &pc.name);
+        let code = concat!(env!("CARGO_MANIFEST_DIR"), r"\..\..\scripts\folders.iss");
+        let script = pc.folder.join(format!("{name}.iss"));
+        let text = format!(
+            r#"#define Under "SableTest\{key}\"
+#define SableFolder "{folder}\Sable"
+#define SableImage "sable-holds.exe"
+#define WayBack "{folder}\Sable\Give folders back.reg"
+#define GivesBackSince "{since}"
+[Setup]
+AppName=Sable test
+AppVersion=1
+DefaultDirName={folder}\nowhere
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+Uninstallable=no
+OutputBaseFilename={name}
+#include "{code}"
+[Code]
+function InitializeSetup: Boolean;
+var
+  Step: String;
+  Good: Boolean;
+begin
+  Step := ExpandConstant('{{param:step}}');
+  if Step = 'close' then
+    Good := CloseSable
+  else if Step = 'give' then
+    Good := GiveFoldersBack
+  else
+    Good := LendFoldersBack;
+  if Good then
+    Log('Result: good')
+  else
+    Log('Result: bad');
+  Result := False;
+end;
+"#
+        );
+        fs::write(&script, text).unwrap();
+        let programs = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let made = Command::new(programs.join(r"Programs\Inno Setup 6\ISCC.exe"))
+            .arg("/Qp")
+            .arg(format!("/O{folder}"))
+            .arg(script)
+            .status();
+        assert!(made.unwrap().success());
+        Self(pc.folder.join(format!("{name}.exe")))
+    }
+    /// Whether the step went well, by the log of Setup.
+    fn does(&self, pc: &Pc, step: &str) -> bool {
+        let log = pc.folder.join("setup.log");
+        let _ = fs::remove_file(&log);
+        let from = Instant::now();
+        apart(
+            &format!(
+                "\"{}\" /VERYSILENT /SUPPRESSMSGBOXES /SP- /step={step} \"/LOG={}\"",
+                self.0.display(),
+                log.display()
+            ),
+            &pc.name,
+        );
+        let said = fs::read_to_string(log).unwrap();
+        println!("-- {step}, {:?}", from.elapsed());
+        for line in said.lines() {
+            let line = line.get(26..).unwrap_or_default();
+            if line.starts_with("Folders:") || line.starts_with("Result:") {
+                println!("   {line}")
+            }
+        }
+        assert!(said.contains("Result: "), "{said}");
+        said.contains("Result: good")
+    }
+}
+/// Run it to its end on a desktop of its own, so that nothing it shows is
+/// ever in front of anybody.
+fn apart(line: &str, root: &str) {
+    let mut around: Vec<u16> = std::env::vars()
+        .filter(|(name, _)| name != TEST_ROOT)
+        .chain([(TEST_ROOT.into(), root.into())])
+        .flat_map(|(name, value)| {
+            format!("{name}={value}\0")
+                .encode_utf16()
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    around.push(0);
+    let name = HSTRING::from(format!("SableTest-{root}"));
+    let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
+    let mut place = name.to_vec();
+    place.push(0);
+    unsafe {
+        use windows::Win32::System::StationsAndDesktops::*;
+        let all = GENERIC_ALL.0;
+        let own = CreateDesktopW(&name, None, None, DESKTOP_CONTROL_FLAGS(0), all, None).unwrap();
+        let mut made = PROCESS_INFORMATION::default();
+        let start = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            lpDesktop: windows::core::PWSTR(place.as_mut_ptr()),
+            ..Default::default()
+        };
+        CreateProcessW(
+            None,
+            Some(windows::core::PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_UNICODE_ENVIRONMENT,
+            Some(around.as_ptr().cast()),
+            None,
+            &start,
+            &mut made,
+        )
+        .unwrap();
+        let ended = WaitForSingleObject(made.hProcess, 60_000);
+        if ended != WAIT_OBJECT_0 {
+            let _ = TerminateProcess(made.hProcess, 1);
+        }
+        let _ = CloseHandle(made.hThread);
+        let _ = CloseHandle(made.hProcess);
+        let _ = CloseDesktop(own);
+        assert_eq!(ended, WAIT_OBJECT_0, "Setup did not end");
+    }
+}
+/// Who may do what with a key, in Windows' own short form.
+fn protect(key: &str, rights: PCWSTR) {
+    unsafe {
+        let mut who = PSECURITY_DESCRIPTOR::default();
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(rights, 1, &mut who, None).unwrap();
+        let mut at = HKEY::default();
+        let access = REG_SAM_FLAGS(windows::Win32::Storage::FileSystem::WRITE_DAC.0);
+        let open = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(key),
+            None,
+            access,
+            &mut at,
+        );
+        open.ok().unwrap();
+        let set = RegSetKeySecurity(at, DACL_SECURITY_INFORMATION, who);
+        let _ = RegCloseKey(at);
+        let _ = LocalFree(Some(HLOCAL(who.0)));
+        set.ok().unwrap()
+    }
+}
+/// What the uninstaller and an update by Setup do before they touch the
+/// program: the very code of `scripts/folders.iss`, in Setup itself.
+#[test]
+#[ignore = "Needs Inno Setup 6. Installs nothing"]
+fn setup_gives_folders_back() {
+    let pc = Pc::new();
+    pc.rival();
+    let (before, sable) = (pc.classes(), pc.exe());
+    // No other test's program is this file, as it is with a second name.
+    let own = |from: &Path| {
+        let _ = fs::remove_file(&sable);
+        fs::copy(from, &sable).unwrap();
+    };
+    own(Path::new(env!("CARGO_BIN_EXE_sable")));
+    let setup = Setup::new(&pc, "setup", "0, 0, 1, 0");
+    // Nothing runs, and folders are somebody else's.
+    for step in ["close", "give", "lend"] {
+        assert!(setup.does(&pc, step), "{step}");
+        assert_eq!(pc.classes(), before);
+    }
+    // One without a window is asked to leave, and does.
+    let worker = pc.folder.join(r"Sable\sable-holds.exe");
+    fs::copy(std::env::current_exe().unwrap(), &worker).unwrap();
+    let mut works = Command::new(&worker)
+        .args(["a_sable_that_runs", "--exact", "--ignored"])
+        .env("SABLE_TEST_RUNS", format!("leaves {}", pc.name))
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(works.try_wait().unwrap().is_none());
+    assert!(setup.does(&pc, "close"));
+    assert!(works.wait().unwrap().success());
+    // One that does not is found out by the program it keeps in use.
+    let mut runs = pc.runs("waits");
+    let mut busy = Command::new(&sable)
+        .args(["--hold-folders", &runs.id().to_string()])
+        .env(TEST_ROOT, "nobody-asks-here")
+        .spawn()
+        .unwrap();
+    assert!(within(5, || window_of(busy.id()).is_some()));
+    assert!(!setup.does(&pc, "close"));
+    busy.kill().unwrap();
+    busy.wait().unwrap();
+    drop(runs.stdin.take());
+    runs.wait().unwrap();
+
+    // An update by Setup, and the first start after it.
+    let take = |args: &[&str]| assert_eq!(pc.run(&sable, args), DONE);
+    take(&["--take-folders"]);
+    let held = pc.classes();
+    assert!(setup.does(&pc, "lend"));
+    assert_eq!(pc.classes(), before);
+    take(&["--take-folders", "again"]);
+    assert_eq!(pc.classes(), held);
+    // The uninstaller, with folders and with folders lent back.
+    assert!(setup.does(&pc, "give"));
+    assert_eq!(pc.classes(), before);
+    assert!(pc.read("Sable").is_none() && !pc.has_way_back());
+    take(&["--take-folders"]);
+    assert!(setup.does(&pc, "lend") && setup.does(&pc, "give"));
+    assert_eq!(pc.classes(), before);
+    assert!(pc.read("Sable").is_none() && !pc.has_way_back());
+
+    // The program is gone, or is none any more: File Explorer opens folders.
+    let no_verb_of_ours = || {
+        let all = format!("{:?}", pc.classes()).to_lowercase();
+        let left = ["Directory", "Drive"].map(|class| {
+            let shell = pc.read(&format!(r"Classes\{class}\shell"));
+            shell.is_some_and(|s| s.text("").is_some())
+        });
+        !all.contains("sable.exe") && left == [false; 2]
+    };
+    for broken in [false, true] {
+        pc.rival();
+        take(&["--take-folders"]);
+        fs::remove_file(&sable).unwrap();
+        if broken {
+            fs::write(&sable, "Not a program").unwrap()
+        }
+        assert!(setup.does(&pc, "lend"), "Setup has to be able to repair it");
+        assert_eq!(pc.classes(), held);
+        assert!(setup.does(&pc, "give"));
+        assert!(no_verb_of_ours(), "{:?}", pc.classes());
+        assert!(pc.read("Sable").is_none() && !pc.has_way_back());
+        own(Path::new(env!("CARGO_BIN_EXE_sable")));
+    }
+    // An older Sable has come back over the one that took folders. It is
+    // never started for this, because it would open.
+    let later = Setup::new(&pc, "later", "99, 0, 0, 0");
+    pc.rival();
+    take(&["--take-folders"]);
+    assert!(later.does(&pc, "lend"));
+    assert_eq!(pc.classes(), held);
+    assert!(later.does(&pc, "give"));
+    assert!(no_verb_of_ours());
+
+    // Windows refuses. Then the uninstaller has to know that.
+    pc.rival();
+    take(&["--take-folders"]);
+    let keys = [r"open\command", "open"];
+    let keys = keys.map(|key| pc.at(&format!(r"Classes\Directory\shell\{key}")));
+    keys.iter().for_each(|k| protect(k, w!("D:P(A;;KR;;;WD)")));
+    let good = setup.does(&pc, "give");
+    keys.iter().for_each(|k| protect(k, w!("D:P(A;;KA;;;WD)")));
+    assert!(!good);
+    // The next try, by "Retry" in its message, gives back all of it.
+    assert!(setup.does(&pc, "give"));
+    assert_eq!(pc.classes(), before);
+    assert!(pc.read("Sable").is_none() && !pc.has_way_back());
 }

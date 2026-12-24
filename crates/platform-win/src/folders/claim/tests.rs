@@ -814,6 +814,31 @@ fn the_file_for_the_real_classes_names_them() {
     );
     assert_eq!(&reg_file("Wi")[..], [0xff, 0xfe, b'W', 0, b'i', 0]);
 }
+/// Setup looks at each of them once more, in a script that knows nothing of
+/// this file.
+#[test]
+fn setup_looks_at_every_verb_that_is_written() {
+    let script = include_str!("../../../../../scripts/folders.iss");
+    let list = script.split_once("function FolderVerb").unwrap().1;
+    let list = list.split_once("else").unwrap().0;
+    let count = Class::ALL.iter().map(|class| {
+        let one = |verb: &&str| {
+            let (shell, other) = (
+                format!("Shell := '{}'", class.key()),
+                format!("Verb := '{verb}'"),
+            );
+            let named = |line: &str| line.contains(&shell);
+            // `open` is what the script begins with.
+            list.lines().any(|line| {
+                named(line) && line.contains(&other)
+                    || named(line) && *verb == "open" && !line.contains("Verb :=")
+            })
+        };
+        assert!(class.verbs().iter().all(|verb| one(verb)), "{class:?}");
+        class.verbs().len()
+    });
+    assert_eq!(list.matches("Shell := '").count(), count.sum::<usize>());
+}
 /// What this PC says of programs that are there, and of some that are not.
 #[test]
 fn a_program_is_alive_when_it_and_its_code_are_there() {

@@ -19,3 +19,7 @@ capture = {path="../capture"}
 voice = {path="../voice"}
 webview2-com = "0.39"
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# Setup runs on a desktop of its own in the tests.
+windows = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }

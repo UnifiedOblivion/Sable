@@ -23,6 +23,11 @@ $workspace = cargo metadata --no-deps --format-version 1 --manifest-path (Join-P
 $version = ($workspace.packages | Where-Object name -eq 'sable').version
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Unexpected Sable version '$version'." }
 
+# The uninstaller reads it before it asks sable.exe to give folders back.
+if ("$($exe.VersionInfo.FileVersionRaw)" -ne "$version.0") {
+    throw "sable.exe carries version '$($exe.VersionInfo.FileVersionRaw)', not $version. Build it where rc.exe is installed."
+}
+
 $destination = Join-Path $exe.DirectoryName 'Sable-Setup-x64.exe'
 # As with the portable archive, never write over an earlier package.
 if (Test-Path -LiteralPath $destination) { throw "Remove $destination first." }

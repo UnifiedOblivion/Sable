@@ -6,7 +6,7 @@
 //! waits for that Sable to end, however it ends, and for the end of the
 //! session, and gives folders back until it starts again.
 use super::{
-    held_here, serve,
+    held_here, leaving, serve,
     take::{for_now, standing, End},
 };
 use platform_win::{
@@ -56,6 +56,14 @@ pub fn run() -> i32 {
     let id = std::env::args().nth(2).and_then(|id| id.parse().ok());
     let sable = id.and_then(|id| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id) }.ok());
     let window = window();
+    if let Some(own) = &window {
+        let own = own.0 .0 as isize;
+        // A window that was never shown may not be found by whoever closes
+        // them all.
+        leaving::when_asked(move || unsafe {
+            PostMessageW(Some(HWND(own as _)), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
+        })
+    }
     if let Some(sable) = sable.map(Process) {
         until_gone(&sable);
         if goes_on() {
