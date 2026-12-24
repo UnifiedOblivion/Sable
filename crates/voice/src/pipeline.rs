@@ -503,24 +503,25 @@ impl Engine {
             }
             let mut offset = 0;
             let mut prefix = String::new();
-            if deepgram
-                && crate::http::deepgram_stream(
-                    p.smooth_pauses,
-                    &terms,
-                    &stream,
-                    &stop,
-                    |text, final_position| {
-                        if let Some(pos) = final_position
-                            .filter(|pos| *pos > offset && *pos <= stream.pcm.lock().unwrap().len())
-                        {
-                            offset = pos;
-                            prefix = format!("{text} ");
-                        }
-                        publish(text)
-                    },
-                )
-                .is_ok()
-            {
+            let scribe = !deepgram && p.voice_mode == VoiceMode::Cloud && p.voice_live_router;
+            let hear = |text: String, final_position: Option<usize>| {
+                if let Some(pos) = final_position
+                    .filter(|pos| *pos > offset && *pos <= stream.pcm.lock().unwrap().len())
+                {
+                    offset = pos;
+                    prefix = format!("{text} ");
+                }
+                publish(text)
+            };
+            // Where neither is there, or it breaks off, the loop below goes
+            // on from the last words that were settled.
+            let heard = if deepgram {
+                let smooth = p.smooth_pauses;
+                crate::http::deepgram_stream(smooth, &terms, &stream, &stop, hear).is_ok()
+            } else {
+                scribe && crate::http::scribe_stream(&stream, &stop, hear).is_ok()
+            };
+            if heard {
                 return;
             }
             let stride = if deepgram { 12800 } else { 24000 };

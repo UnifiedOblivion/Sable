@@ -1651,9 +1651,7 @@ fn recognition_hints_are_encoded_and_limited() {
     assert!(!live_path(false, &[]).contains("keyterm"));
 }
 
-/// A single bidirectional WinHTTP connection for a Cloud turn. The sender
-/// never holds the capture lock over network I/O. Both halves finish before
-/// the session handle is released.
+/// Live words by Deepgram, with a key of its own.
 pub(crate) fn deepgram_stream(
     smooth: bool,
     terms: &[String],
@@ -1661,12 +1659,150 @@ pub(crate) fn deepgram_stream(
     stop: &std::sync::atomic::AtomicBool,
     mut publish: impl FnMut(String, Option<usize>),
 ) -> windows::core::Result<()> {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    let key = secrets::read_deepgram_key().ok_or(windows::Win32::Foundation::E_FAIL)?;
+    let server = LiveServer {
+        at: (true, "api.deepgram.com", 443),
+        path: live_path(smooth, terms),
+        auth: ("Authorization: Token ", key),
+        text: None,
+    };
+    let mut prefix = String::new();
+    live_socket(server, stream, stop, |message, _| {
+        if let Some((text, position)) = deepgram_words(message, &mut prefix) {
+            publish(text, position)
+        }
+    })
+}
+
+/// Live words by ElevenLabs' Scribe v3 Live, over the OpenRouter key. It is
+/// paid by the time the connection is open, so it is opened for one take and
+/// closed with it. OpenRouter ends it after half an hour, and the words then
+/// go on in the way they come without it.
+///
+/// The language is left to the model. OpenRouter takes no names here.
+const SCRIBE_LIVE: &str = "/api/alpha/realtime?model=elevenlabs/scribe-v3-live&audio_format=pcm_16000&commit_strategy=vad";
+
+pub(crate) fn scribe_stream(
+    stream: &crate::mic::Feed,
+    stop: &std::sync::atomic::AtomicBool,
+    publish: impl FnMut(String, Option<usize>),
+) -> windows::core::Result<()> {
+    let key = secrets::read_key().ok_or(windows::Win32::Foundation::E_FAIL)?;
+    scribe_stream_at((true, HOST, PORT), key, stream, stop, publish)
+}
+fn scribe_stream_at(
+    at: (bool, &'static str, u16),
+    key: secrets::SecretKey,
+    stream: &crate::mic::Feed,
+    stop: &std::sync::atomic::AtomicBool,
+    mut publish: impl FnMut(String, Option<usize>),
+) -> windows::core::Result<()> {
+    let server = LiveServer {
+        at,
+        path: SCRIBE_LIVE.into(),
+        auth: ("Authorization: Bearer ", key),
+        text: Some(scribe_piece),
+    };
+    let mut prefix = String::new();
+    live_socket(server, stream, stop, |message, sent| {
+        if let Some((text, position)) = scribe_words(message, sent, &mut prefix) {
+            publish(text, position)
+        }
+    })
+}
+
+fn scribe_piece(pcm: &[u8]) -> String {
+    json!({
+        "message_type": "input_audio_chunk",
+        "audio_base_64": base64_encode(pcm),
+        "commit": false,
+        "sample_rate": crate::mic::TARGET_RATE,
+    })
+    .to_string()
+}
+
+/// The words so far, and where in the take the settled ones end. Scribe
+/// settles them after a second and a half of silence and names no time. The
+/// moment two thirds of a second before the message is still in that silence.
+fn scribe_words(
+    message: &[u8],
+    sent: usize,
+    prefix: &mut String,
+) -> Option<(String, Option<usize>)> {
+    let event: Value = serde_json::from_slice(message).ok()?;
+    let words = event["text"].as_str()?.trim();
+    if words.is_empty() {
+        return None;
+    }
+    let text = format!("{prefix}{words}");
+    match event["message_type"].as_str()? {
+        "partial_transcript" => Some((text, None)),
+        "committed_transcript" => {
+            *prefix = format!("{text} ");
+            let position = sent.saturating_sub(crate::mic::TARGET_RATE as usize * 2 / 3);
+            Some((text, Some(position)))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn scribe_keeps_what_is_settled_and_revises_the_rest() {
+    let mut prefix = String::new();
+    let mut hear = |kind: &str, text: &str, sent: usize| {
+        let message = json!({"message_type": kind, "text": text}).to_string();
+        scribe_words(message.as_bytes(), sent, &mut prefix)
+    };
+    let shown = |text: &str| Some((text.to_owned(), None));
+    assert_eq!(hear("partial_transcript", "open", 8000), shown("open"));
+    assert_eq!(
+        hear("partial_transcript", "Open the", 9000),
+        shown("Open the")
+    );
+    assert_eq!(
+        hear("committed_transcript", "Open the door.", 48_000),
+        Some(("Open the door.".into(), Some(37_334)))
+    );
+    // An empty settled text says nothing, and neither does another event.
+    assert_eq!(hear("committed_transcript", " ", 50_000), None);
+    assert_eq!(hear("session_started", "x", 0), None);
+    assert_eq!(
+        hear("partial_transcript", "Then", 60_000),
+        shown("Open the door. Then")
+    );
+    assert!(scribe_words(b"{", 0, &mut prefix).is_none());
+    // Every parameter is one that OpenRouter lets through.
+    assert!(!SCRIBE_LIVE.contains("keyterm") && !SCRIBE_LIVE.contains("token"));
+}
+
+/// Who hears a take live, and how.
+struct LiveServer {
+    at: (bool, &'static str, u16),
+    path: String,
+    /// The header before the key, and the key.
+    auth: (&'static str, secrets::SecretKey),
+    /// Turns 16-bit sound into a message of text. Without it the sound goes
+    /// as it is.
+    text: Option<fn(&[u8]) -> String>,
+}
+
+/// A single bidirectional WinHTTP connection for a Cloud turn. The sender
+/// never holds the capture lock over network I/O. Both halves finish before
+/// the session handle is released. `on` gets each message, and how many
+/// samples had been sent when it came.
+fn live_socket(
+    server: LiveServer,
+    stream: &crate::mic::Feed,
+    stop: &std::sync::atomic::AtomicBool,
+    mut on: impl FnMut(&[u8], usize),
+) -> windows::core::Result<()> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use windows::Win32::{Foundation::E_FAIL, Networking::WinHttp::*};
-    if crate::simulated() {
+    let (tls, host, port) = server.at;
+    if crate::simulated() && !(cfg!(test) && host == "127.0.0.1") {
         return Err(E_FAIL.into());
     }
-    let key = secrets::read_deepgram_key().ok_or(E_FAIL)?;
+    let (scheme, key) = server.auth;
     let handle = |p: *mut c_void| {
         if p.is_null() {
             Err(windows::core::Error::from_thread())
@@ -1683,16 +1819,19 @@ pub(crate) fn deepgram_stream(
             0,
         ))?;
         WinHttpSetTimeouts(session.0, 3000, 3000, 5000, 5000)?;
-        let conn = handle(WinHttpConnect(session.0, w!("api.deepgram.com"), 443, 0))?;
-        let path = HSTRING::from(live_path(smooth, terms));
+        let conn = handle(WinHttpConnect(session.0, &HSTRING::from(host), port, 0))?;
         let request = handle(WinHttpOpenRequest(
             conn.0,
             w!("GET"),
-            &path,
+            &HSTRING::from(server.path),
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
+            if tls {
+                WINHTTP_FLAG_SECURE
+            } else {
+                Default::default()
+            },
         ))?;
         WinHttpSetOption(Some(request.0), WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, None)?;
         WinHttpSetOption(
@@ -1700,7 +1839,7 @@ pub(crate) fn deepgram_stream(
             WINHTTP_OPTION_REDIRECT_POLICY,
             Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
         )?;
-        let mut auth: Vec<u16> = "Authorization: Token "
+        let mut auth: Vec<u16> = scheme
             .encode_utf16()
             .chain(key.as_str().encode_utf16())
             .chain("\r\n".encode_utf16())
@@ -1715,7 +1854,7 @@ pub(crate) fn deepgram_stream(
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
         let socket = handle(WinHttpWebSocketCompleteUpgrade(request.0, None))?;
         drop(request);
-        let ended = AtomicBool::new(false);
+        let (ended, sent) = (AtomicBool::new(false), AtomicUsize::new(0));
         let send_handle = socket.0 as usize;
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -1737,19 +1876,25 @@ pub(crate) fn deepgram_stream(
                     chunk.extend(pcm[cursor..end].iter().flat_map(|s| s.to_le_bytes()));
                     cursor = end;
                     drop(pcm);
-                    if stop.load(Ordering::Acquire)
-                        || WinHttpWebSocketSend(
-                            send_handle as _,
+                    let text = server.text.map(|say| say(&chunk));
+                    let (kind, message) = match &text {
+                        Some(text) => {
+                            (WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, text.as_bytes())
+                        }
+                        None => (
                             WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE,
-                            Some(&chunk),
-                        ) != 0
+                            chunk.as_slice(),
+                        ),
+                    };
+                    if stop.load(Ordering::Acquire)
+                        || WinHttpWebSocketSend(send_handle as _, kind, Some(message)) != 0
                     {
                         break;
                     }
+                    sent.store(cursor, Ordering::Release);
                 }
                 WinHttpWebSocketShutdown(send_handle as _, 1000, None, 0);
             });
-            let mut prefix = String::new();
             let mut piece = [0u8; 8192];
             let mut message = Vec::new();
             while !stop.load(Ordering::Acquire) {
@@ -1771,9 +1916,7 @@ pub(crate) fn deepgram_stream(
                     break;
                 }
                 if kind == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE {
-                    if let Some((text, position)) = deepgram_words(&message, &mut prefix) {
-                        publish(text, position)
-                    }
+                    on(&message, sent.load(Ordering::Acquire));
                     message.clear();
                 }
             }
@@ -2972,6 +3115,165 @@ mod tests {
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
+    }
+
+    /// Reads one frame a client sent: what kind it is, and what is in it.
+    fn frame(s: &mut std::net::TcpStream) -> Option<(u8, Vec<u8>)> {
+        let mut head = [0u8; 2];
+        s.read_exact(&mut head).ok()?;
+        let mut long = (head[1] & 0x7f) as usize;
+        if long == 126 {
+            let mut more = [0u8; 2];
+            s.read_exact(&mut more).ok()?;
+            long = u16::from_be_bytes(more) as usize;
+        }
+        let mut mask = [0u8; 4];
+        s.read_exact(&mut mask).ok()?;
+        let mut data = vec![0; long];
+        s.read_exact(&mut data).ok()?;
+        for (i, b) in data.iter_mut().enumerate() {
+            *b ^= mask[i % 4];
+        }
+        Some((head[0] & 0x0f, data))
+    }
+
+    fn say(s: &mut std::net::TcpStream, event: Value) -> bool {
+        let text = event.to_string();
+        let mut frame = vec![0x81, text.len() as u8];
+        assert!(text.len() < 126);
+        frame.extend(text.as_bytes());
+        s.write_all(&frame).is_ok()
+    }
+
+    /// The upgrade of RFC 6455, with the one hash it asks for.
+    fn upgrade(s: &mut std::net::TcpStream) -> Option<String> {
+        use windows::Win32::Security::Cryptography::*;
+        let mut seen = Vec::new();
+        let mut byte = [0u8; 1];
+        while !seen.ends_with(b"\r\n\r\n") {
+            s.read_exact(&mut byte).ok()?;
+            seen.push(byte[0]);
+        }
+        let asked = String::from_utf8_lossy(&seen).into_owned();
+        let key = asked.lines().find_map(|l| {
+            let (name, value) = l.split_once(':')?;
+            (name.eq_ignore_ascii_case("sec-websocket-key")).then(|| value.trim().to_owned())
+        })?;
+        let mut hash = [0u8; 20];
+        let input = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+        unsafe { BCryptHash(BCRYPT_SHA1_ALG_HANDLE, None, input.as_bytes(), &mut hash) }
+            .ok()
+            .ok()?;
+        let accept = base64_encode(&hash);
+        write!(s, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").ok()?;
+        Some(asked)
+    }
+
+    /// Hears a second of sound, settles it, begins the next words and then
+    /// either waits for the client to close or hangs up.
+    fn scribe(mut s: std::net::TcpStream, stays: bool, quiet: u64) {
+        let asked = upgrade(&mut s).unwrap();
+        assert!(asked.starts_with("GET /api/alpha/realtime?model=elevenlabs/scribe-v3-live&"));
+        assert!(asked.contains("Authorization: Bearer fixture"));
+        say(&mut s, json!({"message_type": "session_started"}));
+        let mut heard = 0;
+        while heard < 16_000 {
+            let (kind, data) = frame(&mut s).unwrap();
+            assert_eq!(kind, 1);
+            let event: Value = serde_json::from_slice(&data).unwrap();
+            assert_eq!(event["message_type"], "input_audio_chunk");
+            assert_eq!(event["sample_rate"], 16_000);
+            let sound = event["audio_base_64"].as_str().unwrap();
+            heard += sound.len() * 3 / 4 / 2;
+        }
+        std::thread::sleep(Duration::from_millis(quiet));
+        say(
+            &mut s,
+            json!({"message_type": "partial_transcript", "text": "open"}),
+        );
+        say(
+            &mut s,
+            json!({"message_type": "committed_transcript", "text": "Open it."}),
+        );
+        say(
+            &mut s,
+            json!({"message_type": "partial_transcript", "text": "Then"}),
+        );
+        if stays {
+            while let Some((kind, _)) = frame(&mut s) {
+                if kind == 8 {
+                    let _ = s.write_all(&[0x88, 0]);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The words, whether it ended well, and how long the end took.
+    fn live_words(
+        serve: fn(std::net::TcpStream),
+    ) -> (Vec<(String, Option<usize>)>, bool, Duration) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let at = server(serve);
+        let feed = crate::mic::Feed::default();
+        *feed.pcm.lock().unwrap() = vec![300; 32_000];
+        let stop = AtomicBool::new(false);
+        let mut words = Vec::new();
+        let mut closed = None;
+        let key = secrets::SecretKey::fixture();
+        let end = scribe_stream_at(at, key, &feed, &stop, |text, position| {
+            words.push((text, position));
+            if words.len() == 3 {
+                // The key is let go: the microphone closes.
+                feed.closed.store(true, Ordering::Release);
+                closed = Some(Instant::now());
+            }
+        });
+        (words, end.is_ok(), closed.unwrap().elapsed())
+    }
+
+    #[test]
+    fn live_words_come_over_the_voice_key_and_end_with_the_take() {
+        let (words, well, late) = live_words(|s| scribe(s, true, 0));
+        assert_eq!(words[0], ("open".into(), None));
+        assert_eq!(words[1].0, "Open it.");
+        // Settled up to somewhere in what had been sent by then.
+        let settled = words[1].1.unwrap();
+        assert!((1..=32_000).contains(&settled), "{settled}");
+        assert_eq!(words[2], ("Open it. Then".into(), None));
+        assert!(well);
+        println!("closed after {late:?}");
+        assert!(late < Duration::from_millis(500), "{late:?}");
+    }
+
+    /// A take with a long pause in it. Six seconds, so not in every run.
+    #[test]
+    #[ignore]
+    fn live_words_outlast_a_long_pause() {
+        let (words, well, _) = live_words(|s| scribe(s, true, 6000));
+        assert_eq!((words.len(), well), (3, true));
+    }
+
+    /// Without a server, a refusal or a line that breaks, the words go on in
+    /// today's way, so that has to be told.
+    #[test]
+    fn a_live_line_that_is_refused_or_breaks_is_told() {
+        use std::sync::atomic::AtomicBool;
+        let refused = server(|mut s| {
+            request(&mut s);
+            reply(&mut s, "402 Payment Required", "{}");
+        });
+        let breaks = server(|s| scribe(s, false, 0));
+        for (at, most) in [(refused, 0), (breaks, 3)] {
+            let feed = crate::mic::Feed::default();
+            *feed.pcm.lock().unwrap() = vec![300; 32_000];
+            let mut words = 0;
+            let key = secrets::SecretKey::fixture();
+            let stop = AtomicBool::new(false);
+            let end = scribe_stream_at(at, key, &feed, &stop, |_, _| words += 1);
+            assert!(end.is_err());
+            assert_eq!(words, most);
+        }
     }
 
     /// An answer is told while it is written, not when a buffer is full.
