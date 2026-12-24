@@ -293,11 +293,13 @@ fn lab_of_the_window() {
         report_scroll(&mut t, "Drag the bar over 100,000", r);
         manager(|m| m.windows[0].files.let_loose());
 
-        // Letter by letter, each with its own picture.
+        // Letter by letter, each with its own picture. Nobody types two in
+        // one refresh, and the second would wait for the display.
         let mut letters = vec![];
         for word in ["report 7", "übers", "*5?.png"] {
             manager(|m| m.windows[0].files.act(::files::Deed::Filter));
             for c in word.chars() {
+                settle(20);
                 let ms = manager(|m| {
                     let from = now();
                     m.windows[0].files.letter(c);
