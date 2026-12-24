@@ -79,6 +79,7 @@ pub fn turned(
             Act::Folder => match state.made {
                 Some(made) => Item {
                     was: Some(made),
+                    first: item.from.clone().zip(item.was),
                     dress: item.dress,
                     ..other(Act::Empty)
                 },

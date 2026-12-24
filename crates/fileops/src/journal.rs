@@ -277,7 +277,7 @@ impl Journal {
         };
         // Half a new journal is nothing: the old one is still in its place.
         if let Ok(half) = journal.sys.open(&journal.home, &fresh(), How::Remove) {
-            journal.sys.remove(half)?;
+            journal.sys.remove(half, None)?;
         }
         let file = match journal.sys.open(&journal.home, &file(), How::Ours) {
             Ok(file) => file,
@@ -458,7 +458,7 @@ impl Journal {
         }
         self.bytes.iter().for_each(|b| all.extend(&b.1));
         if let Ok(half) = self.sys.open(&self.home, &fresh(), How::Remove) {
-            self.sys.remove(half)?;
+            self.sys.remove(half, None)?;
         }
         let new = self.sys.open(&self.home, &fresh(), How::New)?;
         self.sys.write(&new, 0, &all)?;

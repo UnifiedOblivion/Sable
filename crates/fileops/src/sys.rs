@@ -347,6 +347,14 @@ impl Stream {
     pub fn internet_mark(&self) -> bool {
         fold(&self.name) == fold(&":Zone.Identifier:$DATA".encode_utf16().collect::<Vec<_>>())
     }
+    /// For the user.
+    pub fn text(&self) -> String {
+        String::from_utf16_lossy(&self.name)
+    }
+}
+/// Neither has a stream that the other has not, or has it in another size.
+pub fn same_streams(a: &[Stream], b: &[Stream]) -> bool {
+    a.len() == b.len() && a.iter().all(|s| b.contains(s))
 }
 /// What to put on a copy: attributes and times, as the first has them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -421,6 +429,8 @@ pub struct Holder {
 pub enum Step {
     /// A new file is sent to the disk.
     FlushNew,
+    /// And each of its other streams.
+    FlushStreams,
     /// One wait for all that was sent.
     FlushSent,
     /// The new names, before a source goes.
@@ -505,8 +515,10 @@ pub trait Sys: Send + Sync {
     /// by writing a new one: the journal.
     fn swap(&self, file: &File, to: &Folder, name: &Name) -> Res<()>;
     /// Remove the open file or empty folder, read-only or not, and close it:
-    /// only then is its name gone.
-    fn remove(&self, file: File) -> Res<()>;
+    /// only then is its name gone. With `known`, only if it has just these
+    /// streams at a moment when nobody can add one any more: whoever holds a
+    /// file keeps others from writing to it, and not from adding a stream.
+    fn remove(&self, file: File, known: Option<&[Stream]>) -> Res<()>;
     /// Find a file by its ID on this folder's volume.
     fn by_id(&self, near: &Folder, id: u128) -> Res<Option<Found>>;
     /// Windows' engine. One result for each order, in order. With `asking` it

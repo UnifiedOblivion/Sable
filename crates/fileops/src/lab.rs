@@ -1038,13 +1038,13 @@ impl Sys for Lab {
             },
         )
     }
-    fn remove(&self, file: File) -> Res<()> {
+    fn remove(&self, file: File, known: Option<&[Stream]>) -> Res<()> {
         self.go(
             Self::about(Call::Remove, &file),
             || (),
             || match &self.disk {
-                Some(disk) => disk.remove(file),
-                None => self.real.remove(file),
+                Some(disk) => disk.remove(file, known),
+                None => self.real.remove(file, known),
             },
         )
     }

@@ -126,6 +126,9 @@ pub struct Run<'a> {
 struct Held {
     file: File,
     streams: Vec<(Stream, File)>,
+    /// All that it had when it was opened. Others can add more meanwhile, and
+    /// then it does not go.
+    all: Vec<Stream>,
 }
 /// One new file on its way.
 struct New {
@@ -731,21 +734,23 @@ impl<'a> Run<'a> {
         let Ok(source) = self.folder(from.folder, Will::Take)? else {
             return Ok(());
         };
-        let link = self.item(n).link;
         let sys = self.sys;
         let was = self.job.was(n).unwrap_or_default();
         let proven = || -> Result<(Held, File), Trouble> {
             let held = self
-                .hold(&source, &from.name, How::Take, !link)
+                .hold(&source, &from.name)
                 .map_err(|f| self.who(f, &source, &from.name))?;
             if !held.file.stamp().unchanged(&was) {
                 return Err(Trouble::Changed);
+            }
+            if !self.item(n).loses(&target.volume, &held.all).is_empty() {
+                return Err(Trouble::Streams);
             }
             // Open elsewhere: then the folder's flush has to do, and the
             // content is read from the disk in any case. A stick has only the
             // flush of the file itself. Either way it stays open, so that
             // nobody removes it before its source has gone.
-            let new = match self.ours(target, &to.name) {
+            let new = match self.ours(target, &to.name, None) {
                 Ok(f) => {
                     self.flush(Step::FlushAgain, &f, Flush::Disk)?;
                     f
@@ -767,8 +772,11 @@ impl<'a> Run<'a> {
         match proven() {
             Err(why) => self.note(n, Note::Stays(why)),
             Ok((held, _new)) => {
-                self.put(vec![Record::Removing(vec![n as u32])])?;
-                if let Err(f) = sys.remove(held.file) {
+                self.put(vec![
+                    Record::Proven(vec![n as u32]),
+                    Record::Removing(vec![n as u32]),
+                ])?;
+                if let Err(f) = sys.remove(held.file, Some(&held.all)) {
                     self.note(n, Note::Stays(f.into()))
                 }
             }
@@ -1053,17 +1061,14 @@ impl<'a> Run<'a> {
                     None => true,
                     Some(made) => {
                         self.unpin();
-                        let open = match self.folder(to.folder, Will::Change)? {
-                            Ok(above) => self.sys.open(&above, &to.name, How::Remove),
-                            Err(f) => Err(f),
-                        };
-                        match open {
-                            Ok(f) if f.stamp().same_file(&made) => self.sys.remove(f).is_ok(),
+                        let source = from.clone().zip(self.item(n).was);
+                        match self.take_folder(&to, &made, source)? {
+                            Ok(true) => true,
                             // Somebody else's has its name. Without IDs nobody
                             // can say that, and it stays.
-                            Ok(_) => made.id != 0,
+                            Ok(false) => made.id != 0,
                             // It went before a cut, or with the one above it.
-                            Err(f) => f.why() == Why::Missing,
+                            Err(why) => why == Trouble::Missing,
                         }
                     }
                 };
@@ -1086,24 +1091,17 @@ impl<'a> Run<'a> {
                         .or_else(|f| (f.why() == Why::Missing).then_some(None).ok_or(f)),
                     _ => Ok(None),
                 };
-                let r = source.and_then(|source| {
-                    let t = target?;
-                    if let Some((s, name)) = source {
-                        self.folder_streams((&s, name), (&t, &to.name))?
-                    }
-                    self.dress_folder(&t, &to.name, dress)
+                let carried = source.and_then(|source| match (source, &target) {
+                    (Some((s, name)), Ok(t)) => self.folder_streams((&s, name), (t, &to.name)),
+                    (_, Err(f)) => Err(*f),
+                    _ => Ok(()),
                 });
-                if let Err(f) = r {
-                    // The source of a move stays for the sake of what is
-                    // written on it.
-                    self.note(
-                        n,
-                        if f.why() == Why::Other {
-                            Note::Streams
-                        } else {
-                            Note::Stays(f.into())
-                        },
-                    );
+                // A source that is to go looks for each of them, and stays.
+                if carried.is_err() {
+                    self.note(n, Note::Streams)
+                }
+                if let Err(f) = target.and_then(|t| self.dress_folder(&t, &to.name, dress)) {
+                    self.note(n, Note::Stays(f.into()));
                     let empty = (0..self.job.plan.items.len())
                         .find(|m| self.item(*m).act == Act::Empty && self.item(*m).from == from);
                     if let Some(m) = empty.filter(|m| self.sofar.ends[*m].is_none()) {
@@ -1138,13 +1136,14 @@ impl<'a> Run<'a> {
             }
             let read = sys.open_stream(a, an, s, How::Read)?;
             let write = match sys.open_stream(b, bn, s, How::New) {
-                // From before a cut.
+                // From before a cut, and perhaps not on the disk.
                 Err(f) if f.why() == Why::Taken => {
-                    let there = sys.open_stream(b, bn, s, How::Read)?;
-                    if prove::same(sys, &read, &there, &|_| true)? {
-                        continue;
+                    let there = sys.open_stream(b, bn, s, How::Ours)?;
+                    if !prove::same(sys, &read, &there, &|_| true)? {
+                        return Err(f);
                     }
-                    return Err(f);
+                    self.flush(Step::FlushStream, &there, Flush::Disk)?;
+                    continue;
                 }
                 r => r?,
             };
@@ -1184,25 +1183,87 @@ impl<'a> Run<'a> {
         self.unpin();
         let from = self.from(n);
         let was = self.item(n).was.unwrap_or_default();
-        let r = self.folder(from.folder, Will::Take)?.and_then(|above| {
-            let f = self.patiently(|| self.sys.open(&above, &from.name, How::Remove))?;
-            if !f.look.folder() || (was.id != 0 && !f.stamp().same_file(&was)) {
-                return Ok(false);
-            }
-            self.sys.remove(f).map(|()| true)
+        // What is written on it has to be somewhere else as well: on the
+        // folder this job made from it, or on the one it was made from.
+        let made = (0..self.job.plan.items.len()).find(|m| {
+            let item = self.item(*m);
+            item.act == Act::Folder && item.from == Some(from.clone())
         });
+        let twin = made
+            .and_then(|m| self.item(m).to.clone().zip(self.job.state[m].made))
+            .or(self.item(n).first.clone());
+        let r = if delete {
+            self.folder(from.folder, Will::Take)?
+                .and_then(|above| self.patiently(|| self.sys.open(&above, &from.name, How::Remove)))
+                .map_err(Trouble::from)
+                .and_then(|f| {
+                    let same = f.look.folder() && (was.id == 0 || f.stamp().same_file(&was));
+                    if same {
+                        self.sys.remove(f, None)?
+                    }
+                    Ok(same)
+                })
+        } else {
+            self.take_folder(&from, &was, twin)?
+        };
         match r {
             Ok(true) => self.end(n, End::Done),
             Ok(false) => self.fail(n, Trouble::Changed),
             // Gone, or the folder it was in is.
-            Err(f) if f.why() == Why::Missing => self.end(n, End::Done),
-            Err(f) if delete => self.fail(n, f),
-            Err(f) => {
-                self.note(n, Note::Stays(f.into()));
+            Err(Trouble::Missing) => self.end(n, End::Done),
+            Err(why) if delete => self.fail(n, why),
+            Err(why) => {
+                self.note(n, Note::Stays(why));
                 self.end(n, End::Done)
             }
         }
         Ok(())
+    }
+    /// Remove a folder that has nothing in it, and nothing on it that is not
+    /// also written on `twin`. False when another one has its name.
+    fn take_folder(
+        &mut self,
+        at: &At,
+        was: &Stamp,
+        twin: Option<(At, Stamp)>,
+    ) -> Go<Result<bool, Trouble>> {
+        let twin = match twin {
+            Some((other, stamp)) => self
+                .folder(other.folder, Will::Read)?
+                .ok()
+                .map(|f| (f, other.name, stamp)),
+            None => None,
+        };
+        let above = match self.folder(at.folder, Will::Take)? {
+            Ok(f) => f,
+            Err(f) => return Ok(Err(f.into())),
+        };
+        let sys = self.sys;
+        let take = || -> Result<bool, Trouble> {
+            let f = self.patiently(|| sys.open(&above, &at.name, How::Remove))?;
+            if !f.look.folder() || (was.id != 0 && !f.stamp().same_file(was)) {
+                return Ok(false);
+            }
+            let streams = sys.streams(&f)?;
+            // Each is held, if it is the same on the other one.
+            let hold = |s: &Stream| -> Option<File> {
+                let (b, name, stamp) = twin.as_ref()?;
+                let there = sys.open(b, name, How::Look).ok()?.stamp();
+                let mine = sys.open_stream(&above, &at.name, s, How::Take).ok()?;
+                let other = sys.open_stream(b, name, s, How::Disk).ok()?;
+                let same = (stamp.id == 0 || there.same_file(stamp))
+                    && prove::same(sys, &mine, &other, &|_| true) == Ok(true);
+                same.then_some(mine)
+            };
+            let more = streams.iter().filter(|s| !s.main());
+            let _held: Vec<File> = more
+                .map(hold)
+                .collect::<Option<_>>()
+                .ok_or(Trouble::Streams)?;
+            sys.remove(f, Some(&streams))?;
+            Ok(true)
+        };
+        Ok(take())
     }
 
     // --- new files -------------------------------------------------------
@@ -1341,6 +1402,7 @@ impl<'a> Run<'a> {
                     }
                     _ => ready.push(w),
                 },
+                Err(Trouble::Streams) => self.ask_streams(n)?,
                 Err(why) => self.came_to_nothing(n, why)?,
             }
         }
@@ -1475,7 +1537,7 @@ impl<'a> Run<'a> {
             let left = w
                 .held
                 .filter(|_| carry)
-                .and_then(|h| self.sys.remove(h.file).err());
+                .and_then(|h| self.sys.remove(h.file, Some(&h.all)).err());
             (w.n, left)
         });
         for (n, left) in ends {
@@ -1489,7 +1551,7 @@ impl<'a> Run<'a> {
     /// Remove a temporary file of this item, if there is one.
     fn remove_temp(&self, at: &Folder, name: &Name) -> Res<()> {
         match self.patiently(|| self.sys.open(at, name, How::Remove)) {
-            Ok(f) => self.sys.remove(f),
+            Ok(f) => self.sys.remove(f, None),
             Err(f) if f.why() == Why::Missing => Ok(()),
             Err(f) => Err(f),
         }
@@ -1600,25 +1662,42 @@ impl<'a> Run<'a> {
         let free = |k: &u32| !matches!(self.there(at, &name.again(*k, false)), Ok(Some(_)));
         name.again((2..).find(free).expect("some number is free"), false)
     }
-    /// Open a source and all of its streams, so that nobody writes to it.
-    fn hold(&self, at: &Folder, name: &Name, how: How, streams: bool) -> Res<Held> {
-        let file = self.patiently(|| self.sys.open(at, name, how))?;
-        let mut held = Held {
-            file,
-            streams: vec![],
+    /// Open a source that is to go, and all of its streams, so that nobody
+    /// writes to it.
+    fn hold(&self, at: &Folder, name: &Name) -> Res<Held> {
+        let file = self.patiently(|| self.sys.open(at, name, How::Take))?;
+        let all = self.sys.streams(&file)?;
+        let more = all.iter().filter(|s| !s.main());
+        let open = |s: &Stream| {
+            let file = self.sys.open_stream(at, name, s, How::Take)?;
+            Ok((s.clone(), file))
         };
-        if streams {
-            for s in self
-                .sys
-                .streams(&held.file)?
-                .into_iter()
-                .filter(|s| !s.main())
-            {
-                let open = self.sys.open_stream(at, name, &s, how)?;
-                held.streams.push((s, open))
-            }
+        Ok(Held {
+            streams: more.map(open).collect::<Res<_>>()?,
+            file,
+            all,
+        })
+    }
+    /// The source has a stream now that the target cannot keep, and that the
+    /// user has not heard of. Nothing is lost before they have.
+    fn ask_streams(&mut self, n: usize) -> Go {
+        if self.job.cancelled && !self.forward(n) && self.take_back(n, End::Cancelled)? {
+            return Ok(());
         }
-        Ok(held)
+        let (from, to) = (self.from(n), self.to(n));
+        let (a, b) = (
+            self.folder(from.folder, Will::Read)?,
+            self.folder(to.folder, Will::Read)?,
+        );
+        let names = a.and_then(|a| {
+            let file = self.patiently(|| self.sys.open(&a, &from.name, How::Look))?;
+            Ok(self.item(n).loses(&b?.volume, &self.sys.streams(&file)?))
+        });
+        match names {
+            Ok(names) if names.is_empty() => self.came_to_nothing(n, Trouble::Changed),
+            Ok(names) => self.wait_for(n, Clash::Streams(names)),
+            Err(f) => self.came_to_nothing(n, f.into()),
+        }
     }
     /// Write all of these. Four at a time where the engine is ours, in one
     /// queue where it is Windows'.
@@ -1664,7 +1743,7 @@ impl<'a> Run<'a> {
                 (Some(r), _) => out.push((*n, r)),
                 (None, Some(s)) => {
                     let from = self.from(*n);
-                    let r = self.source(*n, s, &from.name, &notes).and_then(|h| {
+                    let r = self.source(*n, s, target, &notes).and_then(|h| {
                         self.remove_temp(target, &temps[n])?;
                         Ok(h)
                     });
@@ -1693,7 +1772,7 @@ impl<'a> Run<'a> {
             for ((n, _, target, _, h, again), said) in held.into_iter().zip(said) {
                 let r = match said {
                     Ok(Arrived::Named(name)) if name == temps[&n] => {
-                        self.finish(n, target, h, again, many)
+                        self.finish(n, target, h, again, many, &notes)
                     }
                     Ok(_) => Err(Trouble::Taken),
                     Err(f) => Err(f.into()),
@@ -1708,12 +1787,17 @@ impl<'a> Run<'a> {
         out.sort_by_key(|o| o.0);
         Ok(out)
     }
-    /// A file that this job wrote, open so that it can be flushed. A read-only
-    /// one loses its mark for this moment. The handle keeps its rights when
-    /// the mark is back, and that is before anything is flushed.
-    fn ours(&self, at: &Folder, name: &Name) -> Res<File> {
+    /// A file that this job wrote, open so that it can be flushed, or one of
+    /// its streams. A read-only one loses its mark for this moment. The handle
+    /// keeps its rights when the mark is back, and that is before anything is
+    /// flushed.
+    fn ours(&self, at: &Folder, name: &Name, stream: Option<&Stream>) -> Res<File> {
         let sys = self.sys;
-        let fault = match sys.open(at, name, How::Ours) {
+        let open = || match stream {
+            Some(s) => sys.open_stream(at, name, s, How::Ours),
+            None => sys.open(at, name, How::Ours),
+        };
+        let fault = match open() {
             Err(f) if f.why() == Why::Denied => f,
             r => return r,
         };
@@ -1728,7 +1812,7 @@ impl<'a> Run<'a> {
             created: None,
         };
         sys.dress(&mark, dress(attrs & !READ_ONLY))?;
-        let file = sys.open(at, name, How::Ours);
+        let file = open();
         sys.dress(&mark, dress(attrs))?;
         file
     }
@@ -1742,7 +1826,7 @@ impl<'a> Run<'a> {
     ) -> Option<Result<New, Trouble>> {
         let safe = self.job.state[n].safe?;
         let name = temporary(self.job.id, n);
-        let temp = match self.patiently(|| self.ours(target, &name)) {
+        let temp = match self.patiently(|| self.ours(target, &name, None)) {
             Ok(f) => f,
             Err(f) if f.why() == Why::Missing => return None,
             Err(f) => return Some(Err(self.who(f, target, &name))),
@@ -1753,8 +1837,13 @@ impl<'a> Run<'a> {
         let mut held = None;
         if self.item(n).act == Act::Carry {
             let from = self.from(n);
-            match source.map(|s| self.hold(s, &from.name, How::Take, !self.item(n).link)) {
-                Some(Ok(h)) if h.file.stamp().unchanged(&self.job.was(n)?) => held = Some(h),
+            match source.map(|s| self.hold(s, &from.name)) {
+                Some(Ok(h)) if h.file.stamp().unchanged(&self.job.was(n)?) => {
+                    if !self.item(n).loses(&target.volume, &h.all).is_empty() {
+                        return Some(Err(Trouble::Streams));
+                    }
+                    held = Some(h)
+                }
                 Some(Ok(h)) if h.file.stamp().same_file(&self.job.was(n)?) => return None,
                 // Another file has its name, so the source is gone.
                 Some(Ok(_)) => {}
@@ -1781,37 +1870,40 @@ impl<'a> Run<'a> {
         &self,
         n: usize,
         at: &Folder,
-        name: &Name,
+        target: &Folder,
         notes: &Mutex<Vec<(usize, Note)>>,
     ) -> Result<(Held, Option<Stamp>), Trouble> {
         let item = self.item(n);
+        let name = &self.from(n).name;
         let carry = item.act == Act::Carry;
-        let how = if carry { How::Take } else { How::Read };
-        // Streams that will not fit are told about, those of a source that
-        // goes are proven.
-        let streams = !item.link && carry;
+        // Only a source that goes is held with its streams.
+        let alone = |file| Held {
+            file,
+            streams: vec![],
+            all: vec![],
+        };
         let first = if carry {
-            self.hold(at, name, how, streams)
+            self.hold(at, name)
         } else {
-            self.sys.open(at, name, how).map(|file| Held {
-                file,
-                streams: vec![],
-            })
+            self.sys.open(at, name, How::Read).map(alone)
         };
         let held = match first {
             Err(f) if f.why() == Why::Busy && !carry => {
                 // Somebody has it open for writing. It is copied all the same.
-                let held = self
-                    .hold(at, name, How::ReadAnyway, false)
+                let file = self
+                    .patiently(|| self.sys.open(at, name, How::ReadAnyway))
                     .map_err(|f| self.who(f, at, name))?;
                 notes.lock().unwrap().push((n, Note::InUse));
-                held
+                alone(file)
             }
             r => r.map_err(|f| self.who(f, at, name))?,
         };
         let (was, is) = (self.job.was(n).unwrap_or_default(), held.file.stamp());
         if held.file.look.link() != item.link || held.file.look.folder() {
             return Err(Trouble::Changed);
+        }
+        if !item.loses(&target.volume, &held.all).is_empty() {
+            return Err(Trouble::Streams);
         }
         if is.unchanged(&was) {
             return Ok((held, None));
@@ -1838,7 +1930,7 @@ impl<'a> Run<'a> {
         }
         let source = source.ok_or(Trouble::Missing)?;
         let (from, temp) = (self.from(n), temporary(self.job.id, n));
-        let (held, again) = self.source(n, source, &from.name, notes)?;
+        let (held, again) = self.source(n, source, target, notes)?;
         if self.item(n).link {
             let data = self.sys.link_data(&held.file)?;
             self.remove_temp(target, &temp)?;
@@ -1852,7 +1944,7 @@ impl<'a> Run<'a> {
                     f.into()
                 }
             })?;
-            return self.finish(n, target, held, again, many);
+            return self.finish(n, target, held, again, many, notes);
         }
         let mut r = copy((source, &from.name), (target, &temp));
         if r.is_err_and(|f| f.why() == Why::Taken) {
@@ -1861,24 +1953,10 @@ impl<'a> Run<'a> {
             r = copy((source, &from.name), (target, &temp));
         }
         r?;
-        if !target.volume.streams() && source.volume.streams() {
-            for s in self.sys.streams(&held.file)?.iter().filter(|s| !s.main()) {
-                let note = if s.internet_mark() {
-                    Note::Mark
-                } else {
-                    Note::Streams
-                };
-                notes.lock().unwrap().push((n, note))
-            }
-        }
-        // Somebody wrote to it while it was read.
-        if self.sys.look(&held.file)?.stamp != held.file.stamp() {
-            notes.lock().unwrap().push((n, Note::InUse))
-        }
-        self.finish(n, target, held, again, many)
+        self.finish(n, target, held, again, many, notes)
     }
-    /// A temporary file that was just written: is it all there, and send it
-    /// to the disk.
+    /// A temporary file that was just written: is it all there, what is to be
+    /// said about it, and send it to the disk.
     fn finish(
         &self,
         n: usize,
@@ -1886,19 +1964,33 @@ impl<'a> Run<'a> {
         held: Held,
         again: Option<Stamp>,
         many: bool,
+        notes: &Mutex<Vec<(usize, Note)>>,
     ) -> Result<New, Trouble> {
         let (sys, name) = (self.sys, temporary(self.job.id, n));
-        let temp = self.ours(target, &name)?;
+        let temp = self.ours(target, &name, None)?;
+        let note = |note| notes.lock().unwrap().push((n, note));
         if self.item(n).link {
             let (a, b) = (sys.link_data(&held.file)?, sys.link_data(&temp)?);
             if !crate::links::same(&a, &b) {
                 return Err(Trouble::Differs);
             }
-        } else if temp.look.stamp.size != held.file.look.stamp.size
-            && sys.look(&held.file)?.stamp == held.file.stamp()
-        {
-            // Nobody has written to the source, so it should be this long.
-            return Err(Trouble::Differs);
+        } else {
+            // Somebody wrote to it while it was read. If nobody did, the copy
+            // should be this long.
+            if sys.look(&held.file)?.stamp != held.file.stamp() {
+                note(Note::InUse)
+            } else if temp.look.stamp.size != held.file.look.stamp.size {
+                return Err(Trouble::Differs);
+            }
+            if !target.volume.streams() {
+                for s in sys.streams(&held.file)?.iter().filter(|s| !s.main()) {
+                    note(if s.internet_mark() {
+                        Note::Mark
+                    } else {
+                        Note::Streams
+                    })
+                }
+            }
         }
         let how = if many && target.volume.flush_later() {
             Flush::Later
@@ -1906,6 +1998,13 @@ impl<'a> Run<'a> {
             Flush::Disk
         };
         self.flush(Step::FlushNew, &temp, how)?;
+        // The flush of a file says nothing about its other streams.
+        if target.volume.streams() {
+            for s in sys.streams(&temp)?.iter().filter(|s| !s.main()) {
+                let stream = self.ours(target, &name, Some(s))?;
+                self.flush(Step::FlushStreams, &stream, how)?
+            }
+        }
         let mut stamp = temp.stamp();
         if stamp.id == 0 && !self.item(n).link {
             stamp.hash = Some(prove::hash(sys, &temp)?)
@@ -1926,7 +2025,8 @@ impl<'a> Run<'a> {
         if link {
             let back = sys.open(target, name, How::Look)?;
             let same = crate::links::same(&sys.link_data(&held.file)?, &sys.link_data(&back)?);
-            return Ok(same || !takes(sys, Step::ProofOfLinks));
+            // A link is made anew, without anything that is written on it.
+            return Ok((same && held.streams.is_empty()) || !takes(sys, Step::ProofOfLinks));
         }
         let told = |_: u64| !self.watch.stop() || self.job.cancelled || self.forward(n);
         let back = sys.open(target, name, How::Disk)?;
@@ -1935,7 +2035,10 @@ impl<'a> Run<'a> {
         }
         if target.volume.streams() && takes(sys, Step::ProofOfStreams) {
             for (s, file) in &held.streams {
-                let back = sys.open_stream(target, name, s, How::Disk)?;
+                let back = match sys.open_stream(target, name, s, How::Disk) {
+                    Err(f) if f.why() == Why::Missing => return Ok(false),
+                    r => r?,
+                };
                 if !prove::same(sys, file, &back, &told)? {
                     return Ok(false);
                 }
@@ -2289,7 +2392,7 @@ impl<'a> Run<'a> {
                 .patiently(|| self.sys.open(&home, &self.first(n), How::Remove))
                 .and_then(|f| {
                     if f.stamp().unchanged(&old.stamp) {
-                        return self.sys.remove(f);
+                        return self.sys.remove(f, None);
                     }
                     // Written to since the job was settled.
                     let at = self.sys.folder(
@@ -2304,7 +2407,7 @@ impl<'a> Run<'a> {
             let at = self.folder(h, Will::Change)?;
             let gone = at
                 .and_then(|at| self.sys.open(&at, &name, How::Remove))
-                .and_then(|f| self.sys.remove(f));
+                .and_then(|f| self.sys.remove(f, None));
             // What somebody else put into it stays, and is not our concern.
             left |= gone.is_err_and(|f| !matches!(f.why(), Why::Missing | Why::NotEmpty));
         }
@@ -2746,7 +2849,7 @@ impl<'a> Run<'a> {
                     if !f.stamp().unchanged(&was) {
                         return Err(Trouble::Changed);
                     }
-                    self.sys.remove(f).map_err(Into::into)
+                    self.sys.remove(f, None).map_err(Into::into)
                 });
                 (n, r)
             });
@@ -2792,10 +2895,12 @@ impl<'a> Run<'a> {
                     .patiently(|| self.sys.open(&at, &from.name, How::Remove))
                     .map_err(|f| self.who(f, &at, &from.name))
                     .and_then(|f| {
-                        if !f.stamp().unchanged(&was) {
+                        // First what it has, then whether that is all it had.
+                        let all = self.sys.streams(&f)?;
+                        if !self.sys.look(&f)?.stamp.unchanged(&was) {
                             return Err(Trouble::Changed);
                         }
-                        self.sys.remove(f).map_err(Into::into)
+                        self.sys.remove(f, Some(&all)).map_err(Into::into)
                     });
                 self.end(n, r.map_or_else(End::Failed, |()| End::Done))
             }

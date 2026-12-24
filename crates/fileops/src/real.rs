@@ -132,7 +132,7 @@ impl Real {
             How::Take => (read | DELETE.0 | marks, FILE_SHARE_READ),
             How::Rename => (DELETE.0 | look, everyone),
             How::Remove => (DELETE.0 | look | marks, FILE_SHARE_READ | FILE_SHARE_DELETE),
-            How::New if stream => (all, everyone),
+            How::New | How::Ours if stream => (all, everyone),
             How::Ours | How::New => (all | DELETE.0, FILE_SHARE_READ),
             How::Dress => (look | FILE_WRITE_ATTRIBUTES.0, everyone),
             How::Disk => (read, everyone),
@@ -314,6 +314,10 @@ fn rename_to(file: &File, to: &Path, flags: Option<u32>) -> Res<()> {
         )
     })
 }
+const CHANGED_NOW: Fault = Fault {
+    call: Call::Remove,
+    code: CHANGED,
+};
 /// What the attributes of a copy can be set to.
 const KEPT: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x2000;
 
@@ -731,7 +735,7 @@ impl Sys for Real {
         }
         .map_err(|e| {
             // What was made for it is empty and ours.
-            let _ = self.remove(file);
+            let _ = self.remove(file, None);
             from(Call::MakeLink, &e)
         })
     }
@@ -765,28 +769,45 @@ impl Sys for Real {
         // Replace what is there, whoever still has the old one open.
         rename_to(file, &to.place.join(name.os()), Some(1 | 2))
     }
-    fn remove(&self, file: File) -> Res<()> {
+    fn remove(&self, file: File, known: Option<&[Stream]>) -> Res<()> {
         let flags = [
             FILE_DISPOSITION_FLAG_DELETE,
             FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
             FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
         ];
-        let full = FILE_DISPOSITION_INFO_EX {
-            Flags: FILE_DISPOSITION_INFO_EX_FLAGS(flags.iter().fold(0, |all, f| all | f.0)),
+        let set = |flags| {
+            let full = FILE_DISPOSITION_INFO_EX { Flags: flags };
+            unsafe {
+                SetFileInformationByHandle(
+                    file.raw(),
+                    FileDispositionInfoEx,
+                    (&raw const full).cast(),
+                    size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+                )
+            }
+            .map_err(|e| from(Call::Remove, &e))
         };
-        let r = unsafe {
-            SetFileInformationByHandle(
-                file.raw(),
-                FileDispositionInfoEx,
-                (&raw const full).cast(),
-                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
-            )
+        // It is marked, and goes when the handle is closed. Until then nobody
+        // can open it any more, so what it has now is all it will ever have.
+        let known_all = || match known {
+            Some(known) => self
+                .streams(&file)
+                .and_then(|now| same_streams(&now, known).then_some(()).ok_or(CHANGED_NOW)),
+            None => Ok(()),
         };
-        let Err(e) = r else { return Ok(()) };
-        let fault = from(Call::Remove, &e);
+        let all = FILE_DISPOSITION_INFO_EX_FLAGS(flags.iter().fold(0, |all, f| all | f.0));
+        let fault = match set(all) {
+            Ok(()) => {
+                return known_all()
+                    .or_else(|f| set(FILE_DISPOSITION_FLAG_DO_NOT_DELETE).and(Err(f)))
+            }
+            Err(fault) => fault,
+        };
         if !matches!(fault.code, 1 | 50 | 87 | 124) {
             return Err(fault);
         }
+        // An older kind of drive. Those that have streams know the way above.
+        known_all()?;
         let marks = |attrs| {
             self.dress(
                 &file,

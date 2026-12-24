@@ -387,7 +387,11 @@ impl Disk {
         Ok(())
     }
     /// Out of everybody's sight, by the handle that would have removed it.
-    pub fn remove(&self, file: File) -> Res<()> {
+    pub fn remove(&self, file: File, known: Option<&[Stream]>) -> Res<()> {
+        let now = self.real.streams(&file)?;
+        if known.is_some_and(|k| !same_streams(k, &now)) {
+            return Err(Fault::new(Call::Remove, CHANGED));
+        }
         let (path, _) = place(&file);
         let (spot, look) = self.spot(&path);
         if look.folder() && fs::read_dir(&path).unwrap().next().is_some() {
@@ -650,7 +654,7 @@ mod tests {
                 let file = lab.open(at, &name("new"), How::New).unwrap();
                 lab.write(&file, 0, b"abcd").unwrap();
                 let old = lab.open(at, &name("old"), How::Remove).unwrap();
-                lab.remove(old).unwrap();
+                lab.remove(old, None).unwrap();
                 lab.flush(&file, Flush::Disk).unwrap();
                 lab.write(&file, 0, b"efgh").unwrap();
             },
@@ -692,7 +696,7 @@ mod tests {
                 lab.rename(&new, at, &name("c")).unwrap();
                 drop(old);
                 assert_eq!(id("b"), was);
-                lab.remove(lab.open(at, &name("b"), How::Remove).unwrap())
+                lab.remove(lab.open(at, &name("b"), How::Remove).unwrap(), None)
                     .unwrap();
                 assert!(lab.by_id(at, was).unwrap().is_none());
             },

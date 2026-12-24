@@ -259,6 +259,7 @@ impl Draft {
                     (item.old, item.old_name) = (Some(Old { stamp, goes }), name);
                 }
                 (Answer::Yes, Clash::NoBin) => self.for_good(sys, n),
+                (Answer::Yes, Clash::Streams(names)) => self.plan.items[n].without = names.clone(),
                 _ => {}
             }
         }
@@ -777,15 +778,9 @@ impl Maker<'_> {
         self.takes(n, dst, &new, there, twin);
         // The mark of the internet is told about when it is lost. What else
         // would go with the source is asked about.
-        if act == Act::Carry && !dst.volume.streams() && src.folder.volume.streams() && !look.link()
-        {
+        if act == Act::Carry && src.folder.volume.streams() && !dst.volume.streams() {
             let file = self.sys.open(&src.folder, name, How::Look)?;
-            let more = self
-                .sys
-                .streams(&file)?
-                .into_iter()
-                .filter(|s| !s.main() && !s.internet_mark());
-            let names: Vec<_> = more.map(|s| String::from_utf16_lossy(&s.name)).collect();
+            let names = self.draft.plan.items[n].loses(&dst.volume, &self.sys.streams(&file)?);
             if !names.is_empty() {
                 self.draft.ask(n, Clash::Streams(names))
             }

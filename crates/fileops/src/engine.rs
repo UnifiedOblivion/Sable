@@ -130,7 +130,11 @@ impl Engine {
             let item = &job.plan.items[*n as usize];
             let change = match answer {
                 Answer::Skip => Change::Skip,
-                Answer::Again | Answer::Yes => Change::Again,
+                Answer::Again => Change::Again,
+                Answer::Yes => match &q.clash {
+                    Clash::Streams(names) => Change::Without(names.clone()),
+                    _ => Change::Again,
+                },
                 Answer::Both | Answer::Replace => {
                     let Some(to) = &item.to else { continue };
                     let at = self

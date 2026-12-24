@@ -54,7 +54,8 @@ pub enum Act {
     Recycle = 5,
     /// `from` goes for good.
     Delete = 6,
-    /// The folder `from` goes, if there is nothing in it.
+    /// The folder `from` goes, if there is nothing in it, and nothing on it
+    /// that would be lost.
     Empty = 7,
     /// `from` is a copy of ours: it goes for good while `first` is there
     /// unchanged, and to the bin otherwise.
@@ -108,7 +109,8 @@ pub struct Item {
     /// The name of what gives way or comes back, where it is not the item's:
     /// `readme` that makes room for `README`.
     pub old_name: Option<Name>,
-    /// The original of what `Unmake` removes.
+    /// The original of what `Unmake` removes, or of a folder that `Empty`
+    /// does.
     pub first: Option<(At, Stamp)>,
     /// A link, copied as one.
     pub link: bool,
@@ -116,6 +118,9 @@ pub struct Item {
     pub folder: bool,
     /// Attributes and time of a folder, for the one made after it.
     pub dress: Option<(u32, u64)>,
+    /// Streams of `from` that the user has given up: the target cannot keep
+    /// them.
+    pub without: Vec<String>,
     /// Bytes, for the progress.
     pub size: u64,
 }
@@ -135,8 +140,20 @@ impl Item {
             link: false,
             folder: false,
             dress: None,
+            without: vec![],
             size: 0,
         }
+    }
+    /// What would go with the source of a move for good, and nobody has said
+    /// yes to that. The mark of the internet is only told about.
+    pub fn loses(&self, target: &Volume, streams: &[Stream]) -> Vec<String> {
+        if self.act != Act::Carry || self.link || target.streams() {
+            return vec![];
+        }
+        let more = streams.iter().filter(|s| !s.main() && !s.internet_mark());
+        more.map(Stream::text)
+            .filter(|s| !self.without.contains(s))
+            .collect()
     }
 }
 wire! {
@@ -205,6 +222,8 @@ pub enum Change {
     Replace = 2 (old: Old, name: Option<Name>),
     Skip = 3,
     Again = 4,
+    /// These streams may be lost.
+    Without = 5 (names: Vec<String>),
 }
 }
 wire! {
@@ -262,6 +281,8 @@ pub enum Trouble {
     /// Windows' engine ended and did not say what it did with this one. It is
     /// still where it was.
     Unknown = 26,
+    /// Something is written on it, beside its content, that would be lost.
+    Streams = 27,
 }
 }
 impl Trouble {
@@ -491,6 +512,7 @@ impl Job {
                         }
                         Change::Replace(old, name) => (item.old, item.old_name) = (Some(old), name),
                         Change::Skip => s.skip = true,
+                        Change::Without(names) => item.without.extend(names),
                         Change::Again => {}
                     }
                 }

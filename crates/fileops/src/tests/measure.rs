@@ -40,8 +40,20 @@ fn a_copy_beside_the_handle_that_will_delete() {
         mover.is_ok()
     );
     assert!(writer.is_err() && mover.is_err() && side.is_ok());
+    // Another stream can be added all the same. The file then stays as it is,
+    // and with that stream on the list it goes.
+    fs::write(room.at("a.txt:late"), b"late").unwrap();
+    let more = sys.streams(&held).unwrap();
+    let kept = sys.remove(held, Some(&streams));
+    assert_eq!(kept.unwrap_err().code, CHANGED);
+    let read = |p: &str| fs::read(room.at(p)).unwrap();
+    assert_eq!(
+        (read("a.txt"), read("a.txt:late")),
+        (b"content".to_vec(), b"late".to_vec())
+    );
+    let held = sys.open(&home, &name("a.txt"), How::Take).unwrap();
+    sys.remove(held, Some(&more)).unwrap();
     drop(side);
-    sys.remove(held).unwrap();
     assert!(!room.at("a.txt").exists());
     // The engine is built on this answer.
     assert_eq!(beside.is_ok(), super::super::COPIES_BESIDE);
@@ -402,7 +414,7 @@ fn small_things_the_engine_stands_on() {
     assert!(r.look.read_only() && r.stamp().id == id);
     // Somebody who looks at it meanwhile does not keep the name.
     let look = sys.open(&home, &name("r"), How::Look).unwrap();
-    sys.remove(r).unwrap();
+    sys.remove(r, None).unwrap();
     assert!(!room.at("r").exists());
     drop(look);
     assert!(sys.by_id(&home, id).unwrap().is_none_or(|f| !f.bin));
@@ -417,7 +429,7 @@ fn small_things_the_engine_stands_on() {
     for n in ["twin.", "twin ", "CON", "nul.txt", " lead"] {
         drop(ours(n));
         let f = sys.open(&home, &name(n), How::Remove).unwrap();
-        sys.remove(f).unwrap();
+        sys.remove(f, None).unwrap();
     }
     // Links are made again as what they are.
     fs::create_dir(room.at("real")).unwrap();
@@ -435,7 +447,7 @@ fn small_things_the_engine_stands_on() {
             crate::links::same(&data, &sys.link_data(&l).unwrap()),
             "{n}"
         );
-        sys.remove(l).unwrap();
+        sys.remove(l, None).unwrap();
     }
     assert!(room.at("real").exists() && room.at("A").exists());
     // Who holds it.
