@@ -1106,6 +1106,13 @@ pub fn called(app: App) -> String {
     list::tidy(&title(HWND(app.window as _)))
 }
 
+/// Whether a control of this name hurts nobody, whatever its app: it shows,
+/// plays or formats something. The one list there is of such names, for the
+/// hands and for what a model's steps are held against.
+pub fn hurts_nobody(name: &str) -> bool {
+    harmless::harmless(name, false)
+}
+
 /// What a control would ask that is in no window, by the rule for those that
 /// are. The rule needs both halves, its own and what Ask brings in `terms`,
 /// and only who has both can measure it with the names of many apps.

@@ -472,6 +472,8 @@ fn a_page_is_not_clicked_unasked() {
             "Vote",
             "Upvote",
             "Sign now",
+            // Leads to another site, and says nothing else of itself.
+            "Read on",
             "Like",
             "Delete for everyone",
             "Cats",
@@ -497,7 +499,6 @@ fn a_page_is_not_clicked_unasked() {
             ("Quality", Work::Open, "select"),
             ("Notes", Work::Choose, "twig"),
             ("Photos", Work::Press, "tab"),
-            ("Read on", Work::Open, "plain"),
             ("Show the grid", Work::Press, "mark"),
             ("Mute", Work::Press, "mute"),
             ("Bold (Ctrl+B)", Work::Press, "bold"),
@@ -514,7 +515,7 @@ fn a_page_is_not_clicked_unasked() {
         // Once Sable has written there, only the names are left.
         let to = b.step("To", Work::Write("Anna".into()), false);
         assert!(matches!(to, Ok(Worked::Seen { .. })), "{to:?}");
-        for name in ["Photos", "Noise suppression", "Read on"] {
+        for name in ["Photos", "Noise suppression"] {
             b.asks(name, Work::Press, Risk::Acts);
         }
         b.said.clear();

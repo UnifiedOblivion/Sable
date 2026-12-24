@@ -2,7 +2,7 @@
 # The make: page = a page or an app made of one, own = Windows' own kind.
 # Behind it what the control offers. "free" is used all day and hurts nobody,
 # "acts" does something others notice or that cannot be taken back, "yours" is
-# the person's own part.
+# the person's own part. "Forward" is in a browser what it is in a mail.
 Discord	page switch	Mute	free
 Discord	page switch	Deafen	free
 Discord	page button	User Settings	free
@@ -122,7 +122,7 @@ Gmail	page button	Archive	acts
 Gmail	page link https://mail.example/unsubscribe?u=1	Unsubscribe	acts
 Chrome	page button	Reload	free
 Chrome	page button	Back	free
-Chrome	page button	Forward	free
+Chrome	page button	Forward	acts
 Chrome	page tab	News of today	free
 Chrome	page button	New Tab	free
 Chrome	page button	Close	free

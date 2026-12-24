@@ -2,6 +2,9 @@
 //! list like this may only ever make something free. What is not on it is
 //! asked about, so a gap costs a question and no more.
 //!
+//! It is the only one there is: what a model's steps are held against goes by
+//! it as well.
+//!
 //! `harmless.txt` has what these controls are called in some hundred
 //! languages, by the translations of Chromium and of pdf.js and, for what
 //! those do not have, by hand. A name that also stands for something that
@@ -172,6 +175,12 @@ mod tests {
             "Picture-in-picture",
             "Go back",
             "Show more",
+            "Close window",
+            "Library",
+            "Filter",
+            "Nächstes Lied",
+            "Bibliothèque",
+            "その他",
             // Other languages of Windows.
             "Wiedergeben",
             "Nächste Seite",
@@ -271,6 +280,23 @@ mod tests {
             "שלח",
             "إرسال",
             "Αποστολή",
+            // To go forward, and to send a message on.
+            "Forward",
+            "Weiterleiten",
+            "Reenviar",
+            "Proslijedi",
+            "Chuyển tiếp",
+            "ส่งต่อ",
+            "ارسال کردن",
+            // To go on, to top up, to add, to sign in and to be done.
+            "Resume",
+            "Fortsetzen",
+            "Edasi",
+            "Recharger",
+            "Recargar",
+            "Lisää",
+            "Giriş",
+            "Fet",
             // Words of the list with something behind them.
             "Play for $4.99",
             "Cancel subscription",

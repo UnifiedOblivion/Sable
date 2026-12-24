@@ -306,43 +306,11 @@ const SECRETS: &[&str] = &[
 
 /// Whether pressing this shows something, plays something or can be taken
 /// back by pressing again, by its whole name. Every other name is asked about
-/// before it is pressed.
+/// before it is pressed. The names are those the hands go by: with a list of
+/// its own a step was free here and asked about there.
 pub fn harmless(name: &str) -> bool {
-    // "Mute (m)", "Search Ctrl+K": the keys for it say nothing else.
-    let key = |w: &String| {
-        w.chars().count() == 1 && w.is_ascii() || matches!(&**w, "ctrl" | "strg" | "shift" | "alt")
-    };
-    let mut words = fold(name);
-    while words.last().is_some_and(key) {
-        words.pop();
-    }
-    let whole = words.join(" ");
-    !whole.is_empty() && patterns(HARMLESS).any(|p| p == whole)
+    platform_win::hands::hurts_nobody(name)
 }
-/// What people press all day, in the languages of Windows. A word that also
-/// agrees, installs or renews in its language is not here: "Weiter", "更新".
-const HARMLESS: &[&str] = &[
-    "search|find|play|pause|resume|next|next page|next track|next song|next tab|previous|previous page|previous track|previous song|previous tab|back|go back|close|close tab|close window|close menu|settings|user settings|preferences|options|more options|more|more actions|menu|main menu|mute|unmute|deafen|undeafen|shuffle|repeat|home|library|cancel|edit|view|refresh|reload|reload page|bold|italic|underline|zoom in|zoom out|full screen|fullscreen|exit full screen|minimize|maximize|show more|show less|expand|collapse|sort|filter|volume up|volume down",
-    "suchen|suche|abspielen|wiedergabe|wiedergeben|pause|pausieren|anhalten|fortsetzen|nachster titel|nachstes lied|nachste seite|vorheriger titel|vorheriges lied|vorherige seite|zuruck|schliessen|tab schliessen|fenster schliessen|einstellungen|optionen|weitere optionen|mehr|menu|stumm|stummschalten|stummschaltung aufheben|zufallige wiedergabe|zufallswiedergabe|wiederholen|startseite|bibliothek|abbrechen|bearbeiten|ansicht|neu laden|fett|kursiv|unterstrichen|vergrossern|verkleinern|vollbild|minimieren|maximieren|mehr anzeigen|weniger anzeigen|sortieren|filtern",
-    "rechercher|recherche|lire|lecture|pause|mettre en pause|suivant|page suivante|titre suivant|precedent|page precedente|titre precedent|retour|fermer|fermer longlet|parametres|reglages|preferences|options|plus doptions|plus|menu|muet|couper le son|rendre muet|activer le son|lecture aleatoire|repeter|accueil|bibliotheque|annuler|modifier|affichage|actualiser|recharger|gras|italique|souligne|zoom avant|zoom arriere|plein ecran|reduire|agrandir|afficher plus|trier|filtrer",
-    "buscar|busqueda|reproducir|pausar|pausa|siguiente|pagina siguiente|siguiente cancion|anterior|pagina anterior|atras|volver|cerrar|cerrar pestana|configuracion|ajustes|preferencias|opciones|mas opciones|mas|menu|silenciar|silencio|activar sonido|aleatorio|orden aleatorio|repetir|inicio|biblioteca|cancelar|editar|ver|volver a cargar|recargar|negrita|cursiva|subrayado|acercar|alejar|pantalla completa|minimizar|maximizar|mostrar mas|ordenar|filtrar",
-    "pesquisar|pesquisa|procurar|reproduzir|tocar|proxima|proximo|proxima pagina|proxima faixa|seguinte|voltar|fechar|fechar guia|configuracoes|definicoes|preferencias|opcoes|mais opcoes|mais|mudo|ativar mudo|desativar som|ativar som|aleatorio|ordem aleatoria|pagina inicial|recarregar|negrito|italico|sublinhado|tela cheia|ecra inteiro",
-    "cerca|ricerca|riproduci|metti in pausa|successivo|brano successivo|pagina successiva|precedente|brano precedente|pagina precedente|indietro|chiudi|chiudi scheda|impostazioni|preferenze|opzioni|altre opzioni|altro|disattiva audio|attiva audio|silenzia|muto|riproduzione casuale|ripeti|pagina iniziale|libreria|annulla|modifica|visualizza|ricarica pagina|grassetto|corsivo|sottolineato|schermo intero|riduci a icona|ingrandisci",
-    "zoeken|afspelen|pauzeren|pauze|volgende|volgende pagina|volgende nummer|vorige|vorige pagina|terug|sluiten|tabblad sluiten|instellingen|voorkeuren|opties|meer opties|meer|dempen|dempen opheffen|willekeurige volgorde|herhalen|startpagina|bibliotheek|annuleren|bewerken|beeld|opnieuw laden|vet|cursief|onderstrepen|inzoomen|uitzoomen|volledig scherm|minimaliseren|maximaliseren",
-    "szukaj|wyszukaj|odtworz|odtwarzaj|wstrzymaj|pauza|nastepny|nastepna strona|nastepny utwor|poprzedni|poprzednia strona|wstecz|wroc|zamknij|zamknij karte|ustawienia|opcje|wiecej opcji|wiecej|wycisz|wylacz wyciszenie|odtwarzanie losowe|losowo|powtarzaj|strona glowna|biblioteka|anuluj|edytuj|edycja|widok|odswiez|pogrubienie|kursywa|podkreslenie|powieksz|pomniejsz|pelny ekran",
-    "поиск|найти|воспроизвести|слушать|пауза|приостановить|следующий|следующий трек|следующая страница|предыдущий|предыдущий трек|назад|закрыть|закрыть вкладку|настройки|параметры|еще|меню|выключить звук|включить звук|без звука|перемешать|повторять|повтор|главная|отмена|изменить|правка|вид|полужирный|курсив|подчеркнутый|увеличить|уменьшить|во весь экран|свернуть|развернуть",
-    "пошук|знайти|відтворити|грати|призупинити|наступний|попередній|закрити|налаштування|параметри|ще|вимкнути звук|увімкнути звук|перемішати|повторювати|головна|скасувати|редагувати|вигляд",
-    "ara|arama|oynat|cal|duraklat|sonraki|sonraki sayfa|sonraki parca|onceki|onceki sayfa|geri|kapat|sekmeyi kapat|ayarlar|secenekler|diger secenekler|daha fazla|sesi kapat|sesi ac|sessize al|karistir|karisik cal|tekrarla|ana sayfa|giris|iptal|duzenle|gorunum|kalin|italik|alti cizili|yakinlastir|uzaklastir|tam ekran",
-    "検索|再生|一時停止|次の曲|次のページ|前の曲|前のページ|前へ|戻る|閉じる|タブを閉じる|設定|オプション|その他のオプション|その他|メニュー|ミュート|ミュート解除|シャッフル|リピート|繰り返し|ホーム|ライブラリ|キャンセル|編集|表示|再読み込み|太字|斜体|下線|拡大|縮小|全画面|全画面表示|最小化|最大化",
-    "검색|재생|일시 중지|일시정지|다음|다음 곡|다음 페이지|이전|이전 곡|뒤로|닫기|탭 닫기|설정|옵션|더보기|메뉴|음소거|음소거 해제|셔플|임의 재생|반복|홈|라이브러리|취소|편집|보기|새로고침|굵게|기울임꼴|밑줄|확대|축소|전체 화면|최소화|최대화",
-    "搜索|搜尋|播放|暂停|暫停|下一首|下一页|下一頁|上一首|上一页|上一頁|返回|后退|关闭|關閉|关闭标签页|设置|設定|选项|選項|更多选项|更多選項|更多|菜单|選單|静音|靜音|取消静音|取消靜音|随机播放|隨機播放|循环播放|重复|重複|主页|首页|首頁|取消|编辑|編輯|查看|刷新|重新加载|重新整理|加粗|粗体|斜体|下划线|放大|缩小|全屏|全螢幕|最小化|最大化",
-    "sok|spela|spela upp|pausa|nasta|nasta sida|nasta lat|foregaende|tillbaka|stang|stang flik|installningar|alternativ|fler alternativ|mer|meny|stang av ljud|sla pa ljud|ljud av|blanda|upprepa|hem|bibliotek|avbryt|redigera|visa|ladda om|fetstil|kursiv|understruken|zooma in|zooma ut|helskarm",
-    "sog|afspil|saet pa pause|naeste|naeste side|naeste nummer|forrige|tilbage|luk|luk fane|indstillinger|indstillinger|flere indstillinger|mere|sla lyden fra|sla lyden til|bland|gentag|hjem|annuller|rediger|vis|genindlaes|fed|understreget|fuld skaerm",
-    "sok|spill|spill av|sett pa pause|neste|neste side|neste spor|forrige|tilbake|lukk|lukk fanen|innstillinger|alternativer|flere alternativer|mer|demp|sla av lyd|sla pa lyd|tilfeldig rekkefolge|gjenta|hjem|avbryt|rediger|last inn pa nytt|fet|fullskjerm",
-    "haku|hae|toista|tauko|keskeyta|seuraava|seuraava sivu|edellinen|takaisin|sulje|sulje valilehti|asetukset|lisaa|valikko|mykista|poista mykistys|satunnaistoisto|sekoita|kertaa|koti|etusivu|kirjasto|peruuta|muokkaa|nayta|lataa uudelleen|lihavointi|kursivointi|alleviivaus|koko naytto",
-    "hledat|vyhledat|prehrat|pozastavit|dalsi stranka|dalsi skladba|predchozi|zpet|zavrit|zavrit kartu|nastaveni|moznosti|dalsi moznosti|ztlumit|zrusit ztlumeni|nahodne prehravani|nahodne|opakovat|domu|knihovna|zrusit|upravit|zobrazit|nacist znovu|tucne|kurziva|podtrzeni|cela obrazovka",
-    "kereses|lejatszas|szunet|szuneteltetes|kovetkezo|kovetkezo oldal|elozo|elozo oldal|vissza|bezaras|lap bezarasa|beallitasok|tovabbi lehetosegek|nemitas|nemitas feloldasa|veletlenszeru lejatszas|keveres|ismetles|kezdolap|konyvtar|megse|szerkesztes|nezet|ujratoltes|felkover|dolt|alahuzott|teljes kepernyo",
-];
 
 // ---- What was said ----
 
