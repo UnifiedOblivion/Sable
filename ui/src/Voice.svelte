@@ -361,7 +361,7 @@
 </section>
 <section>
   <div class="row" id="s-voice_send_names" class:found={found==='voice_send_names'}>
-    <div>Names for transcription<small>Send up to 40 names with each recording, so they are spelled right: words from your dictionary, apps on this PC and playlists. They go to OpenRouter and the host of the model. Contacts, window titles and numbers stay on this PC.</small></div>
+    <div>Names for transcription<small>Send up to 40 names with each recording, so they are spelled right: words from your dictionary, apps on this PC and playlists. They go to OpenRouter and the host of the model. A person's name goes along only if it is in your dictionary. Contacts, window titles and names with a longer number stay on this PC.</small></div>
     <Switch label="Send names with a recording" checked={prefs.voice_send_names} onchange={v=>onchange({voice_send_names:v})}/>
   </div>
   <div class="row" id="s-voice_live_router" class:found={found==='voice_live_router'}>
