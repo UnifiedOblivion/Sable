@@ -5,7 +5,7 @@
 //! wrong on the way, a folder is open at the end: this is all there is
 //! between a double click and a PC on which no folder opens.
 use super::{
-    ask::{asked, read_command_line, Ask, Place},
+    ask::{asked, read_command_line, Ask, Explorers, Place},
     serve::{ask_running, name, Errand, Told, LIMIT, RETURNS},
     show,
 };
@@ -62,9 +62,13 @@ pub fn command_line() -> OsString {
     }
 }
 fn open(line: &OsStr, ways: &Ways) -> bool {
-    let Some(ask) = read_command_line(line) else {
-        let text = asked(line);
-        return (ways.explorer)(Leaves::Text(&text.to_string_lossy()));
+    let ask = match read_command_line(line) {
+        Ok(ask) => ask,
+        Err(Explorers::Known(ask)) => return to_explorer(&ask, ways.explorer),
+        Err(Explorers::Text) => {
+            let text = asked(line);
+            return (ways.explorer)(Leaves::Text(&text.to_string_lossy()));
+        }
     };
     let shown = match (ways.running)(&ask) {
         Told::Shown(_) => true,
@@ -89,7 +93,7 @@ fn to_explorer(ask: &Ask, explorer: &dyn Fn(Leaves) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::{cell::RefCell, path::Path};
 
     /// Who was turned to for a line of Windows', in order, and whether
     /// something was open at the end.
@@ -157,6 +161,23 @@ mod tests {
         ] {
             let (went, open) = went(what, Told::Shown(7), Some(true));
             assert_eq!(went, [format!("Text({what:?})")]);
+            assert!(open);
+        }
+    }
+    /// A path stays one, so that Explorer opens that and nothing else. The
+    /// drive is on the list of every test.
+    #[test]
+    fn what_sable_leaves_alone_opens_in_explorer() {
+        for (what, is) in [
+            (r"D:\", Leaves::Folder(Path::new(r"D:\"))),
+            (r"d:\Work", Leaves::Folder(Path::new(r"d:\Work"))),
+            (
+                r"/select,D:\Work\a.txt",
+                Leaves::File(Path::new(r"D:\Work\a.txt")),
+            ),
+        ] {
+            let (went, open) = went(what, Told::Shown(7), Some(true));
+            assert_eq!(went, [format!("{is:?}")]);
             assert!(open);
         }
     }

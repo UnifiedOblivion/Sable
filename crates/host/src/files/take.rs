@@ -33,10 +33,8 @@ use windows::{
     },
 };
 
-/// What Sable takes. This PC and the Recycle Bin are ready in `claim`, and
-/// join these on the day that Files can show them: until then a click on
-/// either would only come back to File Explorer by a longer way.
-pub const CLASSES: &[Class] = &[Class::Folder, Class::Drive, Class::WinE];
+/// What Sable takes: everything that Files can show.
+pub const CLASSES: &[Class] = &Class::ALL;
 
 /// How it went, as the exit code of the process that did it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +162,18 @@ fn copy_of(exe: &Path) -> String {
     };
     read().unwrap_or_default()
 }
+/// Whether a path leads to the program that runs, however it is written: in
+/// other letters, or through a junction or a letter made with `subst`.
+pub fn is_me(exe: &Path) -> bool {
+    let me = std::env::current_exe().unwrap_or_default();
+    is_same(exe, &me, || copy_of(&me))
+}
+fn is_same(exe: &Path, me: &Path, copy: impl Fn() -> String) -> bool {
+    exe.as_os_str().eq_ignore_ascii_case(me) || {
+        let there = copy_of(exe);
+        !there.is_empty() && there == copy()
+    }
+}
 
 struct Work<'a> {
     pen: &'a Pen,
@@ -181,7 +191,7 @@ impl Work<'_> {
         self.exe.to_str().unwrap_or_default()
     }
     fn is_me(&self, exe: &Path) -> bool {
-        exe.as_os_str().eq_ignore_ascii_case(self.exe)
+        is_same(exe, self.exe, || self.copy.clone())
     }
     fn write_way_back(&self, text: &str) -> Result<(), Fault> {
         let written = self.file.as_ref().map(|file| write_whole(file, text));
@@ -295,7 +305,8 @@ impl Work<'_> {
     /// The end of the way back. Somebody may have removed what Sable had
     /// written down of it: then its verbs are there still.
     fn leaves_nothing(&self) -> Result<End, Fault> {
-        claim::strip(self.pen, &|exe| self.is_me(exe) || !exe.is_file())?;
+        let left = |exe: &Path| self.is_me(exe) || !exe.is_file();
+        claim::strip(self.pen, &World::real(), &left)?;
         if claim::still_starts(self.name(), self.ask).is_some() {
             return Ok(End::Failed);
         }
@@ -410,8 +421,7 @@ pub fn carry_out(wish: Wish) -> End {
 /// verbs that are there without one and start this Sable, or one that is gone.
 pub fn is_known() -> bool {
     let kept = [r"Sable\Before", r"Sable\Resting"];
-    let me = std::env::current_exe().unwrap_or_default();
-    let left = |exe: &Path| exe.as_os_str().eq_ignore_ascii_case(&me) || !exe.is_file();
+    let left = |exe: &Path| is_me(exe) || !exe.is_file();
     Root::of_this_run()
         .is_some_and(|root| kept.iter().any(|at| root.has(at)) || claim::starts_any(&root, &left))
 }
@@ -422,8 +432,6 @@ pub fn needs_again() -> bool {
         return false;
     };
     let _turn = Turn::wait(&root);
-    let me = std::env::current_exe().unwrap_or_default();
-    let is_me = |exe: &Path| exe.as_os_str().eq_ignore_ascii_case(&me);
     match Standing::read(&root) {
         Standing::Held {
             exe,

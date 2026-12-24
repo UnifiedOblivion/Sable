@@ -28,14 +28,23 @@ pub enum Ask {
 
 // ---- Windows' command line ----
 
-/// What Windows wants opened, from the whole command line of this process.
-/// Nothing where only File Explorer can show it: that is decided here, before
-/// there is anything of Sable's to be seen.
+/// What is File Explorer's to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Explorers {
+    /// A text that says nothing to Sable.
+    Text,
+    /// It is known what that is, and Sable leaves it alone or cannot open it.
+    Known(Ask),
+}
+/// What Windows wants opened, from the whole command line of this process, or
+/// that only File Explorer can show it: that is decided here, before there is
+/// anything of Sable's to be seen.
 ///
 /// The line is read as it is. The usual way of taking one apart has `\"` for a
 /// quote, and Windows writes a drive as `"C:\"`.
-pub fn read_command_line(raw: &OsStr) -> Option<Ask> {
-    found(read(&asked(raw))?, &Disk)
+pub fn read_command_line(raw: &OsStr) -> Result<Ask, Explorers> {
+    let ask = read(&asked(raw)).ok_or(Explorers::Text)?;
+    found(ask, &Disk).map_err(Explorers::Known)
 }
 /// The part of a command line that comes after the switch, without its
 /// quotes. Empty where nothing in particular was asked for.
@@ -267,50 +276,53 @@ fn meant(path: PathBuf) -> PathBuf {
         path
     }
 }
-/// The folder that was meant, where the disk can tell.
-fn found(ask: Ask, disk: &dyn Look) -> Option<Ask> {
+/// The folder that was meant, where the disk can tell. What Explorer is to
+/// open comes back as it was asked for.
+fn found(ask: Ask, disk: &dyn Look) -> Result<Ask, Ask> {
     let path = match ask {
         Ask::Folder(path) => path,
         // The same is asked about the folder around it.
         Ask::Select { folder, names } => {
-            return Some(match found(Ask::Folder(folder), disk)? {
-                Ask::Folder(folder) => Ask::Select { folder, names },
-                ask => ask,
-            })
+            let around = found(Ask::Folder(folder.clone()), disk);
+            return match around {
+                Ok(Ask::Folder(folder)) => Ok(Ask::Select { folder, names }),
+                Ok(ask) => Ok(ask),
+                Err(_) => Err(Ask::Select { folder, names }),
+            };
         }
-        ask => return Some(ask),
+        ask => return Ok(ask),
     };
     // Explorer opens what Sable leaves alone, and the drive is asked nothing
     // before that, not even whether it is locked.
     if platform_win::listing::kept_out(&path) {
-        return None;
+        return Err(Ask::Folder(path));
     }
     if !disk.is_near(&path) {
-        return Some(Ask::Folder(meant(path)));
+        return Ok(Ask::Folder(meant(path)));
     }
     if disk.is_locked(&path) {
-        return None;
+        return Err(Ask::Folder(path));
     }
     if disk.is_folder(&path) {
-        return Some(Ask::Folder(meant(path)));
+        return Ok(Ask::Folder(meant(path)));
     }
     // Windows gives a name that ends in a dot without it.
     let mut dotted = path.clone().into_os_string();
     dotted.push(".");
     let dotted = PathBuf::from(dotted);
     if path.parent().is_some() && disk.is_folder(&dotted) {
-        return Some(Ask::Folder(exact(&dotted)));
+        return Ok(Ask::Folder(exact(&dotted)));
     }
     if disk.is_file(&path) {
         if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
-            return Some(Ask::Select {
+            return Ok(Ask::Select {
                 folder: meant(folder.into()),
                 names: vec![name.into()],
             });
         }
     }
     // It has gone. The window says so, and offers the next step.
-    Some(Ask::Folder(meant(path)))
+    Ok(Ask::Folder(meant(path)))
 }
 
 // ---- Between two processes ----
@@ -658,7 +670,7 @@ mod tests {
     }
     #[test]
     fn a_folder_whose_name_windows_cuts_is_found() {
-        let ask = |path: &str, disk: &Fake| found(Ask::Folder(path.into()), disk);
+        let ask = |path: &str, disk: &Fake| found(Ask::Folder(path.into()), disk).ok();
         let disk = Fake::new(
             &[r"C:\x\plain", r"C:\x\dot.", r"C:\x\both", r"C:\x\both."],
             &[r"C:\x\a.txt"],
@@ -680,7 +692,7 @@ mod tests {
             names: vec!["a.txt".into()],
         };
         let dotted = Some(named(r"\\?\C:\x\dot."));
-        assert_eq!(found(named(r"C:\x\dot"), &disk), dotted);
+        assert_eq!(found(named(r"C:\x\dot"), &disk).ok(), dotted);
         // One that has gone is asked for all the same.
         assert_eq!(ask(r"C:\x\gone", &disk), folder(r"C:\x\gone"));
         // A share is not asked, for it may take a minute to answer.
@@ -688,26 +700,30 @@ mod tests {
         far.near = false;
         assert_eq!(ask(r"\\nas\films", &far), folder(r"\\nas\films"));
         assert_eq!(far.asked.get(), 0);
-        // Windows asks for the password of a drive.
+        // Windows asks for the password of a drive. Explorer is given what was
+        // asked for, and no other folder.
+        let explorers = |asked: Ask, disk: &Fake| {
+            assert_eq!(found(asked.clone(), disk), Err(asked));
+        };
         let mut locked = Fake::new(&[r"E:\"], &[]);
         locked.locked = true;
-        assert_eq!(ask(r"E:\", &locked), None);
-        assert_eq!(found(named(r"E:\"), &locked), None);
-        assert_eq!(found(Ask::Home, &locked), Some(Ask::Home));
+        explorers(Ask::Folder(r"E:\".into()), &locked);
+        explorers(named(r"E:\"), &locked);
+        assert_eq!(found(Ask::Home, &locked), Ok(Ask::Home));
         // One that Sable leaves alone goes there as well, and nobody has asked
         // it for anything on the way.
         let apart = Fake::new(&[r"D:\", r"D:\plans"], &[r"D:\a.txt"]);
         for path in [r"D:\", r"D:\plans", r"d:\a.txt", r"\\?\D:\plans"] {
-            assert_eq!(ask(path, &apart), None, "{path}")
+            explorers(Ask::Folder(path.into()), &apart)
         }
-        assert_eq!(found(named(r"D:\"), &apart), None);
+        explorers(named(r"D:\"), &apart);
         assert_eq!(apart.asked.get(), 0);
     }
     /// Windows leaves out a dot at the end of any name on the way, and that is
     /// another folder.
     #[test]
     fn a_dot_anywhere_in_a_path_is_kept() {
-        let ask = |path: &str, disk: &Fake| found(Ask::Folder(path.into()), disk);
+        let ask = |path: &str, disk: &Fake| found(Ask::Folder(path.into()), disk).ok();
         let disk = Fake::new(
             &[r"C:\x\dot.\sub"],
             &[r"C:\x\dot.\a.txt", r"C:\x\end \a.txt"],
@@ -742,7 +758,7 @@ mod tests {
             |path: &str| read_command_line(&line(&format!("\"{}\"", dir.join(path).display())));
         let both = [ask(r"dot.\sub"), ask(r"dot\sub")];
         std::fs::remove_dir_all(exact(&dir)).unwrap();
-        assert_eq!(both, [Some(Ask::Folder(dotted)), Some(Ask::Folder(plain))]);
+        assert_eq!(both, [Ok(Ask::Folder(dotted)), Ok(Ask::Folder(plain))]);
     }
     /// Names that Windows' own programs cannot make, on a real disk.
     #[test]
@@ -754,16 +770,16 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "").unwrap();
         let ask =
             |name: &str| read_command_line(&line(&format!("\"{}\"", dir.join(name).display())));
-        assert_eq!(ask("dot"), Some(Ask::Folder(made.clone())));
-        assert_eq!(ask("dot."), Some(Ask::Folder(made.clone())));
+        assert_eq!(ask("dot"), Ok(Ask::Folder(made.clone())));
+        assert_eq!(ask("dot."), Ok(Ask::Folder(made.clone())));
         assert_eq!(
             ask("a.txt"),
-            Some(Ask::Select {
+            Ok(Ask::Select {
                 folder: dir.clone(),
                 names: vec!["a.txt".into()]
             })
         );
-        assert_eq!(ask("gone"), Some(Ask::Folder(dir.join("gone"))));
+        assert_eq!(ask("gone"), Ok(Ask::Folder(dir.join("gone"))));
         std::fs::remove_dir(&made).unwrap();
         std::fs::remove_file(dir.join("a.txt")).unwrap();
         std::fs::remove_dir(&dir).unwrap();
