@@ -60,7 +60,7 @@ const HOST: Duration = Duration::from_secs(20);
 /// And has this long to say how far it got.
 const LATE: Duration = Duration::from_secs(2);
 /// What the record says where an act was wanted and none was done.
-pub(crate) const NOTHING: &str = "Nothing was changed on this PC";
+pub(crate) const NOTHING: &str = "Nothing changed on this PC";
 /// The same where only a part of it was done.
 const PARTLY: &str = "Not everything was done";
 /// To the model, where it wants what the person said no to.
@@ -501,7 +501,7 @@ impl turns::Tools for Run<'_> {
                 Reply::Result(text) => Next::Back(text),
                 Reply::Error(text) => Next::Failed(text),
                 Reply::Unsure { why, name } => {
-                    let says = format!("Sent to {name}, but it did not confirm");
+                    let says = format!("Sent to {name}, but it didn’t confirm");
                     self.line(&says, None, At::Unseen);
                     self.done += 1;
                     Next::Failed(why)
@@ -511,7 +511,7 @@ impl turns::Tools for Run<'_> {
                     Next::End(self.declined("Cancelled. Nothing was sent."))
                 }
                 // The lines above it say what was.
-                Reply::Declined => Next::End(self.declined("Cancelled. Nothing more was sent.")),
+                Reply::Declined => Next::End(self.declined("Cancelled. Nothing else was sent.")),
             };
         }
         match tools::read(name, arguments, self.words) {
@@ -597,7 +597,7 @@ impl Run<'_> {
         }
         let asks = match what {
             Consenting::Acts => "Let the Ask model choose what Sable does on this PC?",
-            Consenting::InsideApps => "Let Ask read and work the controls inside your apps?",
+            Consenting::InsideApps => "Let Ask read and use controls inside your apps?",
         };
         let answer = self.ask(
             asks.into(),
@@ -654,7 +654,7 @@ impl Run<'_> {
                 Next::Back(format!("The person chose: {}", answers[n]))
             }
             None if self.config.stop.stopped() => Next::End(Over::Stopped),
-            None => Next::End(self.declined("No answer, so nothing more was done.")),
+            None => Next::End(self.declined("No response, so nothing else changed.")),
         }
     }
 
@@ -669,9 +669,9 @@ impl Run<'_> {
         self.frame.has_declined();
         self.refused.push(act.clone());
         let over = self.declined(if self.done > 0 || steps {
-            "That was not done."
+            "That wasn’t done."
         } else {
-            "Left as it was."
+            "Nothing changed."
         });
         if self.parts > 1 {
             Next::Back("The person said no to this one. Go on with the rest.".into())
@@ -737,7 +737,9 @@ impl Run<'_> {
             if self.config.stop.stopped() {
                 return Next::End(Over::Stopped);
             }
-            return Next::End(self.declined("Not done. You can allow this in What Ask may do."));
+            return Next::End(
+                self.declined("Nothing changed. You can allow this in Settings → Ask."),
+            );
         }
         if let Verdict::Ask(shown) = verdict {
             let Question { asks, yes, head } = self.question(&act, &shown);
@@ -824,7 +826,7 @@ impl Run<'_> {
             Outcome::Done { says, .. } | Outcome::Already { says } | Outcome::Unseen { says } => {
                 self.line(&says, None, At::Failed)
             }
-            _ => self.line("I can’t do that yet", None, At::Failed),
+            _ => self.line("Sable can’t do that yet", None, At::Failed),
         }
         Next::End(Over::Run)
     }
@@ -871,7 +873,7 @@ impl Run<'_> {
             ) => late,
             // A question that comes now is one nobody can answer any more.
             _ => Outcome::Unseen {
-                says: "Windows did not say what came of it".into(),
+                says: "Windows didn’t report the result".into(),
             },
         }
     }
@@ -1123,7 +1125,7 @@ impl Run<'_> {
             Ok(End::Ended(Over::No)) => worth_more = false,
             Ok(End::Ended(_)) => match self.finish {
                 Some(Finish::NotPossible) if failed.is_none() => {
-                    says.push("I can’t do that yet".into());
+                    says.push("Sable can’t do that yet".into());
                     failure = true;
                     worth_more = true;
                 }
@@ -1141,13 +1143,13 @@ impl Run<'_> {
             Ok(End::Limit) => {
                 failure = true;
                 worth_more = true;
-                says.push("I stopped, because it took too long".into())
+                says.push("Stopped because it took too long".into())
             }
             Ok(End::Stuck) => {
                 failure = true;
                 worth_more = true;
                 if says.is_empty() {
-                    says.push("I could not work out how to do that".into())
+                    says.push("Couldn’t work out how to do that".into())
                 }
             }
             Err(e) => {
@@ -1162,10 +1164,10 @@ impl Run<'_> {
             failure = true
         } else if let Some(act) = self.led.take().filter(|_| over.is_none()) {
             says.push(if good > 0 && !failure || answers {
-                "Left out something you did not ask for".into()
+                "Skipped something you didn’t ask for".into()
             } else {
                 format!(
-                    "I was not sure that you asked for this: {act} If you want it, say only that"
+                    "Wasn’t sure you asked for this: {act} If you want it, ask for that on its own"
                 )
             })
         }

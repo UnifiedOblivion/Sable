@@ -389,11 +389,11 @@ use crate::{
 };
 use std::{sync::Arc, time::Instant};
 
-const DECLINED: &str = "Write cancelled. Nothing was sent.";
+const DECLINED: &str = "Cancelled. Nothing was sent.";
 /// The service itself says that it did not do it.
 const REPORTED: &str = "Connector reported a tool error";
 const BLOCKED: &str = "Connector tool blocked";
-const HIDDEN: &str = "The arguments have signs in them that cannot be seen";
+const HIDDEN: &str = "The arguments contain hidden characters";
 /// For the model, where a text that was read could choose where it goes.
 const ANY_ADDRESS: &str =
     "Not done. After a text was read, no tool is called that goes to any address.";
@@ -1199,7 +1199,7 @@ pub(crate) fn ask(
         }
         // What went out before that no is out.
         End::Ended(Over::Declined) => Err(VoiceError::Local(format!(
-            "Write cancelled. Already sent to {}.",
+            "Cancelled. Already sent to {}.",
             talk.kit.wrote.join(" and ")
         ))),
         End::Stopped => Err(stopped()),
@@ -1432,7 +1432,7 @@ mod tests {
             );
             assert_eq!(requests, 1);
             if !approve {
-                assert!(result.unwrap_err().contains("cancelled"));
+                assert!(result.unwrap_err().contains("Cancelled"));
                 continue;
             }
             let response = result.unwrap();
@@ -1580,7 +1580,7 @@ mod tests {
                 reply.send(false).unwrap();
             },
         );
-        assert!(result.unwrap_err().contains("cancelled"));
+        assert!(result.unwrap_err().contains("Cancelled"));
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock

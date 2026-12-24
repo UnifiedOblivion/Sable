@@ -633,7 +633,7 @@ fn c1_a_no_holds_for_the_run() {
     let Ok(Ran::Record(r)) = ran else {
         panic!("{ran:?}")
     };
-    assert_eq!(r.says, "Left as it was.");
+    assert_eq!(r.says, "Nothing changed.");
 }
 
 /// Several acts after a text, each with a yes and with a no.

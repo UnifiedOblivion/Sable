@@ -1383,7 +1383,7 @@ impl Row {
     /// The name for a question, or what can be said of one without.
     fn shown(&self, on: u16) -> String {
         if self.name.trim().is_empty() {
-            format!("the control number {on} without a name")
+            format!("unnamed control #{on}")
         } else {
             self.name.clone()
         }

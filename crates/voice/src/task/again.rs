@@ -547,7 +547,7 @@ fn a06_a_question_names_its_act_and_its_value() {
             "undo",
             "{}",
             true,
-            &["take back everything sable changed for your last request"],
+            &["undo everything sable changed for your last request"],
         ),
         (
             "read Discord and if there is a date remind me",

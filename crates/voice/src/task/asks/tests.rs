@@ -100,12 +100,12 @@ fn wrong(row: &Line, want: &Want, asks: &str) -> Option<String> {
         ("mute", Want::Be(Value::On(_))) | ("lock" | "sleep" | "restart", _) => "this PC",
         ("hibernate" | "shut_down", _) => "this PC",
         ("mic_mute", Want::Be(Value::On(_))) => "the microphone",
-        ("shut_down_later", Want::Be(Value::Minutes(0))) => "planned shutdown",
+        ("shut_down_later", Want::Be(Value::Minutes(0))) => "scheduled shutdown",
         ("shut_down_later", Want::Be(Value::Minutes(_))) => "Shut down this PC",
         ("bluetooth_connect", Want::Be(Value::Name(_))) => "onnect",
         ("screen_off", _) => "Turn the screen off",
         ("sign_out", _) => "Sign out",
-        ("recycle_bin", _) => "Empty the recycle bin",
+        ("recycle_bin", _) => "Empty the Recycle Bin",
         ("show_desktop", Want::Be(_) | Want::Unsaid) => "all windows",
         ("voice_typing", Want::Be(_) | Want::Unsaid) => "dictation",
         ("wallpaper_slideshow", Want::Be(_) | Want::Unsaid) => "next wallpaper",
@@ -148,7 +148,7 @@ fn wrong(row: &Line, want: &Want, asks: &str) -> Option<String> {
             let way = if *on { "Turn on " } else { "Turn off " };
             is(begins(&[way]) && asks.contains(app.as_str()), "app or way")
         }
-        Value::Flip => is(asks.contains("not looked"), "the state is not known"),
+        Value::Flip => is(asks.contains("hasn’t checked"), "the state is not known"),
         Value::Do => is(!asks.contains("do”") && !asks.contains("“”"), "raw words"),
     }
 }
@@ -230,7 +230,7 @@ fn a_question_is_in_the_words_of_the_setting() {
         (
             "wifi",
             "other",
-            "Switch Wi-Fi the other way? Sable has not looked how it is now.",
+            "Switch Wi-Fi the other way? Sable hasn’t checked its current state.",
             "Switch",
         ),
         ("restart", "do", "Restart this PC?", "Restart"),
@@ -244,8 +244,8 @@ fn a_question_is_in_the_words_of_the_setting() {
         (
             "shut_down_later",
             "never",
-            "Cancel the planned shutdown?",
-            "Cancel it",
+            "Cancel the scheduled shutdown?",
+            "Cancel",
         ),
         (
             "screen_off_time",
@@ -313,12 +313,12 @@ fn what_an_undo_takes_back_is_named() {
         app: Some("Discord".into()),
         force: false,
     };
-    assert_eq!(undo(&[&named(&quit)]), "Take this back: “Quit Discord”?");
+    assert_eq!(undo(&[&named(&quit)]), "Undo this: “Quit Discord”?");
     assert_eq!(
         undo(&["Discord is muted", "Playing “Blue”"]),
-        "Take this back: “Discord is muted”, “Playing 'Blue'”?"
+        "Undo this: “Discord is muted”, “Playing 'Blue'”?"
     );
-    let all = "Take back everything Sable changed for your last request?";
+    let all = "Undo everything Sable changed for your last request?";
     assert_eq!(undo(&[]), all);
 }
 
@@ -330,17 +330,17 @@ fn a_time_is_said_in_its_own_units() {
             key: Key::Skip(n),
         })
     };
-    assert_eq!(skip(3600), "Go 1 hour ahead?");
+    assert_eq!(skip(3600), "Skip ahead 1 hour?");
     assert_eq!(skip(-90), "Go back 1 minute 30 seconds?");
-    assert_eq!(skip(30), "Go 30 seconds ahead?");
+    assert_eq!(skip(30), "Skip ahead 30 seconds?");
     let seek = |n| {
         asks(&Act::Media {
             player: Some("Spotify".into()),
             key: Key::Seek(n),
         })
     };
-    assert_eq!(seek(75), "Go to 1:15 of the song in Spotify?");
-    assert_eq!(seek(3675), "Go to 1:01:15 of the song in Spotify?");
+    assert_eq!(seek(75), "Jump to 1:15 in this song in Spotify?");
+    assert_eq!(seek(3675), "Jump to 1:01:15 in this song in Spotify?");
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn a_step_says_its_work_and_its_way() {
         asks,
         "Turn on “Compact view”, then write “I agree” into “Message”, then press “Next” in Slack?"
     );
-    assert_eq!(yes, "Go on");
+    assert_eq!(yes, "Continue");
 }
 
 /// Whatever comes from outside opens and closes one pair of quotes for itself,

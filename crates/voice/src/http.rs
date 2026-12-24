@@ -43,9 +43,9 @@ pub enum VoiceError {
 impl std::fmt::Display for VoiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoHost { private: true } => write!(f, "No host that keeps nothing offers this Ask model for this request. Choose another Ask model, or allow other hosts in What Ask may do."),
+            Self::NoHost { private: true } => write!(f, "No host that stores nothing offers this Ask model. Choose another model, or turn off “Only hosts that store nothing” in Settings → Ask."),
             Self::NoHost { private: false } => write!(f, "No host offers this Ask model for this request. Choose another Ask model."),
-            Self::NoHostHears => write!(f, "No host that keeps nothing offers this transcription model. Choose another one, type the request, or allow other hosts in What leaves this PC."),
+            Self::NoHostHears => write!(f, "No host that stores nothing offers this transcription model. Choose another model, type your request, or turn off “Only hosts that store nothing” in Settings → Ask."),
             Self::NoKey => write!(f, "No OpenRouter key yet. Add one in Voice & Assistant."),
             Self::Unauthorized => write!(f, "OpenRouter rejected API key (401)"),
             Self::NoCredits => write!(f, "OpenRouter credit limit reached (402)"),
@@ -3523,7 +3523,7 @@ mod tests {
         assert_eq!(ASKED.load(std::sync::atomic::Ordering::SeqCst), 4);
         assert!(VoiceError::NoHost { private: true }
             .to_string()
-            .contains("keeps nothing"));
+            .contains("stores nothing"));
     }
 
     #[test]

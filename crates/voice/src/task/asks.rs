@@ -39,7 +39,7 @@ pub fn question(act: &Act, shown: &[Shown], scene: Scene) -> Question {
             format!("Write into {} in {}:", quoted(field), window(scene.view))
         }
         // The question stands below it, whole.
-        _ => "Is this right?".into(),
+        _ => "Confirm this action:".into(),
     };
     Question { asks, yes, head }
 }
@@ -125,8 +125,8 @@ fn length(seconds: u32) -> String {
 
 fn asked(act: &Act, shown: &[Shown], scene: Scene) -> (String, &'static str) {
     let front = || match scene.front {
-        Some(front) => format!("{}, the window in front", name(front)),
-        None => "the window in front".into(),
+        Some(front) => format!("{} (active window)", name(front)),
+        None => "the active window".into(),
     };
     let app = app_of(act).map_or_else(front, name);
     // Players and their songs: the one that plays, unless one was named.
@@ -139,8 +139,8 @@ fn asked(act: &Act, shown: &[Shown], scene: Scene) -> (String, &'static str) {
             Place::Minimized => (format!("Minimize {app}?"), "Minimize"),
             Place::Maximized => (format!("Maximize {app}?"), "Maximize"),
             Place::Restored => (format!("Restore the size of {app}?"), "Restore"),
-            Place::Left => (format!("Put {app} on the left?"), "Move"),
-            Place::Right => (format!("Put {app} on the right?"), "Move"),
+            Place::Left => (format!("Move {app} to the left?"), "Move"),
+            Place::Right => (format!("Move {app} to the right?"), "Move"),
             Place::NextScreen => (format!("Move {app} to the next screen?"), "Move"),
             Place::OnTop => (format!("Keep {app} on top?"), "Keep"),
             Place::NotOnTop => (format!("Stop keeping {app} on top?"), "Stop"),
@@ -148,9 +148,9 @@ fn asked(act: &Act, shown: &[Shown], scene: Scene) -> (String, &'static str) {
         Act::Level { of, to } => {
             let of = match of {
                 Of::Pc => "the volume".to_owned(),
-                Of::Player => "the volume of the music".into(),
+                Of::Player => "music volume".into(),
                 Of::App(_) => format!("the volume of {app}"),
-                Of::Microphone => "the volume of the microphone".into(),
+                Of::Microphone => "microphone volume".into(),
                 Of::Screen => "the brightness".into(),
             };
             match to {
@@ -160,7 +160,7 @@ fn asked(act: &Act, shown: &[Shown], scene: Scene) -> (String, &'static str) {
                     "Turn down",
                 ),
                 Level::By(n) => (format!("Turn {of} up by {n}?"), "Turn up"),
-                Level::Of(n) => (format!("Set {of} to {n}% of what it is now?"), "Set"),
+                Level::Of(n) => (format!("Set {of} to {n}% of its current level?"), "Set"),
             }
         }
         Act::Mute { of, on } => {
@@ -184,14 +184,14 @@ fn asked(act: &Act, shown: &[Shown], scene: Scene) -> (String, &'static str) {
                     0 => format!("{minutes}:{seconds:02}"),
                     hours => format!("{hours}:{minutes:02}:{seconds:02}"),
                 };
-                (format!("Go to {at} of the song{on}?"), "Go there")
+                (format!("Jump to {at} in this song{on}?"), "Jump")
             }
             Key::Skip(n) if *n < 0 => (
                 format!("Go back {}{on}?", length(n.unsigned_abs())),
                 "Go back",
             ),
             Key::Skip(n) => (
-                format!("Go {} ahead{on}?", length(n.unsigned_abs())),
+                format!("Skip ahead {}{on}?", length(n.unsigned_abs())),
                 "Skip",
             ),
             Key::Shuffle(true) => (format!("Turn shuffle on{on}?"), "Turn on"),
@@ -199,12 +199,9 @@ fn asked(act: &Act, shown: &[Shown], scene: Scene) -> (String, &'static str) {
             Key::RepeatOff => (format!("Turn repeat off{on}?"), "Turn off"),
             Key::RepeatOne => (format!("Repeat this song{on}?"), "Repeat"),
             Key::RepeatAll => (format!("Repeat all songs{on}?"), "Repeat"),
-            Key::Favourite(true) => (format!("Mark this song as a favorite{on}?"), "Mark"),
-            Key::Favourite(false) => (
-                format!("Take this song out of your favorites{on}?"),
-                "Take out",
-            ),
-            Key::Now => (format!("Read what is playing{on}?"), "Read"),
+            Key::Favourite(true) => (format!("Add this song to favorites{on}?"), "Add"),
+            Key::Favourite(false) => (format!("Remove this song from favorites{on}?"), "Remove"),
+            Key::Now => (format!("Check what’s playing{on}?"), "Check"),
         },
         Act::Music { what, then, .. } => {
             let by = |by: &Option<String>| match by {
@@ -217,7 +214,7 @@ fn asked(act: &Act, shown: &[Shown], scene: Scene) -> (String, &'static str) {
                 Music::Album { title, by: b } => format!("the album {}{}", whole(title), by(b)),
                 Music::Artist(artist) => format!("music by {}", name(artist)),
                 Music::Playlist(list) => format!("the playlist {}", whole(list)),
-                Music::Words(words) => format!("what fits {}", whole(words)),
+                Music::Words(words) => format!("music matching {}", whole(words)),
             };
             match then {
                 Then::Play => (format!("Play {what}{on}?"), "Play"),
@@ -241,37 +238,33 @@ fn asked(act: &Act, shown: &[Shown], scene: Scene) -> (String, &'static str) {
             (format!("Open {}?", name(&to)), "Open")
         }
         Act::Find { text, .. } => (format!("Search {app} for {}?", whole(text)), "Search"),
-        Act::Photos { of } => (format!("Look for photos of {}?", whole(of)), "Look"),
-        Act::Songs { of } => (format!("Make a playlist of {}?", whole(of)), "Make it"),
-        Act::Note { text } => (format!("Keep this note: {}?", whole(text)), "Keep"),
+        Act::Photos { of } => (format!("Find photos of {}?", whole(of)), "Find"),
+        Act::Songs { of } => (format!("Create a playlist of {}?", whole(of)), "Create"),
+        Act::Note { text } => (format!("Save this note: {}?", whole(text)), "Save"),
         Act::Remind { text, when } if when.is_empty() => {
-            (format!("Keep this reminder: {}?", whole(text)), "Keep")
+            (format!("Save this reminder: {}?", whole(text)), "Save")
         }
         Act::Remind { text, when } => (
-            format!(
-                "Remind you of {} at this time: {}?",
-                whole(text),
-                whole(when)
-            ),
-            "Remind me",
+            format!("Set a reminder for {} ({})?", whole(text), whole(when)),
+            "Set",
         ),
         Act::Alarm { when } => (format!("Set an alarm: {}?", whole(when)), "Set"),
         Act::Timer { length } => (format!("Set a timer: {}?", whole(length)), "Set"),
         Act::StopTimer => ("Stop the timer?".into(), "Stop"),
-        Act::Notebook => ("Show your notes?".into(), "Show"),
+        Act::Notebook => ("Open Notes & Alerts?".into(), "Open"),
         Act::Undo => {
             // The host takes back all that was changed for one request.
             let asks = match scene.back {
-                [] => "Take back everything Sable changed for your last request?".into(),
+                [] => "Undo everything Sable changed for your last request?".into(),
                 back => {
                     let back: Vec<_> = back.iter().map(|b| quoted(b)).collect();
-                    format!("Take this back: {}?", back.join(", "))
+                    format!("Undo this: {}?", back.join(", "))
                 }
             };
-            (asks, "Take back")
+            (asks, "Undo")
         }
-        Act::Cannot { .. } => ("Open the nearest page of Windows Settings?".into(), "Open"),
-        Act::Look { .. } => (format!("Read the window of {app}?"), "Read"),
+        Act::Cannot { .. } => ("Open the nearest Windows Settings page?".into(), "Open"),
+        Act::Look { .. } => (format!("Read {app}’s window?"), "Read"),
         Act::Work { .. } => steps(shown, scene.view),
     }
 }
@@ -293,7 +286,7 @@ fn power(kind: Power) -> (String, &'static str) {
         Power::Restart => ("Restart this PC?", "Restart"),
         Power::ShutDown => ("Shut down this PC?", "Shut down"),
         Power::SignOut => ("Sign out of Windows?", "Sign out"),
-        Power::EmptyBin => ("Empty the recycle bin?", "Empty"),
+        Power::EmptyBin => ("Empty the Recycle Bin?", "Empty"),
     };
     (asks.into(), yes)
 }
@@ -318,7 +311,7 @@ fn setting(s: &'static Setting, want: &Want) -> (String, &'static str) {
         Want::Be(to) => to,
         Want::Unsaid if s.kind == Kind::Action => &Value::Do,
         Want::Unsaid => return (format!("Ask what to set {title} to?"), "Ask"),
-        Want::Read => return (format!("Read what {title} is?"), "Read"),
+        Want::Read => return (format!("Check {title}?"), "Check"),
     };
     // Sable cannot change these, or leaves them to the person. A headset is
     // connected by another way than the table knows.
@@ -337,7 +330,7 @@ fn setting(s: &'static Setting, want: &Want) -> (String, &'static str) {
         ("dark_mode", Value::Pick(0)) => ("Turn on dark mode?".into(), "Turn on"),
         ("dark_mode", Value::Pick(1)) => ("Turn on light mode?".into(), "Turn on"),
         ("shut_down_later", Value::Minutes(0)) => {
-            ("Cancel the planned shutdown?".into(), "Cancel it")
+            ("Cancel the scheduled shutdown?".into(), "Cancel")
         }
         ("shut_down_later", Value::Minutes(n)) => (
             format!("Shut down this PC in {}?", minutes(*n)),
@@ -353,7 +346,7 @@ fn setting(s: &'static Setting, want: &Want) -> (String, &'static str) {
         (_, Value::App(app, false)) => (format!("Turn off {title} for {}?", name(app)), "Turn off"),
         // Which way that is shows only once the host has read it.
         (_, Value::Flip) => (
-            format!("Switch {title} the other way? Sable has not looked how it is now."),
+            format!("Switch {title} the other way? Sable hasn’t checked its current state."),
             "Switch",
         ),
         (_, Value::Pick(_)) => {
@@ -403,7 +396,7 @@ fn setting(s: &'static Setting, want: &Want) -> (String, &'static str) {
 /// The steps in a window, each with its work and the way it turns.
 fn steps(shown: &[Shown], view: Option<&View>) -> (String, &'static str) {
     if shown.is_empty() {
-        return (format!("Work in {}?", window(view)), "Go on");
+        return (format!("Work in {}?", window(view)), "Continue");
     }
     let mut list = String::new();
     let mut unknown = Vec::new();
@@ -435,7 +428,7 @@ fn steps(shown: &[Shown], view: Option<&View>) -> (String, &'static str) {
     let yes = match shown {
         [Shown::Control { does, .. }] => verb(*does),
         all if all.iter().all(|s| matches!(s, Shown::Text { .. })) => "Write",
-        _ => "Go on",
+        _ => "Continue",
     };
     let mut asks = format!("{list} in {}?", window(view));
     if !unknown.is_empty() {

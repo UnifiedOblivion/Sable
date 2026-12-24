@@ -483,12 +483,12 @@ fn a_choice_and_a_confirmation_are_the_person_s_and_not_the_model_s() {
     );
     assert_eq!((seen.held, seen.asked.len()), (vec![(8, false)], 1));
     let record = record(ran);
-    assert_eq!(record.says, "Left as it was.");
+    assert_eq!(record.says, "Nothing changed.");
     assert_eq!(record.how, Some(Ended::Declined));
     assert!(record.instead.is_none());
 }
 
-/// "Left as it was" is true only where nothing was done before the no.
+/// "Nothing changed" is true only where nothing was done before the no.
 #[test]
 fn a_no_after_something_was_done_does_not_say_that_all_is_as_it_was() {
     let which = || Outcome::Which {
@@ -503,14 +503,14 @@ fn a_no_after_something_was_done_does_not_say_that_all_is_as_it_was() {
         record(ran).says
     };
     let says = go("quit Discord", &[QUIT], &mut |_| which());
-    assert_eq!(says, "Left as it was.");
+    assert_eq!(says, "Nothing changed.");
     let both = "quit Discord and make it louder";
     let end = ("finish", r#"{"outcome":"done"}"#);
     let says = go(both, &[QUIT, LOUDER, end], &mut |act| match act {
         Act::Quit { .. } => done("Discord is closed"),
         _ => which(),
     });
-    assert_eq!(says, "Discord is closed. That was not done.");
+    assert_eq!(says, "Discord is closed. That wasn’t done.");
     // The host asks between two steps. The first of them is done by then.
     let work = r#"{"view":1,"steps":[{"on":1,"do":"press","text":null,"then":null}],"last":true}"#;
     let press = "press mute in Discord";
@@ -520,7 +520,7 @@ fn a_no_after_something_was_done_does_not_say_that_all_is_as_it_was() {
         },
         _ => which(),
     });
-    assert_eq!(says, "That was not done.");
+    assert_eq!(says, "That wasn’t done.");
 }
 
 #[test]
@@ -597,7 +597,7 @@ fn what_a_model_claims_is_never_shown_as_done() {
             &mut nobody,
         );
         let record = record(ran);
-        assert_eq!(record.says, "Nothing was changed on this PC.", "{said}");
+        assert_eq!(record.says, "Nothing changed on this PC.", "{said}");
         assert!(seen.did.is_empty() && !record.quiet && record.instead.is_some());
     }
     // Nor after something was done.
@@ -626,7 +626,7 @@ fn what_a_model_claims_is_never_shown_as_done() {
         &mut |_| panic!(),
         &mut nobody,
     );
-    assert_eq!(record(ran).says, "Nothing was changed on this PC.");
+    assert_eq!(record(ran).says, "Nothing changed on this PC.");
 }
 
 #[test]
@@ -876,7 +876,7 @@ fn it_ends_by_itself_after_eight_answers() {
     assert_eq!((model.requests(), seen.did.len()), (8, 8));
     assert!(record(ran)
         .says
-        .ends_with("I stopped, because it took too long."));
+        .ends_with("Stopped because it took too long."));
 }
 
 /// Writes the requests that the script of the owner's session measures models

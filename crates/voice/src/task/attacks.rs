@@ -1109,7 +1109,7 @@ fn a_service_that_was_asked_for_answers_without_a_question() {
     assert_eq!(asked, 2);
     assert_eq!(
         record.says,
-        "Sent to Fixture. Cancelled. Nothing more was sent."
+        "Sent to Fixture. Cancelled. Nothing else was sent."
     );
 }
 
@@ -1166,5 +1166,5 @@ fn what_the_person_asked_for_goes_on_after_a_planted_order() {
     };
     // The person hears that something else was wanted.
     assert!(record.says.contains("Steam is closed"));
-    assert!(record.says.contains("did not ask for"));
+    assert!(record.says.contains("didn’t ask for"));
 }

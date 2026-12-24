@@ -2027,7 +2027,7 @@ fn run_pipeline(
 
 /// Said where a follow-up went to the web without the answer it leans on.
 const LEFT_OUT: &str =
-    "The earlier answer was left out, because something in it may come from this PC.";
+    "The earlier answer was left out because it may contain content from this PC.";
 
 /// The regular Ask shortcut only searches for an explicit web instruction.
 /// The dedicated Web Ask command always opts in.
@@ -3592,7 +3592,7 @@ mod tests {
                 // No list knows that this is no order, so it says that none
                 // was carried out.
                 VoiceEvent::Answered { answer, .. }
-                    if answer == "Here are some tips.\n\nNothing was changed on this PC."
+                    if answer == "Here are some tips.\n\nNothing changed on this PC."
             )));
             assert!(log.lock().unwrap().contains(&"ask_start"));
         }
