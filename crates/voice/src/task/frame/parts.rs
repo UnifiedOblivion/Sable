@@ -616,13 +616,14 @@ impl Request {
         self.spots.get_or_init(|| {
             let mut spots = vec![Spot::default(); self.tokens.len()];
             for part in &self.parts {
-                for at in part.from..part.to {
+                let own = &mut spots[part.from..part.to];
+                for (at, spot) in (part.from..).zip(own) {
                     let mut whole = String::new();
-                    for to in at..part.to.min(at + 5) {
-                        whole.push_str(&self.tokens[to].fold);
-                        spots[at].keys.push(crate::desktop::app_key(&whole))
+                    for token in &self.tokens[at..part.to.min(at + 5)] {
+                        whole.push_str(&token.fold);
+                        spot.keys.push(crate::desktop::app_key(&whole))
                     }
-                    spots[at].sound = self.run(at).map(|(to, word)| (to, sound(&word)))
+                    spot.sound = self.run(at).map(|(to, word)| (to, sound(&word)))
                 }
             }
             spots
