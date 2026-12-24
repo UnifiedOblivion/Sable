@@ -403,19 +403,29 @@ pub fn gauge(c: &Canvas, s: &Skin, at: Rect, used: f32) {
     let full = used > 0.9;
     let hue = if full { 0xf0a020 } else { s.hue };
     match s.body.style {
-        InterfaceStyle::Sable => c.ring_gauge(
-            RingGauge {
-                x: at.x + at.w / 2.,
-                y: at.mid(),
-                r: at.h / 2. - 2.,
-                width: 2.5,
-                value: used,
-                done: 0.,
-            },
-            None,
-            hue,
-            s.body,
-        ),
+        InterfaceStyle::Sable => {
+            // The light around it needs some room. Made anew for every
+            // picture it would hold up the processor for a whole one.
+            const ROOM: f32 = 6.;
+            let b = s.body;
+            let kind = u32::from(b.light) | u32::from(b.glass) << 1 | u32::from(b.contrast) << 2;
+            // Finer steps than these cannot be seen in a ring this small.
+            let used = (used * 500.).round();
+            let k = key(6, hue, used as u32 | kind << 10);
+            let half = at.h / 2. + ROOM;
+            let corner = (at.x + at.w / 2. - half, at.mid() - half);
+            c.stamp(k, corner, (2. * half, 2. * half), |c| {
+                let ring = RingGauge {
+                    x: half,
+                    y: half,
+                    r: at.h / 2. - 2.,
+                    width: 2.5,
+                    value: used / 500.,
+                    done: 0.,
+                };
+                c.ring_gauge(ring, None, hue, b)
+            })
+        }
         InterfaceStyle::Dither => {
             // Cells on whole pixels, one apart.
             let (cell, gap) = (c.snap(5.).max(c.px * 3.), c.snap(1.5).max(c.px));

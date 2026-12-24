@@ -60,8 +60,7 @@ impl Manager {
         );
         if !quiet {
             self.touched = now();
-            self.rested = false;
-            self.call(false)
+            self.rested = false
         }
         let scale = frame::scale(hwnd);
         let unit = |x: i32, y: i32| (x as f32 / scale, y as f32 / scale);

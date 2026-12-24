@@ -2,9 +2,12 @@
 //! DirectComposition, drawn on with the same [`Canvas`] as every surface.
 //!
 //! The first picture of a process is drawn by the processor (WARP), which
-//! needs no driver and is there in a third of the time. The graphics card
-//! takes over behind it. DirectComposition is made without a device, so that
-//! change is one content for another in one commit.
+//! needs no driver and is there in a third of the time. While files are
+//! scrolled for longer the graphics card takes over behind it: it draws for
+//! a third of the work, and its driver takes more memory than all the rest.
+//! DirectComposition is made without a device, so that change is one content
+//! for another in one commit. It is made ready in steps, each shorter than a
+//! refresh, so nothing that moves has to stop for it.
 use super::*;
 use windows::Win32::{
     Foundation::*,
@@ -149,6 +152,8 @@ impl Composer {
 struct Chain {
     swap: IDXGISwapChain2,
     page: Option<ID2D1Image>,
+    /// The sheets of this window, while they stay the same. See `ground`.
+    ground: ground::Ground,
     size: (u32, u32),
     /// Signalled when the next picture may be drawn.
     ready: HANDLE,
@@ -192,6 +197,7 @@ impl Chain {
                 ready: swap.GetFrameLatencyWaitableObject(),
                 swap,
                 page: None,
+                ground: Default::default(),
                 size,
             })
         }
@@ -200,7 +206,7 @@ impl Chain {
         if self.size == size {
             return Ok(());
         }
-        self.page = None;
+        self.forget();
         unsafe {
             e.context.SetTarget(None);
             self.swap
@@ -208,6 +214,11 @@ impl Chain {
         }
         self.size = size;
         Ok(())
+    }
+    /// Its pages are of another size or scale from now on.
+    fn forget(&mut self) {
+        self.page = None;
+        self.ground = Default::default()
     }
     fn paint(
         &mut self,
@@ -218,7 +229,9 @@ impl Chain {
     ) -> Result<()> {
         unsafe {
             if self.page.is_none() {
+                // The first of them is always the one to draw on.
                 let surface: IDXGISurface = self.swap.GetBuffer(0)?;
+                self.ground = ground::Ground::on_card(e.now.clone(), surface.cast()?);
                 let page = e.context.CreateBitmapFromDxgiSurface(
                     &surface,
                     Some(&D2D1_BITMAP_PROPERTIES1 {
@@ -233,7 +246,12 @@ impl Chain {
             }
             e.context.SetTarget(self.page.as_ref());
             e.context.SetDpi(96. * scale, 96. * scale);
+            // What else a picture is drawn with is shared by all windows.
+            let mut swap =
+                || std::mem::swap(&mut e.resources.borrow_mut().ground, &mut self.ground);
+            swap();
             let drawn = r.paint(&e.target, scale, &e.resources, true, draw);
+            swap();
             e.context.SetTarget(None);
             drawn
         }
@@ -243,6 +261,43 @@ impl Chain {
     }
 }
 
+/// A window's pages on the device that is to take over, while those of the
+/// other are still shown.
+pub struct Next {
+    chain: Chain,
+    /// What is on the page is the window as it is.
+    whole: bool,
+}
+impl Next {
+    /// Draw on it where nobody sees it. The first time that a device draws
+    /// something of a kind takes long, so that is not left for the moment of
+    /// the change. `whole` says that this is the whole window.
+    pub fn rehearse(
+        &mut self,
+        (r, e): (&Renderer, &Engine),
+        s: &Screen,
+        whole: bool,
+        draw: impl FnOnce(&Canvas),
+    ) -> Result<()> {
+        self.chain.resize(e, s.chain.size)?;
+        self.whole = false;
+        self.chain.paint(r, e, s.scale, draw)?;
+        self.whole = whole;
+        Ok(())
+    }
+    /// The window looks different by now.
+    pub fn is_old(&mut self) {
+        self.whole = false
+    }
+    pub fn is_whole(&self, s: &Screen) -> bool {
+        self.whole && self.chain.size == s.chain.size
+    }
+}
+/// Pages that were in sight a moment ago. They stay until the compositor
+/// shows the others.
+pub struct Gone {
+    _chain: Chain,
+}
 /// The picture in one window.
 pub struct Screen {
     chain: Chain,
@@ -276,11 +331,16 @@ impl Screen {
         scale: f32,
     ) -> Result<()> {
         // The pages of a card that is gone go first.
-        self.chain.page = None;
+        self.chain.forget();
         self.chain = Chain::new(e, size)?;
         self.scale = scale;
         unsafe { self.root.SetContent(&self.chain.swap)? };
         c.commit()
+    }
+    /// Let go of the sheets that are kept between two pictures. They are
+    /// drawn again in the next.
+    pub fn trim(&mut self) {
+        self.chain.ground.drop_picture()
     }
     /// Signalled when the next picture may be drawn.
     pub fn ready(&self) -> HANDLE {
@@ -295,7 +355,7 @@ impl Screen {
         draw: impl FnOnce(&Canvas),
     ) -> Result<()> {
         if self.scale != scale {
-            self.chain.page = None;
+            self.chain.forget();
             self.scale = scale
         }
         self.chain.resize(e, size)?;
@@ -306,25 +366,34 @@ impl Screen {
         unsafe { self.root.SetContent(&self.chain.swap)? };
         c.commit()
     }
-    /// Give the window to another device. The new picture is finished before
-    /// it takes the old one's place, and both show the same.
-    pub fn hand_over(
-        &mut self,
-        (r, e, c): (&Renderer, &Engine, &Composer),
-        draw: impl FnOnce(&Canvas),
-    ) -> Result<()> {
-        let mut next = Chain::new(e, self.chain.size)?;
-        next.paint(r, e, self.scale, draw)?;
-        next.present(false)?;
-        e.finish();
-        unsafe {
-            self.root.SetContent(&next.swap)?;
-            c.commit()?;
-            // The old picture is on the display until this one is.
-            c.0.WaitForCommitCompletion()?
+    /// Pages on another device for this window.
+    pub fn next(&self, e: &Engine) -> Result<Next> {
+        Ok(Next {
+            chain: Chain::new(e, self.chain.size)?,
+            whole: false,
+        })
+    }
+    /// Give windows to another device, all with one refresh. Each has the
+    /// whole window on its next page, which is finished before it takes the
+    /// old one's place, so both show the same.
+    pub fn change<'a>(
+        all: impl IntoIterator<Item = (&'a mut Screen, Next)>,
+        (e, c): (&Engine, &Composer),
+    ) -> Result<Vec<Gone>> {
+        let all: Vec<_> = all.into_iter().collect();
+        for (_, next) in &all {
+            next.chain.present(false)?
         }
-        self.chain = next;
-        Ok(())
+        e.finish();
+        let mut gone = vec![];
+        for (s, next) in all {
+            unsafe { s.root.SetContent(&next.chain.swap)? };
+            gone.push(Gone {
+                _chain: std::mem::replace(&mut s.chain, next.chain),
+            })
+        }
+        c.commit()?;
+        Ok(gone)
     }
     /// The picture as it was last shown, for tests and reviews.
     pub fn picture(&self, e: &Engine) -> Result<Image> {

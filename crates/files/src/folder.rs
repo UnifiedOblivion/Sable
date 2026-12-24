@@ -84,18 +84,21 @@ impl Folder {
             return;
         }
         // All names are gone through as they lie, which takes half the time.
-        let kept = matching(&self.list, n, |i| i, &self.filter);
-        let rows = self.order.iter().copied();
-        let rows = rows.filter(|i| kept[*i as usize]);
-        let rows = rows.filter(|i| self.show_hidden || !self.is_hidden(*i as usize));
-        self.rows = Arc::new(rows.collect())
+        let mut kept = matching(&self.list, n, |i| i, &self.filter);
+        if !self.show_hidden {
+            for (i, kept) in kept.iter_mut().enumerate() {
+                *kept &= !self.list.is(i, HIDDEN)
+            }
+        }
+        self.rows = Arc::new(those(&self.order, |i| kept[i as usize]))
     }
     /// Keep of what is shown what matches the filter.
     fn narrow(&mut self) {
         let at = |row: usize| self.rows[row] as usize;
         let kept = matching(&self.list, self.rows.len(), at, &self.filter);
-        let rows = self.rows.iter().zip(kept).filter(|(_, kept)| *kept);
-        self.rows = Arc::new(rows.map(|(i, _)| *i).collect())
+        let mut kept = kept.iter();
+        let rows = those(&self.rows, |_| kept.next() == Some(&true));
+        self.rows = Arc::new(rows)
     }
     pub fn entry(&self, row: usize) -> Option<u32> {
         self.rows.get(row).copied()
@@ -366,6 +369,19 @@ fn begins(name: &[u8], wanted: &[char]) -> bool {
     let mut letters = name.chars().flat_map(char::to_lowercase);
     wanted.iter().all(|w| letters.next() == Some(*w))
 }
+/// The entries that are kept, in their order. Every one is written down and
+/// the next takes its place if it is not kept: with a question at each, the
+/// processor would guess wrong half of the time.
+fn those(all: &[u32], mut kept: impl FnMut(u32) -> bool) -> Vec<u32> {
+    let (mut rows, mut n) = (vec![0; all.len()], 0);
+    for i in all {
+        rows[n] = *i;
+        n += usize::from(kept(*i))
+    }
+    rows.truncate(n);
+    rows.shrink_to_fit();
+    rows
+}
 /// Whether each of `n` files matches a filter: every word of it somewhere in
 /// the name, or a pattern with `*` and `?` for the whole of it. `at` says
 /// where each is in the list.
@@ -381,9 +397,12 @@ fn matching(
         return kept;
     }
     // A long folder is gone through by several hands, so that every letter
-    // is answered in the next picture.
+    // is answered in the next picture. Plain words are found so fast that
+    // calling the others takes longer than doing without them.
+    let plain = words.iter().all(|w| w.text.is_ascii() && !w.pattern);
     let hands = match n {
         0..20_000 => 1,
+        20_000..200_000 if plain => 1,
         _ => std::thread::available_parallelism().map_or(1, |n| n.get().min(8)),
     };
     let part = n.div_ceil(hands).max(1);
@@ -394,7 +413,7 @@ fn matching(
         for (i, kept) in kept.iter_mut().enumerate() {
             let i = at(from + i);
             let name = list.name(i);
-            *kept = if name.is_ascii() {
+            *kept = if plain && !hides_plain(name) || name.is_ascii() {
                 // Most names are, and are compared where they lie.
                 words.iter().all(|w| w.is_in_plain(name))
             } else {
@@ -415,6 +434,15 @@ fn matching(
         }
     });
     kept
+}
+/// Two letters that are not plain have a plain one for their small letter:
+/// the sign of Kelvin and the Turkish I with a dot. All others keep to
+/// themselves, so a plain word is found among them as they lie.
+fn hides_plain(name: &[u8]) -> bool {
+    !name.is_ascii()
+        && name
+            .windows(2)
+            .any(|w| matches!(w, [0x84, 0xaa] | [0xc4, 0xb0]))
 }
 /// The small letters of a text. Greek has two for one capital, and either is
 /// found by either.
@@ -458,11 +486,44 @@ fn holds(name: &[u8], word: &[u8]) -> bool {
     let Some(last) = name.len().checked_sub(word.len()) else {
         return false;
     };
-    let first = word[0];
+    let same = |i: usize| name[i..i + word.len()].eq_ignore_ascii_case(word);
+    let (first, end) = (word[0], word[word.len() - 1]);
     // Setting this bit makes a letter small, and changes no letter into
     // another. What it does to signs is settled by the whole comparison.
-    let bit = if first.is_ascii_lowercase() { 0x20 } else { 0 };
-    (0..=last).any(|i| name[i] | bit == first && name[i..i + word.len()].eq_ignore_ascii_case(word))
+    let bit = |letter: u8| i8::from(letter.is_ascii_lowercase()) * 0x20;
+    #[cfg(target_arch = "x86_64")]
+    if last >= 15 {
+        use std::arch::x86_64::*;
+        // Sixteen places at once: those where the first and the last letter
+        // of the word both fit are looked at more closely.
+        let places = |from: usize| unsafe {
+            // SAFETY: every x86-64 has these instructions, and both reads end
+            // at `from + 15 + word.len()` at most, which is in the name.
+            let at = name.as_ptr().add(from);
+            let small = |at: *const u8, letter: u8| {
+                let sixteen = _mm_or_si128(_mm_loadu_si128(at.cast()), _mm_set1_epi8(bit(letter)));
+                _mm_cmpeq_epi8(sixteen, _mm_set1_epi8(letter as i8))
+            };
+            let both = _mm_and_si128(small(at, first), small(at.add(word.len() - 1), end));
+            _mm_movemask_epi8(both) as u32
+        };
+        let mut from = 0;
+        loop {
+            let mut fit = places(from);
+            while fit != 0 {
+                if same(from + fit.trailing_zeros() as usize) {
+                    return true;
+                }
+                fit &= fit - 1
+            }
+            if from + 15 >= last {
+                return false;
+            }
+            // The last sixteen may have been looked at in part.
+            from = (from + 16).min(last - 15)
+        }
+    }
+    (0..=last).any(|i| name[i] | bit(first) as u8 == first && same(i))
 }
 fn fits<T>(name: &[T], pattern: &[char], letter: impl Fn(&T) -> char) -> bool {
     let same = |(n, p): (&T, &char)| *p == '?' || *p == letter(n);
@@ -674,6 +735,30 @@ pub mod tests {
             ("", "?*"),
         ] {
             assert!(!fit(name, pattern), "{name} {pattern}")
+        }
+        // At every place of names of every length, as one letter after the
+        // other finds it.
+        let mut dice = 7usize;
+        let mut roll = |n: usize| {
+            dice = dice.wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
+            (dice >> 8) % n
+        };
+        for _ in 0..20_000 {
+            let mut some = |least: usize, most: usize| -> Vec<u8> {
+                let n = least + roll(most);
+                (0..n).map(|_| b"aAbB1._"[roll(7)]).collect()
+            };
+            let (word, name) = (some(1, 5).to_ascii_lowercase(), some(0, 52));
+            let slow = name
+                .windows(word.len())
+                .any(|w| w.eq_ignore_ascii_case(&word));
+            assert_eq!(holds(&name, &word), slow, "{name:?} {word:?}")
+        }
+        // The sign of Kelvin and a Turkish capital, by their small letters.
+        let mut signs = folder(&["300 \u{212a}.txt", "\u{130}zmir.txt", "é 30.txt"]);
+        for (filter, n) in [("k", 1), ("300 k.t", 1), ("i", 1), ("30", 2), ("é", 1)] {
+            signs.set_filter(filter);
+            assert_eq!(signs.rows.len(), n, "{filter:?}")
         }
         // A capital that is one of two small letters.
         let mut greek = folder(&["ΟΔΟΣ.txt", "οδοσ.txt", "οδός.txt"]);

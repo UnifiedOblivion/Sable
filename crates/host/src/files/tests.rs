@@ -174,6 +174,153 @@ fn a_window_that_comes_too_late_is_never_seen() {
     })
 }
 
+/// Let the windows live until something is so, and say what the longest time
+/// was in which they did nothing else, in milliseconds.
+fn held(ms: u64, mut is: impl FnMut(&mut Manager) -> bool) -> (bool, f64) {
+    let (mut last, mut most) = (now(), 0f64);
+    let done = until(ms, |m| {
+        let at = now();
+        // The clock that looks in comes some fifteen milliseconds apart.
+        (last, most) = (at, most.max(at - last));
+        is(m)
+    });
+    (done, most * 1000.)
+}
+/// A network drive whose server is gone takes half a minute to say so. No
+/// other folder waits for it, nor does anything a person does.
+#[test]
+fn a_server_that_is_gone_keeps_nobody_waiting() {
+    on_stage(|| {
+        let (dir, other) = (mixed("server", 30), mixed("beside", 30));
+        let hwnd = open(&dir.0, Preferences::default());
+        assert!(until(5000, is_there));
+        // Windows remembers for a while that nobody answered there, so every
+        // run asks another of these addresses, which nobody has.
+        let gone = format!(r"\\192.0.2.{}\nobody", std::process::id() / 4 % 250 + 2);
+        manager(|m| {
+            m.windows[0].files.now = now();
+            m.windows[0].files.show(Path::new(&gone), vec![]);
+            m.serve(hwnd)
+        });
+        let state = |m: &mut Manager| m.windows[0].files.state(0).map(|s| s.title);
+        let (says, held_up) = held(2000, |m| {
+            m.windows[0].files.now = now();
+            state(m).is_some()
+        });
+        assert!(says && held_up < 200., "{held_up} ms");
+        // Another window, and what somebody types into the path box: a
+        // letter that no server answers for, again and again.
+        manager(|m| m.ask(Ask::Folder(other.0.clone())).unwrap());
+        let from = now();
+        let (opens, held_up) = held(5000, |m| {
+            let w = &m.windows[1];
+            w.waits.is_none() && w.files.pane().folder.is_some()
+        });
+        println!("beside it: {:.1} ms", (now() - from) * 1000.);
+        assert!(opens && held_up < 200., "{held_up} ms");
+        manager(|m| {
+            m.windows[0].files.act(::files::Deed::EditPath);
+            for c in format!(r"{gone}\some folder\x").chars() {
+                m.windows[0].files.now = now();
+                m.windows[0].files.write(&c.to_string());
+                m.windows[0].dirty = true;
+                m.serve(hwnd)
+            }
+        });
+        let (_, held_up) = held(400, |_| false);
+        assert!(held_up < 200., "{held_up} ms");
+        // Escape leaves the box, and once more leaves the server alone.
+        press(hwnd, VK_ESCAPE);
+        press(hwnd, VK_ESCAPE);
+        let back = until(2000, |m| {
+            let p = m.windows[0].files.pane();
+            p.going.is_none() && p.path == dir.0
+        });
+        manager(|m| {
+            let f = &m.windows[0].files;
+            let p = f.pane();
+            let where_to = p.going.as_ref().map(|g| (&g.path, now() - g.since));
+            assert!(
+                back,
+                "at {:?}, on the way to {where_to:?}, {:?}, {:?}, writes {}",
+                p.path,
+                p.trouble,
+                f.part,
+                f.writes()
+            )
+        });
+        assert!(manager(|m| names(m).len()).unwrap() > 30);
+        let from = now();
+        leave();
+        assert!(now() - from < 1.)
+    })
+}
+
+/// A folder in which files come and go all the time, as in one that a
+/// program builds in. It is read again a few times a second and not more
+/// often, the rows stay under the eye, and in the end all is as it is.
+#[test]
+fn a_folder_that_changes_all_the_time_stays_calm() {
+    on_stage(|| {
+        let dir = mixed("busy", 200);
+        open(&dir.0, Preferences::default());
+        assert!(until(5000, is_there));
+        assert!(until(5000, |m| m.watched.iter().any(Watched::is_on)));
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let done = || stop.load(std::sync::atomic::Ordering::Relaxed);
+        // Somebody has scrolled down and chosen a file.
+        manager(|m| {
+            let f = m.windows[0].files.pane_mut().folder.as_mut().unwrap();
+            f.only(f.rows[100]);
+            f.top = 28. * 95.
+        });
+        let place = |m: &mut Manager| {
+            let f = m.windows[0].files.pane().folder.as_ref().unwrap();
+            let row = f.cursor_row().unwrap();
+            let name = f.list.shown(f.rows[row] as usize).into_owned();
+            (name, row as f64 * 28. - f.top)
+        };
+        let before = manager(place).unwrap();
+        let (mut reads, mut last) = (0, 0.);
+        std::thread::scope(|s| {
+            let busy = s.spawn(|| {
+                let mut n = 0;
+                while !done() {
+                    // Above what is in sight, and below it.
+                    for front in ["0", "z"] {
+                        dir.file(&format!("{front} busy {n}.tmp"));
+                        if n >= 20 {
+                            let old = dir.0.join(format!("{front} busy {}.tmp", n - 20));
+                            std::fs::remove_file(old).unwrap()
+                        }
+                    }
+                    n += 1
+                }
+                n
+            });
+            let (_, held_up) = held(2500, |m| {
+                let read = m.watched[0].read_at();
+                reads += usize::from(read != last);
+                last = read;
+                assert_eq!(place(m), before, "the rows moved");
+                false
+            });
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let n = busy.join().unwrap();
+            println!("{n} times two files, {reads} / 2 reads, held up for {held_up:.1} ms");
+            assert!(n > 40 && held_up < 200.)
+        });
+        // Each is written down when it begins and when it is done.
+        assert!((4..=10).contains(&(reads / 2)), "read {reads} / 2 times");
+        let all = std::fs::read_dir(&dir.0).unwrap().count();
+        assert!(until(3000, |m| names(m).len() == all));
+        settle(400);
+        let after = manager(|m| (names(m).len(), place(m))).unwrap();
+        assert_eq!(after, (all, before));
+        leave()
+    })
+}
+
 /// A folder that is open is not opened twice, and files in it are chosen
 /// where it is. Home is opened as often as somebody wants it.
 #[test]
@@ -386,6 +533,62 @@ fn a_screen_reader_reads_a_long_folder() {
     })
 }
 
+/// The sheets that stay between two pictures are those that would be drawn:
+/// after a while, after the window got another size, and after it got a list.
+fn the_sheets_that_stay(warp: bool) {
+    let dir = mixed("sheets", 40);
+    for (style, material) in [
+        (InterfaceStyle::Sable, Material::LiquidGlass),
+        (InterfaceStyle::Sable, Material::Graphite),
+        (InterfaceStyle::Dither, Material::PureObsidian),
+        (InterfaceStyle::Focus, Material::PureObsidian),
+    ] {
+        let prefs = Preferences {
+            interface_style: style,
+            material,
+            ..Default::default()
+        };
+        let hwnd = open(&dir.0, prefs);
+        assert!(until(5000, is_there));
+        if !warp {
+            manager(|m| m.hand_over(Card::new(false).unwrap()).unwrap());
+        }
+        for (w, h) in [(1180, 760), (1043, 699), (1180, 760)] {
+            unsafe {
+                let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+                SetWindowPos(hwnd, None, 0, 0, w, h, flags).unwrap()
+            }
+            settle(60);
+            let picture = |fresh: bool| {
+                manager(|m| {
+                    for _ in 0..3 {
+                        if fresh {
+                            m.windows[0].screen.trim()
+                        }
+                        m.draw(0).unwrap()
+                    }
+                    m.windows[0].screen.picture(&m.engine).unwrap()
+                })
+                .unwrap()
+            };
+            let (kept, fresh) = (picture(false), picture(true));
+            assert_eq!((kept.width, kept.height), frame::size(hwnd));
+            assert_eq!(apart(&kept, &fresh), (0, 0), "{style:?}, {material:?}");
+            assert!(kept.pixels.iter().any(|p| *p != 0))
+        }
+        leave()
+    }
+}
+#[test]
+fn the_sheets_that_stay_are_those_that_would_be_drawn() {
+    on_stage(|| the_sheets_that_stay(true))
+}
+#[test]
+#[ignore = "Needs a graphics card. Run by name"]
+fn the_sheets_that_stay_on_the_card_are_those_that_would_be_drawn() {
+    on_stage(|| the_sheets_that_stay(false))
+}
+
 /// The handover, seen from outside. Pictures of the window are taken without
 /// a pause while the graphics card takes over. None may be empty, and none
 /// may differ from the one before by more than an eye can see.
@@ -429,9 +632,8 @@ fn nobody_sees_the_graphics_card_take_over() {
                 for warp in [false, true, false] {
                     let card = Card::new(warp).unwrap();
                     manager(|m| {
-                        m.card = Some(card);
                         let started = std::time::Instant::now();
-                        m.hand_over().unwrap();
+                        m.hand_over(card).unwrap();
                         println!("{style:?}: this thread was held {:?}", started.elapsed());
                     });
                     settle(150)

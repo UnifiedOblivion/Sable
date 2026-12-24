@@ -285,6 +285,9 @@ impl Files {
         if !self.pane().filter.text.is_empty() {
             return self.clear_filter();
         }
+        if self.pane().reads_on() {
+            return self.stop();
+        }
         if let Some(f) = &mut self.pane_mut().folder {
             f.chosen.clear()
         }

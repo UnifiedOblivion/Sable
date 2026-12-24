@@ -24,6 +24,10 @@ use windows::Win32::Foundation::HWND;
 const ICONS: Duration = Duration::from_millis(60);
 /// A folder that takes longer than this says how far it is.
 const LONG: Duration = Duration::from_millis(250);
+/// After this long what has been read of a folder is shown, and once more
+/// each time it has taken eight times as long. A hundred thousand files are
+/// all there before that.
+const PART: Duration = Duration::from_millis(80);
 /// More answers than this are not waited for at once. A server that is gone
 /// takes half a minute, and a person types on.
 const TYPED: usize = 6;
@@ -89,11 +93,23 @@ impl Work {
         self.stops.insert(ticket, stop.clone());
         let (post, icons) = (self.post.clone(), self.icons.clone());
         away("read", move || {
-            let mut told = Instant::now() + LONG - Duration::from_millis(100);
-            let sofar = |n| {
+            let began = Instant::now();
+            let mut told = began + LONG - Duration::from_millis(100);
+            let mut part = began + PART;
+            let sofar = |list: &Listing| {
                 if told.elapsed() > Duration::from_millis(100) {
                     told = Instant::now();
-                    post.send(News::SoFar(ticket, n))
+                    post.send(News::SoFar(ticket, list.len()))
+                }
+                if Instant::now() >= part {
+                    part = began + began.elapsed() * 8;
+                    let (path, list) = (path.clone(), list.clone());
+                    let (post, icons, stop) = (post.clone(), icons.clone(), stop.clone());
+                    // The reading goes on meanwhile.
+                    away("part", move || {
+                        let some = ready(&path, (list, None), sort, view, &icons, &stop, began);
+                        post.send(News::Begun(ticket, Box::new(some)))
+                    })
                 }
             };
             let answer = load(&path, sort, view, &icons, &stop, sofar);
@@ -324,11 +340,26 @@ pub fn load(
     view: View,
     icons: &Arc<Icons>,
     stop: &AtomicBool,
-    sofar: impl FnMut(usize),
+    sofar: impl FnMut(&Listing),
 ) -> Result<Ready, Trouble> {
     let began = Instant::now();
     let since = written(path);
-    let (list, at) = read(path, stop, sofar)?;
+    let whole = read(path, stop, sofar)?;
+    Ok(Ready {
+        since,
+        ..ready(path, whole, sort, view, icons, stop, began)
+    })
+}
+/// What was read, in its order and with the icons of the rows seen first.
+fn ready(
+    path: &Path,
+    (list, at): (Listing, Option<Whereabouts>),
+    sort: Sort,
+    view: View,
+    icons: &Arc<Icons>,
+    stop: &AtomicBool,
+    began: Instant,
+) -> Ready {
     let names = Arc::new(by_name(&list));
     let order = in_order(&list, &names, sort, view.px);
     let list = Arc::new(list);
@@ -346,14 +377,14 @@ pub fn load(
     } else {
         first_icons(&loaded, view, icons)
     };
-    Ok(Ready {
+    Ready {
         loaded,
         px: view.px,
         kinds,
         icons: own,
-        since,
+        since: None,
         took: began.elapsed().as_secs_f64(),
-    })
+    }
 }
 type Icon = (u32, Option<Arc<Image>>);
 /// The icons of what is seen first. One that takes long comes later.

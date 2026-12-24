@@ -4,7 +4,7 @@
 //! so it is kept and put back instead of drawn.
 use super::*;
 use std::any::Any;
-use windows::core::HRESULT;
+use windows::{core::HRESULT, Win32::Graphics::Direct3D11::*};
 
 /// What the sheet was drawn from, apart from the caller's own values.
 #[derive(Clone, Copy, PartialEq)]
@@ -14,51 +14,114 @@ struct Light {
     pale: bool,
     theme: Option<ContrastTheme>,
 }
+/// Where the picture of a surface is, for as long as the surface lives, and
+/// its sheet once that is kept.
+#[derive(Default)]
+enum Page {
+    #[default]
+    None,
+    Memory {
+        page: *mut u8,
+        len: usize,
+        kept: Vec<u8>,
+    },
+    /// The page of a window that a card draws, or the processor in the place
+    /// of one. See `chain`.
+    Card {
+        now: ID3D11DeviceContext,
+        page: ID3D11Texture2D,
+        kept: Option<ID3D11Texture2D>,
+    },
+}
 /// A surface's sheet, once two frames in a row have had the same one. One
 /// that changes with every frame, as in a morph, is never kept.
+#[derive(Default)]
 pub(crate) struct Ground {
-    /// The picture of the surface, for as long as the surface lives.
-    page: *mut u8,
-    len: usize,
+    page: Page,
     of: Option<(Light, Box<dyn Any>)>,
-    pixels: Vec<u8>,
-}
-impl Default for Ground {
-    fn default() -> Self {
-        Self::under(std::ptr::null_mut(), 0)
-    }
 }
 impl Ground {
     pub(crate) fn under(page: *mut u8, len: usize) -> Self {
+        let kept = vec![];
         Self {
-            page,
-            len,
+            page: Page::Memory { page, len, kept },
             of: None,
-            pixels: vec![],
+        }
+    }
+    pub(crate) fn on_card(now: ID3D11DeviceContext, page: ID3D11Texture2D) -> Self {
+        let kept = None;
+        Self {
+            page: Page::Card { now, page, kept },
+            of: None,
         }
     }
     pub(crate) fn drop_picture(&mut self) {
         self.of = None;
-        self.pixels = vec![]
+        self.let_go()
+    }
+    fn let_go(&mut self) {
+        match &mut self.page {
+            Page::None => {}
+            Page::Memory { kept, .. } => *kept = vec![],
+            Page::Card { kept, .. } => *kept = None,
+        }
     }
     pub(crate) fn kept(&self) -> bool {
-        !self.pixels.is_empty()
+        match &self.page {
+            Page::None => false,
+            Page::Memory { kept, .. } => !kept.is_empty(),
+            Page::Card { kept, .. } => kept.is_some(),
+        }
+    }
+    /// The page is not emptied for the next picture, because the kept sheet
+    /// takes its place anyway. Whoever draws on a card and has kept a sheet
+    /// begins with one again.
+    pub(crate) fn covers(&self) -> bool {
+        matches!(self.page, Page::Card { .. }) && self.kept()
     }
     fn keep(&mut self) {
-        let page = unsafe { std::slice::from_raw_parts(self.page, self.len) };
-        self.pixels = page.to_vec()
+        match &mut self.page {
+            Page::None => {}
+            Page::Memory { page, len, kept } => {
+                *kept = unsafe { std::slice::from_raw_parts(*page, *len) }.to_vec()
+            }
+            Page::Card { now, page, kept } => unsafe {
+                let (mut desc, mut copy) = (D3D11_TEXTURE2D_DESC::default(), None);
+                page.GetDesc(&mut desc);
+                // It is only ever copied, so it needs no more than its room.
+                desc.Usage = D3D11_USAGE_DEFAULT;
+                desc.BindFlags = 0;
+                desc.CPUAccessFlags = 0;
+                desc.MiscFlags = 0;
+                let made = now
+                    .GetDevice()
+                    .and_then(|d| d.CreateTexture2D(&desc, None, Some(&mut copy)));
+                if let (Ok(()), Some(copy)) = (made, copy) {
+                    now.CopyResource(&copy, &*page);
+                    *kept = Some(copy)
+                }
+            },
+        }
     }
     fn restore(&self) {
-        unsafe {
-            self.page
-                .copy_from_nonoverlapping(self.pixels.as_ptr(), self.len)
+        match &self.page {
+            Page::None => {}
+            Page::Memory { page, len, kept } => unsafe {
+                page.copy_from_nonoverlapping(kept.as_ptr(), *len)
+            },
+            Page::Card { now, page, kept } => {
+                if let Some(kept) = kept {
+                    unsafe { now.CopyResource(page, kept) }
+                }
+            }
         }
     }
 }
 impl Canvas<'_> {
     /// From here on the frame is empty, and `ground` may put its sheet back.
     pub(crate) fn begin(&self) {
-        self.bare.set(!self.res.borrow().ground.page.is_null())
+        self.bare
+            .set(!matches!(self.res.borrow().ground.page, Page::None))
     }
     /// Draw the sheet under all that follows. It comes first in a frame,
     /// outside every clip, and `draw` gets all it depends on in `k`: it is a
@@ -85,8 +148,11 @@ impl Canvas<'_> {
             return self.between(|| ground().ground.restore());
         }
         if !same {
+            if ground().ground.covers() {
+                unsafe { self.rt.Clear(Some(&color(0, 0.))) }
+            }
             let own = &mut ground().ground;
-            own.pixels = vec![];
+            own.let_go();
             // One that changes with every frame takes no new memory for it.
             match &mut own.of {
                 Some((was, of)) if of.is::<K>() => {

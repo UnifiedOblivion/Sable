@@ -179,6 +179,10 @@ pub fn reading(n: usize) -> String {
         format!("Reading, {} so far", items(n))
     }
 }
+/// Somebody stopped the reading of a folder.
+pub fn partly(n: usize) -> String {
+    format!("Stopped after {}. F5 reads them all", items(n))
+}
 pub fn open_many(n: usize) -> String {
     format!("Open {}? Enter opens them, Esc doesn’t", items(n))
 }

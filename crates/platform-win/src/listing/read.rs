@@ -297,29 +297,26 @@ fn each(
         }
     }
 }
-/// Read a whole folder. `stop` ends it early, and `sofar` hears how many
-/// files have been found.
+/// Read a whole folder. `stop` ends it early, and `sofar` sees what has been
+/// found.
 pub fn read(
     path: &Path,
     stop: &AtomicBool,
-    mut sofar: impl FnMut(usize),
+    mut sofar: impl FnMut(&Listing),
 ) -> std::result::Result<(Listing, Option<Whereabouts>), Trouble> {
     let folder = open(path)?;
-    let mut list = Listing::default();
-    let count = std::cell::Cell::new(0);
+    let list = std::cell::RefCell::new(Listing::default());
     each(
         path,
         &folder,
         None,
-        &mut |name, found| {
-            list.push(name, found);
-            count.set(count.get() + 1)
-        },
+        &mut |name, found| list.borrow_mut().push(name, found),
         &mut || {
-            sofar(count.get());
+            sofar(&list.borrow());
             !stop.load(Ordering::Relaxed)
         },
     )?;
+    let mut list = list.into_inner();
     list.trim();
     Ok((list, whereabouts(&folder)))
 }

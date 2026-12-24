@@ -134,13 +134,43 @@ fn line(text: &str, x: f32, y: f32, w: f32, size: f32, ink: u32) -> Line<'_> {
         right: false,
     }
 }
+/// The body of the window and the sheets on it. They cover all of it several
+/// times over, and stay the same while files are scrolled, chosen or
+/// filtered. So they are drawn once and kept.
+#[derive(Clone, Copy, PartialEq)]
+struct Under {
+    size: (f32, f32),
+    skin: Skin,
+    side: Rect,
+    /// The room below the places at the side.
+    grid: Rect,
+    /// Each pane's, and whether it is the one of two with the keyboard.
+    sheets: [Option<(Rect, bool)>; 2],
+}
+impl Under {
+    fn draw(c: &Canvas, u: Self) {
+        let s = &u.skin;
+        // The sheet itself is no ink, so it does not turn with it.
+        c.surface(0., 0., u.size.0, u.size.1, 0., s.body);
+        let _ink = c.pale_scope(s.body.light);
+        if s.is(InterfaceStyle::Dither) && c.theme().is_none() {
+            // The one line of the style, and the grid that fades below the
+            // places at the side.
+            let (x, y) = (c.snap(u.side.right()) - c.px, TITLE + BAR);
+            let line = if s.body.contrast { 0.4 } else { 0.1 };
+            c.fill(x, y, c.px, u.size.1 - y, 0., WHITE, line);
+            marks::grid(c, s, u.grid)
+        }
+        for (at, mine) in u.sheets.into_iter().flatten() {
+            rows::draw_paper(c, s, at, mine)
+        }
+    }
+}
 impl Files {
     /// Draw the whole window. `lay` has put everything in its place.
     pub fn draw(&self, c: &Canvas, s: &Skin) {
-        // The sheet itself is no ink, so it does not turn with it.
-        c.surface(0., 0., self.size.0, self.size.1, 0., s.body);
+        c.ground(self.under(s), Under::draw);
         let _ink = c.pale_scope(s.body.light);
-        self.draw_grid(c, s);
         self.draw_title(c, s);
         self.draw_bar(c, s);
         self.draw_side(c, s);
@@ -151,26 +181,41 @@ impl Files {
         self.draw_choices(c, s);
         self.draw_focus(c, s)
     }
-    /// What Dither has behind the places.
-    fn draw_grid(&self, c: &Canvas, s: &Skin) {
-        let (h, l) = (self.size.1, &self.layout);
-        if s.is(InterfaceStyle::Dither) && c.theme().is_none() {
-            // The one line of the style, and the grid that fades below the
-            // places at the side.
-            let x = c.snap(l.side.right()) - c.px;
-            let line = if s.body.contrast { 0.4 } else { 0.1 };
-            c.fill(x, TITLE + BAR, c.px, h - TITLE - BAR, 0., WHITE, line);
-            let last = l
-                .controls
-                .iter()
-                .filter(|c| matches!(c.spot, Spot::Pin(_) | Spot::Drive(_)))
-                .map(|c| c.at.foot())
-                .fold(l.side.y, f32::max);
-            marks::grid(
-                c,
-                s,
-                Rect::new(0., last + 16., l.side.w - 1., l.side.foot() - last - 16.),
-            )
+    /// A third of the window, for a device that draws it for the first time
+    /// and would take too long for all of it at once.
+    pub fn draw_part(&self, c: &Canvas, s: &Skin, part: u8) {
+        if part == 0 {
+            return c.ground(self.under(s), Under::draw);
+        }
+        let _ink = c.pale_scope(s.body.light);
+        if part == 1 {
+            self.draw_title(c, s);
+            self.draw_bar(c, s);
+            self.draw_side(c, s)
+        } else {
+            self.draw_sheet(c, s, 0);
+            self.draw_foot(c, s)
+        }
+    }
+    /// What everything else lies on, as it is now.
+    fn under(&self, s: &Skin) -> Under {
+        let l = &self.layout;
+        let last = l
+            .controls
+            .iter()
+            .filter(|c| matches!(c.spot, Spot::Pin(_) | Spot::Drive(_)))
+            .map(|c| c.at.foot())
+            .fold(l.side.y, f32::max);
+        let two = self.panes().len() > 1;
+        Under {
+            size: self.size,
+            skin: *s,
+            side: l.side,
+            grid: Rect::new(0., last + 16., l.side.w - 1., l.side.foot() - last - 16.),
+            sheets: [0, 1].map(|i| {
+                let l = l.panes.get(i).filter(|_| i < self.panes().len())?;
+                Some((l.sheet, two && i == self.at_pane()))
+            }),
         }
     }
     /// The keyboard's place where that is not the list.
@@ -268,6 +313,10 @@ impl Files {
             words::selected(f.chosen.count(), f.rows.len(), f.chosen.bytes())
         } else if !f.filter.trim().is_empty() {
             words::shown(f.rows.len(), f.all)
+        } else if let Some(going) = pane.going.as_ref().filter(|_| pane.partly) {
+            words::reading(going.so_far.max(f.list.len()))
+        } else if pane.partly {
+            words::partly(f.rows.len())
         } else {
             words::items(f.rows.len())
         };

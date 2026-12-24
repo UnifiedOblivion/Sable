@@ -14,11 +14,34 @@ fn turns(c: char) -> bool {
     matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'
         | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{61c}')
 }
+/// What a pane's files are read on. `marked` is the one of two that the
+/// keyboard is in.
+pub(super) fn draw_paper(c: &Canvas, s: &Skin, at: Rect, marked: bool) {
+    match s.body.style {
+        InterfaceStyle::Sable => {
+            marks::paper(c, s.sheet, at, 3.);
+            if marked {
+                let hue = c.theme().map_or(s.hue, |t| t.highlight);
+                c.ring(at.x, at.y, at.w, at.h, 10., hue, 0.7, c.px.max(1.))
+            }
+        }
+        _ if marked => {
+            // The line over the pane the keyboard is in.
+            let hue = if s.is(InterfaceStyle::Focus) {
+                s.quiet()
+            } else {
+                s.hue
+            };
+            let (x, w) = (at.x + INSET, at.w - 2. * INSET);
+            c.fill(x, at.y, w, 2. * c.px, 0., hue, 0.9)
+        }
+        _ => {}
+    }
+}
 impl Files {
     pub(super) fn draw_sheet(&self, c: &Canvas, s: &Skin, i: usize) {
         let l = &self.layout.panes[i];
         let mine = i == self.at_pane();
-        self.draw_paper(c, s, l, mine);
         let s = &s.there();
         let _ink = c.pale_scope(s.sheet.light);
         self.draw_header(c, s, i, l);
@@ -52,36 +75,6 @@ impl Files {
                 c.fill(band.x, band.y, band.w, band.h, r, hue, 0.13);
                 c.ring(band.x, band.y, band.w, band.h, r, hue, 0.75, c.px)
             }
-        }
-    }
-    fn draw_paper(&self, c: &Canvas, s: &Skin, l: &PaneLayout, mine: bool) {
-        let at = l.sheet;
-        match s.body.style {
-            InterfaceStyle::Sable => {
-                marks::paper(c, s.sheet, at, 3.);
-                if self.panes().len() > 1 && mine {
-                    let hue = c.theme().map_or(s.hue, |t| t.highlight);
-                    c.ring(at.x, at.y, at.w, at.h, 10., hue, 0.7, c.px.max(1.))
-                }
-            }
-            _ if self.panes().len() > 1 && mine => {
-                // The line over the pane the keyboard is in.
-                let hue = if s.is(InterfaceStyle::Focus) {
-                    s.quiet()
-                } else {
-                    s.hue
-                };
-                c.fill(
-                    at.x + INSET,
-                    at.y,
-                    at.w - 2. * INSET,
-                    2. * c.px,
-                    0.,
-                    hue,
-                    0.9,
-                )
-            }
-            _ => {}
         }
     }
     fn draw_header(&self, c: &Canvas, s: &Skin, i: usize, l: &PaneLayout) {

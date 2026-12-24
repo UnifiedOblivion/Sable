@@ -338,9 +338,21 @@ impl Files {
         let Some(pane) = self.every_pane().find(waits) else {
             return false;
         };
-        pane.arrive(answer, hidden, row, view);
         // A filter that was there before the files goes on.
+        let order = pane.arrive(answer, hidden, row, view);
+        self.wants.extend(order);
         true
+    }
+    /// The first files of a folder that takes long. The answer follows.
+    pub fn begun(&mut self, ticket: u64, some: Loaded) {
+        let (hidden, row) = (self.shared.borrow().hidden, self.row.height());
+        let view = self.view(0);
+        let waits = |p: &&mut Pane| p.going.as_ref().is_some_and(|g| g.ticket == ticket);
+        let Some(pane) = self.every_pane().find(waits) else {
+            return;
+        };
+        let order = pane.begin(some, hidden, row, view);
+        self.wants.extend(order)
     }
     /// How far a folder has been read that takes its time.
     pub fn so_far(&mut self, ticket: u64, n: usize) {

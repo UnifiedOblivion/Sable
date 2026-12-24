@@ -40,23 +40,29 @@ mod spoken;
 mod stage;
 #[cfg(test)]
 mod tests;
+mod turns;
+#[cfg(test)]
+mod weigh;
 mod work;
 use hear::{News, Watched};
 use kept::Kept;
 use outside::Asked;
+use turns::Turns;
 use work::Work;
 
 /// A folder has this long before its window opens without it.
 const PATIENCE: f64 = 0.15;
-/// The graphics card takes over when nobody has done anything for this long.
-const QUIET: f64 = 0.5;
-/// After this long without a touch everything that can be let go is. The
-/// driver of the graphics card is most of it, so the processor takes over
-/// again. The card is called back by the first touch.
+/// After this long without a touch everything that can be let go is.
 const REST: f64 = 30.;
 /// The process ends this long after its last window. Until then the next one
 /// opens in a fraction of the time. While folders open in Sable it stays.
 const LINGER: f64 = 60.;
+/// Types of files that lie in most people's folders. Windows takes some ten
+/// milliseconds to find the icon of one for the first time.
+const COMMON: [&str; 16] = [
+    "txt", "pdf", "png", "jpg", "zip", "docx", "xlsx", "pptx", "mp3", "mp4", "html", "json", "csv",
+    "md", "gif", "ini",
+];
 /// What is left of the time somebody outside waits when a window is shown
 /// without its folder. Then the folder may still come, and the window does.
 const LAST_CALL: f64 = 0.04;
@@ -143,12 +149,7 @@ struct Manager {
     engine: Engine,
     composer: Composer,
     windows: Vec<Win>,
-    /// A device that waits for a quiet moment to take over.
-    card: Option<Card>,
-    /// One is being made.
-    calling: bool,
-    /// The graphics card may be used at all. Most tests do without.
-    cards: bool,
+    turns: Turns,
     glass: Option<Glass>,
     news: mpsc::Receiver<News>,
     post: Post,
@@ -236,9 +237,7 @@ impl Manager {
             composer: Composer::new()?,
             renderer,
             windows: vec![],
-            card: None,
-            calling: false,
-            cards: true,
+            turns: Turns::default(),
             glass: None,
             news,
             post,
@@ -272,19 +271,6 @@ impl Manager {
         };
         manager.dress(ContrastTheme::current());
         Ok(manager)
-    }
-    /// Have the graphics card, or the processor, made ready to take over.
-    /// That takes a tenth of a second, so nobody waits for it.
-    fn call(&mut self, warp: bool) {
-        // One of the other kind was for a moment that has passed.
-        self.card = self.card.take().filter(|c| c.warp == warp);
-        let there = self.engine.warp == warp || self.card.is_some();
-        if there || self.calling || !self.cards {
-            return;
-        }
-        self.calling = true;
-        let post = self.post.clone();
-        std::thread::spawn(move || post.send(News::Card(Card::new(warp))));
     }
     /// Take the look from Sable's settings and from Windows.
     fn dress(&mut self, theme: Option<ContrastTheme>) {
@@ -324,6 +310,8 @@ impl Manager {
         let w = &mut self.windows[i];
         w.dirty = true;
         w.files.motion = self.motion;
+        // What it stands on may be printed or lit in another way now.
+        w.screen.trim();
         frame::dark(w.hwnd, !self.skin.body.light);
         let (Some(glass), Some(backdrop)) = (&self.glass, self.backdrop) else {
             w.glass = None;
@@ -351,9 +339,20 @@ impl Manager {
             self.windows[i].files.show(&folder, names)
         }
         self.serve(hwnd);
-        // The first of them is drawn by the processor.
-        self.call(false);
         Ok(hwnd)
+    }
+    /// Go once through all that the first window needs, with one that nobody
+    /// ever sees. What Windows loads and compiles for it is there then when
+    /// somebody wants to see a folder.
+    fn warm_up(&mut self, folder: PathBuf) -> Result<()> {
+        let hwnd = self.ask(Ask::Folder(folder))?;
+        if let Some(i) = self.at(hwnd) {
+            // It is drawn like every other, and goes instead of being shown.
+            let w = &mut self.windows[i];
+            w.own = false;
+            self.work.icons.learn(&COMMON, w.px)
+        }
+        Ok(())
     }
     /// Somebody outside wants to see something, and waits for it. A window
     /// that shows it already comes to the front, as Windows does it for a
@@ -539,6 +538,7 @@ impl Manager {
         let drawn = w.screen.frame(tools, pixels, scale, |c| f.draw(c, &skin));
         #[cfg(test)]
         w.log.push((at, now()));
+        self.turns.drawn(w.hwnd, at);
         self.find_icons();
         self.drawn_for_access(i);
         if drawn.is_err() && self.engine.lost() {
@@ -561,34 +561,6 @@ impl Manager {
             kinds.extend(k)
         }
         self.work.icons.wanted(own, kinds, size)
-    }
-    /// The graphics card is gone: its driver was changed, or the PC slept.
-    /// The processor goes on, and the card is called again.
-    fn start_over(&mut self) -> Result<()> {
-        self.engine = Engine::new(&self.renderer, Card::new(true)?)?;
-        for w in &mut self.windows {
-            let (size, scale) = (w.screen.size(), frame::scale(w.hwnd));
-            w.screen
-                .renew((&self.engine, &self.composer), size, scale)?;
-            w.dirty = true
-        }
-        // The next touch calls the card again.
-        self.card = None;
-        Ok(())
-    }
-    /// Let the graphics card take over, once nobody is doing anything.
-    fn hand_over(&mut self) -> Result<()> {
-        let Some(card) = self.card.take() else {
-            return Ok(());
-        };
-        let engine = Engine::new(&self.renderer, card)?;
-        let skin = self.skin;
-        for w in &mut self.windows {
-            let tools = (&*self.renderer, &engine, &self.composer);
-            w.screen.hand_over(tools, |c| w.files.draw(c, &skin))?
-        }
-        self.engine = engine;
-        Ok(())
     }
 
     /// What to sleep on, and until when. The windows whose next picture is
@@ -623,10 +595,7 @@ impl Manager {
             .iter()
             .flat_map(|w| [w.waits, w.wakes, w.tells])
             .chain([
-                self.card
-                    .as_ref()
-                    .filter(|_| still)
-                    .map(|_| self.touched + QUIET),
+                self.turns.next(self.engine.warp, still),
                 (!resting).then_some(self.touched + REST),
                 self.empty
                     .filter(|_| self.keeper.is_none())
@@ -657,16 +626,7 @@ impl Manager {
                 self.tell(i)
             }
         }
-        let quiet = self.card.is_some() && self.touched + QUIET <= at;
-        if quiet && !self.windows.iter().any(|w| w.moving || w.dirty) {
-            if said(self.hand_over()).is_none() {
-                said(self.start_over());
-            }
-            if self.rested {
-                // What the card's driver had is free only now.
-                let _ = release_free_heap();
-            }
-        }
+        self.take_turns();
         if !self.rested && self.touched + REST <= at {
             self.go_to_rest()
         }
@@ -703,10 +663,12 @@ impl Manager {
     }
     fn go_to_rest(&mut self) {
         self.rested = true;
-        self.windows.iter_mut().for_each(|w| w.files.rest());
+        for w in &mut self.windows {
+            w.files.rest();
+            w.screen.trim()
+        }
         self.serve_all();
         self.engine.trim();
-        self.call(true);
         let _ = release_free_heap();
     }
 }
@@ -739,7 +701,12 @@ fn turn() -> bool {
         let which = fallen.filter(|i| *i < 64).unwrap_or(woken.0);
         match due.get(which as usize).map(|d| d.1) {
             Some(Bell::Draw(hwnd)) => {
-                manager(|m| m.at(hwnd).map(|i| said(m.draw(i))));
+                manager(|m| {
+                    if let Some(i) = m.at(hwnd) {
+                        said(m.draw(i));
+                        m.take_turns()
+                    }
+                });
             }
             Some(Bell::Loose) => {
                 manager(|m| m.let_loose());
@@ -792,6 +759,10 @@ pub fn role() -> AnyResult<()> {
     }
     if let Some(ask) = ask {
         manager.ask(ask.join().unwrap_or(Ask::Home))?;
+    } else if let Ok(own) = std::env::current_exe() {
+        // Sable's own folder: always there, short, and with a program in it,
+        // which has an icon of its own.
+        said(manager.warm_up(own.parent().unwrap_or(&own).into()));
     }
     manager.work.watch_types();
     MANAGER.set(Some(manager));

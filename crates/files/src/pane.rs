@@ -90,6 +90,8 @@ pub struct Pane {
     pub folder: Option<Folder>,
     pub trouble: Option<Trouble>,
     pub going: Option<Going>,
+    /// What is in sight is only what was read of it so far.
+    pub partly: bool,
     pub back: Vec<Visit>,
     pub forward: Vec<Visit>,
     pub columns: Columns,
@@ -116,6 +118,7 @@ impl Pane {
             folder: None,
             trouble: None,
             going: None,
+            partly: false,
             back: vec![],
             forward: vec![],
             columns: Columns::default(),
@@ -231,6 +234,7 @@ impl Pane {
         });
         self.folder = None;
         self.trouble = None;
+        self.partly = false;
         stop
     }
     /// Read again what was let go.
@@ -324,17 +328,56 @@ impl Pane {
         }
         vec![Want::Stop(going.ticket)]
     }
+    /// The rest of the folder in sight is still being read.
+    pub fn reads_on(&self) -> bool {
+        self.partly && self.going.is_some()
+    }
+    /// A folder takes long to read, and this much of it is there. It is
+    /// shown while the rest follows, unless a file or a place in it is to be
+    /// found again, which may be in the rest.
+    pub(crate) fn begin(
+        &mut self,
+        some: Loaded,
+        hidden: bool,
+        row: f32,
+        view: f32,
+    ) -> Option<Want> {
+        let going = self.going.as_ref()?;
+        let shown = self.folder.as_ref().map_or(0, |f| f.list.len());
+        let v = &going.visit;
+        let from_the_top = v.top == 0. && v.cursor.is_none() && v.chosen.is_empty();
+        let takes = if self.reads_on() && going.then == Then::Again {
+            some.list.len() > shown
+        } else {
+            going.then != Then::Again && from_the_top
+        };
+        if !takes {
+            return None;
+        }
+        let rest = Going {
+            path: going.path.clone(),
+            then: Then::Again,
+            view: going.view.clone(),
+            visit: going.visit.clone(),
+            ..*going
+        };
+        let order = self.arrive(Ok(some), hidden, row, view);
+        (self.going, self.partly) = (Some(rest), true);
+        order
+    }
+    /// What was read is here. It may still have to be put in the order that
+    /// was asked for since.
     pub(crate) fn arrive(
         &mut self,
         answer: Result<Loaded, Trouble>,
         hidden: bool,
         row: f32,
         view: f32,
-    ) {
-        let Some(going) = self.going.take() else {
-            return;
-        };
+    ) -> Option<Want> {
+        let going = self.going.take()?;
+        let sort = self.sort();
         self.order = None;
+        self.partly = false;
         if going.then == Then::Again && self.folder.is_some() {
             match answer {
                 Ok(new) => {
@@ -342,14 +385,17 @@ impl Pane {
                     f.follow(new, row);
                     f.top = f.top.clamp(0., f.most(row, view));
                     // Rows came or went under the light.
-                    self.slide = None
+                    self.slide = None;
+                    if f.sort != sort {
+                        return self.sort_by(sort, row, view);
+                    }
                 }
                 Err(trouble) => {
                     self.folder = None;
                     self.trouble = Some(trouble)
                 }
             }
-            return;
+            return None;
         }
         let was = self.visit();
         let elsewhere = was.path != going.path;
@@ -405,6 +451,7 @@ impl Pane {
                 self.trouble = Some(trouble)
             }
         }
+        None
     }
     /// Put the rows in another order. A short folder is there at once. A
     /// long one, or one whose types may not be known, keeps its rows until
@@ -543,7 +590,7 @@ mod tests {
     fn go(p: &mut Pane, path: &str, names: &[&str]) {
         let wants = p.go(path.into(), vec![], View::default(), 0.);
         assert!(matches!(wants.last(), Some(Want::Read { .. })));
-        p.arrive(Ok(files(names)), false, 28., 280.)
+        p.arrive(Ok(files(names)), false, 28., 280.);
     }
     #[test]
     fn a_way_back_leads_to_what_was_there() {
@@ -584,6 +631,47 @@ mod tests {
         // A second look at the same folder never does.
         p.again(9.);
         assert!(!p.is_slow(99.) && p.again(99.).is_empty())
+    }
+    #[test]
+    fn the_first_files_of_a_long_folder_are_shown_while_the_rest_is_read() {
+        let mut p = Pane::new();
+        go(&mut p, r"C:\a", &["1"]);
+        p.go(r"C:\b".into(), vec![], View::default(), 5.);
+        assert!(p.begin(files(&["b", "d", "f"]), false, 28., 280.).is_none());
+        // It is there, though not whole, and nothing says that it takes long.
+        assert_eq!((p.path.as_path(), p.back.len()), (Path::new(r"C:\b"), 1));
+        assert!(p.reads_on() && !p.is_slow(99.));
+        p.folder.as_mut().unwrap().only(1);
+        let down = Sort {
+            down: true,
+            ..Default::default()
+        };
+        p.sort_by(down, 28., 280.);
+        // More of it, and once more less, by a thread that was slow.
+        p.begin(files(&["a", "b", "c", "d", "f"]), false, 28., 280.);
+        p.begin(files(&["b", "d", "f"]), false, 28., 280.);
+        let names = |p: &Pane| {
+            let f = p.folder.as_ref().unwrap();
+            let name = |i: &u32| f.list.shown(*i as usize).into_owned();
+            let rows: Vec<String> = f.rows.iter().map(name).collect();
+            (rows.concat(), f.cursor.map(|c| name(&c)))
+        };
+        assert_eq!(names(&p), ("fdcba".into(), Some("d".into())));
+        p.arrive(Ok(files(&["a", "b", "c", "d", "e", "f"])), false, 28., 280.);
+        assert_eq!(names(&p), ("fedcba".into(), Some("d".into())));
+        assert!(!p.partly && p.going.is_none() && p.back.len() == 1);
+        // Whoever stops it keeps what is there, and F5 reads it whole.
+        p.go(r"C:\c".into(), vec![], View::default(), 9.);
+        p.begin(files(&["b"]), false, 28., 280.);
+        assert!(matches!(p.stop()[..], [Want::Stop(_)]));
+        assert!(p.partly && !p.reads_on() && names(&p).0 == "b");
+        p.again(10.);
+        p.arrive(Ok(files(&["a", "b"])), false, 28., 280.);
+        assert!(!p.partly && names(&p).0 == "ab");
+        // A file that is to be chosen may be in the rest.
+        p.go(r"C:\d".into(), vec!["x".into()], View::default(), 11.);
+        p.begin(files(&["b"]), false, 28., 280.);
+        assert!(p.path == Path::new(r"C:\c") && !p.partly)
     }
     #[test]
     fn the_same_letter_goes_on_and_a_word_is_followed() {

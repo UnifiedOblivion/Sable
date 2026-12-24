@@ -18,7 +18,7 @@ extern "system" {
     fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> i32;
 }
 /// Processor cycles in a second, by which cycles become time.
-fn cycles_a_second() -> f64 {
+pub fn cycles_a_second() -> f64 {
     let spin = || {
         let (mut a, mut b) = (0, 0);
         let from = std::time::Instant::now();
@@ -33,7 +33,7 @@ fn cycles_a_second() -> f64 {
     };
     (0..3).map(|_| spin()).fold(0., f64::max)
 }
-fn spent() -> u64 {
+pub fn spent() -> u64 {
     let mut n = 0;
     unsafe { QueryProcessCycleTime(GetCurrentProcess(), &mut n) };
     n
@@ -209,10 +209,7 @@ fn lab_of_the_window() {
         let warp = scroll(1.5, hz, |m, _| wheel(m, 0.4));
         report_scroll(&mut t, "Scroll 100,000 before the card is there", warp);
         let card = Card::new(false).unwrap();
-        manager(|m| {
-            m.card = Some(card);
-            m.hand_over().unwrap()
-        });
+        manager(|m| m.hand_over(card).unwrap());
 
         // A second window in a process that is there: what a click costs when
         // one is kept ready.
@@ -509,21 +506,22 @@ fn the_windows_of_a_process() {
             m.windows.iter().all(|w| w.waits.is_none() && !w.dirty)
         });
         step("all windows");
-        manager(|m| {
-            m.touched = now();
-            m.cards = true;
-            m.call(false)
-        });
-        assert!(until(8000, |m| !m.engine.warp && !m.windows[0].dirty));
+        // Something moves for long enough, and the card takes over.
+        manager(|m| m.turns.cards = true);
+        assert!(until(8000, |m| {
+            m.windows[0].dirty = true;
+            !m.engine.warp
+        }));
         picture("the card");
         let used = step("in use, drawn by the card");
         // The threads that found the icons end by themselves.
         settle(5500);
         // Half a minute without a touch, without the waiting.
-        manager(|m| m.touched = now() - REST);
-        assert!(until(8000, |m| m.rested
-            && m.engine.warp
-            && m.card.is_none()));
+        manager(|m| {
+            m.turns.calm_down();
+            m.touched = now() - REST
+        });
+        assert!(until(8000, |m| m.rested && m.engine.warp));
         settle(3000);
         step("at rest, with the processor again");
         let (before, mut woke, mut cpu) = (threads(), 0, 0.);

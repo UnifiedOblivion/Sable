@@ -124,6 +124,18 @@ impl Icons {
             self.hire(q)
         }
     }
+    /// Find the icons of these types when there is nothing better to do, for
+    /// a window that is to come.
+    pub fn learn(self: &Arc<Self>, kinds: &[&str], px: u32) {
+        // Nobody listens for them, and they are remembered all the same.
+        let (nobody, _) = mpsc::channel();
+        let mut q = self.queue();
+        for kind in kinds {
+            let what = Arc::new(What::Kind((*kind).into(), px));
+            q.jobs.push_back((what, Some(nobody.clone())))
+        }
+        self.hire(q)
+    }
     fn hire(self: &Arc<Self>, mut q: MutexGuard<'_, Queue>) {
         while q.threads < THREADS && q.threads - q.busy.len() < q.jobs.len() {
             q.threads += 1;

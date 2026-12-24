@@ -15,6 +15,8 @@ pub enum News {
     Card(Result<Card>),
     Loaded(u64, Box<std::result::Result<work::Ready, Trouble>>),
     SoFar(u64, usize),
+    /// The first files of a folder that takes long.
+    Begun(u64, Box<work::Ready>),
     Order(u64, Arc<Vec<u32>>),
     Icon(icons::Found),
     Followed(u64, Typed),
@@ -50,6 +52,10 @@ impl Watched {
     pub fn is_on(&self) -> bool {
         self.watch.is_some()
     }
+    #[cfg(test)]
+    pub fn read_at(&self) -> f64 {
+        self.read.0
+    }
     /// When it may be read again. One that takes long to read waits longer.
     fn next(&self) -> f64 {
         self.read.0 + AGAIN.max(self.read.1 * 8.)
@@ -67,26 +73,33 @@ impl Manager {
     fn hear(&mut self, news: News) {
         match news {
             News::Ask(ask, asked) => self.asked(ask, asked),
-            News::Card(card) => {
-                self.calling = false;
-                let Some(card) = said(card) else {
-                    // This PC has none that works. The processor goes on.
-                    self.cards = false;
-                    return;
-                };
-                // Someone may have come back since it was called, or gone.
-                if card.warp == self.rested {
-                    self.card = Some(card)
-                } else {
-                    self.call(self.rested)
-                }
-            }
+            News::Card(card) => self.came(card),
             News::Loaded(ticket, answer) => self.loaded(ticket, *answer),
             News::SoFar(ticket, n) => {
                 for w in self.windows.iter_mut().filter(|w| w.files.awaits(ticket)) {
                     w.files.so_far(ticket, n);
                     let mut panes = w.files.panes().iter();
-                    w.dirty |= panes.any(|p| p.is_slow(now()))
+                    w.dirty |= panes.any(|p| p.is_slow(now()) || p.reads_on())
+                }
+            }
+            News::Begun(ticket, some) => {
+                let Some(i) = self.windows.iter().position(|w| w.files.awaits(ticket)) else {
+                    return;
+                };
+                let w = &mut self.windows[i];
+                let list = some.loaded.list.clone();
+                self.shared.borrow_mut().kinds.add(some.px, some.kinds);
+                w.files.now = now();
+                w.files.begun(ticket, some.loaded);
+                if some.px == w.files.icon_px() {
+                    w.files.icons(&list, some.icons)
+                }
+                w.dirty = true;
+                let hwnd = w.hwnd;
+                let shown = w.files.pane().reads_on();
+                self.serve(hwnd);
+                if shown {
+                    self.reveal(i);
                 }
             }
             News::Order(ticket, order) => {
@@ -217,7 +230,7 @@ impl Manager {
             }
         }
         self.windows[i].dirty = true;
-        self.watch();
+        self.serve(self.windows[i].hwnd);
         self.reveal(i);
         // The first folder is in sight, so this keeps nobody waiting.
         self.work.watch_settings()

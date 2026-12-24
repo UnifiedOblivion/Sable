@@ -76,7 +76,7 @@ pub fn beside<T: Send>(work: impl FnOnce() -> T + Send) -> T {
 pub fn open(folder: &Path, prefs: Preferences) -> HWND {
     let mut m = Manager::new(None, Post::new().unwrap()).unwrap();
     m.show = SW_SHOWNA;
-    m.cards = false;
+    m.turns.cards = false;
     m.prefs = prefs;
     m.dress(None);
     let hwnd = m.ask(Ask::Folder(folder.into())).unwrap();

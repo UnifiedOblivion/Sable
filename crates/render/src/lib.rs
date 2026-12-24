@@ -1243,7 +1243,10 @@ impl Renderer {
         unsafe {
             rt.BeginDraw();
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            rt.Clear(Some(&color(0, 0.)));
+            // A whole page that is put back needs no empty one under it.
+            if !res.borrow().ground.covers() {
+                rt.Clear(Some(&color(0, 0.)))
+            }
             c.transform(0., 0., 1.);
             c.begin();
             draw(&c);

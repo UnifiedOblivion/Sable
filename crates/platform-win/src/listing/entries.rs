@@ -11,7 +11,7 @@ pub const LINK: u8 = 8;
 /// Its content is not on this PC. Reading it would fetch it.
 pub const AWAY: u8 = 16;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Listing {
     /// The names in UTF-8, with a lone half of a letter pair as three bytes,
     /// so any name Windows allows comes back as it was.
