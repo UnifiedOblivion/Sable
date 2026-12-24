@@ -22,6 +22,20 @@ mod stage;
 mod streamlined;
 pub use keys::keycaps;
 use places::{Form, END, TOP};
+/// The command that asks Sable what was typed, by its target.
+pub const ASK: &str = "asktyped";
+/// Whether these words ask something. More than one, so that an app called
+/// "Who" is still found first.
+fn is_question(words: &str) -> bool {
+    let words = words.trim();
+    let first = words.split_whitespace().next().unwrap_or("");
+    let asks = [
+        "what", "what's", "what’s", "why", "how", "when", "where", "who", "which", "is", "are",
+        "does", "do", "can", "could", "should",
+    ];
+    words.contains(' ')
+        && (words.ends_with('?') || asks.iter().any(|a| a.eq_ignore_ascii_case(first)))
+}
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum Hit {
     Input,
@@ -113,6 +127,8 @@ pub struct Launcher {
     pub status: String,
     pub states: settings::States,
     pub inventory: Inventory,
+    /// Its apps as Ask can name them, from the first words that may ask.
+    names: std::cell::OnceCell<voice::apps::Apps>,
     pub preview: bool,
     pub resizing: Option<u16>,
     pub aliasing: bool,
@@ -120,6 +136,11 @@ pub struct Launcher {
     /// The web search row was added under the results for this query,
     /// so Enter on it searches for the query itself.
     pub web_row: bool,
+    /// The row that asks Sable was added for this query in the same way.
+    pub ask_row: bool,
+    /// What was typed is a request, so that row goes before everything.
+    /// Settled as it is typed: files that come later move nothing.
+    request: bool,
     /// The accent, as it reads on the Search surface.
     pub hue: u32,
     /// Search is picking an app or a folder for the Dock, and this is the
@@ -268,11 +289,14 @@ impl Launcher {
             status: String::new(),
             states: settings::unknown(),
             inventory: Inventory::default(),
+            names: Default::default(),
             preview: live,
             resizing: None,
             aliasing: false,
             icons: None,
             web_row: false,
+            ask_row: false,
+            request: false,
             hue: VIOLET,
             pinning: None,
             shelf: Default::default(),
@@ -440,37 +464,92 @@ impl Launcher {
         self.search.scope = None;
         self.apply_preview()
     }
-    /// Offer a web search under the results of any typed query. The row is
-    /// added here, after ranking, and moved back to the end when files arrive.
+    /// Offer a web search and Ask under the results of any typed query. The
+    /// rows are added here, after ranking, and moved back to the end when
+    /// files arrive. A request to Sable goes before every result.
     pub fn place_web_row(&mut self) {
         let wanted = self.live
             && self.category == SearchCategory::All
             && self.pinning.is_none()
             && self.answer.is_none()
             && self.query.trim().chars().count() >= 2;
-        let id = self
-            .search
-            .catalog
-            .load()
-            .rows
-            .iter()
-            .find(|e| e.kind == Kind::Command && e.target.as_ref() == "web")
-            .map(|e| e.id);
-        let Some(id) = id.filter(|_| wanted) else {
-            self.web_row = false;
-            return;
+        let web = self.offered("web", wanted, self.web_row);
+        let ask = self.offered(ASK, wanted, self.ask_row);
+        (self.web_row, self.ask_row) = (web.is_some(), ask.is_some());
+        let (first, ask) = match ask {
+            Some(id) if self.request => (Some(id), None),
+            ask => (None, ask),
         };
-        let at = self.search.hits.iter().position(|h| h.id == id);
-        if at.is_some() && !self.web_row {
-            // The query asked for the command by name. Leave it where it ranked.
-            return;
+        // A question is for Sable before it is for a search engine.
+        let mut last = [web, ask];
+        if is_question(&self.query) {
+            last.reverse()
         }
-        self.search.pin_last(id);
-        self.web_row = true
+        let mut ids = last.into_iter().flatten();
+        match (ids.next(), ids.next()) {
+            (Some(a), Some(b)) => self.search.pin_last(&[a, b]),
+            (Some(a), None) => self.search.pin_last(&[a]),
+            _ => (),
+        }
+        if let Some(id) = first {
+            self.search.pin_first(id)
+        }
     }
-    /// Title of a result row. The web row names what it will search for.
+    /// The command to offer with this query. None where the query asked for
+    /// it by name, and it stays where it ranked.
+    fn offered(&self, target: &str, wanted: bool, placed: bool) -> Option<u32> {
+        if !wanted {
+            return None;
+        }
+        let catalog = self.search.catalog.load();
+        let mut rows = catalog.rows.iter();
+        let id = rows
+            .find(|e| e.kind == Kind::Command && e.target.as_ref() == target)?
+            .id;
+        (placed || !self.search.hits.iter().any(|h| h.id == id)).then_some(id)
+    }
+    /// Whether the words ask Sable to do something it knows, and name no
+    /// result. "Open Notepad" does, and "Open House" does not where no app
+    /// has that name.
+    fn is_request(&self) -> bool {
+        let words = self.query.trim();
+        // One word alone is looked for, whatever it asks elsewhere.
+        if !self.live || !self.prefs.ask_acts || !words.contains(' ') {
+            return false;
+        }
+        let best = self.search.hits.first();
+        let named = best.and_then(|h| self.search.entry(h.id)).is_some_and(|e| {
+            let title = e.title.get(..words.len());
+            title.is_some_and(|t| t.eq_ignore_ascii_case(words))
+        });
+        if named {
+            return false;
+        }
+        // Read as Ask reads them when they are sent, so that the row in
+        // front is one that Sable can do.
+        let apps = || voice::apps::Apps::new(self.inventory.apps.clone(), &[]);
+        let context = voice::understand::Context {
+            apps: self.names.get_or_init(apps),
+            prefs: &self.prefs,
+            front: None,
+            last: None,
+        };
+        voice::understand::understand(words, &context).is_some()
+    }
+    /// How many results there are, without the rows that were only added.
+    pub fn found(&self) -> usize {
+        self.search.hits.len() - usize::from(self.web_row) - usize::from(self.ask_row)
+    }
+    /// The row that asks Sable what was typed.
+    fn ask_row_is(&self, e: &Entry) -> bool {
+        self.ask_row && e.target.as_ref() == ASK
+    }
+    /// Title of a result row. The rows for the web and for Ask name what
+    /// they will search for and ask.
     pub fn title(&self, e: &Entry) -> String {
-        if self.web_row && e.target.as_ref() == "web" {
+        if self.ask_row_is(e) {
+            format!("Ask Sable: {}", self.query.trim())
+        } else if self.web_row && e.target.as_ref() == "web" {
             let query = self.query.trim();
             // No dictionary is kept on this PC, so a word is defined there.
             match query.split_once(' ') {
@@ -768,7 +847,8 @@ impl Launcher {
         } else if !self.query.trim().is_empty() || self.category == SearchCategory::All {
             self.group()
         }
-        self.web_row = false;
+        (self.web_row, self.ask_row) = (false, false);
+        self.request = self.is_request();
         self.place_web_row();
         self.file_elapsed = 0.;
         if let Some(worker) = &mut self.files {
@@ -893,6 +973,7 @@ impl Launcher {
             })
             .collect();
         self.inventory = data;
+        self.names.take();
         self.search
             .catalog
             .store(Arc::new(CatalogSnapshot::live(rows)));
@@ -1698,7 +1779,7 @@ impl Launcher {
                     "dictate" => 0,
                     "shelf" => 7,
                     "web" => 2,
-                    "ask" => 8,
+                    "ask" | ASK => 8,
                     "voiceweb" => 9,
                     "record" => 10,
                     _ => 1,
@@ -2141,16 +2222,19 @@ impl Launcher {
             }
         });
         if let Some(arg) = &self.argument {
-            let hint =
-                if self.selected().is_some_and(|e| e.target.as_ref() == "web") && !self.aliasing {
-                    "Search web"
-                } else if self.aliasing {
-                    "Alias"
-                } else if self.primary() == "Set level" {
-                    "Level (0–100)"
-                } else {
-                    "Arguments"
-                };
+            let hint = if self.selected().is_some_and(|e| e.target.as_ref() == "web")
+                && !self.aliasing
+            {
+                "Search web"
+            } else if self.selected().is_some_and(|e| e.target.as_ref() == ASK) && !self.aliasing {
+                "Ask Sable"
+            } else if self.aliasing {
+                "Alias"
+            } else if self.primary() == "Set level" {
+                "Level (0–100)"
+            } else {
+                "Arguments"
+            };
             c.text(
                 &format!("{hint}   ›   {arg}│"),
                 341.,
@@ -2695,6 +2779,18 @@ impl Launcher {
             };
             c.text_center(caption, x + 12., 212., w - 24., 12., 0, DIM);
             self.button(c, mid - 95., 190., Action::Primary, "Open")
+        } else if self.ask_row_is(e) {
+            let about = self.about(e, false);
+            c.text_center(&about, x + 12., 212., w - 24., 12., 0, DIM);
+            // What is known here is done here, and a local model stays here.
+            let local = self.prefs.voice_mode == VoiceMode::Local;
+            let sent = if self.request || local {
+                "Nothing"
+            } else {
+                "What you typed"
+            };
+            self.preview_row(c, 0, "Leaves this PC", sent, false);
+            self.button(c, mid - 95., 190., Action::Primary, "Ask")
         } else {
             let state = self.state(e);
             let level = state.strip_suffix('%').and_then(|v| v.parse::<f32>().ok());
@@ -3556,18 +3652,19 @@ mod interactions {
                 .iter()
                 .position(|h| b.search.entry(h.id).unwrap().target.as_ref() == "web")
         };
-        // A typed query gets the web row last, and the best match stays selected.
+        // A typed query gets the web row under the results, with only Ask
+        // below it, and the best match stays selected.
         assert!(b.web_row);
-        assert_eq!(web(&b), Some(b.search.hits.len() - 1));
+        assert_eq!(web(&b), Some(b.search.hits.len() - 2));
         assert_eq!(b.search.index(), 0);
-        let row = b.search.entry(b.search.hits.last().unwrap().id).unwrap();
+        let row = b.search.entry(b.search.hits[web(&b).unwrap()].id).unwrap();
         assert_eq!(b.title(row), "Search the web for “studio”");
         // Files that arrive later land above it.
         let g = b.search.generation;
         b.search
             .add_file(g, "Studio notes.txt", "C:/Work/Studio notes.txt", "Work");
         b.place_web_row();
-        assert_eq!(web(&b), Some(b.search.hits.len() - 1));
+        assert_eq!(web(&b), Some(b.search.hits.len() - 2));
         assert_eq!(b.search.index(), 0);
         // Asked for by name, the command ranks on its own and keeps its title.
         b.set("web");
@@ -3577,10 +3674,10 @@ mod interactions {
         assert!(!b.web_row);
         b.set("2+2");
         assert!(b.answer.is_some() && !b.web_row);
-        // Nothing matches: the web row is the one result, ready for Enter.
+        // Nothing matches: the web row comes first, ready for Enter.
         b.set("zzqxjv kkpw");
         assert!(b.web_row);
-        assert_eq!(b.search.hits.len(), 1);
+        assert_eq!((b.search.hits.len(), b.found()), (2, 0));
         assert_eq!(b.selected().unwrap().target.as_ref(), "web");
 
         b.prefs.preview_pane = false;
@@ -3593,6 +3690,76 @@ mod interactions {
         let mut proof = Launcher::new(false);
         proof.apply_preview();
         assert!(!proof.preview)
+    }
+    #[test]
+    fn a_request_goes_to_ask_first_and_a_name_does_not() {
+        let mut b = populated();
+        let ask = |b: &Launcher| {
+            let mut hits = b.search.hits.iter();
+            hits.position(|h| b.search.entry(h.id).unwrap().target.as_ref() == ASK)
+        };
+        let chosen = |b: &Launcher| b.selected().map(|e| b.title(e));
+        // Under the results of a name, and never what Enter takes there.
+        assert!(b.ask_row);
+        assert_eq!(ask(&b), Some(b.search.hits.len() - 1));
+        assert_eq!((b.search.index(), b.found()), (0, b.search.hits.len() - 2));
+        // A request that names an app of this PC, or none.
+        for words in [
+            "open studio 3",
+            "Quit Studio 4",
+            "set a timer for 5 minutes",
+        ] {
+            b.set(words);
+            assert_eq!((ask(&b), b.search.index()), (Some(0), 0), "{words}");
+            assert_eq!(chosen(&b), Some(format!("Ask Sable: {words}")));
+            assert_eq!(b.verb(), "Ask");
+        }
+        // Files that come in later push it nowhere, and whoever has chosen
+        // one of them keeps it.
+        b.set("open studio 3");
+        for (n, name) in ["open studio 3.txt", "open studio 33.txt"]
+            .iter()
+            .enumerate()
+        {
+            let batch = b.search.generation;
+            b.search.add_file(batch, name, name, "");
+            b.place_web_row();
+            assert_eq!(ask(&b), Some(0));
+            if n == 0 {
+                assert_eq!(b.search.index(), 0);
+                b.select(1)
+            }
+        }
+        assert_eq!(b.search.index(), 1);
+        // The same shape without such an app is a title or a question.
+        for words in ["kill bill", "open house", "find peace in chaos"] {
+            b.set(words);
+            assert_ne!(ask(&b), Some(0), "{words}");
+        }
+        // A question goes before the web, and after what was found.
+        b.set("why is the sky blue");
+        assert_eq!(chosen(&b), Some("Ask Sable: why is the sky blue".into()));
+        assert_eq!(b.search.hits.len(), 2);
+        // A name that begins as a request does stays a name.
+        b.inventory.apps[0].name = "Open Studio".into();
+        let mut data = std::mem::take(&mut b.inventory);
+        data.apps.truncate(3);
+        b.install(data);
+        b.set("open studio");
+        assert_eq!(chosen(&b).as_deref(), Some("Open Studio"));
+        // Not for who has switched acts off, nor beside a sum, nor at home.
+        b.prefs.ask_acts = false;
+        b.set("open studio 2");
+        assert!(b.ask_row && ask(&b) != Some(0));
+        b.set("2+2");
+        assert!(!b.ask_row && ask(&b).is_none());
+        b.set("");
+        assert!(!b.ask_row);
+        // Found by its own name it is a command that asks for the words.
+        b.set("ask sable");
+        assert!(!b.ask_row);
+        assert_eq!(chosen(&b).as_deref(), Some("Ask Sable…"));
+        assert_eq!(b.verb(), "Run");
     }
     #[test]
     fn density_keeps_hits_scroll_and_actions_in_sync() {

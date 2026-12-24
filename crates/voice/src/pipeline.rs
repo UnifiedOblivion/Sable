@@ -197,6 +197,11 @@ pub enum VoiceEvent {
         stop: Stop,
         reply: mpsc::Sender<Outcome>,
     },
+    /// The words were understood here, and no model hears of what follows. A
+    /// recording had to be written down first, a typed request had none.
+    Known {
+        spoken: bool,
+    },
     /// All lines of the run so far, each time one of them changes.
     Run(Vec<Line>),
     /// What a run of acts came to, instead of `Answered`: there is nothing in
@@ -1606,6 +1611,9 @@ fn run_pipeline(
             use crate::task::Ran;
             let mut events = |event| emit(tx, wake, event);
             let ran = if let Some(known) = known {
+                events(VoiceEvent::Known {
+                    spoken: config.typed.is_none(),
+                });
                 let record = crate::task::known(&config, known, &text, &mut events);
                 Some(Ok(Ran::Record(record)))
             } else if acts {

@@ -84,6 +84,7 @@ impl Launcher {
                 Some(i) if self.states[i] == "On" => "Turn off",
                 _ => "Turn on",
             },
+            "Open" if self.ask_row_is(e) => "Ask",
             "Open" if e.kind == Kind::Command && !self.web_row_is(e) => "Run",
             word => word,
         }
@@ -422,7 +423,7 @@ impl Launcher {
         Some(share / 100.)
     }
     /// What the best match is and where it stands, on one line.
-    fn about(&self, e: &Entry, web: bool) -> String {
+    pub(super) fn about(&self, e: &Entry, web: bool) -> String {
         let mut line = String::new();
         let mut add = |part: &str| {
             if !part.is_empty() {
@@ -432,6 +433,14 @@ impl Launcher {
         };
         if web {
             return "Opens in your default browser".into();
+        }
+        if self.ask_row_is(e) {
+            return if self.request {
+                "Done on this PC. The Notch says how it went"
+            } else {
+                "Answered in the Notch"
+            }
+            .into();
         }
         let details = self.prefs.search_file_details;
         if self.prefs.search_type_labels && !(details && e.file_info.is_some()) {

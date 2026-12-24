@@ -251,6 +251,7 @@ impl CatalogSnapshot {
                 "circle to ask image screenshot text dictate screen OCR",
             ),
             ("Voice Ask", "ask", "assistant"),
+            ("Ask Sable…", "asktyped", "assistant type request question"),
             (
                 "Ask history",
                 "answers",

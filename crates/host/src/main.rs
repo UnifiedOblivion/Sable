@@ -25,6 +25,7 @@ mod export_voice;
 mod file_manager;
 mod fullscreen;
 mod glass;
+mod hold;
 mod installed;
 mod instruments;
 mod items;
@@ -51,6 +52,11 @@ mod scenes;
 mod settings_held;
 mod shelf;
 mod side;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../platform-win/src/stage.rs"]
+mod stage;
+mod steps;
 mod time_query;
 mod updates;
 #[cfg(test)]
@@ -246,16 +252,19 @@ impl Screen {
             && self.edges.bottom.x > 0.
     }
     /// The Notch stays through a full-screen app while it is doing
-    /// something: listening, or open. At rest it steps aside.
+    /// something: listening, open, or saying what Ask does. At rest it steps
+    /// aside.
     pub fn notch_visible(&self) -> bool {
         self.connected
             && self.notch_wanted
-            && (self.edges.top.x > 0.
-                || self
-                    .notch
-                    .as_ref()
-                    .is_some_and(|n| n.1.state != State::Rest))
-            && !(self.fullscreen && self.notch.as_ref().is_none_or(|n| n.1.state == State::Rest))
+            && (self.edges.top.x > 0. || self.notch_says())
+            && !(self.fullscreen && !self.notch_says())
+    }
+    /// The Notch has more to show than what it rests with.
+    pub fn notch_says(&self) -> bool {
+        self.notch
+            .as_ref()
+            .is_some_and(|n| n.1.state != State::Rest || n.1.steps.speaks())
     }
 }
 /// Which of the shell's windows a message is for.
@@ -295,6 +304,8 @@ struct App {
     memory: memory::Store,
     /// What Ask is doing on this PC, and what of it can be taken back.
     acts: acts::Acts,
+    /// What Ask does and did, as the Notch shows it.
+    deeds: steps::Deeds,
     /// Apps that have ended, each looked for once more.
     quits: Vec<live::Worker<Option<String>>>,
 
@@ -527,6 +538,7 @@ impl App {
             dictations: Default::default(),
             memory: memory::Store::open(live),
             acts: Default::default(),
+            deeds: Default::default(),
             quits: vec![],
 
             settings: None,
@@ -1153,6 +1165,7 @@ impl App {
         island.style_label = voice::cleanup::style_label(prefs.voice_cleanup_style);
         island.animate = prefs.animate_avatar;
         island.avatar_hue = Some(prefs.accent.ramp().live);
+        island.thread = hold::line::Look::of(World::Gel, prefs.accent.ramp()).inks();
         island.hue = hue
     }
     /// Give one window its glass, or take it away. The compositor is

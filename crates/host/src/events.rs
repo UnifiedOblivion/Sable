@@ -81,7 +81,12 @@ impl App {
             return;
         }
         self.preview_wheel = Some((time, raw, delta));
-        self.screens[s].island_mut().scroll_preview(delta);
+        let island = self.screens[s].island_mut();
+        if island.state == State::Steps {
+            island.scroll_steps(delta)
+        } else {
+            island.scroll_preview(delta)
+        }
         self.screens[s].notch_surface_mut().dirty = true;
         self.hold_answer();
     }
@@ -92,7 +97,7 @@ impl App {
         self.hover_open = None;
         self.hover_panel = None;
         let at = self.notch_at;
-        if matches!(state, State::Active | State::Expanded) {
+        if matches!(state, State::Active | State::Expanded | State::Steps) {
             for (s, screen) in self.screens.iter_mut().enumerate() {
                 if let Some((surface, island)) = screen.notch.as_mut().filter(|_| s != at) {
                     if matches!(island.state, State::Active | State::Expanded) {
@@ -567,6 +572,26 @@ impl App {
                     self.toggle_voice_click(voice::pipeline::Mode::Ask { web_search: false });
                     return Ok(());
                 }
+                launcher::ASK => {
+                    // As with the web: the row asks what was typed, and the
+                    // command found by name asks for the words first.
+                    if self.bar.argument.is_none() && !self.bar.ask_row {
+                        self.bar.argument = Some(String::new());
+                        return Ok(());
+                    }
+                    let words = self.bar.argument.as_deref().unwrap_or(&self.bar.query);
+                    let words = words.trim().to_owned();
+                    if words.is_empty() {
+                        self.bar.status = "Type what to ask".into();
+                        return Ok(());
+                    }
+                    self.bar.remember();
+                    // The app that was in front is in front again, so "this
+                    // window" is the one the person means.
+                    self.close(true, false)?;
+                    self.ask_typed(words);
+                    return Ok(());
+                }
                 "circle" => {
                     self.bar.remember();
                     self.close(true, false)?;
@@ -973,6 +998,12 @@ impl App {
     }
     pub(super) fn island_click(&mut self, k: Control) -> Result<()> {
         match k {
+            Control::Steps
+            | Control::StopRun
+            | Control::Undo
+            | Control::Offer
+            | Control::Answer(_)
+            | Control::Dismiss => self.deed_press(k),
             Control::FollowUp => self.follow_up(),
             Control::AskHistory => return self.show_settings_tab(Some(answers::PAGE)),
             Control::Source(i) => {
@@ -1095,7 +1126,7 @@ impl App {
                 } else if self.recorder.is_active() {
                     self.stop_recording(false);
                 } else if self.voice_engine.is_active() {
-                    self.stop_voice();
+                    self.cancel_voice();
                 } else {
                     self.island_state(State::Rest);
                 }
@@ -1116,7 +1147,7 @@ impl App {
                 } else if self.voice_engine.is_recording() {
                     self.finish_voice();
                 } else if self.voice_engine.is_active() {
-                    self.stop_voice();
+                    self.cancel_voice();
                 } else {
                     self.island_state(State::Glance);
                 }
@@ -1809,6 +1840,8 @@ impl App {
                     .map_or(b'D' as u16, |s| s.vk);
                 self.toggle_voice_hotkey(voice::pipeline::Mode::Dictate, vk);
             }
+            // What Ask is doing ends before it listens again.
+            HotkeyAction::Ask if self.deed_key() => {}
             HotkeyAction::Ask => {
                 let vk = self
                     .hotkeys
@@ -1921,6 +1954,7 @@ impl App {
                     self.keys_leave(true);
                     self.voice_chord_down(HotkeyAction::Dictate, voice::pipeline::Mode::Dictate);
                 }
+                HotkeyAction::Ask if self.deed_key() => {}
                 HotkeyAction::Ask => {
                     self.keys_leave(true);
                     self.voice_chord_down(
@@ -2134,6 +2168,7 @@ impl App {
                                 self.decide_write(false)
                             }
                         }
+                        WM_HOTKEY if msg.wParam.0 == steps::ESCAPE as usize => self.deed_escaped(),
                         WM_HOTKEY => {
                             let action =
                                 HotkeyAction::from_id(msg.wParam.0).unwrap_or(HotkeyAction::Search);
@@ -2489,6 +2524,7 @@ impl App {
         self.hover_tick(t);
         self.shelf_tick(t)?;
         self.voice_tick(t);
+        self.deed_tick(t);
         self.record_messages();
         self.editor_messages()?;
         if let Some(s) = self.listener().filter(|_| self.reduce) {
@@ -2545,6 +2581,7 @@ impl App {
         }
         self.access_pass(t)?;
         self.tick(((t - last) as f32).min(0.05))?;
+        self.deed_read();
         Ok(cockpit)
     }
     /// A Notch, a Dock or the Side Notch holds its picture when all it owes
@@ -2619,6 +2656,7 @@ impl App {
             timeout
         };
         let timeout = cockpit.map_or(timeout, |s| timeout.min(s));
+        let timeout = self.deed_due().map_or(timeout, |s| timeout.min(s));
         let joined = self
             .next_step(next)
             .zip(self.side_light(next))

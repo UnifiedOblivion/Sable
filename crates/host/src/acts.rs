@@ -93,7 +93,10 @@ pub struct Acts {
     held: Option<(u64, Held, Act)>,
     asked: Option<Asked>,
     last: Option<(Instant, Last)>,
-    pub notch: notch::Shown,
+    /// Ends what was begun by a button of the Notch and has no run.
+    hand: Stop,
+    /// Such an act, while the person is asked which of these is meant.
+    choosing: Option<(Act, Vec<String>)>,
 }
 
 impl Acts {
@@ -111,20 +114,30 @@ impl Acts {
         self.last = None;
         self.asked = None;
     }
-    /// The turn that asked is gone, and nobody is there to answer.
+    /// Something else takes the place of what was under way, and of what the
+    /// person was asked for it.
     pub fn dropped(&mut self) {
+        self.hand.stop();
         self.held = None;
-        self.notch.runs = false
+        self.choosing = None
     }
-    /// The changes of the last request that did something, the last one first.
-    fn of_last_request(&mut self) -> Vec<Way> {
-        let last = self.acted;
-        let of_it = |c: &Change| Some(c.request) == last;
+    /// Whether that question is still open.
+    fn holds(&self, number: u64) -> bool {
+        self.held.as_ref().is_some_and(|(n, ..)| *n == number)
+    }
+    /// Whether something stands in for this PC, in a test.
+    #[cfg(test)]
+    pub fn stands_in(&self) -> bool {
+        self.pc.is_some()
+    }
+    /// The changes of one request, the last one first.
+    fn of_request(&mut self, request: Option<u64>) -> Vec<Way> {
+        let of_it = |c: &Change| Some(c.request) == request;
         let (taken, rest): (Vec<_>, _) = std::mem::take(&mut self.changes)
             .into_iter()
             .partition(of_it);
         self.changes = rest;
-        if !taken.is_empty() {
+        if !taken.is_empty() && self.acted == request {
             self.acted = None
         }
         taken.into_iter().rev().map(|c| c.way).collect()
@@ -249,7 +262,10 @@ impl App {
             return self.answer_act(&act, Outcome::Stopped, to);
         }
         let ways = match &act {
-            Act::Undo => Some(self.acts.of_last_request()),
+            Act::Undo => {
+                let last = self.acts.acted;
+                Some(self.acts.of_request(last))
+            }
             Act::Sable { words }
                 if spoken_settings::parse(words, &self.bar.prefs)
                     == Some(spoken_settings::Change::Undo) =>
@@ -289,29 +305,23 @@ impl App {
             _ => self.answer_act(&act, Outcome::Stopped, to),
         }
     }
-    /// Take back one change by its number, for the button of the Notch.
-    // Which has none before its track is joined.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The button of the Notch: takes back this change and all that was
+    /// changed for the same request.
     pub fn undo_change(&mut self, Undo(number): Undo) {
-        let at = self.acts.changes.iter().position(|c| c.number == number);
-        let ways = at.map(|at| self.acts.changes.remove(at).way);
-        self.take_back(ways.into_iter().collect(), Stop::default(), To::Notch)
-    }
-    /// The person took what was offered instead.
-    pub fn take_up(&mut self, offer: Offer) {
-        self.acts.request += 1;
-        self.act(*offer.act, Stop::default(), To::Notch)
+        let changes = &self.acts.changes;
+        let request = changes.iter().find(|c| c.number == number);
+        let request = request.map(|c| c.request);
+        let ways = self.acts.of_request(request);
+        self.take_back(ways, Stop::default(), To::Notch)
     }
 
     /// Take what the workers have done, once a pass.
     pub fn finish_acts(&mut self) {
-        let gone = WENT_BACK.swap(0, SeqCst);
-        if gone != 0 {
-            let asks =
-                |(_, held, _): &(u64, Held, Act)| matches!(held, Held::Keep(n, _) if *n == gone);
-            if self.acts.held.take_if(|h| asks(h)).is_some() {
-                self.nobody_kept_it()
-            }
+        // No other change ever gets that number, so it can stay where it is.
+        let gone = WENT_BACK.load(SeqCst);
+        let asks = |(_, held, _): &(u64, Held, Act)| matches!(held, Held::Keep(n, _) if *n == gone);
+        if self.acts.held.take_if(|h| asks(h)).is_some() {
+            self.nobody_kept_it()
         }
         let mut at = 0;
         while at < self.acts.under_way.len() {
@@ -371,6 +381,9 @@ impl App {
                 self.acts.held = Some((*number, held, act.clone()))
             }
             Outcome::Which { answers, .. } => {
+                // There is room for so many. Whoever means another one says
+                // more of its name.
+                answers.truncate(island::steps::ANSWERS);
                 self.acts.asked = Some(Asked {
                     answers: answers.clone(),
                     values,
@@ -400,8 +413,9 @@ impl App {
     /// the run goes on the moment it has its answer.
     fn answer_act(&mut self, act: &Act, outcome: Outcome, to: To) {
         match to {
-            // A run that has gone meanwhile needs no answer.
             To::Run(reply) => {
+                self.deed_did(act, &outcome);
+                // A run that has gone meanwhile needs no answer.
                 let _ = reply.send(outcome);
             }
             To::Notch => self.told_by_hand(act, outcome),

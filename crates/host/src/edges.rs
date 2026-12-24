@@ -370,7 +370,7 @@ impl App {
             let active = screen
                 .notch
                 .as_ref()
-                .is_some_and(|n| n.1.state != State::Rest || n.1.dropping);
+                .is_some_and(|n| n.1.state != State::Rest || n.1.dropping || n.1.steps.shows());
             let held = screen
                 .dock
                 .as_ref()

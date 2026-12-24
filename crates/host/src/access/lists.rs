@@ -405,6 +405,17 @@ pub fn side_list(n: &side::Side, frame: Frame) -> Tree {
                 let name = joined([word, title]);
                 list.spot(rows, Part::Button, what, name, &s);
             }
+            Hit::Choose(i, k) => {
+                let Some(item) = n.items.get(i) else { continue };
+                let choices = &item.choices;
+                let word = choices.words.get(usize::from(k));
+                let rows = list.group(Part::List, VIEWS[n.view as usize]);
+                let name = joined([word.map_or("", String::as_str), &item.title]);
+                let e = list.spot(rows, Part::Button, what, name, &s);
+                if k == 0 && choices.lead == Some(1) {
+                    e.help = "Chosen when there is no answer".into()
+                }
+            }
             Hit::Act => {
                 // In the field of Ask it is the voice.
                 let act = n.blank().and_then(|b| b.act);

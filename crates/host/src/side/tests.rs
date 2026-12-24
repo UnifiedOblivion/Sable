@@ -565,6 +565,109 @@ fn a_row_that_waits_says_what_it_wants_and_can_be_answered() {
         assert_eq!(n.hit(x + 100., y + HEAD + 14.), Some(Hit::Row(0)));
     }
 }
+/// What Ask can have to say, and the buttons it has for each.
+pub(super) fn deeds() -> Vec<(&'static str, island::steps::Steps)> {
+    use island::steps::{Answer, Ask, At, End, Key, Step, Steps};
+    use std::time::Instant;
+    let end = |says: &str, mark, key| {
+        let mut s = Steps::default();
+        let end = End {
+            says: says.into(),
+            next: String::new(),
+            face: None,
+            mark,
+            key,
+        };
+        s.end(end, Instant::now(), 10.);
+        s
+    };
+    let mut runs = Steps::default();
+    runs.step(Step {
+        says: "Opening the draft".into(),
+        face: None,
+        mark: At::Doing,
+    });
+    let mut may = Steps::default();
+    let ask = Ask::May {
+        no: "Keep them".into(),
+        yes: "Empty".into(),
+    };
+    let asks = "Empty the recycle bin? 214 files, 1.2 GB.".into();
+    may.ask(asks, None, ask, Instant::now(), 30.);
+    let mut long = Steps::default();
+    let ask = Ask::May {
+        no: "Do not send".into(),
+        yes: "Send it to Anna".into(),
+    };
+    let asks = "Send “I will be ten minutes late, start without me” to Anna in Messages?".into();
+    long.ask(asks, None, ask, Instant::now(), 30.);
+    let mut which = Steps::default();
+    let answers = ["Night Drive", "Night Drive (Live)", "Night Driver"].map(|name| Answer {
+        name: name.into(),
+        face: None,
+    });
+    let ask = Ask::Which(answers.into());
+    which.ask("Which one?".into(), None, ask, Instant::now(), 30.);
+    let undo = end("Volume at 40%", At::Seen, Some(Key::Undo));
+    let offer = Some(Key::Offer("Open the page".into()));
+    let not = end("Wi-Fi was not switched off", At::Failed, offer);
+    vec![
+        ("runs", runs),
+        ("may", may),
+        ("long", long),
+        ("which", which),
+        ("undo", undo),
+        ("not", not),
+        ("unseen", end("Song added", At::Unseen, None)),
+    ]
+}
+#[test]
+fn asks_row_shows_all_of_a_question_and_every_button_is_where_it_is_drawn() {
+    let (r, _) = headless(16, 16).unwrap();
+    for (name, steps) in deeds() {
+        let mut n = working(2);
+        let mut items = n.items.clone();
+        items.insert(0, ask_item(&steps));
+        n.set_items(items);
+        for width in [236., 280., 396.] {
+            (n.asked, n.room, n.panel) = (width, width, width);
+            open(&mut n, SideView::Live);
+            n.learn(&r);
+            n.lay();
+            settle(&mut n);
+            let (item, slot) = (&n.items[0], n.page.slots[0]);
+            // Nothing of the question is cut.
+            let room = n.title_room();
+            let lines = n.letters.lines(&item.title, (13., 1), (room, room));
+            assert_eq!(slot.lines.max(1), lines.max(1), "{name} at {width}");
+            let words = &item.choices.words;
+            let mut below = 0.;
+            for (k, word) in words.iter().enumerate() {
+                let hit = Hit::Choose(0, k as u8);
+                let (x, y) = middle(&n, hit);
+                assert_eq!(n.hit(x, y), Some(hit), "{name} at {width}");
+                let (_, y, w, h) = n.target_box(hit).unwrap();
+                assert!(w >= 44. && h >= 28. && y >= below, "{name} at {width}");
+                // Its word fits in it.
+                let all = n.letters.lines(word, (12.5, 1), (w - 12., w - 12.));
+                assert!(all <= 1, "{name}: {word} at {width}");
+                below = below.max(y);
+            }
+            let ends = HEAD + slot.y + slot.h;
+            assert!(words.is_empty() || below + 28. < ends, "{name} at {width}");
+        }
+    }
+    // A press is for what stood there when it began.
+    let mut deeds = deeds();
+    let mut n = working(0);
+    n.set_items(vec![ask_item(&deeds[1].1)]);
+    open(&mut n, SideView::Live);
+    n.pressed = Some(Hit::Choose(0, 1));
+    n.set_items(vec![ask_item(&deeds[1].1)]);
+    assert_eq!(n.pressed, Some(Hit::Choose(0, 1)));
+    n.set_items(vec![ask_item(&deeds.remove(2).1)]);
+    assert_eq!(n.pressed, None);
+}
 #[test]
 fn side_notch_customizations_subagents_and_overflow() {
     // A session whose own turn is over goes on through its sub-agents.

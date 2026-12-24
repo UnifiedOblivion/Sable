@@ -7,9 +7,9 @@
   import {onMount,untrack,tick} from 'svelte'
   import Icon from './Icon.svelte'
   import Segmented from './Segmented.svelte'
-  import Switch from './Switch.svelte'
   import {send,web,everyMinute,countdownText,type NotebookEntry,type Incoming} from './shell'
-  let {entries,enabled,found='',onchange}:{entries:NotebookEntry[];enabled:boolean;found?:string;onchange:(v:boolean)=>void}=$props()
+  /** `spoken`: Ask may add entries by voice. `ask` opens its page. */
+  let {entries,spoken,found='',ask}:{entries:NotebookEntry[];spoken:boolean;found?:string;ask:()=>void}=$props()
   let body=$state(stash.body),kind=$state(stash.kind),time=$state(stash.time),query=$state(''),error=$state('')
   let editing=$state(stash.editing),removing=$state(0),pending=$state(false),now=$state(Date.now())
   let area=$state<HTMLTextAreaElement>()
@@ -32,12 +32,6 @@
     ['bell','Reminders','“Remind me to check the build in 20 minutes”'],
     ['alarm','Alarms','“Set an alarm for 8:30 AM”'],
     ['timer','Timers','“Start a timer for 25 minutes” · “Stop my timer”'],
-    ['gear','Sable','“Set hover lift to 75%” · “Undo last setting”'],
-    ['wave','Writing','“Set the writing style for Slack to concise”'],
-    ['app','Apps','“Open VS Code” · “Minimize this window” · “Quit Discord”'],
-    ['sound','Volume','“Turn the volume down” · “Set Slack to 30%” · “Mute Discord”'],
-    ['search','Find','“Search Notepad for release notes”'],
-    ['play','Local media','“Find photos of London” · “Create a playlist of jazz”'],
   ]
   const stamp=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'})
   const relative=new Intl.RelativeTimeFormat(undefined,{numeric:'auto'})
@@ -252,13 +246,12 @@
 {:else}
   <p class="none">Nothing saved yet. Notes, reminders, timers and alarms you add here or by voice appear below.</p>
 {/if}
-<h2>Ask Sable<span>Say these with the Ask shortcut</span></h2>
-<section id="s-desktop_actions" class:found={found==='desktop_actions'}>
-  <div class="row"><div>Sable and Windows actions<small>Use a new Ask to change settings or control apps. An app that asks whether to save stays open. Only “Force quit” needs your approval. Say “Undo last setting” to reverse your last voice change.</small></div><Switch label="Windows actions" checked={enabled} onchange={onchange}/></div>
+<h2>By voice<span>Say these with the Ask shortcut</span></h2>
+<section>
   {#each samples as [icon,label,say]}
-    <div class="row sample" class:off={!enabled}><Icon name={icon} size={16}/><span>{label}</span><small>{say}</small></div>
+    <div class="row sample" class:off={!spoken}><Icon name={icon} size={16}/><span>{label}</span><small>{say}</small></div>
   {/each}
-  <p>Find works in apps with an accessible search field. Media searches Pictures and Music by name, folder and the first 600 local files’ tags. Playlists are saved as M3U8 files in Music.</p>
+  <div class="row"><div>What else Ask can do<small>{spoken?'Apps, volume, music and settings, by voice or typed in Search.':'Ask may not act on this PC now. Turn it on to add these by voice.'}</small></div><button class="add" onclick={ask}>Open Ask<Icon name="right" size={13}/></button></div>
 </section>
 <style>
   form{padding:14px 16px 16px}
@@ -303,9 +296,7 @@
   .sample>:global(svg){flex:none;color:var(--text-3)}
   .sample span{flex:0 0 96px}
   .sample small{flex:1;min-width:0;margin:0;user-select:text}
-  p{margin:0;padding:12px 16px;font-size:12px;line-height:1.6;color:var(--text-3)}
-  section p{border-top:1px solid var(--border-subtle)}
-  .none{padding:26px 16px;text-align:center;color:var(--text-2)}
+  p{margin:0;padding:12px 16px;font-size:12px;line-height:1.6;color:var(--text-3)}  .none{padding:26px 16px;text-align:center;color:var(--text-2)}
   @media(max-width:860px){
     .actions{flex-wrap:wrap}
     .actions small{flex-basis:100%}

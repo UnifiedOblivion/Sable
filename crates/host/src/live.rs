@@ -131,6 +131,7 @@ impl App {
         cache.drain(wait);
         let drained = (cache.counts.hits, cache.counts.extracted) != before;
         self.refresh_context_icon(false);
+        self.deed_pictures();
         if self.ui.visible() && drained {
             self.ui.assets = true;
         }

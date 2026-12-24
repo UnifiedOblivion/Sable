@@ -1137,27 +1137,32 @@ fn a_typed_sentence_is_carried_out() {
     let _com = events::Apartment::enter();
     let stand = Stand::new();
     let mut app = shell(&stand);
+    // A question that nobody can see is a no, so there is a Notch for it.
+    app.screens[app.notch_at].connected = true;
+    app.island_state(State::Rest);
+    app.screens[app.notch_at].notch_surface_mut().shown = true;
     let say = |app: &mut App, words: &str, answer: Option<bool>| -> Duration {
         let began = Instant::now();
         assert!(app.ask_typed(words.into()), "{words}");
         let mut done = Duration::ZERO;
-        while app.voice_engine.is_active() || app.acts.notch.runs {
+        while app.voice_engine.is_active() || app.deed_steps().running() {
             app.finish_acts();
             app.voice_tick(now());
+            app.deed_tick(now());
             if done.is_zero() && !stand.room().log.is_empty() {
                 done = began.elapsed()
             }
-            if let (Some(yes), true) = (answer, app.acts.notch.asks()) {
-                app.decide_write(yes)
+            if let (Some(yes), true) = (answer, app.deed_steps().asks()) {
+                app.deed_answer(Some(usize::from(yes)))
             }
             assert!(
                 began.elapsed() < Duration::from_secs(10),
                 "{words}: {:?}, asks {}, {} under way, last {:?}, {:?}",
                 stand.room().log,
-                app.acts.notch.asks(),
+                app.deed_steps().asks(),
                 app.acts.under_way.len(),
                 app.acts.last(),
-                app.island_mut().live_preview
+                app.deed_steps().words()
             );
             std::thread::sleep(Duration::from_micros(200))
         }
@@ -1170,7 +1175,8 @@ fn a_typed_sentence_is_carried_out() {
     say(&mut app, "restart the pc", Some(false));
     assert!(stand.log().is_empty());
     say(&mut app, "restart the pc", Some(true));
-    assert_eq!(stand.log(), ["change restart Do yes=true"]);
+    let words = app.deed_steps().words();
+    assert_eq!(stand.log(), ["change restart Do yes=true"], "{words}");
     say(&mut app, "quit discord", None);
     assert_eq!(stand.log(), ["quit Discord"]);
     // "It" is Discord, though it does not run any more.

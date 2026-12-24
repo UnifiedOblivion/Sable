@@ -88,6 +88,7 @@ impl App {
                 Cue::AnswerReady => p.cue_answer,
                 Cue::ReportReady => p.cue_report,
                 Cue::TimerDone => p.cue_timer,
+                Cue::Done | Cue::Asks | Cue::NotDone => p.cue_acts,
                 _ => true,
             };
             if !on {
@@ -266,13 +267,13 @@ impl App {
         self.reply_id = Some(id);
         true
     }
-    /// Ask what was typed in the Side Notch. The answer comes in the Notch,
-    /// as it does to a spoken question. False where it cannot be asked, and
-    /// the Notch has said why.
+    /// Ask what was typed in the Side Notch or in Search. The answer comes in
+    /// the Notch, as it does to a spoken question. False where it cannot be
+    /// asked, and the Notch has said why.
     pub fn ask_typed(&mut self, words: String) -> bool {
         self.ask_with(words, None)
     }
-    /// The same, with another model for this once.
+    /// The same with another model, for this once.
     pub(super) fn ask_with(&mut self, words: String, model: Option<String>) -> bool {
         if !self.bar.writable {
             return false;
@@ -280,7 +281,7 @@ impl App {
         self.ask_opens();
         let apps = self.apps_now();
         let p = &self.bar.prefs;
-        // What Sable knows by itself needs no key and no model.
+        // What is known here is done here, and needs no key.
         let last = self.acts.last();
         let known = || {
             let cx = voice::understand::Context {
@@ -314,13 +315,14 @@ impl App {
         self.reply_until = None;
         self.reply_id = None;
         self.reply_route = Some(self.answer_route());
+        self.deed_dropped();
         self.aim_notch();
         self.voice_start = now();
         let mut cfg = self.voice_config();
-        cfg.apps = apps;
         if let Some(model) = model {
             cfg.ask_model = model
         }
+        cfg.apps = apps;
         cfg.memory = self.memory.context();
         let writer = self.bar.shelf.writer();
         let island = self.island_mut();
@@ -494,10 +496,11 @@ impl App {
         self.dictation_tap = None;
         self.redirect = None;
         self.voice_target = insert::WindowIdentity::capture();
+        // A new take ends what the last one still had under way.
+        self.deed_dropped();
         self.aim_notch();
         match self.voice_engine.start_recording(mode) {
             Ok(_) => {
-                self.acts.dropped();
                 if matches!(mode, Mode::Ask { .. }) {
                     self.ask_opens()
                 }
@@ -601,7 +604,7 @@ impl App {
         if self.voice_engine.is_recording() {
             self.finish_voice();
         } else if self.voice_engine.is_active() {
-            self.stop_voice();
+            self.cancel_voice();
         } else {
             self.start_voice(mode, Some(hold_vk));
         }
@@ -647,7 +650,7 @@ impl App {
             }
             VoiceChord::Canceling(active) if active == action => {
                 self.voice_chord = VoiceChord::None;
-                self.stop_voice();
+                self.cancel_voice();
             }
             _ => {}
         }
@@ -674,7 +677,7 @@ impl App {
         if self.voice_engine.is_recording() {
             self.finish_voice();
         } else if self.voice_engine.is_active() {
-            self.stop_voice();
+            self.cancel_voice();
         } else {
             self.start_voice(mode, None);
         }
@@ -765,13 +768,6 @@ impl App {
     pub fn cancel_voice(&mut self) {
         self.cancel_voice_inner(true)
     }
-    /// The person says stop. A run of acts ends where it is and tells how far
-    /// it came. Anything else just goes.
-    pub fn stop_voice(&mut self) {
-        if !self.stop_run() {
-            self.cancel_voice()
-        }
-    }
     pub(super) fn cancel_voice_inner(&mut self, notify: bool) {
         self.dictation_tap = None;
         if let Some(s) = self.listener() {
@@ -786,7 +782,7 @@ impl App {
         self.voice_chord = VoiceChord::None;
         self.voice_target = None;
         self.voice_engine.cancel();
-        self.acts.dropped();
+        self.deed_dropped();
         self.clear_active_voice_notch();
         if pending {
             self.notice("Write cancelled. Nothing was sent.")
@@ -805,6 +801,7 @@ impl App {
         if self.write_reply.is_some() || self.edit_review.is_some() {
             self.cancel_voice();
         }
+        self.deed_dropped();
         self.aim_notch();
         self.voice_start = now();
         let island = self.island_mut();
@@ -861,20 +858,13 @@ impl App {
             unsafe {
                 let _ = UnregisterHotKey(None, WRITE_ESCAPE);
             }
-            let desktop = self.acts.notch.asks();
             let island = self.island_mut();
             island.connector = None;
             island.pressed = None;
             island.live_preview = Some(island::LivePreview {
                 label: "Voice Ask".into(),
                 text: if approve {
-                    if desktop {
-                        "Running approved action…"
-                    } else {
-                        "Sending approved action…"
-                    }
-                } else if desktop {
-                    "Action cancelled"
+                    "Sending approved action…"
                 } else {
                     "Write cancelled"
                 }
@@ -884,42 +874,7 @@ impl App {
             });
             self.mark_notches();
             let _ = reply.send(approve);
-            self.card_answered()
         }
-    }
-    /// The card that asks before something is done. Escape is a no.
-    pub(super) fn confirm_write(
-        &mut self,
-        preset: Option<platform_win::preferences::ConnectorPreset>,
-        name: String,
-        summary: String,
-        preview: String,
-        reply: std::sync::mpsc::Sender<bool>,
-    ) {
-        self.decide_write(false);
-        self.write_reply = Some(reply);
-        // A test or a proof takes no key from whoever is at this PC.
-        if self.items.live {
-            unsafe {
-                let _ = RegisterHotKey(None, WRITE_ESCAPE, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
-            }
-        }
-        let style = self.bar.prefs.agent_attention_style;
-        let island = self.island_mut();
-        island.agents.style = style;
-        island.pressed = None;
-        island.connector = Some(island::ConnectorCard::Write {
-            brand: preset.into(),
-            name,
-            summary,
-        });
-        island.live_preview = Some(island::LivePreview {
-            label: "Confirm Write".into(),
-            text: preview,
-            ..Default::default()
-        });
-        self.island_state(State::Active);
-        self.mark_notches();
     }
 
     pub(super) fn clear_active_voice_notch(&mut self) {
@@ -986,10 +941,7 @@ impl App {
         }
         if self.reply_until.is_some_and(|until| t >= until) {
             self.reply_until = None;
-            if self.acts.notch.asks() {
-                // Nobody answered what was offered.
-                self.decide_write(false)
-            } else if self.listener().is_some_and(|s| {
+            if self.listener().is_some_and(|s| {
                 self.screens[s]
                     .island()
                     .live_preview
@@ -1015,6 +967,7 @@ impl App {
         let events = self.voice_engine.drain();
         for ev in events {
             match ev {
+                VoiceEvent::Known { spoken } => self.deed_known(spoken),
                 VoiceEvent::Act { act, stop, reply } => self.act(act, stop, acts::To::Run(reply)),
                 VoiceEvent::Held {
                     held,
@@ -1022,16 +975,16 @@ impl App {
                     stop,
                     reply,
                 } => self.held(held, yes, stop, acts::To::Run(reply)),
-                VoiceEvent::Run(lines) => self.run_lines(lines),
+                VoiceEvent::Run(lines) => self.deed_run(lines),
                 VoiceEvent::Question {
                     asks,
                     answers,
                     may,
                     reply,
-                } => self.run_asks(asks, answers, may, reply),
-                VoiceEvent::Consented { what, yes } => self.consented(what, yes),
-                VoiceEvent::Ran { says, how } => self.ran(says, how),
-                VoiceEvent::Instead(instead) => self.offers(instead),
+                } => self.deed_question(asks, answers, may, reply),
+                VoiceEvent::Consented { what, yes } => self.deed_consented(what, yes),
+                VoiceEvent::Ran { says, how } => self.deed_ran(says, how),
+                VoiceEvent::Instead(instead) => self.deed_instead(instead),
                 VoiceEvent::MemoryDraft(text) => {
                     self.clear_active_voice_notch();
                     self.remember_draft(text)
@@ -1063,7 +1016,30 @@ impl App {
                     summary,
                     preview,
                     reply,
-                } => self.confirm_write(preset, name, summary, preview, reply),
+                } => {
+                    self.decide_write(false);
+                    self.write_reply = Some(reply);
+                    unsafe {
+                        let _ =
+                            RegisterHotKey(None, WRITE_ESCAPE, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
+                    }
+                    let style = self.bar.prefs.agent_attention_style;
+                    let island = self.island_mut();
+                    island.agents.style = style;
+                    island.pressed = None;
+                    island.connector = Some(island::ConnectorCard::Write {
+                        brand: preset.into(),
+                        name,
+                        summary,
+                    });
+                    island.live_preview = Some(island::LivePreview {
+                        label: "Confirm Write".into(),
+                        text: preview,
+                        ..Default::default()
+                    });
+                    self.island_state(State::Active);
+                    self.mark_notches();
+                }
                 VoiceEvent::ConnectorDone => {
                     if self.write_reply.take().is_some() {
                         unsafe {
@@ -1116,12 +1092,15 @@ impl App {
                         self.island_state(State::Active);
                     }
                     Phase::Searching => {
+                        self.deed_gives_way();
                         let island = self.island_mut();
                         island.mood = avatar::Mood::Searching;
                         island.spectrum = None;
                         island.energy = None;
                         self.island_state(State::Active);
                     }
+                    // What is read out stands on the line of Ask already.
+                    Phase::Speaking if self.deeds.told.ended => {}
                     Phase::Speaking => {
                         let island = self.island_mut();
                         island.mood = avatar::Mood::Speaking;
@@ -1179,6 +1158,9 @@ impl App {
                     style,
                     streaming,
                 } => {
+                    if label == "Assistant reply" {
+                        self.deed_gives_way()
+                    }
                     if self.bar.prefs.voice_live_preview || label == "Assistant reply" {
                         let frame = self.voice_engine.stabilizer.finish(&text);
                         let island = self.island_mut();
@@ -1350,6 +1332,7 @@ impl App {
                     self.island_mut().answer_status = msg;
                     self.mark_notches();
                 }
+                VoiceEvent::Notice(msg) | VoiceEvent::Error(msg) if self.deed_broke(&msg) => {}
                 VoiceEvent::Notice(msg) | VoiceEvent::Error(msg) => {
                     self.cue(Cue::Alert);
                     self.voice_hold = None;
@@ -1371,7 +1354,7 @@ impl App {
                     }
                 }
                 VoiceEvent::Done => {
-                    self.acts.notch.runs = false;
+                    self.deed_over();
                     self.voice_hold = None;
                     self.voice_target = None;
                     self.trim_at = Some(now() + 2.);

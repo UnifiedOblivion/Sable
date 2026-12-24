@@ -200,7 +200,7 @@ export type Prefs = {
   notch_width: number; hover_ms: number; hover_lift: number; edge_ms: number; bounce_count: number
   speech_provider: 'Windows' | 'ElevenLabs' | 'OpenRouter'
   cue_palette:'Soft'|'Glass'|'Wood'|'Pulse'|'Studio'
-  cue_agent_done:boolean; cue_agent_failed:boolean; cue_answer:boolean; cue_report:boolean; cue_timer:boolean
+  cue_agent_done:boolean; cue_agent_failed:boolean; cue_answer:boolean; cue_report:boolean; cue_timer:boolean; cue_acts:boolean
   cue_capture:boolean; cue_success:boolean; dictation_gesture:'DoubleTap'|'SingleTap'|'Hold'
   follow_focus:boolean; reply_seconds:number; deepgram_terms:boolean; smooth_pauses:boolean
   edge_band:number; edge_hide_ms:number; notch_response:number; notch_elasticity:number
@@ -288,8 +288,8 @@ export type Prefs = {
   max_depth: number; everything: boolean; controls: Placement[]
   voice_stt_model: string; voice_ask_model: string; voice_vision_model: string
   voice_web_access: 'Automatic' | 'WhenAsked' | 'Off'; voice_research_model: string
-  ask_model_acts: 'Unasked' | 'Allowed' | 'Refused'; ask_inside_apps: 'Unasked' | 'Allowed' | 'Refused'
-  ask_private_hosts: boolean
+  ask_model_acts: Consent; ask_inside_apps: Consent
+  ask_private_hosts: boolean; ask_acts: boolean; ask_song_search: boolean
   voice_speak_replies: boolean; voice_insert_mode: 'Paste' | 'CopyOnly'
   voice_cleanup_style: 'Raw' | 'Clean' | 'Concise' | 'Email' | 'Code' | 'Notes' | 'Formal' | 'Casual'
   voice_live_preview: boolean
@@ -382,12 +382,22 @@ export type Dictations={
   /** The entry being transcribed again, and the one playing. */
   retrying?:number|null;playing?:number|null;message?:string
 }
+/** What a person said when they were asked once. */
+export type Consent = 'Unasked' | 'Allowed' | 'Refused'
+/** One act Ask was asked for: how it ended, and what left this PC for it. `host/src/steps.rs` has the same names. */
+export type Deed = {
+  at: number; says: string
+  how: 'done' | 'unseen' | 'failed' | 'stopped' | 'declined'
+  sent: 'nothing' | 'voice' | 'words' | 'controls' | 'picture'
+}
 export type Activity = { today:string; days:Record<string,number>; sessionOnly:boolean; unsaved:boolean }
 export type Snapshot = {
   activity:Activity
   dock_motion_defaults:Partial<Prefs>
   search_depths:Record<string, number>
   notebook?:NotebookEntry[]
+  /** What Ask did, the newest first. */
+  deeds?:Deed[]
   update:UpdateInfo
   catalog: {config: ConnectorConfig; description: string; auth: string}[]
   has_token: Record<string, boolean>

@@ -1341,7 +1341,7 @@ fn with_app(act: Act, name: String) -> Act {
     }
 }
 /// Puts what the person chose where two things fitted.
-pub(crate) fn choose(act: Act, name: String) -> Act {
+pub fn choose(act: Act, name: String) -> Act {
     match act {
         Act::Setting { to, .. } => Act::Setting { name, to },
         Act::Page { .. } => Act::Page { name },
@@ -1379,7 +1379,7 @@ pub(crate) fn choose(act: Act, name: String) -> Act {
 }
 
 /// The line while an act runs.
-fn doing(act: &Act) -> String {
+pub fn doing(act: &Act) -> String {
     let app = app_of(act).unwrap_or("the window");
     match act {
         Act::Open { .. } => format!("Opening {app}"),
