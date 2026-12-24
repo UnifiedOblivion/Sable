@@ -19,7 +19,8 @@ mod made;
 pub mod sample;
 mod store;
 pub use head::Form;
-pub use made::{Maker, Miss};
+pub(crate) use made::{open, read, Made};
+pub use made::{size, Maker, Miss};
 pub use store::{extract, has_picture, Store};
 
 /// The endings of images that are made here. The bytes decide later.

@@ -139,7 +139,8 @@ impl Files {
         }
         self.draw_look(c, s);
         let split = self.panes().len() > 1;
-        self.draw_window(c, s, Spot::Split, 0.5, split)
+        self.draw_window(c, s, Spot::Split, 0.5, split);
+        self.draw_window(c, s, Spot::Preview, -0.62, self.beside.on)
     }
     /// The button with the ways to show a folder. It has the present one on
     /// it, and rests on a page, which has only one.
@@ -248,13 +249,7 @@ impl Files {
         let (Some(at), Some(a)) = (self.layout.choices, &self.address) else {
             return;
         };
-        // It lies over files, which nothing blurs, so nothing shows through.
-        let mut p = s.sheet.lifted().lifted();
-        if p.glass && !p.light {
-            p.raised = mix(p.raised, WHITE, 0.07);
-            p.base = mix(p.base, WHITE, 0.05)
-        }
-        p.alpha = 1.;
+        let p = super::over_files(s);
         marks::paper(c, p, at, 12.);
         let s = &s.there();
         let _ink = c.pale_scope(p.light);

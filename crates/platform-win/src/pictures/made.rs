@@ -55,11 +55,15 @@ impl From<std::io::Error> for Miss {
         Self::None
     }
 }
-type Made<T> = std::result::Result<T, Miss>;
+pub type Made<T> = std::result::Result<T, Miss>;
 
 /// A file as it is, whoever else has it open. One that lies in a cloud is
 /// not fetched by this, even if it went there a moment ago.
-fn open(path: &Path) -> Made<(File, u64)> {
+pub fn open(path: &Path) -> Made<(File, u64)> {
+    waits::may();
+    if kept_out(path) {
+        return Err(Miss::None);
+    }
     let name = verbatim(path);
     let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     let flags = FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_SEQUENTIAL_SCAN;
@@ -93,7 +97,7 @@ fn open(path: &Path) -> Made<(File, u64)> {
     }
 }
 /// Reads on to so many bytes, or to the end.
-fn read(from: &mut File, to: &mut Vec<u8>, n: usize, go_on: &dyn Fn() -> bool) -> Made<()> {
+pub fn read(from: &mut File, to: &mut Vec<u8>, n: usize, go_on: &dyn Fn() -> bool) -> Made<()> {
     while to.len() < n {
         if !go_on() {
             return Err(Miss::Over);
@@ -104,6 +108,19 @@ fn read(from: &mut File, to: &mut Vec<u8>, n: usize, go_on: &dyn Fn() -> bool) -
         }
     }
     Ok(())
+}
+/// How large the image in a file is as it is seen, by its first bytes.
+pub fn size(path: &Path) -> Option<(u32, u32)> {
+    let (mut file, _) = open(path).ok()?;
+    let mut bytes = vec![];
+    // Some cameras write megabytes about themselves before they say it.
+    for n in [BEGIN, 4 << 20] {
+        read(&mut file, &mut bytes, n, &|| true).ok()?;
+        if let Some(head) = Head::read(&bytes) {
+            return Some(lying(head.size, head.turn));
+        }
+    }
+    None
 }
 
 /// Makes pictures out of images. Each thread has its own.
@@ -128,10 +145,6 @@ impl Maker {
         go_on: &dyn Fn() -> bool,
         there: &dyn Fn() -> Option<Image>,
     ) -> Made<Image> {
-        waits::may();
-        if kept_out(path) {
-            return Err(Miss::None);
-        }
         let (mut file, size) = open(path)?;
         let mut bytes = vec![];
         read(&mut file, &mut bytes, BEGIN, go_on)?;

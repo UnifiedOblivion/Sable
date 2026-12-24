@@ -158,6 +158,9 @@ impl Manager {
         }
         let w = &mut self.windows[i];
         w.dirty |= changed;
+        if changed && w.files.is_looked_into() {
+            w.files.lay()
+        }
         let pointer = match (w.files.sizes(), w.files.writes()) {
             (true, _) => Pointer::Across,
             (_, true) => Pointer::Text,
@@ -258,6 +261,8 @@ impl Manager {
             Want::Copy(text) => self.work.copy(hwnd, text),
             Want::Paste => self.work.paste(hwnd),
             Want::Look => self.look(),
+            Want::Peek(ask) => self.work.looks.ask(ask),
+            Want::Unpeek(ticket) => self.work.looks.stop(ticket),
             Want::Eject(root) => self.eject(hwnd, root),
             Want::Menu(wish) => self.open_menu(hwnd, wish),
             Want::Change(what) => self.menus.hands.change(hwnd, what),

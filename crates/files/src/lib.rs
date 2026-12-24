@@ -27,6 +27,8 @@ mod mouse;
 mod page;
 mod pane;
 mod path;
+mod peek;
+pub mod preview;
 mod reach;
 #[cfg(test)]
 mod review;
@@ -48,6 +50,7 @@ pub use mouse::Button;
 pub use page::{Cell, Page, Section};
 pub use pane::{Column, Columns, Pane};
 pub use path::{Address, Choice};
+pub use peek::{Beside, Peek};
 pub use reach::Reach;
 pub use shared::{is_root, Known, Pin, Shared, View, Views};
 pub use shown::Picture;
@@ -110,6 +113,10 @@ pub enum Deed {
     CopyPath,
     Side,
     Split,
+    /// Show what is in the chosen file over the list.
+    Preview,
+    /// Do so at the right, for as long as that is on.
+    Beside,
     OtherPane,
     /// Show the folder in rows, or as pictures of a size.
     Look(Shape),
@@ -179,6 +186,11 @@ pub enum Want {
     Copy(String),
     /// The text to paste into the field that is written in.
     Paste,
+    /// Find out what is in a file, to show it. The answer is told by
+    /// [`Files::peeked`].
+    Peek(preview::Ask),
+    /// Nobody waits for that ticket any more.
+    Unpeek(u64),
     /// A menu for files, a folder, a place or a tab.
     Menu(menu::Wish),
     /// Something that changes files. Nothing here ever does that itself.
@@ -275,6 +287,9 @@ pub struct Files {
     held: mouse::Held,
     /// How far the wheel was turned with Ctrl held, in parts of a notch.
     zoom: f32,
+    /// What is in the chosen file, over the list and at the right.
+    peek: Option<Peek>,
+    pub beside: Beside,
     pub address: Option<Address>,
     /// One line about what went wrong, until the next thing is done.
     pub note: Option<String>,
@@ -317,6 +332,8 @@ impl Files {
             pointer: None,
             held: Default::default(),
             zoom: 0.,
+            peek: None,
+            beside: Beside::default(),
             address: None,
             note: None,
             asking: None,

@@ -22,6 +22,8 @@ pub enum News {
     Picture(pictures::Found),
     /// Nobody makes pictures of this type.
     Bare(Box<str>),
+    /// What is in a file somebody looks at.
+    Looked(u64, ::files::preview::Told),
     Followed(u64, Typed),
     Completed(u64, Vec<String>),
     /// By the window it was opened from.
@@ -137,6 +139,12 @@ impl Manager {
             }
             News::Bare(ending) => {
                 self.shared.borrow_mut().bare.insert(ending);
+            }
+            News::Looked(ticket, told) => {
+                for w in &mut self.windows {
+                    w.files.now = now();
+                    w.dirty |= w.files.peeked(ticket, told.clone())
+                }
             }
             News::Followed(ticket, to) => {
                 for w in &mut self.windows {
@@ -265,6 +273,7 @@ impl Manager {
             }
         }
         self.work.pictures.leave(&root);
+        self.work.looks.leave(&root);
         self.watch();
         self.draw_all();
         self.work.eject(hwnd, root)

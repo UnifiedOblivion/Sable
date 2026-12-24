@@ -24,9 +24,10 @@ pub struct Picture {
     pub(crate) ground: Ground,
 }
 /// What a picture shows of whatever it lies on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Ground {
     /// Nothing.
+    #[default]
     Covered,
     /// Some of it, and it is seen on any.
     Seen,
@@ -36,7 +37,7 @@ pub(crate) enum Ground {
     UnderLight,
 }
 impl Ground {
-    fn of(image: &Image) -> Self {
+    pub fn of(image: &Image) -> Self {
         let all = image.pixels.as_chunks::<4>().0;
         // A few thousand of them tell as much as all.
         let step = (all.len() / 4096).max(1) | 1;

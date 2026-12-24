@@ -11,7 +11,7 @@ impl Deed {
         matches!(self, Self::Restore | Self::EmptyBin)
     }
     /// Those that can be found behind `>`, in the order they are listed.
-    pub(crate) const LISTED: [Self; 51] = [
+    pub(crate) const LISTED: [Self; 53] = [
         Self::Restore,
         Self::EmptyBin,
         Self::NewTab,
@@ -20,6 +20,8 @@ impl Deed {
         Self::ReopenTab,
         Self::Split,
         Self::OtherPane,
+        Self::Preview,
+        Self::Beside,
         Self::Terminal,
         Self::CopyPath,
         Self::Filter,
@@ -108,6 +110,7 @@ impl Deed {
             (Key::Letter('C'), true, true, false) => Self::CopyPath,
             (Key::Letter('B'), true, false, false) => Self::Side,
             (Key::Letter('\\'), true, _, false) => Self::Split,
+            (Key::Letter('P'), false, false, true) => Self::Beside,
             (Key::Left | Key::Right, true, false, true) => Self::OtherPane,
             (Key::Letter('-'), true, false, false) => Self::Denser,
             (Key::Letter('='), true, _, false) => Self::Looser,
@@ -118,7 +121,8 @@ impl Deed {
             // The keys that change files are none of these. Those that stand
             // in the menu are read there, and do something only where there
             // is somebody who changes files. Ctrl+Z and Ctrl+Y take a change
-            // back, and Space opens the preview: they do nothing yet.
+            // back: they do nothing yet. Space is the list's own, for a
+            // button is pressed with it and a word has it in the middle.
             _ => return None,
         })
     }
@@ -143,6 +147,9 @@ impl Files {
             return;
         }
         if self.part == Part::Filter && self.filter_key(key, m) {
+            return;
+        }
+        if self.peek_key(key, m, again) {
             return;
         }
         if self.menu_key(key, m, again) {
@@ -268,6 +275,14 @@ impl Files {
         }
     }
     fn list_key(&mut self, key: Key, m: Mods, again: bool) {
+        if key == Key::Space && m == Mods::default() {
+            // Of a word that is being typed it is a letter.
+            let typed = self.part != Part::List || self.pane().is_finding(self.now);
+            if !typed && !again {
+                self.act(Deed::Preview)
+            }
+            return;
+        }
         if self.has_page() {
             return self.page_key(key, m, again);
         }
@@ -467,6 +482,11 @@ impl Files {
                 self.want(Want::Keep)
             }
             Deed::Split => self.split(),
+            Deed::Preview => self.preview(),
+            Deed::Beside => {
+                self.beside.on = !self.beside.on;
+                self.want(Want::Keep)
+            }
             Deed::OtherPane => {
                 if self.panes().len() > 1 {
                     self.leave_address();
@@ -642,7 +662,7 @@ impl Files {
             (Part::Bar, Spot::Forward) => self.can(Deed::Forward),
             (Part::Bar, Spot::Up) => self.can(Deed::Up),
             (Part::Bar, Spot::Crumb(i, _) | Spot::Inside(i, _)) => i == pane,
-            (Part::Bar, Spot::View | Spot::Split) => true,
+            (Part::Bar, Spot::View | Spot::Split | Spot::Preview) => true,
             (Part::Side, Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_)) => true,
             (Part::Side, Spot::Eject(_) | Spot::Fold) => true,
             (Part::Header, Spot::Column(i, _)) => i == pane,
@@ -778,7 +798,8 @@ mod tests {
         for deed in Deed::LISTED {
             let (name, keys) = words::deed(deed);
             assert!(!name.is_empty());
-            if keys.is_empty() {
+            // Space does it in the list only.
+            if keys.is_empty() || deed == Deed::Preview {
                 continue;
             }
             let (key, m) = read(keys.split(" to ").next().unwrap()).unwrap();

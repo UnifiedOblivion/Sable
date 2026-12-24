@@ -12,6 +12,7 @@ pub mod hardware;
 pub mod hotkeys;
 pub mod icons;
 pub mod insert;
+pub mod insides;
 pub mod listing;
 pub mod pictures;
 pub mod pipe;

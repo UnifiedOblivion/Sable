@@ -1,7 +1,8 @@
 //! What the windows remember from one time to the next: how each folder is
-//! looked at, how high the rows are, and how big the last window was. It is a
-//! file of its own beside Sable's settings, which only Sable writes.
-use files::{Column, Columns, Files, Row, Shape, Shared, View};
+//! looked at, how high the rows are, whether the preview is on, and how big
+//! the last window was. It is a file of its own beside Sable's settings,
+//! which only Sable writes.
+use files::{Beside, Column, Columns, Files, Row, Shape, Shared, View};
 use platform_win::listing::{By, Place, Sort};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -14,6 +15,8 @@ pub struct Kept {
     row: u8,
     folded: bool,
     hidden: bool,
+    /// Whether the preview pane is on, and how wide it is.
+    beside: (bool, f32),
     pub size: (f32, f32),
     pub maximized: bool,
     folders: Vec<Look>,
@@ -50,6 +53,7 @@ impl Default for Kept {
             row: 1,
             folded: false,
             hidden: false,
+            beside: (false, Beside::default().width),
             size: (1180., 760.),
             maximized: false,
             folders: vec![],
@@ -84,6 +88,9 @@ impl Kept {
         if !good(self.size.0, 200.) || !good(self.size.1, 150.) {
             self.size = Self::default().size
         }
+        if !good(self.beside.1, 1.) {
+            self.beside.1 = Beside::default().width
+        }
         self
     }
     pub fn of(files: &Files, size: (f32, f32), maximized: bool) -> Self {
@@ -92,6 +99,7 @@ impl Kept {
             row: files.row as u8,
             folded: files.folded,
             hidden: shared.hidden,
+            beside: (files.beside.on, files.beside.width),
             size,
             maximized,
             folders: shared.views.each().into_iter().map(Look::from).collect(),
@@ -111,6 +119,7 @@ impl Kept {
     }
     pub fn dress(&self, files: &mut Files) {
         files.folded = self.folded;
+        (files.beside.on, files.beside.width) = self.beside;
         files.row = match self.row {
             0 => Row::Low,
             2 => Row::High,
@@ -198,6 +207,7 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
     for bad in [
         r#"{"size":[1e99,5]}"#,
         r#"{"size":[-4,5],"later":{"a":1}}"#,
+        r#"{"beside":[true,-1e30]}"#,
         r#"{"folders":[{"path":"c:\\x","by":"z","down":false,"columns":[]}]}"#,
         r#"{"folders":[{"path":"c:\\x","by":"f","down":false,"columns":
             [["n",0,true],["m",148,true],["k",176,true],["s",88,true]]}]}"#,
@@ -205,7 +215,9 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
         let kept = serde_json::from_str::<Kept>(bad).unwrap_or_default();
         let mut shared = Shared::default();
         kept.share(&mut shared);
-        assert_eq!(kept.sound().size, Kept::default().size, "{bad}");
+        let kept = kept.sound();
+        assert_eq!(kept.size, Kept::default().size, "{bad}");
+        assert_eq!(kept.beside.1, Beside::default().width);
         assert_eq!(shared.views.of(Path::new(r"C:\x")), View::default())
     }
 }

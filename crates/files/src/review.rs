@@ -6,6 +6,7 @@ use platform_win::{
     listing::{kind, now_ticks, Drive, DriveKind, Home, Used},
 };
 use render::{InterfaceStyle, Material, Preferences, SurfaceId};
+mod preview;
 
 const HOUR: i64 = 36_000_000_000;
 const DIR: u32 = 0x10;
@@ -702,6 +703,9 @@ macro_rules! looks {
                 }
                 if wanted("pictures") {
                     pictures(&LOOKS[$i], scale)
+                }
+                if wanted("preview") {
+                    preview::previews(&LOOKS[$i], scale)
                 }
             }
             if wanted("scenes") {

@@ -80,7 +80,9 @@ impl Files {
             self.draw_icon(c, s, i, (f, entry), (x, y, size), Inks { alpha, ..inks })
         }
         if let Some((picture, at)) = there {
-            marks::picture(c, s, picture, at, inks.alpha * part);
+            if let Some(image) = &picture.image {
+                marks::picture(c, s, (image, picture.ground), at, inks.alpha * part)
+            }
             foot = (at.right().max(x + 20.), at.foot())
         }
         let e = entry as usize;

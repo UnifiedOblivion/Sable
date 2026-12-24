@@ -1,7 +1,10 @@
 //! Every word the window shows or a screen reader says, in one place.
 use crate::{Deed, Shape};
-use platform_win::listing::{
-    By, Drive, DriveKind, Ejected, Home, Listing, Moment, Place, Trouble, ALWAYS, AWAY, HERE,
+use platform_win::{
+    insides::Summary,
+    listing::{
+        By, Drive, DriveKind, Ejected, Home, Listing, Moment, Place, Trouble, ALWAYS, AWAY, HERE,
+    },
 };
 use std::fmt::Write;
 
@@ -128,6 +131,79 @@ pub fn copied(paths: usize) -> String {
         n => format!("{} paths copied", counted(n)),
     }
 }
+/// The button for the pane that shows what is in a file, and what a screen
+/// reader calls that pane and the sheet over the list.
+pub const PREVIEW: &str = "Preview";
+pub const CLOSE_PREVIEW: &str = "Close the preview";
+/// In that pane while no file is chosen.
+pub const NOTHING_CHOSEN: &str = "Select a file to preview it";
+/// While a file is read that takes long.
+pub const LOOKING: &str = "Opening";
+/// A file that lies in a cloud, the button that brings it here, and what is
+/// said while it comes and where it does not.
+pub const ONLY_ONLINE: &str = "This file is online only";
+pub const FETCH: &str = "Download to preview";
+pub const FETCHING: &str = "Downloading";
+pub const NOT_FETCHED: &str = "This file could not be downloaded";
+/// Over the files of a folder that were written last.
+pub const NEWEST: &str = "Newest";
+/// How large an image is.
+pub fn across((w, h): (u32, u32)) -> String {
+    format!("{w} × {h}")
+}
+/// How long a film or a sound is.
+pub fn length(seconds: f64) -> String {
+    let s = seconds.max(0.).round() as u64;
+    let (hours, minutes, seconds) = (s / 3600, s / 60 % 60, s % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+pub fn pages(n: usize) -> String {
+    match n {
+        1 => "1 page".into(),
+        n => format!("{} pages", counted(n)),
+    }
+}
+/// `more` says that only the first ones were read.
+pub fn text_lines(n: usize, more: bool) -> String {
+    match n {
+        n if more => format!("first {} lines", counted(n)),
+        1 => "1 line".into(),
+        n => format!("{} lines", counted(n)),
+    }
+}
+/// What lies in a folder, and how large it is with all that is below.
+pub fn folder(s: &Summary) -> [String; 2] {
+    let some = |n: usize, one: &str, many: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{} {many}", counted(n))),
+    };
+    let there = [
+        some(s.folders, "folder", "folders"),
+        some(s.files, "file", "files"),
+        some(s.hidden, "hidden", "hidden"),
+    ];
+    let there: Vec<String> = there.into_iter().flatten().collect();
+    let there = if there.is_empty() {
+        "Empty".into()
+    } else {
+        there.join(", ")
+    };
+    let mut bytes = String::new();
+    size(s.below.1, &mut bytes);
+    let files = some(s.below.0 as usize, "file", "files").unwrap_or_else(|| "no files".into());
+    let below = format!("{bytes} in {files}");
+    let below = if s.whole {
+        below
+    } else {
+        format!("{below} so far")
+    };
+    [there, below]
+}
 /// What a command is called in the list behind `>`, and its keys.
 pub fn deed(deed: Deed) -> (&'static str, &'static str) {
     match deed {
@@ -152,6 +228,8 @@ pub fn deed(deed: Deed) -> (&'static str, &'static str) {
         Deed::CopyPath => ("Copy as path", "Ctrl+Shift+C"),
         Deed::Side => ("Show or fold the side bar", "Ctrl+B"),
         Deed::Split => ("Two panes or one", "Ctrl+\\"),
+        Deed::Preview => ("Preview the file", "Space"),
+        Deed::Beside => ("Show or hide the preview pane", "Alt+P"),
         Deed::OtherPane => ("Go to the other pane", "Ctrl+Alt+Right"),
         Deed::Look(Shape::Details) => ("Details", "Ctrl+Shift+6"),
         Deed::Look(Shape::Icons(0..=32)) => ("Small icons", "Ctrl+Shift+4"),

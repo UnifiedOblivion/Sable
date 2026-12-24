@@ -82,6 +82,15 @@ pub enum Spot {
     Choice(usize),
     /// The line between two panes.
     Middle,
+    /// The button for the pane that shows what is in a file, and the line
+    /// before that pane.
+    Preview,
+    PreviewEdge,
+    /// The sheet over the list, or else that pane, and what can be pressed in
+    /// it.
+    Look(bool),
+    LookAt(bool, crate::preview::Press),
+    ClosePeek,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Control {
@@ -122,6 +131,9 @@ pub struct Layout {
     pub controls: Vec<Control>,
     /// Suggestions under the path box.
     pub choices: Option<Rect>,
+    /// What is in a file: over the list, and in the pane at the right.
+    pub peek: Option<Rect>,
+    pub beside: Option<Rect>,
     /// The first tab that has room.
     pub first_tab: usize,
     /// Where the tabs end, and the window's own buttons begin.
@@ -181,6 +193,7 @@ impl Files {
         for i in 0..l.panes.len() {
             self.lay_sheet(&mut l, i, r)
         }
+        self.lay_views(&mut l);
         self.lay_choices(&mut l);
         self.layout = l;
         self.tidy_pictures();
@@ -267,18 +280,27 @@ impl Files {
         let (left, right) = (l.side.right(), w - GAP);
         let panes = self.panes();
         let high = (h - TITLE - BAR - FOOT).max(HEAD);
+        let beside = self.width_beside(right - left);
+        // The files end before the pane that shows what is in one. The bar
+        // over them goes on to the end of the window.
+        let foot = right - beside.map_or(0., |w| w + GAP);
+        if let Some(wide) = beside {
+            l.beside = Some(Rect::new(right - wide, TITLE + BAR, wide, high));
+            let line = Rect::new(foot, TITLE + BAR, GAP, high);
+            l.add(Spot::PreviewEdge, line, "")
+        }
         let mut x = left;
         for (i, pane) in panes.iter().enumerate() {
             let last = i + 1 == panes.len();
             let end = if last {
-                right
+                foot
             } else {
-                left + ((right - left - GAP) * self.tabs[self.tab].share).round()
+                left + ((foot - left - GAP) * self.tabs[self.tab].share).round()
             };
             let sheet = Rect::new(x, TITLE + BAR, end - x, high);
             let from = x.max(GAP + 3. * 32. + 8.);
-            let tools = if last { end - 2. * TOOL } else { end };
-            let short = end - from < 420.;
+            let tools = if last { right - 3. * TOOL } else { end };
+            let short = tools - from < 356.;
             let open = !pane.filter.text.is_empty()
                 || i == self.at_pane() && self.part == crate::Part::Filter;
             // At rest it is as wide as its word, and opens to be written in.
@@ -320,9 +342,13 @@ impl Files {
         } else {
             words::SPLIT
         };
-        for (i, (spot, name)) in [(Spot::Split, split), (Spot::View, words::VIEW)]
-            .into_iter()
-            .enumerate()
+        for (i, (spot, name)) in [
+            (Spot::Preview, words::PREVIEW),
+            (Spot::Split, split),
+            (Spot::View, words::VIEW),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let x = right - 30. - i as f32 * TOOL;
             l.add(spot, Rect::new(x, y, 30., 28.), name)
@@ -521,8 +547,17 @@ impl Files {
                 .map(|c| c.spot)
                 .find(|s| matches!(s, Spot::Choice(_)));
         }
+        // What lies under the sheet over the list is not to be reached.
+        if l.peek.is_some_and(|p| p.has(at)) {
+            let own = |s: &Spot| matches!(s, Spot::Look(true) | Spot::LookAt(true, _));
+            let mut all = controls().map(|c| c.spot);
+            return all.find(|s| own(s) || *s == Spot::ClosePeek);
+        }
         if let Some(c) = controls().next() {
             return Some(c.spot);
+        }
+        if l.beside.is_some_and(|p| p.has(at)) {
+            return Some(Spot::Look(false));
         }
         let (i, p) = l.panes.iter().enumerate().find(|(_, p)| p.list.has(at))?;
         if let Some(t) = p.thumb.filter(|t| at.0 >= t.x - 4.) {

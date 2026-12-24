@@ -79,6 +79,20 @@ const SLIDE: f64 = 0.14;
 /// The time in which a turned wheel covers two thirds of its way.
 const GLIDE: f64 = 0.045;
 
+/// Move something on to where a wheel was turned, for the next picture. True
+/// once it is there. `px` is a pixel in units.
+pub(crate) fn glided(top: &mut f64, to: f64, dt: f64, px: f64) -> bool {
+    let left = to - *top;
+    // The last pixels go in whole ones, or the end would crawl.
+    let by = left * (1. - (-dt / GLIDE).exp());
+    let by = by.abs().max(px).min(left.abs()) * left.signum();
+    *top += by;
+    let there = (to - *top).abs() < px / 2.;
+    if there {
+        *top = to
+    }
+    there
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Then {
     New,
@@ -679,13 +693,7 @@ impl Pane {
     /// pixel in units.
     pub(crate) fn step(&mut self, now: f64, dt: f64, px: f64) -> bool {
         if let (Some(to), Some(top)) = (self.glide, self.top_mut()) {
-            let left = to - *top;
-            // The last pixels go in whole ones, or the end would crawl.
-            let by = left * (1. - (-dt / GLIDE).exp());
-            let by = by.abs().max(px).min(left.abs()) * left.signum();
-            *top += by;
-            if (to - *top).abs() < px / 2. {
-                *top = to;
+            if glided(top, to, dt, px) {
                 self.glide = None
             }
         }

@@ -137,6 +137,7 @@ impl Manager {
             self.join_guest(start, data)
         }
         if let Some(start) = said(Start::pictures().map_err(Into::into)) {
+            self.work.looks.join(start.clone());
             self.work.pictures.join(start)
         }
     }

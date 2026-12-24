@@ -363,7 +363,7 @@ impl Pictures {
         let Some(there) = process else {
             return Made::Image(None);
         };
-        match there.picture(&job.path, job.px) {
+        match there.picture(&job.path, job.px, &|| true) {
             Ok(image) => Made::Image(image),
             Err(e) => {
                 eprintln!("Files: a picture of a .{} file: {e}", job.ending());

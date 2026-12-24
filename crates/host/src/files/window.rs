@@ -36,6 +36,7 @@ mod input;
 mod kept;
 #[cfg(test)]
 mod lab;
+mod looks;
 mod menu;
 mod outside;
 mod pictures;
@@ -132,6 +133,8 @@ struct Win {
     /// were told of last.
     tells: Option<f64>,
     said: Option<(PathBuf, String)>,
+    /// The same for the preview over the list.
+    looked: Option<String>,
     /// When each picture was begun and done, for the lab.
     #[cfg(test)]
     log: Vec<(f64, f64)>,
@@ -479,7 +482,10 @@ impl Manager {
             None => Files::new(shared, r),
         };
         match from {
-            Some(w) => (files.row, files.folded) = (w.files.row, w.files.folded),
+            Some(w) => {
+                (files.row, files.folded) = (w.files.row, w.files.folded);
+                (files.beside.on, files.beside.width) = (w.files.beside.on, w.files.beside.width)
+            }
             None => self.kept.dress(&mut files),
         }
         let (pixels, scale) = (frame::size(hwnd), frame::scale(hwnd));
@@ -508,6 +514,7 @@ impl Manager {
             wakes: None,
             tells: None,
             said: None,
+            looked: None,
             #[cfg(test)]
             log: vec![],
         });
@@ -613,6 +620,10 @@ impl Manager {
         self.drew = Some(at);
         self.find_icons();
         self.drawn_for_access(i);
+        if self.windows[i].files.is_looked_into() {
+            // A page of it came into sight, or it has other room.
+            self.serve(self.windows[i].hwnd)
+        }
         if drawn.is_err() && self.engine.lost() {
             return self.start_over();
         }
@@ -635,6 +646,8 @@ impl Manager {
     /// Nobody sees a window now. What its pictures took is given back.
     fn hide_pictures(&mut self, i: usize) {
         self.windows[i].files.drop_pictures(false);
+        self.windows[i].files.hide_views();
+        self.serve(self.windows[i].hwnd);
         if self.windows.iter().all(|w| frame::minimized(w.hwnd)) {
             self.work.pictures.forget()
         }

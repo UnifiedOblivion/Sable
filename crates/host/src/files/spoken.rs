@@ -4,7 +4,7 @@
 //! found and read one at a time on the reader's own thread.
 use super::*;
 use crate::access::{self, Element, Long, Sought, Tree, Verb, What};
-use ::files::{Choice, Chosen, Deed, Folder, Reach, Section};
+use ::files::{preview::Press, Choice, Chosen, Deed, Folder, Reach, Section};
 use access::Part;
 use platform_win::listing::{By, Listing, Sort, FOLDER, HIDDEN, LINK};
 use std::{
@@ -26,6 +26,10 @@ const STATUS: i32 = 5;
 const HEADER: i32 = 6;
 const LIST: i32 = 8;
 const STATE: i32 = 10;
+/// The preview beside the files and that over them, and the words of a text
+/// in each.
+const LOOK: i32 = 13;
+const WORDS: i32 = 15;
 
 /// The number of a control, for as long as the window lives.
 fn number(spot: Spot) -> Option<i32> {
@@ -56,6 +60,9 @@ fn number(spot: Spot) -> Option<i32> {
         Spot::Cell(p, i) => (24, p, i),
         Spot::Out(p, i) => (25, p, i),
         Spot::View => (26, 0, 0),
+        Spot::Preview => (27, 0, 0),
+        Spot::ClosePeek => (28, 0, 0),
+        Spot::LookAt(over, Press::Fetch) => (29, usize::from(over), 0),
         _ => return None,
     };
     Some(kind << 20 | (pane as i32 & 1) << 19 | (i as i32 & 0x7ffff))
@@ -325,6 +332,7 @@ impl Maker<'_> {
                     _ => {}
                 }
             }
+            Spot::Preview => e.on = Some(f.beside.on),
             Spot::Fold => e.open = Some(!f.is_folded()),
             Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_) => {
                 let here = f.pane().shown_path(f.now);
@@ -415,6 +423,26 @@ impl Maker<'_> {
         }
         long.push(Arc::new(rows))
     }
+    /// A file that is looked into: what is said of it, the words that are in
+    /// sight, and what can be pressed.
+    fn look(&mut self, over: bool) {
+        let l = &self.files.layout;
+        let at = if over { l.peek } else { l.beside };
+        let (Some(view), Some(at)) = (self.files.view(over), at) else {
+            return;
+        };
+        let n = i32::from(over);
+        let group = self.put(0, blank(LOOK + n, Part::Group, words::PREVIEW), at);
+        self.items[group].help = view.spoken();
+        if let Some(words) = view.reads() {
+            self.put(group, blank(WORDS + n, Part::Text, words), at);
+        }
+        self.controls(group, Part::Button, |s| match s {
+            Spot::ClosePeek => over,
+            Spot::LookAt(on, _) => on == over,
+            _ => false,
+        })
+    }
 }
 /// The element the keyboard is on.
 fn focus(f: &Files) -> Option<i32> {
@@ -476,6 +504,7 @@ fn tree(files: &Files, from: (i32, i32)) -> Tree {
                 | Spot::ClearFilter(_)
                 | Spot::View
                 | Spot::Split
+                | Spot::Preview
         )
     };
     m.controls(bar, Part::Button, button);
@@ -501,6 +530,8 @@ fn tree(files: &Files, from: (i32, i32)) -> Tree {
     for i in 0..files.panes().len() {
         m.pane(i, &mut long)
     }
+    m.look(false);
+    m.look(true);
     let status = blank(STATUS, Part::Text, files.status().0);
     if !status.name.is_empty() {
         m.put(0, status, l.foot);
@@ -554,6 +585,14 @@ impl Manager {
             w.said = Some(of);
             if self.prefs.announce && f.active {
                 access::say(w.hwnd, said.trim())
+            }
+        }
+        // What came over the list, once it is known what is in it.
+        let looked = f.view(true).filter(|v| !v.waits()).map(|v| v.spoken());
+        if w.looked != looked {
+            w.looked = looked;
+            if let Some(said) = w.looked.as_ref().filter(|_| f.active) {
+                access::say(w.hwnd, said)
             }
         }
     }

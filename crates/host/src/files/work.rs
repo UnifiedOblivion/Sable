@@ -5,6 +5,7 @@ use super::{
     frame,
     icons::{Found, Icons},
     kept,
+    looks::Looks,
     pictures::Pictures,
     News, Post,
 };
@@ -71,6 +72,7 @@ pub struct Work {
     stops: HashMap<u64, Arc<AtomicBool>>,
     pub icons: Arc<Icons>,
     pub pictures: Arc<Pictures>,
+    pub looks: Arc<Looks>,
     typed: Arc<AtomicUsize>,
     keeping: Arc<Mutex<Option<Vec<u8>>>>,
     /// Sable's settings are watched already.
@@ -95,6 +97,10 @@ impl Work {
         Self {
             icons: Icons::new(post.clone()),
             pictures: Pictures::new(post.clone()),
+            looks: {
+                let post = post.clone();
+                Looks::new(move |ticket, told| post.send(News::Looked(ticket, told)))
+            },
             post,
             stops: HashMap::new(),
             typed: Default::default(),
