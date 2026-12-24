@@ -259,7 +259,7 @@ fn a_typed_request_asks_first_then_says_how_it_ended_and_what_else_there_is() {
     let (_com, mut app) = shell();
     app.bar.prefs.voice_mode = VoiceMode::Cloud;
     app.bar.prefs.ask_model_acts = Consent::Unasked;
-    ask(&mut app, "could you maybe get rid of Discord");
+    ask(&mut app, "could you please get rid of Discord");
     until(&mut app, |a| a.deed_steps().asks());
     assert_eq!(app.island().state, State::Steps);
     stood(&mut app, 0.6);
@@ -276,7 +276,7 @@ fn a_typed_request_asks_first_then_says_how_it_ended_and_what_else_there_is() {
     assert_eq!(app.deeds.records.len(), 1);
     // A no is kept as well, and nothing else is asked or offered.
     app.bar.prefs.ask_model_acts = Consent::Unasked;
-    ask(&mut app, "could you maybe get rid of Discord");
+    ask(&mut app, "could you please get rid of Discord");
     until(&mut app, |a| a.deed_steps().asks());
     app.deed_answer(Some(0));
     until(&mut app, |a| !a.voice_engine.is_active());
