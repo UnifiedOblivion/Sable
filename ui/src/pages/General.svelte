@@ -9,7 +9,8 @@
   import Icon from '../Icon.svelte'
   import Slider from '../Slider.svelte'
   import { settings } from '../settings'
-  import { send, type Prefs } from '../shell'
+  import Notice from '../Notice.svelte'
+  import { send, type FolderOpening, type Prefs } from '../shell'
   let { chapter, opaque }: { chapter: string; opaque: boolean } = $props()
   const s = settings()
   const prefs = $derived(s.prefs), snapshot = $derived(s.snapshot), manager = $derived(snapshot.file_manager)
@@ -17,6 +18,18 @@
   // away from under the pointer that holds it.
   let size = $state(s.prefs.settings_text)
   $effect(() => { size = prefs.settings_text })
+  const opening = $derived(snapshot.folder_opening)
+  // What the switch was moved to, until Windows has answered. It goes back by itself after a refusal.
+  let wanted = $state<boolean>()
+  $effect(() => { if (opening && !opening.busy) wanted = undefined })
+  const ask = (on: boolean) => { wanted = on; send('open_folders_here', { on }) }
+  /** "Folders and Drives open in Sable. This PC opens in File Explorer." */
+  function openers(who: FolderOpening['who']) {
+    const by = new Map<string, string[]>()
+    for (const { what, name } of who) by.set(name || 'File Explorer', [...by.get(name || 'File Explorer') ?? [], what])
+    const list = new Intl.ListFormat('en', { type: 'conjunction' })
+    return [...by].map(([name, what]) => `${list.format(what)} ${what.length > 1 || what[0].endsWith('s') ? 'open' : 'opens'} in ${name}.`).join(' ')
+  }
   const focus = $derived(prefs.interface_style === 'Focus')
   const iconStyle = $derived(focus ? prefs.focus_icons : !prefs.settings_icons ? 'Outline' : prefs.tint_settings_icons ? 'Accent' : 'Color')
 </script>
@@ -36,9 +49,21 @@
   </section>
   <h2>Folders</h2>
   <section>
-    <!-- The row stays readable when it cannot be turned on, because it says why. -->
-    <Row id="replace_explorer" label="Replace File Explorer" hint={!manager
-      ? 'Windows opens your folders with File Explorer. Set another file manager as your default for folders to turn this on.'
+    <!-- Both rows stay readable when they cannot be turned on, because they say why. -->
+    <Row id="open_folders" label="Open folders in Sable" off={!snapshot.writable} hint={opening?.why_not
+      ?? 'Use Sable for folders, drives and Windows + E, also when another app opens them. Turn this off, or uninstall Sable, and they open as they did before.'}>
+      <Switch label="Open folders in Sable" disabled={!opening || opening.busy || (!!opening.why_not && !opening.on)} checked={wanted ?? !!opening?.on} onchange={ask}/>
+    </Row>
+    <Row label="What opens them now" off={!snapshot.writable} hint={opening ? openers(opening.who) : 'Asking Windows…'}>
+      {#if opening?.repair}<button class="add" data-repair-folders disabled={opening.busy} onclick={() => send('repair_folders')}><Icon name="retry" size={15}/>Repair</button>{/if}
+    </Row>
+    <Notice text={opening?.trouble} tone="bad" inset/>
+  </section>
+  <section>
+    <Row id="replace_explorer" label="Replace File Explorer" off={!!opening?.on} hint={opening?.on
+      ? 'Sable already opens the folders that other apps send to File Explorer.'
+      : !manager
+      ?'Windows opens your folders with File Explorer. Set another file manager as your default for folders to turn this on.'
       : manager.follows
       ? `Windows opens your folders with ${manager.name}. Turn this on to send folders other apps open in File Explorer to ${manager.name} instead. Hold Shift to open a folder in File Explorer. Control Panel, the Recycle Bin, phones and zip files stay in File Explorer.`
       : `Windows opens your folders with ${manager.name}, but Sable can’t detect its windows. Folders that other apps open in File Explorer will stay in File Explorer.`}>
