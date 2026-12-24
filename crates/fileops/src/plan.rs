@@ -378,6 +378,10 @@ impl Draft {
         }
         *self = maker.draft;
     }
+    /// Another item stands for this one.
+    pub(crate) fn goes_along(&mut self, n: usize) {
+        self.dropped[n] = Drop::Quiet
+    }
     /// Leave out an item, and all that goes with it, because of this.
     pub(crate) fn leave_out(&mut self, n: usize, why: Trouble) {
         if self.dropped[n] != Drop::No {
