@@ -89,7 +89,11 @@ fn compare() -> Result<(), String> {
     ] {
         let start = Instant::now();
         let reply = WinHttpTransport
-            .transcribe(&http::SttRequest { model, wav: &wav })
+            .transcribe(&http::SttRequest {
+                model,
+                wav: &wav,
+                names: &[],
+            })
             .map_err(http_error);
         println!("{model} speech {}ms {reply:?}", start.elapsed().as_millis());
     }
@@ -114,7 +118,7 @@ fn run(test: &str) -> Result<(), String> {
             ] {
                 let started = Instant::now();
                 let reply=WinHttpTransport.cleanup(&http::CleanupRequest{
-                    model,screen:&Default::default(),style:CleanupStyle::Email,strength:Default::default(),instructions:"",
+                    model,screen:&Default::default(),style:CleanupStyle::Email,strength:Default::default(),instructions:"",private:true,
                     raw:"hi jo um please don't change the 45 dollar cap unless Ari agrees in writing by May 12 thanks Sam"
                 }).map_err(http_error);
                 println!(
@@ -238,6 +242,7 @@ fn run(test: &str) -> Result<(), String> {
                 .transcribe(&http::SttRequest {
                     model: &prefs.voice_stt_model,
                     wav: &mic::encode_wav(&pcm, 16000),
+                    names: &[],
                 })
                 .map_err(http_error)?;
             if !words.to_lowercase().contains("blue") {

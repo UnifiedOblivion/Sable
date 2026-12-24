@@ -778,6 +778,11 @@ unsafe fn find_in_app(h: HWND, query: &str) -> bool {
     else {
         return fallback;
     };
+    // The box has the keyboard already, or nothing is written into it. With
+    // this on, as it is by default, writing could move the focus.
+    if let Ok(a) = windows::core::Interface::cast::<IUIAutomation2>(&a) {
+        let _ = a.SetAutoSetFocus(false);
+    }
     if GetForegroundWindow() != h
         || [VK_MENU, VK_SHIFT, VK_CONTROL, VK_LWIN, VK_RWIN]
             .iter()

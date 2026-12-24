@@ -78,6 +78,9 @@ pub struct PipelineConfig {
     pub memory: crate::memory::Context,
     /// Local matching only. Never serialized into a provider request.
     pub apps: Arc<crate::apps::Apps>,
+    /// What may be said by name. A few of these go with the take to the
+    /// transcription model, where `voice_send_names` allows it.
+    pub names: crate::names::Known,
     pub previous: Option<(String, String)>,
     pub previous_id: Option<u64>,
     pub preferences: Preferences,
@@ -112,6 +115,18 @@ pub struct PipelineConfig {
     pub stop: Stop,
 }
 
+impl PipelineConfig {
+    /// The names that go to a cloud with this take: none unless the owner
+    /// has switched that on.
+    fn names_for(&self, asks: bool) -> Vec<String> {
+        let p = &self.preferences;
+        if !p.voice_send_names || p.voice_mode != VoiceMode::Cloud {
+            return Vec::new();
+        }
+        crate::names::fitting(&self.names, asks)
+    }
+}
+
 impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
@@ -123,6 +138,7 @@ impl Default for PipelineConfig {
             previous: None,
             previous_id: None,
             apps: Default::default(),
+            names: Default::default(),
             memory: Default::default(),
             preferences: Preferences::default(),
             edit_target: None,
@@ -501,24 +517,25 @@ impl Engine {
             }
             let mut offset = 0;
             let mut prefix = String::new();
-            if deepgram
-                && crate::http::deepgram_stream(
-                    p.smooth_pauses,
-                    &terms,
-                    &stream,
-                    &stop,
-                    |text, final_position| {
-                        if let Some(pos) = final_position
-                            .filter(|pos| *pos > offset && *pos <= stream.pcm.lock().unwrap().len())
-                        {
-                            offset = pos;
-                            prefix = format!("{text} ");
-                        }
-                        publish(text)
-                    },
-                )
-                .is_ok()
-            {
+            let scribe = !deepgram && p.voice_mode == VoiceMode::Cloud && p.voice_live_router;
+            let hear = |text: String, final_position: Option<usize>| {
+                if let Some(pos) = final_position
+                    .filter(|pos| *pos > offset && *pos <= stream.pcm.lock().unwrap().len())
+                {
+                    offset = pos;
+                    prefix = format!("{text} ");
+                }
+                publish(text)
+            };
+            // Where neither is there, or it breaks off, the loop below goes
+            // on from the last words that were settled.
+            let heard = if deepgram {
+                let smooth = p.smooth_pauses;
+                crate::http::deepgram_stream(smooth, &terms, &stream, &stop, hear).is_ok()
+            } else {
+                scribe && crate::http::scribe_stream(&stream, &stop, hear).is_ok()
+            };
+            if heard {
                 return;
             }
             let stride = if deepgram { 12800 } else { 24000 };
@@ -550,6 +567,7 @@ impl Engine {
                 let req = SttRequest {
                     model: &p.voice_stt_model,
                     wav: &wav,
+                    names: &[],
                 };
                 if stop.load(Ordering::Acquire) {
                     break;
@@ -866,6 +884,7 @@ fn transcribe_take(
     capture: &CaptureResult,
     transport: &dyn Transport,
     model: &str,
+    names: &[String],
     cancel: &AtomicBool,
 ) -> Result<String, crate::http::VoiceError> {
     const SEC: usize = mic::TARGET_RATE as usize;
@@ -873,6 +892,7 @@ fn transcribe_take(
         return transport.transcribe(&SttRequest {
             model,
             wav: &capture.wav,
+            names,
         });
     }
     let mut tail = capture.samples.as_slice();
@@ -910,7 +930,12 @@ fn transcribe_take(
                 return Err(crate::http::VoiceError::Local("Cancelled".into()));
             }
             let wav = mic::encode_wav(part, mic::TARGET_RATE);
-            match transport.transcribe(&SttRequest { model, wav: &wav }) {
+            let part = SttRequest {
+                model,
+                wav: &wav,
+                names,
+            };
+            match transport.transcribe(&part) {
                 Ok(text) => heard.push((i, text.trim().to_owned())),
                 Err(e) => {
                     failed.store(true, Ordering::Release);
@@ -1021,6 +1046,7 @@ fn clean_dictation(
                 raw,
                 style,
                 strength: prefs.cleanup_strength,
+                private: prefs.ask_private_hosts,
             })
             .ok()
     };
@@ -1113,7 +1139,8 @@ fn retranscribe_with(
     transport: &dyn Transport,
     stop: &AtomicBool,
 ) -> Result<(String, String), String> {
-    let heard = transcribe_take(capture, transport, &config.stt_model, stop)
+    let names = config.names_for(false);
+    let heard = transcribe_take(capture, transport, &config.stt_model, &names, stop)
         .map_err(|e| e.to_string())?
         .trim()
         .to_owned();
@@ -1179,7 +1206,9 @@ fn run_pipeline(
             wake,
             VoiceEvent::Transcribing(Some(config.preferences.voice_mode)),
         );
-        let heard = transcribe_take(&capture, transport.as_ref(), &config.stt_model, &cancel);
+        let names = config.names_for(matches!(mode, Mode::Ask { .. }));
+        let model = &config.stt_model;
+        let heard = transcribe_take(&capture, transport.as_ref(), model, &names, &cancel);
         emit(tx, wake, VoiceEvent::Transcribing(None));
         heard
     };
@@ -2027,7 +2056,7 @@ mod tests {
                 busy: AtomicUsize::new(0),
                 most: AtomicUsize::new(0),
             };
-            let heard = transcribe_take(&take, &parts, "fixture", &AtomicBool::new(stop));
+            let heard = transcribe_take(&take, &parts, "fixture", &[], &AtomicBool::new(stop));
             (heard, parts.most.into_inner())
         };
         let (one, most) = run(1, None, false);
@@ -2299,13 +2328,15 @@ mod tests {
         let mut take = synthetic_capture(400., 30);
         take.samples = (0..(316 * 16000)).map(|i| i as i16).collect();
         let check = Check(0.into(), false);
-        let output = transcribe_take(&take, &check, "fixture", &AtomicBool::new(false)).unwrap();
+        let output =
+            transcribe_take(&take, &check, "fixture", &[], &AtomicBool::new(false)).unwrap();
         assert_eq!(check.0.load(Ordering::SeqCst), take.samples.len());
         assert_eq!(output, "segment segment segment segment");
         assert!(transcribe_take(
             &take,
             &Check(0.into(), true),
             "fixture",
+            &[],
             &AtomicBool::new(false)
         )
         .is_err());

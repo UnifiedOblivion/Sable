@@ -129,8 +129,24 @@ impl App {
         }
         self.mark_notches();
     }
+    /// What may be said by name in a take. The likeliest come first in each
+    /// list. The track for sound adds the playlists of the players here.
+    fn names_now(&self) -> voice::names::Known {
+        let p = &self.bar.prefs;
+        if !p.voice_send_names || p.voice_mode != VoiceMode::Cloud {
+            return Default::default();
+        }
+        let (open, installed) = self.likely_names();
+        voice::names::Known {
+            open,
+            installed,
+            playlists: Vec::new(),
+            own: p.dictionary.iter().map(|w| w.written.clone()).collect(),
+        }
+    }
     pub fn voice_config(&self) -> PipelineConfig {
         PipelineConfig {
+            names: self.names_now(),
             apps: if matches!(self.voice_engine.mode(), Some(Mode::Ask { .. })) {
                 self.apps_now()
             } else {

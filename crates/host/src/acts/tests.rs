@@ -1223,13 +1223,24 @@ fn likely_names_begin_with_what_is_in_use() {
         source: "Folder",
         ..Default::default()
     });
-    let names = app.likely_names();
+    let (open, installed) = app.likely_names();
+    assert_eq!(open, ["Steam", "Discord", "Spotify"]);
+    assert_eq!(installed[..2], ["Sublime Text", "Sublime Merge"]);
+    assert_eq!(installed.len(), 62);
+    let known = voice::names::Known {
+        open,
+        installed,
+        ..Default::default()
+    };
+    let names = voice::names::fitting(&known, true);
     assert_eq!(names[..3], ["Steam", "Discord", "Spotify"]);
-    assert_eq!(names.len(), 40);
-    let once: std::collections::HashSet<_> = names.iter().collect();
-    assert_eq!(once.len(), 40);
-    assert!(!names.contains(&"Downloads".into()));
-    app.bar.prefs.desktop_actions = false;
-    assert!(app.likely_names().is_empty());
+    assert_eq!(names.len(), voice::names::MOST);
+    // Nothing of this goes anywhere until the person has allowed it.
+    app.bar.prefs.voice_mode = VoiceMode::Cloud;
+    let sent = |app: &App| app.voice_config().names;
+    app.bar.prefs.voice_send_names = false;
+    assert!(sent(&app).open.is_empty() && sent(&app).installed.is_empty());
+    app.bar.prefs.voice_send_names = true;
+    assert_eq!(sent(&app).open.len(), 3);
     app.bar.writable = false;
 }

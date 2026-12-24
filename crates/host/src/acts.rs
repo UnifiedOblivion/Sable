@@ -565,16 +565,11 @@ impl App {
             None => voice::apps::exe_stem(&front.process).to_owned(),
         })
     }
-    /// Names somebody may say next, the likeliest first: the app in front,
-    /// what the last act was about, what is open, what is on the Dock, and
-    /// then the rest. For a speech model, where the person allows that.
-    // Nobody listens for them until the voice track is joined.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn likely_names(&self) -> Vec<String> {
-        const MOST: usize = 40;
-        if !self.bar.prefs.desktop_actions {
-            return vec![];
-        }
+    /// Apps somebody may name next, the likeliest first: the one in front,
+    /// what the last act was about and what is open. Then, apart from those,
+    /// what is on the Dock and the rest. For a speech model, where the person
+    /// allows that.
+    pub fn likely_names(&self) -> (Vec<String>, Vec<String>) {
         let apps = &self.bar.inventory.apps;
         // Folders, pages of the Control Panel and bare file names are no
         // apps that anyone calls.
@@ -588,17 +583,12 @@ impl App {
         let installed = apps.iter().filter(called).map(name);
         let last = self.acts.last().and_then(|l| l.app);
         let mut seen = std::collections::HashSet::new();
-        self.front_app()
-            .into_iter()
-            .chain(last)
-            .chain(open)
-            .chain(on_dock)
-            .chain(installed)
-            .filter(|name| {
-                let key = app_key(name);
-                !key.is_empty() && seen.insert(key)
-            })
-            .take(MOST)
-            .collect()
+        let mut new = |name: &String| {
+            let key = app_key(name);
+            !key.is_empty() && seen.insert(key)
+        };
+        let front = self.front_app().into_iter();
+        let in_use = front.chain(last).chain(open).filter(&mut new).collect();
+        (in_use, on_dock.chain(installed).filter(new).collect())
     }
 }

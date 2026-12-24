@@ -18,6 +18,7 @@ pub mod cleanup;
 pub mod connectors;
 pub mod context;
 pub mod desktop;
+pub mod hands;
 pub mod links;
 pub mod live_stream;
 pub mod local;
@@ -37,6 +38,7 @@ pub(crate) fn simulated() -> bool {
 }
 pub mod http;
 pub mod mic;
+pub mod names;
 pub mod pipeline;
 pub mod research;
 pub mod secrets;
