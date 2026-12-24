@@ -38,6 +38,8 @@ pub struct Last {
     pub app: Option<String>,
     /// What else would have fitted, where the person was asked which.
     pub others: Vec<String>,
+    /// What was left undone when the person took the keyboard.
+    pub rest: Option<Act>,
 }
 impl Last {
     pub fn of(act: &Act) -> Self {
@@ -45,6 +47,7 @@ impl Last {
             act: Some(act.clone()),
             app: task::app_of(act).map(str::to_owned),
             others: vec![],
+            rest: None,
         }
     }
 }
@@ -498,6 +501,9 @@ fn follows(p: Part, cx: &Context) -> Option<Act> {
     }
     let last = cx.last?;
     let act = last.act.as_ref();
+    if last.rest.is_some() && p.is(GO_ON) {
+        return last.rest.clone();
+    }
     if p.is(OTHER) {
         let [other] = last.others.as_slice() else {
             return None;
@@ -556,6 +562,16 @@ fn follows(p: Part, cx: &Context) -> Option<Act> {
     }
     None
 }
+const GO_ON: &[&str] = &[
+    "go on",
+    "go ahead",
+    "go on with it",
+    "continue",
+    "carry on",
+    "keep going",
+    "finish it",
+    "do the rest",
+];
 const OTHER: &[&str] = &[
     "the other one",
     "no the other one",
@@ -852,8 +868,10 @@ fn media_key(p: Part) -> Option<Key> {
         | "pause playback" | "pause playing" | "stop music" | "stop song" | "stop playing"
         | "stop playing music" | "stop playback" => Key::Pause,
         "next" | "next song" | "next track" | "play next song" | "play next track" | "skip"
-        | "skip it" | "skip this" | "skip song" | "skip track" | "skip to next song"
-        | "skip to next track" | "go to next song" | "go to next track" => Key::Next,
+        | "skip it" | "skip this" | "skip one" | "skip song" | "skip track"
+        | "skip to next song" | "skip to next track" | "go to next song" | "go to next track" => {
+            Key::Next
+        }
         "previous"
         | "previous song"
         | "previous track"
@@ -885,6 +903,13 @@ fn media_key(p: Part) -> Option<Key> {
         | "repeat it"
         | "play song on repeat"
         | "put song on repeat"
+        | "play it on repeat"
+        | "play song over and over"
+        | "play same song over and over"
+        | "play it over and over"
+        | "keep playing song"
+        | "keep playing same song"
+        | "keep repeating song"
         | "repeat one" => Key::RepeatOne,
         "repeat" | "repeat all" | "turn on repeat" | "turn repeat on" | "repeat on" => {
             Key::RepeatAll
@@ -898,8 +923,94 @@ fn media_key(p: Part) -> Option<Key> {
         | "add song to my favorites"
         | "add song to my favourites" => Key::Favourite(true),
         "unlike song" | "unfavorite song" | "unfavourite song" => Key::Favourite(false),
-        _ => return skip(p),
+        _ => return skip(p).or_else(|| moment(p)).or_else(|| loved(p)),
     })
+}
+/// "I love this track, remember that I like it". The first half alone only
+/// tells something, and asks for nothing.
+fn loved(p: Part) -> Option<Key> {
+    let rest = p.after(&["i really love", "i really like", "i love", "i like"])?;
+    let rest = rest.after(SONG)?;
+    rest.is(&[
+        "remember that i like it",
+        "remember that i love it",
+        "remember that",
+        "remember it",
+        "like it",
+        "save it",
+        "mark it as liked",
+        "add it to my favorites",
+        "add it to my favourites",
+        "add it to my liked songs",
+    ])
+    .then_some(Key::Favourite(true))
+}
+/// What plays now, as people point at it.
+const SONG: &[&str] = &[
+    "the song that's on",
+    "the song that is on",
+    "the song that's playing",
+    "the song that is playing",
+    "the song playing now",
+    "the current song",
+    "this same song",
+    "this song",
+    "this track",
+    "this tune",
+    "this one",
+    "the song",
+    "the track",
+];
+/// "Go to two minutes ten in this song", "skip to 2:10", "jump to the one
+/// minute mark".
+fn moment(p: Part) -> Option<Key> {
+    let song = p.parted(&["in", "of", "into"]);
+    let song = song.filter(|(_, of)| of.is(SONG) || of.is(&["it"]));
+    let to = song.map_or(p, |(to, _)| to);
+    let (to, plain) = match to.after(&["skip to", "jump to", "seek to", "fast forward to"]) {
+        Some(to) => (to, true),
+        // This is said of many places.
+        None => (
+            to.after(&["go to", "go back to", "start at", "play from"])?,
+            false,
+        ),
+    };
+    let to = to.after(&["the", "minute"]).unwrap_or(to);
+    let (to, mark) = match to.before(&["mark"]) {
+        Some(to) => (to, true),
+        None => (to, false),
+    };
+    if let [one] = to.words {
+        let (minutes, seconds) = one.key.split_once(':')?;
+        let (m, s): (u32, u32) = (minutes.parse().ok()?, seconds.parse().ok()?);
+        return (m < 600 && s < 60 && seconds.len() == 2).then_some(Key::Seek(m * 60 + s));
+    }
+    if song.is_none() && !plain && !mark {
+        return None;
+    }
+    let count = |p: Part| match p.is(&["a", "an", "one"]) {
+        true => Some(1),
+        false => figure(p),
+    };
+    const SECONDS: &[&str] = &["seconds", "second", "secs", "sec"];
+    let minutes = to.words.iter().position(|w| {
+        let unit = ["minute", "minutes", "min", "mins"];
+        unit.contains(&w.key.as_str())
+    });
+    let at = match minutes {
+        None => count(to.before(SECONDS)?)?,
+        Some(at) => {
+            let m = count(to.to(at))?.checked_mul(60)?;
+            let rest = to.from(at + 1);
+            let rest = rest.after(&["and"]).unwrap_or(rest);
+            let s = match rest.words {
+                [] => 0,
+                _ => count(rest.before(SECONDS).unwrap_or(rest)).filter(|s| *s < 60)?,
+            };
+            m + s
+        }
+    };
+    (at < 36_000).then_some(Key::Seek(at))
 }
 /// "Skip ahead thirty seconds", "rewind 10 seconds", "go back a minute".
 fn skip(p: Part) -> Option<Key> {
@@ -980,6 +1091,9 @@ fn music(p: Part, cx: &Context) -> Option<Act> {
                 then: Then::Play,
             })
         };
+        if let Some(name) = artist(what) {
+            return act(Music::Artist(name));
+        }
         let plain = what.after(&["my", "the"]).unwrap_or(what);
         if let Some(name) = plain
             .before(&["playlist"])
@@ -1004,19 +1118,43 @@ fn music(p: Part, cx: &Context) -> Option<Act> {
             .then(|| act(Music::Words(what.said())))
             .flatten();
     }
-    let (what, list) = body.after(&["add", "put"])?.parted(&["to", "on", "in"])?;
+    if let Some(name) = artist_elsewhere(body) {
+        return Some(Act::Music {
+            player: on,
+            what: Music::Artist(name),
+            then: Then::Play,
+        });
+    }
+    let (what, list) = body
+        .after(&["add", "put", "save"])?
+        .parted(&["to", "on", "in"])?;
     let list = list.after(&["my", "the"]).unwrap_or(list);
-    let list = list
+    let playlist = list
         .before(&["playlist"])
-        .or_else(|| list.after(&["playlist called", "playlist"]))?;
-    let what = if what.is(&[
-        "this song",
-        "this track",
-        "this",
-        "it",
-        "this one",
-        "the song",
-    ]) {
+        .or_else(|| list.after(&["playlist called", "playlist"]));
+    // Many things can be added to many. Where the song is named as one, the
+    // rest is the name of a list, unless it is known to be something else.
+    let list = match playlist {
+        Some(list) => list,
+        None if !what.is(SONG) => return None,
+        None if list.is(&["favorites", "favourites", "liked songs", "likes"]) => {
+            let key = Key::Favourite(true);
+            return Some(Act::Media { player: on, key });
+        }
+        None if list.has(&[
+            "queue",
+            "library",
+            "repeat",
+            "loop",
+            "playlist",
+            "playlists",
+        ]) || app(list, Among::Exactly, cx).is_some() =>
+        {
+            return None
+        }
+        None => list,
+    };
+    let what = if what.is(SONG) || what.is(&["this", "it"]) {
         Music::This
     } else {
         let (title, by) = by(what.after(&["the song", "song"]).unwrap_or(what));
@@ -1027,6 +1165,127 @@ fn music(p: Part, cx: &Context) -> Option<Act> {
         what,
         then: Then::AddTo(list.said()),
     })
+}
+
+/// Whose music it is to be, where no song is named: "something by Nina
+/// Simone", "some Billie Holiday".
+fn artist(p: Part) -> Option<String> {
+    let anything = [
+        "something",
+        "anything",
+        "music",
+        "songs",
+        "tracks",
+        "stuff",
+        "a song",
+        "a track",
+        "some music",
+        "some songs",
+        "some tracks",
+        "some stuff",
+        "a few songs",
+        "the music",
+        "the songs",
+    ];
+    for way in anything {
+        if let Some(name) = p.after(&[way]).and_then(|p| p.after(&["by"])) {
+            return Some(name.said());
+        }
+    }
+    // Without a "by" it has to look like a name. "Some Christmas Songs" does
+    // too, and one word alone may be a kind of music.
+    let name = p.after(&["some", "a bit of", "a little"])?;
+    let kinds = [
+        "music",
+        "songs",
+        "song",
+        "hits",
+        "tunes",
+        "beats",
+        "jazz",
+        "blues",
+        "rock",
+        "pop",
+        "metal",
+        "techno",
+        "house",
+        "country",
+        "soul",
+        "folk",
+        "radio",
+        "sounds",
+        "playlist",
+        "album",
+        "christmas",
+        "classical",
+        "hop",
+        "rap",
+        "podcast",
+        "tracks",
+        "noise",
+    ];
+    (name.words.len() > 1 && name.named() && !name.has(&kinds)).then(|| name.said())
+}
+/// The same in the other languages people speak to a player in. What they ask
+/// for has to look like a name there: "algo de jazz" is none.
+fn artist_elsewhere(p: Part) -> Option<String> {
+    let p = p
+        .before(&["bitte", "por favor", "per favore", "alsjeblieft"])
+        .unwrap_or(p);
+    let ways: [(&[&str], &[&str]); 6] = [
+        (
+            &["spiel mir", "spiel", "spiele"],
+            &[
+                "was von",
+                "etwas von",
+                "musik von",
+                "songs von",
+                "lieder von",
+                "ein lied von",
+            ],
+        ),
+        (
+            &["ponme", "pon", "reproduce", "toca"],
+            &[
+                "algo de",
+                "música de",
+                "musica de",
+                "canciones de",
+                "una canción de",
+            ],
+        ),
+        (
+            &["mets-moi", "mets", "joue"],
+            &[
+                "quelque chose de",
+                "de la musique de",
+                "une chanson de",
+                "des chansons de",
+            ],
+        ),
+        (
+            &["mettimi", "metti", "suona", "riproduci"],
+            &["qualcosa di", "musica di", "canzoni di", "una canzone di"],
+        ),
+        (
+            &["toca", "toque", "põe", "coloca"],
+            &[
+                "algo de",
+                "alguma coisa de",
+                "música de",
+                "músicas de",
+                "uma música de",
+            ],
+        ),
+        (
+            &["speel", "zet"],
+            &["iets van", "wat van", "muziek van", "liedjes van"],
+        ),
+    ];
+    let name = ways
+        .iter()
+        .find_map(|(verbs, of)| p.after(verbs)?.after(of))?;
+    name.named().then(|| name.said())
 }
 
 // ---- Searching ----
@@ -1161,6 +1420,13 @@ fn setting(p: Part, cx: &Context) -> Option<Act> {
         "when", "if", "unless", "until", "once", "while", "except", "but", "without",
     ]) {
         return None;
+    }
+    // "Dark mode inside Obsidian" is that app's own.
+    if let Some((_, name)) = p.parted(&["in", "inside", "inside of", "within"]) {
+        let windows = ["settings", "clock", "windows"];
+        if !name.has(&windows) && app(name, Among::Exactly, cx).is_some() {
+            return None;
+        }
     }
     let words = p.said();
     let found = tune::find(&words);

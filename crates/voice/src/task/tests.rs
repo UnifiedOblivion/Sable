@@ -711,6 +711,40 @@ fn it_thinks_a_little_once_it_works_in_a_window() {
     assert!(sent[1]["max_tokens"].as_u64() > sent[0]["max_tokens"].as_u64());
 }
 
+/// The person took the keyboard. No model is asked what to do about that.
+#[test]
+fn a_touch_ends_the_run_and_what_is_left_is_offered() {
+    let work = r#"{"view":3,"steps":[{"on":1,"do":"press","text":null,"then":null}],"last":true}"#;
+    let model = simple(&[LOOK, ("work", work), QUIT]);
+    let (ran, seen) = play(
+        &settings(),
+        "press mute in Discord",
+        &model,
+        (false, false),
+        &mut |act| match act {
+            // As the host tells it, with the number of the list above it.
+            Act::Look { .. } => Outcome::Read {
+                text: "List 3\n1 button \"Mute\" off\n".into(),
+            },
+            rest => Outcome::Not {
+                says: "You took the keyboard".into(),
+                offer: Some(Offer {
+                    label: "Go on".into(),
+                    act: Box::new(rest.clone()),
+                }),
+            },
+        },
+        &mut nobody,
+    );
+    let record = record(ran);
+    assert_eq!((seen.did.len(), model.sent.lock().unwrap().len()), (2, 2));
+    assert_eq!(record.how, Some(Ended::Failed));
+    let Some(Instead::Act(offer)) = record.instead else {
+        panic!("nothing is offered")
+    };
+    assert_eq!(*offer.act, seen.did[1]);
+}
+
 #[test]
 fn it_ends_by_itself_after_eight_answers() {
     // Another act each time, so that nothing repeats.

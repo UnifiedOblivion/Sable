@@ -137,6 +137,18 @@ impl<'a> Part<'a> {
     pub fn has(self, words: &[&str]) -> bool {
         self.words.iter().any(|w| words.contains(&w.key.as_str()))
     }
+    /// Whether it is written as a name is: each word with a large letter, but
+    /// for the small ones between.
+    pub fn named(self) -> bool {
+        let large = |w: &Word| {
+            let first = self.text[w.from..w.to]
+                .chars()
+                .find(|c| c.is_alphanumeric());
+            first.is_some_and(|c| c.is_uppercase() || c.is_ascii_digit())
+        };
+        let small = |w: &Word| matches!(w.key.as_str(), "of" | "the" | "and" | "de" | "la" | "von");
+        self.words.first().is_some_and(large) && self.words.iter().all(|w| large(w) || small(w))
+    }
     pub fn cut_after(self, n: usize) -> bool {
         n > 0 && self.words.get(n - 1).is_some_and(|w| w.cut)
     }

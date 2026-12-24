@@ -1079,6 +1079,10 @@ impl Run<'_> {
             Outcome::Not { says, offer } => {
                 self.line(&says, app, At::Failed);
                 self.nearest = offer.or(self.nearest.take());
+                // The person took the keyboard, and only they give it back.
+                if matches!(&self.nearest, Some(o) if matches!(*o.act, Act::Work { .. })) {
+                    return Next::End(Over::Run);
+                }
                 // The reason may name what stands in a window.
                 self.frame.has_read();
                 Next::Failed(format!("Not possible: {says}"))

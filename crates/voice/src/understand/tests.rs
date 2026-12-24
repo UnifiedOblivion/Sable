@@ -468,6 +468,92 @@ fn it_is_never_the_whole_pc() {
     println!("{known} known");
     assert!(known > 100, "{known}");
 }
+/// What the paid test of 23 December saw a model get wrong. None of these
+/// needs one.
+#[test]
+fn what_a_model_got_wrong_about_music_is_known_here() {
+    let key = |key| Act::Media { player: None, key };
+    let music = |what, then| Act::Music {
+        player: None,
+        what,
+        then,
+    };
+    let add = |list: &str| music(Music::This, Then::AddTo(list.into()));
+    let of = |name: &str| music(Music::Artist(name.into()), Then::Play);
+    for (said, want) in [
+        ("Add this to my Road Trip playlist", add("Road Trip")),
+        ("Save the song that's on to Gym", add("Gym")),
+        ("Add this song to my Gym playlist please", add("Gym")),
+        ("Play this same song over and over", key(Key::RepeatOne)),
+        ("Go to two minutes ten in this song", key(Key::Seek(130))),
+        ("Skip to 2:10", key(Key::Seek(130))),
+        ("Jump to the one minute mark", key(Key::Seek(60))),
+        (
+            "go to one minute and 5 seconds in the song",
+            key(Key::Seek(65)),
+        ),
+        ("Skip this one", key(Key::Next)),
+        (
+            "I love this track, remember that I like it",
+            key(Key::Favourite(true)),
+        ),
+        ("add this song to my liked songs", key(Key::Favourite(true))),
+        ("Put on some Billie Holiday", of("Billie Holiday")),
+        ("play something by Nina Simone", of("Nina Simone")),
+        ("Play some music by the Beatles", of("the Beatles")),
+        ("Spiel was von Nina Simone", of("Nina Simone")),
+        ("Pon algo de Rosalía", of("Rosalía")),
+        ("mets quelque chose de Stromae", of("Stromae")),
+    ] {
+        assert_eq!(hear(said), Some(vec![want]), "{said}");
+    }
+    let on = Act::Music {
+        player: Some("Spotify".into()),
+        what: Music::Artist("Nina Simone".into()),
+        then: Then::Play,
+    };
+    assert_eq!(hear("play something by Nina Simone on Spotify"), {
+        Some(vec![on])
+    });
+    // Which list, which song, and is it music at all: nothing to guess at.
+    for said in [
+        "Add it to my playlist",
+        "Put on some Christmas Songs",
+        "Put on some Jazz",
+        "put on some nice shoes",
+        "Pon música de relajación",
+        "Add this song to my queue",
+        "Add this to Notion",
+        "I love this song",
+        "Remember that I like this song",
+        "Go to two minutes",
+        "Go to 20 Minutes",
+        "Skip to 2:75",
+        "Skip to the point",
+        "Go to page two in this document",
+        "Save this song title to a list",
+    ] {
+        assert_eq!(hear(said), None, "{said}");
+    }
+}
+/// A setting inside an app is not one of Windows, and the app is not what was
+/// asked for either.
+#[test]
+fn a_setting_inside_an_app_is_left_to_the_app() {
+    for said in [
+        "Turn on dark mode inside Obsidian",
+        "Turn on dark mode in Obsidian",
+        "Turn off notifications in Discord",
+        "Make the text bigger in Notepad",
+        "Switch on dark mode within Slack",
+    ] {
+        assert_eq!(hear(said), None, "{said}");
+    }
+    assert_eq!(
+        hear("Turn on dark mode"),
+        Some(vec![set("dark_mode", "dark")])
+    );
+}
 /// Force costs work, so it takes that word and no other.
 #[test]
 fn only_the_word_force_ends_without_asking_to_save() {
