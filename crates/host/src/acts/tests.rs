@@ -20,6 +20,7 @@ use std::{
 };
 use voice::acts::{Class, Key, Level, Music, Of, Place, Power, Step, Then, Work};
 
+mod controls;
 mod inside;
 mod session;
 

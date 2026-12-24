@@ -398,6 +398,7 @@ collapse
 collapse all
 collapse sidebar
 comenzi rapide de la tastatură
+compose
 comprimi
 configuració
 configuración
@@ -676,6 +677,7 @@ fermer longlet
 fett
 ffit tudalen
 fifiza
+file
 file dattente
 filă nouă
 find
@@ -932,6 +934,7 @@ impostazioni
 impostazioni utente
 in nghiêng
 in đậm
+inbox
 increase font size
 increase indent
 indevant>
@@ -1615,8 +1618,13 @@ neu laden
 neue funktionen
 neuer tab
 neues fenster
+new chat
+new email
+new mail
+new message
 new tab
 new window
+newer
 next>
 next chapter
 next day
@@ -1761,6 +1769,7 @@ okwangaphambili
 oldal fel
 oldalszélesség
 oldalsó panel
+older
 oldingi
 oldingi sahifa
 olvasási lista
@@ -2567,6 +2576,7 @@ setelan
 seterusnya>
 sett på pause
 settings
+settings and more
 setări
 seuraava>
 seuraava kappale
@@ -2926,6 +2936,8 @@ todellinen koko
 toggle full screen
 toggle fullscreen
 toggle navigation
+toggle panel
+toggle primary side bar
 toggle sidebar
 toista
 toista jatkuvasti

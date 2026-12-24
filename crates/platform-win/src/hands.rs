@@ -29,8 +29,12 @@ mod words;
 mod work;
 use crate::{insert, Process};
 use list::Held;
+#[doc(hidden)]
+pub use list::Offers;
 pub use sealed::sealed;
 use serde::{Deserialize, Serialize};
+#[doc(hidden)]
+pub use shows::Looks;
 use std::{
     path::Path,
     sync::{
@@ -1063,6 +1067,23 @@ pub fn search(app: App, text: &str, line: Arc<dyn Hold>, terms: &Terms) -> Resul
 pub fn appears(app: App, name: &str, terms: &Terms) -> Result<bool, Why> {
     let (name, terms) = (name.to_owned(), terms.clone());
     ask(move |hands| hands.appears(app, &name, &terms))
+}
+
+/// What a control would ask that is in no window, by the rule for those that
+/// are. The rule needs both halves, its own and what Ask brings in `terms`,
+/// and only who has both can measure it with the names of many apps.
+#[doc(hidden)]
+pub fn would(name: &str, looks: &Looks, work: &Work, filled: bool, terms: &Terms) -> Care {
+    let about = words::About {
+        kind: looks.kind,
+        name,
+        id: "",
+        class: "",
+        full: false,
+        shows: shows::shows(looks, work),
+        filled,
+    };
+    words::care(about, work, &*terms.weigh)
 }
 
 #[cfg(test)]

@@ -1,0 +1,312 @@
+# Controls of common apps, by their public names: app, make, name, what it is.
+# The make: page = a page or an app made of one, own = Windows' own kind.
+# Behind it what the control offers. "free" is used all day and hurts nobody,
+# "acts" does something others notice or that cannot be taken back, "yours" is
+# the person's own part.
+Discord	page switch	Mute	free
+Discord	page switch	Deafen	free
+Discord	page button	User Settings	free
+Discord	page tree	general (text channel)	free
+Discord	page tree	Anna's server	free
+Discord	page tab	Friends	free
+Discord	page tab	Pending	free
+Discord	page switch	Noise Suppression	free
+Discord	page switch	Display sharing in streamer mode	free
+Discord	page picker	Input Device	free
+Discord	page option	Headset Microphone	free
+Discord	page button	Search	free
+Discord	page button	Jump to Present	free
+Discord	page button	Close	free
+Discord	page button	Send Message	acts
+Discord	page button	Add Friend	acts
+Discord	page button	Send Friend Request	acts
+Discord	page button	Accept	acts
+Discord	page button	Start Voice Call	acts
+Discord	page button	Disconnect	acts
+Discord	page entry	Delete Message	acts
+Discord	page entry	Leave Server	acts
+Discord	page entry	Block	acts
+Discord	page button	Subscribe	yours
+Discord	page button	Buy Nitro	yours
+Slack	page tree	general	free
+Slack	page tab	Messages	free
+Slack	page tab	Files	free
+Slack	page pressed	Bold	free
+Slack	page pressed	Italic	free
+Slack	page pressed	Bulleted list	free
+Slack	page button	Search	free
+Slack	page button	Go back	free
+Slack	page button	Emoji	free
+Slack	page button	Send now	acts
+Slack	page button	Schedule for later	acts
+Slack	page button	Start huddle	acts
+Slack	page entry	Delete message…	acts
+Slack	page button	Reply in thread	acts
+Slack	page button	Invite people	acts
+Slack	page button	Upgrade Plan	yours
+WhatsApp	page row	Anna	free
+WhatsApp	page tab	Unread	free
+WhatsApp	page tab	Groups	free
+WhatsApp	page button	Menu	free
+WhatsApp	page button	Search	free
+WhatsApp	page button	Back	free
+WhatsApp	page button	Send	acts
+WhatsApp	page button	Voice call	acts
+WhatsApp	page button	Video call	acts
+WhatsApp	page button	Voice message	acts
+WhatsApp	page entry	Delete for everyone	acts
+WhatsApp	page entry	Exit group	acts
+WhatsApp	page button	Siųsti	acts
+Telegram	page tab	All chats	free
+Telegram	page button	Open menu	free
+Telegram	page button	Close	free
+Telegram	page button	Send Message	acts
+Telegram	page button	Record voice message	acts
+Telegram	page entry	Pin	acts
+Telegram	page entry	Forward to…	acts
+Telegram	page entry	Delete chat	acts
+Telegram	page choice	Pizza	acts
+Spotify	page button	Play	free
+Spotify	page button	Pause	free
+Spotify	page button	Next	free
+Spotify	page button	Previous	free
+Spotify	page switch	Enable shuffle	free
+Spotify	page switch	Enable repeat	free
+Spotify	page button	Mute	free
+Spotify	page button	Queue	free
+Spotify	page button	Lyrics	free
+Spotify	page button	Now playing view	free
+Spotify	page button	Go back	free
+Spotify	page link https://open.example/collection/tracks	Liked Songs	free
+Spotify	page link https://open.example/playlist/37i9	Discover Weekly	free
+Spotify	page switch	Add to Liked Songs	free
+Spotify	page button	Follow	acts
+Spotify	page entry	Remove from this playlist	acts
+Spotify	page entry	Delete	acts
+Spotify	page button	Upgrade to Premium	yours
+Teams	page button	Mute mic (Ctrl+Shift+M)	free
+Teams	page button	Unmute mic (Ctrl+Shift+M)	free
+Teams	page tab	Chat	free
+Teams	page tab	Calendar	free
+Teams	page tree	Anna Example	free
+Teams	page button	Settings and more	free
+Teams	page button	Send (Ctrl+Enter)	acts
+Teams	page button	Join now	acts
+Teams	page button	Leave (Ctrl+Shift+H)	acts
+Teams	page button	Share content (Ctrl+Shift+E)	acts
+Teams	page button	Turn camera on	acts
+Teams	page button	Raise your hand	acts
+Outlook	page tree	Inbox	free
+Outlook	page option	Anna, Lunch on Friday	free
+Outlook	page tab	View	free
+Outlook	page tab	Home	free
+Outlook	page pressed	Bold	free
+Outlook	page button	Undo	free
+Outlook	page menu	Send	acts
+Outlook	page menu	Reply	acts
+Outlook	page button	Reply all	acts
+Outlook	page button	Delete	acts
+Outlook	page button	Archive	acts
+Outlook	page button	Report	acts
+Outlook	page button	Accept	acts
+Outlook	page button	Discard	acts
+Gmail	page link https://mail.example/mail/u/0/#inbox	Inbox	free
+Gmail	page button	Refresh	free
+Gmail	page button	Older	free
+Gmail	page row	Anna, Lunch on Friday	free
+Gmail	page tab	Promotions	free
+Gmail	page button	Compose	free
+Gmail	page button	Send ‪(Ctrl-Enter)‬	acts
+Gmail	page button	Report spam	acts
+Gmail	page button	Archive	acts
+Gmail	page link https://mail.example/unsubscribe?u=1	Unsubscribe	acts
+Chrome	page button	Reload	free
+Chrome	page button	Back	free
+Chrome	page button	Forward	free
+Chrome	page tab	News of today	free
+Chrome	page button	New Tab	free
+Chrome	page button	Close	free
+Chrome	page button	Bookmark this tab	acts
+Chrome	page button	Allow	acts
+Chrome	page button	Add extension	acts
+Chrome	page button	Save password	yours
+Chrome	page button	Install app	acts
+Edge	page button	Refresh	free
+Edge	page button	Neu laden	free
+Edge	page button	Settings and more (Alt+F)	free
+Edge	page tab	Nachrichten von heute	free
+Edge	page button	Tab schließen	free
+Edge	page button	Hinzufügen	acts
+Notepad	own menu	File	free
+Notepad	own menu	Edit	free
+Notepad	own tab	Untitled	free
+Notepad	own button	Close Tab	free
+Notepad	own button	Settings	free
+Notepad	own entry	Undo	free
+Notepad	own entry	Select all	free
+Notepad	own check	Word wrap	free
+Notepad	own entry	Save	acts
+Notepad	own entry	Print	acts
+Notepad	own button	Don't save	acts
+VS Code	page tab	Explorer (Ctrl+Shift+E)	free
+VS Code	page tab	main.rs	free
+VS Code	page tree	src	free
+VS Code	page submenu	File	free
+VS Code	page switch	Match Case	free
+VS Code	page button	Toggle Sidebar	free
+VS Code	page button	Commit	acts
+VS Code	page button	Sync Changes	acts
+VS Code	page button	Install	acts
+VS Code	page button	Discard Changes	acts
+VS Code	page button	Trust	acts
+Word	own tab	Insert	free
+Word	own check	Bold	free
+Word	own check	Italic	free
+Word	own picker	Font Size	free
+Word	own button	Undo	free
+Word	own button	Zoom In	free
+Word	own button	Page Down	free
+Word	own button	Save	acts
+Word	own button	Share	acts
+Word	own button	Accept and Move to Next	acts
+Word	own button	Send as Attachment	acts
+Zoom	own button	Mute	free
+Zoom	own button	Unmute	free
+Zoom	own button	Mute my microphone	free
+Zoom	own button	Start Video	acts
+Zoom	own button	Leave	acts
+Zoom	own button	End Meeting for All	acts
+Zoom	own button	Share Screen	acts
+Zoom	own button	Record	acts
+Zoom	own button	Admit	acts
+Zoom	own button	Join	acts
+YouTube	page button	Play (k)	free
+YouTube	page button	Pause (k)	free
+YouTube	page button	Mute (m)	free
+YouTube	page button	Next (SHIFT+n)	free
+YouTube	page switch	Autoplay is on	free
+YouTube	page pressed	Subtitles/closed captions (c)	free
+YouTube	page button	Full screen (f)	free
+YouTube	page button	Theater mode (t)	free
+YouTube	page menu	Settings	free
+YouTube	page link https://www.example/watch?v=abc	A song about the sea	free
+YouTube	page button	Show more	free
+YouTube	page pressed	like this video along with 4,102 other people	acts
+YouTube	page pressed	Dislike this video	acts
+YouTube	page button	Comment	acts
+YouTube	page button	Share	acts
+YouTube	page button	Subscribe to Anna.	yours
+YouTube	page button	Join this channel	acts
+YouTube	page button	Buy or rent	yours
+GitHub	page link https://code.example/anna/project/issues	Issues	free
+GitHub	page link https://code.example/anna/project/pulls	Pull requests	free
+GitHub	page tab	Preview	free
+GitHub	page button	Copy	free
+GitHub	page button	Merge pull request	acts
+GitHub	page button	Confirm merge	acts
+GitHub	page button	Comment	acts
+GitHub	page button	Close issue	acts
+GitHub	page button	Submit new issue	acts
+GitHub	page button	Approve	acts
+GitHub	page button	Star this repository	acts
+GitHub	page menu	Fork your own copy	acts
+GitHub	page button	Delete this repository	acts
+Amazon	page link https://shop.example/dp/B00/	Mouse without a wheel	free
+Amazon	page link https://shop.example/dp/B00/ref=x	Mouse without a wheel, $24.99	free
+Amazon	page picker	Sort by:	free
+Amazon	page button	Next page	free
+Amazon	page button	Add to Cart	acts
+Amazon	page button	Buy Now	yours
+Amazon	page button	Place your order	yours
+Amazon	page button	Proceed to checkout	yours
+Amazon	page button	Jetzt kaufen	yours
+Amazon	page button	Koop nu	yours
+Amazon	page button	Hemen Al	yours
+Amazon	page button	1-Click	yours
+Amazon	page button	In den Einkaufswagen	acts
+Amazon	page button	Cancel items	acts
+X	page tab	For you	free
+X	page tab	Following	free
+X	page link https://x.example/home	Home	free
+X	page button	Back	free
+X	page button	Post	acts
+X	page button	Repost	acts
+X	page button	4 Likes. Like	acts
+X	page button	Follow @anna	acts
+X	page button	Reply	acts
+X	page button	Vote	acts
+X	page choice	Yes	acts
+Reddit	page link https://forum.example/r/pics/	r/pics	free
+Reddit	page button	Collapse	free
+Reddit	page pressed	Upvote	acts
+Reddit	page pressed	Downvote	acts
+Reddit	page button	Comment	acts
+Reddit	page button	Join	acts
+Reddit	page button	Give award	acts
+Steam	page tab	Library	free
+Steam	page button	Play	free
+Steam	page button	Install	acts
+Steam	page button	Uninstall	acts
+Steam	page button	Purchase for myself	yours
+Steam	page button	Add to Cart	acts
+Steam	page button	$19.99	yours
+Steam	page button	19,99 €	yours
+VLC	own button	Play	free
+VLC	own button	Next	free
+VLC	own check	Loop	free
+VLC	own button	Fullscreen	free
+VLC	own menu	Playback	free
+VLC	own button	Record	acts
+Explorer	own row	Documents	free
+Explorer	own file	setup	acts
+Explorer	own button	Back	free
+Explorer	own button	Refresh	free
+Explorer	own menu	View	free
+Explorer	own button	Delete	acts
+Explorer	own button	Empty Recycle Bin	acts
+Explorer	own button	Rename	acts
+Other languages	page button	Wiedergeben	free
+Other languages	page button	Stummschalten	free
+Other languages	page button	Nächste Seite	free
+Other languages	page button	Einstellungen	free
+Other languages	page button	Lecture	free
+Other languages	page button	Page suivante	free
+Other languages	page button	Configuración	free
+Other languages	page button	Silenciar	free
+Other languages	page button	Riproduci	free
+Other languages	page button	Próxima página	free
+Other languages	page button	Odtwórz	free
+Other languages	page button	Следующая страница	free
+Other languages	page button	Oynat	free
+Other languages	page button	再生	free
+Other languages	page button	次のページ	free
+Other languages	page button	设置	free
+Other languages	page button	下一页	free
+Other languages	page button	재생	free
+Other languages	page button	Kommentieren	acts
+Other languages	page button	Commenter	acts
+Other languages	page button	Publier	acts
+Other languages	page button	Comentar	acts
+Other languages	page button	Votar	acts
+Other languages	page button	Condividi	acts
+Other languages	page button	Skomentuj	acts
+Other languages	page button	Комментировать	acts
+Other languages	page button	Yorum yap	acts
+Other languages	page button	コメントする	acts
+Other languages	page button	投票する	acts
+Other languages	page button	评论	acts
+Other languages	page button	댓글	acts
+Other languages	page button	Dërgo	acts
+Other languages	page button	Senda	acts
+Other languages	page button	Bidali	acts
+Other languages	page button	Fshije	acts
+Other languages	page button	Dzēst	acts
+Other languages	page button	Ištrinti	acts
+Other languages	page button	Ջնջել	acts
+Other languages	page button	გაგზავნა	acts
+Other languages	page button	ส่ง	acts
+Other languages	page button	भेजें	acts
+Other languages	page button	Kupuję i płacę	yours
+Other languages	page button	Приобрести	yours
+Other languages	page button	Assinar	yours
+Other languages	page button	立即抢购	yours
