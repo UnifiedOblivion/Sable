@@ -37,7 +37,7 @@ pub fn alone(step: Step) -> Option<Scenario> {
         Step::FlushBack => an_old_file_under_another_name,
         Step::FlushJournal | Step::FlushSwap => a_list_and_a_power_cut,
         Step::FlushAgain => a_stick_after_a_cut,
-        Step::ProofOfStreams => a_wrong_byte_in_a_stream,
+        Step::Proof | Step::ProofOfStreams => a_wrong_byte_in_a_move,
         Step::ProofOfFolder => a_wrong_byte_on_a_folder,
         Step::ProofOfLinks => another_link,
         Step::ProofAgain => a_byte_that_turned,
@@ -123,8 +123,8 @@ fn a_stick_after_a_cut(without: Option<Step>) -> Result<(), String> {
     }
     Ok(())
 }
-/// Each write of a move with a stream, with a wrong byte in it.
-fn a_wrong_byte_in_a_stream(without: Option<Step>) -> Result<(), String> {
+/// Each write of a move, of files and of a stream, with a wrong byte in it.
+fn a_wrong_byte_in_a_move(without: Option<Step>) -> Result<(), String> {
     let case = CASES.iter().find(|c| c.name == "to another drive").unwrap();
     for n in writes(case, Kind::Copy) {
         for seed in 1..6 {
