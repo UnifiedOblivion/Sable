@@ -13,7 +13,7 @@ use windows::{
     core::{implement, Interface, HSTRING},
     Win32::{
         Storage::FileSystem::*,
-        System::Com::CreateBindCtx,
+        System::Com::{CreateBindCtx, IBindCtx},
         UI::{Controls::*, Shell::*},
     },
 };
@@ -169,30 +169,43 @@ fn blank() -> i32 {
         info.iIcon
     })
 }
-/// A file that is only spoken of. The shell takes it as it would a real one
-/// and looks for none.
+/// A file that is only spoken of, or a folder. The shell takes it as it would
+/// a real one and looks for none.
 #[implement(IFileSystemBindData)]
-struct Spoken;
+struct Spoken {
+    folder: bool,
+}
 impl IFileSystemBindData_Impl for Spoken_Impl {
     fn SetFindData(&self, _: *const WIN32_FIND_DATAW) -> windows::core::Result<()> {
         Ok(())
     }
     fn GetFindData(&self, out: *mut WIN32_FIND_DATAW) -> windows::core::Result<()> {
+        let is = if self.folder {
+            FILE_ATTRIBUTE_DIRECTORY
+        } else {
+            FILE_ATTRIBUTE_NORMAL
+        };
         unsafe {
             *out = WIN32_FIND_DATAW {
-                dwFileAttributes: FILE_ATTRIBUTE_NORMAL.0,
+                dwFileAttributes: is.0,
                 ..Default::default()
             }
         }
         Ok(())
     }
 }
+/// What a name is read with, so that nobody looks for the file on its drive.
+pub(crate) fn unseen(folder: bool) -> windows::core::Result<IBindCtx> {
+    unsafe {
+        let with = CreateBindCtx(0)?;
+        let file: IFileSystemBindData = Spoken { folder }.into();
+        with.RegisterObjectParam(windows::core::w!("File System Bind Data"), &file)?;
+        Ok(with)
+    }
+}
 fn of_an_app(name: &str, px: u32) -> Option<Image> {
     unsafe {
-        let with = CreateBindCtx(0).ok()?;
-        let file: IFileSystemBindData = Spoken.into();
-        with.RegisterObjectParam(windows::core::w!("File System Bind Data"), &file)
-            .ok()?;
+        let with = unseen(false).ok()?;
         let path = HSTRING::from(format!(r"C:\{name}"));
         let item: IShellItem = SHCreateItemFromParsingName(&path, &with).ok()?;
         icon_of(&item, px)

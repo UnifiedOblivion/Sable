@@ -192,7 +192,8 @@ fn close_in(from: f32, step: f32, inside: impl Fn(f32) -> bool) -> f32 {
     }
 }
 /// A place to click: the middle where it answers, else the sample nearest to
-/// the middle that does.
+/// the middle that does. One at the very edge is the last choice: a click
+/// lands on a whole pixel, which may be beside it.
 fn landing<T: Copy + PartialEq>(
     spot: &Spot<T>,
     step: (f32, f32),
@@ -202,14 +203,23 @@ fn landing<T: Copy + PartialEq>(
     if hit(mx, my) == Some(spot.what) {
         return (mx, my);
     }
-    let (mut best, mut near) = (spot.point, f32::MAX);
+    let is = |x, y| hit(x, y) == Some(spot.what);
+    let firm = |x, y| {
+        let round = [(-1., 0.), (1., 0.), (0., -1.), (0., 1.)];
+        round.iter().all(|d| is(x + d.0, y + d.1))
+    };
+    let (mut best, mut near) = (spot.point, (true, f32::MAX));
     let mut y = (spot.top / step.1).floor() * step.1 + step.1 / 2.;
     while y < spot.bottom {
         let mut x = (spot.left / step.0).floor() * step.0 + step.0 / 2.;
         while x < spot.right {
             let far = (x - mx).hypot(y - my);
-            if far < near && hit(x, y) == Some(spot.what) {
-                (best, near) = ((x, y), far)
+            let closer = |loose| (loose, far) < near;
+            if closer(false) && is(x, y) {
+                let loose = !firm(x, y);
+                if closer(loose) {
+                    (best, near) = ((x, y), (loose, far))
+                }
             }
             x += step.0
         }

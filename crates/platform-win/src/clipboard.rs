@@ -12,7 +12,7 @@ use std::{
 use windows::Win32::System::{
     DataExchange::*,
     Memory::*,
-    Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT},
+    Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_MOVE},
 };
 
 /// The clipboard's sequence number after the shell last wrote a picture.
@@ -258,14 +258,16 @@ pub fn add_png(owner: HWND, png: &[u8]) -> bool {
 }
 /// The bytes of a `CF_HDROP` naming these files: what Explorer's Copy puts
 /// on the clipboard.
-fn drop_list(paths: &[PathBuf]) -> Vec<u8> {
+pub(crate) fn drop_list(paths: &[PathBuf]) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
     // DROPFILES: where the names start, a point, and that they are wide.
     let mut bytes = Vec::new();
     for v in [20u32, 0, 0, 0, 1] {
         bytes.extend_from_slice(&v.to_le_bytes())
     }
     for path in paths {
-        for unit in path.as_os_str().to_string_lossy().encode_utf16().chain([0]) {
+        // Unit by unit: a name need not be good UTF-16 to belong to a file.
+        for unit in path.as_os_str().encode_wide().chain([0]) {
             bytes.extend_from_slice(&unit.to_le_bytes())
         }
     }
@@ -275,12 +277,22 @@ fn drop_list(paths: &[PathBuf]) -> Vec<u8> {
 /// Put files on the clipboard, to paste into a folder or a chat. A file on
 /// a drive that may not be read is not offered.
 pub fn files(owner: HWND, paths: &[PathBuf]) -> Result<()> {
+    files_for(owner, paths, false)
+}
+/// The same, and with `cut` whoever pastes them is to move them.
+pub fn files_for(owner: HWND, paths: &[PathBuf], cut: bool) -> Result<()> {
     if paths.is_empty() || paths.iter().any(|p| !crate::files::allowed(Path::new(p))) {
         return Err(E_INVALIDARG.into());
     }
     let bytes = drop_list(paths);
     let _open = Open::new(owner)?;
     unsafe { EmptyClipboard()? }
+    if cut {
+        // First, so that no one finds the files without it.
+        let preferred =
+            unsafe { RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect")) };
+        put(preferred, &DROPEFFECT_MOVE.0.to_le_bytes())?
+    }
     put(CF_HDROP.0 as u32, &bytes)
 }
 #[test]

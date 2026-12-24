@@ -399,6 +399,7 @@ fn hub(n: usize, s: &Skin) -> Island {
         title: format!("Studio poster {id}"),
         thumb: thumb.then(art),
         glyph: Glyph::File,
+        pile: false,
         detail: if tag == "Clip" {
             "0:14".into()
         } else {
@@ -636,6 +637,7 @@ fn step(says: &str, face: Option<Face>, mark: At) -> Step {
         says: says.into(),
         face,
         mark,
+        ..Default::default()
     }
 }
 fn done(says: &str, face: Option<Face>, key: Option<Key>) -> End {
@@ -784,7 +786,7 @@ fn asked(n: usize, s: &Skin) -> Island {
     };
     let answer = |name: &str, face: &Arc<Image>| Answer {
         name: name.into(),
-        face: Some(face.clone()),
+        face: of(face),
     };
     let run = |i: &mut Island, many: usize| {
         let all = [
@@ -891,6 +893,335 @@ fn asked(n: usize, s: &Skin) -> Island {
         after(&mut i, [9., 20., 3., 15., 12., 2., 0., 0., 0., 26.][n], 30.)
     }
     i
+}
+const SIGNS: usize = 14;
+/// Jobs that change files, on the resting line: their one sign beside all else
+/// there is, and what came of them.
+fn filed(n: usize, s: &Skin) -> Island {
+    let mut i = rest(if n < 8 { 1 } else { 0 }, s);
+    let now = std::time::Instant::now();
+    let glyph = |g| Some(Face::Glyph(g));
+    let end = |i: &mut Island, says: &str, next: &str, face, mark, key| {
+        i.steps.pass_on(true);
+        i.steps.end(
+            End {
+                says: says.into(),
+                next: next.into(),
+                face,
+                mark,
+                key,
+            },
+            now,
+            10.,
+        )
+    };
+    let undo = Some(Key::Undo);
+    i.errand = match n {
+        0 => Some(Errand::Files(None)),
+        1..=3 => Some(Errand::Files(Some(45))),
+        4..=7 => Some(Errand::FilesAsk),
+        _ => None,
+    };
+    match n {
+        2 | 6 => i.set_player(track("Evening Walk")),
+        3 | 7 => {
+            i.readout.countdown = Some(Countdown {
+                id: 1,
+                seconds: 833,
+                total: 1500,
+            })
+        }
+        5 => {
+            i.agents.now = 100;
+            i.agents.rows = agents()[..1].into()
+        }
+        8 => end(
+            &mut i,
+            "“Report.docx” copied",
+            "",
+            glyph(Glyph::Copy),
+            At::Seen,
+            undo,
+        ),
+        9 => end(
+            &mut i,
+            "1,204 items moved",
+            "",
+            glyph(Glyph::Folder),
+            At::Seen,
+            undo,
+        ),
+        10 => end(
+            &mut i,
+            "38 items copied, 2 not",
+            "“Budget 2026.xlsx”: Excel is using it",
+            glyph(Glyph::Copy),
+            At::Failed,
+            undo,
+        ),
+        11 => end(
+            &mut i,
+            "Nothing was changed",
+            "“דוח שנתי.docx”: Windows doesn’t allow this here",
+            glyph(Glyph::Trash),
+            At::Failed,
+            Some(Key::Offer("Show".into())),
+        ),
+        12 => end(
+            &mut i,
+            "Copying 40 items to Backup",
+            "The drive is not here. Connect it again to go on",
+            glyph(Glyph::Copy),
+            At::Failed,
+            Some(Key::Offer("Try again".into())),
+        ),
+        13 => {
+            end(
+                &mut i,
+                "“Report.docx” copied",
+                "",
+                glyph(Glyph::Copy),
+                At::Seen,
+                undo,
+            );
+            i.steps.fold();
+            i.set_player(track("Evening Walk"));
+            after(&mut i, 4., 10.)
+        }
+        _ => {}
+    }
+    i
+}
+const SHEETS: usize = 10;
+/// The same with something under the line: what is asked, and how far each is.
+fn filing(n: usize, s: &Skin) -> Island {
+    let mut i = rest(1, s);
+    i.state = State::Steps;
+    let now = std::time::Instant::now();
+    let glyph = |g| Some(Face::Glyph(g));
+    i.steps.pass_on(true);
+    let ask = |i: &mut Island, says: &str, face, all: &[(&str, Glyph)]| {
+        let answer = |(name, sign): &(&str, Glyph)| Answer {
+            name: (*name).into(),
+            face: glyph(*sign),
+        };
+        let all = Ask::Which(all.iter().map(answer).collect());
+        i.errand = Some(Errand::FilesAsk);
+        i.steps.ask(says.into(), glyph(face), all, now, 0.);
+        after(i, 2., 0.)
+    };
+    let (both, skip) = (("Keep both", Glyph::Copy), ("Skip", Glyph::Right));
+    let taken = [both, skip, ("Replace", Glyph::Paste)];
+    match n {
+        0 => {
+            ask(
+                &mut i,
+                "“Report.docx” is in “Documents” already",
+                Glyph::Copy,
+                &taken,
+            );
+            i.hover.target = Some(Control::Answer(0))
+        }
+        1 => ask(
+            &mut i,
+            "214 names are taken already",
+            Glyph::Folder,
+            &[
+                both,
+                ("Skip all", Glyph::Right),
+                ("Replace all", Glyph::Paste),
+            ],
+        ),
+        2 => ask(
+            &mut i,
+            "Delete “Holiday in the mountains, the second week, all of it.zip” for good?",
+            Glyph::Trash,
+            &[skip, ("Delete for good", Glyph::Trash)],
+        ),
+        3 => {
+            i.agents.now = 100;
+            i.agents.rows = agents()[..1].into();
+            ask(
+                &mut i,
+                "“תמונות.zip” is in “Backup” already",
+                Glyph::Folder,
+                &taken,
+            )
+        }
+        4 | 5 => {
+            let job = |says: &str, far: &str, sign| Step {
+                says: says.into(),
+                far: far.into(),
+                face: glyph(sign),
+                mark: At::Doing,
+            };
+            let beside = [
+                job("Moving 12 items to Pictures", "80%", Glyph::Folder),
+                job("Deleting 3 items", "Waiting", Glyph::Trash),
+                job(
+                    "Copying “A film with a long name.mkv” to Backup",
+                    "1 file needs an answer",
+                    Glyph::Copy,
+                ),
+            ];
+            let first = job(
+                "Copying 1,204 items to Backup",
+                "45%, 210 MB/s, 3 minutes left",
+                Glyph::Copy,
+            );
+            i.errand = Some(Errand::Files(Some(45)));
+            if n == 4 {
+                i.steps.job(first, beside.into())
+            } else {
+                i.state = State::Rest;
+                i.steps.job(first, vec![])
+            }
+        }
+        6 => {
+            i.style = NotchStyle::FloatingPill;
+            ask(
+                &mut i,
+                "Another program is using “Budget 2026.xlsx”",
+                Glyph::Copy,
+                &[("Try again", Glyph::Restart), both, skip],
+            )
+        }
+        7 => ask(
+            &mut i,
+            "Delete 1,284 items for good? 3.2 GB",
+            Glyph::Trash,
+            &[skip, ("Empty the Recycle Bin", Glyph::Trash)],
+        ),
+        8 => {
+            let job = |says: &str, far: &str, sign| Step {
+                says: says.into(),
+                far: far.into(),
+                face: glyph(sign),
+                mark: At::Doing,
+            };
+            i.errand = Some(Errand::Files(None));
+            i.steps.job(
+                job(
+                    "Emptying the Recycle Bin",
+                    "Waiting for Windows to finish another job",
+                    Glyph::Trash,
+                ),
+                vec![job(
+                    "Copying “A film with a long name.mkv” to Backup",
+                    "Goes on later",
+                    Glyph::Copy,
+                )],
+            )
+        }
+        _ => {
+            ask(
+                &mut i,
+                "The Recycle Bin can’t take 14 items",
+                Glyph::Trash,
+                &[
+                    ("Skip all", Glyph::Right),
+                    ("Delete for good", Glyph::Trash),
+                ],
+            );
+            i.hover.target = Some(Control::Dismiss)
+        }
+    }
+    i
+}
+#[test]
+#[ignore]
+fn files() {
+    let Some(dir) = folder() else { return };
+    let all: Vec<_> = skins(SKINS.len()).collect();
+    std::thread::scope(|on| {
+        for (scale, of) in [(1., 100), (1.5, 150), (2., 200)] {
+            let (dir, all) = (&dir, &all);
+            on.spawn(move || {
+                for (name, s) in all {
+                    let at = |what: &str| dir.join(format!("notch-{what}-{name}-{of}.png"));
+                    let draw = |i: Island, c: &Canvas| seat(i, c).draw(c, s.palette);
+                    let cell = (500., 66.);
+                    sheet(&at("signs"), (2, SIGNS), cell, scale, s, |c, n| {
+                        draw(filed(n, s), c)
+                    });
+                    let cell = (500., 214.);
+                    sheet(&at("asks"), (2, SHEETS), cell, scale, s, |c, n| {
+                        draw(filing(n, s), c)
+                    })
+                }
+            });
+        }
+    })
+}
+const PILES: usize = 6;
+/// Files that lie on the Shelf as one, and what is said of those that are
+/// gone when it is their turn.
+fn piled(n: usize, s: &Skin) -> Island {
+    if n > 1 {
+        let (says, next) = [
+            (
+                "“Budget 2026.xlsx” is not where it was",
+                "The other 4 went along",
+            ),
+            (
+                "6 items are not where they were",
+                "“Budget 2026.xlsx”, “Notes.md”, “Plan.pdf”, “Tour.mp4” and 2 more",
+            ),
+            ("“תמונות.zip” is not where it was", ""),
+            ("“Old archive.zip” can’t go on the Shelf", ""),
+        ][n - 2];
+        let mut i = rest(1, s);
+        i.steps.pass_on(true);
+        let end = End {
+            says: says.into(),
+            next: next.into(),
+            face: Some(Face::Glyph(Glyph::File)),
+            mark: At::Failed,
+            key: None,
+        };
+        i.steps.end(end, std::time::Instant::now(), 0.);
+        return i;
+    }
+    let mut i = hub(3, s);
+    let item = |id, tag, title: &str, thumb: bool, pile| ShelfItem {
+        id,
+        tag,
+        title: title.into(),
+        thumb: thumb.then(art),
+        glyph: Glyph::File,
+        pile,
+        detail: String::new(),
+    };
+    i.shelf = vec![
+        item(1, "File", "5 items", false, true),
+        item(2, "File", "12 items", true, true),
+        item(3, "Cut", "1,204 items", false, true),
+        item(4, "Cut", "Notes.md", false, false),
+        item(5, "Shot", "Studio poster", true, false),
+        item(6, "Cut", "תמונות.zip", false, false),
+        item(7, "Cut", "3 items", true, true),
+    ];
+    i.hover.target = Some(Control::Item(n));
+    i
+}
+#[test]
+#[ignore]
+fn piles() {
+    let Some(dir) = folder() else { return };
+    let all: Vec<_> = skins(SKINS.len()).collect();
+    std::thread::scope(|on| {
+        for (scale, of) in [(1., 100), (1.5, 150), (2., 200)] {
+            let (dir, all) = (&dir, &all);
+            on.spawn(move || {
+                for (name, s) in all {
+                    let file = dir.join(format!("shelf-piles-{name}-{of}.png"));
+                    sheet(&file, (2, PILES), (500., 214.), scale, s, |c, n| {
+                        seat(piled(n, s), c).draw(c, s.palette)
+                    })
+                }
+            });
+        }
+    })
 }
 /// As the shell shows it once it has come to rest.
 fn seat(mut i: Island, c: &Canvas) -> Island {

@@ -321,6 +321,25 @@ fn wait(milliseconds: u32) {
         MsgWaitForMultipleObjectsEx(None, milliseconds, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
 }
+/// Open a folder in the program that opens folders here. Where that is this
+/// very program nothing is started for it: a window that waits shows it.
+/// Returns at once: a slow drive never holds the caller. False when the path
+/// cannot be opened at all.
+pub fn open(folder: &Path) -> bool {
+    let folder = folder.to_path_buf();
+    folder.is_absolute()
+        && apart(move || {
+            let own = here().is_some() && FileManager::current().is_some_and(|m| m.own);
+            let shown = if own {
+                told_here(Some(&folder), None).is_some()
+            } else {
+                as_windows_does(&folder)
+            };
+            if !shown {
+                to_explorer(Leaves::Folder(&folder));
+            }
+        })
+}
 /// Show a file or a folder where it lies, in the program that opens folders
 /// here. Returns at once: a slow drive never holds the caller. False when
 /// the path cannot be shown at all.

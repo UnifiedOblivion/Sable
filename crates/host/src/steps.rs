@@ -109,6 +109,8 @@ pub struct Deeds {
     undo: Option<acts::Undo>,
     offer: Option<voice::task::Instead>,
     pub told: told::Told,
+    /// Jobs that change files, which use the line while Ask does not.
+    pub files: files::Work,
     /// The line round the window Sable has its hands in.
     hands: hands::Hands,
     /// Seconds the words still have where they can be read, and when that was
@@ -275,7 +277,11 @@ impl App {
     }
     /// Make the Notch ready to say it. False where nothing can show it.
     fn deed_ready(&mut self) -> bool {
+        self.files_give_way();
         let to = self.deed_place();
+        self.deed_ready_on(to)
+    }
+    fn deed_ready_on(&mut self, to: Option<usize>) -> bool {
         if self.deeds.on != to {
             self.deed_steps_mut().clear();
             self.deeds.on = to
@@ -305,6 +311,8 @@ impl App {
     fn deed_shown(&mut self) {
         let steps = self.deed_steps();
         let (asks, runs) = (steps.asks(), steps.running());
+        // Nothing about files is so urgent that Esc is taken from an app.
+        let escape = (asks || runs) && !steps.files;
         // A list stays open for as long as it has something in it.
         let lists = steps.speaks() && steps.listed() > 0;
         self.deeds.parts = steps.parts();
@@ -334,7 +342,7 @@ impl App {
             }
         }
         self.deed_dirty();
-        self.deed_escape(asks || runs);
+        self.deed_escape(escape);
         self.deed_hands_shown()
     }
     fn deed_escape(&mut self, on: bool) {
@@ -437,6 +445,7 @@ impl App {
             says: line.says,
             face,
             mark,
+            ..Default::default()
         };
         let steps = self.deed_steps_mut();
         if keep {
@@ -453,6 +462,8 @@ impl App {
     /// What came of an act or of a run. False where the person has to be
     /// asked and nothing can show the question: then the answer is no.
     pub fn deed_outcome(&mut self, act: &Act, outcome: Outcome, sent: Sent) -> bool {
+        // What runs on the line from here on is Ask's own.
+        self.files_give_way();
         let (mark, how) = match &outcome {
             Outcome::Done { .. } | Outcome::Already { .. } => (At::Seen, How::Done),
             Outcome::Unseen { .. } => (At::Unseen, How::Unseen),
@@ -494,7 +505,7 @@ impl App {
                 let face = self.deed_face(app_of(act), None);
                 let answers = answers.into_iter().take(island::steps::ANSWERS);
                 let answers = answers.map(|name| {
-                    let face = self.deed_picture(&name);
+                    let face = self.deed_picture(&name).map(Face::Image);
                     Answer { name, face }
                 });
                 let ask = Ask::Which(answers.collect());
@@ -517,6 +528,7 @@ impl App {
         true
     }
     fn deed_end(&mut self, act: &Act, says: String, mark: At, key: Option<Key>) {
+        self.files_give_way();
         let mut face = self.deed_face(app_of(act), sign_of(act));
         if face.is_none() && self.deed_steps().running() {
             face = self.deed_steps().face().cloned()
@@ -539,15 +551,7 @@ impl App {
         };
         self.deed_steps_mut().end(end, Instant::now(), back);
         self.deed_shown();
-        let steps = self.deed_steps();
-        let mut said = steps.words();
-        if let Some(key) = steps.key() {
-            let name = match key {
-                Key::Undo => "Undo",
-                Key::Offer(name) => name,
-            };
-            said = format!("{}. {name}: {}", said.trim_end_matches('.'), self.way_in())
-        }
+        let said = self.deed_said();
         match mark {
             At::Seen => self.cue(Cue::Done),
             At::Unseen | At::Failed => self.cue(Cue::NotDone),
@@ -555,6 +559,17 @@ impl App {
         }
         let good = mark == At::Seen;
         self.announce_as(&said, Say::End(good))
+    }
+    /// The end on the line as it is spoken, with what can be done about it.
+    fn deed_said(&self) -> String {
+        let steps = self.deed_steps();
+        let said = steps.words();
+        let name = match steps.key() {
+            Some(Key::Undo) => "Undo",
+            Some(Key::Offer(name)) => name,
+            None => return said,
+        };
+        format!("{}. {name}: {}", said.trim_end_matches('.'), self.way_in())
     }
     /// Something that happens by itself, long after it was asked for. What can
     /// still be done about it stands there for as long as there is time.
@@ -618,7 +633,7 @@ impl App {
     /// a field stay there, and the person has to know of them.
     pub fn deed_left(&mut self, what: &str) {
         let steps = self.deed_steps();
-        let free = !steps.running() && !steps.asks();
+        let free = steps.files || !steps.running() && !steps.asks();
         if !free || self.deeds.cut != Some(self.acts.request()) {
             return;
         }
@@ -690,7 +705,8 @@ impl App {
     pub fn deed_stop(&mut self) -> bool {
         // Before all else: no key is sent from here on.
         self.deed_hands_off();
-        if !self.deed_steps().running() {
+        // A job with files is ended by its own button and nothing else.
+        if !self.deed_steps().running() || self.deed_steps().files {
             return false;
         }
         let waited = self.acts.waits(self.deed_steps().asks());
@@ -714,6 +730,12 @@ impl App {
     pub fn deed_answer(&mut self, which: Option<usize>) {
         if !self.deed_steps().asks() {
             return;
+        }
+        if self.deed_steps().files {
+            return match which {
+                Some(i) => self.files_answer(i),
+                None => self.files_later(),
+            };
         }
         let Some(asked) = self.deeds.asked.take() else {
             return;
@@ -747,7 +769,9 @@ impl App {
         {
             self.keys_leave(true)
         }
-        if self.deed_steps().asks() {
+        if self.deed_steps().files {
+            self.files_later()
+        } else if self.deed_steps().asks() {
             self.deed_answer(None)
         } else {
             self.deed_stop();
@@ -755,6 +779,12 @@ impl App {
     }
     /// Something of Ask's was pressed.
     pub fn deed_press(&mut self, k: Control) {
+        if k == Control::Jobs {
+            return self.files_open();
+        }
+        if self.deed_steps().files && k != Control::Steps {
+            return self.files_press(k);
+        }
         match k {
             Control::Steps => {
                 let open = self.deed_island().is_some_and(|n| n.state == State::Steps);
@@ -816,6 +846,10 @@ impl App {
     /// Count what is left, for as long as it can be seen.
     pub fn deed_tick(&mut self, t: f64) {
         self.deed_heard();
+        self.deed_pass(t);
+        self.files_tick(t)
+    }
+    fn deed_pass(&mut self, t: f64) {
         let dt = (t - std::mem::replace(&mut self.deeds.at, t)).max(0.);
         if self.deeds.on.is_some() && self.deed_home().is_none() {
             // Its Notch has gone. A question nobody can see is a no.
@@ -855,7 +889,12 @@ impl App {
         };
         let steps = self.deed_steps();
         if steps.asks() {
-            if steps.span.gone() >= steps.span.long {
+            let files = steps.files;
+            if files && self.files_waited(dt, seen, over) {
+                return;
+            }
+            let steps = self.deed_steps();
+            if !files && steps.span.gone() >= steps.span.long {
                 // A run says itself what it makes of that.
                 let run = matches!(self.deeds.asked, Some(Asked::Run { .. }));
                 self.deed_answer(None);
@@ -931,11 +970,18 @@ impl App {
     }
     /// Seconds from now until the line has to change by itself.
     pub fn deed_due(&self) -> Option<f64> {
+        let both = self.deed_line_due().into_iter().chain(self.files_due());
+        both.reduce(f64::min)
+    }
+    fn deed_line_due(&self) -> Option<f64> {
         let steps = self.deed_steps();
         if !steps.shows() {
             return None;
         }
         let left = steps.next().map(f64::from);
+        if steps.asks() && steps.files {
+            return self.files_question_due();
+        }
         if steps.asks() {
             let end = (steps.span.long - steps.span.gone()).max(0.);
             return Some(left.unwrap_or(f64::MAX).min(end as f64 + 0.01));
@@ -953,6 +999,7 @@ impl App {
     }
 }
 
+pub mod files;
 mod hands;
 mod told;
 

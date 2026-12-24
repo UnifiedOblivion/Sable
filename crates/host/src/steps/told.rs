@@ -32,6 +32,12 @@ pub struct Told {
     /// acts had been done by then.
     later: Option<(Instead, usize)>,
 }
+impl Told {
+    /// Something is to be offered as soon as the line is free.
+    pub fn waits(&self) -> bool {
+        self.later.is_some()
+    }
+}
 
 impl App {
     /// What leaves this PC for a run of any kind.
@@ -117,7 +123,7 @@ impl App {
         };
         let says = format!("Took a bit longer. {}", says.trim_end_matches('.'));
         let steps = self.deed_steps();
-        if steps.running() || steps.asks() {
+        if !steps.files && (steps.running() || steps.asks()) {
             // The run goes on without it, or another one does. That says it
             // with its own end.
             self.deeds.told.late.push(says);
@@ -144,7 +150,7 @@ impl App {
             Ask::May { no, yes }
         } else {
             let answers = answers.into_iter().map(|name| {
-                let face = self.deed_picture(&name);
+                let face = self.deed_picture(&name).map(Face::Image);
                 Answer { name, face }
             });
             Ask::Which(answers.collect())
@@ -212,8 +218,9 @@ impl App {
     }
     /// What can be tried where a run did not get there. An offer only.
     pub fn deed_instead(&mut self, instead: Instead) {
-        if !self.deeds.told.ended {
-            // The answer is on the card, and is read first.
+        if !self.deeds.told.ended || self.deed_steps().files {
+            // The answer is on the card, and is read first. So is what the
+            // line says of a file by now.
             self.deeds.told.later = Some((instead, self.deeds.told.did));
             return;
         }

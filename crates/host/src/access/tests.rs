@@ -393,6 +393,7 @@ fn hub(tab: usize) -> Island {
             title: format!("Poster {id}"),
             thumb: None,
             glyph: Glyph::File,
+            pile: false,
             detail: String::new(),
         })
         .collect();
@@ -655,6 +656,46 @@ fn a_reader_hears_the_steps_and_the_answers_of_ask() {
     );
     named(&notch(&settled(n)), "Show it");
 }
+/// Files that are being changed have a sign to press, and a question of theirs
+/// can wait: that is what its last button says.
+#[test]
+fn a_reader_hears_of_the_jobs_with_files() {
+    use island::steps::{Answer, Ask, Step};
+    let mut n = Island {
+        rest_width: 132.,
+        ..Default::default()
+    };
+    n.errand = Some(island::Errand::Files(Some(45)));
+    let mut n = settled(n);
+    let sign = named(&notch(&n), "Changing files, 45%").what;
+    assert_eq!(sign, Some(What::Notch(Control::Jobs)));
+    n.errand = Some(island::Errand::FilesAsk);
+    let mut n = settled(n);
+    named(&notch(&n), "Files need an answer");
+    n.steps.pass_on(true);
+    let job = |says: &str, far: &str| Step {
+        says: says.into(),
+        far: far.into(),
+        ..Default::default()
+    };
+    let beside = vec![job("Deleting 3 items", "80%")];
+    n.steps.job(job("Copying 9 items", "45%"), beside);
+    n.state = State::Steps;
+    let mut n = settled(n);
+    let tree = notch(&n);
+    named(&tree, "Copying 9 items. 45%");
+    named(&tree, "Deleting 3 items, 80%");
+    assert_eq!(named(&tree, "Stop").keys, "", "Esc only puts it away");
+    let answers = ["Keep both", "Skip"].map(|name| Answer {
+        name: name.into(),
+        face: None,
+    });
+    let ask = Ask::Which(answers.into());
+    n.steps.pass_on(true);
+    n.steps
+        .ask("“a” is there".into(), None, ask, Instant::now(), 0.);
+    named(&notch(&settled(n)), "Later");
+}
 /// What is under way is read with the line, also where only a sign shows it.
 #[test]
 fn the_resting_notch_reads_what_is_under_way() {
@@ -748,6 +789,48 @@ fn search_lists_its_field_its_results_and_its_menu() {
         }
     }
 }
+/// A file that is looked at stands in the place of the results.
+#[test]
+fn search_lists_the_file_that_is_looked_at() {
+    let (r, _) = render::headless(8, 8).unwrap();
+    for layout in [SearchLayout::Classic, SearchLayout::Streamlined] {
+        let mut bar = found(layout);
+        bar.set("zzzqqq");
+        let info = search::FileInfo {
+            bytes: 8,
+            modified_ms: None,
+        };
+        let (s, path) = (&mut bar.search, r"C:\one\zzzqqq.txt");
+        s.add_file_with_info(s.generation, "zzzqqq.txt", path, "", Some(info));
+        // The web is offered beside it.
+        let is = |h: &search::Hit| s.entry(h.id).unwrap().file_info.is_some();
+        let file = s.hits.iter().position(is);
+        bar.select(file.unwrap());
+        bar.looks = true;
+        assert!(bar.look(0.));
+        let mut t = 0.;
+        let mut rest = |bar: &mut Launcher| loop {
+            t += 0.1;
+            if !bar.step_look(0.1, t, &r, 1.5, true) {
+                break;
+            }
+        };
+        rest(&mut bar);
+        let tree = searched(&bar, true);
+        let file = tree.focused().expect("the file has the keyboard");
+        assert_eq!(
+            (file.name.as_str(), file.chosen),
+            ("zzzqqq.txt", Some(true))
+        );
+        assert_eq!(file.part, Part::ListItem);
+        assert_eq!(named(&tree, "Close the preview").keys, "Space");
+        bar.look_away();
+        rest(&mut bar);
+        let tree = searched(&bar, true);
+        assert_eq!(tree.focused().map(|e| e.part), Some(Part::ListItem));
+        assert!(tree.items.iter().all(|e| e.name != "Close the preview"))
+    }
+}
 #[test]
 fn a_menu_reads_its_shortcuts_and_its_place() {
     let mut m = menu::Menu::new(menu::generic_items(true), None, 0);
@@ -835,6 +918,49 @@ fn a_card_and_the_previews_are_read() {
     assert_eq!(tree.focused().map(|e| e.name.as_str()), Some("Notes"));
     assert_eq!(named(&tree, "Notes").help, "Minimized");
     named(&tree, "Close Draft");
+}
+/// The card over a folder, with its files, with none, and with one of them
+/// that is looked at.
+#[test]
+fn a_folder_of_the_dock_lists_its_files() {
+    use ::files::glance::{Glance, Spot};
+    use platform_win::listing::{Latest, Newest};
+    let file = |name: &str| Newest {
+        name: name.into(),
+        time: 0,
+        size: 2_400_000,
+        flags: 0,
+    };
+    let path = std::path::PathBuf::from(r"C:\one\Downloads");
+    let room = (1200., 900.);
+    let mut card = Glance::new(path, "Downloads".into(), Default::default(), room);
+    let list = |card: &Glance| {
+        let (w, h) = card.size();
+        let f = frame(w, h);
+        let tree = folder_list(card, f);
+        let what = |spot| What::Preview(window_preview::Spot::Folder(spot));
+        agrees(&tree, f, 0., |x, y| card.hit(x, y).map(what), never);
+        tree
+    };
+    named(&list(&card), "No answer yet");
+    card.read(&Ok(Latest {
+        folders: 1,
+        files: 2,
+        newest: vec![file("report.pdf"), file("notes.txt")],
+        at: None,
+    }));
+    card.over = Some(Spot::File(1));
+    let tree = list(&card);
+    assert_eq!(tree.focused().map(|e| e.name.as_str()), Some("notes.txt"));
+    assert_eq!(named(&tree, "report.pdf").place, Some((1, 2)));
+    named(&tree, "Preview report.pdf");
+    named(&tree, "Open Downloads");
+    card.look(1, 0.);
+    card.over = Some(Spot::Body);
+    let tree = list(&card);
+    assert_eq!(tree.focused().map(|e| e.place), Some(Some((2, 2))));
+    named(&tree, "Back");
+    named(&tree, "Open");
 }
 #[test]
 fn a_capture_lists_its_tools_where_they_are() {

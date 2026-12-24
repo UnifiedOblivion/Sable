@@ -271,7 +271,7 @@ fn store(app: &mut App, out: &Path, bg: &Image) -> AnyResult<Value> {
             ..Default::default()
         }).is_err(),
         "dropped_file": drop_target::shelf_paths(vec![old.into(), r"d:\x.txt".into()]).is_empty(),
-        "drag_out": dragout::object(old).is_err(),
+        "drag_out": dragout::object(&[(old.into(), false)]).is_err(),
     });
     let all_refused = refused.as_object().unwrap().values().all(|v| v == true);
     let unchanged = shelf_store.len() == count;
@@ -1200,7 +1200,7 @@ fn shelf_activity(app: &mut App, out: &Path) -> AnyResult<Value> {
         .as_ref()
         .and_then(|st| st.rows().find(|a| a.kind == Made::Shot)?.file.clone())
         .ok_or("No capture to drag")?;
-    let object = dragout::object(&shot).is_ok();
+    let object = dragout::object(&[(shot, false)]).is_ok();
     // A notice comes down by itself and the Notch goes back as it stood.
     app.island_state(State::Rest);
     app.notice("Saved to Shelf");

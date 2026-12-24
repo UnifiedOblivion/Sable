@@ -306,7 +306,8 @@ impl IDropTarget_Impl for ShelfTarget_Impl {
                 return self.leave();
             }
             self.valid.set(false);
-            let files = shelf_paths(Target_Impl::files(data.ok()?));
+            // The Shelf leaves out what it may not point at, and says so.
+            let files = Target_Impl::files(data.ok()?);
             SHELF_DROPS.with_borrow_mut(|q| q.push_back(files));
             PostMessageW(Some(self.win), native::SHELF_DROP, WPARAM(0), LPARAM(0))
         }

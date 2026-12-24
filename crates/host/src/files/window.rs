@@ -37,7 +37,7 @@ mod input;
 mod kept;
 #[cfg(test)]
 mod lab;
-mod looks;
+pub mod looks;
 mod menu;
 mod moving;
 mod outside;
@@ -51,7 +51,11 @@ mod turns;
 #[cfg(test)]
 mod weigh;
 mod work;
+/// For the Notch, which asks what is in front.
+#[cfg(not(test))]
+pub use frame::CLASS;
 use hear::{News, Watched};
+pub use input::order_of_dates;
 use kept::Kept;
 use outside::Asked;
 use turns::Turns;

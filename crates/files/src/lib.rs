@@ -24,6 +24,7 @@ mod draw;
 mod expect;
 mod field;
 mod folder;
+pub mod glance;
 mod grid;
 mod groups;
 mod keys;
@@ -73,7 +74,7 @@ pub use rename::Naming;
 pub use shared::{is_root, Known, Pin, Shared, View, Views};
 pub use shown::Picture;
 pub use tabs::Tab;
-pub use tile::{has_hidden_signs, Tile};
+pub use tile::{has_hidden_signs, told, Tile};
 pub use under::Under;
 
 /// The keys held down with another, or with a button.

@@ -2,12 +2,13 @@
 //! reading this PC's devices off the render thread, carrying out the
 //! changes Settings asks for, and opening a preview above a dock icon.
 use super::*;
+use ::files::glance;
 use hardware::Action;
 use native::*;
 use serde_json::{json, Value};
 use window_preview::{Change, Spot};
 use windows::Win32::{
-    System::Diagnostics::ToolHelp::*,
+    System::{Diagnostics::ToolHelp::*, SystemServices::MK_LBUTTON},
     UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETDESKWALLPAPER},
 };
 
@@ -107,7 +108,7 @@ impl App {
             if self.previews.phase.active() || self.previews.open() {
                 self.close_preview(true)
             }
-            return Ok(());
+            return self.look_pass(t);
         }
         // When idle and no Dock is hovered, `dock.index()` is guaranteed None
         // and `inside` is false, so avoid `GetCursorPos` + `WindowFromPoint`
@@ -119,7 +120,7 @@ impl App {
                 .iter()
                 .any(|s| s.dock.as_ref().is_some_and(|(_, d)| d.hover.is_some()))
         {
-            return Ok(());
+            return self.look_pass(t);
         }
         let delay = prefs.preview_delay_ms as f64 / 1000.;
         let mut pt = POINT::default();
@@ -136,19 +137,15 @@ impl App {
                 .filter_map(|s| s.dock.as_ref())
                 .all(|d| d.1.drag.is_none() && d.1.down.is_none());
         let over = on_dock.filter(|_| quiet).and_then(|s| {
-            let dock = self.screens[s].dock();
-            dock.index()
-                .filter(|&i| {
-                    dock.apps
-                        .get(i.wrapping_sub(dock.suite_count()))
-                        .is_some_and(|a| a.windows > 0)
-                })
-                .map(|i| tile_key(s, i))
+            let i = self.screens[s].dock().index()?;
+            let tile = tile_key(s, i);
+            self.has_preview(tile).then_some(tile)
         });
         // Opened with the keyboard, it stays until the keyboard leaves it.
         let keyed = self.access.keys.as_ref().and_then(|k| k.preview);
         let over = keyed.or(over);
-        let inside = quiet && self.previews.inside(pt.x, pt.y);
+        // A thumb that is pulled may leave the card and still has it.
+        let inside = quiet && (self.previews.inside(pt.x, pt.y) || self.card_is_held());
         match self.previews.phase.step(
             t,
             over,
@@ -156,10 +153,14 @@ impl App {
             delay,
             prefs.preview_switch.delay(prefs.preview_delay_ms),
         ) {
+            Some(Change::Open(tile)) if self.folder_under(tile).is_some() => {
+                self.open_folder_card(tile, t)
+            }
             Some(Change::Open(tile)) => self.open_preview(tile)?,
             Some(Change::Close) => self.close_preview(false),
             None => {}
         }
+        self.look_pass(t)?;
         if !quiet && self.previews.open() {
             // A menu or a drag takes over from the preview at once.
             self.close_preview(true)
@@ -173,9 +174,28 @@ impl App {
             }
             let instant = self.reduce || !self.bar.prefs.fades;
             self.previews
-                .paint(&self.renderer, self.palettes[MENU], dt, instant)?;
+                .paint(&self.renderer, self.palettes[MENU], t, dt, instant)?;
+            self.look_asks()
         }
         Ok(())
+    }
+    /// Whether anything stands over a tile when somebody rests on it: the
+    /// windows of an app, or what came last into a folder.
+    pub fn has_preview(&self, tile: usize) -> bool {
+        let (s, i) = tile_of(tile);
+        let dock = self.screens.get(s).and_then(|s| s.dock.as_ref());
+        let app = dock.and_then(|(_, d)| d.apps.get(i.wrapping_sub(d.suite_count())));
+        app.is_some_and(|a| a.windows > 0 || a.kind == ItemKind::Folder && self.shows_folders())
+    }
+    /// The top centre of a tile's icon on the screen, in pixels, the work
+    /// area of its display and the scale there.
+    pub fn over_tile(&self, tile: usize) -> Option<((f32, f32), RECT, f32)> {
+        let (at, i) = tile_of(tile);
+        let screen = self.screens.get(at)?;
+        let (surface, dock) = screen.dock.as_ref()?;
+        let ((x, y), (b, s)) = (dock.anchor(i)?, (surface.bounds, surface.scale));
+        let anchor = (b.left as f32 + x * s, b.top as f32 + y * s);
+        Some((anchor, screen.work, s))
     }
     /// Open the preview above a tile. `key` names the display and the tile.
     pub fn open_preview(&mut self, key: usize) -> Result<()> {
@@ -187,7 +207,7 @@ impl App {
         {
             self.close_preview(false);
         }
-        let Some((surface, dock)) = self.screens.get(at).and_then(|s| s.dock.as_ref()) else {
+        let Some((_, dock)) = self.screens.get(at).and_then(|s| s.dock.as_ref()) else {
             return Ok(());
         };
         let Some(t) = dock.apps.get(tile.wrapping_sub(dock.suite_count())) else {
@@ -201,19 +221,18 @@ impl App {
             .find(|a| a.id == t.id)
             .map(|a| a.windows.clone())
             .unwrap_or_default();
-        let Some((x, y)) = dock.anchor(tile) else {
+        // The card stays on the display its Dock is on.
+        let Some((anchor, work, s)) = self.over_tile(key) else {
             return Ok(());
         };
-        let (b, s) = (surface.bounds, surface.scale);
         self.previews.front = self.items.front();
         let opened = self.previews.show(
             key,
             t.name.clone(),
             t.icon.clone(),
             &windows,
-            (b.left as f32 + x * s, b.top as f32 + y * s),
-            // The card stays on the display its Dock is on.
-            self.screens[at].work,
+            anchor,
+            work,
             s,
             self.bar.prefs.preview_size.edges(),
             false,
@@ -224,6 +243,7 @@ impl App {
         Ok(())
     }
     pub fn close_preview(&mut self, now: bool) {
+        self.drop_next_card();
         self.previews.hide(now);
         if now {
             self.previews.phase = window_preview::Phase::Idle
@@ -246,6 +266,9 @@ impl App {
     }
     /// The app's windows changed while its preview was up: show the new set.
     pub fn refresh_preview(&mut self) -> Result<()> {
+        if self.previews.card().is_none() {
+            return Ok(());
+        }
         if let Some(tile) = self.previews.tile() {
             self.open_preview(tile)?;
             if !self.previews.open() {
@@ -261,9 +284,17 @@ impl App {
             LEAVE => {
                 self.previews.hover(None);
             }
-            WM_MOUSEWHEEL => self
-                .previews
-                .scroll((msg.wParam.0 >> 16) as i16 as f32 / 120.),
+            WM_MOUSEWHEEL => {
+                let notches = (msg.wParam.0 >> 16) as i16 as f32 / 120.;
+                self.previews.scroll(notches, !self.reduce)
+            }
+            WM_MOUSEMOVE if self.card_is_held() => {
+                // Windows took the button's news to somebody else.
+                if msg.wParam.0 & MK_LBUTTON.0 as usize == 0 {
+                    return self.card_up(None);
+                }
+                self.card_pulled(pt)?
+            }
             WM_MOUSEMOVE | WM_LBUTTONDOWN => {
                 let mut track = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -274,15 +305,33 @@ impl App {
                 unsafe {
                     let _ = TrackMouseEvent(&mut track);
                     let spot = self.previews.hover(Some((pt.x, pt.y)));
-                    let cursor = if spot.is_some() { IDC_HAND } else { IDC_ARROW };
+                    let still = matches!(spot, None | Some(Spot::Folder(glance::Spot::Body)));
+                    let cursor = if still { IDC_ARROW } else { IDC_HAND };
                     let _ = SetCursor(Some(LoadCursorW(None, cursor)?));
+                    // A file can be dragged from here, and is opened where
+                    // the button comes up on it again.
+                    if let (WM_LBUTTONDOWN, Some(Spot::Folder(spot))) = (msg.message, spot) {
+                        SetCapture(msg.hwnd);
+                        self.card_down(spot, pt)
+                    }
                 }
             }
             WM_LBUTTONUP => {
-                let Some(spot) = self.previews.hover(Some((pt.x, pt.y))) else {
-                    return Ok(());
-                };
-                self.preview_press(spot)?
+                let spot = self.previews.hover(Some((pt.x, pt.y)));
+                if self.card_is_held() {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    return self.card_up(match spot {
+                        Some(Spot::Folder(spot)) => Some(spot),
+                        _ => None,
+                    });
+                }
+                match spot {
+                    // The button went down before the card was there.
+                    None | Some(Spot::Folder(_)) => {}
+                    Some(spot) => self.preview_press(spot)?,
+                }
             }
             _ => {}
         }
@@ -290,6 +339,9 @@ impl App {
     }
     /// Go to a window from its preview, or close it.
     pub fn preview_press(&mut self, spot: Spot) -> Result<()> {
+        if let Spot::Folder(spot) = spot {
+            return self.card_press(spot);
+        }
         let Some((raw, pid)) = self.previews.target(spot) else {
             return Ok(());
         };
@@ -307,6 +359,7 @@ impl App {
                 // rebuilt from what is left.
                 discovery::close_window(raw, pid);
             }
+            Spot::Folder(_) => {}
         }
         Ok(())
     }

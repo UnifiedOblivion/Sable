@@ -264,6 +264,31 @@ fn only_the_pages_in_sight_are_asked_for() {
     // It is far away by now.
     assert!(!v.pages.contains_key(&0))
 }
+/// A program in a folder does not look like a letter there.
+#[test]
+fn no_name_in_a_folder_turns_its_letters_round() {
+    let prefs = render::Preferences::default();
+    let look = prefs.look(render::SurfaceId::Search);
+    let skin = crate::Skin::of(look, true, &prefs, None);
+    let shown = |name: &str| {
+        let r = renderer();
+        let mut v = View::default();
+        v.show(Some(facts(r"C:\one", false)), 0.);
+        v.lay(AT, 1., &r, 0.);
+        let ticket = v.wants().0[0].ticket;
+        let of = Summary {
+            files: 1,
+            newest: vec![(name.into(), 0, false)],
+            ..Default::default()
+        };
+        assert!(v.told(ticket, Told::Body(Body::Folder(of)), 0.));
+        v.lay(AT, 1., &r, 0.);
+        let draw = |c: &render::Canvas| v.draw(c, &skin, (0., 0.), None);
+        r.snapshot(720., 560., 1., draw).unwrap().pixels
+    };
+    assert_ne!(shown("bill.exe"), shown("billfdp.exe"));
+    assert!(shown("bill\u{202e}fdp.exe") == shown("billfdp.exe"))
+}
 #[test]
 fn what_is_known_stands_in_its_lines() {
     let pieces = |n: usize| (0..n).map(|i| format!("piece {i}")).collect::<Vec<_>>();

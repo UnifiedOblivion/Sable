@@ -247,16 +247,7 @@ impl Listing {
         self.time.push(e.time);
         self.id.push(e.id);
         self.kind.push(kind);
-        let flag = |on: bool, bit: u8| if on { bit } else { 0 };
-        self.flags.push(
-            flag(folder, FOLDER)
-                | flag(e.attributes & 2 != 0, HIDDEN)
-                | flag(e.attributes & 4 != 0, SYSTEM)
-                | flag(folder && e.attributes & 5 != 0, OWN_LOOK)
-                // The bit of a tag that says it stands for another name.
-                | flag(e.attributes & 0x400 != 0 && e.tag & 0x2000_0000 != 0, LINK)
-                | cloud(e.attributes, e.tag),
-        );
+        self.flags.push(e.flags())
     }
     /// Give back the room that was held for more.
     pub(crate) fn trim(&mut self) {
@@ -282,6 +273,7 @@ impl Listing {
                 Found {
                     size,
                     time,
+                    born: 0,
                     attributes,
                     id: id.finish(),
                     tag: 0,
@@ -339,9 +331,26 @@ impl Listing {
 pub(crate) struct Found {
     pub size: u64,
     pub time: i64,
+    /// When it was made in this folder, or came here. Nought where nobody
+    /// asks for it.
+    pub born: i64,
     pub attributes: u32,
     pub id: u64,
     pub tag: u32,
+}
+impl Found {
+    /// Its marks in a [`Listing`].
+    pub fn flags(&self) -> u8 {
+        let flag = |on: bool, bit: u8| if on { bit } else { 0 };
+        let has = |bit: u32| self.attributes & bit != 0;
+        flag(has(0x10), FOLDER)
+            | flag(has(2), HIDDEN)
+            | flag(has(4), SYSTEM)
+            | flag(has(0x10) && has(5), OWN_LOOK)
+            // The bit of a tag that says it stands for another name.
+            | flag(has(0x400) && self.tag & 0x2000_0000 != 0, LINK)
+            | cloud(self.attributes, self.tag)
+    }
 }
 /// File numbers are spread well enough by one multiplication.
 #[derive(Default)]
@@ -376,6 +385,7 @@ mod tests {
         Found {
             size: 1,
             time: 2,
+            born: 0,
             attributes,
             id,
             tag: 0,

@@ -236,7 +236,7 @@ impl App {
         match page {
             Page::Shortcuts => menu::shortcut_items(pinned),
             Page::Widgets => menu::widget_items(pinned),
-            Page::ConfirmEmpty => menu::confirm_empty_items(&self.items.bin.count()),
+            Page::ConfirmEmpty => menu::confirm_empty_items(&self.bin_holds()),
             Page::Faces | Page::FocusOn | Page::Desktop => self.widget_page(page),
         }
     }
@@ -528,6 +528,9 @@ impl App {
         // A page takes the place of the one showing. The menu stays open.
         match action {
             Action::Sub(page) => {
+                if page == Page::ConfirmEmpty {
+                    self.bin_opens()
+                }
                 let rows = self.page_rows(page);
                 if let Some(m) = self.popup.as_mut() {
                     m.page(rows)

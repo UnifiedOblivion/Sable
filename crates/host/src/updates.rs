@@ -1,6 +1,7 @@
 //! GitHub stable releases. The settings page can request actions but can
 //! never choose the download URL, hash, local path or executable arguments.
 use super::{native, App};
+use fileops::{guard::Guard, sys::Sys};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -8,7 +9,10 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        mpsc, Arc,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use windows::{
@@ -25,6 +29,8 @@ use windows::{
     },
 };
 
+mod way;
+
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = "UnifiedOblivion/Sable";
 const LIMIT: usize = 64 * 1024 * 1024;
@@ -32,6 +38,8 @@ const PARENT: &str = "SABLE_RESTART_PARENT";
 type Outcome<T> = Result<T, &'static str>;
 const NETWORK: &str = "Can’t reach GitHub. Check your connection and try again.";
 const INVALID: &str = "GitHub didn’t provide a verifiable sable.exe for this release.";
+/// On the Notch, when the restart waits for files. The page says more.
+const WAITS: &str = "The update waits for your files";
 const MISMATCH: &str = "The download didn’t match the release. Your current version is unchanged.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -432,6 +440,16 @@ enum Event {
     Latest(Outcome<Option<Release>>),
     Progress(usize),
     Downloaded(Outcome<Vec<u8>>),
+    /// Files are being changed, and the restart comes after that.
+    Waits,
+    /// Nobody changes files any more, or the user did not want to wait.
+    Way(Option<way::Free>),
+}
+/// The restart that waits until nobody changes files.
+struct Way {
+    stop: Arc<AtomicBool>,
+    /// It takes longer than a moment.
+    waits: bool,
 }
 #[derive(Default)]
 pub struct Updates {
@@ -445,12 +463,46 @@ pub struct Updates {
     bytes: Option<Vec<u8>>,
     error: Option<&'static str>,
     progress: usize,
+    way: Option<Way>,
+}
+/// Runs on another thread and wakes this one with what it says.
+fn away(work: impl FnOnce(&dyn Fn(Event)) + Send + 'static) -> Option<mpsc::Receiver<Event>> {
+    let (tx, rx) = mpsc::channel();
+    let id = unsafe { GetCurrentThreadId() };
+    let notify = move |e| {
+        if tx.send(e).is_ok() {
+            unsafe {
+                let _ = PostThreadMessageW(id, native::UPDATE_READY, WPARAM(0), LPARAM(0));
+            }
+        }
+    };
+    std::thread::Builder::new()
+        .name("sable-update".into())
+        .spawn(move || work(&notify))
+        .ok()
+        .map(|_| rx)
 }
 impl Updates {
     pub fn state(&self) -> Value {
-        json!({"current":CURRENT,"checked":self.at,"busy":self.rx.is_some(),"error":self.error,
+        let waits = self.way.as_ref().is_some_and(|w| w.waits);
+        let busy = self.rx.is_some() && self.way.is_none();
+        json!({"current":CURRENT,"checked":self.at,"busy":busy,"error":self.error,
             "available":self.release.as_ref().map(|r|json!({"tag":r.tag,"size":r.size,"notes":r.notes})),
-            "ready":self.bytes.is_some(),"progress":self.progress})
+            "ready":self.bytes.is_some(),"progress":self.progress,"waits":waits})
+    }
+    /// Have whoever changes files make way, and hear when that is done.
+    fn make_way(&mut self, sys: impl Sys + 'static, home: PathBuf) {
+        let stop = Arc::<AtomicBool>::default();
+        let stopped = stop.clone();
+        self.error = None;
+        self.rx = away(move |notify| {
+            let free = way::clear(&sys, &home, &stopped, || notify(Event::Waits));
+            notify(Event::Way(free))
+        });
+        match self.rx {
+            Some(_) => self.way = Some(Way { stop, waits: false }),
+            None => self.error = Some("Windows couldn’t start the update. Try again."),
+        }
     }
     fn scheduled(&self) -> bool {
         // A failed background check can retry at the next hourly opportunity.
@@ -472,7 +524,7 @@ impl Updates {
     }
     /// How far an update on its way in has come, in hundredths.
     pub fn coming(&self) -> Option<u8> {
-        let fetching = self.rx.is_some() && self.release.is_some();
+        let fetching = self.rx.is_some() && self.release.is_some() && self.way.is_none();
         fetching.then(|| self.progress.min(100) as u8)
     }
     fn start(&mut self, fetch: bool, manual: bool) {
@@ -498,34 +550,23 @@ impl Updates {
         self.attempted = Some(Instant::now());
         self.error = None;
         self.progress = 0;
-        let (tx, rx) = mpsc::channel();
-        let id = unsafe { GetCurrentThreadId() };
-        let notify = move |e| {
-            if tx.send(e).is_ok() {
-                unsafe {
-                    let _ = PostThreadMessageW(id, native::UPDATE_READY, WPARAM(0), LPARAM(0));
-                }
+        self.rx = away(move |notify| {
+            if let Some(r) = release {
+                let last = std::cell::Cell::new(0);
+                let payload = download(&r, |n| {
+                    let percent = n * 100 / r.size;
+                    if percent >= last.get() + 2 {
+                        last.set(percent);
+                        notify(Event::Progress(percent));
+                    }
+                });
+                notify(Event::Downloaded(payload));
+            } else {
+                notify(Event::Latest(latest(CURRENT)));
             }
-        };
-        match std::thread::Builder::new()
-            .name("sable-update".into())
-            .spawn(move || {
-                if let Some(r) = release {
-                    let last = std::cell::Cell::new(0);
-                    let payload = download(&r, |n| {
-                        let percent = n * 100 / r.size;
-                        if percent >= last.get() + 2 {
-                            last.set(percent);
-                            notify(Event::Progress(percent));
-                        }
-                    });
-                    notify(Event::Downloaded(payload));
-                } else {
-                    notify(Event::Latest(latest(CURRENT)));
-                }
-            }) {
-            Ok(_) => self.rx = Some(rx),
-            Err(_) => self.failed("Couldn’t start the update check."),
+        });
+        if self.rx.is_none() {
+            self.failed("Couldn’t start the update check.")
         }
     }
 }
@@ -542,7 +583,48 @@ impl App {
             self.updates.start(false, false);
         }
     }
+    /// Somebody talks, records or edits just now, and would lose that.
+    fn is_in_the_middle(&self) -> bool {
+        self.voice_engine.is_active()
+            || self.recorder.is_active()
+            || self.editor.visible()
+            || capture::overlay::is_open()
+            || self.edit_review.is_some()
+            || self.write_reply.is_some()
+    }
+    /// Put the new version in place and end. `free` says that nobody changes
+    /// files meanwhile.
+    fn restart_updated(&mut self, free: Option<way::Free>) {
+        let u = &self.updates;
+        let (Some(r), Some(bytes)) = (&u.release, &u.bytes) else {
+            return;
+        };
+        let done = match self.is_in_the_middle() {
+            true => Err("Finish recording or editing and close any capture before restarting."),
+            false => install(r, bytes),
+        };
+        let had_to_stop = free.is_some();
+        drop(free);
+        match done {
+            Ok(()) => unsafe { PostQuitMessage(0) },
+            Err(e) => {
+                self.updates.error = Some(e);
+                if had_to_stop {
+                    self.files_go_on()
+                }
+            }
+        }
+    }
+    /// What had stopped for a restart that does not come goes on.
+    fn files_go_on(&self) {
+        if self.bar.writable {
+            crate::files_work::repair()
+        }
+    }
     pub fn update_action(&mut self, action: &str) {
+        if let (Some(way), "stay") = (&self.updates.way, action) {
+            return way.stop.store(true, SeqCst);
+        }
         if !self.bar.writable || self.updates.rx.is_some() {
             return;
         }
@@ -563,25 +645,17 @@ impl App {
                 self.updates.error = None;
             }
             "install" => {
-                let u = &mut self.updates;
-                let (Some(r), Some(bytes)) = (&u.release, &u.bytes) else {
+                if self.updates.bytes.is_none() {
                     return;
-                };
-                if self.voice_engine.is_active()
-                    || self.recorder.is_active()
-                    || self.editor.visible()
-                    || capture::overlay::is_open()
-                    || self.edit_review.is_some()
-                    || self.write_reply.is_some()
-                {
-                    u.error = Some(
-                        "Finish recording or editing and close any capture before restarting.",
-                    );
-                } else {
-                    match install(r, bytes) {
-                        Ok(()) => unsafe { PostQuitMessage(0) },
-                        Err(e) => u.error = Some(e),
+                }
+                // Where files were never changed there is nobody to ask.
+                let home = platform_win::storage::data_dir().map(|d| fileops::work::home(&d));
+                match home.filter(|h| h.exists() && !self.is_in_the_middle()) {
+                    Some(home) => {
+                        let sys = fileops::Real::new(Guard::owner(vec![]));
+                        self.updates.make_way(sys, home)
                     }
+                    None => self.restart_updated(None),
                 }
             }
             _ => return,
@@ -597,6 +671,23 @@ impl App {
                     u.progress = n;
                     self.ui.send(json!({"update":u.state()}));
                     continue;
+                }
+                Ok(Event::Waits) => {
+                    if let Some(way) = &mut u.way {
+                        way.waits = true
+                    }
+                    self.ui.send(json!({"update":u.state()}));
+                    self.notice(WAITS);
+                    return;
+                }
+                Ok(Event::Way(free)) => {
+                    (u.rx, u.way) = (None, None);
+                    match free {
+                        Some(free) => self.restart_updated(Some(free)),
+                        None => self.files_go_on(),
+                    }
+                    self.ui.dirty = true;
+                    break;
                 }
                 Ok(Event::Latest(Ok(release))) => {
                     u.checked = Some(Instant::now());

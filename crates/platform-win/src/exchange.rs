@@ -133,7 +133,7 @@ pub fn list_of(paths: &[PathBuf]) -> Vec<u8> {
     bytes
 }
 /// The files in such a list. What is no full path is left out.
-fn files_in(bytes: &[u8]) -> Vec<PathBuf> {
+pub fn files_in(bytes: &[u8]) -> Vec<PathBuf> {
     let at = |i: usize| {
         let four = bytes.get(i..i + 4)?;
         Some(u32::from_le_bytes(four.try_into().ok()?))
@@ -464,6 +464,10 @@ pub fn holds() -> bool {
     let all = [CF_HDROP.0, f.group, f.group_plain, f.png, CF_DIB.0];
     let there = |k: &u16| unsafe { IsClipboardFormatAvailable(u32::from(*k)) }.is_ok();
     all.iter().any(there) || there(&CF_UNICODETEXT.0)
+}
+/// Files of a drive lie there.
+pub fn holds_files() -> bool {
+    unsafe { IsClipboardFormatAvailable(CF_HDROP.0.into()) }.is_ok()
 }
 /// Files lie there that are to be moved, as far as can be said without asking
 /// whoever put them there.

@@ -1,13 +1,16 @@
-//! Dragging a file out of the shell and into another app.
+//! Dragging files out of the shell and into another app.
 //!
-//! The data object is the Windows shell's own for the file, so it carries
+//! The data object is the Windows shell's own for the files, so it carries
 //! everything Explorer's does: `CF_HDROP`, shell ids, the file's name. An
 //! app that takes a file dragged from Explorer takes this one. The drag
 //! runs in OLE's own loop on the calling thread, which must be the
 //! single-threaded apartment the shell's windows live in.
 use super::*;
-use crate::icons::Image;
-use std::path::Path;
+use crate::{
+    icons::Image,
+    listing::{kept_out, unseen},
+};
+use std::path::{Component, PathBuf};
 use windows::{
     core::HSTRING,
     Win32::{
@@ -25,23 +28,65 @@ pub enum Outcome {
     Cancelled,
     Failed,
 }
-/// The shell's data object for one file. A file on a drive that may not be
-/// read is not offered.
-pub fn object(file: &Path) -> Result<IDataObject> {
-    if !crate::files::allowed(file) {
+/// What is carried: where it lies, and whether it is a folder.
+pub type Carried = (PathBuf, bool);
+/// What is done with files where no key says otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wants {
+    Copy,
+    /// What files dragged out of their folder do: they are moved on the same
+    /// drive, and copied to another.
+    Usual,
+    Move,
+}
+/// What the shell calls a file or a folder, from the desktop on.
+struct Named(*mut ITEMIDLIST);
+impl Named {
+    fn new((path, folder): &Carried) -> Result<Self> {
+        let mut whole = std::ptr::null_mut();
+        let name = HSTRING::from(path.as_os_str());
+        unsafe { SHParseDisplayName(&name, &unseen(*folder)?, &mut whole, 0, None)? };
+        Ok(Self(whole))
+    }
+}
+impl Drop for Named {
+    fn drop(&mut self) {
+        unsafe { ILFree(Some(self.0)) }
+    }
+}
+/// The shell's data object for files and folders, wherever each of them lies.
+/// It is made of their names alone: a drive that does not answer holds
+/// nobody up. With one on a drive that may not be read there is none.
+pub fn object(files: &[Carried]) -> Result<IDataObject> {
+    let may = |path: &PathBuf| {
+        path.is_absolute()
+            && !kept_out(path)
+            && !path.components().any(|p| p == Component::ParentDir)
+    };
+    if files.is_empty() || !files.iter().all(|(path, _)| may(path)) {
         return Err(E_ACCESSDENIED.into());
     }
+    let named = files.iter().map(Named::new).collect::<Result<Vec<_>>>()?;
+    let folder = files[0].0.parent();
     unsafe {
-        let mut whole: *mut ITEMIDLIST = std::ptr::null_mut();
-        SHParseDisplayName(&HSTRING::from(file.as_os_str()), None, &mut whole, 0, None)?;
-        let child = ILClone(ILFindLastID(whole));
-        let parent = ILClone(whole);
-        let _ = ILRemoveLastID(Some(parent));
-        let object = SHCreateDataObject(Some(parent), Some(&[child as *const ITEMIDLIST]), None);
-        for list in [whole, parent, child] {
-            ILFree(Some(list))
+        if files.iter().any(|(path, _)| path.parent() != folder) {
+            let all: Vec<_> = named.iter().map(|n| n.0.cast_const()).collect();
+            let object = SHCreateDataObject(None, Some(&all), None)?;
+            // The shell offers the list of paths here as well, and has none
+            // when it is asked for.
+            let paths: Vec<_> = files.iter().map(|(path, _)| path.clone()).collect();
+            add(
+                &object,
+                CF_HDROP.0.into(),
+                &crate::clipboard::drop_list(&paths),
+            );
+            return Ok(object);
         }
-        object
+        let last = |n: &Named| ILFindLastID(n.0).cast_const();
+        let all: Vec<_> = named.iter().map(last).collect();
+        let parent = Named(ILClone(named[0].0));
+        let _ = ILRemoveLastID(Some(parent.0));
+        SHCreateDataObject(Some(parent.0), Some(&all), None)
     }
 }
 unsafe fn add(object: &IDataObject, format: u32, bytes: &[u8]) {
@@ -95,18 +140,29 @@ unsafe fn bitmap(img: &Image) -> Option<HBITMAP> {
     std::ptr::copy_nonoverlapping(img.pixels.as_ptr(), bits.cast::<u8>(), img.pixels.len());
     Some(bitmap)
 }
-/// Drag `file` from `hwnd` until it is let go or the drag is given up.
+/// Drag `files` from `hwnd` until they are let go or the drag is given up.
 /// `card` is the picture that follows the pointer, and where in it the
 /// pointer holds. Nothing of the shell's own redraws until this returns.
-pub fn drag(hwnd: HWND, file: &Path, card: Option<(&Image, (i32, i32))>) -> Outcome {
-    let Ok(object) = object(file) else {
+pub fn drag(
+    hwnd: HWND,
+    files: &[Carried],
+    card: Option<(&Image, (i32, i32))>,
+    wants: Wants,
+) -> Outcome {
+    let Ok(object) = object(files) else {
         return Outcome::Failed;
     };
     unsafe {
-        // Explorer copies unless Shift is held. A move is allowed too, as
-        // some targets take nothing else.
-        let preferred = RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
-        add(&object, preferred, &DROPEFFECT_COPY.0.to_le_bytes());
+        // All else is allowed too, as some targets take nothing else.
+        let wanted = match wants {
+            Wants::Copy => Some(DROPEFFECT_COPY),
+            Wants::Move => Some(DROPEFFECT_MOVE),
+            Wants::Usual => None,
+        };
+        if let Some(wanted) = wanted {
+            let preferred = RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
+            add(&object, preferred, &wanted.0.to_le_bytes())
+        }
         if let Some((img, grip)) = card {
             let helper: Result<IDragSourceHelper> =
                 CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER);
@@ -140,17 +196,14 @@ pub fn drag(hwnd: HWND, file: &Path, card: Option<(&Image, (i32, i32))>) -> Outc
         }
     }
 }
-/// The data object names the file the way Explorer's would, and nothing on
-/// the excluded drive gets one.
+/// The data object names the files the way Explorer's would, whether they are
+/// there or not, and nothing on the excluded drive gets one.
 #[test]
-fn shell_object_names_the_file() {
+fn shell_object_names_the_files() {
     use std::os::windows::ffi::OsStringExt;
     unsafe {
         OleInitialize(None).unwrap();
         {
-            let file =
-                std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("explorer.exe");
-            let object = object(&file).unwrap();
             let format = FORMATETC {
                 cfFormat: CF_HDROP.0,
                 ptd: std::ptr::null_mut(),
@@ -158,17 +211,48 @@ fn shell_object_names_the_file() {
                 lindex: -1,
                 tymed: TYMED_HGLOBAL.0 as u32,
             };
-            assert!(object.QueryGetData(&format).is_ok());
-            let mut medium = object.GetData(&format).unwrap();
-            let drop = HDROP(medium.u.hGlobal.0);
-            assert_eq!(DragQueryFileW(drop, u32::MAX, None), 1);
-            let mut name = [0u16; 512];
-            let n = DragQueryFileW(drop, 0, Some(&mut name)) as usize;
-            let named = std::path::PathBuf::from(std::ffi::OsString::from_wide(&name[..n]));
-            assert!(named
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&file.to_string_lossy()));
-            ReleaseStgMedium(&mut medium);
+            let names = |object: &IDataObject| -> Vec<PathBuf> {
+                let mut medium = object.GetData(&format).unwrap();
+                let drop = HDROP(medium.u.hGlobal.0);
+                let name = |i| {
+                    let mut name = [0u16; 512];
+                    let n = DragQueryFileW(drop, i, Some(&mut name)) as usize;
+                    std::ffi::OsString::from_wide(&name[..n]).into()
+                };
+                let all = (0..DragQueryFileW(drop, u32::MAX, None)).map(name);
+                let all = all.collect();
+                ReleaseStgMedium(&mut medium);
+                all
+            };
+            let windows = PathBuf::from(std::env::var_os("WINDIR").unwrap());
+            let of = |all: &[(&str, bool)]| -> Vec<Carried> {
+                all.iter().map(|(n, f)| (windows.join(n), *f)).collect()
+            };
+            // Of one folder, of several, a folder among them, and names that
+            // belong to nothing. A drive that is not there keeps no one.
+            let mut far = of(&[("explorer.exe", false)]);
+            far.push((r"Q:\on a drive\that is\not there.txt".into(), false));
+            far.push((r"\\no-such-server\share\report.pdf".into(), false));
+            for files in [
+                of(&[("explorer.exe", false)]),
+                of(&[
+                    ("explorer.exe", false),
+                    ("System32", true),
+                    ("none.txt", false),
+                ]),
+                of(&[
+                    ("explorer.exe", false),
+                    (r"System32\notepad.exe", false),
+                    ("no such 日本.txt", false),
+                ]),
+                far,
+            ] {
+                let object = object(&files).unwrap();
+                assert!(object.QueryGetData(&format).is_ok());
+                let all: Vec<PathBuf> = files.into_iter().map(|f| f.0).collect();
+                assert_eq!(names(&object), all)
+            }
+            let object = object(&of(&[("explorer.exe", false)])).unwrap();
             // What a drag adds to it is taken.
             let preferred = RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
             add(&object, preferred, &DROPEFFECT_COPY.0.to_le_bytes());
@@ -178,12 +262,23 @@ fn shell_object_names_the_file() {
             };
             assert!(object.QueryGetData(&asked).is_ok());
         }
-        for path in [r"D:\Photos\cat.png", r"d:\x", r"\\?\D:\y", "relative.png"] {
-            assert!(object(Path::new(path)).is_err(), "{path}");
-            assert_eq!(
-                drag(HWND::default(), Path::new(path), None),
-                Outcome::Failed
-            )
+        assert!(object(&[]).is_err());
+        for path in [
+            r"D:\Photos\cat.png",
+            r"d:\x",
+            r"\\?\D:\y",
+            r"C:\a\..\b",
+            "relative.png",
+        ] {
+            // Not even beside one that may be.
+            let files = [
+                (r"C:\Windows\explorer.exe".into(), false),
+                (path.into(), false),
+            ];
+            assert!(object(&files[1..]).is_err(), "{path}");
+            for wants in [Wants::Copy, Wants::Usual, Wants::Move] {
+                assert_eq!(drag(HWND::default(), &files, None, wants), Outcome::Failed)
+            }
         }
         let card = Image {
             width: 2,

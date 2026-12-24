@@ -285,6 +285,7 @@ pub fn import_screencut(store: &mut Store, captures_dir: &Path) -> io::Result<Im
                 parent: None,
                 pinned: false,
                 source_key: Some(source_key.into()),
+                carry: None,
             };
             if writer.commit(&a).is_ok() {
                 summary.imported += 1;
@@ -332,6 +333,7 @@ pub fn import_screencut(store: &mut Store, captures_dir: &Path) -> io::Result<Im
                 parent: None,
                 pinned: false,
                 source_key: Some(source_key.into()),
+                carry: None,
             };
             if writer.commit(&a).is_ok() {
                 summary.imported += 1;
@@ -384,6 +386,7 @@ pub fn import_screencut(store: &mut Store, captures_dir: &Path) -> io::Result<Im
                 parent: None,
                 pinned: false,
                 source_key: Some(source_key.into()),
+                carry: None,
             };
             if writer.commit(&a).is_ok() {
                 summary.imported += 1;
@@ -809,6 +812,7 @@ pub fn import_vellum(store: &mut Store, db_path: &Path) -> io::Result<ImportSumm
             parent: None,
             pinned: false,
             source_key: Some(source_key.into()),
+            carry: None,
         };
         if writer.commit(&a).is_ok() {
             summary.imported += 1;

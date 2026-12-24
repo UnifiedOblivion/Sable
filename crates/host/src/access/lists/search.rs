@@ -1,7 +1,7 @@
 //! Search as a list: the field, the filters, the results and what can be
 //! done with the one that is chosen.
 use super::*;
-use launcher::{Hit, Launcher};
+use launcher::{look::On, Hit, Launcher};
 
 /// The panel stands this far in from the corner of its window.
 const INSET: f32 = 20.;
@@ -35,6 +35,9 @@ pub fn search_list(bar: &Launcher, frame: Frame, in_results: bool) -> Tree {
     }
     let foot = (0., bar.height() - 40., bar.width(), 40.);
     list.text(0, "status", &bar.status, foot);
+    if bar.is_looked_into() {
+        return focused(list.finish(), Hit::Look(On::Body));
+    }
     preview(&mut list, bar);
     let row = in_results && !bar.search.hits.is_empty();
     let at = if row {
@@ -89,8 +92,26 @@ fn add(list: &mut List, bar: &Launcher, s: &Spot<Hit>) {
             let e = list.spot(0, Part::Button, what, bar.title(row), s);
             e.on = Some(bar.state(row) == "On")
         }
-        // The divider is for the pointer. The width is also a setting.
+        // The file that is looked at stands where the results were, and is
+        // one of them.
+        Hit::Look(On::Body) => {
+            let (name, reads) = bar.look_spoken().unwrap_or((name, None));
+            let results = list.group(Part::List, "Results");
+            let e = list.spot(results, Part::ListItem, what, name, s);
+            e.value = reads;
+            e.chosen = Some(true);
+            e.place = Some((bar.search.index() as i32 + 1, bar.search.hits.len() as i32));
+            // Something to press may be in the middle of it.
+            e.point.y = e.bounds.top + 4
+        }
+        // The divider is for the pointer. The width is also a setting. So is
+        // the bar beside a long text, which the keys turn.
         Hit::Divider | Hit::Menu(_) => {}
+        Hit::Look(on) if !on.is_button() => {}
+        Hit::Look(_) => {
+            let e = list.spot(0, Part::Button, what, name, s);
+            e.keys = keys.into()
+        }
         Hit::Preview => {
             let e = list.spot(0, Part::Button, what, name, s);
             e.keys = keys.into();

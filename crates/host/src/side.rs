@@ -1512,14 +1512,21 @@ fn research_item(question: &str, step: Option<voice::research::Step>) -> Item {
 /// What Ask has to say, as the first row. Its buttons are the ones that the
 /// line in the Notch would have.
 fn ask_item(steps: &island::steps::Steps) -> Item {
+    use crate::steps::files::says as files_say;
     use island::steps::{Ask, At, Key};
     let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect();
-    let counts = steps.asks() || steps.key() == Some(&Key::Undo);
+    // A question about files waits for as long as it takes.
+    let counts = steps.asks() && !steps.files || steps.key() == Some(&Key::Undo);
     let (tone, choices) = match (&steps.ask, steps.key()) {
         (Some(Ask::May { no, yes }), _) => (Tone::Waiting, (words(&[no, yes]), Some(1))),
         (Some(Ask::Which(answers)), _) => {
             let names = answers.iter().map(|a| a.name.clone());
-            let none = std::iter::once("None of these".to_owned());
+            let none = if steps.files {
+                files_say::LATER
+            } else {
+                "None of these"
+            };
+            let none = std::iter::once(none.to_owned());
             (Tone::Waiting, (names.chain(none).collect(), None))
         }
         (None, _) if steps.running() => (Tone::Working, (words(&["Stop"]), None)),
@@ -1546,7 +1553,7 @@ fn ask_item(steps: &island::steps::Steps) -> Item {
         key: number("ask"),
         tone,
         title: steps.words(),
-        detail: "Ask".into(),
+        detail: if steps.files { files_say::FILES } else { "Ask" }.into(),
         doing: doing.into(),
         choices: Choices {
             words: choices.0,

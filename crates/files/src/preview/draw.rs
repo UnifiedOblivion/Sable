@@ -187,7 +187,9 @@ impl View {
             c.line_of(Line {
                 cut: Cut::Middle,
                 ..line(
-                    &name.to_string_lossy(),
+                    // A mark that turns letters round must not make a
+                    // program look like a letter.
+                    &crate::tile::told(name.to_string_lossy()).0,
                     at.x + 26.,
                     y,
                     at.w - 26. - room - 16.,

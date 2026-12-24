@@ -7,6 +7,8 @@ pub enum Action {
     New,
     Admin,
     Location,
+    /// Show what is in a file that was found, without opening it.
+    Look,
     Pin,
     Quit,
     Path,
@@ -63,6 +65,8 @@ pub enum Action {
     OpenShelf,
     /// Copy a Shelf item or a pinned capture: its picture, text or file.
     CopyItem,
+    /// Put the files on the clipboard on the Shelf.
+    PasteFiles,
     /// Copy the text in a picture, reading it first if need be.
     CopyText,
     /// Float a capture above the desktop.
@@ -383,11 +387,14 @@ pub fn widget_items(present: impl Fn(&str) -> bool) -> Vec<Item> {
     }
     rows
 }
+fn empties(count: &str) -> String {
+    format!("Empty {count}")
+}
 /// The one row that empties the bin, naming how much goes.
 pub fn confirm_empty_items(count: &str) -> Vec<Item> {
     vec![
         back(),
-        Item::new(ConfirmEmpty, format!("Empty {count}"), Glyph::Trash, "")
+        Item::new(ConfirmEmpty, empties(count), Glyph::Trash, "")
             .danger()
             .group(),
     ]
@@ -737,6 +744,27 @@ pub fn shelf_items(kind: artifacts::Kind) -> Vec<Item> {
     );
     rows
 }
+/// What files offer that lie on the Shelf as one. Several are not opened at
+/// once, so the first row shows them in their folder.
+pub fn carried_items(many: bool, cut: bool) -> Vec<Item> {
+    // What was cut goes on as that.
+    let copy = match cut {
+        true => Item::new(CopyItem, "Cut", Glyph::Cut, ""),
+        false => Item::new(CopyItem, "Copy", Glyph::Copy, ""),
+    };
+    let place = |key| Item::new(Location, "Open File Location", Glyph::FolderOpen, key);
+    let off = Item::new(Delete, "Remove from Shelf", Glyph::Trash, "");
+    let off = off.danger().group();
+    if many {
+        return vec![place("Enter"), copy, off];
+    }
+    let open = Item::new(Primary, "Open", Glyph::External, "Enter");
+    vec![open, copy, place("").group(), off]
+}
+/// Files that were cut or copied elsewhere can go on the Shelf.
+pub fn paste_item() -> Item {
+    Item::new(PasteFiles, "Paste Files", Glyph::Paste, "Ctrl+V")
+}
 /// The menu of a pinned capture.
 pub fn pin_items() -> Vec<Item> {
     vec![
@@ -784,6 +812,13 @@ pub fn suite_items(i: usize) -> Vec<Item> {
         items.push(Item::new(Preferences, "Settings", Glyph::Gear, ""))
     }
     items
+}
+/// What Files adds for a file or a folder that was found, after the first row.
+/// A folder has a row of its own for where it lies.
+pub fn look_items(file: bool) -> impl Iterator<Item = Item> {
+    use ::files::words::PREVIEW;
+    let folder = || Item::new(Location, "Show in folder", Glyph::FolderOpen, "Ctrl Enter");
+    std::iter::once(Item::new(Look, PREVIEW, Glyph::Eye, "Space")).chain(file.then(folder))
 }
 pub fn generic_items(file: bool) -> Vec<Item> {
     vec![
@@ -884,6 +919,15 @@ impl Menu {
         m.highlight = Spring::new(m.top(0));
         m.room = m.height();
         m
+    }
+    /// Say on the page that empties the bin how much goes, and whether that is
+    /// news. None where another page is shown.
+    pub fn empties(&mut self, count: &str) -> Option<bool> {
+        let row = self.rows.iter_mut().find(|r| r.action == ConfirmEmpty)?;
+        let label = empties(count);
+        let new = row.label != label;
+        row.label = label.into();
+        Some(new)
     }
     /// Height of a page of `rows` in a menu like this one.
     pub fn height_of(&self, rows: &[Item]) -> f32 {

@@ -293,6 +293,7 @@ fn shelf() -> Vec<ShelfItem> {
         title: title.into(),
         thumb: matches!(tag, "Shot" | "Clip").then(cover),
         glyph,
+        pile: false,
         detail: if tag == "Clip" {
             "0:14".into()
         } else {

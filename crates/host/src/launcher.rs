@@ -12,9 +12,10 @@ mod answers;
 mod cards;
 mod classic;
 pub mod keys;
+pub mod look;
 mod places;
 #[cfg(test)]
-mod review;
+pub mod review;
 mod rows;
 pub mod sample;
 mod settle;
@@ -54,6 +55,8 @@ pub enum Hit {
     Enter,
     Menu(usize),
     Answer,
+    /// Something of the file that is looked at.
+    Look(look::On),
 }
 const FOOT: [(Hit, f32, f32); 4] = [
     (Hit::Tab, 0., 117.),
@@ -176,6 +179,12 @@ pub struct Launcher {
     stepped: Option<std::time::Instant>,
     /// The last save failed, and the loop has not looked at it yet.
     pub owed: std::cell::Cell<bool>,
+    /// Folders open in Sable, so what is found can be looked into.
+    pub looks: bool,
+    look: Option<look::Look>,
+    look_wants: (Vec<::files::preview::Ask>, Vec<u64>),
+    /// From the top of its thumb to the pointer that holds it.
+    grip: f32,
 }
 /// Steps closer together than this come from a key held down.
 const HELD: std::time::Duration = std::time::Duration::from_millis(70);
@@ -313,6 +322,10 @@ impl Launcher {
             press_at: (0., 0.),
             stepped: None,
             owed: Default::default(),
+            looks: false,
+            look: None,
+            look_wants: Default::default(),
+            grip: 0.,
         }
     }
     /// Whether the list and footer belong on screen. A compact Search shows
@@ -1125,7 +1138,7 @@ impl Launcher {
         if self.pinning.is_some() {
             return;
         }
-        let items = if let Some(a) = &self.answer {
+        let mut items = if let Some(a) = &self.answer {
             menu::answer_items(a.rgb.is_some())
         } else if let Some(e) = self.selected() {
             if let Some(a) = self.app(e) {
@@ -1140,6 +1153,10 @@ impl Launcher {
         } else {
             return;
         };
+        if self.looks_at().is_some() {
+            let file = self.has_file();
+            items.splice(1..1, menu::look_items(file));
+        }
         let mut menu = Menu::new(items, None, 0);
         menu.over = true;
         menu.title = match self.selected().filter(|_| self.answer.is_none()) {
@@ -1474,6 +1491,10 @@ impl Launcher {
         if y >= FIELD && (self.collapsed() || y >= self.height() || self.pane.x != 0.) {
             return None;
         }
+        // What is looked into lies over the results and the pane.
+        if self.is_looked_into() && (FIELD..439.).contains(&y) {
+            return self.look_hit(x, y);
+        }
         let stream = self.streamlined();
         if self.preview
             && inside(left - 5., 65., 10., 374.)
@@ -1663,6 +1684,7 @@ impl Launcher {
                 self.answer.as_ref().map_or("", |a| a.text.as_str()),
                 "Enter",
             ),
+            Hit::Look(on) => self.look_words(on),
             Hit::Row(_) | Hit::Toggle(_) | Hit::PreviewToggle | Hit::Divider | Hit::Menu(_) => {
                 ("", "")
             }
@@ -1685,6 +1707,7 @@ impl Launcher {
             Action::Pin if self.selected().is_some_and(|e| self.pinned(e)) => ("Pinned", ""),
             Action::Pin => ("Pin to Dock", ""),
             Action::Path => ("Copy Path", "Ctrl Shift C"),
+            Action::Location if self.looks => ("Show in folder", "Ctrl Enter"),
             Action::Location => ("Show in folder", ""),
             Action::Settings => ("Open Settings", ""),
             Action::Hex => ("Copy HEX", ""),
@@ -2054,14 +2077,14 @@ impl Launcher {
         self.field(c, p, caret);
         let open = self.uncovered();
         if open >= 1. {
-            self.body(c, p);
+            self.draw_results(c, p);
             self.footer(c, p)
         } else if open > 0. {
             // The panel is on its way: the list is uncovered from the
             // top and the footer rides on the lower edge, never over it.
             let foot = (height - HEIGHT + 439.).max(FIELD);
             c.fade(open, || {
-                c.clip(0., FIELD, width, foot - FIELD, || self.body(c, p));
+                c.clip(0., FIELD, width, foot - FIELD, || self.draw_results(c, p));
                 c.clip(0., foot, width, height - foot, || {
                     c.local(0., height - HEIGHT, 1., || self.footer(c, p))
                 })
@@ -2416,8 +2439,8 @@ impl Launcher {
     }
     /// The preview pane: an inset plate, concentric with the panel, and what
     /// is chosen on it. It is `share` of the way open.
-    fn pane(&self, c: &Canvas, p: Palette, share: f32) {
-        let (x, w) = (self.divider() + 2., WIDE - self.divider() - 12.);
+    /// The ground that is read on: that of the pane, and of what is looked at.
+    fn well(&self, c: &Canvas, p: Palette, x: f32, w: f32) {
         let r = concentric(24., 10.);
         let (ground, alpha) = match (p.focus, p.glass) {
             (true, _) => (WHITE, 0.035),
@@ -2429,6 +2452,10 @@ impl Launcher {
             let line = if p.contrast { 0.45 } else { 0.07 };
             c.ring(x, 72., w, 360., r, WHITE, line, c.px)
         }
+    }
+    fn pane(&self, c: &Canvas, p: Palette, share: f32) {
+        let (x, w) = (self.divider() + 2., WIDE - self.divider() - 12.);
+        self.well(c, p, x, w);
         if let Some(answer) = &self.answer {
             return c.fade(share, || self.answer_pane(c, answer));
         }
