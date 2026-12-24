@@ -2064,10 +2064,10 @@ fn a_shutdown_is_announced_with_a_way_to_stop_it() {
     assert!(app.deed_steps().key().is_none());
     app.bar.writable = false;
 }
-/// The names for a speech model: what is likely first, no more than forty,
-/// and none twice.
+/// The names for a speech model: what is open and nothing else, the likeliest
+/// first and none twice.
 #[test]
-fn likely_names_begin_with_what_is_in_use() {
+fn only_open_apps_are_named_to_a_speech_model() {
     let _com = events::Apartment::enter();
     let stand = Stand::new();
     let mut app = shell(&stand);
@@ -2086,30 +2086,23 @@ fn likely_names_begin_with_what_is_in_use() {
             ..Default::default()
         })
     }
-    app.bar.inventory.apps.push(discovery::Application {
-        id: "x".into(),
-        name: "Downloads".into(),
-        source: "Folder",
+    app.bar.prefs.dictionary = vec![Phrase {
+        written: "Obsidian".into(),
         ..Default::default()
-    });
-    let (open, installed) = app.likely_names();
-    assert_eq!(open, ["Steam", "Discord", "Spotify"]);
-    assert_eq!(installed[..2], ["Sublime Text", "Sublime Merge"]);
-    assert_eq!(installed.len(), 62);
-    let known = voice::names::Known {
-        open,
-        installed,
-        ..Default::default()
-    };
-    let names = voice::names::fitting(&known, true);
-    assert_eq!(names[..3], ["Steam", "Discord", "Spotify"]);
-    assert_eq!(names.len(), voice::names::MOST);
-    // Nothing of this goes anywhere until the person has allowed it.
+    }];
     app.bar.prefs.voice_mode = VoiceMode::Cloud;
-    let sent = |app: &App| app.voice_config().names;
-    app.bar.prefs.voice_send_names = false;
-    assert!(sent(&app).open.is_empty() && sent(&app).installed.is_empty());
+    let sent = |app: &App| voice::names::fitting(&app.voice_config().names);
     app.bar.prefs.voice_send_names = true;
-    assert_eq!(sent(&app).open.len(), 3);
+    // Sixty are closed. So is Steam, for all that the last act was about it.
+    assert_eq!(sent(&app), ["Obsidian", "Discord", "Spotify"]);
+    let mut apps = app.bar.inventory.apps.iter_mut();
+    apps.find(|a| a.name == "Steam").unwrap().windows = vec![(0x77, 77)];
+    assert_eq!(sent(&app), ["Obsidian", "Steam", "Discord", "Spotify"]);
+    // Off is off, and on this PC nobody needs them.
+    app.bar.prefs.voice_mode = VoiceMode::Local;
+    assert!(sent(&app).is_empty());
+    app.bar.prefs.voice_mode = VoiceMode::Cloud;
+    app.bar.prefs.voice_send_names = false;
+    assert!(sent(&app).is_empty());
     app.bar.writable = false;
 }

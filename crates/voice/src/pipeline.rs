@@ -126,14 +126,14 @@ pub struct PipelineConfig {
 }
 
 impl PipelineConfig {
-    /// The names that go to a cloud with this take: none unless the owner
-    /// has switched that on.
-    fn names_for(&self, asks: bool) -> Vec<String> {
+    /// The names that go to a cloud with this take: none where that is
+    /// switched off.
+    fn names_for_take(&self) -> Vec<String> {
         let p = &self.preferences;
         if !p.voice_send_names || p.voice_mode != VoiceMode::Cloud {
             return Vec::new();
         }
-        crate::names::fitting(&self.names, asks)
+        crate::names::fitting(&self.names)
     }
 }
 
@@ -1233,7 +1233,7 @@ fn retranscribe_with(
     transport: &dyn Transport,
     stop: &AtomicBool,
 ) -> Result<(String, String), String> {
-    let names = config.names_for(false);
+    let names = config.names_for_take();
     let heard = transcribe_take(capture, transport, &config.stt_model, &names, false, stop)
         .map_err(|e| e.to_string())?
         .trim()
@@ -1300,7 +1300,7 @@ fn run_pipeline(
             wake,
             VoiceEvent::Transcribing(Some(config.preferences.voice_mode)),
         );
-        let names = config.names_for(matches!(mode, Mode::Ask { .. }));
+        let names = config.names_for_take();
         let model = &config.stt_model;
         let private = keeps_nothing(&config.preferences, mode);
         let transport = transport.as_ref();

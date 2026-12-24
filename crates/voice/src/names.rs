@@ -1,11 +1,11 @@
 //! The few names that go to a transcription model with a take, so that it
 //! writes "Obsidian" and not "obsidian" or "of Sidian".
 //!
-//! They leave the PC with the sound, so they go only where the owner has
-//! switched that on. The host says what it knows in `Known`: apps, playlists
-//! and the person's own dictionary. Contacts, window titles, documents and
-//! addresses have no place in it. A short list that fits the moment helps. A
-//! long one makes a model write names that nobody said.
+//! They leave the PC with the sound, and a switch in Settings keeps them here.
+//! The host says what it knows in `Known`: the apps that are open and the
+//! person's own dictionary. Apps that are closed, playlists, contacts, window
+//! titles, documents and addresses have no place in it. A short list that fits
+//! the moment helps. A long one makes a model write names that nobody said.
 
 use std::collections::HashSet;
 
@@ -18,37 +18,21 @@ pub const MOST: usize = 40;
 pub struct Known {
     /// Apps with a window open.
     pub open: Vec<String>,
-    /// Apps that are here and not open.
-    pub installed: Vec<String>,
-    pub playlists: Vec<String>,
     /// Words the person put in the dictionary, as they are written.
     pub own: Vec<String>,
 }
 
 impl std::fmt::Debug for Known {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self {
-            open,
-            installed,
-            playlists,
-            own,
-        } = self;
-        let n = [open.len(), installed.len(), playlists.len(), own.len()];
-        write!(f, "Known({n:?})")
+        let Self { open, own } = self;
+        write!(f, "Known({:?})", [open.len(), own.len()])
     }
 }
 
-/// The names for one take. A question can be about any app or playlist. A
-/// dictation is about what is open.
-pub fn fitting(known: &Known, asks: bool) -> Vec<String> {
-    let none = &Vec::new();
-    // How many of each at most. What one leaves free the next ones take.
-    let lists: [(&Vec<String>, usize); 4] = [
-        (&known.own, 16),
-        (&known.open, if asks { 10 } else { 24 }),
-        (if asks { &known.playlists } else { none }, 10),
-        (if asks { &known.installed } else { none }, MOST),
-    ];
+/// The names for one take.
+pub fn fitting(known: &Known) -> Vec<String> {
+    // How many of each at most. What one leaves free the other one takes.
+    let lists = [(&known.own, 16), (&known.open, 24)];
     let mut seen = HashSet::new();
     let mut names = Vec::new();
     let mut take = |list: &Vec<String>, most: usize, names: &mut Vec<String>| {
@@ -133,33 +117,26 @@ mod tests {
 
     #[test]
     fn a_take_gets_a_short_list_that_fits_it() {
-        let known = Known {
-            open: list("Open", 14),
-            installed: list("Installed", 200),
-            playlists: list("Playlist", 30),
-            own: list("Own", 100),
-        };
-        let count =
-            |names: &[String], what: &str| names.iter().filter(|n| n.starts_with(what)).count();
-        let ask = fitting(&known, true);
-        assert_eq!(ask.len(), MOST);
-        let of = |what| count(&ask, what);
-        assert_eq!(
-            (of("Own"), of("Open"), of("Playlist"), of("Installed")),
-            (16, 10, 10, 4)
-        );
-        // The likeliest of each list, and none twice.
-        assert!(ask.contains(&"Open aa".into()) && ask.contains(&"Installed ad".into()));
-        assert_eq!(ask.iter().collect::<HashSet<_>>().len(), MOST);
-        // A dictation is not about an app that is closed.
-        let dictation = fitting(&known, false);
-        assert_eq!(
-            count(&dictation, "Installed") + count(&dictation, "Playlist"),
-            0
-        );
-        assert_eq!(count(&dictation, "Open"), 14);
-        assert_eq!(dictation.len(), MOST);
-        assert!(fitting(&Known::default(), true).is_empty());
+        for (open, own, gives) in [
+            (50, 100, (24, 16)),
+            // What one leaves free the other one takes.
+            (14, 100, (14, 26)),
+            (50, 3, (37, 3)),
+            (5, 3, (5, 3)),
+            (0, 0, (0, 0)),
+        ] {
+            let known = Known {
+                open: list("Open", open),
+                own: list("Own", own),
+            };
+            let names = fitting(&known);
+            let of = |what| names.iter().filter(|n| n.starts_with(what)).count();
+            assert_eq!((of("Open"), of("Own")), gives);
+            // The likeliest of each list, and none twice.
+            assert!(open == 0 || names.contains(&"Open aa".into()));
+            assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len());
+            assert!(names.len() <= MOST);
+        }
     }
 
     #[test]
@@ -187,10 +164,9 @@ mod tests {
                 "Code™ Studio".into(),
                 "日本語入力".into(),
             ],
-            ..Default::default()
         };
         assert_eq!(
-            fitting(&known, true),
+            fitting(&known),
             [
                 "Kubernetes",
                 "C++",
@@ -202,7 +178,7 @@ mod tests {
             ]
         );
         // Nothing of it can be printed by mistake.
-        assert_eq!(format!("{known:?}"), "Known([3, 0, 0, 13])");
+        assert_eq!(format!("{known:?}"), "Known([3, 13])");
     }
 
     #[test]
