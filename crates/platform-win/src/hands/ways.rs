@@ -15,7 +15,19 @@ pub struct Place {
     pub app: String,
     /// The language Windows speaks.
     pub language: String,
-    pub class: String,
+    class: String,
+}
+impl Place {
+    /// WPF and MFC add a mark of this start of the app to the class, behind
+    /// `[` or `:`. With it no way would ever be found again.
+    pub fn new(app: &str, language: &str, class: &str) -> Self {
+        let class = class.split(['[', ':']).next().unwrap_or_default();
+        Self {
+            app: app.into(),
+            language: language.into(),
+            class: class.into(),
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Way {
@@ -137,11 +149,7 @@ mod tests {
     use super::*;
 
     fn place() -> Place {
-        Place {
-            app: "music".into(),
-            language: "de".into(),
-            class: "WinUIDesktopWin32WindowClass".into(),
-        }
+        Place::new("music", "de", "WinUIDesktopWin32WindowClass")
     }
     fn file(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("sable-ways-{}-{name}.json", std::process::id()))
@@ -183,6 +191,25 @@ mod tests {
             ..place()
         };
         assert!(ways.get(&other, wish("play")).is_none());
+    }
+    #[test]
+    fn a_way_holds_when_the_app_starts_again() {
+        let mut ways = Ways::default();
+        let first = "HwndWrapper[Music.exe;;c42816b4-3023-4e4b-8a60-aac88fa28e06]";
+        let again = "HwndWrapper[Music.exe;;0b1f7c11-90de-4a55-b0a7-51f0a1c5b7f3]";
+        for class in [first, again] {
+            let place = Place::new("music", "en", class);
+            ways.learn(place, 1, wish("play"), "play", Kind::Button);
+        }
+        assert_eq!(ways.all.len(), 1);
+        assert!(!serde_json::to_string(&ways.all)
+            .unwrap()
+            .contains("c42816b4"));
+        let place = Place::new("music", "en", "Afx:00400000:b:00010003");
+        ways.learn(place, 1, wish("play"), "play", Kind::Button);
+        let place = Place::new("music", "en", "Afx:7ff60000:b:00010005");
+        assert!(ways.get(&place, wish("play")).is_some());
+        assert_eq!(ways.all.len(), 2);
     }
     #[test]
     fn two_failures_end_a_way_and_a_success_between_saves_it() {

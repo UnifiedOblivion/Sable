@@ -582,11 +582,7 @@ impl Hands {
         }
         let root = self.root(&ward, terms)?;
         self.wake(&ward, &root, terms)?;
-        let place = ways::Place {
-            app: ward.exe.clone(),
-            language: self.languages[0].clone(),
-            class: ward.class.clone(),
-        };
+        let place = ways::Place::new(&ward.exe, &self.languages[0], &ward.class);
         let wish = ways::wish(what);
         let wanted = words::names(what, Some(&self.languages));
         let right = |s: &Seen| kinds.is_empty() || kinds.contains(&s.kind);
