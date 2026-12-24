@@ -103,8 +103,20 @@ impl Claim {
                     .collect()
             }
             Ask::NewFolder(at, name) => c.changes = [key(&at.join(name.os()))].into(),
-            Ask::Recycle(what) | Ask::Delete(what) => {
+            // Where the plan finds that something in the bin was, is told apart
+            // like all that has no name in the request.
+            Ask::Recycle(what) | Ask::Delete(what) | Ask::Restore(what) => {
                 c.changes = what.iter().map(|p| key(p)).collect()
+            }
+            Ask::EmptyBin(drive) => {
+                let all = || (b'A'..=b'Z').map(|b| format!(r"{}:\", b as char).into());
+                let one = drive.iter().filter_map(|p| p.ancestors().last());
+                let mut roots: Vec<PathBuf> = one.map(Path::to_owned).collect();
+                if roots.is_empty() {
+                    roots = all().collect()
+                }
+                let bin = |root: &PathBuf| key(&root.join("$Recycle.Bin"));
+                c.changes = roots.iter().map(bin).collect()
             }
         }
         c.short()

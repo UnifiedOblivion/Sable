@@ -50,8 +50,7 @@ pub fn set(case: &Case, part: Kind) -> Set {
     let room = Room::new("stops");
     files(&room, case.files);
     let world = World::new(&room, (case.rules)(&room)).unwrap();
-    let first = seen(&room);
-    let before = contents(&first);
+    let (first, before) = (seen(&room), everything(&room));
     let mut id = 0;
     if part != Kind::Copy {
         id = world.job(&(case.ask)(&room), case.answer).unwrap().id;
@@ -233,7 +232,7 @@ fn told_the_truth(engine: &Engine, report: &Report) -> Result<(), String> {
     };
     let path = |at: &At| {
         job.plan.folders[at.folder as usize]
-            .shown
+            .place
             .join(at.name.os())
     };
     let there = |at: &Option<At>| {
@@ -309,7 +308,7 @@ pub fn old_files_are_there(engine: &Engine, report: &Report) -> Result<(), Strin
 /// Only deletes do not go on, those of an Undo included: they are reported,
 /// and turning the job round gives back what had gone.
 pub fn came_to_its_end(case: &Case, set: &Set, part: Kind) -> Result<(), String> {
-    if case.name == "for good" {
+    if ["for good", "the bin is emptied"].contains(&case.name) {
         return Ok(());
     }
     let world =
@@ -351,9 +350,14 @@ pub fn came_to_its_end(case: &Case, set: &Set, part: Kind) -> Result<(), String>
         {
             return Ok(());
         }
+        // A folder that still has something in it has only been looked at.
+        let did = |(e, i): (&Ended, &Item)| {
+            let stays = |n: &Note| matches!(n, Note::Stays(_));
+            e.end == End::Done && !(i.act == Act::Empty && e.notes.iter().any(stays))
+        };
         if !said(End::Failed(Trouble::Left)) {
             want = &to
-        } else if said(End::Done) {
+        } else if ends.iter().zip(&job.plan.items).any(did) {
             let id = if part == Kind::Copy { job.id } else { set.id };
             let r = world
                 .turn(

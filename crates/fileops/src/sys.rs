@@ -460,6 +460,8 @@ pub enum Step {
     FlushRestored,
     /// What went to the bin, before it is written down where it lies.
     FlushBinned,
+    /// What went from the bin for good, before the notes about it go.
+    FlushEmptied,
     /// What Windows wrote into a protected folder, where anybody may.
     FlushDirect,
     /// What a new worker finds, before it writes down what it saw.
@@ -576,6 +578,10 @@ pub trait Sys: Send + Sync {
     /// Free bytes for this user.
     fn space(&self, at: &Folder) -> Res<u64>;
     fn bin(&self, at: &Folder) -> Res<BinRoom>;
+    /// The folders in which Windows keeps what this user has thrown away: that
+    /// of the drive of this path, or those of all fixed drives. Whether there
+    /// is one yet is not said.
+    fn bins(&self, drive: Option<&Path>) -> Vec<PathBuf>;
     /// Drives that are never changed from now on, whatever is asked.
     fn never(&self, drives: Vec<VolumeId>);
     /// Who has it open. Empty when Windows cannot say.

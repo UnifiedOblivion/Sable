@@ -22,6 +22,7 @@ pub fn steps() -> Vec<Step> {
         FlushBack,
         FlushRestored,
         FlushBinned,
+        FlushEmptied,
         FlushDirect,
         FlushFirst,
         FlushCleared,

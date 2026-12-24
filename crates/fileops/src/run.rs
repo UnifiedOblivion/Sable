@@ -5,6 +5,7 @@
 //! step. The order of the steps in `files` is the whole of the safety of a
 //! copy; `safety.md` 4 to 6 has the reasons.
 use crate::{
+    bin,
     guard::Will,
     job::*,
     journal::{written, Journal},
@@ -12,6 +13,7 @@ use crate::{
     plan::{fits_bin, Question},
     prove, recover,
     sys::*,
+    taken::{above, below, key},
     undo::bin_takes,
 };
 use std::{
@@ -890,7 +892,7 @@ impl<'a> Run<'a> {
                         .back
                         .clone()
                         .expect("Restore has something in the bin");
-                    match self.folder(to.folder, Will::Change)? {
+                    match self.folder(to.folder, self.will(n))? {
                         Ok(f) => {
                             self.not_gone(n, &f)?;
                             if self
@@ -909,7 +911,7 @@ impl<'a> Run<'a> {
                     }
                 }
                 // Nothing goes on that removes, once the user is not there.
-                Act::Empty if matches!(self.job.plan.kind, Kind::Delete | Kind::Recycle) => {
+                Act::Empty if self.job.plan.kind.removes() => {
                     let from = self.from(n);
                     let there = match self.folder(from.folder, Will::Take)? {
                         Ok(f) => self.there(&f, &from.name).map(|l| l.is_some()),
@@ -1470,8 +1472,13 @@ impl<'a> Run<'a> {
     // --- folders ---------------------------------------------------------
 
     fn folders(&mut self) -> Go {
-        let new = |n: &usize| self.job.state[*n].made.is_none();
+        let brought = self.brought();
+        let new =
+            |n: &usize| self.job.state[*n].made.is_none() && !self.is_in(&self.to(*n), &brought);
         let all: Vec<_> = self.left(&[Act::Folder]).into_iter().filter(new).collect();
+        self.make(all)
+    }
+    fn make(&mut self, all: Vec<usize>) -> Go {
         if all.is_empty() || self.stopping()? {
             return Ok(());
         }
@@ -1638,16 +1645,17 @@ impl<'a> Run<'a> {
     /// when there is nothing in them.
     fn empty(&mut self) -> Go {
         // Asked for by name, or left over by what moved out of it.
-        let delete = matches!(self.job.plan.kind, Kind::Delete | Kind::Recycle);
+        let delete = self.job.plan.kind.removes();
+        let all = self.left(&[Act::Empty]);
         // Every plan lists the inner ones first.
-        for n in self.left(&[Act::Empty]) {
+        for n in all.iter().copied() {
             if self.job.cancelled || self.stopping()? {
                 self.end(n, End::Cancelled);
                 continue;
             }
             self.empty_one(n, delete)?;
         }
-        Ok(())
+        self.notes_go(&all)
     }
     fn empty_one(&mut self, n: usize, delete: bool) -> Go {
         self.unpin();
@@ -2886,7 +2894,12 @@ impl<'a> Run<'a> {
                 name: self.first(n),
                 ..self.to(n)
             };
-            match self.out_of_bin(&at, &old.stamp)? {
+            let place = s.bin.as_ref().map(|b| b.place.clone());
+            let bin = Binned {
+                stamp: old.stamp,
+                place: place.unwrap_or_default(),
+            };
+            match self.out_of_bin(&at, &bin)? {
                 Ok(name) if name == at.name => {}
                 Ok(name) => self.note(n, Note::OldNamed(name)),
                 // It was to go there, and nobody has ever seen it there.
@@ -3344,9 +3357,8 @@ impl<'a> Run<'a> {
     // --- away ------------------------------------------------------------
 
     fn recycle(&mut self) -> Go {
-        self.unpin();
-        let all = self.left(&[Act::Recycle]);
-        for part in all.chunks(BATCH) {
+        for part in self.apart(self.left(&[Act::Recycle])) {
+            self.unpin();
             for asking in [false, true] {
                 let part: Vec<_> = part
                     .iter()
@@ -3361,6 +3373,28 @@ impl<'a> Run<'a> {
             }
         }
         Ok(())
+    }
+    /// As many as go to the bin at once. A folder goes after what this job has
+    /// taken out of it, and nobody can move it while that is in hand.
+    fn apart(&self, all: Vec<usize>) -> Vec<Vec<usize>> {
+        let mut parts: Vec<Vec<usize>> = vec![];
+        let (mut seen, mut open) = (HashSet::new(), HashSet::new());
+        for n in all {
+            let from = self.from(n);
+            let full = parts.last().is_none_or(|part| part.len() == BATCH);
+            if full || (self.item(n).folder && open.contains(&self.key_of(&from))) {
+                parts.push(vec![]);
+                seen.clear();
+                open.clear()
+            }
+            if seen.insert(from.folder) {
+                let place = key(&self.job.plan.folders[from.folder as usize].place);
+                open.extend(above(&place).map(<[u16]>::to_vec));
+                open.insert(place);
+            }
+            parts.last_mut().expect("there is one by now").push(n)
+        }
+        parts
     }
     /// These go to the bin, by the name they have and if they are still what
     /// they were. Copies of ours that it would not take come back.
@@ -3475,7 +3509,34 @@ impl<'a> Run<'a> {
                 }
             }
             self.stopping()?;
+            self.notes_go(part)?
         }
+        Ok(())
+    }
+    /// Windows' notes about what has just gone from the bin for good. Each goes
+    /// when its file is gone on the disk as well: one that came back after a
+    /// power cut could not be found in the bin without its note.
+    fn notes_go(&mut self, all: &[usize]) -> Go {
+        let done = |n: &usize| self.sofar.ends[*n] == Some(End::Done);
+        let gone = |n: &usize| self.item(*n).known.is_some() && done(n);
+        let all: Vec<_> = all.iter().copied().filter(gone).collect();
+        if all.is_empty() {
+            return Ok(());
+        }
+        self.flush_drives(Step::FlushEmptied, all.iter().copied())?;
+        let mut go = vec![];
+        for n in all {
+            let from = self.from(n);
+            let at = self.folder(from.folder, Will::Take)?.ok();
+            go.extend(at.zip(bin::note_of(&from.name)).map(|it| (it, from.name)))
+        }
+        each(self.sys.threads(), go, |((at, note), name)| {
+            if matches!(self.there(&at, &name), Ok(None)) {
+                // One that stays is about nothing, and Windows shows none.
+                let note = self.sys.open(&at, &note, How::Remove);
+                let _ = note.and_then(|f| self.sys.remove(f, None));
+            }
+        });
         Ok(())
     }
     /// Copies of ours that are taken back: to the bin wherever there is one.
@@ -3611,103 +3672,242 @@ impl<'a> Run<'a> {
 
     // --- out of the bin --------------------------------------------------
 
+    /// Folders that come out of the bin in this job, by their paths.
+    fn brought(&self) -> HashSet<Vec<u16>> {
+        let all = self.left(&[Act::Restore]).into_iter();
+        all.filter(|n| self.item(*n).folder)
+            .map(|n| self.key_of(&self.to(n)))
+            .collect()
+    }
+    fn key_of(&self, at: &At) -> Vec<u16> {
+        let place = &self.job.plan.folders[at.folder as usize].place;
+        below(&key(place), &at.name)
+    }
+    /// Whether this name is in one of these folders, however deep.
+    fn is_in(&self, at: &At, folders: &HashSet<Vec<u16>>) -> bool {
+        let inside = || {
+            let place = key(&self.job.plan.folders[at.folder as usize].place);
+            folders.contains(&place) || above(&place).any(|p| folders.contains(p))
+        };
+        !folders.is_empty() && inside()
+    }
+    /// How the folder is opened that this item goes to. Where only an
+    /// administrator may write, Windows' engine asks for that.
+    fn will(&self, n: usize) -> Will {
+        if self.item(n).writer == Writer::Asking {
+            Will::Take
+        } else {
+            Will::Change
+        }
+    }
+    /// As many at once as Windows can do in one go. What goes into a folder
+    /// that comes out of the bin itself waits for that one, and so do the
+    /// folders that are made in it.
     fn restore(&mut self) -> Go {
-        for n in self.left(&[Act::Restore]) {
-            if self.stopping()? {
-                self.end(n, End::Cancelled);
+        let (brought, mut new) = (self.brought(), HashSet::new());
+        let mut part: Vec<usize> = vec![];
+        for n in self.left(&[Act::Folder, Act::Restore]) {
+            let to = self.to(n);
+            let folder = self.item(n).act == Act::Folder;
+            if folder && !self.is_in(&to, &brought) {
                 continue;
             }
-            let (to, back) = (
-                self.to(n),
-                self.item(n)
-                    .back
-                    .clone()
-                    .expect("Restore has something in the bin"),
-            );
-            // Taking an Undo back may have something in its way.
-            if self.item(n).old.is_some() && self.make_way(vec![n])?.is_empty() {
+            let other = part.first().is_some_and(|m| self.will(*m) != self.will(n));
+            if folder || other || part.len() == BATCH || self.is_in(&to, &new) {
+                self.restore_part(std::mem::take(&mut part))?;
+                new.clear()
+            }
+            if folder {
+                self.make(vec![n])?;
                 continue;
             }
-            match self.out_of_bin(&to, &back.stamp)? {
-                Ok(name) => {
-                    if name != to.name {
-                        self.note(n, Note::Named(name))
+            if self.item(n).folder {
+                new.insert(self.key_of(&to));
+            }
+            part.push(n)
+        }
+        self.restore_part(part)
+    }
+    fn restore_part(&mut self, part: Vec<usize>) -> Go {
+        let Some(will) = part.first().map(|n| self.will(*n)) else {
+            return Ok(());
+        };
+        if self.stopping()? {
+            part.into_iter().for_each(|n| self.end(n, End::Cancelled));
+            return Ok(());
+        }
+        let (mut items, mut all) = (vec![], vec![]);
+        // What the user has agreed to replace goes first.
+        for n in self.make_way(part)? {
+            let (to, back) = (self.to(n), self.item(n).back.clone());
+            match self.folder(to.folder, will)? {
+                Ok(at) => {
+                    items.push(n);
+                    let back = back.expect("Restore has something in the bin");
+                    all.push((at, to.name, back))
+                }
+                Err(f) => self.fail(n, no_folder(f)),
+            }
+        }
+        *self.ahead.get_mut() = 0;
+        let told = |_: u64, said: u32| {
+            self.ahead.store(said, Relaxed);
+            self.tell(false);
+            true
+        };
+        let said = self.all_out_of_bin(&all, will == Will::Take, &told);
+        if said.iter().any(Result::is_ok) {
+            self.flush_all(Step::FlushRestored)?
+        }
+        let mut placed = vec![];
+        for ((n, (at, name, back)), r) in items.into_iter().zip(all).zip(said) {
+            match r {
+                Ok(new) => {
+                    if new != name {
+                        self.note(n, Note::Named(new))
                     }
-                    self.put(vec![Record::InPlace(vec![(n as u32, back.stamp)])])?;
-                    self.end(n, End::Done)
+                    placed.push((n as u32, back.stamp))
+                }
+                // Undo gives the reason, and changes nothing else.
+                Err(Trouble::Taken) if self.job.plan.kind == Kind::Restore => {
+                    self.late(n, &at, &name)?
                 }
                 Err(why) => self.fail(n, why),
             }
         }
+        let done: Vec<_> = placed.iter().map(|p| p.0 as usize).collect();
+        self.put(vec![Record::InPlace(placed)])?;
+        done.into_iter().for_each(|n| self.end(n, End::Done));
         Ok(())
     }
-    /// One file comes back to a name. By its ID, wherever in the bin it is.
-    fn out_of_bin(&mut self, to: &At, stamp: &Stamp) -> Go<Result<Name, Trouble>> {
+    /// One thing comes back to a name.
+    fn out_of_bin(&mut self, to: &At, bin: &Binned) -> Go<Result<Name, Trouble>> {
         let at = match self.folder(to.folder, Will::Change)? {
             Ok(f) => f,
-            Err(f) if f.why() == Why::Missing => return Ok(Err(Trouble::Folder)),
-            Err(f) => return Ok(Err(f.into())),
+            Err(f) => return Ok(Err(no_folder(f))),
         };
-        if self
-            .there(&at, &to.name)
-            .is_ok_and(|l| l.is_some_and(|l| l.stamp.same_file(stamp)))
-        {
-            return Ok(Ok(to.name.clone()));
+        let all = [(at, to.name.clone(), bin.clone())];
+        let said = self.all_out_of_bin(&all, false, &|_, _| true).pop();
+        let said = said.expect("one answer");
+        if said.is_ok() {
+            self.flush_all(Step::FlushRestored)?
         }
-        let found = match self.in_bin(&at, stamp) {
-            Ok(Some(found)) => found,
-            Ok(None) => {
-                let name = self.came_back(&at, stamp).map_err(Trouble::from);
-                return Ok(name.and_then(|name| name.ok_or(Trouble::NotInBin)));
+        Ok(said)
+    }
+    /// Where in the bin this lies: by its ID, wherever that is. Where IDs do
+    /// not last, at the place it was seen at, if it still looks the same.
+    fn place_in_bin(&self, near: &Folder, bin: &Binned) -> Res<Option<PathBuf>> {
+        if bin.stamp.id != 0 {
+            return Ok(self.in_bin(near, &bin.stamp)?.map(|b| b.place));
+        }
+        let Some((home, name)) = bin.place.parent().zip(Name::of(&bin.place)) else {
+            return Ok(None);
+        };
+        let home = self.sys.folder(home, Will::Take);
+        match home.and_then(|home| self.there(&home, &name)) {
+            Ok(there) => Ok(there
+                .filter(|l| is_it(l, &bin.stamp))
+                .map(|_| bin.place.clone())),
+            Err(f) if f.why() == Why::Missing => Ok(None),
+            Err(f) => Err(f),
+        }
+    }
+    /// What there is to do before this has its name again.
+    fn way_back(&self, at: &Folder, name: &Name, bin: &Binned) -> Result<Back, Trouble> {
+        let here = || {
+            let there = self.there(at, name);
+            there.is_ok_and(|l| l.is_some_and(|l| is_it(&l, &bin.stamp)))
+        };
+        let lasts = bin.stamp.id != 0;
+        if lasts && here() {
+            return Ok(Back::Here(name.clone()));
+        }
+        let Some(place) = self.place_in_bin(at, bin)? else {
+            // It came back before a cut.
+            let back = if lasts {
+                self.came_back(at, &bin.stamp)?
+            } else {
+                here().then(|| name.clone())
+            };
+            return back.map(Back::Here).ok_or(Trouble::NotInBin);
+        };
+        match self.there(at, name)? {
+            None => Ok(Back::From(place)),
+            Some(_) => Err(Trouble::Taken),
+        }
+    }
+    /// These come back to their names, as one order. The name each has then:
+    /// another one when somebody took its own at the last moment.
+    fn all_out_of_bin(
+        &self,
+        all: &[(Arc<Folder>, Name, Binned)],
+        asking: bool,
+        told: ToldOfAll,
+    ) -> Vec<Result<Name, Trouble>> {
+        let ways: Vec<_> = all
+            .iter()
+            .map(|(at, name, bin)| self.way_back(at, name, bin))
+            .collect();
+        let mut orders = vec![];
+        for ((at, name, _), way) in all.iter().zip(&ways) {
+            if let Ok(Back::From(bin)) = way {
+                let to = (at.as_ref(), name);
+                orders.push(Order::Restore { bin, to })
             }
-            Err(f) => return Ok(Err(f.into())),
-        };
-        match self.there(&at, &to.name) {
-            Ok(None) => {}
-            Ok(Some(_)) => return Ok(Err(Trouble::Taken)),
-            Err(f) => return Ok(Err(f.into())),
         }
-        let said = self
-            .windows(
-                &[Order::Restore {
-                    bin: &found.place,
-                    to: (&at, &to.name),
-                }],
-                false,
-                &|_, _| true,
-            )
-            .pop()
-            .expect("one answer");
+        let mut said = vec![];
+        if !orders.is_empty() {
+            said = self.windows(&orders, asking, told)
+        }
+        drop(orders);
+        let mut said = said.into_iter();
+        let mut out = vec![];
+        for ((at, name, bin), way) in all.iter().zip(ways) {
+            out.push(match way {
+                Err(why) => Err(why),
+                Ok(Back::Here(name)) => Ok(name),
+                Ok(Back::From(_)) => {
+                    let said = said.next().expect("one answer for each order");
+                    self.has_come(said, at, name, bin)
+                }
+            })
+        }
+        out
+    }
+    /// The name of what Windows has given back, seen there.
+    fn has_come(
+        &self,
+        said: Res<Arrived>,
+        at: &Folder,
+        name: &Name,
+        bin: &Binned,
+    ) -> Result<Name, Trouble> {
         let name = match said {
             Ok(Arrived::Named(name)) => name,
-            Ok(_) => return Ok(Err(Trouble::Lost)),
+            Ok(_) => return Err(Trouble::Lost),
             // Windows did not say, so it is looked for where it was to be.
-            Err(f) if f.code == NO_ANSWER => to.name.clone(),
-            Err(f) => return Ok(Err(f.into())),
+            Err(f) if f.code == NO_ANSWER => name.clone(),
+            Err(f) => return Err(f.into()),
         };
         // Windows has said that it came. Only another file, or none, says no.
-        if self
-            .there(&at, &name)
-            .is_ok_and(|l| !l.is_some_and(|l| l.stamp.same_file(stamp)))
-        {
-            return Ok(Err(match self.in_bin(&at, stamp) {
-                Ok(Some(_)) => Trouble::Unknown,
-                Ok(None) => Trouble::Lost,
-                Err(f) => f.into(),
-            }));
+        let there = self.there(at, &name);
+        if there.is_ok_and(|l| !l.is_some_and(|l| is_it(&l, &bin.stamp))) {
+            return Err(match self.place_in_bin(at, bin)? {
+                Some(_) => Trouble::Unknown,
+                None => Trouble::Lost,
+            });
         }
-        self.flush_all(Step::FlushRestored)?;
-        Ok(Ok(name))
+        Ok(name)
     }
     /// Another file had the name when Windows came for it, and nobody said yes
     /// to that one. It gets its name again, or `name (2)`, or the user hears
     /// that it is in the bin.
     fn wrong_one_back(&mut self, n: usize, at: &At, bin: &Binned) -> Go {
-        let mut back = self.out_of_bin(at, &bin.stamp)?;
+        let mut back = self.out_of_bin(at, bin)?;
         if back == Err(Trouble::Taken) {
             if let Ok(folder) = self.folder(at.folder, Will::Change)? {
                 let name = self.free(&folder, &at.name);
-                back = self.out_of_bin(&At { name, ..*at }, &bin.stamp)?
+                back = self.out_of_bin(&At { name, ..*at }, bin)?
             }
         }
         match back {
@@ -3728,7 +3928,7 @@ impl<'a> Run<'a> {
                 continue;
             }
             from.name = item.old_name.clone().unwrap_or(from.name);
-            match self.out_of_bin(&from, &back.stamp)? {
+            match self.out_of_bin(&from, &back)? {
                 Ok(name) if name != from.name => self.note(n, Note::OldNamed(name)),
                 Ok(_) => {}
                 Err(why) => self.note(n, Note::OldInBin(why)),
@@ -3965,6 +4165,20 @@ impl<'a> Run<'a> {
 }
 fn aside_name(id: JobId) -> Name {
     aside(id)
+}
+/// Why nothing can come into a folder that could not be opened.
+fn no_folder(fault: Fault) -> Trouble {
+    match fault.why() {
+        Why::Missing => Trouble::Folder,
+        _ => fault.into(),
+    }
+}
+/// How something comes back out of the bin.
+enum Back {
+    /// It has, under this name.
+    Here(Name),
+    /// It lies there.
+    From(PathBuf),
 }
 /// One rename of a group.
 #[derive(Clone, Copy, Debug, PartialEq)]

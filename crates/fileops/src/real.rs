@@ -1040,6 +1040,17 @@ impl Sys for Real {
             None => BinRoom { on: false, free: 0 },
         })
     }
+    fn bins(&self, drive: Option<&Path>) -> Vec<PathBuf> {
+        let Some(user) = platform_win::pipe::user_id() else {
+            return vec![];
+        };
+        let roots = match drive {
+            Some(path) => letter(path).into_iter().map(PathBuf::from).collect(),
+            None => platform_win::recycle::roots(),
+        };
+        let bin = |root: PathBuf| root.join("$Recycle.Bin").join(&user);
+        roots.into_iter().map(bin).collect()
+    }
     fn holders(&self, at: &Folder, name: &Name) -> Vec<Holder> {
         let path = HSTRING::from(plain(&at.dos.join(name.os())).as_os_str());
         let (mut session, mut key) = (0u32, [0u16; 64]);

@@ -4,7 +4,7 @@
 //! Jobs that run wait for each other by their paths (`work.rs`). This is for
 //! the one that is not running, so that nobody takes its files away from it
 //! without hearing that a job needs them.
-use crate::{job::*, names::*};
+use crate::{job::*, names::*, sys::VolumeId};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -28,7 +28,8 @@ pub fn above(path: &[u16]) -> impl Iterator<Item = &[u16]> {
     cuts.filter(|(_, u)| **u == u16::from(b'\\'))
         .map(|(n, _)| &path[..n])
 }
-fn below(folder: &[u16], name: &Name) -> Key {
+/// A name in a folder of which this is the path.
+pub fn below(folder: &[u16], name: &Name) -> Key {
     [folder, &[u16::from(b'\\')], &name.fold()].concat()
 }
 
@@ -93,6 +94,9 @@ pub fn needed<'a>(plan: &Plan, open: impl Iterator<Item = &'a Job>) -> Vec<(usiz
     let itself: HashSet<&[u16]> = wants.iter().map(|w| &w.1[..]).collect();
     let around: HashSet<&[u16]> = wants.iter().flat_map(|w| above(&w.1)).collect();
     let mut taken = Taken::default();
+    // What lies in the bin is known by its ID: it may be there before its place
+    // is on record.
+    let mut in_bin: HashMap<(VolumeId, u128), u128> = HashMap::new();
     for job in open {
         // A job may have a million files. Only folders that have to do with
         // this plan are looked into.
@@ -114,6 +118,17 @@ pub fn needed<'a>(plan: &Plan, open: impl Iterator<Item = &'a Job>) -> Vec<(usiz
         let needs = job.settled.is_none() && !job.cancelled;
         for (n, (item, s)) in job.plan.items.iter().zip(&job.state).enumerate() {
             let one_by_one = matches!(item.act, Act::Folder | Act::Empty);
+            // What is to come out of the bin, and an old file that has to when
+            // the new one does not arrive. Also once the user has said stop.
+            let back = item.back.as_ref().map(|b| b.stamp);
+            let back = back.filter(|_| item.act != Act::Restore || s.placed.is_none());
+            let old = item.old.map(|o| o.stamp);
+            let old = old.filter(|_| (s.to_bin || s.bin.is_some()) && s.placed.is_none());
+            for stamp in back.into_iter().chain(old) {
+                if stamp.id != 0 && job.settled.is_none() {
+                    in_bin.insert((stamp.volume, stamp.id), job.plan.number);
+                }
+            }
             if let Some(from) = &item.from {
                 if needs {
                     take(from, &from.name, !one_by_one)
@@ -139,6 +154,13 @@ pub fn needed<'a>(plan: &Plan, open: impl Iterator<Item = &'a Job>) -> Vec<(usiz
         .iter()
         .filter_map(|(n, path, goes)| Some((*n, taken.by(path, *goes)?)))
         .collect();
+    let by_id = |(n, item): (usize, &Item)| {
+        let goes = item.was.filter(|_| item.act != Act::Copy);
+        let what = goes.or(item.back.as_ref().map(|b| b.stamp))?;
+        Some((n, *in_bin.get(&(what.volume, what.id))?))
+    };
+    out.extend(plan.items.iter().enumerate().filter_map(by_id));
+    out.sort_by_key(|n| n.0);
     out.dedup_by_key(|n| n.0);
     out
 }
@@ -146,7 +168,6 @@ pub fn needed<'a>(plan: &Plan, open: impl Iterator<Item = &'a Job>) -> Vec<(usiz
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::VolumeId;
 
     fn at(folder: u32, name: &str) -> Option<At> {
         Some(At {

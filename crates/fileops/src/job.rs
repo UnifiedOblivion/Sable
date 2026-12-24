@@ -16,7 +16,18 @@ pub enum Kind {
     Delete = 6,
     Undo = 7,
     Redo = 8,
+    /// Out of the bin, to where it was.
+    Restore = 9,
+    /// What was in the bin when the user said yes goes for good.
+    EmptyBin = 10,
 }
+}
+impl Kind {
+    /// What is in a folder goes by name as well, and not because it has moved
+    /// away. No such job goes on by itself after a cut.
+    pub fn removes(self) -> bool {
+        matches!(self, Self::Delete | Self::Recycle | Self::EmptyBin)
+    }
 }
 wire! {
 /// A folder a job works in.
@@ -127,6 +138,9 @@ pub struct Item {
     pub open: bool,
     /// For `Undo` and `Redo`: the item of the first job that this turns round.
     pub origin: Option<u32>,
+    /// What the user knows `from` as, when that is a name in the bin: where it
+    /// was.
+    pub known: Option<PathBuf>,
     /// Bytes, for the progress.
     pub size: u64,
 }
@@ -149,8 +163,16 @@ impl Item {
             without: vec![],
             open: false,
             origin: None,
+            known: None,
             size: 0,
         }
+    }
+    /// What it is about, for the user.
+    pub fn path(&self, folders: &[Place]) -> PathBuf {
+        let at = self.from.as_ref().or(self.to.as_ref());
+        let shown = |a: &At| folders[a.folder as usize].shown.join(a.name.os());
+        let known = self.known.clone();
+        known.or_else(|| at.map(shown)).unwrap_or_default()
     }
     /// What would go with the source of a move for good, and nobody has said
     /// yes to that. The mark of the internet is only told about.
@@ -214,6 +236,9 @@ pub enum Clash {
     /// The target cannot keep it encrypted: whoever has that drive can read
     /// the copy.
     Encryption = 7,
+    /// So many things in the bin, of this size together, go for good. One
+    /// question for all of them, and a yes to just these.
+    EmptyBin = 8 (count: u32, size: u64),
 }
 }
 wire! {
@@ -236,9 +261,11 @@ impl Clash {
             Self::Taken(..) if gone => &[Answer::Both],
             Self::Taken(_, _, true, _) | Self::Twin => &[Answer::Both, Answer::Skip],
             Self::Taken(..) => &[Answer::Both, Answer::Replace, Answer::Skip],
-            Self::NoBin | Self::Streams(_) | Self::Forever | Self::Encryption => {
-                &[Answer::Yes, Answer::Skip]
-            }
+            Self::NoBin
+            | Self::Streams(_)
+            | Self::Forever
+            | Self::Encryption
+            | Self::EmptyBin(..) => &[Answer::Yes, Answer::Skip],
             Self::Stuck(_) if gone => &[Answer::Again, Answer::Both],
             Self::Stuck(_) => &[Answer::Again, Answer::Both, Answer::Skip],
         }
@@ -326,6 +353,9 @@ pub enum Trouble {
     /// Another job that is not over needs this file or this name: the one with
     /// this number. That one has to go on or be ended first.
     InJob = 30 (number: u128),
+    /// Windows' note about it is not in the bin or says nothing, so nobody
+    /// knows where it was.
+    NoNote = 31,
 }
 }
 impl Trouble {

@@ -39,12 +39,8 @@ pub struct Past {
 
 fn report(job: &Job) -> Option<Report> {
     let ends = job.settled.as_ref()?;
-    let shown = |i: &Item| {
-        let at = i.from.as_ref().or(i.to.as_ref());
-        at.map(|a| job.plan.folders[a.folder as usize].shown.join(a.name.os()))
-    };
     let items = job.plan.items.iter().zip(ends).filter(|(_, e)| !e.plain());
-    let rest = items.map(|(i, e)| (shown(i).unwrap_or_default(), e.clone()));
+    let rest = items.map(|(i, e)| (i.path(&job.plan.folders), e.clone()));
     Some(Report {
         id: job.id,
         kind: job.plan.kind,
@@ -348,21 +344,17 @@ impl Engine {
         let past = |j: &Job| {
             let last: Vec<_> = undo::last(&journal.jobs, j).into_iter().flatten().collect();
             let undone = !last.is_empty() && last.iter().all(|l| undo::is_back(l.0));
-            let first = j
-                .plan
-                .items
-                .iter()
-                .find_map(|i| i.from.as_ref().or(i.to.as_ref()));
+            let first = j.plan.items.first();
             Past {
                 id: j.id,
                 kind: j.plan.kind,
                 time: j.plan.time,
-                what: first
-                    .map(|a| j.plan.folders[a.folder as usize].shown.join(a.name.os()))
-                    .unwrap_or_default(),
+                what: first.map(|i| i.path(&j.plan.folders)).unwrap_or_default(),
                 count: j.plan.items.len() as u32,
                 undone,
-                can: !last.is_empty() && j.plan.items.iter().all(back),
+                can: !last.is_empty()
+                    && j.plan.kind != Kind::EmptyBin
+                    && j.plan.items.iter().all(back),
             }
         };
         journal
@@ -395,6 +387,8 @@ impl Engine {
         match about.iter().find(|j| j.id == id) {
             // One that is halted, say, still has some of it in hand.
             _ if about.iter().any(|j| j.settled.is_none()) => not(Trouble::Busy(vec![])),
+            // Not even a folder that had nothing in it.
+            Some(first) if first.plan.kind == Kind::EmptyBin => not(Trouble::NotInBin),
             Some(first) => {
                 let mut draft = undo::turned(&*self.sys, number, &about, first, kind)?;
                 let bad = self.needed(&mut draft).into_iter();

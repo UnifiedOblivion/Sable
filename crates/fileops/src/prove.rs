@@ -20,7 +20,7 @@ impl Aligned {
     }
 }
 /// Fill as much as there is.
-fn fill(sys: &dyn Sys, file: &File, at: u64, into: &mut [u8]) -> Res<usize> {
+pub fn fill(sys: &dyn Sys, file: &File, at: u64, into: &mut [u8]) -> Res<usize> {
     let mut done = 0;
     while done < into.len() {
         match sys.read(file, at + done as u64, &mut into[done..])? {

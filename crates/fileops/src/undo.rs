@@ -266,11 +266,11 @@ fn refusals(sys: &dyn Sys, draft: &Draft) -> (Vec<(PathBuf, Trouble)>, Vec<usize
             })
             .clone()
     };
-    // Folders and names that this job makes or gives up itself.
+    // Folders and names that this job makes, brings back or gives up itself.
     let makes: Vec<PathBuf> = plan
         .items
         .iter()
-        .filter(|i| i.act == Act::Folder)
+        .filter(|i| i.act == Act::Folder || (i.act == Act::Restore && i.folder))
         .filter_map(|i| i.to.as_ref())
         .map(|t| plan.folders[t.folder as usize].place.join(t.name.os()))
         .collect();

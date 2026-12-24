@@ -5,6 +5,7 @@
 //! for: a second drive, a stick, a full disk, a bin that is not the owner's,
 //! a power cut, a drive that is pulled out, a copy that is not one.
 use crate::{
+    bin,
     disk::*,
     guard::*,
     names::*,
@@ -588,10 +589,10 @@ impl Lab {
             for e in list.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if let Some(rest) = name.strip_prefix("$I") {
-                    let was = std::fs::read_to_string(e.path()).unwrap();
+                    let was = bin::note_says(&std::fs::read(e.path()).unwrap()).unwrap();
                     let place = e.path().with_file_name(format!("$R{rest}"));
                     if std::fs::symlink_metadata(&place).is_ok() {
-                        out.insert(was, place);
+                        out.insert(was.to_string_lossy().into_owned(), place);
                     }
                 }
             }
@@ -681,7 +682,7 @@ impl Lab {
                     .map(|e| format!(".{}", e.to_string_lossy()))
                     .unwrap_or_default();
                 let note = bin.join(format!("$I{n:08x}{end}"));
-                std::fs::write(&note, plain(&path).to_string_lossy().as_bytes()).map_err(io)?;
+                std::fs::write(&note, bin::note(&plain(&path))).map_err(io)?;
                 self.made(volume, &note);
                 let home = self.real.folder(&bin, Will::Change)?;
                 let new = Name::text(&format!("$R{n:08x}{end}")).unwrap();
@@ -1216,6 +1217,15 @@ impl Sys for Lab {
                 _ => Ok(BinRoom { on: false, free: 0 }),
             },
         )
+    }
+    /// Never the owner's, whatever bin the test has.
+    fn bins(&self, drive: Option<&Path>) -> Vec<PathBuf> {
+        let local = self.rules.volumes.iter().filter(|v| v.1.local);
+        let drives = local.map(|v| &v.0).chain([&self.room]);
+        match drive {
+            Some(path) => vec![self.bin_of(path)],
+            None => drives.map(|d| self.bin_of(d)).collect(),
+        }
     }
     fn holders(&self, at: &Folder, name: &Name) -> Vec<Holder> {
         // Windows takes a quarter of a second to say.
