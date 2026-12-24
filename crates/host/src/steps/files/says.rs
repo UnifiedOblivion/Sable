@@ -1,0 +1,65 @@
+//! What the Notch says about files that are being changed, beside the words of
+//! `files/jobs/words.rs`, which the windows of Files have as well. One line
+//! has to name the file here, where a window shows it.
+use super::*;
+use ::files::words::{counted, items};
+
+/// Puts a question away. It waits behind the sign.
+pub const LATER: &str = "Later";
+/// Whose line it is, in the Side Notch.
+pub const FILES: &str = "Files";
+
+/// A line with nothing in it that turns its letters round: a name comes from
+/// whoever made the file.
+pub fn plain(text: String) -> String {
+    ::files::told(text.into()).0.into_owned()
+}
+/// What is asked about one file, or about several that ask the same.
+pub fn asks(q: &Question, many: usize) -> String {
+    let file = words::name(q.to.as_deref().unwrap_or(&q.from));
+    let all = items(many);
+    let one = many == 1;
+    plain(match &q.clash {
+        Clash::Taken(..) if one => words::asks(q, Some(&file)),
+        Clash::Taken(..) => format!("{} names are taken already", counted(many)),
+        Clash::Twin if one => format!("Two of the files are called “{file}”"),
+        Clash::Twin => format!("{} of the files share a name", counted(many)),
+        Clash::NoBin if one => format!("The Recycle Bin can’t take “{file}”"),
+        Clash::NoBin => format!("The Recycle Bin can’t take {all}"),
+        Clash::Forever if one => format!("Delete “{file}” for good?"),
+        Clash::Forever => format!("Delete {all} for good?"),
+        Clash::Streams(_) if one => format!("“{file}” would lose something kept with it"),
+        Clash::Streams(_) => format!("{all} would lose something kept with them"),
+        Clash::Stuck(32 | 33) if one => format!("Another program is using “{file}”"),
+        Clash::Stuck(32 | 33) => format!("Other programs are using {all}"),
+        Clash::Stuck(_) if one => format!("Windows doesn’t get past “{file}”"),
+        Clash::Stuck(_) => format!("Windows doesn’t get past {all}"),
+        Clash::Encryption if one => format!("The copy of “{file}” would not be encrypted"),
+        Clash::Encryption => format!("The copies of {all} would not be encrypted"),
+    })
+}
+/// An answer, by what it does to all of them.
+pub fn answer(q: &Question, many: usize, reply: Reply) -> String {
+    let good = !matches!(q.clash, Clash::Taken(_, _, false, false));
+    match reply {
+        Reply::Replace if good && many > 1 => "Replace all".into(),
+        Reply::Replace if good => words::answer(&q.clash, reply).into(),
+        Reply::Replace => "Replace for good".into(),
+        Reply::Skip if many > 1 => "Skip all".into(),
+        _ => words::answer(&q.clash, reply).into(),
+    }
+}
+/// Why one file is where it was, or what else there is to say about it. Only
+/// the reason: the line has no room for more.
+pub fn about(path: &Path, what: &str) -> String {
+    let what = what.split(". ").next().unwrap_or_default();
+    plain(format!("“{}”: {what}", words::name(path)))
+}
+/// The sign on the resting line, for a screen reader.
+pub fn sign(of: Errand) -> String {
+    match of {
+        Errand::Files(Some(share)) => format!("Changing files, {share}%"),
+        Errand::Files(None) => "Changing files".into(),
+        _ => "Files need an answer".into(),
+    }
+}

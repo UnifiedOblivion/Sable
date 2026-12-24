@@ -3,6 +3,7 @@
 use super::*;
 // The Notch has a control of the same name.
 use crate::access::Level as Range;
+use crate::steps::files::says;
 use island::{ConnectorCard, Control, Errand};
 
 pub fn notch_list(n: &Island, frame: Frame) -> Tree {
@@ -50,6 +51,7 @@ fn resting(n: &Island) -> String {
     let errand = match n.errand {
         Some(Errand::Update(share)) => format!("Update {share}% downloaded"),
         Some(Errand::LowBattery(left)) => format!("Battery low, {left}%"),
+        Some(of) => says::sign(of),
         None => String::new(),
     };
     let deed = n.steps.words();
@@ -86,7 +88,7 @@ fn words(list: &mut List, n: &Island) {
                 return;
             }
             for (i, (step, at)) in n.listed_steps().enumerate() {
-                let said = joined([step.says.as_str(), step.mark.word()]);
+                let said = joined([step.says.as_str(), step.mark.word(), &step.far]);
                 list.text(0, &format!("step {i}"), &said, at)
             }
         }
@@ -177,9 +179,15 @@ fn add(list: &mut List, n: &Island, s: &Spot<Control>) {
             let i = button(None, &name);
             list.items[i].open = Some(open)
         }
+        Jobs => {
+            let name = n.errand.map_or_else(String::new, says::sign);
+            button(None, &name);
+        }
         StopRun => {
             let i = button(None, "Stop");
-            list.items[i].keys = "Esc".into()
+            if !n.steps.files {
+                list.items[i].keys = "Esc".into()
+            }
         }
         Undo => {
             button(None, "Undo");
@@ -210,7 +218,11 @@ fn add(list: &mut List, n: &Island, s: &Spot<Control>) {
             None => {}
         },
         Dismiss => {
-            let i = button(None, "None of these");
+            let name = match n.steps.files {
+                true => says::LATER,
+                false => "None of these",
+            };
+            let i = button(None, name);
             list.items[i].keys = "Esc".into()
         }
         StopTimer(_) => {

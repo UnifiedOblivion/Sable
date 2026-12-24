@@ -37,7 +37,7 @@ impl At {
     }
 }
 /// What a step is about: an app's own icon, or a sign.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Face {
     Image(Arc<Image>),
     Glyph(Glyph),
@@ -56,6 +56,8 @@ pub struct Step {
     pub says: String,
     pub face: Option<Face>,
     pub mark: At,
+    /// How far it is, for something that goes on beside what the line tells.
+    pub far: String,
 }
 /// What can be pressed at the end of a line that says what came of an act.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,7 +79,7 @@ pub struct End {
 #[derive(Clone, Debug)]
 pub struct Answer {
     pub name: String,
-    pub face: Option<Arc<Image>>,
+    pub face: Option<Face>,
 }
 #[derive(Clone, Debug)]
 pub enum Ask {
@@ -195,6 +197,9 @@ struct Said {
     rows: Vec<String>,
     wide: f32,
     tail_wide: f32,
+    /// How wide it has been. A line whose figures change does not shrink and
+    /// grow with them.
+    was_wide: f32,
 }
 /// Size of the words, of a question, and of what follows them.
 const SAID: f32 = 13.;
@@ -243,7 +248,7 @@ impl Said {
             self.wide = self.wide.max(measure(&self.next, NEXT).min(ROOM));
             rows.push(self.next.clone())
         }
-        self.wide = self.wide.ceil() + 1.;
+        self.wide = (self.wide.ceil() + 1.).max(self.was_wide);
         self.tail_wide = self.tail.width(&measure);
         self.rows = rows
     }
@@ -273,9 +278,12 @@ enum Light {
     Passing(Option<f32>, u32),
 }
 
-/// Everything Ask is doing, as the Notch is told of it.
+/// Everything Ask is doing, as the Notch is told of it. Jobs that change
+/// files use the same line while Ask has no need of it.
 #[derive(Default)]
 pub struct Steps {
+    /// It is about files now.
+    pub files: bool,
     shown: Shown,
     said: Said,
     /// The line before this one, and how far this one has taken over.
@@ -359,6 +367,32 @@ impl Steps {
             says: step.says,
             face: step.face,
             mark: step.mark,
+            tail: Tail::Stop,
+            ..Default::default()
+        })
+    }
+    /// A job with files that goes on, with the stop at its end, and the ones
+    /// beside it on the list.
+    pub fn job(&mut self, job: Step, beside: Vec<Step>) {
+        self.close();
+        let before = self.listed();
+        self.run = beside;
+        self.run.push(job.clone());
+        self.running = true;
+        self.lower(before);
+        if self.speaks() && self.said.says == job.says && self.said.tail == Tail::Stop {
+            // Its figures change where they stand.
+            self.said.was_wide = self.said.wide;
+            self.said.next = job.far;
+            self.said.set(notice::about);
+            self.fresh = true;
+            return;
+        }
+        self.say(Said {
+            says: job.says,
+            next: job.far,
+            face: job.face,
+            mark: job.mark,
             tail: Tail::Stop,
             ..Default::default()
         })
@@ -512,6 +546,14 @@ impl Steps {
     pub fn clear(&mut self) {
         self.shown = Shown::Nothing;
         self.held.grip = Grip::Free
+    }
+    /// Whoever had the line lets go of it. What comes next is no part of that
+    /// run, and is about files or not.
+    pub fn pass_on(&mut self, files: bool) {
+        self.run.clear();
+        self.running = false;
+        self.scroll = 0;
+        self.files = files
     }
     /// Who has the pointer and the keys now.
     pub fn hold(&mut self, grip: Grip) {
@@ -848,6 +890,10 @@ impl Island {
             self.badge(c, self.lit_mark(p, said.mark), said.mark, at, 5.5)
         }
     }
+    /// Something waits for an answer.
+    pub(super) fn asks_mark(&self, c: &Canvas, at: (f32, f32)) {
+        self.badge(c, AMBER, At::Unseen, at, 6.5)
+    }
     /// How a step went, as a small round sign.
     fn badge(&self, c: &Canvas, ink: u32, mark: At, (x, y): (f32, f32), r: f32) {
         c.dot(x, y, r, ink, 1.);
@@ -941,15 +987,21 @@ impl Island {
                 c.fill(at.0, at.1, side, side, 2., WHITE, 1.)
             }
             Tail::Dismiss => {
-                let gauge = RingGauge {
-                    x: x + w / 2.,
-                    y,
-                    r: 10.,
-                    width: 1.6,
-                    value: left,
-                    done: 0.,
-                };
-                c.ring_gauge(gauge, None, self.lamp(), p);
+                if self.steps.span.long > 0. {
+                    let gauge = RingGauge {
+                        x: x + w / 2.,
+                        y,
+                        r: 10.,
+                        width: 1.6,
+                        value: left,
+                        done: 0.,
+                    };
+                    c.ring_gauge(gauge, None, self.lamp(), p)
+                } else {
+                    // Nothing runs out.
+                    c.fill(x, top, w, h, r, WHITE, 0.13 + 0.1 * heat);
+                    self.framed(c, p, bounds, r)
+                }
                 let ink = mix(LIGHT, WHITE, heat);
                 c.glyph(Glyph::Close, x + w / 2. - 6., y - 6., 12., ink)
             }
@@ -1092,10 +1144,9 @@ impl Island {
             self.button(c, k, bounds, r, || {
                 self.plate(c, p, bounds, r, self.heat(k));
                 let at = (x + 9., y + (h - 22.) / 2.);
-                match &answer.face {
-                    Some(img) => c.image_arc(img, at.0, at.1, 22., 22.),
-                    None => c.widget_icon(Glyph::Window, at.0, at.1, 22., p, false),
-                }
+                let window = Face::Glyph(Glyph::Window);
+                let face = answer.face.as_ref().unwrap_or(&window);
+                self.draw_face(c, p, Some(face), at, 22.);
                 c.text(
                     &answer.name,
                     x + 41.,
@@ -1133,17 +1184,23 @@ impl Island {
     fn draw_step(&self, c: &Canvas, p: Palette, step: &Step, (x, y): (f32, f32), right: f32) {
         let (mark, ink) = (step.mark, self.mark_ink(c, p, step.mark));
         match mark {
-            At::Doing => {}
+            At::Doing => {
+                if let Some(face) = &step.face {
+                    self.draw_face(c, p, Some(face), (x - 8., y - 8.), 16.)
+                }
+            }
             At::Seen => c.glyph(Glyph::Check, x - 7., y - 7., 14., ink),
             At::Unseen | At::Failed => self.badge(c, ink, mark, (x, y), 6.5),
             At::Left => c.glyph(Glyph::Minus, x - 7., y - 7., 14., p.secondary_ink()),
         }
-        let word = mark.word();
         let mut room = right - x - WORDS;
-        if !word.is_empty() {
-            let wide = c.measure(word, 11.5, 1) + 12.;
-            c.text_right(word, right - wide, y - 0.5, wide, 11.5, 1, ink);
-            room -= wide
+        let quiet = (step.far.as_str(), p.secondary_ink());
+        for (word, ink) in [(mark.word(), ink), quiet] {
+            if !word.is_empty() {
+                let wide = c.measure(word, 11.5, 1) + 12.;
+                c.text_right(word, right - wide, y - 0.5, wide, 11.5, 1, ink);
+                room -= wide
+            }
         }
         let said = match mark {
             At::Seen | At::Left => p.secondary_ink(),
@@ -1363,6 +1420,72 @@ mod tests {
         i.steps.clear();
         settle(&mut i);
         assert!(!controls(&i).contains(&Control::Undo));
+    }
+    /// The figures of a job change where they stand, and the line keeps the
+    /// width they had.
+    #[test]
+    fn a_job_with_files_changes_its_figures_in_place() {
+        let mut i = Island::default();
+        let job = |far: &str| Step {
+            far: far.into(),
+            ..doing("Copying 3 items to Backup")
+        };
+        i.steps.pass_on(true);
+        i.steps.job(
+            job("9%, 210 MB/s, 14 minutes left"),
+            vec![doing("Deleting")],
+        );
+        settle(&mut i);
+        let wide = i.surface_size().0;
+        assert_eq!(i.steps.listed(), 1);
+        let found = controls(&i);
+        assert!(found.contains(&Control::StopRun) && found.contains(&Control::Steps));
+        i.steps.job(job("99%"), vec![]);
+        assert!(i.steps.was.is_none(), "nothing takes the place of anything");
+        settle(&mut i);
+        assert_eq!((i.surface_size().0, i.steps.listed()), (wide, 0));
+        assert!(i.steps.words().ends_with("99%"));
+        // What comes next is no part of it.
+        i.steps.pass_on(false);
+        i.steps.step(doing("Opening Music"));
+        assert_eq!((i.steps.run.len(), i.steps.files), (1, false));
+    }
+    /// The sign can be pressed wherever it stands, but takes the line from
+    /// nobody, and a line about files needs no sign of them beside it.
+    #[test]
+    fn the_sign_of_files_leads_to_them() {
+        let mut i = Island {
+            errand: Some(Errand::Files(Some(45))),
+            ..Default::default()
+        };
+        i.readout.time = "9:41 AM".into();
+        i.readout.date = "Thu 17".into();
+        i.readout.temp = "72°F".into();
+        settle(&mut i);
+        assert!(controls(&i).contains(&Control::Jobs));
+        let wide = i.surface_size().0;
+        i.errand = Some(Errand::Files(None));
+        settle(&mut i);
+        assert!(controls(&i).contains(&Control::Jobs) && i.surface_size().0 < wide);
+        i.steps.step(doing("Opening Music"));
+        settle(&mut i);
+        assert!(!controls(&i).contains(&Control::Jobs));
+        assert_eq!(i.activities().1, Some(Activity::Errand));
+        i.steps.pass_on(true);
+        i.steps.job(doing("Copying"), vec![]);
+        assert_eq!(i.activities(), (Some(Activity::Deed), None));
+        // One that waits for an answer goes before a timer, and one that is
+        // at work after it.
+        i.steps.clear();
+        i.readout.countdown = Some(Countdown {
+            id: 1,
+            seconds: 5,
+            total: 9,
+        });
+        let (errand, timer) = (Some(Activity::Errand), Some(Activity::Timer));
+        assert_eq!(i.activities(), (timer, errand));
+        i.errand = Some(Errand::FilesAsk);
+        assert_eq!(i.activities(), (errand, timer));
     }
     #[test]
     fn it_rests_once_it_has_been_said_and_leaves_nothing_behind() {

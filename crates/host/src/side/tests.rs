@@ -584,8 +584,7 @@ pub(super) fn deeds() -> Vec<(&'static str, island::steps::Steps)> {
     let mut runs = Steps::default();
     runs.step(Step {
         says: "Opening the draft".into(),
-        face: None,
-        mark: At::Doing,
+        ..Default::default()
     });
     let mut may = Steps::default();
     let ask = Ask::May {

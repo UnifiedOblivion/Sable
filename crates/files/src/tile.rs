@@ -30,7 +30,7 @@ fn turns(c: char) -> bool {
 }
 /// A name without such marks, so its letters stand in the order they are in.
 /// It is a new one only where there were any.
-pub(crate) fn told(name: Cow<str>) -> (Cow<str>, bool) {
+pub fn told(name: Cow<str>) -> (Cow<str>, bool) {
     if !name.contains(turns) {
         return (name, false);
     }

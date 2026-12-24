@@ -655,6 +655,46 @@ fn a_reader_hears_the_steps_and_the_answers_of_ask() {
     );
     named(&notch(&settled(n)), "Show it");
 }
+/// Files that are being changed have a sign to press, and a question of theirs
+/// can wait: that is what its last button says.
+#[test]
+fn a_reader_hears_of_the_jobs_with_files() {
+    use island::steps::{Answer, Ask, Step};
+    let mut n = Island {
+        rest_width: 132.,
+        ..Default::default()
+    };
+    n.errand = Some(island::Errand::Files(Some(45)));
+    let mut n = settled(n);
+    let sign = named(&notch(&n), "Changing files, 45%").what;
+    assert_eq!(sign, Some(What::Notch(Control::Jobs)));
+    n.errand = Some(island::Errand::FilesAsk);
+    let mut n = settled(n);
+    named(&notch(&n), "Files need an answer");
+    n.steps.pass_on(true);
+    let job = |says: &str, far: &str| Step {
+        says: says.into(),
+        far: far.into(),
+        ..Default::default()
+    };
+    let beside = vec![job("Deleting 3 items", "80%")];
+    n.steps.job(job("Copying 9 items", "45%"), beside);
+    n.state = State::Steps;
+    let mut n = settled(n);
+    let tree = notch(&n);
+    named(&tree, "Copying 9 items. 45%");
+    named(&tree, "Deleting 3 items, 80%");
+    assert_eq!(named(&tree, "Stop").keys, "", "Esc only puts it away");
+    let answers = ["Keep both", "Skip"].map(|name| Answer {
+        name: name.into(),
+        face: None,
+    });
+    let ask = Ask::Which(answers.into());
+    n.steps.pass_on(true);
+    n.steps
+        .ask("“a” is there".into(), None, ask, Instant::now(), 0.);
+    named(&notch(&settled(n)), "Later");
+}
 /// What is under way is read with the line, also where only a sign shows it.
 #[test]
 fn the_resting_notch_reads_what_is_under_way() {
@@ -767,7 +807,14 @@ fn search_lists_the_file_that_is_looked_at() {
         bar.select(file.unwrap());
         bar.looks = true;
         assert!(bar.look(0.));
-        while bar.step_look(0.1, 0., &r, 1.5, true) {}
+        let mut t = 0.;
+        let mut rest = |bar: &mut Launcher| loop {
+            t += 0.1;
+            if !bar.step_look(0.1, t, &r, 1.5, true) {
+                break;
+            }
+        };
+        rest(&mut bar);
         let tree = searched(&bar, true);
         let file = tree.focused().expect("the file has the keyboard");
         assert_eq!(
@@ -777,7 +824,7 @@ fn search_lists_the_file_that_is_looked_at() {
         assert_eq!(file.part, Part::ListItem);
         assert_eq!(named(&tree, "Close the preview").keys, "Space");
         bar.look_away();
-        while bar.step_look(0.1, 0., &r, 1.5, true) {}
+        rest(&mut bar);
         let tree = searched(&bar, true);
         assert_eq!(tree.focused().map(|e| e.part), Some(Part::ListItem));
         assert!(tree.items.iter().all(|e| e.name != "Close the preview"))

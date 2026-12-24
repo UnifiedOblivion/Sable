@@ -70,7 +70,7 @@ pub use rename::Naming;
 pub use shared::{is_root, Known, Pin, Shared, View, Views};
 pub use shown::Picture;
 pub use tabs::Tab;
-pub use tile::Tile;
+pub use tile::{told, Tile};
 pub use under::Under;
 
 /// The keys held down with another, or with a button.

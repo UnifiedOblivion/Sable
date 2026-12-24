@@ -53,6 +53,16 @@ pub enum Errand {
     Update(u8),
     /// The charge left in a battery that is running out, in hundredths.
     LowBattery(u8),
+    /// Files are being changed, however many jobs that takes: how far, in
+    /// hundredths, once that is known.
+    Files(Option<u8>),
+    /// One of these jobs cannot go on without an answer.
+    FilesAsk,
+}
+impl Errand {
+    pub fn is_files(self) -> bool {
+        matches!(self, Self::Files(_) | Self::FilesAsk)
+    }
 }
 /// What the resting line can be about, the most pressing first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +70,8 @@ pub enum Activity {
     /// What Ask does for the person or has just done, in words. They asked
     /// for it a moment ago and look here for it.
     Deed,
-    /// An agent that cannot go on without an answer.
+    /// An agent that cannot go on without an answer. A job with files that
+    /// cannot comes right after it.
     Asking,
     Recording,
     Timer,
@@ -348,19 +359,29 @@ impl Island {
             _ => Activity::Agent,
         });
         let asking = agent.filter(|a| *a == Activity::Asking);
+        // What the words are about needs no sign beside them.
+        let told = self.steps.files && self.steps.speaks();
+        let errand = |asks: bool| {
+            let errand = self.errand.filter(|e| (*e == Errand::FilesAsk) == asks);
+            let errand = errand.filter(|e| !(told && e.is_files()));
+            errand.map(|_| Activity::Errand)
+        };
         let mut all = [
             asking,
+            errand(true),
             self.recording.then_some(Activity::Recording),
             self.readout.countdown.map(|_| Activity::Timer),
-            self.errand.map(|_| Activity::Errand),
+            errand(false),
             agent.filter(|a| *a == Activity::Agent),
             (self.side_ears && self.playing).then_some(Activity::Music),
         ]
         .into_iter()
         .flatten();
         if self.steps.speaks() {
-            // A question has the line alone.
-            let second = all.next().filter(|_| self.steps.ask.is_none());
+            // A question has the line alone, but one about files came by
+            // itself and does not hide an agent that waits.
+            let beside = |a: &Activity| told && *a == Activity::Asking;
+            let second = all.next().filter(|a| self.steps.ask.is_none() || beside(a));
             return (Some(Activity::Deed), second);
         }
         if self.steps.lingers() {
@@ -404,7 +425,14 @@ impl Island {
             Asking | Agent => (22., 20.),
             Recording => (14., long(self.elapsed as u32)),
             Timer => (20., long(self.readout.countdown.map_or(0, |t| t.total))),
-            Errand => (20., 32.),
+            Errand => {
+                let room = match self.errand {
+                    Some(status::Errand::Files(None)) => 0.,
+                    Some(status::Errand::FilesAsk) => 16.,
+                    _ => 32.,
+                };
+                (20., room)
+            }
             Music => (20., 18.),
         };
         let undo = main == Undo;
@@ -422,14 +450,13 @@ impl Island {
                 trail.push(*piece, *w)
             }
         }
-        trail.push(
-            if undo {
-                Piece::Tail
-            } else {
-                Piece::Report(main)
-            },
-            report,
-        );
+        if report > 0. {
+            let piece = match undo {
+                true => Piece::Tail,
+                false => Piece::Report(main),
+            };
+            trail.push(piece, report)
+        }
         match second {
             // It stands as it stood beside its words, in the same place.
             Some(Undo) => trail.push(Piece::Tail, self.deed_tail()),
@@ -505,13 +532,25 @@ impl Island {
         if let Some(k) = self.deed_key_at(x) {
             return k;
         }
-        let stop = self.readout.countdown.filter(|_| {
+        let on = |which: fn(Piece) -> bool| {
             let mut places = self.places(self.activities(), self.size.0.x);
-            places.any(|(piece, at, w)| {
+            places.any(|(piece, at, w)| which(piece) && (x - at - w / 2.).abs() <= w.max(26.) / 2.)
+        };
+        let files = |piece| {
+            use Piece::*;
+            matches!(piece, Sign(a) | Report(a) | Second(a) if a == Activity::Errand)
+        };
+        // Not while Ask has the line: it would have to be taken from it.
+        let free = self.steps.files || !self.steps.shows();
+        if free && self.errand.is_some_and(Errand::is_files) && on(files) {
+            return Control::Jobs;
+        }
+        let stop = self.readout.countdown.filter(|_| {
+            on(|piece| {
                 matches!(
                     piece,
                     Piece::Sign(Activity::Timer) | Piece::Second(Activity::Timer)
-                ) && (x - at - w / 2.).abs() <= 13.
+                )
             })
         });
         // A line of Ask's leads to its steps, every other one to the Hub.
@@ -695,8 +734,12 @@ impl Island {
             }
             Piece::Sign(Errand) | Piece::Second(Errand) => self.errand_sign(c, p, mid, w),
             Piece::Report(Errand) => {
-                let (status::Errand::Update(n) | status::Errand::LowBattery(n)) =
-                    self.errand.unwrap_or(status::Errand::Update(0));
+                use status::Errand::*;
+                let n = match self.errand {
+                    Some(Update(n) | LowBattery(n) | Files(Some(n))) => n,
+                    Some(FilesAsk) => return self.asks_mark(c, (mid, MID)),
+                    Some(Files(None)) | None => return,
+                };
                 Figures::Text.draw(c, percent(n, &mut [0; 4]), x + w, WHITE)
             }
             Piece::Sign(Music) => self.artwork(c, x, MID - w / 2., w, w * 0.26),
@@ -726,18 +769,27 @@ impl Island {
         c.fill(at.0, at.1, side, side, 1.5, ink, 1.)
     }
     fn errand_sign(&self, c: &Canvas, p: Palette, x: f32, w: f32) {
+        let gauge = |n: u8, glyph| {
+            let gauge = RingGauge {
+                x,
+                y: MID,
+                r: w * 0.41,
+                width: 2.2,
+                value: f32::from(n) / 100.,
+                done: 0.,
+            };
+            c.ring_gauge(gauge, None, self.lamp(), p);
+            c.glyph(glyph, x - w * 0.26, MID - w * 0.26, w * 0.52, WHITE)
+        };
         match self.errand {
-            Some(status::Errand::Update(n)) => {
-                let gauge = RingGauge {
-                    x,
-                    y: MID,
-                    r: w * 0.41,
-                    width: 2.2,
-                    value: f32::from(n) / 100.,
-                    done: 0.,
-                };
-                c.ring_gauge(gauge, None, self.lamp(), p);
-                c.glyph(Glyph::Down, x - w * 0.26, MID - w * 0.26, w * 0.52, WHITE)
+            Some(status::Errand::Update(n)) => gauge(n, Glyph::Down),
+            Some(status::Errand::Files(Some(n))) => gauge(n, Glyph::Folder),
+            Some(of @ (status::Errand::Files(None) | status::Errand::FilesAsk)) => {
+                c.glyph(Glyph::Folder, x - w / 2., MID - w / 2., w, WHITE);
+                // In its small place it has no report beside it.
+                if of == status::Errand::FilesAsk && w < 20. {
+                    self.asks_mark(c, (x + w * 0.4, MID + w * 0.3))
+                }
             }
             Some(status::Errand::LowBattery(_)) => {
                 c.glyph(Glyph::Battery, x - w / 2., MID - w / 2., w, ROSE)

@@ -1049,6 +1049,7 @@ impl App {
     pub(super) fn island_click(&mut self, k: Control) -> Result<()> {
         match k {
             Control::Steps
+            | Control::Jobs
             | Control::StopRun
             | Control::Undo
             | Control::Offer
@@ -2247,7 +2248,11 @@ impl App {
                         }
                         // These wake the loop. What they announce is taken
                         // below, once a pass, so none is lost to a drag.
-                        ARTIFACT_READY | CAPTURE_EVENT | VOICE_EVENT | looking::FOUND => {}
+                        ARTIFACT_READY
+                        | CAPTURE_EVENT
+                        | VOICE_EVENT
+                        | looking::FOUND
+                        | steps::files::CHANGED => {}
                         // The same for a worker that is done: see `collect`.
                         SETTINGS_READY
                         | CONTROL_READY

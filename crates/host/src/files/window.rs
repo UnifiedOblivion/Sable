@@ -51,6 +51,9 @@ mod turns;
 #[cfg(test)]
 mod weigh;
 mod work;
+/// For the Notch, which asks what is in front.
+#[cfg(not(test))]
+pub use frame::CLASS;
 use hear::{News, Watched};
 pub use input::order_of_dates;
 use kept::Kept;

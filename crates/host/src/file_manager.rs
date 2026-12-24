@@ -125,7 +125,8 @@ impl App {
         };
         let start = || Watch::new(kept);
         let wanted = held || self.bar.prefs.replace_explorer;
-        self.handover.sync(wanted, live, folders::recover, start)
+        self.handover.sync(wanted, live, folders::recover, start);
+        self.sync_files()
     }
     /// Once at start: take folders again after a rest, put right what was left
     /// half done, and have somebody watch over them until this Sable ends.

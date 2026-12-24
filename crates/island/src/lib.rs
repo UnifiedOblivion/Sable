@@ -108,6 +108,8 @@ pub enum Control {
     Item(usize),
     /// The line of what Ask does: it opens the steps, and closes them.
     Steps,
+    /// The sign of jobs that change files: it says what they do.
+    Jobs,
     StopRun,
     Undo,
     /// The nearest thing to what could not be done.
@@ -1004,7 +1006,8 @@ impl Island {
             1.
         };
         moving |= self.float.step(float, 15., dt, reduce);
-        let near = matches!(self.hover.target, Some(Control::Expand | Control::Steps));
+        let line = [Control::Expand, Control::Steps, Control::Jobs];
+        let near = self.hover.target.is_some_and(|k| line.contains(&k));
         moving |= self
             .peek_alpha
             .fade(self.peek && resting && near, 0.24, 0.35, dt, instant);

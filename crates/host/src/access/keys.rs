@@ -912,6 +912,7 @@ impl App {
                     Control::Answer(_) => !island.steps.settled(),
                     Control::Expand
                     | Control::Steps
+                    | Control::Jobs
                     | Control::Command(2)
                     | Control::Tab(_)
                     | Control::Widget(_)

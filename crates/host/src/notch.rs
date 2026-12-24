@@ -67,6 +67,8 @@ pub struct Extras {
     /// When the first of them has to be fed again.
     due: Option<f64>,
     battery: Battery,
+    /// An update on its way, or a battery that runs out.
+    errand: Option<Errand>,
 }
 impl Extras {
     /// When the open Hub next has something new to show.
@@ -168,7 +170,18 @@ impl App {
     pub fn sync_errand(&mut self) {
         let (low, full) = self.extras.battery.read(vitals::power());
         let coming = self.updates.coming().map(Errand::Update);
-        let errand = coming.or(low.map(Errand::LowBattery));
+        self.extras.errand = coming.or(low.map(Errand::LowBattery));
+        self.show_errand();
+        if full {
+            self.notice("Battery full")
+        }
+    }
+    /// Tell every Notch, together with what goes on with files. A question
+    /// about them waits for somebody, and an update does not.
+    pub fn show_errand(&mut self) {
+        let files = self.files_sign();
+        let asks = files.filter(|f| *f == Errand::FilesAsk);
+        let errand = asks.or(self.extras.errand).or(files);
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
                 if island.errand != errand {
@@ -176,9 +189,6 @@ impl App {
                     surface.dirty = true
                 }
             }
-        }
-        if full {
-            self.notice("Battery full")
         }
     }
     /// A recording is told on every display, not only where it is stopped.
