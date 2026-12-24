@@ -301,7 +301,7 @@ pub(super) fn own(files: &Files, on: &On) -> Vec<Row> {
 }
 fn of_folder(files: &Files, can: Can) -> Vec<Row> {
     let hidden = Row {
-        trail: Trail::Check(files.shared.borrow().hidden),
+        trail: Trail::Check(files.choices().hidden),
         ..Row::new(
             Do::Deed(Deed::Hidden),
             words::HIDDEN,

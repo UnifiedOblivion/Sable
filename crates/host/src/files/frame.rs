@@ -740,6 +740,12 @@ pub fn to_front(hwnd: HWND) {
         let _ = SetForegroundWindow(hwnd);
     }
 }
+/// It is on another of the desktops of Windows, so nobody sees it here.
+pub fn is_elsewhere(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let read = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4) };
+    read.is_ok() && cloaked != 0
+}
 /// The menu Windows gives every window, where its title bar was right-clicked.
 pub fn command(hwnd: HWND, what: Caption) {
     let code = match what {

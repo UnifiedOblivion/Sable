@@ -189,10 +189,16 @@ impl Files {
     pub fn pictureless(&self, worth: bool) -> Vec<Iconless> {
         let shared = self.shared.borrow();
         let mut all = vec![];
+        if !shared.choices.pictures {
+            return all;
+        }
         for (i, (pane, l)) in self.panes().iter().zip(&self.layout.panes).enumerate() {
             let (Some(f), Some(px)) = (&pane.folder, pane.shape.picture(self.scale)) else {
                 continue;
             };
+            if !shared.may_look(&f.path) {
+                continue;
+            }
             let page = l.rows.len();
             let drift = pane.drift;
             let next = if drift.down {

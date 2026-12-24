@@ -484,7 +484,7 @@ impl Files {
                     let from = x + INSET - 8. + g.size + 8.;
                     let room = x + w - 8. - from;
                     let end = |i: usize| {
-                        let name = f.shown(f.rows[i]);
+                        let name = f.title(f.rows[i]);
                         from + r.line_width(&name, TEXT, 0).min(room)
                     };
                     p.names = seen.map(end).collect()

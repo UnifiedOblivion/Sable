@@ -33,8 +33,8 @@ impl View {
             });
         }
         let _clip = c.clip_scope(at.x, inner.y, at.w, inner.h);
-        if self.is_away() {
-            return self.draw_away(c, s, inner, moved(self.button()), over);
+        if let Some(step) = self.step_in() {
+            return self.draw_away(c, s, inner, (moved(self.button()), step), over);
         }
         let Some(body) = &self.body else {
             if self.now - self.since >= PATIENCE {
@@ -75,10 +75,20 @@ impl View {
             c.fill(t.right() - w, t.y, w, t.h, w / 2., WHITE, a)
         }
     }
-    fn draw_away(&self, c: &Canvas, s: &Skin, at: Rect, button: Rect, over: Option<Press>) {
+    fn draw_away(
+        &self,
+        c: &Canvas,
+        s: &Skin,
+        at: Rect,
+        (button, step): (Rect, &str),
+        over: Option<Press>,
+    ) {
+        let closed = self.is_closed();
+        let mark = if closed { Glyph::Network } else { Glyph::Cloud };
         let (x, y) = (at.x + (at.w - 48.) / 2., button.y - 96.);
-        c.glyph_stamp(Glyph::Cloud, x, y, 48., s.quiet());
+        c.glyph_stamp(mark, x, y, 48., s.quiet());
         let (title, ink) = match (self.fetching, self.failed) {
+            _ if closed => (words::ON_NETWORK, s.quiet()),
             (true, _) => (words::FETCHING, WHITE),
             (_, true) => (words::NOT_FETCHED, WHITE),
             _ => (words::ONLY_ONLINE, s.quiet()),
@@ -93,7 +103,7 @@ impl View {
             0.085
         };
         marks::face(c, s, button, a);
-        centre(c, button, button.mid(), words::FETCH, 13., WHITE)
+        centre(c, button, button.mid(), step, 13., WHITE)
     }
     fn draw_text(&self, c: &Canvas, s: &Skin, at: Rect, text: &Script) {
         let beside = self.beside(text);

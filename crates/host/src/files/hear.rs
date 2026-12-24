@@ -1,7 +1,7 @@
 //! What the workers leave in the inbox, and the watch over the folders in
 //! sight.
 use super::*;
-use ::files::menu::Refusal;
+use ::files::{menu::Refusal, Choices};
 use platform_win::listing::{Drive, Ejected, Typed, Used};
 use std::sync::Arc;
 
@@ -46,7 +46,9 @@ pub enum News {
     /// Sable's settings are watched, and may have changed.
     Settling(Watch),
     Settled,
-    Settings(Option<Box<Preferences>>),
+    /// How Sable looks, and what is chosen for Files, with how often that had
+    /// been changed here when it was read. None of what could not be read.
+    Settings(Option<Box<Preferences>>, Option<(Choices, u64)>),
     Pins(Vec<(Option<Home>, PathBuf)>),
     /// What was used last.
     Used(Vec<Used>),
@@ -198,10 +200,18 @@ impl Manager {
             News::Settling(watch) => self.settings = Some(watch),
             News::Guest(told) => self.guest_told(told),
             News::Settled => self.work.settings(),
-            News::Settings(prefs) => {
+            News::Settings(prefs, choices) => {
                 if let Some(prefs) = prefs.filter(|p| **p != self.prefs) {
                     self.prefs = *prefs;
                     self.dress(ContrastTheme::current())
+                }
+                // What was read before a key changed it is read again once
+                // that is written.
+                let new = choices.filter(|c| c.1 == self.work.count());
+                if let Some((choices, _)) = new.filter(|c| c.0 != self.chosen) {
+                    self.shared.borrow_mut().choose(choices);
+                    self.take_choices();
+                    self.serve_all()
                 }
             }
             News::Pins(pins) => {

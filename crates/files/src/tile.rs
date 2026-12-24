@@ -97,7 +97,7 @@ impl Tile {
         let (left, top) = (at.x + (at.w - g.size) / 2., at.y + ABOVE - half);
         let picture = Rect::new(left, top, g.size, g.size);
         let entry = f.rows[row];
-        let (name, hides) = told(f.shown(entry));
+        let (name, hides) = told(f.title(entry));
         let room = Self::room(at);
         let tag = hides.then(|| tag(f, entry)).flatten();
         // What the file is has the second line for itself.

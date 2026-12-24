@@ -1,6 +1,8 @@
 //! One pane: the folder it shows, the one it is on its way to, and where it
 //! has been. The old folder stays in sight until the new one is whole.
-use crate::{shown::Drift, ticket, Field, Folder, Grid, Loaded, Page, Room, Shape, View, Want};
+use crate::{
+    shown::Drift, ticket, Choices, Field, Folder, Grid, Loaded, Page, Room, Shape, View, Want,
+};
 use platform_win::listing::{arranged, By, Groups, Head, Listing, Moment, Sort, Trouble};
 use std::{
     ffi::OsString,
@@ -461,7 +463,7 @@ impl Pane {
     /// A folder takes long to read, and this much of it is there. It is
     /// shown while the rest follows, unless a file or a place in it is to be
     /// found again, which may be in the rest.
-    pub(crate) fn begin(&mut self, some: Loaded, hidden: bool, room: Room) -> Option<Want> {
+    pub(crate) fn begin(&mut self, some: Loaded, choices: Choices, room: Room) -> Option<Want> {
         let going = self.going.as_ref()?;
         let shown = self.folder.as_ref().map_or(0, |f| f.list.len());
         let v = &going.visit;
@@ -481,7 +483,7 @@ impl Pane {
             visit: going.visit.clone(),
             ..*going
         };
-        let order = self.arrive(Ok(some), hidden, room);
+        let order = self.arrive(Ok(some), choices, room);
         (self.going, self.partly) = (Some(rest), true);
         order
     }
@@ -490,7 +492,7 @@ impl Pane {
     pub(crate) fn arrive(
         &mut self,
         answer: Result<Loaded, Trouble>,
-        hidden: bool,
+        choices: Choices,
         room: Room,
     ) -> Option<Want> {
         let going = self.going.take()?;
@@ -527,7 +529,7 @@ impl Pane {
         self.page = None;
         match answer {
             Ok(new) => {
-                let mut f = Folder::new(new, hidden);
+                let mut f = Folder::new(new, choices);
                 if !going.visit.folded.is_empty() {
                     f.folded = going.visit.folded;
                     f.arrange()
@@ -757,7 +759,7 @@ mod tests {
     fn go(p: &mut Pane, path: &str, names: &[&str]) {
         let wants = p.go(path.into(), vec![], View::default(), 0.);
         assert!(matches!(wants.last(), Some(Want::Read { .. })));
-        p.arrive(Ok(files(names)), false, ROWS);
+        p.arrive(Ok(files(names)), Choices::default(), ROWS);
     }
     #[test]
     fn a_way_back_leads_to_what_was_there() {
@@ -775,12 +777,12 @@ mod tests {
         p.turn(Then::Back(1), |_| View::default(), 0.);
         // Until it is there, the pane is where it was.
         assert_eq!((p.path.as_path(), p.back.len()), (Path::new(r"C:\b"), 1));
-        p.arrive(Ok(files(&names)), false, ROWS);
+        p.arrive(Ok(files(&names)), Choices::default(), ROWS);
         let f = p.folder.as_ref().unwrap();
         assert_eq!((f.top, f.chosen.count(), f.cursor), (1000., 1, Some(50)));
         assert_eq!((p.back.len(), p.forward.len()), (0, 1));
         p.turn(Then::Forward(1), |_| View::default(), 0.);
-        p.arrive(Err(Trouble::Refused), false, ROWS);
+        p.arrive(Err(Trouble::Refused), Choices::default(), ROWS);
         assert_eq!(p.trouble, Some(Trouble::Refused));
         assert_eq!((p.back.len(), p.forward.len()), (1, 0))
     }
@@ -800,7 +802,7 @@ mod tests {
         }
         let turn = |p: &mut Pane, then: Then| {
             p.turn(then, |_| View::default(), 0.);
-            p.arrive(Ok(files(&["1"])), false, ROWS);
+            p.arrive(Ok(files(&["1"])), Choices::default(), ROWS);
         };
         assert_eq!(way(&p), "abcd[e]");
         turn(&mut p, Then::Back(3));
@@ -816,7 +818,7 @@ mod tests {
         assert_eq!(p.one_more(true), None);
         p.turn(Then::Back(3), |_| View::default(), 0.);
         assert_eq!(p.one_more(false), Some(Then::Back(3)));
-        p.arrive(Ok(files(&["1"])), false, ROWS);
+        p.arrive(Ok(files(&["1"])), Choices::default(), ROWS);
         assert_eq!(way(&p), "[a]edcb");
         assert_eq!(p.one_more(true), Some(Then::Forward(1)))
     }
@@ -840,7 +842,9 @@ mod tests {
         let mut p = Pane::new();
         go(&mut p, r"C:\a", &["1"]);
         p.go(r"C:\b".into(), vec![], View::default(), 5.);
-        assert!(p.begin(files(&["b", "d", "f"]), false, ROWS).is_none());
+        assert!(p
+            .begin(files(&["b", "d", "f"]), Choices::default(), ROWS)
+            .is_none());
         // It is there, though not whole, and nothing says that it takes long.
         assert_eq!((p.path.as_path(), p.back.len()), (Path::new(r"C:\b"), 1));
         assert!(p.reads_on() && !p.is_slow(99.));
@@ -851,8 +855,8 @@ mod tests {
         };
         p.sort_by(down, ROWS);
         // More of it, and once more less, by a thread that was slow.
-        p.begin(files(&["a", "b", "c", "d", "f"]), false, ROWS);
-        p.begin(files(&["b", "d", "f"]), false, ROWS);
+        p.begin(files(&["a", "b", "c", "d", "f"]), Choices::default(), ROWS);
+        p.begin(files(&["b", "d", "f"]), Choices::default(), ROWS);
         let names = |p: &Pane| {
             let f = p.folder.as_ref().unwrap();
             let name = |i: &u32| f.list.shown(*i as usize).into_owned();
@@ -860,20 +864,24 @@ mod tests {
             (rows.concat(), f.cursor.map(|c| name(&c)))
         };
         assert_eq!(names(&p), ("fdcba".into(), Some("d".into())));
-        p.arrive(Ok(files(&["a", "b", "c", "d", "e", "f"])), false, ROWS);
+        p.arrive(
+            Ok(files(&["a", "b", "c", "d", "e", "f"])),
+            Choices::default(),
+            ROWS,
+        );
         assert_eq!(names(&p), ("fedcba".into(), Some("d".into())));
         assert!(!p.partly && p.going.is_none() && p.back.len() == 1);
         // Whoever stops it keeps what is there, and F5 reads it whole.
         p.go(r"C:\c".into(), vec![], View::default(), 9.);
-        p.begin(files(&["b"]), false, ROWS);
+        p.begin(files(&["b"]), Choices::default(), ROWS);
         assert!(matches!(p.stop()[..], [Want::Stop(_)]));
         assert!(p.partly && !p.reads_on() && names(&p).0 == "b");
         p.again(10.);
-        p.arrive(Ok(files(&["a", "b"])), false, ROWS);
+        p.arrive(Ok(files(&["a", "b"])), Choices::default(), ROWS);
         assert!(!p.partly && names(&p).0 == "ab");
         // A file that is to be chosen may be in the rest.
         p.go(r"C:\d".into(), vec!["x".into()], View::default(), 11.);
-        p.begin(files(&["b"]), false, ROWS);
+        p.begin(files(&["b"]), Choices::default(), ROWS);
         assert!(p.path == Path::new(r"C:\c") && !p.partly)
     }
     #[test]
@@ -925,7 +933,7 @@ mod tests {
         assert!(p.folder.is_none());
         let wants = p.wake(View::default(), 1.);
         assert!(matches!(&wants[..], [Want::Read { .. }]));
-        p.arrive(Ok(files(&["1", "2", "3"])), false, ROWS);
+        p.arrive(Ok(files(&["1", "2", "3"])), Choices::default(), ROWS);
         assert_eq!(p.folder.as_ref().unwrap().cursor, Some(1));
         assert!(p.back.is_empty() && p.wake(View::default(), 2.).is_empty())
     }

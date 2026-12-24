@@ -221,6 +221,10 @@ pub const ONLY_ONLINE: &str = "This file is online only";
 pub const FETCH: &str = "Download to preview";
 pub const FETCHING: &str = "Downloading";
 pub const NOT_FETCHED: &str = "This file could not be downloaded";
+/// The same for one on a network drive, for those who want none of them read
+/// before they say so in Settings.
+pub const ON_NETWORK: &str = "This is on a network drive";
+pub const LOOK_IN: &str = "Show the preview";
 /// Over the files of a folder that were written last.
 pub const NEWEST: &str = "Newest";
 /// How large an image is.
@@ -544,13 +548,15 @@ pub struct State {
     pub more: String,
     pub step: &'static str,
 }
-pub fn empty(hidden: usize) -> State {
+/// `hidden` are those a key shows, and `system` those only Settings does.
+pub fn empty(hidden: usize, system: usize) -> State {
     State {
         title: "This folder is empty".into(),
-        more: match hidden {
-            0 => String::new(),
-            1 => "It holds 1 hidden file. Ctrl+H shows it.".into(),
-            n => format!("It holds {} hidden files. Ctrl+H shows them.", counted(n)),
+        more: match (hidden, system) {
+            (0, 0) => String::new(),
+            (0, _) => "It holds only files of Windows itself.".into(),
+            (1, _) => "It holds 1 hidden file. Ctrl+H shows it.".into(),
+            (n, _) => format!("It holds {} hidden files. Ctrl+H shows them.", counted(n)),
         },
         step: GO_UP,
     }

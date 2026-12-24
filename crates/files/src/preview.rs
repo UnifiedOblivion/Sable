@@ -27,6 +27,8 @@ pub struct Facts {
     pub kind: String,
     /// None where nobody has asked Windows about it yet.
     pub is: Option<insides::Facts>,
+    /// It is on another PC, and is looked into only when somebody says so.
+    pub closed: bool,
 }
 /// What the view wants to know, by its ticket.
 #[derive(Clone, Debug, PartialEq)]
@@ -132,6 +134,8 @@ pub struct View {
     other: Option<f64>,
     fetching: bool,
     failed: bool,
+    /// Somebody has said that it is to be looked into.
+    opened: bool,
     pages: HashMap<u32, Option<Arc<Image>>>,
     waited: Vec<u32>,
     /// The lines of a text, and how many columns they were broken for.
@@ -173,7 +177,7 @@ impl View {
             return;
         }
         if let (Some(old), Some(new)) = (&self.given, &facts) {
-            if (&old.path, old.is) == (&new.path, new.is) {
+            if (&old.path, old.is, old.closed) == (&new.path, new.is, new.closed) {
                 // Windows has only now said what its type is called.
                 if let (Some(shown), true) = (&mut self.facts, new.is.is_some()) {
                     (shown.name, shown.kind) = (new.name.clone(), new.kind.clone())
@@ -218,6 +222,17 @@ impl View {
         let is = self.facts.as_ref().and_then(|f| f.is);
         is.is_some_and(|i| i.away && !i.folder)
     }
+    fn is_closed(&self) -> bool {
+        !self.opened && self.facts.as_ref().is_some_and(|f| f.closed)
+    }
+    /// The button in the middle, while nothing is read before it is pressed.
+    fn step_in(&self) -> Option<&'static str> {
+        match (self.is_closed(), self.is_away()) {
+            (true, _) => Some(words::LOOK_IN),
+            (_, true) => Some(words::FETCH),
+            _ => None,
+        }
+    }
     fn ask(&mut self, what: What) {
         let Some(facts) = &self.facts else { return };
         let ask = Ask {
@@ -241,6 +256,7 @@ impl View {
                 if let Some(old) = self.facts.take() {
                     // What stands there already stays as it is called.
                     new.name = old.name;
+                    new.closed = old.closed;
                     if !old.kind.is_empty() {
                         new.kind = old.kind
                     }
@@ -312,7 +328,7 @@ impl View {
         let room = (px(self.inner.w), px(self.inner.h));
         if !self.asked {
             self.room = room;
-            if !self.is_away() {
+            if self.step_in().is_none() {
                 self.ticket = crate::ticket();
                 self.asked = true;
                 self.ask(What::All)
@@ -493,8 +509,8 @@ impl View {
     /// What can be pressed, and what a screen reader calls it.
     pub fn presses(&self) -> Vec<(Press, Rect, &'static str)> {
         let mut all = vec![];
-        if self.is_away() && !self.fetching {
-            all.push((Press::Fetch, self.button(), words::FETCH))
+        if let Some(name) = self.step_in().filter(|_| !self.fetching) {
+            all.push((Press::Fetch, self.button(), name))
         }
         if let Some(thumb) = self.thumb() {
             let (x, w) = (thumb.x - 4., thumb.w + 8.);
@@ -508,6 +524,8 @@ impl View {
     }
     pub fn press(&mut self, what: Press) {
         match what {
+            // It is asked for as it is laid.
+            Press::Fetch if self.is_closed() => (self.opened, self.since) = (true, self.now),
             Press::Fetch if !self.asked || self.failed => {
                 self.ticket = crate::ticket();
                 (self.asked, self.fetching, self.failed) = (true, true, false);
@@ -579,7 +597,9 @@ impl View {
         if let Some(Body::Folder(summary)) = &self.body {
             all.extend(words::folder(summary))
         }
-        if self.is_away() {
+        if self.is_closed() {
+            all.push(words::ON_NETWORK.into())
+        } else if self.is_away() {
             all.push(words::ONLINE_ONLY.into())
         }
         all.join(", ")

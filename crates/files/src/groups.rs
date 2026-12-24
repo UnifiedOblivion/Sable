@@ -1,9 +1,10 @@
 //! Files put together under headings: where each group stands, folding one,
 //! and what the keys and the pointer do with a heading.
 use crate::{
-    grid::Run, words, Files, First, Folder, Grid, Key, Layout, Loaded, Mods, Part, Rect, Spot,
+    grid::Run, words, Choices, Files, First, Folder, Grid, Key, Layout, Loaded, Mods, Part, Rect,
+    Spot,
 };
-use platform_win::listing::{By, Sort, HIDDEN};
+use platform_win::listing::{By, Sort};
 use std::sync::Arc;
 
 /// How high a heading is, in rows and among pictures.
@@ -38,10 +39,10 @@ pub struct Heading {
 }
 impl First {
     /// The files that will be seen first of a folder that has been read.
-    pub fn files(&self, l: &Loaded, hidden: bool) -> Vec<u32> {
+    pub fn files(&self, l: &Loaded, choices: &Choices) -> Vec<u32> {
         let (g, high) = (&self.grid, self.high);
         if l.groups.is_some() {
-            let mut f = Folder::new(l.clone(), hidden);
+            let mut f = Folder::new(l.clone(), *choices);
             if !self.folded.is_empty() {
                 f.folded = self.folded.clone();
                 f.arrange()
@@ -54,7 +55,8 @@ impl First {
         let line = |y: f64| ((y - g.pad as f64) / g.high as f64).max(0.) as usize;
         let from = line(self.top);
         let lines = line(self.top + high as f64) + 1 - from;
-        let shown = |i: &u32| hidden || !l.list.is(*i as usize, HIDDEN);
+        let seen = choices.seen();
+        let shown = |i: &u32| seen.takes(&l.list, *i as usize);
         let all = l.order.iter().copied().filter(shown);
         all.skip(from * g.across).take(lines * g.across).collect()
     }

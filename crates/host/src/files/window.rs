@@ -8,7 +8,7 @@
 use super::{
     files::{
         ask::{self, Ask},
-        leaving, open,
+        choices, leaving, open,
         ready::Keeper,
         serve::Serving,
         show,
@@ -16,7 +16,7 @@ use super::{
     glass::{Backdrop, Glass, Inside},
     *,
 };
-use ::files::{words, Files, Pin, Shared, Skin, Spot, Tab, Want, Whole};
+use ::files::{words, Choices, Files, Pin, Shared, Skin, Spot, Tab, Want, Whole};
 use platform_win::listing::{
     self, Home, Moment, Opened, Place, Trouble, TypesWatch, Watch, Whereabouts,
 };
@@ -124,6 +124,8 @@ struct Win {
     asked: Vec<Arc<Asked>>,
     /// It was opened from here, so it comes whether they still wait or not.
     own: bool,
+    /// When somebody last turned to it.
+    used: f64,
     /// The one errand it was opened for, until somebody uses it.
     errand: Option<u128>,
     /// What Windows calls it: in the taskbar, and where windows are switched.
@@ -178,6 +180,8 @@ struct Manager {
     backdrop: Option<Backdrop>,
     motion: bool,
     kept: Kept,
+    /// What the user has chosen for every window, as all of them have it.
+    chosen: Choices,
     /// When Windows was last asked for the pinned folders and the drives, and
     /// whether there was no window for a while since.
     looked: f64,
@@ -224,11 +228,12 @@ fn said<T>(what: Result<T>) -> Option<T> {
 }
 
 /// The folder or the place that is asked for, and what is chosen in it.
-fn leads_to(ask: &Ask) -> (PathBuf, Vec<std::ffi::OsString>) {
+/// Win+E, and Files without a folder, lead to where the user wants to start.
+fn leads_to(ask: &Ask, start: Place) -> (PathBuf, Vec<std::ffi::OsString>) {
     let place = match ask {
         Ask::Folder(folder) => return (folder.clone(), vec![]),
         Ask::Select { folder, names } => return (folder.clone(), names.clone()),
-        Ask::Home => Place::Home,
+        Ask::Home => start,
         Ask::Place(ask::Place::ThisPc) => Place::Pc,
         Ask::Place(ask::Place::Bin) => Place::Bin,
     };
@@ -239,6 +244,7 @@ fn leads_to(ask: &Ask) -> (PathBuf, Vec<std::ffi::OsString>) {
 struct Begin {
     prefs: Option<Preferences>,
     kept: Kept,
+    choices: Choices,
     profile: Option<PathBuf>,
 }
 impl Begin {
@@ -246,6 +252,7 @@ impl Begin {
         Self {
             prefs: data.and_then(work::settings),
             kept: data.map(Kept::read).unwrap_or_default(),
+            choices: data.map(|d| choices::read(d).0).unwrap_or_default(),
             profile: Home::Profile.path(),
         }
     }
@@ -257,14 +264,16 @@ impl Manager {
         let card = std::thread::spawn(|| Card::new(true));
         let own = data.clone();
         let begin = std::thread::spawn(move || Begin::read(own.as_deref()));
-        let work = Work::new(post.clone(), data);
+        let mut work = Work::new(post.clone(), data);
         work.places();
         let renderer = Rc::new(Renderer::new()?);
         let begin = begin.join().unwrap_or_default();
+        work.held = begin.kept.held;
         let mut shared = Shared {
             profile: begin.profile,
             ..Default::default()
         };
+        shared.choose(begin.choices);
         begin.kept.share(&mut shared);
         let card = card
             .join()
@@ -287,6 +296,7 @@ impl Manager {
             menus: menu::Menus::new(&prefs),
             prefs,
             kept: begin.kept,
+            chosen: begin.choices,
             looked: now(),
             stale: false,
             watched: vec![],
@@ -378,7 +388,7 @@ impl Manager {
     }
     /// The same, and it is shown later.
     fn open(&mut self, ask: Ask) -> Result<HWND> {
-        let (folder, names) = leads_to(&ask);
+        let (folder, names) = leads_to(&ask, self.chosen.start);
         let hwnd = self.window(None, self.kept.size, None)?;
         if let Some(i) = self.at(hwnd) {
             self.windows[i].files.show(&folder, names)
@@ -424,7 +434,8 @@ impl Manager {
     }
     /// Somebody outside wants to see something, and waits for it. A window
     /// that shows it already comes to the front, as Windows does it for a
-    /// folder that is opened a second time.
+    /// folder that is opened a second time. If the user wants tabs, one that
+    /// shows something else gets a new one.
     fn asked(&mut self, ask: Ask, asked: Arc<Asked>) {
         if asked.is_over() {
             return;
@@ -432,10 +443,11 @@ impl Manager {
         if self.is_leaving() {
             return asked.refuse();
         }
-        let (folder, names) = leads_to(&ask);
+        let (folder, names) = leads_to(&ask, self.chosen.start);
         // Win+E opens one more each time, as it always has.
         let there = (ask != Ask::Home).then(|| self.showing(&folder)).flatten();
-        let Some(i) = there else {
+        let used = || self.chosen.tabs.then(|| self.used_last()).flatten();
+        let Some(i) = there.or_else(used) else {
             let made = said(self.open(ask)).and_then(|hwnd| self.at(hwnd));
             let Some(w) = made.map(|i| &mut self.windows[i]) else {
                 return asked.refuse();
@@ -449,10 +461,15 @@ impl Manager {
         w.errand = None;
         w.files.now = now();
         w.dirty = true;
-        w.files.point_out(&folder, names);
+        let in_time = w.waits.is_some() || asked.may_show(hwnd);
+        if there.is_some() {
+            w.files.point_out(&folder, names);
+        } else if in_time {
+            w.files.open_tab_with(&folder, names, false)
+        }
         if w.waits.is_some() {
             w.waits_for(asked)
-        } else if asked.may_show(hwnd) {
+        } else if in_time {
             self.touched = now();
             if self.show == SW_SHOWNORMAL {
                 frame::to_front(hwnd)
@@ -468,6 +485,15 @@ impl Manager {
         let all = self.windows.iter().enumerate();
         let best = all.filter_map(|(i, w)| Some((open(w)?, w.files.active, i)));
         best.max().map(|(_, _, i)| i)
+    }
+    /// The window somebody used last, for one more tab. One on another
+    /// desktop of Windows would take them away from where they are.
+    fn used_last(&self) -> Option<usize> {
+        let all = self.windows.iter().enumerate();
+        let for_somebody = |w: &Win| w.waits.is_none() || w.own || !w.asked.is_empty();
+        let here = all.filter(|(_, w)| for_somebody(w) && !frame::is_elsewhere(w.hwnd));
+        here.max_by(|a, b| a.1.used.total_cmp(&b.1.used))
+            .map(|(i, _)| i)
     }
     /// A window that is not shown yet, with a tab that was in another or an
     /// empty one.
@@ -486,11 +512,12 @@ impl Manager {
         };
         match from {
             Some(w) => {
-                (files.row, files.folded) = (w.files.row, w.files.folded);
+                files.folded = w.files.folded;
                 (files.beside.on, files.beside.width) = (w.files.beside.on, w.files.beside.width)
             }
             None => self.kept.dress(&mut files),
         }
+        files.row = self.chosen.row;
         let (pixels, scale) = (frame::size(hwnd), frame::scale(hwnd));
         files.scale = scale;
         files.size = (pixels.0 as f32 / scale, pixels.1 as f32 / scale);
@@ -512,6 +539,7 @@ impl Manager {
             waits: Some(now() + PATIENCE),
             asked: vec![],
             own: true,
+            used: now(),
             errand: None,
             title: String::new(),
             wakes: None,

@@ -1,7 +1,7 @@
 //! What all windows know together: how each folder is looked at, the types
 //! of files met so far, the pinned folders, the drives and what was used last.
-use crate::{words, Columns, Shape};
-use platform_win::listing::{By, Drive, Home, Kind, Place, Sort, Used};
+use crate::{words, Choices, Columns, Shape};
+use platform_win::listing::{By, Drive, DriveKind, Home, Kind, Place, Sort, Used};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -33,6 +33,8 @@ impl View {
 pub struct Views {
     all: HashMap<String, (View, u64)>,
     used: u64,
+    /// How all others are looked at.
+    plain: View,
 }
 /// This many are remembered. Then the ones not seen for longest go.
 const KEPT: usize = 500;
@@ -51,8 +53,13 @@ impl Views {
         }
         match Place::of(path) {
             Some(Place::Bin) => View::bin(),
-            _ => View::default(),
+            _ => self.plain.clone(),
         }
+    }
+    /// Whether a folder is looked at as all are that nobody has changed.
+    pub(crate) fn is_plain(&self, path: &Path) -> bool {
+        let mut above = path.ancestors();
+        Place::of(path).is_none() && !above.any(|a| self.all.contains_key(&key(a)))
     }
     pub fn set(&mut self, path: &Path, view: View) {
         self.used += 1;
@@ -115,13 +122,45 @@ pub struct Shared {
     /// The folders and files used last. None where Windows is told to keep
     /// no list of them.
     pub used: Vec<Used>,
-    /// Show files that are marked as hidden.
-    pub hidden: bool,
+    /// What the user has chosen for all windows. Changed by
+    /// [`Shared::choose`].
+    pub choices: Choices,
     /// The day is written before the month, and hours run to 24.
     pub day_first: bool,
     pub whole_day: bool,
 }
 impl Shared {
+    /// From here on this holds in all windows, once each has been told by
+    /// [`crate::Files::take_choices`].
+    pub fn choose(&mut self, choices: Choices) {
+        self.choices = choices;
+        self.views.plain = View {
+            shape: choices.shape,
+            sort: Sort {
+                group: choices.group,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+    /// Whether what lies there is on another PC.
+    pub fn is_far(&self, path: &Path) -> bool {
+        use std::path::{Component, Prefix};
+        let Some(Component::Prefix(at)) = path.components().next() else {
+            return false;
+        };
+        match at.kind() {
+            Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => self.drives.iter().any(|d| {
+                d.kind == DriveKind::Network && d.letter.eq_ignore_ascii_case(&(letter as char))
+            }),
+            _ => false,
+        }
+    }
+    /// Files there are looked into without being asked.
+    pub fn may_look(&self, path: &Path) -> bool {
+        self.choices.network || !self.is_far(path)
+    }
     /// What a folder is called: its own name, or that of the place it is.
     pub fn name_of(&self, path: &Path) -> String {
         let mut pins = self.pins.iter().filter(|p| p.path == path);
@@ -179,6 +218,61 @@ fn a_view_is_inherited_until_a_folder_has_its_own() {
     // The one in use has outlived those nobody looks at.
     assert!(views.each().len() <= KEPT);
     assert_eq!(views.of(Path::new(r"C:\Photos")), by(By::Modified))
+}
+#[test]
+fn a_folder_nobody_changed_looks_as_is_chosen_for_all() {
+    let mut shared = Shared::default();
+    let own = View {
+        shape: Shape::Icons(256),
+        ..Default::default()
+    };
+    shared.views.set(Path::new(r"C:\Photos"), own.clone());
+    shared.choose(Choices {
+        shape: Shape::Icons(96),
+        group: Some(By::Kind),
+        ..Default::default()
+    });
+    let mut looks = |p: &str| {
+        let view = shared.views.of(Path::new(p));
+        (view.shape, view.sort.group)
+    };
+    let chosen = (Shape::Icons(96), Some(By::Kind));
+    assert_eq!(looks(r"C:\Music"), chosen);
+    assert_eq!(looks(r"C:\Photos\May"), (own.shape, None));
+    // The bin has an order of its own.
+    assert_eq!(shared.views.of(&Place::Bin.path()), View::bin());
+    assert!(shared.views.is_plain(Path::new(r"C:\Music")));
+    assert!(!shared.views.is_plain(Path::new(r"C:\Photos\May")));
+    assert!(!shared.views.is_plain(&Place::Bin.path()))
+}
+#[test]
+fn what_lies_on_another_pc_is_known_by_its_path() {
+    let drive = |letter: char, kind| Drive {
+        root: format!("{letter}:\\").into(),
+        letter,
+        label: String::new(),
+        kind,
+        room: None,
+        comes_out: false,
+    };
+    let mut shared = Shared {
+        drives: vec![drive('C', DriveKind::Fixed), drive('N', DriveKind::Network)],
+        ..Default::default()
+    };
+    for (path, far) in [
+        (r"C:\a", false),
+        (r"n:\a", true),
+        (r"\\server\share\a", true),
+        (r"\\?\UNC\server\share\a", true),
+        ("shell:Home", false),
+        ("", false),
+    ] {
+        assert_eq!(shared.is_far(Path::new(path)), far, "{path}");
+        assert!(shared.may_look(Path::new(path)))
+    }
+    shared.choices.network = false;
+    assert!(shared.may_look(Path::new(r"C:\a")));
+    assert!(!shared.may_look(Path::new(r"\\server\share\a")))
 }
 #[test]
 fn a_folder_has_the_name_of_its_place() {

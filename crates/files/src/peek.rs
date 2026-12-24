@@ -104,6 +104,7 @@ impl Files {
             let path = self.cell_at(self.at_pane(), k)?.path.clone();
             return Some(Facts {
                 name: self.name_of(&path),
+                closed: !self.shared.borrow().may_look(&path),
                 path,
                 ..Default::default()
             });
@@ -125,6 +126,7 @@ impl Files {
                 time: f.list.time(i),
                 away: f.list.is(i, AWAY),
             }),
+            closed: !self.shared.borrow().may_look(&f.path),
         })
     }
     /// The width the pane has at the right of the files, if it is on and

@@ -1,20 +1,24 @@
 //! What the windows remember from one time to the next: how each folder is
-//! looked at, how high the rows are, whether the preview is on, and how big
-//! the last window was. It is a file of its own beside Sable's settings,
-//! which only Sable writes.
-use files::{Beside, Column, Columns, Files, Row, Shape, Shared, View, GROUPS};
-use platform_win::listing::{By, Place, Sort};
+//! looked at, whether the preview is on, and how big the last window was. It
+//! is a file of its own, which only Files writes. What the user has chosen
+//! for all of them is in another one (`files/choices.rs`).
+use files::{Beside, Column, Columns, Files, Shape, Shared, View, GROUPS};
+use platform_win::{
+    listing::{By, Place, Sort},
+    storage,
+};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{io::ErrorKind, path::Path, time::Duration};
 
 pub const FILE: &str = "files.json";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Kept {
-    row: u8,
+    /// It is there and could not be read, so it may not be written over.
+    #[serde(skip)]
+    pub held: bool,
     folded: bool,
-    hidden: bool,
     /// Whether the preview pane is on, and how wide it is.
     beside: (bool, f32),
     pub size: (f32, f32),
@@ -54,9 +58,8 @@ impl From<(&str, &View)> for Look {
 impl Default for Kept {
     fn default() -> Self {
         Self {
-            row: 1,
+            held: false,
             folded: false,
-            hidden: false,
             beside: (false, Beside::default().width),
             size: (1180., 760.),
             maximized: false,
@@ -79,12 +82,19 @@ fn by(letter: char) -> Option<By> {
 }
 impl Kept {
     pub fn read(data: &Path) -> Self {
-        let bytes = platform_win::storage::read(&data.join(FILE));
-        let kept: Self = bytes
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        kept.sound()
+        let file = data.join(FILE);
+        let held = match storage::read(&file) {
+            Ok(bytes) => match serde_json::from_slice::<Self>(&bytes) {
+                Ok(kept) => return kept.sound(),
+                // Nobody can read it. It is kept for whoever wants to try.
+                Err(_) => storage::set_aside(&file, Duration::from_millis(400)).is_err(),
+            },
+            Err(e) => e.kind() != ErrorKind::NotFound,
+        };
+        Self {
+            held,
+            ..Default::default()
+        }
     }
     /// Sizes nobody could have set are not taken.
     fn sound(mut self) -> Self {
@@ -100,9 +110,8 @@ impl Kept {
     pub fn of(files: &Files, size: (f32, f32), maximized: bool) -> Self {
         let shared = files.shared.borrow();
         Self {
-            row: files.row as u8,
+            held: false,
             folded: files.folded,
-            hidden: shared.hidden,
             beside: (files.beside.on, files.beside.width),
             size,
             maximized,
@@ -114,7 +123,6 @@ impl Kept {
     }
     /// What all windows share.
     pub fn share(&self, shared: &mut Shared) {
-        shared.hidden = self.hidden;
         for look in &self.folders {
             if let Some(view) = look.view() {
                 shared.views.set(Path::new(&look.path), view)
@@ -123,12 +131,7 @@ impl Kept {
     }
     pub fn dress(&self, files: &mut Files) {
         files.folded = self.folded;
-        (files.beside.on, files.beside.width) = self.beside;
-        files.row = match self.row {
-            0 => Row::Low,
-            2 => Row::High,
-            _ => Row::Middle,
-        }
+        (files.beside.on, files.beside.width) = self.beside
     }
 }
 impl Look {
@@ -169,12 +172,28 @@ impl Look {
     }
 }
 
+/// Hundreds of folders are not forgotten because the file could not be read
+/// once.
+#[test]
+fn a_file_that_cannot_be_read_is_never_written_over() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = super::stage::Scratch::new("kept");
+    let file = dir.0.join(FILE);
+    assert!(!Kept::read(&dir.0).held);
+    std::fs::write(&file, r#"{"folded":true}"#).unwrap();
+    let mut only = std::fs::OpenOptions::new();
+    let holds = only.read(true).share_mode(0).open(&file).unwrap();
+    assert!(Kept::read(&dir.0).held);
+    drop(holds);
+    assert!(Kept::read(&dir.0).folded);
+    std::fs::write(&file, r#"{"folded":tr"#).unwrap();
+    assert!(!Kept::read(&dir.0).held && !file.exists());
+    let aside = std::fs::read(file.with_extension("damaged.json")).unwrap();
+    assert_eq!(aside, br#"{"folded":tr"#)
+}
 #[test]
 fn what_is_kept_comes_back_and_nonsense_does_not() {
-    let mut shared = Shared {
-        hidden: true,
-        ..Default::default()
-    };
+    let mut shared = Shared::default();
     let mut view = View {
         sort: Sort {
             by: By::Size,
@@ -190,7 +209,7 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
     thrown.sort.by = By::From;
     shared.views.set(&Place::Bin.path(), thrown.clone());
     let look = |views: &files::Views| Kept {
-        hidden: true,
+        folded: true,
         folders: views.each().into_iter().map(Look::from).collect(),
         ..Default::default()
     };
@@ -198,7 +217,7 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
     let read: Kept = serde_json::from_slice(&bytes).unwrap();
     let mut again = Shared::default();
     read.share(&mut again);
-    assert!(again.hidden);
+    assert!(read.folded);
     assert_eq!(again.views.of(Path::new(r"C:\Photos\May")), view);
     assert_eq!(again.views.of(&Place::Bin.path()), thrown);
     // What an older Sable wrote says nothing of icons, and such a one reads

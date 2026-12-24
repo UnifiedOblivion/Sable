@@ -327,11 +327,14 @@ impl Files {
         let (e, size) = (entry as usize, self.row.icon());
         let from = x + INSET - 8.;
         let top = y - size / 2.;
-        if f.list.is(e, FOLDER) && c.theme().is_some() {
-            // In the colour of its name, on the highlight too.
-            c.glyph_stamp(Glyph::Folder, from, top, size, ink)
-        } else if f.list.is(e, FOLDER) {
-            marks::folder(c, s, from, top, size, alpha)
+        if f.list.is(e, FOLDER) {
+            if self.draw_own_folder(c, (f, entry), (from, top), size, alpha) {
+            } else if c.theme().is_some() {
+                // In the colour of its name, on the highlight too.
+                c.glyph_stamp(Glyph::Folder, from, top, size, ink)
+            } else {
+                marks::folder(c, s, from, top, size, alpha)
+            }
         } else {
             let shared = self.shared.borrow();
             let ending = f.list.extension(f.list.kind(e));
@@ -341,7 +344,7 @@ impl Files {
                 marks::icon(c, icon, (from, top), size, alpha)
             }
         }
-        let (name, hides) = told(f.shown(entry));
+        let (name, hides) = told(f.title(entry));
         let from = from + size + 8.;
         let mut room = x + w - 8. - from;
         if f.list.is(e, AWAY | HERE | ALWAYS) {

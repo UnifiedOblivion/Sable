@@ -213,6 +213,7 @@ impl Looks {
                 name: name.to_string_lossy().into(),
                 kind,
                 is: Some(is),
+                closed: false,
             }),
         );
         if is_away {

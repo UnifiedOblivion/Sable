@@ -2,7 +2,7 @@
 //! Each question has a thread of its own, so a drive that does not answer
 //! holds up nobody but itself, and the answer goes into the inbox.
 use super::{
-    super::files::show,
+    super::files::{choices, show},
     frame,
     icons::{Found, Icons},
     kept,
@@ -10,14 +10,14 @@ use super::{
     pictures::Pictures,
     News, Post,
 };
-use files::{First, Loaded, Ordered};
+use files::{Choices, First, Loaded, Ordered};
 use platform_win::{clipboard, listing::*, storage, Apartment};
 use render::{Image, Preferences};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -41,11 +41,24 @@ const SHELL: Duration = Duration::from_millis(200);
 /// Before the process ends it is waited for no longer than this.
 const READS: Duration = Duration::from_secs(3);
 
-/// What will be seen of a folder first, and whether hidden files are.
+/// What will be seen of a folder first, by what the user has chosen.
 #[derive(Clone, Debug)]
 pub struct View {
     pub first: First,
-    pub hidden: bool,
+    pub choices: Choices,
+    /// The files in it may be read for their icons.
+    pub may_look: bool,
+}
+/// What was chosen here and is not written down yet.
+#[derive(Default)]
+struct Chosen {
+    /// The names and values that wait. None once nobody writes.
+    waits: Mutex<Option<serde_json::Map<String, serde_json::Value>>>,
+    /// Held by whoever writes.
+    writes: Mutex<()>,
+    /// Goes up with each choice. What was read of the file before that is
+    /// older than the choice.
+    count: AtomicU64,
 }
 /// A folder with everything its first picture needs.
 pub struct Ready {
@@ -68,6 +81,9 @@ pub struct Work {
     /// How many threads read what is pinned.
     reading: Arc<AtomicUsize>,
     keeping: Arc<Mutex<Option<Vec<u8>>>>,
+    /// What the windows remember could not be read, and stays as it is.
+    pub held: bool,
+    chosen: Arc<Chosen>,
     /// Sable's settings are watched already.
     settled: bool,
     /// Where Sable keeps its files. None in a test, which has none.
@@ -99,6 +115,8 @@ impl Work {
             typed: Default::default(),
             reading: Default::default(),
             keeping: Default::default(),
+            held: false,
+            chosen: Default::default(),
             settled: false,
             data,
         }
@@ -293,12 +311,42 @@ impl Work {
             }
         })
     }
-    /// How Sable looks. Read here and never written: Sable itself keeps it.
+    /// How Sable looks, which is read here and never written, and what was
+    /// chosen for Files.
     pub fn settings(&self) {
-        let (post, data) = (self.post.clone(), self.data.clone());
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        // While a choice is being written the file is read once more after it.
+        let count = self.chosen.waits().is_none().then(|| self.count());
+        let post = self.post.clone();
         away("settings", move || {
-            let read = data.and_then(|d| settings(&d));
-            post.send(News::Settings(read.map(Box::new)))
+            let (choices, found) = choices::read(&data);
+            let count = count.filter(|_| found != choices::Found::Held);
+            let looks = settings(&data).map(Box::new);
+            post.send(News::Settings(looks, count.map(|count| (choices, count))))
+        })
+    }
+    /// How often something was chosen here.
+    pub fn count(&self) -> u64 {
+        self.chosen.count.load(Ordering::SeqCst)
+    }
+    /// Write down what was chosen by a key.
+    pub fn choose(&self, what: serde_json::Map<String, serde_json::Value>) {
+        let Some(data) = self.data.clone().filter(|_| !what.is_empty()) else {
+            return;
+        };
+        self.chosen.count.fetch_add(1, Ordering::SeqCst);
+        let mut waits = self.chosen.waits();
+        if let Some(waits) = &mut *waits {
+            return waits.extend(what);
+        }
+        *waits = Some(what);
+        let (post, chosen) = (self.post.clone(), self.chosen.clone());
+        away("choose", move || {
+            chosen.write(&data);
+            // Settings may have written something in the same moment.
+            post.send(News::Settled)
         })
     }
     /// Hear when a type of file gets another icon.
@@ -330,17 +378,17 @@ impl Work {
     }
     /// Write down what the windows remember. Only the last of several is.
     pub fn keep(&self, what: Vec<u8>) {
-        let Some(data) = self.data.clone() else {
+        let Some(data) = self.data.clone().filter(|_| !self.held) else {
             return;
         };
         let mut waits = self.keeping.lock().unwrap_or_else(|e| e.into_inner());
         if waits.replace(what).is_some() {
             return;
         }
-        let keeping = self.keeping.clone();
+        let (keeping, chosen) = (self.keeping.clone(), self.chosen.clone());
         away("keep", move || {
             std::thread::sleep(Duration::from_millis(400));
-            write_kept(&keeping, &data)
+            write_kept(&keeping, &chosen.writes, &data)
         })
     }
     /// Write what is still to be written, before the process ends, and see
@@ -348,8 +396,12 @@ impl Work {
     /// rename on this PC would wait for it (`guest/tests/places.rs`).
     pub fn finish(&self) {
         if let Some(data) = self.data.clone() {
-            let keeping = self.keeping.clone();
-            let _ = std::thread::spawn(move || write_kept(&keeping, &data)).join();
+            let (keeping, chosen) = (self.keeping.clone(), self.chosen.clone());
+            let write = move || {
+                chosen.write(&data);
+                write_kept(&keeping, &chosen.writes, &data)
+            };
+            let _ = std::thread::spawn(write).join();
         }
         let until = Instant::now() + READS;
         while self.reading.load(Ordering::Relaxed) > 0 && Instant::now() < until {
@@ -357,7 +409,36 @@ impl Work {
         }
     }
 }
-fn write_kept(keeping: &Mutex<Option<Vec<u8>>>, data: &Path) {
+impl Chosen {
+    fn waits(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<serde_json::Map<String, serde_json::Value>>> {
+        self.waits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Until nothing waits any more. Whoever comes while another writes has
+    /// it written when this returns.
+    fn write(&self, data: &Path) {
+        let _alone = self.writes.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let what = {
+                let mut waits = self.waits();
+                match waits.as_mut().map(std::mem::take) {
+                    Some(what) if !what.is_empty() => what,
+                    _ => {
+                        *waits = None;
+                        return;
+                    }
+                }
+            };
+            if let Err(e) = choices::write(data, what) {
+                eprintln!("Files: what was chosen was not kept: {e}")
+            }
+        }
+    }
+}
+fn write_kept(keeping: &Mutex<Option<Vec<u8>>>, writes: &Mutex<()>, data: &Path) {
+    // Whoever ends the process waits for one that is at it.
+    let _alone = writes.lock().unwrap_or_else(|e| e.into_inner());
     let what = keeping.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(what) = what {
         if let Err(e) = storage::save(&data.join(kept::FILE), &what) {
@@ -481,12 +562,15 @@ type Icon = (u32, Option<Arc<Image>>);
 /// The icons of what is seen first. One that takes long comes later.
 fn first_icons(l: &Loaded, v: &View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind)>, Vec<Icon>) {
     let px = v.first.px;
-    let seen = v.first.files(l, v.hidden).into_iter();
+    let seen = v.first.files(l, &v.choices).into_iter();
     let seen = seen.filter(|i| !l.list.is(*i as usize, FOLDER));
     let (send, found) = mpsc::channel();
     let (mut kinds, mut own) = (vec![], vec![]);
     let mut asked: Vec<&str> = vec![];
     let mut wait = 0;
+    if v.choices.windows_icons {
+        wait += usize::from(icons.kind(ANY_FOLDER, px, &send, &mut kinds))
+    }
     for entry in seen {
         let i = entry as usize;
         let ending = l.list.extension(l.list.kind(i));
@@ -494,7 +578,7 @@ fn first_icons(l: &Loaded, v: &View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind
             asked.push(ending);
             wait += usize::from(icons.kind(ending, px, &send, &mut kinds))
         }
-        if has_own_icon(ending) && !l.list.is(i, AWAY) {
+        if v.may_look && has_own_icon(ending) && !l.list.is(i, AWAY) {
             let binned = l.list.binned(i).map(|b| b.place.clone());
             let path = binned.unwrap_or_else(|| l.path.join(l.list.part(i)));
             wait += usize::from(icons.own(&l.list, entry, path, px, &send, &mut own))

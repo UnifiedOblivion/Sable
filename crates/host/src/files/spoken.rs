@@ -5,7 +5,7 @@
 use super::*;
 use crate::access::{self, Element, Long, Sought, Tree, Verb, What};
 use ::files::{
-    batch::Press as Naming, preview::Press, Choice, Chosen, Deed, Folder, Reach, Section,
+    batch::Press as Naming, preview::Press, Choice, Choices, Chosen, Deed, Folder, Reach, Section,
 };
 use access::Part;
 use platform_win::listing::{By, Listing, Sort, FOLDER, HIDDEN, LINK};
@@ -104,6 +104,7 @@ struct Rows {
     list: Arc<Listing>,
     /// The few that are called otherwise by now.
     given: HashMap<u32, String>,
+    choices: Choices,
     rows: Arc<Vec<u32>>,
     chosen: Chosen,
     cut: Chosen,
@@ -142,6 +143,7 @@ impl Rows {
             pane,
             list: f.list.clone(),
             given: f.given(),
+            choices: f.choices,
             rows: f.rows.clone(),
             chosen: f.chosen.clone(),
             cut: f.cut.clone(),
@@ -156,10 +158,8 @@ impl Rows {
         }
     }
     fn name(&self, entry: u32) -> Cow<'_, str> {
-        match self.given.get(&entry) {
-            Some(name) => name.into(),
-            None => self.list.shown(entry as usize),
-        }
+        let given = self.given.get(&entry).map(|n| &**n);
+        self.choices.title(&self.list, entry, given)
     }
     fn row_of(&self, id: i32) -> Option<u32> {
         let all = self.places.get_or_init(|| {

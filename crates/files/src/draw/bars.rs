@@ -42,9 +42,15 @@ impl Files {
         };
         let t = &self.tabs[i];
         let (x, y) = (at.x + 8., at.mid() - 8.);
-        match Place::of(t.panes[t.pane].shown_path(self.now)) {
+        let (path, seen) = (
+            t.panes[t.pane].shown_path(self.now),
+            if on { 1. } else { 0.7 },
+        );
+        match Place::of(path) {
+            Some(_) if self.draw_own(c, path, (x, y), 16., seen) => {}
             Some(place) => c.glyph_stamp(marks::of_place(place), x, y, 16., ink),
-            None => marks::folder(c, s, x, y, 16., if on { 1. } else { 0.7 }),
+            None if self.draw_any_folder(c, (x, y), 16., seen) => {}
+            None => marks::folder(c, s, x, y, 16., seen),
         }
         let shows_close = close.filter(|_| on || hot);
         let right = shows_close.map_or(at.right() - 8., |c| c.x - 4.);
@@ -292,7 +298,12 @@ impl Files {
             let (x, y) = (row.x + 8., row.mid() - 8.);
             // A folder, and where it is if its name does not say it.
             let folder = |name: &str, place: Option<Place>, path: Option<&str>| {
+                let own = match place {
+                    Some(place) => self.draw_own(c, &place.path(), (x, y), 16., 1.),
+                    None => self.draw_any_folder(c, (x, y), 16., 1.),
+                };
                 match (place, theme) {
+                    _ if own => {}
                     (Some(place), _) => c.glyph_stamp(marks::of_place(place), x, y, 16., quiet),
                     (_, Some(_)) => c.glyph_stamp(Glyph::Folder, x, y, 16., ink),
                     _ => marks::folder(c, s, x, y, 16., 1.),

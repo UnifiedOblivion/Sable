@@ -1,7 +1,7 @@
 //! What each key does. The keys are Windows' own wherever it has one.
 use crate::{
-    groups::GROUPS, menu::Change, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Shape,
-    Spot, Want, Whole,
+    groups::GROUPS, menu::Change, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Seen,
+    Shape, Spot, Want, Whole,
 };
 use platform_win::listing::{By, Place, Sort, FOLDER};
 
@@ -373,7 +373,13 @@ impl Files {
         Some(if f.filter.trim().is_empty() && f.is_bin() {
             words::empty_bin()
         } else if f.filter.trim().is_empty() {
-            words::empty(f.list.len())
+            // What Ctrl+H would bring, and what only Settings would.
+            let system = f.choices.system;
+            let with = match system {
+                true => Seen::All,
+                false => Seen::Hidden,
+            };
+            words::empty(f.how_many(with) - f.all, f.list.len() - f.how_many(with))
         } else {
             words::no_match(&f.filter)
         })
@@ -458,12 +464,7 @@ impl Files {
             Deed::SelectAll => self.choose(|f| f.choose_all()),
             Deed::SelectNone => self.choose(|f| f.chosen.clear()),
             Deed::Invert => self.choose(|f| f.invert()),
-            Deed::Hidden => {
-                let show = !self.shared.borrow().hidden;
-                self.shared.borrow_mut().hidden = show;
-                self.show_hidden();
-                self.want(Want::Keep)
-            }
+            Deed::Hidden => self.decide(|c| c.hidden = !c.hidden),
             Deed::CopyPath => self.copy_path(),
             Deed::Side => {
                 self.folded = !self.folded;
@@ -545,19 +546,6 @@ impl Files {
             how(f)
         }
     }
-    /// Hidden files came or went in every window.
-    pub fn show_hidden(&mut self) {
-        let show = self.shared.borrow().hidden;
-        let room = self.room(0);
-        for pane in self.tabs.iter_mut().flat_map(|t| &mut t.panes) {
-            pane.slide = None;
-            let g = pane.grid(room);
-            if let Some(f) = &mut pane.folder {
-                f.set_hidden(show);
-                f.top = f.top.min(f.most(&g, room.high))
-            }
-        }
-    }
     pub fn refresh(&mut self) {
         let now = self.now;
         if self.pane().trouble.is_some() {
@@ -592,8 +580,7 @@ impl Files {
         self.note = Some(words::copied(picked.len()))
     }
     fn set_row(&mut self, row: Row) {
-        self.row = row;
-        self.want(Want::Keep)
+        self.decide(|c| c.row = row)
     }
     /// Show the folder in rows or as pictures from now on. A page looks as it
     /// does.

@@ -105,10 +105,14 @@ impl Files {
     /// A new tab beside this one, with a folder. `behind` leaves the present
     /// one in sight.
     pub fn open_tab(&mut self, path: &Path, behind: bool) {
+        self.open_tab_with(path, vec![], behind)
+    }
+    /// The same, with some of its files chosen.
+    pub fn open_tab_with(&mut self, path: &Path, names: Vec<OsString>, behind: bool) {
         let mut pane = Pane::new();
         let view = self.shared.borrow_mut().views.of(path);
         self.wants
-            .extend(pane.go(path.into(), vec![], view, self.now));
+            .extend(pane.go(path.into(), names, view, self.now));
         // Tabs opened one after another stand in that order.
         let at = if behind {
             let grown = self

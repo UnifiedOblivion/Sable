@@ -101,7 +101,8 @@ impl Files {
         let at = cell.at;
         const MARK: f32 = 28.;
         let (x, y) = (at.x + 12., at.mid() - MARK / 2.);
-        if c.theme().is_some() {
+        if self.draw_own(c, &cell.path, (x, y), MARK, inks.alpha) {
+        } else if c.theme().is_some() {
             c.glyph_stamp(Glyph::Folder, x, y, MARK, inks.loud)
         } else {
             marks::folder(c, s, x, y, MARK, inks.alpha)
@@ -133,7 +134,9 @@ impl Files {
         let used = used(d);
         let button = self.control(Spot::Out(i, k)).is_some();
         let right = at.right() - if button { 42. } else { 14. };
-        let ring = s.is(InterfaceStyle::Sable) && c.theme().is_none();
+        // The ring stands where the icon of Windows would.
+        let ours = !shared.choices.windows_icons;
+        let ring = ours && s.is(InterfaceStyle::Sable) && c.theme().is_none();
         let (x, name, said) = if ring {
             (at.x + 62., at.mid() - 9., at.mid() + 10.)
         } else {
@@ -146,7 +149,9 @@ impl Files {
             None => {
                 let y = if ring { at.mid() } else { name + 2. };
                 let x = at.x + if ring { 21. } else { 12. };
-                c.glyph_stamp(of_drive(d), x, y - 10., 20., inks.quiet)
+                if !self.draw_own(c, &d.root, (x, y - 10.), 20., inks.alpha) {
+                    c.glyph_stamp(of_drive(d), x, y - 10., 20., inks.quiet)
+                }
             }
         }
         c.line_of(line(&cell.name, x, name, right - x, TEXT, inks.loud));
@@ -176,10 +181,13 @@ impl Files {
         let (at, size) = (cell.at, self.row.icon());
         let (x, y) = (at.x + 8., at.mid());
         let top = y - size / 2.;
-        if used.folder && c.theme().is_some() {
-            c.glyph_stamp(Glyph::Folder, x, top, size, inks.loud)
-        } else if used.folder {
-            marks::folder(c, s, x, top, size, inks.alpha)
+        if used.folder {
+            if self.draw_any_folder(c, (x, top), size, inks.alpha) {
+            } else if c.theme().is_some() {
+                c.glyph_stamp(Glyph::Folder, x, top, size, inks.loud)
+            } else {
+                marks::folder(c, s, x, top, size, inks.alpha)
+            }
         } else {
             let kind = shared.kinds.of(&ending(&used.path), self.icon_px());
             if let Some(icon) = kind.and_then(|k| k.icon.as_ref()) {

@@ -17,6 +17,7 @@ mod groups;
 mod icons;
 pub(crate) mod marks;
 mod names;
+mod own;
 mod page;
 mod rows;
 mod side;
@@ -194,6 +195,7 @@ impl Under {
 impl Files {
     /// Draw the whole window. `lay` has put everything in its place.
     pub fn draw(&self, c: &Canvas, s: &Skin) {
+        self.wished.borrow_mut().clear();
         c.ground(self.under(s), Under::draw);
         let _ink = c.pale_scope(s.body.light);
         self.draw_title(c, s);
@@ -404,7 +406,7 @@ impl Files {
         let i = entry as usize;
         let folder = f.list.is(i, FOLDER);
         match by {
-            By::Name => out.push_str(&f.shown(entry)),
+            By::Name => out.push_str(&f.title(entry)),
             By::From => {
                 if let Some(folder) = f.list.was_in(i) {
                     out.push_str(&folder.to_string_lossy())
