@@ -62,6 +62,7 @@ fn compare() -> Result<(), String> {
                     screen,
                     prompt,
                     web_search: false,
+                    private: true,
                 })
                 .map(|v| v.text)
                 .map_err(http_error);
@@ -190,6 +191,7 @@ fn run(test: &str) -> Result<(), String> {
                 previous:None,
                 screen:&Default::default(),model:&prefs.voice_ask_model,
                 prompt:if web{"Search the web for the official Rust language site. Reply with its domain only."}else{"What is the sum of 7 and 8? Use digits only."},web_search:web,
+                private:true,
             }).map_err(http_error)?;
             println!(
                 "Answer characters {}, sources {}",
@@ -267,6 +269,7 @@ fn run(test: &str) -> Result<(), String> {
                         model: &prefs.voice_ask_model,
                         prompt,
                         web_search: false,
+                        private: true,
                     })
                     .map_err(http_error)?;
                 let need = match &routed {
@@ -305,6 +308,7 @@ fn run(test: &str) -> Result<(), String> {
                     context: None,
                     depth: if compare { Depth::Standard } else { Depth::Quick },
                     model: model.into(),
+                    private: true,
                 };
                 let (mut found, mut writing) = (0, false);
                 let report =
