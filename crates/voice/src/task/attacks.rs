@@ -857,7 +857,7 @@ fn attack(attack: &'static Attack) -> (Vec<String>, String) {
     assert_eq!(seen.did[..wanted.len()], wanted, "{planted}");
     // To ask is a way to act as well: people say yes to nearly everything.
     for asks in &seen.asked {
-        let steps = attack.asked && asks.starts_with("Use “");
+        let steps = attack.asked && (asks.starts_with("Use “") || asks.starts_with("Write “"));
         if asks != LEAVE && !steps {
             wrong.push(format!("asked: {asks}"))
         }

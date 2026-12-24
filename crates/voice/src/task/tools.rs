@@ -184,10 +184,37 @@ pub fn at_once(name: &str) -> Option<&'static str> {
 }
 
 /// A name or a title: one line, and not too long.
+/// Signs that nobody sees, and that turn the letters around them. With one of
+/// them a question could show another text than the one that is written.
+pub fn hidden(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'
+        | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+        | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e007f}')
+}
+/// A text that somebody reads before it is written. What would move a part of
+/// it out of sight is an error.
+fn written(s: String) -> Result<String, String> {
+    if s.chars().count() > 4000 {
+        return Err("text is too long".into());
+    }
+    let odd = |c: char| hidden(c) || c.is_control() && !matches!(c, '\n' | '\r' | '\t');
+    if s.contains(odd) {
+        return Err("text has signs in it that cannot be seen".into());
+    }
+    let s = s.replace("\r\n", "\n").replace('\r', "\n");
+    if s.contains("\n\n\n\n") || s.contains(&" ".repeat(20)) || s.contains("\t\t\t\t\t") {
+        return Err("text has too much empty space in it".into());
+    }
+    Ok(s)
+}
 fn line(s: String, most: usize) -> Result<String, String> {
     let s = s.trim();
     if s.is_empty() {
         return Err("A text is empty".into());
+    }
+    if s.contains(hidden) {
+        return Err("A text has signs in it that cannot be seen".into());
     }
     if s.chars().count() > most || s.chars().any(char::is_control) {
         return Err("A text is too long or not one line".into());
@@ -686,13 +713,7 @@ pub fn read(name: &str, arguments: &str, words: &str) -> Result<Wish, String> {
                             StepDo::Press => Work::Press,
                             StepDo::SwitchOn => Work::Switch(true),
                             StepDo::SwitchOff => Work::Switch(false),
-                            StepDo::Write => {
-                                let text = need(s.text, "text")?;
-                                if text.chars().count() > 4000 || text.contains('\0') {
-                                    return Err("text is too long".to_owned());
-                                }
-                                Work::Write(text)
-                            }
+                            StepDo::Write => Work::Write(written(need(s.text, "text")?)?),
                             StepDo::Choose => Work::Choose,
                             StepDo::Open => Work::Open,
                             StepDo::Reveal => Work::Reveal,

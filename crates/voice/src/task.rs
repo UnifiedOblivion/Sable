@@ -11,7 +11,7 @@ use crate::{
     trace::{self, Stage},
     turns::{self, Clock, End, Limit, Next, TICK},
 };
-use frame::{Frame, Verdict, View, NOT_ASKED_FOR};
+use frame::{Frame, Shown, Verdict, View, NOT_ASKED_FOR};
 use platform_win::preferences::{Consent, VoiceMode};
 use serde_json::{json, Value};
 use std::{
@@ -518,7 +518,9 @@ pub(crate) fn run(
         said,
         config.last.as_ref().and_then(|l| l.app.as_deref()),
         &p.screen_context_excluded_apps,
-    );
+    )
+    .among(config.apps.keys())
+    .in_front(config.front.as_deref());
     // An earlier answer is not the person's, and neither is what a service
     // writes about its tools. Both are in the request from the start.
     if config.previous.is_some() || !kit.is_empty() {
@@ -923,8 +925,8 @@ impl Run<'_> {
             }
             return Next::End(self.declined("Not done. You can allow this in What Ask may do."));
         }
-        if let Verdict::Ask(controls) = verdict {
-            let (asks, yes) = question(&act, &controls, self.view.as_ref());
+        if let Verdict::Ask(shown) = verdict {
+            let (asks, yes) = question(&act, &shown, self.view.as_ref());
             if self.ask(asks, vec![yes.into(), "Don’t".into()], true, clock) != Some(0) {
                 if self.config.stop.stopped() {
                     return Next::End(Over::Stopped);
@@ -1417,8 +1419,26 @@ pub fn doing(act: &Act) -> String {
     }
 }
 
+/// A name out of a window as it stands in a question. It must not end its own
+/// quotes and go on as if Sable had said the rest.
+fn quoted(name: &str) -> String {
+    let words = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut plain: String = words
+        .chars()
+        .filter(|c| !tools::hidden(*c))
+        .map(|c| match c {
+            '“' | '”' | '„' | '"' | '«' | '»' => '\'',
+            c => c,
+        })
+        .collect();
+    if plain.chars().count() > 80 {
+        plain = plain.chars().take(79).chain(['…']).collect()
+    }
+    format!("“{plain}”")
+}
+
 /// The question for an act outside the frame: the exact target and a verb.
-fn question(act: &Act, controls: &[String], view: Option<&View>) -> (String, &'static str) {
+fn question(act: &Act, shown: &[Shown], view: Option<&View>) -> (String, &'static str) {
     let app = app_of(act).unwrap_or("the window in front");
     match act {
         Act::Open { .. } => (format!("Open {app}?"), "Open"),
@@ -1436,13 +1456,36 @@ fn question(act: &Act, controls: &[String], view: Option<&View>) -> (String, &'s
         Act::Find { text, .. } => (format!("Search {app} for {text}?"), "Search"),
         Act::Look { .. } => (format!("Read the window of {app}?"), "Read"),
         Act::Work { .. } => {
-            let list = controls
-                .iter()
-                .map(|c| format!("“{c}”"))
-                .collect::<Vec<_>>()
-                .join(", then ");
+            let writes = |s: &Shown| matches!(s, Shown::Text { .. });
+            let mut list = String::new();
+            for (n, one) in shown.iter().enumerate() {
+                let verb = match (n, writes(one)) {
+                    (0, true) => "Write ",
+                    (0, false) => "Use ",
+                    (_, true) => ", then write ",
+                    (n, false) if writes(&shown[n - 1]) => ", then use ",
+                    _ => ", then ",
+                };
+                list.push_str(verb);
+                match one {
+                    Shown::Control(name) => list.push_str(&quoted(name)),
+                    // The whole text, whatever its length: it is what they
+                    // say yes to.
+                    Shown::Text { field, text } if text.is_empty() => {
+                        list.push_str(&format!("nothing into {}", quoted(field)))
+                    }
+                    Shown::Text { field, text } => {
+                        list.push_str(&format!("“{text}” into {}", quoted(field)))
+                    }
+                }
+            }
             let window = view.map_or("the window", |v| v.app.as_str());
-            (format!("Use {list} in {window}?"), "Go on")
+            let yes = if shown.iter().all(writes) {
+                "Write"
+            } else {
+                "Go on"
+            };
+            (format!("{list} in {window}?"), yes)
         }
         _ => ("Do this?".into(), "Do it"),
     }

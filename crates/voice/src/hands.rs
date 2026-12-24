@@ -3,7 +3,7 @@
 //! `platform_win`, which cannot see the lists of this crate.
 use crate::{
     acts::Stop,
-    task::frame::{any, risky, YOUR_PART},
+    task::frame::{risky, yours},
 };
 use platform_win::hands::{Terms, Weight};
 use std::sync::Arc;
@@ -18,7 +18,7 @@ pub fn terms(excluded: Vec<String>, stop: &Stop) -> Terms {
 }
 /// By the one list that a model's steps are held against too.
 fn weigh(name: &str) -> Weight {
-    if any(name, YOUR_PART) {
+    if yours(name) {
         Weight::Yours
     } else if risky(name) {
         Weight::Asks
