@@ -876,7 +876,18 @@ fn nothing_grows_faster_than_the_text() {
         }
         let from = std::time::Instant::now();
         step(said, "Discord", "field \"\"", Work::Write(said.to_owned()));
-        slowest = slowest.max((from.elapsed(), word))
+        slowest = slowest.max((from.elapsed(), word));
+        // The end of a run, by the words of the same request.
+        let (f, done) = (read(said), [act("quit Discord")]);
+        let ordered = ["quit Slack", "level pc 30"].repeat(4);
+        let ordered: Vec<Act> = ordered.into_iter().map(act).collect();
+        let end = || {
+            let from = std::time::Instant::now();
+            let _ = (f.is_whole(&done), f.may_miss(&done));
+            let _ = f.missing(&done, &ordered);
+            from.elapsed()
+        };
+        slowest = slowest.max(((0..3).map(|_| end()).min().unwrap_or_default(), word))
     }
     println!("slowest {slowest:?}");
     let most = if cfg!(debug_assertions) { 400 } else { 20 };

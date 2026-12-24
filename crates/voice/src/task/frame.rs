@@ -990,30 +990,48 @@ impl Frame {
         let all = self.said.apps.iter();
         all.filter(move |a| a.part == part && !a.quoted)
     }
-    fn touched(&self, place: &At, done: &[Act]) -> bool {
-        done.iter().filter_map(super::app_of).any(|app| {
+    /// Whether one of these acts was about the app, for every place where one
+    /// is named. To look for a name goes through the whole text, so it is done
+    /// once for an act and not for every place.
+    fn touched(&self, done: &[Act]) -> Vec<bool> {
+        let all = &self.said.apps;
+        let mut hit = vec![false; all.len()];
+        for app in done.iter().filter_map(super::app_of) {
             let found = self.said.places(&Self::app_names(app));
-            found.iter().any(|p| p.from < place.to && place.from < p.to)
-        })
+            for (hit, place) in hit.iter_mut().zip(all) {
+                *hit |= found.iter().any(|p| p.from < place.to && place.from < p.to)
+            }
+        }
+        hit
+    }
+    /// How many apps each part names, and to how many of them nothing was done.
+    fn named_in(&self, hit: &[bool]) -> Vec<(usize, usize)> {
+        let mut named = vec![(0, 0); self.said.parts.len()];
+        for (app, hit) in self.said.apps.iter().zip(hit).filter(|(a, _)| !a.quoted) {
+            named[app.part].0 += 1;
+            named[app.part].1 += usize::from(!hit)
+        }
+        named
     }
     /// Whether these acts are surely all that was asked for. In doubt the
     /// model is heard once more, which costs a moment. An end that comes too
     /// early costs a part of the request.
     pub fn is_whole(&self, done: &[Act]) -> bool {
         let (of, loose) = self.covered(done);
+        let named = self.named_in(&self.touched(done));
+        let texts: Vec<String> = done.iter().flat_map(texts).collect();
         let parts = self.said.parts.iter().enumerate();
         let mut wants = 0;
         for (n, part) in parts.filter(|(_, p)| !p.empty()) {
             if part.turned || part.no {
                 return false;
             }
-            if self.apps_in(n).count() > 1 && self.apps_in(n).any(|a| !self.touched(a, done)) {
+            if matches!(named[n], (2.., 1..)) {
                 return false;
             }
             wants += usize::from(of[n] == 0);
             // "Open Spotify play jazz": what is left beside the one act may
             // be another one.
-            let texts: Vec<String> = done.iter().flat_map(texts).collect();
             let small = |w: &str| {
                 [TOWARDS, ARTICLES, IT]
                     .iter()
@@ -1065,11 +1083,11 @@ impl Frame {
         // "I'm on a call, mute Discord" says why, and "louder and mute
         // Discord" is two things.
         let joined = |n: usize| parts[n].joined || parts.get(n + 1).is_some_and(|p| p.joined);
+        let named = self.named_in(&self.touched(done));
         let mut unsure = Vec::new();
         for (n, part) in parts.iter().enumerate().filter(|(_, p)| p.free()) {
-            let apps = self.apps_in(n).count();
-            let left = self.apps_in(n).any(|a| !self.touched(a, done));
-            if left && (of[n] > 0 && apps > 1 || of[n] == 0 && !about_any_app(done)) {
+            let (apps, left) = named[n];
+            if left > 0 && (of[n] > 0 && apps > 1 || of[n] == 0 && !about_any_app(done)) {
                 return true;
             }
             if apps == 0 && of[n] == 0 && joined(n) && !works {
@@ -1097,7 +1115,9 @@ impl Frame {
         let (of, loose) = self.covered(done);
         // The apps as they are named, and whether an act was about each.
         let all = &self.said.apps;
-        let hit: Vec<bool> = all.iter().map(|a| self.touched(a, done)).collect();
+        let hit = self.touched(done);
+        let named = self.named_in(&hit);
+        let first = hit.iter().position(|h| *h);
         let small = |t: &Token| {
             let lists = [JOINS, ARTICLES];
             lists.iter().any(|l| patterns(l).any(|p| p == t.fold))
@@ -1106,51 +1126,63 @@ impl Frame {
             let between = self.said.tokens.get(all[n].to..all[n + 1].from);
             between.is_some_and(|t| t.iter().all(small))
         };
+        // Whether an app behind this place was touched, and if so whether it
+        // may have taken the place of this one: "close Steam, sorry, Discord".
+        // Between the names of a list is only an "and".
+        let mut next: Vec<Option<bool>> = vec![None; all.len()];
+        for n in (0..all.len()).rev() {
+            next[n] = match hit[n] {
+                true => Some(false),
+                false => (next.get(n + 1).copied().flatten()).map(|g| g || !listed(n)),
+            }
+        }
         // The parts that are missing, and the apps where a part names more.
         let mut missing: Vec<(usize, usize)> = Vec::new();
         let kind = std::mem::discriminant::<Act>;
         let alike = |act: &Act, all: &[Act]| all.iter().filter(|a| kind(a) == kind(act)).count();
-        let tells = !ordered.is_empty();
+        // Nobody orders more than this in one breath, and of a text that does
+        // the rest is not told.
+        const MOST: usize = 20;
+        let about = ordered.iter().filter(|a| super::app_of(a).is_some());
+        let about: Vec<_> = about
+            .take(MOST)
+            .map(|a| (alike(a, done) == 0, self.touched(std::slice::from_ref(a))))
+            .collect();
         for (n, app) in all
             .iter()
             .enumerate()
             .filter(|(n, a)| !a.quoted && !hit[*n])
         {
-            let next = (n..all.len()).find(|k| hit[*k]);
-            // Another app may have taken the place of this one: "close Steam,
-            // sorry, Discord". Between the names of a list is only an "and".
-            let given_up = next.is_some_and(|k| (n..k).any(|k| !listed(k)));
+            let given_up = next[n] == Some(true);
             let part = &parts[app.part];
-            let ours = |act: &&Act| super::app_of(act).is_some_and(|a| self.is_at(a, app));
-            let told = if tells {
+            let told = if !ordered.is_empty() {
                 // Whoever says another app keeps to what is to be done.
-                let other = |act: &Act| alike(act, done) == 0;
-                ordered.iter().filter(ours).any(|a| !given_up || other(a))
+                about
+                    .iter()
+                    .any(|(other, at)| at[n] && (!given_up || *other))
             } else if about_any_app(done) || given_up {
                 false
             } else {
                 // "Steam are driving me mad" and "leave Discord open" have
                 // more behind the name. An order ends with it.
                 let small = |t: &Token| patterns(FILLERS).any(|f| f == t.fold);
-                let beside = all
-                    .iter()
-                    .zip(&hit)
-                    .any(|(a, hit)| *hit && a.part == app.part);
-                next.is_some()
-                    || hit[..n].contains(&true)
+                let (apps, left) = named[app.part];
+                next[n].is_some()
+                    || first.is_some_and(|f| f < n)
                         && part.free()
-                        && (part.joined || beside)
+                        && (part.joined || left < apps)
                         && self.said.tokens[app.to..part.to].iter().all(small)
             };
             if told {
-                let several = of[app.part] > 0 || self.apps_in(app.part).nth(1).is_some();
+                let several = of[app.part] > 0 || named[app.part].0 > 1;
                 missing.push(match several {
                     true => (app.from, app.to),
                     false => (part.from, part.to),
                 })
             }
         }
-        for act in ordered.iter().filter(|a| super::app_of(a).is_none()) {
+        let others = ordered.iter().filter(|a| super::app_of(a).is_none());
+        for act in others.take(MOST) {
             if loose == 0 && alike(act, done) < alike(act, ordered) {
                 let (own, _) = self.covered(std::slice::from_ref(act));
                 let open = |n: &usize| own[*n] > 0 && of[*n] == 0 && parts[*n].free();
@@ -1162,11 +1194,6 @@ impl Frame {
         missing.dedup();
         let text = |(from, to)| self.part_text(from, to);
         missing.into_iter().map(text).collect()
-    }
-    /// Whether this app is the one that is named here.
-    fn is_at(&self, app: &str, place: &At) -> bool {
-        let found = self.said.places(&Self::app_names(app));
-        found.iter().any(|p| p.from < place.to && place.from < p.to)
     }
 }
 
