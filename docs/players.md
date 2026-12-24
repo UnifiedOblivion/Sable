@@ -1,55 +1,57 @@
 # Music players in Ask
 
-Ask plays, shows and adds music in the player a person already has. What Sable knows of each player is one row in `crates/platform-win/src/players.rs`. There is no code for a single player.
+Ask plays, searches for and adds music in the player you already use. What Sable knows about each player is a single row in `crates/platform-win/src/players.rs` — there is no player-specific code.
 
-## The ways, in their order
+## How Ask controls a player
 
-1. **What Windows is shown.** Play, pause, next, previous, shuffle, repeat and the place in the song go through the player's media session wherever it allows them.
-2. **Its own link**, `link` in the row. It is opened in that app and in no other, and shows what is found. Nothing starts by it.
-3. **Its window**, worked by `hands/player.rs`: by the ids in `parts` where the row has them, else by what any window has (a search box, a button that says it plays this title, a switch named Shuffle).
-4. **Its site**, `site` in the row, in the browser, where the app is not here or has no other way to search.
+Sable tries these methods in order:
 
-Each way ends with a look at what came of it. Where all of them end, Ask says what it could not find and leaves the page open.
+1. **Windows media session.** Play, pause, next, previous, shuffle, repeat and seeking go through the player’s Windows media session wherever it supports them.
+2. **The player’s own link (`link`).** Opens search results directly inside that app without starting playback.
+3. **The player’s window (`hands/player.rs`).** Uses known control IDs in `parts` where available, or falls back to standard window controls (a search box, a button that plays the matching title, or a switch named Shuffle).
+4. **The player’s website (`site`).** Opens results in your browser when the app isn’t installed or has no other way to search.
 
-Sable uses no web service of a player and has no key for one. Spotify and TIDAL do not let an assistant use theirs. The one address it asks is Apple's public search, for a title in Apple Music that its own search did not find. That is **Song lookup** in the settings of Ask, and it gets the words and the country and nothing else (`acts/players/lookup.rs`).
+After each step, Sable checks the result. If nothing can be started automatically, Ask tells you what it couldn’t find or start and leaves the page open.
+
+Sable doesn’t use player web APIs and doesn’t require API keys — Spotify and TIDAL don’t allow assistants to use theirs. The only external request is Apple’s public search, used when Apple Music’s own search finds no clear match. You can turn this off under **Song lookup** in **Settings → Ask**; it sends only the song name, artist (if named) and your PC’s country (`acts/players/lookup.rs`).
 
 ## What works where
 
 | Player | Play, pause, next | Shuffle, repeat, seek | Search | Play a song by name | Playlists, add |
 | --- | --- | --- | --- | --- | --- |
-| Apple Music | session | its bar | its window | its window | its window |
-| Spotify | session | session | `spotify:search:` | only where a button in its window says so | opens one that is in sight, cannot add |
-| YouTube Music | session of the browser or web app | as the browser allows | its site | as above | as above |
-| TIDAL, Deezer, Amazon Music | session, where they have one | as they allow | their window, else their site | as above | as above |
-| Media Player, foobar2000, MusicBee, Winamp, iTunes | session | as they allow | their window | as above | as above |
-| VLC | media keys, as it has no session | no | its window | as above | as above |
+| Apple Music | Media session | Player bar | App window | App window | App window |
+| Spotify | Media session | Media session | `spotify:search:` | Only when a matching Play button is visible | Opens a visible playlist; can’t add |
+| YouTube Music | Browser or web app session | As the browser allows | Website | As above | As above |
+| TIDAL, Deezer, Amazon Music | Media session (where supported) | As supported | App window, else website | As above | As above |
+| Media Player, foobar2000, MusicBee, Winamp, iTunes | Media session | As supported | App window | As above | As above |
+| VLC | Media keys (no session) | No | App window | As above | As above |
 
-For all but Apple Music this is what their documents and the general hands promise. None of them was tried.
+For every player other than Apple Music, this table reflects their documentation and Sable’s general window controls; those players haven’t been tested directly.
 
-## The ids of Apple Music
+## Apple Music control IDs
 
-Names that its programmers gave to the parts of the window. They are the same in every language, and Apple can change them in any version. Read on 23 December 2026 in the sources of three projects that work this window: [windows-apple-music-remote](https://github.com/ahmetberber/windows-apple-music-remote) (MIT), [BrimDeck](https://github.com/MoFeng2223/BrimDeck) (Apache-2.0) and [oyenza-studio](https://github.com/lucacadalora/oyenza-studio) (MIT). No code of theirs is in Sable.
+These are internal automation IDs from Apple Music’s window. They stay the same across languages, though Apple can change them in any update. Verified on 23 December 2026 from three open-source projects that automate Apple Music: [windows-apple-music-remote](https://github.com/ahmetberber/windows-apple-music-remote) (MIT), [BrimDeck](https://github.com/MoFeng2223/BrimDeck) (Apache-2.0) and [oyenza-studio](https://github.com/lucacadalora/oyenza-studio) (MIT). None of their code is used in Sable.
 
-| Field | Id | Used for |
+| Field | ID | Used for |
 | --- | --- | --- |
-| `bar` | `TransportBar` | everything of the song that plays is looked for in here |
-| `play` | `TransportControl_PlayPauseStop` | the first song after a start, when there is no session yet |
-| `place` | `LCDScrubber`, `Scrubber` in the small player | seek, in seconds |
-| `shuffle`, `repeat` | `ShuffleButton`, `RepeatButton` | their state is read before and after |
-| `marks` | `F5E7`, `E8EE`, `E8ED` | the picture on the repeat button: off, all, one. **Not proven**, taken from the font of Windows. Where they do not fit the name of the button is read, in ten languages |
-| `menu` | `ActionButton` | the menu of the song that plays, with the favorite in it |
-| `search`, `go` | `TextBox`, `QueryButton` | search |
-| `playlist` | contains `IKIND:ePlaylist` | the playlists at the side |
-| `queue` | begins with `PlayQueueListView` | what comes next, which is no result of a search |
-| `page` | `PlayButtonElement`, `PlayButton` | plays a whole page |
-| `away` | `Light Dismiss` | closes an open menu |
-| `remove` | empty | takes a song out of a playlist. Nobody has written it down. Until it is known there is no Undo after adding |
+| `bar` | `TransportBar` | Finding playback controls for the current song |
+| `play` | `TransportControl_PlayPauseStop` | Starting playback right after launch, before a media session exists |
+| `place` | `LCDScrubber`, `Scrubber` (mini player) | Seeking, in seconds |
+| `shuffle`, `repeat` | `ShuffleButton`, `RepeatButton` | Reading and changing shuffle and repeat state |
+| `marks` | `F5E7`, `E8EE`, `E8ED` | Repeat button glyphs (off, all, one) from the Windows icon font — **unverified**; falls back to the button’s label in ten languages |
+| `menu` | `ActionButton` | Current song menu, including Favorite |
+| `search`, `go` | `TextBox`, `QueryButton` | Searching |
+| `playlist` | contains `IKIND:ePlaylist` | Sidebar playlists |
+| `queue` | starts with `PlayQueueListView` | Up Next queue (ignored as search results) |
+| `page` | `PlayButtonElement`, `PlayButton` | Playing a whole album, artist or playlist page |
+| `away` | `Light Dismiss` | Closing an open menu |
+| `remove` | empty | Removing a song from a playlist (ID unknown; Undo after adding stays disabled until known) |
 
-No entry of a menu is found by its words. "Play" is the first entry with the title of the song in it that is no "next", and "Add to Playlist" is the one that opens a list with the person's own playlists.
+Menu entries aren’t matched by fixed labels. “Play” is the first item containing the song title that isn’t “next”, and “Add to Playlist” is the item that opens your list of playlists.
 
-## A new player
+## Adding a new player
 
-1. Add a row with its name, what people call it, and how Windows knows it: the beginning of its package, or its programs.
-2. Give it a `link` or a `site` with `{}` where the words go, only if its maker documents one.
-3. Leave `parts` alone unless you have read the ids in the app itself, with Accessibility Insights for Windows for example. Set `menus` only where the last button of a row opens a menu for that one song.
-4. `every_row_can_be_used` checks the row. For ids, give the stand-in in `hands/player/player.cs` the same ones, and run `cargo test -p platform-win hands::player`.
+1. Add a row with the player’s display name, spoken aliases, and how Windows identifies it (package prefix or executable names).
+2. Add a `link` or `site` template with `{}` for the query only if the maker documents one.
+3. Leave `parts` empty unless you have inspected the app’s automation IDs directly (for example with Accessibility Insights for Windows). Set `menus` only when a row’s last button opens a menu for that single song.
+4. `every_row_can_be_used` validates the row. If you add control IDs, mirror them in the test stand-in (`hands/player/player.cs`) and run `cargo test -p platform-win hands::player`.

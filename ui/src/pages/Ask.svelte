@@ -147,7 +147,7 @@
   <Row label="Text on screen" hint={prefs.screen_context_mode === 'Off' ? 'Questions are sent without screen context.' : 'The app’s name and text near your cursor are sent ' + (cloud ? 'with your question.' : 'to your local model with your question.')}>
     <button class="add" onclick={() => s.jump(4, 'screen_context')}>Screen context<Icon name="right" size={13}/></button>
   </Row>
-  <Toggle field="ask_song_search" label="Song lookup" off={!acts} hint={prefs.ask_song_search ? 'Sends the song name to Apple’s public search when your player finds no clear match. No account or key needed.' : 'Only your player’s own search is used.'}/>
+  <Toggle field="ask_song_search" label="Song lookup" off={!acts} hint={prefs.ask_song_search ? 'Sends the song name, artist (if named) and your PC’s country to Apple’s public search when your player finds no clear match. No account or key needed.' : 'Only your player’s own search is used.'}/>
   {#if cloud}
     <Row id="voice_web_access" label="Web search and research" hint={web + ' Only your question is sent: saved memories, screen context and connected tools stay out. A follow-up also sends your earlier question, and includes the earlier answer only if it contains nothing from this PC. OpenRouter bills each search, and a report runs several.'}>
       <Segmented label="Web search and research" value={prefs.voice_web_access} options={webs} onchange={voice_web_access => s.change({ voice_web_access })}/>
