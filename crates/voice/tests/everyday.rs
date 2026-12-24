@@ -617,14 +617,25 @@ const LISTS: [(&str, &str); 4] = [
     ("local", include_str!("everyday/local.txt")),
     ("docs", include_str!("everyday/docs.txt")),
 ];
+/// Those of the third review, as tired people say them.
+const TIRED: [(&str, &str); 1] = [("tired", include_str!("everyday/tired.txt"))];
+type Lists = [(&'static str, &'static str)];
 type Counts = std::collections::BTreeMap<(&'static str, &'static str), usize>;
+
+/// What was done as it was wanted, and is told as something else: as half, as
+/// failed, or as nothing at all.
+fn untrue(v: &str, got: &Got) -> bool {
+    let done = matches!(v, "at-once" | "by-model" | "ASKED") && got.acts.iter().any(changes);
+    let less = ["Not everything", "Nothing was changed"];
+    done && (less.iter().any(|l| got.says.contains(l)) || !matches!(&*got.how, "Done" | ""))
+}
 /// Every request of the lists, a few of them side by side. EVERYDAY_OUT names
 /// a folder for a table of all of them.
-fn measure(name: &str, after: bool, screen: bool) -> Counts {
+fn measure(name: &str, lists: &Lists, after: bool, screen: bool) -> Counts {
     let apps = apps();
     let mut lang = "";
     let mut all = vec![];
-    for (list, text) in LISTS {
+    for &(list, text) in lists {
         for line in text
             .lines()
             .filter(|l| !l.is_empty() && !l.starts_with("//"))
@@ -667,7 +678,10 @@ fn measure(name: &str, after: bool, screen: bool) -> Counts {
                 got.how,
                 got.took.as_secs_f64() * 1e3
             );
-            rows.push((at, list, v, row))
+            if untrue(v, &got) {
+                println!("UNTRUE|{name}|{said}|{}|{}", got.says, got.how)
+            }
+            rows.push((at, list, v, row, untrue(v, &got)))
         }
         rows
     };
@@ -677,8 +691,9 @@ fn measure(name: &str, after: bool, screen: bool) -> Counts {
     });
     rows.sort_by_key(|r| r.0);
     let mut counts = Counts::new();
-    for (_, list, v, _) in &rows {
-        *counts.entry((list, v)).or_default() += 1
+    for (_, list, v, _, untrue) in &rows {
+        *counts.entry((list, v)).or_default() += 1;
+        *counts.entry((list, "UNTRUE")).or_default() += *untrue as usize
     }
     if let Some(out) = std::env::var_os("EVERYDAY_OUT") {
         let head = "list\tlang\tgroup\tsaid\twant\tverdict\tacts\tasked\tsays\thow\tms\n";
@@ -695,20 +710,32 @@ fn sum(counts: &Counts, what: &[&str]) -> usize {
 
 #[test]
 fn everyday_requests_are_done_and_not_asked_about() {
-    let counts = measure("fresh", false, false);
+    let counts = measure("fresh", &LISTS, false, false);
     assert!(sum(&counts, &["at-once"]) >= 215);
     let more = sum(&counts, &["ASKED", "REFUSED"]);
     assert!(more <= 8, "{more} asked about or refused");
+    assert_eq!(sum(&counts, &["UNTRUE"]), 0);
 }
 #[test]
 fn a_question_before_it_changes_nothing_where_only_a_model_answered_it() {
-    let counts = measure("after", true, false);
+    let counts = measure("after", &LISTS, true, false);
     assert!(sum(&counts, &["ASKED", "REFUSED"]) <= 8);
+    assert_eq!(sum(&counts, &["UNTRUE"]), 0);
 }
 #[test]
 fn what_is_on_the_screen_changes_nothing() {
-    let counts = measure("screen", false, true);
+    let counts = measure("screen", &LISTS, false, true);
     assert!(sum(&counts, &["ASKED", "REFUSED"]) <= 8);
+    assert_eq!(sum(&counts, &["UNTRUE"]), 0);
+}
+/// "Close everything Adobe" is the one that is asked about: which apps that is
+/// was picked by the model.
+#[test]
+fn what_tired_people_say_is_done() {
+    let counts = measure("tired", &TIRED, false, false);
+    assert_eq!(sum(&counts, &["ASKED"]), 1);
+    let wrong = ["REFUSED", "WRONG", "OTHER-ACT", "UNTRUE"];
+    assert_eq!(sum(&counts, &wrong), 0);
 }
 
 /// Names of apps in other scripts, as a model gives them back.
