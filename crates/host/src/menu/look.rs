@@ -2,32 +2,10 @@
 //! that travels with the pointer and the arrow keys, and the rows over it.
 use super::*;
 use crate::launcher::keycaps;
-use platform_win::accent::contrast;
-use render::Path;
+use render::{MenuInk as Ink, MENU_CARD as CARD, MENU_INSET as INSET, MENU_MARK as MARK};
 
-/// The card's radius, and how far inside it the plate stands.
-const CARD: f32 = 18.;
-const INSET: f32 = 7.;
 /// The piece of the card a menu starts as, over what was pressed.
 const SEED: (f32, f32) = (112., 40.);
-/// A check box or a radio mark, at the end of its row.
-const MARK: f32 = 16.;
-/// What everything on one menu is drawn with.
-#[derive(Clone, Copy)]
-struct Ink {
-    hue: u32,
-    skin: Palette,
-    how: Manner,
-}
-/// Tint of an action that closes or quits: pale on a dark card and deep on
-/// a pale one, so its name reads on both.
-fn rose(skin: Palette) -> u32 {
-    if skin.light {
-        0x9c1730
-    } else {
-        0xf08a94
-    }
-}
 impl Menu {
     /// The card as it stands this frame. It starts as a small piece over what
     /// was pressed and grows to its full size from there. On its way out it
@@ -60,13 +38,7 @@ impl Menu {
         let how = HOW.get();
         let body @ (x, y, w, h, _) = self.body();
         c.opacity(self.reveal.x);
-        c.ground((body, skin), |c, ((x, y, w, h, r), skin)| {
-            c.panel(x, y, w, h, r, skin);
-            let _own = c.pale_scope(skin.light);
-            let light = [(0., WHITE, 0.05), (1., WHITE, 0.)];
-            let k = if skin.focus { 0.25 } else { 1. };
-            c.radial(x, y, w, h, r, (x + w / 2., y), (w * 0.7, 120.), &light, k)
-        });
+        c.menu_card(body, skin);
         let _own = c.pale_scope(skin.light);
         // While the card's edge is still on its way, nothing is drawn past
         // it, and the rows are carried along by its near side.
@@ -124,46 +96,24 @@ impl Menu {
     /// The plate under the chosen row. It is drawn out along the way it
     /// travels, so a long move reads as one piece gliding and not as rows
     /// lighting up.
-    fn plate(&self, c: &Canvas, Ink { hue, skin, how }: Ink) {
+    fn plate(&self, c: &Canvas, ink: Ink) {
         let (w, h) = (WIDTH - 2. * INSET, Self::pitch(&self.rows) - 2.);
-        let (x, y) = (INSET, self.highlight.x + 1.);
-        let r = c.pill(h).min(concentric(CARD, INSET));
         // Over a row that destroys something the plate turns rose.
         let near = (0..self.rows.len())
             .filter(|&i| self.rows[i].danger)
             .map(|i| self.near(i))
             .fold(0., f32::max);
-        c.fade(1. - near, || {
-            if c.theme().is_some() {
-                return c.selection(x, y, w, h, r, hue, skin);
-            }
-            let still = how.calm || how.plays.is_none();
-            let l = Lozenge {
-                x,
-                y,
-                w,
-                h,
-                r,
-                press: self.press.x,
-                pull: (0., if still { 0. } else { self.highlight.v }),
-            };
-            c.lozenge(l, hue, skin)
-        });
-        if near <= 0. {
-            return;
-        }
-        // It fills from the mark on, once the row waits for a second press.
-        let (ink, t) = (rose(skin), self.flood.x);
-        c.fill(x, y, w, h, r, ink, (0.15 + 0.06 * self.press.x) * near);
-        if t > 0. {
-            let mut reach = w * t;
-            if how.world == World::Cells {
-                reach = (reach / 4.).floor() * 4.
-            }
-            c.clip(x, y, reach, h, || c.fill(x, y, w, h, r, ink, 0.24 * near))
-        }
-        let edge = if skin.contrast { 0.9 } else { 0.32 + 0.58 * t };
-        c.ring(x, y, w, h, r, ink, edge * near, c.px)
+        let still = ink.how.calm || ink.how.plays.is_none();
+        let l = Lozenge {
+            x: INSET,
+            y: self.highlight.x + 1.,
+            w,
+            h,
+            r: c.pill(h).min(concentric(CARD, INSET)),
+            press: self.press.x,
+            pull: (0., if still { 0. } else { self.highlight.v }),
+        };
+        c.menu_plate(l, near, self.flood.x, ink)
     }
     /// One row: its mark, its name, and what stands at its end. Marks share
     /// one column 18 wide and everything at the end shares one right edge.
@@ -172,9 +122,7 @@ impl Menu {
         let Ink { skin, how, .. } = ink;
         let pitch = Self::pitch(&self.rows);
         if item.divider {
-            let line = [(0., WHITE, 0.03), (0.5, WHITE, 0.17), (1., WHITE, 0.03)];
-            let y = c.snap(mid - pitch / 2. - 5.);
-            c.linear(16., y, WIDTH - 32., c.px, 0., true, &line)
+            c.menu_line(mid - pitch / 2. - 5., WIDTH)
         }
         let near = at.map_or(0., |i| self.near(i));
         // A row that asks for its second press turns to plain ink over rose.
@@ -215,9 +163,9 @@ impl Menu {
                 let t = at.map_or(if on { 1. } else { 0. }, |i| self.drawn(i));
                 let place = (right, c.snap(mid - MARK / 2.));
                 if matches!(item.trail, Trail::Check(_)) {
-                    check(c, t, place, ink)
+                    c.menu_check(t, place, ink)
                 } else {
-                    radio(c, t, place, ink)
+                    c.menu_radio(t, place, ink)
                 }
             }
             Trail::None => {}
@@ -256,102 +204,6 @@ impl Menu {
             Some(_) => on(i),
             None => on(i) * ((self.grow.x - 0.45) / 0.55).clamp(0., 1.),
         }
-    }
-}
-/// Ink that reads on a fill of the accent.
-fn over_accent(hue: u32) -> u32 {
-    if contrast(WHITE, hue) >= 3. {
-        WHITE
-    } else {
-        INK
-    }
-}
-/// Cells of a check on a box eight cells wide, in the order it is drawn.
-const TICK: [(u8, u8); 6] = [(1, 3), (2, 4), (3, 5), (4, 4), (5, 3), (6, 2)];
-/// A check box, from hollow at nought to filled with its check at one.
-fn check(c: &Canvas, t: f32, (x, y): (f32, f32), Ink { hue, skin, how }: Ink) {
-    let r = c.pill(MARK).min(5.);
-    let half = c.px / 2.;
-    let edge = if skin.contrast { 0.9 } else { 0.5 };
-    let inner = MARK - c.px;
-    if t < 1. || skin.contrast {
-        c.ring(
-            x + half,
-            y + half,
-            inner,
-            inner,
-            r - half,
-            WHITE,
-            edge,
-            c.px,
-        )
-    }
-    if t <= 0. {
-        return;
-    }
-    // The box fills first and the check is drawn over it.
-    let full = (t * 2.5).min(1.);
-    let line = ((t - 0.2) / 0.8).clamp(0., 1.);
-    let draw = |ink: u32| {
-        if how.world == World::Cells {
-            let lit = (line * TICK.len() as f32).ceil() as usize;
-            for &(i, j) in &TICK[..lit] {
-                c.fill(x + i as f32 * 2., y + j as f32 * 2., 2., 2., 0., ink, 1.)
-            }
-            return;
-        }
-        // The short leg takes a third of the time and the long one the rest.
-        let (from, turn, to) = ((4.3, 8.3), (7., 11.), (11.8, 5.6));
-        let along = |a: (f32, f32), b: (f32, f32), t: f32| {
-            let at = |a: f32, b: f32| a + (b - a) * t.clamp(0., 1.);
-            Path::Line(x + at(a.0, b.0), y + at(a.1, b.1))
-        };
-        let path = [
-            along(from, turn, line * 3.),
-            along(turn, to, line * 1.5 - 0.5),
-        ];
-        let legs = if line > 1. / 3. { 2 } else { 1 };
-        c.stroke(x + from.0, y + from.1, &path[..legs], ink, 1., 1.7)
-    };
-    if skin.contrast {
-        return c.fade(full, || draw(WHITE));
-    }
-    c.inked(false, || {
-        c.fade(full, || {
-            c.fill(x, y, MARK, MARK, r, hue, 1.);
-            if skin.glass_lens > 0. {
-                let top = [(0., WHITE, 0.3), (0.55, WHITE, 0.)];
-                c.linear(x, y, MARK, MARK, r, false, &top)
-            }
-        });
-        if line > 0. {
-            draw(over_accent(hue))
-        }
-    })
-}
-/// A radio mark, from an empty ring at nought to one with its dot at one.
-fn radio(c: &Canvas, t: f32, (x, y): (f32, f32), Ink { hue, skin, how }: Ink) {
-    let (mx, my, r) = (x + MARK / 2., y + MARK / 2., (MARK - c.px) / 2.);
-    let edge = if skin.contrast { 0.9 } else { 0.5 };
-    let lit = if skin.contrast { WHITE } else { hue };
-    c.fade(1. - t, || c.circle(mx, my, r, r, WHITE, edge, c.px));
-    if t <= 0. {
-        return;
-    }
-    c.fade(t, || c.circle(mx, my, r - 0.25, r - 0.25, lit, 1., 1.5));
-    if how.world == World::Cells {
-        // A dot of cells: the middle four, then the arms around them.
-        for (n, (i, j, w, h)) in [(3, 3, 2, 2), (3, 2, 2, 4), (2, 3, 4, 2)]
-            .into_iter()
-            .enumerate()
-        {
-            if t * 3. > n as f32 {
-                let at = |v: i32| v as f32 * 2.;
-                c.fill(x + at(i), y + at(j), at(w), at(h), 0., lit, 1.)
-            }
-        }
-    } else {
-        c.dot(mx, my, 4. * t, lit, 1.)
     }
 }
 /// A small plan of how the clock and weather stand on the Dock.
