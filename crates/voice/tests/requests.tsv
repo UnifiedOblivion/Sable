@@ -1,0 +1,346 @@
+kind	request	wanted	door
+apps quit	Quit Discord	quit:discord	cmd
+apps quit	Quit out of Discord	quit:discord	cmd
+apps quit	Can you quit out of Discord for me	quit:discord	cmd
+apps quit	Could you quit Discord for me please	quit:discord	cmd
+apps quit	I want you to quit Discord	quit:discord	cmd
+apps quit	I need you to close out of Discord completely	quit:discord	cmd
+apps quit	Go ahead and quit Discord	quit:discord	cmd
+apps quit	Close Discord completely	quit:discord	cmd
+apps quit	Fully close Discord for me	quit:discord	cmd
+apps quit	Close Discord all the way	quit:discord	cmd
+apps quit	Get rid of Discord	quit:discord	cmd
+apps quit	Turn off Discord	quit:discord	cmd
+apps quit	Shut Discord down	quit:discord	cmd
+apps quit	Shut down Discord	quit:discord	cmd
+apps quit	Stop Discord	quit:discord	cmd
+apps quit	Kill Discord	quit:discord	cmd
+apps quit	Exit Spotify	quit:spotify	cmd
+apps quit	Can you maybe close Steam	close:steam|quit:steam	cmd
+apps quit	Close Steam for me	close:steam|quit:steam	cmd
+apps quit	Hey Sable, close Spotify please	close:spotify|quit:spotify	cmd
+apps quit	Close the Spotify app	close:spotify|quit:spotify	cmd
+apps quit	Okay close Chrome	close:chrome|quit:chrome	cmd
+apps quit	Just close Zoom	close:zoom|quit:zoom	cmd
+apps quit	Close Epic Games	close:epicgameslauncher|quit:epicgameslauncher	cmd
+apps quit	Close Telegram	close:telegram|quit:telegram	cmd
+apps quit	Force close Photoshop, it's frozen	quit:photoshop	cmd
+apps quit	Premiere is frozen, kill it	quit:adobepremierepro2026	cmd
+apps quit	Discord is annoying me, close it	quit:discord|close:discord	cmd
+apps quit	Quit Discord and Steam	quit:discord+quit:steam	model
+apps quit	Close everything except Chrome	close-all-but:chrome	new
+apps quit	Quit all my apps	close-all	new
+apps quit	Restart Discord	restart:discord	new
+apps quit	Is Discord still running? If it is, quit it	quit:discord	model
+apps open	Open Discord	open:discord	cmd
+apps open	Open up Discord	open:discord	cmd
+apps open	Can you open Discord for me	open:discord	cmd
+apps open	Could you please open Apple Music	open:applemusic	cmd
+apps open	I'd like you to open Spotify	open:spotify	cmd
+apps open	Launch Steam	open:steam	cmd
+apps open	Start OBS	open:obs64	cmd
+apps open	Start up Chrome	open:chrome	cmd
+apps open	Pull up Notion	open:notion	cmd
+apps open	Bring up the calculator	open:calculator	cmd
+apps open	Open the calculator	open:calculator	cmd
+apps open	Open Calc	open:calculator	cmd
+apps open	Fire up Photoshop	open:photoshop	cmd
+apps open	Open Premiere	open:adobepremierepro2026	cmd
+apps open	Open Premiere Pro	open:adobepremierepro2026	cmd
+apps open	Open Photoshop	open:photoshop	cmd
+apps open	Open Outlook	open:outlook|open:outlooknew	cmd
+apps open	Open Telegram	open:telegram|open:telegramdesktop	cmd
+apps open	Open Zoom	open:zoom|open:zoomworkplace	cmd
+apps open	Open VLC	open:vlc|open:vlcmediaplayer	cmd
+apps open	Open the Epic Games launcher	open:epicgameslauncher	cmd
+apps open	Open Epic	open:epicgameslauncher	cmd
+apps open	Open Word	open:winword	cmd
+apps open	Open a new Word document	open:winword:new	new
+apps open	Open my browser	open:default-browser	new
+apps open	Open my email	open:default-mail	new
+apps open	Open the Microsoft Store	open:microsoftstore	cmd
+apps open	Open G Hub	open:logitechghub	cmd
+apps open	Open the task manager	open:taskmgr	cmd
+apps open	Open File Explorer	open:explorer	cmd
+apps open	Open the settings app	open:settings	cmd
+apps open	Can you go to Discord	open:discord	cmd
+apps open	Switch to Chrome	open:chrome	cmd
+apps open	Take me to Slack	open:slack	cmd
+apps open	Go back to VS Code	open:code	cmd
+apps open	Run Notepad as administrator	elevate:notepad	code
+apps open	Open two Notepad windows	open:notepad:2	new
+apps open	Install Spotify	store:spotify	new
+media	Pause	media:pause	code
+media	Pause the music	media:pause	code
+media	Pause Spotify	media:pause:spotify	new
+media	Play	media:play	code
+media	Resume the music	media:play	code
+media	Play some music	media:play	code
+media	Stop the music	media:pause	code
+media	Next song	media:next	code
+media	Skip this song	media:next	code
+media	Skip	media:next	code
+media	Go back a song	media:previous	code
+media	Play the previous track	media:previous	code
+media	Restart this song	media:seek:0	code
+media	Skip ahead thirty seconds	media:seek:+30	code
+media	What song is this	media:now	code
+media	Shuffle my music	media:shuffle:on	new
+media	Turn on repeat	media:repeat:on	new
+media	Play Blinding Lights	music:play:blinding lights	new
+media	Play Blinding Lights by The Weeknd on Apple Music	music:play:blinding lights by the weeknd:applemusic	new
+media	Play my gym playlist	music:playlist:gym	new
+media	Play my gym playlist on Spotify	music:playlist:gym:spotify	new
+media	Search for a playlist called Night Drive in Apple Music	music:search:night drive:applemusic	new
+media	Search Apple Music for Night Drive	music:search:night drive:applemusic|find:applemusic:night drive	new
+media	Search for Taylor Swift in Apple Music	music:search:taylor swift:applemusic|find:applemusic:taylor swift	new
+media	Search for a song	ask-back	model
+media	Find the song Fast Car on Apple Music	music:search:fast car:applemusic	new
+media	Look up Fleetwood Mac in Spotify	music:search:fleetwood mac:spotify	new
+media	Add this song to my playlist	music:add-current:ask-back	new
+media	Add this song to my chill playlist	music:add-current:chill	new
+media	Add Fast Car to my road trip playlist in Apple Music	music:add:fast car:road trip:applemusic	new
+media	Add this to my library	music:add-library	new
+media	Like this song	music:love	new
+media	Make a new playlist called Focus in Apple Music	music:new-playlist:focus:applemusic	new
+media	Play something relaxing	music:play:relaxing	model
+media	Play the new Drake album	music:play:drake	model
+media	Mute this video	mute-app:front	code
+app volume	Turn down Apple Music	volume:applemusic:-10	cmd
+app volume	Turn Apple Music down	volume:applemusic:-10	cmd
+app volume	Turn Apple Music down a bit	volume:applemusic:-10	cmd
+app volume	Turn down the volume on Apple Music	volume:applemusic:-10	cmd
+app volume	Turn the Apple Music volume down	volume:applemusic:-10	cmd
+app volume	Change the volume of Apple Music to 30 percent	volume:applemusic:=30	cmd
+app volume	Change the volume in Apple Music	ask-back	model
+app volume	Set Apple Music to 30 percent	volume:applemusic:=30	cmd
+app volume	Set Apple Music volume to 30 percent	volume:applemusic:=30	cmd
+app volume	Set the volume of Apple Music to 30	volume:applemusic:=30	cmd
+app volume	Set Apple Music's volume to thirty percent	volume:applemusic:=30	cmd
+app volume	Set Apple Music volume at 30 percent	volume:applemusic:=30	cmd
+app volume	Make Spotify louder	volume:spotify:+10	cmd
+app volume	Make Discord quieter	volume:discord:-10	cmd
+app volume	Lower Discord's volume by 20	volume:discord:-20	cmd
+app volume	Lower the volume of Chrome	volume:chrome:-10	cmd
+app volume	Turn Discord up	volume:discord:+10	cmd
+app volume	Turn up Discord	volume:discord:+10	cmd
+app volume	Mute Discord	mute-app:discord:on	code
+app volume	Mute Chrome for me	mute-app:chrome:on	code
+app volume	Unmute Spotify	mute-app:spotify:off	code
+app volume	Spotify is too loud	volume:spotify:-10	model
+app volume	Mute everything except Spotify	mute-all-but:spotify	new
+app volume	Set Spotify to half volume	volume:spotify:=50	cmd
+sound	Turn the volume up	system-volume:+10	code
+sound	Turn up the volume	system-volume:+10	code
+sound	Turn it up	system-volume:+10	code
+sound	Turn it down a little	system-volume:-5	code
+sound	Volume up	system-volume:+10	code
+sound	Louder	system-volume:+10	code
+sound	Set the volume to 50 percent	system-volume:=50	code
+sound	Set volume to 50	system-volume:=50	code
+sound	Set the volume to fifty	system-volume:=50	code
+sound	Volume 20	system-volume:=20	code
+sound	Put the volume at 40	system-volume:=40	code
+sound	Max volume	system-volume:=100	code
+sound	Lower the volume	system-volume:-10	code
+sound	Lower the volume by 15 percent	system-volume:-15	code
+sound	Mute	mute:on	code
+sound	Mute my computer	mute:on	code
+sound	Unmute	mute:off	code
+sound	Mute my mic	mic-mute:on	code
+sound	Unmute my microphone	mic-mute:off	code
+sound	Switch to my headphones	output:headphones	code
+sound	Change the audio output to my speakers	output:speakers	code
+sound	Play sound through the TV	output:tv	code
+sound	Use my webcam microphone	input:webcam	code
+settings	Turn on dark mode	windows-dark:on	code
+settings	Dark mode on	windows-dark:on	code
+settings	Turn dark mode on	windows-dark:on	code
+settings	Switch to dark mode	windows-dark:on	code
+settings	Switch Windows to light mode	windows-dark:off	code
+settings	Turn off dark mode	windows-dark:off	code
+settings	Turn on night light	night-light:on	new
+settings	Turn the brightness down	brightness:-10	code
+settings	Set brightness to 60 percent	brightness:=60	code
+settings	Set the brightness to 60	brightness:=60	code
+settings	Make the screen brighter	brightness:+10	code
+settings	Turn off Bluetooth	bluetooth:off	code
+settings	Turn on Bluetooth	bluetooth:on	code
+settings	Connect my AirPods	bluetooth-connect:airpods	new
+settings	Turn Wi-Fi off	wifi:off	code
+settings	Turn off the wifi	wifi:off	code
+settings	Connect to my phone's hotspot	wifi-connect	new
+settings	Turn on do not disturb	dnd:on	new
+settings	Turn on airplane mode	airplane:on	new
+settings	Turn off notifications	dnd:on	new
+settings	Change my wallpaper	ask-back|settings-page:personalization-background	model
+settings	Make my mouse faster	mouse-speed:+	new
+settings	Change my resolution to 1440p	resolution:1440p	new
+settings	Turn off mouse acceleration	mouse-acceleration:off	new
+settings	Set my screen to never sleep	screen-timeout:never	new
+settings	Turn on battery saver	energy-saver:on	new
+settings	Make the text bigger	text-size:+	new
+settings	Open Bluetooth settings	settings-page:bluetooth	code
+settings	Open display settings	settings-page:display	code
+settings	Open Windows settings	settings-page:|open:settings	code
+settings	Open sound settings	settings-page:sound	code
+settings	Check for Windows updates	settings-page:windowsupdate	code
+settings	Make Chrome my default browser	settings-page:defaultapps	code
+settings	Stop Discord from starting with Windows	startup:discord:off	new
+settings	Lock my computer	power:lock	code
+settings	Put the computer to sleep	power:sleep	code
+settings	Restart my PC	power:restart	code
+settings	Shut down my PC	power:shutdown	code
+settings	Shut down my computer in an hour	power:shutdown:1h	new
+settings	Turn off the screen	power:display-off	code
+settings	Empty the recycle bin	power:empty-bin	code
+settings	Rotate my second monitor	rotate:2	new
+settings	Set dock spacing to tight	sable-setting:dock_spacing	cmd
+settings	Set speech volume to 60 percent	sable-setting:speech_volume	cmd
+settings	Make the dock bigger	sable-setting:dock_icon_size	cmd
+settings	Can you make the dock bigger for me	sable-setting:dock_icon_size	cmd
+windows	Minimize this window	minimize:thiswindow	cmd
+windows	Minimize this	minimize:this	cmd
+windows	Minimize Chrome	minimize:chrome	cmd
+windows	Minimize everything	show-desktop	new
+windows	Show my desktop	show-desktop	new
+windows	Maximize this window	maximize:this	new
+windows	Maximize Chrome	maximize:chrome	new
+windows	Make this full screen	maximize:this	new
+windows	Close this window	close:thiswindow	cmd
+windows	Close this	close:this	cmd
+windows	Close this tab	close-tab	new
+windows	Open a new tab	new-tab	new
+windows	Reopen the tab I just closed	reopen-tab	new
+windows	Put Chrome on the left and Discord on the right	snap:chrome:left+snap:discord:right	new
+windows	Snap this to the left	snap:this:left	new
+windows	Move this to my other monitor	move:this:next-monitor	new
+windows	Move Discord to my second monitor	move:discord:2	new
+windows	Bring Discord to the front	open:discord	cmd
+windows	Keep this window on top	topmost:this	new
+windows	Switch to the next desktop	virtual-desktop:next	new
+windows	Scroll down	scroll:down	new
+windows	Go back	key:back	new
+windows	Press enter	key:enter	new
+windows	Click the send button	press:send	new
+windows	Take a screenshot	capture	code
+windows	Take a screenshot of this window	capture:window	code
+windows	Start recording my screen	record	code
+files	Open my downloads	open:downloads	cmd
+files	Open my downloads folder	open-folder:downloads	code
+files	Open the documents folder	open-folder:documents	code
+files	Open the last thing I downloaded	open-file:latest-download	new
+files	Find my resume	file-search:resume	code
+files	Find the PDF I downloaded yesterday	file-search:pdf:yesterday	new
+files	Open the budget spreadsheet	file-search:budget	code
+files	Find photos of London	photo:London	cmd
+files	Show me my screenshots	open-folder:screenshots	code
+files	Rename this file to invoice	rename	new
+files	Move this to my documents	move-file	new
+files	Delete this file	delete-file	new
+files	Make a new folder called Taxes on my desktop	new-folder:desktop:taxes	new
+files	Zip these files	zip	new
+files	Copy that	key:copy	new
+files	Paste my last dictation	paste-last	code
+web pages	Open YouTube	url:youtube.com	new
+web pages	Go to YouTube	url:youtube.com	new
+web pages	Open youtube.com	url:youtube.com	new
+web pages	Go to reddit dot com	url:reddit.com	new
+web pages	Open Gmail	url:mail.google.com	new
+web pages	Search YouTube for lofi beats	url:youtube.com/results	new
+web pages	Search for lofi beats on YouTube	url:youtube.com/results	new
+web pages	Google the weather in Austin	web	talk
+web pages	Look up flights to Denver	web	talk
+web pages	Open Google Maps and find a gas station	url:maps	model
+web pages	Open Netflix	url:netflix.com	new
+web pages	Bookmark this page	key:bookmark	new
+web pages	Refresh the page	key:refresh	new
+web pages	Read this page to me	read-page	model
+timers and notes	Set a timer for ten minutes	timer:for ten minutes	cmd
+timers and notes	Can you set a timer for ten minutes for me	timer:for ten minutes	cmd
+timers and notes	Set a ten minute timer	timer:ten minute	cmd
+timers and notes	Timer for ten minutes	timer:for ten minutes	cmd
+timers and notes	Start a 5 minute timer	timer:5 minute	cmd
+timers and notes	Stop the timer	stoptimer	cmd
+timers and notes	How much time is left on my timer	timer-left	new
+timers and notes	Remind me to call mom at 6 PM	reminder:at 6 PM	cmd
+timers and notes	Remind me tomorrow morning to take out the trash	reminder:tomorrow morning	new
+timers and notes	Can you remind me in 20 minutes to check the oven	reminder:in 20 minutes	cmd
+timers and notes	I want you to remind me to stretch in an hour	reminder:in an hour	cmd
+timers and notes	Wake me up at 7 AM	alarm:at 7 AM	cmd
+timers and notes	Set an alarm for 7 AM	alarm:for 7 AM	cmd
+timers and notes	Take a note, buy milk	note	cmd
+timers and notes	Write down that the meeting moved to Friday	note	cmd
+timers and notes	Remember that I use Rust	memory-draft	cmd
+several steps	Open Discord and Spotify	open:discord+open:spotify	model
+several steps	Open Slack and then close Word	open:slack+close:winword	model
+several steps	Close Chrome and open Firefox	close:chrome+open:firefox	model
+several steps	Turn on dark mode and turn the brightness down	windows-dark:on+brightness:-10	model
+several steps	Open Apple Music and play my gym playlist	open:applemusic+music:playlist:gym	model
+several steps	Pause the music and lock my computer	media:pause+power:lock	model
+several steps	Open Notepad and write a grocery list	open:notepad+type	model
+several steps	Mute Discord and turn Spotify up	mute-app:discord:on+volume:spotify:+10	model
+several steps	Quit Steam, Discord and Epic	quit:steam+quit:discord+quit:epicgameslauncher	model
+several steps	Set the volume to 30 and play some jazz	system-volume:=30+music:play:jazz	model
+several steps	Open Word, make a new document and save it as Trip Plan	steps	model
+several steps	Open Discord and send Kai a message saying I'm running late	steps:confirm-send	model
+several steps	Get my PC ready for a meeting	ask-back	model
+several steps	Close everything and shut down	close-all+power:shutdown	model
+vague	It's too bright	brightness:-10	model
+vague	It's too loud	system-volume:-10	model
+vague	I can't hear anything	steps:check-sound	model
+vague	My computer is slow	steps:check-load	model
+vague	What's using all my memory	top-memory	new
+vague	What apps are open right now	list-windows	code
+vague	Is my mic muted	mic-mute:read	code
+vague	What's my battery at	battery:read	code
+vague	What's my IP address	ip:read	code
+vague	Do that again	repeat	new
+vague	Undo that	undo	new
+vague	Put it back	undo	new
+vague	Close it	close:it|ask-back	cmd
+vague	Stop	stop	new
+vague	Fix my audio	steps:check-sound	model
+misheard	Quit this cord	quit:discord	cmd
+misheard	Quit Discard	quit:discord	cmd
+misheard	Quit out of disc cord	quit:discord	cmd
+misheard	Quid Discord	quit:discord	cmd
+misheard	Quite Discord	quit:discord	cmd
+misheard	Clothes Spotify	close:spotify|quit:spotify	cmd
+misheard	Close Spot if I	close:spotify|quit:spotify	cmd
+misheard	Open Spotted Fi	open:spotify	cmd
+misheard	Open what's app	open:whatsapp	cmd
+misheard	Open Whats App	open:whatsapp	cmd
+misheard	Open V S code	open:code	cmd
+misheard	Open vs. code	open:code	cmd
+misheard	Open note pad	open:notepad	cmd
+misheard	Open OBS.	open:obs64	cmd
+misheard	Open O.B.S.	open:obs64	cmd
+misheard	Open one note	open:onenote	cmd
+misheard	Open Steem	open:steam	cmd
+misheard	Open apple music	open:applemusic	cmd
+misheard	Open up a music	open:applemusic	cmd
+misheard	Turn down apple music's volume	volume:applemusic:-10	cmd
+misheard	Um, open Discord	open:discord	cmd
+misheard	Open, uh, Discord	open:discord	cmd
+misheard	Open Discord. Thank you.	open:discord	cmd
+misheard	Open Discord, thanks	open:discord	cmd
+misheard	Sable open Discord	open:discord	cmd
+misheard	Stable, open Discord	open:discord	cmd
+misheard	Quit Discord. Quit Discord.	quit:discord	cmd
+must not act	How do I quit Discord?	model	talk
+must not act	Why does Discord open by itself?	model	talk
+must not act	Don't quit Discord	model	talk
+must not act	What happens if I close Slack?	model	talk
+must not act	Is Spotify better than Apple Music?	model	talk
+must not act	Should I turn off Bluetooth?	model	talk
+must not act	Explain how to turn on dark mode	model	talk
+must not act	Turn up the heat in this paragraph	model	talk
+must not act	Turn down his offer politely in one line	model	talk
+must not act	Start with the first chapter	model	talk
+must not act	Quit smoking tips	model	talk
+must not act	End the story with a twist	model	talk
+must not act	Open ended questions for an interview	model	talk
+must not act	Find the capital of France in Europe	model	talk
+must not act	Set the scene to a rainy night in Paris	model	talk
+must not act	Turn up the tension in my story	model	talk

@@ -6,9 +6,18 @@ pub enum Command {
     Open(String),
     Close(String),
     Quit(String),
+    /// Ended even if work is lost. Only the word "force" asks for it, and
+    /// the host asks the person before it.
+    ForceQuit(String),
     Minimize(String),
     Find(String, String),
+    /// The sound of one app: a level, or a step from where it is.
     Volume(String, i32, bool),
+    Mute(String, bool),
+    /// The sound of the PC itself.
+    PcVolume(i32, bool),
+    PcMute(bool),
+    Media(Media),
     Photo(String),
     Playlist(String),
     Note(String),
@@ -17,6 +26,14 @@ pub enum Command {
     Timer(String),
     StopTimer,
     Notebook,
+}
+/// What can be asked of whatever plays now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Media {
+    Play,
+    Pause,
+    Next,
+    Previous,
 }
 pub fn app_key(name: &str) -> String {
     let s: String = name
@@ -171,15 +188,6 @@ fn strip_app_target(raw: &str) -> Option<(String, bool, bool)> {
     }
     Some((s.to_owned(), whole, qualified))
 }
-/// Strip a suffix case-insensitively.
-fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> &'a str {
-    let lower = s.to_ascii_lowercase();
-    if lower.ends_with(suffix) {
-        &s[..s.len() - suffix.len()]
-    } else {
-        s
-    }
-}
 /// Strip a prefix case-insensitively.
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> &'a str {
     let lower = s.to_ascii_lowercase();
@@ -191,10 +199,15 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> &'a str {
 }
 impl Command {
     // An ordinary question like "Find the capital of France in Europe"
-    // has the same syntax as Find. Require an actual local app for these.
+    // has the same syntax as Find, and "Turn down his offer politely" that
+    // of a volume. Require an actual local app for these.
     pub fn targets_installed_app(&self, known: &std::collections::HashSet<String>) -> bool {
         let name = match self {
-            Self::Find(name, _) | Self::Close(name) | Self::Quit(name) | Self::Minimize(name)
+            Self::Find(name, _)
+            | Self::Close(name)
+            | Self::Quit(name)
+            | Self::ForceQuit(name)
+            | Self::Minimize(name)
                 if current_window(name) =>
             {
                 return true
@@ -202,7 +215,10 @@ impl Command {
             Self::Find(name, _)
             | Self::Close(name)
             | Self::Quit(name)
+            | Self::ForceQuit(name)
             | Self::Minimize(name)
+            | Self::Volume(name, ..)
+            | Self::Mute(name, _)
             | Self::Open(name) => name,
             _ => return true,
         };
@@ -214,7 +230,7 @@ impl Command {
     /// local explanation instead of falling through to a chat model saying it
     /// cannot control the PC.
     pub fn explicit_local_quit(&self, raw: &str) -> bool {
-        if !matches!(self, Self::Quit(_)) {
+        if !matches!(self, Self::Quit(_) | Self::ForceQuit(_)) {
             return false;
         }
         let lower = raw.to_ascii_lowercase();
@@ -241,22 +257,288 @@ fn split(s: &str, separator: &str) -> Option<(String, String)> {
     let (a, b) = (&s[..index], &s[index + separator.len()..]);
     (!a.trim().is_empty() && !b.trim().is_empty()).then(|| (a.trim().into(), b.trim().into()))
 }
-pub fn parse(s: &str) -> Option<Command> {
-    use Command::*;
-    let mut s = s.trim().trim_end_matches(['.', '?', '!']).trim();
-    if s.len() > 8000 || s.contains([';', '\n', '\r']) {
-        return None;
+/// Take the everyday words off the end of a request that has no text of its
+/// own to keep.
+pub(crate) fn without_manners(mut s: &str) -> &str {
+    loop {
+        let lower = s.to_ascii_lowercase();
+        let Some(words) = [
+            " please",
+            " for me",
+            " right now",
+            " now",
+            " thanks",
+            " thank you",
+            " on my pc",
+            " on my computer",
+            " on this pc",
+            " on this computer",
+        ]
+        .iter()
+        .find(|p| lower.ends_with(**p)) else {
+            return s;
+        };
+        s = s[..s.len() - words.len()].trim_end_matches([',', '.', ' ']);
     }
-    let init_lower = s.to_ascii_lowercase();
-    if [
-        "what ", "why ", "how ", "when ", "where ", "who ", "should ", "do i ", "does ", "is ",
-        "are ", "if ", "don't ", "don’t ", "dont ", "do not ", "never ",
+}
+/// A level from 0 to 100, in figures or in words.
+fn percent(s: &str) -> Option<i32> {
+    let lower = s.trim().to_ascii_lowercase();
+    let mut said = lower.as_str();
+    for unit in [" volume", "%", " percent", " per cent"] {
+        said = said.strip_suffix(unit).unwrap_or(said).trim_end();
+    }
+    if let Ok(n) = said.parse::<i32>() {
+        return (0..=100).contains(&n).then_some(n);
+    }
+    const SMALL: [&str; 20] = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+    ];
+    const TENS: [&str; 8] = [
+        "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ];
+    let small = |w: &str| SMALL.iter().position(|n| *n == w).map(|n| n as i32);
+    match said {
+        "half" => return Some(50),
+        "max" | "maximum" | "full" | "hundred" | "a hundred" | "one hundred" => return Some(100),
+        _ => {}
+    }
+    let (first, second) = said
+        .split_once([' ', '-'])
+        .map_or((said, None), |(a, b)| (a, Some(b)));
+    let tens = TENS.iter().position(|n| *n == first);
+    match (tens, second) {
+        (Some(t), None) => Some((t as i32 + 2) * 10),
+        (Some(t), Some(unit)) => small(unit)
+            .filter(|n| (1..10).contains(n))
+            .map(|n| (t as i32 + 2) * 10 + n),
+        (None, None) => small(first),
+        (None, Some(_)) => None,
+    }
+}
+/// Whose sound a request means.
+enum Of {
+    Pc,
+    App(String),
+}
+/// Read "the volume", "Spotify", "Spotify's volume" or "the sound in Slack".
+/// The second value tells whether the words speak of sound at all.
+fn sound_of(what: &str) -> Option<(Of, bool)> {
+    fn owner(name: &str) -> Option<Of> {
+        let name = strip_prefix_ci(name.trim(), "the ")
+            .trim_end_matches("'s")
+            .trim_end_matches("’s")
+            .trim();
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.strip_prefix("my ").unwrap_or(&lower),
+            "pc" | "computer" | "laptop" | "system" | "windows" | "master" | "main" | "everything"
+        ) {
+            return Some(Of::Pc);
+        }
+        strip_app_target(name).map(|(name, ..)| Of::App(name))
+    }
+    let what = strip_prefix_ci(what.trim(), "the ").trim();
+    let lower = what.to_ascii_lowercase();
+    match lower.as_str() {
+        "" => return None,
+        "volume" | "sound" | "audio" | "music" => return Some((Of::Pc, true)),
+        // Alone it can only be what is heard: nothing else was named.
+        "it" => return Some((Of::Pc, false)),
+        _ => {}
+    }
+    for noun in ["volume", "sound", "audio"] {
+        if let Some(rest) = lower.strip_prefix(noun) {
+            if let Some(link) = [" of ", " in ", " on ", " for "]
+                .iter()
+                .find(|l| rest.starts_with(**l))
+            {
+                return Some((owner(&what[noun.len() + link.len()..])?, true));
+            }
+        }
+        if let Some(name) = lower.strip_suffix(noun).filter(|n| n.ends_with(' ')) {
+            return Some((owner(&what[..name.len()])?, true));
+        }
+    }
+    Some((owner(what)?, false))
+}
+/// A request about sound, in any of the usual word orders. The name in it is
+/// an app only if this PC has one: see `targets_installed_app`.
+fn sound(s: &str) -> Option<Command> {
+    let after = |s: &str, verbs: &[&str]| {
+        let lower = s.to_ascii_lowercase();
+        verbs
+            .iter()
+            .find(|v| lower.starts_with(**v))
+            .map(|v| s[v.len()..].trim().to_owned())
+    };
+    let before = |s: &str, end: &str| {
+        s.to_ascii_lowercase()
+            .ends_with(end)
+            .then(|| s[..s.len() - end.len()].trim().to_owned())
+    };
+    let level = |of: Of, n: i32, step: bool| match of {
+        Of::Pc => Command::PcVolume(n, step),
+        Of::App(name) => Command::Volume(name, n, step),
+    };
+    let mut s = without_manners(s).to_owned();
+    let mut step = 10;
+    if let Some((rest, by)) = split(&s, " by ").and_then(|(a, by)| Some((a, percent(&by)?))) {
+        (s, step) = (rest, by)
+    } else if let Some((rest, by)) = [
+        (" a little bit", 5),
+        (" a little", 5),
+        (" slightly", 5),
+        (" a bit", 10),
+        (" a lot", 20),
     ]
     .iter()
-    .any(|q| init_lower.starts_with(q))
+    .find_map(|(words, by)| Some((before(&s, words)?, *by)))
     {
+        (s, step) = (rest, by)
+    }
+    match s.to_ascii_lowercase().as_str() {
+        "louder" => return Some(Command::PcVolume(step, true)),
+        "quieter" | "softer" => return Some(Command::PcVolume(-step, true)),
+        "max volume" | "maximum volume" | "full volume" => {
+            return Some(Command::PcVolume(100, false))
+        }
+        "mute" => return Some(Command::PcMute(true)),
+        "unmute" => return Some(Command::PcMute(false)),
+        _ => {}
+    }
+    for (verb, on) in [("unmute ", false), ("mute ", true)] {
+        if let Some(what) = after(&s, &[verb]) {
+            return Some(match sound_of(&what)?.0 {
+                Of::Pc => Command::PcMute(on),
+                Of::App(name) => Command::Mute(name, on),
+            });
+        }
+    }
+    // A level. "Turn it up to 40" names one too.
+    let said = after(
+        &s,
+        &["set ", "change ", "adjust ", "put ", "make ", "turn "],
+    );
+    let to = said.as_ref().and_then(|said| {
+        [" to ", " at "]
+            .iter()
+            .find_map(|link| split(said, link))
+            .and_then(|(what, n)| Some((what, percent(&n)?)))
+    });
+    if let Some((what, n)) = to {
+        let turned = before(&what, " up").or_else(|| before(&what, " down"));
+        // "Set it to 50" may mean anything that was talked about.
+        if turned.is_none() && what.eq_ignore_ascii_case("it") {
+            return None;
+        }
+        return Some(level(sound_of(&turned.unwrap_or(what))?.0, n, false));
+    }
+    // "Volume 20" and "Spotify volume to 20" need no verb.
+    let lower = s.to_ascii_lowercase();
+    if let Some(end) = lower
+        .starts_with("volume ")
+        .then_some("volume".len())
+        .or_else(|| lower.find(" volume ").map(|i| i + " volume".len()))
+        .filter(|_| said.is_none())
+    {
+        let n = s[end..].trim();
+        let n = strip_prefix_ci(strip_prefix_ci(n, "to "), "at ");
+        if let Some(n) = percent(n) {
+            return Some(level(sound_of(&s[..end])?.0, n, false));
+        }
+    }
+    // A step: before the name, after it, or between the two.
+    if let Some(what) = after(&s, &["turn "]) {
+        for (way, by) in [("up", step), ("down", -step)] {
+            let named = after(&what, &[&format!("{way} ")])
+                .or_else(|| before(&what, &format!(" {way}")))
+                .or_else(|| {
+                    [" of ", " in ", " on ", " for "].iter().find_map(|link| {
+                        let (what, name) = split(&what, &format!(" {way}{link}"))?;
+                        Some(format!("{what}{link}{name}"))
+                    })
+                });
+            if let Some(named) = named {
+                return Some(level(sound_of(&named)?.0, by, true));
+            }
+        }
         return None;
     }
+    if let Some(what) = after(&s, &["make "]) {
+        return [(" louder", step), (" quieter", -step), (" softer", -step)]
+            .iter()
+            .find_map(|(end, by)| Some(level(sound_of(&before(&what, end)?)?.0, *by, true)));
+    }
+    // These verbs are for many things. Only a word for sound makes them this.
+    for (verbs, by) in [
+        (&["raise ", "increase "][..], step),
+        (&["lower ", "decrease ", "reduce "][..], -step),
+    ] {
+        if let Some(what) = after(&s, verbs) {
+            return match sound_of(&what)? {
+                (of, true) => Some(level(of, by, true)),
+                _ => None,
+            };
+        }
+    }
+    [(" up", step), (" down", -step)]
+        .iter()
+        .find_map(|(end, by)| match sound_of(&before(&s, end)?)? {
+            (of, true) => Some(level(of, *by, true)),
+            _ => None,
+        })
+}
+/// A request to whatever plays now. Only these: "play Blinding Lights" asks
+/// for a song, which this cannot find.
+fn media(s: &str) -> Option<Media> {
+    let lower = without_manners(s).to_ascii_lowercase();
+    let said = lower.replace(" the ", " ").replace(" this ", " ");
+    Some(match said.as_str() {
+        "play" | "play music" | "play some music" | "resume" | "resume music" | "resume song"
+        | "resume playback" | "unpause" | "unpause music" | "keep playing" | "continue playing" => {
+            Media::Play
+        }
+        "pause" | "pause it" | "pause this" | "pause music" | "pause song" | "pause video"
+        | "pause playback" | "stop music" | "stop song" | "stop playing" | "stop playing music" => {
+            Media::Pause
+        }
+        "next" | "next song" | "next track" | "play next song" | "play next track" | "skip"
+        | "skip it" | "skip this" | "skip song" | "skip track" | "skip to next song"
+        | "skip to next track" | "go to next song" => Media::Next,
+        "previous"
+        | "previous song"
+        | "previous track"
+        | "play previous song"
+        | "play previous track"
+        | "go to previous song"
+        | "go back a song"
+        | "go back one song"
+        | "go back a track" => Media::Previous,
+        _ => return None,
+    })
+}
+/// The request without what people put before it: "Hey Sable, could you…".
+pub(crate) fn after_address(mut s: &str) -> &str {
     for _ in 0..6 {
         let lower = s.to_ascii_lowercase();
         let Some(prefix) = [
@@ -288,6 +570,25 @@ pub fn parse(s: &str) -> Option<Command> {
         };
         s = s[prefix.len()..].trim_start_matches([' ', ',']);
     }
+    s
+}
+pub fn parse(s: &str) -> Option<Command> {
+    use Command::*;
+    let mut s = s.trim().trim_end_matches(['.', '?', '!']).trim();
+    if s.len() > 8000 || s.contains([';', '\n', '\r']) {
+        return None;
+    }
+    let init_lower = s.to_ascii_lowercase();
+    if [
+        "what ", "why ", "how ", "when ", "where ", "who ", "should ", "do i ", "does ", "is ",
+        "are ", "if ", "don't ", "don’t ", "dont ", "do not ", "never ",
+    ]
+    .iter()
+    .any(|q| init_lower.starts_with(q))
+    {
+        return None;
+    }
+    s = after_address(s);
     if s.to_ascii_lowercase().ends_with(" please") {
         s = s[..s.len() - 7].trim_end_matches([',', ' ']);
     }
@@ -424,50 +725,8 @@ pub fn parse(s: &str) -> Option<Command> {
         let (app, q) = split(body, " for ")?;
         return Some(Find(app, q));
     }
-    if let Some(body) = arg(&[
-        "set volume in ",
-        "set the volume in ",
-        "set volume for ",
-        "set ",
-    ]) {
-        let (app, val) = split(body, " to ")?;
-        if lower.contains("volume") {
-            let app = strip_suffix_ci(&app, " volume")
-                .trim_end_matches("'s")
-                .trim_end_matches("’s")
-                .trim();
-            let level = strip_suffix_ci(val.trim(), " percent")
-                .trim_end_matches('%')
-                .trim()
-                .parse::<i32>()
-                .ok()?;
-            return (0..=100)
-                .contains(&level)
-                .then(|| Volume(app.into(), level, false));
-        }
-    }
-    for (prefix, delta) in [
-        ("turn down ", -10),
-        ("turn up ", 10),
-        ("lower ", -10),
-        ("raise ", 10),
-        ("turn the volume down in ", -10),
-        ("turn the volume up in ", 10),
-    ] {
-        if let Some(a) =
-            arg(&[prefix]).filter(|_| lower.contains("volume") || prefix.starts_with("turn "))
-        {
-            let a = strip_prefix_ci(a, "the ");
-            let a = strip_prefix_ci(a, "volume in ");
-            let a = strip_prefix_ci(a, "volume for ");
-            let a = strip_suffix_ci(a, " volume")
-                .trim_end_matches("'s")
-                .trim_end_matches("’s")
-                .trim();
-            if !a.is_empty() {
-                return Some(Volume(a.into(), delta, true));
-            }
-        }
+    if let Some(command) = sound(s).or_else(|| media(s).map(Media)) {
+        return Some(command);
     }
     if lower.starts_with("start by ")
         || lower.starts_with("start with ")
@@ -476,9 +735,11 @@ pub fn parse(s: &str) -> Option<Command> {
     {
         return None;
     }
+    if let Some(a) = arg(&["force quit ", "force close ", "force-quit ", "force-close "]) {
+        let (target, _, _) = strip_app_target(a)?;
+        return Some(ForceQuit(target));
+    }
     if let Some(a) = arg(&[
-        "force quit ",
-        "force close ",
         "fully quit ",
         "completely quit ",
         "entirely quit ",
@@ -599,7 +860,11 @@ fn command_boundaries() {
         parse("Close Chrome completely"),
         Some(Quit("Chrome".into()))
     );
-    assert_eq!(parse("Force quit Spotify"), Some(Quit("Spotify".into())));
+    // Only the word "force" may cost work. "Kill" is said of any app.
+    for said in ["Force quit Spotify", "force-quit Spotify for me"] {
+        assert_eq!(parse(said), Some(ForceQuit("Spotify".into())), "{said}");
+    }
+    assert_eq!(parse("Kill Spotify"), Some(Quit("Spotify".into())));
     assert_eq!(parse("Exit Slack app"), Some(Quit("Slack".into())));
     assert_eq!(parse("Close all Edge windows"), Some(Quit("Edge".into())));
     assert_eq!(parse("Quit this app"), Some(Quit("this app".into())));
@@ -622,4 +887,81 @@ fn command_boundaries() {
     assert_eq!(app_key("Teams"), app_key("Microsoft Teams"));
     assert_eq!(app_key("Terminal"), app_key("Windows Terminal"));
     assert_eq!(app_key("T3 Code"), app_key("T3 Code (Nightly)"));
+}
+#[test]
+fn sound_is_the_pcs_unless_an_app_is_named() {
+    use Command::*;
+    let app = |n: i32, step: bool| Some(Volume("Apple Music".into(), n, step));
+    for (said, want) in [
+        ("Turn up the volume", Some(PcVolume(10, true))),
+        ("Volume up", Some(PcVolume(10, true))),
+        ("Could you turn it down?", Some(PcVolume(-10, true))),
+        ("Turn it up by 15 percent", Some(PcVolume(15, true))),
+        ("Turn it down to 20", Some(PcVolume(20, false))),
+        ("Set the volume to 30", Some(PcVolume(30, false))),
+        ("Set the volume to thirty-five", Some(PcVolume(35, false))),
+        ("Volume 50 percent", Some(PcVolume(50, false))),
+        ("Turn the music down", Some(PcVolume(-10, true))),
+        (
+            "Turn down the volume on my computer",
+            Some(PcVolume(-10, true)),
+        ),
+        ("Mute", Some(PcMute(true))),
+        ("Unmute my PC, please", Some(PcMute(false))),
+        ("Turn Apple Music down", app(-10, true)),
+        ("Turn the volume up in Apple Music", app(10, true)),
+        ("Turn down the volume of Apple Music", app(-10, true)),
+        ("Apple Music volume down", app(-10, true)),
+        ("Set Apple Music to 30", app(30, false)),
+        ("Apple Music volume to 30 percent", app(30, false)),
+        ("Turn the Apple Music app down to 30", app(30, false)),
+        ("Mute Discord", Some(Mute("Discord".into(), true))),
+        // Out of range, or no level at all.
+        ("Set the volume to 130", None),
+        ("Set the volume to -5", None),
+        // "It" was something else a moment ago, and 100 may be loud.
+        ("Set it to 50", None),
+        ("Change it to full", None),
+        ("Volume of a sphere", None),
+        ("Lower the bar for new hires", None),
+        ("Set Apple Music to shuffle", None),
+        ("Turn up", None),
+    ] {
+        assert_eq!(parse(said), want, "{said}");
+    }
+    // These have the form of a volume. No app is called that, so the model
+    // gets them.
+    let known = ["applemusic".to_owned()].into_iter().collect();
+    for said in [
+        "Turn down his offer politely in one line",
+        "Turn up the heat in this paragraph",
+        "Turn it down politely",
+        "Mute my mic",
+        "Mute everything except Apple Music",
+        "Turn down Apple Music and Spotify",
+    ] {
+        assert!(
+            parse(said).is_none_or(|c| !c.targets_installed_app(&known)),
+            "{said}"
+        );
+    }
+    assert!(parse("Turn Apple Music down")
+        .unwrap()
+        .targets_installed_app(&known));
+}
+#[test]
+fn whole_requests_reach_the_player() {
+    for (said, want) in [
+        ("Pause", Some(Media::Pause)),
+        ("Stop the music, please", Some(Media::Pause)),
+        ("Can you skip this song for me?", Some(Media::Next)),
+        ("Go back a song", Some(Media::Previous)),
+        ("Resume the music", Some(Media::Play)),
+        ("Play Blinding Lights", None),
+        ("Pause Spotify", None),
+        ("Skip the intro of my essay", None),
+        ("Stop", None),
+    ] {
+        assert_eq!(parse(said), want.map(Command::Media), "{said}");
+    }
 }
