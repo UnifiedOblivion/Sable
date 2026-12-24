@@ -2,7 +2,7 @@
 //! Whoever brings them puts them in here. Until then it says so and changes
 //! nothing.
 use super::{
-    not,
+    asks, not,
     work::{Here, Not, Worked},
 };
 use voice::{
@@ -12,6 +12,13 @@ use voice::{
 
 pub fn yet(what: &str) -> Worked {
     not(&format!("Sable can’t {what} yet")).into()
+}
+/// What there is no act for, in the person's own words.
+pub fn cannot(wish: &str) -> Worked {
+    match asks::cut(wish, 60) {
+        wish if wish.is_empty() => yet("do that"),
+        wish => yet(&format!("do “{wish}”")),
+    }
 }
 /// Something by its name, in a player. Its own search is as near as it gets.
 pub fn music(here: &Here, act: &Act) -> Result<Worked, Not> {

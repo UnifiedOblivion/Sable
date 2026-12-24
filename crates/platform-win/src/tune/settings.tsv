@@ -160,6 +160,7 @@ filter_keys	Filter keys	filter key|ignore short key press|keyboard too slow to r
 toggle_keys	Toggle keys	toggle key|beep for caps lock|caps lock sound|sound when caps lock	on	f:34:35:8	easeofaccess-keyboard	f		-
 mouse_keys	Mouse keys	mouse key|move mouse with keyboard=on|control mouse with keyboard=on|mouse with number pad=on	on	f:36:37:28	easeofaccess-mouse	f		-
 flash_for_sounds	Flash the screen for sounds	flash screen for sound|flash for sound|visual alert|screen flash when sound|flash when notification	on	f:40:41:56	easeofaccess-audio	f		-
+show_desktop	All windows	show desktop|show the desktop|go to the desktop|minimize everything|minimize all window|minimize all|hide all window	do	windows	multitasking	f		n
 voice_typing	Dictation	dictation|voice typing|start dictation|speech to text|type with voice	do	dictation	easeofaccess-speechrecognition	f		n
 time_zone	Time zone	time zone|timezone|time zone to {}|timezone to {}|clock wrong|change time zone to {}|wrong time zone	text	o:time_zone	dateandtime	f		-
 time_zone_auto	Automatic time zone	automatic time zone|time zone automatically=on|automatic timezone|timezone automatically=on	on	h:DateTime_IsTimeZoneSetAutomaticallyEnabled	dateandtime	f:2500		-

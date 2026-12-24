@@ -1001,7 +1001,7 @@ const LONGEST: usize = 25;
 /// when they are as good as each other. Nothing when nothing fits.
 pub fn find(words: &str) -> Vec<Wish> {
     let toks = normal(words);
-    if toks.is_empty() || toks.len() > LONGEST {
+    if toks.is_empty() || toks.len() > LONGEST || points(&toks) {
         return vec![];
     }
     // Sable's own settings have a grammar of their own, but for the two
@@ -1070,6 +1070,32 @@ pub fn find(words: &str) -> Vec<Wish> {
     found.truncate(3);
     found.into_iter().map(|(w, _)| w).collect()
 }
+/// "Make this text bigger" is about what the person looks at. A setting would
+/// change it in all of Windows. Only what there is one of on a desk is "this".
+fn points(toks: &[Tok]) -> bool {
+    const HERE: &[&str] = &[
+        "pc",
+        "windows",
+        "screen",
+        "device",
+        "network",
+        "wifi",
+        "keyboard",
+        "mouse",
+        "touchpad",
+        "microphone",
+        "speaker",
+        "headphones",
+        "printer",
+        "time",
+    ];
+    let this = |t: &Tok| matches!(t.text.as_str(), "this" | "these" | "those");
+    toks.iter().enumerate().any(|(i, t)| {
+        // "This main display".
+        let mut next = toks[i + 1..].iter().take(2);
+        this(t) && !next.any(|next| HERE.contains(&next.text.as_str()))
+    })
+}
 /// "Do not turn on dark mode": what must not be done is not done, and its
 /// opposite was not asked for either.
 fn refused(said: &Said) -> bool {
@@ -1089,7 +1115,14 @@ pub fn resolve(name: &str, to: &str) -> Option<Wish> {
     let named =
         setting(name).or_else(|| rows().iter().find(|s| s.title.eq_ignore_ascii_case(name)));
     let Some(s) = named else {
-        // Its words may name a setting that the table calls otherwise.
+        // Its words may name a setting that the table calls otherwise. What a
+        // device is called is no word of a sentence: "audio output" and
+        // "speakers" are no "output speakers".
+        if let ([one], false) = (&find(name)[..], matches!(to, "" | "?")) {
+            if one.setting.kind == Kind::Name && one.want == Want::Unsaid {
+                return resolve(one.setting.id, to);
+            }
+        }
         let mut both = find(&format!("{name} {to}"));
         if both.len() != 1 {
             both = find(name);
@@ -1104,9 +1137,12 @@ pub fn resolve(name: &str, to: &str) -> Option<Wish> {
         "" => Want::Unsaid,
         "?" => Want::Read,
         _ if s.kind == Kind::Fact => Want::Read,
-        _ => match exactly(s, to).or_else(|| loosely(s, to)) {
+        _ => match exactly(s, to).or_else(|| loosely(s, switched_to(to))) {
             Some(v) => Want::Be(v),
-            None => Want::Unsaid,
+            None => match together(s, name, switched_to(to)) {
+                Some(wish) => return Some(wish),
+                None => Want::Unsaid,
+            },
         },
     };
     Some(Wish {
@@ -1114,6 +1150,90 @@ pub fn resolve(name: &str, to: &str) -> Option<Wish> {
         want,
         score: 1.,
     })
+}
+/// A value that is none of this setting, read as one sentence with its name:
+/// "dark mode" and "on", "sleep" and "never". Every word has to be explained,
+/// or "dark mode" and "aus" would turn it on. Where that is another setting,
+/// it is one that goes back.
+fn together(s: &Setting, name: &str, to: &str) -> Option<Wish> {
+    const WHOLE: f32 = 0.9;
+    let found = find(&format!("{name} {to}"));
+    let fits = |w: &&Wish| w.score > WHOLE && matches!(w.want, Want::Be(_));
+    let same = found.iter().filter(fits).find(|w| w.setting.id == s.id);
+    same.or_else(|| {
+        let [one] = &found[..] else { return None };
+        let back = one.setting.risk == Risk::Free && one.setting.back == Back::Undo;
+        Some(one).filter(fits).filter(|_| back)
+    })
+    .cloned()
+}
+/// On and off as a model writes them, that has heard them in another language.
+fn switched_to(to: &str) -> &str {
+    const ON: &[&str] = &[
+        "true",
+        "yes",
+        "an",
+        "ein",
+        "ja",
+        "aktiviert",
+        "sí",
+        "si",
+        "activado",
+        "encendido",
+        "oui",
+        "activé",
+        "allumé",
+        "sim",
+        "ativado",
+        "ligado",
+        "sì",
+        "acceso",
+        "attivato",
+        "włączone",
+        "włączony",
+        "вкл",
+        "включено",
+        "açık",
+        "オン",
+        "开",
+        "打开",
+        "켜기",
+        "켜짐",
+    ];
+    const OFF: &[&str] = &[
+        "false",
+        "aus",
+        "nein",
+        "deaktiviert",
+        "desactivado",
+        "apagado",
+        "non",
+        "désactivé",
+        "éteint",
+        "não",
+        "desativado",
+        "desligado",
+        "spento",
+        "disattivato",
+        "wyłączone",
+        "wyłączony",
+        "выкл",
+        "выключено",
+        "kapalı",
+        "オフ",
+        "关",
+        "关闭",
+        "끄기",
+        "꺼짐",
+    ];
+    let small = to.to_lowercase();
+    if ON.contains(&small.as_str()) {
+        "on"
+    } else if OFF.contains(&small.as_str()) {
+        "off"
+    } else {
+        to
+    }
 }
 /// As `say::exact` writes a value.
 fn exactly(s: &Setting, to: &str) -> Option<Value> {
@@ -1280,7 +1400,50 @@ pub mod tests {
             is("sleep_time", "one hour"),
             ("sleep_time", be(Value::Minutes(60)))
         );
+        // A value that does not fit is read together with the name.
+        let dark = || ("dark_mode", be(Value::Pick(0)));
+        let light = || ("dark_mode", be(Value::Pick(1)));
+        for on in ["on", "On", "enabled", "true", "yes", "an", "オン"] {
+            assert_eq!(is("dark mode", on), dark(), "{on}");
+            assert_eq!(is("dark_mode", on), dark(), "{on}");
+            assert_eq!(is("light mode", on), light(), "{on}");
+        }
+        for off in ["off", "disabled", "false", "aus", "выкл"] {
+            assert_eq!(is("dark mode", off), light(), "{off}");
+            assert_eq!(is("Dark mode", off), light(), "{off}");
+            assert_eq!(is("Bluetooth", off).1, be(Value::On(false)), "{off}");
+        }
+        // A word that nobody explained may be the one that says off.
+        for other in ["banana", "ausgeschaltet", "не надо", "no thanks later"] {
+            assert_eq!(is("Dark mode", other).1, Want::Unsaid, "{other}");
+        }
+        assert_eq!(is("sleep", "never"), ("sleep_time", be(Value::Minutes(0))));
+        for (name, to) in [
+            ("audio output", "speakers"),
+            ("output device", "Speakers (USB)"),
+        ] {
+            assert_eq!(is(name, to), ("sound_output", be(Value::Name(to.into()))));
+        }
         assert_eq!(is("Brightness", "banana").1, Want::Unsaid);
         assert!(resolve("the kitchen lights", "off").is_none());
+    }
+    #[test]
+    fn this_is_no_setting() {
+        for said in [
+            "make this text bigger",
+            "make this bigger",
+            "turn off these notifications",
+            "make this darker",
+        ] {
+            assert_eq!(find(said).len(), 0, "{said}");
+        }
+        for (said, id) in [
+            ("make text bigger", "text_size"),
+            ("make this screen brighter", "brightness_panel"),
+            ("is this pc up to date", "windows_update"),
+        ] {
+            let found = find(said);
+            assert_eq!(found.first().map(|w| w.setting.id), Some(id), "{said}");
+        }
     }
 }

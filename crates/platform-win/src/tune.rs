@@ -294,6 +294,8 @@ pub enum Part {
     /// Volume, mute, microphone and devices.
     Sound,
     Dictation,
+    /// The windows that are open, all of them.
+    Windows,
 }
 
 /// How a change is waited for: it sleeps so long, and says at once when the
@@ -399,6 +401,7 @@ impl Setting {
         match self.doors {
             "sound" => Some(Part::Sound),
             "dictation" => Some(Part::Dictation),
+            "windows" => Some(Part::Windows),
             _ => None,
         }
     }

@@ -38,7 +38,7 @@ fn plain(words: &str) -> String {
 }
 /// Cut out of the middle: who a talk is with may stand at the end of a name as
 /// well as at its beginning.
-fn cut(words: &str, most: usize) -> String {
+pub fn cut(words: &str, most: usize) -> String {
     let words = plain(words);
     let all = words.chars().count();
     if all <= most {

@@ -1,6 +1,6 @@
 //! One act on a worker: from its class to the outcome that was read back.
 //! Nothing here touches the window thread or Sable's own state.
-use super::{already, done, inside, later, not, pc::*, sounds, unseen, Made, OFF};
+use super::{already, asks, done, inside, later, not, pc::*, sounds, unseen, Made, OFF};
 use crate::{
     desktop::{Ended, Forced, Leaving},
     media::asks::Back,
@@ -403,8 +403,8 @@ fn carry_out(here: &Here, act: &Act) -> Result<Worked, Not> {
         Act::Songs { of } => here.pc.files(false, of, &here.stop).into(),
         Act::Look { app, find, .. } => inside::look(here, app, find.as_deref())?,
         Act::Work { view, steps } => inside::work(here, *view, steps),
-        Act::Cannot { page, .. } => {
-            let mut no = later::yet("do that");
+        Act::Cannot { wish, page } => {
+            let mut no = later::cannot(wish);
             let found = page.as_deref().map(tune::pages).unwrap_or_default();
             if let (Outcome::Not { offer, .. }, Some(page)) = (&mut no.outcome, found.first()) {
                 *offer = Some(to_page(&page.name))
@@ -536,7 +536,34 @@ fn place(here: &Here, app: Option<&str>, to: Place) -> Result<Worked, Not> {
         let at = at.filter(|_| to == Place::Restored).unwrap_or(0);
         windows = vec![windows[at]];
     }
+    Ok(placed(here, windows, to, name, is))
+}
+/// "Show the desktop": every window, and the one in front last, so that it
+/// comes back on top of the others.
+fn desktop(here: &Here) -> Worked {
+    let mut windows: Vec<Window> = vec![];
+    for window in here.known().entries().iter().flat_map(|a| &a.windows) {
+        if !windows.contains(window) {
+            windows.push(*window)
+        }
+    }
+    if windows.is_empty() {
+        return already("No window is open").into();
+    }
+    let front = here.front.as_ref().map(|w| w.window);
+    windows.sort_by_key(|w| front == Some(*w));
+    placed(
+        here,
+        windows,
+        Place::Minimized,
+        EVERYTHING.into(),
+        "is minimized",
+    )
+}
+const EVERYTHING: &str = "Everything";
+fn placed(here: &Here, windows: Vec<Window>, to: Place, name: String, is: &str) -> Worked {
     let (mut back, mut followed, mut refused) = (vec![], true, None);
+    let mut others = 0;
     for window in windows {
         if here.stop.stopped() {
             break;
@@ -548,8 +575,11 @@ fn place(here: &Here, app: Option<&str>, to: Place) -> Result<Worked, Not> {
                 (stood, None)
             }
             Ok(Put::Already) => continue,
+            // It closed meanwhile, and is not there to be seen.
+            Err(Why::Gone) if name == EVERYTHING => continue,
             Err(why) => {
                 refused = Some(why);
+                others += 1;
                 continue;
             }
         };
@@ -557,16 +587,26 @@ fn place(here: &Here, app: Option<&str>, to: Place) -> Result<Worked, Not> {
     }
     let outcome = match (back.is_empty(), refused) {
         _ if here.stop.stopped() => Outcome::Stopped,
+        (false, Some(_)) if name == EVERYTHING && followed => {
+            let s = if others == 1 { "" } else { "s" };
+            done(format!("Everything but {others} window{s} {is}"))
+        }
         (_, Some(why)) => no(why),
         (true, None) if to == Place::NotOnTop => {
             already(&format!("{name} isn’t set to stay on top"))
         }
         (true, None) => already(&format!("{name} {is} already")),
         (false, _) if followed => done(format!("{name} {is}")),
+        _ if name == EVERYTHING => unseen("Some windows haven’t changed yet".into()),
         _ => unseen(format!("Asked {name}, but it hasn’t changed yet")),
     };
     let back = (!back.is_empty()).then(|| Way::Placed(back, name.clone()));
-    Ok(Worked::from(outcome).with(back).of(&name))
+    let worked = Worked::from(outcome).with(back);
+    // "It" is an app, and never all of them.
+    if name == EVERYTHING {
+        return worked;
+    }
+    worked.of(&name)
 }
 /// Why nothing was done, in the words of the hands.
 pub fn no(why: Why) -> Outcome {
@@ -767,7 +807,15 @@ fn by_words(here: &Here, name: &str, to: &str) -> Result<Worked, Not> {
             Some(Part::Sound) => sounds::is(here, s)?,
             _ => told(s, &Value::Do, here.pc.setting(s)),
         }),
-        Want::Unsaid if s.kind == Kind::Action => setting(here, s, &Value::Do),
+        Want::Unsaid if s.kind == Kind::Action => match asks::cut(to, 40) {
+            to if to.is_empty() => setting(here, s, &Value::Do),
+            // "Lock" and "never" is no order to lock.
+            to => Ok(Outcome::Not {
+                says: format!("“{to}” doesn’t fit {}", s.title),
+                offer: Some(to_page(s.title)),
+            }
+            .into()),
+        },
         Want::Unsaid if s.part() == Some(Part::Sound) => sounds::choose(here, s),
         Want::Unsaid => Ok(Outcome::Not {
             says: format!("Say what to set {} to", s.title),
@@ -799,6 +847,7 @@ pub fn setting(here: &Here, s: &'static Setting, to: &Value) -> Result<Worked, N
     match s.part() {
         Some(Part::Sound) => sounds::row(here, s, to),
         Some(Part::Dictation) => Ok(later::yet("start dictation for you")),
+        Some(Part::Windows) => Ok(desktop(here)),
         None => Ok(told(s, to, here.pc.change(s, to, false, &here.stop))),
     }
 }
@@ -963,11 +1012,13 @@ fn placed_back(here: &Here, windows: &[(Window, Stood, Option<Stands>)], name: &
             now.is_none_or(|now| now.still(&left))
         })
     };
-    if !windows.iter().all(still) {
+    // Of all of them the others still come back.
+    let all = name == EVERYTHING;
+    if !all && !windows.iter().all(still) {
         return theirs(name);
     }
     let (mut refused, mut left) = (None, vec![]);
-    for (window, stood, was) in windows {
+    for (window, stood, was) in windows.iter().filter(|w| still(w)) {
         if here.stop.stopped() {
             left.push((*window, *stood, *was));
             continue;
@@ -976,6 +1027,7 @@ fn placed_back(here: &Here, windows: &[(Window, Stood, Option<Stands>)], name: &
             Ok(Put::Done(_) | Put::Already) => {}
             // On its way, so it stands nowhere in particular.
             Ok(Put::Unseen(_)) => left.push((*window, *stood, None)),
+            Err(Why::Gone) if all => {}
             Err(why) => {
                 refused = Some(why);
                 if why != Why::Gone {
@@ -987,7 +1039,11 @@ fn placed_back(here: &Here, windows: &[(Window, Stood, Option<Stands>)], name: &
     let outcome = match refused {
         _ if here.stop.stopped() => Outcome::Stopped,
         Some(why) => no(why),
-        None if left.is_empty() => done(format!("Restored {name}")),
+        None if left.is_empty() => done(match name {
+            EVERYTHING => "The windows are back".into(),
+            name => format!("Restored {name}"),
+        }),
+        None if name == EVERYTHING => unseen("Some windows haven’t changed yet".into()),
         None => unseen(format!("Asked {name}, but it hasn’t changed yet")),
     };
     Worked {

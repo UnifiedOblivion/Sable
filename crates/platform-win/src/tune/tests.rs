@@ -18,7 +18,7 @@ fn every_row_is_whole() {
         TABLE.lines().count(),
         "a line was not understood"
     );
-    assert_eq!(rows().len(), 239);
+    assert_eq!(rows().len(), 240);
     let mut ids = HashSet::new();
     let mut wrong = vec![];
     for s in rows() {
@@ -31,7 +31,7 @@ fn every_row_is_whole() {
         }
         let specs: Vec<_> = s.specs().collect();
         let real = |spec: &&&str| {
-            !matches!(**spec, "p" | "sound" | "dictation")
+            !matches!(**spec, "p" | "sound" | "dictation" | "windows")
                 && !["do:", "open:", "run:"].iter().any(|k| spec.starts_with(k))
                 && !(s.kind == Kind::Fact && spec.starts_with("q:"))
         };
@@ -94,7 +94,7 @@ fn every_row_is_whole() {
     // them is a decision and not a slip.
     assert_eq!(
         (count(Risk::Free), count(Risk::Ask), count(Risk::Never)),
-        (182, 45, 12)
+        (183, 45, 12)
     );
     let back = |b| rows().iter().filter(|s| s.returns && s.back == b).count();
     assert_eq!(
