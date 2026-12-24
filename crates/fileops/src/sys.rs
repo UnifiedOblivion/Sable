@@ -15,6 +15,7 @@
 //!   what is changed cannot be two things.
 use crate::{guard::*, names::*, wire::wire};
 use std::{
+    any::Any,
     os::windows::io::{AsRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     sync::Arc,
@@ -506,6 +507,8 @@ pub enum Step {
     UnseenAgain,
     /// And one that nobody has seen stays when the journal is made smaller.
     KeepsUnseen,
+    /// An old file goes and the new one gets its name in one turn.
+    OneRound,
     /// The number is that of the `Record`.
     Record(u8),
 }
@@ -575,6 +578,10 @@ pub trait Sys: Send + Sync {
     fn remove(&self, file: File, known: Option<&[Stream]>) -> Res<()>;
     /// Find a file by its ID on this folder's volume.
     fn by_id(&self, near: &Folder, id: u128) -> Res<Option<Found>>;
+    /// The turn in Windows' engine, for all orders that this thread gives until
+    /// it is let go. For steps that belong together: nobody else of Sable comes
+    /// in between, and none of them waits. Nothing when `may` says no.
+    fn turn(&self, may: May) -> Option<Box<dyn Any>>;
     /// Windows' engine. One result for each order, in order. With `asking` it
     /// may ask for an administrator, once for all of them. What was not given
     /// because `may` said no has ended as `Cancelled`.

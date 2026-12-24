@@ -8,6 +8,7 @@ use super::{
     steps::{steps, writes},
     stops::calls,
     third,
+    turns::waits,
     world::*,
 };
 use crate::{
@@ -51,6 +52,7 @@ pub fn alone(step: Step) -> Option<Scenario> {
         Step::SameDrive => third::a_folder_that_leads_to_another_drive,
         Step::WholeFolder => third::a_folder_that_cannot_be_read,
         Step::UnseenAgain | Step::KeepsUnseen => a_report_that_nobody_has_seen,
+        Step::OneRound => a_name_while_somebody_else_has_the_turn,
         _ => return None,
     })
 }
@@ -611,6 +613,11 @@ fn a_report_that_nobody_has_seen(without: Option<Step>) -> Result<(), String> {
     let seen = !untold(&j);
     end(&mut j, 1, vec![Note::Newer]).unwrap();
     is(seen && untold(&j), || "what is new is not told".into())
+}
+/// Undo of a Replace, and somebody else gets the turn after each of its own.
+fn a_name_while_somebody_else_has_the_turn(without: Option<Step>) -> Result<(), String> {
+    let case = CASES.iter().find(|c| c.name == "on one drive").unwrap();
+    (0..4).try_for_each(|n| waits(case, Kind::Undo, n, false, without).map(|_| ()))
 }
 /// As they are, all of them are good.
 #[test]

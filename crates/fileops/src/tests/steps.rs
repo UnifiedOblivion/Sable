@@ -48,6 +48,7 @@ pub fn steps() -> Vec<Step> {
         WholeFolder,
         UnseenAgain,
         KeepsUnseen,
+        OneRound,
     ];
     // Those of the first record, a plan, of the two that are not about a job,
     // and of a report that was seen have tests of their own.

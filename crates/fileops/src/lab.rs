@@ -13,6 +13,7 @@ use crate::{
     sys::*,
 };
 use std::{
+    any::Any,
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
     sync::{
@@ -182,6 +183,9 @@ pub struct Rules {
     pub quick: bool,
     pub threads: usize,
     pub links: bool,
+    /// How often this job gets its turn in Windows' engine. After that somebody
+    /// else has it, and does not let go before `Lab::give_turns`.
+    pub turns: Option<u64>,
 }
 impl Default for Rules {
     fn default() -> Self {
@@ -212,6 +216,7 @@ impl Default for Rules {
             quick: true,
             threads: 1,
             links: true,
+            turns: None,
         }
     }
 }
@@ -255,6 +260,17 @@ pub struct Lab {
     pub disk: Option<Arc<Disk>>,
     /// Drives that are pulled out just now.
     away: Mutex<Vec<VolumeId>>,
+    /// Turns that are left.
+    turns: AtomicU64,
+    /// The job has its turn, for more than one order.
+    inside: Arc<AtomicBool>,
+}
+/// The turn of a job, with the real one where the engine is the real one.
+struct Inside(Arc<AtomicBool>, #[allow(dead_code)] Option<Box<dyn Any>>);
+impl Drop for Inside {
+    fn drop(&mut self) {
+        self.0.store(false, SeqCst)
+    }
 }
 /// What a flush would say about the rights of this handle: it takes one that
 /// may write.
@@ -396,6 +412,8 @@ impl Lab {
                 let new = |seed| Arc::new(Disk::new(room, seed, rules.harsh));
                 rules.power.map(new)
             }),
+            turns: AtomicU64::new(rules.turns.unwrap_or(u64::MAX)),
+            inside: Arc::default(),
             rules,
             count: AtomicU64::new(0),
             dead: AtomicBool::new(false),
@@ -418,6 +436,21 @@ impl Lab {
     }
     pub fn log(&self) -> Vec<Line> {
         self.log.lock().unwrap().clone()
+    }
+    /// Whoever had the turn has let go, and nobody takes it any more.
+    pub fn give_turns(&self) {
+        self.turns.store(u64::MAX, SeqCst)
+    }
+    /// Wait for the turn, as with the real one, and use it up.
+    fn has_turn(&self, may: May) -> bool {
+        while self.turns.load(SeqCst) == 0 {
+            if !may(true) {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1))
+        }
+        self.turns.fetch_sub(1, SeqCst);
+        true
     }
     /// The power is gone. Everything this lab had open has to be closed.
     pub fn lose(&self) {
@@ -1133,6 +1166,19 @@ impl Sys for Lab {
     fn may_link(&self) -> bool {
         self.rules.links
     }
+    fn turn(&self, may: May) -> Option<Box<dyn Any>> {
+        if !self.has_turn(may) {
+            return None;
+        }
+        let real = self.rules.windows || self.rules.bin == BinIs::Real;
+        let turn = if real {
+            Some(self.real.turn(may)?)
+        } else {
+            may(false).then_some(None)?
+        };
+        self.inside.store(true, SeqCst);
+        Some(Box::new(Inside(self.inside.clone(), turn)))
+    }
     fn shell(
         &self,
         orders: &[Order],
@@ -1154,8 +1200,10 @@ impl Sys for Lab {
             && orders
                 .iter()
                 .all(|o| matches!(o, Order::Copy { .. } | Order::Rename { .. }));
+        let copies = matches!(orders[0], Order::Copy { .. });
+        let turn = copies || self.inside.load(SeqCst) || self.has_turn(may);
         // The real engine asks by itself, when its turn has come.
-        if !real && !own && !may(false) {
+        if !turn || (!real && !own && !may(false)) {
             let not = |_| Err(Fault::new(Call::Shell, 1223));
             return orders.iter().map(not).collect();
         }

@@ -486,22 +486,30 @@ fn whoever_waits_says_for_whom() {
     let turn = platform_win::turn::Turn::take(|| true).unwrap();
     let (_, w) = worker(&room, rules, 300);
     let window = Window::of(&room);
-    // Its order stands there as one with a question on the screen would.
     let first = window.client.ask(Ask::Recycle(vec![room.at("c/2")]));
-    std::thread::sleep(Duration::from_millis(500));
     let pair = (room.at("a/1"), name("2"));
     let second = window.client.ask(Ask::Rename(vec![pair]));
-    let says = |hear: Hear| {
+    let says = |any: &[(u128, Option<u128>)]| {
         let end = Instant::now() + SOON;
-        while window.any(SOON) != Some((second, hear.clone())) {
-            assert!(Instant::now() < end, "it does not say {hear:?}")
+        loop {
+            if let Some((number, Hear::Waits(behind))) = window.any(SOON) {
+                if any.contains(&(number, behind)) {
+                    return number;
+                }
+            }
+            assert!(Instant::now() < end, "it does not say one of {any:?}")
         }
     };
-    says(Hear::Waits(Some(first)));
-    on.store(true, std::sync::atomic::Ordering::SeqCst);
-    says(Hear::Waits(None));
+    let nobody = [(first, None), (second, None)];
+    let one = says(&nobody);
+    let other = if one == first { second } else { first };
+    says(&[(other, None)]);
     drop(turn);
-    assert_eq!(report(window.next_end(second)).done, 1);
+    // One of them goes in, and its order stands there as one with a question on
+    // the screen would.
+    let waits = says(&[(first, Some(second)), (second, Some(first))]);
+    on.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(report(window.next_end(waits)).done, 1);
     drop(window);
     w.join().unwrap().unwrap();
     assert_eq!(read(&room, "a/2").as_deref(), Some("one"));
