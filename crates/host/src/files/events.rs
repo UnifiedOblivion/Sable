@@ -23,6 +23,9 @@ impl Manager {
         }
     }
     fn event(&mut self, hwnd: HWND, event: Event) {
+        if self.menus.is(hwnd) {
+            return self.menu_event(event);
+        }
         match event {
             Event::News => return self.take_news(),
             Event::Look => return self.dress(ContrastTheme::current()),
@@ -60,9 +63,13 @@ impl Manager {
         let unit = |x: i32, y: i32| (x as f32 / scale, y as f32 / scale);
         let m = input::mods();
         let light = self.skin.follows_pointer();
+        // The next thing may be a menu, or one of the keys that stand in it.
+        let asks = matches!(event, Event::Key(..) | Event::Up(..));
+        let can = asks.then(|| self.menus.can());
         let w = &mut self.windows[i];
         let f = &mut w.files;
         f.now = now();
+        f.can = can.unwrap_or(f.can);
         let mut changed = true;
         match event {
             Event::Size => {
@@ -166,6 +173,7 @@ impl Manager {
     }
     /// End a window without a word about how it was left.
     pub fn let_go(&mut self, i: usize) {
+        self.menu_owner_goes(self.windows[i].hwnd);
         let w = self.windows.remove(i);
         let panes = w.files.tabs.iter().flat_map(|t| &t.panes);
         for going in panes.filter_map(|p| p.going.as_ref()) {
@@ -233,9 +241,9 @@ impl Manager {
             Want::Start(program, folder) => self.work.start(hwnd, program, folder),
             Want::Copy(text) => self.work.copy(hwnd, text),
             Want::Paste => self.work.paste(hwnd),
-            // The menu for the chosen files opens here, at this place of the
-            // window. It is the next stage's.
-            Want::Menu(..) => {}
+            Want::Menu(wish) => self.open_menu(hwnd, wish),
+            Want::Change(what) => self.menus.hands.change(hwnd, what),
+            Want::Errand(what) => self.errand(hwnd, what),
             Want::Keep => self.keep(hwnd, i),
             Want::Window(what) => self.whole(hwnd, i, what),
         }

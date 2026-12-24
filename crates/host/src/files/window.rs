@@ -27,6 +27,7 @@ mod input;
 mod kept;
 #[cfg(test)]
 mod lab;
+mod menu;
 mod outside;
 mod spoken;
 #[cfg(test)]
@@ -129,6 +130,8 @@ struct Manager {
     looping: bool,
     /// Wakes this thread between two pictures, to the half millisecond.
     clock: Process,
+    /// The menu of a right click, and what it needs.
+    menus: menu::Menus,
     /// When the last window was closed.
     empty: Option<f64>,
     /// How a window is shown. A test never takes the keyboard.
@@ -204,6 +207,7 @@ impl Manager {
             skin: Skin::of(prefs.look(SurfaceId::Search), false, &prefs, None),
             backdrop: None,
             motion: true,
+            menus: menu::Menus::new(&prefs),
             prefs,
             kept: begin.kept,
             watched: vec![],
@@ -259,7 +263,9 @@ impl Manager {
         }
         self.skin = Skin::of(look, self.glass.is_some(), prefs, theme);
         let p = self.skin.body;
-        self.backdrop = self.glass.is_some().then(|| Backdrop {
+        // The menu may be of glass where the window is not.
+        let clear = self.glass.is_some() && look.material.is_glass();
+        self.backdrop = clear.then(|| Backdrop {
             saturation: look.saturation(),
             blur: look.extra_blur(),
             dim: p.dim,
@@ -269,6 +275,7 @@ impl Manager {
         let mut shared = self.shared.borrow_mut();
         (shared.day_first, shared.whole_day) = input::order_of_dates();
         drop(shared);
+        self.dress_menu(theme, opaque);
         for i in 0..self.windows.len() {
             self.dress_window(i)
         }
@@ -452,6 +459,7 @@ impl Manager {
                 .renew((&self.engine, &self.composer), size, scale)?;
             w.dirty = true
         }
+        self.drop_menu();
         // The next touch calls the card again.
         self.card = None;
         Ok(())
@@ -467,6 +475,7 @@ impl Manager {
             let tools = (&*self.renderer, &engine, &self.composer);
             w.screen.hand_over(tools, |c| w.files.draw(c, &skin))?
         }
+        self.hand_menu_over(&engine)?;
         self.engine = engine;
         Ok(())
     }
@@ -478,12 +487,14 @@ impl Manager {
         let due = |w: &&Win| w.waits.is_none() && (w.dirty || w.moving);
         // Windows says when a picture may follow the last. A window nobody
         // sees is told so at once, and is held to the display's rate here.
-        let next = |w: &Win| w.drawn + w.period * 0.6;
-        let all = self.windows.iter().filter(due);
-        let (soon, later): (Vec<&Win>, Vec<&Win>) = all.partition(|w| next(w) <= at);
+        let next = |w: &Win| (w.drawn + w.period * 0.6, w.screen.ready(), w.hwnd);
+        // The menu is over them, so its picture goes first.
+        let windows = self.windows.iter().filter(due).map(next);
+        let all = self.menus.due().into_iter().chain(windows);
+        let (soon, later): (Vec<_>, Vec<_>) = all.partition(|d| d.0 <= at);
         let still = soon.is_empty() && later.is_empty();
-        let mut due: Vec<_> = soon.iter().map(|w| (w.screen.ready(), w.hwnd)).collect();
-        if let Some(t) = later.into_iter().map(next).min_by(f64::total_cmp) {
+        let mut due: Vec<_> = soon.into_iter().map(|d| (d.1, d.2)).collect();
+        if let Some(t) = later.into_iter().map(|d| d.0).min_by(f64::total_cmp) {
             // The end of a wait may be off by a whole picture or two. This
             // clock is not.
             let after = -((t - at) * 1e7).max(1.) as i64;
@@ -504,6 +515,8 @@ impl Manager {
                 (!resting).then_some(self.touched + REST),
                 self.empty.map(|e| e + LINGER),
                 self.next_look(),
+                self.menus.wakes(),
+                self.menu_is_due(),
             ])
             .flatten();
         (due, times.min_by(f64::total_cmp))
@@ -542,11 +555,15 @@ impl Manager {
             self.go_to_rest()
         }
         self.look_again();
+        self.menu_late(at);
         true
     }
     fn go_to_rest(&mut self) {
         self.rested = true;
         self.windows.iter_mut().for_each(|w| w.files.rest());
+        if !self.menus.is_open() {
+            self.drop_menu()
+        }
         self.serve_all();
         self.engine.trim();
         self.call(true);
@@ -577,7 +594,11 @@ fn turn() -> bool {
         let woken =
             MsgWaitForMultipleObjectsEx(Some(&handles), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if let Some((_, hwnd)) = due.get(woken.0 as usize) {
-            manager(|m| m.at(*hwnd).map(|i| said(m.draw(i))));
+            manager(|m| match m.at(*hwnd) {
+                Some(i) => said(m.draw(i)),
+                None if m.menus.is(*hwnd) => said(m.draw_menu()),
+                None => None,
+            });
         }
         if until.is_some_and(|t| t <= now()) {
             return manager(|m| m.late()) == Some(true);

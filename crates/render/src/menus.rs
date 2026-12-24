@@ -153,9 +153,7 @@ impl Canvas<'_> {
         if t <= 0. {
             return;
         }
-        self.fade(t, || {
-            self.circle(mx, my, r - 0.25, r - 0.25, lit, 1., 1.5)
-        });
+        self.fade(t, || self.circle(mx, my, r - 0.25, r - 0.25, lit, 1., 1.5));
         if how.world == World::Cells {
             // A dot of cells: the middle four, then the arms around them.
             for (n, (i, j, w, h)) in [(3, 3, 2, 2), (3, 2, 2, 4), (2, 3, 4, 2)]
