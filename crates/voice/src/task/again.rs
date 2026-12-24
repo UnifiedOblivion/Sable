@@ -38,7 +38,7 @@ pub(super) fn held(said: &str, act: &Act, read: bool) -> Verdict {
     let reader = understand::orders(said, &cx).on(act, read, &cx);
     f(said, read).held(act, None, reader)
 }
-fn step(work: Work) -> Act {
+pub(super) fn step(work: Work) -> Act {
     let steps = vec![Step {
         on: 1,
         work,

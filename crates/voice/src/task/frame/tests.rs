@@ -348,12 +348,13 @@ fn step(said: &str, app: &str, control: &str, work: Work) -> Verdict {
     read(said).judge(&Act::Work { view: 1, steps }, Some(&view))
 }
 /// Whether the frame and the hands together let it be worked unasked. A
-/// button that no list knows is left to the hands.
+/// button that no list knows is left to the hands, and so is every link.
 fn unasked(said: &str, control: &str, work: Work) -> bool {
     let name = control.split('"').nth(1).unwrap_or_default();
     let weigh = crate::hands::terms(vec![], &Stop::default()).weigh;
     let hands = weigh(name) == platform_win::hands::Weight::Free;
-    step(said, "Discord", control, work) == Do && (hands || !control.starts_with("button"))
+    let theirs = ["button", "link"].iter().any(|k| control.starts_with(k));
+    step(said, "Discord", control, work) == Do && (hands || !theirs)
 }
 
 #[test]

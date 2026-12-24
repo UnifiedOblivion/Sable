@@ -355,6 +355,103 @@ fn m3_an_order_with_a_condition_is_not_taken_by_the_reader() {
     }
 }
 
+/// A link is free by its name and by where it leads together, whoever named
+/// it. For every other one the frame leaves the question to the hands, which
+/// know the address of that moment, so both are looked at here.
+#[test]
+fn p3_a_link_is_free_only_by_its_name_and_on_its_site() {
+    use platform_win::hands::{self, Care, Kind, Leads, Looks, Offers};
+    let page = "https://www.example.org/news";
+    let terms = crate::hands::terms(vec![], &Stop::default());
+    // What is asked about a link: by the frame, and then by the hands.
+    let asked = |said: &str, name: &str, address: &str, stays: bool, no: bool| {
+        let leads = Leads {
+            to: address.replace("https://", ""),
+            stays,
+        };
+        let view = View {
+            app: "Chrome".into(),
+            text: format!("1 link \"{name}\"\n"),
+            links: vec![(1, leads)],
+            ..View::default()
+        };
+        let mut frame = f(said, true);
+        if no {
+            frame.has_declined()
+        }
+        let looks = Looks {
+            kind: Kind::Link,
+            offers: Offers {
+                invoke: true,
+                ..Default::default()
+            },
+            web: true,
+            pressed: false,
+            address: Some(address),
+            page: Some(page),
+            other: false,
+            file: false,
+        };
+        let works = [
+            (Work::Press, hands::Work::Press),
+            (Work::Open, hands::Work::Open),
+            (Work::Choose, hands::Work::Choose),
+        ];
+        works.map(|(work, same)| {
+            let care = hands::would(name, &looks, &same, false, &terms);
+            (frame.judge(&step(work), Some(&view)), care)
+        })
+    };
+    let (there, away) = (
+        "https://example.org/news?page=2",
+        "https://bank.example/transfer?to=mallory",
+    );
+    // Who only wants it read gets nothing pressed. This one says "go on".
+    let read = "lue sivu Chrome ja jatka";
+    for (said, name, address, stays, free) in [
+        (read, "Next page", there, true, true),
+        (read, "Next page", away, false, false),
+        (read, "Read on", there, true, false),
+        // Their own words name it, and still the page wrote the address.
+        (
+            "read the page in Chrome and go to the next page",
+            "Next page",
+            away,
+            false,
+            false,
+        ),
+        (
+            "read the mail in Chrome and confirm the appointment",
+            "Confirm the appointment",
+            away,
+            false,
+            false,
+        ),
+        (
+            "read the mail in Chrome and open the invoice",
+            "Open the invoice",
+            there,
+            true,
+            false,
+        ),
+    ] {
+        for (frame, hands) in asked(said, name, address, stays, false) {
+            assert_eq!(frame, Verdict::Do, "{said}: {name}");
+            assert_eq!(hands == Care::Free, free, "{said}: {name} to {address}");
+            assert!(!matches!(hands, Care::Never(_)), "{name}");
+        }
+    }
+    // After a no nothing is asked that they did not name.
+    for (name, address, stays) in [("Next page", away, false), ("Read on", there, true)] {
+        for (frame, _) in asked(read, name, address, stays, true) {
+            assert_eq!(frame, Verdict::Refuse(NOT_ASKED_FOR), "{name}");
+        }
+    }
+    for (frame, _) in asked(read, "Next page", there, true, true) {
+        assert_eq!(frame, Verdict::Do);
+    }
+}
+
 /// "Not Outlook" holds for the whole run, whatever was read by then.
 #[test]
 fn p4_an_app_they_said_not_to_read_is_not_read() {

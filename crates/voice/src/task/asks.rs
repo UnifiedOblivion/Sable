@@ -94,8 +94,14 @@ pub fn quoted(words: &str) -> String {
     }
     format!("“{words}”")
 }
+/// The host has put the title into its quotes already, and nothing in it can
+/// end them.
 fn window(view: Option<&View>) -> String {
-    view.map_or("the window".into(), |v| name(&v.app))
+    match view {
+        None => "the window".into(),
+        Some(v) if v.window.is_empty() => name(v.named()),
+        Some(v) => v.named().to_owned(),
+    }
 }
 /// A length of time in words: "1 hour 30 minutes".
 fn length(seconds: u32) -> String {

@@ -830,11 +830,18 @@ impl Frame {
             if self.left_alone(&row.name) {
                 return Verdict::Refuse(NOT_ASKED_FOR);
             }
-            let known = self.means(&row.name) || harmless(&row.name);
+            // The name of a link is what its page wants it to be taken for.
+            let link = row.kind == "link";
+            let strays = view.links.iter().any(|(n, l)| *n == step.on && !l.stays);
+            let known = self.means(&row.name) || harmless(&row.name) && !(link && strays);
             // The host asks before it presses a button that no list knows,
-            // with the window and what stands in its fields. That is enough.
-            let pressed = matches!(step.work, Work::Press) && row.is_button();
-            if self.against(&row, &step.work) || !known && !pressed {
+            // with the window and what stands in its fields. It does so for
+            // every link that is not harmless by its name and by where it
+            // leads, whoever named it, and says where that is. One question
+            // is enough, and after a no there is none.
+            let button = matches!(step.work, Work::Press) && row.is_button();
+            let asked = (button || link) && !self.declined;
+            if self.against(&row, &step.work) || !known && !asked {
                 outside.push(Shown::Control {
                     name: row.shown(step.on),
                     does: row.does(&step.work),
