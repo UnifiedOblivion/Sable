@@ -1,7 +1,7 @@
 //! What lies in the bin: back to where it was, or gone for good. Only ever the
 //! pretended bins of the lab. The owner's is never asked.
 use super::{found::*, worker::*, world::Report, world::*};
-use crate::{job::*, lab::*, plan::*, run::*, sys::*, talk::Hear};
+use crate::{job::*, lab::*, names::plain, plan::*, run::*, sys::*, talk::Hear};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -449,6 +449,53 @@ fn nothing_goes_without_a_yes() {
     let r = w.job(&Ask::EmptyBin(None), skip).unwrap();
     assert!(r.ends.is_empty(), "{r:#?}");
     assert_eq!(tree(room.path()), first);
+}
+/// A link where the bin should be leads to a folder that is none, whatever the
+/// names in it are.
+#[test]
+fn what_a_link_leads_to_is_no_bin() {
+    let room = Room::new("bin-link");
+    let user = BIN.rsplit('/').next().unwrap();
+    let other = format!("other/{user}");
+    files(
+        &room,
+        &[
+            ("$Recycle.Bin/", ""),
+            (&format!("{other}/$R1"), "one"),
+            (&format!("{other}/$I1"), "a/one"),
+        ],
+    );
+    let at = |s: &str| room.at(&s.replace('/', r"\"));
+    junction(&at(BIN), &at(&other));
+    let w = World::new(&room, plain_rules(&room)).unwrap();
+    let first = tree(&room.at("other"));
+    let r = w.job(&Ask::EmptyBin(None), replace).unwrap();
+    assert_eq!((r.ends.len(), r.not.len()), (0, 1), "{r:?}");
+    let r = w.job(&restore(&room, &["1"]), replace).unwrap();
+    assert_eq!(why_not(&room, &r)[0].1, Trouble::NotInBin);
+    assert_eq!(tree(&room.at("other")), first);
+}
+/// A note stays when something has the name of what it was about, whoever put
+/// it there: without the note nobody would find it.
+#[test]
+fn a_note_that_is_needed_again_stays() {
+    let room = full("bin-again");
+    let at = lies(&room, "", "1.txt");
+    let comes = Box::new(move || {
+        assert!(fs::symlink_metadata(&at).is_err(), "that is too soon");
+        fs::write(&at, "just now").unwrap()
+    });
+    let rules = Rules {
+        hook: before(
+            |call, at| call == Call::Flush && !plain(at).to_string_lossy().contains("home"),
+            comes,
+        ),
+        ..two_drives(&room)
+    };
+    let w = World::new(&room, rules).unwrap();
+    let r = w.job(&Ask::EmptyBin(Some(room.at("a"))), replace).unwrap();
+    assert!(r.all_done(), "{r:?}");
+    assert_eq!(in_the_bin(&room, ""), ["$I1.txt", "$R1.txt"]);
 }
 /// Something without a note is in nobody's list, and a note without its file
 /// may be about one that is just coming. Neither is counted, and both stay.

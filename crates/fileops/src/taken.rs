@@ -168,6 +168,7 @@ pub fn needed<'a>(plan: &Plan, open: impl Iterator<Item = &'a Job>) -> Vec<(usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::{Binned, Stamp};
 
     fn at(folder: u32, name: &str) -> Option<At> {
         Some(At {
@@ -241,6 +242,49 @@ mod tests {
         // To read what it only reads, or even moves, takes nothing from it.
         let reads = item(Act::Copy, at(0, "1"), at(4, "y"));
         assert!(!stands_against(reads, &job));
+    }
+    /// An old file is in the bin as soon as it may be there, and until the new
+    /// one has its place. Also when the user has said stop.
+    #[test]
+    fn an_old_file_in_the_bin_is_needed_until_the_new_one_is_there() {
+        let stamp = |id| Stamp {
+            id,
+            ..Default::default()
+        };
+        let old = |goes| Old {
+            stamp: stamp(9),
+            goes,
+        };
+        let new = Item {
+            old: Some(old(Goes::Bin)),
+            ..item(Act::Copy, at(0, "1"), at(2, "1"))
+        };
+        let mut job = Job::new(5, plan(77, vec![new]));
+        let gone = |job: &Job, id| {
+            let one = item(Act::Delete, at(4, "$R1"), None);
+            let was = Some(stamp(id));
+            stands_against(Item { was, ..one }, job)
+        };
+        assert!(!gone(&job, 9));
+        job.state[0].to_bin = true;
+        job.cancelled = true;
+        assert!(gone(&job, 9) && !gone(&job, 8));
+        job.state[0].placed = Some(Default::default());
+        assert!(!gone(&job, 9));
+        // And what a job is to bring back, until it has.
+        let place = r"C:\$Recycle.Bin\S\$R1".into();
+        let back = Some(Binned {
+            stamp: stamp(9),
+            place,
+        });
+        let it = item(Act::Restore, None, at(2, "1"));
+        let mut job = Job::new(6, plan(77, vec![Item { back, ..it }]));
+        assert!(gone(&job, 9));
+        job.state[0].placed = Some(stamp(9));
+        assert!(!gone(&job, 9));
+        job.state[0].placed = None;
+        job.settled = Some(vec![]);
+        assert!(!gone(&job, 9));
     }
     #[test]
     fn what_was_ended_only_keeps_what_has_a_name_of_ours() {
