@@ -1,0 +1,745 @@
+//! Reading a window: its usable controls in one request, the one that was
+//! asked for, and the numbered list.
+// UI Automation's own names for its kinds and states.
+#![allow(non_upper_case_globals)]
+use super::{words, *};
+use std::time::Instant;
+use windows::{
+    core::{Result as Told, BSTR},
+    Win32::System::Variant::VARIANT,
+};
+
+/// The most a list holds, and with a word to look for.
+const MOST: usize = 80;
+const MOST_FOUND: usize = 120;
+/// Between so many the person can still choose.
+const TWINS: usize = 8;
+/// Letters of a name that leave this file.
+const NAME: usize = 60;
+/// A list is as good as the window behind it, and windows move on.
+pub const FRESH: Duration = Duration::from_secs(30);
+/// How long the page of a sleeping Chromium window may take to answer.
+const WAKE: Duration = Duration::from_millis(1200);
+
+/// What a control lets others do with it.
+#[derive(Clone, Copy, Default)]
+pub struct Offers {
+    pub invoke: bool,
+    pub toggle: bool,
+    pub select: bool,
+    pub expand: bool,
+    pub value: bool,
+    pub range: bool,
+    pub scroll: bool,
+    pub text: bool,
+    /// The older interface has something to do for a plain use of it.
+    pub legacy: bool,
+    pub read_only: bool,
+    /// Setting its text does not reach the app: a document inside a page.
+    pub keys: bool,
+}
+/// One control as it was read.
+#[derive(Clone)]
+pub struct Seen {
+    pub el: IUIAutomationElement,
+    pub kind: Kind,
+    /// The whole name, tidied but not cut.
+    pub name: String,
+    pub id: String,
+    pub class: String,
+    pub state: State,
+    pub offers: Offers,
+    pub enabled: bool,
+    pub password: bool,
+    /// Windows answers for it, not the app.
+    pub classic: bool,
+    place: RECT,
+}
+impl Seen {
+    pub fn short(&self) -> String {
+        cut(&self.name)
+    }
+    pub fn about(&self) -> words::About<'_> {
+        words::About {
+            kind: self.kind,
+            name: &self.name,
+            id: &self.id,
+            class: &self.class,
+            full: self.state == State::Full,
+        }
+    }
+    /// What tells one state of a page from the next. A slider that runs
+    /// along with a song says nothing about what was pressed.
+    pub fn trace(&self) -> (Kind, String, State) {
+        let state = match &self.state {
+            State::At(_) => State::None,
+            state => state.clone(),
+        };
+        (self.kind, self.name.clone(), state)
+    }
+}
+/// The last list and what belongs to it.
+pub struct Held {
+    pub id: u32,
+    pub at: Instant,
+    pub app: App,
+    pub items: Vec<Seen>,
+    /// All usable controls of the window, when it was read whole.
+    pub page: Option<Vec<(Kind, String, State)>>,
+    /// What was asked for, when a control was looked for by name.
+    pub wish: Option<(ways::Place, u64)>,
+}
+static VIEWS: AtomicU32 = AtomicU32::new(0);
+
+/// What is fetched with every control, in the same request.
+pub fn request(uia: &IUIAutomation) -> Told<IUIAutomationCacheRequest> {
+    unsafe {
+        let ask = uia.CreateCacheRequest()?;
+        for property in [
+            UIA_NamePropertyId,
+            UIA_HelpTextPropertyId,
+            UIA_AutomationIdPropertyId,
+            UIA_ClassNamePropertyId,
+            UIA_FrameworkIdPropertyId,
+            UIA_AriaPropertiesPropertyId,
+            UIA_ControlTypePropertyId,
+            UIA_BoundingRectanglePropertyId,
+            UIA_IsEnabledPropertyId,
+            UIA_IsPasswordPropertyId,
+            UIA_IsInvokePatternAvailablePropertyId,
+            UIA_IsTogglePatternAvailablePropertyId,
+            UIA_IsSelectionItemPatternAvailablePropertyId,
+            UIA_IsExpandCollapsePatternAvailablePropertyId,
+            UIA_IsValuePatternAvailablePropertyId,
+            UIA_IsRangeValuePatternAvailablePropertyId,
+            UIA_IsScrollItemPatternAvailablePropertyId,
+            UIA_IsTextPatternAvailablePropertyId,
+            UIA_ToggleToggleStatePropertyId,
+            UIA_SelectionItemIsSelectedPropertyId,
+            UIA_ExpandCollapseExpandCollapseStatePropertyId,
+            UIA_ValueIsReadOnlyPropertyId,
+            UIA_RangeValueValuePropertyId,
+            UIA_RangeValueMaximumPropertyId,
+            UIA_RangeValueIsReadOnlyPropertyId,
+            UIA_LegacyIAccessibleDefaultActionPropertyId,
+        ] {
+            ask.AddProperty(property)?;
+        }
+        Ok(ask)
+    }
+}
+/// A name on one line, without marks that turn or hide text, and with no
+/// quotes of its own.
+pub fn tidy(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        let hidden =
+            matches!(c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2069 | 0xFEFF);
+        if c.is_control() || c.is_whitespace() || matches!(c as u32, 0x2028 | 0x2029) {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else if !hidden {
+            out.push(if c == '"' { '\'' } else { c });
+        }
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+fn cut(name: &str) -> String {
+    if name.chars().count() <= NAME {
+        return name.to_owned();
+    }
+    name.chars().take(NAME - 1).chain(['…']).collect()
+}
+/// The places of bars and sliders. The buttons in them turn a page or move a
+/// thumb, and the ones in the title bar Windows draws have acts of their
+/// own. A window lists what holds something before what it holds.
+#[derive(Default)]
+struct Bars(Vec<RECT>);
+impl Bars {
+    fn part(&mut self, el: &IUIAutomationElement) -> bool {
+        unsafe {
+            let (Ok(control), Ok(place)) = (el.CachedControlType(), el.CachedBoundingRectangle())
+            else {
+                return false;
+            };
+            let (x, y) = (
+                (place.left + place.right) / 2,
+                (place.top + place.bottom) / 2,
+            );
+            let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+            let small = matches!(
+                control,
+                UIA_ButtonControlTypeId | UIA_ThumbControlTypeId | UIA_MenuItemControlTypeId
+            );
+            if small && self.0.iter().any(inside) {
+                return true;
+            }
+            // What Windows draws itself says no framework.
+            let windows = || el.CachedFrameworkId().is_ok_and(|f| f.is_empty());
+            let holds = match control {
+                UIA_ScrollBarControlTypeId
+                | UIA_SliderControlTypeId
+                | UIA_ComboBoxControlTypeId => true,
+                UIA_TitleBarControlTypeId => windows(),
+                UIA_MenuBarControlTypeId => el
+                    .CachedAutomationId()
+                    .is_ok_and(|id| id == "SystemMenuBar"),
+                _ => false,
+            };
+            if holds && place.right > place.left {
+                self.0.push(place);
+            }
+            false
+        }
+    }
+}
+fn kind(control: UIA_CONTROLTYPE_ID, offers: Offers) -> Option<Kind> {
+    let any = offers.invoke || offers.toggle || offers.select || offers.expand;
+    Some(match control {
+        UIA_EditControlTypeId => Kind::Field,
+        // A page and a text to read are documents too.
+        UIA_DocumentControlTypeId if offers.text && !offers.read_only => Kind::Field,
+        UIA_CheckBoxControlTypeId => Kind::Switch,
+        UIA_ButtonControlTypeId | UIA_SplitButtonControlTypeId if offers.toggle => Kind::Switch,
+        UIA_ButtonControlTypeId | UIA_SplitButtonControlTypeId => Kind::Button,
+        UIA_RadioButtonControlTypeId => Kind::Choice,
+        UIA_HyperlinkControlTypeId => Kind::Link,
+        UIA_ComboBoxControlTypeId => Kind::Picker,
+        UIA_SliderControlTypeId | UIA_SpinnerControlTypeId => Kind::Slider,
+        UIA_TabItemControlTypeId => Kind::Tab,
+        UIA_MenuItemControlTypeId => Kind::Entry,
+        UIA_ListItemControlTypeId | UIA_DataItemControlTypeId | UIA_TreeItemControlTypeId => {
+            Kind::Item
+        }
+        // A document inside a page that says no more of itself.
+        UIA_GroupControlTypeId if offers.keys && !offers.read_only => Kind::Field,
+        UIA_DocumentControlTypeId
+        | UIA_ScrollBarControlTypeId
+        | UIA_ThumbControlTypeId
+        | UIA_TitleBarControlTypeId
+        | UIA_WindowControlTypeId
+        | UIA_ListControlTypeId
+        | UIA_TextControlTypeId => return None,
+        _ if any => Kind::Part,
+        _ => return None,
+    })
+}
+fn yes(el: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> bool {
+    unsafe { el.GetCachedPropertyValue(property) }
+        .ok()
+        .and_then(|v| bool::try_from(&v).ok())
+        .unwrap_or(false)
+}
+fn number(el: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> Option<f64> {
+    let value = unsafe { el.GetCachedPropertyValue(property) }.ok()?;
+    f64::try_from(&value).ok()
+}
+fn whole(el: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> Option<i32> {
+    let value = unsafe { el.GetCachedPropertyValue(property) }.ok()?;
+    i32::try_from(&value).ok()
+}
+/// A control from what came with it. `None` for what nobody can use, and for
+/// what died on the way.
+pub fn seen(el: IUIAutomationElement) -> Option<Seen> {
+    unsafe {
+        let control = el.CachedControlType().ok()?;
+        let id = el.CachedAutomationId().unwrap_or_default().to_string();
+        let framework = el.CachedFrameworkId().unwrap_or_default().to_string();
+        let aria = el.CachedAriaProperties().unwrap_or_default().to_string();
+        let web = matches!(framework.as_str(), "Chrome" | "Gecko");
+        let mut offers = Offers {
+            invoke: yes(&el, UIA_IsInvokePatternAvailablePropertyId),
+            toggle: yes(&el, UIA_IsTogglePatternAvailablePropertyId),
+            select: yes(&el, UIA_IsSelectionItemPatternAvailablePropertyId),
+            expand: yes(&el, UIA_IsExpandCollapsePatternAvailablePropertyId),
+            value: yes(&el, UIA_IsValuePatternAvailablePropertyId),
+            range: yes(&el, UIA_IsRangeValuePatternAvailablePropertyId),
+            scroll: yes(&el, UIA_IsScrollItemPatternAvailablePropertyId),
+            text: yes(&el, UIA_IsTextPatternAvailablePropertyId),
+            legacy: el
+                .GetCachedPropertyValue(UIA_LegacyIAccessibleDefaultActionPropertyId)
+                .is_ok_and(|v| BSTR::try_from(&v).is_ok_and(|s| !s.is_empty())),
+            read_only: false,
+            keys: false,
+        };
+        // A page writes "readonly=true" on what is only read. Elsewhere the
+        // pattern says it.
+        offers.read_only = if web {
+            aria.contains("readonly=true")
+        } else {
+            offers.value && yes(&el, UIA_ValueIsReadOnlyPropertyId)
+        };
+        // A page's box of several lines may be a small document. Setting its
+        // text changes what is seen, and the app hears nothing of it.
+        let lines = web && aria.contains("multiline=true");
+        offers.keys = offers.text && (lines || !offers.value);
+        let kind = kind(control, offers)?;
+        let name = tidy(&el.CachedName().unwrap_or_default().to_string());
+        let name = if words::named(&name) {
+            name
+        } else {
+            // A picture with a tip under it has a name people know.
+            let tip = tidy(&el.CachedHelpText().unwrap_or_default().to_string());
+            if words::named(&tip) {
+                tip
+            } else {
+                name
+            }
+        };
+        let state = if offers.toggle {
+            match whole(&el, UIA_ToggleToggleStatePropertyId).map(ToggleState) {
+                Some(ToggleState_On) => State::On,
+                Some(ToggleState_Off) => State::Off,
+                _ => State::Mixed,
+            }
+        } else if offers.range {
+            level(
+                number(&el, UIA_RangeValueValuePropertyId),
+                number(&el, UIA_RangeValueMaximumPropertyId),
+            )
+        } else if offers.select && yes(&el, UIA_SelectionItemIsSelectedPropertyId) {
+            State::Chosen
+        } else if offers.expand {
+            expanded(whole(&el, UIA_ExpandCollapseExpandCollapseStatePropertyId))
+        } else {
+            State::None
+        };
+        Some(Seen {
+            kind,
+            name,
+            id,
+            class: el.CachedClassName().unwrap_or_default().to_string(),
+            state,
+            offers,
+            enabled: el.CachedIsEnabled().is_ok_and(|b| b.as_bool()),
+            // Unknown counts as one.
+            password: !el.CachedIsPassword().is_ok_and(|b| !b.as_bool()),
+            classic: super::classic::is(&framework),
+            place: el.CachedBoundingRectangle().unwrap_or_default(),
+            el,
+        })
+    }
+}
+pub fn level(value: Option<f64>, most: Option<f64>) -> State {
+    match (value, most) {
+        (Some(v), Some(m)) => State::At(format!("{} of {}", plain(v), plain(m))),
+        _ => State::None,
+    }
+}
+/// Without a tail of zeros.
+fn plain(n: f64) -> f64 {
+    (n * 100.).round() / 100.
+}
+pub fn expanded(state: Option<i32>) -> State {
+    match state.map(ExpandCollapseState) {
+        Some(ExpandCollapseState_Expanded | ExpandCollapseState_PartiallyExpanded) => State::Open,
+        Some(ExpandCollapseState_Collapsed) => State::Closed,
+        _ => State::None,
+    }
+}
+/// What is in a field. Only ever compared, and handed back for the way back.
+pub fn text(el: &IUIAutomationElement) -> Option<String> {
+    unsafe {
+        if let Ok(v) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            return v.CurrentValue().ok().map(|s| s.to_string());
+        }
+        let text = el
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .and_then(|t| t.DocumentRange()?.GetText(8000))
+            .ok()?
+            .to_string();
+        // An empty document of a page gives its own name as its text.
+        let name = el.CurrentName().unwrap_or_default().to_string();
+        Some(if typing::harmless(&text) == typing::harmless(&name) {
+            String::new()
+        } else {
+            text
+        })
+    }
+}
+/// Whether nothing is in a field that anybody could see.
+pub fn blank(text: &str) -> bool {
+    typing::harmless(text).is_empty()
+}
+/// Every control once. While a list box of the older kind hangs open, its
+/// window is listed over and over. And what is there as a row and as the
+/// button in it is the inner one, which is what is pressed.
+fn once(all: &mut Vec<Seen>) {
+    let mut known = std::collections::HashSet::new();
+    all.retain(|s| {
+        let r = s.place;
+        r.right <= r.left
+            || known.insert((s.kind, s.name.clone(), [r.left, r.top, r.right, r.bottom]))
+    });
+    let within = |inner: &RECT, outer: &RECT| {
+        inner.right > inner.left
+            && inner.left >= outer.left
+            && inner.top >= outer.top
+            && inner.right <= outer.right
+            && inner.bottom <= outer.bottom
+    };
+    let mut i = 0;
+    while i + 1 < all.len() {
+        let (a, b) = (&all[i], &all[i + 1]);
+        let outer = matches!(a.kind, Kind::Item | Kind::Part);
+        if outer && a.name == b.name && within(&b.place, &a.place) {
+            all.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+impl Hands {
+    pub(super) fn root(&self, ward: &Ward, terms: &Terms) -> Done<IUIAutomationElement> {
+        let root = unsafe { self.uia.ElementFromHandle(ward.window()) }.map_err(fault)?;
+        // Chrome says that a window is private only here, not in its title.
+        let name = unsafe { root.CurrentName() }.map_err(fault)?.to_string();
+        if sealed(&ward.exe, &name, false, &terms.excluded) {
+            return Err(Why::Sealed);
+        }
+        Ok(root)
+    }
+    pub(super) fn is(
+        &self,
+        property: UIA_PROPERTY_ID,
+        value: VARIANT,
+    ) -> Told<IUIAutomationCondition> {
+        unsafe { self.uia.CreatePropertyCondition(property, &value) }
+    }
+    /// What is left out inside the app already, so that it never crosses
+    /// over: what is off, out of sight, or a password.
+    fn usable(&self, hidden: bool) -> Told<IUIAutomationCondition> {
+        unsafe {
+            let on = self.is(UIA_IsEnabledPropertyId, true.into())?;
+            let open = self.is(UIA_IsPasswordPropertyId, false.into())?;
+            let mut all = self.uia.CreateAndCondition(&on, &open)?;
+            // Nothing of a window nobody sees counts as seen.
+            if !hidden {
+                let here = self.is(UIA_IsOffscreenPropertyId, false.into())?;
+                all = self.uia.CreateAndCondition(&all, &here)?;
+            }
+            self.uia
+                .CreateAndCondition(&self.uia.ControlViewCondition()?, &all)
+        }
+    }
+    /// A Chromium page builds its tree when it is first asked for it, and
+    /// until then a window has only its frame. A page nobody has asked before
+    /// it went out of sight builds none until it is shown again. One that was
+    /// asked keeps it.
+    fn wake(&mut self, ward: &Ward, root: &IUIAutomationElement, terms: &Terms) -> Done<()> {
+        if self.woken.contains(&ward.app) || !chromium(ward) {
+            return Ok(());
+        }
+        let start = Instant::now();
+        let filled = || -> Told<bool> {
+            unsafe {
+                let page = self.is(
+                    UIA_ControlTypePropertyId,
+                    UIA_DocumentControlTypeId.0.into(),
+                )?;
+                let page = root.FindFirst(TreeScope_Descendants, &page)?;
+                page.FindFirst(TreeScope_Children, &self.uia.CreateTrueCondition()?)?;
+                Ok(true)
+            }
+        };
+        while !filled().unwrap_or(false) {
+            if terms.stopped() {
+                return Ok(());
+            }
+            if start.elapsed() >= WAKE {
+                if ward.hidden {
+                    return Err(Why::Asleep);
+                }
+                // It has nothing to show, and is not waited for again.
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        self.woken.push(ward.app);
+        Ok(())
+    }
+    fn all(
+        &self,
+        root: &IUIAutomationElement,
+        condition: &IUIAutomationCondition,
+    ) -> Done<Vec<Seen>> {
+        let found =
+            match unsafe { root.FindAllBuildCache(TreeScope_Descendants, condition, &self.ask) } {
+                Ok(found) => found,
+                // Nothing found is no array at all.
+                Err(e) if e.code().is_ok() => return Ok(Vec::new()),
+                Err(e) => return Err(fault(e)),
+            };
+        let n = unsafe { found.Length() }.map_err(fault)?;
+        let mut bars = Bars::default();
+        let mut all: Vec<Seen> = (0..n)
+            .filter_map(|i| unsafe { found.GetElement(i) }.ok())
+            .filter(|el| !bars.part(el))
+            .filter_map(seen)
+            .filter(|s| s.enabled && !s.password && words::named(&s.name))
+            .collect();
+        once(&mut all);
+        Ok(all)
+    }
+    /// Every usable control of the window, in the order of the window.
+    pub(super) fn read(&self, ward: &Ward, root: &IUIAutomationElement) -> Done<Vec<Seen>> {
+        self.all(root, &self.usable(ward.hidden).map_err(fault)?)
+    }
+
+    pub(super) fn look(&mut self, app: App, word: Option<&str>, terms: &Terms) -> Done<View> {
+        let ward = ward(app, &terms.excluded)?;
+        let root = self.root(&ward, terms)?;
+        self.wake(&ward, &root, terms)?;
+        let mut all = self.read(&ward, &root)?;
+        let page = all.iter().map(Seen::trace).collect();
+        let mut matched = true;
+        let mut most = MOST;
+        if let Some(word) = word.filter(|w| words::named(w)) {
+            let wanted: Vec<String> = words::names(word, None)
+                .iter()
+                .map(|n| words::fold(n))
+                .collect();
+            let fits = |s: &Seen| {
+                let name = words::fold(&s.name);
+                wanted.iter().any(|w| name.contains(w.as_str()))
+            };
+            matched = all.iter().any(fits);
+            if matched {
+                all.retain(fits);
+                most = MOST_FOUND;
+            }
+        }
+        let left_out = all.len().saturating_sub(most);
+        all.truncate(most);
+        let mut view = self.hold(app, all, Some(page), None, left_out, terms);
+        view.matched = matched;
+        Ok(view)
+    }
+    /// Keeps the controls, and gives out their numbers.
+    fn hold(
+        &mut self,
+        app: App,
+        mut items: Vec<Seen>,
+        page: Option<Vec<(Kind, String, State)>>,
+        wish: Option<(ways::Place, u64)>,
+        left_out: usize,
+        terms: &Terms,
+    ) -> View {
+        let id = VIEWS.fetch_add(1, Ordering::Relaxed) + 1;
+        for s in items.iter_mut().filter(|s| s.kind == Kind::Field) {
+            let full = text(&s.el).is_some_and(|t| !blank(&t));
+            s.state = if full { State::Full } else { State::Empty };
+        }
+        let view = View {
+            id,
+            items: items
+                .iter()
+                .zip(1..)
+                .map(|(s, n)| Item {
+                    n,
+                    kind: s.kind,
+                    name: s.short(),
+                    state: s.state.clone(),
+                    care: words::care(
+                        s.about(),
+                        &match s.kind {
+                            Kind::Field | Kind::Slider => Work::Write(String::new()),
+                            _ => Work::Press,
+                        },
+                        &*terms.weigh,
+                    ),
+                })
+                .collect(),
+            left_out,
+            matched: true,
+        };
+        self.held = Some(Held {
+            id,
+            at: Instant::now(),
+            app,
+            items,
+            page,
+            wish,
+        });
+        view
+    }
+
+    /// From the cheapest question to the dearest: the way that worked, the
+    /// name, a part of the name, and one whole read that is compared here.
+    pub(super) fn find(
+        &mut self,
+        app: App,
+        what: &str,
+        kinds: &[Kind],
+        terms: &Terms,
+    ) -> Done<Found> {
+        let ward = ward(app, &terms.excluded)?;
+        if !words::named(what) {
+            return Ok(Found::Missing);
+        }
+        let root = self.root(&ward, terms)?;
+        self.wake(&ward, &root, terms)?;
+        let place = ways::Place {
+            app: ward.exe.clone(),
+            language: self.languages[0].clone(),
+            class: ward.class.clone(),
+        };
+        let wish = ways::wish(what);
+        let wanted = words::names(what, Some(&self.languages));
+        let right = |s: &Seen| kinds.is_empty() || kinds.contains(&s.kind);
+        let key = Some((place.clone(), wish));
+
+        if let Some(way) = self.ways.get(&place, wish).cloned() {
+            let id = self
+                .is(
+                    UIA_AutomationIdPropertyId,
+                    BSTR::from(way.id.as_str()).into(),
+                )
+                .and_then(|id| unsafe {
+                    self.uia.CreateAndCondition(&self.usable(ward.hidden)?, &id)
+                })
+                .map_err(fault)?;
+            let mut there = self.all(&root, &id)?;
+            there.retain(|s| {
+                s.kind == way.kind
+                    && right(s)
+                    && (way.version == ward.version || words::score(&s.name, &wanted) >= 60)
+            });
+            if there.len() == 1 {
+                return Ok(Found::One(self.hold(app, there, None, key, 0, terms)));
+            }
+            self.ways.fail(&place, wish);
+        }
+        for whole in [true, false] {
+            if terms.stopped() {
+                return Ok(Found::Missing);
+            }
+            let condition = self.called(&wanted, whole, ward.hidden).map_err(fault)?;
+            let Some(condition) = condition else { continue };
+            let mut there = self.all(&root, &condition)?;
+            there.retain(right);
+            match there.len() {
+                0 => {}
+                1 => return Ok(Found::One(self.hold(app, there, None, key, 0, terms))),
+                // Two with the whole name are two. Two with a part of it may
+                // still be told apart below.
+                _ if whole => {
+                    let more = there.len().saturating_sub(TWINS);
+                    there.truncate(TWINS);
+                    return Ok(Found::Many(self.hold(app, there, None, None, more, terms)));
+                }
+                _ => {}
+            }
+        }
+        if terms.stopped() {
+            return Ok(Found::Missing);
+        }
+        let all = self.read(&ward, &root)?;
+        let page = Some(all.iter().map(Seen::trace).collect());
+        let anywhere = words::names(what, None);
+        let mut scored: Vec<(u32, Seen)> = all
+            .into_iter()
+            .filter(|s| right(s))
+            .map(|s| (words::score(&s.name, &anywhere), s))
+            .filter(|(score, _)| *score >= 55)
+            .collect();
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        let best = match scored.first() {
+            Some((best, _)) => *best,
+            None => return Ok(Found::Missing),
+        };
+        // Clearly ahead, or the person says which.
+        scored.retain(|(score, _)| score + 15 > best);
+        let more = scored.len().saturating_sub(TWINS);
+        let mut there: Vec<Seen> = scored.into_iter().map(|(_, s)| s).collect();
+        there.truncate(TWINS);
+        Ok(if there.len() == 1 {
+            Found::One(self.hold(app, there, page, key, 0, terms))
+        } else {
+            Found::Many(self.hold(app, there, page, None, more, terms))
+        })
+    }
+    /// Any of these names. A part of a name has to be long enough to mean
+    /// something.
+    fn called(
+        &self,
+        names: &[String],
+        whole: bool,
+        hidden: bool,
+    ) -> Told<Option<IUIAutomationCondition>> {
+        let mut any: Option<IUIAutomationCondition> = None;
+        for name in names {
+            if !whole && name.is_ascii() && name.len() < 4 {
+                continue;
+            }
+            let how = if whole {
+                PropertyConditionFlags_IgnoreCase
+            } else {
+                PropertyConditionFlags(
+                    PropertyConditionFlags_IgnoreCase.0 | PropertyConditionFlags_MatchSubstring.0,
+                )
+            };
+            unsafe {
+                let one = self.uia.CreatePropertyConditionEx(
+                    UIA_NamePropertyId,
+                    &BSTR::from(name.as_str()).into(),
+                    how,
+                )?;
+                any = Some(match any {
+                    None => one,
+                    Some(any) => self.uia.CreateOrCondition(&any, &one)?,
+                });
+            }
+        }
+        // The name is asked first: it rules out most, and spares the app the
+        // other questions.
+        any.map(|any| unsafe { self.uia.CreateAndCondition(&any, &self.usable(hidden)?) })
+            .transpose()
+    }
+    pub(super) fn appears(&mut self, app: App, name: &str, terms: &Terms) -> Done<bool> {
+        let ward = ward(app, &terms.excluded)?;
+        let root = self.root(&ward, terms)?;
+        let names = words::names(name, Some(&self.languages));
+        let whole = self.called(&names, true, ward.hidden).map_err(fault)?;
+        let part = self.called(&names, false, ward.hidden).map_err(fault)?;
+        let end = Instant::now() + Duration::from_millis(1500);
+        loop {
+            for condition in [&whole, &part].into_iter().flatten() {
+                match unsafe { root.FindFirst(TreeScope_Descendants, condition) } {
+                    Ok(_) => return Ok(true),
+                    Err(e) if fault(e.clone()) == Why::Hangs => return Err(Why::Hangs),
+                    Err(_) => {}
+                }
+            }
+            if Instant::now() >= end || terms.stopped() {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+}
+/// Whether a page of Chromium is in this window: a browser, an Electron app,
+/// or WebView2 inside another program.
+fn chromium(ward: &Ward) -> bool {
+    unsafe extern "system" fn each(h: HWND, found: LPARAM) -> windows::core::BOOL {
+        let page = class(h).starts_with("Chrome_");
+        if page {
+            *(found.0 as *mut bool) = true;
+        }
+        (!page).into()
+    }
+    let mut found = ward.class.starts_with("Chrome_");
+    if !found {
+        unsafe {
+            let _ = EnumChildWindows(
+                Some(ward.window()),
+                Some(each),
+                LPARAM(&raw mut found as isize),
+            );
+        }
+    }
+    found
+}
