@@ -355,14 +355,14 @@ fn say_sound(name: Option<&str>, change: hardware::Sound, heard: &[hardware::Hea
     let level = main.now.level;
     if !heard.iter().all(hardware::Heard::done) {
         return format!(
-            "Windows didn’t take the change. {volume} is at {level}%{}.",
+            "Windows didn’t apply the change. {volume} is at {level}%{}.",
             if main.now.muted { ", muted" } else { "" }
         );
     }
     match change {
         Sound::Mute(true) => name.map_or("Muted.".into(), |n| format!("Muted {n}.")),
-        Sound::Mute(false) => format!("{volume} is on again, at {level}%."),
-        _ if main.now.muted => format!("{volume} is now {level}%, and still muted."),
+        Sound::Mute(false) => format!("{volume} is back on at {level}%."),
+        _ if main.now.muted => format!("{volume} is now {level}%, still muted."),
         _ if main.now == main.was => format!("{volume} is already at {level}%."),
         _ => format!("{volume} is now {level}%."),
     }
@@ -380,7 +380,7 @@ fn change_app_sound(apps: &[Application], name: &str, change: hardware::Sound) -
         })
         .collect();
     match sounds_of(apps, name, &sounding) {
-        Err(_) => format!("Several audio apps matched {name}. Say the full app name."),
+        Err(_) => format!("More than one audio app matched {name}. Say the full name."),
         Ok(None) => format!("Start playing audio in {name} and try again."),
         Ok(Some((label, pids))) => {
             let heard = hardware::set_app_sound(&pids, change).unwrap_or_default();
@@ -420,7 +420,7 @@ fn media_step(want: Media, playing: Option<bool>, sounding: bool) -> Step {
         (Media::Play, Some(true)) => Step::Say("It’s already playing."),
         // The key would go to the player that rests, and start it.
         (Media::Pause, Some(false)) if sounding => {
-            Step::Say("The player is already paused. The sound comes from another app.")
+            Step::Say("The media player is already paused. Another app is playing sound.")
         }
         (Media::Pause, Some(false)) => Step::Say("Nothing is playing."),
         (_, Some(_)) => Step::Player,
@@ -510,32 +510,32 @@ fn ask_player(want: Media, stop: &AtomicBool) -> String {
                     Media::Previous => session.TrySkipPreviousAsync(),
                 }) == Some(true);
             if !taken {
-                return "The player didn’t take that.".into();
+                return "The player didn’t accept that.".into();
             }
             match want {
                 Media::Play if comes_true(stop, || state() == Some(true)) => "Playing.",
                 Media::Pause if comes_true(stop, || state() != Some(true)) => "Paused.",
-                Media::Play | Media::Pause => "The player took that, but nothing changed.",
+                Media::Play | Media::Pause => "Sent that to the player, but nothing changed.",
                 _ if !comes_true(stop, || title() != before) => {
                     // "Previous" often starts the same song again.
-                    "Asked the player. It still shows the same title."
+                    "Asked the player, but the title didn’t change."
                 }
-                Media::Next => "Next one.",
-                Media::Previous => "Back to the previous one.",
+                Media::Next => "Next track.",
+                Media::Previous => "Previous track.",
             }
             .into()
         }
         Step::Key(which) => {
             if !key(which) {
-                return "Windows didn’t take the media key.".into();
+                return "Windows didn’t accept the media key.".into();
             }
             match want {
                 Media::Play if comes_true(stop, sounding) => "Playing.",
                 Media::Play => "Pressed play, but nothing started.",
                 Media::Pause if comes_true(stop, || !sounding()) => "Paused.",
-                Media::Pause => "Pressed pause, but something still plays.",
+                Media::Pause => "Pressed pause, but audio is still playing.",
                 Media::Next | Media::Previous => {
-                    "Pressed the media key. This player doesn’t tell what it plays."
+                    "Pressed the media key. This player doesn’t report what’s playing."
                 }
             }
             .into()
@@ -711,7 +711,7 @@ fn resolve_quit_app(
             .collect();
         if targets.is_empty() {
             return QuitResolution::Immediate(format!(
-                "Windows won’t let Sable quit {label} because it is running as administrator."
+                "Windows won’t let Sable quit {label} because it’s running as administrator."
             ));
         }
         return QuitResolution::Ready {
@@ -796,7 +796,7 @@ fn resolve_quit_app(
 
     if distinct_process_groups(&matched_normal) > 1 {
         return QuitResolution::Immediate(format!(
-            "Several apps matched “{name}”. Say the full app name."
+            "More than one app matched “{name}”. Say the full name."
         ));
     }
 
@@ -818,7 +818,7 @@ fn resolve_quit_app(
         .collect();
     if targets.is_empty() {
         return QuitResolution::Immediate(format!(
-            "Windows won’t let Sable quit {label} because it is running as administrator."
+            "Windows won’t let Sable quit {label} because it’s running as administrator."
         ));
     }
     QuitResolution::Ready {
@@ -830,13 +830,13 @@ fn resolve_quit_app(
 
 fn format_quit_report(label: &str, report: discovery::QuitReport, had_elevated: bool) -> String {
     if report.matched == 0 {
-        return format!("Couldn’t verify any running process for {label}.");
+        return format!("Couldn’t confirm any running process for {label}.");
     }
     if report.still_running == 0 && report.denied == 0 && !had_elevated {
         format!("Quit {label}.")
     } else if report.still_running == 0 {
         if report.exited > 0 {
-            format!("Quit {label}, except administrator processes Windows protected.")
+            format!("Quit {label}, except administrator processes protected by Windows.")
         } else {
             format!("Windows refused to quit {label}.")
         }
@@ -851,34 +851,36 @@ fn format_quit_report(label: &str, report: discovery::QuitReport, had_elevated: 
             }
         )
     } else {
-        format!("Couldn’t quit {label}. It is still running.")
+        format!("Couldn’t quit {label}. It’s still running.")
     }
 }
 /// How asking an app to end came out, in words.
 fn say_ending(label: &str, ending: Ending, had_elevated: bool) -> String {
     match ending {
         Ending::Gone if had_elevated => {
-            format!("Quit {label}, except administrator processes Windows protected.")
+            format!("Quit {label}, except administrator processes protected by Windows.")
         }
         Ending::Gone => format!("Quit {label}."),
         // What it asks nobody can tell from outside. It need not be to save.
         Ending::Asks(Some(_)) => format!("{label} is asking you something, so I left it open."),
-        Ending::Asks(None) => format!("{label} says it can’t end now, so I left it running."),
-        Ending::Stays(_) => format!("{label} is still open. It may be waiting for your answer."),
-        Ending::Silent => {
-            format!("{label} isn’t answering. Say “force quit {label}” to end it anyway.")
+        Ending::Asks(None) => {
+            format!("{label} says it can’t quit right now, so I left it running.")
         }
-        Ending::Unasked => format!(
-            "{label} has no window I can ask to close. Say “force quit {label}” to end it anyway."
-        ),
-        Ending::Runs => format!("Asked {label} to quit. It is still running."),
+        Ending::Stays(_) => format!("{label} is still open. It may be waiting for you."),
+        Ending::Silent => {
+            format!("{label} isn’t responding. Say “force quit {label}” to end it anyway.")
+        }
+        Ending::Unasked => {
+            format!("{label} has no window to close. Say “force quit {label}” to end it anyway.")
+        }
+        Ending::Runs => format!("Asked {label} to quit. It’s still running."),
         Ending::Behind => format!(
-            "Closed {label}, but part of it still runs. Say “force quit {label}” to end that too."
+            "Closed {label}’s windows, but part of it still runs. It may be finishing work. Force quit only if needed."
         ),
-        Ending::Hid => format!("{label} went out of sight and is still running."),
+        Ending::Hid => format!("{label} is hidden, not closed. It’s still running."),
         Ending::Denied => format!("Windows refused to quit {label}."),
         Ending::Stopped => format!("Stopped. {label} may still be closing."),
-        Ending::Unarmed => "Windows actions are disabled.".into(),
+        Ending::Unarmed => "Windows actions are off.".into(),
     }
 }
 /// The window that waits for the person comes to the front.
@@ -892,7 +894,7 @@ fn bring_forward(ending: Ending) {
 fn came_back(label: &str, ended: &[ProcessKey]) -> Option<String> {
     std::thread::sleep(Duration::from_secs(3));
     runs_again(ended, &discovery::user_processes())
-        .then(|| format!("{label} started again and is running."))
+        .then(|| format!("{label} started again on its own."))
 }
 fn runs_again(ended: &[ProcessKey], now: &[discovery::RunningProcess]) -> bool {
     now.iter().any(|p| {
@@ -987,7 +989,7 @@ impl Leaving {
                 let said = format!("Closed {label}.");
                 (said, (!ended.is_empty()).then_some((label, ended)))
             }
-            discovery::Closing::Window => (format!("Closed one window of {label}."), None),
+            discovery::Closing::Window => (format!("Closed one {label} window."), None),
             discovery::Closing::Left(ending) => {
                 bring_forward(ending);
                 (say_ending(&label, ending, false), None)
@@ -1044,9 +1046,7 @@ impl App {
     pub fn prepare_desktop_command(&mut self, cmd: Command, reply: Sender<DesktopPrep>) {
         self.pending_desktop = None;
         if !self.bar.writable || !hardware::armed() || !self.bar.prefs.desktop_actions {
-            let _ = reply.send(DesktopPrep::Immediate(
-                "Windows actions are disabled.".into(),
-            ));
+            let _ = reply.send(DesktopPrep::Immediate("Windows actions are off.".into()));
             return;
         }
         let prep = match cmd {
@@ -1066,11 +1066,11 @@ impl App {
                     } => {
                         let count = targets.len();
                         let mut preview = format!(
-                            "{label} ({count} {}) — unsaved work may be lost",
+                            "{label} ({count} {}). Unsaved work may be lost.",
                             if count == 1 { "process" } else { "processes" }
                         );
                         if had_elevated {
-                            preview.push_str(" (administrator processes will be skipped)");
+                            preview.push_str(" Administrator processes will be skipped.");
                         }
                         self.pending_desktop = Some(PendingDesktop {
                             label,
@@ -1189,21 +1189,21 @@ impl App {
     fn windows_dark(&mut self, apps: bool, windows: bool, reply: Sender<String>) {
         let mode = |dark| if dark { "dark" } else { "light" };
         Self::apart(reply, move || match set_windows_dark(apps, windows) {
-            true if apps == windows => format!("Windows is in {} mode.", mode(apps)),
+            true if apps == windows => format!("Windows is now in {} mode.", mode(apps)),
             true => format!(
-                "Windows is in {} mode again, and its apps in {} mode.",
+                "Restored {} mode for Windows and {} mode for apps.",
                 mode(windows),
                 mode(apps)
             ),
             false => {
-                "Windows didn’t take the change. Try Settings, Personalization, Colors.".into()
+                "Windows didn’t apply the change. Try Settings, Personalization, Colors.".into()
             }
         })
     }
 
     pub fn desktop_command(&mut self, cmd: Command, reply: Sender<String>) {
         if !self.bar.writable || !hardware::armed() || !self.bar.prefs.desktop_actions {
-            let _ = reply.send("Windows actions are disabled.".into());
+            let _ = reply.send("Windows actions are off.".into());
             return;
         }
         self.carry_out(cmd, reply)
@@ -1230,7 +1230,7 @@ impl App {
                 }
             }
             Settings(Change::UndoThat) if !self.undo_last && self.undo_setting.is_some() => {
-                "I can’t undo that yet. Say “undo last setting” for your last change of a setting."
+                "I can’t undo that yet. Say “undo last setting” to reverse your last setting change."
                     .into()
             }
             Settings(change @ (Change::Undo | Change::UndoThat)) => match self.undo_setting {
@@ -2088,7 +2088,7 @@ fn the_answer_about_sound_is_what_was_read_back() {
     for all in [vec![stuck], vec![silent, stuck]] {
         assert_eq!(
             say_sound(Some("Discord"), down, &all),
-            "Windows didn’t take the change. Discord volume is at 40%."
+            "Windows didn’t apply the change. Discord volume is at 40%."
         );
     }
     let same = heard(at(30, false), at(30, false), at(30, false), true);
@@ -2099,7 +2099,7 @@ fn the_answer_about_sound_is_what_was_read_back() {
     let muted = heard(at(30, true), at(20, true), at(20, true), true);
     assert_eq!(
         say_sound(None, down, &[muted]),
-        "The volume is now 20%, and still muted."
+        "The volume is now 20%, still muted."
     );
     assert!(say_sound(Some("Discord"), down, &[]).contains("can’t be changed"));
 }
@@ -2190,7 +2190,7 @@ fn unarmed_no_command_changes_the_pc() {
         Command::Media(Media::Pause),
         Command::Settings(Change::WindowsDark(!before.0)),
     ] {
-        assert_eq!(ask(&mut app, cmd), "Windows actions are disabled.");
+        assert_eq!(ask(&mut app, cmd), "Windows actions are off.");
     }
     // Behind the door: Windows does not change, and Sable says so.
     let (tx, rx) = channel();
