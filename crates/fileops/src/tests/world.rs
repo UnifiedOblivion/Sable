@@ -1,6 +1,7 @@
 //! What the tests of the engine share: a room with files, an engine over it,
 //! one job of each kind, and the question whether anything was lost.
 use super::changes::Until;
+pub use crate::disk::Dice;
 use crate::{engine::*, job::*, lab::*, names::*, plan::*, run::*, sys::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -103,25 +104,6 @@ pub fn shown(tree: &BTreeMap<String, String>) -> Vec<String> {
         .collect()
 }
 
-/// Chance that can be had again: the same seed throws the same.
-pub struct Dice(pub u64);
-impl Dice {
-    /// A number below this one.
-    pub fn below(&mut self, n: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
-    }
-    pub fn of<'a, T>(&mut self, all: &'a [T]) -> &'a T {
-        &all[self.below(all.len() as u64) as usize]
-    }
-    /// One of these many ones that nobody has thrown yet.
-    pub fn fresh() -> Self {
-        Self(windows::core::GUID::new().unwrap().to_u128() as u64 | 1)
-    }
-}
-
 /// An engine of its own over a room, as a new process would have it.
 pub struct World {
     pub lab: Arc<Lab>,
@@ -143,9 +125,13 @@ fn agrees(q: &Question, answer: Answer) -> Vec<String> {
 }
 impl World {
     pub fn new(room: &Room, rules: Rules) -> Res<Self> {
-        let home = room.at("home");
+        Self::over(Lab::new(room.path(), rules))
+    }
+    /// The same for a lab that is still wanted when there is no world: the
+    /// journal could not be opened.
+    pub fn over(lab: Arc<Lab>) -> Res<Self> {
+        let home = lab.room.join("home");
         let _ = fs::create_dir(&home);
-        let lab = Lab::new(room.path(), rules);
         let engine = Engine::open(lab.clone(), &home)?;
         Ok(Self {
             lab,

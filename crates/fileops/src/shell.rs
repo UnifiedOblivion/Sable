@@ -6,7 +6,7 @@
 //! each item is what counts, not the one of the whole.
 use crate::{
     names::*,
-    sys::{Arrived, Binned, Call, Fault, Folder, Order, Res, Told, NO_BIN},
+    sys::{Arrived, Binned, Call, Fault, Folder, Order, Res, Told, NO_ANSWER, NO_BIN},
 };
 use std::{
     cell::RefCell,
@@ -184,7 +184,7 @@ impl Shell {
                     Some((_, at)) => {
                         Some(arrived(&orders[n], at, seen).ok_or(fault(ERROR_FILE_NOT_FOUND.0)))
                     }
-                    None if stuck => Some(Err(fault(COPYENGINE_E_USER_CANCELLED.0 as u32))),
+                    None if stuck => Some(Err(fault(NO_ANSWER))),
                     None => {
                         again.push((n, item));
                         continue;

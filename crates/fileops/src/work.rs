@@ -741,6 +741,15 @@ pub enum Left {
 /// Be the worker, until there has been nothing to do for `idle`. Blocks. The
 /// folder `home` has to be there; it holds the lock and the journal.
 pub fn run(sys: Arc<dyn Sys>, home: &Path, idle: Duration) -> io::Result<Left> {
+    run_with(sys, home, idle, Server::accept)
+}
+/// With the way in which windows are let in, for a test where that fails.
+pub(crate) fn run_with(
+    sys: Arc<dyn Sys>,
+    home: &Path,
+    idle: Duration,
+    accept: impl Fn(&mut Server, u32) -> io::Result<Option<Pipe>>,
+) -> io::Result<Left> {
     let name = name(home);
     // One that is just ending still holds the lock for a moment.
     let begun = Instant::now();
@@ -776,7 +785,7 @@ pub fn run(sys: Arc<dyn Sys>, home: &Path, idle: Duration) -> io::Result<Left> {
         worker.start(number, What::Repair(id))
     }
     loop {
-        match server.accept((idle.as_millis() as u32 / 4).clamp(10, 1000)) {
+        match accept(&mut server, (idle.as_millis() as u32 / 4).clamp(10, 1000)) {
             Ok(Some(pipe)) => worker.welcome(pipe),
             Ok(None) => {}
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {}

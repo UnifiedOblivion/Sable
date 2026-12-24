@@ -251,7 +251,7 @@ impl<'a> Run<'a> {
         self.binned_back()?;
         let questions = self.questions();
         if !questions.is_empty() {
-            self.flush_all()?;
+            self.flush_all(Step::FlushEnd)?;
             return Ok(Outcome::Waiting(questions));
         }
         self.settle().map(Outcome::Settled)
@@ -276,6 +276,8 @@ impl<'a> Run<'a> {
             Record::Answered(i) => !i.is_empty(),
             _ => true,
         };
+        #[cfg(test)]
+        let has = |r: &Record| has(r) && takes(self.sys, Step::Record(crate::wire::bytes(r)[0]));
         let records: Vec<_> = records.into_iter().filter(has).collect();
         if records.is_empty() {
             return Ok(());
@@ -735,19 +737,21 @@ impl<'a> Run<'a> {
             // nobody removes it before its source has gone.
             let new = match self.ours(target, &to.name) {
                 Ok(f) => {
-                    sys.flush(&f, Flush::Disk)?;
+                    self.flush(Step::FlushAgain, &f, Flush::Disk)?;
                     f
                 }
                 Err(_) if target.volume.lasting_ids() => {
                     let f = sys
                         .open(target, &to.name, How::Read)
                         .map_err(|f| self.who(f, target, &to.name))?;
-                    sys.flush_folder(target)?;
+                    if takes(sys, Step::FlushAgain) {
+                        sys.flush_folder(target)?
+                    }
                     f
                 }
                 Err(f) => return Err(self.who(f, target, &to.name)),
             };
-            let same = self.proven(n, &held, target, &to.name)?;
+            let same = !takes(sys, Step::ProofAgain) || self.proven(n, &held, target, &to.name)?;
             same.then_some((held, new)).ok_or(Trouble::Differs)
         };
         match proven() {
@@ -1025,7 +1029,7 @@ impl<'a> Run<'a> {
             }
         }
         if !made.is_empty() {
-            self.flush_all()?;
+            self.flush_all(Step::FlushMade)?;
         }
         self.put(vec![Record::Made(made)])
     }
@@ -1143,9 +1147,9 @@ impl<'a> Run<'a> {
                 sys.write(&write, at, &part[..n])?;
                 at += n as u64;
             }
-            sys.flush(&write, Flush::Disk)?;
+            self.flush(Step::FlushStream, &write, Flush::Disk)?;
             let back = sys.open_stream(b, bn, s, How::Disk)?;
-            if !prove::same(sys, &read, &back, &|_| true)? {
+            if takes(sys, Step::ProofOfFolder) && !prove::same(sys, &read, &back, &|_| true)? {
                 return Err(Fault::new(Call::Read, 23));
             }
         }
@@ -1312,9 +1316,10 @@ impl<'a> Run<'a> {
             .filter_map(|(_, r)| r.as_ref().ok())
             .filter(|w| !w.old_news);
         let last: HashMap<VolumeId, &New> = fresh.map(|w| (targets[&w.n].volume.id, w)).collect();
+        let wait = |w: &New| self.flush(Step::FlushSent, &w.temp, Flush::Disk);
         let unsafe_on: HashMap<VolumeId, Fault> = last
             .into_iter()
-            .filter_map(|(v, w)| self.sys.flush(&w.temp, Flush::Disk).err().map(|f| (v, f)))
+            .filter_map(|(v, w)| wait(w).err().map(|f| (v, f)))
             .collect();
         let mut ready = vec![];
         for (n, r) in new {
@@ -1413,14 +1418,14 @@ impl<'a> Run<'a> {
         }
         // If this fails, the names are there and may not be on the disk, and
         // nothing that depends on them may follow.
-        self.flush_all()?;
+        self.flush_all(Step::FlushNames)?;
         // A stick keeps no journal. The name lasts there when the file was
         // flushed once more under it, and without that a source stays.
         for w in &mut placed {
             if targets[&w.n].volume.lasting_ids() {
                 continue;
             }
-            match self.sys.flush(&w.temp, Flush::Disk) {
+            match self.flush(Step::FlushOnStick, &w.temp, Flush::Disk) {
                 Ok(()) => {}
                 Err(f) if f.why() == Why::Gone => return Err(Halt::Away),
                 Err(f) => {
@@ -1890,7 +1895,7 @@ impl<'a> Run<'a> {
         } else {
             Flush::Disk
         };
-        sys.flush(&temp, how)?;
+        self.flush(Step::FlushNew, &temp, how)?;
         let mut stamp = temp.stamp();
         if stamp.id == 0 && !self.item(n).link {
             stamp.hash = Some(prove::hash(sys, &temp)?)
@@ -1910,17 +1915,15 @@ impl<'a> Run<'a> {
         let (sys, link) = (self.sys, self.item(n).link);
         if link {
             let back = sys.open(target, name, How::Look)?;
-            return Ok(crate::links::same(
-                &sys.link_data(&held.file)?,
-                &sys.link_data(&back)?,
-            ));
+            let same = crate::links::same(&sys.link_data(&held.file)?, &sys.link_data(&back)?);
+            return Ok(same || !takes(sys, Step::ProofOfLinks));
         }
         let told = |_: u64| !self.watch.stop() || self.job.cancelled || self.forward(n);
         let back = sys.open(target, name, How::Disk)?;
-        if !prove::same(sys, &held.file, &back, &told)? {
+        if takes(sys, Step::Proof) && !prove::same(sys, &held.file, &back, &told)? {
             return Ok(false);
         }
-        if target.volume.streams() {
+        if target.volume.streams() && takes(sys, Step::ProofOfStreams) {
             for (s, file) in &held.streams {
                 let back = sys.open_stream(target, name, s, How::Disk)?;
                 if !prove::same(sys, file, &back, &told)? {
@@ -2086,7 +2089,9 @@ impl<'a> Run<'a> {
                             return Ok(false);
                         }
                         self.sys.rename(&f, &homes[&to.folder], &to.name)?;
-                        self.sys.flush_folder(&at)?;
+                        if takes(self.sys, Step::FlushAside) {
+                            self.sys.flush_folder(&at)?
+                        }
                         // Somebody wrote to it at the last moment. That is not
                         // what the user said yes to.
                         if !self.sys.look(&f)?.stamp.unchanged(&old.stamp) {
@@ -2184,7 +2189,7 @@ impl<'a> Run<'a> {
             }
         }
         if back {
-            self.flush_all()?
+            self.flush_all(Step::FlushBack)?
         }
         Ok(())
     }
@@ -2430,7 +2435,7 @@ impl<'a> Run<'a> {
             .filter_map(|t| if let Turn::Go(n) = t { Some(*n) } else { None })
             .filter(|n| self.job.state[*n].waiting.is_none())
             .collect();
-        self.flush_all()?;
+        self.flush_all(Step::FlushRenamed)?;
         // As it is now: somebody may have written to it since the plan.
         let stamp = |n: usize| {
             self.now
@@ -2511,7 +2516,7 @@ impl<'a> Run<'a> {
                 self.sofar.parked[n] = park;
                 if park {
                     drop(file);
-                    self.flush_all()?;
+                    self.flush_all(Step::FlushParked)?;
                 }
                 Ok(None)
             }
@@ -2863,7 +2868,7 @@ impl<'a> Run<'a> {
         {
             return Ok(Err(Trouble::Lost));
         }
-        self.flush_all()?;
+        self.flush_all(Step::FlushRestored)?;
         Ok(Ok(name))
     }
     /// Undoing a Replace: the new file has left, and the old one returns.
@@ -3005,8 +3010,18 @@ impl<'a> Run<'a> {
 
     // --- the end ---------------------------------------------------------
 
+    fn flush(&self, step: Step, file: &File, how: Flush) -> Res<()> {
+        if takes(self.sys, step) {
+            self.sys.flush(file, how)
+        } else {
+            Ok(())
+        }
+    }
     /// Every name given and every file removed in the folders that are open.
-    fn flush_all(&mut self) -> Go {
+    fn flush_all(&mut self, step: Step) -> Go {
+        if !takes(self.sys, step) {
+            return Ok(());
+        }
         let mut volumes: HashMap<VolumeId, Arc<Folder>> = HashMap::new();
         for f in self.pins.values().filter(|f| f.change) {
             volumes.entry(f.volume.id).or_insert(f.clone());
@@ -3050,7 +3065,7 @@ impl<'a> Run<'a> {
                 volumes.insert(volume);
             }
         }
-        self.flush_all()?;
+        self.flush_all(Step::FlushEnd)?;
         let take = |(end, notes): (&Option<End>, &Vec<Note>)| Ended {
             end: end.clone().unwrap_or(End::Failed(Trouble::Left)),
             notes: notes.clone(),

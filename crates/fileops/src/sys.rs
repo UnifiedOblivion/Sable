@@ -78,6 +78,8 @@ pub enum Why {
 pub const REFUSED: u32 = 0xe000_0001;
 pub const STOPPED: u32 = 0xe000_0002;
 pub const NO_BIN: u32 = 0xe000_0003;
+/// Windows' engine ended without a word about this one.
+pub const NO_ANSWER: u32 = 0x8027_0000;
 
 impl Fault {
     pub fn new(call: Call, code: u32) -> Self {
@@ -410,11 +412,64 @@ pub struct Holder {
 }
 }
 
+/// What the safety of a job stands on: each flush, each proof, each record.
+/// A test build can leave one out, to see that a test notices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A new file is sent to the disk.
+    FlushNew,
+    /// One wait for all that was sent.
+    FlushSent,
+    /// The new names, before a source goes.
+    FlushNames,
+    /// Each file on a stick once more, under its name.
+    FlushOnStick,
+    FlushMade,
+    FlushStream,
+    FlushAside,
+    FlushParked,
+    FlushRenamed,
+    /// An old file that came back out of its folder.
+    FlushBack,
+    /// A file that came out of the bin.
+    FlushRestored,
+    FlushEnd,
+    /// The final file, before it is proven again.
+    FlushAgain,
+    FlushRecord,
+    /// A new journal, before it takes the place of the last one.
+    FlushJournal,
+    /// The same one, in its place.
+    FlushSwap,
+    Proof,
+    ProofOfStreams,
+    ProofOfLinks,
+    /// Of the streams of a folder.
+    ProofOfFolder,
+    ProofAgain,
+    /// The number is that of the `Record`.
+    Record(u8),
+}
+/// Whether this step is taken: always.
+#[cfg(not(test))]
+pub fn takes(_: &dyn Sys, _: Step) -> bool {
+    true
+}
+#[cfg(test)]
+pub fn takes(sys: &dyn Sys, step: Step) -> bool {
+    !sys.without(step)
+}
+
 /// Called with the bytes done so far. False stops the copy.
 pub type Told<'a> = &'a (dyn Fn(u64) -> bool + Sync);
 
 /// Windows, or a test standing in for it.
 pub trait Sys: Send + Sync {
+    /// The step that a test wants to see the engine without.
+    #[cfg(test)]
+    fn without(&self, _: Step) -> bool {
+        false
+    }
     /// Open a folder, following links on the way to it. The guard is asked.
     fn folder(&self, at: &Path, will: Will) -> Res<Folder>;
     /// Open what has this name in the folder: a link itself, never its target.

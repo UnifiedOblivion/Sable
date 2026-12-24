@@ -11,6 +11,8 @@
 //! 5. What is checked and what is removed are the same open handle.
 pub mod bin;
 pub mod client;
+#[cfg(test)]
+mod disk;
 pub mod engine;
 pub mod guard;
 pub mod job;

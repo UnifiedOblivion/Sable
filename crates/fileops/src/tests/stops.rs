@@ -1,8 +1,9 @@
-//! T3, T20 and T21: a job that is cut, or refused something, at any call.
+//! T3 and T20: a job that is cut, or refused something, at any call.
 use super::world::*;
-use crate::{engine::Engine, job::*, lab::*, plan::*, run::*, sys::*};
+use crate::{engine::Engine, job::*, lab::*, names::*, plan::*, run::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicU64, AtomicUsize, Ordering::*},
         Mutex,
@@ -65,12 +66,15 @@ pub fn set(case: &Case, part: Kind) -> Set {
 /// The job that is cut. What it answers does not matter: its process is gone.
 pub fn go(case: &Case, part: Kind, set: &Set, rules: Rules) -> Option<World> {
     let world = World::new(&set.room, rules).ok()?;
+    go_on(case, part, set, &world);
+    Some(world)
+}
+pub fn go_on(case: &Case, part: Kind, set: &Set, world: &World) {
     if part == Kind::Copy {
         let _ = world.job(&(case.ask)(&set.room), case.answer);
     } else {
         let _ = world.turn(set.id, part);
     }
-    Some(world)
 }
 pub fn all_of<T: Send>(jobs: Vec<T>, f: impl Fn(T) + Sync) {
     let jobs = Mutex::new(jobs.into_iter());
@@ -85,6 +89,85 @@ pub fn all_of<T: Send>(jobs: Vec<T>, f: impl Fn(T) + Sync) {
             });
         }
     });
+}
+/// The same for tests that say how many of these went wrong, and not only that
+/// one did. How many were done.
+pub fn check_all<T: Send>(jobs: Vec<T>, f: impl Fn(T) -> Result<u64, String> + Sync) -> u64 {
+    let (count, all) = (AtomicU64::new(0), jobs.len());
+    let bad = Mutex::new(vec![]);
+    all_of(jobs, |job| {
+        let r = catch_unwind(AssertUnwindSafe(|| f(job)));
+        match r.unwrap_or(Err("it panicked, see above".into())) {
+            Ok(n) => {
+                count.fetch_add(n, Relaxed);
+            }
+            Err(why) => bad.lock().unwrap().push(why),
+        }
+    });
+    let mut bad = bad.into_inner().unwrap();
+    if !bad.is_empty() {
+        bad.sort_by_key(String::len);
+        bad.iter_mut()
+            .for_each(|b| *b = b.chars().take(1200).collect());
+        let some = bad.iter().step_by(bad.len().div_ceil(5));
+        let some: Vec<_> = some.map(String::as_str).collect();
+        panic!("{} of {all} went wrong:\n{}", bad.len(), some.join("\n\n"))
+    }
+    count.into_inner()
+}
+/// In the moment a job was cut, before anybody repairs it: every content and
+/// every stream is where it was or where it was going, or under a name of ours
+/// that the journal knows of. "Somewhere" is not enough.
+pub fn in_one_of_two_places(case: &Case, set: &Set) -> Result<(), String> {
+    let now = tree(set.room.path());
+    let world =
+        World::new(&set.room, (case.rules)(&set.room)).map_err(|f| format!("no journal: {f:?}"))?;
+    let mut ours = BTreeSet::new();
+    for job in world.engine.jobs() {
+        for (n, (item, s)) in job.plan.items.iter().zip(&job.state).enumerate() {
+            let mut add = |at: &At, name: Name| {
+                let folder = &job.plan.folders[at.folder as usize].shown;
+                let path = folder.join(name.os());
+                let path = path.strip_prefix(set.room.path()).unwrap();
+                ours.insert(path.to_string_lossy().replace('\\', "/"));
+            };
+            if let (Some(to), true) = (&item.to, s.safe.is_some()) {
+                add(to, temporary(job.id, n))
+            }
+            if let (Some(from), true) = (&item.from, s.parking) {
+                add(from, parked(job.id, n))
+            }
+            if let (Some(to), true) = (&item.to, s.aside) {
+                let name = job.old_name(n).unwrap();
+                let folder = aside(job.id).to_string();
+                add(to, name.clone());
+                let at = &job.plan.folders[to.folder as usize].shown;
+                let at = at.strip_prefix(set.room.path()).unwrap().join(folder);
+                ours.insert(at.join(name.os()).to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let after: BTreeSet<&str> = case
+        .after
+        .iter()
+        .map(|a| a.split('=').next().unwrap())
+        .collect();
+    let fits = |path: &str, content: &str| {
+        let file = path.strip_suffix(":side").unwrap_or(path);
+        set.first.get(path).is_some_and(|c| c == content)
+            || after.contains(path)
+            || path.contains("$Recycle.Bin")
+            || ours.contains(file)
+    };
+    for content in &set.before {
+        let places: Vec<_> = now.iter().filter(|(_, c)| *c == content).collect();
+        if !places.iter().any(|(p, c)| fits(p, c)) && !case.gone.contains(&content.as_str()) {
+            return Err(format!(
+                "{content:?} is at {places:?}, and the journal knows of {ours:?}"
+            ));
+        }
+    }
+    Ok(())
 }
 /// After a new worker has looked after everything: nothing is lost, nothing
 /// of ours is left, every job is settled, and what is said is so.
@@ -280,12 +363,26 @@ pub fn came_to_its_end(case: &Case, set: &Set, part: Kind) -> Result<(), String>
     }
     let now = shown(&seen(&set.room));
     if now != *want {
+        let not_in = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|x| !b.contains(x)).cloned().collect()
+        };
         return Err(format!(
-            "there is {now:#?}, and not {want:#?}, after {:#?}",
-            job.map(|j| j.settled)
+            "missing {:?}, too much {:?}, after {}",
+            not_in(want, &now),
+            not_in(&now, want),
+            job.map(|j| ends_of(&j)).unwrap_or_default()
         ));
     }
     Ok(())
+}
+/// What was said about each item, in one line.
+pub fn ends_of(job: &Job) -> String {
+    let ends = job.settled.iter().flatten().zip(&job.plan.items);
+    let one = |(e, i): (&Ended, &Item)| {
+        let what = i.from.as_ref().or(i.to.as_ref()).map(|a| &a.name);
+        format!("{:?} {what:?} {:?} {:?}", i.act, e.end, e.notes)
+    };
+    ends.map(one).collect::<Vec<_>>().join("; ")
 }
 
 /// One in `every` of these. The long runs take them all.
@@ -487,98 +584,6 @@ fn a_failure_at_every_call_of_every_kind() {
 #[test]
 fn a_failure_at_some_calls_of_every_kind() {
     println!("{} failures", failures(23));
-}
-
-/// T21: every rename and every removal has its flush and its record before
-/// it. A process that is killed cannot show that one is missing.
-#[test]
-fn every_change_has_its_flush_and_its_record_before_it() {
-    for (case, part) in parts() {
-        let set = set(case, part);
-        let world = go(case, part, &set, (case.rules)(&set.room)).unwrap();
-        let checked = check_log(&world.lab.log());
-        assert!(checked > 0, "{} ({part:?})", case.name)
-    }
-}
-/// How many changes there were to check.
-pub fn check_log(log: &[Line]) -> usize {
-    let is = |l: &Line, end: &str| {
-        l.at.file_name()
-            .is_some_and(|n| n.to_string_lossy().ends_with(end))
-    };
-    let ours = |p: &std::path::Path| {
-        p.file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with(".sable-"))
-    };
-    let journal = |l: &Line| l.at.to_string_lossy().contains("home");
-    let mut changes = 0;
-    // The journal has something written that is not on the disk yet.
-    let mut open = false;
-    let mut records = 0;
-    // Files by ID: written and not flushed, and flushed once all of the disk was.
-    let (mut sent, mut safe): (BTreeSet<u128>, BTreeSet<u128>) = Default::default();
-    let mut temps: BTreeMap<std::path::PathBuf, bool> = BTreeMap::new();
-    // New names on a stick, whose files were not flushed again under them.
-    let mut names: BTreeSet<&std::path::Path> = BTreeSet::new();
-    for l in log.iter().filter(|l| l.ok) {
-        if journal(l) {
-            match l.call {
-                Call::Write => (open, records) = (true, records + 1),
-                Call::Flush => open = false,
-                _ => {}
-            }
-            continue;
-        }
-        match l.call {
-            Call::Copy | Call::MakeLink => {
-                temps.insert(l.to.clone().unwrap_or(l.at.clone()), false);
-            }
-            Call::Flush => match l.flush {
-                Some(Flush::Later) => {
-                    sent.insert(l.id);
-                }
-                _ => {
-                    safe.append(&mut sent);
-                    safe.insert(l.id);
-                    names.remove(&*l.at);
-                }
-            },
-            Call::Rename => {
-                changes += 1;
-                assert!(
-                    !open && records > 0,
-                    "a rename without a flushed record: {l:?}"
-                );
-                if is(l, ".tmp") {
-                    assert!(
-                        safe.contains(&l.id),
-                        "a name for a file that is not on the disk: {l:?}"
-                    );
-                    temps.remove(&l.at);
-                    if l.id == 0 {
-                        names.insert(&l.at);
-                    }
-                }
-                let to = l.to.as_ref().unwrap();
-                assert!(!to.exists() || l.at.exists() || !ours(to), "{l:?}");
-            }
-            Call::Remove | Call::Shell | Call::MakeFolder => {
-                changes += 1;
-                assert!(
-                    !open && records > 0,
-                    "{:?} without a flushed record: {l:?}",
-                    l.call
-                );
-                assert!(
-                    l.call != Call::Remove || names.is_empty(),
-                    "{l:?} before {names:?} were flushed"
-                );
-            }
-            _ => {}
-        }
-    }
-    assert!(names.is_empty(), "{names:?} were not flushed");
-    changes
 }
 
 /// A name that is taken after the plan is asked about at the end, once, and

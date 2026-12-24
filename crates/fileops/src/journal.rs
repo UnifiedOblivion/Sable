@@ -224,6 +224,23 @@ pub fn has_open_jobs(home: &Path) -> bool {
     read.damage == Damage::Middle || read.jobs.iter().any(open)
 }
 
+/// For tests that read along: the records of one write, and nothing for a new
+/// file that says again what the old one said.
+#[cfg(test)]
+pub fn said(mut bytes: &[u8]) -> Vec<(JobId, Record)> {
+    let mut out = vec![];
+    while let Some(r) = raw(bytes) {
+        out.extend(wire::whole(r.body).map(|record| (r.job, record)));
+        bytes = &bytes[r.whole.len()..]
+    }
+    out
+}
+/// Every job of the journal that lies in this folder.
+#[cfg(test)]
+pub fn jobs_in(home: &Path) -> Vec<Job> {
+    std::fs::read(home.join("journal")).map_or(vec![], |all| read(&all).jobs)
+}
+
 pub struct Journal {
     sys: Arc<dyn Sys>,
     home: Folder,
@@ -357,7 +374,7 @@ impl Journal {
         let r = self
             .sys
             .write(file, self.end, &all)
-            .and_then(|()| self.sys.flush(file, Flush::Disk));
+            .and_then(|()| self.flush(Step::FlushRecord, file));
         if r.is_err() {
             self.torn = true;
             return r;
@@ -366,6 +383,13 @@ impl Journal {
         self.reserved = self.reserved.max(self.end);
         self.bytes.extend(records.into_iter().map(|b| (id, b)));
         Ok(())
+    }
+    fn flush(&self, step: Step, file: &File) -> Res<()> {
+        if takes(&*self.sys, step) {
+            self.sys.flush(file, Flush::Disk)
+        } else {
+            Ok(())
+        }
     }
     /// Cut off what a write that failed left behind the end, or the next
     /// record would be followed by the rest of it.
@@ -438,12 +462,12 @@ impl Journal {
         }
         let new = self.sys.open(&self.home, &fresh(), How::New)?;
         self.sys.write(&new, 0, &all)?;
-        self.sys.flush(&new, Flush::Disk)?;
+        self.flush(Step::FlushJournal, &new)?;
         // Nobody else has it open: this is the one who holds the lock.
         self.file = None;
         // Whichever of the two is in its place after this is whole.
         self.sys.swap(&new, &self.home, &file())?;
-        self.sys.flush(&new, Flush::Disk)?;
+        self.flush(Step::FlushSwap, &new)?;
         self.end = all.len() as u64;
         self.reserved = self.end;
         self.torn = false;
@@ -706,6 +730,52 @@ mod tests {
         j.seen_lost().unwrap();
         drop(j);
         assert!(open(&room, Rules::default()).1.unwrap().lost.is_empty());
+    }
+    /// S4: the later page of one write can be on the disk without the earlier
+    /// one. That is a write that was cut, and no damage.
+    #[test]
+    fn s4_a_write_that_came_in_the_wrong_order() {
+        let room = Room::new("journal-order");
+        let (_, j) = open(&room, Rules::default());
+        let mut j = j.unwrap();
+        j.begin(7, &plan(2)).unwrap();
+        j.put(7, &[Record::Safe(vec![(0, stamp(5))])]).unwrap();
+        let from = j.end as usize;
+        let last = [
+            Record::InPlace(vec![(0, stamp(5))]),
+            Record::Removing(vec![0]),
+        ];
+        j.put(7, &last).unwrap();
+        let to = j.end as usize;
+        drop(j);
+        let all = std::fs::read(room.at("journal")).unwrap();
+        for cut in from + 1..to {
+            let mut bad = all.clone();
+            bad[from..cut].fill(0);
+            std::fs::write(room.at("journal"), &bad).unwrap();
+            let (_, j) = open(&room, Rules::default());
+            let j = j.unwrap();
+            assert_eq!(j.open_jobs(), [7], "{cut}");
+            let state = &j.job(7).unwrap().state[0];
+            assert!(state.safe.is_some() && !state.removing, "{cut}");
+        }
+    }
+    /// S17: making the journal smaller leaves the jobs that are open the room
+    /// they were given.
+    #[test]
+    fn s17_room_is_kept_for_open_jobs() {
+        let room = Room::new("journal-room");
+        let (_, j) = open(&room, Rules::default());
+        let mut j = j.unwrap();
+        j.begin(1, &plan(500)).unwrap();
+        let kept = j.reserved - j.end;
+        for id in 100..170 {
+            work(&mut j, id).unwrap();
+        }
+        let before = j.end;
+        j.tidy().unwrap();
+        assert!(j.end < before);
+        assert!(j.reserved >= j.end + kept, "{} {kept}", j.reserved - j.end);
     }
     /// Any single byte that turns, anywhere: nothing panics, and no record is
     /// ever read as something it was not.

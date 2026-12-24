@@ -17,14 +17,18 @@ use std::{
 };
 
 const SOON: Duration = Duration::from_secs(20);
-fn rules() -> Rules {
+pub fn rules() -> Rules {
     Rules {
         threads: 2,
         ..Rules::default()
     }
 }
 /// A worker on a thread of this process.
-fn worker(room: &Room, rules: Rules, idle: u64) -> (Arc<Lab>, JoinHandle<io::Result<work::Left>>) {
+pub fn worker(
+    room: &Room,
+    rules: Rules,
+    idle: u64,
+) -> (Arc<Lab>, JoinHandle<io::Result<work::Left>>) {
     let _ = fs::create_dir(room.at("home"));
     let lab = Lab::new(room.path(), rules);
     let (sys, home) = (lab.clone(), room.at("home"));
@@ -34,12 +38,12 @@ fn worker(room: &Room, rules: Rules, idle: u64) -> (Arc<Lab>, JoinHandle<io::Res
     )
 }
 /// A window that writes down what it hears.
-struct Window {
-    client: Client,
+pub struct Window {
+    pub client: Client,
     heard: Receiver<(u128, Hear)>,
 }
 impl Window {
-    fn new(room: &Room, start: impl Fn() -> io::Result<()> + Send + Sync + 'static) -> Self {
+    pub fn new(room: &Room, start: impl Fn() -> io::Result<()> + Send + Sync + 'static) -> Self {
         let _ = fs::create_dir(room.at("home"));
         let (to, heard) = channel();
         let to = std::sync::Mutex::new(to);
@@ -48,11 +52,11 @@ impl Window {
         });
         Self { client, heard }
     }
-    fn of(room: &Room) -> Self {
+    pub fn of(room: &Room) -> Self {
         Self::new(room, || Ok(()))
     }
     /// The next word about this number that is not only on the way.
-    fn next(&self, number: u128) -> Hear {
+    pub fn next(&self, number: u128) -> Hear {
         let until = Instant::now() + SOON;
         loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -62,8 +66,19 @@ impl Window {
             }
         }
     }
+    /// The last word, if it comes within this time.
+    pub fn within(&self, time: Duration, number: u128) -> Option<Hear> {
+        let until = Instant::now() + time;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let (n, hear) = self.heard.recv_timeout(left).ok()?;
+            if n == number && matches!(hear, Hear::Ended(_) | Hear::Refused(_) | Hear::Dropped) {
+                return Some(hear);
+            }
+        }
+    }
     /// Until the last word, with these answers to every question.
-    fn end(&self, number: u128, answer: fn(&Question) -> Answer) -> Hear {
+    pub fn end(&self, number: u128, answer: fn(&Question) -> Answer) -> Hear {
         loop {
             match self.next(number) {
                 Hear::Asked(round, questions, _) => {
@@ -78,7 +93,7 @@ impl Window {
         }
     }
 }
-fn report(hear: Hear) -> Report {
+pub fn report(hear: Hear) -> Report {
     match hear {
         Hear::Ended(r) => r,
         other => panic!("{other:?}"),

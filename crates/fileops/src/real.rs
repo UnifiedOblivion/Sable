@@ -80,10 +80,7 @@ impl Real {
         let mut sector = 0;
         let _ = unsafe { GetDiskFreeSpaceW(&slashed(&root), None, Some(&mut sector), None, None) };
         let v = Arc::new(Volume {
-            id: VolumeId {
-                guid: guid_of(&root).unwrap_or(0),
-                serial: serial.unwrap_or(short.into()),
-            },
+            id: identity(&root, serial.unwrap_or(short.into())),
             fs,
             local,
             bin: kind == 3 && matches!(fs, Fs::Ntfs | Fs::Refs) && letter(dos).is_some(),
@@ -188,6 +185,27 @@ fn guid_of(root: &Path) -> Option<u128> {
     let text = root.to_string_lossy();
     let hex: String = text.split_once('{')?.1.split_once('}')?.0.replace('-', "");
     u128::from_str_radix(&hex, 16).ok()
+}
+/// Which drive or share this is, by the root of a place on it.
+pub(crate) fn identity(root: &Path, serial: u64) -> VolumeId {
+    VolumeId {
+        guid: guid_of(root).unwrap_or(0),
+        serial,
+    }
+}
+/// The name of an open file in the letters of the disk. `guid` is false where
+/// a drive has none: on a server.
+pub(crate) fn name_of(file: &File, guid: bool) -> Res<Name> {
+    let place = guid
+        .then(|| resolved(file.raw(), VOLUME_NAME_GUID))
+        .flatten();
+    place
+        .and_then(|p| Name::of(&p))
+        .ok_or(Fault::new(Call::Look, ERROR_INVALID_NAME.0))
+}
+/// `CopyFile2` with the flags this Windows knows.
+pub(crate) fn with_flags(copy: impl Fn(COPYFILE_FLAGS) -> Res<()>) -> Res<()> {
+    copy(COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_ENABLE_SPARSE_COPY)
 }
 pub(crate) fn from(call: Call, e: &windows::core::Error) -> Fault {
     Fault::new(call, e.code().0 as u32)
@@ -369,10 +387,7 @@ impl Sys for Real {
         self.open_at(at, path.into(), how, true)
     }
     fn name(&self, file: &File) -> Res<Name> {
-        let place = resolved(file.raw(), VOLUME_NAME_GUID);
-        place
-            .and_then(|p| Name::of(&p))
-            .ok_or(Fault::new(Call::Look, ERROR_INVALID_NAME.0))
+        name_of(file, true)
     }
     fn look(&self, file: &File) -> Res<Look> {
         // Only the volume's kind and identity are needed, and both are in what
@@ -632,16 +647,18 @@ impl Sys for Real {
                 COPYFILE2_PROGRESS_CANCEL
             }
         }
-        let with = COPYFILE2_EXTENDED_PARAMETERS {
-            dwSize: size_of::<COPYFILE2_EXTENDED_PARAMETERS>() as u32,
-            dwCopyFlags: COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_ENABLE_SPARSE_COPY,
-            pProgressRoutine: Some(step),
-            pvCallbackContext: (&raw const told).cast_mut().cast(),
-            ..Default::default()
-        };
         let path = |f: &Folder, n: &Name| HSTRING::from(f.place.join(n.os()).as_os_str());
-        unsafe { CopyFile2(&path(a, an), &path(b, bn), Some(&with)) }
-            .map_err(|e| from(Call::Copy, &e))
+        with_flags(|flags| {
+            let with = COPYFILE2_EXTENDED_PARAMETERS {
+                dwSize: size_of::<COPYFILE2_EXTENDED_PARAMETERS>() as u32,
+                dwCopyFlags: flags,
+                pProgressRoutine: Some(step),
+                pvCallbackContext: (&raw const told).cast_mut().cast(),
+                ..Default::default()
+            };
+            unsafe { CopyFile2(&path(a, an), &path(b, bn), Some(&with)) }
+                .map_err(|e| from(Call::Copy, &e))
+        })
     }
     fn make_folder(&self, at: &Folder, name: &Name) -> Res<()> {
         let path = HSTRING::from(at.place.join(name.os()).as_os_str());
