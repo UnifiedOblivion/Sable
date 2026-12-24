@@ -95,7 +95,7 @@ pub fn leave() {
 }
 /// Let the windows live until something is so. False when it is not after
 /// this many milliseconds.
-pub fn until(ms: u64, mut is: impl FnMut(&mut Manager) -> bool) -> bool {
+pub(super) fn until(ms: u64, mut is: impl FnMut(&mut Manager) -> bool) -> bool {
     let end = std::time::Instant::now() + Duration::from_millis(ms);
     // At rest they would sleep for good, so a clock looks in.
     let clock = unsafe { SetTimer(None, 0, 5, None) };
@@ -113,7 +113,7 @@ pub fn settle(ms: u64) {
     until(ms, |_| false);
 }
 /// The first window has its folder and is shown.
-pub fn is_there(m: &mut Manager) -> bool {
+pub(super) fn is_there(m: &mut Manager) -> bool {
     let w = &m.windows[0];
     w.waits.is_none() && w.files.pane().folder.is_some() && !w.dirty
 }

@@ -1,0 +1,360 @@
+use super::{
+    room::Room,
+    words::{doing, how_far, over, turn},
+    *,
+};
+use platform_win::now;
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+/// Jobs in a room, and whether they rang.
+struct Stage {
+    room: Arc<Room>,
+    jobs: Jobs,
+    rung: mpsc::Receiver<()>,
+    said: Vec<Said>,
+}
+impl Stage {
+    fn new(what: &str) -> Self {
+        Self::of(Room::new(what))
+    }
+    fn of(room: Arc<Room>) -> Self {
+        let (ring, rung) = mpsc::channel();
+        let ring = Mutex::new(ring);
+        let ring = move || {
+            let _ = ring.lock().unwrap().send(());
+        };
+        Self {
+            jobs: Jobs::new(&room.home(), room.start(), ring),
+            room,
+            rung,
+            said: vec![],
+        }
+    }
+    /// Take up what is said until something is so.
+    fn until(&mut self, what: &str, mut is: impl FnMut(&Board, &[Said]) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !is(&self.jobs.board, &self.said) {
+            let left = end.saturating_duration_since(Instant::now());
+            let rung = self.rung.recv_timeout(left);
+            let all = || self.jobs.board.jobs.iter().map(|j| j.state.clone());
+            assert!(rung.is_ok(), "{what}: {:?}", all().collect::<Vec<_>>());
+            self.said.extend(self.jobs.take_up(now()))
+        }
+    }
+    /// The worker's last word on a job.
+    fn end(&mut self, number: u128) -> Over {
+        self.until("an end", |b, _| b.job(number).is_some_and(Job::is_over));
+        match &self.jobs.board.job(number).unwrap().state {
+            State::Over(over) => over.clone(),
+            _ => unreachable!(),
+        }
+    }
+    fn done(&mut self, number: u128) -> Report {
+        match self.end(number) {
+            Over::Done(report) => report,
+            other => panic!("{other:?}"),
+        }
+    }
+    fn asked(&mut self, number: u128) -> Vec<Question> {
+        self.until("a question", |b, _| {
+            b.job(number).is_some_and(|j| !j.questions().is_empty())
+        });
+        self.jobs.board.job(number).unwrap().questions().to_vec()
+    }
+    /// What Undo covers is known by now.
+    fn turns(&mut self) {
+        self.said.clear();
+        self.until("the past", |b, said| {
+            !b.stale && said.contains(&Said::Turns)
+        })
+    }
+}
+
+#[test]
+fn a_copy_from_the_wish_to_undo_and_back() {
+    let mut s = Stage::new("whole");
+    let from = [
+        s.room.file("a/one.txt", "one"),
+        s.room.file("a/two.txt", "two"),
+    ];
+    let to = s.room.folder("b");
+    let n = s.jobs.ask(Ask::Copy(from.to_vec(), to, false));
+    let job = s.jobs.board.job(n).unwrap();
+    assert!(job.own && !job.begun && job.is_at_work());
+    assert_eq!(doing(job), "Copying 2 items to b");
+    assert_eq!(s.jobs.board.turn(false), None, "nobody knows yet");
+    let report = s.done(n);
+    assert_eq!((report.done, report.rest.len()), (2, 0));
+    let job = s.jobs.board.job(n).unwrap();
+    assert!(job.begun && !job.has_trouble());
+    assert_eq!(over(job), "2 items copied");
+    assert_eq!(s.room.names("b"), ["one.txt", "two.txt"]);
+    s.turns();
+    let board = &s.jobs.board;
+    let step = board.turn(false).unwrap();
+    assert_eq!(board.turn_of(board.job(n).unwrap()), Some(step.clone()));
+    assert_eq!(turn(&step), "Undo copying 2 items");
+    assert_eq!(board.turn(true), None);
+    // Back, by the keys.
+    assert!(s.jobs.step(false));
+    s.until("the step", |b, _| b.jobs.len() == 2);
+    let back = s.jobs.board.jobs[1].number;
+    s.done(back);
+    assert_eq!(s.room.names("b"), [""; 0]);
+    s.turns();
+    let board = &s.jobs.board;
+    assert_eq!(board.turn(false), None, "there was nothing before");
+    let again = board.turn_of(board.job(back).unwrap()).unwrap();
+    assert!(again.redo && board.turn(true) == Some(again.clone()));
+    // And forward, by the button beside the line.
+    let again = s.jobs.turn(&again);
+    s.done(again);
+    assert_eq!(s.room.names("b"), ["one.txt", "two.txt"]);
+    assert_eq!(s.room.read("b/two.txt"), "two");
+    drop(s.jobs);
+    s.room.end()
+}
+
+/// Whoever presses the keys twice takes back two things, one after the other,
+/// and a third time says that there is no more.
+#[test]
+fn steps_come_one_after_another() {
+    let mut s = Stage::new("steps");
+    for name in ["one", "two"] {
+        let name = Name::text(name).unwrap();
+        let n = s.jobs.ask(Ask::NewFolder(s.room.at(""), name));
+        s.done(n);
+    }
+    assert_eq!(s.room.names(""), ["home", "one", "two"]);
+    for _ in 0..3 {
+        assert!(s.jobs.step(false))
+    }
+    let none = Said::NoTurn { redo: false };
+    s.until("all of them", |_, said| said.contains(&none));
+    assert_eq!(s.room.names(""), ["home"]);
+    // The last that went comes first.
+    assert!(s.jobs.step(true));
+    s.until("one again", |b, _| {
+        b.jobs.len() == 5 && b.jobs.iter().all(Job::is_over)
+    });
+    assert_eq!(s.room.names(""), ["home", "one"]);
+    drop(s.jobs);
+    s.room.end()
+}
+
+/// What Undo would take back while something is copied is not that copy, so
+/// it takes back nothing.
+#[test]
+fn a_step_back_waits_for_what_is_under_way() {
+    let mut s = Stage::new("busy");
+    let first = s
+        .jobs
+        .ask(Ask::NewFolder(s.room.at(""), Name::text("first").unwrap()));
+    s.done(first);
+    s.room
+        .rules
+        .slow
+        .store(200, std::sync::atomic::Ordering::SeqCst);
+    let from = s.room.file("a/slow.txt", "slow");
+    let n = s.jobs.ask(Ask::Copy(vec![from], s.room.at("first"), false));
+    assert!(!s.jobs.step(false));
+    s.done(n);
+    assert!(s.room.at("first/slow.txt").exists());
+    assert!(s.jobs.step(false));
+    s.until("the step", |b, _| {
+        b.jobs.len() == 3 && b.jobs.iter().all(Job::is_over)
+    });
+    assert_eq!(s.room.names("first"), [""; 0], "the copy, not the folder");
+    drop(s.jobs);
+    s.room.end()
+}
+
+#[test]
+fn a_question_is_answered_by_its_number() {
+    let mut s = Stage::new("asks");
+    let from: Vec<_> = (0..3)
+        .map(|i| s.room.file(&format!("a/{i}.txt"), "new"))
+        .collect();
+    for i in 0..3 {
+        s.room.file(&format!("b/{i}.txt"), "older");
+    }
+    let n = s.jobs.ask(Ask::Move(from, s.room.at("b")));
+    let q = s.asked(n);
+    let job = s.jobs.board.job(n).unwrap();
+    assert!(!job.begun && q.len() == 3);
+    assert_eq!(how_far(job, now()), "3 files need an answer");
+    assert_eq!(s.jobs.board.asking().count(), 1);
+    assert!(matches!(q[0].clash, Clash::Taken(5, _, false, true)));
+    // One of them is forgotten, and asked again.
+    s.jobs
+        .answer(n, vec![(q[0].id, Answer::Both), (q[1].id, Answer::Replace)]);
+    assert!(s.jobs.board.job(n).unwrap().questions().is_empty());
+    let q = s.asked(n);
+    assert_eq!(q.len(), 1);
+    assert_eq!(s.room.read("b/1.txt"), "older", "nothing is changed yet");
+    s.jobs.answer(n, vec![(q[0].id, Answer::Skip)]);
+    let report = s.done(n);
+    assert_eq!(report.done, 2);
+    let job = s.jobs.board.job(n).unwrap();
+    assert_eq!(over(job), "2 items moved");
+    assert!(!job.has_trouble(), "the user has left it out");
+    assert_eq!(s.room.names("b"), ["0 (2).txt", "0.txt", "1.txt", "2.txt"]);
+    assert_eq!(
+        (s.room.read("b/1.txt"), s.room.read("b/2.txt")),
+        ("new".into(), "older".into())
+    );
+    assert_eq!(s.room.names("a"), ["2.txt"]);
+    assert_eq!(s.room.in_bin(), [s.room.at("b/1.txt")]);
+    drop(s.jobs);
+    s.room.end()
+}
+
+/// Progress goes up and is over only at the end. Cancel keeps whole files and
+/// says how many.
+#[test]
+fn how_far_it_is_and_cancel() {
+    let mut s = Stage::new("far");
+    // Small files are done by the hundred, and only a hundred is told. Each of
+    // these is one to itself.
+    let text = "x".repeat((1 << 20) + 1);
+    let from: Vec<_> = (0..20)
+        .map(|i| s.room.file(&format!("a/{i}.txt"), &text))
+        .collect();
+    let to = s.room.folder("b");
+    s.room
+        .rules
+        .slow
+        .store(100, std::sync::atomic::Ordering::SeqCst);
+    let n = s.jobs.ask(Ask::Copy(from, to, false));
+    let mut last = 0.;
+    s.until("some of it", |b, _| {
+        let job = b.job(n).unwrap();
+        let share = job.share().unwrap_or(0.);
+        assert!(share >= last && share < 1., "{last} {:?}", job.state);
+        last = share;
+        share > 0.1
+    });
+    s.jobs.cancel(n);
+    let job = s.jobs.board.job(n).unwrap();
+    assert!(job.stopping && !job.is_over());
+    assert_eq!(how_far(job, now()), "Stopping");
+    let report = s.done(n);
+    let whole = s.room.names("b");
+    assert_eq!(report.done as usize, whole.len());
+    assert!(whole.len() < 20 && whole.iter().all(|f| f.ends_with(".txt")));
+    let job = s.jobs.board.job(n).unwrap();
+    assert!(!job.has_trouble() && !job.stopping);
+    let ended = format!("{} cancelled", 20 - whole.len());
+    assert!(over(job).ends_with(&ended), "{}", over(job));
+    drop(s.jobs);
+    s.room.end()
+}
+
+/// What failed is named with its reason, and the rest is done.
+#[test]
+fn what_could_not_be_done_is_told() {
+    let mut s = Stage::new("trouble");
+    let there = s.room.file("a/there.txt", "x");
+    let gone = s.room.at("a/gone.txt");
+    let to = s.room.folder("b");
+    let n = s.jobs.ask(Ask::Copy(vec![there, gone.clone()], to, false));
+    s.done(n);
+    let job = s.jobs.board.job(n).unwrap();
+    assert!(job.has_trouble());
+    assert_eq!(over(job), "1 item copied, 1 not");
+    let [(path, ended)] = job.rest() else {
+        panic!("{:?}", job.rest())
+    };
+    assert_eq!(
+        (path, ended.end.clone()),
+        (&gone, End::Failed(Trouble::Missing))
+    );
+    assert_eq!(words::ended(ended), "It is not here any more");
+    // Seen, it leaves, and does not come back when it is told once more.
+    let report = s.done(n);
+    s.jobs.seen(n);
+    let again = s.jobs.board.hear(n, Hear::Ended(report), now());
+    assert!(again.is_none() && s.jobs.board.jobs.is_empty());
+    drop(s.jobs);
+    s.room.end()
+}
+
+/// A job goes on when the one who asked for it has gone, and somebody who
+/// comes later hears of it.
+#[test]
+fn another_process_hears_of_a_job() {
+    let mut s = Stage::new("others");
+    let mut other = Stage::of(s.room.clone());
+    // A question that holds the worker, so that both are there.
+    let from = s.room.file("a/x.txt", "new");
+    s.room.file("b/x.txt", "old");
+    let n = s
+        .jobs
+        .ask(Ask::Copy(vec![from.clone()], s.room.at("b"), false));
+    let q = s.asked(n);
+    // Only whoever has something to say has a connection.
+    other.jobs.join();
+    let drive = other.jobs.on_drive(s.room.at("a"));
+    let none = Said::OnDrive(drive, vec![]);
+    other.until("a connection", |_, said| said.contains(&none));
+    s.jobs.answer(n, vec![(q[0].id, Answer::Both)]);
+    s.done(n);
+    other.until("the end", |b, _| b.job(n).is_some_and(Job::is_over));
+    let job = other.jobs.board.job(n).unwrap();
+    assert!(!job.own && job.kind == Some(Kind::Copy));
+    assert_eq!(over(job), "1 item copied");
+    other.turns();
+    let step = other.jobs.board.turn(false).unwrap();
+    assert_eq!((step.first, step.count), (from, 1));
+    drop((s.jobs, other.jobs));
+    s.room.end()
+}
+
+#[test]
+fn there_is_nobody_to_ask() {
+    let room = Room::new("nobody");
+    let no = || Err(io::Error::from_raw_os_error(2));
+    let mut s = Stage::of(room.clone());
+    let (ring, rung) = mpsc::channel();
+    let ring = Mutex::new(ring);
+    s.rung = rung;
+    s.jobs = Jobs::new(&room.home(), no, move || {
+        let _ = ring.lock().unwrap().send(());
+    });
+    let n = s.jobs.ask(Ask::Recycle(vec![room.at("home")]));
+    assert_eq!(s.end(n), Over::Nobody(2));
+    assert!(s.jobs.board.job(n).unwrap().has_trouble());
+    drop(s.jobs);
+    room.end()
+}
+
+/// Whoever is at rest hears that a worker has come, without asking.
+#[test]
+fn everybody_with_an_ear_is_rung() {
+    crate::files_window::stage::on_stage(|| {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let heard = std::rc::Rc::new(std::cell::Cell::new(0));
+        let ear = |by: i32| {
+            let heard = heard.clone();
+            Ear::new(move || heard.set(heard.get() + by)).unwrap()
+        };
+        let (one, two) = (ear(1), ear(10));
+        let listen = || unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        };
+        ring();
+        listen();
+        assert_eq!(heard.get(), 11);
+        drop(one);
+        ring();
+        listen();
+        assert_eq!(heard.get(), 21);
+        drop(two)
+    })
+}

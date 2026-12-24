@@ -43,7 +43,7 @@ mod outside;
 mod pictures;
 mod spoken;
 #[cfg(test)]
-mod stage;
+pub mod stage;
 #[cfg(test)]
 mod tests;
 mod turns;
