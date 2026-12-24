@@ -13,7 +13,12 @@ use windows::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
         System::LibraryLoader::GetModuleHandleW,
-        UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{
+            Controls::*,
+            HiDpi::*,
+            Input::{Ime::*, KeyboardAndMouse::*},
+            WindowsAndMessaging::*,
+        },
     },
 };
 
@@ -61,6 +66,10 @@ pub enum Event {
     Lost,
     /// Colours, contrast or motion changed in Windows.
     Look,
+    /// A drive came or went.
+    Drives,
+    /// Windows moves or sizes the window in a loop of its own, or no longer.
+    Loop(bool),
     News,
     Close,
 }
@@ -83,6 +92,19 @@ struct Frame {
     pressed: Option<Caption>,
     /// The first half of a letter Windows sends in two.
     half: Option<u16>,
+    pointer: Pointer,
+    /// Where text is written, for the window of an input method.
+    caret: (i32, i32),
+    /// Where the window stood before it filled the display.
+    before: Option<WINDOWPLACEMENT>,
+}
+/// What the pointer looks like over what we draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pointer {
+    #[default]
+    Arrow,
+    Text,
+    Across,
 }
 thread_local! {
     static FRAMES: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
@@ -98,7 +120,7 @@ pub fn next() -> Option<(HWND, Event)> {
 }
 fn tell(hwnd: HWND, event: Event) -> LRESULT {
     TOLD.with_borrow_mut(|t| t.push_back((hwnd.0 as isize, event)));
-    super::take_up();
+    super::events::take_up();
     LRESULT(0)
 }
 pub fn set_zones(hwnd: HWND, scale: f32, zones: Zones) {
@@ -112,6 +134,74 @@ pub fn scale(hwnd: HWND) -> f32 {
 }
 pub fn maximized(hwnd: HWND) -> bool {
     unsafe { IsZoomed(hwnd).as_bool() }
+}
+pub fn minimized(hwnd: HWND) -> bool {
+    unsafe { IsIconic(hwnd).as_bool() }
+}
+pub fn is_full(hwnd: HWND) -> bool {
+    frame(hwnd, |f| f.before.is_some()) == Some(true)
+}
+fn show_pointer(p: Pointer) {
+    let name = match p {
+        Pointer::Arrow => IDC_ARROW,
+        Pointer::Text => IDC_IBEAM,
+        Pointer::Across => IDC_SIZEWE,
+    };
+    unsafe {
+        if let Ok(c) = LoadCursorW(None, name) {
+            SetCursor(Some(c));
+        }
+    }
+}
+pub fn set_pointer(hwnd: HWND, p: Pointer) {
+    if frame(hwnd, |f| std::mem::replace(&mut f.pointer, p) != p) == Some(true) {
+        show_pointer(p)
+    }
+}
+pub fn set_caret(hwnd: HWND, at: (i32, i32)) {
+    frame(hwnd, |f| f.caret = at);
+}
+/// Fill the display, over the taskbar too, or go back to where it was.
+pub fn fill_display(hwnd: HWND) -> Result<()> {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let frame_bits = WS_OVERLAPPEDWINDOW.0 as isize;
+        if let Some(before) = frame(hwnd, |f| f.before.take()).flatten() {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style | frame_bits);
+            SetWindowPlacement(hwnd, &before)?;
+            return SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+        let mut before = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        GetWindowPlacement(hwnd, &mut before)?;
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).ok()?;
+        frame(hwnd, |f| f.before = Some(before));
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style & !frame_bits);
+        let r = info.rcMonitor;
+        SetWindowPos(
+            hwnd,
+            None,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )
+    }
 }
 /// The width of the border Windows sizes a window by.
 fn border(hwnd: HWND) -> i32 {
@@ -163,7 +253,8 @@ fn hit(hwnd: HWND, l: LPARAM) -> u32 {
     }
     let button = (x >= z.buttons && z.button > 0).then(|| (x - z.buttons) / z.button);
     // The very corner closes a maximized window, and nothing sizes it.
-    if y < border(hwnd) / 2 && !maximized(hwnd) && button.is_none_or(|b| b < 2) {
+    let sizes = !maximized(hwnd) && !is_full(hwnd);
+    if y < border(hwnd) / 2 && sizes && button.is_none_or(|b| b < 2) {
         return HTTOP;
     }
     match button {
@@ -241,6 +332,30 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             };
             return LRESULT(0);
         }
+        WM_SETCURSOR if l.0 as u32 & 0xffff == HTCLIENT => {
+            if let Some(p) = frame(hwnd, |f| f.pointer) {
+                show_pointer(p);
+                return LRESULT(1);
+            }
+        }
+        WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => return tell(hwnd, Event::Loop(true)),
+        WM_EXITSIZEMOVE | WM_EXITMENULOOP => return tell(hwnd, Event::Loop(false)),
+        WM_DEVICECHANGE if [DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE].contains(&(w.0 as u32)) => {
+            tell(hwnd, Event::Drives);
+        }
+        // An input method writes beside the caret.
+        WM_IME_STARTCOMPOSITION => {
+            if let Some((x, y)) = frame(hwnd, |f| f.caret) {
+                let method = ImmGetContext(hwnd);
+                let form = COMPOSITIONFORM {
+                    dwStyle: CFS_POINT,
+                    ptCurrentPos: POINT { x, y },
+                    ..Default::default()
+                };
+                let _ = ImmSetCompositionWindow(method, &form);
+                let _ = ImmReleaseContext(hwnd, method);
+            }
+        }
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => {
             let _ = ValidateRect(Some(hwnd), None);
@@ -309,6 +424,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             )));
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => {
+            if frame(hwnd, |f| f.pressed.take()).flatten().is_some() {
+                // One of the window's own buttons was pressed, and left.
+                return tell(hwnd, Event::Released(None));
+            }
             // The first button let go ends it, so nothing stays held.
             let _ = ReleaseCapture();
             let (x, y) = at(l);
@@ -399,9 +518,22 @@ pub fn hub() -> Result<HWND> {
         )
     }
 }
+/// A point of the window on the displays.
+pub fn on_screen(hwnd: HWND, (x, y): (i32, i32)) -> (i32, i32) {
+    let mut p = POINT { x, y };
+    unsafe {
+        let _ = ClientToScreen(hwnd, &mut p);
+    }
+    (p.x, p.y)
+}
 /// A window for folders, not yet shown. `size` is in units. `beside` is the
-/// window it was opened from: the new one stands a step down and to the right.
-pub fn window(size: (f32, f32), beside: Option<HWND>) -> Result<HWND> {
+/// window it was opened from: the new one stands a step down and to the
+/// right, or at the place a tab was let go.
+pub fn window(
+    size: (f32, f32),
+    beside: Option<HWND>,
+    place: Option<(i32, i32)>,
+) -> Result<HWND> {
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
@@ -426,6 +558,9 @@ pub fn window(size: (f32, f32), beside: Option<HWND>) -> Result<HWND> {
                 over: None,
                 pressed: None,
                 half: None,
+                pointer: Pointer::Arrow,
+                caret: (0, 0),
+                before: None,
             })
         });
         let near = beside.unwrap_or(hwnd);
@@ -433,13 +568,21 @@ pub fn window(size: (f32, f32), beside: Option<HWND>) -> Result<HWND> {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let _ = GetMonitorInfoW(MonitorFromWindow(near, MONITOR_DEFAULTTONEAREST), &mut info);
+        let monitor = match place {
+            Some((x, y)) => MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST),
+            None => MonitorFromWindow(near, MONITOR_DEFAULTTONEAREST),
+        };
+        let _ = GetMonitorInfoW(monitor, &mut info);
         let (work, k) = (info.rcWork, scale(near));
         let (wide, high) = (work.right - work.left, work.bottom - work.top);
         let w = ((size.0 * k) as i32).min(wide * 9 / 10);
         let h = ((size.1 * k) as i32).min(high * 9 / 10);
         let (mut x, mut y) = (work.left + (wide - w) / 2, work.top + (high - h) / 2);
-        if beside.is_some_and(|b| !maximized(b)) {
+        if let Some(place) = place {
+            // Its title bar stays in reach.
+            x = place.0.clamp(work.left, (work.right - w).max(work.left));
+            y = place.1.clamp(work.top, (work.bottom - h).max(work.top))
+        } else if beside.is_some_and(|b| !maximized(b)) {
             let mut r = RECT::default();
             let _ = GetWindowRect(near, &mut r);
             let step = (32. * k) as i32;

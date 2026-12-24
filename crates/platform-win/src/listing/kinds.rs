@@ -38,10 +38,8 @@ static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
 /// The words and the icon for an ending, `px` pixels wide. Asked once and
 /// kept: the next folder has them at no cost.
 pub fn kind(ending: &str, px: u32) -> Kind {
-    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    let key = (Box::from(ending), px);
-    if let Some(kind) = known().as_ref().and_then(|k| k.get(&key)) {
-        return kind.clone();
+    if let Some(kind) = known_kind(ending, px) {
+        return kind;
     }
     // Nobody waits for this with the list held.
     let kind = ask(ending, px);
@@ -50,13 +48,20 @@ pub fn kind(ending: &str, px: u32) -> Kind {
     if all.len() >= 2048 {
         all.clear()
     }
-    all.insert(key, kind.clone());
+    all.insert((ending.into(), px), kind.clone());
     kind
+}
+fn known() -> std::sync::MutexGuard<'static, Option<Known>> {
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// The same, if it has been asked before. Nobody waits for this one.
+pub fn known_kind(ending: &str, px: u32) -> Option<Kind> {
+    known().as_ref()?.get(&(ending.into(), px)).cloned()
 }
 /// Forget everything: the user gave a type to another program, or the size
 /// of the icons changed.
 pub fn forget_kinds() {
-    *KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = None
+    *known() = None
 }
 fn ask(ending: &str, px: u32) -> Kind {
     waits::may();

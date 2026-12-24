@@ -555,6 +555,37 @@ pub struct Glass {
     compositor: Compositor,
     _queue: DispatcherQueueController,
 }
+/// Glass that fills a window Windows moves and sizes, under what is drawn
+/// there. A plate beside it would trail behind.
+pub struct Inside {
+    pane: Pane,
+    _target: DesktopWindowTarget,
+}
+impl Glass {
+    pub fn inside(&self, hwnd: HWND) -> Result<Inside> {
+        let on = 1i32;
+        unsafe {
+            DwmSetWindowAttribute(hwnd, USE_HOST_BACKDROP, (&raw const on).cast(), 4)?;
+            let target = self
+                .compositor
+                .cast::<ICompositorDesktopInterop>()?
+                .CreateDesktopWindowTarget(hwnd, false)?;
+            let pane = Pane::new(&self.compositor, &self.brush)?;
+            pane.visual.SetClip(None::<&CompositionClip>)?;
+            pane.visual
+                .SetRelativeSizeAdjustment(Vector2 { X: 1., Y: 1. })?;
+            target.SetRoot(&pane.visual)?;
+            Ok(Inside {
+                pane,
+                _target: target,
+            })
+        }
+    }
+    /// Give it the look of a material.
+    pub fn fill(&self, inside: &mut Inside, backdrop: Backdrop) -> Result<()> {
+        inside.pane.tune(&self.vivid, &self.brush, backdrop, false)
+    }
+}
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         // Never a target for the pointer, whatever the window styles say.

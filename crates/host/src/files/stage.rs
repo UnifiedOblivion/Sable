@@ -53,21 +53,73 @@ pub fn on_stage<T: Send>(work: impl FnOnce() -> T + Send) -> T {
         .unwrap()
     })
 }
-/// Let the windows of this thread take their messages for a while.
-pub fn settle(ms: u64) {
-    let end = std::time::Instant::now() + Duration::from_millis(ms);
-    while std::time::Instant::now() < end {
-        turn();
-        std::thread::sleep(Duration::from_millis(1))
+/// The windows of this thread with the first of them, which shows a folder.
+/// Sable's settings on this PC are not read.
+pub fn open(folder: &Path, prefs: Preferences) -> HWND {
+    let mut m = Manager::new(None).unwrap();
+    m.show = SW_SHOWNA;
+    m.prefs = prefs;
+    m.dress(None);
+    let hwnd = m.ask(Ask::Folder(folder.into())).unwrap();
+    MANAGER.set(Some(m));
+    hwnd
+}
+/// Close every window and forget them.
+pub fn leave() {
+    if let Some(m) = MANAGER.take() {
+        for w in &m.windows {
+            unsafe {
+                let _ = DestroyWindow(w.hwnd);
+            }
+        }
     }
 }
-pub fn turn() {
+/// Let the windows live until something is so. False when it is not after
+/// this many milliseconds.
+pub fn until(ms: u64, mut is: impl FnMut(&mut Manager) -> bool) -> bool {
+    let end = std::time::Instant::now() + Duration::from_millis(ms);
+    // At rest they would sleep for good, so a clock looks in.
+    let clock = unsafe { SetTimer(None, 0, 5, None) };
+    let mut done = false;
+    while !done && std::time::Instant::now() < end {
+        turn();
+        done = manager(&mut is) == Some(true)
+    }
     unsafe {
-        let mut msg = MSG::default();
-        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        let _ = KillTimer(None, clock);
+    }
+    done
+}
+pub fn settle(ms: u64) {
+    until(ms, |_| false);
+}
+/// The first window has its folder and is shown.
+pub fn is_there(m: &mut Manager) -> bool {
+    let w = &m.windows[0];
+    w.waits.is_none() && w.files.pane().folder.is_some() && !w.dirty
+}
+/// A folder of the test's own under the system's temporary one, gone when
+/// the test ends.
+pub struct Scratch(pub PathBuf);
+impl Scratch {
+    pub fn new(name: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = format!("sable-files-window-{name}-{}-{n}", std::process::id());
+        let dir = std::env::temp_dir().join(id);
+        assert!(!listing::kept_out(&dir));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+    pub fn file(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, name).unwrap();
+        path
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 /// A window as Windows' compositor has it.

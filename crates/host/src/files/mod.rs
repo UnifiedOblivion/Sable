@@ -3,27 +3,48 @@
 //!
 //! One thread owns the windows and draws them. It asks nothing of the file
 //! system or the shell, ever: whatever may wait is asked by a worker, which
-//! leaves its answer in the inbox and rings [`frame::NEWS`].
-use super::*;
+//! leaves its answer in the inbox and rings [`frame::NEWS`]. At rest the
+//! thread sleeps until Windows or a worker has something to say.
+use super::{
+    glass::{Backdrop, Glass, Inside},
+    *,
+};
+use ::files::{words, Files, Pin, Shared, Skin, Spot, Tab, Want, Whole};
+use platform_win::listing::{self, Home, Moment, Opened, Trouble, Watch, Whereabouts};
 use render::chain::{Card, Composer, Engine, Screen};
-use std::{cell::RefCell, sync::mpsc};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
 
 pub mod ask;
+mod events;
 mod frame;
+mod hear;
+mod icons;
+mod input;
+mod kept;
 #[cfg(test)]
 mod stage;
 #[cfg(test)]
 mod tests;
-use frame::Event;
+mod work;
+use ask::Ask;
+use hear::{News, Watched};
+use kept::Kept;
+use work::Work;
 
-/// How big a window is the first time, in units.
-const SIZE: (f32, f32) = (1180., 760.);
+/// A folder has this long before its window opens without it.
+const PATIENCE: f64 = 0.15;
+/// The graphics card takes over when nobody has done anything for this long.
+const QUIET: f64 = 0.5;
+/// After this long without a touch everything that can be let go is.
+const REST: f64 = 60.;
+/// The process ends this long after its last window. Until then the next one
+/// opens in a fraction of the time.
+const LINGER: f64 = 60.;
 
-/// What a worker leaves in the inbox.
-enum News {
-    /// The graphics card is ready to take over from the processor.
-    Card(Result<Card>),
-}
 /// How a worker reaches the windows.
 #[derive(Clone)]
 struct Post {
@@ -44,98 +65,336 @@ impl Post {
 struct Win {
     hwnd: HWND,
     screen: Screen,
-    scale: f32,
+    files: Files,
+    glass: Option<Inside>,
     dirty: bool,
+    /// Something in it is on its way, so the next picture is due at once.
+    moving: bool,
+    /// When it was last drawn.
+    drawn: f64,
+    /// It is not shown yet, and is at this moment, folder or not.
+    waits: Option<f64>,
+    /// The size its icons were asked for.
+    px: u32,
+    /// When it looks different although nothing happens.
+    wakes: Option<f64>,
 }
 /// Every window of the process.
 struct Manager {
-    renderer: Renderer,
+    renderer: Rc<Renderer>,
     engine: Engine,
     composer: Composer,
     windows: Vec<Win>,
     /// A device that waits for a quiet moment to take over.
     card: Option<Card>,
-    post: Post,
+    glass: Option<Glass>,
     news: mpsc::Receiver<News>,
-    palette: Palette,
+    post: Post,
+    work: Work,
+    shared: Rc<RefCell<Shared>>,
+    prefs: Preferences,
+    skin: Skin,
+    backdrop: Option<Backdrop>,
+    motion: bool,
+    kept: Kept,
+    watched: Vec<Watched>,
+    /// Hears when Sable's settings change.
+    settings: Option<Watch>,
     /// When something was last pressed, moved or scrolled.
     touched: f64,
+    rested: bool,
+    /// Windows moves a window in a loop of its own, so ours stands still.
+    looping: bool,
+    /// When the last window was closed.
+    empty: Option<f64>,
+    /// How a window is shown. A test never takes the keyboard.
+    show: SHOW_WINDOW_CMD,
 }
 thread_local! {
     static MANAGER: RefCell<Option<Manager>> = const { RefCell::new(None) };
 }
-/// Take up what Windows said, unless that is being done already.
-fn take_up() {
-    MANAGER.with(|m| {
-        let Ok(mut m) = m.try_borrow_mut() else {
-            return;
-        };
-        let Some(m) = m.as_mut() else { return };
-        while let Some((hwnd, event)) = frame::next() {
-            if let Err(e) = m.event(hwnd, event) {
-                eprintln!("Files: {e}")
-            }
+/// Do something with the windows, unless that is being done already.
+fn manager<T>(f: impl FnOnce(&mut Manager) -> T) -> Option<T> {
+    MANAGER.with(|m| Some(f(m.try_borrow_mut().ok()?.as_mut()?)))
+}
+/// What went right, with a word about what did not.
+fn said<T>(what: Result<T>) -> Option<T> {
+    what.inspect_err(|e| eprintln!("Files: {e}")).ok()
+}
+
+/// What is read before there is a window.
+#[derive(Default)]
+struct Begin {
+    prefs: Option<Preferences>,
+    kept: Kept,
+    profile: Option<PathBuf>,
+}
+impl Begin {
+    fn read(data: Option<&Path>) -> Self {
+        Self {
+            prefs: data.and_then(work::settings),
+            kept: data.map(Kept::read).unwrap_or_default(),
+            profile: Home::Profile.path(),
         }
-    })
+    }
 }
 impl Manager {
-    fn new() -> Result<Self> {
+    /// `data` is Sable's own folder. A test has none, or one of its own.
+    fn new(data: Option<PathBuf>) -> Result<Self> {
         // The device of the first picture is made while the rest is read.
         let card = std::thread::spawn(|| Card::new(true));
-        let renderer = Renderer::new()?;
+        let own = data.clone();
+        let begin = std::thread::spawn(move || Begin::read(own.as_deref()));
         let hub = frame::hub()?;
         let (inbox, news) = mpsc::channel();
+        let post = Post {
+            inbox,
+            hub: hub.0 as isize,
+        };
+        let work = Work::new(post.clone(), data);
+        work.places();
+        let renderer = Rc::new(Renderer::new()?);
+        let begin = begin.join().unwrap_or_default();
+        let mut shared = Shared {
+            profile: begin.profile,
+            ..Default::default()
+        };
+        begin.kept.share(&mut shared);
         let card = card
             .join()
             .map_err(|_| windows::core::Error::from(E_FAIL))??;
-        let prefs = Preferences::default();
-        Ok(Self {
+        let prefs = begin.prefs.unwrap_or_default();
+        let mut manager = Self {
             engine: Engine::new(&renderer, card)?,
-            renderer,
             composer: Composer::new()?,
+            renderer,
             windows: vec![],
             card: None,
-            post: Post {
-                inbox,
-                hub: hub.0 as isize,
-            },
+            glass: None,
             news,
-            palette: Palette::for_preferences(
-                prefs.look(SurfaceId::Search),
-                false,
-                &prefs,
-                prefs.accent.ramp().live,
-            ),
-            touched: 0.,
-        })
-    }
-    fn open(&mut self) -> Result<HWND> {
-        let hwnd = frame::window(SIZE, self.windows.last().map(|w| w.hwnd))?;
-        let scale = frame::scale(hwnd);
-        self.windows.push(Win {
-            screen: Screen::new(&self.composer, &self.engine, hwnd, frame::size(hwnd), scale)?,
-            hwnd,
-            scale,
-            dirty: true,
-        });
-        self.draw(hwnd)?;
-        Ok(hwnd)
+            post,
+            work,
+            shared: Rc::new(RefCell::new(shared)),
+            skin: Skin::of(prefs.look(SurfaceId::Search), false, &prefs, None),
+            backdrop: None,
+            motion: true,
+            prefs,
+            kept: begin.kept,
+            watched: vec![],
+            settings: None,
+            touched: now(),
+            rested: false,
+            looping: false,
+            empty: None,
+            show: SW_SHOWNORMAL,
+        };
+        manager.dress(ContrastTheme::current());
+        Ok(manager)
     }
     /// Have the graphics card made ready behind the first picture.
     fn call_card(&self) {
         let post = self.post.clone();
         std::thread::spawn(move || post.send(News::Card(Card::new(false))));
     }
-    fn draw(&mut self, hwnd: HWND) -> Result<()> {
-        let Some(w) = self.windows.iter_mut().find(|w| w.hwnd == hwnd) else {
-            return Ok(());
+    /// Take the look from Sable's settings and from Windows.
+    fn dress(&mut self, theme: Option<ContrastTheme>) {
+        let prefs = &self.prefs;
+        self.motion = !prefs.effective_motion_reduction(reduced_motion());
+        set_corners(prefs.corner_style);
+        self.renderer.set_icon_accent(prefs.accent);
+        self.renderer.set_pattern(prefs.print_pattern);
+        self.renderer.set_theme(theme);
+        let mut look = prefs.look(SurfaceId::Search);
+        let opaque = prefs.effective_transparency_reduction(settings::reduced_transparency());
+        if opaque && look.material.is_glass() {
+            look.material = Material::Graphite
+        }
+        if !look.material.is_glass() || theme.is_some() {
+            self.glass = None
+        } else if self.glass.is_none() {
+            self.glass = said(Glass::new())
+        }
+        self.skin = Skin::of(look, self.glass.is_some(), prefs, theme);
+        let p = self.skin.body;
+        self.backdrop = self.glass.is_some().then(|| Backdrop {
+            saturation: look.saturation(),
+            blur: look.extra_blur(),
+            dim: p.dim,
+            tone: p.tone,
+            lens: 0.,
+        });
+        let mut shared = self.shared.borrow_mut();
+        (shared.day_first, shared.whole_day) = input::order_of_dates();
+        drop(shared);
+        for i in 0..self.windows.len() {
+            self.dress_window(i)
+        }
+    }
+    fn dress_window(&mut self, i: usize) {
+        let w = &mut self.windows[i];
+        w.dirty = true;
+        w.files.motion = self.motion;
+        frame::dark(w.hwnd, !self.skin.body.light);
+        let (Some(glass), Some(backdrop)) = (&self.glass, self.backdrop) else {
+            w.glass = None;
+            return;
         };
+        if w.glass.is_none() {
+            w.glass = said(glass.inside(w.hwnd))
+        }
+        if let Some(inside) = &mut w.glass {
+            said(glass.fill(inside, backdrop));
+        }
+    }
+
+    /// Open a window for what someone wants to see.
+    fn ask(&mut self, ask: Ask) -> Result<HWND> {
+        let home = || self.shared.borrow().profile.clone().unwrap_or_default();
+        let (folder, names) = match ask {
+            Ask::Folder(folder) => (folder, vec![]),
+            Ask::Select { folder, names } => (folder, names),
+            // Their own pages come with the stage that reads them.
+            Ask::Home | Ask::Place(_) => (home(), vec![]),
+        };
+        let hwnd = self.window(None, self.kept.size, None)?;
+        if let Some(i) = self.at(hwnd) {
+            self.windows[i].files.show(&folder, names)
+        }
+        self.serve(hwnd);
+        Ok(hwnd)
+    }
+    /// A window that is not shown yet, with a tab that was in another or an
+    /// empty one.
+    fn window(
+        &mut self,
+        tab: Option<Tab>,
+        size: (f32, f32),
+        at: Option<(i32, i32)>,
+    ) -> Result<HWND> {
+        let from = self.windows.last();
+        let hwnd = frame::window(size, from.map(|w| w.hwnd), at)?;
+        let (shared, r) = (self.shared.clone(), self.renderer.clone());
+        let mut files = match tab {
+            Some(tab) => Files::with(shared, r, tab),
+            None => Files::new(shared, r),
+        };
+        match from {
+            Some(w) => (files.row, files.folded) = (w.files.row, w.files.folded),
+            None => self.kept.dress(&mut files),
+        }
+        let (pixels, scale) = (frame::size(hwnd), frame::scale(hwnd));
+        files.scale = scale;
+        files.size = (pixels.0 as f32 / scale, pixels.1 as f32 / scale);
+        files.now = now();
+        files.lay();
+        self.empty = None;
+        self.touched = now();
+        self.rested = false;
+        self.windows.push(Win {
+            screen: Screen::new(&self.composer, &self.engine, hwnd, pixels, scale)?,
+            px: files.icon_px(),
+            files,
+            hwnd,
+            glass: None,
+            dirty: true,
+            moving: false,
+            drawn: 0.,
+            waits: Some(now() + PATIENCE),
+            wakes: None,
+        });
+        self.dress_window(self.windows.len() - 1);
+        Ok(hwnd)
+    }
+    fn at(&self, hwnd: HWND) -> Option<usize> {
+        self.windows.iter().position(|w| w.hwnd == hwnd)
+    }
+    /// Draw a window that was not shown yet, and show it.
+    fn reveal(&mut self, i: usize) {
+        if self.windows[i].waits.take().is_none() {
+            return;
+        }
+        said(self.draw(i));
+        let first = self.windows.len() == 1;
+        let how = if first && self.kept.maximized && self.show == SW_SHOWNORMAL {
+            SW_SHOWMAXIMIZED
+        } else {
+            self.show
+        };
+        unsafe {
+            let _ = ShowWindow(self.windows[i].hwnd, how);
+        }
+    }
+    fn draw(&mut self, i: usize) -> Result<()> {
+        let w = &mut self.windows[i];
+        let at = now();
         w.dirty = false;
-        let (size, p) = (frame::size(hwnd), self.palette);
-        w.scale = frame::scale(hwnd);
-        let tools = (&self.renderer, &self.engine, &self.composer);
-        w.screen
-            .frame(tools, size, w.scale, |c| sheet(c, size, w.scale, p))
+        if frame::minimized(w.hwnd) {
+            w.moving = false;
+            return Ok(());
+        }
+        let (pixels, scale) = (frame::size(w.hwnd), frame::scale(w.hwnd));
+        let f = &mut w.files;
+        f.scale = scale;
+        f.size = (pixels.0 as f32 / scale, pixels.1 as f32 / scale);
+        f.now = at;
+        f.today = Moment::now();
+        f.maximized = frame::maximized(w.hwnd);
+        if std::mem::replace(&mut w.px, f.icon_px()) != f.icon_px() {
+            f.forget_icons()
+        }
+        // What begins to move has moved by one refresh in its first picture.
+        let dt = if w.moving { at - w.drawn } else { 1. / 120. };
+        w.moving = f.step(dt.clamp(0., 0.05));
+        w.drawn = at;
+        f.lay();
+        w.wakes = f.wake_at();
+        let px = |u: f32| (u * scale).round() as i32;
+        let zones = frame::Zones {
+            height: px(::files::TITLE),
+            tabs: px(f.layout.tabs),
+            buttons: px(f.layout.captions),
+            button: px(::files::CAPTION),
+        };
+        frame::set_zones(w.hwnd, scale, zones);
+        if let Some((x, y)) = f.caret_at() {
+            frame::set_caret(w.hwnd, (px(x), px(y)))
+        }
+        let (tools, skin) = ((&*self.renderer, &self.engine, &self.composer), self.skin);
+        let drawn = w.screen.frame(tools, pixels, scale, |c| f.draw(c, &skin));
+        self.find_icons();
+        if drawn.is_err() && self.engine.lost() {
+            return self.start_over();
+        }
+        drawn
+    }
+    /// Ask for the icons that are in sight and not there.
+    fn find_icons(&self) {
+        let (mut own, mut kinds, mut size) = (vec![], vec![], 0);
+        for w in &self.windows {
+            let (o, k) = w.files.missing();
+            let px = w.files.icon_px();
+            // Windows on displays of other sizes take turns.
+            if (o.is_empty() && k.is_empty()) || (size != 0 && size != px) {
+                continue;
+            }
+            size = px;
+            own.extend(o);
+            kinds.extend(k)
+        }
+        self.work.icons.wanted(own, kinds, size)
+    }
+    /// The graphics card is gone: its driver was changed, or the PC slept.
+    /// The processor goes on, and the card is called again.
+    fn start_over(&mut self) -> Result<()> {
+        self.engine = Engine::new(&self.renderer, Card::new(true)?)?;
+        for w in &mut self.windows {
+            let (size, scale) = (w.screen.size(), frame::scale(w.hwnd));
+            w.screen
+                .renew((&self.engine, &self.composer), size, scale)?;
+            w.dirty = true
+        }
+        self.call_card();
+        Ok(())
     }
     /// Let the graphics card take over, once nobody is doing anything.
     fn hand_over(&mut self) -> Result<()> {
@@ -143,89 +402,124 @@ impl Manager {
             return Ok(());
         };
         let engine = Engine::new(&self.renderer, card)?;
+        let skin = self.skin;
         for w in &mut self.windows {
-            let (size, scale, p) = (w.screen.size(), w.scale, self.palette);
-            let tools = (&self.renderer, &engine, &self.composer);
-            w.screen.hand_over(tools, |c| sheet(c, size, scale, p))?
+            let tools = (&*self.renderer, &engine, &self.composer);
+            w.screen.hand_over(tools, |c| w.files.draw(c, &skin))?
         }
         self.engine = engine;
         Ok(())
     }
-    fn event(&mut self, hwnd: HWND, event: Event) -> Result<()> {
-        match event {
-            Event::News => {
-                while let Ok(news) = self.news.try_recv() {
-                    match news {
-                        News::Card(card) => self.card = card.ok(),
-                    }
-                }
-            }
-            Event::Size | Event::Paint | Event::Look => self.draw(hwnd)?,
-            Event::Scale(r) => unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )?;
-                self.draw(hwnd)?
-            },
-            Event::Released(Some(what)) => frame::command(hwnd, what),
-            Event::Close => {
-                self.windows.retain(|w| w.hwnd != hwnd);
-                unsafe { DestroyWindow(hwnd)? };
-                if self.windows.is_empty() {
-                    unsafe { PostQuitMessage(0) }
-                }
-            }
-            _ => self.touched = now(),
+
+    /// The windows whose next picture is due, by what tells that they may be
+    /// drawn, and the moment something else is.
+    fn plan(&self) -> (Vec<(HANDLE, HWND)>, Option<f64>) {
+        let due = self.windows.iter().filter(|w| w.waits.is_none());
+        let due = due
+            .filter(|w| w.dirty || w.moving)
+            .map(|w| (w.screen.ready(), w.hwnd))
+            .collect();
+        let resting = self.rested || self.windows.is_empty();
+        let times = self
+            .windows
+            .iter()
+            .flat_map(|w| [w.waits, w.wakes])
+            .chain([
+                self.card.as_ref().map(|_| self.touched + QUIET),
+                (!resting).then_some(self.touched + REST),
+                self.empty.map(|e| e + LINGER),
+                self.next_look(),
+            ])
+            .flatten();
+        (due, times.min_by(f64::total_cmp))
+    }
+    /// The time came for something. False when the process may end.
+    fn late(&mut self) -> bool {
+        let at = now();
+        if self.empty.is_some_and(|e| e + LINGER <= at) {
+            return false;
         }
-        Ok(())
+        for i in 0..self.windows.len() {
+            if self.windows[i].waits.is_some_and(|t| t <= at) {
+                self.reveal(i)
+            }
+            let w = &mut self.windows[i];
+            if w.wakes.is_some_and(|t| t <= at) {
+                w.wakes = None;
+                w.dirty = true
+            }
+        }
+        let quiet = self.card.is_some() && self.touched + QUIET <= at;
+        if quiet && !self.windows.iter().any(|w| w.moving || w.dirty) {
+            if said(self.hand_over()).is_none() {
+                said(self.start_over());
+            }
+        }
+        if !self.rested && self.touched + REST <= at {
+            self.rested = true;
+            self.windows.iter_mut().for_each(|w| w.files.rest());
+            self.serve_all();
+            self.engine.trim()
+        }
+        self.look_again();
+        true
     }
 }
-/// Stands in for the window's own drawing until that is there.
-fn sheet(c: &Canvas, size: (u32, u32), scale: f32, p: Palette) {
-    let (w, h) = (size.0 as f32 / scale, size.1 as f32 / scale);
-    c.linear(
-        0.,
-        0.,
-        w,
-        h,
-        0.,
-        false,
-        &[(0., p.raised, p.alpha), (1., p.base, p.alpha)],
-    );
-    for i in 0..((h - 76.) / 28.) as usize {
-        let y = 76. + i as f32 * 28.;
-        c.glyph(Glyph::Folder, 16., y + 6., 16., LIGHT);
-        c.text(
-            &format!("A folder with a name, number {i}"),
-            40.,
-            y + 18.,
-            w - 56.,
-            13.,
-            0,
-            WHITE,
-        )
-    }
-}
-/// The role: until the last window is closed.
-pub fn role() -> AnyResult<()> {
-    let mut manager = Manager::new()?;
-    let hwnd = manager.open()?;
-    manager.call_card();
-    MANAGER.set(Some(manager));
+
+/// One round: take the messages, then draw what is due or sleep until there
+/// is something to do. False when it is over.
+fn turn() -> bool {
     unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOW);
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_QUIT {
+                return false;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        let Some((due, until)) = manager(|m| {
+            m.take_up();
+            m.plan()
+        }) else {
+            return false;
+        };
+        let wait = until.map_or(INFINITE, |t| ((t - now()) * 1000.).ceil().max(0.) as u32);
+        let handles: Vec<HANDLE> = due.iter().map(|d| d.0).take(60).collect();
+        let woken =
+            MsgWaitForMultipleObjectsEx(Some(&handles), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if let Some((_, hwnd)) = due.get(woken.0 as usize) {
+            manager(|m| m.at(*hwnd).map(|i| said(m.draw(i))));
+        }
+        if until.is_some_and(|t| t <= now()) {
+            return manager(|m| m.late()) == Some(true);
+        }
     }
-    drop(MANAGER.take());
+    true
+}
+/// What stands after the role's own flag on the command line.
+fn asked() -> Ask {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows::Win32::System::Environment::GetCommandLineW;
+    let line = unsafe { GetCommandLineW() };
+    let line = unsafe { line.as_wide() };
+    let flag: Vec<u16> = "--files".encode_utf16().collect();
+    let at = line.windows(flag.len()).position(|w| w == flag);
+    let rest: Option<OsString> = at.map(|at| OsString::from_wide(&line[at + flag.len()..]));
+    rest.and_then(|r| ask::read_command_line(&r))
+        .unwrap_or(Ask::Home)
+}
+/// The role: until a minute after the last window is closed.
+pub fn role() -> AnyResult<()> {
+    let data = std::thread::spawn(storage::data_dir);
+    listing::waits::never_here();
+    let mut manager = Manager::new(data.join().ok().flatten())?;
+    manager.ask(asked())?;
+    manager.call_card();
+    MANAGER.set(Some(manager));
+    while turn() {}
+    if let Some(m) = MANAGER.take() {
+        m.work.finish()
+    }
     Ok(())
 }

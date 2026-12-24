@@ -259,6 +259,21 @@ impl Screen {
     pub fn size(&self) -> (u32, u32) {
         self.chain.size
     }
+    /// Go on with another device after this one was lost. The window is empty
+    /// until it is drawn again.
+    pub fn renew(
+        &mut self,
+        (e, c): (&Engine, &Composer),
+        size: (u32, u32),
+        scale: f32,
+    ) -> Result<()> {
+        // The pages of a card that is gone go first.
+        self.chain.page = None;
+        self.chain = Chain::new(e, size)?;
+        self.scale = scale;
+        unsafe { self.root.SetContent(&self.chain.swap)? };
+        c.commit()
+    }
     /// Signalled when the next picture may be drawn.
     pub fn ready(&self) -> HANDLE {
         self.chain.ready

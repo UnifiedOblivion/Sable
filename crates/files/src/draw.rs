@@ -91,6 +91,10 @@ impl Skin {
     fn is(&self, style: InterfaceStyle) -> bool {
         self.body.style == style
     }
+    /// The light on a chosen row goes with the pointer.
+    pub fn follows_pointer(&self) -> bool {
+        self.is(InterfaceStyle::Sable) && !self.body.contrast
+    }
     /// Words that are there to be found, not to be read first.
     fn quiet(&self) -> u32 {
         self.quiet

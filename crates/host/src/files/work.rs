@@ -1,0 +1,386 @@
+//! Everything that may wait: folders, the shell, the clipboard, settings.
+//! Each question has a thread of its own, so a drive that does not answer
+//! holds up nobody but itself, and the answer goes into the inbox.
+use super::{
+    icons::{Found, Icons},
+    kept, News, Post,
+};
+use files::Loaded;
+use platform_win::{clipboard, listing::*, storage, Apartment};
+use render::{Image, Preferences};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use windows::Win32::Foundation::HWND;
+
+/// A folder that is ready waits this long at most for its first icons.
+const ICONS: Duration = Duration::from_millis(60);
+/// A folder that takes longer than this says how far it is.
+const LONG: Duration = Duration::from_millis(250);
+/// More answers than this are not waited for at once. A server that is gone
+/// takes half a minute, and a person types on.
+const TYPED: usize = 6;
+
+/// What will be seen of a folder first.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub px: u32,
+    /// How high a row is, and all rows in sight.
+    pub row: f32,
+    pub high: f32,
+    pub top: f64,
+    pub hidden: bool,
+}
+/// A folder with everything its first picture needs.
+pub struct Ready {
+    pub loaded: Loaded,
+    pub px: u32,
+    pub kinds: Vec<(Box<str>, Kind)>,
+    pub icons: Vec<Icon>,
+    /// When it was last written before it was read.
+    pub since: Option<i64>,
+    /// Seconds from the question to this.
+    pub took: f64,
+}
+pub struct Work {
+    post: Post,
+    stops: HashMap<u64, Arc<AtomicBool>>,
+    pub icons: Arc<Icons>,
+    typed: Arc<AtomicUsize>,
+    keeping: Arc<Mutex<Option<Vec<u8>>>>,
+    /// Sable's settings are watched already.
+    settled: bool,
+    /// Where Sable keeps its files. None in a test, which has none.
+    data: Option<PathBuf>,
+}
+/// A thread for one question.
+fn away(name: &str, work: impl FnOnce() + Send + 'static) {
+    let made = std::thread::Builder::new()
+        .name(format!("sable-files-{name}"))
+        .spawn(move || {
+            let _apartment = Apartment::enter();
+            work()
+        });
+    if let Err(e) = made {
+        eprintln!("Files: {name}: {e}")
+    }
+}
+impl Work {
+    pub fn new(post: Post, data: Option<PathBuf>) -> Self {
+        Self {
+            icons: Icons::new(post.clone()),
+            post,
+            stops: HashMap::new(),
+            typed: Default::default(),
+            keeping: Default::default(),
+            settled: false,
+            data,
+        }
+    }
+    pub fn read(&mut self, ticket: u64, path: PathBuf, sort: Sort, view: View) {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stops.insert(ticket, stop.clone());
+        let (post, icons) = (self.post.clone(), self.icons.clone());
+        away("read", move || {
+            let mut told = Instant::now() + LONG - Duration::from_millis(100);
+            let sofar = |n| {
+                if told.elapsed() > Duration::from_millis(100) {
+                    told = Instant::now();
+                    post.send(News::SoFar(ticket, n))
+                }
+            };
+            let answer = load(&path, sort, view, &icons, &stop, sofar);
+            if !stop.load(Ordering::Relaxed) {
+                post.send(News::Loaded(ticket, Box::new(answer)))
+            }
+        })
+    }
+    pub fn stop(&mut self, ticket: u64) {
+        if let Some(stop) = self.stops.remove(&ticket) {
+            stop.store(true, Ordering::Relaxed)
+        }
+    }
+    /// The answer to a ticket has come.
+    pub fn done(&mut self, ticket: u64) {
+        self.stops.remove(&ticket);
+    }
+    pub fn order(
+        &self,
+        ticket: u64,
+        list: Arc<Listing>,
+        names: Arc<Vec<u32>>,
+        sort: Sort,
+        px: u32,
+    ) {
+        let post = self.post.clone();
+        away("order", move || {
+            let order = in_order(&list, &names, sort, px);
+            post.send(News::Order(ticket, order))
+        })
+    }
+    pub fn follow(&self, ticket: u64, text: String, here: PathBuf) {
+        let post = self.post.clone();
+        away("follow", move || {
+            post.send(News::Followed(ticket, follow_typed(&text, &here)))
+        })
+    }
+    pub fn complete(&self, ticket: u64, text: String, here: PathBuf) {
+        if self.typed.fetch_add(1, Ordering::Relaxed) >= TYPED {
+            self.typed.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+        let (post, typed) = (self.post.clone(), self.typed.clone());
+        away("complete", move || {
+            let found = completions(&text, &here, 9);
+            typed.fetch_sub(1, Ordering::Relaxed);
+            post.send(News::Completed(ticket, found))
+        })
+    }
+    /// Start the programs of files, one after another.
+    pub fn open(&self, hwnd: HWND, paths: Vec<PathBuf>) {
+        let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
+        away("open", move || {
+            for path in paths {
+                let done = open_file(&path);
+                post.send(News::Opened(hwnd, path, done))
+            }
+        })
+    }
+    /// Start a program where a folder is. Not every PC has the terminal.
+    pub fn start(&self, hwnd: HWND, program: &'static str, folder: PathBuf) {
+        let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
+        away("start", move || {
+            let words = (program == "wt").then_some("-d .");
+            let mut done = start_in(program, words, &folder);
+            if program == "wt" && matches!(done, Opened::Failed(_)) {
+                done = start_in("powershell", None, &folder)
+            }
+            post.send(News::Opened(hwnd, program.into(), done))
+        })
+    }
+    pub fn copy(&self, hwnd: HWND, text: String) {
+        let hwnd = hwnd.0 as isize;
+        away("copy", move || {
+            if let Err(e) = clipboard::text(HWND(hwnd as _), &text) {
+                eprintln!("Files: nothing was copied: {e}")
+            }
+        })
+    }
+    pub fn paste(&self, hwnd: HWND) {
+        let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
+        away("paste", move || {
+            if let Some(text) = clipboard::read_text(HWND(hwnd as _), 32_768) {
+                post.send(News::Paste(hwnd, text))
+            }
+        })
+    }
+    /// Hear of every change in a folder that was read.
+    pub fn watch(&self, path: PathBuf, at: Option<Whereabouts>, since: Option<i64>) {
+        let post = self.post.clone();
+        away("watching", move || {
+            let (to, changed) = (post.clone(), path.clone());
+            let tell = move || to.send(News::Changed(changed.clone()));
+            let watch = watch(&path, at, since, tell);
+            post.send(News::Watching(path, watch))
+        })
+    }
+    /// The places at the side. A drive that does not answer keeps none of the
+    /// others waiting.
+    pub fn places(&self) {
+        let post = self.post.clone();
+        away("places", move || {
+            let path = |home: Home| Some((home, home.path()?));
+            post.send(News::Pins(
+                Home::PINNED.into_iter().filter_map(path).collect(),
+                Home::Profile.path(),
+            ))
+        });
+        self.drives()
+    }
+    pub fn drives(&self) {
+        let post = self.post.clone();
+        away("drives", move || {
+            let all = drives();
+            post.send(News::Drives(all.clone()));
+            for drive in all {
+                let post = post.clone();
+                away("drive", move || post.send(News::Drive(drive.ask())))
+            }
+        })
+    }
+    /// How Sable looks. Read here and never written: Sable itself keeps it.
+    pub fn settings(&self) {
+        let (post, data) = (self.post.clone(), self.data.clone());
+        away("settings", move || {
+            let read = data.and_then(|d| settings(&d));
+            post.send(News::Settings(read.map(Box::new)))
+        })
+    }
+    /// Hear when Sable's settings change.
+    pub fn watch_settings(&mut self) {
+        let Some(data) = self.data.clone().filter(|_| !self.settled) else {
+            return;
+        };
+        self.settled = true;
+        let post = self.post.clone();
+        away("settings", move || {
+            let since = written(&data);
+            let read = platform_win::listing::read(&data, &AtomicBool::new(false), |_| ());
+            let at = read.ok().and_then(|r| r.1);
+            let to = post.clone();
+            if let Some(watch) = watch(&data, at, since, move || to.send(News::Settled)) {
+                post.send(News::Settling(watch))
+            }
+        })
+    }
+    /// Write down what the windows remember. Only the last of several is.
+    pub fn keep(&self, what: Vec<u8>) {
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        let mut waits = self.keeping.lock().unwrap_or_else(|e| e.into_inner());
+        if waits.replace(what).is_some() {
+            return;
+        }
+        let keeping = self.keeping.clone();
+        away("keep", move || {
+            std::thread::sleep(Duration::from_millis(400));
+            write_kept(&keeping, &data)
+        })
+    }
+    /// Write what is still to be written, before the process ends.
+    pub fn finish(&self) {
+        if let Some(data) = self.data.clone() {
+            let keeping = self.keeping.clone();
+            let _ = std::thread::spawn(move || write_kept(&keeping, &data)).join();
+        }
+    }
+}
+fn write_kept(keeping: &Mutex<Option<Vec<u8>>>, data: &Path) {
+    let what = keeping.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(what) = what {
+        if let Err(e) = storage::save(&data.join(kept::FILE), &what) {
+            eprintln!("Files: what the windows remember was not kept: {e}")
+        }
+    }
+}
+/// The settings in Sable's folder, if they can be read.
+pub fn settings(data: &Path) -> Option<Preferences> {
+    let bytes = storage::read(&data.join("state.json")).ok()?;
+    Some(Preferences::restore(&bytes))
+}
+
+/// The entries as a column wants them.
+fn in_order(list: &Listing, names: &Arc<Vec<u32>>, sort: Sort, px: u32) -> Arc<Vec<u32>> {
+    if sort == Sort::default() {
+        return names.clone();
+    }
+    let ranks = if sort.by == By::Kind {
+        ranks(list, px)
+    } else {
+        vec![]
+    };
+    Arc::new(arranged(list, names, sort, &ranks))
+}
+/// The place of each extension's words among all of them.
+fn ranks(list: &Listing, px: u32) -> Vec<u32> {
+    let words: Vec<Arc<str>> = (0..list.kinds())
+        .map(|k| kind(list.extension(k as u16), px).words)
+        .collect();
+    let mut places: Vec<usize> = (0..words.len()).collect();
+    places.sort_by(|a, b| compare(&words[*a], &words[*b]));
+    let mut ranks = vec![0; words.len()];
+    let mut rank = 0;
+    for (i, place) in places.iter().enumerate() {
+        // Two endings with the same words are one type to a person.
+        if i > 0 && words[places[i - 1]] != words[*place] {
+            rank += 1
+        }
+        ranks[*place] = rank
+    }
+    ranks
+}
+/// Read a folder, sort it and find the icons of the rows seen first.
+pub fn load(
+    path: &Path,
+    sort: Sort,
+    view: View,
+    icons: &Arc<Icons>,
+    stop: &AtomicBool,
+    sofar: impl FnMut(usize),
+) -> Result<Ready, Trouble> {
+    let began = Instant::now();
+    let since = written(path);
+    let (list, at) = read(path, stop, sofar)?;
+    let names = Arc::new(by_name(&list));
+    let order = in_order(&list, &names, sort, view.px);
+    let list = Arc::new(list);
+    let loaded = Loaded {
+        path: path.into(),
+        names,
+        order,
+        sort,
+        at,
+        free: room(path).map(|r| r.0),
+        list,
+    };
+    let (kinds, own) = if stop.load(Ordering::Relaxed) {
+        Default::default()
+    } else {
+        first_icons(&loaded, view, icons)
+    };
+    Ok(Ready {
+        loaded,
+        px: view.px,
+        kinds,
+        icons: own,
+        since,
+        took: began.elapsed().as_secs_f64(),
+    })
+}
+type Icon = (u32, Option<Arc<Image>>);
+/// The icons of what is seen first. One that takes long comes later.
+fn first_icons(l: &Loaded, v: View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind)>, Vec<Icon>) {
+    let seen = l
+        .order
+        .iter()
+        .copied()
+        .filter(|i| v.hidden || !l.list.is(*i as usize, HIDDEN))
+        .skip((v.top / v.row as f64) as usize)
+        .take((v.high / v.row) as usize + 2)
+        .filter(|i| !l.list.is(*i as usize, FOLDER));
+    let (send, found) = mpsc::channel();
+    let (mut kinds, mut own) = (vec![], vec![]);
+    let mut asked: Vec<&str> = vec![];
+    let mut wait = 0;
+    for entry in seen {
+        let i = entry as usize;
+        let ending = l.list.extension(l.list.kind(i));
+        if !asked.contains(&ending) {
+            asked.push(ending);
+            wait += usize::from(icons.kind(ending, v.px, &send, &mut kinds))
+        }
+        if has_own_icon(ending) && !l.list.is(i, AWAY) {
+            let path = l.path.join(l.list.part(i));
+            wait += usize::from(icons.own(&l.list, entry, path, v.px, &send, &mut own))
+        }
+    }
+    drop(send);
+    let end = Instant::now() + ICONS;
+    while wait > 0 {
+        let left = end.saturating_duration_since(Instant::now());
+        match found.recv_timeout(left) {
+            Ok(Found::Kind(ending, _, kind)) => kinds.push((ending, kind)),
+            Ok(Found::Own(_, entry, icon)) => own.push((entry, icon)),
+            Err(_) => break,
+        }
+        wait -= 1
+    }
+    (kinds, own)
+}

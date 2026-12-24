@@ -95,10 +95,12 @@ static DRIVES: Mutex<std::collections::BTreeMap<u64, Arc<Drive>>> =
 
 /// Watch a folder that was just read. `tell` is called on a thread of the
 /// watch, after any change in it, and may not wait. None where the folder
-/// cannot be watched.
+/// cannot be watched. `since` is what [`written`] said before the folder was
+/// read: what came between that and the watch is told of too.
 pub fn watch(
     path: &Path,
     at: Option<Whereabouts>,
+    since: Option<i64>,
     tell: impl Fn() + Send + Sync + 'static,
 ) -> Option<Watch> {
     waits::may();
@@ -106,17 +108,46 @@ pub fn watch(
         return None;
     }
     let tell: Tell = Arc::new(tell);
-    at.and_then(|at| by_journal(path, at, tell.clone()))
-        .or_else(|| by_folder(path, tell))
+    if let Some(watch) = at.and_then(|at| by_journal(path, at, tell.clone())) {
+        if written(path) != since {
+            tell()
+        }
+        return Some(watch);
+    }
+    by_folder(path, since, tell)
+}
+/// When a folder last had something come, go or change its name.
+pub fn written(path: &Path) -> Option<i64> {
+    waits::may();
+    let name = verbatim(path);
+    let mut found = WIN32_FILE_ATTRIBUTE_DATA::default();
+    unsafe {
+        GetFileAttributesExW(
+            PCWSTR(name.as_ptr()),
+            GetFileExInfoStandard,
+            (&raw mut found).cast(),
+        )
+        .ok()?
+    }
+    let t = found.ftLastWriteTime;
+    Some((t.dwHighDateTime as i64) << 32 | t.dwLowDateTime as i64)
 }
 fn by_journal(path: &Path, at: Whereabouts, tell: Tell) -> Option<Watch> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     let mut all = held(&DRIVES);
+    // A watch ends on the thread of a window, which takes this lock. So a
+    // drive is never waited for while it is held.
+    let mut journal = None;
+    if !all.contains_key(&at.volume) {
+        drop(all);
+        journal = Some(Journal::open(path)?);
+        all = held(&DRIVES)
+    }
     let drive = match all.get(&at.volume) {
         Some(drive) => drive.clone(),
         None => {
-            let journal = Journal::open(path)?;
+            let journal = journal?;
             let drive = Arc::new(Drive {
                 stop: Bell::new()?,
                 folders: Default::default(),
@@ -254,14 +285,25 @@ impl Journal {
             MinMajorVersion: 2,
             MaxMajorVersion: 3,
         };
-        ask(
-            &self.drive,
-            FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
-            Some(&input),
-            buffer,
-            &self.done,
-            stop,
-        )
+        let mut again = 3;
+        loop {
+            let answer = ask(
+                &self.drive,
+                FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
+                Some(&input),
+                buffer,
+                &self.done,
+                stop,
+            );
+            // On a busy drive Windows refuses a good buffer now and then, and
+            // takes it the next time. Nothing is missed: the place to read
+            // from is the same.
+            if again > 0 && matches!(answer, Err(ERROR_INVALID_USER_BUFFER)) {
+                again -= 1;
+                continue;
+            }
+            return answer;
+        }
     }
     /// Until nobody listens any more.
     fn follow(mut self, drive: &Drive) {
@@ -364,17 +406,17 @@ fn records(buffer: &[u64], end: usize, mut f: impl FnMut(u64, u64)) {
 }
 
 /// Ask Windows about one folder. Over a network only the older form works.
-fn by_folder(path: &Path, tell: Tell) -> Option<Watch> {
+fn by_folder(path: &Path, since: Option<i64>, tell: Tell) -> Option<Watch> {
     let stop = Arc::new(Bell::new()?);
     let (path, bell) = (path.to_owned(), stop.clone());
     std::thread::Builder::new()
         .name("sable-files-watch".into())
         .stack_size(256 * 1024)
-        .spawn(move || listen(path, &bell, &tell))
+        .spawn(move || listen(path, since, &bell, &tell))
         .ok()?;
     Some(Watch(Kind::Folder(stop)))
 }
-fn listen(path: PathBuf, stop: &Bell, tell: &Tell) -> Option<()> {
+fn listen(path: PathBuf, since: Option<i64>, stop: &Bell, tell: &Tell) -> Option<()> {
     let name = verbatim(&path);
     let folder = Open(unsafe {
         CreateFileW(
@@ -391,6 +433,7 @@ fn listen(path: PathBuf, stop: &Bell, tell: &Tell) -> Option<()> {
     let done = Bell::new()?;
     // Over 64 KiB no server takes it.
     let mut buffer = vec![0u64; 64 * 1024 / 8];
+    let mut first = true;
     loop {
         let mut over = OVERLAPPED {
             hEvent: *done.0,
@@ -413,6 +456,10 @@ fn listen(path: PathBuf, stop: &Bell, tell: &Tell) -> Option<()> {
                 None,
             )
             .ok()?;
+            // From here on nothing is missed.
+            if std::mem::take(&mut first) && written(&path) != since {
+                tell()
+            }
             if WaitForMultipleObjects(&[*stop.0, *done.0], false, INFINITE) == WAIT_OBJECT_0 {
                 let _ = CancelIoEx(folder.0, Some(&over));
             }
@@ -457,12 +504,17 @@ mod tests {
             let other = Scratch::new("watch-other");
             let at = whereabouts(&dir).filter(|_| journal);
             let (send, told) = mpsc::channel();
-            let watch = watch(&dir, at, move || {
+            // A file that came after the folder was read, before the watch.
+            let since = written(&dir);
+            std::thread::sleep(Duration::from_millis(20));
+            dir.file("early.txt", 1);
+            let watch = watch(&dir, at, since, move || {
                 let _ = send.send(());
             })
             .unwrap();
             assert_eq!(matches!(watch.0, Kind::Journal { .. }), journal);
-            std::thread::sleep(Duration::from_millis(100));
+            assert!(wait_for(&told), "came before the watch, journal {journal}");
+            quiet(&told);
             let file = dir.file("one.txt", 1);
             assert!(wait_for(&told), "made, journal {journal}");
             quiet(&told);
@@ -486,7 +538,7 @@ mod tests {
         std::fs::create_dir_all(&inner).unwrap();
         let count = Arc::new(AtomicUsize::new(0));
         let heard = count.clone();
-        let _watch = watch(&inner, whereabouts(&inner), move || {
+        let _watch = watch(&inner, whereabouts(&inner), written(&inner), move || {
             heard.fetch_add(1, Ordering::Relaxed);
         })
         .unwrap();
@@ -508,8 +560,8 @@ mod tests {
         let _alone = held(&ALONE);
         let dir = Scratch::new("watch-end");
         let at = whereabouts(&dir).unwrap();
-        let one = watch(&dir, Some(at), || ()).unwrap();
-        let two = watch(&dir, Some(at), || ()).unwrap();
+        let one = watch(&dir, Some(at), written(&dir), || ()).unwrap();
+        let two = watch(&dir, Some(at), written(&dir), || ()).unwrap();
         let Kind::Journal { drive, .. } = &one.0 else {
             panic!("no journal on this drive")
         };

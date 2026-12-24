@@ -66,6 +66,10 @@ impl Held {
     }
 }
 impl Files {
+    /// A button is down and something hangs on it.
+    pub fn is_held(&self) -> bool {
+        !matches!(self.held.what, Hold::Nothing)
+    }
     /// The spot a button is held down on.
     pub fn pressed(&self) -> Option<Spot> {
         match self.held.what {
@@ -271,6 +275,22 @@ impl Files {
             Spot::Middle => Hold::Middle,
             spot => Hold::Spot(spot),
         }
+    }
+    /// Where the caret stands, for the window of an input method.
+    pub fn caret_at(&self) -> Option<(f32, f32)> {
+        let (field, from, y) = match &self.address {
+            Some(a) if a.under.is_none() => {
+                let at = self.layout.panes.get(a.pane)?.path;
+                (&a.field, at.x + INSET, at.y)
+            }
+            _ if self.part == Part::Filter => {
+                let at = self.layout.panes.get(self.at_pane())?.filter;
+                (&self.pane().filter, at.x + FILTER_TEXT, at.y)
+            }
+            _ => return None,
+        };
+        let to = self.renderer.edge(&field.text, field.caret, TEXT, 0);
+        Some((from + to - field.shift, y + 6.))
     }
     /// Put the caret at a place, or mark from where it was to there.
     fn mark_text(&mut self, path: bool, x: f32, keep: bool, clicks: u8) {

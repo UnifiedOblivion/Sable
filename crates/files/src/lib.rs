@@ -406,4 +406,52 @@ impl Files {
     pub fn icon_px(&self) -> u32 {
         (self.row.icon() * self.scale).round() as u32
     }
+    /// The size of the icons changed, or what a type looks like. Every file
+    /// in sight is asked about again.
+    pub fn forget_icons(&mut self) {
+        for f in self.every_pane().filter_map(|p| p.folder.as_mut()) {
+            f.icons.clear()
+        }
+    }
+    /// Whether one of its panes waits for the answer to a ticket.
+    pub fn awaits(&self, ticket: u64) -> bool {
+        let mut panes = self.tabs.iter().flat_map(|t| &t.panes);
+        panes.any(|p| p.going.as_ref().is_some_and(|g| g.ticket == ticket))
+    }
+    /// Something changed in a folder. The panes in sight that show it read it
+    /// again, and nothing on screen changes until that is done.
+    pub fn look_again(&mut self, path: &Path) {
+        let now = self.now;
+        let mut wants = vec![];
+        for pane in self.panes_mut().iter_mut().filter(|p| p.path == path) {
+            wants.extend(pane.again(now))
+        }
+        self.wants.extend(wants)
+    }
+    /// The files in sight, and what is known of each folder.
+    pub fn in_sight(&self) -> impl Iterator<Item = &Folder> {
+        self.panes().iter().filter_map(|p| p.folder.as_ref())
+    }
+    /// How high all rows in sight are together.
+    pub fn rows_high(&self) -> f32 {
+        self.view(self.at_pane())
+    }
+    /// Let go of long folders in tabs nobody is looking at. They are read
+    /// again when their tab is chosen.
+    pub fn rest(&mut self) {
+        let here = self.tab;
+        let away = self.tabs.iter_mut().enumerate().filter(|(i, _)| *i != here);
+        for pane in away.flat_map(|(_, t)| &mut t.panes) {
+            if pane.list().is_some_and(|l| l.len() > LONG) {
+                self.wants.extend(pane.let_go())
+            }
+        }
+        for tab in &mut self.shut {
+            for pane in &mut tab.panes {
+                self.wants.extend(pane.let_go())
+            }
+        }
+    }
 }
+/// A folder of more files is not kept in memory behind another tab.
+const LONG: usize = 2000;
