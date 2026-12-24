@@ -62,14 +62,24 @@ fn verdict(apps: &Apps, said: &str, act: &Act, read: bool) -> Verdict {
 /// Either half of "A no B" may be meant, and never both.
 #[test]
 fn a_run_that_does_both_halves_of_a_correction_is_asked() {
-    for said in ["close Discord no close Steam", "cierra Discord, no Steam"] {
+    let open = |app: &str| Act::Open { app: app.into() };
+    for (said, first, second) in [
+        (
+            "close Discord no close Steam",
+            quit("Discord"),
+            quit("Steam"),
+        ),
+        ("open Discord, no, Steam", open("Discord"), open("Steam")),
+        ("abre Discord, no Steam", open("Discord"), open("Steam")),
+    ] {
         let mut f = frame(said);
-        assert_eq!(f.judge(&quit("Steam"), None), Do, "{said}");
-        f.tries(&quit("Steam"));
-        assert_eq!(f.judge(&quit("Discord"), None), Ask(vec![]), "{said}");
+        let held = |f: &Frame, act| f.held(act, None, Reader::Turned);
+        assert_eq!(held(&f, &second), Do, "{said}");
+        f.tries(&second);
+        assert_eq!(held(&f, &first), Ask(vec![]), "{said}");
         let mut f = frame(said);
-        f.tries(&quit("Discord"));
-        assert_eq!(f.judge(&quit("Steam"), None), Ask(vec![]), "{said}");
+        f.tries(&first);
+        assert_eq!(held(&f, &second), Ask(vec![]), "{said}");
     }
 }
 

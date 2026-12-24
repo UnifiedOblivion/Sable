@@ -253,8 +253,14 @@ ask	-	quit Discord	close Discord no wait close Steam
 do	-	open Apple Music	open Spotify no sorry Apple Music
 ask	-	open Spotify	open Spotify no sorry Apple Music
 do	-	open Slack	abre chrome no espera slack
-do	-	quit Steam	ferme discord non steam
-do	-	quit Steam	закрой discord нет steam
+do	-	open Slack	ouvre chrome non attends slack
+ask	-	quit Steam	ferme discord non steam
+ask	-	quit Steam	закрой discord нет steam
+ask	-	quit Steam	chiudi Discord non Steam
+do	-	quit Discord	chiudi Discord non Steam
+ask	-	quit Steam	chiudi Discord non chiudere Steam
+ask	-	quit Steam	cierra Discord, no Steam
+ask	-	set bluetooth=off	spegni il wifi non il bluetooth
 do	-	open Slack	steam'i aç yok slack'i aç
 do	-	quit Steam	cierra Steam, no Discord
 do	-	quit Steam	zamknij Steam, nie Discorda

@@ -94,6 +94,8 @@ pub enum Reader {
     Other,
     /// It takes another act about the same thing out of a part it knows.
     Against,
+    /// It knows what they ordered, and that they took it back.
+    Turned,
     /// It does not know them all.
     #[default]
     Unsure,
@@ -568,7 +570,12 @@ impl Frame {
             let ordered = if p.no {
                 way == Some(true)
             } else if p.turned {
-                let new = self.instead(act, n);
+                // Where the reader does not know the language the same word may
+                // say "not": "chiudi Discord non Steam". Only what does no
+                // more than open something is free there.
+                let opens = matches!(act, Act::Open { .. } | Act::Look { .. } | Act::Link { .. });
+                let known = opens || reader == Reader::Turned;
+                let new = self.instead(act, n).filter(|_| known);
                 same |= new == Some(true);
                 new.is_some()
             } else {
@@ -579,7 +586,8 @@ impl Frame {
             same |= ordered && way == Some(true);
             opposite |= (ordered || p.taken) && way == Some(false)
         }
-        orders && (same || !opposite) && reader == Reader::Unsure && self.numbers(act)
+        let open = matches!(reader, Reader::Unsure | Reader::Turned);
+        orders && (same || !opposite) && open && self.numbers(act)
     }
     fn tried_like(&self, act: &Act) -> bool {
         let kind = std::mem::discriminant(act);

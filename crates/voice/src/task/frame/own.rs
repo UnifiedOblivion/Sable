@@ -148,7 +148,9 @@ fn begins(said: &Request, head: &[Token], to: &Goes) -> Option<usize> {
         }
         others += usize::from(!field)
     }
-    (others < 3 && (!place || to.search || colon)).then_some(others)
+    // "Reply to Tom with sounds good".
+    let with = matches!(&*last.fold, "with" | "mit" | "avec" | "con" | "com" | "met");
+    (others < 3 && (!place || to.search || colon || with && others > 0)).then_some(others)
 }
 /// Whether a word of theirs is this name, also in another case of its
 /// language: "Annie" and "Annalle" for "Anna", and never "Ann".
@@ -243,6 +245,7 @@ mod tests {
             ("in Slack write good luck to Anna", "good luck"),
             ("kirjoita terve Annalle Slackissa", "terve"),
             ("let Anna know in Slack that I'm done", "I'm done"),
+            ("reply to Anna in Slack with sounds good", "sounds good"),
             (
                 "sag Anna in Slack dass ich um sechs da bin",
                 "ich bin um sechs da",

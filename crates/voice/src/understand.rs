@@ -99,10 +99,14 @@ pub fn understand(said: &str, cx: &Context) -> Option<Vec<Act>> {
 }
 /// Whether they change their mind on the way.
 fn turns(p: Part) -> bool {
+    turn(p).is_some()
+}
+/// The word at which they do.
+fn turn(p: Part) -> Option<usize> {
     const BACK: &[&str] = &[
         "no", "nope", "actually", "sorry", "wait", "scratch", "kidding", "mean", "meant",
     ];
-    p.words.len() > 1 && p.from(1).has(BACK)
+    (1..p.words.len()).find(|n| p.from(*n).to(1).has(BACK))
 }
 /// What is ordered in a stretch of a request that only orders.
 fn orders_of(called: Part, cx: &Context) -> Option<Vec<Act>> {
@@ -132,6 +136,8 @@ pub struct Orders {
     acts: Vec<Act>,
     /// Every word is spoken for: what is not among the acts was not ordered.
     all: bool,
+    /// They took back something it knows.
+    turned: bool,
 }
 /// Reads a request part by part. What only wants to know something may stand
 /// beside what orders something: "read Discord and quit Steam".
@@ -150,9 +156,13 @@ pub fn orders(said: &str, cx: &Context) -> Orders {
     let words = tokens(said);
     let whole = addressed(Part::new(said, &words));
     let parts = whole.parts();
+    if words.is_empty() || words.len() > LONGEST || parts.len() > 2 * MOST {
+        return found;
+    }
     // Which half of a change of mind is meant is for a model to read.
-    let odd = words.is_empty() || words.len() > LONGEST || parts.len() > 2 * MOST;
-    if odd || turns(whole) {
+    if let Some(at) = turn(whole) {
+        let before = whole.to(at).parts();
+        found.turned = before.last().is_some_and(|p| orders_of(p.1, cx).is_some());
         return found;
     }
     found.all = true;
@@ -313,7 +323,9 @@ impl Orders {
             act,
             Act::Note { .. } | Act::Remind { .. } | Act::Music { .. }
         ) && any(&|a| std::mem::discriminant(a) == kind);
-        if same && (self.all || !read) || quits && !read {
+        if self.turned {
+            Reader::Turned
+        } else if same && (self.all || !read) || quits && !read {
             Reader::Same
         } else if !same && any(&|a| rivals(a, act, cx)) {
             Reader::Against
