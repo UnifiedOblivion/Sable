@@ -250,7 +250,9 @@ impl App {
         if waits {
             self.deeds.asked = None
         }
-        if self.deed_steps().running() && !told.lines.is_empty() {
+        let held = self.deed_steps().grip() != Grip::Free;
+        self.deed_hands_off();
+        if self.deed_steps().running() && (held || !told.lines.is_empty()) {
             self.deed_cut()
         } else if waits {
             self.deed_steps_mut().clear();

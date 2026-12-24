@@ -2581,6 +2581,7 @@ impl App {
         }
         self.access_pass(t)?;
         self.tick(((t - last) as f32).min(0.05))?;
+        self.deed_read();
         Ok(cockpit)
     }
     /// A Notch, a Dock or the Side Notch holds its picture when all it owes

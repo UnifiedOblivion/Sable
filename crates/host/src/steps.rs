@@ -7,6 +7,7 @@
 //! changes anything on the PC.
 use super::*;
 use crate::access::Say;
+use island::grip::Grip;
 use island::steps::{Answer, Ask, At, End, Face, Key, Span, Step, Steps};
 use island::Control;
 use render::Glyph;
@@ -103,6 +104,8 @@ pub struct Deeds {
     undo: Option<acts::Undo>,
     offer: Option<voice::task::Instead>,
     pub told: told::Told,
+    /// The line round the window Sable has its hands in.
+    hands: hands::Hands,
     /// Seconds the words still have where they can be read, and when that was
     /// last counted.
     words: f64,
@@ -201,8 +204,10 @@ impl App {
     /// The Side Notch stands open for something the person has to read or to
     /// answer. What went as asked only lights its tab.
     pub fn deed_calls(&self) -> bool {
-        self.deed_beside()
-            .is_some_and(|s| s.asks() || s.speaks() && matches!(s.mark(), At::Failed | At::Unseen))
+        self.deed_beside().is_some_and(|s| {
+            let news = s.speaks() && matches!(s.mark(), At::Failed | At::Unseen);
+            s.asks() || news || s.grip() != Grip::Free
+        })
     }
     /// A button of Ask's row in the Side Notch, by its place.
     pub fn deed_pick(&mut self, k: usize) {
@@ -320,7 +325,8 @@ impl App {
             }
         }
         self.deed_dirty();
-        self.deed_escape(asks || runs)
+        self.deed_escape(asks || runs);
+        self.deed_hands_shown()
     }
     fn deed_escape(&mut self, on: bool) {
         if self.deeds.escape == on || !armed(self) {
@@ -550,6 +556,10 @@ impl App {
     }
     fn deed_ask(&mut self, asks: String, face: Option<Face>, ask: Ask, asked: Asked) -> bool {
         (self.deeds.undo, self.deeds.offer) = (None, None);
+        // The keys are the person's before they are asked anything.
+        if let Some(line) = self.deed_line_of() {
+            line.asks()
+        }
         if !self.deed_ready() {
             return false;
         }
@@ -585,6 +595,8 @@ impl App {
     /// End the run. The Ask key, the Notch and Esc all come here. False
     /// where there is none.
     pub fn deed_stop(&mut self) -> bool {
+        // Before all else: no key is sent from here on.
+        self.deed_hands_off();
         if !self.deed_steps().running() {
             return false;
         }
@@ -709,6 +721,7 @@ impl App {
 
     /// Count what is left, for as long as it can be seen.
     pub fn deed_tick(&mut self, t: f64) {
+        self.deed_heard();
         let dt = (t - std::mem::replace(&mut self.deeds.at, t)).max(0.);
         if self.deeds.on.is_some() && self.deed_home().is_none() {
             // Its Notch has gone. A question nobody can see is a no.
@@ -845,6 +858,7 @@ impl App {
     }
 }
 
+mod hands;
 mod told;
 
 #[cfg(test)]

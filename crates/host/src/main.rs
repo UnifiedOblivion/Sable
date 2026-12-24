@@ -24,6 +24,9 @@ mod export_voice;
 mod file_manager;
 mod fullscreen;
 mod glass;
+// The hands take their pass here. Until Ask is given them, only the tests do.
+#[cfg_attr(not(test), allow(dead_code))]
+mod hold;
 mod installed;
 mod instruments;
 mod items;
@@ -48,6 +51,10 @@ mod scenes;
 mod settings_held;
 mod shelf;
 mod side;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../platform-win/src/stage.rs"]
+mod stage;
 // What acts for Ask hands its lines and outcomes over here. Until it does,
 // only the tests call it.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1156,6 +1163,7 @@ impl App {
         island.style_label = voice::cleanup::style_label(prefs.voice_cleanup_style);
         island.animate = prefs.animate_avatar;
         island.avatar_hue = Some(prefs.accent.ramp().live);
+        island.thread = hold::line::Look::of(World::Gel, prefs.accent.ramp()).inks();
         island.hue = hue
     }
     /// Give one window its glass, or take it away. The compositor is
