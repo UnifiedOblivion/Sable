@@ -366,7 +366,7 @@ fn run_values(run: &[(u64, bool)], french: bool) -> Vec<String> {
     // What the next word must stay under to belong to the value before it.
     let under = |v: u64| match v % 100 {
         0 if v == 0 => 0,
-        0 if v % 1000 == 0 => 1000,
+        0 if v.is_multiple_of(1000) => 1000,
         0 => 100,
         60 | 80 if french => 20,
         t if t >= 20 && t % 10 == 0 => 10,
@@ -533,7 +533,7 @@ pub(super) fn tokens(text: &str, lexicon: &Lexicon) -> Vec<Token> {
                     // "Twenty first".
                     if let Some(v) = lexicon
                         .ordinal(word(i))
-                        .filter(|v| *v < 10 && open >= 20 && open % 10 == 0)
+                        .filter(|v| *v < 10 && open >= 20 && open.is_multiple_of(10))
                     {
                         run.push((v, false));
                         last_ordinal = true;
