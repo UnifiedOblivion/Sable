@@ -6,6 +6,7 @@ mod clocks;
 mod effects;
 mod field;
 mod fit;
+mod framed;
 mod gauges;
 mod grains;
 mod ground;
@@ -1280,7 +1281,10 @@ pub struct Canvas<'a> {
 pub struct Resources {
     solid: Option<ID2D1SolidColorBrush>,
     gradients: HashMap<u64, Gradient>,
-    bitmaps: HashMap<usize, CachedBitmap>,
+    /// By the place of the picture in memory and what was made of it.
+    bitmaps: HashMap<(usize, framed::Frame), CachedBitmap>,
+    /// What the pictures behind them take.
+    bitmap_bytes: usize,
     /// Pictures kept past the 64 every surface has. A list of programs shows
     /// more than that at once.
     pub(crate) more_bitmaps: usize,
@@ -1299,8 +1303,18 @@ pub struct Resources {
     ground: ground::Ground,
 }
 impl Resources {
+    /// Let go of the bitmaps whose pictures are gone.
+    pub(crate) fn drop_dead(&mut self) {
+        let mut bytes = 0;
+        self.bitmaps.retain(|_, b| {
+            let image = b.weak.upgrade();
+            bytes += image.as_ref().map_or(0, |i| i.pixels.len());
+            image.is_some()
+        });
+        self.bitmap_bytes = bytes
+    }
     pub(crate) fn trim(&mut self) {
-        self.bitmaps.retain(|_, b| b.weak.strong_count() > 0);
+        self.drop_dead();
         self.labels.clear();
         self.prints.clear();
         self.veils = Default::default();

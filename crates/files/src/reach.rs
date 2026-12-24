@@ -1,6 +1,6 @@
 //! What is asked of the window by someone who uses neither its keys nor the
 //! pointer: a screen reader, or a voice.
-use crate::{Files, Mods, Part, Spot};
+use crate::{batch::Press, Files, Mods, Part, Spot};
 
 /// What to do with a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,12 +20,12 @@ impl Files {
         if pane >= self.panes().len() {
             return;
         }
-        let (high, view) = (self.row.height(), self.view(pane));
+        let room = self.room(pane);
         if how == Reach::See {
-            return self.panes_mut()[pane].reveal(row, high, view);
+            return self.panes_mut()[pane].reveal(row, room);
         }
         let tab = self.tab;
-        self.leave_address();
+        self.leave_wells();
         self.tabs[tab].pane = pane;
         self.part = Part::List;
         self.by_keys = true;
@@ -43,12 +43,25 @@ impl Files {
                     f.press(row, ctrl)
                 }
             }
-            Reach::Go => f.cursor = Some(entry),
+            Reach::Go => f.go_on(entry),
             _ => f.only(entry),
         }
-        p.reveal(row, high, view);
+        p.reveal(row, room);
         if how == Reach::Open {
             self.open_chosen(false)
+        }
+    }
+    /// Choose the files of a group beside the others, or no longer.
+    pub fn reach_group(&mut self, pane: usize, of: usize, on: bool) {
+        let f = self.panes().get(pane).and_then(|p| p.folder.as_ref());
+        if f.is_some_and(|f| f.is_whole(of) != on) {
+            self.reach(Spot::Group(pane, of));
+            let m = Mods {
+                shift: on,
+                ctrl: !on,
+                ..Default::default()
+            };
+            self.press_group(pane, of, m)
         }
     }
     /// Press a control.
@@ -58,6 +71,9 @@ impl Files {
     /// Open the list a control has, with the keyboard on its first line, or
     /// close it.
     pub fn reach_list(&mut self, spot: Spot, open: bool) {
+        if let Spot::Group(pane, of) = spot {
+            return self.fold(pane, of, !open);
+        }
         self.leave_list();
         self.reach(spot);
         if open {
@@ -81,8 +97,20 @@ impl Files {
                 return;
             }
             Spot::Cell(pane, k) => return self.reach_cell(pane, k),
+            Spot::Group(pane, of) | Spot::FoldGroup(pane, of) => {
+                self.leave_wells();
+                let tab = self.tab;
+                self.tabs[tab].pane = pane;
+                self.part = Part::List;
+                return self.reach_head(of);
+            }
+            // Whoever writes a name is there already.
+            Spot::Naming => return,
+            Spot::Batch(what) => return self.reach_batch(what),
             _ => {}
         }
+        self.leave_name();
+        self.close_batch();
         for part in [Part::Tabs, Part::Bar, Part::Side, Part::Header] {
             let was = std::mem::replace(&mut self.part, part);
             if let Some(at) = self.stops().iter().position(|s| *s == spot) {
@@ -92,20 +120,17 @@ impl Files {
             self.part = was
         }
     }
-    /// Put a text in the path box or in a filter, in the place of what is
-    /// written there.
+    /// Put a text in a field, in the place of what is written there.
     pub fn reach_write(&mut self, spot: Spot, text: &str) {
         self.reach(spot);
-        match spot {
-            Spot::Path(_) => {
-                if let Some(a) = &mut self.address {
-                    a.field.all()
-                }
-            }
-            Spot::Filter(_) => self.pane_mut().filter.all(),
-            _ => return,
+        let written = matches!(
+            spot,
+            Spot::Path(_) | Spot::Filter(_) | Spot::Naming | Spot::Batch(Press::Field(_))
+        );
+        if written {
+            self.mark_all();
+            self.write(text)
         }
-        self.write(text)
     }
 }
 

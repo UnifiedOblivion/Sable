@@ -211,7 +211,7 @@ mod tests {
             &by_name(&list),
             Sort {
                 by: By::From,
-                down: false,
+                ..Default::default()
             },
             &[],
         )
@@ -239,6 +239,7 @@ mod tests {
         let sort = Sort {
             by: By::From,
             down: true,
+            group: None,
         };
         let order = arranged(&list, &by_name(&list), sort, &[]);
         assert_eq!(

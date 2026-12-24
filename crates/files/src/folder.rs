@@ -1,19 +1,27 @@
 //! What one pane shows of a folder: its rows in order, which are chosen,
 //! where the keyboard is and how far it is scrolled. A file is known by its
 //! place in the listing. Rows come and go with every sort and filter.
-use crate::{Chosen, Mods};
+use crate::{
+    groups::{Lines, Span},
+    rename::{Called, Naming},
+    Chosen, Grid, Mods, Picture,
+};
 use platform_win::listing::*;
 use render::Image;
-use std::{collections::HashMap, ffi::OsString, path::PathBuf, sync::Arc};
+use std::{
+    borrow::Cow, cell::RefCell, collections::HashMap, ffi::OsString, path::PathBuf, sync::Arc,
+};
 
 /// A folder that a worker has read, sorted and found the first icons for.
+#[derive(Clone)]
 pub struct Loaded {
     pub path: PathBuf,
     pub list: Arc<Listing>,
     /// Every entry in the order of its name.
     pub names: Arc<Vec<u32>>,
-    /// Every entry as `sort` wants it.
+    /// Every entry as `sort` wants it, and the groups they stand in then.
     pub order: Arc<Vec<u32>>,
+    pub groups: Option<Arc<Groups>>,
     pub sort: Sort,
     pub at: Option<Whereabouts>,
     /// Bytes free where it is.
@@ -25,10 +33,18 @@ pub struct Folder {
     pub list: Arc<Listing>,
     pub names: Arc<Vec<u32>>,
     order: Arc<Vec<u32>>,
+    pub(crate) groups: Option<Arc<Groups>>,
     pub sort: Sort,
-    /// What is shown: the order without hidden files and what the filter
-    /// leaves out.
+    /// What is shown: the order without hidden files, what the filter leaves
+    /// out and what lies in a folded group.
     pub rows: Arc<Vec<u32>>,
+    /// The groups with files in them, from top to bottom.
+    pub(crate) spans: Vec<Span>,
+    pub(crate) lines: RefCell<Lines>,
+    /// The groups of which only the heading is shown.
+    pub(crate) folded: Vec<Head>,
+    /// The group on whose heading the keyboard is.
+    pub on_head: Option<usize>,
     pub chosen: Chosen,
     /// Files that were cut and wait to be pasted.
     pub cut: Chosen,
@@ -36,15 +52,27 @@ pub struct Folder {
     anchor: Option<u32>,
     /// How far the first row lies above the top edge, in units.
     pub top: f64,
+    /// The file that kept its place when the grid changed, and how far down
+    /// that was. While nobody scrolls, it is kept again.
+    pub(crate) held: Option<(u32, f64)>,
     pub filter: String,
     pub free: Option<u64>,
     pub at: Option<Whereabouts>,
     /// Icons of files that each have their own. None says that one has none
     /// after all.
     pub icons: HashMap<u32, Option<Arc<Image>>>,
+    /// Pictures of the files around what is in sight.
+    pub pictures: HashMap<u32, Picture>,
     pub show_hidden: bool,
     /// The files that may be shown at all.
     pub all: usize,
+    /// The one whose name is being written.
+    pub(crate) naming: Option<Naming>,
+    /// Names that were given and that no reading of the folder has shown yet.
+    pub(crate) called: HashMap<u32, Called>,
+    /// The file under the keyboard has another name, and may go elsewhere
+    /// with it. It is to stay in sight.
+    pub(crate) renamed: bool,
 }
 /// How a rectangle of rows changes what was chosen before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +88,7 @@ impl Folder {
             list: l.list,
             names: l.names,
             order: l.order,
+            groups: l.groups,
             sort: l.sort,
             free: l.free,
             at: l.at,
@@ -72,7 +101,11 @@ impl Folder {
     fn is_hidden(&self, i: usize) -> bool {
         self.list.is(i, HIDDEN)
     }
-    fn arrange(&mut self) {
+    pub(crate) fn arrange(&mut self) {
+        self.sift();
+        self.split()
+    }
+    fn sift(&mut self) {
         let n = self.list.len();
         self.all = if self.show_hidden {
             n
@@ -98,7 +131,8 @@ impl Folder {
         let kept = matching(&self.list, self.rows.len(), at, &self.filter);
         let mut kept = kept.iter();
         let rows = those(&self.rows, |_| kept.next() == Some(&true));
-        self.rows = Arc::new(rows)
+        self.rows = Arc::new(rows);
+        self.split()
     }
     pub fn entry(&self, row: usize) -> Option<u32> {
         self.rows.get(row).copied()
@@ -112,10 +146,25 @@ impl Folder {
     /// The path of a file in it, as a person knows it: one in the bin goes by
     /// where it was.
     pub fn path_of(&self, entry: u32) -> PathBuf {
+        if let Some(called) = self.called.get(&entry) {
+            return self.path.join(&called.name);
+        }
         match self.list.binned(entry as usize) {
             Some(binned) => binned.from.clone(),
             None => self.path.join(self.list.part(entry as usize)),
         }
+    }
+    /// The name of a file as it is shown.
+    pub fn shown(&self, entry: u32) -> Cow<'_, str> {
+        match self.called.get(&entry) {
+            Some(called) => Cow::Borrowed(&called.name),
+            None => self.list.shown(entry as usize),
+        }
+    }
+    /// The files that got another name since the list was read.
+    pub fn given(&self) -> HashMap<u32, String> {
+        let names = self.called.iter();
+        names.map(|(i, c)| (*i, c.name.clone())).collect()
     }
     /// Where a file lies now, to look into it.
     pub fn lies_at(&self, entry: u32) -> PathBuf {
@@ -136,10 +185,28 @@ impl Folder {
         rows.filter(|i| self.chosen.has(*i)).collect()
     }
 
-    pub fn resort(&mut self, order: Arc<Vec<u32>>, sort: Sort) {
+    pub fn resort(&mut self, order: Arc<Vec<u32>>, groups: Option<Arc<Groups>>, sort: Sort) {
+        let on = self.head_on();
         self.order = order;
+        self.groups = groups;
         self.sort = sort;
-        self.arrange()
+        self.arrange();
+        self.on_head = self.head_again(on)
+    }
+    fn head_on(&self) -> Option<Head> {
+        Some(self.groups.as_ref()?.heads.get(self.on_head?)?.clone())
+    }
+    /// The same heading among other groups, while it is still there.
+    fn head_again(&self, head: Option<Head>) -> Option<usize> {
+        let (head, groups) = (head?, self.groups.as_ref()?);
+        let of = groups.heads.iter().position(|h| *h == head)?;
+        self.spans.iter().any(|s| s.of == of).then_some(of)
+    }
+    /// The keyboard is on a file, and on no heading.
+    pub(crate) fn stand(&mut self, entry: Option<u32>) {
+        self.cursor = entry;
+        self.anchor = entry;
+        self.on_head = None
     }
     /// Show only what matches. What is no longer in view is not chosen
     /// either: nobody may act on a file they cannot see.
@@ -150,7 +217,7 @@ impl Folder {
         // One letter more finds nothing that was not found before. A pattern
         // may: it is for the whole of a name.
         let old = std::mem::replace(&mut self.filter, filter.into());
-        let on = !old.trim().is_empty() && filter.starts_with(&old);
+        let on = !old.trim().is_empty() && filter.starts_with(&old) && self.folded.is_empty();
         if on && !filter.contains(['*', '?']) {
             self.narrow()
         } else {
@@ -163,7 +230,7 @@ impl Folder {
         self.arrange();
         self.only_visible()
     }
-    fn only_visible(&mut self) {
+    pub(crate) fn only_visible(&mut self) {
         if self.chosen.count() > 0 {
             let old = std::mem::take(&mut self.chosen);
             for i in self.rows.iter().filter(|i| old.has(**i)) {
@@ -173,20 +240,53 @@ impl Folder {
         if self.cursor.is_some_and(|c| self.row_of(c).is_none()) {
             self.cursor = self.rows.first().copied()
         }
+        self.on_head = self.head_again(self.head_on())
+    }
+    /// Files that were given a name, by where that name is now.
+    fn named(&self, called: &HashMap<u32, Called>) -> HashMap<u32, u32> {
+        if called.is_empty() {
+            return HashMap::new();
+        }
+        let names = called.iter().map(|(i, c)| (c.name.as_bytes(), *i));
+        let names: HashMap<&[u8], u32> = names.collect();
+        let is = |at: u32| Some((*names.get(self.list.name(at as usize))?, at));
+        (0..self.list.len() as u32).filter_map(is).collect()
     }
     /// The same folder, read again. Every file keeps what it was: chosen,
     /// cut, under the keyboard. The row at the top stays where it is.
-    pub fn follow(&mut self, new: Loaded, row: f32) {
+    pub fn follow(&mut self, new: Loaded, g: &Grid) {
+        let first = self.seen(g, 0.).start;
+        let rest = match self.rows.len() {
+            0 => 0.,
+            n => self.top - self.place(g, first.min(n - 1)).1,
+        };
+        self.held = None;
         let old = std::mem::replace(&mut self.list, new.list);
-        let first = (self.top / row as f64) as usize;
-        let rest = self.top - first as f64 * row as f64;
         let above = self.rows.clone();
         self.free = new.free;
         self.at = new.at;
         self.names = new.names;
         self.order = new.order;
+        let on = self.head_on();
+        self.groups = new.groups;
         self.sort = new.sort;
-        let map = |wanted: &[u32]| self.list.follow(&old, wanted);
+        let mut called = std::mem::take(&mut self.called);
+        let named = self.named(&called);
+        let map = |wanted: &[u32]| {
+            let mut found = self.list.follow(&old, wanted);
+            if !named.is_empty() {
+                for (i, to) in wanted.iter().zip(&mut found) {
+                    let named = named.get(i).copied();
+                    // A drive that gives its files no numbers has only their
+                    // names to know them by.
+                    *to = match old.id(*i as usize) {
+                        0 => named.or(*to),
+                        _ => to.or(named),
+                    }
+                }
+            }
+            found
+        };
         let over = |c: &mut Chosen| {
             if c.count() > 0 {
                 let wanted: Vec<u32> = std::mem::take(c).each().collect();
@@ -214,17 +314,19 @@ impl Folder {
         self.anchor = anchor.and_then(near);
         let top = above.get(first).copied().filter(|_| self.top > 0.);
         let top = top.and_then(near);
-        self.icons = {
-            let kept: Vec<u32> = self.icons.keys().copied().collect();
-            let to = map(&kept);
-            kept.iter()
-                .zip(to)
-                .filter_map(|(a, b)| Some((b?, self.icons.remove(a)?)))
-                .collect()
-        };
+        self.icons = moved(&mut self.icons, map);
+        self.pictures = moved(&mut self.pictures, map);
+        self.called = moved(&mut called, map);
+        // One that is not done yet still has its old name on the disk.
+        let list = &self.list;
+        let differs = |i: u32, c: &Called| list.name(i as usize) != c.name.as_bytes();
+        self.called.retain(|i, c| !c.done && differs(*i, c));
+        self.naming = self.naming.take().and_then(|n| n.follow(map));
+        self.check_pictures();
         self.arrange();
+        self.on_head = self.head_again(on);
         if let Some(at) = top.and_then(|t| self.row_of(t)) {
-            self.top = at as f64 * row as f64 + rest
+            self.top = self.place(g, at).1 + rest
         }
     }
 
@@ -241,12 +343,17 @@ impl Folder {
             }
             _ => self.only(entry),
         }
-        self.cursor = Some(entry)
+        self.go_on(entry)
+    }
+    /// The keyboard goes on to a file. What it reaches from stays.
+    pub(crate) fn go_on(&mut self, entry: u32) {
+        self.cursor = Some(entry);
+        self.on_head = None
     }
     pub fn only(&mut self, entry: u32) {
         self.chosen.clear();
         self.chosen.set(&self.list, entry, true);
-        (self.cursor, self.anchor) = (Some(entry), Some(entry))
+        self.stand(Some(entry))
     }
     /// Choose everything from the anchor to a row.
     fn reach(&mut self, row: usize, add: bool) {
@@ -274,17 +381,16 @@ impl Folder {
             (add, true) => self.reach(row.min(self.rows.len() - 1), add),
             _ => return self.only(entry),
         }
-        self.cursor = Some(entry)
+        self.go_on(entry)
     }
     /// The rows under a rectangle, on top of what was chosen before it.
-    pub fn band(&mut self, before: &Chosen, rows: std::ops::Range<usize>, how: Band) {
+    pub fn band(&mut self, before: &Chosen, rows: impl Iterator<Item = usize>, how: Band) {
         self.chosen = if how == Band::Alone {
             Chosen::default()
         } else {
             before.clone()
         };
-        for r in rows.start..rows.end.min(self.rows.len()) {
-            let entry = self.rows[r];
+        for entry in rows.filter_map(|r| self.rows.get(r).copied()) {
             let on = how != Band::Toggle || !before.has(entry);
             self.chosen.set(&self.list, entry, on)
         }
@@ -292,7 +398,7 @@ impl Folder {
     /// The anchor stays where the rectangle began.
     pub fn band_from(&mut self, row: usize) {
         if let Some(entry) = self.entry(row.min(self.rows.len().saturating_sub(1))) {
-            (self.cursor, self.anchor) = (Some(entry), Some(entry))
+            self.stand(Some(entry))
         }
     }
     pub fn choose_all(&mut self) {
@@ -332,12 +438,12 @@ impl Folder {
     pub fn choose_names(&mut self, names: &[OsString]) {
         self.chosen.clear();
         let found: Vec<u32> = self.find_names(names).into_iter().flatten().collect();
+        self.unfold_for(&found);
         for i in &found {
             self.chosen.set(&self.list, *i, true)
         }
         let first = found.iter().filter_map(|i| self.row_of(*i)).min();
-        self.cursor = first.and_then(|r| self.entry(r));
-        self.anchor = self.cursor;
+        self.stand(first.and_then(|r| self.entry(r)));
         self.only_visible()
     }
     /// The next file whose name begins with what was typed, from a row on
@@ -349,25 +455,6 @@ impl Folder {
             let name = self.list.name(self.rows[*r] as usize);
             begins(name, &wanted)
         })
-    }
-
-    /// How far it can be scrolled where `view` units are in sight.
-    pub fn most(&self, row: f32, view: f32) -> f64 {
-        (self.rows.len() as f64 * row as f64 - view as f64).max(0.)
-    }
-    /// Scroll as little as brings a row into sight.
-    pub fn reveal(&mut self, at: usize, row: f32, view: f32) {
-        let y = at as f64 * row as f64;
-        let low = y + row as f64 - view as f64;
-        self.top = self.top.min(y).max(low).clamp(0., self.most(row, view))
-    }
-    /// Bring a row to the middle, unless it is in sight already.
-    pub fn centre(&mut self, at: usize, row: f32, view: f32) {
-        let y = at as f64 * row as f64;
-        if y < self.top || y + row as f64 > self.top + view as f64 {
-            let to = y - (view - row) as f64 / 2.;
-            self.top = to.clamp(0., self.most(row, view))
-        }
     }
 }
 fn begins(name: &[u8], wanted: &[char]) -> bool {
@@ -573,26 +660,51 @@ fn fits<T>(name: &[T], pattern: &[char], letter: impl Fn(&T) -> char) -> bool {
     pattern[p..].iter().all(|c| *c == '*')
 }
 
+/// What was known of files, by where they are in another listing.
+fn moved<T>(
+    of: &mut HashMap<u32, T>,
+    map: impl FnOnce(&[u32]) -> Vec<Option<u32>>,
+) -> HashMap<u32, T> {
+    let kept: Vec<u32> = of.keys().copied().collect();
+    let to = map(&kept);
+    kept.iter()
+        .zip(to)
+        .filter_map(|(a, b)| Some((b?, of.remove(a)?)))
+        .collect()
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::Ordered;
 
+    /// What a worker makes of a folder, with made up words for the types.
+    pub fn in_order(list: &Listing, names: &[u32], sort: Sort) -> Ordered {
+        let kinds: Vec<u32> = (0..list.kinds() as u32).collect();
+        let order = arranged(list, names, sort, &kinds);
+        let word = |k| format!("{} File", list.extension(k).to_uppercase()).into();
+        let words: Vec<Arc<str>> = (0..list.kinds() as u16).map(word).collect();
+        match Groups::new(list, sort, &words, Moment::now()) {
+            Some(g) => (Arc::new(g.arrange(list, &order)), Some(Arc::new(g))),
+            None => (Arc::new(order), None),
+        }
+    }
     pub fn loaded(files: &[(&str, u64, i64, u32)], sort: Sort) -> Loaded {
         let list = Listing::sample(files.iter().copied());
         let names = by_name(&list);
-        let kinds: Vec<u32> = (0..list.kinds() as u32).collect();
-        let order = arranged(&list, &names, sort, &kinds);
+        let (order, groups) = in_order(&list, &names, sort);
         Loaded {
             path: r"C:\some\folder".into(),
             list: Arc::new(list),
             names: Arc::new(names),
-            order: Arc::new(order),
+            order,
+            groups,
             sort,
             at: None,
             free: Some(1 << 30),
         }
     }
-    fn folder(names: &[&str]) -> Folder {
+    pub fn folder(names: &[&str]) -> Folder {
         let files: Vec<_> = names.iter().map(|n| (*n, 1, 1, 0)).collect();
         Folder::new(loaded(&files, Sort::default()), false)
     }
@@ -683,7 +795,7 @@ pub mod tests {
         now.remove(3);
         now.push(("a new one", 1, 1, 0));
         let new = loaded(&now, Sort::default());
-        f.follow(new, 28.);
+        f.follow(new, &crate::Shape::Details.grid(crate::grid::tests::ROWS));
         assert_eq!(picked(&f), ["file 40"]);
         // `file 38` is still the first in sight, five units past the edge.
         let first = f.entry((f.top / 28.) as usize).unwrap() as usize;
@@ -864,21 +976,5 @@ pub mod tests {
         assert_eq!(name(f.find_from("be", 0)).as_deref(), Some("bear"));
         assert_eq!(f.find_from("q", 0), None);
         assert_eq!(folder(&[]).find_from("q", 0), None)
-    }
-    #[test]
-    fn a_row_is_brought_into_sight_by_the_shortest_way() {
-        let names: Vec<String> = (0..100).map(|i| format!("{i}")).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let mut f = folder(&names);
-        f.reveal(50, 28., 280.);
-        assert_eq!(f.top, 51. * 28. - 280.);
-        f.reveal(45, 28., 280.);
-        assert_eq!(f.top, 51. * 28. - 280.);
-        f.reveal(0, 28., 280.);
-        assert_eq!(f.top, 0.);
-        f.centre(50, 28., 280.);
-        assert_eq!(f.top, 50. * 28. - 126.);
-        f.top = f.most(28., 280.);
-        assert_eq!(f.top, 100. * 28. - 280.)
     }
 }

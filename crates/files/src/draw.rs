@@ -3,6 +3,7 @@
 //! way to show a choice, its own folder and its own gauge.
 use crate::{
     layout::{BAR, FOOT, INSET, TITLE},
+    sheet::Sheet,
     words, Files, Part, Rect, Spot,
 };
 use platform_win::listing::{By, FOLDER, LINK};
@@ -12,7 +13,10 @@ use render::{
 };
 
 mod bars;
-mod marks;
+mod groups;
+mod icons;
+pub(crate) mod marks;
+mod names;
 mod page;
 mod rows;
 mod side;
@@ -83,13 +87,13 @@ impl Skin {
         }
     }
     /// The same for what is drawn on the sheet.
-    fn there(&self) -> Self {
+    pub(crate) fn there(&self) -> Self {
         Self {
             quiet: self.quiet_there,
             ..*self
         }
     }
-    fn is(&self, style: InterfaceStyle) -> bool {
+    pub(crate) fn is(&self, style: InterfaceStyle) -> bool {
         self.body.style == style
     }
     /// The light on a chosen row goes with the pointer.
@@ -97,11 +101,11 @@ impl Skin {
         self.is(InterfaceStyle::Sable) && !self.body.contrast
     }
     /// Words that are there to be found, not to be read first.
-    fn quiet(&self) -> u32 {
+    pub(crate) fn quiet(&self) -> u32 {
         self.quiet
     }
     /// Words that only explain what lies beside them.
-    fn faint(&self) -> u32 {
+    pub(crate) fn faint(&self) -> u32 {
         if self.body.contrast {
             return self.quiet();
         }
@@ -122,7 +126,7 @@ impl Fades for Palette {
     }
 }
 /// A line of text the way almost all of them are set.
-fn line(text: &str, x: f32, y: f32, w: f32, size: f32, ink: u32) -> Line<'_> {
+pub(crate) fn line(text: &str, x: f32, y: f32, w: f32, size: f32, ink: u32) -> Line<'_> {
     Line {
         text,
         x,
@@ -134,6 +138,17 @@ fn line(text: &str, x: f32, y: f32, w: f32, size: f32, ink: u32) -> Line<'_> {
         cut: Cut::End,
         right: false,
     }
+}
+/// The paper of what lies over files. Nothing blurs those, so nothing shows
+/// through.
+fn over_files(s: &Skin) -> Palette {
+    let mut p = s.sheet.lifted().lifted();
+    if p.glass && !p.light {
+        p.raised = mix(p.raised, WHITE, 0.07);
+        p.base = mix(p.base, WHITE, 0.05)
+    }
+    p.alpha = 1.;
+    p
 }
 /// The body of the window and the sheets on it. They cover all of it several
 /// times over, and stay the same while files are scrolled, chosen or
@@ -147,6 +162,8 @@ struct Under {
     grid: Rect,
     /// Each pane's, and whether it is the one of two with the keyboard.
     sheets: [Option<(Rect, bool)>; 2],
+    /// That of the pane that shows what is in a file.
+    beside: Option<Rect>,
 }
 impl Under {
     fn draw(c: &Canvas, u: Self) {
@@ -160,10 +177,17 @@ impl Under {
             let (x, y) = (c.snap(u.side.right()) - c.px, TITLE + BAR);
             let line = if s.body.contrast { 0.4 } else { 0.1 };
             c.fill(x, y, c.px, u.size.1 - y, 0., WHITE, line);
+            if let Some(at) = u.beside {
+                let x = c.snap(at.x) - c.px;
+                c.fill(x, y, c.px, at.h, 0., WHITE, line)
+            }
             marks::grid(c, s, u.grid)
         }
         for (at, mine) in u.sheets.into_iter().flatten() {
             rows::draw_paper(c, s, at, mine)
+        }
+        if let Some(at) = u.beside {
+            rows::draw_paper(c, s, at, false)
         }
     }
 }
@@ -178,7 +202,11 @@ impl Files {
         for i in 0..self.panes().len().min(self.layout.panes.len()) {
             self.draw_sheet(c, s, i)
         }
+        self.draw_beside(c, s);
         self.draw_foot(c, s);
+        self.draw_naming(c, s);
+        self.draw_peek(c, s);
+        self.draw_batch(c, s);
         self.draw_choices(c, s);
         self.draw_focus(c, s)
     }
@@ -217,11 +245,54 @@ impl Files {
                 let l = l.panes.get(i).filter(|_| i < self.panes().len())?;
                 Some((l.sheet, two && i == self.at_pane()))
             }),
+            beside: l.beside,
         }
+    }
+    fn draw_beside(&self, c: &Canvas, s: &Skin) {
+        if let (Some(_), Some(view)) = (self.layout.beside, self.view(false)) {
+            view.draw(c, s, (0., 0.), self.pressed_in(false))
+        }
+    }
+    /// What of a view the pointer is on.
+    fn pressed_in(&self, over: bool) -> Option<crate::preview::Press> {
+        match self.over {
+            Some(Spot::LookAt(o, press)) if o == over => Some(press),
+            _ => None,
+        }
+    }
+    /// A sheet over the list, wherever it is on its way, with what is on it.
+    /// That is told where the sheet is, and how much of it is to be seen.
+    fn draw_over(&self, c: &Canvas, s: &Skin, sheet: &Sheet, what: impl FnOnce(Rect, f32)) {
+        let (at, seen, words) = sheet.now(self.now);
+        let (x, y) = (c.snap(at.x), c.snap(at.y));
+        let at = Rect::new(x, y, c.snap(at.w), c.snap(at.h));
+        c.fade(seen, || {
+            marks::paper(c, over_files(s), at, 14.);
+            let _clip = c.clip_scope(at.x, at.y, at.w, at.h);
+            what(at, words)
+        })
+    }
+    fn draw_peek(&self, c: &Canvas, s: &Skin) {
+        let Some(peek) = &self.peek else { return };
+        let to = peek.sheet.place();
+        self.draw_over(c, s, &peek.sheet, |at, words| {
+            let by = (at.x - to.x, at.y - to.y);
+            c.fade(words, || peek.view.draw(c, s, by, self.pressed_in(true)));
+            if let Some(b) = self.control(Spot::ClosePeek).map(|c| c.at) {
+                let _ink = c.pale_scope(s.sheet.light);
+                let b = Rect::new(b.x + at.right() - to.right(), b.y + at.y - to.y, b.w, b.h);
+                let hot = self.over == Some(Spot::ClosePeek);
+                if hot {
+                    marks::face(c, s, b, 0.08)
+                }
+                let ink = if hot { WHITE } else { s.there().quiet() };
+                c.glyph_stamp(Glyph::Close, b.x + (b.w - 14.) / 2., b.mid() - 7., 14., ink)
+            }
+        })
     }
     /// The keyboard's place where that is not the list.
     fn draw_focus(&self, c: &Canvas, s: &Skin) {
-        if !self.by_keys || !self.active || self.address.is_some() {
+        if !self.by_keys || !self.active || self.address.is_some() || self.batch.is_some() {
             return;
         }
         if matches!(self.part, Part::List | Part::Filter) {
@@ -315,15 +386,15 @@ impl Files {
             return (String::new(), false);
         };
         let text = if f.chosen.count() > 0 {
-            words::selected(f.chosen.count(), f.rows.len(), f.chosen.bytes())
+            words::selected(f.chosen.count(), f.count(), f.chosen.bytes())
         } else if !f.filter.trim().is_empty() {
-            words::shown(f.rows.len(), f.all)
+            words::shown(f.count(), f.all)
         } else if let Some(going) = pane.going.as_ref().filter(|_| pane.partly) {
             words::reading(going.so_far.max(f.list.len()))
         } else if pane.partly {
-            words::partly(f.rows.len())
+            words::partly(f.count())
         } else {
-            words::items(f.rows.len())
+            words::items(f.count())
         };
         (text, false)
     }
@@ -333,7 +404,7 @@ impl Files {
         let i = entry as usize;
         let folder = f.list.is(i, FOLDER);
         match by {
-            By::Name => out.push_str(&f.list.shown(i)),
+            By::Name => out.push_str(&f.shown(entry)),
             By::From => {
                 if let Some(folder) = f.list.was_in(i) {
                     out.push_str(&folder.to_string_lossy())
@@ -352,9 +423,7 @@ impl Files {
             By::Kind => {
                 let shared = self.shared.borrow();
                 let ending = f.list.extension(f.list.kind(i));
-                if let Some(kind) = shared.kinds.of(ending, self.icon_px()) {
-                    out.push_str(&kind.words)
-                }
+                out.push_str(shared.kinds.words(ending).unwrap_or_default())
             }
             By::Size if !folder => words::size(f.list.size(i), out),
             By::Size => {}

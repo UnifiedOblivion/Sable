@@ -47,7 +47,7 @@ fn key(hwnd: HWND, key: VIRTUAL_KEY) {
 fn row(m: &Manager, i: usize) -> (i32, i32) {
     let f = &m.windows[0].files;
     let l = &f.layout.panes[0];
-    let at = (l.names[i] - 4., f.row_y(0, i) + 10.);
+    let at = (l.names[i] - 4., f.place(0, i).y + 10.);
     ((at.0 * f.scale) as i32, (at.1 * f.scale) as i32)
 }
 fn right_click(hwnd: HWND, at: (i32, i32)) {
@@ -124,10 +124,19 @@ fn a_right_click_opens_it_and_what_is_pressed_is_done() {
         press("Delete for good");
         assert!(until(2000, is_shut));
         assert_eq!(done.take(), [Change::Delete(vec![file.clone()])]);
-        // The keys do the same with no menu.
-        key(hwnd, VK_F2);
+        // A new name is written first, and only then is anything asked for.
+        right_click(hwnd, manager(|m| row(m, 1)).unwrap());
+        assert!(until(2000, is_open));
+        press("Rename");
+        assert!(until(2000, |m| is_shut(m) && m.windows[0].files.is_naming()));
+        assert!(done.borrow().is_empty());
+        post(hwnd, WM_CHAR, 'n' as usize, (0, 0));
+        key(hwnd, VK_RETURN);
         assert!(until(2000, |_| !done.borrow().is_empty()));
-        assert_eq!(done.take(), [Change::Rename(vec![file.clone()])]);
+        let [Change::Rename(_, names)] = &done.take()[..] else {
+            panic!()
+        };
+        assert_eq!(names[..], [(file.clone(), "n.txt".to_string())]);
         // Nothing was done to a file by anybody here.
         assert!(file.exists());
         // The window goes, and the menu with it.

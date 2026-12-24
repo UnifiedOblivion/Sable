@@ -2,9 +2,9 @@
 //! opens below the path.
 use super::{line, marks, Skin};
 use crate::{
-    layout::{CHOICE, INSET, SMALL, TEXT},
-    mouse::FILTER_TEXT,
-    words, Choice, Deed, Field, Files, Part, Rect, Spot,
+    layout::{CHOICE, INSET, PART, SMALL, TEXT},
+    well::FILTER_TEXT,
+    words, Choice, Deed, Field, Files, Part, Rect, Shape, Spot,
 };
 use platform_win::listing::Place;
 use render::{mix, Canvas, Glyph, InterfaceStyle, Line, WHITE};
@@ -137,8 +137,29 @@ impl Files {
             self.draw_path(c, s, i);
             self.draw_filter(c, s, i)
         }
+        self.draw_look(c, s);
         let split = self.panes().len() > 1;
-        self.draw_window(c, s, Spot::Split, 0.5, split)
+        self.draw_window(c, s, Spot::Split, 0.5, split);
+        self.draw_window(c, s, Spot::Preview, -0.62, self.beside.on)
+    }
+    /// The button with the ways to show a folder. It has the present one on
+    /// it, and rests on a page, which has only one.
+    fn draw_look(&self, c: &Canvas, s: &Skin) {
+        let Some(at) = self.control(Spot::View).map(|c| c.at) else {
+            return;
+        };
+        let there = self.pane().page.is_none();
+        let ink = match (there, self.over == Some(Spot::View)) {
+            (true, true) => WHITE,
+            _ => s.quiet(),
+        };
+        if there {
+            self.draw_face(c, s, Spot::View)
+        }
+        let rows = self.pane().shape == Shape::Details;
+        c.fade(if there { 1. } else { 0.4 }, || {
+            marks::look(c, at.x + 7., at.mid() - 8., rows, ink)
+        })
     }
     fn draw_path(&self, c: &Canvas, s: &Skin, i: usize) {
         let l = &self.layout.panes[i];
@@ -228,13 +249,7 @@ impl Files {
         let (Some(at), Some(a)) = (self.layout.choices, &self.address) else {
             return;
         };
-        // It lies over files, which nothing blurs, so nothing shows through.
-        let mut p = s.sheet.lifted().lifted();
-        if p.glass && !p.light {
-            p.raised = mix(p.raised, WHITE, 0.07);
-            p.base = mix(p.base, WHITE, 0.05)
-        }
-        p.alpha = 1.;
+        let p = super::over_files(s);
         marks::paper(c, p, at, 12.);
         let s = &s.there();
         let _ink = c.pale_scope(p.light);
@@ -246,6 +261,12 @@ impl Files {
             let Some(row) = self.control(Spot::Choice(i)).map(|c| c.at) else {
                 continue;
             };
+            if a.begins_part(i) {
+                let strong = s.body.contrast || c.theme().is_some();
+                let y = c.snap(row.y - PART / 2.);
+                let a = if strong { 0.4 } else { 0.08 };
+                c.fill(row.x + 8., y, row.w - 16., c.px, 0., WHITE, a)
+            }
             let chosen = a.at == Some(i);
             if chosen {
                 let words = match choice {
@@ -315,7 +336,10 @@ impl Files {
                 }
                 Choice::Deed(deed) => {
                     let (name, keys) = words::deed(*deed);
-                    // Under the header it stands in line with the columns.
+                    if self.is_on(choice) {
+                        c.glyph_stamp(Glyph::Check, x, y, 16., ink)
+                    }
+                    // Under a control it leaves room for the mark.
                     let x = row.x + if a.under.is_some() { 32. } else { 10. };
                     c.line_of(line(name, x, row.mid(), row.right() - 10. - x, TEXT, ink));
                     aside(keys)
@@ -325,7 +349,7 @@ impl Files {
     }
 }
 /// The well a text is written in.
-fn draw_box(c: &Canvas, s: &Skin, at: Rect, on: bool) {
+pub(super) fn draw_box(c: &Canvas, s: &Skin, at: Rect, on: bool) {
     let r = c.pill(at.h);
     c.fill(
         at.x,
@@ -343,24 +367,39 @@ fn draw_box(c: &Canvas, s: &Skin, at: Rect, on: bool) {
 }
 /// A text that is written, with what is marked in it and its caret. The
 /// caret stands still: nothing here wakes up only to blink.
-fn draw_field(c: &Canvas, s: &Skin, f: &Field, hint: &str, x: f32, area: Rect, caret: bool) {
+pub(super) fn draw_field(
+    c: &Canvas,
+    s: &Skin,
+    f: &Field,
+    hint: &str,
+    x: f32,
+    area: Rect,
+    caret: bool,
+) {
     let y = area.mid();
     let r = c.renderer();
     let _clip = c.clip_scope(x - 1., area.y, area.right() - x - 4., area.h);
     let from = x - f.shift;
     if caret && !f.marked().is_empty() {
-        let (a, b) = (f.marked().start, f.marked().end);
-        let (a, b) = (r.edge(&f.text, a, TEXT, 0), r.edge(&f.text, b, TEXT, 0));
-        c.fill(from + a, y - 9., b - a, 18., 2., s.hue, 0.45)
+        for (at, wide) in r.spans(&f.text, f.marked(), TEXT, 0) {
+            c.fill(from + at, y - 9., wide, 18., 2., s.hue, 0.45)
+        }
     }
-    if f.text.is_empty() {
+    let seen = f.seen();
+    if seen.text.is_empty() {
         c.line_of(line(hint, x, y, area.w, TEXT, s.quiet()));
     } else {
         // Its end is pushed out of view, never cut.
-        c.line_of(line(&f.text, from, y, 8000., TEXT, WHITE));
+        c.line_of(line(&seen.text, from, y, 8000., TEXT, WHITE));
+    }
+    if !seen.made.is_empty() {
+        // What an input method has not written yet has a line under it.
+        for (at, wide) in r.spans(&seen.text, seen.made, TEXT, 0) {
+            c.fill(from + at, y + 8., wide, c.px, 0., WHITE, 0.8)
+        }
     }
     if caret {
-        let at = c.snap(from + r.edge(&f.text, f.caret, TEXT, 0));
+        let at = c.snap(from + r.edge(&seen.text, seen.caret, TEXT, 0));
         c.fill(at, y - 9., c.px.max(1.), 18., 0., WHITE, 0.95)
     }
 }

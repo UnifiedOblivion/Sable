@@ -285,7 +285,11 @@ fn of_bin(can: Can) -> Vec<Row> {
 /// What a menu for this can hold of ours. A key does what its row does, and
 /// nothing where there is none.
 pub(super) fn own(files: &Files, on: &On) -> Vec<Row> {
-    let can = files.can;
+    // Nothing is written on a page.
+    let can = Can {
+        rename: files.can.rename && !files.has_page(),
+        ..files.can
+    };
     match on {
         On::Files(p) => of_files(p, can),
         On::Binned(p) => of_binned(p, can),

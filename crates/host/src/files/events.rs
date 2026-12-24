@@ -79,6 +79,7 @@ impl Manager {
         f.now = now();
         f.can = can.unwrap_or(f.can);
         let mut changed = true;
+        let names = f.gives_names();
         if matches!(
             event,
             Event::Down(..) | Event::Wheel(..) | Event::Key(..) | Event::Pressed(_)
@@ -107,11 +108,8 @@ impl Manager {
                 ));
             },
             Event::Active(on) => {
-                f.active = on;
-                if !on {
-                    f.let_loose();
-                    f.leave_list()
-                }
+                f.set_active(on);
+                f.double = f64::from(unsafe { GetDoubleClickTime() }) / 1000.;
                 let any = self.windows.iter().any(|w| w.files.active);
                 listing::watch_closely(any)
             }
@@ -128,7 +126,7 @@ impl Manager {
             Event::Down(b, x, y, n) => f.down(input::button(b), unit(x, y), n, m),
             Event::Up(b, x, y) => f.up(input::button(b), unit(x, y), m),
             Event::Wheel(0., down) => {
-                let page = (f.rows_high() / f.row.height()).floor() - 1.;
+                let page = f.lines_in_sight().floor() - 1.;
                 f.wheel(down, input::lines(page), m)
             }
             // Nothing here is wider than the window.
@@ -138,6 +136,10 @@ impl Manager {
                 None => changed = false,
             },
             Event::Char(c) => f.letter(c),
+            Event::Made => {
+                let (text, caret) = frame::made(hwnd);
+                f.compose(&text, caret)
+            }
             Event::Over(Some(c)) => {
                 if let Some(at) = middle(f, c) {
                     f.moved(at, m)
@@ -158,6 +160,12 @@ impl Manager {
         }
         let w = &mut self.windows[i];
         w.dirty |= changed;
+        let names = names || w.files.gives_names();
+        if changed && (names || w.files.is_looked_into()) {
+            // The next click may come before the next picture, and must not
+            // land on a box that is gone.
+            w.files.lay()
+        }
         let pointer = match (w.files.sizes(), w.files.writes()) {
             (true, _) => Pointer::Across,
             (_, true) => Pointer::Text,
@@ -169,6 +177,7 @@ impl Manager {
     /// Files of some type have another icon now.
     fn new_types(&mut self) {
         self.work.icons.forget();
+        self.work.pictures.new_types();
         for w in &mut self.windows {
             w.files.forget_icons();
             w.dirty = true
@@ -236,20 +245,12 @@ impl Manager {
         let Some(i) = self.at(hwnd) else { return };
         let f = &self.windows[i].files;
         match want {
-            Want::Read {
-                ticket,
-                path,
-                sort,
-                top,
-            } => {
-                let view = work::View {
-                    px: f.icon_px(),
-                    row: f.row.height(),
-                    high: f.rows_high(),
-                    top,
-                    hidden: self.shared.borrow().hidden,
-                };
-                self.work.read(ticket, path, sort, view)
+            Want::Read { ticket, path, sort } => {
+                // Somebody may have gone on elsewhere in the same breath.
+                let Some(first) = f.first(ticket) else { return };
+                let hidden = self.shared.borrow().hidden;
+                self.work
+                    .read(ticket, path, sort, work::View { first, hidden })
             }
             Want::Stop(ticket) => self.work.stop(ticket),
             Want::Order {
@@ -265,6 +266,8 @@ impl Manager {
             Want::Copy(text) => self.work.copy(hwnd, text),
             Want::Paste => self.work.paste(hwnd),
             Want::Look => self.look(),
+            Want::Peek(ask) => self.work.looks.ask(ask),
+            Want::Unpeek(ticket) => self.work.looks.stop(ticket),
             Want::Eject(root) => self.eject(hwnd, root),
             Want::Menu(wish) => self.open_menu(hwnd, wish),
             Want::Change(what) => self.menus.hands.change(hwnd, what),

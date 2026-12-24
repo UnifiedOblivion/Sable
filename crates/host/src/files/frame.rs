@@ -6,6 +6,7 @@
 //! So a message is written down and taken up when nothing else is going on,
 //! and what Windows wants to know at once is answered from a few numbers that
 //! are kept for it.
+use super::ime::{self, Made};
 use crate::{access, files::serve::unheard};
 use std::{cell::RefCell, collections::VecDeque};
 use windows::{
@@ -14,12 +15,7 @@ use windows::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
         System::LibraryLoader::GetModuleHandleW,
-        UI::{
-            Controls::*,
-            HiDpi::*,
-            Input::{Ime::*, KeyboardAndMouse::*},
-            WindowsAndMessaging::*,
-        },
+        UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
 
@@ -61,6 +57,9 @@ pub enum Event {
     Wheel(f32, f32),
     Key(VIRTUAL_KEY, bool),
     Char(char),
+    /// An input method has other letters that are not written yet. [`made`]
+    /// has them.
+    Made,
     /// The pointer is over one of the window's own buttons, or no longer.
     Over(Option<Caption>),
     Pressed(Caption),
@@ -104,8 +103,10 @@ struct Frame {
     /// The first half of a letter Windows sends in two.
     half: Option<u16>,
     pointer: Pointer,
-    /// Where text is written, for the window of an input method.
-    caret: (i32, i32),
+    /// Where text is written in one of our fields, for an input method, and
+    /// what that is putting together there.
+    caret: Option<(i32, i32)>,
+    made: (String, usize),
     /// Where the window stood before it filled the display.
     before: Option<WINDOWPLACEMENT>,
 }
@@ -205,8 +206,32 @@ pub fn set_pointer(hwnd: HWND, p: Pointer) {
         show_pointer(p)
     }
 }
-pub fn set_caret(hwnd: HWND, at: (i32, i32)) {
+/// The top of the caret in the field that is written in. None without one:
+/// then an input method shows its letters by itself.
+pub fn set_caret(hwnd: HWND, at: Option<(i32, i32)>) {
     frame(hwnd, |f| f.caret = at);
+}
+/// What an input method is putting together, and where in it it writes.
+pub fn made(hwnd: HWND) -> (String, usize) {
+    frame(hwnd, |f| f.made.clone()).unwrap_or_default()
+}
+/// Take up what an input method made. What it is done with comes as letters,
+/// as if they had been typed.
+pub fn put_together(hwnd: HWND, made: Made) {
+    for c in made.done {
+        tell(hwnd, Event::Char(c));
+    }
+    frame(hwnd, |f| f.made = (made.text, made.caret));
+    tell(hwnd, Event::Made);
+}
+/// Have the list of an input method stand beside the caret. False where no
+/// field of ours is written in.
+fn place_method(hwnd: HWND) -> bool {
+    let Some(at) = frame(hwnd, |f| f.caret).flatten() else {
+        return false;
+    };
+    ime::place(hwnd, at, (16. * scale(hwnd)).round() as i32);
+    true
 }
 /// Fill the display, over the taskbar too, or go back to where it was.
 pub fn fill_display(hwnd: HWND) -> Result<()> {
@@ -395,17 +420,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         {
             tell(hwnd, Event::Drives);
         }
-        // An input method writes beside the caret.
-        WM_IME_STARTCOMPOSITION => {
-            if let Some((x, y)) = frame(hwnd, |f| f.caret) {
-                let method = ImmGetContext(hwnd);
-                let form = COMPOSITIONFORM {
-                    dwStyle: CFS_POINT,
-                    ptCurrentPos: POINT { x, y },
-                    ..Default::default()
-                };
-                let _ = ImmSetCompositionWindow(method, &form);
-                let _ = ImmReleaseContext(hwnd, method);
+        // In a field an input method writes at the caret. Were this handed on,
+        // Windows would open a window of its own for it.
+        WM_IME_STARTCOMPOSITION if place_method(hwnd) => return LRESULT(0),
+        WM_IME_COMPOSITION if place_method(hwnd) => {
+            put_together(hwnd, ime::made(hwnd, l.0 as u32));
+            return LRESULT(0);
+        }
+        WM_IME_ENDCOMPOSITION => {
+            if !made(hwnd).0.is_empty() {
+                put_together(hwnd, Made::default())
             }
         }
         WM_ERASEBKGND => return LRESULT(1),
@@ -470,6 +494,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 msg,
                 WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_XBUTTONDBLCLK
             );
+            if !made(hwnd).0.is_empty() {
+                // It belongs where the caret is now, not where it will be.
+                ime::finish(hwnd)
+            }
             SetCapture(hwnd);
             frame(hwnd, |f| f.held = true);
             let (x, y) = at(l);
@@ -630,7 +658,8 @@ pub fn window(size: (f32, f32), beside: Option<HWND>, place: Option<(i32, i32)>)
                 pressed: None,
                 half: None,
                 pointer: Pointer::Arrow,
-                caret: (0, 0),
+                caret: None,
+                made: Default::default(),
                 before: None,
             })
         });

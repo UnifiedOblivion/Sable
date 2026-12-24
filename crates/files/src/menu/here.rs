@@ -10,6 +10,7 @@ impl Files {
     pub(crate) fn ask_menu(&mut self, over: Option<Spot>, at: (f32, f32), m: Mods) {
         let on = match over {
             Some(Spot::Row(..) | Spot::Beside(..)) => self.picked(),
+            Some(Spot::Group(..) | Spot::FoldGroup(..)) => self.picked(),
             Some(Spot::Blank(_)) => self.open_folder(),
             Some(spot) => self.at_spot(spot),
             None => None,
@@ -50,12 +51,13 @@ impl Files {
             let cursor = f.cursor_row().filter(seen);
             let row = cursor.or_else(|| l.rows.clone().find(|r| f.chosen.has(f.rows[*r])));
             let at = match row {
-                Some(r) => Rect::new(
-                    l.list.x + crate::layout::INSET,
-                    self.row_y(pane, r).max(l.list.y),
-                    0.,
-                    self.row.height(),
-                ),
+                // Beside its picture, or from the edge of its row on.
+                Some(r) => {
+                    let at = self.place(pane, r);
+                    let tile = l.tiles.get(r - l.rows.start);
+                    let x = tile.map_or(l.list.x + crate::layout::INSET, |t| t.picture.x);
+                    Rect::new(x, at.y.max(l.list.y), 0., at.h)
+                }
                 None => l.list.corner(),
             };
             Some((on, at))
@@ -86,7 +88,7 @@ impl Files {
         if rows.is_empty() {
             return None;
         }
-        let picked = Picked::new(f.path.clone(), f.list.clone(), rows);
+        let picked = Picked::of(f, rows);
         Some(if f.is_bin() {
             On::Binned(picked)
         } else {
@@ -216,7 +218,11 @@ impl Files {
                     Act::Cut => Change::Cut(on.paths()),
                     Act::Copy => Change::Copy(on.paths()),
                     Act::Paste => Change::Paste(one(on)),
-                    Act::Rename => Change::Rename(on.paths()),
+                    // The new names are written first, and here.
+                    Act::Rename => {
+                        self.rename();
+                        return true;
+                    }
                     Act::Recycle => Change::Recycle(on.paths()),
                     Act::Delete => Change::Delete(on.paths()),
                     Act::NewFolder => Change::NewFolder(path),

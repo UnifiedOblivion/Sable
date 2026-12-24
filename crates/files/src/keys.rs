@@ -1,7 +1,7 @@
 //! What each key does. The keys are Windows' own wherever it has one.
 use crate::{
-    field::Did, menu::Change, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Spot, Want,
-    Whole,
+    groups::GROUPS, menu::Change, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Shape,
+    Spot, Want, Whole,
 };
 use platform_win::listing::{By, Place, Sort, FOLDER};
 
@@ -11,7 +11,7 @@ impl Deed {
         matches!(self, Self::Restore | Self::EmptyBin)
     }
     /// Those that can be found behind `>`, in the order they are listed.
-    pub(crate) const LISTED: [Self; 46] = [
+    pub(crate) const LISTED: [Self; 57] = [
         Self::Restore,
         Self::EmptyBin,
         Self::NewTab,
@@ -20,16 +20,27 @@ impl Deed {
         Self::ReopenTab,
         Self::Split,
         Self::OtherPane,
+        Self::Preview,
+        Self::Beside,
         Self::Terminal,
         Self::CopyPath,
         Self::Filter,
         Self::Refresh,
         Self::Hidden,
+        Self::LOOKS[0],
+        Self::LOOKS[1],
+        Self::LOOKS[2],
+        Self::LOOKS[3],
+        Self::LOOKS[4],
         Self::Sort(By::Name),
         Self::Sort(By::Modified),
         Self::Sort(By::Kind),
         Self::Sort(By::Size),
         Self::Sort(By::From),
+        Self::Group(GROUPS[0]),
+        Self::Group(GROUPS[1]),
+        Self::Group(GROUPS[2]),
+        Self::Group(GROUPS[3]),
         Self::Show(By::Modified),
         Self::Show(By::Kind),
         Self::Show(By::Size),
@@ -59,6 +70,14 @@ impl Deed {
         Self::Tab(1),
         Self::Tab(9),
     ];
+    /// The ways to show a folder that have a name. The wheel has more sizes.
+    pub(crate) const LOOKS: [Self; 5] = [
+        Self::Look(Shape::Details),
+        Self::Look(Shape::Icons(32)),
+        Self::Look(Shape::Icons(48)),
+        Self::Look(Shape::Icons(96)),
+        Self::Look(Shape::Icons(256)),
+    ];
     /// What a key does wherever the keyboard is.
     pub fn of(key: Key, m: Mods) -> Option<Self> {
         let Mods { ctrl, shift, alt } = m;
@@ -76,6 +95,12 @@ impl Deed {
             (Key::Tab, true, false, false) | (Key::PageDown, true, false, false) => Self::NextTab,
             (Key::Tab, true, true, false) | (Key::PageUp, true, false, false) => Self::PreviousTab,
             (Key::Letter(c @ '1'..='9'), true, false, false) => Self::Tab(c as u8 - b'0'),
+            // As in Explorer. Its lists and tiles, 5, 7 and 8, are not here.
+            (Key::Letter('1'), true, true, false) => Self::LOOKS[4],
+            (Key::Letter('2'), true, true, false) => Self::LOOKS[3],
+            (Key::Letter('3'), true, true, false) => Self::LOOKS[2],
+            (Key::Letter('4'), true, true, false) => Self::LOOKS[1],
+            (Key::Letter('6'), true, true, false) => Self::LOOKS[0],
             (Key::Letter('N'), true, false, false) => Self::NewWindow,
             (Key::Letter('L'), true, false, false)
             | (Key::Letter('D'), false, false, true)
@@ -89,6 +114,7 @@ impl Deed {
             (Key::Letter('C'), true, true, false) => Self::CopyPath,
             (Key::Letter('B'), true, false, false) => Self::Side,
             (Key::Letter('\\'), true, _, false) => Self::Split,
+            (Key::Letter('P'), false, false, true) => Self::Beside,
             (Key::Left | Key::Right, true, false, true) => Self::OtherPane,
             (Key::Letter('-'), true, false, false) => Self::Denser,
             (Key::Letter('='), true, _, false) => Self::Looser,
@@ -99,7 +125,8 @@ impl Deed {
             // The keys that change files are none of these. Those that stand
             // in the menu are read there, and do something only where there
             // is somebody who changes files. Ctrl+Z and Ctrl+Y take a change
-            // back, and Space opens the preview: they do nothing yet.
+            // back: they do nothing yet. Space is the list's own, for a
+            // button is pressed with it and a word has it in the middle.
             _ => return None,
         })
     }
@@ -109,6 +136,7 @@ impl Files {
     pub fn key(&mut self, key: Key, m: Mods, again: bool) {
         self.by_keys = true;
         self.note = None;
+        self.slow = None;
         if let Some(paths) = self.asking.take() {
             // The question is about these files only while it is in sight.
             match key {
@@ -123,7 +151,13 @@ impl Files {
         if self.address.is_some() && self.address_key(key, m) {
             return;
         }
+        if self.batch_key(key, m, again) || self.name_key(key, m, again) {
+            return;
+        }
         if self.part == Part::Filter && self.filter_key(key, m) {
+            return;
+        }
+        if self.peek_key(key, m, again) {
             return;
         }
         if self.menu_key(key, m, again) {
@@ -146,9 +180,10 @@ impl Files {
         if self.listed().is_some() {
             return self.find_choice(c);
         }
-        if self.address.is_some() || self.part == Part::Filter {
+        if self.well().is_some() {
             self.write(c.encode_utf8(text))
-        } else if self.part == Part::List {
+        } else if self.part == Part::List && self.batch().is_none() {
+            self.slow = None;
             let now = self.now;
             // A space by itself is kept for the preview.
             if c == ' ' && !self.pane().is_finding(now) {
@@ -160,16 +195,6 @@ impl Files {
             if let Some(row) = self.pane_mut().find(c, now) {
                 self.go_to(row, Mods::default())
             }
-        }
-    }
-    /// Text for the field that is written in, typed or pasted.
-    pub fn write(&mut self, text: &str) {
-        if let Some(a) = self.address.as_mut().filter(|a| a.under.is_none()) {
-            a.field.write(text);
-            self.suggest()
-        } else if self.part == Part::Filter {
-            self.pane_mut().filter.write(text);
-            self.refilter()
         }
     }
     fn filter_key(&mut self, key: Key, m: Mods) -> bool {
@@ -197,32 +222,15 @@ impl Files {
             }
             _ => {}
         }
-        let field = &mut self.pane_mut().filter;
-        let did = field.key(key, m);
-        let chosen = field.chosen().to_owned();
-        match did {
-            Did::Nothing => return false,
-            Did::Moved => {}
-            Did::Changed => self.refilter(),
-            Did::Copy | Did::Cut if !chosen.is_empty() => {
-                self.want(Want::Copy(chosen));
-                if did == Did::Cut {
-                    self.write("")
-                }
-            }
-            Did::Copy | Did::Cut => {}
-            Did::Paste => self.want(Want::Paste),
-        }
-        true
+        self.well_key(key, m)
     }
-    fn refilter(&mut self) {
-        let row = self.row.height();
-        let view = self.view(self.at_pane());
+    pub(crate) fn refilter(&mut self) {
+        let (g, high) = (self.grid(self.at_pane()), self.room(self.at_pane()).high);
         let pane = self.pane_mut();
         pane.slide = None;
         if let Some(f) = &mut pane.folder {
             f.set_filter(&pane.filter.text);
-            f.top = f.top.min(f.most(row, view))
+            f.top = f.top.min(f.most(&g, high))
         }
     }
     pub(crate) fn clear_filter(&mut self) {
@@ -231,13 +239,13 @@ impl Files {
         self.refilter();
         // The chosen file is where the eye was.
         if let Some(at) = self.pane().folder.as_ref().and_then(|f| f.cursor_row()) {
-            let (row, view) = (self.row.height(), self.view(self.at_pane()));
-            self.pane_mut().reveal(at, row, view)
+            let room = self.room(self.at_pane());
+            self.pane_mut().reveal(at, room)
         }
     }
     /// Move to a row, and keep it in sight.
     pub(crate) fn go_to(&mut self, at: usize, m: Mods) {
-        let (row, view) = (self.row.height(), self.view(self.at_pane()));
+        let room = self.room(self.at_pane());
         let pane = self.pane_mut();
         pane.slide = None;
         if let Some(f) = &mut pane.folder {
@@ -246,14 +254,25 @@ impl Files {
             }
             let at = at.min(f.rows.len() - 1);
             f.go(at, m);
-            pane.reveal(at, row, view)
+            pane.reveal(at, room)
         }
     }
     fn list_key(&mut self, key: Key, m: Mods, again: bool) {
+        if self.group_key(key, m, again) {
+            return;
+        }
+        if key == Key::Space && m == Mods::default() {
+            // Of a word that is being typed it is a letter.
+            let typed = self.part != Part::List || self.pane().is_finding(self.now);
+            if !typed && !again {
+                self.act(Deed::Preview)
+            }
+            return;
+        }
         if self.has_page() {
             return self.page_key(key, m, again);
         }
-        let (row, view) = (self.row.height(), self.view(self.at_pane()));
+        let (g, high) = (self.grid(self.at_pane()), self.room(self.at_pane()).high);
         let Some(f) = self.pane().folder.as_ref() else {
             // A state offers its next step to the keyboard too.
             return match key {
@@ -264,37 +283,13 @@ impl Files {
                 _ => {}
             };
         };
-        let n = f.rows.len();
-        let at = f.cursor_row();
-        let last = n.saturating_sub(1);
-        // A page is what fits, less one row to hold on to.
-        let page = ((view / row) as usize).max(2) - 1;
-        let top = (f.top / row as f64).ceil() as usize;
-        let foot = (((f.top + view as f64) / row as f64) as usize).saturating_sub(1);
+        if let Some(to) = f.next(key, &g, high) {
+            return self.go_to(to, m);
+        }
+        let n = f.count();
         match key {
-            // Nothing is chosen yet: the first key goes to a row in sight.
-            Key::Down => self.go_to(at.map_or(top, |r| (r + 1).min(last)), m),
-            Key::Up => self.go_to(at.map_or(foot.min(last), |r| r.saturating_sub(1)), m),
-            Key::Home => self.go_to(0, m),
-            Key::End => self.go_to(last, m),
-            Key::PageDown => {
-                let to = match at {
-                    Some(r) if (top..foot).contains(&r) => foot,
-                    Some(r) => r + page,
-                    None => foot,
-                };
-                self.go_to(to.min(last), m)
-            }
-            Key::PageUp => {
-                let to = match at {
-                    Some(r) if r > top && r <= foot => top,
-                    Some(r) => r.saturating_sub(page),
-                    None => top,
-                };
-                self.go_to(to, m)
-            }
             Key::Space if m.ctrl => {
-                if let Some(r) = at {
+                if let Some(r) = f.cursor_row() {
                     let m = Mods { alt: false, ..m };
                     self.press_row(r, m)
                 }
@@ -372,7 +367,7 @@ impl Files {
             return self.page_state(page, &p.filter.text);
         }
         let f = p.folder.as_ref()?;
-        if !f.rows.is_empty() {
+        if !f.is_empty() {
             return None;
         }
         Some(if f.filter.trim().is_empty() && f.is_bin() {
@@ -428,6 +423,8 @@ impl Files {
     }
 
     pub fn act(&mut self, deed: Deed) {
+        self.leave_name();
+        self.close_batch();
         match deed {
             Deed::Back => self.turn_back(false),
             Deed::Forward => self.turn_back(true),
@@ -473,12 +470,22 @@ impl Files {
                 self.want(Want::Keep)
             }
             Deed::Split => self.split(),
+            Deed::Preview => self.preview(),
+            Deed::Beside => {
+                self.beside.on = !self.beside.on;
+                self.want(Want::Keep)
+            }
             Deed::OtherPane => {
                 if self.panes().len() > 1 {
                     self.leave_address();
                     self.tabs[self.tab].pane ^= 1;
                     self.part = Part::List
                 }
+            }
+            Deed::Look(shape) => self.look(shape),
+            // Pictures have sizes of their own.
+            Deed::Denser | Deed::Looser if self.pane().shape != Shape::Details => {
+                self.look(self.pane().shape.next(deed == Deed::Looser))
             }
             Deed::Denser => self.set_row(match self.row {
                 Row::High => Row::Middle,
@@ -517,6 +524,7 @@ impl Files {
                 }
             }
             Deed::Sort(by) => self.sort(self.at_pane(), by),
+            Deed::Group(by) => self.group(by),
             Deed::Show(by) => {
                 if let Some(c) = self.pane_mut().columns.get_mut(by) {
                     c.on = !c.on
@@ -540,13 +548,13 @@ impl Files {
     /// Hidden files came or went in every window.
     pub fn show_hidden(&mut self) {
         let show = self.shared.borrow().hidden;
-        let row = self.row.height();
-        let view = self.view(0);
+        let room = self.room(0);
         for pane in self.tabs.iter_mut().flat_map(|t| &mut t.panes) {
             pane.slide = None;
+            let g = pane.grid(room);
             if let Some(f) = &mut pane.folder {
                 f.set_hidden(show);
-                f.top = f.top.min(f.most(row, view))
+                f.top = f.top.min(f.most(&g, room.high))
             }
         }
     }
@@ -584,24 +592,25 @@ impl Files {
         self.note = Some(words::copied(picked.len()))
     }
     fn set_row(&mut self, row: Row) {
-        let old = self.row.height() as f64;
         self.row = row;
-        let new = row.height();
-        for (i, pane) in self.tabs.iter_mut().flat_map(|t| &mut t.panes).enumerate() {
-            let list = self.layout.panes.get(i.min(1));
-            let view = list.map_or(600., |p| p.list.h);
-            pane.slide = None;
-            // The row at the top edge stays there.
-            if let Some(f) = &mut pane.folder {
-                f.top = (f.top / old * new as f64).clamp(0., f.most(new, view))
-            }
-        }
         self.want(Want::Keep)
+    }
+    /// Show the folder in rows or as pictures from now on. A page looks as it
+    /// does.
+    fn look(&mut self, shape: Shape) {
+        let pane = self.pane_mut();
+        if pane.page.is_none() && pane.shape != shape {
+            pane.shape = shape;
+            self.keep_view()
+        }
+        if self.part == Part::Header {
+            self.part = Part::List
+        }
     }
     /// Sort by a column, or the other way round where it is that already.
     /// Names begin at A. Dates and sizes begin with the most.
     pub(crate) fn sort(&mut self, pane: usize, by: By) {
-        let (row, view) = (self.row.height(), self.view(pane));
+        let room = self.room(pane);
         let p = &mut self.panes_mut()[pane];
         let old = p.sort();
         let down = if old.by == by {
@@ -609,7 +618,7 @@ impl Files {
         } else {
             matches!(by, By::Modified | By::Size)
         };
-        let want = p.sort_by(Sort { by, down }, row, view);
+        let want = p.sort_by(Sort { by, down, ..old }, room);
         self.wants.extend(want);
         self.tabs[self.tab].pane = pane;
         self.keep_view()
@@ -620,11 +629,7 @@ impl Files {
         if p.page.is_some() {
             return;
         }
-        let view = crate::View {
-            sort: p.sort(),
-            columns: p.columns.clone(),
-        };
-        let path = p.path.clone();
+        let (view, path) = (p.view(), p.path.clone());
         self.shared.borrow_mut().views.set(&path, view);
         self.want(Want::Keep)
     }
@@ -646,7 +651,7 @@ impl Files {
             (Part::Bar, Spot::Forward) => self.can(Deed::Forward),
             (Part::Bar, Spot::Up) => self.can(Deed::Up),
             (Part::Bar, Spot::Crumb(i, _) | Spot::Inside(i, _)) => i == pane,
-            (Part::Bar, Spot::Split) => true,
+            (Part::Bar, Spot::View | Spot::Split | Spot::Preview) => true,
             (Part::Side, Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_)) => true,
             (Part::Side, Spot::Eject(_) | Spot::Fold) => true,
             (Part::Header, Spot::Column(i, _)) => i == pane,
@@ -699,7 +704,12 @@ impl Files {
         }
         if let (Key::Down, Part::Bar) = (key, self.part) {
             // As a button of Windows' with a list does.
-            let lists = |s: &Spot| matches!(s, Spot::Back | Spot::Forward | Spot::Inside(..));
+            let lists = |s: &Spot| {
+                matches!(
+                    s,
+                    Spot::Back | Spot::Forward | Spot::Inside(..) | Spot::View
+                )
+            };
             if let Some(spot) = self.stop_at().filter(lists) {
                 return self.list_by_key(spot);
             }
@@ -729,9 +739,8 @@ impl Files {
     /// Choose a row by the pointer or by Ctrl+Space. The light of a single
     /// choice slides there from where it was.
     pub(crate) fn press_row(&mut self, at: usize, m: Mods) {
-        let row = self.row.height() as f64;
         let (now, motion) = (self.now, self.motion);
-        let view = self.view(self.at_pane()) as f64;
+        let (g, high) = (self.grid(self.at_pane()), self.room(self.at_pane()).high);
         let pane = self.pane_mut();
         let Some(f) = &mut pane.folder else { return };
         let old = (f.chosen.count() == 1)
@@ -741,12 +750,10 @@ impl Files {
         let alone = !m.ctrl && !m.shift;
         pane.slide = old
             .filter(|old| motion && alone && *old != at)
+            .map(|old| f.place(&g, old))
             // From out of sight it would only fly past.
-            .filter(|old| (*old as f64 - at as f64).abs() * row < view)
-            .map(|old| Slide {
-                from: old as f64 * row,
-                since: now,
-            })
+            .filter(|from| (from.1 - f.place(&g, at).1).abs() < high as f64)
+            .map(|from| Slide { from, since: now })
     }
 }
 
@@ -780,7 +787,8 @@ mod tests {
         for deed in Deed::LISTED {
             let (name, keys) = words::deed(deed);
             assert!(!name.is_empty());
-            if keys.is_empty() {
+            // Space does it in the list only.
+            if keys.is_empty() || deed == Deed::Preview {
                 continue;
             }
             let (key, m) = read(keys.split(" to ").next().unwrap()).unwrap();

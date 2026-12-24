@@ -6,6 +6,9 @@ use platform_win::{
     listing::{kind, now_ticks, Drive, DriveKind, Home, Used},
 };
 use render::{InterfaceStyle, Material, Preferences, SurfaceId};
+mod groups;
+mod names;
+mod preview;
 
 const HOUR: i64 = 36_000_000_000;
 const DIR: u32 = 0x10;
@@ -155,7 +158,10 @@ pub(crate) fn stage(scale: f32) -> Stage {
     let mut s = Stage::new();
     s.f.scale = scale;
     s.f.row = Row::Middle;
-    let px = s.f.icon_px();
+    let mut sizes = vec![s.f.icon_px()];
+    let grids = [32, 48, 96, 256].map(|size| s.f.px_of(Shape::Icons(size)));
+    sizes.extend(grids);
+    sizes.dedup();
     let endings = [
         "",
         "docx",
@@ -177,12 +183,15 @@ pub(crate) fn stage(scale: f32) -> Stage {
     ];
     // In the program a worker asks. Here nobody waits.
     let kinds = std::thread::spawn(move || {
-        let all = endings.map(|e| (Box::<str>::from(e), kind(e, px)));
-        all.into_iter().collect::<Vec<_>>()
+        let of = |px: u32| endings.map(|e| (Box::<str>::from(e), kind(e, px)));
+        let all = sizes.into_iter().map(|px| (px, of(px).to_vec()));
+        all.collect::<Vec<_>>()
     });
     let shared = s.f.shared.clone();
     let mut shared = shared.borrow_mut();
-    shared.kinds.add(px, kinds.join().unwrap());
+    for (px, kinds) in kinds.join().unwrap() {
+        shared.kinds.add(px, kinds)
+    }
     let home = |home, name: &str| Pin {
         home,
         path: format!(r"C:\Users\one\{name}").into(),
@@ -460,6 +469,219 @@ fn lists(l: &Look, scale: f32) {
     s.f.moved((from.0 - 60., from.1), NONE);
     picture(&mut s, l, "sizing")
 }
+/// Names as people have them that are hard to set below a picture.
+fn hard() -> Vec<(&'static str, u64, i64, u32)> {
+    let mut all = project();
+    all.extend([
+        ("تقرير نهائي عن المشروع الكبير ٢٠٢٦.docx", 4_120, 1, 0),
+        ("צילומים מהחופשה בחיפה.jpg", 4_120, 1, 0),
+        ("とても長い名前のファイルです、最後まで.png", 4_120, 1, 0),
+        ("innocent\u{202e}gpj.exe", 4_120, 1, 0),
+        ("Reise 👩‍👩‍👧‍👦 nach Köln.jpg", 4_120, 1, 0),
+        (
+            "Averyveryverylongnamewithoutanyspaceatall_2026.pdf",
+            4_120,
+            1,
+            0,
+        ),
+        ("x", 0, 1, DIR),
+    ]);
+    // Some in a cloud.
+    for (i, f) in all.iter_mut().enumerate().skip(9) {
+        f.3 |= [0, 0x40_0000, 0, 0x10_0000, 0, 0x8_0000][i % 6]
+    }
+    all
+}
+/// The same folder as a grid, in every size there is a key for.
+fn icons(l: &Look, scale: f32) {
+    let mut s = stage(scale);
+    s.f.size = (1000., 700.);
+    s.show(r"C:\Users\one\Projects\Sable", &hard());
+    s.f.shared.borrow_mut().hidden = true;
+    s.f.show_hidden();
+    let shift = Mods {
+        shift: true,
+        ..CTRL
+    };
+    for (key, name) in [
+        ('2', "large"),
+        ('3', "medium"),
+        ('4', "small"),
+        ('1', "huge"),
+    ] {
+        s.f.now += 1.;
+        s.key(Key::Letter(key), shift);
+        s.f.step(0.1);
+        let first = s.f.layout.panes[0].rows.start;
+        let row = if key == '1' { first + 1 } else { 10 };
+        s.click(s.row(row, false), NONE);
+        s.f.now += 1.;
+        s.f.step(0.1);
+        s.f.lay();
+        s.f.moved(s.row(first, false), NONE);
+        picture(&mut s, l, &format!("icons-{name}"))
+    }
+    if scale != 1. {
+        return;
+    }
+    // Several chosen, a rectangle around them, and the list of the button.
+    s.key(Key::Letter('2'), shift);
+    let from = s.f.layout.panes[0].tiles[1].at;
+    let to = s.f.layout.panes[0].tiles[10].at;
+    s.f.down(Button::Left, (from.x + 2., from.y + 3.), 1, NONE);
+    s.f.moved((to.x + 30., to.y + 60.), NONE);
+    picture(&mut s, l, "icons-band");
+    s.f.up(Button::Left, (to.x + 30., to.y + 60.), NONE);
+    s.key(Key::Right, CTRL);
+    s.key(Key::Down, CTRL);
+    s.text("");
+    s.key(Key::Letter('F'), CTRL);
+    s.text("re");
+    s.press(Spot::View);
+    picture(&mut s, l, "icons-list");
+    // Two panes, and a folder with nothing in it.
+    s.key(Key::Escape, NONE);
+    s.key(Key::Escape, NONE);
+    s.key(Key::Letter('\\'), CTRL);
+    s.answer(&[]);
+    picture(&mut s, l, "icons-empty")
+}
+/// Something like a photo: a sky, a sun and hills, another for each `seed`.
+fn scene(w: u32, h: u32, seed: u32) -> Arc<Image> {
+    let of =
+        |k: u32| (seed.wrapping_mul(2_654_435_761).rotate_left(k * 7) >> 8 & 255) as f32 / 255.;
+    let (sky, low) = ([of(1), of(2), of(3)], [of(2), of(4), of(5) * 0.6 + 0.4]);
+    let sun = (of(6), 0.2 + of(7) * 0.4);
+    let mut pixels = vec![];
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+            let hill = |k: f32| 0.62 + 0.1 * k + 0.09 * (u * (5. + k * 3.) + of(8) * 6. + k).sin();
+            let far = ((u - sun.0) * w as f32 / h as f32).hypot(v - sun.1);
+            let bgr: [f32; 3] = std::array::from_fn(|i| {
+                let air = sky[i] * (1. - v) + low[i] * v;
+                if v > hill(1.) {
+                    0.12 + sky[i] * 0.12
+                } else if v > hill(0.) {
+                    0.25 + low[i] * 0.2
+                } else if far < 0.09 {
+                    1.
+                } else {
+                    air + (0.3 - far).max(0.) * 0.6
+                }
+            });
+            pixels.extend(bgr.map(|c| (c.clamp(0., 1.) * 255.) as u8));
+            pixels.push(255)
+        }
+    }
+    Arc::new(Image {
+        width: w,
+        height: h,
+        pixels,
+    })
+}
+/// A ring on nothing, in one grey: a mark as people have them.
+fn mark(edge: u32, grey: u8) -> Arc<Image> {
+    let middle = edge as f32 / 2.;
+    let pixels = (0..edge * edge).flat_map(|i| {
+        let (x, y) = ((i % edge) as f32 + 0.5, (i / edge) as f32 + 0.5);
+        let far = (x - middle).hypot(y - middle) / middle;
+        let on = (1. - ((far - 0.7).abs() - 0.2) * middle).clamp(0., 1.);
+        let a = (on * 255.) as u8;
+        let c = (grey as f32 * on) as u8;
+        [c, c, c, a]
+    });
+    Arc::new(Image {
+        width: edge,
+        height: edge,
+        pixels: pixels.collect(),
+    })
+}
+/// Folders of photos, with the pictures of all shapes that lie in one.
+fn pictures(l: &Look, scale: f32) {
+    let mut s = stage(scale);
+    s.f.size = (1000., 700.);
+    let names: Vec<String> = (0..60)
+        .map(|i| format!("IMG_{:04}.jpg", 4180 + i * 7))
+        .collect();
+    let mut files: Vec<_> = names.iter().map(|n| (n.as_str(), 1, 1, 0)).collect();
+    files.extend([
+        ("0 a mark, black.png", 1, 1, 0),
+        ("0 a mark, white.png", 1, 1, 0),
+        ("0 a mark in the middle.png", 1, 1, 0),
+        ("0 favicon.png", 1, 1, 0),
+        ("0 in the cloud.jpg", 1, 1, 0x40_0000),
+        ("0 kept here.jpg", 1, 1, 0x8_0000),
+        ("0 a white page.png", 1, 1, 0),
+        ("0 damaged.jpg", 1, 1, 0),
+        ("0 .hidden.jpg", 1, 1, 2),
+        ("0 Holiday", 1, 1, 0x10),
+    ]);
+    s.show(r"C:\Users\one\Pictures\Morocco", &files);
+    s.f.shared.borrow_mut().hidden = true;
+    s.f.show_hidden();
+    let shapes = [
+        (4, 3),
+        (4, 3),
+        (3, 4),
+        (16, 9),
+        (1, 1),
+        (4, 3),
+        (9, 16),
+        (3, 1),
+        (3, 2),
+    ];
+    let give = |s: &mut Stage, late: bool| {
+        let all = s.f.pictureless(false);
+        for of in all {
+            let px = of.px;
+            let one = |(entry, path): (u32, PathBuf)| {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let (w, h) = shapes[entry as usize % shapes.len()];
+                let image = match &*name {
+                    "0 a mark, black.png" => Some(mark(px, 10)),
+                    "0 a mark, white.png" => Some(mark(px, 250)),
+                    "0 a mark in the middle.png" => Some(mark(px, 130)),
+                    "0 favicon.png" => Some(mark(16, 130)),
+                    "0 damaged.jpg" => None,
+                    "0 a white page.png" => crate::shown::tests::plain(px * 5 / 7, px, [255; 4]),
+                    _ => Some(scene(px * w / w.max(h), px * h / w.max(h), entry)),
+                };
+                (entry, image)
+            };
+            for (entry, image) in of.files.into_iter().map(one) {
+                s.f.picture(&(of.list.clone(), entry, px), &image, !late);
+            }
+        }
+    };
+    for (shape, name) in [
+        (96, "large"),
+        (48, "medium"),
+        (256, "huge"),
+        (128, "between"),
+    ] {
+        s.f.act(Deed::Look(Shape::Icons(shape)));
+        s.f.lay();
+        give(&mut s, false);
+        let first = s.f.layout.panes[0].rows.start;
+        s.click(s.row(first + 2, false), NONE);
+        s.f.now += 1.;
+        s.f.step(0.1);
+        s.f.moved(s.row(first + 1, false), NONE);
+        picture(&mut s, l, &format!("pictures-{name}"))
+    }
+    if scale != 1. {
+        return;
+    }
+    // Some have come, and some are on their way in.
+    s.f.act(Deed::Look(Shape::Icons(96)));
+    s.f.drop_pictures(false);
+    s.f.motion = true;
+    s.f.lay();
+    give(&mut s, true);
+    s.f.now += 0.05;
+    picture(&mut s, l, "pictures-coming")
+}
 macro_rules! looks {
     ($($name:ident: $i:expr),*) => {$(
         #[test]
@@ -477,6 +699,21 @@ macro_rules! looks {
                 }
                 if wanted("lists") {
                     lists(&LOOKS[$i], scale)
+                }
+                if wanted("icons") {
+                    icons(&LOOKS[$i], scale)
+                }
+                if wanted("pictures") {
+                    pictures(&LOOKS[$i], scale)
+                }
+                if wanted("preview") {
+                    preview::previews(&LOOKS[$i], scale)
+                }
+                if wanted("names") {
+                    names::names(&LOOKS[$i], scale)
+                }
+                if wanted("groups") {
+                    groups::groups(&LOOKS[$i], scale)
                 }
             }
             if wanted("scenes") {

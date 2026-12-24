@@ -1,10 +1,13 @@
 //! What the pointer does. A press is taken by what lies under it and stays
 //! with that until the button is let go.
 use crate::{
+    batch,
     folder::Band,
-    layout::{INSET, TEXT, TITLE},
+    layout::{INSET, TITLE},
+    preview::Press,
     under::{LONG, WIDTHS},
-    Choice, Chosen, Deed, Files, Mods, Part, Rect, Spot, Want, Whole,
+    well::Well,
+    Choice, Chosen, Deed, Files, Mods, Part, Rect, Shape, Spot, Want, Whole,
 };
 use platform_win::listing::{By, Place, FOLDER};
 
@@ -20,6 +23,8 @@ pub enum Button {
 const SHAKE: f32 = 4.;
 /// A tab pulled this far from the title bar comes out of the window.
 const OUT: f32 = 28.;
+/// The press that brings a window to the front is not one for a new name.
+const SETTLED: f64 = 0.3;
 
 #[derive(Default)]
 enum Hold {
@@ -31,11 +36,13 @@ enum Hold {
     /// that all of them can be dragged. That drag begins here once it is
     /// built.
     File(usize),
+    /// The name of the one file that was chosen already.
+    Name(usize),
     Band {
         pane: usize,
         before: Chosen,
         how: Band,
-        /// Where it began: across the window, and down the folder.
+        /// Where in the folder it began.
         from: (f32, f64),
     },
     Thumb {
@@ -51,9 +58,15 @@ enum Hold {
     },
     Column(usize, By),
     Tab(usize),
-    /// Marking text in the path box, or else in the filter.
-    Text(bool),
+    /// Marking text.
+    Text(Well),
+    /// The thumb beside the new names of several files.
+    Names(f32),
     Middle,
+    /// The line before the pane that shows what is in a file.
+    Beside,
+    /// The thumb of what is shown of one, over the list or in that pane.
+    Look(bool, f32),
     /// A list came up under an arrow that was held down. The line on which
     /// the button is let go is the one that is taken.
     List,
@@ -91,8 +104,8 @@ impl Files {
         };
         let list = self.layout.panes.get(*pane)?.list;
         let top = self.panes()[*pane].folder.as_ref()?.top;
-        let y = list.y + (from.1 - top) as f32;
-        let (x0, x1) = (from.0.min(at.0), from.0.max(at.0));
+        let (x, y) = (list.x + from.0, list.y + (from.1 - top) as f32);
+        let (x0, x1) = (x.min(at.0), x.max(at.0));
         let (y0, y1) = (y.min(at.1), y.max(at.1));
         let (x0, x1) = (x0.max(list.x), x1.min(list.right()));
         let (y0, y1) = (y0.max(list.y), y1.min(list.foot()));
@@ -135,8 +148,11 @@ impl Files {
     /// The pointer would size something across.
     pub fn sizes(&self) -> bool {
         match self.held.what {
-            Hold::Edge { .. } | Hold::Middle => true,
-            Hold::Nothing => matches!(self.over, Some(Spot::Edge(..) | Spot::Middle)),
+            Hold::Edge { .. } | Hold::Middle | Hold::Beside => true,
+            Hold::Nothing => matches!(
+                self.over,
+                Some(Spot::Edge(..) | Spot::Middle | Spot::PreviewEdge)
+            ),
             _ => false,
         }
     }
@@ -148,9 +164,28 @@ impl Files {
                 .address
                 .as_ref()
                 .is_some_and(|a| a.pane == i && a.under.is_none()),
-            (Hold::Nothing, Some(Spot::Filter(_))) => true,
+            (Hold::Nothing, Some(Spot::Filter(_) | Spot::Naming)) => true,
+            (Hold::Nothing, Some(Spot::Batch(batch::Press::Field(_)))) => true,
             _ => false,
         }
+    }
+    /// The one file that is chosen was pressed once more, on its name. That
+    /// asks for a new one, unless it is the first half of a double click.
+    fn is_asked_again(&self, row: usize, at: (f32, f32)) -> bool {
+        let (i, pane) = (self.at_pane(), self.pane());
+        let (Some(l), Some(f)) = (self.layout.panes.get(i), &pane.folder) else {
+            return false;
+        };
+        let alone = f.chosen.count() == 1 && f.entry(row).is_some_and(|e| f.chosen.has(e));
+        let settled = self.active && self.now - self.active_since > SETTLED;
+        let on_name = match l.tiles.get(row.wrapping_sub(l.rows.start)) {
+            Some(t) => t.words.grown(3.).has(at),
+            None => {
+                let name = l.columns.iter().find(|c| c.0 == By::Name);
+                name.is_some_and(|c| at.0 >= c.1 + INSET - 4. + self.row.icon())
+            }
+        };
+        self.can.rename && alone && settled && on_name && !f.is_bin()
     }
 
     pub fn down(&mut self, b: Button, at: (f32, f32), clicks: u8, m: Mods) {
@@ -180,7 +215,31 @@ impl Files {
                 self.leave_address()
             }
         }
+        // Whether the list had the keyboard before this press.
+        let listed = self.part == Part::List && !self.gives_names();
+        self.slow = None;
+        if over != Some(Spot::Naming) {
+            self.leave_name()
+        }
+        if !matches!(over, Some(Spot::Batch(_))) {
+            self.close_batch()
+        }
+        // Whoever goes on elsewhere is done with the sheet over the list.
+        let on_sheet = matches!(
+            over,
+            Some(Spot::Look(true) | Spot::LookAt(true, _) | Spot::ClosePeek)
+        );
+        if !on_sheet {
+            self.close_peek()
+        }
         if let Some(i) = over.and_then(pane_of) {
+            let listed = listed && i == self.at_pane();
+            if let (Some(Spot::Row(_, row)), true) = (over, listed && clicks == 1) {
+                if b == Button::Left && m == Mods::default() && self.is_asked_again(row, at) {
+                    self.held.what = Hold::Name(row);
+                    return;
+                }
+            }
             self.tabs[self.tab].pane = i;
             if self.part != Part::Filter || !matches!(over, Some(Spot::Filter(_))) {
                 self.part = Part::List
@@ -193,6 +252,12 @@ impl Files {
                     let chosen = |f: &crate::Folder| f.entry(row).is_some_and(|e| f.chosen.has(e));
                     if !self.pane().folder.as_ref().is_some_and(chosen) {
                         self.press_row(row, Mods::default())
+                    }
+                } else if let Some(Spot::Group(i, of) | Spot::FoldGroup(i, of)) = over {
+                    // The menu is for the files of the group, and for others
+                    // that are chosen with them.
+                    if !self.pane().folder.as_ref().is_some_and(|f| f.is_whole(of)) {
+                        self.press_group(i, of, Mods::default())
                     }
                 } else if let Some(Spot::Cell(i, k)) = over {
                     self.choose_cell(i, k)
@@ -255,7 +320,7 @@ impl Files {
                         (_, true) => Band::Add,
                         _ => Band::Alone,
                     },
-                    from: (at.0, (at.1 - list.y) as f64 + f.top),
+                    from: (at.0 - list.x, (at.1 - list.y) as f64 + f.top),
                 };
                 match spot {
                     Spot::Beside(_, row) => self.press_row(row, m),
@@ -264,15 +329,19 @@ impl Files {
                 }
                 hold
             }
+            Spot::Group(i, of) if clicks > 1 => return self.turn_group(i, of),
+            Spot::Group(i, of) => return self.press_group(i, of, m),
             Spot::Thumb(i) => Hold::Thumb {
                 pane: i,
                 grip: at.1 - self.layout.panes[i].thumb.map_or(0., |t| t.y),
             },
             Spot::Track(i, down) => {
-                let (row, view) = (self.row.height(), self.view(i));
-                let page = (view - row) as f64 * if down { 1. } else { -1. };
+                // A page, less one line to hold on to.
+                let room = self.room(i);
+                let line = self.grid(i).high.min(room.high / 2.);
+                let page = (room.high - line) as f64 * if down { 1. } else { -1. };
                 let whole = self.motion;
-                self.panes_mut()[i].wheel(page, whole, row, view);
+                self.panes_mut()[i].wheel(page, whole, room);
                 Hold::Nothing
             }
             Spot::Edge(i, by) if clicks > 1 => return self.fit(i, by),
@@ -293,67 +362,50 @@ impl Files {
             }
             Spot::Path(i) => match &mut self.address {
                 Some(a) if a.pane == i => {
-                    self.mark_text(true, at.0, m.shift, clicks);
-                    Hold::Text(true)
+                    self.mark_text(Well::Path, at.0, m.shift, clicks);
+                    Hold::Text(Well::Path)
                 }
                 _ => Hold::Spot(spot),
             },
             Spot::Filter(_) => {
                 self.part = Part::Filter;
-                self.mark_text(false, at.0, m.shift, clicks);
-                Hold::Text(false)
+                self.mark_text(Well::Filter, at.0, m.shift, clicks);
+                Hold::Text(Well::Filter)
             }
+            Spot::Naming => {
+                self.mark_text(Well::Name, at.0, m.shift, clicks);
+                Hold::Text(Well::Name)
+            }
+            Spot::Batch(what @ batch::Press::Field(i)) => {
+                self.press_batch(what);
+                self.mark_text(Well::Batch(i), at.0, m.shift, clicks);
+                Hold::Text(Well::Batch(i))
+            }
+            Spot::Batch(batch::Press::Thumb) => {
+                let thumb = self.layout.batch.as_ref().and_then(|l| l.thumb);
+                Hold::Names(at.1 - thumb.map_or(0., |t| t.y))
+            }
+            Spot::Batch(what @ batch::Press::Track(_)) => return self.press_batch(what),
+            Spot::Batch(batch::Press::Sheet) => return,
             Spot::Middle if clicks > 1 => {
                 self.tabs[self.tab].share = 0.5;
                 return;
             }
             Spot::Middle => Hold::Middle,
+            Spot::PreviewEdge if clicks > 1 => return self.beside_as_first(),
+            Spot::PreviewEdge => Hold::Beside,
+            Spot::Look(_) => return,
+            Spot::LookAt(over, Press::Thumb) => {
+                let thumb = self.view(over).and_then(|v| v.thumb());
+                Hold::Look(over, at.1 - thumb.map_or(0., |t| t.y))
+            }
+            Spot::LookAt(over, what @ Press::Track(_)) => {
+                if let Some(view) = self.view_mut(over) {
+                    view.press(what)
+                }
+                return;
+            }
             spot => Hold::Spot(spot),
-        }
-    }
-    /// Where the caret stands, for the window of an input method.
-    pub fn caret_at(&self) -> Option<(f32, f32)> {
-        let (field, from, y) = match &self.address {
-            Some(a) if a.under.is_none() => {
-                let at = self.layout.panes.get(a.pane)?.path;
-                (&a.field, at.x + INSET, at.y)
-            }
-            _ if self.part == Part::Filter => {
-                let at = self.layout.panes.get(self.at_pane())?.filter;
-                (&self.pane().filter, at.x + FILTER_TEXT, at.y)
-            }
-            _ => return None,
-        };
-        let to = self.renderer.edge(&field.text, field.caret, TEXT, 0);
-        Some((from + to - field.shift, y + 6.))
-    }
-    /// Put the caret at a place, or mark from where it was to there.
-    fn mark_text(&mut self, path: bool, x: f32, keep: bool, clicks: u8) {
-        let r = self.renderer.clone();
-        let pane = self.at_pane();
-        let Some(l) = self.layout.panes.get(pane) else {
-            return;
-        };
-        let from = if path {
-            l.path.x + INSET
-        } else {
-            l.filter.x + FILTER_TEXT
-        };
-        let field = if path {
-            match &mut self.address {
-                Some(a) => &mut a.field,
-                None => return,
-            }
-        } else {
-            &mut self.pane_mut().filter
-        };
-        let to = r.nearest(&field.text, x - from + field.shift, TEXT, 0);
-        if clicks > 1 {
-            return field.word(to);
-        }
-        field.caret = to;
-        if !keep {
-            field.mark = to
         }
     }
     pub fn moved(&mut self, at: (f32, f32), m: Mods) {
@@ -369,13 +421,13 @@ impl Files {
         match self.held.what {
             Hold::Band { .. } => self.draw_band(),
             Hold::Thumb { pane, grip } => {
-                let (row, view) = (self.row.height(), self.view(pane));
+                let room = self.room(pane);
                 let l = &self.layout.panes[pane];
-                let room = l.list.h - 8. - l.thumb.map_or(0., |t| t.h);
-                let part = ((at.1 - grip - l.list.y - 4.) / room.max(1.)).clamp(0., 1.);
+                let way = l.list.h - 8. - l.thumb.map_or(0., |t| t.h);
+                let part = ((at.1 - grip - l.list.y - 4.) / way.max(1.)).clamp(0., 1.);
                 let p = &mut self.panes_mut()[pane];
-                let most = p.most(row, view);
-                p.scroll_to((part as f64 * most).round(), row, view)
+                let most = p.most(room);
+                p.scroll_to((part as f64 * most).round(), room)
             }
             Hold::Edge {
                 pane,
@@ -389,11 +441,18 @@ impl Files {
                 }
             }
             Hold::Tab(i) => self.drag_tab(i, at),
-            Hold::Text(path) => self.mark_text(path, at.0, true, 1),
+            Hold::Text(well) => self.mark_text(well, at.0, true, 1),
+            Hold::Names(grip) => self.batch_thumb_to(at.1 - grip),
             Hold::Middle => {
                 let (left, right) = (self.layout.side.right(), self.size.0);
                 let share = (at.0 - left) / (right - left).max(1.);
                 self.tabs[self.tab].share = share.clamp(0.25, 0.75)
+            }
+            Hold::Beside => self.pull_beside(at.0),
+            Hold::Look(over, grip) => {
+                if let Some(view) = self.view_mut(over) {
+                    view.thumb_to(at.1 - grip)
+                }
             }
             _ => {}
         }
@@ -402,7 +461,6 @@ impl Files {
     /// Choose what the rectangle touches, again and again while it changes.
     fn draw_band(&mut self) {
         let Some(at) = self.pointer else { return };
-        let row = self.row.height() as f64;
         let held = std::mem::take(&mut self.held);
         if let Hold::Band {
             pane,
@@ -411,15 +469,17 @@ impl Files {
             from,
         } = &held.what
         {
-            let list = self.layout.panes[*pane].list;
+            let (list, g) = (self.layout.panes[*pane].list, self.grid(*pane));
             let p = &mut self.panes_mut()[*pane];
             p.slide = None;
             if let Some(f) = &mut p.folder {
+                let x = at.0 - list.x;
                 let y = (at.1.clamp(list.y, list.foot()) - list.y) as f64 + f.top;
-                let (a, b) = (from.1.min(y).max(0.), from.1.max(y).max(0.));
-                let rows = (a / row) as usize..(b / row).ceil() as usize;
-                f.band(before, rows, *how);
-                f.band_from((from.1 / row) as usize)
+                let across = (from.0.min(x), from.0.max(x));
+                let down = (from.1.min(y).max(0.), from.1.max(y).max(0.));
+                let rows = f.touched(&g, across, down);
+                f.band(before, rows.into_iter().flatten(), *how);
+                f.band_from(f.near(&g, *from))
             }
         }
         self.held = held
@@ -457,6 +517,11 @@ impl Files {
                 }
             }
             (Button::Left, Hold::File(row)) if !held.moved => self.press_row(row, Mods::default()),
+            (Button::Left, Hold::Name(row)) if !held.moved => {
+                let entry = self.pane().folder.as_ref().and_then(|f| f.entry(row));
+                // From the press on, as Windows measures a double click.
+                self.slow = entry.map(|e| (e, held.since + self.double))
+            }
             (Button::Left, Hold::Column(i, by)) if !held.moved => self.sort(i, by),
             (Button::Left, Hold::Column(i, by)) => {
                 self.held = Held {
@@ -472,6 +537,7 @@ impl Files {
                 }
             }
             (Button::Left, Hold::Edge { .. }) if held.moved => self.keep_view(),
+            (Button::Left, Hold::Beside) if held.moved => self.want(Want::Keep),
             (Button::Left, Hold::Tab(i)) if held.moved && (at.1 > TITLE + OUT || at.1 < -OUT) => {
                 if let Some(tab) = self.take_tab(i) {
                     self.want(Want::Window(Whole::Out(Box::new(tab), at.0, at.1)))
@@ -483,6 +549,11 @@ impl Files {
     }
     /// Something was pressed, by the pointer or by the keyboard.
     pub(crate) fn press(&mut self, spot: Spot, m: Mods) {
+        if let Spot::Batch(what) = spot {
+            return self.press_batch(what);
+        }
+        self.leave_name();
+        self.close_batch();
         match spot {
             Spot::Tab(i) => self.choose_tab(i),
             Spot::CloseTab(i) => self.close_tab(i),
@@ -498,9 +569,20 @@ impl Files {
             Spot::ClearFilter(_) => self.clear_filter(),
             Spot::Filter(_) => self.act(Deed::Filter),
             Spot::Split => self.act(Deed::Split),
+            Spot::Preview => self.act(Deed::Beside),
+            Spot::ClosePeek => self.close_peek(),
+            Spot::LookAt(over, what) => {
+                if let Some(view) = self.view_mut(over) {
+                    view.press(what)
+                }
+            }
+            Spot::View if self.by_keys => self.list_by_key(spot),
+            Spot::View => self.list_of(spot, 0.),
             Spot::Fold => self.act(Deed::Side),
             Spot::Column(i, by) => self.sort(i, by),
             Spot::Step(i) => self.next_step(i),
+            Spot::Group(i, of) => self.press_group(i, of, m),
+            Spot::FoldGroup(i, of) => self.turn_group(i, of),
             Spot::Choice(i) => self.take_choice(i),
             Spot::Cell(i, k) => self.open_cell(i, k, m.ctrl),
             Spot::Eject(_) | Spot::Out(..) => self.eject(spot),
@@ -568,6 +650,12 @@ impl Files {
     }
     /// A turn of the wheel in notches, `lines` rows each.
     pub fn wheel(&mut self, turn: f32, lines: f32, m: Mods) {
+        self.slow = None;
+        let far = f64::from((turn * lines * 24. * self.scale).round() / self.scale);
+        let whole = self.motion && turn.abs() >= 0.99;
+        if self.wheel_view(far, whole) || self.wheel_batch(far, whole) {
+            return;
+        }
         let over = self.pointer.and_then(|at| {
             let mut panes = self.layout.panes.iter();
             panes.position(|p| p.sheet.has(at))
@@ -579,25 +667,41 @@ impl Files {
         // The path box shows what is under it, so its list goes.
         self.leave_address();
         if m.ctrl {
+            // Two fingers on a touchpad turn it by parts of a notch.
+            self.zoom = if self.zoom * turn < 0. { 0. } else { self.zoom } + turn;
+            if self.zoom.abs() < 0.99 {
+                return;
+            }
+            self.zoom = 0.;
             return self.act(if turn < 0. {
                 Deed::Looser
             } else {
                 Deed::Denser
             });
         }
-        let (row, view) = (self.row.height(), self.view(i));
-        let by = turn * lines * row;
-        let whole = self.motion && turn.abs() >= 0.99;
+        let room = self.room(i);
+        let by = turn * lines * self.line(i);
         // Following a pixel at a time keeps letters sharp.
         let by = if whole {
             by
         } else {
             (by * self.scale).round() / self.scale
         };
-        self.panes_mut()[i].wheel(by as f64, whole, row, view);
+        self.panes_mut()[i].wheel(by as f64, whole, room);
         if matches!(self.held.what, Hold::Band { .. }) && self.held.moved {
             self.draw_band()
         }
+    }
+    /// How far a line of the wheel goes: a row, or a third of a picture with
+    /// its name, so that a notch goes on by one of them.
+    fn line(&self, pane: usize) -> f32 {
+        let pictures = self.panes()[pane].shape != Shape::Details;
+        self.grid(pane).high / if pictures { 3. } else { 1. }
+    }
+    /// How many of those are in sight.
+    pub fn lines_in_sight(&self) -> f32 {
+        let i = self.at_pane();
+        self.room(i).high / self.line(i)
     }
     /// Move what is on its way for the next picture. True while there is
     /// more to come.
@@ -606,6 +710,13 @@ impl Files {
         let mut more = false;
         for pane in self.panes_mut() {
             more |= pane.step(now, dt, px)
+        }
+        more |= self.step_views(dt) | self.step_batch(dt);
+        if let Some((entry, _)) = self.slow.take_if(|s| s.1 - now < 1e-3) {
+            let order = self.pane().folder.as_ref().map(|f| f.rows.clone());
+            if let Some(order) = order {
+                self.name(entry, order)
+            }
         }
         // A wait may end a hair before its time.
         if self.lists_at().is_some_and(|t| t - now < 1e-3) {
@@ -629,12 +740,12 @@ impl Files {
         if past == 0. {
             return false;
         }
-        let row = self.row.height();
+        let room = self.room(pane);
         let p = &mut self.panes_mut()[pane];
         let Some(top) = p.folder.as_ref().map(|f| f.top) else {
             return false;
         };
-        p.scroll_to(top + past as f64 * 14. * dt, row, list.h);
+        p.scroll_to(top + past as f64 * 14. * dt, room);
         let moved = p.folder.as_ref().map(|f| f.top) != Some(top);
         self.draw_band();
         moved
@@ -642,17 +753,23 @@ impl Files {
     /// When it has to be drawn again although nothing happens.
     pub fn wake_at(&self) -> Option<f64> {
         let at = self.panes().iter().filter_map(|p| p.wake_at(self.now));
-        at.chain(self.lists_at()).min_by(f64::total_cmp)
+        // Once it stands still, what passed by is asked for its picture.
+        let pictures = self.panes().iter();
+        let pictures = pictures.filter(|p| p.shape.picture(self.scale).is_some());
+        let still = pictures.filter_map(|p| p.drift.wakes(self.now));
+        let all = at.chain(still).chain(self.lists_at());
+        let all = all.chain(self.slow.map(|s| s.1));
+        all.chain(self.views_wake()).min_by(f64::total_cmp)
     }
 }
-/// From the edge of the filter to its text.
-pub(crate) const FILTER_TEXT: f32 = 28.;
 fn pane_of(spot: Spot) -> Option<usize> {
     match spot {
         Spot::Path(i)
         | Spot::Filter(i)
         | Spot::ClearFilter(i)
         | Spot::Blank(i)
+        | Spot::Group(i, _)
+        | Spot::FoldGroup(i, _)
         | Spot::Thumb(i)
         | Spot::Track(i, _)
         | Spot::Step(i)

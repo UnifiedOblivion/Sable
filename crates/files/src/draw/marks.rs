@@ -1,7 +1,7 @@
 //! The marks that make a style: its folder, its choice, its gauge and its
 //! figures.
 use super::{line, Skin};
-use crate::{Rect, Spot};
+use crate::{shown::Ground, Rect, Spot};
 use platform_win::listing::{Home, Listing, Place, ALWAYS, AWAY};
 use render::{
     mix, Canvas, Glyph, Image, InterfaceStyle, Line, Palette, Path, RingGauge, Tone, INK, TABULAR,
@@ -171,6 +171,45 @@ pub fn icon(c: &Canvas, icon: &Arc<Image>, at: (f32, f32), size: f32, alpha: f32
         c.fill(at.0, at.1, size, size, 4., 0x3a3a44, alpha)
     }
     c.fade(alpha, || c.put(icon, at))
+}
+/// A picture of a file, with a line around it where it would run into the
+/// sheet, and something to stand on where it could not be seen.
+pub fn picture(c: &Canvas, s: &Skin, (image, ground): (&Arc<Image>, Ground), at: Rect, alpha: f32) {
+    let pale = c.is_pale();
+    let radius = match s.body.style {
+        InterfaceStyle::Dither => 0.,
+        InterfaceStyle::Focus => 2.,
+        InterfaceStyle::Sable => (at.w.min(at.h) * 0.1).min(6.),
+    };
+    let ink = if pale { 0 } else { WHITE };
+    c.fade(alpha, || {
+        let _own = c.own_colours();
+        let plate = match ground {
+            Ground::UnderDark if !pale => Some(0xe4e4ea),
+            Ground::UnderLight if pale => Some(0x3a3a44),
+            _ => None,
+        };
+        if let Some(plate) = plate {
+            c.fill(at.x, at.y, at.w, at.h, radius, plate, 1.)
+        }
+        if ground == Ground::Covered {
+            c.framed_image_arc(image, (at.x, at.y, at.w, at.h), radius, ink, 0.14)
+        } else {
+            c.image_arc(image, at.x, at.y, at.w, at.h)
+        }
+    })
+}
+/// What a file is, beside a name that hides it. `at` is its left end and the
+/// middle of its height.
+pub fn ending(c: &Canvas, tag: &str, (x, y): (f32, f32), w: f32, h: f32) {
+    const AMBER: u32 = 0xf0a020;
+    c.ring(x, y - h / 2., w, h, 4., AMBER, 0.8, 1.);
+    c.line_of(Line {
+        x: x + 6.,
+        y,
+        ink: AMBER,
+        ..crate::tile::tag_line(tag)
+    });
 }
 /// The mark of a place that is no folder.
 pub fn of_place(place: Place) -> Glyph {
@@ -384,9 +423,12 @@ pub fn paper(c: &Canvas, p: Palette, at: Rect, depth: f32) {
         c.ring(x, y, w, h, R, WHITE, 0.5, c.px)
     }
 }
-/// A window with a line in it, and one side of the line filled or not.
+/// A window with a line in it, and one side of the line filled or not: the
+/// left one, or the right one where `part` is below nought.
 pub fn window(c: &Canvas, x: f32, y: f32, part: f32, on: bool, ink: u32) {
-    let k = key(5, ink, (part * 100.) as u32 | u32::from(on) << 8);
+    let (right, part) = (part < 0., part.abs());
+    let which = u32::from(on) << 8 | u32::from(right) << 9;
+    let k = key(5, ink, (part * 100.) as u32 | which);
     c.stamp(k, (x, y), (16., 16.), |c| {
         let px = c.px;
         let line = (1.2 / px).round() * px;
@@ -399,17 +441,32 @@ pub fn window(c: &Canvas, x: f32, y: f32, part: f32, on: bool, ink: u32) {
         c.ring(l, t, w, h, 2.5, ink, 1., line);
         let at = c.snap(l + (w - line) * part);
         if on {
-            c.fill(
-                l + line,
-                t + line,
-                at - l - line,
-                h - 2. * line,
-                1.,
-                ink,
-                0.32,
-            )
+            let (from, to) = if right {
+                (at + line, l + w - line)
+            } else {
+                (l + line, at)
+            };
+            c.fill(from, t + line, to - from, h - 2. * line, 1., ink, 0.32)
         }
         c.fill(at, t + line, line, h - 2. * line, 0., ink, 1.)
+    })
+}
+/// How a folder is looked at: in rows, or as a grid of pictures.
+pub fn look(c: &Canvas, x: f32, y: f32, rows: bool, ink: u32) {
+    c.stamp(key(7, ink, u32::from(rows)), (x, y), (16., 16.), |c| {
+        let line = (1.2 / c.px).round() * c.px;
+        if rows {
+            for y in [3.5, 7.5, 11.5] {
+                let y = c.snap(y);
+                c.fill(c.snap(1.5), y, c.snap(2.), line, 0., ink, 1.);
+                c.fill(c.snap(5.5), y, c.snap(9.), line, 0., ink, 1.)
+            }
+            return;
+        }
+        let side = c.snap(5.5);
+        for (x, y) in [(2., 2.), (8.5, 2.), (2., 8.5), (8.5, 8.5)] {
+            c.ring(c.snap(x), c.snap(y), side, side, 1.2, ink, 1., line)
+        }
     })
 }
 /// The mark on one of the window's own buttons, round a point.

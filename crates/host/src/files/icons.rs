@@ -19,7 +19,8 @@ const KEPT: usize = 1024;
 
 pub enum Found {
     Kind(Box<str>, u32, Kind),
-    Own(Arc<Listing>, u32, Option<Arc<Image>>),
+    /// One file of a folder, the size that was asked for, and its icon.
+    Own(Arc<Listing>, u32, u32, Option<Arc<Image>>),
 }
 enum What {
     Kind(Box<str>, u32),
@@ -106,13 +107,13 @@ impl Icons {
     }
     /// What is in sight and has no icon yet. It takes the place of what was
     /// in sight before.
-    pub fn wanted(self: &Arc<Self>, own: Vec<::files::Iconless>, kinds: Vec<Box<str>>, px: u32) {
+    pub fn wanted(self: &Arc<Self>, own: Vec<::files::Iconless>, kinds: Vec<(Box<str>, u32)>) {
         let mut q = self.queue();
         q.jobs.retain(|(_, asker)| asker.is_some());
-        let kinds = kinds.into_iter().map(|k| What::Kind(k, px));
-        let own = own.into_iter().flat_map(|(list, files)| {
-            let file = move |(entry, path)| What::Own(list.clone(), entry, path, px);
-            files.into_iter().map(file)
+        let kinds = kinds.into_iter().map(|(k, px)| What::Kind(k, px));
+        let own = own.into_iter().flat_map(|own| {
+            let file = move |(entry, path)| What::Own(own.list.clone(), entry, path, own.px);
+            own.files.into_iter().map(file)
         });
         for what in kinds.chain(own) {
             let asked = q.busy.iter().any(|b| b.is(&what)) || q.jobs.iter().any(|j| j.0.is(&what));
@@ -173,12 +174,12 @@ impl Icons {
                 What::Kind(ending, px) => Found::Kind(ending.clone(), *px, kind(ending, *px)),
                 What::Own(list, entry, path, px) => {
                     let icon = own_icon(path, *px).map(Arc::new);
-                    Found::Own(list.clone(), *entry, icon)
+                    Found::Own(list.clone(), *entry, *px, icon)
                 }
             };
             q = self.queue();
             q.busy.retain(|b| !Arc::ptr_eq(b, &what));
-            if let (What::Own(list, entry, path, px), Found::Own(_, _, icon)) = (&*what, &found) {
+            if let (What::Own(list, entry, path, px), Found::Own(.., icon)) = (&*what, &found) {
                 if q.kept.len() >= KEPT {
                     q.kept.clear()
                 }

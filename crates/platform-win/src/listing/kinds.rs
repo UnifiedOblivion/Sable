@@ -205,11 +205,46 @@ fn from_sheet(index: i32, px: u32) -> Option<Image> {
     if let Some(small) = small.filter(|i| i.width == px) {
         return Some(small);
     }
-    let image = [SHIL_LARGE, SHIL_EXTRALARGE, SHIL_JUMBO]
-        .into_iter()
-        .filter_map(exact)
-        .find(|i| i.width == px || i.width >= px * 2)?;
-    Some(icons::smaller(image, px))
+    let middle = [SHIL_LARGE, SHIL_EXTRALARGE].into_iter().filter_map(exact);
+    let enough = |i: &Image| i.width == px || i.width >= px * 2;
+    if let Some(image) = middle.into_iter().find(enough) {
+        return Some(icons::smaller(image, px));
+    }
+    let largest = exact(SHIL_JUMBO)?;
+    if !is_in_corner(&largest) {
+        return Some(icons::smaller(largest, px));
+    }
+    let image = exact(SHIL_EXTRALARGE)?;
+    Some(if image.width > px {
+        icons::smaller(image, px)
+    } else {
+        in_the_middle(&image, px)
+    })
+}
+/// Not every icon was drawn large. Windows puts a smaller one into the corner
+/// of its largest sheet then.
+fn is_in_corner(largest: &Image) -> bool {
+    // Half of the sheet is more than such a one ever has.
+    let (wide, half) = (largest.width as usize, largest.width as usize / 2);
+    let (pixels, _) = largest.pixels.as_chunks::<4>();
+    let mut seen = pixels.iter().enumerate().filter(|(_, p)| p[3] > 0);
+    seen.all(|(i, _)| i % wide < half && i / wide < half)
+}
+/// An icon in its own size, with nothing around it. Made larger it would
+/// only be a blurred one.
+fn in_the_middle(icon: &Image, px: u32) -> Image {
+    let (from, side) = (((px - icon.width) / 2) as usize, px as usize);
+    let mut pixels = vec![0; side * side * 4];
+    let lines = icon.pixels.chunks(icon.width as usize * 4);
+    for (y, line) in lines.enumerate().take(side - from) {
+        let at = ((y + from) * side + from) * 4;
+        pixels[at..at + line.len()].copy_from_slice(line)
+    }
+    Image {
+        width: px,
+        height: px,
+        pixels,
+    }
 }
 /// The icon a file or folder has for itself, `px` wide.
 pub fn own_icon(path: &Path, px: u32) -> Option<Image> {
@@ -263,10 +298,32 @@ fn a_type_looks_like_a_file_of_it() {
     assert!(seen.iter().all(|s| s.1 < 8), "parts of a hundred: {seen:?}");
     forget_kinds()
 }
+/// What Windows has only small is not left in a corner.
+#[test]
+fn a_small_icon_stands_in_the_middle_of_a_large_place() {
+    let small = Image {
+        width: 48,
+        height: 48,
+        pixels: vec![255; 48 * 48 * 4],
+    };
+    let in_corner = |side: u32, small: u32| Image {
+        width: side,
+        height: side,
+        pixels: (0..side * side)
+            .flat_map(|i| [u8::from(i % side < small && i / side < small) * 255; 4])
+            .collect(),
+    };
+    assert!(is_in_corner(&in_corner(256, 48)));
+    assert!(!is_in_corner(&in_corner(256, 256)));
+    let large = in_the_middle(&small, 73);
+    let alpha = |x: usize, y: usize| large.pixels[(y * 73 + x) * 4 + 3];
+    assert_eq!((alpha(11, 30), alpha(12, 30), alpha(59, 59)), (0, 255, 255));
+    assert_eq!((alpha(60, 30), alpha(30, 60), large.width), (0, 0, 73))
+}
 #[test]
 fn a_type_has_words_and_an_icon_at_every_size() {
     let _apartment = Apartment::enter();
-    for px in [16, 20, 24, 32, 40] {
+    for px in [16, 20, 24, 32, 40, 72, 96, 108, 144, 192, 256] {
         for ending in ["txt", "zip", "", "no such type"] {
             let kind = kind(ending, px);
             let icon = kind.icon.expect("an icon");

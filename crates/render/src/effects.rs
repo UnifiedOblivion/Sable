@@ -238,6 +238,9 @@ impl Renderer {
         self.band(&self.geometry(o, true)?, b, depth, top)
     }
 }
+/// Bitmaps of more pictures than this are never needed at once: they would
+/// cover the largest display twice.
+const MUCH: usize = 64 << 20;
 impl Canvas<'_> {
     pub fn fade(&self, alpha: f32, draw: impl FnOnce()) {
         if alpha <= 0. {
@@ -1315,7 +1318,7 @@ impl Canvas<'_> {
             self.fill(x - w / 2., y - h / 2., w, h, thickness / 2., 0xffffff, t)
         }
     }
-    fn bitmap(&self, img: &Image) -> Result<ID2D1Bitmap> {
+    pub(crate) fn bitmap(&self, img: &Image) -> Result<ID2D1Bitmap> {
         if !(1..=16384).contains(&img.width)
             || !(1..=16384).contains(&img.height)
             || img.pixels.len() as u64 != u64::from(img.width) * u64::from(img.height) * 4
@@ -1411,21 +1414,34 @@ impl Canvas<'_> {
         }
     }
     pub(crate) fn cached_bitmap(&self, img: &std::sync::Arc<Image>) -> Result<ID2D1Bitmap> {
-        let key = std::sync::Arc::as_ptr(img) as usize;
+        self.kept_bitmap(img, Default::default(), |c| c.bitmap(img))
+    }
+    /// The bitmap of a picture, or of what `frame` makes of it, from the
+    /// last time it was drawn.
+    pub(crate) fn kept_bitmap(
+        &self,
+        img: &std::sync::Arc<Image>,
+        frame: framed::Frame,
+        make: impl FnOnce(&Self) -> Result<ID2D1Bitmap>,
+    ) -> Result<ID2D1Bitmap> {
+        let key = (std::sync::Arc::as_ptr(img) as usize, frame);
         if let Some(entry) = self.res.borrow().bitmaps.get(&key) {
             if entry.weak.strong_count() > 0 {
                 return Ok(entry.bitmap.clone());
             }
         }
-        let bitmap = self.bitmap(img)?;
+        let bitmap = make(self)?;
         let mut res = self.res.borrow_mut();
         let most = 64 + res.more_bitmaps;
-        if res.bitmaps.len() >= most {
-            res.bitmaps.retain(|_, v| v.weak.strong_count() > 0);
-            if res.bitmaps.len() >= most {
+        let full = |res: &Resources| res.bitmaps.len() >= most || res.bitmap_bytes > MUCH;
+        if full(&res) {
+            res.drop_dead();
+            if full(&res) {
                 res.bitmaps.clear();
+                res.bitmap_bytes = 0
             }
         }
+        res.bitmap_bytes += img.pixels.len();
         res.bitmaps.insert(
             key,
             CachedBitmap {
@@ -1444,7 +1460,7 @@ impl Canvas<'_> {
         if self.context.is_some() || (w / self.px) * 2. > img.width as f32 {
             return None;
         }
-        let key = std::sync::Arc::as_ptr(img) as usize;
+        let key = (std::sync::Arc::as_ptr(img) as usize, Default::default());
         self.cached_bitmap(img).ok()?;
         if let Some(half) = &self.res.borrow().bitmaps.get(&key)?.half {
             return Some(half.clone());
@@ -1454,7 +1470,7 @@ impl Canvas<'_> {
         Some(half)
     }
     fn cached_bitmap_brush(&self, img: &std::sync::Arc<Image>) -> Result<ID2D1BitmapBrush> {
-        let key = std::sync::Arc::as_ptr(img) as usize;
+        let key = (std::sync::Arc::as_ptr(img) as usize, Default::default());
         if let Some(entry) = self.res.borrow().bitmaps.get(&key) {
             if entry.weak.strong_count() > 0 {
                 if let Some(b) = &entry.brush {

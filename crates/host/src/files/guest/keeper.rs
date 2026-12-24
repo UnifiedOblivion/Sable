@@ -85,9 +85,16 @@ pub struct Start {
 impl Start {
     /// Another copy of this program.
     pub fn own() -> io::Result<Self> {
+        Self::role("--files-guest")
+    }
+    /// The same for one that makes pictures of files.
+    pub fn pictures() -> io::Result<Self> {
+        Self::role("--files-pictures")
+    }
+    fn role(name: &str) -> io::Result<Self> {
         Ok(Self {
             program: std::env::current_exe()?,
-            args: vec!["--files-guest".into()],
+            args: vec![name.into()],
             desktop: None,
         })
     }
@@ -510,31 +517,8 @@ impl Keeper {
         }
     }
     fn begin(&self, n: u64) -> io::Result<Life> {
-        let folder = self.start.program.parent().unwrap_or(Path::new(""));
-        let name = format!("files-guest-{}-{n}", std::process::id());
-        let name = pipe::name(&name, folder);
-        let end = End::new()?;
-        // The pipe is there first, so nobody else can be the one it finds.
-        let mut server = Server::new(&name, end.clone())?;
-        let (process, id) = launch(&self.start, &name)?;
-        let watched = process.try_clone()?;
-        std::thread::spawn(move || {
-            // It has ended, or it does not come: nobody waits for it.
-            unsafe { WaitForSingleObject(raw(&watched), COMES.as_millis() as u32) };
-            end.end()
-        });
-        let pipe = loop {
-            match server.accept() {
-                Ok(Some(pipe)) if pipe.other == id => break Arc::new(pipe),
-                Ok(_) => {}
-                Err(e) => {
-                    unsafe {
-                        let _ = TerminateProcess(raw(&process), 1);
-                    }
-                    return Err(e);
-                }
-            }
-        };
+        let (process, pipe) = begin(&self.start, &format!("guest-{n}"))?;
+        let (id, pipe) = (pipe.other, Arc::new(pipe));
         let (from, to) = (pipe.clone(), self.own.clone());
         std::thread::spawn(move || {
             let day = Duration::from_secs(86_400);
@@ -848,6 +832,34 @@ fn raw(h: &OwnedHandle) -> HANDLE {
 fn kill(life: &Life) {
     unsafe {
         let _ = TerminateProcess(raw(&life.process), 1);
+    }
+}
+/// Start a guest and wait until it has come to its pipe. `what` tells it from
+/// every other this process has.
+pub(super) fn begin(start: &Start, what: &str) -> io::Result<(OwnedHandle, Pipe)> {
+    let folder = start.program.parent().unwrap_or(Path::new(""));
+    let name = pipe::name(&format!("files-{what}-{}", std::process::id()), folder);
+    let end = End::new()?;
+    // The pipe is there first, so nobody else can be the one it finds.
+    let mut server = Server::new(&name, end.clone())?;
+    let (process, id) = launch(start, &name)?;
+    let watched = process.try_clone()?;
+    std::thread::spawn(move || {
+        // It has ended, or it does not come: nobody waits for it.
+        unsafe { WaitForSingleObject(raw(&watched), COMES.as_millis() as u32) };
+        end.end()
+    });
+    loop {
+        match server.accept() {
+            Ok(Some(pipe)) if pipe.other == id => return Ok((process, pipe)),
+            Ok(_) => {}
+            Err(e) => {
+                unsafe {
+                    let _ = TerminateProcess(raw(&process), 1);
+                }
+                return Err(e);
+            }
+        }
     }
 }
 /// Start it with the rights of this user and none of the special ones: it

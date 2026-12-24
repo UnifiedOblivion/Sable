@@ -12,6 +12,8 @@ use super::{
 };
 use files::menu::Their;
 use std::{
+    fs::File,
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
@@ -20,6 +22,7 @@ use windows::{
     core::{HSTRING, PCWSTR},
     Win32::{
         Foundation::*,
+        Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE},
         System::{Registry::*, StationsAndDesktops::*},
     },
 };
@@ -34,6 +37,24 @@ fn the_guest_itself() {
     let name = std::env::args().next_back().unwrap_or_default();
     if name.starts_with(r"\\.\pipe\") {
         super::role::run(&name).unwrap()
+    }
+}
+/// The same for the one that makes pictures.
+#[test]
+#[ignore = "Started by the other tests here"]
+fn the_maker_itself() {
+    let name = std::env::args().next_back().unwrap_or_default();
+    if name.starts_with(r"\\.\pipe\") {
+        super::pictures::run(&name).unwrap()
+    }
+}
+/// This program as the one that makes pictures.
+pub fn start_pictures(desk: &str) -> Start {
+    let me = "files::guest::tests::the_maker_itself";
+    let how = [me, "--exact", "--ignored", "--nocapture"];
+    Start {
+        args: how.map(Into::into).into(),
+        ..start_on(desk)
     }
 }
 const DESK: &str = "SableGuestTests";
@@ -84,7 +105,7 @@ pub const GOOD: u8 = 1;
 const HANGS_WHEN_LOADED: u8 = 2;
 pub const HANGS_WHEN_ASKED: u8 = 3;
 const CRASHES_WHEN_LOADED: u8 = 4;
-const CRASHES_WHEN_ASKED: u8 = 5;
+pub const CRASHES_WHEN_ASKED: u8 = 5;
 const SLOW: u8 = 6;
 const LIES: u8 = 7;
 const EXITS: u8 = 8;
@@ -124,9 +145,32 @@ fn remove(path: &str) {
 pub const TYPE: &str = ".sable-odd-menu";
 const PROGID: &str = "SableOddMenu";
 /// The type of file with these extensions, for as long as it lives.
-pub struct Odd;
+pub struct Odd {
+    /// Given back once all of it is out of the registry again.
+    _turn: File,
+}
+/// The registry has room for one of them, and the programs of the tests run
+/// side by side. Whoever comes second waits for the first.
+fn turn() -> File {
+    let path = std::env::temp_dir().join("sable-odd-menu.lock");
+    let from = Instant::now();
+    loop {
+        let mut how = File::options();
+        // Windows takes the file away with its last handle, also when the
+        // process that has it falls.
+        how.access_mode(DELETE.0 | GENERIC_WRITE.0)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0);
+        match how.write(true).create(true).truncate(true).open(&path) {
+            Ok(file) => return file,
+            Err(e) => assert!(from.elapsed() < Duration::from_secs(90), "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(1))
+    }
+}
 impl Odd {
     pub fn new(manners: &[u8]) -> Self {
+        let _turn = turn();
         Self::clear();
         let me = std::env::current_exe().unwrap();
         let there = |d: &Path| Some(d.join(r"examples\odd_menu.dll")).filter(|f| f.exists());
@@ -147,7 +191,7 @@ impl Odd {
             }
         }
         set(TYPE, "", PROGID);
-        Self
+        Self { _turn }
     }
     /// In every other place, too, from which Windows loads one for a type:
     /// icons, pictures, hints, drops, properties.
@@ -168,6 +212,27 @@ impl Odd {
         let open = format!(r"{PROGID}\shell\open\command");
         set(&open, "", "cmd /c rem %1");
         set(&open, "DelegateExecute", &id);
+        self
+    }
+    /// This one makes the pictures of the type, in the very process that asks
+    /// for them. Windows would have it in one of its own otherwise.
+    pub fn draws(self, manner: u8) -> Self {
+        let id = known::braces(class(manner));
+        let place = r"shellex\{e357fccd-a995-4576-b01f-234630154e96}";
+        set(&format!(r"{PROGID}\{place}"), "", &id);
+        let on = 1u32;
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(format!(r"Software\Classes\CLSID\{id}")),
+                &HSTRING::from("DisableProcessIsolation"),
+                REG_DWORD.0,
+                Some((&raw const on).cast()),
+                4,
+            )
+        }
+        .ok()
+        .unwrap();
         self
     }
     fn clear() {

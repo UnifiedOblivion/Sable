@@ -1,7 +1,8 @@
 //! What the windows remember from one time to the next: how each folder is
-//! looked at, how high the rows are, and how big the last window was. It is a
-//! file of its own beside Sable's settings, which only Sable writes.
-use files::{Column, Columns, Files, Row, Shared, View};
+//! looked at, how high the rows are, whether the preview is on, and how big
+//! the last window was. It is a file of its own beside Sable's settings,
+//! which only Sable writes.
+use files::{Beside, Column, Columns, Files, Row, Shape, Shared, View, GROUPS};
 use platform_win::listing::{By, Place, Sort};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -14,6 +15,8 @@ pub struct Kept {
     row: u8,
     folded: bool,
     hidden: bool,
+    /// Whether the preview pane is on, and how wide it is.
+    beside: (bool, f32),
     pub size: (f32, f32),
     pub maximized: bool,
     folders: Vec<Look>,
@@ -25,6 +28,28 @@ struct Look {
     by: char,
     down: bool,
     columns: Vec<(char, f32, bool)>,
+    /// How large its icons are, or nought where it is shown in rows.
+    #[serde(default, skip_serializing_if = "is_nought")]
+    icons: u16,
+    /// What its files are put together by, if by anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<char>,
+}
+fn is_nought(size: &u16) -> bool {
+    *size == 0
+}
+impl From<(&str, &View)> for Look {
+    fn from((path, view): (&str, &View)) -> Self {
+        let columns = view.columns.0.iter();
+        Self {
+            path: path.into(),
+            by: letter(view.sort.by),
+            down: view.sort.down,
+            columns: columns.map(|c| (letter(c.by), c.width, c.on)).collect(),
+            icons: view.shape.written(),
+            group: view.sort.group.map(letter),
+        }
+    }
 }
 impl Default for Kept {
     fn default() -> Self {
@@ -32,6 +57,7 @@ impl Default for Kept {
             row: 1,
             folded: false,
             hidden: false,
+            beside: (false, Beside::default().width),
             size: (1180., 760.),
             maximized: false,
             folders: vec![],
@@ -66,28 +92,21 @@ impl Kept {
         if !good(self.size.0, 200.) || !good(self.size.1, 150.) {
             self.size = Self::default().size
         }
+        if !good(self.beside.1, 1.) {
+            self.beside.1 = Beside::default().width
+        }
         self
     }
     pub fn of(files: &Files, size: (f32, f32), maximized: bool) -> Self {
         let shared = files.shared.borrow();
-        let look = |(path, view): (&str, &View)| Look {
-            path: path.into(),
-            by: letter(view.sort.by),
-            down: view.sort.down,
-            columns: view
-                .columns
-                .0
-                .iter()
-                .map(|c| (letter(c.by), c.width, c.on))
-                .collect(),
-        };
         Self {
             row: files.row as u8,
             folded: files.folded,
             hidden: shared.hidden,
+            beside: (files.beside.on, files.beside.width),
             size,
             maximized,
-            folders: shared.views.each().into_iter().map(look).collect(),
+            folders: shared.views.each().into_iter().map(Look::from).collect(),
         }
     }
     pub fn bytes(&self) -> Vec<u8> {
@@ -104,6 +123,7 @@ impl Kept {
     }
     pub fn dress(&self, files: &mut Files) {
         files.folded = self.folded;
+        (files.beside.on, files.beside.width) = self.beside;
         files.row = match self.row {
             0 => Row::Low,
             2 => Row::High,
@@ -135,12 +155,16 @@ impl Look {
         let has = |by| columns.0.iter().any(|c| c.by == by);
         let sort = by(self.by)?;
         let whole = columns.0.len() == of.0.len() && of.0.iter().all(|c| has(c.by));
+        // A later Sable may know more ways. The rest of it still holds.
+        let group = Some(self.group.and_then(by));
         (whole && has(sort)).then_some(View {
             sort: Sort {
                 by: sort,
                 down: self.down,
+                group: group.filter(|g| GROUPS.contains(g)).flatten(),
             },
             columns,
+            shape: Shape::read(self.icons),
         })
     }
 }
@@ -155,31 +179,19 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
         sort: Sort {
             by: By::Size,
             down: true,
+            group: Some(By::Kind),
         },
         ..Default::default()
     };
     view.columns.move_to(By::Size, 0);
+    view.shape = Shape::Icons(128);
     shared.views.set(Path::new(r"C:\Photos"), view.clone());
     let mut thrown = View::bin();
     thrown.sort.by = By::From;
     shared.views.set(&Place::Bin.path(), thrown.clone());
     let look = |views: &files::Views| Kept {
         hidden: true,
-        folders: views
-            .each()
-            .into_iter()
-            .map(|(path, v)| Look {
-                path: path.into(),
-                by: letter(v.sort.by),
-                down: v.sort.down,
-                columns: v
-                    .columns
-                    .0
-                    .iter()
-                    .map(|c| (letter(c.by), c.width, c.on))
-                    .collect(),
-            })
-            .collect(),
+        folders: views.each().into_iter().map(Look::from).collect(),
         ..Default::default()
     };
     let bytes = look(&shared.views).bytes();
@@ -189,10 +201,30 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
     assert!(again.hidden);
     assert_eq!(again.views.of(Path::new(r"C:\Photos\May")), view);
     assert_eq!(again.views.of(&Place::Bin.path()), thrown);
+    // What an older Sable wrote says nothing of icons, and such a one reads
+    // what this one writes of rows as it always was.
+    let old = r#"{"folders":[{"path":"c:\\x","by":"s","down":true,"columns":
+        [["n",0,true],["m",148,true],["k",176,true],["s",88,true]]}]}"#;
+    let mut shared = Shared::default();
+    let kept: Kept = serde_json::from_str(old).unwrap();
+    kept.share(&mut shared);
+    let read = shared.views.of(Path::new(r"C:\x"));
+    assert_eq!((read.sort.by, read.shape), (By::Size, Shape::Details));
+    let written = String::from_utf8(kept.bytes()).unwrap();
+    assert!(!written.contains("icons") && !written.contains("group"));
+    // A later one may group by what this one does not know.
+    for by in ["z", "n"] {
+        let new = old.replace(r#""down""#, &format!(r#""group":"{by}","down""#));
+        let mut shared = Shared::default();
+        let kept: Kept = serde_json::from_str(&new).unwrap();
+        kept.share(&mut shared);
+        assert_eq!(shared.views.of(Path::new(r"C:\x")), read)
+    }
     // A file from another time, or one somebody wrote into.
     for bad in [
         r#"{"size":[1e99,5]}"#,
         r#"{"size":[-4,5],"later":{"a":1}}"#,
+        r#"{"beside":[true,-1e30]}"#,
         r#"{"folders":[{"path":"c:\\x","by":"z","down":false,"columns":[]}]}"#,
         r#"{"folders":[{"path":"c:\\x","by":"f","down":false,"columns":
             [["n",0,true],["m",148,true],["k",176,true],["s",88,true]]}]}"#,
@@ -200,7 +232,9 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
         let kept = serde_json::from_str::<Kept>(bad).unwrap_or_default();
         let mut shared = Shared::default();
         kept.share(&mut shared);
-        assert_eq!(kept.sound().size, Kept::default().size, "{bad}");
+        let kept = kept.sound();
+        assert_eq!(kept.size, Kept::default().size, "{bad}");
+        assert_eq!(kept.beside.1, Beside::default().width);
         assert_eq!(shared.views.of(Path::new(r"C:\x")), View::default())
     }
 }

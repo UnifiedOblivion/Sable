@@ -32,6 +32,8 @@ pub struct Sort {
     pub by: By,
     /// From the last to the first.
     pub down: bool,
+    /// What the files are put together by, each group in that order.
+    pub group: Option<By>,
 }
 
 /// Append the key of a name.
@@ -326,7 +328,11 @@ mod tests {
             .map(|k| u32::from(list.extension(k) == "txt"))
             .collect();
         let sorted = |by_, down| {
-            let sort = Sort { by: by_, down };
+            let sort = Sort {
+                by: by_,
+                down,
+                group: None,
+            };
             names(&list, &arranged(&list, &by, sort, &kinds))
         };
         assert_eq!(

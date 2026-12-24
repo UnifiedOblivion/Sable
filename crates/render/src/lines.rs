@@ -8,7 +8,7 @@
 //! to the pixel. Anything else, from an accent to Arabic to a beaver, is laid
 //! out by Windows and kept while it is in view.
 use super::*;
-use std::{ffi::c_void, mem::ManuallyDrop};
+use std::{ffi::c_void, mem::ManuallyDrop, ops::Range};
 use windows::core::{implement, IUnknown, Ref};
 
 /// Where a line that is too long gives way.
@@ -34,8 +34,9 @@ pub struct Line<'a> {
 }
 /// Room for a longer line than any row can show.
 const LONG: usize = 512;
-/// How many layouts are kept.
-const KEPT: usize = 512;
+/// How many layouts are kept: as many as a large window full of small
+/// pictures has lines, with some to spare.
+const KEPT: usize = 1536;
 const FIRST: u8 = 0x20;
 const LETTERS: usize = 0x5f;
 /// A pair nobody has asked about, and one the font draws as a single shape.
@@ -64,6 +65,8 @@ struct Kept {
 pub(crate) struct Lines {
     letters: HashMap<(u32, u8), Letters>,
     kept: HashMap<u64, Kept>,
+    /// How much of a line fits into some room, for those Windows lays out.
+    fits: HashMap<u64, usize>,
     now: u32,
     glyphs: Vec<u16>,
     widths: Vec<f32>,
@@ -320,18 +323,7 @@ impl Renderer {
     /// A layout of a line, cut to its room, and its width.
     fn laid(&self, lines: &mut Lines, l: &Line) -> Option<(IDWriteTextLayout, f32)> {
         lines.now = lines.now.wrapping_add(1);
-        let marks = [
-            l.w.to_bits(),
-            l.size.to_bits(),
-            l.weight as u32,
-            l.cut as u32,
-        ];
-        let bytes = marks.iter().flat_map(|m| m.to_le_bytes());
-        let key = bytes
-            .chain(l.text.bytes())
-            .fold(0xcbf29ce484222325u64, |h, b| {
-                (h ^ b as u64).wrapping_mul(0x100000001b3)
-            });
+        let key = key_of(l);
         if let Some(kept) = lines.kept.get_mut(&key) {
             kept.used = lines.now;
             return Some((kept.layout.clone(), kept.width));
@@ -411,6 +403,22 @@ impl Renderer {
         }
         x
     }
+    /// Where a part of a line lies: its left edge and its width. Where the
+    /// line goes both ways, one part may lie in several places.
+    pub fn spans(&self, text: &str, part: Range<usize>, size: f32, weight: u8) -> Vec<(f32, f32)> {
+        let Some(layout) = self.lay(text, 8192., size, weight) else {
+            return vec![];
+        };
+        let units = |text: &str| text.encode_utf16().count() as u32;
+        let (from, long) = (units(&text[..part.start]), units(&text[part]));
+        let mut found = [DWRITE_HIT_TEST_METRICS::default(); 16];
+        let mut n = 0;
+        unsafe {
+            let _ = layout.HitTestTextRange(from, long, 0., 0., Some(&mut found), &mut n);
+        }
+        let found = &found[..(n as usize).min(found.len())];
+        found.iter().map(|m| (m.left, m.width)).collect()
+    }
     /// The letter edge nearest to a place in a line, in bytes.
     pub fn nearest(&self, text: &str, x: f32, size: f32, weight: u8) -> usize {
         let Some(layout) = self.lay(text, 8192., size, weight) else {
@@ -431,6 +439,21 @@ impl Renderer {
             })
             .map_or(text.len(), |(i, _)| i)
     }
+}
+/// A line and the room it has, as one number.
+fn key_of(l: &Line) -> u64 {
+    let marks = [
+        l.w.to_bits(),
+        l.size.to_bits(),
+        l.weight as u32,
+        l.cut as u32,
+    ];
+    let bytes = marks.iter().flat_map(|m| m.to_le_bytes());
+    bytes
+        .chain(l.text.bytes())
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x100000001b3)
+        })
 }
 /// How many letters at the end of a name should stay: its ending, and a few
 /// before it.
@@ -525,10 +548,53 @@ impl Renderer {
             cut: Cut::End,
             right: false,
         };
+        self.width_of(&l)
+    }
+    /// How wide a line comes out in the room it has.
+    pub fn width_of(&self, l: &Line) -> f32 {
         let mut lines = self.lines.borrow_mut();
-        self.set(&mut lines, &l)
-            .or_else(|| self.laid(&mut lines, &l).map(|(_, w)| w))
+        self.set(&mut lines, l)
+            .or_else(|| self.laid(&mut lines, l).map(|(_, w)| w))
             .unwrap_or(0.)
+    }
+    /// How much of a line, in bytes, fits into its room. No letter is cut, and
+    /// no picture that is made of several.
+    pub fn fitting(&self, l: &Line) -> usize {
+        let mut lines = self.lines.borrow_mut();
+        let lines = &mut *lines;
+        let whole = Line { w: 8192., ..*l };
+        if self.set(lines, &whole).is_some() {
+            return cut(&lines.widths, l.w + 0.01, 0, Cut::End).0;
+        }
+        let key = key_of(l);
+        if let Some(fits) = lines.fits.get(&key) {
+            return *fits;
+        }
+        let fits = self.fitting_laid(l).unwrap_or(l.text.len());
+        if lines.fits.len() >= 4 * KEPT {
+            lines.fits.clear()
+        }
+        lines.fits.insert(key, fits);
+        fits
+    }
+    fn fitting_laid(&self, l: &Line) -> Option<usize> {
+        let layout = self.lay(l.text, 8192., l.size, l.weight)?;
+        let mut clusters = vec![DWRITE_CLUSTER_METRICS::default(); l.text.len() + 1];
+        let mut n = 0;
+        unsafe { layout.GetClusterMetrics(Some(&mut clusters), &mut n) }.ok()?;
+        clusters.truncate(n as usize);
+        let widths: Vec<f32> = clusters.iter().map(|c| c.width).collect();
+        let (head, _) = cut(&widths, l.w + 0.01, 0, Cut::End);
+        let mut units: usize = clusters[..head].iter().map(|c| c.length as usize).sum();
+        let mut bytes = 0;
+        for c in l.text.chars() {
+            if units == 0 {
+                break;
+            }
+            units = units.saturating_sub(c.len_utf16());
+            bytes += c.len_utf8()
+        }
+        Some(bytes)
     }
 }
 
@@ -625,6 +691,25 @@ mod tests {
         assert_eq!(cut(&all, 0., 10, Cut::Middle), (0, 40))
     }
     #[test]
+    fn what_fits_is_as_much_as_can_be_and_whole_letters() {
+        let (r, _) = headless(8, 8).unwrap();
+        let family = "Reise 👩‍👩‍👧‍👦 nach Köln.jpg";
+        for text in [NAMES[1], family, "ملف طويل جدا.txt", "日本語の長い名前.png"]
+        {
+            for w in [30., 60., 90., 400.] {
+                let l = line(text, w, 12., 0);
+                let at = r.fitting(&l);
+                assert_eq!(r.fitting(&l), at);
+                assert!(r.line_width(&text[..at], 12., 0) <= w + 0.6, "{text} {w}");
+                let more = text[at..].chars().next();
+                assert_eq!(more.is_none(), w == 400., "{text} {w}");
+                // A picture of four people stays one.
+                assert!(!text[at..].starts_with('\u{200d}'));
+                assert!(!text[..at].ends_with('\u{200d}'))
+            }
+        }
+    }
+    #[test]
     fn a_caret_finds_its_place_between_letters_of_any_kind() {
         let (r, _) = headless(8, 8).unwrap();
         for text in ["C:\\Users\\Köln 🦫\\x", "plain", ""] {
@@ -633,6 +718,26 @@ mod tests {
                 assert_eq!(r.nearest(text, x + 0.2, 13., 0), at, "{text:?} at {at}")
             }
         }
+    }
+    #[test]
+    fn a_part_of_a_line_lies_where_its_letters_are() {
+        let (r, _) = headless(8, 8).unwrap();
+        let wide = |spans: &[(f32, f32)]| spans.iter().map(|s| s.1).sum::<f32>();
+        for text in ["plain.txt", "Köln 🦫.jpg", "ملف طويل.txt", "a שלום b.txt"] {
+            let whole = r.line_width(text, 13., 0);
+            let stem = text.rfind('.').unwrap();
+            let (all, first) = (
+                r.spans(text, 0..text.len(), 13., 0),
+                r.spans(text, 0..stem, 13., 0),
+            );
+            assert!((wide(&all) - whole).abs() < 1., "{text} {all:?}");
+            let ending = r.line_width(&text[stem..], 13., 0);
+            assert!(
+                (wide(&first) + ending - whole).abs() < 1.5,
+                "{text} {first:?}"
+            )
+        }
+        assert!(r.spans("abc", 1..1, 13., 0).iter().all(|s| s.1 == 0.))
     }
     /// What a page of new rows costs. Run it by name, in a release build.
     #[test]

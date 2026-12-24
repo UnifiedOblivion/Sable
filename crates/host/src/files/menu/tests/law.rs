@@ -5,11 +5,12 @@
 use super::*;
 use crate::files::guest::tests::{
     errands::{close, titled},
-    start_on,
+    start_on, start_pictures,
     whole::{gone, Popup},
     Odd, GOOD, TYPE,
 };
 use model::words;
+use platform_win::pictures::{sample, Form};
 use std::process::Command;
 use windows::{
     core::{Interface, HSTRING},
@@ -113,6 +114,15 @@ fn show(path: &Path) {
     }));
     settle(700)
 }
+fn look(shape: ::files::Shape) {
+    manager(|m| {
+        let hwnd = m.windows[0].hwnd;
+        m.windows[0].files.act(::files::Deed::Look(shape));
+        m.windows[0].dirty = true;
+        m.serve(hwnd)
+    });
+    settle(300)
+}
 
 /// Everything there is in Files, one after the other.
 #[test]
@@ -176,6 +186,57 @@ fn a_tour_in_a_process_of_its_own() {
         show(&std::env::temp_dir());
         show(&dir.0);
         after("other folders");
+        // As icons, with the pictures of everything that is there: from
+        // Windows' store, read here, and made by others.
+        manager(|m| m.work.pictures.join(start_pictures(&stage::name())));
+        for (name, form) in [
+            ("e.jpg", Form::Jpeg),
+            ("e.png", Form::Png),
+            ("e.gif", Form::Gif),
+            ("e.bmp", Form::Bmp),
+            ("e.webp", Form::Webp),
+        ] {
+            let image = sample::image(form, (1900, 1300), 1).unwrap();
+            std::fs::write(dir.0.join("Folder").join(name), image).unwrap()
+        }
+        look(::files::Shape::Icons(96));
+        // The one of our own type is made in another process, after others
+        // that take their time.
+        let images = |m: &Manager| {
+            let f = m.windows[0].files.pane().folder.as_ref().unwrap();
+            f.pictures.values().filter(|p| p.image.is_some()).count()
+        };
+        assert!(until(20_000, |m| images(m) >= 1));
+        show(&dir.0.join("Folder"));
+        assert!(until(9000, |m| images(m) == 5));
+        show(&dir.0);
+        after("the pictures");
+        look(::files::Shape::Details);
+        // What is in each of them, one after the other.
+        manager(|m| {
+            m.work.looks.join(start_pictures(&stage::name()));
+            m.windows[0].files.act(::files::Deed::Beside)
+        });
+        key(hwnd, VK_HOME);
+        let paper = platform_win::insides::pages::sample(&[(300, 400)]);
+        std::fs::write(dir.0.join("d.pdf"), paper).unwrap();
+        let mut seen = 0;
+        let count = |m: &mut Manager| {
+            let folder = m.windows[0].files.pane().folder.as_ref();
+            folder.unwrap().rows.len()
+        };
+        for _ in 0..manager(count).unwrap() {
+            assert!(until(20_000, |m| {
+                let v = m.windows[0].files.view(false);
+                v.is_some_and(|v| v.is_whole() && v.body().is_some())
+            }));
+            seen += 1;
+            key(hwnd, VK_DOWN);
+            settle(30)
+        }
+        println!("{seen} files were looked into");
+        manager(|m| m.windows[0].files.act(::files::Deed::Beside));
+        after("the previews");
         // In every order, and with the filter.
         for (vk, c) in [
             (VK_END, 0),

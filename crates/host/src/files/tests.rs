@@ -1,7 +1,11 @@
 //! The windows themselves, on a desktop that is not shown.
 use super::{files::serve::Errand, stage::*, *};
 
+mod groups;
+mod pictures;
 mod places;
+mod preview;
+mod rename;
 
 /// How far two pictures are apart: the largest step in any channel, and how
 /// many pixels differ by more than what an eye can see.
@@ -541,6 +545,61 @@ fn a_screen_reader_reads_a_long_folder() {
                     .unwrap();
                 rows.Length().unwrap() == 1
             });
+        });
+        leave()
+    })
+}
+
+/// The same folder as icons: a grid, whose lines and columns a reader is told.
+#[test]
+#[ignore = "needs a desktop session"]
+fn a_screen_reader_reads_a_grid_of_icons() {
+    use windows::{core::BSTR, Win32::System::Variant::VARIANT, Win32::UI::Accessibility::*};
+    let dir = Scratch::new("grid");
+    (1000..1503).for_each(|i| drop(dir.file(&format!("file {i}.txt"))));
+    on_stage(|| {
+        let hwnd = open(&dir.0, Preferences::default()).0 as isize;
+        assert!(until(5000, is_there));
+        manager(|m| {
+            let w = &mut m.windows[0];
+            w.files.act(::files::Deed::Look(::files::Shape::Icons(96)));
+            m.serve(HWND(hwnd as _))
+        });
+        settle(100);
+        let across = manager(|m| m.windows[0].files.grid(0).across as i32).unwrap();
+        beside(|| unsafe {
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            let window = uia.ElementFromHandle(HWND(hwnd as _)).unwrap();
+            let kind = VARIANT::from(UIA_ListControlTypeId.0);
+            let is_list = uia
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &kind)
+                .unwrap();
+            let list = window.FindFirst(TreeScope_Descendants, &is_list).unwrap();
+            let grid: IUIAutomationGridPattern =
+                list.GetCurrentPatternAs(UIA_GridPatternId).unwrap();
+            let lines = 503_u32.div_ceil(across as u32) as i32;
+            assert_eq!(grid.CurrentColumnCount().unwrap(), across);
+            assert_eq!(grid.CurrentRowCount().unwrap(), lines);
+            // One in sight, and one far below that has no place yet.
+            for (line, column) in [(1, 2), (lines - 2, 1)] {
+                let one = grid.GetItem(line, column).unwrap();
+                let name = format!("file {}.txt", 1000 + line * across + column);
+                assert_eq!(one.CurrentName().unwrap(), BSTR::from(name));
+                let place: IUIAutomationGridItemPattern =
+                    one.GetCurrentPatternAs(UIA_GridItemPatternId).unwrap();
+                let at = (
+                    place.CurrentRow().unwrap(),
+                    place.CurrentColumn().unwrap(),
+                    place.CurrentRowSpan().unwrap(),
+                );
+                assert_eq!(at, (line, column, 1));
+                let of = place.CurrentContainingGrid().unwrap();
+                assert!(uia.CompareElements(&of, &list).unwrap().as_bool());
+                // What the list shows beside a name is said here as well.
+                assert!(one.CurrentHelpText().unwrap().to_string().contains("Today"))
+            }
+            assert!(grid.GetItem(lines, 0).is_err() && grid.GetItem(0, across).is_err())
         });
         leave()
     })

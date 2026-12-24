@@ -189,7 +189,12 @@ impl Pipe {
                     if WaitForSingleObject(raw(&done.0), left(by)) != WAIT_OBJECT_0 {
                         // Windows still writes to `state` until it says so.
                         let _ = CancelIoEx(raw(&self.handle), Some(&state));
-                        let _ = GetOverlappedResult(raw(&self.handle), &state, &mut n, true);
+                        let came = GetOverlappedResult(raw(&self.handle), &state, &mut n, true);
+                        // Some may have come in the last moment, and would
+                        // be missed by whoever reads on.
+                        if came.is_ok() && n > 0 {
+                            return Ok(n as usize);
+                        }
                         return Err(io::ErrorKind::TimedOut.into());
                     }
                 }

@@ -132,6 +132,12 @@ pub trait Long: Send + Sync {
     fn after(&self, id: Option<i32>, sought: &Sought) -> Option<i32>;
     /// Every row that is chosen, up to so many.
     fn chosen(&self, most: usize) -> Vec<i32>;
+    /// Where its things stand beside one another: how many lines it has, and
+    /// how many of them fit into one. None where each has a line to itself.
+    fn grid(&self) -> Option<(i32, i32)>;
+    /// What stands in a line and a column of it, and where one stands.
+    fn at(&self, line: i32, column: i32) -> Option<i32>;
+    fn place(&self, id: i32) -> Option<(i32, i32)>;
 }
 pub enum Sought {
     Any,

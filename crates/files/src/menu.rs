@@ -6,11 +6,12 @@
 //! Our own rows stand first and are there with the first picture. What other
 //! programs add comes last, into rows that are kept for it: whenever their
 //! answer comes, nothing that is already shown moves.
-use crate::{Deed, Key, Mods, Rect};
+use crate::{Deed, Folder, Key, Mods, Rect};
 use platform_win::listing::{Binned, By, Listing, Place, FOLDER};
 use render::{Glyph, Image, Spring};
 use std::{
     borrow::Cow,
+    collections::HashMap,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
@@ -35,6 +36,8 @@ pub struct Picked {
     list: Arc<Listing>,
     rows: Vec<u32>,
     pub folders: usize,
+    /// Those that were given another name since the folder was read.
+    called: HashMap<u32, OsString>,
 }
 impl Picked {
     pub fn new(folder: PathBuf, list: Arc<Listing>, rows: Vec<u32>) -> Self {
@@ -45,7 +48,21 @@ impl Picked {
             list,
             rows,
             folders,
+            called: HashMap::new(),
         }
+    }
+    /// What is chosen in an open folder.
+    fn of(f: &Folder, rows: Vec<u32>) -> Self {
+        let called = |i: &u32| Some((*i, f.called.get(i)?.name.clone().into()));
+        let called = rows.iter().filter_map(called).collect();
+        Self {
+            called,
+            ..Self::new(f.path.clone(), f.list.clone(), rows)
+        }
+    }
+    fn name(&self, i: u32) -> OsString {
+        let called = self.called.get(&i).cloned();
+        called.unwrap_or_else(|| self.list.part(i as usize))
     }
     /// One file that is in no list of a folder: it stands on a page.
     fn one(path: &Path) -> Option<Self> {
@@ -59,14 +76,13 @@ impl Picked {
         self.rows.len() - self.folders
     }
     pub fn names(&self) -> Vec<OsString> {
-        let name = |i: &u32| self.list.part(*i as usize);
-        self.rows.iter().map(name).collect()
+        self.rows.iter().map(|i| self.name(*i)).collect()
     }
     /// Where they are. What lies in the bin goes by where it was.
     pub fn paths(&self) -> Vec<PathBuf> {
         let path = |i: &u32| match self.list.binned(*i as usize) {
             Some(binned) => binned.from.clone(),
-            None => self.folder.join(self.list.part(*i as usize)),
+            None => self.folder.join(self.name(*i)),
         };
         self.rows.iter().map(path).collect()
     }
@@ -154,7 +170,11 @@ pub enum Change {
     Copy(Vec<PathBuf>),
     /// Put what is on the clipboard into a folder.
     Paste(PathBuf),
-    Rename(Vec<PathBuf>),
+    /// Files, and what each is to be called, as one change that one step back
+    /// undoes. Some may get the name another one of them has now. What came
+    /// of it is told by [`Files::renamed`](crate::Files::renamed) with this
+    /// number.
+    Rename(u64, Vec<(PathBuf, String)>),
     Recycle(Vec<PathBuf>),
     /// For good. It was pressed for twice.
     Delete(Vec<PathBuf>),
@@ -165,6 +185,20 @@ pub enum Change {
     /// All that lies in the bin of this user goes for good. Whoever does it
     /// asks the user before.
     EmptyBin,
+}
+/// Why a file has not got its new name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Another one has it.
+    Taken,
+    /// A program is using the file.
+    Busy,
+    Denied,
+    /// The file is there no more.
+    Missing,
+    /// The drive takes no such name.
+    Name,
+    Other,
 }
 /// What the process with other makers' code does for a window.
 #[derive(Clone, Debug, PartialEq, Eq)]

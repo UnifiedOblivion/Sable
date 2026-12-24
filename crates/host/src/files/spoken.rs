@@ -4,11 +4,15 @@
 //! found and read one at a time on the reader's own thread.
 use super::*;
 use crate::access::{self, Element, Long, Sought, Tree, Verb, What};
-use ::files::{Choice, Chosen, Deed, Folder, Reach, Section};
+use ::files::{
+    batch::Press as Naming, preview::Press, Choice, Chosen, Deed, Folder, Reach, Section,
+};
 use access::Part;
 use platform_win::listing::{By, Listing, Sort, FOLDER, HIDDEN, LINK};
 use std::{
+    borrow::Cow,
     collections::HashMap,
+    ops::Range,
     sync::{Arc, OnceLock},
 };
 
@@ -26,6 +30,13 @@ const STATUS: i32 = 5;
 const HEADER: i32 = 6;
 const LIST: i32 = 8;
 const STATE: i32 = 10;
+/// The preview beside the files and that over them, and the words of a text
+/// in each.
+const LOOK: i32 = 13;
+const WORDS: i32 = 15;
+/// The sheet for the names of several files, and the names on it.
+const SHEET: i32 = 17;
+pub(super) const NAMES: i32 = 18;
 
 /// The number of a control, for as long as the window lives.
 fn number(spot: Spot) -> Option<i32> {
@@ -55,10 +66,28 @@ fn number(spot: Spot) -> Option<i32> {
         Spot::Eject(i) => (23, 0, i),
         Spot::Cell(p, i) => (24, p, i),
         Spot::Out(p, i) => (25, p, i),
+        Spot::View => (26, 0, 0),
+        Spot::Preview => (27, 0, 0),
+        Spot::ClosePeek => (28, 0, 0),
+        Spot::LookAt(over, Press::Fetch) => (29, usize::from(over), 0),
+        Spot::Naming => (30, 0, 0),
+        Spot::Batch(Naming::Field(i)) => (31, 0, i),
+        Spot::Batch(Naming::Old) => (32, 0, 0),
+        Spot::Batch(Naming::Number) => (33, 0, 0),
+        Spot::Batch(Naming::Cancel) => (34, 0, 0),
+        Spot::Batch(Naming::Rename) => (35, 0, 0),
+        Spot::Group(p, of) => (GROUP, p, of),
         _ => return None,
     };
-    Some(kind << 20 | (pane as i32 & 1) << 19 | (i as i32 & 0x7ffff))
+    Some(numbered(kind, pane, i))
 }
+fn numbered(kind: i32, pane: usize, i: usize) -> i32 {
+    kind << 20 | (pane as i32 & 1) << 19 | (i as i32 & 0x7ffff)
+}
+/// One of the names on the sheet for many of them.
+const NAME_LINE: i32 = 36;
+/// The heading of a group.
+const GROUP: i32 = 37;
 /// The number of a file. The one its drive knows it by stays when others
 /// come and go beside it.
 fn row_number(list: &Listing, entry: u32, pane: usize) -> i32 {
@@ -73,6 +102,8 @@ fn row_number(list: &Listing, entry: u32, pane: usize) -> i32 {
 struct Rows {
     pane: usize,
     list: Arc<Listing>,
+    /// The few that are called otherwise by now.
+    given: HashMap<u32, String>,
     rows: Arc<Vec<u32>>,
     chosen: Chosen,
     cut: Chosen,
@@ -81,19 +112,36 @@ struct Rows {
     day_first: bool,
     whole_day: bool,
     px: u32,
+    /// How many stand beside each other, for a grid.
+    across: Option<usize>,
+    /// The rows of each group, or all, and how many lines a grid has above
+    /// them.
+    runs: Vec<(Range<usize>, usize)>,
     /// The row of each number, made when one out of sight is asked for.
     places: OnceLock<HashMap<i32, u32>>,
 }
 impl Rows {
     fn of(files: &Files, pane: usize, f: &Folder) -> Self {
         let shared = files.shared.borrow();
-        let columns = files.layout.panes.get(pane).map_or(vec![], |l| {
-            let by = l.columns.iter().map(|c| c.0);
-            by.filter(|by| *by != By::Name).collect()
+        let (p, g) = (&files.panes()[pane], files.grid(pane));
+        // What stands beside the names. A grid has no room for it, and
+        // whoever hears it wants to know it all the same.
+        let there = |by: By| match files.layout.panes.get(pane) {
+            Some(l) if g.is_list() => l.columns.iter().any(|c| c.0 == by),
+            _ => true,
+        };
+        let on = p.columns.0.iter().filter(|c| c.on && c.by != By::Name);
+        let columns = on.map(|c| c.by).filter(|by| there(*by)).collect();
+        let mut above = 0;
+        let runs = f.runs().into_iter().map(|(from, to)| {
+            let lines = (to - from).div_ceil(g.across);
+            above += lines;
+            (from..to, above - lines)
         });
         Self {
             pane,
             list: f.list.clone(),
+            given: f.given(),
             rows: f.rows.clone(),
             chosen: f.chosen.clone(),
             cut: f.cut.clone(),
@@ -101,11 +149,19 @@ impl Rows {
             today: files.today,
             day_first: shared.day_first,
             whole_day: shared.whole_day,
-            px: files.icon_px(),
+            px: files.px_of(p.shape),
+            across: (!g.is_list()).then_some(g.across),
+            runs: runs.collect(),
             places: OnceLock::new(),
         }
     }
-    fn place(&self, id: i32) -> Option<u32> {
+    fn name(&self, entry: u32) -> Cow<'_, str> {
+        match self.given.get(&entry) {
+            Some(name) => name.into(),
+            None => self.list.shown(entry as usize),
+        }
+    }
+    fn row_of(&self, id: i32) -> Option<u32> {
         let all = self.places.get_or_init(|| {
             let mut all = HashMap::with_capacity(self.rows.len());
             for (row, i) in self.rows.iter().enumerate() {
@@ -167,7 +223,7 @@ impl Rows {
             ..blank(
                 row_number(&self.list, entry, self.pane),
                 Part::ListItem,
-                self.list.shown(entry as usize),
+                self.name(entry),
             )
         })
     }
@@ -177,16 +233,16 @@ impl Long for Rows {
         LIST + self.pane as i32
     }
     fn row(&self, id: i32) -> Option<Element> {
-        self.element(self.place(id)? as usize)
+        self.element(self.row_of(id)? as usize)
     }
     fn after(&self, id: Option<i32>, sought: &Sought) -> Option<i32> {
         let from = match id {
-            Some(id) => self.place(id)? as usize + 1,
+            Some(id) => self.row_of(id)? as usize + 1,
             None => 0,
         };
         let is = |entry: &&u32| match sought {
             Sought::Any => true,
-            Sought::Name(name) => self.list.shown(**entry as usize) == *name,
+            Sought::Name(name) => self.name(**entry) == *name,
             Sought::Chosen(on) => self.chosen.has(**entry) == *on,
         };
         let entry = self.rows.get(from..)?.iter().find(is)?;
@@ -199,6 +255,29 @@ impl Long for Rows {
         let chosen = self.rows.iter().filter(|i| self.chosen.has(**i));
         let number = |i: &u32| row_number(&self.list, *i, self.pane);
         chosen.take(most).map(number).collect()
+    }
+    fn grid(&self) -> Option<(i32, i32)> {
+        let across = self.across?;
+        let (last, above) = self.runs.last()?;
+        let lines = above + last.len().div_ceil(across);
+        Some((lines as i32, across as i32))
+    }
+    fn at(&self, line: i32, column: i32) -> Option<i32> {
+        let (line, column) = (usize::try_from(line).ok()?, usize::try_from(column).ok()?);
+        let across = self.across.filter(|n| column < *n)?;
+        // Of several that begin with one line, only the last has files.
+        let run = self.runs.partition_point(|r| r.1 <= line);
+        let (run, above) = self.runs.get(run.checked_sub(1)?)?;
+        let row = run.start + (line - above) * across + column;
+        let entry = self.rows.get(row).filter(|_| row < run.end)?;
+        Some(row_number(&self.list, *entry, self.pane))
+    }
+    fn place(&self, id: i32) -> Option<(i32, i32)> {
+        let (row, across) = (self.row_of(id)? as usize, self.across?);
+        let run = self.runs.partition_point(|r| r.0.end <= row);
+        let (run, above) = self.runs.get(run)?;
+        let row = row - run.start;
+        Some(((above + row / across) as i32, (row % across) as i32))
     }
 }
 fn blank(id: i32, part: Part, name: impl Into<String>) -> Element {
@@ -273,6 +352,12 @@ impl Maker<'_> {
                 e.help = words::PATH_HINT.into()
             }
             Spot::Filter(p) => e.value = Some(f.panes()[p].filter.text.clone()),
+            Spot::Naming => {
+                let Some(n) = f.naming() else { return };
+                e.value = Some(n.field.text.clone());
+                e.help = n.note.clone().unwrap_or_default()
+            }
+            Spot::Batch(Naming::Field(i)) => e.value = f.batch().map(|b| b.fields[i].text.clone()),
             Spot::Column(p, by) => {
                 let sort: Sort = f.panes()[p].sort();
                 if sort.by == by {
@@ -283,6 +368,10 @@ impl Maker<'_> {
             Spot::Back if f.can(Deed::Back) => e.open = Some(f.listed() == Some(spot)),
             Spot::Forward if f.can(Deed::Forward) => e.open = Some(f.listed() == Some(spot)),
             Spot::Inside(..) => e.open = Some(f.listed() == Some(spot)),
+            Spot::View if f.pane().page.is_none() => {
+                e.open = Some(f.listed() == Some(spot));
+                e.help = words::deed(Deed::Look(f.pane().shape)).0.into()
+            }
             Spot::Choice(i) => {
                 let Some(a) = &f.address else { return };
                 e.chosen = Some(a.at == Some(i));
@@ -295,9 +384,13 @@ impl Maker<'_> {
                             e.help = words::NO_ROOM.into()
                         }
                     }
+                    Some(c @ Choice::Deed(Deed::Look(_) | Deed::Group(_))) => {
+                        e.on = Some(f.is_on(c))
+                    }
                     _ => {}
                 }
             }
+            Spot::Preview => e.on = Some(f.beside.on),
             Spot::Fold => e.open = Some(!f.is_folded()),
             Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_) => {
                 let here = f.pane().shown_path(f.now);
@@ -344,7 +437,7 @@ impl Maker<'_> {
             return;
         };
         let name = files.name_of(p.shown_path(files.now));
-        if p.page.is_none() {
+        if l.header.h > 0. {
             let head = blank(HEADER + i as i32, Part::Toolbar, words::COLUMNS);
             let head = self.put(0, head, l.header);
             let mine = |s: Spot| matches!(s, Spot::Column(p, _) if p == i);
@@ -375,18 +468,105 @@ impl Maker<'_> {
         let cursor = f.cursor_row().filter(|r| !seen.contains(r));
         let above = cursor.filter(|r| *r < seen.start);
         let below = cursor.filter(|r| *r >= seen.end);
+        let mut heads = self.heads(i, f).into_iter().peekable();
         for row in above.into_iter().chain(seen.clone()).chain(below) {
+            while let Some((_, e, at)) = heads.next_if(|h| h.0 <= row) {
+                self.put(list, e, at);
+            }
             let Some(e) = rows.element(row) else { continue };
-            let y = files.row_y(i, row);
-            let (top, foot) = (y.max(l.list.y), (y + files.row.height()).min(l.list.foot()));
+            let at = files.place(i, row);
+            let (top, foot) = (at.y.max(l.list.y), at.foot().min(l.list.foot()));
             let at = if seen.contains(&row) && foot > top {
-                ::files::Rect::new(l.list.x, top, l.list.w, foot - top)
+                ::files::Rect::new(at.x, top, at.w, foot - top)
             } else {
                 Default::default()
             };
             self.put(list, e, at);
         }
-        long.push(Arc::new(rows))
+        for (_, e, at) in heads {
+            self.put(list, e, at);
+        }
+        long.push(Arc::new(rows));
+        if i == files.at_pane() {
+            self.controls(list, Part::Edit, |s| s == Spot::Naming)
+        }
+    }
+    /// The headings of a pane that are in sight, and the one the keyboard is
+    /// on: each with the first row below it and its place in the window.
+    fn heads(&self, pane: usize, f: &Folder) -> Vec<(usize, Element, ::files::Rect)> {
+        let files = self.files;
+        let spot = |of| Spot::Group(pane, of);
+        let mut heads: Vec<usize> = files.layout.panes[pane]
+            .headings
+            .iter()
+            .map(|h| h.of)
+            .collect();
+        heads.extend(f.on_head.filter(|of| !heads.contains(of)));
+        // Their numbers go the way they stand.
+        heads.sort_unstable();
+        let runs = f.runs();
+        let element = |of: usize| {
+            let (k, all) = f.place_among(of)?;
+            let mut e = blank(number(spot(of))?, Part::Group, f.said_of(of)?);
+            e.what = Some(What::Files);
+            e.chosen = Some(f.is_whole(of));
+            e.open = Some(!f.is_folded(of));
+            e.place = Some((k as i32 + 1, all as i32));
+            let at = files.control(spot(of)).map(|c| c.at);
+            Some((runs[k].0, e, at.unwrap_or_default()))
+        };
+        heads.into_iter().filter_map(element).collect()
+    }
+    /// The sheet for the names of several files: the fields, the old and the
+    /// new names in sight, and the buttons.
+    fn sheet(&mut self) {
+        let files = self.files;
+        let (Some(b), Some(l)) = (files.batch(), &files.layout.batch) else {
+            return;
+        };
+        let mut sheet = blank(SHEET, Part::Group, words::rename_many(b.count()));
+        if b.bad > 0 {
+            sheet.help = words::clashes(b.bad)
+        }
+        let sheet = self.put(0, sheet, l.at);
+        let field = |s: Spot| matches!(s, Spot::Batch(Naming::Field(_)));
+        self.controls(sheet, Part::Edit, field);
+        let list = blank(NAMES, Part::List, words::BATCH[0]);
+        let list = self.put(sheet, list, l.list);
+        for i in l.rows.clone() {
+            let (old, new, bad) = b.line(i);
+            let mut e = blank(
+                numbered(NAME_LINE, 0, i),
+                Part::ListItem,
+                words::renamed(old, new),
+            );
+            e.help = bad.map(words::bad_line).unwrap_or_default().into();
+            e.place = Some((i as i32 + 1, b.count() as i32));
+            self.put(list, e, b.place(l, i));
+        }
+        self.controls(sheet, Part::Button, |s| {
+            matches!(s, Spot::Batch(_)) && !field(s)
+        })
+    }
+    /// A file that is looked into: what is said of it, the words that are in
+    /// sight, and what can be pressed.
+    fn look(&mut self, over: bool) {
+        let l = &self.files.layout;
+        let at = if over { l.peek } else { l.beside };
+        let (Some(view), Some(at)) = (self.files.view(over), at) else {
+            return;
+        };
+        let n = i32::from(over);
+        let group = self.put(0, blank(LOOK + n, Part::Group, words::PREVIEW), at);
+        self.items[group].help = view.spoken();
+        if let Some(words) = view.reads() {
+            self.put(group, blank(WORDS + n, Part::Text, words), at);
+        }
+        self.controls(group, Part::Button, |s| match s {
+            Spot::ClosePeek => over,
+            Spot::LookAt(on, _) => on == over,
+            _ => false,
+        })
     }
 }
 /// The element the keyboard is on.
@@ -398,6 +578,13 @@ fn focus(f: &Files) -> Option<i32> {
             _ => number(Spot::Path(a.pane)),
         };
     }
+    if let Some(on) = f.batch().and_then(|b| b.on()) {
+        return number(Spot::Batch(on));
+    }
+    // A box that was scrolled away is found again by its file.
+    if f.control(Spot::Naming).is_some() {
+        return number(Spot::Naming);
+    }
     let pane = f.at_pane();
     match f.part {
         ::files::Part::List if f.pane().page.is_some() && f.state(pane).is_none() => {
@@ -407,9 +594,10 @@ fn focus(f: &Files) -> Option<i32> {
             }
         }
         ::files::Part::List => match f.pane().folder.as_ref() {
-            Some(folder) if f.state(pane).is_none() => match folder.cursor {
-                Some(entry) => Some(row_number(&folder.list, entry, pane)),
-                None => Some(LIST + pane as i32),
+            Some(folder) if f.state(pane).is_none() => match (folder.on_head, folder.cursor) {
+                (Some(of), _) => number(Spot::Group(pane, of)),
+                (_, Some(entry)) => Some(row_number(&folder.list, entry, pane)),
+                _ => Some(LIST + pane as i32),
             },
             _ => number(Spot::Step(pane)),
         },
@@ -418,7 +606,7 @@ fn focus(f: &Files) -> Option<i32> {
     }
 }
 /// A window as it stands, with its corner on the screen at `from`.
-fn tree(files: &Files, from: (i32, i32)) -> Tree {
+pub(super) fn tree(files: &Files, from: (i32, i32)) -> Tree {
     let mut m = Maker {
         files,
         from,
@@ -447,7 +635,9 @@ fn tree(files: &Files, from: (i32, i32)) -> Tree {
                 | Spot::Crumb(..)
                 | Spot::Inside(..)
                 | Spot::ClearFilter(_)
+                | Spot::View
                 | Spot::Split
+                | Spot::Preview
         )
     };
     m.controls(bar, Part::Button, button);
@@ -473,6 +663,9 @@ fn tree(files: &Files, from: (i32, i32)) -> Tree {
     for i in 0..files.panes().len() {
         m.pane(i, &mut long)
     }
+    m.look(false);
+    m.look(true);
+    m.sheet();
     let status = blank(STATUS, Part::Text, files.status().0);
     if !status.name.is_empty() {
         m.put(0, status, l.foot);
@@ -528,10 +721,30 @@ impl Manager {
                 access::say(w.hwnd, said.trim())
             }
         }
+        // What came over the list, once it is known what is in it.
+        let looked = f.view(true).filter(|v| !v.waits()).map(|v| v.spoken());
+        if w.looked != looked {
+            w.looked = looked;
+            if let Some(said) = w.looked.as_ref().filter(|_| f.active) {
+                access::say(w.hwnd, said)
+            }
+        }
+        // What is wrong, about a name that is written or whatever was done.
+        let noted = match (f.naming(), f.batch()) {
+            (Some(n), _) if n.note.is_some() => n.note.clone(),
+            (_, Some(b)) if b.bad > 0 => Some(words::clashes(b.bad)),
+            _ => f.note.clone(),
+        };
+        if w.noted != noted {
+            w.noted = noted;
+            if let Some(said) = w.noted.as_ref().filter(|_| f.active) {
+                access::say(w.hwnd, said)
+            }
+        }
     }
 }
 /// Do what a client asked of an element.
-fn asked(f: &mut Files, id: i32, verb: Verb) {
+pub(super) fn asked(f: &mut Files, id: i32, verb: Verb) {
     if id & ROW != 0 {
         let pane = usize::from(id & PANE != 0);
         let folder = f.panes().get(pane).and_then(|p| p.folder.as_ref());
@@ -549,6 +762,9 @@ fn asked(f: &mut Files, id: i32, verb: Verb) {
             _ => return,
         };
         return f.reach_row(pane, row, how);
+    }
+    if let (GROUP, Verb::Add(on)) = (id >> 20, &verb) {
+        return f.reach_group(id as usize >> 19 & 1, id as usize & 0x7ffff, *on);
     }
     let mut controls = f.layout.controls.iter();
     let Some(spot) = controls

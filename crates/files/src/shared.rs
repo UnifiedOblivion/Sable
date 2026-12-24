@@ -1,9 +1,9 @@
 //! What all windows know together: how each folder is looked at, the types
 //! of files met so far, the pinned folders, the drives and what was used last.
-use crate::{words, Columns};
+use crate::{words, Columns, Shape};
 use platform_win::listing::{By, Drive, Home, Kind, Place, Sort, Used};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -12,6 +12,7 @@ use std::{
 pub struct View {
     pub sort: Sort,
     pub columns: Columns,
+    pub shape: Shape,
 }
 impl View {
     /// The bin, until it has a view of its own: what went last is on top.
@@ -20,8 +21,10 @@ impl View {
             sort: Sort {
                 by: By::Modified,
                 down: true,
+                group: None,
             },
             columns: Columns::bin(),
+            shape: Shape::Details,
         }
     }
 }
@@ -82,6 +85,11 @@ impl Known {
     pub fn of(&self, ending: &str, px: u32) -> Option<&Kind> {
         self.0.get(&px)?.get(ending)
     }
+    /// What a type is called, whatever size its icon was wanted in.
+    pub fn words(&self, ending: &str) -> Option<&str> {
+        let mut all = self.0.values();
+        all.find_map(|k| k.get(ending)).map(|k| &*k.words)
+    }
     pub fn add(&mut self, px: u32, kinds: Vec<(Box<str>, Kind)>) {
         let all = self.0.entry(px).or_default();
         if all.len() > 4096 {
@@ -97,6 +105,8 @@ impl Known {
 pub struct Shared {
     pub views: Views,
     pub kinds: Known,
+    /// Types that nobody on this PC makes pictures of.
+    pub bare: HashSet<Box<str>>,
     pub pins: Vec<Pin>,
     pub profile: Option<PathBuf>,
     pub drives: Vec<Drive>,
@@ -150,7 +160,11 @@ fn a_view_is_inherited_until_a_folder_has_its_own() {
     use platform_win::listing::By;
     let mut views = Views::default();
     let by = |by| View {
-        sort: Sort { by, down: true },
+        sort: Sort {
+            by,
+            down: true,
+            group: None,
+        },
         ..Default::default()
     };
     views.set(Path::new(r"C:\Photos"), by(By::Modified));

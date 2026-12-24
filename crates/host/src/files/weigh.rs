@@ -110,7 +110,7 @@ impl Steps {
         (self.from, self.cycles, self.mib) = (now(), lab::spent(), mib)
     }
 }
-fn say(what: &str) {
+pub fn say(what: &str) {
     let (mib, all, large) = held();
     println!("\n{what}: {mib:.1} MiB");
     for (kind, n) in all {

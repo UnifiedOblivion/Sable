@@ -1,6 +1,6 @@
 //! Where everything is. The pointer, the keyboard, a screen reader and the
 //! drawing all go by the same list, so what is seen is what is pressed.
-use crate::{path::Crumb, words, Cell, Field, Files, Pane, Section};
+use crate::{path::Crumb, words, Cell, Files, Folder, Heading, Pane, Section, Shape, Tile};
 use platform_win::listing::{By, Place};
 use render::Renderer;
 use std::ops::Range;
@@ -53,6 +53,8 @@ pub enum Spot {
     Path(usize),
     Filter(usize),
     ClearFilter(usize),
+    /// The button with the ways to show a folder.
+    View,
     Split,
     Pin(usize),
     /// By its number in [`Place::ALL`].
@@ -72,6 +74,10 @@ pub enum Spot {
     /// The part of a row beside its name, and the space below all rows.
     Beside(usize, usize),
     Blank(usize),
+    /// The heading of a group, by the group's number, and the mark on it that
+    /// folds the group.
+    Group(usize, usize),
+    FoldGroup(usize, usize),
     Thumb(usize),
     /// Above or below the thumb.
     Track(usize, bool),
@@ -80,6 +86,19 @@ pub enum Spot {
     Choice(usize),
     /// The line between two panes.
     Middle,
+    /// The button for the pane that shows what is in a file, and the line
+    /// before that pane.
+    Preview,
+    PreviewEdge,
+    /// The sheet over the list, or else that pane, and what can be pressed in
+    /// it.
+    Look(bool),
+    LookAt(bool, crate::preview::Press),
+    ClosePeek,
+    /// The box a new name is written in.
+    Naming,
+    /// The sheet for the names of several files.
+    Batch(crate::batch::Press),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Control {
@@ -104,6 +123,10 @@ pub struct PaneLayout {
     pub rows: Range<usize>,
     /// Where the name of each row in sight ends.
     pub names: Vec<f32>,
+    /// The same files in a grid.
+    pub tiles: Vec<Tile>,
+    /// The headings of the groups in sight.
+    pub headings: Vec<Heading>,
     /// What is on a page, also what is out of sight, with the line over each
     /// section and how high all of it is.
     pub cells: Vec<Cell>,
@@ -118,6 +141,13 @@ pub struct Layout {
     pub controls: Vec<Control>,
     /// Suggestions under the path box.
     pub choices: Option<Rect>,
+    /// What is in a file: over the list, and in the pane at the right.
+    pub peek: Option<Rect>,
+    pub beside: Option<Rect>,
+    /// The box with a new name, and what is said about that.
+    pub naming: Option<Rect>,
+    pub note: Option<Rect>,
+    pub batch: Option<crate::batch::Places>,
     /// The first tab that has room.
     pub first_tab: usize,
     /// Where the tabs end, and the window's own buttons begin.
@@ -142,9 +172,13 @@ pub const BAR_ROOM: f32 = 14.;
 pub const PLACE: f32 = 28.;
 pub const DRIVE: f32 = 40.;
 pub const CHOICE: f32 = 32.;
+/// Between two parts of a list, with a line in it.
+pub const PART: f32 = 9.;
 pub const TEXT: f32 = 13.;
 /// What is said beside it.
 pub const SMALL: f32 = 11.5;
+/// Between a button of the bar and the next.
+const TOOL: f32 = 32.;
 /// The least a name is shown in before another column gives way to it.
 const NAME: f32 = 240.;
 
@@ -166,33 +200,26 @@ impl Files {
         };
         self.lay_title(&mut l);
         self.lay_bar(&mut l, r);
+        self.next_day();
+        let now = self.now;
+        for (i, p) in l.panes.iter().enumerate() {
+            let room = self.room_in(p.list);
+            self.panes_mut()[i].refit(room, now)
+        }
         self.lay_side(&mut l);
         for i in 0..l.panes.len() {
             self.lay_sheet(&mut l, i, r)
         }
+        self.lay_name(&mut l);
+        self.lay_views(&mut l);
+        self.lay_batch(&mut l);
         self.lay_choices(&mut l);
         self.layout = l;
+        self.tidy_pictures();
         self.settle_pages();
         self.show_carets();
         // What the pointer is over changes when things move under it.
         self.over = self.pointer.and_then(|p| self.spot(p))
-    }
-    /// Push a long text to the side, so far that its caret is in sight.
-    fn show_carets(&mut self) {
-        let r = self.renderer.clone();
-        let fit = |f: &mut Field, room: f32| {
-            let at = r.edge(&f.text, f.caret, TEXT, 0);
-            let end = r.line_width(&f.text, TEXT, 0);
-            f.shift = f.shift.min(at).max(at - room).min((end - room).max(0.))
-        };
-        let pane = self.at_pane();
-        let Some((path, filter)) = self.layout.panes.get(pane).map(|p| (p.path, p.filter)) else {
-            return;
-        };
-        if let Some(a) = &mut self.address {
-            fit(&mut a.field, path.w - 2. * INSET - 4.)
-        }
-        fit(&mut self.pane_mut().filter, filter.w - 60.)
     }
     fn lay_title(&self, l: &mut Layout) {
         let w = self.size.0;
@@ -255,18 +282,27 @@ impl Files {
         let (left, right) = (l.side.right(), w - GAP);
         let panes = self.panes();
         let high = (h - TITLE - BAR - FOOT).max(HEAD);
+        let beside = self.width_beside(right - left);
+        // The files end before the pane that shows what is in one. The bar
+        // over them goes on to the end of the window.
+        let foot = right - beside.map_or(0., |w| w + GAP);
+        if let Some(wide) = beside {
+            l.beside = Some(Rect::new(right - wide, TITLE + BAR, wide, high));
+            let line = Rect::new(foot, TITLE + BAR, GAP, high);
+            l.add(Spot::PreviewEdge, line, "")
+        }
         let mut x = left;
         for (i, pane) in panes.iter().enumerate() {
             let last = i + 1 == panes.len();
             let end = if last {
-                right
+                foot
             } else {
-                left + ((right - left - GAP) * self.tabs[self.tab].share).round()
+                left + ((foot - left - GAP) * self.tabs[self.tab].share).round()
             };
             let sheet = Rect::new(x, TITLE + BAR, end - x, high);
             let from = x.max(GAP + 3. * 32. + 8.);
-            let tools = if last { end - 32. } else { end };
-            let short = end - from < 420.;
+            let tools = if last { right - 3. * TOOL } else { end };
+            let short = tools - from < 356.;
             let open = !pane.filter.text.is_empty()
                 || i == self.at_pane() && self.part == crate::Part::Filter;
             // At rest it is as wide as its word, and opens to be written in.
@@ -278,8 +314,9 @@ impl Files {
             };
             let filter = Rect::new(tools - wide - 2., y, wide, 28.);
             let path = Rect::new(from, y, (filter.x - 4. - from).max(0.), 28.);
-            // A page has no columns, and all of the sheet.
-            let head = if pane.page.is_some() { 0. } else { HEAD };
+            // Without columns the files have all of the sheet.
+            let rows = pane.page.is_none() && pane.shape == Shape::Details;
+            let head = if rows { HEAD } else { 0. };
             let mut p = PaneLayout {
                 path,
                 filter,
@@ -307,7 +344,17 @@ impl Files {
         } else {
             words::SPLIT
         };
-        l.add(Spot::Split, Rect::new(right - 30., y, 30., 28.), split)
+        for (i, (spot, name)) in [
+            (Spot::Preview, words::PREVIEW),
+            (Spot::Split, split),
+            (Spot::View, words::VIEW),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = right - 30. - i as f32 * TOOL;
+            l.add(spot, Rect::new(x, y, 30., 28.), name)
+        }
     }
     fn lay_crumbs(&self, l: &mut Layout, p: &mut PaneLayout, i: usize, r: &Renderer) {
         let path = self.panes()[i].shown_path(self.now);
@@ -407,7 +454,7 @@ impl Files {
         }
         let p = &mut l.panes[i];
         // A folder that takes long is waited for on the page before it.
-        if pane.page.is_none() {
+        if p.header.h > 0. {
             p.columns = columns(pane, p.sheet)
         }
         let bin = Place::of(pane.shown_path(self.now)) == Some(Place::Bin);
@@ -428,29 +475,32 @@ impl Files {
                 found.push((Spot::Edge(i, by), at, String::new()))
             }
         }
-        let row = self.row.height();
+        let g = pane.grid(self.room_in(p.list));
         match pane.folder.as_ref().filter(|_| !pane.is_slow(self.now)) {
-            Some(f) if !f.rows.is_empty() => {
-                let first = (f.top / row as f64) as usize;
-                let last = ((f.top + p.list.h as f64) / row as f64).ceil() as usize;
-                p.rows = first..last.min(f.rows.len());
-                let (_, x, w) = p.columns.iter().find(|c| c.0 == By::Name).copied().unwrap();
-                let from = x + INSET - 8. + self.row.icon() + 8.;
-                let room = x + w - 8. - from;
-                p.names = p
-                    .rows
-                    .clone()
-                    .map(|i| {
-                        let name = f.list.shown(f.rows[i] as usize);
+            Some(f) if !f.is_empty() => {
+                p.rows = f.seen(&g, p.list.h);
+                let seen = p.rows.clone();
+                if let Some((_, x, w)) = p.columns.iter().find(|c| c.0 == By::Name) {
+                    let from = x + INSET - 8. + g.size + 8.;
+                    let room = x + w - 8. - from;
+                    let end = |i: usize| {
+                        let name = f.shown(f.rows[i]);
                         from + r.line_width(&name, TEXT, 0).min(room)
-                    })
-                    .collect();
-                p.thumb = thumb(p.list, f.top, f.most(row, p.list.h))
+                    };
+                    p.names = seen.map(end).collect()
+                } else {
+                    let tile = |i| Tile::of(f, i, &g, p.list, r);
+                    p.tiles = seen.map(tile).collect()
+                }
+                p.thumb = thumb(p.list, f.top, f.most(&g, p.list.h))
             }
             _ => found.extend(self.lay_state(i, p.list, r)),
         }
         for (spot, at, name) in found {
             l.add(spot, at, name)
+        }
+        if self.state(i).is_none() {
+            self.lay_groups(l, i)
         }
     }
     /// The next step of a pane that has nothing to show.
@@ -479,15 +529,27 @@ impl Files {
                 Rect::new(p.path.x, p.path.foot() + 4., w, 0.)
             }
         };
-        let h = lines as f32 * CHOICE + 8.;
+        let parts = (0..a.choices.len()).filter(|i| a.begins_part(*i)).count();
+        let more = parts as f32 * PART + 8.;
+        let most = self.size.1 - at.y - GAP;
+        // A list of what can be done here is there with all its lines, in the
+        // lowest window as well.
+        let high = match a.under {
+            Some(_) => ((most - more) / lines as f32).floor().clamp(20., CHOICE),
+            None => CHOICE,
+        };
         let at = Rect {
-            h: h.min(self.size.1 - at.y - GAP),
+            h: (lines as f32 * high + more).min(most),
             ..at
         };
         l.choices = Some(at);
-        let from = at.y + 4. + if a.trouble.is_some() { CHOICE } else { 0. };
+        let mut y = at.y + 4. + if a.trouble.is_some() { CHOICE } else { 0. };
         for (i, c) in a.choices.iter().enumerate() {
-            let row = Rect::new(at.x + 4., from + i as f32 * CHOICE, at.w - 8., CHOICE);
+            if a.begins_part(i) {
+                y += PART
+            }
+            let row = Rect::new(at.x + 4., y, at.w - 8., high);
+            y += high;
             if row.foot() <= at.foot() {
                 l.add(Spot::Choice(i), row, self.choice_name(c))
             }
@@ -502,8 +564,21 @@ impl Files {
                 .map(|c| c.spot)
                 .find(|s| matches!(s, Spot::Choice(_)));
         }
+        // What lies under the sheet over the list is not to be reached.
+        if l.peek.is_some_and(|p| p.has(at)) {
+            let own = |s: &Spot| matches!(s, Spot::Look(true) | Spot::LookAt(true, _));
+            let mut all = controls().map(|c| c.spot);
+            return all.find(|s| own(s) || *s == Spot::ClosePeek);
+        }
+        if l.batch.as_ref().is_some_and(|b| b.open && b.at.has(at)) {
+            let mut all = controls().map(|c| c.spot);
+            return all.find(|s| matches!(s, Spot::Batch(_)));
+        }
         if let Some(c) = controls().next() {
             return Some(c.spot);
+        }
+        if l.beside.is_some_and(|p| p.has(at)) {
+            return Some(Spot::Look(false));
         }
         let (i, p) = l.panes.iter().enumerate().find(|(_, p)| p.list.has(at))?;
         if let Some(t) = p.thumb.filter(|t| at.0 >= t.x - 4.) {
@@ -515,29 +590,39 @@ impl Files {
                 Spot::Thumb(i)
             });
         }
-        let Some(row) = self.row_at(i, at.1).filter(|r| p.rows.contains(r)) else {
+        let f = self.panes().get(i)?.folder.as_ref();
+        let inside = |f: &Folder| (at.0 - p.list.x, (at.1 - p.list.y) as f64 + f.top);
+        let row = f.and_then(|f| f.at(&self.grid(i), inside(f)));
+        let Some(row) = row.filter(|r| p.rows.contains(r)) else {
             return Some(Spot::Blank(i));
         };
-        let from = p.columns.iter().find(|c| c.0 == By::Name)?.1;
-        let on = at.0 >= from && at.0 < p.names.get(row - p.rows.start)? + 6.;
+        let k = row - p.rows.start;
+        let on = match p.tiles.get(k) {
+            Some(t) => t.picture.has(at) || t.words.grown(3.).has(at),
+            None => {
+                let from = p.columns.iter().find(|c| c.0 == By::Name)?.1;
+                at.0 >= from && at.0 < p.names.get(k)? + 6.
+            }
+        };
         Some(if on {
             Spot::Row(i, row)
         } else {
             Spot::Beside(i, row)
         })
     }
-    /// The row at a height, also above and below the ones in sight.
-    pub(crate) fn row_at(&self, pane: usize, y: f32) -> Option<usize> {
-        let p = self.layout.panes.get(pane)?;
-        let f = self.panes().get(pane)?.folder.as_ref()?;
-        let at = (y - p.list.y) as f64 + f.top;
-        (at >= 0.).then(|| (at / self.row.height() as f64) as usize)
+    /// The place a file has in the window, whether it is in sight or not.
+    pub fn place(&self, pane: usize, row: usize) -> Rect {
+        self.place_in(pane, self.layout.panes[pane].list, row)
     }
-    /// The top edge of a row in the window.
-    pub fn row_y(&self, pane: usize, row: usize) -> f32 {
-        let top = self.panes()[pane].folder.as_ref().map_or(0., |f| f.top);
-        let y = row as f64 * self.row.height() as f64 - top;
-        self.layout.panes[pane].list.y + y as f32
+    /// The same while the list is only about to have its place.
+    pub(crate) fn place_in(&self, pane: usize, list: Rect, row: usize) -> Rect {
+        let g = self.panes()[pane].grid(self.room_in(list));
+        let Some(f) = &self.panes()[pane].folder else {
+            return list;
+        };
+        let (x, y) = f.place(&g, row);
+        let y = list.y + (y - f.top) as f32;
+        Rect::new(list.x + x, y, g.wide, g.high)
     }
     /// The rectangle of a control that is in sight.
     pub fn control(&self, spot: Spot) -> Option<&Control> {

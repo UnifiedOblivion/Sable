@@ -32,12 +32,15 @@ mod events;
 mod frame;
 mod hear;
 mod icons;
+mod ime;
 mod input;
 mod kept;
 #[cfg(test)]
 mod lab;
+mod looks;
 mod menu;
 mod outside;
+mod pictures;
 mod spoken;
 #[cfg(test)]
 mod stage;
@@ -125,14 +128,16 @@ struct Win {
     errand: Option<u128>,
     /// What Windows calls it: in the taskbar, and where windows are switched.
     title: String,
-    /// The size its icons were asked for.
-    px: u32,
     /// When it looks different although nothing happens.
     wakes: Option<f64>,
     /// When screen readers hear what changed, and the folder and filter they
     /// were told of last.
     tells: Option<f64>,
     said: Option<(PathBuf, String)>,
+    /// The same for the preview over the list.
+    looked: Option<String>,
+    /// And for what went wrong.
+    noted: Option<String>,
     /// When each picture was begun and done, for the lab.
     #[cfg(test)]
     log: Vec<(f64, f64)>,
@@ -413,7 +418,7 @@ impl Manager {
             // It is drawn like every other, and goes instead of being shown.
             let w = &mut self.windows[i];
             w.own = false;
-            self.work.icons.learn(&COMMON, w.px)
+            self.work.icons.learn(&COMMON, w.files.icon_px())
         }
         Ok(())
     }
@@ -480,7 +485,10 @@ impl Manager {
             None => Files::new(shared, r),
         };
         match from {
-            Some(w) => (files.row, files.folded) = (w.files.row, w.files.folded),
+            Some(w) => {
+                (files.row, files.folded) = (w.files.row, w.files.folded);
+                (files.beside.on, files.beside.width) = (w.files.beside.on, w.files.beside.width)
+            }
             None => self.kept.dress(&mut files),
         }
         let (pixels, scale) = (frame::size(hwnd), frame::scale(hwnd));
@@ -494,7 +502,6 @@ impl Manager {
         self.rested = false;
         self.windows.push(Win {
             screen: Screen::new(&self.composer, &self.engine, hwnd, pixels, scale)?,
-            px: files.icon_px(),
             files,
             hwnd,
             glass: None,
@@ -510,6 +517,8 @@ impl Manager {
             wakes: None,
             tells: None,
             said: None,
+            looked: None,
+            noted: None,
             #[cfg(test)]
             log: vec![],
         });
@@ -573,6 +582,7 @@ impl Manager {
         }
         if frame::minimized(w.hwnd) {
             w.moving = false;
+            self.hide_pictures(i);
             return Ok(());
         }
         let (pixels, scale) = (frame::size(w.hwnd), frame::scale(w.hwnd));
@@ -581,14 +591,14 @@ impl Manager {
         f.size = (pixels.0 as f32 / scale, pixels.1 as f32 / scale);
         f.today = Moment::now();
         f.maximized = frame::maximized(w.hwnd);
-        if std::mem::replace(&mut w.px, f.icon_px()) != f.icon_px() {
-            f.forget_icons()
-        }
         // What begins to move has moved by one refresh in its first picture.
         let dt = if w.moving { at - w.drawn } else { w.period };
         w.moving = f.step(dt.clamp(0., 0.05));
         w.drawn = at;
         f.lay();
+        for (file, image) in self.work.pictures.there(&f.pictureless(false)) {
+            f.picture(&file, &image, true);
+        }
         w.wakes = f.wake_at();
         let px = |u: f32| (u * scale).round() as i32;
         let zones = frame::Zones {
@@ -598,9 +608,7 @@ impl Manager {
             button: px(::files::CAPTION),
         };
         frame::set_zones(w.hwnd, scale, zones);
-        if let Some((x, y)) = f.caret_at() {
-            frame::set_caret(w.hwnd, (px(x), px(y)))
-        }
+        frame::set_caret(w.hwnd, f.caret_at().map(|(x, y)| (px(x), px(y))));
         let (tools, skin) = ((&*self.renderer, &self.engine, &self.composer), self.skin);
         let drawn = w.screen.frame(tools, pixels, scale, |c| f.draw(c, &skin));
         // Behind the one in use it stays as it is, most often for long, and
@@ -614,6 +622,10 @@ impl Manager {
         self.drew = Some(at);
         self.find_icons();
         self.drawn_for_access(i);
+        if self.windows[i].files.is_looked_into() {
+            // A page of it came into sight, or it has other room.
+            self.serve(self.windows[i].hwnd)
+        }
         if drawn.is_err() && self.engine.lost() {
             return self.start_over();
         }
@@ -621,19 +633,28 @@ impl Manager {
     }
     /// Ask for the icons that are in sight and not there.
     fn find_icons(&self) {
-        let (mut own, mut kinds, mut size) = (vec![], vec![], 0);
+        let (mut own, mut kinds) = (vec![], vec![]);
         for w in &self.windows {
             let (o, k) = w.files.missing();
-            let px = w.files.icon_px();
-            // Windows on displays of other sizes take turns.
-            if (o.is_empty() && k.is_empty()) || (size != 0 && size != px) {
-                continue;
-            }
-            size = px;
             own.extend(o);
             kinds.extend(k)
         }
-        self.work.icons.wanted(own, kinds, size)
+        self.work.icons.wanted(own, kinds);
+        let seen = |w: &&Win| !frame::minimized(w.hwnd);
+        let seen = self.windows.iter().filter(seen);
+        let wanted = seen.flat_map(|w| w.files.pictureless(true)).collect();
+        self.work.pictures.wanted(wanted)
+    }
+    /// Nobody sees a window now. What its pictures took is given back.
+    fn hide_pictures(&mut self, i: usize) {
+        self.windows[i].files.drop_pictures(false);
+        self.windows[i].files.hide_views();
+        self.serve(self.windows[i].hwnd);
+        if self.windows.iter().all(|w| frame::minimized(w.hwnd)) {
+            self.work.pictures.forget()
+        }
+        self.find_icons();
+        self.drew = Some(now())
     }
 
     /// What to sleep on, and until when. The windows whose next picture is
@@ -750,8 +771,10 @@ impl Manager {
         self.rested = true;
         for w in &mut self.windows {
             w.files.rest();
+            w.files.drop_pictures(true);
             w.screen.trim()
         }
+        self.work.pictures.forget();
         if !self.menus.is_open() {
             self.drop_menu()
         }

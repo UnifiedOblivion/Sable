@@ -1,9 +1,13 @@
 //! Every word the window shows or a screen reader says, in one place.
-use crate::Deed;
-use platform_win::listing::{
-    By, Drive, DriveKind, Ejected, Home, Listing, Moment, Place, Trouble, ALWAYS, AWAY, HERE,
+use crate::{menu::Refusal, names::Bad, Deed, Shape};
+use platform_win::{
+    insides::Summary,
+    listing::{
+        Age, By, Drive, DriveKind, Ejected, Head, Home, Listing, Moment, Place, Trouble, ALWAYS,
+        AWAY, HERE,
+    },
 };
-use std::fmt::Write;
+use std::{borrow::Cow, fmt::Write};
 
 pub const NEW_TAB: &str = "New tab";
 pub const CLOSE_TAB: &str = "Close tab";
@@ -14,6 +18,8 @@ pub const PATH: &str = "Path";
 pub const PATH_HINT: &str = "A path, a name, or > for a command";
 pub const FILTER: &str = "Filter";
 pub const CLEAR_FILTER: &str = "Clear the filter";
+/// The button with the ways to show a folder, and its list.
+pub const VIEW: &str = "View";
 pub const SPLIT: &str = "Two panes";
 pub const JOIN: &str = "One pane";
 pub const SIDE: &str = "Side bar";
@@ -126,6 +132,154 @@ pub fn copied(paths: usize) -> String {
         n => format!("{} paths copied", counted(n)),
     }
 }
+/// What a screen reader calls the box a file gets its new name in.
+pub const NEW_NAME: &str = "New name";
+/// Below that box, about what was typed in it.
+pub const FORBIDDEN: &str = "A name can’t have \\ / : * ? \" < > |";
+/// Whoever presses Enter again means it.
+pub const OTHER_ENDING: &str = "This changes the file type. Enter again renames it";
+/// What is wrong with a name.
+pub fn bad_name(bad: Bad, name: &str) -> String {
+    match bad {
+        Bad::Empty => "Type a name".into(),
+        Bad::Long => "This name is too long".into(),
+        Bad::Kept => "Windows keeps this name for itself".into(),
+        Bad::Sign => FORBIDDEN.into(),
+        Bad::Taken => format!("“{name}” already exists here"),
+        Bad::Twice => format!("Two files would be called “{name}”"),
+    }
+}
+/// The same beside one of many names.
+pub fn bad_line(bad: Bad) -> &'static str {
+    match bad {
+        Bad::Empty => "no name",
+        Bad::Long => "too long",
+        Bad::Kept => "kept by Windows",
+        Bad::Sign => "sign not allowed",
+        Bad::Taken => "already exists",
+        Bad::Twice => "used twice",
+    }
+}
+/// Why a file has not got the name it was to have.
+pub fn refused(why: Refusal, name: &str) -> String {
+    match why {
+        Refusal::Taken => bad_name(Bad::Taken, name),
+        Refusal::Busy => "Another program is using this file".into(),
+        Refusal::Denied => "Windows doesn’t let you rename this file".into(),
+        Refusal::Missing => "This file is not here any more".into(),
+        Refusal::Name => "This drive doesn’t take that name".into(),
+        Refusal::Other => "Windows couldn’t rename this file".into(),
+    }
+}
+pub fn not_renamed(old: &str, why: &str) -> String {
+    format!("“{old}” was not renamed. {why}")
+}
+pub fn not_all_renamed(lost: usize, all: usize) -> String {
+    format!("{} of {} were not renamed", counted(lost), items(all))
+}
+pub fn too_many_names(most: usize) -> String {
+    format!("Up to {} can be renamed at once", items(most))
+}
+/// Over the fields for the names of several files, in their order.
+pub const BATCH: [&str; 4] = ["Name", "Start at", "Find", "Replace with"];
+/// The two buttons that put a sign into the pattern, and what it stands for.
+pub const OLD_SIGN: &str = "*  old name";
+pub const NUMBER_SIGN: &str = "?  number";
+pub const CANCEL: &str = "Cancel";
+/// The sheet with those fields.
+pub fn rename_many(files: usize) -> String {
+    format!("Rename {}", items(files))
+}
+pub fn rename_all(changed: usize) -> String {
+    match changed {
+        0 => "Rename".into(),
+        n => format!("Rename {}", counted(n)),
+    }
+}
+/// How many new names cannot be given.
+pub fn clashes(bad: usize) -> String {
+    match bad {
+        1 => "1 name can’t be used".into(),
+        n => format!("{} names can’t be used", counted(n)),
+    }
+}
+/// What a screen reader says of one line: the old name and the new one.
+pub fn renamed(old: &str, new: &str) -> String {
+    format!("{old} to {new}")
+}
+/// The button for the pane that shows what is in a file, and what a screen
+/// reader calls that pane and the sheet over the list.
+pub const PREVIEW: &str = "Preview";
+pub const CLOSE_PREVIEW: &str = "Close the preview";
+/// In that pane while no file is chosen.
+pub const NOTHING_CHOSEN: &str = "Select a file to preview it";
+/// While a file is read that takes long.
+pub const LOOKING: &str = "Opening";
+/// A file that lies in a cloud, the button that brings it here, and what is
+/// said while it comes and where it does not.
+pub const ONLY_ONLINE: &str = "This file is online only";
+pub const FETCH: &str = "Download to preview";
+pub const FETCHING: &str = "Downloading";
+pub const NOT_FETCHED: &str = "This file could not be downloaded";
+/// Over the files of a folder that were written last.
+pub const NEWEST: &str = "Newest";
+/// How large an image is.
+pub fn across((w, h): (u32, u32)) -> String {
+    format!("{w} × {h}")
+}
+/// How long a film or a sound is.
+pub fn length(seconds: f64) -> String {
+    let s = seconds.max(0.).round() as u64;
+    let (hours, minutes, seconds) = (s / 3600, s / 60 % 60, s % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+pub fn pages(n: usize) -> String {
+    match n {
+        1 => "1 page".into(),
+        n => format!("{} pages", counted(n)),
+    }
+}
+/// `more` says that only the first ones were read.
+pub fn text_lines(n: usize, more: bool) -> String {
+    match n {
+        n if more => format!("first {} lines", counted(n)),
+        1 => "1 line".into(),
+        n => format!("{} lines", counted(n)),
+    }
+}
+/// What lies in a folder, and how large it is with all that is below.
+pub fn folder(s: &Summary) -> [String; 2] {
+    let some = |n: usize, one: &str, many: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{} {many}", counted(n))),
+    };
+    let there = [
+        some(s.folders, "folder", "folders"),
+        some(s.files, "file", "files"),
+        some(s.hidden, "hidden", "hidden"),
+    ];
+    let there: Vec<String> = there.into_iter().flatten().collect();
+    let there = if there.is_empty() {
+        "Empty".into()
+    } else {
+        there.join(", ")
+    };
+    let mut bytes = String::new();
+    size(s.below.1, &mut bytes);
+    let files = some(s.below.0 as usize, "file", "files").unwrap_or_else(|| "no files".into());
+    let below = format!("{bytes} in {files}");
+    let below = if s.whole {
+        below
+    } else {
+        format!("{below} so far")
+    };
+    [there, below]
+}
 /// What a command is called in the list behind `>`, and its keys.
 pub fn deed(deed: Deed) -> (&'static str, &'static str) {
     match deed {
@@ -150,9 +304,16 @@ pub fn deed(deed: Deed) -> (&'static str, &'static str) {
         Deed::CopyPath => ("Copy as path", "Ctrl+Shift+C"),
         Deed::Side => ("Show or fold the side bar", "Ctrl+B"),
         Deed::Split => ("Two panes or one", "Ctrl+\\"),
+        Deed::Preview => ("Preview the file", "Space"),
+        Deed::Beside => ("Show or hide the preview pane", "Alt+P"),
         Deed::OtherPane => ("Go to the other pane", "Ctrl+Alt+Right"),
-        Deed::Denser => ("Smaller rows", "Ctrl+-"),
-        Deed::Looser => ("Larger rows", "Ctrl+="),
+        Deed::Look(Shape::Details) => ("Details", "Ctrl+Shift+6"),
+        Deed::Look(Shape::Icons(0..=32)) => ("Small icons", "Ctrl+Shift+4"),
+        Deed::Look(Shape::Icons(33..=64)) => ("Medium icons", "Ctrl+Shift+3"),
+        Deed::Look(Shape::Icons(65..=128)) => ("Large icons", "Ctrl+Shift+2"),
+        Deed::Look(Shape::Icons(_)) => ("Extra large icons", "Ctrl+Shift+1"),
+        Deed::Denser => ("Smaller rows or icons", "Ctrl+-"),
+        Deed::Looser => ("Larger rows or icons", "Ctrl+="),
         Deed::Fit => ("Fit the columns", "Ctrl+Num +"),
         Deed::FullScreen => ("Full screen", "F11"),
         Deed::NextPart => ("Next part of the window", "F6"),
@@ -168,12 +329,53 @@ pub fn deed(deed: Deed) -> (&'static str, &'static str) {
         Deed::Sort(By::Modified) => ("Sort by date", ""),
         Deed::Sort(By::Kind) => ("Sort by type", ""),
         Deed::Sort(By::Size) => ("Sort by size", ""),
+        Deed::Group(Some(By::Kind)) => ("Group by type", ""),
+        Deed::Group(Some(By::Size)) => ("Group by size", ""),
+        Deed::Group(Some(_)) => ("Group by date", ""),
+        Deed::Group(None) => ("No groups", ""),
         Deed::Show(By::Modified) => ("Show or hide the dates", ""),
         Deed::Show(By::Kind) => ("Show or hide the types", ""),
         Deed::Show(By::From) => ("Show or hide the original locations", ""),
         Deed::Show(_) => ("Show or hide the sizes", ""),
         Deed::Visits(false) => ("Go back to a folder", ""),
         Deed::Visits(true) => ("Go forward to a folder", ""),
+    }
+}
+/// Over the files of a group.
+pub fn group(head: &Head) -> Cow<'_, str> {
+    let text = match head {
+        Head::Kind(words) => return Cow::Borrowed(words),
+        Head::Age(Age::Year(year)) => return Cow::Owned(year.to_string()),
+        Head::Folders => "Folders",
+        Head::Age(Age::Ahead) => "Later than today",
+        Head::Age(Age::Today) => "Today",
+        Head::Age(Age::Yesterday) => "Yesterday",
+        Head::Age(Age::ThisWeek) => "Earlier this week",
+        Head::Age(Age::LastWeek) => "Last week",
+        Head::Age(Age::ThisMonth) => "Earlier this month",
+        Head::Age(Age::LastMonth) => "Last month",
+        Head::Age(Age::ThisYear) => "Earlier this year",
+        Head::Age(Age::Never) => "No date",
+        // The steps are those of the listing.
+        Head::Size(0) => "Empty",
+        Head::Size(1) => "Under 100 KB",
+        Head::Size(2) => "100 KB to 1 MB",
+        Head::Size(3) => "1 to 10 MB",
+        Head::Size(4) => "10 to 100 MB",
+        Head::Size(5) => "100 MB to 1 GB",
+        Head::Size(_) => "1 GB and more",
+    };
+    text.into()
+}
+/// What a screen reader says of a heading.
+pub fn group_of(name: &str, files: usize) -> String {
+    format!("{name}, {}", items(files))
+}
+/// The mark before a heading.
+pub fn fold_group(name: &str, folded: bool) -> String {
+    match folded {
+        true => format!("Open {name}"),
+        false => format!("Fold {name}"),
     }
 }
 pub fn home(home: Home) -> &'static str {
@@ -204,7 +406,7 @@ pub fn count(n: usize, out: &mut String) {
         out.push(c)
     }
 }
-fn counted(n: usize) -> String {
+pub fn counted(n: usize) -> String {
     let mut out = String::new();
     count(n, &mut out);
     out

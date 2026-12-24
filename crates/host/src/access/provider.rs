@@ -27,6 +27,8 @@ const ROOT: i32 = 0;
     IExpandCollapseProvider,
     IRangeValueProvider,
     IValueProvider,
+    IGridProvider,
+    IGridItemProvider,
     IItemContainerProvider,
     IVirtualizedItemProvider,
     IScrollItemProvider
@@ -155,12 +157,14 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
     fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
         let (tree, at) = self.here()?;
         let e = &tree.items[at];
-        let in_long = |id: i32| tree.long.iter().any(|l| l.list() == id);
+        let long = |id: i32| tree.long.iter().find(|l| l.list() == id);
+        // The list it is a row of.
+        let of = || long(tree.items[e.parent].id).filter(|_| e.part == Part::ListItem);
         let answers = match pattern {
-            UIA_ItemContainerPatternId => in_long(e.id),
-            UIA_VirtualizedItemPatternId | UIA_ScrollItemPatternId => {
-                e.part == Part::ListItem && in_long(tree.items[e.parent].id)
-            }
+            UIA_ItemContainerPatternId => long(e.id).is_some(),
+            UIA_GridPatternId => long(e.id).is_some_and(|l| l.grid().is_some()),
+            UIA_VirtualizedItemPatternId | UIA_ScrollItemPatternId => of().is_some(),
+            UIA_GridItemPatternId => of().is_some_and(|l| l.grid().is_some()),
             _ => e.answers(pattern),
         };
         if !answers {
@@ -388,11 +392,62 @@ impl ISelectionItemProvider_Impl for Node_Impl {
 /// The most chosen rows a client is given in one answer.
 const MANY: usize = 1000;
 impl Node_Impl {
-    /// It is a row of a list in which more than one can be chosen.
-    fn is_of_many(&self) -> Result<bool> {
+    /// The long list it is a row of.
+    fn list(&self) -> Result<Option<Arc<dyn Long>>> {
         let (tree, at) = self.here()?;
         let list = tree.items[tree.items[at].parent].id;
-        Ok(tree.long.iter().any(|l| l.list() == list))
+        Ok(tree.long.iter().find(|l| l.list() == list).cloned())
+    }
+    /// It is a row of a list in which more than one can be chosen.
+    fn is_of_many(&self) -> Result<bool> {
+        Ok(self.list()?.is_some())
+    }
+    fn place(&self) -> Result<(i32, i32)> {
+        let place = self.list()?.and_then(|l| l.place(self.id));
+        place.ok_or_else(|| failed(UIA_E_NOTSUPPORTED))
+    }
+    fn grid(&self) -> Result<(i32, i32)> {
+        let grid = self.long()?.grid();
+        grid.ok_or_else(|| failed(UIA_E_NOTSUPPORTED))
+    }
+}
+impl IGridProvider_Impl for Node_Impl {
+    fn GetItem(&self, line: i32, column: i32) -> Result<IRawElementProviderSimple> {
+        let (lines, columns) = self.grid()?;
+        if !(0..lines).contains(&line) || !(0..columns).contains(&column) {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        }
+        // The last line may end before its last column.
+        match self.long()?.at(line, column) {
+            Some(id) => self.sibling(id).cast(),
+            None => none(),
+        }
+    }
+    fn RowCount(&self) -> Result<i32> {
+        Ok(self.grid()?.0)
+    }
+    fn ColumnCount(&self) -> Result<i32> {
+        Ok(self.grid()?.1)
+    }
+}
+impl IGridItemProvider_Impl for Node_Impl {
+    fn Row(&self) -> Result<i32> {
+        Ok(self.place()?.0)
+    }
+    fn Column(&self) -> Result<i32> {
+        Ok(self.place()?.1)
+    }
+    fn RowSpan(&self) -> Result<i32> {
+        Ok(1)
+    }
+    fn ColumnSpan(&self) -> Result<i32> {
+        Ok(1)
+    }
+    fn ContainingGrid(&self) -> Result<IRawElementProviderSimple> {
+        match self.list()? {
+            Some(list) => self.sibling(list.list()).cast(),
+            None => none(),
+        }
     }
 }
 impl IItemContainerProvider_Impl for Node_Impl {

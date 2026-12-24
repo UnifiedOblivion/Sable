@@ -3,16 +3,27 @@
 use super::{line, marks, Skin};
 use crate::{
     layout::{state_y, BAR_ROOM, HEAD, INSET, TEXT},
+    tile::{tag, tag_line, told},
     Files, Folder, PaneLayout, Part, Rect, Spot,
 };
 use platform_win::listing::{By, Place, ALWAYS, AWAY, FOLDER, HERE, HIDDEN};
 use render::{mix, Canvas, Cut, Glyph, InterfaceStyle, Line, TABULAR, WHITE};
 
-/// The marks that turn text round or hide in it. A name is shown without
-/// them, so its letters stand in the order they are in.
-fn turns(c: char) -> bool {
-    matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'
-        | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{61c}')
+/// The inks of a file: for its name, and for what is said beside that.
+#[derive(Clone, Copy)]
+pub(super) struct Inks {
+    pub loud: u32,
+    pub quiet: u32,
+    /// How much of its icon is seen.
+    pub alpha: f32,
+    /// It lies on a theme's highlight, where there is one colour for words.
+    pub on_theme: bool,
+}
+impl Inks {
+    /// What a filter did not find in a name of which it found a part.
+    pub fn unfound(&self, s: &Skin) -> u32 {
+        mix(self.loud, s.quiet(), 0.7)
+    }
 }
 /// What a pane's files are read on. `marked` is the one of two that the
 /// keyboard is in.
@@ -45,7 +56,7 @@ impl Files {
         let s = &s.there();
         let _ink = c.pale_scope(s.sheet.light);
         let page = self.panes()[i].page.is_some();
-        if !page {
+        if l.header.h > 0. {
             self.draw_header(c, s, i, l)
         }
         if let Some(state) = self.state(i) {
@@ -59,16 +70,21 @@ impl Files {
         };
         let list = l.list;
         let _clip = c.clip_scope(list.x, list.y, list.w, list.h);
-        self.draw_chosen(c, s, i, f, l);
         // Two panes: the one without the keyboard steps back.
         let dim = if mine || self.panes().len() < 2 {
             1.
         } else {
             0.72
         };
-        for row in l.rows.clone() {
-            self.draw_row(c, s, (i, row), f, l, dim)
+        if l.tiles.is_empty() {
+            self.draw_chosen(c, s, i, f, l);
+            for row in l.rows.clone() {
+                self.draw_row(c, s, (i, row), f, l, dim)
+            }
+        } else {
+            self.draw_tiles(c, s, i, f, l, dim)
         }
+        self.draw_groups(c, s, i, f, l);
         self.draw_thumb(c, i, l);
         if let Some((pane, band)) = self.band() {
             if pane == i {
@@ -168,7 +184,8 @@ impl Files {
     /// Where a row is drawn, inside the sheet's edge.
     fn row_rect(&self, i: usize, row: usize, l: &PaneLayout) -> Rect {
         let w = l.list.w - 8. - if l.thumb.is_some() { BAR_ROOM - 6. } else { 0. };
-        Rect::new(l.list.x + 4., self.row_y(i, row), w, self.row.height())
+        let at = self.place(i, row);
+        Rect::new(at.x + 4., at.y, w, at.h)
     }
     /// What lies under the rows: the one the pointer is on, and those that
     /// are chosen. Chosen neighbours lie on one plate.
@@ -192,27 +209,29 @@ impl Files {
                 continue;
             }
             let from = row;
-            while row < l.rows.end && has(row) {
+            row += 1;
+            // A heading stands between the files of two groups.
+            while row < l.rows.end && has(row) && !f.is_first(row) {
                 row += 1
             }
             let mut at = self.row_rect(i, from, l);
             at.h = (row - from) as f32 * high;
             // A run that goes on past the edge shows no corner there.
-            if from == l.rows.start && from > 0 && has(from - 1) {
+            if from == l.rows.start && from > 0 && has(from - 1) && !f.is_first(from) {
                 at.y -= high;
                 at.h += high
             }
-            if row == l.rows.end && has(row) {
+            if row == l.rows.end && has(row) && !f.is_first(row) {
                 at.h += high
             }
             if f.chosen.count() == 1 {
-                let y = from as f64 * high as f64;
-                at.y += (pane.slid(y, self.now) - y) as f32
+                at.y += pane.slid(f.place(&self.grid(i), from), self.now).1
             }
             let lit = light.filter(|p| at.grown(40.).has(*p) && !self.by_keys);
             marks::chosen(c, s, at, (high, 32.), lit, active)
         }
         let row = f.cursor_row().filter(|r| l.rows.contains(r));
+        let row = row.filter(|_| f.on_head.is_none());
         if let Some(row) = row.filter(|_| self.by_keys && self.part == Part::List && active) {
             let entry = f.entry(row).unwrap_or(0);
             if f.chosen.count() != 1 || !f.chosen.has(entry) {
@@ -252,31 +271,12 @@ impl Files {
         dim: f32,
     ) {
         let Some(entry) = f.entry(row) else { return };
-        let e = entry as usize;
-        let at = self.row_rect(i, row, l);
-        let chosen = f.chosen.has(entry);
-        let faded = f.list.is(e, HIDDEN) || f.cut.has(entry);
-        let theme = c.theme().filter(|_| chosen);
-        // On a theme's highlight there is one colour for words.
-        let _own = theme.map(|_| c.pale_scope(false));
-        let (loud, quiet) = match theme {
-            Some(t) => (t.chosen, t.chosen),
-            None if faded => (mix(s.quiet(), 0, 0.2), mix(s.quiet(), 0, 0.28)),
-            None if chosen => (WHITE, mix(s.quiet(), WHITE, 0.4)),
-            None if dim < 1. => (s.quiet(), mix(s.quiet(), 0, 0.2)),
-            None => (WHITE, s.quiet()),
-        };
-        let y = at.mid();
+        let inks = self.inks(c, s, f, entry, dim);
+        let _own = inks.on_theme.then(|| c.pale_scope(false));
+        let y = self.row_rect(i, row, l).mid();
         for (by, x, w) in l.columns.iter().copied() {
             if by == By::Name {
-                self.draw_name(
-                    c,
-                    s,
-                    (f, entry),
-                    (x, y, w),
-                    loud,
-                    if faded { 0.5 } else { dim },
-                );
+                self.draw_name(c, s, (f, entry), (x, y, w), inks);
                 continue;
             }
             CELL.with_borrow_mut(|text| {
@@ -290,9 +290,29 @@ impl Files {
                     } else {
                         Cut::End
                     },
-                    ..line(text, x + 8., y, w - 16., 12., quiet)
+                    ..line(text, x + 8., y, w - 16., 12., inks.quiet)
                 });
             })
+        }
+    }
+    /// What a file is written and drawn with. `dim` is less than one where
+    /// its pane steps back.
+    pub(super) fn inks(&self, c: &Canvas, s: &Skin, f: &Folder, entry: u32, dim: f32) -> Inks {
+        let chosen = f.chosen.has(entry);
+        let faded = f.list.is(entry as usize, HIDDEN) || f.cut.has(entry);
+        let theme = c.theme().filter(|_| chosen);
+        let (loud, quiet) = match theme {
+            Some(t) => (t.chosen, t.chosen),
+            None if faded => (mix(s.quiet(), 0, 0.2), mix(s.quiet(), 0, 0.28)),
+            None if chosen => (WHITE, mix(s.quiet(), WHITE, 0.4)),
+            None if dim < 1. => (s.quiet(), mix(s.quiet(), 0, 0.2)),
+            None => (WHITE, s.quiet()),
+        };
+        Inks {
+            loud,
+            quiet,
+            alpha: if faded { 0.5 } else { dim },
+            on_theme: theme.is_some(),
         }
     }
     fn draw_name(
@@ -301,9 +321,9 @@ impl Files {
         s: &Skin,
         (f, entry): (&Folder, u32),
         (x, y, w): (f32, f32, f32),
-        ink: u32,
-        alpha: f32,
+        inks: Inks,
     ) {
+        let (ink, alpha) = (inks.loud, inks.alpha);
         let (e, size) = (entry as usize, self.row.icon());
         let from = x + INSET - 8.;
         let top = y - size / 2.;
@@ -321,7 +341,7 @@ impl Files {
                 marks::icon(c, icon, (from, top), size, alpha)
             }
         }
-        let name = f.list.shown(e);
+        let (name, hides) = told(f.shown(entry));
         let from = from + size + 8.;
         let mut room = x + w - 8. - from;
         if f.list.is(e, AWAY | HERE | ALWAYS) {
@@ -335,27 +355,20 @@ impl Files {
             };
             marks::cloud(c, s, &f.list, e, (at, y - 7.), ink)
         }
-        let mut text = &*name;
-        let plain: String;
-        if name.contains(turns) {
-            plain = name.chars().filter(|c| !turns(*c)).collect();
-            text = &plain;
+        if f.naming.as_ref().is_some_and(|n| n.entry == entry) {
+            // Its new name is being written there.
+            return;
+        }
+        if let Some(tag) = hides.then(|| tag(f, entry)).flatten() {
             // What the file is, apart from what its name makes of it.
-            let ending = f.list.extension(f.list.kind(e));
-            if !ending.is_empty() && !f.list.is(e, FOLDER) {
-                let tag = format!(".{ending}");
-                let wide = c.renderer().line_width(&tag, 11., 1) + 12.;
-                room -= wide + 8.;
-                let end = from + c.renderer().line_width(text, TEXT, 0).min(room) + 8.;
-                c.ring(end, y - 8., wide, 16., 4., 0xf0a020, 0.8, 1.);
-                let mut l = line(&tag, end + 6., y, wide, 11., 0xf0a020);
-                l.weight = 1;
-                c.line_of(l);
-            }
+            let wide = c.renderer().width_of(&tag_line(&tag)) + 12.;
+            room -= wide + 8.;
+            let end = from + c.renderer().line_width(&name, TEXT, 0).min(room) + 8.;
+            marks::ending(c, &tag, (end, y), wide, 16.)
         }
         let whole = Line {
             cut: Cut::Middle,
-            ..line(text, from, y, room, TEXT, ink)
+            ..line(&name, from, y, room, TEXT, ink)
         };
         if f.filter.trim().is_empty() || !self.draw_match(c, s, &f.filter, whole) {
             c.line_of(whole);
@@ -363,7 +376,7 @@ impl Files {
     }
     /// A name with what the filter found in it in colour. False where that is
     /// not one plain piece of it.
-    fn draw_match(&self, c: &Canvas, s: &Skin, filter: &str, l: Line) -> bool {
+    pub(super) fn draw_match(&self, c: &Canvas, s: &Skin, filter: &str, l: Line) -> bool {
         let wanted = filter.trim();
         let one = !wanted.contains([' ', '*', '?']);
         if !one || !l.text.is_ascii() || c.theme().is_some() {

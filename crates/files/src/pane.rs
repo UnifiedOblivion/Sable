@@ -1,7 +1,7 @@
 //! One pane: the folder it shows, the one it is on its way to, and where it
 //! has been. The old folder stays in sight until the new one is whole.
-use crate::{ticket, Field, Folder, Loaded, Page, View, Want};
-use platform_win::listing::{By, Listing, Sort, Trouble};
+use crate::{shown::Drift, ticket, Field, Folder, Grid, Loaded, Page, Room, Shape, View, Want};
+use platform_win::listing::{arranged, By, Groups, Head, Listing, Moment, Sort, Trouble};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -58,6 +58,9 @@ impl Columns {
         }
     }
 }
+/// The files of a folder as a column wants them, and the groups they stand
+/// in then.
+pub type Ordered = (Arc<Vec<u32>>, Option<Arc<Groups>>);
 /// A folder someone was in, and what it looked like then.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Visit {
@@ -65,6 +68,8 @@ pub struct Visit {
     pub top: f64,
     pub chosen: Vec<OsString>,
     pub cursor: Option<OsString>,
+    /// The groups that were folded.
+    pub(crate) folded: Vec<Head>,
     /// How a place that is no folder was left.
     pub(crate) page: Option<Page>,
 }
@@ -79,6 +84,20 @@ const SLIDE: f64 = 0.14;
 /// The time in which a turned wheel covers two thirds of its way.
 const GLIDE: f64 = 0.045;
 
+/// Move something on to where a wheel was turned, for the next picture. True
+/// once it is there. `px` is a pixel in units.
+pub(crate) fn glided(top: &mut f64, to: f64, dt: f64, px: f64) -> bool {
+    let left = to - *top;
+    // The last pixels go in whole ones, or the end would crawl.
+    let by = left * (1. - (-dt / GLIDE).exp());
+    let by = by.abs().max(px).min(left.abs()) * left.signum();
+    *top += by;
+    let there = (to - *top).abs() < px / 2.;
+    if there {
+        *top = to
+    }
+    there
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Then {
     New,
@@ -107,7 +126,7 @@ fn pass(from: &mut Vec<Visit>, behind: &mut Vec<Visit>, steps: usize) {
 /// The place the light of a chosen row slides from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Slide {
-    pub from: f64,
+    pub from: (f32, f64),
     pub since: f64,
 }
 pub struct Pane {
@@ -122,6 +141,14 @@ pub struct Pane {
     pub back: Vec<Visit>,
     pub forward: Vec<Visit>,
     pub columns: Columns,
+    pub shape: Shape,
+    /// How its files stood when they were last put in their places, and the
+    /// size of their icons in pixels.
+    grid: Option<Grid>,
+    px: u32,
+    pub(crate) drift: Drift,
+    /// When the last of the pictures that come in is all there.
+    pub(crate) fades: f64,
     /// Its text is the folder's filter.
     pub filter: Field,
     typed: String,
@@ -150,6 +177,11 @@ impl Pane {
             back: vec![],
             forward: vec![],
             columns: Columns::default(),
+            shape: Shape::default(),
+            grid: None,
+            px: 0,
+            drift: Drift::default(),
+            fades: 0.,
             filter: Field::default(),
             typed: String::new(),
             typed_at: 0.,
@@ -166,9 +198,40 @@ impl Pane {
             back: self.back.clone(),
             forward: self.forward.clone(),
             columns: self.columns.clone(),
+            shape: self.shape,
             rest: Some(self.visit()),
             ..Self::new()
         }
+    }
+    /// How it is looked at.
+    pub fn view(&self) -> View {
+        View {
+            sort: self.sort(),
+            columns: self.columns.clone(),
+            shape: self.shape,
+        }
+    }
+    pub(crate) fn grid(&self, room: Room) -> Grid {
+        self.shape.grid(room)
+    }
+    /// The files are about to be put in their places. Where those are others
+    /// than before, what was looked at stays in sight.
+    pub(crate) fn refit(&mut self, room: Room, now: f64) {
+        let new = self.grid(room);
+        let px = self.shape.px(room.row, 1. / room.px);
+        let same = std::mem::replace(&mut self.px, px) == px;
+        let old = self.grid.replace(new);
+        let Some(f) = &mut self.folder else { return };
+        if !same {
+            // Each is asked for in its new size.
+            f.icons.clear()
+        }
+        if let Some(old) = old.filter(|old| *old != new) {
+            f.refit(&old, &new, room.high);
+            self.slide = None;
+            self.glide = None
+        }
+        self.drift.follow(f.top, now)
     }
     /// The path a person takes it to be at. One that takes long is shown on
     /// its way.
@@ -184,7 +247,7 @@ impl Pane {
     }
     /// Choose files by their names, and bring the first of them into the
     /// middle. False when one is not known here yet, and nothing was done.
-    pub(crate) fn point_out(&mut self, names: &[OsString], row: f32, view: f32) -> bool {
+    pub(crate) fn point_out(&mut self, names: &[OsString], room: Room) -> bool {
         if let Some(g) = self.going.as_mut().filter(|g| g.then == Then::New) {
             g.visit.cursor = names.first().cloned();
             g.visit.chosen = names.to_vec();
@@ -198,9 +261,11 @@ impl Pane {
         if found.contains(&None) {
             return false;
         }
-        // A filter would keep them out of sight.
+        // A folded group or a filter would keep them out of sight.
+        let found: Vec<u32> = found.into_iter().flatten().collect();
+        f.unfold_for(&found);
         let shown = |i: &u32| f.row_of(*i).is_some();
-        if !f.filter.is_empty() && !found.iter().flatten().all(shown) {
+        if !f.filter.is_empty() && !found.iter().all(shown) {
             self.filter = Field::default();
             f.set_filter("")
         }
@@ -208,9 +273,14 @@ impl Pane {
         self.glide = None;
         self.slide = None;
         if let Some(at) = f.cursor_row() {
-            f.centre(at, row, view)
+            f.centre(at, &self.shape.grid(room), room.high)
         }
         true
+    }
+    /// How the folder behind a ticket will be shown, and from where on.
+    pub(crate) fn bound_to(&self, ticket: u64) -> Option<(Shape, &Visit)> {
+        let going = self.going.as_ref().filter(|g| g.ticket == ticket)?;
+        Some((going.view.shape, &going.visit))
     }
     /// Somebody waits for the folder. A second look at one that is in sight
     /// keeps nobody waiting.
@@ -241,8 +311,12 @@ impl Pane {
             ..Default::default()
         };
         if let Some(f) = &self.folder {
-            let name = |i: u32| f.list.part(i as usize);
+            let name = |i: u32| match f.called.get(&i) {
+                Some(called) => called.name.clone().into(),
+                None => f.list.part(i as usize),
+            };
             visit.top = f.top;
+            visit.folded = f.folded.clone();
             visit.cursor = f.cursor.map(name);
             if f.chosen.count() <= NAMES {
                 visit.chosen = f.chosen.each().map(name).collect()
@@ -298,7 +372,6 @@ impl Pane {
             ticket,
             path: visit.path.clone(),
             sort: view.sort,
-            top: visit.top,
         });
         self.going = Some(Going {
             ticket,
@@ -360,11 +433,7 @@ impl Pane {
         if self.going.is_some() || self.path.as_os_str().is_empty() {
             return vec![];
         }
-        let view = View {
-            sort: self.sort(),
-            columns: self.columns.clone(),
-        };
-        self.set_out(self.visit(), Then::Again, view, now)
+        self.set_out(self.visit(), Then::Again, self.view(), now)
     }
     pub fn sort(&self) -> Sort {
         match (&self.order, &self.folder) {
@@ -392,13 +461,7 @@ impl Pane {
     /// A folder takes long to read, and this much of it is there. It is
     /// shown while the rest follows, unless a file or a place in it is to be
     /// found again, which may be in the rest.
-    pub(crate) fn begin(
-        &mut self,
-        some: Loaded,
-        hidden: bool,
-        row: f32,
-        view: f32,
-    ) -> Option<Want> {
+    pub(crate) fn begin(&mut self, some: Loaded, hidden: bool, room: Room) -> Option<Want> {
         let going = self.going.as_ref()?;
         let shown = self.folder.as_ref().map_or(0, |f| f.list.len());
         let v = &going.visit;
@@ -418,7 +481,7 @@ impl Pane {
             visit: going.visit.clone(),
             ..*going
         };
-        let order = self.arrive(Ok(some), hidden, row, view);
+        let order = self.arrive(Ok(some), hidden, room);
         (self.going, self.partly) = (Some(rest), true);
         order
     }
@@ -428,8 +491,7 @@ impl Pane {
         &mut self,
         answer: Result<Loaded, Trouble>,
         hidden: bool,
-        row: f32,
-        view: f32,
+        room: Room,
     ) -> Option<Want> {
         let going = self.going.take()?;
         let sort = self.sort();
@@ -438,13 +500,20 @@ impl Pane {
         if going.then == Then::Again && self.folder.is_some() {
             match answer {
                 Ok(new) => {
+                    let g = self.grid(room);
                     let f = self.folder.as_mut().expect("it was there");
-                    f.follow(new, row);
-                    f.top = f.top.clamp(0., f.most(row, view));
+                    f.follow(new, &g);
+                    f.top = f.top.clamp(0., f.most(&g, room.high));
+                    if std::mem::take(&mut f.renamed) {
+                        // It may stand elsewhere with its new name.
+                        if let Some(at) = f.cursor_row() {
+                            f.reveal(at, &g, room.high)
+                        }
+                    }
                     // Rows came or went under the light.
                     self.slide = None;
                     if f.sort != sort {
-                        return self.sort_by(sort, row, view);
+                        return self.sort_by(sort, room);
                     }
                 }
                 Err(trouble) => {
@@ -459,6 +528,10 @@ impl Pane {
         match answer {
             Ok(new) => {
                 let mut f = Folder::new(new, hidden);
+                if !going.visit.folded.is_empty() {
+                    f.folded = going.visit.folded;
+                    f.arrange()
+                }
                 f.choose_names(&going.visit.chosen);
                 if let Some(cursor) = &going.visit.cursor {
                     let bytes = cursor.to_string_lossy();
@@ -466,11 +539,13 @@ impl Pane {
                         f.cursor = Some(i as u32)
                     }
                 }
-                f.top = going.visit.top.clamp(0., f.most(row, view));
+                let g = self.grid(room);
+                f.top = going.visit.top.clamp(0., f.most(&g, room.high));
                 if let Some(at) = f.cursor_row().filter(|_| going.then == Then::New) {
-                    f.centre(at, row, view)
+                    f.centre(at, &g, room.high)
                 }
                 self.trouble = None;
+                self.drift = Drift::from(f.top);
                 self.folder = Some(f)
             }
             Err(trouble) => {
@@ -512,6 +587,8 @@ impl Pane {
         self.order = None;
         self.rest = None;
         self.columns = view.columns;
+        self.shape = view.shape;
+        self.grid = None;
         self.filter = Field::default();
         self.glide = None;
         self.slide = None
@@ -519,9 +596,10 @@ impl Pane {
     /// Put the rows in another order. A short folder is there at once. A
     /// long one, or one whose types may not be known, keeps its rows until
     /// the new order is whole.
-    pub(crate) fn sort_by(&mut self, sort: Sort, row: f32, view: f32) -> Option<Want> {
+    pub(crate) fn sort_by(&mut self, sort: Sort, room: Room) -> Option<Want> {
         let f = self.folder.as_mut()?;
-        if f.list.len() > 20_000 || sort.by == By::Kind {
+        let kinds = sort.by == By::Kind || sort.group == Some(By::Kind);
+        if f.list.len() > 20_000 || kinds {
             let ticket = ticket();
             self.order = Some((ticket, sort));
             return Some(Want::Order {
@@ -531,30 +609,40 @@ impl Pane {
                 sort,
             });
         }
-        let order = platform_win::listing::arranged(&f.list, &f.names, sort, &[]);
-        f.resort(Arc::new(order), sort);
-        self.after_sort(row, view);
+        let mut order = arranged(&f.list, &f.names, sort, &[]);
+        let groups = Groups::new(&f.list, sort, &[], Moment::now());
+        if let Some(groups) = &groups {
+            order = groups.arrange(&f.list, &order)
+        }
+        f.resort(Arc::new(order), groups.map(Arc::new), sort);
+        self.after_sort(room);
         None
     }
-    pub(crate) fn ordered(&mut self, ticket: u64, order: &Arc<Vec<u32>>, row: f32, view: f32) {
+    pub(crate) fn ordered(&mut self, ticket: u64, (order, groups): &Ordered, room: Room) {
         if let (Some((_, sort)), Some(f)) =
             (self.order.take_if(|o| o.0 == ticket), self.folder.as_mut())
         {
             if order.len() == f.list.len() {
-                f.resort(order.clone(), sort);
-                self.after_sort(row, view)
+                f.resort(order.clone(), groups.clone(), sort);
+                self.after_sort(room)
             }
         }
     }
+    /// Its groups go by a day that is over.
+    pub(crate) fn is_of_yesterday(&self, today: Moment) -> bool {
+        let groups = self.folder.as_ref().and_then(|f| f.groups.as_ref());
+        groups.is_some_and(|g| g.day < today.days) && self.sort().group == Some(By::Modified)
+    }
     /// The file the keyboard is on stays in sight. Without one the new order
     /// is seen from its beginning.
-    fn after_sort(&mut self, row: f32, view: f32) {
+    fn after_sort(&mut self, room: Room) {
         self.glide = None;
         self.slide = None;
+        let g = self.grid(room);
         if let Some(f) = &mut self.folder {
             f.top = 0.;
             if let Some(at) = f.cursor_row() {
-                f.centre(at, row, view)
+                f.centre(at, &g, room.high)
             }
         }
     }
@@ -600,60 +688,56 @@ impl Pane {
         }
     }
     /// How far it can be scrolled.
-    pub(crate) fn most(&self, row: f32, view: f32) -> f64 {
+    pub(crate) fn most(&self, room: Room) -> f64 {
         match (&self.page, &self.folder) {
-            (Some(p), _) => p.most(view),
-            (_, Some(f)) => f.most(row, view),
+            (Some(p), _) => p.most(room.high),
+            (_, Some(f)) => f.most(&self.grid(room), room.high),
             _ => 0.,
         }
     }
-    pub(crate) fn scroll_to(&mut self, top: f64, row: f32, view: f32) {
+    pub(crate) fn scroll_to(&mut self, top: f64, room: Room) {
         self.glide = None;
-        let most = self.most(row, view);
+        let most = self.most(room);
         if let Some(at) = self.top_mut() {
             *at = top.clamp(0., most)
         }
     }
     /// A turn of the wheel. Whole notches glide there, so the eye keeps its
     /// place. The small steps of a touchpad are followed as they come.
-    pub(crate) fn wheel(&mut self, by: f64, whole: bool, row: f32, view: f32) {
+    pub(crate) fn wheel(&mut self, by: f64, whole: bool, room: Room) {
         let Some(top) = self.top() else { return };
         if whole {
             let to = self.glide.unwrap_or(top) + by;
-            self.glide = Some(to.clamp(0., self.most(row, view)))
+            self.glide = Some(to.clamp(0., self.most(room)))
         } else {
-            self.scroll_to(top + by, row, view)
+            self.scroll_to(top + by, room)
         }
     }
-    pub(crate) fn reveal(&mut self, at: usize, row: f32, view: f32) {
+    pub(crate) fn reveal(&mut self, at: usize, room: Room) {
         self.glide = None;
+        let g = self.grid(room);
         if let Some(f) = &mut self.folder {
-            f.reveal(at, row, view)
+            f.reveal(at, &g, room.high)
         }
     }
     /// Move what is on its way. True while there is more to come. `px` is a
     /// pixel in units.
     pub(crate) fn step(&mut self, now: f64, dt: f64, px: f64) -> bool {
         if let (Some(to), Some(top)) = (self.glide, self.top_mut()) {
-            let left = to - *top;
-            // The last pixels go in whole ones, or the end would crawl.
-            let by = left * (1. - (-dt / GLIDE).exp());
-            let by = by.abs().max(px).min(left.abs()) * left.signum();
-            *top += by;
-            if (to - *top).abs() < px / 2. {
-                *top = to;
+            if glided(top, to, dt, px) {
                 self.glide = None
             }
         }
         self.slide = self.slide.filter(|s| now - s.since < SLIDE);
-        self.glide.is_some() || self.slide.is_some()
+        self.glide.is_some() || self.slide.is_some() || now < self.fades
     }
-    /// Where the light of the chosen row is, for one that lies at `y`.
-    pub(crate) fn slid(&self, y: f64, now: f64) -> f64 {
-        self.slide.map_or(y, |s| {
+    /// How far the light of the chosen row still is from it, for one that
+    /// lies at a place.
+    pub(crate) fn slid(&self, (x, y): (f32, f64), now: f64) -> (f32, f32) {
+        self.slide.map_or((0., 0.), |s| {
             let t = ((now - s.since) / SLIDE).clamp(0., 1.);
-            let left = (1. - t).powi(3);
-            y + (s.from - y) * left
+            let left = (1. - t).powi(3) as f32;
+            ((s.from.0 - x) * left, (s.from.1 - y) as f32 * left)
         })
     }
     pub fn list(&self) -> Option<&Arc<Listing>> {
@@ -664,7 +748,7 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::folder::tests::loaded;
+    use crate::{folder::tests::loaded, grid::tests::ROWS};
 
     fn files(names: &[&str]) -> Loaded {
         let files: Vec<_> = names.iter().map(|n| (*n, 1, 1, 0)).collect();
@@ -673,7 +757,7 @@ mod tests {
     fn go(p: &mut Pane, path: &str, names: &[&str]) {
         let wants = p.go(path.into(), vec![], View::default(), 0.);
         assert!(matches!(wants.last(), Some(Want::Read { .. })));
-        p.arrive(Ok(files(names)), false, 28., 280.);
+        p.arrive(Ok(files(names)), false, ROWS);
     }
     #[test]
     fn a_way_back_leads_to_what_was_there() {
@@ -691,12 +775,12 @@ mod tests {
         p.turn(Then::Back(1), |_| View::default(), 0.);
         // Until it is there, the pane is where it was.
         assert_eq!((p.path.as_path(), p.back.len()), (Path::new(r"C:\b"), 1));
-        p.arrive(Ok(files(&names)), false, 28., 280.);
+        p.arrive(Ok(files(&names)), false, ROWS);
         let f = p.folder.as_ref().unwrap();
         assert_eq!((f.top, f.chosen.count(), f.cursor), (1000., 1, Some(50)));
         assert_eq!((p.back.len(), p.forward.len()), (0, 1));
         p.turn(Then::Forward(1), |_| View::default(), 0.);
-        p.arrive(Err(Trouble::Refused), false, 28., 280.);
+        p.arrive(Err(Trouble::Refused), false, ROWS);
         assert_eq!(p.trouble, Some(Trouble::Refused));
         assert_eq!((p.back.len(), p.forward.len()), (1, 0))
     }
@@ -716,7 +800,7 @@ mod tests {
         }
         let turn = |p: &mut Pane, then: Then| {
             p.turn(then, |_| View::default(), 0.);
-            p.arrive(Ok(files(&["1"])), false, 28., 280.);
+            p.arrive(Ok(files(&["1"])), false, ROWS);
         };
         assert_eq!(way(&p), "abcd[e]");
         turn(&mut p, Then::Back(3));
@@ -732,7 +816,7 @@ mod tests {
         assert_eq!(p.one_more(true), None);
         p.turn(Then::Back(3), |_| View::default(), 0.);
         assert_eq!(p.one_more(false), Some(Then::Back(3)));
-        p.arrive(Ok(files(&["1"])), false, 28., 280.);
+        p.arrive(Ok(files(&["1"])), false, ROWS);
         assert_eq!(way(&p), "[a]edcb");
         assert_eq!(p.one_more(true), Some(Then::Forward(1)))
     }
@@ -756,7 +840,7 @@ mod tests {
         let mut p = Pane::new();
         go(&mut p, r"C:\a", &["1"]);
         p.go(r"C:\b".into(), vec![], View::default(), 5.);
-        assert!(p.begin(files(&["b", "d", "f"]), false, 28., 280.).is_none());
+        assert!(p.begin(files(&["b", "d", "f"]), false, ROWS).is_none());
         // It is there, though not whole, and nothing says that it takes long.
         assert_eq!((p.path.as_path(), p.back.len()), (Path::new(r"C:\b"), 1));
         assert!(p.reads_on() && !p.is_slow(99.));
@@ -765,10 +849,10 @@ mod tests {
             down: true,
             ..Default::default()
         };
-        p.sort_by(down, 28., 280.);
+        p.sort_by(down, ROWS);
         // More of it, and once more less, by a thread that was slow.
-        p.begin(files(&["a", "b", "c", "d", "f"]), false, 28., 280.);
-        p.begin(files(&["b", "d", "f"]), false, 28., 280.);
+        p.begin(files(&["a", "b", "c", "d", "f"]), false, ROWS);
+        p.begin(files(&["b", "d", "f"]), false, ROWS);
         let names = |p: &Pane| {
             let f = p.folder.as_ref().unwrap();
             let name = |i: &u32| f.list.shown(*i as usize).into_owned();
@@ -776,20 +860,20 @@ mod tests {
             (rows.concat(), f.cursor.map(|c| name(&c)))
         };
         assert_eq!(names(&p), ("fdcba".into(), Some("d".into())));
-        p.arrive(Ok(files(&["a", "b", "c", "d", "e", "f"])), false, 28., 280.);
+        p.arrive(Ok(files(&["a", "b", "c", "d", "e", "f"])), false, ROWS);
         assert_eq!(names(&p), ("fedcba".into(), Some("d".into())));
         assert!(!p.partly && p.going.is_none() && p.back.len() == 1);
         // Whoever stops it keeps what is there, and F5 reads it whole.
         p.go(r"C:\c".into(), vec![], View::default(), 9.);
-        p.begin(files(&["b"]), false, 28., 280.);
+        p.begin(files(&["b"]), false, ROWS);
         assert!(matches!(p.stop()[..], [Want::Stop(_)]));
         assert!(p.partly && !p.reads_on() && names(&p).0 == "b");
         p.again(10.);
-        p.arrive(Ok(files(&["a", "b"])), false, 28., 280.);
+        p.arrive(Ok(files(&["a", "b"])), false, ROWS);
         assert!(!p.partly && names(&p).0 == "ab");
         // A file that is to be chosen may be in the rest.
         p.go(r"C:\d".into(), vec!["x".into()], View::default(), 11.);
-        p.begin(files(&["b"]), false, 28., 280.);
+        p.begin(files(&["b"]), false, ROWS);
         assert!(p.path == Path::new(r"C:\c") && !p.partly)
     }
     #[test]
@@ -819,8 +903,8 @@ mod tests {
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut p = Pane::new();
         go(&mut p, r"C:\a", &names);
-        p.wheel(84., true, 28., 280.);
-        p.wheel(84., true, 28., 280.);
+        p.wheel(84., true, ROWS);
+        p.wheel(84., true, ROWS);
         let (mut now, mut last, mut frames) = (0., 0., 0);
         while p.step(now, 1. / 144., 1.) {
             let top = p.folder.as_ref().unwrap().top;
@@ -829,7 +913,7 @@ mod tests {
         }
         assert_eq!(p.folder.as_ref().unwrap().top, 168.);
         assert!(frames < 40, "{frames} frames");
-        p.wheel(-0.7, false, 28., 280.);
+        p.wheel(-0.7, false, ROWS);
         assert_eq!(p.folder.as_ref().unwrap().top, 168. - 0.7)
     }
     #[test]
@@ -841,7 +925,7 @@ mod tests {
         assert!(p.folder.is_none());
         let wants = p.wake(View::default(), 1.);
         assert!(matches!(&wants[..], [Want::Read { .. }]));
-        p.arrive(Ok(files(&["1", "2", "3"])), false, 28., 280.);
+        p.arrive(Ok(files(&["1", "2", "3"])), false, ROWS);
         assert_eq!(p.folder.as_ref().unwrap().cursor, Some(1));
         assert!(p.back.is_empty() && p.wake(View::default(), 2.).is_empty())
     }

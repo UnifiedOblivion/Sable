@@ -1,6 +1,7 @@
 //! What the workers leave in the inbox, and the watch over the folders in
 //! sight.
 use super::*;
+use ::files::menu::Refusal;
 use platform_win::listing::{Drive, Ejected, Typed, Used};
 use std::sync::Arc;
 
@@ -17,8 +18,17 @@ pub enum News {
     SoFar(u64, usize),
     /// The first files of a folder that takes long.
     Begun(u64, Box<work::Ready>),
-    Order(u64, Arc<Vec<u32>>),
+    Order(u64, ::files::Ordered),
     Icon(icons::Found),
+    Picture(pictures::Found),
+    /// Nobody makes pictures of this type.
+    Bare(Box<str>),
+    /// What is in a file somebody looks at.
+    Looked(u64, ::files::preview::Told),
+    /// What came of new names, by the number of the change: the files that have
+    /// not got theirs. Whoever carries it out says so in any case.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no engine is joined yet"))]
+    Renamed(u64, Vec<(PathBuf, Refusal)>),
     Followed(u64, Typed),
     Completed(u64, Vec<String>),
     /// By the window it was opened from.
@@ -100,9 +110,7 @@ impl Manager {
                 self.shared.borrow_mut().kinds.add(some.px, some.kinds);
                 w.files.now = now();
                 w.files.begun(ticket, some.loaded);
-                if some.px == w.files.icon_px() {
-                    w.files.icons(&list, some.icons)
-                }
+                w.files.icons(&list, some.px, some.icons);
                 w.dirty = true;
                 let hwnd = w.hwnd;
                 let shown = w.files.pane().reads_on();
@@ -122,11 +130,34 @@ impl Manager {
                 self.shared.borrow_mut().kinds.add(px, kinds);
                 self.draw_all()
             }
-            News::Icon(icons::Found::Own(list, entry, icon)) => {
+            News::Icon(icons::Found::Own(list, entry, px, icon)) => {
                 for w in &mut self.windows {
-                    w.files.icons(&list, vec![(entry, icon.clone())])
+                    w.files.icons(&list, px, vec![(entry, icon.clone())])
                 }
                 self.draw_all()
+            }
+            News::Picture((file, image)) => {
+                for w in &mut self.windows {
+                    w.files.now = now();
+                    w.dirty |= w.files.picture(&file, &image, false)
+                }
+            }
+            News::Bare(ending) => {
+                self.shared.borrow_mut().bare.insert(ending);
+            }
+            News::Looked(ticket, told) => {
+                for w in &mut self.windows {
+                    w.files.now = now();
+                    w.dirty |= w.files.peeked(ticket, told.clone())
+                }
+            }
+            News::Renamed(number, refused) => {
+                for w in &mut self.windows {
+                    w.files.now = now();
+                    w.files.renamed(number, &refused)
+                }
+                self.draw_all();
+                self.serve_all()
             }
             News::Followed(ticket, to) => {
                 for w in &mut self.windows {
@@ -254,6 +285,8 @@ impl Manager {
                 self.work.stop(ticket)
             }
         }
+        self.work.pictures.leave(&root);
+        self.work.looks.leave(&root);
         self.watch();
         self.draw_all();
         self.work.eject(hwnd, root)
@@ -286,9 +319,7 @@ impl Manager {
                 let (path, at, list) = (l.path.clone(), l.at, l.list.clone());
                 self.shared.borrow_mut().kinds.add(ready.px, ready.kinds);
                 f.loaded(ticket, Ok(ready.loaded));
-                if ready.px == f.icon_px() {
-                    f.icons(&list, ready.icons)
-                }
+                f.icons(&list, ready.px, ready.icons);
                 self.fresh(path, at, ready.since, ready.took)
             }
             Err(trouble) => {
@@ -356,13 +387,18 @@ impl Manager {
         }
     }
     /// Nothing is read again while someone draws a rectangle or holds the
-    /// scroll bar: the rows stay under their hand.
-    fn is_held(&self) -> bool {
-        self.windows.iter().any(|w| w.files.is_held())
+    /// scroll bar: the rows stay under their hand. A folder whose files get
+    /// new names keeps its order until the last of them is written.
+    fn is_held(&self, folder: &Path) -> bool {
+        self.windows.iter().map(|w| &w.files).any(|f| {
+            let names = f.gives_names() && f.pane().path == folder;
+            names || f.is_held()
+        })
     }
     /// When a folder that changed is to be read again.
     pub fn next_look(&self) -> Option<f64> {
-        let due = self.watched.iter().filter(|w| w.due && !self.is_held());
+        let due = self.watched.iter().filter(|w| w.due);
+        let due = due.filter(|w| !self.is_held(&w.path));
         due.map(Watched::next).min_by(f64::total_cmp)
     }
     pub fn look_again(&mut self) {
@@ -370,11 +406,12 @@ impl Manager {
         if self.next_look().is_none_or(|t| t > at) {
             return;
         }
-        let mut due = vec![];
-        for w in self.watched.iter_mut().filter(|w| w.due && w.next() <= at) {
+        let due = self.watched.iter().filter(|w| w.due && w.next() <= at);
+        let due = due.filter(|w| !self.is_held(&w.path));
+        let due: Vec<PathBuf> = due.map(|w| w.path.clone()).collect();
+        for w in self.watched.iter_mut().filter(|w| due.contains(&w.path)) {
             w.due = false;
-            w.read.0 = at;
-            due.push(w.path.clone())
+            w.read.0 = at
         }
         for w in &mut self.windows {
             w.files.now = at;
