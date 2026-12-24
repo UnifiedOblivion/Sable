@@ -78,6 +78,9 @@ pub struct Playing {
 pub struct Back {
     pub player: String,
     pub key: Key,
+    /// The song it leads away from, where it is about songs. In another one
+    /// the same key goes somewhere else.
+    pub title: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
@@ -569,8 +572,10 @@ impl Players {
             if followed(key, &before, now.as_ref(), sent.elapsed().as_secs_f32()) {
                 let back = now.as_ref().and_then(|now| back(key, &before, now));
                 let player = before.playing.player.clone();
+                let title = now.as_ref().filter(|_| titled);
+                let title = title.map(|now| now.playing.title.clone());
                 return Answer::Done {
-                    back: back.map(|key| Back { player, key }),
+                    back: back.map(|key| Back { player, key, title }),
                     now: now.map_or(
                         Playing {
                             state: State::Stopped,

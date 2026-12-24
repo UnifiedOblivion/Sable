@@ -74,7 +74,7 @@
   const deeds = $derived(s.snapshot.deeds ?? [])
   const listed = $derived(all ? deeds : deeds.slice(0, FEW))
   const clock = $derived(new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', hour12: prefs.clock_format === 'Hour12' }))
-  const date = $derived(new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' }))
+  const date = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
   function when(at: number) {
     const minutes = Math.floor((now - at) / 60000)
     if (minutes < 1) return 'Now'

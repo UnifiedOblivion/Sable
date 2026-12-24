@@ -266,10 +266,18 @@ pub fn place(app: App, to: To) -> Result<Placed, Why> {
 pub fn put_back(spot: &Spot) -> Result<Placed, Why> {
     let h = check(spot.app)?;
     let back = Spot::of(spot.app, h)?;
+    let was = SHOW_WINDOW_CMD(spot.placement.showCmd as i32);
+    // A minimized window has a place far outside, and returns to another.
+    let place = match was {
+        SW_SHOWMINIMIZED => spot.placement.rcNormalPosition,
+        _ => spot.rect,
+    };
+    if !reachable(place) {
+        return Err(Why::NoDisplay);
+    }
     if on_top(h) != spot.on_top {
         float(h, spot.on_top);
     }
-    let was = SHOW_WINDOW_CMD(spot.placement.showCmd as i32);
     let mut placement = spot.placement;
     placement.flags |= WPF_ASYNCWINDOWPLACEMENT;
     placement.showCmd = match was {
@@ -295,6 +303,19 @@ pub fn put_back(spot: &Spot) -> Result<Placed, Why> {
     })
 }
 
+/// Whether enough of a window there would be on a display for the pointer to
+/// take hold of it. The frame of one beside a display reaches a few pixels in.
+fn reachable(r: RECT) -> bool {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let there = unsafe { GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONULL), &mut info) };
+    let s = info.rcMonitor;
+    let across = r.right.min(s.right) - r.left.max(s.left);
+    let down = r.bottom.min(s.bottom) - r.top.max(s.top);
+    there.as_bool() && across >= 40.min(width(r)) && down >= 24.min(height(r))
+}
 /// Left with the thread of the window. It does not hold up this one.
 fn show(h: HWND, how: SHOW_WINDOW_CMD) {
     let _ = unsafe { ShowWindowAsync(h, how) };
@@ -818,6 +839,36 @@ mod tests {
                     Placed::Done { .. }
                 ));
                 assert!(maximized(h) && on() != first);
+            },
+        );
+    }
+    /// Its display was unplugged, and Windows has brought it to another one.
+    #[test]
+    fn a_window_is_not_sent_back_to_where_nobody_can_see_it() {
+        stage::run(
+            "places::tests::a_window_is_not_sent_back_to_where_nobody_can_see_it",
+            || {
+                let (_a, app) = app("plain");
+                let h = handle(app);
+                let screen = display(h).unwrap().rcMonitor;
+                let gone = Spot {
+                    // The frame of a window at its left edge reaches a few
+                    // pixels into this one.
+                    rect: rect(screen.right - 7, 300, screen.right + 800, 900),
+                    ..Spot::of(app, h).unwrap()
+                };
+                if screens::handles().len() == 1 {
+                    let first = outer(h);
+                    assert_eq!(put_back(&gone).unwrap_err(), Why::NoDisplay);
+                    assert_eq!(outer(h), first, "it was moved all the same");
+                }
+                assert!(!reachable(rect(90_000, 0, 90_800, 600)));
+                assert!(reachable(rect(
+                    screen.left - 200,
+                    screen.top,
+                    screen.left + 400,
+                    screen.top + 300
+                )));
             },
         );
     }

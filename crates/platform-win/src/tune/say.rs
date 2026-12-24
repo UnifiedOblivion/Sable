@@ -53,14 +53,41 @@ pub fn time(minutes: u32) -> String {
     }
     all.join(" ")
 }
+/// A shutdown that is due later is no setting that is this or that.
+fn later(s: &Setting, v: &Value) -> Option<u32> {
+    match v {
+        Value::Minutes(n) if s.id == "shut_down_later" => Some(*n),
+        _ => None,
+    }
+}
 /// What a setting is.
 pub fn is(s: &Setting, v: &Value) -> String {
+    match later(s, v) {
+        Some(0) => return "No shutdown is planned.".into(),
+        Some(n) => return format!("This PC shuts down in {}.", time(n)),
+        None => {}
+    }
     format!("{}: {}.", s.title, shown(s, v))
+}
+/// What happens by itself. Nothing is said where a screen went back: the
+/// person sees it.
+pub fn news(news: News) -> &'static str {
+    match news {
+        News::Back(_) => "",
+        News::Leaves => "This PC shuts down in a minute",
+        News::Missed => "The PC was asleep when it was to shut down, so it stays on",
+    }
 }
 pub fn standard(s: &Setting) -> String {
     format!("{}: using a custom setting.", s.title)
 }
 pub fn changed(s: &Setting, v: &Value) -> String {
+    match later(s, v) {
+        Some(0) => return "The shutdown is off.".into(),
+        // It is Sable that waits for it.
+        Some(n) => return format!("This PC shuts down in {}, if Sable still runs.", time(n)),
+        None => {}
+    }
     let mut says = match v {
         Value::Do => format!("{}: done.", s.title),
         v => format!("{} is now {}.", s.title, shown(s, v)),
@@ -73,17 +100,25 @@ pub fn changed(s: &Setting, v: &Value) -> String {
 pub fn opened(s: &Setting) -> String {
     format!("Opened {}.", s.title)
 }
-pub fn asks(s: &Setting, v: &Value) -> String {
-    match v {
-        Value::Do if s.back == Back::Gone => format!("{}? This can’t be undone.", s.title),
-        Value::Do => format!("{}?", s.title),
-        v => format!("Change {} to {}?", s.title, shown(s, v)),
+/// `about` is the one thing it is asked for, where there could be another.
+pub fn asks(s: &Setting, v: &Value, about: Option<&str>) -> String {
+    if let Some(n) = later(s, v) {
+        return format!("Shut down this PC in {}?", time(n));
+    }
+    match (v, about) {
+        (Value::Do, _) if s.back == Back::Gone => {
+            format!("{}? This can’t be undone.", s.title)
+        }
+        (Value::Do, _) => format!("{}?", s.title),
+        (v, Some(about)) => format!("Change {} to {} for {about}?", s.title, shown(s, v)),
+        (v, None) => format!("Change {} to {}?", s.title, shown(s, v)),
     }
 }
 /// The button of that question.
 pub fn yes(s: &Setting, v: &Value) -> String {
     match v {
         Value::Do => s.title.into(),
+        _ if later(s, v).is_some() => "Shut down".into(),
         _ => "Change".into(),
     }
 }
@@ -134,6 +169,9 @@ pub fn newer(s: &Setting) -> String {
     )
 }
 pub fn back(s: &Setting, v: Option<&Value>) -> String {
+    if let Some(v) = v.filter(|v| later(s, v).is_some()) {
+        return changed(s, v);
+    }
     match v {
         Some(v) => format!("Restored {} to {}.", s.title, shown(s, v)),
         None => format!("Restored {}.", s.title),

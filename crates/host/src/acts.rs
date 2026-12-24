@@ -11,7 +11,7 @@ use std::{
     sync::{
         atomic::{AtomicU32, AtomicU64, Ordering::SeqCst},
         mpsc::Sender,
-        Arc, Once,
+        Arc, Mutex, Once,
     },
     time::Instant,
 };
@@ -66,8 +66,9 @@ pub enum To {
     /// The person, by a button of the Notch.
     Notch,
 }
-struct Change {
-    #[cfg_attr(not(test), allow(dead_code))]
+/// A change that can still be taken back.
+pub struct Made {
+    /// They are taken back in the order of these, the last one first.
     number: u64,
     /// The request it belongs to. Two things said in one sentence are taken
     /// back together.
@@ -85,7 +86,9 @@ pub struct Acts {
     /// Stands in for this PC in a test.
     pc: Option<Arc<dyn pc::Pc>>,
     under_way: Vec<(live::Worker<Worked>, Act, To)>,
-    changes: Vec<Change>,
+    changes: Vec<Made>,
+    /// What there is to say of a shutdown, once the line of Ask is free.
+    news: Option<tune::News>,
     /// The last number given to a change or a question.
     count: u64,
     /// The request being served, and the last one that did something.
@@ -126,8 +129,23 @@ impl Acts {
     /// person was asked for it.
     pub fn dropped(&mut self) {
         self.hand.stop();
-        self.held = None;
+        self.unheld();
         self.choosing = None
+    }
+    /// The question that is open gets no answer any more. What it was to take
+    /// back is still there to be taken back.
+    fn unheld(&mut self) {
+        if let Some((_, Held::Back(_, rest), _)) = self.held.take() {
+            self.again(rest)
+        }
+    }
+    /// Changes that were to be taken back and were not. The next "undo" means
+    /// them again, where nothing else has been done since.
+    fn again(&mut self, changes: Vec<Made>) {
+        let last = changes.iter().map(|c| c.request).max();
+        self.acted = self.acted.max(last);
+        self.changes.extend(changes);
+        self.changes.sort_by_key(|c| c.number)
     }
     /// Whether that question is still open.
     fn holds(&self, number: u64) -> bool {
@@ -139,8 +157,8 @@ impl Acts {
         self.pc.is_some()
     }
     /// The changes of one request, the last one first.
-    fn of_request(&mut self, request: Option<u64>) -> Vec<Way> {
-        let of_it = |c: &Change| Some(c.request) == request;
+    fn of_request(&mut self, request: Option<u64>) -> Vec<Made> {
+        let of_it = |c: &Made| Some(c.request) == request;
         let (taken, rest): (Vec<_>, _) = std::mem::take(&mut self.changes)
             .into_iter()
             .partition(of_it);
@@ -148,15 +166,13 @@ impl Acts {
         if !taken.is_empty() && self.acted == request {
             self.acted = None
         }
-        taken.into_iter().rev().map(|c| c.way).collect()
+        taken.into_iter().rev().collect()
     }
     /// "Undo last setting": that, whatever else was asked since.
-    fn last_setting(&mut self) -> Vec<Way> {
-        let setting = |c: &Change| matches!(c.way, Way::Own(..) | Way::Tune(_));
+    fn last_setting(&mut self) -> Vec<Made> {
+        let setting = |c: &Made| matches!(c.way, Way::Own(..) | Way::Tune(_));
         let at = self.changes.iter().rposition(setting);
-        at.map(|at| self.changes.remove(at).way)
-            .into_iter()
-            .collect()
+        at.map(|at| self.changes.remove(at)).into_iter().collect()
     }
     /// A value that was chosen where the question was not which setting.
     fn value_of(&mut self, act: &Act) -> Option<(&'static tune::Setting, tune::Value)> {
@@ -193,12 +209,16 @@ impl Acts {
     }
 }
 
-/// The number of a screen change that went back by itself, and the thread to
-/// tell of it.
+/// The number of a screen change that went back by itself, what there is to
+/// say of a shutdown, and the thread to tell of it.
 static WENT_BACK: AtomicU64 = AtomicU64::new(0);
+static SHUTS: Mutex<Option<tune::News>> = Mutex::new(None);
 static WINDOWS: AtomicU32 = AtomicU32::new(0);
-fn went_back(change: u64) {
-    WENT_BACK.store(change, SeqCst);
+fn heard(news: tune::News) {
+    match news {
+        tune::News::Back(change) => WENT_BACK.store(change, SeqCst),
+        news => *SHUTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(news),
+    }
     unsafe {
         let _ = PostThreadMessageW(
             WINDOWS.load(SeqCst),
@@ -212,7 +232,7 @@ fn went_back(change: u64) {
 /// right, away from the thread that draws.
 pub fn recover() {
     WINDOWS.store(unsafe { GetCurrentThreadId() }, SeqCst);
-    tune::on_return(went_back);
+    tune::on_news(heard);
     std::thread::spawn(tune::recover);
 }
 /// The words of all settings are taken apart at the first question about one.
@@ -316,14 +336,18 @@ impl App {
             let says = "That question closed, so nothing changed";
             return self.answer_act(&Act::Undo, not(says), to);
         };
-        if !self.may_act() {
-            return self.answer_act(&act, not(OFF), to);
-        }
+        let may = self.may_act();
         let here = self.here(stop, held.inside());
         match held {
-            held if yes => self.begin_act(act, to, move || work::agreed(&here, held)),
-            Held::Keep(..) => self.begin_act(act, to, move || work::declined(&here, held)),
-            _ => self.answer_act(&act, Outcome::Stopped, to),
+            held if yes && may => self.begin_act(act, to, move || work::agreed(&here, held)),
+            Held::Keep(..) if may => self.begin_act(act, to, move || work::declined(&here, held)),
+            held => {
+                if let Held::Back(_, rest) = held {
+                    self.acts.again(rest)
+                }
+                let outcome = if may { Outcome::Stopped } else { not(OFF) };
+                self.answer_act(&act, outcome, to)
+            }
         }
     }
     /// The button of the Notch: takes back this change and all that was
@@ -344,6 +368,9 @@ impl App {
         if self.acts.held.take_if(|h| asks(h)).is_some() {
             self.nobody_kept_it()
         }
+        let news = SHUTS.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.acts.news = news.or(self.acts.news.take());
+        self.tell_news();
         let mut at = 0;
         while at < self.acts.under_way.len() {
             if !self.acts.under_way[at].0.is_finished() {
@@ -355,6 +382,38 @@ impl App {
                 .join()
                 .unwrap_or_else(|| unseen("Sable couldn’t verify the result".into()).into());
             self.came(act, worked, to)
+        }
+    }
+    /// A shutdown that is close, or was slept through. It waits while the
+    /// line of Ask has something that the person has to answer or can stop.
+    fn tell_news(&mut self) {
+        let Some(news) = self.acts.news else { return };
+        if self.deed_steps().running() || self.deed_steps().asks() {
+            return;
+        }
+        self.acts.news = None;
+        let says = tune::news(news);
+        let left = match &self.acts.pc {
+            Some(pc) => pc.leaves_in(),
+            None => tune::leaves_in(),
+        };
+        match (news, left) {
+            // Sable changes nothing any more, and that goes for this as well.
+            (tune::News::Leaves, Some(_)) if !self.may_act() => tune::stay_on(),
+            (tune::News::Leaves, Some(left)) => {
+                let stay = Act::Setting {
+                    name: "shut_down_later".into(),
+                    to: "never".into(),
+                };
+                let offer = Offer {
+                    label: "Don’t".into(),
+                    act: Box::new(stay),
+                };
+                self.deed_news(says, Some((offer, left.as_secs_f32())))
+            }
+            (tune::News::Missed, _) => self.deed_news(says, None),
+            // Somebody has said no meanwhile.
+            _ => {}
         }
     }
     /// An act is over: keep its way back, then answer.
@@ -369,7 +428,10 @@ impl App {
             own,
             viewed,
             touched,
+            still,
+            ..
         } = worked;
+        self.acts.again(still);
         if viewed.is_some() {
             self.acts.viewed = viewed
         }
@@ -389,7 +451,7 @@ impl App {
         }
         if let Some(way) = back {
             let number = self.acts.number();
-            self.acts.changes.push(Change {
+            self.acts.changes.push(Made {
                 number,
                 request: self.acts.request,
                 way,
@@ -409,6 +471,7 @@ impl App {
                     return self.answer_act(&act, not("Sable can’t do that yet"), to);
                 };
                 *number = self.acts.number();
+                self.acts.unheld();
                 self.acts.held = Some((*number, held, act.clone()))
             }
             Outcome::Which { answers, .. } => {
@@ -529,61 +592,74 @@ impl App {
 
     // ---- The way back ----
 
-    fn take_back(&mut self, ways: Vec<Way>, stop: Stop, to: To) {
+    fn take_back(&mut self, changes: Vec<Made>, stop: Stop, to: To) {
         let act = Act::Undo;
         if !self.may_act() {
+            self.acts.again(changes);
             return self.answer_act(&act, not(OFF), to);
         }
-        if ways.is_empty() {
+        if changes.is_empty() {
             let says = match self.acts.acted {
                 Some(_) => "That can’t be undone",
-                None => "Nothing to undo",
+                None if self.acts.changes.is_empty() => "Nothing to undo",
+                // Only what was asked last goes by "undo". The changes before
+                // it still have their button in what was told of them.
+                None => "Nothing more to undo from your last request",
             };
             return self.answer_act(&act, not(says), to);
         }
-        let mut all = vec![];
-        let mut others = vec![];
-        for way in ways {
-            match way {
-                Way::Own(..) | Way::Entry(_) | Way::Timer(..) => all.push(self.own_back(way)),
-                other => others.push(other),
+        let (mut all, mut others, mut still) = (vec![], vec![], vec![]);
+        for made in changes {
+            if let Way::Own(..) | Way::Entry(_) | Way::Timer(..) = made.way {
+                let worked = self.own_back(&made.way);
+                if !worked.is_over() {
+                    still.push(made)
+                }
+                all.push(worked.outcome)
+            } else {
+                others.push(made)
             }
         }
+        self.acts.again(still);
         if others.is_empty() {
             return self.answer_act(&act, work::together(all), to);
         }
-        let here = self.here(stop, others.iter().any(Way::inside));
+        let here = self.here(stop, others.iter().any(|c| c.way.inside()));
         self.begin_act(act, to, move || work::all_back(&here, all, others))
     }
-    fn own_back(&mut self, way: Way) -> Outcome {
+    fn own_back(&mut self, way: &Way) -> Worked {
+        let over = |says: &str| Worked {
+            over: true,
+            ..not(says).into()
+        };
         match way {
             Way::Own(was, is) => {
                 let now = serde_json::to_value(&self.bar.prefs).unwrap_or_default();
-                if !desktop::holds(&now, &is) {
+                if !desktop::holds(&now, is) {
                     return work::theirs("That setting");
                 }
                 let says = "Restored your previous setting".into();
-                self.patch_spoken(was, says).0
+                self.patch_spoken(was.clone(), says).0.into()
             }
             Way::Entry(id) => {
-                let there = self.notebook.entries.iter().any(|n| n.id == id && !n.done);
+                let there = self.notebook.entries.iter().any(|n| n.id == *id && !n.done);
                 if !there {
-                    return not("That’s already done");
+                    return over("That’s already done");
                 }
                 self.ui.dirty = true;
-                match self.notebook.edit(id, String::new(), 0, false, true) {
-                    true => done("Removed that entry".into()),
-                    false => not("Couldn’t remove that entry"),
+                match self.notebook.edit(*id, String::new(), 0, false, true) {
+                    true => done("Removed that entry".into()).into(),
+                    false => not("Couldn’t remove that entry").into(),
                 }
             }
             Way::Timer(body, all, left) => {
                 self.ui.dirty = true;
-                match self.notebook.run_timer(body, all, left) {
-                    Some(_) => done("Timer resumed".into()),
-                    None => not("The timer already ended"),
+                match self.notebook.run_timer(body.clone(), *all, *left) {
+                    Some(_) => done("Timer resumed".into()).into(),
+                    None => over("The timer already ended"),
                 }
             }
-            _ => not(OFF),
+            _ => not(OFF).into(),
         }
     }
 

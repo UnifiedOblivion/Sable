@@ -30,6 +30,9 @@ pub struct Change {
     pub stage: Stage,
     /// Goes back by itself then, unless it is kept.
     pub until: Option<u64>,
+    /// What Sable left there where it got neither to `to` nor to `was`.
+    #[serde(default)]
+    pub left: Option<String>,
 }
 
 pub struct Journal(PathBuf);
@@ -79,6 +82,7 @@ impl Journal {
             at: now(),
             stage: Stage::Doing,
             until: None,
+            left: None,
         });
         self.save(all)?;
         Ok(id)
@@ -97,6 +101,9 @@ impl Journal {
             c.stage = Stage::Done;
             c.until = returns.map(|t| now() + t.as_secs());
         })
+    }
+    pub fn left(&self, id: u64, state: Option<String>) {
+        self.edit(id, |c| c.left = state)
     }
     pub fn kept(&self, id: u64) {
         self.edit(id, |c| c.until = None)

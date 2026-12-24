@@ -196,6 +196,8 @@ pub trait Pc: Send + Sync {
     fn change(&self, s: &'static Setting, to: &Value, yes: bool, stop: &Stop) -> tune::Outcome;
     fn undo(&self, change: u64, stop: &Stop) -> tune::Outcome;
     fn keep(&self, change: u64) -> bool;
+    /// How long until the PC shuts down, where that was asked for.
+    fn leaves_in(&self) -> Option<std::time::Duration>;
     fn page(&self, address: &str) -> bool;
     /// An `https` address or a folder.
     fn open(&self, what: &str) -> bool;
@@ -406,6 +408,9 @@ impl Pc for Windows {
     }
     fn keep(&self, change: u64) -> bool {
         tune::keep(change)
+    }
+    fn leaves_in(&self) -> Option<std::time::Duration> {
+        tune::leaves_in()
     }
     fn page(&self, address: &str) -> bool {
         tune::open(address)

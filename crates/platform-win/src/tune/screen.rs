@@ -504,6 +504,11 @@ impl Scale {
     fn steps(device: &str) -> Res<[i32; 3]> {
         let all = record::<8>(device, -3, false, None)?;
         let [least, now, most] = [all[5] as i32, all[6] as i32, all[7] as i32];
+        // Nobody has promised what is in it.
+        let last = SCALES.len() as i32;
+        if least > most || least < -last || most > last {
+            return Err(Fault::Page);
+        }
         Ok([-least, now.clamp(least, most) - least, most - least])
     }
 }

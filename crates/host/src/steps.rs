@@ -531,6 +531,25 @@ impl App {
         let good = mark == At::Seen;
         self.announce_as(&said, Say::End(good))
     }
+    /// Something that happens by itself, long after it was asked for. What can
+    /// still be done about it stands there for as long as there is time.
+    pub fn deed_news(&mut self, says: &str, offer: Option<(acts::Offer, f32)>) {
+        let act = match &offer {
+            Some((offer, _)) => (*offer.act).clone(),
+            None => Act::Power {
+                kind: Power::ShutDown,
+            },
+        };
+        let key = |o: &(acts::Offer, f32)| Key::Offer(o.0.label.clone());
+        self.deed_end(&act, says.into(), At::Unseen, offer.as_ref().map(key));
+        if let Some((offer, seconds)) = offer {
+            let steps = self.deed_steps_mut();
+            steps.offer(offer.label.clone(), Instant::now(), seconds);
+            self.deeds.words = seconds as f64;
+            self.deeds.offer = Some(voice::task::Instead::Act(offer));
+            self.deed_shown()
+        }
+    }
     /// The run was stopped: say how far it came.
     fn deed_stopped(&mut self) {
         let steps = self.deed_steps();

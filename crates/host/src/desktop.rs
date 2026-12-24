@@ -655,7 +655,7 @@ impl App {
         let (patch, summary) = match change {
             Show(tab) => {
                 let said = match self.show_settings_tab(Some(tab)) {
-                    Ok(_) => done("Settings is open".into()),
+                    Ok(_) => done("Sable’s settings are open".into()),
                     Err(_) => not("Couldn’t open Settings"),
                 };
                 return (said, None);

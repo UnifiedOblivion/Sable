@@ -192,7 +192,7 @@ fn what_was_worked_goes_back_where_all_of_it_can() {
         inside_of(&stand)
     };
     let field = within::Control::sample((1, 7), Kind::Field, "Message", "old words");
-    let worked = within::control_back(&here(Care::Ask(Risk::Replaces)), field, false);
+    let worked = within::control_back(&here(Care::Ask(Risk::Replaces)), &field, false);
     assert_eq!(
         asks(&worked.outcome),
         "Restore “Message” to its previous value?"

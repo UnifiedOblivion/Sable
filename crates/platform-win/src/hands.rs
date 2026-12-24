@@ -382,6 +382,8 @@ pub enum Why {
     Refuses,
     // For places alone.
     OneScreen,
+    /// The display it is to return to is unplugged.
+    NoDisplay,
     /// A window that keeps its size.
     Fixed,
     /// Minimized, or it came out in one colour.
@@ -415,6 +417,7 @@ impl Why {
             Self::Outside => "The field didn’t accept keyboard focus.",
             Self::Refuses => "Windows didn’t accept keys for this window.",
             Self::OneScreen => "There’s only one display.",
+            Self::NoDisplay => "The display it was on isn’t connected.",
             Self::Fixed => "This window can’t be resized.",
             Self::NoPicture => "Sable couldn’t capture this window.",
         }

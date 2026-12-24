@@ -228,6 +228,11 @@ pub fn tell(area: char) {
 #[derive(Clone, Copy)]
 pub struct Map(pub &'static str);
 impl Map {
+    /// `bit2`: a switch that is this bit of a number. The others are not its
+    /// business and stay as they are.
+    fn bit(self) -> Option<u32> {
+        self.0.strip_prefix("bit")?.parse().ok()
+    }
     pub fn text(self, want: &Value) -> Option<String> {
         // `*60`: what a person says times this.
         if let Some(by) = self.0.strip_prefix('*') {
@@ -247,6 +252,9 @@ impl Map {
         }
     }
     pub fn value(self, kind: Kind, state: &str) -> Option<Value> {
+        if let Some(bit) = self.bit() {
+            return Some(Value::On(state.parse::<u32>().ok()? & bit != 0));
+        }
         let by = self.0.strip_prefix('*').and_then(|by| by.parse().ok());
         let at = || self.0.split('/').position(|v| v == state);
         Some(match kind {
@@ -334,6 +342,18 @@ impl Door for Reg {
         done
     }
     fn aim(&self, want: &Value, now: &str) -> Res<String> {
+        if let (Some(bit), Value::On(on)) = (self.map.bit(), want) {
+            let one = |now: &str| {
+                let value = if now == ABSENT { self.default } else { now };
+                let n: u32 = value.parse().map_err(|_| Fault::Page)?;
+                Ok(match (n & bit != 0) == *on {
+                    true => now.to_owned(),
+                    false => (n ^ bit).to_string(),
+                })
+            };
+            let all: Res<Vec<_>> = now.split('\n').map(one).collect();
+            return Ok(all?.join("\n"));
+        }
         let to = self.map.text(want).ok_or(Fault::Page)?;
         // What it is by itself already is not written down as well.
         let now: Vec<_> = now.split('\n').collect();
@@ -467,6 +487,22 @@ pub mod tests {
         assert_eq!(map.value(minutes, "30"), Some(Value::Minutes(1)));
         // Pointer trails of any length are trails.
         assert_eq!(Map("5/0").value(Kind::Switch, "7"), Some(Value::On(true)));
+        // Num Lock is one bit of a number in which Windows keeps others.
+        let door = Reg {
+            words: true,
+            ..reg("", Kind::Switch, "bit2", "0")
+        };
+        for (now, on, other) in [
+            ("0", false, "2"),
+            ("2", true, "0"),
+            ("2147483648", false, "2147483650"),
+            ("2147483650", true, "2147483648"),
+            (ABSENT, false, "2"),
+        ] {
+            assert_eq!(door.means(now), Some(Value::On(on)), "{now}");
+            assert_eq!(door.aim(&Value::On(!on), now).unwrap(), other, "{now}");
+            assert_eq!(door.aim(&Value::On(on), now).unwrap(), now);
+        }
         // Inverted, where the value says "disallow".
         let map = Map("0/1");
         assert_eq!(map.text(&Value::On(true)).unwrap(), "0");
