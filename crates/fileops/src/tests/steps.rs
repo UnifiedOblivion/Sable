@@ -116,7 +116,14 @@ fn red(step: Step, tries: &[Try]) -> Option<String> {
 fn table(all: bool, most: usize) -> Vec<(Step, Vec<(Way, Option<String>)>)> {
     let tries = WAYS.map(|w| (w, tries(w, most)));
     let out = Mutex::new(vec![]);
-    all_of(steps().into_iter().enumerate().collect(), |(n, step)| {
+    // Such a part of them as `1/3`, for several processes beside each other.
+    let part = std::env::var("SABLE_FILES_PART").ok().and_then(|p| {
+        let (n, of) = p.split_once('/')?;
+        Some((n.parse::<usize>().ok()?, of.parse::<usize>().ok()?))
+    });
+    let mine = |n: &usize| part.is_none_or(|(k, of)| n % of == k % of);
+    let steps = steps().into_iter().enumerate().filter(|s| mine(&s.0));
+    all_of(steps.collect(), |(n, step)| {
         let mut seen = vec![];
         for (way, tries) in &tries {
             if all || !seen.iter().any(|s: &(Way, Option<String>)| s.1.is_some()) {

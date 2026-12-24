@@ -1046,3 +1046,57 @@ fn n2_what_a_new_worker_sees_is_on_the_disk() {
         repair_in_order(case, Kind::Copy, n, None).unwrap_or_else(|e| panic!("{n}: {e}"));
     }
 }
+/// N3: nobody can flush what Windows writes into a protected folder. When a
+/// power cut took it, its source comes back out of the bin.
+#[test]
+fn n3_what_the_power_took_from_a_protected_folder() {
+    let case = case("moved into a protected folder");
+    let go = |stop| {
+        let set = set(case, Kind::Copy);
+        let rules = (case.rules)(&set.room);
+        let world = World::new(&set.room, Rules { stop, ..rules }).unwrap();
+        let _ = world.job(&(case.ask)(&set.room), case.answer);
+        (set.room, world)
+    };
+    let log = go(None).1.lab.log();
+    let shells = log.iter().filter(|l| l.call == Call::Shell);
+    // The first one copies, the next one takes the first source away.
+    let (first, last) = (shells.map(|l| l.n).nth(1).unwrap(), log.last().unwrap().n);
+    for n in first..last {
+        let (room, w) = go(Some(Stop::After(n)));
+        drop(w);
+        fs::write(room.at("b/one (2).txt"), "\0\0\0").unwrap();
+        let w = World::new(&room, (case.rules)(&room)).unwrap();
+        let open = !w.engine.open_jobs().is_empty();
+        w.repair(case.answer).unwrap();
+        let ends = w.engine.jobs().pop().unwrap().settled.unwrap();
+        if open {
+            assert_eq!(read(&room, "a/one.txt").as_deref(), Some("one"), "{n}");
+            assert_eq!(ends[0].end, End::Failed(Trouble::Differs), "{n}: {ends:?}");
+        }
+    }
+}
+/// N4: W9 once more, for the source of a move into a protected folder.
+#[test]
+fn n4_another_source_goes_to_the_bin() {
+    let case = case("moved into a protected folder");
+    let set = set(case, Kind::Copy);
+    let at = set.room.at("a/one.txt");
+    let shells = AtomicU64::new(0);
+    let save = move || {
+        deed(&at, Deed::Save, "saved");
+    };
+    let rules = Rules {
+        hook: before(
+            move |c, _| c == Call::Shell && shells.fetch_add(1, SeqCst) == 1,
+            Box::new(save),
+        ),
+        ..(case.rules)(&set.room)
+    };
+    let w = World::new(&set.room, rules).unwrap();
+    let r = w.job(&(case.ask)(&set.room), case.answer).unwrap();
+    assert_eq!(read(&set.room, "a/one.txt").as_deref(), Some("saved"));
+    assert_eq!(read(&set.room, "b/one (2).txt").as_deref(), Some("one"));
+    let stays = Note::Stays(Trouble::Changed);
+    assert!(r.ends[0].notes.contains(&stays), "{:?}", r.ends);
+}
