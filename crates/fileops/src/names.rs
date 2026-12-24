@@ -83,16 +83,19 @@ impl Name {
     pub fn shell_gets_wrong(&self) -> bool {
         matches!(self.0.last(), Some(0x2e | 0x20)) || self.0.first() == Some(&0x20)
     }
+    /// A file that has just the name of a device, as `NUL`. Windows' own engine
+    /// does not find it. With an ending it does (measured on Windows 11).
+    pub fn is_a_device(&self) -> bool {
+        !self.0.contains(&0x2e) && reserved(&self.0)
+    }
     /// `name (2).txt`. The ending stays at the end, and the whole stays within
     /// what a folder takes. A folder has no ending.
     pub fn again(&self, n: u32, folder: bool) -> Self {
         let dot = self.0.iter().rposition(|c| *c == 0x2e).filter(|at| *at > 0);
-        let (stem, end) = self
-            .0
-            .split_at(dot.filter(|_| !folder).unwrap_or(self.0.len()));
-        let mark: Vec<u16> = format!(" ({n})").encode_utf16().collect();
         // An ending longer than any real one is part of the name.
-        let end = if end.len() > 64 { &end[..0] } else { end };
+        let dot = dot.filter(|at| !folder && self.0.len() - at <= 64);
+        let (stem, end) = self.0.split_at(dot.unwrap_or(self.0.len()));
+        let mark: Vec<u16> = format!(" ({n})").encode_utf16().collect();
         let mut keep = stem.len().min(255 - mark.len() - end.len());
         // Never the half of a character.
         if keep < stem.len() && keep > 0 && (0xd800..0xdc00).contains(&stem[keep - 1]) {
@@ -193,15 +196,17 @@ pub fn verbatim(path: &Path) -> Option<PathBuf> {
     (text.len() >= 3 && letter(text[0]) && text[1] == 0x3a && matches!(text[2], 0x5c | 0x2f))
         .then(|| put(r"\\?\", &text))
 }
-/// The form people know.
+/// The form people know. In its own units: a name need not be text.
 pub fn plain(path: &Path) -> PathBuf {
-    let text = path.as_os_str().to_string_lossy();
-    match (text.strip_prefix(r"\\?\UNC\"), text.strip_prefix(r"\\?\")) {
-        (Some(rest), _) => PathBuf::from(format!(r"\\{rest}")),
-        (None, Some(rest)) if rest.as_bytes().get(1) == Some(&b':') => {
-            // Kept in its own units: a name need not be text.
-            PathBuf::from(OsString::from_wide(&wide(path.as_os_str())[4..]))
-        }
+    let all = wide(path.as_os_str());
+    let after = |head: &str| {
+        let head: Vec<u16> = head.encode_utf16().collect();
+        all.strip_prefix(&head[..])
+    };
+    let of = |units: &[u16]| PathBuf::from(OsString::from_wide(units));
+    match (after(r"\\?\UNC\"), after(r"\\?\")) {
+        (Some(rest), _) => of(&[&[0x5c, 0x5c], rest].concat()),
+        (None, Some(rest)) if rest.get(1) == Some(&0x3a) => of(rest),
         _ => path.to_owned(),
     }
 }
@@ -251,6 +256,9 @@ mod tests {
         let long = "x".repeat(251) + ".txt";
         assert_eq!(again(&long, false).len(), 255);
         assert!(again(&long, false).ends_with(" (2).txt"));
+        // A sentence is no ending, and nothing of it is lost.
+        let said = "Minutes. ".to_owned() + &"who pays for the roof ".repeat(4) + "and when";
+        assert_eq!(again(&said, false), said.clone() + " (2)");
         let pair = "😀".repeat(125) + ".txt";
         assert!(!again(&pair, false).contains('\u{fffd}'));
     }
