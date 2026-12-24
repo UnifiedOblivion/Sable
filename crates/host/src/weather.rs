@@ -219,7 +219,7 @@ impl Drop for Handle {
         }
     }
 }
-fn get(host: &str, path: &str, cancel: &AtomicBool) -> Option<Value> {
+pub(crate) fn get(host: &str, path: &str, cancel: &AtomicBool) -> Option<Value> {
     if cfg!(test) || cancel.load(Ordering::Acquire) {
         return None;
     }

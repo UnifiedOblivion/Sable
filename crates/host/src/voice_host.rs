@@ -5,9 +5,12 @@
 use super::*;
 use native::VOICE_EVENT;
 use std::sync::Arc;
-use voice::pipeline::{EditChoice, Engine, Mode, Phase, PipelineConfig, VoiceEvent};
+use voice::pipeline::{EditChoice, Engine, Mode, Origin, Phase, PipelineConfig, VoiceEvent};
 use voice::tts::Cue;
 pub const WRITE_ESCAPE: i32 = 0x51b;
+
+#[cfg(test)]
+mod tests;
 
 /// Tracks an active modifier-only chord gesture (`Ctrl+Win`, `Ctrl+Win+Shift`, `RightCtrl`, ...)
 /// delivered by `WH_KEYBOARD_LL` so hold >= 280 ms finishes on release, tap < 280 ms stays
@@ -88,6 +91,7 @@ impl App {
                 Cue::AnswerReady => p.cue_answer,
                 Cue::ReportReady => p.cue_report,
                 Cue::TimerDone => p.cue_timer,
+                Cue::Done | Cue::Asks | Cue::NotDone => p.cue_acts,
                 _ => true,
             };
             if !on {
@@ -129,28 +133,32 @@ impl App {
         }
         self.mark_notches();
     }
-    /// The names an app can be asked for by, where Ask may act on apps.
-    pub fn known_apps(&self) -> std::collections::HashSet<String> {
-        if !self.bar.prefs.desktop_actions {
+    /// What may be said by name in a take. The likeliest come first in each
+    /// list. The track for sound adds the playlists of the players here.
+    fn names_now(&self) -> voice::names::Known {
+        let p = &self.bar.prefs;
+        if !p.voice_send_names || p.voice_mode != VoiceMode::Cloud {
             return Default::default();
         }
-        let mut keys = desktop::known_app_keys(&self.bar.inventory.apps);
-        for stem in discovery::user_process_stems() {
-            let exe_key = voice::desktop::app_key(&stem);
-            if !exe_key.is_empty() {
-                keys.insert(exe_key);
-            }
+        let (open, installed) = self.likely_names();
+        voice::names::Known {
+            open,
+            installed,
+            playlists: Vec::new(),
+            own: p.dictionary.iter().map(|w| w.written.clone()).collect(),
         }
-        keys
     }
     pub fn voice_config(&self) -> PipelineConfig {
         PipelineConfig {
-            known_apps: if matches!(self.voice_engine.mode(), Some(Mode::Ask { .. })) {
-                self.known_apps()
+            names: self.names_now(),
+            apps: if matches!(self.voice_engine.mode(), Some(Mode::Ask { .. })) {
+                self.apps_now()
             } else {
                 Default::default()
             },
             previous: None,
+            // The engine knows, and sets it as it starts.
+            previous_from: Default::default(),
             memory: Default::default(),
             previous_id: self.previous_turn.as_ref().and(self.reply_id),
             preferences: self.bar.prefs.clone(),
@@ -173,6 +181,10 @@ impl App {
             cleanup_style: self.effective_style(),
             live_preview: self.bar.prefs.voice_live_preview,
             typed: None,
+            acts: true,
+            last: self.acts.last(),
+            front: self.front_app(),
+            stop: Default::default(),
         }
     }
 
@@ -260,15 +272,32 @@ impl App {
         self.reply_id = Some(id);
         true
     }
-    /// Ask what was typed in the Side Notch. The answer comes in the Notch,
-    /// as it does to a spoken question. False where it cannot be asked, and
-    /// the Notch has said why.
+    /// Ask what was typed in the Side Notch or in Search. The answer comes in
+    /// the Notch, as it does to a spoken question. False where it cannot be
+    /// asked, and the Notch has said why.
     pub fn ask_typed(&mut self, words: String) -> bool {
-        let p = &self.bar.prefs;
+        self.ask_with(words, None)
+    }
+    /// The same with another model, for this once.
+    pub(super) fn ask_with(&mut self, words: String, model: Option<String>) -> bool {
         if !self.bar.writable {
             return false;
         }
-        if p.voice_mode == VoiceMode::Cloud && !voice::secrets::has_key() {
+        self.ask_opens();
+        let apps = self.apps_now();
+        let p = &self.bar.prefs;
+        // What is known here is done here, and needs no key.
+        let last = self.acts.last();
+        let known = || {
+            let cx = voice::understand::Context {
+                apps: &apps,
+                prefs: p,
+                front: None,
+                last: last.as_ref(),
+            };
+            voice::understand::understand(&words, &cx).is_some()
+        };
+        if p.voice_mode == VoiceMode::Cloud && !voice::secrets::has_key() && !known() {
             self.notice("No OpenRouter key yet. Add one in Voice & Assistant.");
             return false;
         }
@@ -291,10 +320,14 @@ impl App {
         self.reply_until = None;
         self.reply_id = None;
         self.reply_route = Some(self.answer_route());
+        self.deed_dropped();
         self.aim_notch();
         self.voice_start = now();
         let mut cfg = self.voice_config();
-        cfg.known_apps = self.known_apps();
+        if let Some(model) = model {
+            cfg.ask_model = model
+        }
+        cfg.apps = apps;
         cfg.memory = self.memory.context();
         let writer = self.bar.shelf.writer();
         let island = self.island_mut();
@@ -468,9 +501,14 @@ impl App {
         self.dictation_tap = None;
         self.redirect = None;
         self.voice_target = insert::WindowIdentity::capture();
+        // A new take ends what the last one still had under way.
+        self.deed_dropped();
         self.aim_notch();
         match self.voice_engine.start_recording(mode) {
             Ok(_) => {
+                if matches!(mode, Mode::Ask { .. }) {
+                    self.ask_opens()
+                }
                 self.previous_turn = previous;
                 self.session_style = None;
                 if let Some(image) = reference {
@@ -749,6 +787,7 @@ impl App {
         self.voice_chord = VoiceChord::None;
         self.voice_target = None;
         self.voice_engine.cancel();
+        self.deed_dropped();
         self.clear_active_voice_notch();
         if pending {
             self.notice("Write cancelled. Nothing was sent.")
@@ -767,6 +806,7 @@ impl App {
         if self.write_reply.is_some() || self.edit_review.is_some() {
             self.cancel_voice();
         }
+        self.deed_dropped();
         self.aim_notch();
         self.voice_start = now();
         let island = self.island_mut();
@@ -813,6 +853,12 @@ impl App {
             island.review_marks = Default::default();
             island.pressed = None;
             island.mood = avatar::Mood::Thinking;
+            if island.asking {
+                // Ask goes on with its own lines, and the text is not one.
+                island.live_preview = None;
+                island.numbers_changed = false;
+                island.reply_question.clear()
+            }
             let _ = reply.send(choice);
             self.mark_notches();
         }
@@ -823,23 +869,13 @@ impl App {
             unsafe {
                 let _ = UnregisterHotKey(None, WRITE_ESCAPE);
             }
-            let desktop = self.pending_desktop.is_some();
-            if !approve {
-                self.pending_desktop = None;
-            }
             let island = self.island_mut();
             island.connector = None;
             island.pressed = None;
             island.live_preview = Some(island::LivePreview {
                 label: "Voice Ask".into(),
                 text: if approve {
-                    if desktop {
-                        "Running approved action…"
-                    } else {
-                        "Sending approved action…"
-                    }
-                } else if desktop {
-                    "Action cancelled"
+                    "Sending approved action…"
                 } else {
                     "Write cancelled"
                 }
@@ -859,7 +895,6 @@ impl App {
         self.reply_id = None;
         self.decide_edit(EditChoice::Cancel);
         self.decide_write(false);
-        self.pending_desktop = None;
         self.reply_until = None;
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
@@ -942,13 +977,37 @@ impl App {
 
         let events = self.voice_engine.drain();
         for ev in events {
+            // Ask waits for the answer to a review, and says nothing while it
+            // does. What comes now comes after it: nobody answered in time.
+            if self.edit_review.is_some()
+                && self.island().asking
+                && !matches!(ev, VoiceEvent::Context(_) | VoiceEvent::Hypothesis(_))
+            {
+                self.decide_edit(EditChoice::Cancel)
+            }
             match ev {
+                VoiceEvent::Known { spoken } => self.deed_known(spoken),
+                VoiceEvent::Act { act, stop, reply } => self.act(act, stop, acts::To::Run(reply)),
+                VoiceEvent::Held {
+                    held,
+                    yes,
+                    stop,
+                    reply,
+                } => self.held(held, yes, stop, acts::To::Run(reply)),
+                VoiceEvent::Run(lines) => self.deed_run(lines),
+                VoiceEvent::Question {
+                    asks,
+                    answers,
+                    may,
+                    reply,
+                } => self.deed_question(asks, answers, may, reply),
+                VoiceEvent::Consented { what, yes } => self.deed_consented(what, yes),
+                VoiceEvent::Ran { says, how } => self.deed_ran(says, how),
+                VoiceEvent::Instead(instead) => self.deed_instead(instead),
                 VoiceEvent::MemoryDraft(text) => {
                     self.clear_active_voice_notch();
                     self.remember_draft(text)
                 }
-                VoiceEvent::PrepareDesktop(cmd, reply) => self.prepare_desktop_command(cmd, reply),
-                VoiceEvent::Desktop(cmd, reply) => self.desktop_command(cmd, reply),
                 VoiceEvent::Lookup { preset, name } => {
                     let island = self.island_mut();
                     let mut sources = match island.connector.take() {
@@ -1005,7 +1064,6 @@ impl App {
                         unsafe {
                             let _ = UnregisterHotKey(None, WRITE_ESCAPE);
                         }
-                        self.pending_desktop = None;
                     }
                     self.island_mut().connector = None;
                     self.mark_notches();
@@ -1053,12 +1111,15 @@ impl App {
                         self.island_state(State::Active);
                     }
                     Phase::Searching => {
+                        self.deed_gives_way();
                         let island = self.island_mut();
                         island.mood = avatar::Mood::Searching;
                         island.spectrum = None;
                         island.energy = None;
                         self.island_state(State::Active);
                     }
+                    // What is read out stands on the line of Ask already.
+                    Phase::Speaking if self.deeds.told.ended => {}
                     Phase::Speaking => {
                         let island = self.island_mut();
                         island.mood = avatar::Mood::Speaking;
@@ -1116,6 +1177,9 @@ impl App {
                     style,
                     streaming,
                 } => {
+                    if label == "Assistant reply" {
+                        self.deed_gives_way()
+                    }
                     if self.bar.prefs.voice_live_preview || label == "Assistant reply" {
                         let frame = self.voice_engine.stabilizer.finish(&text);
                         let island = self.island_mut();
@@ -1139,19 +1203,35 @@ impl App {
                     numbers_changed,
                     reply,
                 } => {
-                    let marks = island::ReviewMarks::compare(&original, &revision);
+                    // Ask shows a text here that is too long for a question,
+                    // to be written into a field or sent. There is no older
+                    // one to compare it with, and a yes to it is always there.
+                    let asked = self.island().asking;
+                    let marks = if asked {
+                        Default::default()
+                    } else {
+                        island::ReviewMarks::compare(&original, &revision)
+                    };
                     self.edit_review = Some((original, reply));
-                    unsafe {
-                        let _ =
-                            RegisterHotKey(None, WRITE_ESCAPE, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
+                    // A test takes no key from whoever is at the PC.
+                    if !cfg!(test) {
+                        unsafe {
+                            let _ = RegisterHotKey(
+                                None,
+                                WRITE_ESCAPE,
+                                MOD_NOREPEAT,
+                                VK_ESCAPE.0 as u32,
+                            );
+                        }
                     }
-                    let copy_only = self.bar.prefs.voice_insert_mode == InsertBehavior::CopyOnly;
+                    let copy_only =
+                        !asked && self.bar.prefs.voice_insert_mode == InsertBehavior::CopyOnly;
                     let island = self.island_mut();
                     island.reviewing = true;
                     island.review_marks = marks;
                     island.numbers_changed = numbers_changed;
                     island.copy_only = copy_only;
-                    island.editing = true;
+                    island.editing = !asked;
                     island.pressed = None;
                     island.reply_question = instruction;
                     island.mood = avatar::Mood::Idle;
@@ -1256,7 +1336,11 @@ impl App {
                     answer,
                     artifact,
                     sources,
+                    // The engine keeps it in mind for a follow-up.
+                    from: _,
                 } => {
+                    // "It" is not what an answer spoke of.
+                    self.acts.moved_on();
                     self.reply_id = artifact.as_ref().map(|a| a.id);
                     self.cue(Cue::AnswerReady);
                     if let (Some(a), Some(store)) = (artifact, &mut self.bar.shelf.store) {
@@ -1285,6 +1369,7 @@ impl App {
                     self.island_mut().answer_status = msg;
                     self.mark_notches();
                 }
+                VoiceEvent::Notice(msg) | VoiceEvent::Error(msg) if self.deed_broke(&msg) => {}
                 VoiceEvent::Notice(msg) | VoiceEvent::Error(msg) => {
                     self.cue(Cue::Alert);
                     self.voice_hold = None;
@@ -1306,6 +1391,7 @@ impl App {
                     }
                 }
                 VoiceEvent::Done => {
+                    self.deed_over();
                     self.voice_hold = None;
                     self.voice_target = None;
                     self.trim_at = Some(now() + 2.);
@@ -1352,6 +1438,10 @@ impl App {
                 let voice::research::Finished {
                     report, artifact, ..
                 } = *done;
+                // It came from the web, so a follow-up may go back there with
+                // it: with the lines on the card, or from Ask history.
+                self.voice_engine.came(&report.summary, Origin::Away);
+                self.voice_engine.came(&report.body, Origin::Away);
                 let n = report.sources.len();
                 let status = format!(
                     "Research ready · {n} {}",

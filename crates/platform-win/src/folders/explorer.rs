@@ -101,6 +101,40 @@ impl Reader {
         Ok(others.pop().filter(|_| one))
     }
 }
+/// Whether a tab of this window shows the Control Panel. Every tab counts, as
+/// it is not said which of them is in front.
+pub fn shows_settings(window: HWND) -> Result<bool> {
+    let list: IShellWindows = unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)? };
+    let mut known = false;
+    for i in 0..unsafe { list.Count()? } {
+        let Ok(entry) = (unsafe { list.Item(&VARIANT::from(i)) }) else {
+            continue;
+        };
+        let Ok(browser) = entry.cast::<IWebBrowser2>() else {
+            continue;
+        };
+        if !unsafe { browser.HWND() }.is_ok_and(|h| h.0 == window.0 as isize) {
+            continue;
+        }
+        known = true;
+        let name = unsafe {
+            let shell: IShellBrowser = browser
+                .cast::<IServiceProvider>()?
+                .QueryService(&SID_STopLevelBrowser)?;
+            let view: IFolderView2 = shell.QueryActiveShellView()?.cast()?;
+            let folder: IPersistFolder2 = view.GetFolder()?;
+            let ids = folder.GetCurFolder()?;
+            let item = SHCreateItemFromIDList::<IShellItem>(ids);
+            CoTaskMemFree(Some(ids.cast()));
+            discovery::take(item?.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)?)
+        };
+        if rules::settings(&name) {
+            return Ok(true);
+        }
+    }
+    // A window that is on no list yet could be showing anything.
+    Ok(!known)
+}
 fn place_of(view: &IFolderView2) -> Result<Option<Place>> {
     unsafe {
         let folder: IPersistFolder2 = view.GetFolder()?;
@@ -113,6 +147,16 @@ fn place_of(view: &IFolderView2) -> Result<Option<Place>> {
         let name = discovery::take(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)?);
         let path = path_of(&item);
         Ok(rules::place(&name, attributes, path.as_deref()))
+    }
+}
+#[test]
+#[ignore = "Asks this PC's Explorer. Nothing is shown"]
+fn a_window_on_no_list_could_show_settings() {
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+    for _ in 0..5 {
+        let start = Instant::now();
+        assert!(super::shows_settings(HWND(1 as _)));
+        println!("asked every window in {:?}", start.elapsed());
     }
 }
 fn path_of(item: &IShellItem) -> Option<String> {

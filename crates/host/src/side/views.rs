@@ -232,7 +232,7 @@ pub(super) fn tools() -> Vec<Link> {
 }
 
 impl App {
-    pub(super) fn open_side_page(&mut self, view: SideView) {
+    pub(crate) fn open_side_page(&mut self, view: SideView) {
         let n = &mut self.side_notch;
         let same = n.open && n.view == view;
         n.turn_to(view);
@@ -381,6 +381,8 @@ impl Side {
         let item = self.items.get(i)?;
         let state = match item.target {
             Target::Timer(_, due, _) => remaining(due.saturating_sub(self.now_ms)),
+            // It says itself how it stands.
+            Target::Ask => return Some([item.title.clone(), item.doing.clone(), "Ask".into()]),
             _ => item.tone.word().into(),
         };
         let mut help = String::new();

@@ -121,6 +121,12 @@ fn self_elevated() -> bool {
     *SELF.get_or_init(|| unsafe { token_elevated(GetCurrentProcess()).unwrap_or(false) })
 }
 
+/// Whether a program runs above this one, as an administrator's does, so that
+/// Windows keeps its windows from Sable. One that does not say counts as so.
+pub(crate) fn above(process: HANDLE) -> bool {
+    !self_elevated() && unsafe { token_elevated(process) }.unwrap_or(true)
+}
+
 unsafe fn token_elevated(process: HANDLE) -> Option<bool> {
     let mut token = HANDLE::default();
     OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;

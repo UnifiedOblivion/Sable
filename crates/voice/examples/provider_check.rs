@@ -62,6 +62,7 @@ fn compare() -> Result<(), String> {
                     screen,
                     prompt,
                     web_search: false,
+                    private: true,
                 })
                 .map(|v| v.text)
                 .map_err(http_error);
@@ -88,7 +89,12 @@ fn compare() -> Result<(), String> {
     ] {
         let start = Instant::now();
         let reply = WinHttpTransport
-            .transcribe(&http::SttRequest { model, wav: &wav })
+            .transcribe(&http::SttRequest {
+                model,
+                wav: &wav,
+                names: &[],
+                private: false,
+            })
             .map_err(http_error);
         println!("{model} speech {}ms {reply:?}", start.elapsed().as_millis());
     }
@@ -113,7 +119,7 @@ fn run(test: &str) -> Result<(), String> {
             ] {
                 let started = Instant::now();
                 let reply=WinHttpTransport.cleanup(&http::CleanupRequest{
-                    model,screen:&Default::default(),style:CleanupStyle::Email,strength:Default::default(),instructions:"",
+                    model,screen:&Default::default(),style:CleanupStyle::Email,strength:Default::default(),instructions:"",private:true,
                     raw:"hi jo um please don't change the 45 dollar cap unless Ari agrees in writing by May 12 thanks Sam"
                 }).map_err(http_error);
                 println!(
@@ -190,6 +196,7 @@ fn run(test: &str) -> Result<(), String> {
                 previous:None,
                 screen:&Default::default(),model:&prefs.voice_ask_model,
                 prompt:if web{"Search the web for the official Rust language site. Reply with its domain only."}else{"What is the sum of 7 and 8? Use digits only."},web_search:web,
+                private:true,
             }).map_err(http_error)?;
             println!(
                 "Answer characters {}, sources {}",
@@ -236,6 +243,8 @@ fn run(test: &str) -> Result<(), String> {
                 .transcribe(&http::SttRequest {
                     model: &prefs.voice_stt_model,
                     wav: &mic::encode_wav(&pcm, 16000),
+                    names: &[],
+                    private: false,
                 })
                 .map_err(http_error)?;
             if !words.to_lowercase().contains("blue") {
@@ -267,6 +276,7 @@ fn run(test: &str) -> Result<(), String> {
                         model: &prefs.voice_ask_model,
                         prompt,
                         web_search: false,
+                        private: true,
                     })
                     .map_err(http_error)?;
                 let need = match &routed {
@@ -305,6 +315,7 @@ fn run(test: &str) -> Result<(), String> {
                     context: None,
                     depth: if compare { Depth::Standard } else { Depth::Quick },
                     model: model.into(),
+                    private: true,
                 };
                 let (mut found, mut writing) = (0, false);
                 let report =

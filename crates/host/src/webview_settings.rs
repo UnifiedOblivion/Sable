@@ -326,6 +326,11 @@ pub(super) fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     } else if patch.get("dither_pattern").is_some() {
         p.print_pattern = p.dither_pattern
     }
+    if patch.get("ask_acts").is_some() {
+        p.desktop_actions = p.ask_acts
+    } else if patch.get("desktop_actions").is_some() {
+        p.ask_acts = p.desktop_actions
+    }
     // The two weather switches and the one older choice say the same
     // thing. Whichever the caller sent decides the other.
     if patch.get("notch_sky").is_some() || patch.get("notch_temp").is_some() {
@@ -1102,6 +1107,7 @@ impl App {
             "player":{"title":self.media.player.title,"artist":self.media.player.artist,"playing":self.playing()},
             "system_reduced":system_reduced,"system_opaque":system_opaque,"clock":self.clock
         }});
+        state["state"]["deeds"] = json!(self.deeds.records);
         state["state"]["activity"] = self.activity.snapshot();
         state["state"]["search_depths"] = json!({
             "Quick":SearchScopePreset::Quick.default_depth(),
@@ -1616,6 +1622,9 @@ impl App {
                         "answer" => Cue::AnswerReady,
                         "report" => Cue::ReportReady,
                         "timer" => Cue::TimerDone,
+                        "done" => Cue::Done,
+                        "asks" => Cue::Asks,
+                        "not_done" => Cue::NotDone,
                         _ => Cue::Listen,
                     };
                     if self.bar.writable {
@@ -1719,8 +1728,10 @@ pub const AGENTS_PAGE: usize = 7;
 /// The Side Notch's own page.
 pub const SIDE_PAGE: usize = 14;
 pub const WIDGETS_PAGE: usize = 15;
+/// What Ask may do, and what it did.
+pub const ASK_PAGE: usize = 16;
 /// Settings pages in stable capture order.
-pub const PAGES: [&str; 16] = [
+pub const PAGES: [&str; 17] = [
     "appearance",
     "dock",
     "notch",
@@ -1737,6 +1748,7 @@ pub const PAGES: [&str; 16] = [
     "dictations",
     "side",
     "widgets",
+    "ask",
 ];
 /// The variable the shell names the window's size in: `1040x820`.
 const WINDOW_SIZE: &str = "SABLE_SETTINGS_SIZE";
@@ -2558,7 +2570,7 @@ pub fn host() -> AnyResult<()> {
                                 }
                                 VoiceInstall { asset } => voice::local::install(asset, &stop, |received, total| {
                                     report(json!({"asset":asset,"received":received,"total":total}));
-                                }).map(|_| "Whisper download verified".to_owned()),
+                                }).map(|_| "Download verified".to_owned()),
                                 VoiceDelete { model } => voice::local::delete_model(model)
                                     .map(|_| "Model removed".to_owned()),
                                 VoiceCatalog { kind } => {
@@ -2990,6 +3002,11 @@ mod tests {
             ]
         );
         assert!(order.notch_sky && order.notch_temp);
+        // Under either name the switch for what Ask does is one switch.
+        let still = patched(&p, json!({"ask_acts":false})).unwrap();
+        assert!(!still.ask_acts && !still.desktop_actions);
+        let again = patched(&still, json!({"desktop_actions":true})).unwrap();
+        assert!(again.ask_acts && again.desktop_actions);
         for (id, duration) in [(0, 5000), (56, 0)] {
             let msg = json!({"cmd":"timer","id":id,"duration":duration,"body":"Tea"});
             assert!(matches!(
@@ -3513,7 +3530,8 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Message>(bad).is_err(), "{bad}")
         }
-        assert_eq!(PAGES.len(), 16);
+        assert_eq!(PAGES.len(), 17);
+        assert_eq!(PAGES[ASK_PAGE], "ask");
         assert_eq!(PAGES[SIDE_PAGE], "side");
         assert_eq!(PAGES[WIDGETS_PAGE], "widgets");
         assert_eq!(PAGES[15], "widgets");
@@ -3820,6 +3838,7 @@ mod tests {
             json!({"settings_size": [100, 100], "side_notch_rows": 99}),
             json!({"voice_cleanup_style": "Code", "fades": false}),
             json!({"print_pattern": "Glyphs"}),
+            json!({"ask_acts": false, "ask_model_acts": "Refused"}),
             json!({"dock_widgets": ["Timer", "Clock"], "widget_faces": {"Clock": 2}, "settings_text": 200}),
         ] {
             let direct = patched(&base, patch.clone()).unwrap_or_else(|| panic!("{patch}"));

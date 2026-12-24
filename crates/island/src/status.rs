@@ -57,6 +57,9 @@ pub enum Errand {
 /// What the resting line can be about, the most pressing first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
+    /// What Ask does for the person or has just done, in words. They asked
+    /// for it a moment ago and look here for it.
+    Deed,
     /// An agent that cannot go on without an answer.
     Asking,
     Recording,
@@ -65,6 +68,10 @@ pub enum Activity {
     /// An agent at work, or one that has just finished.
     Agent,
     Music,
+    /// The words have been read, and what was done can still be taken back.
+    /// It keeps whatever else there is company, before anything else does:
+    /// it is gone in a few seconds.
+    Undo,
 }
 
 /// One piece of the clock and weather. The icon and the temperature make one
@@ -87,6 +94,13 @@ enum Piece {
     Sign(Activity),
     Report(Activity),
     Second(Activity),
+    /// What Ask does: what it is about, the words, and what stands at the
+    /// very end, which is the one thing there to press.
+    Deed,
+    Words,
+    /// The microphone is open for the answer to a question.
+    Mic,
+    Tail,
 }
 /// The sky and the temperature beside it as two pieces, so that each can go
 /// its own way while the line changes.
@@ -131,6 +145,8 @@ struct Ends {
     trail: Side,
     /// One piece with no other beside it stands in the middle.
     alone: bool,
+    /// The least that is kept free between the two ends.
+    quiet: f32,
 }
 
 /// Between two pieces, from the body's side to the first of them, and the
@@ -138,6 +154,10 @@ struct Ends {
 const BESIDE: f32 = 9.;
 const PAD: f32 = 12.;
 const QUIET: f32 = 34.;
+/// The same after words, which are quiet enough themselves, and how much
+/// further in the line stands over an open sheet.
+const AFTER: f32 = 14.;
+const INSET: f32 = 5.;
 /// How tall the Notch rests with nothing on it, and with a line.
 const IDLE: f32 = 24.;
 const TALL: f32 = 32.;
@@ -278,6 +298,7 @@ impl Readout {
             lead,
             trail,
             alone: n == 1,
+            quiet: if n == 1 { 0. } else { QUIET },
         }
     }
     fn draw_cell(&self, c: &Canvas, cell: Cell, x: f32, w: f32, dither: f32) {
@@ -337,6 +358,17 @@ impl Island {
         ]
         .into_iter()
         .flatten();
+        if self.steps.speaks() {
+            // A question has the line alone.
+            let second = all.next().filter(|_| self.steps.ask.is_none());
+            return (Some(Activity::Deed), second);
+        }
+        if self.steps.lingers() {
+            return match all.next() {
+                Some(main) => (Some(main), Some(Activity::Undo)),
+                None => (Some(Activity::Undo), None),
+            };
+        }
         (all.next(), all.next())
     }
     /// The line for what has it and what keeps that company.
@@ -346,15 +378,37 @@ impl Island {
             return self.readout.spread();
         };
         let (mut lead, mut trail) = (Side::new(), Side::new());
+        if main == Deed {
+            lead.push(Piece::Deed, 20.);
+            lead.push(Piece::Words, self.deed_words());
+            if let Some(second) = second {
+                trail.push(Piece::Second(second), 16.)
+            }
+            if self.steps.hears() {
+                trail.push(Piece::Mic, 16.)
+            }
+            let tail = self.deed_tail();
+            if tail > 0. {
+                trail.push(Piece::Tail, tail)
+            }
+            return Ends {
+                lead,
+                trail,
+                alone: false,
+                quiet: AFTER,
+            };
+        }
         let long = |seconds: u32| if seconds >= 3600 { 62. } else { 38. };
         let (sign, report) = match main {
+            Deed | Undo => (20., self.deed_tail()),
             Asking | Agent => (22., 20.),
             Recording => (14., long(self.elapsed as u32)),
             Timer => (20., long(self.readout.countdown.map_or(0, |t| t.total))),
             Errand => (20., 32.),
             Music => (20., 18.),
         };
-        lead.push(Piece::Sign(main), sign);
+        let undo = main == Undo;
+        lead.push(if undo { Piece::Deed } else { Piece::Sign(main) }, sign);
         // A timer and a recording have figures of their own. A clock beside
         // them would be one more number to tell apart. Beside anything else
         // all that is switched on stays where it stood: an agent or a song
@@ -368,26 +422,53 @@ impl Island {
                 trail.push(*piece, *w)
             }
         }
-        trail.push(Piece::Report(main), report);
-        if let Some(second) = second {
-            trail.push(Piece::Second(second), 16.)
+        trail.push(
+            if undo {
+                Piece::Tail
+            } else {
+                Piece::Report(main)
+            },
+            report,
+        );
+        match second {
+            // It stands as it stood beside its words, in the same place.
+            Some(Undo) => trail.push(Piece::Tail, self.deed_tail()),
+            Some(second) => trail.push(Piece::Second(second), 16.),
+            None => {}
         }
         Ends {
             lead,
             trail,
             alone: false,
+            quiet: QUIET,
         }
+    }
+    /// The width of the line with all that is on it now.
+    pub(super) fn line_wide(&self) -> f32 {
+        let line = self.line(self.activities());
+        let (lead, trail) = (line.lead.width(), line.trail.width());
+        if lead + trail > 0. {
+            lead + trail + line.quiet + 2. * PAD
+        } else {
+            0.
+        }
+    }
+    /// How far in from the sides of the body the line stands.
+    fn pad(&self) -> f32 {
+        PAD + INSET * self.steps.open.x.clamp(0., 1.)
     }
     /// The size the Notch rests at, with the little it swells as the pointer
     /// comes near.
     pub(super) fn rest_size(&self) -> (f32, f32) {
         let near = self.peek_alpha.x;
-        let line = self.line(self.activities());
-        let (lead, trail) = (line.lead.width(), line.trail.width());
-        if lead + trail > 0. {
-            let quiet = if line.alone { 0. } else { QUIET };
-            let wide = lead + trail + quiet + 2. * PAD;
-            return (self.rest_width.max(wide) + 10. * near, TALL + 3. * near);
+        let wide = self.line_wide();
+        if wide > 0. {
+            let tall = if self.steps.speaks() {
+                self.deed_tall()
+            } else {
+                TALL
+            };
+            return (self.rest_width.max(wide) + 10. * near, tall + 3. * near);
         }
         if self.style == NotchStyle::MinimalHairline {
             // The hairline opens into the full resting pill under the pointer.
@@ -405,7 +486,7 @@ impl Island {
         let (from, to) = if line.alone {
             (MIDDLE - line.lead.width() / 2., 0.)
         } else {
-            let half = w / 2. - PAD;
+            let half = w / 2. - self.pad();
             (MIDDLE - half, MIDDLE + half - line.trail.width())
         };
         [(line.lead, from), (line.trail, to)]
@@ -421,6 +502,9 @@ impl Island {
     }
     /// What a click at `x` on the resting line does.
     pub(super) fn rest_control(&self, x: f32) -> Control {
+        if let Some(k) = self.deed_key_at(x) {
+            return k;
+        }
         let stop = self.readout.countdown.filter(|_| {
             let mut places = self.places(self.activities(), self.size.0.x);
             places.any(|(piece, at, w)| {
@@ -430,23 +514,50 @@ impl Island {
                 ) && (x - at - w / 2.).abs() <= 13.
             })
         });
-        stop.map_or(Control::Expand, |t| Control::StopTimer(t.id))
+        // A line of Ask's leads to its steps, every other one to the Hub.
+        let line = if self.steps.speaks() && self.steps.listed() > 0 {
+            Control::Steps
+        } else {
+            Control::Expand
+        };
+        stop.map_or(line, |t| Control::StopTimer(t.id))
+    }
+    /// What can be pressed at the end of Ask's line, if `x` is on it.
+    pub(super) fn deed_key_at(&self, x: f32) -> Option<Control> {
+        let k = self.deed_key()?;
+        let mut places = self.places(self.activities(), self.size.0.x);
+        let on = places.any(|(piece, at, w)| {
+            piece == Piece::Tail && (x - at - w / 2.).abs() <= w.max(24.) / 2. + 2.
+        });
+        on.then_some(k)
     }
     /// How far down the line's frame stands on a body of this height.
     fn line_top(&self) -> f32 {
-        let h = self.size.1.x.min(TALL + 3.);
+        let h = if self.steps.open.x > 0. {
+            // It stands in the middle of the hardware over an open sheet.
+            self.bar.x.min(self.deed_head())
+        } else if self.steps.speaks() {
+            self.size.1.x.min(self.deed_tall() + 3.)
+        } else {
+            self.size.1.x.min(TALL + 3.)
+        };
         GAP * self.float.x.clamp(0., 1.) + (h / 2.).round() - MID
     }
-    /// The one piece of the resting line that moves on its own.
+    /// The one piece of the resting line that moves on its own. Where two
+    /// do, all of the line is drawn for them.
     fn alive(&self) -> Option<(Piece, f32, f32)> {
-        self.places(self.activities(), self.size.0.x)
-            .find(|(piece, _, _)| {
+        let works = self.steps.works();
+        let mut all = self
+            .places(self.activities(), self.size.0.x)
+            .filter(|(piece, _, _)| {
                 matches!(
                     piece,
                     Piece::Report(Activity::Asking | Activity::Agent | Activity::Music)
                         | Piece::Second(Activity::Asking | Activity::Agent)
-                )
-            })
+                ) || works && *piece == Piece::Words
+            });
+        let one = all.next();
+        one.filter(|_| all.next().is_none())
     }
     pub(super) fn ear_moves(&self) -> bool {
         self.alive().is_some()
@@ -457,6 +568,10 @@ impl Island {
     /// [`Renderer::patch_overlay`].
     pub fn ear_patch(&self) -> Option<(f32, f32, f32, f32)> {
         let (piece, x, w) = self.alive().filter(|_| self.ambient_ear_only)?;
+        if piece == Piece::Words {
+            let (mid, tall) = (self.line_top() + MID, self.deed_tall() - 8.);
+            return Some((x - 2., (mid - tall / 2.).max(0.), w + 4., tall));
+        }
         // A tile of lights glows a little past its edge.
         let pad = if piece == Piece::Report(Activity::Music) {
             1.
@@ -531,6 +646,21 @@ impl Island {
         let mid = x + w / 2.;
         match piece {
             Piece::Cell(cell) => self.readout.draw_cell(c, cell, x, w, self.dither),
+            Piece::Deed => self.deed_sign(c, p, x, MID, w),
+            Piece::Words => {
+                // The words end where the other end of the line begins, also
+                // while the body is still on its way to their width.
+                let (from, to, _) = self.lives.views();
+                let said = |(main, _): &Pair| *main == Some(Activity::Deed);
+                let line = if said(&to) { to } else { from };
+                let trail = self.line(line).trail.width();
+                let right = MIDDLE + self.size.0.x / 2. - self.pad() - trail;
+                self.deed_line(c, p, (x, MID), right - if trail > 0. { 8. } else { 0. })
+            }
+            Piece::Mic => c.glyph(Glyph::Mic, x, MID - w / 2., w, self.lamp()),
+            Piece::Tail => self.deed_end(c, p, x + w, MID),
+            // Ask has pieces of its own, above.
+            Piece::Sign(Deed | Undo) | Piece::Report(Deed | Undo) | Piece::Second(Deed | Undo) => {}
             Piece::Sign(Asking | Agent) => {
                 if let Some(agent) = self.agent_ear() {
                     self.agent_identity(c, agent, mid, 20.)

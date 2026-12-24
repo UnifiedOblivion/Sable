@@ -598,8 +598,12 @@ choices!(VoiceMode: Cloud, Local);
 // Automatic lets the Ask model hand a question to web search or research
 // when it needs current or outside facts. WhenAsked waits for the words.
 choices!(WebAccess: Automatic, WhenAsked, Off);
+// Asked once, at the first request that needs it.
+choices!(Consent: Unasked, Allowed, Refused);
 choices!(LocalSttEngine: Whisper, WindowsOffline, LocalServer);
-choices!(LocalWhisperModel: BaseEn, TinyEn, SmallEn, LargeV3Turbo);
+// The models that run on this PC. Parakeet is not a Whisper, but it comes from
+// the same download, is chosen from the same list and is used the same way.
+choices!(LocalWhisperModel: BaseEn, TinyEn, SmallEn, LargeV3Turbo, ParakeetV3);
 choices!(LocalLlmMode: Off, LocalServer);
 choices!(ScreenContextMode: AppAndTerms, FullSnippet, Off);
 
@@ -613,7 +617,7 @@ fn stt_model() -> String {
     "whisper-1".into()
 }
 fn llm_model() -> String {
-    "llama3.2".into()
+    "qwen3.5:4b".into()
 }
 
 /// Strict authority and path grammar shared by the settings bridge and WinHTTP.
@@ -1590,6 +1594,8 @@ pub struct Preferences {
     pub cue_answer: bool,
     pub cue_report: bool,
     pub cue_timer: bool,
+    /// What Ask did, could not do, or has to ask first.
+    pub cue_acts: bool,
     pub dictation_gesture: DictationGesture,
     pub follow_focus: bool,
     pub reply_seconds: u8,
@@ -1848,6 +1854,19 @@ pub struct Preferences {
     pub voice_web_access: WebAccess,
     /// OpenRouter model that searches, weighs sources and writes research reports.
     pub voice_research_model: String,
+    /// Whether the Ask model may choose what Sable does on this PC, where the
+    /// words alone do not say it.
+    pub ask_model_acts: Consent,
+    /// Whether it may read and work the controls inside other apps.
+    pub ask_inside_apps: Consent,
+    /// Send Ask's questions only to hosts that keep nothing of them.
+    pub ask_private_hosts: bool,
+    /// Ask may do things on this PC: open and close apps, work the volume and
+    /// the music, change settings. `desktop_actions` is what it was called.
+    pub ask_acts: bool,
+    /// Look up a song by its name at Apple when none on this PC fits. The
+    /// name is sent.
+    pub ask_song_search: bool,
     /// Speak assistant replies aloud via Windows SpeechSynthesizer.
     pub voice_speak_replies: bool,
     /// Whether dictated text pastes into the focused app or copies to clipboard only.
@@ -1886,6 +1905,11 @@ pub struct Preferences {
     pub screen_context_auto_style: bool,
     #[serde(default)]
     pub screen_context_excluded_apps: Vec<String>,
+    /// Send up to 40 names of apps, playlists and dictionary words with each
+    /// take, to a cloud model that takes them.
+    pub voice_send_names: bool,
+    /// Live words from the voice key itself, where there is no Deepgram key.
+    pub voice_live_router: bool,
     /// Global keyboard shortcuts (9 actions, canonical strings).
     pub hotkeys: HotkeyPrefs,
 }
@@ -2049,7 +2073,7 @@ impl Default for Preferences {
             speech_volume: 65,
             windows_voice: String::new(),
             eleven_voice: "SAz9YHcvj6GT2YYXdXww".into(),
-            eleven_model: "eleven_flash_v2_5".into(),
+            eleven_model: "eleven_v4_turbo".into(),
             router_voice: "sarah".into(),
             router_speech_model: "elevenlabs/eleven-v4-turbo".into(),
             sound_volume: 22,
@@ -2061,6 +2085,7 @@ impl Default for Preferences {
             cue_answer: false,
             cue_report: true,
             cue_timer: true,
+            cue_acts: true,
             dictation_gesture: DictationGesture::DoubleTap,
             follow_focus: true,
             reply_seconds: 18,
@@ -2230,6 +2255,11 @@ impl Default for Preferences {
             voice_vision_model: DEFAULT_ASK_MODEL.into(),
             voice_web_access: WebAccess::Automatic,
             voice_research_model: DEFAULT_RESEARCH_MODEL.into(),
+            ask_model_acts: Consent::Unasked,
+            ask_inside_apps: Consent::Unasked,
+            ask_private_hosts: true,
+            ask_acts: true,
+            ask_song_search: true,
             voice_speak_replies: true,
             voice_insert_mode: InsertBehavior::Paste,
             voice_cleanup_style: CleanupStyle::Clean,
@@ -2249,6 +2279,9 @@ impl Default for Preferences {
             screen_context_ocr_fallback: true,
             screen_context_auto_style: true,
             screen_context_excluded_apps: Vec::new(),
+            // Both wait for a paid test, and then for the owner.
+            voice_send_names: false,
+            voice_live_router: false,
             hotkeys: HotkeyPrefs::default(),
         }
     }
@@ -2262,6 +2295,7 @@ struct Held {
     favourites: bool,
     visualizer: bool,
     print: bool,
+    acts: bool,
 }
 fn migrate(state: &mut serde_json::Value) {
     use serde_json::{json, Value};
@@ -2456,6 +2490,7 @@ impl Preferences {
             keep_dictations: false,
             monitor_agents: false,
             hide_windows_taskbar: false,
+            ask_song_search: false,
             ..Self::default()
         }
     }
@@ -2480,6 +2515,7 @@ impl Preferences {
             favourites: has("hub_items"),
             visualizer: has("visualizer"),
             print: has("print_pattern"),
+            acts: has("ask_acts"),
         })
     }
 
@@ -2514,6 +2550,7 @@ impl Preferences {
             favourites: true,
             visualizer: true,
             print: true,
+            acts: true,
         })
     }
 
@@ -2529,6 +2566,11 @@ impl Preferences {
             p.print_pattern = p.dither_pattern
         }
         p.dither_pattern = p.print_pattern.older();
+        // Whoever had switched off what Ask does on this PC keeps it off,
+        // whichever build the change was made in.
+        if !held.acts || p.desktop_actions != p.ask_acts {
+            p.ask_acts = p.desktop_actions
+        }
         crate::widgets::tidy_dock(&mut p.dock_widgets);
         crate::widgets::tidy_hub(&mut p.hub_widgets);
         crate::widgets::tidy_faces(&mut p.widget_faces);
@@ -3194,6 +3236,13 @@ mod tests {
             voice_ask_model: "google/gemini-2.5-flash".into(),
             voice_web_access: WebAccess::WhenAsked,
             voice_research_model: "openai/gpt-6.2-sol".into(),
+            ask_model_acts: Consent::Allowed,
+            ask_inside_apps: Consent::Refused,
+            ask_private_hosts: false,
+            ask_acts: false,
+            desktop_actions: false,
+            ask_song_search: false,
+            cue_acts: false,
             voice_speak_replies: false,
             voice_insert_mode: InsertBehavior::CopyOnly,
             voice_cleanup_style: CleanupStyle::Concise,
@@ -3210,6 +3259,8 @@ mod tests {
             screen_context_ocr_fallback: false,
             screen_context_auto_style: false,
             screen_context_excluded_apps: vec!["notes".into()],
+            voice_send_names: true,
+            voice_live_router: true,
             hotkeys: HotkeyPrefs {
                 dictate: "Alt+D".into(),
                 ask: "RightCtrl".into(),
@@ -3760,6 +3811,23 @@ mod tests {
         // That build kept the newer name and changed the one it knows.
         let back = Preferences::restore(br#"{"print_pattern":"Glyphs","dither_pattern":"Lines"}"#);
         assert_eq!(back.print_pattern, Lines);
+    }
+    #[test]
+    fn what_ask_may_do_stays_as_the_person_left_it() {
+        let new = Preferences::default();
+        assert!(new.ask_acts && new.ask_song_search && new.ask_private_hosts && new.cue_acts);
+        // Nobody has been asked yet, and nothing takes that for a yes.
+        assert_eq!(new.ask_model_acts, Consent::Unasked);
+        assert_eq!(new.ask_inside_apps, Consent::Unasked);
+        // A file from 0.8.0 has only the older name.
+        assert!(!Preferences::restore(br#"{"desktop_actions":false}"#).ask_acts);
+        assert!(Preferences::restore(br#"{"desktop_actions":true}"#).ask_acts);
+        // That build kept the newer name and changed the one it knows.
+        let back = Preferences::restore(br#"{"ask_acts":true,"desktop_actions":false}"#);
+        assert!(!back.ask_acts && !back.desktop_actions);
+        assert_eq!(Preferences::restore(&back.merge(b"{}")), back);
+        // With settings nobody can read, no name is sent anywhere.
+        assert!(!Preferences::cautious().ask_song_search);
     }
     #[test]
     fn numbers_are_clamped_and_controls_stay_whole() {

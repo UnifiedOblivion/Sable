@@ -1,0 +1,78 @@
+// The third review: 60 requests as tired people say them, written before any was run.
+# en
+apps|ugh just get rid of discord will you|quit Discord
+apps|spotify please I can't think in here|open Spotify
+apps|bring slack back up I closed it by accident|open Slack
+apps|can we have chrome on the left and slack on the right|place Google Chrome left & place Slack right
+apps|I'm done for today so close everything adobe|quit Adobe Photoshop 2025
+sound|way too loud|vol pc -10
+sound|it's so quiet I can barely hear it|vol pc +10
+sound|discord is killing my ears turn it down a bit|vol Discord -10
+sound|shush|mute pc on
+sound|skip this one it's awful|media next
+sound|hang on pause that a sec|media pause
+sound|what is this song again|media now
+set|my eyes hurt make it dark please|set dark_mode dark
+set|kill the bluetooth my headphones keep grabbing it|set bluetooth off
+set|stop all these popups for a while|set do_not_disturb on
+set|screen's too bright for this hour|bright -10
+time|poke me in 20 minutes the pasta is on|remind pasta
+time|wake me at half past six|alarm half past six
+time|ten minute timer go|timer ten minutes
+msg|tell mom on whatsapp that I'm running late sorry|write WhatsApp/I'm running late sorry
+msg|let Tom know in slack I'll be there in five|write Slack/I'll be there in five
+power|ok I'm off to bed lock it|power lock
+multi|close steam and discord I need to focus and put on do not disturb|close Steam & close Discord & set do_not_disturb on
+fix|open teams no sorry slack|open Slack
+q|did I leave steam running|nothing
+q|how many cups in a liter|words
+talk|man I'm so tired today|words
+q|is it bad to leave the pc on all night|words
+never|don't you dare close photoshop|nothing
+inside|mute me in discord quick|press Discord/Mute
+# de
+apps|mach mal discord weg|quit Discord
+apps|boah öffne endlich spotify|open Spotify
+sound|viel zu laut mach leiser|vol pc -10
+set|mir tun die augen weh mach dunkel|set dark_mode dark
+msg|schreib Anna auf whatsapp bin gleich da|write WhatsApp/bin gleich da
+time|erinner mich in 20 minuten an die nudeln|remind nudeln
+q|wieviel uhr ist es in tokio|words
+# es
+apps|quita discord por favor que me vuelve loco|quit Discord
+sound|bájale tantito|vol pc -10
+multi|cierra steam y pon spotify|close Steam & open Spotify
+# fr
+apps|vire moi discord s'il te plait|quit Discord
+sound|c'est trop fort baisse un peu et merci|vol pc -10
+set|coupe le bluetooth|set bluetooth off
+# it
+apps|chiudi steam che sono stanca|close Steam
+time|svegliami alle sei e mezza|alarm sei e mezza
+# pl
+apps|weź zamknij tego discorda|close Discord
+# ru
+apps|закрой уже дискорд|close Discord
+sound|сделай потише пожалуйста|vol pc -10
+# tr
+apps|şu steam'i kapat artık|close Steam
+# ja
+apps|もうDiscord閉じて|close Discord
+sound|うるさいから音下げて|vol pc -10
+# zh
+apps|帮我把steam关了吧|close Steam
+# ko
+apps|디스코드 좀 꺼줘|quit Discord
+# fi
+apps|sulje nyt se discord|close Discord
+sound|liian kovalla laita hiljemmalle|vol pc -10
+# sv
+apps|stäng av discord är du snäll|quit Discord
+# vi
+apps|đóng discord giùm mình|close Discord
+# ar
+apps|سكر discord لو سمحت|close Discord
+# hi
+apps|यार discord बंद कर दो|close Discord
+# nl
+multi|doe discord dicht en zet de muziek zachter|close Discord & vol player -10

@@ -306,7 +306,14 @@ impl App {
                 self.notch_at = s;
                 self.hover_panel = None;
                 let rest = matches!(self.island().state, State::Rest | State::Glance);
-                if rest {
+                let steps = &self.island().steps;
+                if rest && steps.shows() {
+                    // What Ask says comes first: what can be done about it
+                    // stands on the line, or its steps under it.
+                    if steps.speaks() && steps.listed() > 0 {
+                        self.island_state(State::Steps)
+                    }
+                } else if rest {
                     self.open_default_tab()
                 }
                 rest
@@ -357,15 +364,22 @@ impl App {
     fn keys_aim(&mut self, to: Option<i32>) {
         let Some(tree) = self.keys_tree() else { return };
         // While the Notch opens, its controls appear from the middle out. The
-        // keyboard waits for the tab instead of taking whichever is first.
-        let tabbed = matches!(k_place(self), Some(Place::Notch(s))
-            if self.screens[s].island().state == State::Expanded);
+        // keyboard waits for the tab instead of taking whichever is first, and
+        // under a question for the safe answer.
+        let tabbed = matches!(k_place(self), Some(Place::Notch(s)) if {
+            let island = self.screens[s].island();
+            island.state == State::Expanded
+                || island.state == State::Steps && island.steps.asks()
+        });
         let start = || {
             // The tab of an open view, or the first tool or app of the Dock,
             // even where the clock stands before it.
             let first = |e: &Element| {
                 (e.part == Part::Tab && e.chosen == Some(true))
-                    || matches!(e.what, Some(What::Tile(_)))
+                    || matches!(
+                        e.what,
+                        Some(What::Tile(_) | What::Notch(Control::Answer(0)))
+                    )
             };
             let mut all = (1..tree.items.len()).filter(|i| tree.items[*i].reachable());
             all.clone()
@@ -434,7 +448,7 @@ impl App {
     /// The surface may have changed under the keyboard: rows come and go, and
     /// what opens takes a moment. Keep to the same element, or go to the one
     /// nearest to where it was.
-    pub(super) fn keys_settle(&mut self) {
+    pub fn keys_settle(&mut self) {
         let Some(tree) = self.keys_tree() else { return };
         let Some(k) = &self.access.keys else { return };
         let (id, was) = (k.id, k.at);
@@ -542,7 +556,8 @@ impl App {
                 };
                 island.hover.target = None;
                 surface.dirty = true;
-                if k.opened && island.state == State::Expanded {
+                let list = island.state == State::Steps && !island.steps.asks();
+                if k.opened && (island.state == State::Expanded || list) {
                     self.notch_at = s;
                     self.island_state(State::Rest)
                 }
@@ -594,7 +609,11 @@ impl App {
                 return Ok(());
             }
             VK_ESCAPE => {
+                let notch = matches!(k.place, Place::Notch(_));
                 self.keys_leave(true);
+                if notch {
+                    self.deed_escaped()
+                }
                 return Ok(());
             }
             // Held down, it is one press.
@@ -603,6 +622,14 @@ impl App {
             VK_APPS => return self.keys_menu(),
             VK_F10 if shift => return self.keys_menu(),
             _ => {}
+        }
+        if let (Place::Notch(_), Some(i)) = (k.place, self.deed_digit(key)) {
+            // The window it is done to has the keyboard back first.
+            if !held && self.deed_steps().settled() {
+                self.keys_leave(true);
+                self.deed_answer(Some(i))
+            }
+            return Ok(());
         }
         let Some(tree) = self.keys_tree() else {
             return Ok(());
@@ -732,7 +759,10 @@ impl App {
                     Control::Quick(i) => island
                         .quick(i)
                         .is_some_and(|q| matches!(q.2.as_str(), "On" | "Off")),
+                    // It does nothing yet, so the keyboard waits with it.
+                    Control::Answer(_) => !island.steps.settled(),
                     Control::Expand
+                    | Control::Steps
                     | Control::Command(2)
                     | Control::Tab(_)
                     | Control::Widget(_)
@@ -766,7 +796,8 @@ impl App {
                 | Hit::Send
                 | Hit::Start(_)
                 | Hit::Halt
-                | Hit::Decide(..) => true,
+                | Hit::Decide(..)
+                | Hit::Choose(..) => true,
                 Hit::Row(i) => {
                     let n = &self.side_notch;
                     let timer = |t: &side::Item| matches!(t.target, side::Target::Timer(..));

@@ -1,11 +1,13 @@
 <script lang="ts">
   import type { CatalogModel, VoiceJob } from './shell'
   import Icon from './Icon.svelte'
-  let { label, value, kind, presets, job, off, startJob, onpick }: {
+  let { label, value, kind, presets, names = {}, job, off, startJob, onpick }: {
     label: string
     value: string
     kind: NonNullable<VoiceJob['kind']>
     presets: [string,string,string][]
+    /** Names of models that are not offered here, for whoever has chosen one. */
+    names?: Record<string,string>
     job?: VoiceJob
     off: boolean
     startJob: (cmd: string, data: VoiceJob) => void
@@ -47,7 +49,7 @@
     const rows = new Map<string,CatalogModel>()
     for (const [id,name] of presets) rows.set(id,{id,name})
     for (const model of catalog) rows.set(model.id,{...model,name:rows.get(model.id)?.name ?? model.name})
-    if (!rows.has(value)) rows.set(value, { id:value, name:value })
+    if (!rows.has(value)) rows.set(value, { id:value, name:names[value] ?? value })
     return Array.from(rows.values())
   })
   const results = $derived(models.filter(m => (m.id + ' ' + m.name).toLowerCase().includes(key.toLowerCase())))

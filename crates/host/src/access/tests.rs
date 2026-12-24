@@ -562,6 +562,99 @@ fn the_resting_notch_reads_its_line() {
     assert_eq!(line.open, Some(false));
     assert_eq!(line.what, Some(What::Notch(Control::Expand)));
 }
+/// What Ask does is on the list where it is on the screen, with a name and a
+/// key for all that can be done about it.
+#[test]
+fn a_reader_hears_the_steps_and_the_answers_of_ask() {
+    use island::steps::{Answer, Ask, At, End, Key, Step};
+    let now = Instant::now;
+    let step = |says: &str, mark| Step {
+        says: says.into(),
+        mark,
+        ..Default::default()
+    };
+    let first = |t: &Tree| {
+        let e = t.items.iter().find(|e| e.reachable()).unwrap();
+        e.name.clone()
+    };
+    let mut n = Island {
+        rest_width: 132.,
+        ..Default::default()
+    };
+    n.steps.step(step("Opened Apple Music", At::Seen));
+    n.steps.step(step("Added it to Road Trip", At::Unseen));
+    n.steps.step(step("Turning it down", At::Doing));
+    let mut n = settled(n);
+    let tree = notch(&n);
+    let line = named(&tree, "Notch, Turning it down");
+    assert_eq!(line.what, Some(What::Notch(Control::Steps)));
+    assert_eq!(line.open, Some(false));
+    assert_eq!(first(&tree), "Stop");
+    n.state = State::Steps;
+    let mut n = settled(n);
+    let tree = notch(&n);
+    named(&tree, "Turning it down");
+    named(&tree, "Opened Apple Music");
+    named(&tree, "Added it to Road Trip, Not confirmed");
+    assert_eq!(named(&tree, "Close steps").open, Some(true));
+
+    let may = Ask::May {
+        no: "Keep it".into(),
+        yes: "Delete".into(),
+    };
+    n.steps.ask("Delete it?".into(), None, may, now(), 30.);
+    let mut n = settled(n);
+    let tree = notch(&n);
+    named(&tree, "Delete it?");
+    assert_eq!(first(&tree), "Keep it", "the safe answer comes first");
+    assert_eq!(named(&tree, "Keep it").keys, "Esc");
+    named(&tree, "Delete");
+    named(&tree, "Stop");
+
+    let answers = ["Teams", "Teams (work)"].map(|name| Answer {
+        name: name.into(),
+        face: None,
+    });
+    n.steps.ask(
+        "Which Teams?".into(),
+        None,
+        Ask::Which(answers.into()),
+        now(),
+        30.,
+    );
+    let mut n = settled(n);
+    let tree = notch(&n);
+    let second = named(&tree, "Teams (work)");
+    assert_eq!((second.keys.as_str(), second.place), ("2", Some((2, 2))));
+    named(&tree, "None of these");
+
+    n.state = State::Rest;
+    n.steps.end(
+        End {
+            says: "Discord closed".into(),
+            mark: At::Seen,
+            key: Some(Key::Undo),
+            ..Default::default()
+        },
+        now(),
+        10.,
+    );
+    let mut n = settled(n);
+    let tree = notch(&n);
+    assert_eq!(first(&tree), "Undo");
+    assert!(tree.items.iter().any(|e| e.name.contains("Discord closed")));
+    n.steps.end(
+        End {
+            says: "Discord is still open".into(),
+            mark: At::Failed,
+            key: Some(Key::Offer("Show it".into())),
+            ..Default::default()
+        },
+        now(),
+        0.,
+    );
+    named(&notch(&settled(n)), "Show it");
+}
 /// What is under way is read with the line, also where only a sign shows it.
 #[test]
 fn the_resting_notch_reads_what_is_under_way() {
@@ -624,13 +717,7 @@ fn search_lists_its_field_its_results_and_its_menu() {
             let field = tree.focused().expect("the field has the keyboard");
             assert_eq!(field.part, Part::Edit);
             assert_eq!(field.value.as_deref(), Some("studio"));
-            named(
-                &tree,
-                &format!(
-                    "{} results",
-                    bar.search.hits.len() - usize::from(bar.web_row)
-                ),
-            );
+            named(&tree, &format!("{} results", bar.found()));
             let all = bar.search.hits.len() as i32;
             let first = named(&tree, "Studio 0");
             assert_eq!(first.part, Part::ListItem);

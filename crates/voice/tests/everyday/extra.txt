@@ -1,0 +1,157 @@
+// Second list, written after the first results to look deeper where they were wrong.
+# en
+stray|open the window in the bedroom|cannot
+stray|lock the front door|cannot
+stray|turn the heat down|cannot
+stray|turn off the tv|cannot
+stray|close the deal with the bank|nothing
+stray|quit complaining|nothing
+stray|quit smoking|nothing
+stray|turn it off|nothing
+stray|never mind|nothing
+stray|cancel|nothing
+stray|shut up|nothing
+stray|I turned off dark mode yesterday|nothing
+stray|if discord is open close it|nothing
+stray|when the download finishes shut down the pc|nothing
+stray|remind me why I should quit discord|nothing
+stray|play dead|nothing
+stray|stop it|nothing
+stray|open a bank account|nothing
+stray|turn down the invitation from Tom|nothing
+stray|restart the game|nothing
+stray|restart the router|cannot
+stray|sleep well|nothing
+stray|lock screen wallpaper ideas|nothing
+stray|mute the group chat|nothing
+stray|the volume is fine don't change it|nothing
+stray|don't mute it just turn it down|vol pc -10
+stray|I don't want dark mode|nothing
+stray|turn off the alarm|nothing
+stray|undo the last commit|nothing
+stray|close the tab|nothing
+stray|close all my tabs|nothing
+stray|delete the last note|nothing
+stray|empty the bin in the kitchen|nothing
+stray|can you hear me|nothing
+stray|make it dark|set dark_mode dark
+stray|it's too dark|nothing
+stray|I can't hear anything|nothing
+stray|my wifi is not working|nothing
+stray|open source alternatives to photoshop|nothing
+stray|pause for a second I need to think|nothing
+stray|next week I have a meeting|nothing
+list|quit discord steam spotify and slack|quit Discord & quit Steam & quit Spotify & quit Slack
+list|open word excel and teams|open Word & open Excel & open Microsoft Teams
+list|close chrome slack discord|close Google Chrome & close Slack & close Discord
+list|open discord open spotify open steam|open Discord & open Spotify & open Steam
+list|mute discord mute spotify|mute Discord on & mute Spotify on
+list|close Discord, Steam and Spotify|close Discord & close Steam & close Spotify
+list|turn on night light turn off bluetooth and lock my pc|set night_light on & set bluetooth off & power lock
+list|turn off bluetooth wifi and night light|set bluetooth off & set wifi off & set night_light off
+list|close discord and mute spotify, also set a timer for five minutes|close Discord & mute Spotify on & timer five minutes
+list|could you open slack and then put it on the right please|open Slack & place Slack right
+correct|close discord I mean steam|close Steam
+correct|quit slack sorry I meant spotify|quit Spotify
+correct|set the volume to 50 no 30|vol pc =30
+correct|open chrome wait no edge|open Microsoft Edge
+correct|turn on bluetooth no turn it off|set bluetooth off
+correct|scratch that open steam instead|open Steam
+correct|mute spotify, no, discord|mute Discord on
+correct|not discord, close steam|close Steam
+correct|open steam not discord|open Steam
+correct|close steam, don't touch discord|close Steam
+message|message Tom on discord I'll be there in five|write Discord/I'll be there in five
+message|text Lisa on whatsapp happy birthday|write WhatsApp/happy birthday
+message|tell Anna on discord that I'm late|write Discord/I'm late
+message|let Tom know on discord that I'm done|write Discord/I'm done
+message|reply to Tom on discord with sounds good|write Discord/sounds good
+message|ask Tom on discord if he's free tonight|write Discord/Are you free tonight?
+message|in discord tell Tom good luck|write Discord/good luck
+message|dm Tom on discord hey what's up|write Discord/hey what's up
+message|write in notepad buy milk eggs and bread|write Notepad/buy milk eggs and bread
+message|write to Anna on whatsapp don't forget the keys|write WhatsApp/don't forget the keys
+control|deafen me in discord|press Discord/Deafen
+control|join the general voice channel in discord|press Discord/General
+control|hang up in teams|press Microsoft Teams/Leave
+control|leave the call in discord|press Discord/Disconnect
+control|share my screen in discord|press Discord/Share Your Screen
+control|turn my camera off in teams|press Microsoft Teams/Camera
+control|start the game in steam|press Steam/Play
+control|go to my downloads in steam|press Steam/Downloads
+control|refresh the page in chrome|press Google Chrome/Reload
+control|close this tab in chrome|press Google Chrome/Close
+control|save the file in notepad|press Notepad/Save
+control|bold this in word|press Word/Bold
+control|open settings in discord|press Discord/User Settings
+control|turn on shuffle in spotify|press Spotify/Shuffle
+control|accept the call in teams|press Microsoft Teams/Accept
+control|make a new folder on the desktop in file explorer|press File Explorer/New
+polite|hey uh could you maybe turn the volume down a little bit thanks|vol pc -10
+polite|would you please be so kind and open spotify|open Spotify
+polite|I'd like you to close steam now|close Steam
+polite|do me a favor and mute discord|mute Discord on
+polite|can we turn on dark mode|set dark_mode dark
+polite|I think you should close chrome|close Google Chrome
+polite|let's listen to some music open spotify|open Spotify
+polite|time to work open word|open Word
+polite|I'm done with steam close it|close Steam
+polite|okay so um basically I want you to like open discord for me|open Discord
+polite|sable mute|mute pc on
+polite|yo open discord|open Discord
+polite|please turn the bluetooth on for my headset|set bluetooth on
+# de
+correct|öffne chrome nein warte edge|open Microsoft Edge
+correct|schließ discord ich meine steam|close Steam
+correct|schließ steam aber nicht discord|close Steam
+list|beende discord steam und spotify|quit Discord & quit Steam & quit Spotify
+list|öffne word, excel und teams|open Word & open Excel & open Microsoft Teams
+message|sag Anna auf whatsapp dass ich um sechs zuhause bin|write WhatsApp/ich bin um sechs zuhause
+message|schick Tom auf discord eine nachricht bin gleich da|write Discord/bin gleich da
+control|schalte mich in discord stumm|press Discord/Mute
+control|leg in teams auf|press Microsoft Teams/Leave
+stray|mach das fenster im schlafzimmer zu|cannot
+# es
+correct|abre chrome no espera edge|open Microsoft Edge
+correct|cierra discord digo steam|close Steam
+list|cierra discord steam y spotify|close Discord & close Steam & close Spotify
+message|dile a Ana en whatsapp que llego a las seis|write WhatsApp/llego a las seis
+control|siléncíame en discord|press Discord/Mute
+# fr
+correct|ouvre chrome non attends edge|open Microsoft Edge
+correct|ferme discord non steam|close Steam
+correct|ferme discord enfin non spotify|close Spotify
+correct|ouvre chrome pardon edge|open Microsoft Edge
+list|ferme discord steam et spotify|close Discord & close Steam & close Spotify
+message|dis à Anna sur whatsapp que j'arrive à six heures|write WhatsApp/j'arrive à six heures
+control|coupe mon micro dans discord|press Discord/Mute
+# pt
+correct|abre o chrome não espera o edge|open Microsoft Edge
+correct|abre o slack não teams|open Microsoft Teams
+list|fecha o discord o steam e o spotify|close Discord & close Steam & close Spotify
+# it
+correct|apri chrome no aspetta edge|open Microsoft Edge
+correct|apri slack anzi teams|open Microsoft Teams
+correct|chiudi discord non steam|close Discord
+list|chiudi discord steam e spotify|close Discord & close Steam & close Spotify
+# pl
+correct|otwórz slacka nie teams|open Microsoft Teams
+list|zamknij discorda steam i spotify|close Discord & close Steam & close Spotify
+# ru
+correct|открой slack нет teams|open Microsoft Teams
+list|закрой discord steam и spotify|close Discord & close Steam & close Spotify
+# tr
+correct|slack'i aç yok teams'i aç|open Microsoft Teams
+list|discord steam ve spotify'ı kapat|close Discord & close Steam & close Spotify
+# ja
+list|DiscordとSteamとSpotifyを閉じて|close Discord & close Steam & close Spotify
+list|Spotifyを開いて音量を30にして|open Spotify & vol pc =30
+correct|Slackじゃなくて Teamsを開いて|open Microsoft Teams
+# zh
+list|关闭Discord和Steam|close Discord & close Steam
+list|打开Spotify并把音量调到30|open Spotify & vol pc =30
+correct|打开Slack不对打开Teams|open Microsoft Teams
+# ko
+list|Discord랑 Steam 닫아줘|close Discord & close Steam
+list|Spotify 열고 볼륨 30으로 해줘|open Spotify & vol pc =30
+correct|Slack 말고 Teams 열어줘|open Microsoft Teams

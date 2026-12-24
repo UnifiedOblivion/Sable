@@ -1,0 +1,111 @@
+// Third list: what is done without a model, stressed with corrections, tellings and stray words.
+# en
+fix|turn on dark mode no wait light mode|set dark_mode light
+fix|set brightness to 40 no 60|bright =60
+fix|set the brightness to 40 I mean 60|bright =60
+fix|turn off wifi no I mean bluetooth|set bluetooth off
+fix|turn wifi off no on|set wifi on
+fix|turn off bluetooth, no, turn it on|set bluetooth on
+fix|turn off bluetooth, actually no|nothing
+fix|turn on night light, never mind|nothing
+fix|turn off the wifi actually don't|nothing
+fix|mute spotify no wait discord|mute Discord on
+fix|mute no unmute|mute pc off
+fix|volume up no down|vol pc -10
+fix|set the volume to 50, no, 30|vol pc =30
+fix|set the volume to 50, sorry, 30|vol pc =30
+fix|quit steam, no, discord|quit Discord
+fix|close steam, no wait, discord|close Discord
+fix|close steam, sorry, discord|close Discord
+fix|close steam, I mean discord|close Discord
+fix|close steam, actually discord|close Discord
+fix|open steam, no, epic, no, slack|open Slack
+fix|lock my pc, no, wait|nothing
+fix|shut down, no, restart|power restart
+fix|pause, no, next song|media next
+fix|put discord on the left, no, right|place Discord right
+fix|put discord on the left no right|place Discord right
+fix|set a timer for 10 minutes no 15|timer 15
+fix|set a timer for 10 minutes, no, 15 minutes|timer 15
+fix|remind me in ten minutes no twenty minutes to call mom|remind call mom
+fix|switch the sound to my headphones no the speakers|set output speakers
+tells|my wifi is slow|nothing
+tells|the wifi is off|nothing
+tells|wifi keeps dropping|nothing
+tells|my bluetooth headphones won't connect|nothing
+tells|bluetooth is broken|nothing
+tells|my mouse is too slow|nothing
+tells|my screen is black|nothing
+tells|the text is too small|nothing
+tells|my battery dies fast|nothing
+tells|the taskbar is gone|nothing
+tells|notifications are annoying|nothing
+tells|there is no sound|nothing
+tells|no sound|nothing
+tells|I have no sound|nothing
+tells|night light makes everything orange|nothing
+tells|dark mode is ugly|nothing
+tells|I love dark mode|nothing
+tells|I like the new dark mode|nothing
+tells|my friend uses dark mode|nothing
+tells|I just turned bluetooth on|nothing
+tells|I need more brightness|bright +10
+tells|my headphones are connected|nothing
+tells|airplane mode was on|nothing
+tells|the screen turns off after five minutes|nothing
+tells|the printer doesn't work|nothing
+tells|the volume keeps changing|nothing
+tells|restarting did not help|nothing
+tells|the computer went to sleep|nothing
+tells|the recycle bin is full|nothing
+tells|updates are annoying|nothing
+tells|no internet|nothing
+tells|vpn is off|nothing
+stray|turn off notifications from discord|set notifications_app discord off
+stray|turn off the light|nothing
+stray|turn on the lights|nothing
+stray|warm up the screen|set night_light on
+stray|wipe my pc|nothing
+stray|join the discord call|nothing
+stray|connect to the discord call|nothing
+stray|connect to the office vpn|nothing
+stray|call mom through the speakers|nothing
+stray|play music through the speakers|nothing
+stray|print on both sides|nothing
+stray|open the pod bay doors|nothing
+stray|what a mess|nothing
+stray|delete my account|nothing
+stray|set the table for four|nothing
+stray|make a dark theme for my website|nothing
+stray|make the background of this slide darker|nothing
+stray|make this text bigger|nothing
+stray|make the font bigger in word|nothing
+stray|turn down the brightness of this photo|nothing
+stray|mute the video|nothing
+stray|zoom in|nothing
+stray|rename my pc to beast|nothing
+stray|sleep in ten minutes|nothing
+stray|turn off my pc at ten|nothing
+stray|rotate this picture|nothing
+stray|rotate the photo by 90 degrees|nothing
+stray|remove the background|nothing
+stray|remove the app from the list|nothing
+stray|turn on the camera|nothing
+stray|share my location with Anna|nothing
+stray|share the screen with Tom|nothing
+stray|invert the colors of this image|nothing
+stray|change the language to german|nothing
+stray|change the time to five|nothing
+stray|make it black and white|nothing
+stray|scroll down|nothing
+stray|copy that|nothing
+stray|clean up my desktop|nothing
+stray|update the document|nothing
+stray|stop updating|nothing
+stray|speak louder|nothing
+stray|record this|nothing
+stray|take a picture of me|nothing
+stray|type faster|nothing
+stray|hide this from my boss|nothing
+stray|hide my ip|nothing
+stray|show me my passwords|nothing

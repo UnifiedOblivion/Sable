@@ -48,7 +48,7 @@ pub fn keep_components() {
         let _ = unsafe { CoIncrementMTAUsage() };
     })
 }
-fn worker<T: Send + 'static>(
+pub fn worker<T: Send + 'static>(
     msg: u32,
     mode: COINIT,
     f: impl FnOnce() -> T + Send + 'static,
@@ -131,6 +131,7 @@ impl App {
         cache.drain(wait);
         let drained = (cache.counts.hits, cache.counts.extracted) != before;
         self.refresh_context_icon(false);
+        self.deed_pictures();
         if self.ui.visible() && drained {
             self.ui.assets = true;
         }
@@ -219,6 +220,7 @@ impl App {
             self.finish_scan()
         }
         self.poll_hardware();
+        self.finish_acts();
         self.finish_quits();
         self.finish_bin();
         self.finish_system();

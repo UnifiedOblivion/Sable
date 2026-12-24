@@ -28,5 +28,5 @@ name = "odd_menu"
 crate-type = ["cdylib"]
 
 [dev-dependencies]
-# Setup runs on a desktop of its own in the tests.
+# A desktop of their own for Setup and for the tests that hold a window.
 windows = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }

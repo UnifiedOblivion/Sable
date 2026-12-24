@@ -302,6 +302,60 @@ fn agent_frames_and_all_cuts_are_allocation_free() {
     assert_eq!(COUNT.get(), 0);
 }
 
+/// A run with its list open, and a question whose time runs out.
+#[test]
+fn the_steps_and_the_questions_of_ask_do_not_allocate() {
+    use island::steps::{Ask, Step};
+    let (renderer, bounds) = headless(1000, 460).unwrap();
+    let mut cache = None;
+    for material in [
+        Material::PitchObsidian,
+        Material::LightLiquidGlass,
+        Material::DarkLiquidGlass,
+    ] {
+        let look = Look {
+            material,
+            ..Default::default()
+        };
+        let p = Palette::of(look, false);
+        for asks in [false, true] {
+            let mut notch = Island {
+                state: State::Steps,
+                ..Default::default()
+            };
+            for says in ["Opened Apple Music", "Searched for it", "Adding it"] {
+                notch.steps.step(Step {
+                    says: says.into(),
+                    ..Default::default()
+                })
+            }
+            if asks {
+                let may = Ask::May {
+                    no: "Keep it".into(),
+                    yes: "Delete".into(),
+                };
+                let at = std::time::Instant::now();
+                notch.steps.ask("Delete it?".into(), None, may, at, 30.)
+            }
+            notch.update(1., true);
+            let mut draw = || {
+                notch.update(1. / 60., false);
+                renderer
+                    .frame(&mut cache, bounds, 2., |c| notch.draw(c, p))
+                    .unwrap();
+            };
+            // Once round with the light, so every step of it has been drawn.
+            for _ in 0..120 {
+                draw()
+            }
+            COUNT.set(0);
+            for _ in 0..60 {
+                draw()
+            }
+            assert_eq!(COUNT.get(), 0, "{material:?} {asks}");
+        }
+    }
+}
 #[test]
 fn warm_live_voice_frames_do_not_allocate() {
     let (renderer, bounds) = headless(1000, 460).unwrap();

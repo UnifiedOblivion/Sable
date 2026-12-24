@@ -69,6 +69,7 @@ impl Tone {
             Self::Failed => (0xff5962, 0xc01f38),
             Self::Done => (0x40dc9c, 0x067a51),
             Self::Timer => (0xffb448, 0x9a4b06),
+            Self::Left => (0xa3abbd, 0x5a6274),
         };
         match tint.filter(|_| matches!(self, Self::Working | Self::Done)) {
             Some(tint) if pale => mix(tint, 0, 0.35),
@@ -81,6 +82,17 @@ impl Tone {
 
 impl Side {
     fn grid(&self, tone: Tone) -> Option<Grid> {
+        if tone == Tone::Left {
+            // One line, at rest: neither a tick nor a cross.
+            return Some(std::array::from_fn(|i| {
+                let (x, y) = (i % SIDE, i / SIDE);
+                if y == SIDE / 2 && (2..SIDE - 2).contains(&x) {
+                    13
+                } else {
+                    0
+                }
+            }));
+        }
         let status = tone.status()?;
         Some(Signal::agent(status).frame_lights(self.mark_time(tone), 0.))
     }
@@ -99,7 +111,7 @@ impl Side {
     pub(super) fn mark_key(&self, item: &Item, seat: &Seat) -> MarkKey {
         match &item.target {
             &Target::Timer(_, due, total) => MarkKey::Ring(self.arc(due, total)),
-            Target::Agent(_) if self.signal.enabled => {
+            Target::Agent(_) | Target::Ask if self.signal.enabled => {
                 let grid = self.lights_of(item.tone, seat);
                 MarkKey::Lights(item.tone, item.fresh, grid.unwrap_or([0; SIDE * SIDE]))
             }
@@ -147,18 +159,21 @@ impl Side {
                 let time = self.mark_time(Tone::Working);
                 c.sphere((left, top), pose.size, sphere, time, self.tint, skin)
             }),
-            Target::Agent(_) if !self.signal.enabled => {
+            Target::Agent(_) | Target::Ask if !self.signal.enabled => {
                 let turn = (seat.turn * 2. - 1.).abs();
                 let tone = seat.from.filter(|_| seat.turn < 0.5).unwrap_or(item.tone);
-                let Some(status) = tone.status() else { return };
                 let s = pose.part * if seat.turn < 1. { turn } else { 1. };
+                let Some(status) = tone.status() else {
+                    let (w, ink) = (pose.size * 0.5 * s, tone.light(None, skin.light));
+                    return c.fill(x - w / 2., y - 1., w, 2., 1., ink, 1.);
+                };
                 c.stretch(x, y, s, s, || {
                     let half = pose.size / 2.;
                     let time = self.mark_time(tone);
                     c.emblem(status, x - half, y - half, pose.size, time, self.quiet)
                 })
             }
-            Target::Agent(_) => self.sign(c, skin, item, seat, pose),
+            Target::Agent(_) | Target::Ask => self.sign(c, skin, item, seat, pose),
         }
     }
     fn sign(&self, c: &Canvas, skin: Palette, item: &Item, seat: &Seat, pose: Pose) {

@@ -40,11 +40,19 @@ A rule acts only when its pattern is clear. If a phrase could be read two ways, 
 
 In Cloud mode, **Default** can also send takes of eight words or more to the cleanup model (**Voice & Assistant → Writing → Polish with the cleanup model**). The model gets the text after the local rules have run. Shorter takes skip this step.
 
-Sable checks each answer against what you said. It rejects an answer that drops a condition or a point, changes a number, reverses a negation, answers your question or follows an instruction in the text. If only some sentences fail, Sable keeps your wording for those and uses the polished version of the rest. If the model is offline or takes too long, Sable writes the local text. The time limit is 3.5 to 15 seconds for **Default** and 6 to 25 seconds for the other styles, depending on length. Local models get three times as long.
+Sable checks each answer against what you said. It rejects an answer that drops a condition or a point, changes a number or a name, reverses a negation, answers your question or follows an instruction in the text. It can tell a filler and a correction from the rest in English, German, Spanish, French, Italian, Portuguese, Dutch, Polish, Swedish, Danish and Norwegian. In other languages it accepts little more than punctuation. If only some sentences fail, Sable keeps your wording for those and uses the polished version of the rest. If the model is offline or takes too long, Sable writes the local text. The time limit is 3.5 to 15 seconds for **Default** and 6 to 25 seconds for the other styles, depending on length. Local models get three times as long.
 
 Personal spellings and snippets are applied on your PC afterward and never go to the cleanup model. Cloud transcription can still send audio to your provider.
 
 In **Edit**, say “polish this” to give selected text the same care. The answer has to pass the same checks before Sable offers it.
+
+## Choose how Sable hears and speaks
+
+- **Transcription on this PC.** In Local mode, download a model in **Speech model library**. **Parakeet** is the recommended one: it knows 25 languages and answers sooner than Whisper on the same PC. Whisper Base takes your dictionary as a hint, and Parakeet doesn't. In a loud room, try both. A model is loaded for one recording and its memory is given back afterwards.
+- **Names for transcription.** Off until you turn it on. Sable then sends up to 40 names with each cloud recording, so they are spelled right: words from your dictionary and open apps, and for Ask also your other apps and playlists. A person's name goes along only if you put it in the dictionary. Contacts, window titles and names with a longer number stay on this PC. Models that take no names get none.
+- **Live words over OpenRouter.** Off until you turn it on. Words appear while you speak without a Deepgram key. ElevenLabs Scribe v3 Live hears the recording as well as your transcription model and costs $0.22 per hour of recording on top (Dec 2026). The finished text still comes from your transcription model. If the live connection ends, Sable goes on with short pieces as before. **Only hosts that store nothing** in **Settings → Ask** doesn’t cover this connection. It covers Ask recordings, not dictation.
+- **Spoken replies.** A cloud voice starts as soon as enough of the reply has arrived. If it breaks off, the Windows voice says the rest.
+- **Speaking rate.** Voices that have a rate of their own get it from Sable. For the others your PC makes the voice faster or slower and keeps its pitch.
 
 ## Read the status lights
 
@@ -56,29 +64,44 @@ You can also say “Set status indicators to still,” “Set indicator color to
 
 ## Control Sable and Windows
 
-Start a fresh **Ask** with **Ctrl+Win+Shift**. Direct commands run on the PC after transcription. Cloud transcription can still send speech to your provider. Sable does not execute commands from a model reply, an image or a follow-up question.
+Hold **Ctrl+Win+Shift** and say what you want, or open Search (**Alt+Space**) and type it. Press **Ctrl+Win+Shift** again or **Esc** to stop an action at any time.
+
+Sable handles the requests below on your PC after transcription, including several in one sentence: “Open Slack, turn Spotify down and lock my PC.” Cloud transcription can still send your speech to your provider. This works in English. For other phrasing and other languages, Ask can let your model choose from a fixed list of actions once you allow that in **Settings → Ask**.
+
+Only your own words count. Sable runs what your model picks when the app, address and numbers are in what you said; otherwise it asks. After reading a window, web page, image or connected tool, Sable asks before any further action unless your words asked for that exact action, and never touches an app or site you didn’t name. A link opens without asking only when its label is harmless (such as “Next page”) and it stays on the same site; for any other link, the prompt shows where it leads. Anything you decline won’t be asked again in the same request. Ask for actions that don’t need reading first: “Mute Spotify, then read me Discord.” Requests longer than about 4,000 characters are answered without changing anything. Text in quotes is treated as text to write or search for, never as a command.
+
+Sable writes your own words into an app without asking. If the model changes or shortens them, or the field belongs to someone you didn’t name, you’ll see the full text and field name first. Longer text opens in a review with **Apply**, **Copy** and **Cancel**.
+
+After Sable checks the result, the Notch tells you what happened. If nothing changed, it says so regardless of what the model answers. When a change can be reversed, **Undo** appears briefly beside it and undoes everything from that request. Actions that can’t be undone, like force quitting an app, restarting your PC or replacing text, always ask first in the Notch. Sable never types passwords, handles payments, types into terminals or reads password managers and private windows.
 
 | Goal | Say |
 | --- | --- |
 | Change Sable’s appearance | “Set control corners to subtle” or “Set icon style to Carbon” |
-| Change motion | “Set animation speed to Brisk” or “Set motion to balanced” (Full, Balanced, Reduced, or Windows) |
+| Change motion | “Set animation speed to Brisk” or “Set motion to balanced” (Full, Balanced, Reduced or Windows) |
 | Adjust the Dock | “Set hover lift to 75 percent” or “Set indicator intensity to 130 percent” |
-| Tune voice, Notch and Side Notch | “Set speech volume to 60 percent”, “Set Notch scale to large”, “Set Side Notch size to large”, “Set the visualizer to Horizon”, or “Turn on notch temperature” |
+| Tune voice, Notch and Side Notch | “Set speech volume to 60 percent”, “Set Notch scale to large”, “Set Side Notch size to large”, “Set the visualizer to Horizon” or “Turn on notch temperature” |
 | Pick a writing style | “Set my writing style to coding” or “Set the writing style for Slack to concise” |
 | Switch Windows to dark or light | “Turn on dark mode” or “Light mode”. Say “Make Sable dark” to change only Sable. |
 | Reverse a voice change | “Undo last setting” works during the same session if the setting hasn’t changed since. “Undo” right after a change does the same. |
 | Open or manage an app | “Open VS Code”, “Minimize this window”, “Close this window” or “Quit Discord”. An app that asks you something stays open and comes to the front. An app that keeps working after its windows close is left running, and Sable tells you. |
 | Close an app that hides in the tray | “Close Discord” ends it too. “Close this window” closes only the window. |
 | End an app that doesn’t respond | “Force quit Discord”. Sable asks first, because unsaved work may be lost. |
+| Place a window | “Put Discord on the left”, “Move Slack to the other screen” or “Keep this window on top” |
+| Change a Windows setting | “Turn on night light”, “Switch the sound to my headphones” or “Set the brightness to 40 percent” |
+| Set a timer | “Start a timer for 25 minutes” or “Stop my timer” |
+| Lock, sleep or restart | “Lock my PC” or “Restart the PC”. Sable asks first, except for locking and turning off the screen. |
+| Work inside an app | “Mute me in Discord”. Once you allow it in **Settings → Ask**, your model reads the control names and list rows in that window, such as mail subjects, chats and file names. A connected tool gets none of that unless you ask for the tool and approve what it receives. Pressing a key or moving the mouse stops Sable while it types. Say “Go on” to continue. |
+| Follow up on the last request | “And Discord too”, “a bit more”, “the other one” or “Undo that” |
 | Search inside an app | “Search Notepad for release notes”. Sable needs an accessible Find field. |
 | Change the PC’s volume | “Turn the volume down”, “Set the volume to 30 percent” or “Mute” |
 | Adjust one app | “Set Slack to 30 percent”, “Turn Slack down” or “Mute Slack”. The app needs an active audio session. |
-| Control what plays | “Pause”, “Play”, “Next song” or “Previous song” |
+| Control what plays | “Pause”, “Next song”, “Skip to 2:10”, “Shuffle” or “Play this song on repeat” |
+| Find and play music | “Play my gym playlist”, “Search Spotify for Queen” or “Add this song to Road Trip”. See [Music players](players.md) for what each player supports. |
 | Find media | “Find photos of London” or “Make a playlist of jazz” |
 
 A terminal closes the same way its close button does, without asking, even while a command is running.
 
-Media search checks the Windows Pictures or Music folder, including subfolders, with a limit of 25,000 entries and 500 matches. It checks file and folder names and samples descriptive tags from up to 600 local files for up to four seconds. It doesn’t analyze image contents. Explorer selects the first matching photo. Each playlist is a new M3U8 file in Music.
+Media search checks your Windows Pictures or Music folder, including subfolders, up to 25,000 entries and 500 matches. It checks file and folder names and samples descriptive tags from up to 600 local files for up to four seconds. It doesn’t analyze image contents. File Explorer selects the first matching photo, and each playlist is saved as a new M3U8 file in Music.
 
 ## Search the web and research
 
@@ -105,7 +128,7 @@ Choose when Ask may go online in **Voice & Assistant → Web search and research
 
 Pick the model that writes reports under **Research** in **Voice & Assistant → OpenRouter models**. Stronger models cost more per report.
 
-A search or research request carries your spoken question and, for a follow-up, the earlier question and answer. It never carries your memories, the screen or anything a connected tool returned. Searches run through Exa on OpenRouter and are billed to your OpenRouter key: about $0.007 per search plus the model’s tokens. A report uses 3 to 10 searches. A citation appears only when its page was returned by a search in the same run. Local mode has no web access.
+A search or research request carries your spoken question and, for a follow-up, the earlier question. The earlier answer is included only if it came from the web or from a model that received nothing from this PC. Answers from before you last started Sable are also left out. Sable tells you when it leaves out an answer your question refers to. The request never carries your memories, the screen or anything a connected tool returned. Searches run through Exa on OpenRouter and are billed to your OpenRouter key: about $0.007 per search plus the model’s tokens. A report uses 3 to 10 searches. A citation appears only when its page was returned by a search in the same run. Local mode has no web access.
 
 ## Give Ask a memory
 
@@ -122,7 +145,7 @@ Start with “Using my memories, …” to ask without connected tools or screen
 1. Choose **History** on an Ask reply, search for **Ask history**, or open **Settings → Ask history**. “Show previous answers” also opens this page when voice actions are enabled.
 2. Type words from the question or answer. Use the arrow keys to move between matches and Enter to focus the answer. The star above the list filters to starred exchanges. The star above the answer marks the selected exchange.
 3. Use **Copy answer** or **Save as note** for a separate copy. In a research report, select a citation number or a row under **Sources** to open that page in your browser. The two A buttons change reading size. The list button at the bottom left hides excerpts.
-4. Choose **Follow up** and check the provider before starting. When you finish speaking, Sable includes the selected question and answer as context for the new question. It leaves earlier images out. You can navigate between linked questions that are still in the list.
+4. Choose **Follow up** and check the provider before starting. When you finish speaking, Sable includes the selected question and answer as context for the new question. It leaves earlier images out. If the follow-up goes to the web, see **Search the web and research** for what goes with it. You can navigate between linked questions that are still in the list.
 
 Sable reads the saved responses in the most recent 256 Shelf items on this PC. Older questions can have shortened titles. Saving is on by default, as it was for Shelf replies. Turn off **Save Ask history** to stop saving new exchanges. Removing an exchange removes it from the Shelf too. Copies made in Notes & Alerts stay separate.
 

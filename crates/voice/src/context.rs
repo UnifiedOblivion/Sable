@@ -1,4 +1,5 @@
 //! One foreground snapshot per utterance. Never persist pixels, window titles or UIA text.
+pub(crate) use platform_win::hands::sealed as blocked;
 use platform_win::{
     preferences::{Preferences, ScreenContextMode},
     Bitmap, MemoryDc,
@@ -134,40 +135,6 @@ impl ScreenContext {
             .take(600)
             .collect()
     }
-}
-
-fn blocked(exe: &str, title: &str, password: bool, excluded: &[String]) -> bool {
-    let stem = exe.to_lowercase();
-    let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
-    let title = title.to_lowercase();
-    password
-        || stem.is_empty()
-        || matches!(
-            stem,
-            "sable"
-                | "1password"
-                | "bitwarden"
-                | "keepass"
-                | "keepassxc"
-                | "dashlane"
-                | "lastpass"
-                | "enpass"
-                | "nordpass"
-                | "roboform"
-                | "proton pass"
-                | "protonpass"
-        )
-        || excluded
-            .iter()
-            .any(|x| x.trim_end_matches(".exe").eq_ignore_ascii_case(stem))
-        || [
-            "inprivate",
-            "incognito",
-            "private browsing",
-            "private window",
-        ]
-        .iter()
-        .any(|s| title.contains(s))
 }
 
 fn friendly(exe: &str) -> (&str, AppStyle) {
@@ -582,6 +549,16 @@ unsafe fn read_window(
     if let Ok(a2) = windows::core::Interface::cast::<IUIAutomation2>(&a) {
         let _ = a2.SetConnectionTimeout(250);
         let _ = a2.SetTransactionTimeout(250);
+    }
+    // Chrome says that a window is private only here, and not in its title.
+    let name = a.ElementFromHandle(hwnd).ok()?.CurrentName().ok()?;
+    if blocked(
+        exe,
+        &name.to_string(),
+        false,
+        &p.screen_context_excluded_apps,
+    ) {
+        return None;
     }
     let focus = a.GetFocusedElement().ok()?;
     let safe = || {

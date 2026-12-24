@@ -45,7 +45,7 @@ fn length_of(said: &str) -> Option<(&str, &str)> {
 }
 /// The width of `text`, a little over what it is drawn at. The Notch has to
 /// know its size before there is anything to measure with.
-fn about(text: &str, size: f32) -> f32 {
+pub(crate) fn about(text: &str, size: f32) -> f32 {
     let em = |ch: char| match ch {
         'i' | 'l' | 'j' | 'I' | '.' | ',' | '’' | ':' => 0.28,
         'f' | 't' | 'r' | ' ' | '(' | ')' | '-' => 0.38,

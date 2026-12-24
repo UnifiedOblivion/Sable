@@ -23,8 +23,7 @@ pub fn search_list(bar: &Launcher, frame: Frame, in_results: bool) -> Tree {
     for s in spots(area, (11., 7.), |x, y| bar.hit(x, y)) {
         // What Search says of the results stands above them.
         if matches!(s.what, Hit::Row(_) | Hit::Toggle(_)) && !std::mem::replace(&mut told, true) {
-            let found = bar.search.hits.len() - usize::from(bar.web_row);
-            let count = match found {
+            let count = match bar.found() {
                 _ if bar.query.is_empty() => String::new(),
                 0 => "No results".into(),
                 1 => "1 result".into(),

@@ -1,0 +1,83 @@
+// Every example of docs/voice-controls.md and Ask.svelte that Ask is to act on.
+# en
+docs|Set status indicators to still|sable
+docs|Set indicator color to pearl|sable
+docs|Set the interface style to Dither|sable
+docs|Open Slack, turn Spotify down and lock my PC.|open Slack & vol Spotify -10 & power lock
+docs|Set control corners to subtle|sable
+docs|Set icon style to Carbon|sable
+docs|Set animation speed to Brisk|sable
+docs|Set motion to balanced|sable
+docs|Set hover lift to 75 percent|sable
+docs|Set hover lift to 75%|sable
+docs|Set indicator intensity to 130 percent|sable
+docs|Set speech volume to 60 percent|sable
+docs|Set Notch scale to large|sable
+docs|Set Side Notch size to large|sable
+docs|Set the visualizer to Horizon|sable
+docs|Turn on notch temperature|sable
+docs|Set my writing style to coding|sable
+docs|Set the writing style for Slack to concise|sable
+docs|Set the writing style for Slack to default|sable
+docs|Set the writing style for Slack to automatic|sable
+docs|Turn on dark mode|set dark_mode dark
+docs|Light mode|set dark_mode light
+docs|Make Sable dark|sable
+docs|Undo last setting|sable
+docs|Undo|undo|Discord
+docs|Open VS Code|open Visual Studio Code
+docs|Minimize this window|place this min
+docs|Close this window|close this
+docs|Quit Discord|quit Discord
+docs|Close Discord|close Discord
+docs|Force quit Discord|force Discord
+docs|Put Discord on the left|place Discord left
+docs|Put Notepad on the left|place Notepad left
+docs|Move Slack to the other screen|place Slack next
+docs|Keep this window on top|place this top
+docs|Turn on night light|set night_light on
+docs|Switch the sound to my headphones|set sound_output headphones
+docs|Set the brightness to 40 percent|bright =40
+docs|Start a timer for 25 minutes|timer 25 minutes
+docs|Stop my timer|stoptimer
+docs|Lock my PC|power lock
+docs|Restart the PC|power restart
+docs|Mute me in Discord|press Discord/Mute
+docs|And Discord too|quit Discord|quit:Steam
+docs|a bit more|vol pc +10|vol:pc:+
+docs|the other one|nothing|open:Discord
+docs|Undo that|undo|Discord
+docs|Go on|nothing
+docs|Search Notepad for release notes|find Notepad release notes
+docs|Turn the volume down|vol pc -10
+docs|Set the volume to 30 percent|vol pc =30
+docs|Mute|mute pc on
+docs|Set Slack to 30 percent|vol Slack =30
+docs|Set Slack to 30%|vol Slack =30
+docs|Turn Slack down|vol Slack -10
+docs|Mute Slack|mute Slack on
+docs|Mute Discord|mute Discord on
+docs|Pause|media pause
+docs|Next song|media next
+docs|Skip to 2:10|media seek
+docs|Shuffle|media shuffle
+docs|Play this song on repeat|media repeat1
+docs|Find photos of London|photos
+docs|Make a playlist of jazz|songs
+docs|Create a playlist of jazz|songs
+docs|What’s the latest stable Rust version?|nothing
+docs|Search the web for heat pumps|nothing
+docs|Look up heat pumps|nothing
+docs|Research heat pumps versus gas furnaces in cold climates|nothing
+docs|Look into heat pumps|nothing
+docs|Do a quick research on heat pumps|nothing
+docs|Do a deep dive on heat pumps|nothing
+docs|Stop the research|nothing
+docs|Remember that I use Rust for desktop projects|nothing
+docs|Show previous answers|sable
+docs|Set preview lighting to neutral|sable
+docs|Set glow intensity to 20 percent|sable
+docs|Set answer text size to 16|sable
+docs|Take a note, review the build on Monday|note review
+docs|Remind me to check the build in 20 minutes|remind check
+docs|Set an alarm for 8:30 AM|alarm 8:30

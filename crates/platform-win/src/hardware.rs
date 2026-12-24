@@ -6,7 +6,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::{
-    core::{w, Interface, GUID, HSTRING, PCWSTR, PWSTR},
+    core::{w, Interface, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Devices::{Display::*, FunctionDiscovery::PKEY_Device_FriendlyName},
         Media::Audio::{Endpoints::*, *},
@@ -204,13 +204,13 @@ impl Hardware {
 fn wide(s: &[u16]) -> String {
     String::from_utf16_lossy(s.split(|v| *v == 0).next().unwrap_or_default())
 }
-fn devices() -> Result<IMMDeviceEnumerator> {
+pub(crate) fn devices() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
-fn device_id(d: &IMMDevice) -> Option<String> {
+pub(crate) fn device_id(d: &IMMDevice) -> Option<String> {
     unsafe { d.GetId().ok().map(discovery::take) }
 }
-fn device_name(d: &IMMDevice) -> String {
+pub(crate) fn device_name(d: &IMMDevice) -> String {
     unsafe {
         let Ok(mut v) = d
             .OpenPropertyStore(STGM_READ)
@@ -225,7 +225,10 @@ fn device_name(d: &IMMDevice) -> String {
         name
     }
 }
-fn each_endpoint(flow: EDataFlow, mut f: impl FnMut(&IMMDevice, &str)) -> Option<String> {
+pub(crate) fn each_endpoint(
+    flow: EDataFlow,
+    mut f: impl FnMut(&IMMDevice, &str),
+) -> Option<String> {
     unsafe {
         let all = devices().ok()?;
         let default = all
@@ -271,7 +274,7 @@ fn endpoint_volume(flow: EDataFlow) -> Result<IAudioEndpointVolume> {
             .Activate(CLSCTX_ALL, None)
     }
 }
-fn process_image(pid: u32) -> String {
+pub(crate) fn process_image(pid: u32) -> String {
     unsafe {
         let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(Process) else {
             return String::new();
@@ -303,7 +306,7 @@ fn session_name(display: &str, image: &str) -> String {
         None => "Unknown app".into(),
     }
 }
-fn collect_device_sessions(
+pub(crate) fn collect_device_sessions(
     d: &IMMDevice,
     name: &str,
     mut f: impl FnMut(&str, u32, &IAudioSessionControl2, &ISimpleAudioVolume),
@@ -685,45 +688,6 @@ pub fn read(ethernet: Option<&str>) -> Hardware {
     hw
 }
 
-/// CPolicyConfigClient and IPolicyConfig, the interface the Windows sound
-/// page uses to choose the default device.
-const POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
-const IPOLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
-/// Slot of SetDefaultEndpoint: IUnknown's three, then GetMixFormat,
-/// GetDeviceFormat, ResetDeviceFormat, SetDeviceFormat, GetProcessingPeriod,
-/// SetProcessingPeriod, GetShareMode, SetShareMode, GetPropertyValue and
-/// SetPropertyValue.
-const SET_DEFAULT_ENDPOINT: usize = 13;
-fn set_default(id: &str) -> Result<()> {
-    unsafe {
-        let unknown: windows::core::IUnknown = CoCreateInstance(&POLICY_CONFIG, None, CLSCTX_ALL)?;
-        let mut raw = std::ptr::null_mut();
-        unknown.query(&IPOLICY_CONFIG, &mut raw).ok()?;
-        if raw.is_null() {
-            return Err(E_NOINTERFACE.into());
-        }
-        let table = *(raw as *const *const usize);
-        type Set = unsafe extern "system" fn(
-            *mut core::ffi::c_void,
-            PCWSTR,
-            i32,
-        ) -> windows::core::HRESULT;
-        type Release = unsafe extern "system" fn(*mut core::ffi::c_void) -> u32;
-        let set: Set = std::mem::transmute(*table.add(SET_DEFAULT_ENDPOINT));
-        let release: Release = std::mem::transmute(*table.add(2));
-        let id = HSTRING::from(id);
-        let mut result = Ok(());
-        // Every role, as the sound page does.
-        for role in [eConsole, eMultimedia, eCommunications] {
-            let hr = set(raw, PCWSTR(id.as_ptr()), role.0);
-            if hr.is_err() {
-                result = Err(hr.into())
-            }
-        }
-        release(raw);
-        result
-    }
-}
 fn set_dark(scope: Scope, dark: bool) -> bool {
     let mut ok = true;
     for (name, value) in dark_writes(scope, dark) {
@@ -849,192 +813,52 @@ fn media(key: MediaKey) -> bool {
     let keys = [tap(KEYBD_EVENT_FLAGS(0)), tap(KEYEVENTF_KEYUP)];
     unsafe { SendInput(&keys, size_of::<INPUT>() as i32) == 2 }
 }
-/// How loud something is, as Windows tells it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Loudness {
-    pub level: u32,
-    pub muted: bool,
-}
-/// A change of sound, for the PC or for one app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sound {
-    Level(u32),
-    By(i32),
-    Mute(bool),
-}
-impl Sound {
-    /// What the change comes to from where things stand. Asked to be heard,
-    /// it is no longer muted, as with the volume keys of a keyboard.
-    pub fn from(self, now: Loudness) -> Loudness {
-        let level = |n: i32| n.clamp(0, 100) as u32;
-        match self {
-            Self::Level(n) => Loudness {
-                level: n.min(100),
-                muted: now.muted && n == 0,
-            },
-            Self::By(n) => Loudness {
-                level: level(now.level as i32 + n),
-                muted: now.muted && n <= 0,
-            },
-            Self::Mute(on) => Loudness { muted: on, ..now },
-        }
-    }
-}
-/// One sound before and after a change. `now` is what Windows said when it
-/// was asked once more, never what was meant to be.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Heard {
-    pub was: Loudness,
-    pub meant: Loudness,
-    pub now: Loudness,
-    /// It makes sound at present.
-    pub active: bool,
-}
-impl Heard {
-    /// Some outputs have steps of their own and land beside the figure.
-    pub fn done(&self) -> bool {
-        self.now.muted == self.meant.muted && self.now.level.abs_diff(self.meant.level) <= 2
-    }
-}
-fn scalar(level: u32) -> f32 {
-    level as f32 / 100.
-}
-fn hundredths(level: f32) -> u32 {
-    (level.clamp(0., 1.) * 100.).round() as u32
-}
-/// Change the sound of the PC and read it back. Nothing without an output,
-/// and nothing in a process that is not armed.
-pub fn set_pc_sound(change: Sound) -> Option<Heard> {
-    if !armed() {
-        return None;
-    }
-    let read = || unsafe {
-        let v = endpoint_volume(eRender).ok()?;
-        Some(Loudness {
-            level: hundredths(v.GetMasterVolumeLevelScalar().ok()?),
-            muted: v.GetMute().ok()?.as_bool(),
-        })
-    };
-    let was = read()?;
-    let meant = change.from(was);
-    let v = endpoint_volume(eRender).ok()?;
-    unsafe {
-        if meant.level != was.level {
-            let _ = v.SetMasterVolumeLevelScalar(scalar(meant.level), std::ptr::null());
-        }
-        if meant.muted != was.muted {
-            let _ = v.SetMute(meant.muted, std::ptr::null());
-        }
-    }
-    Some(Heard {
-        was,
-        meant,
-        now: read()?,
-        active: true,
-    })
-}
-/// Change every sound these processes have open and read each one back. One
-/// app can have several, on more than one output. Nothing in a process that
-/// is not armed.
-pub fn set_app_sound(pids: &[u32], change: Sound) -> Option<Vec<Heard>> {
-    armed().then(|| change_sessions(pids, change))
-}
-fn change_sessions(pids: &[u32], change: Sound) -> Vec<Heard> {
-    let read = |v: &ISimpleAudioVolume| unsafe {
-        Some(Loudness {
-            level: hundredths(v.GetMasterVolume().ok()?),
-            muted: v.GetMute().ok()?.as_bool(),
-        })
-    };
-    let name = |info: &IAudioSessionControl2| unsafe {
-        info.GetSessionInstanceIdentifier()
-            .ok()
-            .map(discovery::take)
-    };
-    let mut all: Vec<(String, Heard)> = vec![];
-    each_session(|_, pid, info, volume| {
-        if !pids.contains(&pid) {
-            return;
-        }
-        let (Some(id), Some(was)) = (name(info), read(volume)) else {
-            return;
-        };
-        // Each moves from where it is. Were they all set to one level, a
-        // silent one that stands high would make "down" louder.
-        let meant = change.from(was);
-        unsafe {
-            if meant.level != was.level {
-                let _ = volume.SetMasterVolume(scalar(meant.level), std::ptr::null());
-            }
-            if meant.muted != was.muted {
-                let _ = volume.SetMute(meant.muted, std::ptr::null());
-            }
-        }
-        all.push((
-            id,
-            Heard {
-                was,
-                meant,
-                now: was,
-                active: unsafe { info.GetState() } == Ok(AudioSessionStateActive),
-            },
-        ));
-    });
-    // Asked anew, not from what was just set. One that has gone meanwhile
-    // has no sound left to speak of.
-    let mut heard = vec![];
-    each_session(|_, pid, info, volume| {
-        if !pids.contains(&pid) {
-            return;
-        }
-        let id = name(info);
-        if let Some((_, h)) = all.iter().find(|(i, _)| Some(i) == id.as_ref()) {
-            if let Some(now) = read(volume) {
-                heard.push(Heard { now, ..*h })
-            }
-        }
-    });
-    heard
-}
 /// Carry out a change. Refused unless the session is armed and the action
 /// passes `check` against what was last read.
 pub fn apply(action: &Action, known: &Hardware) -> bool {
     if !armed() || action.check(known).is_err() {
         return false;
     }
+    // A slider names its value. It is read back from the volume it was set on,
+    // and counts as done only where every one of them follows.
+    let near = |now: Result<f32>, level: u32| {
+        now.is_ok_and(|now| (now - level as f32 / 100.).abs() <= sound::DEVICE_STEP)
+    };
+    let muted = |flow, on: bool| unsafe {
+        endpoint_volume(flow).is_ok_and(|v| {
+            v.SetMute(on, std::ptr::null()).is_ok() && v.GetMute().is_ok_and(|m| m.as_bool() == on)
+        })
+    };
+    let every = |pid: u32, set: &dyn Fn(&ISimpleAudioVolume) -> bool| {
+        let (mut some, mut all) = (false, true);
+        each_session(|_, id, _, volume| {
+            if id == pid {
+                some = true;
+                all &= set(volume)
+            }
+        });
+        some && all
+    };
     unsafe {
         match action {
-            Action::OutputDevice { id } | Action::InputDevice { id } => set_default(id).is_ok(),
+            Action::OutputDevice { id } => sound::set_device(sound::Flow::Output, id).is_ok(),
+            Action::InputDevice { id } => sound::set_device(sound::Flow::Input, id).is_ok(),
             Action::Volume { level } => endpoint_volume(eRender).is_ok_and(|v| {
                 v.SetMasterVolumeLevelScalar(*level as f32 / 100., std::ptr::null())
                     .is_ok()
+                    && near(v.GetMasterVolumeLevelScalar(), *level)
             }),
-            Action::Mute { on } => {
-                endpoint_volume(eRender).is_ok_and(|v| v.SetMute(*on, std::ptr::null()).is_ok())
-            }
-            Action::MicMute { on } => {
-                endpoint_volume(eCapture).is_ok_and(|v| v.SetMute(*on, std::ptr::null()).is_ok())
-            }
-            Action::AppVolume { pid, level } => {
-                let mut done = false;
-                each_session(|_, id, _, volume| {
-                    if id == *pid {
-                        done |= volume
-                            .SetMasterVolume(*level as f32 / 100., std::ptr::null())
-                            .is_ok()
-                    }
-                });
-                done
-            }
-            Action::AppMute { pid, on } => {
-                let mut done = false;
-                each_session(|_, id, _, volume| {
-                    if id == *pid {
-                        done |= volume.SetMute(*on, std::ptr::null()).is_ok()
-                    }
-                });
-                done
-            }
+            Action::Mute { on } => muted(eRender, *on),
+            Action::MicMute { on } => muted(eCapture, *on),
+            Action::AppVolume { pid, level } => every(*pid, &|v| {
+                v.SetMasterVolume(*level as f32 / 100., std::ptr::null())
+                    .is_ok()
+                    && near(v.GetMasterVolume(), *level)
+            }),
+            Action::AppMute { pid, on } => every(*pid, &|v| {
+                v.SetMute(*on, std::ptr::null()).is_ok()
+                    && v.GetMute().is_ok_and(|m| m.as_bool() == *on)
+            }),
             Action::Brightness { monitor, level } => set_brightness(monitor, *level),
             Action::DarkMode { scope, dark } => set_dark(*scope, *dark),
             Action::Power { kind, .. } => power(*kind),
@@ -1194,120 +1018,7 @@ mod tests {
             assert!(action.check(&hw).is_ok());
             assert!(!apply(&action, &hw))
         }
-        assert_eq!(set_pc_sound(Sound::Mute(true)), None);
-        assert_eq!(set_app_sound(&[4242], Sound::Level(10)), None);
         assert!(!armed())
-    }
-    #[test]
-    fn a_change_of_sound_starts_from_what_is_heard() {
-        let at = |level, muted| Loudness { level, muted };
-        assert_eq!(Sound::Level(30).from(at(80, false)), at(30, false));
-        assert_eq!(Sound::By(10).from(at(95, false)), at(100, false));
-        assert_eq!(Sound::By(-10).from(at(5, false)), at(0, false));
-        // Louder, or a level, is asked for to be heard. Quieter is not.
-        assert_eq!(Sound::By(10).from(at(20, true)), at(30, false));
-        assert_eq!(Sound::Level(30).from(at(20, true)), at(30, false));
-        assert_eq!(Sound::By(-10).from(at(20, true)), at(10, true));
-        assert_eq!(Sound::Mute(true).from(at(20, false)), at(20, true));
-        let heard = |now| Heard {
-            meant: at(30, false),
-            now,
-            ..Default::default()
-        };
-        assert!(heard(at(31, false)).done());
-        assert!(!heard(at(80, false)).done() && !heard(at(30, true)).done());
-    }
-    /// Not a test: a program with two silent sounds open, for the next one.
-    /// Windows keeps nothing of their volume.
-    #[test]
-    #[ignore = "The program the next test starts"]
-    fn silent_stand_in() {
-        if std::env::var("SABLE_SILENT").is_err() {
-            return;
-        }
-        unsafe {
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
-            let device = devices()
-                .and_then(|d| d.GetDefaultAudioEndpoint(eRender, eConsole))
-                .unwrap();
-            let mut open = vec![];
-            for i in 0..2 {
-                let client: IAudioClient = device.Activate(CLSCTX_ALL, None).unwrap();
-                let format = client.GetMixFormat().unwrap();
-                let session = GUID::from_u128(0x5ab1e000_0000_4000_8000_0000000000a0 + i);
-                client
-                    .Initialize(
-                        AUDCLNT_SHAREMODE_SHARED,
-                        AUDCLNT_STREAMFLAGS_NOPERSIST,
-                        10_000_000,
-                        0,
-                        format,
-                        Some(&session),
-                    )
-                    .unwrap();
-                CoTaskMemFree(Some(format as _));
-                open.push(client);
-            }
-            std::thread::sleep(std::time::Duration::from_secs(20));
-        }
-    }
-    /// Every sound of one program is changed and read back, on a program of
-    /// this test's own. No other sound on the PC moves.
-    #[test]
-    fn every_sound_of_a_program_is_set_and_read_back() {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-        if endpoints(true).is_empty() {
-            return;
-        }
-        struct Child(std::process::Child);
-        impl Drop for Child {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let child = Child(
-            std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "hardware::tests::silent_stand_in", "--ignored"])
-                .env("SABLE_SILENT", "1")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let pid = child.0.id();
-        let of = |change| change_sessions(&[pid], change);
-        let began = std::time::Instant::now();
-        while of(Sound::By(0)).len() < 2 {
-            assert!(began.elapsed().as_secs() < 15, "no sound came up");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let before = sessions();
-        // One of the two is set apart first.
-        let mut first = true;
-        each_session(|_, id, _, volume| {
-            if id == pid && std::mem::take(&mut first) {
-                unsafe { volume.SetMasterVolume(0.4, std::ptr::null()).unwrap() }
-            }
-        });
-        let levels = |heard: Vec<Heard>| {
-            assert!(heard.iter().all(Heard::done), "{heard:?}");
-            let mut n: Vec<_> = heard.iter().map(|h| (h.now.level, h.now.muted)).collect();
-            n.sort_unstable();
-            n
-        };
-        assert_eq!(levels(of(Sound::By(-10))), [(30, false), (90, false)]);
-        assert_eq!(levels(of(Sound::Mute(true))), [(30, true), (90, true)]);
-        assert_eq!(levels(of(Sound::Level(55))), [(55, false), (55, false)]);
-        // A program without sound is no success.
-        assert!(change_sessions(&[std::process::id()], Sound::Level(1)).is_empty());
-        for s in sessions().iter().filter(|s| s.pid != pid) {
-            if let Some(was) = before.iter().find(|b| b.pid == s.pid) {
-                assert_eq!((s.volume, s.muted), (was.volume, was.muted));
-            }
-        }
     }
     #[test]
     fn dark_mode_split_and_media_keys() {

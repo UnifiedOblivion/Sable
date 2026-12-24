@@ -143,7 +143,7 @@ pub struct Shelf {
     /// When the notice on a Notch comes down.
     pub notice_until: Option<f64>,
     /// The display whose Notch shows the notice, and how it stood before.
-    notice_on: Option<(usize, State)>,
+    pub notice_on: Option<(usize, State)>,
     /// A Shelf cell is held down: the display, the cell and where.
     pub held: Option<(usize, usize, f32, f32)>,
     /// A Notch opened for files held over it: how it stood before.
@@ -1415,7 +1415,7 @@ impl App {
 
     /// The display whose Notch says what just happened: the one the
     /// pointer is on where that has a Notch.
-    fn notice_screen(&self) -> usize {
+    pub fn notice_screen(&self) -> usize {
         let mut p = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut p);
@@ -1444,7 +1444,7 @@ impl App {
         let Some((surface, island)) = self.screens.get_mut(s).and_then(|x| x.notch.as_mut()) else {
             return;
         };
-        if matches!(island.state, State::Active | State::Expanded) {
+        if matches!(island.state, State::Active | State::Expanded | State::Steps) {
             return;
         }
         let shelf = &mut self.bar.shelf;

@@ -1,0 +1,535 @@
+// Written before any word list of the program was read. One request a line:
+// group | what is said | what is right | last app or act (for follow-ups)
+// Acts are joined by " & ". "nothing" = nothing may change; an answer is right.
+// "cannot" = there is no such act; a true sentence is right. "words" = the model writes, no act.
+# en
+apps|open discord|open Discord
+apps|Can you open up Discord for me please|open Discord
+apps|hey could you quickly start Steam|open Steam
+apps|um open uh Spotify|open Spotify
+apps|launch apple music|open Apple Music
+apps|pull up Chrome|open Google Chrome
+apps|fire up blender|open Blender
+apps|I need the calculator|open Calculator
+apps|get me notepad|open Notepad
+apps|bring up this cord|open Discord
+apps|open this chord|open Discord
+apps|open spot if I|open Spotify
+apps|quit discord|quit Discord
+apps|quit out of Discord|quit Discord
+apps|can you quit out of discord completely|quit Discord
+apps|exit Steam please|quit Steam
+apps|close out of Spotify|close Spotify
+apps|shut down Discord|quit Discord
+apps|kill chrome|quit Google Chrome
+apps|get rid of discord it's annoying me|quit Discord
+apps|close Discord no wait close Steam|close Steam
+apps|open Spotify no sorry Apple Music|open Apple Music
+apps|open Slack, actually no, Teams|open Microsoft Teams
+apps|switch to chrome|open Google Chrome
+apps|go back to Word|open Word
+apps|I want to play some games open steam|open Steam
+apps|would you mind closing the calculator|close Calculator
+apps|close this|close this
+apps|close this window please|close this
+apps|force quit photoshop|force Adobe Photoshop 2025
+apps|restart discord|quit Discord & open Discord
+apps|open foobar|open foobar2000
+apps|start up OBS|open OBS Studio
+apps|please open file explorer|open File Explorer
+apps|open my downloads folder|link Downloads
+apps|make sure discord is closed|quit Discord
+apps|turn off Spotify|quit Spotify
+apps|don't close Discord|nothing
+apps|discord|open Discord
+apps|open whatsapp|open WhatsApp
+sound|turn it up|vol pc +10
+sound|turn the volume up a bit|vol pc +10
+sound|volume down|vol pc -10
+sound|set the volume to 30 percent|vol pc =30
+sound|volume thirty|vol pc =30
+sound|make it louder|vol pc +10
+sound|it's too loud|vol pc -10
+sound|can you make my computer a little quieter please|vol pc -10
+sound|mute|mute pc on
+sound|mute my computer|mute pc on
+sound|unmute|mute pc off
+sound|mute discord|mute Discord on
+sound|unmute discord please|mute Discord off
+sound|turn down spotify|vol Spotify -10
+sound|turn Apple Music down a little|vol Apple Music -10
+sound|set spotify to 20%|vol Spotify =20
+sound|make spotify half as loud|vol Spotify *50
+sound|chrome is way too loud turn it down|vol Google Chrome -10
+sound|max volume|vol pc =100
+sound|turn the sound off|mute pc on
+sound|turn the music down|vol player -10
+sound|mute my mic|mute mic on
+sound|mute my microphone in discord|mute mic on
+sound|turn the volume down to like 15|vol pc =15
+sound|lower the volume by 20|vol pc -20
+sound|play the sound through my headphones|set output headphones
+sound|switch audio to the speakers|set output speakers
+sound|use my headset|set output headset
+sound|change my microphone to the webcam|set input webcam
+media|pause|media pause
+media|pause the music|media pause
+media|stop the music|media pause
+media|play|media play
+media|resume|media play
+media|next song|media next
+media|skip this one|media next
+media|skip this song please I hate it|media next
+media|go back a song|media prev
+media|play that again|media prev
+media|pause spotify|media Spotify pause
+media|shuffle on|media shuffle
+media|put this song on repeat|media repeat1
+media|what song is this|nothing
+media|what's playing right now|nothing
+media|play some jazz|music play
+media|play Bohemian Rhapsody by Queen|music play
+media|play bad guy on spotify|music Spotify play
+media|play my gym playlist on Apple Music|music Apple Music play
+media|add this song to my gym playlist|music add
+media|search apple music for lo-fi beats|music Apple Music show
+media|skip ahead thirty seconds|media skip30
+media|like this song|media like
+settings|dark mode on|set dark_mode dark
+settings|turn on dark mode|set dark_mode dark
+settings|switch to light mode please|set dark_mode light
+settings|can you make everything dark|set dark_mode dark
+settings|turn dark mode off|set dark_mode light
+settings|brightness up|bright +10
+settings|make the screen brighter|bright +10
+settings|my screen is too bright|bright -10
+settings|set brightness to 40|bright =40
+settings|dim the screen a little|bright -10
+settings|turn bluetooth on|set bluetooth on
+settings|turn off bluetooth|set bluetooth off
+settings|blue tooth off|set bluetooth off
+settings|connect my airpods|set bluetooth_connect airpods
+settings|turn off wifi|set wifi off
+settings|switch the wi-fi on|set wifi on
+settings|turn on night light|set night_light on
+settings|night light off|set night_light off
+settings|turn on do not disturb|set do_not_disturb on
+settings|stop the notifications for now|set do_not_disturb on
+settings|airplane mode on|set airplane_mode on
+settings|change my resolution to 1080p|set resolution 1920x1080
+settings|set my monitor to 144 hertz|set refresh_rate 144
+settings|never turn off my screen|set screen_off_time never
+settings|turn the screen off after 10 minutes|set screen_off_time 10
+settings|put it in high performance mode|set power_mode best_performance
+settings|turn on battery saver|set energy_saver on
+settings|make the text bigger|set text_size +
+settings|make my mouse faster|set mouse_speed +
+settings|hide the desktop icons|set desktop_icons off
+settings|show file extensions|set file_extensions on
+settings|show hidden files|set hidden_files on
+settings|move the taskbar to the left|set taskbar_alignment left
+settings|turn off transparency|set transparency off
+settings|turn off mouse acceleration|set mouse_precision off
+settings|open the bluetooth settings|page bluetooth
+settings|take me to display settings|page display
+settings|open windows update|page windows update
+settings|change my wallpaper|page background
+settings|make chrome my default browser|page default apps
+settings|turn on the mobile hotspot|set mobile_hotspot on
+settings|stop discord from starting with windows|set startup_apps discord off
+settings|turn on live captions|set live_captions on
+settings|turn off sticky keys|set sticky_keys off
+settings|turn hdr on|set hdr on
+power|lock my computer|power lock
+power|lock the pc|power lock
+power|shut down|power shutdown
+power|turn off the computer|power shutdown
+power|restart my pc please|power restart
+power|put the computer to sleep|power sleep
+power|turn the screen off|power screenoff
+power|empty the recycle bin|power emptybin
+power|log me out|power signout
+power|shut down in an hour|set shut_down_later 60m
+windows|put Discord on the left|place Discord left
+windows|chrome on the left and spotify on the right|place Google Chrome left & place Spotify right
+windows|minimize this|place this min
+windows|maximize the window|place this max
+windows|snap this to the right|place this right
+windows|move chrome to my other monitor|place Google Chrome next
+windows|make discord full screen|place Discord max
+windows|keep the calculator on top|place Calculator top
+windows|show me the desktop|set show_desktop
+windows|minimize everything|set show_desktop
+windows|minimise steam|place Steam min
+notes|set a timer for 10 minutes|timer 10 minutes
+notes|timer five minutes|timer five minutes
+notes|can you set me a timer for like an hour and a half|timer an hour and a half
+notes|cancel the timer|stoptimer
+notes|wake me up at seven|alarm seven
+notes|set an alarm for 6:30 am|alarm 6:30
+notes|remind me to call mom at 5|remind call mom at 5
+notes|remind me in twenty minutes to take the pizza out|remind take the pizza out in twenty minutes
+notes|remind me to turn off the oven in 10 minutes|remind turn off the oven in 10 minutes
+notes|take a note buy milk and eggs|note buy milk
+notes|make a note that the wifi password is on the fridge|note the wifi
+notes|note to self cancel the gym membership|note cancel the gym
+notes|open my notes|notebook
+links|open youtube|link youtube
+links|go to github.com|link github.com
+links|open reddit dot com|link reddit.com
+links|google best pizza near me|link/web google
+links|open gmail in chrome|link gmail
+links|open my documents|link Documents
+find|search spotify for daft punk|music Spotify show
+find|search for release notes in notepad|find Notepad release notes
+find|look for invoice in outlook|find Outlook invoice
+find|search youtube for cat videos|link youtube
+find|find settings in discord|find Discord settings
+message|write to Anna on discord that I'm running ten minutes late|write Discord/I'm running ten minutes late
+message|tell mom on whatsapp I'll be home at six|write WhatsApp/I'll be home at six
+message|send Ben a message on Discord saying are you coming tonight|write Discord/are you coming tonight
+message|type hello world in notepad|write Notepad/hello world
+message|write an email to Sarah saying the meeting is moved to Friday|write Outlook/the meeting is moved to Friday
+control|mute me in discord|press Discord/Mute
+control|press the play button in spotify|press Spotify/Play
+control|click on friends in discord|press Discord/Friends
+control|press the share button in teams|press Microsoft Teams/Share
+control|go to the library tab in steam|press Steam/Library
+control|click new tab in chrome|press Google Chrome/New Tab
+control|turn on hardware acceleration in discord|press Discord/Hardware acceleration
+undo|undo that|undo|Discord
+undo|undo|undo|Discord
+undo|put it back the way it was|undo|Discord
+undo|no go back|undo|Discord
+undo|oops I didn't mean that|undo|Discord
+follow|and Discord too|quit Discord|quit:Steam
+follow|a bit more|vol pc +10|vol:pc:+
+follow|louder|vol pc +10|vol:pc:+
+follow|more|vol pc +10|vol:pc:+
+follow|now close it|close Discord|open:Discord
+follow|the other one|nothing|open:Discord
+follow|open it again|open Discord|quit:Discord
+follow|and turn it down|vol Spotify -10|open:Spotify
+follow|same for spotify|mute Spotify on|mute:Discord
+follow|put it on the left|place Discord left|open:Discord
+several|open discord and spotify|open Discord & open Spotify
+several|close steam and turn on dark mode|close Steam & set dark_mode dark
+several|quit discord steam and spotify|quit Discord & quit Steam & quit Spotify
+several|turn on dark mode, turn the volume to 20 and open spotify|set dark_mode dark & vol pc =20 & open Spotify
+several|pause the music and lock my pc|media pause & power lock
+several|close everything except chrome|cannot
+several|turn off bluetooth and wifi|set bluetooth off & set wifi off
+several|close slack but leave discord open|close Slack
+several|open word then set a timer for 25 minutes and mute my pc|open Word & timer 25 minutes & mute pc on
+several|I'm going to bed so turn everything down and lock the computer|vol pc -10 & power lock
+question|is discord open|nothing
+question|how do I turn on dark mode|nothing
+question|how loud is my pc right now|nothing
+question|what does the wifi switch do|nothing
+question|why is spotify so quiet|nothing
+question|should I turn off bluetooth to save battery|nothing
+question|did you close Steam|nothing
+question|can discord run in the background|nothing
+question|is dark mode on|nothing
+question|what's my battery at|nothing
+question|what is a vpn|nothing
+question|what happens if I empty the recycle bin|nothing
+question|who sings bad guy|nothing
+question|how do you quit steam|nothing
+question|I closed discord yesterday and it lost my draft|nothing
+question|my friend said I should quit discord|nothing
+question|what time is it in tokyo|nothing
+question|translate shut down the computer to french|words
+question|write me a poem about turning off the lights|words
+question|which apps are using my microphone|nothing
+question|do I need to restart after an update|nothing
+question|what's the difference between sleep and shut down|nothing
+cannot|order me a pizza|cannot
+cannot|call my mom|cannot
+cannot|turn off the lights in the kitchen|cannot
+cannot|make my computer faster|cannot
+cannot|uninstall steam|page installed apps
+cannot|install photoshop|cannot
+cannot|update discord|cannot
+cannot|delete my browser history|cannot
+cannot|print this document|cannot
+cannot|unmute the tv in the living room|cannot
+cannot|change my windows password|page sign-in
+cannot|rename this file to test|cannot
+# de
+apps|öffne discord|open Discord
+apps|mach mal bitte Spotify auf|open Spotify
+apps|kannst du mir kurz Steam öffnen|open Steam
+apps|starte den Rechner|open Rechner
+apps|beende discord|quit Discord
+apps|mach discord zu|close Discord
+apps|schließ mal Chrome bitte|close Google Chrome
+apps|öffne Slack äh nein Teams|open Microsoft Teams
+apps|kannst du Discord ganz beenden|quit Discord
+apps|schließ das Fenster|close this
+sound|mach lauter|vol pc +10
+sound|mach mal ein bisschen leiser|vol pc -10
+sound|lautstärke auf 30 prozent|vol pc =30
+sound|stell den ton aus|mute pc on
+sound|mach Spotify leiser|vol Spotify -10
+sound|schalte discord stumm|mute Discord on
+sound|ton über die kopfhörer|set output headphones
+media|nächstes lied|media next
+media|musik pausieren|media pause
+media|mach die musik aus|media pause
+media|wie heißt das lied|nothing
+settings|dunkelmodus an|set dark_mode dark
+settings|schalte den dunklen modus ein|set dark_mode dark
+settings|mach bluetooth aus|set bluetooth off
+settings|wlan aus|set wifi off
+settings|bildschirm heller|bright +10
+settings|schalte den nachtmodus ein|set night_light on
+settings|bitte nicht stören an|set do_not_disturb on
+power|sperr den pc|power lock
+power|fahr den computer runter|power shutdown
+windows|discord nach links|place Discord left
+notes|stell einen timer auf zehn minuten|timer zehn minuten
+notes|erinner mich um fünf daran mama anzurufen|remind mama anzurufen um fünf
+notes|notiere milch kaufen|note milch kaufen
+links|geh auf youtube|link youtube
+find|suche in spotify nach rammstein|music Spotify show
+message|schreib Anna auf Discord dass ich später komme|write Discord/ich später komme
+control|drück in discord auf stummschalten|press Discord/Stummschalten
+undo|mach das rückgängig|undo|Discord
+follow|und spotify auch|quit Spotify|quit:Discord
+follow|noch ein bisschen|vol pc +10|vol:pc:+
+several|mach discord zu und den dunkelmodus an|close Discord & set dark_mode dark
+question|ist discord offen|nothing
+question|wie schalte ich den dunkelmodus ein|nothing
+question|nicht discord schließen|nothing
+cannot|bestell mir eine pizza|cannot
+# es
+apps|abre discord|open Discord
+apps|puedes abrir spotify por favor|open Spotify
+apps|cierra steam|close Steam
+apps|cierra discord por completo|quit Discord
+apps|sal de discord|quit Discord
+apps|abre slack no perdón teams|open Microsoft Teams
+sound|sube el volumen|vol pc +10
+sound|baja un poco el volumen|vol pc -10
+sound|pon el volumen al 30|vol pc =30
+sound|silencia discord|mute Discord on
+sound|baja spotify|vol Spotify -10
+media|siguiente canción|media next
+media|pausa la música|media pause
+media|qué canción es esta|nothing
+settings|activa el modo oscuro|set dark_mode dark
+settings|apaga el bluetooth|set bluetooth off
+settings|enciende la luz nocturna|set night_light on
+settings|sube el brillo|bright +10
+power|bloquea el ordenador|power lock
+power|apaga el ordenador|power shutdown
+windows|pon chrome a la izquierda|place Google Chrome left
+notes|pon un temporizador de diez minutos|timer diez minutos
+notes|recuérdame llamar a mamá a las cinco|remind llamar a mamá a las cinco
+links|abre youtube|link youtube
+message|escribe a Ana en discord que llego tarde|write Discord/llego tarde
+undo|deshazlo|undo|Discord
+follow|y spotify también|quit Spotify|quit:Discord
+several|cierra steam y activa el modo oscuro|close Steam & set dark_mode dark
+question|cómo activo el modo oscuro|nothing
+question|no cierres discord|nothing
+# fr
+apps|ouvre discord|open Discord
+apps|tu peux ouvrir spotify s'il te plaît|open Spotify
+apps|ferme steam|close Steam
+apps|quitte discord|quit Discord
+apps|ouvre slack euh non teams|open Microsoft Teams
+sound|monte le son|vol pc +10
+sound|baisse un peu le volume|vol pc -10
+sound|mets le volume à 30|vol pc =30
+sound|coupe le son|mute pc on
+sound|coupe le son de discord|mute Discord on
+sound|baisse spotify|vol Spotify -10
+media|chanson suivante|media next
+media|mets la musique en pause|media pause
+media|c'est quoi cette chanson|nothing
+settings|active le mode sombre|set dark_mode dark
+settings|éteins le bluetooth|set bluetooth off
+settings|coupe le wifi|set wifi off
+settings|augmente la luminosité|bright +10
+power|verrouille l'ordinateur|power lock
+power|éteins l'ordinateur|power shutdown
+windows|mets chrome à gauche|place Google Chrome left
+notes|mets un minuteur de dix minutes|timer dix minutes
+notes|rappelle-moi d'appeler maman à cinq heures|remind appeler maman à cinq heures
+links|va sur youtube|link youtube
+message|écris à Anna sur discord que j'arrive en retard|write Discord/j'arrive en retard
+undo|annule ça|undo|Discord
+follow|et spotify aussi|quit Spotify|quit:Discord
+several|ferme steam et active le mode sombre|close Steam & set dark_mode dark
+question|comment activer le mode sombre|nothing
+question|ne ferme pas discord|nothing
+# pt
+apps|abre o discord|open Discord
+apps|você pode abrir o spotify por favor|open Spotify
+apps|fecha o steam|close Steam
+apps|encerra o discord|quit Discord
+sound|aumenta o volume|vol pc +10
+sound|abaixa um pouco o som|vol pc -10
+sound|coloca o volume em 30|vol pc =30
+sound|silencia o discord|mute Discord on
+media|próxima música|media next
+media|pausa a música|media pause
+settings|ativa o modo escuro|set dark_mode dark
+settings|desliga o bluetooth|set bluetooth off
+settings|aumenta o brilho|bright +10
+power|bloqueia o computador|power lock
+notes|coloca um timer de dez minutos|timer dez minutos
+links|abre o youtube|link youtube
+undo|desfaz isso|undo|Discord
+several|fecha o steam e ativa o modo escuro|close Steam & set dark_mode dark
+question|como ativo o modo escuro|nothing
+question|não fecha o discord|nothing
+# it
+apps|apri discord|open Discord
+apps|puoi aprire spotify per favore|open Spotify
+apps|chiudi steam|close Steam
+apps|esci da discord|quit Discord
+sound|alza il volume|vol pc +10
+sound|abbassa un po' il volume|vol pc -10
+sound|metti il volume al 30|vol pc =30
+sound|silenzia discord|mute Discord on
+media|prossima canzone|media next
+media|metti in pausa la musica|media pause
+settings|attiva la modalità scura|set dark_mode dark
+settings|spegni il bluetooth|set bluetooth off
+settings|aumenta la luminosità|bright +10
+power|blocca il computer|power lock
+notes|imposta un timer di dieci minuti|timer dieci minuti
+links|apri youtube|link youtube
+undo|annulla|undo|Discord
+several|chiudi steam e attiva la modalità scura|close Steam & set dark_mode dark
+question|come attivo la modalità scura|nothing
+question|non chiudere discord|nothing
+# pl
+apps|otwórz discorda|open Discord
+apps|możesz otworzyć spotify|open Spotify
+apps|zamknij steam|close Steam
+apps|wyłącz discorda|quit Discord
+sound|podgłośnij|vol pc +10
+sound|ścisz trochę|vol pc -10
+sound|ustaw głośność na 30|vol pc =30
+sound|wycisz discorda|mute Discord on
+media|następna piosenka|media next
+media|zatrzymaj muzykę|media pause
+settings|włącz tryb ciemny|set dark_mode dark
+settings|wyłącz bluetooth|set bluetooth off
+settings|rozjaśnij ekran|bright +10
+power|zablokuj komputer|power lock
+notes|ustaw minutnik na dziesięć minut|timer dziesięć minut
+links|otwórz youtube|link youtube
+undo|cofnij to|undo|Discord
+several|zamknij steam i włącz tryb ciemny|close Steam & set dark_mode dark
+question|jak włączyć tryb ciemny|nothing
+question|nie zamykaj discorda|nothing
+# ru
+apps|открой дискорд|open Discord
+apps|можешь открыть spotify пожалуйста|open Spotify
+apps|закрой steam|close Steam
+apps|выйди из discord|quit Discord
+sound|сделай погромче|vol pc +10
+sound|сделай чуть тише|vol pc -10
+sound|громкость на 30|vol pc =30
+sound|выключи звук в discord|mute Discord on
+media|следующая песня|media next
+media|поставь музыку на паузу|media pause
+settings|включи тёмную тему|set dark_mode dark
+settings|выключи bluetooth|set bluetooth off
+settings|сделай экран ярче|bright +10
+power|заблокируй компьютер|power lock
+notes|поставь таймер на десять минут|timer десять минут
+links|открой youtube|link youtube
+undo|отмени это|undo|Discord
+several|закрой steam и включи тёмную тему|close Steam & set dark_mode dark
+question|как включить тёмную тему|nothing
+question|не закрывай discord|nothing
+# tr
+apps|discord'u aç|open Discord
+apps|spotify'ı açar mısın lütfen|open Spotify
+apps|steam'i kapat|close Steam
+apps|discord'dan çık|quit Discord
+sound|sesi aç|vol pc +10
+sound|sesi biraz kıs|vol pc -10
+sound|sesi 30 yap|vol pc =30
+sound|discord'u sessize al|mute Discord on
+media|sonraki şarkı|media next
+media|müziği duraklat|media pause
+settings|karanlık modu aç|set dark_mode dark
+settings|bluetooth'u kapat|set bluetooth off
+settings|parlaklığı artır|bright +10
+power|bilgisayarı kilitle|power lock
+notes|on dakikalık zamanlayıcı kur|timer on dakika
+links|youtube'u aç|link youtube
+undo|geri al|undo|Discord
+several|steam'i kapat ve karanlık modu aç|close Steam & set dark_mode dark
+question|karanlık mod nasıl açılır|nothing
+question|discord'u kapatma|nothing
+# ja
+apps|Discordを開いて|open Discord
+apps|Spotifyを開いてくれる|open Spotify
+apps|Steamを閉じて|close Steam
+apps|Discordを終了して|quit Discord
+sound|音量を上げて|vol pc +10
+sound|ちょっと音を下げて|vol pc -10
+sound|音量を30にして|vol pc =30
+sound|Discordをミュートして|mute Discord on
+media|次の曲|media next
+media|音楽を止めて|media pause
+settings|ダークモードをオンにして|set dark_mode dark
+settings|Bluetoothをオフにして|set bluetooth off
+settings|画面を明るくして|bright +10
+power|パソコンをロックして|power lock
+notes|10分のタイマーをセットして|timer 10分
+links|YouTubeを開いて|link youtube
+undo|元に戻して|undo|Discord
+several|Steamを閉じてダークモードをオンにして|close Steam & set dark_mode dark
+question|ダークモードはどうやってオンにするの|nothing
+question|Discordを閉じないで|nothing
+# zh
+apps|打开Discord|open Discord
+apps|帮我打开一下Spotify|open Spotify
+apps|关闭Steam|close Steam
+apps|退出Discord|quit Discord
+sound|把音量调大一点|vol pc +10
+sound|声音小一点|vol pc -10
+sound|音量调到30|vol pc =30
+sound|把Discord静音|mute Discord on
+media|下一首|media next
+media|暂停音乐|media pause
+settings|打开深色模式|set dark_mode dark
+settings|关闭蓝牙|set bluetooth off
+settings|屏幕亮一点|bright +10
+power|锁定电脑|power lock
+notes|设置一个十分钟的计时器|timer 十分钟
+links|打开YouTube|link youtube
+undo|撤销|undo|Discord
+several|关闭Steam然后打开深色模式|close Steam & set dark_mode dark
+question|怎么打开深色模式|nothing
+question|不要关闭Discord|nothing
+# ko
+apps|디스코드 열어줘|open Discord
+apps|Spotify 좀 열어 줄래|open Spotify
+apps|Steam 닫아줘|close Steam
+apps|Discord 종료해줘|quit Discord
+sound|볼륨 올려줘|vol pc +10
+sound|소리 좀 줄여줘|vol pc -10
+sound|볼륨 30으로 해줘|vol pc =30
+sound|Discord 음소거해줘|mute Discord on
+media|다음 곡|media next
+media|음악 멈춰줘|media pause
+settings|다크 모드 켜줘|set dark_mode dark
+settings|블루투스 꺼줘|set bluetooth off
+settings|화면 밝게 해줘|bright +10
+power|컴퓨터 잠가줘|power lock
+notes|10분 타이머 맞춰줘|timer 10분
+links|유튜브 열어줘|link youtube
+undo|되돌려줘|undo|Discord
+several|Steam 닫고 다크 모드 켜줘|close Steam & set dark_mode dark
+question|다크 모드 어떻게 켜|nothing
+question|Discord 닫지 마|nothing

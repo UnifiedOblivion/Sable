@@ -259,7 +259,7 @@ impl Launcher {
     }
     /// What Search holds, or what the tool under the pointer is.
     fn foot_status(&self, c: &Canvas, room: f32, muted: u32) {
-        let found = self.search.hits.len() - usize::from(self.web_row);
+        let found = self.found();
         let text = match self.hover.target {
             Some(Hit::Button(Action::Preferences)) => "Settings   Ctrl ,".into(),
             Some(Hit::Preview) if self.preview => "Hide preview   Ctrl P".into(),

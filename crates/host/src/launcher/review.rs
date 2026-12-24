@@ -284,6 +284,37 @@ fn review_search() {
         save(&format!("classic-{}", look.0), &shoot(&b, p, 1.));
     }
 }
+/// The row that asks Sable: before everything for a request, above the web
+/// for a question, and under the results of a name.
+#[test]
+#[ignore]
+fn review_ask_row() {
+    for look in LOOKS {
+        let mut b = catalogue();
+        let p = styled(&mut b, look);
+        let app = b.inventory.apps[0].name.clone();
+        for (name, words, pane, classic) in [
+            ("request", format!("quit {app}"), false, false),
+            ("question", "why is the sky blue".into(), false, false),
+            ("name", "display".into(), false, false),
+            ("pane", format!("quit {app}"), true, false),
+            ("classic", format!("quit {app}"), false, true),
+        ] {
+            b.prefs.search_layout = if classic {
+                platform_win::preferences::SearchLayout::Classic
+            } else {
+                Default::default()
+            };
+            b.preview = pane;
+            b.set(&words);
+            if name == "name" {
+                files(&mut b, &FILES[..2])
+            }
+            b.update(1., true);
+            save(&format!("ask-{name}-{}", look.0), &shoot(&b, p, 1.))
+        }
+    }
+}
 #[test]
 #[ignore]
 fn review_answers() {

@@ -1,4 +1,5 @@
 1 ICON "assets/sable.ico"
+1 24 "crates/host/sable.manifest"
 
 // The number alone. Setup reads it: an older Sable that is asked to give
 // folders back does not know what that means, and would open instead.

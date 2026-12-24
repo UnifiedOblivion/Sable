@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod access;
+mod acts;
 mod agents;
 mod answers;
 mod cards;
@@ -28,10 +29,13 @@ mod files_window;
 mod files_work;
 mod fullscreen;
 mod glass;
+mod hold;
 mod installed;
 mod instruments;
 mod items;
 mod launcher;
+#[cfg(test)]
+mod linked;
 mod live;
 mod media;
 mod memory;
@@ -52,7 +56,13 @@ mod scenes;
 mod settings_held;
 mod shelf;
 mod side;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../platform-win/src/stage.rs"]
+mod stage;
+mod steps;
 mod time_query;
+mod times;
 mod updates;
 #[cfg(test)]
 mod voice_frames;
@@ -247,16 +257,19 @@ impl Screen {
             && self.edges.bottom.x > 0.
     }
     /// The Notch stays through a full-screen app while it is doing
-    /// something: listening, or open. At rest it steps aside.
+    /// something: listening, open, or saying what Ask does. At rest it steps
+    /// aside.
     pub fn notch_visible(&self) -> bool {
         self.connected
             && self.notch_wanted
-            && (self.edges.top.x > 0.
-                || self
-                    .notch
-                    .as_ref()
-                    .is_some_and(|n| n.1.state != State::Rest))
-            && !(self.fullscreen && self.notch.as_ref().is_none_or(|n| n.1.state == State::Rest))
+            && (self.edges.top.x > 0. || self.notch_says())
+            && !(self.fullscreen && !self.notch_says())
+    }
+    /// The Notch has more to show than what it rests with.
+    pub fn notch_says(&self) -> bool {
+        self.notch
+            .as_ref()
+            .is_some_and(|n| n.1.state != State::Rest || n.1.steps.speaks())
     }
 }
 /// Which of the shell's windows a message is for.
@@ -294,11 +307,12 @@ struct App {
     activity: dictation_activity::Activity,
     dictations: dictations::Dictations,
     memory: memory::Store,
-    undo_setting: Option<desktop::Undo>,
-    /// That change was the last thing asked, so "undo that" means it.
-    undo_last: bool,
-    /// Apps on their way out, each looked for once more after it has gone.
-    quits: Vec<live::Worker<desktop::QuitTold>>,
+    /// What Ask is doing on this PC, and what of it can be taken back.
+    acts: acts::Acts,
+    /// What Ask does and did, as the Notch shows it.
+    deeds: steps::Deeds,
+    /// Apps that have ended, each looked for once more.
+    quits: Vec<live::Worker<Option<String>>>,
 
     settings: Option<live::Worker<(settings::States, settings::Network)>>,
     control: Option<live::Worker<bool>>,
@@ -392,7 +406,6 @@ struct App {
     research: voice::research::Desk,
     research_news: Option<voice_host::ResearchNews>,
     write_reply: Option<std::sync::mpsc::Sender<bool>>,
-    pending_desktop: Option<desktop::PendingDesktop>,
     edit_review: Option<(String, std::sync::mpsc::Sender<voice::pipeline::EditChoice>)>,
     /// Foreground window captured at voice key-down for gated text insertion.
     voice_target: Option<insert::WindowIdentity>,
@@ -529,8 +542,8 @@ impl App {
             activity: dictation_activity::Activity::default(),
             dictations: Default::default(),
             memory: memory::Store::open(live),
-            undo_setting: None,
-            undo_last: false,
+            acts: Default::default(),
+            deeds: Default::default(),
             quits: vec![],
 
             settings: None,
@@ -589,7 +602,6 @@ impl App {
             research: voice_host::new_desk(),
             research_news: None,
             write_reply: None,
-            pending_desktop: None,
             edit_review: None,
             voice_target: None,
             session_style: None,
@@ -775,6 +787,8 @@ impl App {
     fn end(&mut self) {
         folders::let_go_all();
         self.restore_windows_taskbar();
+        // A screen that was only tried goes back now, and the PC may sleep.
+        tune::end();
         // Nobody saves what is owed after this.
         storage::read_again(LAST);
     }
@@ -1156,6 +1170,7 @@ impl App {
         island.style_label = voice::cleanup::style_label(prefs.voice_cleanup_style);
         island.animate = prefs.animate_avatar;
         island.avatar_hue = Some(prefs.accent.ramp().live);
+        island.thread = hold::line::Look::of(World::Gel, prefs.accent.ramp()).inks();
         island.hue = hue
     }
     /// Give one window its glass, or take it away. The compositor is
@@ -2317,6 +2332,12 @@ impl App {
         Ok(())
     }
 }
+/// The Sable of every day, which also writes down how long Ask takes.
+const ASK_TRACE: &str = "--ask-trace";
+/// What this start is for. Nothing: to be the shell.
+fn flag() -> Option<std::ffi::OsString> {
+    std::env::args_os().nth(1).filter(|a| a != ASK_TRACE)
+}
 /// Re-attach to an existing parent terminal only for interactive CLI flags
 /// (proofs, exports, usage) when stdout is not already redirected. Never
 /// allocates a console window and never runs for normal GUI startup or
@@ -2336,6 +2357,7 @@ fn attach_parent_console_if_cli() {
                 | "--files-guest"
                 | "--files-pictures"
                 | "--remove-agent-hooks"
+                | ASK_TRACE
         )
     ) {
         return;
@@ -2349,6 +2371,7 @@ fn attach_parent_console_if_cli() {
     }
 }
 fn main() -> AnyResult<()> {
+    platform_win::tune::serve();
     if std::env::args_os()
         .nth(1)
         .is_some_and(|v| v == "--agent-hook")
@@ -2508,7 +2531,7 @@ fn run() -> AnyResult<()> {
     // Held until the shell has closed, also by one that goes on beside an
     // older copy: the next to start must find the profile taken.
     let mut _only = None;
-    if std::env::args_os().nth(1).is_none() {
+    if flag().is_none() {
         if let Err(err) = storage::check_profile() {
             use windows::core::w;
             unsafe {
@@ -2530,7 +2553,7 @@ fn run() -> AnyResult<()> {
             _only = name
         }
     }
-    let keys = if std::env::args_os().nth(1).is_none() {
+    let keys = if flag().is_none() {
         // Other apps can hold every shortcut Search would take. Sable starts
         // all the same: the tray opens Search, and Settings offers another.
         Hotkey::register_prefs(&HotkeyPrefs::default(), false).unwrap_or_default()
@@ -2541,8 +2564,8 @@ fn run() -> AnyResult<()> {
         "Search shortcut {}. Conflicts {:?}",
         keys.name, keys.conflicts
     );
-    let mut args = std::env::args_os().skip(1);
-    let flag = args.next();
+    let args = std::env::args_os().skip(2);
+    let flag = flag();
     // Use native separators for shell data objects and keep the scoped
     // search fixture outside the excluded build tree.
     let alias = match flag.as_deref().and_then(|a| a.to_str()) {
@@ -2592,6 +2615,11 @@ fn run() -> AnyResult<()> {
             // proof never reaches this line.
             hardware::arm();
             files_work::repair();
+            acts::recover();
+            let asked = std::env::args_os().nth(1).is_some_and(|a| a == ASK_TRACE);
+            if let Some(dir) = storage::data_dir().filter(|_| asked || cfg!(debug_assertions)) {
+                voice::trace::to(dir.join("ask-trace.tsv"))
+            }
             // Start the same background work while the main thread loads
             // the saved layout. Results arrive via the window message queue.
             app.watch(None);
