@@ -202,8 +202,8 @@ settings	Can you make the dock bigger for me	sable-setting:dock_icon_size	cmd
 windows	Minimize this window	minimize:thiswindow	cmd
 windows	Minimize this	minimize:this	cmd
 windows	Minimize Chrome	minimize:chrome	cmd
-windows	Minimize everything	show-desktop	new
-windows	Show my desktop	show-desktop	new
+windows	Minimize everything	show_desktop:do	new
+windows	Show my desktop	show_desktop:do	new
 windows	Maximize this window	maximize:this	new
 windows	Maximize Chrome	maximize:chrome	new
 windows	Make this full screen	maximize:this	new
