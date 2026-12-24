@@ -88,6 +88,7 @@ impl App {
                 Cue::AnswerReady => p.cue_answer,
                 Cue::ReportReady => p.cue_report,
                 Cue::TimerDone => p.cue_timer,
+                Cue::Done | Cue::Asks | Cue::NotDone => p.cue_acts,
                 _ => true,
             };
             if !on {

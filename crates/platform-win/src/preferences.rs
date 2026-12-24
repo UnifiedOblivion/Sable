@@ -1592,6 +1592,8 @@ pub struct Preferences {
     pub cue_answer: bool,
     pub cue_report: bool,
     pub cue_timer: bool,
+    /// What Ask did, could not do, or has to ask first.
+    pub cue_acts: bool,
     pub dictation_gesture: DictationGesture,
     pub follow_focus: bool,
     pub reply_seconds: u8,
@@ -1857,6 +1859,12 @@ pub struct Preferences {
     pub ask_inside_apps: Consent,
     /// Send Ask's questions only to hosts that keep nothing of them.
     pub ask_private_hosts: bool,
+    /// Ask may do things on this PC: open and close apps, work the volume and
+    /// the music, change settings. `desktop_actions` is what it was called.
+    pub ask_acts: bool,
+    /// Look up a song by its name at Apple when none on this PC fits. The
+    /// name is sent.
+    pub ask_song_search: bool,
     /// Speak assistant replies aloud via Windows SpeechSynthesizer.
     pub voice_speak_replies: bool,
     /// Whether dictated text pastes into the focused app or copies to clipboard only.
@@ -2070,6 +2078,7 @@ impl Default for Preferences {
             cue_answer: false,
             cue_report: true,
             cue_timer: true,
+            cue_acts: true,
             dictation_gesture: DictationGesture::DoubleTap,
             follow_focus: true,
             reply_seconds: 18,
@@ -2242,6 +2251,8 @@ impl Default for Preferences {
             ask_model_acts: Consent::Unasked,
             ask_inside_apps: Consent::Unasked,
             ask_private_hosts: true,
+            ask_acts: true,
+            ask_song_search: true,
             voice_speak_replies: true,
             voice_insert_mode: InsertBehavior::Paste,
             voice_cleanup_style: CleanupStyle::Clean,
@@ -2274,6 +2285,7 @@ struct Held {
     favourites: bool,
     visualizer: bool,
     print: bool,
+    acts: bool,
 }
 fn migrate(state: &mut serde_json::Value) {
     use serde_json::{json, Value};
@@ -2468,6 +2480,7 @@ impl Preferences {
             keep_dictations: false,
             monitor_agents: false,
             hide_windows_taskbar: false,
+            ask_song_search: false,
             ..Self::default()
         }
     }
@@ -2492,6 +2505,7 @@ impl Preferences {
             favourites: has("hub_items"),
             visualizer: has("visualizer"),
             print: has("print_pattern"),
+            acts: has("ask_acts"),
         })
     }
 
@@ -2526,6 +2540,7 @@ impl Preferences {
             favourites: true,
             visualizer: true,
             print: true,
+            acts: true,
         })
     }
 
@@ -2541,6 +2556,11 @@ impl Preferences {
             p.print_pattern = p.dither_pattern
         }
         p.dither_pattern = p.print_pattern.older();
+        // Whoever had switched off what Ask does on this PC keeps it off,
+        // whichever build the change was made in.
+        if !held.acts || p.desktop_actions != p.ask_acts {
+            p.ask_acts = p.desktop_actions
+        }
         crate::widgets::tidy_dock(&mut p.dock_widgets);
         crate::widgets::tidy_hub(&mut p.hub_widgets);
         crate::widgets::tidy_faces(&mut p.widget_faces);
@@ -3209,6 +3229,10 @@ mod tests {
             ask_model_acts: Consent::Allowed,
             ask_inside_apps: Consent::Refused,
             ask_private_hosts: false,
+            ask_acts: false,
+            desktop_actions: false,
+            ask_song_search: false,
+            cue_acts: false,
             voice_speak_replies: false,
             voice_insert_mode: InsertBehavior::CopyOnly,
             voice_cleanup_style: CleanupStyle::Concise,
@@ -3775,6 +3799,23 @@ mod tests {
         // That build kept the newer name and changed the one it knows.
         let back = Preferences::restore(br#"{"print_pattern":"Glyphs","dither_pattern":"Lines"}"#);
         assert_eq!(back.print_pattern, Lines);
+    }
+    #[test]
+    fn what_ask_may_do_stays_as_the_person_left_it() {
+        let new = Preferences::default();
+        assert!(new.ask_acts && new.ask_song_search && new.ask_private_hosts && new.cue_acts);
+        // Nobody has been asked yet, and nothing takes that for a yes.
+        assert_eq!(new.ask_model_acts, Consent::Unasked);
+        assert_eq!(new.ask_inside_apps, Consent::Unasked);
+        // A file from 0.8.0 has only the older name.
+        assert!(!Preferences::restore(br#"{"desktop_actions":false}"#).ask_acts);
+        assert!(Preferences::restore(br#"{"desktop_actions":true}"#).ask_acts);
+        // That build kept the newer name and changed the one it knows.
+        let back = Preferences::restore(br#"{"ask_acts":true,"desktop_actions":false}"#);
+        assert!(!back.ask_acts && !back.desktop_actions);
+        assert_eq!(Preferences::restore(&back.merge(b"{}")), back);
+        // With settings nobody can read, no name is sent anywhere.
+        assert!(!Preferences::cautious().ask_song_search);
     }
     #[test]
     fn numbers_are_clamped_and_controls_stay_whole() {

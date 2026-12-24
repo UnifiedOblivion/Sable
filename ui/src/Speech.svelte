@@ -124,6 +124,7 @@
     ['cue_answer','When an answer is ready','answer'],
     ['cue_report','When a research report is ready','report'],
     ['cue_timer','When a timer ends','timer'],
+    ['cue_acts','When Ask did something, could not, or has a question','done'],
     ['agent_attention_chime','When an agent needs you','alert'],
     ['cue_agent_done','When an agent finishes','agent_done'],
     ['cue_agent_failed','When an agent fails','agent_failed'],
