@@ -147,7 +147,11 @@ fn report_scroll(t: &mut Table, what: &str, r: (Vec<f64>, Vec<f64>, f64, usize))
     apart.sort_by(f64::total_cmp);
     let part = |v: &[f64], p: f64| v[((v.len() - 1) as f64 * p) as usize];
     let frame = 1000. / 144.;
-    let late = took.iter().filter(|t| **t > frame).count();
+    // Drawn for too long, or begun a refresh too late while one followed the
+    // other. A busy PC does the second to every program.
+    let long = took.iter().filter(|t| **t > frame).count();
+    let steady = part(&apart, 0.5) < frame * 1.5;
+    let gaps = apart.iter().filter(|t| steady && **t > frame * 1.5).count();
     println!(
         "{what}: {} pictures, drawn in {:.2} ms, 99 of 100 in {:.2}, the longest {:.2}; apart {:.2}, 99 of 100 {:.2}, the most {:.2}; {share:.1}% of a core; {blank} looks without an icon",
         took.len(),
@@ -161,8 +165,11 @@ fn report_scroll(t: &mut Table, what: &str, r: (Vec<f64>, Vec<f64>, f64, usize))
     t.row(
         what,
         "no late picture",
-        format!("{late} of {} over {frame:.1} ms", took.len()),
-        late == 0,
+        format!(
+            "{long} of {} drawn for over {frame:.1} ms, {gaps} refreshes missed",
+            took.len()
+        ),
+        long + gaps == 0,
     );
     t.row(
         &format!("{what}, one core"),
@@ -515,7 +522,7 @@ fn the_windows_of_a_process() {
         assert!(until(8000, |m| m.rested
             && m.engine.warp
             && m.card.is_none()));
-        settle(1500);
+        settle(3000);
         step("at rest, with the processor again");
         let (before, mut woke, mut cpu) = (threads(), 0, 0.);
         let me = unsafe { GetCurrentThreadId() };

@@ -344,10 +344,7 @@ fn begins(name: &[u8], wanted: &[char]) -> bool {
 /// Whether each file matches a filter: every word of it somewhere in the
 /// name, or a pattern with `*` and `?` for the whole of it.
 fn matching(list: &Listing, filter: &str) -> Vec<bool> {
-    let words = filter
-        .split_whitespace()
-        .map(|w| Word::new(&w.to_lowercase()));
-    let words: Vec<Word> = words.collect();
+    let words: Vec<Word> = filter.split_whitespace().map(Word::new).collect();
     let mut kept = vec![true; list.len()];
     if words.is_empty() {
         return kept;
@@ -360,8 +357,19 @@ fn matching(list: &Listing, filter: &str) -> Vec<bool> {
     };
     let part = list.len().div_ceil(hands).max(1);
     let look = |from: usize, kept: &mut [bool]| {
+        // One room for all names. With one for each, the hands would wait
+        // for each other at the heap.
+        let mut letters = vec![];
         for (i, kept) in kept.iter_mut().enumerate() {
-            *kept = words.iter().all(|w| w.is_in(list, from + i))
+            let name = list.name(from + i);
+            *kept = if name.is_ascii() {
+                // Most names are, and are compared where they lie.
+                words.iter().all(|w| w.is_in_plain(name))
+            } else {
+                letters.clear();
+                letters.extend(small(&list.shown(from + i)));
+                words.iter().all(|w| w.is_in(&letters))
+            }
         }
     };
     if hands == 1 {
@@ -375,6 +383,12 @@ fn matching(list: &Listing, filter: &str) -> Vec<bool> {
     });
     kept
 }
+/// The small letters of a text. Greek has two for one capital, and either is
+/// found by either.
+fn small(text: &str) -> impl Iterator<Item = char> + '_ {
+    let one = |c| if c == 'ς' { 'σ' } else { c };
+    text.chars().flat_map(char::to_lowercase).map(one)
+}
 /// One word of a filter, in small letters.
 struct Word {
     text: String,
@@ -384,26 +398,25 @@ struct Word {
 impl Word {
     fn new(text: &str) -> Self {
         Self {
-            text: text.into(),
-            letters: text.chars().collect(),
+            text: small(text).collect(),
+            letters: small(text).collect(),
             pattern: text.contains(['*', '?']),
         }
     }
-    fn is_in(&self, list: &Listing, i: usize) -> bool {
-        let name = list.name(i);
-        if name.is_ascii() {
-            // Most names are, and are compared where they lie.
-            return if self.pattern {
-                fits(name, &self.letters, |b| b.to_ascii_lowercase() as char)
-            } else {
-                self.text.is_ascii() && holds(name, self.text.as_bytes())
-            };
-        }
-        let name = list.shown(i).to_lowercase();
+    /// For a name that has no letters but the plain ones.
+    fn is_in_plain(&self, name: &[u8]) -> bool {
         if self.pattern {
-            fits(&name.chars().collect::<Vec<_>>(), &self.letters, |c| *c)
+            fits(name, &self.letters, |b| b.to_ascii_lowercase() as char)
         } else {
-            name.contains(self.text.as_str())
+            self.text.is_ascii() && holds(name, self.text.as_bytes())
+        }
+    }
+    /// For any other, in small letters.
+    fn is_in(&self, name: &[char]) -> bool {
+        if self.pattern {
+            fits(name, &self.letters, |c| *c)
+        } else {
+            name.windows(self.letters.len()).any(|w| w == self.letters)
         }
     }
 }
@@ -629,6 +642,12 @@ pub mod tests {
         ] {
             assert!(!fit(name, pattern), "{name} {pattern}")
         }
+        // A capital that is one of two small letters.
+        let mut greek = folder(&["ΟΔΟΣ.txt", "οδοσ.txt", "οδός.txt"]);
+        for (filter, n) in [("οδος", 2), ("ΟΔΟΣ", 2), ("*ς.TXT", 3)] {
+            greek.set_filter(filter);
+            assert_eq!(greek.rows.len(), n, "{filter:?}")
+        }
         // Several hands find in a long folder what one does.
         let names: Vec<String> = (0..25_000).map(|i| format!("Übung {i}.txt")).collect();
         let mut long: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -642,6 +661,37 @@ pub mod tests {
         ] {
             f.set_filter(filter);
             assert_eq!(f.rows.len(), n, "{filter:?}")
+        }
+    }
+    #[test]
+    #[ignore = "Prints how long a filter over 100,000 names takes"]
+    fn time_of_a_filter() {
+        let names: Vec<String> = (0..100_000)
+            .map(|i| {
+                let word = ["Report", "photo", "Übersicht", "notes"][i % 4];
+                format!("{word} {i} of the year.{}", ["txt", "png", "docx"][i % 3])
+            })
+            .collect();
+        let mut f = folder(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let list = f.list.clone();
+        for filter in ["r", "report 7", "übers", "*", "*5", "*5?.png", "Üb*g"] {
+            let time = |work: &mut dyn FnMut()| {
+                let mut all: Vec<_> = (0..9)
+                    .map(|_| {
+                        let from = std::time::Instant::now();
+                        work();
+                        from.elapsed()
+                    })
+                    .collect();
+                all.sort();
+                (all[4], all[8])
+            };
+            let names = time(&mut || drop(matching(&list, filter)));
+            let whole = time(&mut || {
+                f.filter.clear();
+                f.set_filter(filter)
+            });
+            println!("{filter:?}: names {names:.1?}, all {whole:.1?}")
         }
     }
     #[test]
