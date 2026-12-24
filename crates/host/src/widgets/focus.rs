@@ -618,9 +618,10 @@ pub mod tests {
         assert!(f.finish(&mut book, now));
         assert!(book.timer().is_none() && f.stage() == Stage::Done);
         let day = when::day_of(&when::local(now).unwrap());
-        let total: u32 = (day - 2..=day + 1).map(|d| f.log.day(d).minutes).sum();
-        assert_eq!(total, 30);
-        assert_eq!(f.log.day(day).sessions, 1);
+        // Close to midnight they fall on two days.
+        let days = || (day - 2..=day + 1).map(|d| f.log.day(d));
+        assert_eq!(days().map(|d| d.minutes).sum::<u32>(), 30);
+        assert_eq!(days().map(|d| d.sessions).sum::<u32>(), 1);
         // The ring stands a while and then the timer is ready again.
         assert!(f.tick(&mut book, now + 1000) <= REST);
         assert_eq!(f.tick(&mut book, now + 7000), f64::INFINITY);

@@ -364,6 +364,12 @@ impl Engine {
         self.last_open_ms
     }
 
+    /// Set once the person stops the present turn. What the host does for
+    /// that turn on another thread looks at it before each step.
+    pub fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
+
     /// Drain pending events from pipeline workers and keep `self.phase` synchronized.
     pub fn drain(&mut self) -> Vec<VoiceEvent> {
         let mut out = Vec::new();
@@ -1468,7 +1474,8 @@ fn run_pipeline(
                                 Some(cmd)
                             } else {
                                 if cmd.explicit_local_quit(&text) {
-                                    if let crate::desktop::Command::Quit(name) = cmd {
+                                    use crate::desktop::Command::{ForceQuit, Quit};
+                                    if let Quit(name) | ForceQuit(name) = cmd {
                                         local_unknown_quit = Some(name);
                                     }
                                 }
@@ -1606,10 +1613,9 @@ fn run_pipeline(
             let first = if let Some(cmd) = desktop {
                 let mut immediate = None;
                 let mut approved = true;
-                if matches!(
-                    cmd,
-                    crate::desktop::Command::Close(_) | crate::desktop::Command::Quit(_)
-                ) {
+                // A plain quit or close costs no work: an app that would
+                // lose some asks for itself, and is then left open.
+                if matches!(cmd, crate::desktop::Command::ForceQuit(_)) {
                     let (prep_tx, prep_rx) = mpsc::channel();
                     emit(tx, wake, VoiceEvent::PrepareDesktop(cmd.clone(), prep_tx));
                     match prep_rx.recv_timeout(std::time::Duration::from_secs(5)) {
@@ -1662,8 +1668,17 @@ fn run_pipeline(
                 } else if approved && !cancel.load(Ordering::Acquire) {
                     let (reply, rx) = mpsc::channel();
                     emit(tx, wake, VoiceEvent::Desktop(cmd, reply));
-                    rx.recv_timeout(std::time::Duration::from_secs(20))
-                        .unwrap_or_else(|_| "Windows did not report a result.".into())
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    loop {
+                        match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                            Ok(result) => break result,
+                            // Stopped: the end of this turn is told below.
+                            _ if cancel.load(Ordering::Acquire) => break "Cancelled.".into(),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                                if std::time::Instant::now() < deadline => {}
+                            Err(_) => break "Windows did not report a result.".into(),
+                        }
+                    }
                 } else {
                     "Cancelled.".into()
                 };
@@ -3355,11 +3370,11 @@ mod tests {
 
     #[test]
     fn quit_command_prepares_confirms_executes_and_handles_unknown_pc_apps_locally() {
-        // 1. Approved quit: PrepareDesktop -> ConfirmWrite -> Desktop(Quit) -> Answered.
+        // 1. Approved force quit: PrepareDesktop -> ConfirmWrite -> Desktop -> Answered.
         for approve in [true, false] {
             let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
             let transport = Arc::new(ScriptedTransport {
-                transcript: "Quit Discord entirely on my PC".into(),
+                transcript: "Force quit Discord on my PC".into(),
                 answer: "LLM should never be called".into(),
                 log: log.clone(),
             });
@@ -3390,20 +3405,20 @@ mod tests {
             for ev in rx {
                 match ev {
                     VoiceEvent::PrepareDesktop(cmd, reply) => {
-                        assert_eq!(cmd, crate::desktop::Command::Quit("Discord".into()));
+                        assert_eq!(cmd, crate::desktop::Command::ForceQuit("Discord".into()));
                         saw_prep = true;
                         let _ = reply.send(DesktopPrep::Confirm {
-                            summary: "Quit app completely".into(),
+                            summary: "Force quit app".into(),
                             preview: "Discord (3 processes) — unsaved work may be lost".into(),
                         });
                     }
                     VoiceEvent::ConfirmWrite { summary, reply, .. } => {
-                        assert_eq!(summary, "Quit app completely");
+                        assert_eq!(summary, "Force quit app");
                         saw_confirm = true;
                         let _ = reply.send(approve);
                     }
                     VoiceEvent::Desktop(cmd, reply) => {
-                        assert_eq!(cmd, crate::desktop::Command::Quit("Discord".into()));
+                        assert_eq!(cmd, crate::desktop::Command::ForceQuit("Discord".into()));
                         saw_exec = true;
                         let _ = reply.send("Quit Discord.".into());
                     }
@@ -3429,10 +3444,70 @@ mod tests {
             );
         }
 
+        // A plain quit or close needs no card and no click. Stop is heard
+        // while the host is still at it, and ends the turn at once.
+        for (said, stopped) in [
+            ("Quit Discord", false),
+            ("Close Discord", false),
+            ("Quit Discord", true),
+        ] {
+            let mut cfg = PipelineConfig {
+                speak_replies: false,
+                ..Default::default()
+            };
+            cfg.known_apps.insert("discord".into());
+            let (tx, rx) = mpsc::channel();
+            let wake: WakeFn = Arc::new(|| {});
+            let cancel = Arc::new(AtomicBool::new(false));
+            let stop = cancel.clone();
+            let worker = std::thread::spawn(move || {
+                run_pipeline(
+                    synthetic_capture(1000., 300),
+                    Mode::Ask { web_search: false },
+                    cfg,
+                    None,
+                    Arc::new(ScriptedTransport {
+                        transcript: said.into(),
+                        answer: "unused".into(),
+                        log: Default::default(),
+                    }),
+                    Arc::new(LiveSpectrum::new()),
+                    cancel,
+                    &tx,
+                    &wake,
+                );
+            });
+            let mut held = None;
+            let mut answers = vec![];
+            for ev in rx {
+                match ev {
+                    VoiceEvent::PrepareDesktop(..) | VoiceEvent::ConfirmWrite { .. } => {
+                        panic!("{said} asked first")
+                    }
+                    VoiceEvent::Desktop(_, reply) if stopped => {
+                        held = Some((reply, std::time::Instant::now()));
+                        stop.store(true, Ordering::Release);
+                    }
+                    VoiceEvent::Desktop(_, reply) => reply.send("Quit Discord.".into()).unwrap(),
+                    VoiceEvent::Answered { answer, .. } => answers.push(answer),
+                    VoiceEvent::Done => break,
+                    _ => {}
+                }
+            }
+            worker.join().unwrap();
+            if stopped {
+                let (_reply, at) = held.expect("the host was asked");
+                assert!(at.elapsed() < Duration::from_secs(5));
+                assert!(answers.is_empty());
+            } else {
+                assert_eq!(answers, ["Quit Discord."]);
+            }
+        }
+
         // 2. Immediate resolution (e.g. not running / protected) skips ConfirmWrite and Desktop.
         {
             let transport = Arc::new(ScriptedTransport {
-                transcript: "Quit Discord".into(),
+                transcript: "Force quit Discord".into(),
                 answer: "unused".into(),
                 log: Arc::new(Mutex::new(Vec::new())),
             });

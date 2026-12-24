@@ -304,9 +304,13 @@ struct App {
     activity: dictation_activity::Activity,
     dictations: dictations::Dictations,
     memory: memory::Store,
-    undo_setting: Option<(serde_json::Value, serde_json::Value)>,
     /// What Ask does and did, as the Notch shows it.
     deeds: steps::Deeds,
+    undo_setting: Option<desktop::Undo>,
+    /// That change was the last thing asked, so "undo that" means it.
+    undo_last: bool,
+    /// Apps on their way out, each looked for once more after it has gone.
+    quits: Vec<live::Worker<desktop::QuitTold>>,
 
     settings: Option<live::Worker<(settings::States, settings::Network)>>,
     control: Option<live::Worker<bool>>,
@@ -538,6 +542,8 @@ impl App {
             dictations: Default::default(),
             memory: memory::Store::open(live),
             undo_setting: None,
+            undo_last: false,
+            quits: vec![],
             deeds: Default::default(),
 
             settings: None,

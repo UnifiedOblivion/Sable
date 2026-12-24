@@ -73,11 +73,18 @@ Start a fresh **Ask** with **Ctrl+Win+Shift**. Direct commands run on the PC aft
 | Adjust the Dock | “Set hover lift to 75 percent” or “Set indicator intensity to 130 percent” |
 | Tune voice, Notch and Side Notch | “Set speech volume to 60 percent”, “Set Notch scale to large”, “Set Side Notch size to large”, “Set the visualizer to Horizon”, or “Turn on notch temperature” |
 | Pick a writing style | “Set my writing style to coding” or “Set the writing style for Slack to concise” |
-| Reverse a voice change | “Undo last setting” works during the same session if the setting hasn’t changed again. |
-| Open or manage an app | “Open VS Code”, “Minimize this window”, “Close this window” or “Quit Discord”. Closing a window or quitting an app requires confirmation. |
+| Switch Windows to dark or light | “Turn on dark mode” or “Light mode”. Say “Make Sable dark” to change only Sable. |
+| Reverse a voice change | “Undo last setting” works during the same session if the setting hasn’t changed since. “Undo” right after a change does the same. |
+| Open or manage an app | “Open VS Code”, “Minimize this window”, “Close this window” or “Quit Discord”. An app that asks you something stays open and comes to the front. An app that keeps working after its windows close is left running, and Sable tells you. |
+| Close an app that hides in the tray | “Close Discord” ends it too. “Close this window” closes only the window. |
+| End an app that doesn’t respond | “Force quit Discord”. Sable asks first, because unsaved work may be lost. |
 | Search inside an app | “Search Notepad for release notes”. Sable needs an accessible Find field. |
-| Adjust one app | “Set Slack volume to 30 percent”. The app needs an active audio session. |
+| Change the PC’s volume | “Turn the volume down”, “Set the volume to 30 percent” or “Mute” |
+| Adjust one app | “Set Slack to 30 percent”, “Turn Slack down” or “Mute Slack”. The app needs an active audio session. |
+| Control what plays | “Pause”, “Play”, “Next song” or “Previous song” |
 | Find media | “Find photos of London” or “Make a playlist of jazz” |
+
+A terminal closes the same way its close button does, without asking, even while a command is running.
 
 Media search checks the Windows Pictures or Music folder, including subfolders, with a limit of 25,000 entries and 500 matches. It checks file and folder names and samples descriptive tags from up to 600 local files for up to four seconds. It doesn’t analyze image contents. Explorer selects the first matching photo. Each playlist is a new M3U8 file in Music.
 

@@ -8,7 +8,12 @@ pub enum Change {
     Explain(String),
     Show(usize),
     AppStyle(String, AppRule),
+    /// Windows' own dark or light mode, for its apps and for itself.
+    WindowsDark(bool),
+    /// "Undo last setting": the last setting, whatever was asked since.
     Undo,
+    /// "Undo that": the last thing that was asked.
+    UndoThat,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppRule {
@@ -40,6 +45,66 @@ fn normalize(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+/// "Dark mode" is Windows'. Sable's own is asked for by its name: "Sable's
+/// dark mode", "make Sable dark". A name said first only calls Sable.
+fn dark_mode(input: &str) -> Option<Change> {
+    let said = input.trim().trim_end_matches(['.', '!', '?']);
+    let whole = said.to_lowercase().replace('’', "'");
+    let own = [
+        "sable's",
+        "sable dark",
+        "sable light",
+        "sable to dark",
+        "sable to light",
+        "in sable",
+        "for sable",
+    ]
+    .iter()
+    .any(|s| whole.contains(s));
+    let said = crate::desktop::after_address(crate::desktop::without_manners(said));
+    let words = said
+        .to_lowercase()
+        .replace(['-', ','], " ")
+        .split_whitespace()
+        .filter(|w| {
+            !matches!(
+                w.trim_end_matches("'s").trim_end_matches("’s"),
+                "the" | "my" | "to" | "in" | "for" | "windows" | "sable" | "pc" | "computer"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    // Only "make Windows dark" says it without the word mode.
+    let words = match words.replacen(" mode", "", 1) {
+        w if w != words => w,
+        w if w == "make dark" || w == "make light" => w,
+        _ => return None,
+    };
+    let (dark, name) = match () {
+        _ if words.contains("dark") => (true, "dark"),
+        _ if words.contains("light") => (false, "light"),
+        _ => return None,
+    };
+    let on = match words.replacen(name, "*", 1).as_str() {
+        "*" | "* on" | "turn on *" | "turn * on" | "switch *" | "switch on *" | "switch * on"
+        | "enable *" | "use *" | "set *" | "change *" | "make *" | "go *" | "activate *" => true,
+        "* off" | "turn off *" | "turn * off" | "switch off *" | "switch * off" | "disable *" => {
+            false
+        }
+        _ => return None,
+    };
+    let dark = dark == on;
+    Some(if own {
+        apply(
+            "settings_theme",
+            json!(if dark { "Dark" } else { "Light" }),
+            "dark mode",
+            if dark { "on" } else { "off" },
+        )
+    } else {
+        WindowsDark(dark)
+    })
+}
 pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
     if input.contains(['\n', '\r', ';'])
         || input
@@ -49,12 +114,16 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
     {
         return None;
     }
+    if let Some(change) = dark_mode(input) {
+        return Some(change);
+    }
     let norm = normalize(input);
     let q = norm.as_str();
     match q {
         "undo last setting" | "undo last settings change" | "undo last sable change" => {
             return Some(Undo)
         }
+        "undo" | "undo that" | "undo it" | "undo this" => return Some(UndoThat),
         "open settings" | "open sable settings" | "show settings" => return Some(Show(0)),
         "open ask history" | "show ask history" | "show previous answers" => return Some(Show(11)),
         "open memory" | "show memory" | "open assistant memory" | "show my memories" => {
@@ -176,7 +245,6 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         ("circle during dictation", "circle_while_dictating"),
         ("spoken replies", "voice_speak_replies"),
         ("assistant voice", "voice_speak_replies"),
-        ("dark mode", "dark"),
         ("dock auto hide", "hide"),
         ("live preview", "voice_live_preview"),
         ("window previews", "window_previews"),
@@ -203,12 +271,6 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
                     format!("{label} is {state}."),
                 ),
                 "voice_speak_replies" if on && p.speech_provider!=platform_win::preferences::SpeechProvider::Windows && !p.voice_speak_replies=>Explain("Turn on cloud speech in Voice settings to confirm use of your speech provider.".into()),
-                "dark" => apply(
-                    "settings_theme",
-                    json!(if on { "Dark" } else { "Light" }),
-                    label,
-                    state,
-                ),
                 "hide" => apply(
                     "dock_visibility",
                     json!(if on { "Smart" } else { "Always" }),
@@ -440,7 +502,7 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
 fn only_known_settings_are_writable() {
     let p = Preferences::default();
     for words in [
-        "turn on dark mode",
+        "turn on Sable's dark mode",
         "set hover magnification to 80 percent",
         "set the sound palette to glass",
         "set dock widgets to separate",
@@ -535,4 +597,51 @@ fn only_known_settings_are_writable() {
     ] {
         assert!(parse(s, &p).is_none())
     }
+}
+#[test]
+fn dark_mode_is_windows_unless_sable_is_named() {
+    let p = Preferences::default();
+    for (words, dark) in [
+        ("Turn on dark mode", true),
+        ("Turn dark mode on.", true),
+        ("Dark mode on", true),
+        ("Light mode", false),
+        ("Switch to dark mode", true),
+        ("Switch Windows to light mode", false),
+        ("Turn off dark mode", false),
+        ("Turn light mode off", true),
+        ("Make Windows dark", true),
+        ("Can you turn on dark mode for me, please?", true),
+        // Said first, the name only calls.
+        ("Hey Sable, turn on dark mode", true),
+        ("Sable, dark mode on", true),
+    ] {
+        assert_eq!(parse(words, &p), Some(WindowsDark(dark)), "{words}");
+    }
+    for (words, theme) in [
+        ("Turn on Sable's dark mode", "Dark"),
+        ("Turn off Sable’s dark mode", "Light"),
+        ("Make Sable dark", "Dark"),
+        ("Make Sable light, please", "Light"),
+        ("Sable dark mode", "Dark"),
+        ("Turn on dark mode in Sable", "Dark"),
+        ("Set the theme to dark", "Dark"),
+    ] {
+        assert!(
+            matches!(parse(words, &p), Some(Apply(patch, _)) if patch == json!({"settings_theme":theme})),
+            "{words}"
+        );
+    }
+    for words in [
+        "Should I turn on dark mode?",
+        "Explain how to turn on dark mode",
+        "Dark mode is better than light mode",
+        "Make it dark",
+        "Turn on the light",
+        "A dark mode for my website",
+    ] {
+        assert_eq!(parse(words, &p), None, "{words}");
+    }
+    assert_eq!(parse("Undo that.", &p), Some(UndoThat));
+    assert_eq!(parse("Undo last setting", &p), Some(Undo));
 }
