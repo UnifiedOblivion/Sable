@@ -364,7 +364,7 @@ export type Pin = { open_only?: boolean; name: string; id: string; windows?: num
 export type BuiltIn = { id: string; name: string; present: boolean }
 /** The items a small picture of the Dock draws: those with an icon of their own. */
 export const tiles = (pins: Pin[]) => pins.filter(p => p.kind !== 'Spacer' && p.kind !== 'Widget')
-export type UpdateInfo = {current:string;checked:number|null;busy:boolean;error:string|null;ready:boolean;progress:number;available:{tag:string;notes:string;size:number}|null}
+export type UpdateInfo = {current:string;checked:number|null;busy:boolean;error:string|null;ready:boolean;progress:number;waits:boolean;available:{tag:string;notes:string;size:number}|null}
 export type NotebookEntry={id:number;body:string;due:number;alarm:boolean;done:boolean;timer_ms?:number}
 export type Turn={id:number;at:number;question:string;answer:string;starred:boolean;parent:number|null;partial:boolean}
 /** One dictation in Dictation history: what was heard, what was written, and where it went. */

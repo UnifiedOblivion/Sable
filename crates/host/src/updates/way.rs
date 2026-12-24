@@ -1,0 +1,144 @@
+//! Whoever changes files makes way for a new version.
+//!
+//! The one process that does that stops at its next safe place. What it was
+//! doing stays on record, and the new version goes on with it. Until the
+//! program is replaced its lock is held here, so that no other such process
+//! starts: a window of Files asks for one as soon as its job has stopped.
+use fileops::{
+    sys::Sys,
+    work::{self, Lock},
+};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering::SeqCst},
+    time::Duration,
+};
+
+/// It is waited this long before the person hears what for.
+const SOON: Duration = Duration::from_millis(500);
+/// So often the lock is tried where nobody seems to have it.
+const TRIES: u32 = 100;
+
+/// Nobody changes files, and nobody will while this is held.
+pub struct Free(#[allow(dead_code)] Option<Lock>);
+
+/// Blocks until nobody changes files. `waits` is called once when that takes
+/// longer than a moment. None when it was stopped before that.
+pub fn clear(sys: &dyn Sys, home: &Path, stop: &AtomicBool, waits: impl FnOnce()) -> Option<Free> {
+    let (mut waits, mut tries) = (Some(waits), 0);
+    while !stop.load(SeqCst) {
+        if !work::make_way(home, SOON) {
+            if let Some(waits) = waits.take() {
+                waits()
+            }
+            continue;
+        }
+        let lock = work::lock(sys, home);
+        tries += 1;
+        // Another one may have come up in between. A lock that nobody can have
+        // is no reason to stay with the old version.
+        if lock.is_some() || tries > TRIES {
+            return Some(Free(lock));
+        }
+        std::thread::sleep(Duration::from_millis(20))
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::jobs::{room::Room, Ask, Job, Jobs, State};
+    use fileops::{guard::Guard, Real};
+    use std::{sync::Arc, time::Instant};
+
+    fn sys(room: &Room) -> Real {
+        Real::new(Guard::only(&room.at("")).unwrap())
+    }
+    /// More than are copied side by side.
+    const MANY: usize = 40;
+    /// Files that are each a step of their own, on their way.
+    fn copying(room: &Arc<Room>, slow: u32) -> (Jobs, u128) {
+        let text = "x".repeat((1 << 20) + 1);
+        let file = |n| room.file(&format!("a/{n}.txt"), &text);
+        let files = (0..MANY).map(file).collect();
+        room.rules.slow.store(slow, SeqCst);
+        let mut jobs = Jobs::new(&room.home(), room.start(), || {});
+        let n = jobs.ask(Ask::Copy(files, room.folder("b"), false));
+        until(&mut jobs, n, |j| matches!(j.state, State::Works(_)));
+        (jobs, n)
+    }
+    fn until(jobs: &mut Jobs, n: u128, is: impl Fn(&Job) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !jobs.board.job(n).is_some_and(&is) {
+            jobs.take_up(crate::now());
+            assert!(
+                Instant::now() < end,
+                "{:?}",
+                jobs.board.job(n).unwrap().state
+            );
+            std::thread::sleep(Duration::from_millis(5))
+        }
+    }
+    /// A job stops in the middle. Nobody goes on with it while the program is
+    /// replaced, though its window asks for that, and then it comes to its end
+    /// by itself.
+    #[test]
+    fn a_job_stops_and_goes_on_later() {
+        let room = Room::new("way");
+        let (mut jobs, n) = copying(&room, 120);
+        let free = clear(&sys(&room), &room.home(), &false.into(), || {}).unwrap();
+        assert!(fileops::journal::has_open_jobs(&room.home()));
+        let there = room.names("b");
+        assert!(there.len() < MANY, "{there:?}");
+        room.rules.slow.store(0, SeqCst);
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(room.names("b"), there);
+        // The one that is waiting for the lock now is a newer one.
+        drop(free);
+        jobs.join();
+        until(&mut jobs, n, Job::is_over);
+        assert!(!jobs.board.job(n).unwrap().has_trouble());
+        assert_eq!(room.names("b").len(), MANY);
+        drop(jobs);
+        room.end()
+    }
+    /// The next safe place is far. The person hears that, and can go on with
+    /// the old version. The job goes on in any case.
+    #[test]
+    fn it_is_said_what_is_waited_for() {
+        use windows::Win32::System::Com::*;
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+        let room = Room::new("waits");
+        let (mut jobs, n) = copying(&room, 1500);
+        let mut app = crate::App::new(false).unwrap();
+        app.updates.make_way(sys(&room), room.home());
+        let mut goes = |what: &str, is: fn(&crate::updates::Updates) -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !is(&app.updates) {
+                assert!(Instant::now() < end, "{what}");
+                app.update_ready();
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            app.update_action("stay")
+        };
+        goes("it waits", |u| u.state()["waits"] == true);
+        goes("it was stopped", |u| u.rx.is_none());
+        let state = app.updates.state();
+        assert!(state["waits"] == false && state["busy"] == false && state["error"].is_null());
+        drop(app);
+        unsafe { CoUninitialize() }
+        room.rules.slow.store(0, SeqCst);
+        jobs.join();
+        until(&mut jobs, n, Job::is_over);
+        assert_eq!(room.names("b").len(), MANY);
+        // With nobody at work there is nothing to wait for.
+        drop(jobs);
+        room.is_quiet();
+        let begun = Instant::now();
+        let never = || panic!("nobody is at work");
+        assert!(clear(&sys(&room), &room.home(), &false.into(), never).is_some());
+        assert!(begun.elapsed() < Duration::from_millis(200));
+        room.end()
+    }
+}
