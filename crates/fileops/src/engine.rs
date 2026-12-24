@@ -145,6 +145,7 @@ impl Engine {
                 Answer::Yes => match &q.clash {
                     Clash::Streams(names) => Change::Without(names.clone()),
                     Clash::Encryption => Change::Open,
+                    Clash::NoBin => Change::ForGood,
                     _ => Change::Again,
                 },
                 Answer::Both | Answer::Replace => {

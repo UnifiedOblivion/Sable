@@ -190,7 +190,7 @@ impl Draft {
             .shown
             .join(at.name.os())
     }
-    fn ask(&mut self, n: usize, clash: Clash) {
+    pub(crate) fn ask(&mut self, n: usize, clash: Clash) {
         let item = &self.plan.items[n];
         let (from, to) = (
             item.from.as_ref().map(|a| self.shown(a)),
@@ -260,6 +260,10 @@ impl Draft {
                     let (stamp, name) = self.there[&n].clone();
                     let item = &mut self.plan.items[n];
                     (item.old, item.old_name) = (Some(Old { stamp, goes }), name);
+                }
+                // What comes back in its place still does.
+                (Answer::Yes, Clash::NoBin) if self.plan.items[n].act == Act::Unmake => {
+                    self.plan.items[n].act = Act::Delete
                 }
                 (Answer::Yes, Clash::NoBin) => self.for_good(sys, n),
                 (Answer::Yes, Clash::Encryption) => self.plan.items[n].open = true,

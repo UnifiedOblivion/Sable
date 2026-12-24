@@ -219,12 +219,15 @@ impl World {
     }
     pub fn turn(&self, id: JobId, kind: Kind) -> Result<Report, Vec<(PathBuf, Trouble)>> {
         let number = self.lab.random();
-        let draft = if kind == Kind::Undo {
+        let mut draft = if kind == Kind::Undo {
             self.engine.undo(number, id)
         } else {
             self.engine.redo(number, id)
-        };
-        self.begin(draft?, |q| q.answers[0])
+        }?;
+        let first = |q: &Question| q.answers[0];
+        let answers = self.say(&draft.questions, first);
+        draft.answer(&*self.lab, &answers);
+        self.begin(draft, first)
             .map_err(|why| vec![(PathBuf::new(), why)])
     }
 }

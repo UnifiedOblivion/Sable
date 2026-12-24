@@ -57,8 +57,9 @@ pub enum Act {
     /// The folder `from` goes, if there is nothing in it, and nothing on it
     /// that would be lost.
     Empty = 7,
-    /// `from` is a copy of ours: it goes for good while `first` is there
-    /// unchanged, and to the bin otherwise.
+    /// `from` is a copy of ours, and goes to the bin, whatever is in it by
+    /// now. Without a bin it goes for good if `first` still has all of it, to
+    /// the last byte of every stream. Otherwise the user is asked.
     Unmake = 8,
     /// `back` comes out of the bin to `to`.
     Restore = 9,
@@ -238,6 +239,8 @@ pub enum Change {
     Without = 5 (names: Vec<String>),
     /// The copy may be one that everybody can read.
     Open = 6,
+    /// What was to go to the bin goes for good.
+    ForGood = 7,
 }
 }
 wire! {
@@ -552,6 +555,7 @@ impl Job {
                         Change::Skip => s.skip = true,
                         Change::Without(names) => item.without.extend(names),
                         Change::Open => item.open = true,
+                        Change::ForGood => item.act = Act::Delete,
                         Change::Again => {}
                     }
                 }

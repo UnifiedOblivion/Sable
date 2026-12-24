@@ -1,6 +1,6 @@
 //! Second review, part W. Each of these states what the rules promise.
 use super::{found::*, world::*};
-use crate::{guard::*, job::*, lab::*, names::*, plan::*, real::Real, sys::*};
+use crate::{guard::*, job::*, lab::*, names::*, plan::*, real::Real, run::*, sys::*};
 use std::{
     fs,
     os::windows::{fs::MetadataExt, io::AsRawHandle},
@@ -435,6 +435,95 @@ fn rw12_undo_of_a_copy_that_was_edited_through_a_map() {
     }
     assert!(lost.is_empty(), "{lost:?}");
 }
+/// Without a bin a copy goes only while its original has all of it. If not,
+/// it is asked, and what is left out stays.
+#[test]
+fn w1_undo_without_a_bin_asks_for_what_is_nowhere_else() {
+    let set = |at: &Path, content: &str, when| {
+        fs::write(at, content).unwrap();
+        let file = fs::File::options().write(true).open(at).unwrap();
+        file.set_modified(when).unwrap()
+    };
+    // What is done to it, what would be lost, and whether that is seen before
+    // anything begins.
+    type Deed = fn(&Room, &dyn Fn(&Path, &str, std::time::SystemTime));
+    let all: [(Deed, Option<(&str, bool)>); 5] = [
+        (|_, _| {}, None),
+        // Under the same size and time, so only the content tells.
+        (
+            |r, set| {
+                let when = fs::metadata(r.at("b/1")).unwrap().modified().unwrap();
+                set(&r.at("b/1:side"), "tag", when)
+            },
+            Some(("tag", false)),
+        ),
+        (
+            |r, set| {
+                let when = fs::metadata(r.at("b/1")).unwrap().modified().unwrap();
+                set(&r.at("b/1"), "ONE", when)
+            },
+            Some(("ONE", false)),
+        ),
+        (
+            |r, _| fs::write(r.at("a/1"), "another one").unwrap(),
+            Some(("one", true)),
+        ),
+        (
+            |r, _| fs::remove_file(r.at("a/1")).unwrap(),
+            Some(("one", true)),
+        ),
+    ];
+    for (n, (deed, lost)) in all.into_iter().enumerate() {
+        for yes in [false, true] {
+            let what = format!("{n}, yes {yes}");
+            let (room, w) = world("w1n", &[("a/1", "one"), ("b/", "")], no_bin);
+            let id = w.job(&copy(&room, &["a/1"], "b"), replace).unwrap().id;
+            deed(&room, &set);
+            let mut draft = w.engine.undo(7, id).unwrap();
+            let said = if yes { Answer::Yes } else { Answer::Skip };
+            let early = !draft.questions.is_empty();
+            let answers: Vec<_> = draft.questions.iter().map(|q| (q.id, said)).collect();
+            draft.answer(&*w.lab, &answers);
+            let (id, _) = w.engine.begin(draft).unwrap();
+            let mut r = w.engine.run(id, &crate::run::Unwatched, false);
+            let late = matches!(r, Outcome::Waiting(_));
+            if let Outcome::Waiting(q) = &r {
+                assert_eq!((q.len(), &q[0].clash), (1, &Clash::NoBin), "{what}");
+                assert!(room.at("b/1").exists(), "{what}");
+                w.engine.answer(id, &[(q[0].id, said)]).unwrap();
+                r = w.engine.run(id, &crate::run::Unwatched, false);
+            }
+            assert!(matches!(r, Outcome::Settled(_)), "{what}: {r:?}");
+            assert_eq!(
+                lost.map(|l| l.1),
+                (early || late).then_some(early),
+                "{what}"
+            );
+            let goes = yes || lost.is_none();
+            assert_eq!(room.at("b/1").exists(), !goes, "{what}");
+            if let Some((content, _)) = lost {
+                assert_eq!(has(&room, content), !yes, "{what}")
+            }
+        }
+    }
+}
+/// Undo of a Replace takes the new file back by the same way: what was written
+/// on it since goes with it to the bin, and the old one returns.
+#[test]
+fn w1_undo_of_a_replace_keeps_what_was_written_on_the_new_file() {
+    let all = [("a/1", "one"), ("b/1", "older")];
+    let (room, w) = world("w1r2", &all, plain_rules);
+    let r = w.job(&copy(&room, &["a/1"], "b"), replace).unwrap();
+    let when = fs::metadata(room.at("b/1")).unwrap().modified().unwrap();
+    fs::write(room.at("b/1:side"), "tag").unwrap();
+    let file = fs::File::options().write(true).open(room.at("b/1"));
+    file.unwrap().set_modified(when).unwrap();
+    let r = w.turn(r.id, Kind::Undo).unwrap();
+    assert!(r.all_done() && r.asked.is_empty(), "{r:?}");
+    assert_eq!(read(&room, "b/1").as_deref(), Some("older"));
+    assert!(has(&room, "tag") && read(&room, "a/1").is_some());
+}
+
 /// The way people know a path by is what Windows' engine is given. Not every
 /// name is text, and one that is not may not become its neighbour.
 #[test]

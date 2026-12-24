@@ -12,6 +12,7 @@ use crate::{
     plan::{fits_bin, Question},
     prove, recover,
     sys::*,
+    undo::bin_takes,
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -794,17 +795,22 @@ impl<'a> Run<'a> {
                         .back
                         .clone()
                         .expect("Restore has something in the bin");
-                    if let Some(f) = self.folder_for(n, to.folder, Will::Change)? {
-                        self.not_gone(n, &f);
-                        if self
-                            .there(&f, &to.name)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|l| l.stamp.same_file(&back.stamp))
-                        {
-                            self.put(vec![Record::InPlace(vec![(n as u32, back.stamp)])])?;
-                            self.end(n, End::Done)
+                    match self.folder(to.folder, Will::Change)? {
+                        Ok(f) => {
+                            self.not_gone(n, &f);
+                            if self
+                                .there(&f, &to.name)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|l| l.stamp.same_file(&back.stamp))
+                            {
+                                self.put(vec![Record::InPlace(vec![(n as u32, back.stamp)])])?;
+                                self.end(n, End::Done)
+                            }
                         }
+                        // This job has still to make it.
+                        Err(f) if f.why() == Why::Missing => {}
+                        Err(f) => self.fail(n, f),
                     }
                 }
                 // Nothing goes on that removes, once the user is not there.
@@ -1195,9 +1201,7 @@ impl<'a> Run<'a> {
         if self.item(n).act == Act::Recycle && self.job.state[n].bin.is_none() {
             self.fail(n, Trouble::Lost)
         } else {
-            if self.item(n).act == Act::Unmake && self.job.state[n].bin.is_some() {
-                self.note(n, Note::Binned)
-            }
+            self.say_if_alone(n);
             self.end(n, End::Done)
         }
         Ok(())
@@ -3157,15 +3161,15 @@ impl<'a> Run<'a> {
                     part.into_iter().for_each(|n| self.end(n, End::Cancelled));
                     continue;
                 }
-                self.recycle_part(part, asking)?
+                self.recycle_part(part, asking)?;
             }
         }
         Ok(())
     }
     /// These go to the bin, by the name they have and if they are still what
-    /// they were.
-    fn recycle_part(&mut self, part: Vec<usize>, asking: bool) -> Go {
-        let mut go = vec![];
+    /// they were. Copies of ours that it would not take come back.
+    fn recycle_part(&mut self, part: Vec<usize>, asking: bool) -> Go<Vec<usize>> {
+        let (mut go, mut not) = (vec![], vec![]);
         for n in part {
             let (from, was) = (self.from(n), self.item(n).was.unwrap_or_default());
             let Some(at) = self.folder_for(n, from.folder, Will::Take)? else {
@@ -3179,7 +3183,7 @@ impl<'a> Run<'a> {
             }
         }
         if go.is_empty() {
-            return Ok(());
+            return Ok(not);
         }
         self.put(vec![Record::ToBin(go.iter().map(|g| g.0 as u32).collect())])?;
         let said = self.to_bin(
@@ -3207,6 +3211,7 @@ impl<'a> Run<'a> {
                     self.fail(n, Trouble::Changed)
                 }
                 Ok(None) => self.fail(n, Trouble::Lost),
+                Err(f) if f.why() == Why::NoBin && self.item(n).act == Act::Unmake => not.push(n),
                 Err(f) => {
                     let why = self.who(f, &at, &from.name);
                     self.fail(n, why)
@@ -3214,7 +3219,10 @@ impl<'a> Run<'a> {
             }
         }
         self.flush_drives(Step::FlushBinned, lie.iter().map(|l| l.0 as usize))?;
-        self.put(vec![Record::InBin(lie)])
+        let went: Vec<_> = lie.iter().map(|l| l.0 as usize).collect();
+        self.put(vec![Record::InBin(lie)])?;
+        went.into_iter().for_each(|n| self.say_if_alone(n));
+        Ok(not)
     }
     /// For good. The user has said yes to that.
     fn delete(&mut self) -> Go {
@@ -3254,57 +3262,135 @@ impl<'a> Run<'a> {
         }
         Ok(())
     }
-    /// Copies of ours that are taken back.
+    /// Copies of ours that are taken back: to the bin wherever there is one.
     fn unmake(&mut self) -> Go {
         let all = self.left(&[Act::Unmake]);
+        let mut rooms = HashMap::new();
         for part in all.chunks(BATCH) {
             if self.stopping()? {
                 part.iter().for_each(|n| self.end(*n, End::Cancelled));
                 continue;
             }
-            let (mut go, mut bin) = (vec![], vec![]);
-            for n in part {
-                let (from, first) = (self.from(*n), self.item(*n).first.clone());
-                let Some(at) = self.folder_for(*n, from.folder, Will::Take)? else {
+            let (mut bin, mut good) = (vec![], vec![]);
+            for n in part.iter().copied() {
+                let from = self.from(n);
+                let Some(at) = self.folder_for(n, from.folder, Will::Take)? else {
                     continue;
                 };
-                // The original has to be there, unchanged, and stay there
-                // while its copy goes.
-                let mut held = None;
-                if let Some((old, stamp)) = first {
-                    if let Ok(f) = self.folder(old.folder, Will::Read)? {
-                        held = prove::original(self.sys, (&f, &old.name), &stamp, (&at, &from.name))
-                    }
-                }
-                match held {
-                    Some(h) => go.push((*n, at, from, h)),
-                    None => bin.push(*n),
-                }
+                let size = self.item(n).was.map_or(0, |w| w.size);
+                let takes = bin_takes(self.sys, &mut rooms, &at, &from.name, size);
+                (if takes { &mut bin } else { &mut good }).push(n)
             }
-            self.put(vec![Record::Removing(
-                go.iter().map(|g| g.0 as u32).collect(),
-            )])?;
-            for (n, at, from, _original) in go {
-                let was = self.item(n).was.unwrap_or_default();
-                let r = self
-                    .patiently(|| self.sys.open(&at, &from.name, How::Remove))
-                    .map_err(|f| self.who(f, &at, &from.name))
-                    .and_then(|f| {
-                        // First what it has, then whether that is all it had.
-                        let all = self.sys.streams(&f)?;
-                        if !self.sys.look(&f)?.stamp.unchanged(&was) {
-                            return Err(Trouble::Changed);
-                        }
-                        self.sys.remove(f, Some(&all)).map_err(Into::into)
-                    });
-                self.end(n, r.map_or_else(End::Failed, |()| End::Done))
-            }
-            for n in &bin {
-                self.note(*n, Note::Binned)
-            }
-            self.recycle_part(bin, false)?
+            // It may still say no to one of them.
+            good.extend(self.recycle_part(bin, false)?);
+            self.unmake_for_good(good)?
         }
         Ok(())
+    }
+    /// A copy lies in the bin, and its original is no longer the file that was
+    /// copied. That is worth a word: the bin has the only one of its kind.
+    fn say_if_alone(&mut self, n: usize) {
+        let (item, bin) = (self.item(n), &self.job.state[n].bin);
+        let (Act::Unmake, Some((old, stamp)), Some(bin)) = (item.act, &item.first, bin) else {
+            return;
+        };
+        let place = &self.job.plan.folders[old.folder as usize];
+        let is = |at: Folder| {
+            let there = self.sys.open(&at, &old.name, How::Look).ok()?;
+            let same = there.stamp().unchanged(stamp);
+            // Without an ID, another file can have its size and time.
+            let known = stamp.id != 0 || self.same_as_binned(bin, (&at, &old.name)) == Ok(true);
+            Some(same && known)
+        };
+        let there = reach(self.sys, place, Will::Read).and_then(Res::ok);
+        if there.and_then(is) != Some(true) {
+            self.note(n, Note::Binned)
+        }
+    }
+    /// Without a bin a copy goes for good if its original still has all that
+    /// is in it. Whatever else is in it may be nowhere else, so the user is
+    /// asked.
+    fn unmake_for_good(&mut self, all: Vec<usize>) -> Go {
+        let mut go = vec![];
+        for n in all {
+            let from = self.from(n);
+            let Some(at) = self.folder_for(n, from.folder, Will::Take)? else {
+                continue;
+            };
+            let first = match self.item(n).first.clone() {
+                Some((old, stamp)) => {
+                    let home = self.folder(old.folder, Will::Read)?.ok();
+                    home.map(|home| (home, old.name, stamp))
+                }
+                None => None,
+            };
+            go.push((n, at, from.name, first))
+        }
+        let looked = each(self.sys.threads(), go, |(n, at, name, first)| {
+            let was = self.item(n).was.unwrap_or_default();
+            let copy = self
+                .hold(&at, &name)
+                .map_err(|f| self.who(f, &at, &name))
+                .and_then(|copy| {
+                    let same = copy.file.stamp().unchanged(&was);
+                    same.then_some(copy).ok_or(Trouble::Changed)
+                });
+            let r = copy.map(|copy| {
+                let first = first.and_then(|(home, name, stamp)| {
+                    let first = self.original(n, &copy, (&home, &name), &stamp);
+                    first.ok().flatten()
+                });
+                (copy, first)
+            });
+            (n, r)
+        });
+        // Broken off for this, a comparison says nothing.
+        if self.stopping()? {
+            looked.iter().for_each(|l| self.end(l.0, End::Cancelled));
+            return Ok(());
+        }
+        let (mut good, mut ask) = (vec![], vec![]);
+        for (n, r) in looked {
+            match r {
+                Ok((copy, Some(first))) => good.push((n, copy, first)),
+                Ok((_, None)) => ask.push((n as u32, Clash::NoBin)),
+                Err(why) => self.fail(n, why),
+            }
+        }
+        self.put(vec![
+            Record::Waiting(ask),
+            Record::Removing(good.iter().map(|g| g.0 as u32).collect()),
+        ])?;
+        for (n, copy, _first) in good {
+            if self.stopping()? {
+                self.end(n, End::Cancelled);
+                continue;
+            }
+            // Checked and removed through one handle.
+            let r = self.sys.remove(copy.file, Some(&copy.all));
+            self.end(n, r.map_or_else(|f| End::Failed(f.into()), |()| End::Done))
+        }
+        Ok(())
+    }
+    /// The original of a copy, held, if all that the copy has is on it: its
+    /// content and every stream, read from the disk itself.
+    fn original(
+        &self,
+        n: usize,
+        copy: &Held,
+        (at, name): (&Folder, &Name),
+        stamp: &Stamp,
+    ) -> Res<Option<Vec<File>>> {
+        let file = self.sys.open(at, name, How::Read)?;
+        let keeps = at.volume.streams || copy.streams.is_empty();
+        if !file.stamp().unchanged(stamp) || !keeps {
+            return Ok(None);
+        }
+        let mut held = vec![file];
+        for (s, _) in &copy.streams {
+            held.push(self.sys.open_stream(at, name, s, How::Read)?)
+        }
+        Ok(self.proven(n, copy, at, name)?.then_some(held))
     }
 
     // --- out of the bin --------------------------------------------------
@@ -3343,6 +3429,7 @@ impl<'a> Run<'a> {
     fn out_of_bin(&mut self, to: &At, stamp: &Stamp) -> Go<Result<Name, Trouble>> {
         let at = match self.folder(to.folder, Will::Change)? {
             Ok(f) => f,
+            Err(f) if f.why() == Why::Missing => return Ok(Err(Trouble::Folder)),
             Err(f) => return Ok(Err(f.into())),
         };
         if self

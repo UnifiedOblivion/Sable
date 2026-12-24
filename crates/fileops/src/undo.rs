@@ -6,6 +6,7 @@
 use crate::{
     guard::Will,
     job::*,
+    names::Name,
     plan::{fits_bin, Draft},
     prove,
     sys::*,
@@ -239,18 +240,22 @@ pub fn turned(
     if draft.plan.items.is_empty() && bad.is_empty() {
         bad.push((PathBuf::new(), Trouble::Missing))
     }
-    bad.extend(refusals(sys, &draft));
-    if bad.is_empty() {
-        Ok(draft)
-    } else {
-        Err(bad)
+    let (not, alone) = refusals(sys, &draft);
+    bad.extend(not);
+    if !bad.is_empty() {
+        return Err(bad);
     }
+    alone.into_iter().for_each(|n| draft.ask(n, Clash::NoBin));
+    Ok(draft)
 }
 
-/// Everything that stands against it. Nothing is changed here.
-fn refusals(sys: &dyn Sys, draft: &Draft) -> Vec<(PathBuf, Trouble)> {
+/// Everything that stands against it, and which copies can only go for good
+/// though their original is not there any more as it was copied. Nothing is
+/// changed here.
+fn refusals(sys: &dyn Sys, draft: &Draft) -> (Vec<(PathBuf, Trouble)>, Vec<usize>) {
     let plan = &draft.plan;
-    let mut bad = vec![];
+    let (mut bad, mut alone) = (vec![], vec![]);
+    let mut rooms: HashMap<VolumeId, BinRoom> = HashMap::new();
     let mut pins: HashMap<(u32, Will), Res<Arc<Folder>>> = HashMap::new();
     let mut folder = |n: u32, will: Will| {
         pins.entry((n, will))
@@ -276,7 +281,7 @@ fn refusals(sys: &dyn Sys, draft: &Draft) -> Vec<(PathBuf, Trouble)> {
         .map(|f| (f.folder, f.name.fold()))
         .collect();
     let mut need: HashMap<VolumeId, (u64, u64, u32)> = HashMap::new();
-    for item in &plan.items {
+    for (n, item) in plan.items.iter().enumerate() {
         let shown = item
             .from
             .as_ref()
@@ -325,17 +330,14 @@ fn refusals(sys: &dyn Sys, draft: &Draft) -> Vec<(PathBuf, Trouble)> {
                 let (first, stamp) = item.first.as_ref().ok_or(Trouble::Lost)?;
                 let from = item.from.as_ref().ok_or(Trouble::Lost)?;
                 let at = folder(from.folder, Will::Take)?;
-                let there = folder(first.folder, Will::Read).is_ok_and(|f| {
-                    prove::original(sys, (&f, &first.name), stamp, (&at, &from.name)).is_some()
-                });
-                if !there {
-                    // Then it goes to the bin, if there is one that takes it.
-                    let room = sys.bin(&at)?;
-                    if !room.on
-                        || item.was.is_some_and(|w| w.size > room.free)
-                        || !fits_bin(&at.dos.join(from.name.os()))
-                    {
-                        return Err(Trouble::NoBin);
+                let size = item.was.map_or(0, |w| w.size);
+                // Whether the original still has all of it is looked at when
+                // the copy is in hand. That it is another one is seen now.
+                if !bin_takes(sys, &mut rooms, &at, &from.name, size) {
+                    let there = folder(first.folder, Will::Read)
+                        .and_then(|f| sys.open(&f, &first.name, How::Look));
+                    if !there.is_ok_and(|f| f.stamp().unchanged(stamp)) {
+                        alone.push(n)
                     }
                 }
             }
@@ -378,5 +380,23 @@ fn refusals(sys: &dyn Sys, draft: &Draft) -> Vec<(PathBuf, Trouble)> {
             bad.push((plan.folders[at as usize].shown.clone(), Trouble::Full))
         }
     }
-    bad
+    (bad, alone)
+}
+/// Whether the bin takes this one, beside those that were counted before it.
+pub fn bin_takes(
+    sys: &dyn Sys,
+    rooms: &mut HashMap<VolumeId, BinRoom>,
+    at: &Folder,
+    name: &Name,
+    size: u64,
+) -> bool {
+    let none = BinRoom { on: false, free: 0 };
+    let room = rooms
+        .entry(at.volume.id)
+        .or_insert_with(|| sys.bin(at).unwrap_or(none));
+    let takes = room.on && size <= room.free && fits_bin(&at.dos.join(name.os()));
+    if takes {
+        room.free -= size
+    }
+    takes
 }
