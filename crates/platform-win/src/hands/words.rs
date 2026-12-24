@@ -595,7 +595,9 @@ fn writes(about: About) -> Care {
         return Care::Never(Why::Terminal);
     }
     match about.kind {
-        Kind::Slider | Kind::Picker => Care::Free,
+        Kind::Slider => Care::Free,
+        // A picker people can type into is a field with a list to it: who a
+        // mail goes to, in many programs.
         _ if !named(about.name) => Care::Ask(Risk::Unnamed),
         _ if about.full && !searches(about.name) => Care::Ask(Risk::Replaces),
         _ => Care::Free,
@@ -676,6 +678,29 @@ mod tests {
         assert_eq!(write("Search", "", "", true), Care::Free);
         assert_eq!(write("In Bibliothek suchen", "", "", true), Care::Free);
         assert_eq!(write("", "", "", false), Care::Ask(Risk::Unnamed));
+    }
+    #[test]
+    fn review_words_in_a_picker_are_asked_about_too() {
+        let to = |kind, name, full| {
+            care(
+                About {
+                    kind,
+                    name,
+                    id: "",
+                    class: "",
+                    full,
+                },
+                &Work::Write("x".into()),
+                &weigh,
+            )
+        };
+        for kind in [Kind::Field, Kind::Picker] {
+            assert_eq!(to(kind, "To", true), Care::Ask(Risk::Replaces));
+            assert_eq!(to(kind, "To", false), Care::Free);
+            assert_eq!(to(kind, "Search", true), Care::Free);
+            assert_eq!(to(kind, "", false), Care::Ask(Risk::Unnamed));
+        }
+        assert_eq!(to(Kind::Slider, "Level", true), Care::Free);
     }
     #[test]
     fn a_common_word_finds_its_names() {

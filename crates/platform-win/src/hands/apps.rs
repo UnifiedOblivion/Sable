@@ -189,10 +189,10 @@ fn a_page() {
     assert_eq!(b.change("Mute", Work::Switch(true)), "off -> on");
     assert_eq!(
         b.change("Search", Work::Write("Grüße 日本".into())),
-        "empty -> written"
+        "empty -> updated"
     );
     assert!(b.change("Volume", Work::Write("80".into())).contains("80"));
-    assert_eq!(b.change("Rock", Work::Choose), "not chosen -> chosen");
+    assert_eq!(b.change("Rock", Work::Choose), "not selected -> selected");
     for what in [
         "click trusted",
         "check true",
@@ -281,7 +281,7 @@ fn a_window_of_wpf_is_worked() {
         assert_eq!(b.change("Shuffle", Work::Switch(true)), "off -> on");
         // Its header is a switch, and that is what there is to open it.
         assert_eq!(b.change("More", Work::Open), "off -> on");
-        assert_eq!(b.change("Row 3", Work::Choose), "not chosen -> chosen");
+        assert_eq!(b.change("Row 3", Work::Choose), "not selected -> selected");
         assert!(b.heard("checked") && b.heard("select"));
         b.never(&["ACTIVATED"]);
         drop(b);
@@ -312,7 +312,7 @@ fn a_window_of_winforms_is_worked() {
         b.step("Press me", Work::Press, false).unwrap();
         assert!(b.heard("click"));
         assert_eq!(b.change("Shuffle", Work::Switch(true)), "off -> on");
-        assert_eq!(b.change("Row 3", Work::Choose), "not chosen -> chosen");
+        assert_eq!(b.change("Row 3", Work::Choose), "not selected -> selected");
         assert!(b.heard("checked") && b.heard("select"));
         b.never(&["ACTIVATED"]);
         drop(b);
@@ -325,17 +325,48 @@ fn a_page_inside_an_app_is_worked() {
     stage::run("hands::apps::a_page_inside_an_app_is_worked", || {
         let mut b = Bench::new(web());
         b.look();
+        // A page that has just come takes no clicks before it was drawn.
+        std::thread::sleep(Duration::from_secs(1));
         b.step("Go now", Work::Press, false).unwrap();
         assert_eq!(b.change("Shuffle", Work::Switch(true)), "off -> on");
         assert_eq!(
             b.change("Search", Work::Write("abc".into())),
-            "empty -> written"
+            "empty -> updated"
         );
         assert!(b.change("Volume", Work::Write("80".into())).contains("80"));
         for what in ["click trusted", "check true", "input 3", "range 80"] {
-            assert!(b.heard(what), "{what}");
+            assert!(b.heard(what), "{what}: {:?}", b.said);
         }
         b.never(&["winfocus", "focus=true"]);
+    });
+}
+
+/// What a browser says of a page is what a page says here: its address, in no
+/// language. By it the pages of passwords and cards are known.
+#[test]
+#[ignore = "needs the test programs of SABLE_LAB"]
+fn a_page_tells_its_address() {
+    stage::run("hands::apps::a_page_tells_its_address", || {
+        for app in [electron("plain"), web()] {
+            let b = Bench::new(app);
+            b.look();
+            let of = b.of;
+            let (all, took) = ask(move |hands| {
+                let ward = ward(of, &[])?;
+                let root = hands.root(&ward, &free())?;
+                let (mut all, mut took) = (vec![], vec![]);
+                for _ in 0..6 {
+                    let start = Instant::now();
+                    all = hands.addresses(&root, false).map_err(fault)?;
+                    took.push(start.elapsed().as_millis())
+                }
+                Ok((all, took))
+            })
+            .unwrap();
+            println!("{all:?} {took:?} ms");
+            assert_eq!(all.len(), 1);
+            assert!(all[0].contains(':'));
+        }
     });
 }
 

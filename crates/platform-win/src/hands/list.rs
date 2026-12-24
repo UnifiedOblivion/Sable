@@ -37,6 +37,8 @@ pub struct Offers {
     pub read_only: bool,
     /// Setting its text does not reach the app: a document inside a page.
     pub keys: bool,
+    /// A picker that gives a few words to choose from and takes no others.
+    pub fixed: bool,
 }
 /// One control as it was read.
 #[derive(Clone)]
@@ -65,7 +67,9 @@ impl Seen {
             name: &self.name,
             id: &self.id,
             class: &self.class,
-            full: self.state == State::Full,
+            // What is chosen from a list is no work of the person's that is
+            // gone when something else is chosen.
+            full: self.state == State::Full && !self.offers.fixed,
         }
     }
     /// What tells one state of a page from the next. A slider that runs
@@ -263,6 +267,7 @@ pub fn seen(el: IUIAutomationElement) -> Option<Seen> {
                 .is_ok_and(|v| BSTR::try_from(&v).is_ok_and(|s| !s.is_empty())),
             read_only: false,
             keys: false,
+            fixed: false,
         };
         // A page writes "readonly=true" on what is only read. Elsewhere the
         // pattern says it.
@@ -276,6 +281,9 @@ pub fn seen(el: IUIAutomationElement) -> Option<Seen> {
         let lines = web && aria.contains("multiline=true");
         offers.keys = offers.text && (lines || !offers.value);
         let kind = kind(control, offers)?;
+        // Only a page is known to say with this what can be typed into.
+        // Elsewhere a picker counts as a field.
+        offers.fixed = kind == Kind::Picker && web && !offers.text;
         let name = tidy(&el.CachedName().unwrap_or_default().to_string());
         let name = if words::named(&name) {
             name
@@ -427,7 +435,57 @@ impl Hands {
         if sealed(&ward.exe, &name, false, &terms.excluded) {
             return Err(Why::Sealed);
         }
+        self.open_to_us(ward, &root)?;
         Ok(root)
+    }
+    /// What no title says in every language: that the page in a browser is
+    /// the one with the passwords or the cards.
+    fn open_to_us(&self, ward: &Ward, root: &IUIAutomationElement) -> Done<()> {
+        if !sealed::browser(&ward.exe) {
+            return Ok(());
+        }
+        match self.addresses(root, ward.hidden) {
+            Ok(all) if all.iter().any(|a| sealed::page(a)) => Err(Why::Sealed),
+            Err(e) if fault(e.clone()) == Why::Hangs => Err(Why::Hangs),
+            _ => Ok(()),
+        }
+    }
+    /// The addresses of the pages a window shows. A page inside a page is not
+    /// asked: it is what it is because of the one around it, and there can be
+    /// hundreds. The tools for developers beside a page are a page too.
+    pub(super) fn addresses(&self, root: &IUIAutomationElement, hidden: bool) -> Told<Vec<String>> {
+        const PAGES: usize = 4;
+        let mut all = vec![];
+        unsafe {
+            let mut page = self.is(
+                UIA_ControlTypePropertyId,
+                UIA_DocumentControlTypeId.0.into(),
+            )?;
+            // The other tabs of a window are out of sight. In a window nobody
+            // sees all of them are.
+            if !hidden {
+                let here = self.is(UIA_IsOffscreenPropertyId, false.into())?;
+                page = self.uia.CreateAndCondition(&page, &here)?;
+            }
+            let walker = self.uia.CreateTreeWalker(&page)?;
+            let mut at = walker.GetFirstChildElement(root);
+            for _ in 0..PAGES {
+                let el = match at {
+                    Ok(el) => el,
+                    // No more of them is no error.
+                    Err(e) if e.code().is_ok() => break,
+                    Err(e) => return Err(e),
+                };
+                if let Ok(address) = el
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|v| v.CurrentValue())
+                {
+                    all.push(address.to_string());
+                }
+                at = walker.GetNextSiblingElement(&el);
+            }
+        }
+        Ok(all)
     }
     pub(super) fn is(
         &self,
@@ -485,6 +543,8 @@ impl Hands {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
+        // Until now there was no page to ask what it is.
+        self.open_to_us(ward, root)?;
         self.woken.push(ward.app);
         Ok(())
     }

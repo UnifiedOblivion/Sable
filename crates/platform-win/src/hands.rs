@@ -14,12 +14,14 @@
 //! real keys help, [`work`] says so and [`type_in`] does it.
 mod classic;
 mod list;
+mod sealed;
 mod typing;
 mod ways;
 mod words;
 mod work;
 use crate::{insert, Process};
 use list::Held;
+pub use sealed::sealed;
 use serde::{Deserialize, Serialize};
 use std::{
     path::Path,
@@ -436,75 +438,6 @@ pub(crate) fn may() -> bool {
     crate::hardware::armed()
 }
 
-/// Windows nobody reads for the person, by program and by title: password
-/// managers, private browser windows, what the person has excluded, and
-/// Sable's own. Dictation, Ask and the hands all go by this one list.
-pub fn sealed(exe: &str, title: &str, password: bool, excluded: &[String]) -> bool {
-    let stem = exe.to_lowercase();
-    let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
-    let title = title.to_lowercase();
-    password
-        || stem.is_empty()
-        || matches!(
-            stem,
-            "sable"
-                | "1password"
-                | "bitwarden"
-                | "keepass"
-                | "keepassxc"
-                | "dashlane"
-                | "lastpass"
-                | "enpass"
-                | "nordpass"
-                | "roboform"
-                | "proton pass"
-                | "protonpass"
-        )
-        || excluded
-            .iter()
-            .any(|x| x.trim_end_matches(".exe").eq_ignore_ascii_case(stem))
-        || [
-            "inprivate",
-            "incognito",
-            "private browsing",
-            "private window",
-            // What browsers call it in other languages. A word people also
-            // use for other things counts only in the brackets of a title.
-            "(private)",
-            "inkognito",
-            "privater modus",
-            "navigation privée",
-            "incógnito",
-            "navegación privada",
-            "navigazione in incognito",
-            "navigazione anonima",
-            "(anônima)",
-            "(anónima)",
-            "navegação anónima",
-            "navegação privativa",
-            "navegação privada",
-            "privénavigatie",
-            "tryb prywatny",
-            "инкогнито",
-            "приватный просмотр",
-            "інкогніто",
-            "приватний перегляд",
-            "(gizli)",
-            "gizli gezinti",
-            "anonymní",
-            "(シークレット)",
-            "シークレット モード",
-            "プライベートブラウジング",
-            "시크릿 모드",
-            "사생활 보호 모드",
-            "无痕",
-            "無痕",
-            "隐私浏览",
-            "隱私瀏覽",
-        ]
-        .iter()
-        .any(|s| title.contains(s))
-}
 /// Where a line of text is an order to the PC.
 fn terminal(exe: &str, class: &str) -> bool {
     matches!(
@@ -519,31 +452,59 @@ fn terminal(exe: &str, class: &str) -> bool {
             | "openconsole"
             | "bash"
             | "wsl"
+            | "wslg"
+            | "ubuntu"
+            | "nu"
             | "mintty"
             | "alacritty"
             | "wezterm-gui"
-            | "kitty"
             | "ghostty"
             | "hyper"
             | "tabby"
             | "terminus"
             | "warp"
+            | "wave"
             | "waveterm"
             | "rio"
+            | "contour"
+            | "extraterm"
+            | "far"
             | "conemu"
             | "conemu64"
+            | "conemuc"
+            | "conemuc64"
             | "cmder"
-            | "putty"
-            | "kitty_portable"
-            | "mobaxterm"
+            | "console"
+            | "superputty"
+            | "solar-putty"
+            | "mremoteng"
             | "securecrt"
             | "xshell"
             | "termius"
+            | "teraterm"
+            | "ttermpro"
+            | "zoc"
+            | "zoc8"
+            | "zoc9"
             | "fluentterminal"
-    ) || matches!(
-        class,
-        "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS" | "mintty" | "VirtualConsoleClass"
+            | "fluentterminal.app"
     )
+        // Those that carry their version or their kind in the name of their
+        // file: "putty-64bit", "MobaXterm_Personal_25.1".
+        || ["putty", "kitty", "mobaxterm", "wezterm", "windowsterminal"]
+            .iter()
+            .any(|t| exe.starts_with(t))
+        || matches!(
+            class,
+            "ConsoleWindowClass"
+                | "CASCADIA_HOSTING_WINDOW_CLASS"
+                | "mintty"
+                | "VirtualConsoleClass"
+                | "PuTTY"
+                | "KiTTY"
+                | "VTWin32"
+                | "PseudoConsoleWindow"
+        )
 }
 
 /// A window that may be worked, and what is known of it.
@@ -562,10 +523,14 @@ impl Ward {
         HWND(self.app.window as _)
     }
 }
-fn title(h: HWND) -> String {
-    let mut text = [0u16; 1024];
-    let n = unsafe { GetWindowTextW(h, &mut text) }.max(0) as usize;
-    String::from_utf16_lossy(&text[..n])
+/// The whole of it. That a window is private stands at the very end, behind
+/// what a page calls itself, and pages may have names of any length.
+pub(crate) fn title(h: HWND) -> String {
+    unsafe {
+        let mut text = vec![0u16; GetWindowTextLengthW(h).clamp(0, 0x7FFE) as usize + 1];
+        let n = GetWindowTextW(h, &mut text).max(0) as usize;
+        String::from_utf16_lossy(&text[..n])
+    }
 }
 pub(crate) fn class(h: HWND) -> String {
     let mut text = [0u16; 256];

@@ -1,0 +1,477 @@
+//! Windows nobody reads for the person: programs that keep passwords and
+//! codes, private browser windows, the pages of a browser that show passwords
+//! and cards, what the person has excluded, and Sable's own.
+//!
+//! The words are in `sealed.tsv`, with the browser and the languages each was
+//! read from: the language files of Chrome, Edge and Vivaldi, and the public
+//! translations of Firefox and Brave. Nothing of it is looked up as Sable
+//! runs. What a browser that is not among them calls a private window is not
+//! known here, unless it uses the same words.
+use std::sync::LazyLock;
+
+/// One word a line: its kind, the word itself, and where it is from.
+const TABLE: &str = include_str!("sealed.tsv");
+struct Words {
+    /// Stand alone in the last brackets of a title. Most of them mean other
+    /// things as well: "(privat)" can be in the name of any page.
+    brackets: Vec<&'static str>,
+    /// Mean a private window wherever they stand.
+    phrases: Vec<&'static str>,
+    /// What a browser calls its password manager.
+    managers: Vec<&'static str>,
+    /// Its pages of passwords and of cards.
+    pages: Vec<&'static str>,
+}
+static WORDS: LazyLock<Words> = LazyLock::new(|| {
+    let of = |kind: &str| {
+        TABLE
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|(k, _)| *k == kind)
+            .filter_map(|(_, rest)| rest.split('\t').next())
+            .collect()
+    };
+    Words {
+        brackets: of("bracket"),
+        phrases: of("phrase"),
+        managers: of("manager"),
+        pages: of("page"),
+    }
+});
+
+/// Programs for passwords and codes, by their file without spaces and signs.
+/// A longer name that begins like this is the same program: "KeePassXC".
+const KEEPERS: &[&str] = &[
+    "1password",
+    "bitwarden",
+    "dashlane",
+    "enpass",
+    "keepass",
+    "keeweb",
+    "lastpass",
+    "nordpass",
+    "protonpass",
+    "roboform",
+];
+/// The same, where a longer name can be something else.
+const KEEPERS_ALONE: &[&str] = &[
+    // The other half of RoboForm.
+    "identities",
+    "robotaskbaricon",
+    "2fast",
+    "authpass",
+    "authy",
+    "authydesktop",
+    "buttercup",
+    "enteauth",
+    "ewallet",
+    "gopassui",
+    "keeper",
+    "keeperdesktop",
+    // Kaspersky's.
+    "kpm",
+    "msecure",
+    "padloc",
+    "passbolt",
+    "passky",
+    "passwarden",
+    "project2fauwp",
+    "psono",
+    "pwsafe",
+    "qtpass",
+    "safeincloud",
+    "splashid",
+    // Sticky Password.
+    "stpass",
+    "truekey",
+    "winauth",
+    "yubioathdesktop",
+    // Windows' own question for a password or a PIN, and the list of what it
+    // has kept.
+    "credentialuibroker",
+    "credwiz",
+];
+/// Browsers, by their file. Only they have pages of their own for passwords
+/// and cards, and only of them a title is taken apart.
+pub fn browser(stem: &str) -> bool {
+    matches!(
+        stem,
+        "arc"
+            | "brave"
+            | "browser"
+            | "chrome"
+            | "chromium"
+            | "comet"
+            | "duckduckgo"
+            | "firefox"
+            | "floorp"
+            | "iexplore"
+            | "librewolf"
+            | "msedge"
+            | "mullvadbrowser"
+            | "opera"
+            | "palemoon"
+            | "seamonkey"
+            | "thorium"
+            | "vivaldi"
+            | "waterfox"
+            | "whale"
+            | "zen"
+    )
+}
+
+/// As the table has its words: small letters, plain brackets, and nothing
+/// that takes no room. Browsers put soft hyphens and marks for the direction
+/// into their names.
+fn clean(title: &str) -> String {
+    title
+        .chars()
+        .filter(|c| {
+            !matches!(*c as u32, 0xAD | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2069 | 0xFEFF)
+        })
+        .map(|c| match c {
+            '\u{A0}' | '\u{202F}' | '\u{3000}' => ' ',
+            '（' => '(',
+            '）' => ')',
+            c => c,
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+/// The parts of a browser's title: the page, what it belongs to, the browser.
+fn parts(title: &str) -> impl DoubleEndedIterator<Item = &str> {
+    const BETWEEN: [&str; 7] = [" - ", " – ", " — ", " | ", " · ", " • ", ": "];
+    let mut cuts: Vec<(usize, usize)> = BETWEEN
+        .iter()
+        .flat_map(|b| title.match_indices(b).map(|(at, b)| (at, at + b.len())))
+        .collect();
+    cuts.sort_unstable();
+    let mut from = 0;
+    let mut out = Vec::with_capacity(cuts.len() + 1);
+    for (at, next) in cuts {
+        if at >= from {
+            out.push(&title[from..at]);
+            from = next;
+        }
+    }
+    out.push(&title[from..]);
+    out.into_iter()
+        // Some languages put the name of the page into quotes.
+        .map(|p| p.trim_matches([' ', '"', '„', '“', '”', '«', '»']))
+}
+/// Whether a title says that the window is private.
+fn private(title: &str, browser: bool) -> bool {
+    if WORDS.phrases.iter().any(|w| title.contains(w)) {
+        return true;
+    }
+    // Every window of these is.
+    let last = parts(title).next_back().unwrap_or_default();
+    if matches!(last, "tor browser" | "mullvad browser") {
+        return true;
+    }
+    // A browser puts it behind everything else. In the name of a page the
+    // same word is only a word.
+    let Some((_, end)) = title.rsplit_once('(') else {
+        return false;
+    };
+    let Some((inner, after)) = end.split_once(')') else {
+        return false;
+    };
+    let over = if browser {
+        parts(after).count() == 1
+    } else {
+        !after.contains(char::is_alphanumeric)
+    };
+    over && WORDS.brackets.contains(&inner.trim())
+}
+/// Whether a title is that of a browser's own page for passwords or cards.
+fn keeps(title: &str) -> bool {
+    parts(title).any(|part| {
+        WORDS.pages.contains(&part)
+            || VAULT_NAMES.contains(&part)
+            || WORDS.managers.iter().any(|m| {
+                part == *m
+                    // "Googlov", as Slovenian has it.
+                    || part.contains(m) && (part.contains("googl") || part.contains("microsoft"))
+            })
+    })
+}
+/// What a password app calls its own page in a browser, and the small window
+/// of its extension.
+const VAULT_NAMES: &[&str] = &[
+    "1password",
+    "bitwarden",
+    "bitwarden web vault",
+    "dashlane",
+    "enpass",
+    "keepassxc-browser",
+    "keeper vault",
+    "lastpass",
+    "lastpass vault",
+    "my lastpass vault",
+    "nordpass",
+    "proton pass",
+    "roboform",
+];
+
+/// By program and by title. Dictation, Ask and the hands all go by this.
+pub fn sealed(exe: &str, title: &str, password: bool, excluded: &[String]) -> bool {
+    let stem = exe.to_lowercase();
+    let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
+    let key: String = stem.chars().filter(|c| c.is_alphanumeric()).collect();
+    if password
+        || key.is_empty()
+        || stem == "sable"
+        || KEEPERS.iter().any(|k| key.starts_with(k))
+        || KEEPERS_ALONE.contains(&key.as_str())
+        // "Kaspersky Password Manager", "Proton Authenticator" and whatever
+        // else is called by what it does.
+        || key.contains("password")
+        || key.contains("authenticator")
+    {
+        return true;
+    }
+    if excluded
+        .iter()
+        .any(|x| x.to_lowercase().trim_end_matches(".exe") == stem)
+    {
+        return true;
+    }
+    let (title, browser) = (clean(title), browser(stem));
+    private(&title, browser) || browser && keeps(&title)
+}
+/// Where passwords are kept on the web, by host and the start of the path.
+const VAULTS: &[&str] = &[
+    "app.dashlane.com",
+    "app.nordpass.com",
+    "keepersecurity.com/vault",
+    "keepersecurity.eu/vault",
+    "lastpass.com/vault",
+    "my.1password.ca",
+    "my.1password.com",
+    "my.1password.eu",
+    "pass.proton.me",
+    "passwords.google.com",
+    "vault.bitwarden.com",
+    "vault.bitwarden.eu",
+];
+/// Whether an address is that of a page nobody reads for the person. This
+/// needs no language: the pages of a browser itself are `chrome://settings/
+/// payments` everywhere.
+pub fn page(address: &str) -> bool {
+    let address = address.trim().to_lowercase();
+    let Some((scheme, rest)) = address.split_once(':') else {
+        return false;
+    };
+    let rest = rest.trim_start_matches('/');
+    if matches!(scheme, "http" | "https") {
+        let rest = rest.trim_start_matches("www.");
+        return VAULTS.iter().any(|v| {
+            rest.strip_prefix(v)
+                .is_some_and(|after| after.is_empty() || after.starts_with(['/', '?', '#', ':']))
+        });
+    }
+    if matches!(
+        scheme,
+        "file" | "data" | "blob" | "ftp" | "view-source" | "javascript"
+    ) {
+        return false;
+    }
+    [
+        "password",
+        "passkey",
+        "payment",
+        "wallet",
+        "autofill",
+        "logins",
+        "creditcard",
+        // Firefox has its passwords and cards there.
+        "preferences#privacy",
+    ]
+    .iter()
+    .any(|w| rest.contains(w))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: &[String] = &[];
+    /// Titles as the browsers make them in every language they come in: the
+    /// browser, the language, the title.
+    const PRIVATE: &str = include_str!("tests/private.tsv");
+    const PAGES: &str = include_str!("tests/pages.tsv");
+    fn rows(table: &'static str) -> impl Iterator<Item = [&'static str; 3]> {
+        table.lines().map(|line| {
+            let mut row = line.split('\t');
+            [(); 3].map(|_| row.next().unwrap())
+        })
+    }
+
+    #[test]
+    fn the_table_has_its_words_as_titles_are_compared() {
+        let mut count = 0;
+        for line in TABLE.lines() {
+            let row: Vec<_> = line.split('\t').collect();
+            assert_eq!(row.len(), 3, "{line}");
+            assert!(["bracket", "phrase", "manager", "page"].contains(&row[0]));
+            assert_eq!(clean(row[1]), row[1], "{line}");
+            assert!(row[1].chars().count() > 1, "{line}");
+            count += 1;
+        }
+        let w = &*WORDS;
+        let all = [&w.brackets, &w.phrases, &w.managers, &w.pages];
+        assert_eq!(all.map(|l| l.len()).iter().sum::<usize>(), count);
+        assert!(all.iter().all(|l| l.len() > 60));
+    }
+    #[test]
+    fn a_private_window_is_sealed_in_every_language() {
+        let mut open = vec![];
+        let mut seen = std::collections::BTreeMap::<&str, usize>::new();
+        for [exe, language, title] in rows(PRIVATE) {
+            *seen.entry(exe).or_default() += 1;
+            if !sealed(exe, title, false, NONE) {
+                open.push((exe, language, title));
+            }
+        }
+        println!("{seen:?}");
+        assert!(open.is_empty(), "{open:#?}");
+        assert_eq!(seen.len(), 5);
+        assert!(seen.values().all(|n| *n > 50));
+        // Every window of these is private, whatever it says of itself.
+        assert!(sealed("firefox", "News — Tor Browser", false, NONE));
+        assert!(sealed("mullvadbrowser", "Mullvad Browser", false, NONE));
+    }
+    #[test]
+    fn a_page_of_passwords_or_cards_is_sealed_in_every_language() {
+        let mut open = vec![];
+        for [exe, language, title] in rows(PAGES) {
+            if !sealed(exe, title, false, NONE) {
+                open.push((exe, language, title));
+            }
+        }
+        assert!(open.is_empty(), "{open:#?}");
+        for address in [
+            "chrome://password-manager/passwords",
+            "chrome://settings/payments",
+            "edge://settings/autofill/passwords",
+            "edge://wallet/paymentmethods",
+            "brave://settings/autofill",
+            "about:logins",
+            "about:preferences#privacy",
+            "https://vault.bitwarden.com/#/vault",
+            "https://passwords.google.com/",
+        ] {
+            assert!(page(address), "{address}");
+        }
+    }
+    /// The other side: what people have open all day stays open.
+    #[test]
+    fn everyday_windows_are_not_sealed() {
+        for (exe, title) in [
+            ("discord", "#general | Friends - Discord"),
+            ("notepad", "release notes.txt - Notepad"),
+            ("chrome", "Inbox (12) - Mail - Google Chrome"),
+            (
+                "chrome",
+                "Familie (privat) - Google Kalender - Google Chrome",
+            ),
+            ("chrome", "Gizli bahçe - Google Chrome"),
+            ("chrome", "Settings - Appearance - Google Chrome"),
+            (
+                "chrome",
+                "Best password managers of 2026 - News - Google Chrome",
+            ),
+            (
+                "chrome",
+                "Private equity (finance) - Wikipedia - Google Chrome",
+            ),
+            ("firefox", "Anonymní alkoholici — Mozilla Firefox"),
+            ("firefox", "Einstellungen — Mozilla Firefox"),
+            (
+                "msedge",
+                "Start and 2 more pages - Personal - Microsoft Edge",
+            ),
+            ("brave", "Private life of plants - Brave"),
+            ("outlook", "Kalender (privat) - Outlook"),
+            ("slack", "secret-santa (Private channel) - Acme - Slack"),
+            ("winword", "Passwords.docx - Word"),
+            ("explorer", "Privat"),
+            ("keeperfx", "KeeperFX"),
+            ("code", "auth.rs - sable - Visual Studio Code"),
+        ] {
+            assert!(!sealed(exe, title, false, NONE), "{exe}: {title}");
+        }
+        for address in [
+            "https://github.com/settings/passwords-are-fun",
+            "https://www.bitwarden.com/pricing",
+            "https://evil.example/?to=chrome://password-manager",
+            "chrome://newtab/",
+            "chrome://settings/appearance",
+            "about:preferences#home",
+            "file:///C:/notes/passwords.txt",
+            "",
+        ] {
+            assert!(!page(address), "{address}");
+        }
+    }
+    #[test]
+    fn review_who_is_sealed() {
+        let mut open = vec![];
+        for (exe, title) in [
+            ("keeperpasswordmanager.exe", "Keeper"),
+            ("KeeWeb.exe", "KeeWeb"),
+            ("authy desktop.exe", "Authy"),
+            ("proton authenticator.exe", "Proton Authenticator"),
+            ("chrome.exe", "Password Manager - Google Chrome"),
+            ("chrome.exe", "Bank - Google Chrome (Inkognitó)"),
+            ("1password.exe", ""),
+            // A page may call itself what it likes, before what the browser
+            // says behind it.
+            (
+                "chrome.exe",
+                "a (b) - Google Chrome - Google Chrome (Inkognitó)",
+            ),
+            (
+                "chrome.exe",
+                "Bank (1) - Google Chrome\u{200E} （シークレット）",
+            ),
+            ("CHROME.EXE", "Bank - Google Chrome (\u{202B}خاص\u{202C})"),
+            ("chrome.exe", "Vaults | Bitwarden Web vault - Google Chrome"),
+            ("msedge.exe", "Bitwarden"),
+        ] {
+            if !sealed(exe, title, false, NONE) {
+                open.push((exe, title))
+            }
+        }
+        assert!(open.is_empty(), "{open:?}");
+    }
+    #[test]
+    fn who_keeps_passwords_is_sealed_by_its_program() {
+        for exe in [
+            "1password.exe",
+            "1Password-beta.exe",
+            "Bitwarden.exe",
+            "KeePass.exe",
+            "KeePassXC.exe",
+            "KeeWeb.exe",
+            "keeperpasswordmanager.exe",
+            "Keeper.exe",
+            "Authy Desktop.exe",
+            "Proton Pass.exe",
+            "Proton Authenticator.exe",
+            "Yubico Authenticator.exe",
+            "Kaspersky Password Manager.exe",
+            "PasswordDepot17.exe",
+            "stpass.exe",
+            "pwsafe.exe",
+            "CredentialUIBroker.exe",
+            "sable.exe",
+            "",
+        ] {
+            assert!(sealed(exe, "", false, NONE), "{exe}");
+        }
+        assert!(sealed("notes.exe", "", false, &["Notes".into()]));
+        assert!(sealed("notes.exe", "", true, NONE));
+    }
+}
